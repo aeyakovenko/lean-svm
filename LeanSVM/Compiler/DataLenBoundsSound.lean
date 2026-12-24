@@ -664,13 +664,17 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
       rename_i hOk
       simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
       rcases hOk with ⟨hMa, _⟩ | hWalk
-      · exact checkMemAccess_sound hEnv hMa
+      · have ⟨_, hEnv', hMa', _⟩ := checkMemAccess_worst hEnv hMa
+        exact checkMemAccess_sound hEnv' hMa'
       · exact walkReadOk_sound hEnv hWalk
     | store sz base off _ | storeImm sz base off _ =>
       simp only [checkAndStepStmtCore] at hOne
-      cases hMa : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) with
+      cases hMa : checkMemAccess env true ((env.getReg base).worst off.toInt) off.toInt
+          (rodataStride sz) with
       | false => simp [hMa] at hOne
-      | true => exact checkMemAccess_sound hEnv hMa
+      | true =>
+        have ⟨_, hEnv', hMa', _⟩ := checkMemAccess_worst hEnv hMa
+        exact checkMemAccess_sound hEnv' hMa'
     | loadStack sz _ off | storeStack sz off _ | storeStackImm sz off _ =>
       have hoGe : -32768 ≤ off.toInt := Int16.le_toInt off
       have hoLe : off.toInt < 32768 := Int16.toInt_lt off

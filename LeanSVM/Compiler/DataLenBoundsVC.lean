@@ -63,6 +63,10 @@ inductive PtrKind where
   | stackPtr
   | rodataPtr
   | constVal (v : UInt64)
+  /-- A number at most `n`. -/
+  | atMost (n : Nat)
+  /-- A pointer into the data of `slot`, at an offset from 0 to `max`. -/
+  | slotDataTo (slot max : Nat)
   | cmpLen (op : CmpOp) (slot : Nat) (bound : UInt64)
   | unknown
   deriving Repr, DecidableEq, Inhabited
@@ -73,15 +77,24 @@ instance : LawfulBEq PtrKind where
   rfl := decide_eq_true rfl
   eq_of_beq h := of_decide_eq_true h
 
-/-- Flat lattice order on `PtrKind` with `.unknown` as top. -/
+/-- Order on `PtrKind`: flat with `.unknown` on top, and a constant lies below a bound that
+    covers it. -/
 def PtrKind.le (a b : PtrKind) : Bool :=
   match b with
   | .unknown => true
+  | .atMost n =>
+    match a with
+    | .constVal v => decide (v.toNat ≤ n)
+    | _ => decide (a = b)
   | _ => decide (a = b)
 
-/-- Flat lattice join on `PtrKind`. -/
+/-- Join on `PtrKind`.  A bound absorbs a constant that it covers and never grows, so a loop
+    counter does not climb. -/
 def PtrKind.join (a b : PtrKind) : PtrKind :=
-  if a == b then a else .unknown
+  if a == b then a
+  else if PtrKind.le a b then b
+  else if PtrKind.le b a then a
+  else .unknown
 
 /-- Slot index referenced by a `PtrKind`, if any. -/
 def PtrKind.slot? : PtrKind → Option Nat
@@ -91,7 +104,25 @@ def PtrKind.slot? : PtrKind → Option Nat
   | .slotStrideUnaligned s => some s
   | .slotStride s => some s
   | .cmpLen _ s _ => some s
+  | .slotDataTo s _ => some s
   | _ => none
+
+/-- A number at most `n`, when `n` is small enough to add to a pointer. -/
+def PtrKind.upTo (n : Nat) : PtrKind :=
+  if n ≤ 10485760 then .atMost n else .unknown
+
+/-- The largest value a register of this kind can hold, when known. -/
+def PtrKind.upper? : PtrKind → Option Nat
+  | .atMost n => some n
+  | .constVal v => some v.toNat
+  | _ => none
+
+/-- The kind to check an access at displacement `disp` with: a pointer with a range of offsets is
+    checked at its last offset, and the access may then not start before the pointer. -/
+def PtrKind.worst (k : PtrKind) (disp : Int) : PtrKind :=
+  match k with
+  | .slotDataTo slot max => if 0 ≤ disp then .slotData slot max else .unknown
+  | _ => k
 
 /-- True iff `k` depends on a slot's runtime `data_len` (invalidated across CPI). -/
 def PtrKind.dependsOnDataLen : PtrKind → Bool
@@ -145,6 +176,20 @@ def setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) : DataLenEnv :=
 def addWalk (env : DataLenEnv) (d : VReg) (f : WalkFact) : DataLenEnv :=
   if f.ref == some d then env else { env with walk := (d, f) :: env.walk }
 
+/-- Say more about the value that `r` already holds.  Walk facts about `r` stay. -/
+def learn (env : DataLenEnv) (r : VReg) (k : PtrKind) : DataLenEnv :=
+  { env with regs := assocSet env.regs r k }
+
+/-- Bound a register of unknown kind, under `op.evalU64 r w = true` with `w ≤ bound`. -/
+def sharpen (env : DataLenEnv) (r : VReg) (op : CmpOp) (bound : Option Nat) : DataLenEnv :=
+  match env.getReg r, bound with
+  | .unknown, some b =>
+    match op with
+    | .ule | .eq => env.learn r (.upTo b)
+    | .ult => env.learn r (.upTo (b - 1))
+    | _ => env
+  | _, _ => env
+
 def getMinLen (env : DataLenEnv) (slot : Nat) : Nat :=
   (assocGet env.minLen slot).getD 0
 
@@ -174,7 +219,8 @@ def le (a b : DataLenEnv) : Bool :=
 /-- Least upper bound `a ⊔ b` for worklist certificate synthesis. -/
 def join (a b : DataLenEnv) : DataLenEnv :=
   let regs' := a.regs.filterMap fun p =>
-    if b.getReg p.1 == p.2 && p.2 != .unknown then some p else none
+    let k := PtrKind.join p.2 (b.getReg p.1)
+    if k == .unknown then none else some (p.1, k)
   let minLen' := a.minLen.filterMap fun p =>
     let m := min p.2 (b.getMinLen p.1)
     if m > 0 then some (p.1, m) else none
@@ -299,6 +345,18 @@ def foldedBaseOk (numSlots : Nat) (k : PtrKind) (disp : Int) (w : Nat) : Bool :=
 
 /-! ### 5. Abstract Statement & Branch Transfer -/
 
+/-- `binImm` on a number at most `n`. -/
+def transferAtMost (op : BinOp) (n : Nat) (imm : Int32) : PtrKind :=
+  if imm.toInt < 0 then .unknown else
+  match op with
+  | .add64 => .upTo (n + imm.toInt.toNat)
+  | .lsh64 => if imm.toInt < 64 then .upTo (n * 2 ^ imm.toInt.toNat) else .unknown
+  | _ => .unknown
+
+/-- A data pointer plus a number at most `n`. -/
+def transferAddRange (slot : Nat) (off : Int) (n : Nat) : PtrKind :=
+  if 0 ≤ off ∧ off + n ≤ maxTrackedDataOff then .slotDataTo slot (off.toNat + n) else .unknown
+
 /-- Abstract arithmetic transfer for `binImm`. Uses nested matching on `lhs` first to avoid
     decision-tree blowup over `BinOp × PtrKind`. -/
 def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
@@ -350,6 +408,7 @@ def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
     match op.evalConst a cU64 with
     | some v => .constVal v
     | none => .unknown
+  | .atMost n => transferAtMost op n imm
   | _ => .unknown
 
 /-- Helper for commutative `ptr + const` / `stride + base` binary ops. -/
@@ -390,6 +449,10 @@ def transferBinOp (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs rhs : PtrKi
     match op with
     | .add64 => transferAddPtrConst numSlots preCpi p c
     | .and64 => transferAndPtrConst p c
+    | _ => .unknown
+  | .slotData slot off, .atMost n | .atMost n, .slotData slot off =>
+    match op with
+    | .add64 => transferAddRange slot off n
     | _ => .unknown
   | .slotBase slot, .slotStride slot' | .slotStride slot', .slotBase slot =>
     match op with
@@ -573,17 +636,17 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     let bk := env.getReg base
     let disp : Int := off.toInt
     let w := rodataStride sz
-    if !((checkMemAccess env false bk disp w && foldedBaseOk numSlots bk disp w) ||
+    if !((checkMemAccess env false (bk.worst disp) disp w && foldedBaseOk numSlots bk disp w) ||
         walkReadOk env base disp w) then none
     else
       let resKind := if sz == .b8 then loadKind numSlots env.preCpi bk disp else .unknown
       some (env.setReg d resKind)
   | .store sz base off _ =>
-    if checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) &&
+    if checkMemAccess env true ((env.getReg base).worst off.toInt) off.toInt (rodataStride sz) &&
         foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then some env
     else none
   | .storeImm sz base off _ =>
-    if checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) &&
+    if checkMemAccess env true ((env.getReg base).worst off.toInt) off.toInt (rodataStride sz) &&
         foldedBaseOk numSlots (env.getReg base) off.toInt (rodataStride sz) then some env
     else none
   | .loadStack _ d _ => some (env.setReg d .unknown)
@@ -690,6 +753,21 @@ def termFeasible (t : Term) (env : DataLenEnv) : Bool × Bool :=
     | _ => (true, true)
   | _ => (true, true)
 
+/-- Bounds on the two registers of a comparison that holds. -/
+def sharpenCmp (env : DataLenEnv) (op : CmpOp) (lhs rhs : VReg) (out : DataLenEnv) : DataLenEnv :=
+  (out.sharpen lhs op (env.getReg rhs).upper?).sharpen rhs op.flip (env.getReg lhs).upper?
+
+/-- What the two edges of a comparison of two registers say about lengths and counts. -/
+def refineCmpRegs (op : CmpOp) (lhs rhs : VReg) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
+  match env.getReg rhs with
+  | .constVal bound =>
+    (refineKind (env.getReg lhs) op bound env, refineKind (env.getReg lhs) op.invert bound env)
+  | rk =>
+    match env.getReg lhs with
+    | .constVal bound =>
+      (refineKind rk op.flip bound env, refineKind rk op.flip.invert bound env)
+    | _ => (env, env)
+
 /-- Compute the `(thenEnv, elseEnv)` pair produced by refining `env` along a terminator. -/
 def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
   match t with
@@ -699,18 +777,14 @@ def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
       (refineCmpTrue op slot bound env, refineCmpTrue op.invert slot bound env)
     | _ => (env, env)
   | .brCmp op lhs rhs _ _ _ _ =>
-    match env.getReg rhs with
-    | .constVal bound =>
-      (refineKind (env.getReg lhs) op bound env, refineKind (env.getReg lhs) op.invert bound env)
-    | rk =>
-      match env.getReg lhs with
-      | .constVal bound =>
-        (refineKind rk op.flip bound env, refineKind rk op.flip.invert bound env)
-      | _ => (env, env)
+    let p := refineCmpRegs op lhs rhs env
+    (sharpenCmp env op lhs rhs p.1, sharpenCmp env op.invert lhs rhs p.2)
   | .brCmpImm op lhs imm _ _ _ _ =>
     let bound := signExt32 imm
-    (walkRefine op lhs imm (refineKind (env.getReg lhs) op bound env),
-      walkRefine op.invert lhs imm (refineKind (env.getReg lhs) op.invert bound env))
+    ((walkRefine op lhs imm (refineKind (env.getReg lhs) op bound env)).sharpen lhs op
+        (some bound.toNat),
+      (walkRefine op.invert lhs imm (refineKind (env.getReg lhs) op.invert bound env)).sharpen lhs
+        op.invert (some bound.toNat))
   | _ => (env, env)
 
 /-! ### 6. Single-Pass Executable Certificate Checker -/

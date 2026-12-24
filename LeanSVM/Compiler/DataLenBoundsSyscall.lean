@@ -357,6 +357,48 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
     · exact hEnv
   | _ => exact hEnv
 
+theorem sharpen_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg}
+    {op : CmpOp} {bound : Option Nat} {w : UInt64}
+    (hEnv : DataLenEnvHolds layout env st) (hb : ∀ b, bound = some b → w.toNat ≤ b)
+    (hCmp : op.evalU64 (st.vregs r) w = true) :
+    DataLenEnvHolds layout (env.sharpen r op bound) st := by
+  unfold DataLenEnv.sharpen
+  split
+  rotate_left
+  · exact hEnv
+  rename_i b _
+  have hw := hb b rfl
+  cases op with
+  | eq =>
+    have h : st.vregs r = w := eq_of_beq hCmp
+    exact learn_holds hEnv (upTo_holds (h ▸ hw))
+  | ule =>
+    simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.le_iff_toNat_le] at hCmp
+    exact learn_holds hEnv (upTo_holds (by omega))
+  | ult =>
+    simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] at hCmp
+    exact learn_holds hEnv (upTo_holds (by omega))
+  | ne | ugt | uge | slt | sle | sgt | sge => exact hEnv
+
+theorem upper_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {v : UInt64} {k : PtrKind}
+    (hk : PtrKindHolds layout mem v k) (b : Nat) (h : k.upper? = some b) : v.toNat ≤ b := by
+  cases k with
+  | atMost n =>
+    cases h
+    exact hk
+  | constVal c =>
+    cases h
+    exact Nat.le_of_eq (congrArg UInt64.toNat hk)
+  | _ => cases h
+
+theorem sharpenCmp_sound {layout : DataLenLayout} {env out : DataLenEnv} {st : IRState}
+    {op : CmpOp} {lhs rhs : VReg} (hEnv : DataLenEnvHolds layout env st)
+    (hOut : DataLenEnvHolds layout out st)
+    (hCmp : op.evalU64 (st.vregs lhs) (st.vregs rhs) = true) :
+    DataLenEnvHolds layout (sharpenCmp env op lhs rhs out) st :=
+  sharpen_sound (sharpen_sound hOut (upper_sound (hEnv.hRegs rhs)) hCmp)
+    (upper_sound (hEnv.hRegs lhs)) (by rwa [cmpOp_evalU64_flip])
+
 theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     {fcert : FuncDataLenCert} {env : DataLenEnv} {st : IRState} {t : Term}
     {tgt : BlockId} {args : Array VReg}
@@ -434,23 +476,29 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         exact ⟨eEnv, hE, sE (by
           rw [cmpOp_evalU64_invert, Bool.not_eq_true' ]
           exact Bool.eq_false_iff.mpr hc)⟩
-    split at hTerm
-    · rename_i bound hkr
-      rw [hkr] at hr
-      change st.vregs rhs = bound at hr
-      exact hPick _ _ hTerm.1 hTerm.2
-        (fun hc => refineKind_sound hEnv hl (hr ▸ hc))
-        (fun hc => refineKind_sound hEnv hl (hr ▸ hc))
-    · split at hTerm
-      · rename_i bound hkl
-        rw [hkl] at hl
-        change st.vregs lhs = bound at hl
-        exact hPick _ _ hTerm.1 hTerm.2
-          (fun hc => refineKind_sound hEnv hr (by rwa [cmpOp_evalU64_flip, ← hl]))
-          (fun hc => refineKind_sound hEnv hr (by
-            rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← cmpOp_evalU64_invert]
-            exact hc))
-      · exact hPick _ _ hTerm.1 hTerm.2 (fun _ => hEnv) (fun _ => hEnv)
+    have hRegs : (op.evalU64 (st.vregs lhs) (st.vregs rhs) = true →
+          DataLenEnvHolds layout (refineCmpRegs op lhs rhs env).1 st) ∧
+        (op.invert.evalU64 (st.vregs lhs) (st.vregs rhs) = true →
+          DataLenEnvHolds layout (refineCmpRegs op lhs rhs env).2 st) := by
+      unfold refineCmpRegs
+      split
+      · rename_i bound hkr
+        rw [hkr] at hr
+        change st.vregs rhs = bound at hr
+        exact ⟨fun hc => refineKind_sound hEnv hl (hr ▸ hc),
+          fun hc => refineKind_sound hEnv hl (hr ▸ hc)⟩
+      · split
+        · rename_i bound hkl
+          rw [hkl] at hl
+          change st.vregs lhs = bound at hl
+          exact ⟨fun hc => refineKind_sound hEnv hr (by rwa [cmpOp_evalU64_flip, ← hl]),
+            fun hc => refineKind_sound hEnv hr (by
+              rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← cmpOp_evalU64_invert]
+              exact hc)⟩
+        · exact ⟨fun _ => hEnv, fun _ => hEnv⟩
+    exact hPick _ _ hTerm.1 hTerm.2
+      (fun hc => sharpenCmp_sound hEnv (hRegs.1 hc) hc)
+      (fun hc => sharpenCmp_sound hEnv (hRegs.2 hc) hc)
   | brCmpImm op lhs imm tBlk tArgs eBlk eArgs =>
     simp only [TermEdgesOk, refineTerm] at hTerm
     simp only [evalIRTerm] at hEval
@@ -461,15 +509,16 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     · rename_i hc
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
-      exact ⟨_, hTerm.1 (hFeas.1 hc), walkRefine_sound (refineKind_sound hEnv hl hc) hc⟩
+      exact ⟨_, hTerm.1 (hFeas.1 hc), sharpen_sound
+        (walkRefine_sound (refineKind_sound hEnv hl hc) hc) (fun _ h => by cases h; omega) hc⟩
     · rename_i hc
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
       have hInv : op.invert.evalU64 (st.vregs lhs) (signExt32 imm) = true := by
         rw [cmpOp_evalU64_invert, Bool.not_eq_true']
         exact Bool.eq_false_iff.mpr hc
-      exact ⟨_, hTerm.2 (hFeas.2 (Bool.eq_false_iff.mpr hc)),
-        walkRefine_sound (refineKind_sound hEnv hl hInv) hInv⟩
+      exact ⟨_, hTerm.2 (hFeas.2 (Bool.eq_false_iff.mpr hc)), sharpen_sound
+        (walkRefine_sound (refineKind_sound hEnv hl hInv) hInv) (fun _ h => by cases h; omega) hInv⟩
   | ret _ | unreach => simp [evalIRTerm] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

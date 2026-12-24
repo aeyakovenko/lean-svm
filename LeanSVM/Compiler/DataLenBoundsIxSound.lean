@@ -228,7 +228,7 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     omega
   | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown
-  | ixLen | numAccs =>
+  | ixLen | numAccs | atMost _ | slotDataTo _ _ =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
 
@@ -284,8 +284,11 @@ theorem cursorInv_load_ix {cert : DataLenBoundsCert} {layout : DataLenLayout}
     rename_i hOk
     simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
     rcases hOk with ⟨hMa, hF⟩ | hWalk
-    · refine checkMemAccess_ix_dichotomy (Nat.le_trans (rodataStride_le_8 sz) (by decide)) hEnv
-        (fun hk => ?_) hMa
+    · have ⟨_, hEnv', hMa', hSame⟩ := checkMemAccess_worst hEnv hMa
+      refine checkMemAccess_ix_dichotomy (Nat.le_trans (rodataStride_le_8 sz) (by decide)) hEnv'
+        (fun hk => ?_) hMa'
+      have hE := hSame hk
+      rw [hE] at hk
       rw [hk] at hF
       simp only [foldedBaseOk, bne_self_eq_false, Bool.false_or, Bool.or_eq_true, Bool.and_eq_true,
         beq_iff_eq, decide_eq_true_eq] at hF

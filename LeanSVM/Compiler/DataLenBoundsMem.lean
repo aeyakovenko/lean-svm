@@ -329,7 +329,7 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
   | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown
-  | ixLen | numAccs =>
+  | ixLen | numAccs | atMost _ | slotDataTo _ _ =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
 
@@ -340,6 +340,47 @@ theorem checkMemAccess_sound {layout : DataLenLayout} {env : DataLenEnv} {st : I
     AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off)
       (rodataStride sz) :=
   checkMemAccess_sound_width (Nat.le_trans (rodataStride_le_8 sz) (by decide)) hEnv hChk
+
+/-- A check at the last offset of a pointer range is a check at the offset the register holds. -/
+theorem checkMemAccess_worst {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}
+    (hEnv : DataLenEnvHolds layout env st)
+    (hChk : checkMemAccess env isWrite ((env.getReg base).worst off.toInt) off.toInt w = true) :
+    ∃ env' : DataLenEnv, DataLenEnvHolds layout env' st ∧
+      checkMemAccess env' isWrite (env'.getReg base) off.toInt w = true ∧
+      (env'.getReg base = .inputPtr → env' = env) := by
+  have hBase := hEnv.hRegs base
+  cases hk : env.getReg base with
+  | slotDataTo slot max =>
+    rw [hk] at hBase hChk
+    rcases hBase with ⟨s, o, hs, ho, hMax, hv⟩
+    have hM : maxTrackedDataOff.toNat = 10485760 := rfl
+    have hM' : maxTrackedDataOff = 10485760 := rfl
+    have hK : PtrKindHolds layout st.mem (st.vregs base) (.slotData slot o) :=
+      ⟨s, hs, by omega, by omega, by omega⟩
+    have hGet : (env.learn base (.slotData slot o)).getReg base = .slotData slot o := by
+      simp [DataLenEnv.learn, DataLenEnv.getReg, assocGet_set_same]
+    refine ⟨env.learn base (.slotData slot o), learn_holds hEnv hK, ?_,
+      fun h => (by rw [hGet] at h; cases h)⟩
+    rw [hGet]
+    simp only [PtrKind.worst] at hChk
+    by_cases hd : 0 ≤ off.toInt
+    rotate_left
+    · rw [ite_eq_right hd] at hChk
+      simp [checkMemAccess] at hChk
+    rw [ite_eq_left hd] at hChk
+    have hSame : (env.learn base (.slotData slot o)).getMinLen slot = env.getMinLen slot := rfl
+    cases isWrite
+    all_goals
+      simp only [checkMemAccess, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true,
+        decide_eq_true_eq, hSame] at hChk ⊢
+      rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
+      · exact Or.inl ⟨by omega, by omega⟩
+      · exact Or.inr ⟨by omega, by omega⟩
+  | _ =>
+    refine ⟨env, hEnv, ?_, fun _ => rfl⟩
+    rw [hk] at hChk ⊢
+    exact hChk
 
 /-! ### 3. Store Header-Preservation Lemmas -/
 
@@ -567,7 +608,7 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
     have hGe := s'.hGeLo
     exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
   | ixLen | numAccs | progId | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
-  | constVal _ | cmpLen _ _ _ | unknown =>
+  | constVal _ | cmpLen _ _ _ | unknown | atMost _ | slotDataTo _ _ =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
 

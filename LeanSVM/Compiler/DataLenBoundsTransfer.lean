@@ -40,6 +40,50 @@ private theorem evalBinImm_eq_evalConst {op : BinOp} {a v : UInt64} {imm : Int32
   · simpa [h32] using h1
   · simpa [h32] using h1
 
+theorem transferAtMost_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {op : BinOp}
+    {n : Nat} {a : UInt64} {imm : Int32} (h : a.toNat ≤ n) :
+    PtrKindHolds layout mem (evalBinImm op a imm) (transferAtMost op n imm) := by
+  unfold transferAtMost
+  split
+  · trivial
+  rename_i hImm
+  have hImmLt : imm.toInt < 2147483648 := Int32.toInt_lt imm
+  have hSExt : (signExt32 imm).toNat = imm.toInt.toNat := by
+    have h0 := signExt32_add_toNat (a := 0) (imm := imm)
+      (by simp only [UInt64.toNat_zero]; omega) (by simp only [UInt64.toNat_zero]; omega)
+    simp only [UInt64.zero_add, UInt64.toNat_zero] at h0
+    omega
+  cases op with
+  | add64 =>
+    dsimp only [PtrKind.upTo]
+    split
+    · rename_i hc
+      change (a + signExt32 imm).toNat ≤ n + imm.toInt.toNat
+      rw [UInt64.toNat_add, hSExt, Nat.mod_eq_of_lt (by omega)]
+      omega
+    · trivial
+  | lsh64 =>
+    dsimp only
+    split
+    rotate_left
+    · trivial
+    rename_i h64
+    dsimp only [PtrKind.upTo]
+    split
+    rotate_left
+    · trivial
+    rename_i hc
+    change (a <<< (signExt32 imm &&& 63)).toNat ≤ n * 2 ^ imm.toInt.toNat
+    have hMod : (signExt32 imm &&& 63).toNat % 64 = imm.toInt.toNat := by
+      rw [UInt64.toNat_and, hSExt, show (63 : UInt64).toNat = 2 ^ 6 - 1 from rfl,
+        Nat.and_two_pow_sub_one_eq_mod]
+      omega
+    have hLe : a.toNat * 2 ^ imm.toInt.toNat ≤ n * 2 ^ imm.toInt.toNat :=
+      Nat.mul_le_mul_right _ h
+    rw [UInt64.toNat_shiftLeft, hMod, Nat.shiftLeft_eq, Nat.mod_eq_of_lt (by omega)]
+    exact hLe
+  | _ => trivial
+
 theorem transferBinImm_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {numSlots : Nat} {preCpi : Bool} {op : BinOp} {lhs : PtrKind} {a : UInt64} {imm : Int32}
     (hNum : numSlots ≤ layout.slots.length)
@@ -165,7 +209,9 @@ theorem transferBinImm_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     | some v =>
       rw [hLhs]
       exact evalBinImm_eq_evalConst hEv
-  | slotStride _ | stackPtr | rodataPtr | cmpLen _ _ _ | unknown | ixLen | numAccs | progId => trivial
+  | atMost n => exact transferAtMost_sound hLhs
+  | slotStride _ | stackPtr | rodataPtr | cmpLen _ _ _ | unknown | ixLen | numAccs | progId
+  | slotDataTo _ _ => trivial
 
 private theorem u64_add_toNat_small {a c : UInt64} (h : a.toNat + c.toNat < 2 ^ 64) :
     (a + c).toNat = a.toNat + c.toNat := by
@@ -246,7 +292,7 @@ private theorem transferAddPtrConst_sound {layout : DataLenLayout} {mem : UInt64
       omega
     · trivial
   | slotStrideUnaligned _ | slotStride _ | stackPtr | rodataPtr | constVal _
-  | cmpLen _ _ _ | unknown | ixLen | numAccs | progId => trivial
+  | cmpLen _ _ _ | unknown | ixLen | numAccs | progId | atMost _ | slotDataTo _ _ => trivial
 
 private theorem binOp_andStride_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {p : PtrKind} {x y c : UInt64}
@@ -284,6 +330,24 @@ private theorem binOp_slotStep {layout : DataLenLayout} {mem : UInt64 → UInt8}
     rfl
   · trivial
 
+private theorem transferAddRange_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
+    {slot : Nat} {off : Int} {n : Nat} {x y : UInt64}
+    (hx : PtrKindHolds layout mem x (.slotData slot off)) (hy : y.toNat ≤ n) :
+    PtrKindHolds layout mem (evalBinOp .add64 x y) (transferAddRange slot off n) := by
+  unfold transferAddRange
+  split
+  rotate_left
+  · trivial
+  rename_i hc
+  rcases hx with ⟨s, hs, _, _, hv⟩
+  have hNW := s.hNoWrap
+  have hM : maxTrackedDataOff = 10485760 := rfl
+  have hM' : maxTrackedDataOff.toNat = 10485760 := rfl
+  refine ⟨s, off.toNat + y.toNat, hs, by omega, by omega, ?_⟩
+  change (x + y).toNat = _
+  rw [u64_add_toNat_small (by omega)]
+  omega
+
 theorem transferBinOp_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {numSlots : Nat} {preCpi : Bool} {op : BinOp} {lhs rhs : PtrKind} {a b : UInt64}
     (hNum : numSlots ≤ layout.slots.length)
@@ -309,6 +373,14 @@ theorem transferBinOp_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     | and64 =>
       rw [and64_comm]
       exact binOp_andStride_sound hRhs hLhs
+    | _ => trivial
+  · cases op with
+    | add64 => exact transferAddRange_sound hLhs hRhs
+    | _ => trivial
+  · cases op with
+    | add64 =>
+      rw [add64_comm]
+      exact transferAddRange_sound hRhs hLhs
     | _ => trivial
   · cases op with
     | add64 => exact binOp_slotStep hNum hLhs hRhs
@@ -548,7 +620,8 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     refine ⟨?_, dataLenEnv_setReg_sound hEnv ?_, rfl, rfl, DataLenLayout.HeadersAgree.refl _ _⟩
     · simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
       rcases hOk with ⟨hMa, _⟩ | hWalk
-      · exact checkMemAccess_sound hEnv hMa
+      · have ⟨_, hEnv', hMa', _⟩ := checkMemAccess_worst hEnv hMa
+        exact checkMemAccess_sound hEnv' hMa'
       · exact walkReadOk_sound hEnv hWalk
     · cases sz with
       | b1 | b2 | b4 => trivial
@@ -557,7 +630,8 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     simp only [checkAndStepStmtCore] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
-    cases hMa : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) with
+    cases hMa : checkMemAccess env true ((env.getReg base).worst off.toInt) off.toInt
+        (rodataStride sz) with
     | false => simp [hMa] at hChk
     | true =>
       simp only [hMa, Bool.true_and] at hChk
@@ -566,15 +640,19 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       · cases hChk
       rename_i hBaseOk
       cases hChk
-      have hHa := checkWrite_preserves_headers (val := st.vregs val) hEnv hMa
-        (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
-      exact ⟨checkMemAccess_sound hEnv hMa,
+      have ⟨_, hEnv', hMa', hSame⟩ := checkMemAccess_worst hEnv hMa
+      have hHa := checkWrite_preserves_headers (val := st.vregs val) hEnv' hMa' fun hIn => by
+        have hE := hSame hIn
+        rw [hE] at hIn hMa'
+        exact store_folded_pos hNum hMa' hBaseOk hIn
+      exact ⟨checkMemAccess_sound hEnv' hMa',
         dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
   | storeImm sz base off imm =>
     simp only [checkAndStepStmtCore] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
-    cases hMa : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) with
+    cases hMa : checkMemAccess env true ((env.getReg base).worst off.toInt) off.toInt
+        (rodataStride sz) with
     | false => simp [hMa] at hChk
     | true =>
       simp only [hMa, Bool.true_and] at hChk
@@ -583,9 +661,12 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       · cases hChk
       rename_i hBaseOk
       cases hChk
-      have hHa := checkWrite_preserves_headers (val := signExt32 imm) hEnv hMa
-        (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
-      exact ⟨checkMemAccess_sound hEnv hMa,
+      have ⟨_, hEnv', hMa', hSame⟩ := checkMemAccess_worst hEnv hMa
+      have hHa := checkWrite_preserves_headers (val := signExt32 imm) hEnv' hMa' fun hIn => by
+        have hE := hSame hIn
+        rw [hE] at hIn hMa'
+        exact store_folded_pos hNum hMa' hBaseOk hIn
+      exact ⟨checkMemAccess_sound hEnv' hMa',
         dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
   | loadStack sz d off =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk

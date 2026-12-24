@@ -146,6 +146,10 @@ def PtrKindHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) 
   | .rodataPtr =>
     v.toNat + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat
   | .constVal c => v = c
+  | .atMost n => v.toNat ≤ n
+  | .slotDataTo slot max =>
+    ∃ s o, layout.slots[slot]? = some s ∧ o ≤ max ∧ max ≤ maxTrackedDataOff.toNat ∧
+      v.toNat = s.basePtr.toNat + 88 + o
   | .cmpLen op slot bound =>
     ∃ s, layout.slots[slot]? = some s ∧
       v = (if op.evalU64 (loadBytes mem (s.basePtr + ABI.accDataLenOffset) .b8) bound then 1 else 0)
@@ -156,6 +160,15 @@ theorem ptrKindLe_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {v : U
     PtrKindHolds layout mem v b := by
   cases b with
   | unknown => trivial
+  | atMost n =>
+    cases a with
+    | constVal c =>
+      simp only [PtrKind.le, decide_eq_true_eq] at hle
+      change v = c at ha
+      exact ha ▸ hle
+    | _ =>
+      simp only [PtrKind.le, decide_eq_true_eq] at hle
+      exact hle ▸ ha
   | _ =>
     simp only [PtrKind.le, decide_eq_true_eq] at hle
     subst hle
@@ -178,7 +191,8 @@ theorem ptrKindHolds_of_headersAgree {layout : DataLenLayout} {m1 m2 : UInt64 �
     rcases h with ⟨s, hs, hv⟩
     exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _
-  | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | unknown => exact h
+  | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | atMost _
+  | slotDataTo _ _ | unknown => exact h
 
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where
@@ -190,6 +204,25 @@ structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRSt
   hIxMin  : env.ixMin ≤ layout.ixLen
   hNum    : ∀ n, env.numAccs = some n → layout.slots.length = n
   hWalk   : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2
+
+theorem upTo_holds {layout : DataLenLayout} {mem : UInt64 → UInt8} {v : UInt64} {n : Nat}
+    (h : v.toNat ≤ n) : PtrKindHolds layout mem v (.upTo n) := by
+  unfold PtrKind.upTo
+  split
+  · exact h
+  · trivial
+
+/-- Learning a kind that the register's value satisfies keeps the environment. -/
+theorem learn_holds {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg}
+    {k : PtrKind} (hEnv : DataLenEnvHolds layout env st)
+    (hk : PtrKindHolds layout st.mem (st.vregs r) k) :
+    DataLenEnvHolds layout (env.learn r k) st := by
+  refine ⟨hEnv.hLive, hEnv.hPreCpi, fun r' => ?_, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
+    hEnv.hNum, hEnv.hWalk⟩
+  by_cases h : r' = r
+  · subst h
+    simpa [DataLenEnv.learn, DataLenEnv.getReg, assocGet_set_same] using hk
+  · simpa [DataLenEnv.learn, DataLenEnv.getReg, assocGet_set_ne _ _ _ _ h] using hEnv.hRegs r'
 
 /-- A walk fact survives a write to a register it neither describes nor mentions. -/
 theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v x : UInt64}

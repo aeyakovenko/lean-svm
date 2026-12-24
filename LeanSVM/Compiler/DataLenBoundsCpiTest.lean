@@ -138,7 +138,8 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             (80 : Int16).toInt (rodataStride .b8) = true := by
           simp [checkMemAccess, checkSlotBaseAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
         have hB8 : (MemSize.b8 == MemSize.b8) = true := rfl
-        simp only [hMa80, foldedBase_slot0, Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8] at hSt0
+        simp only [PtrKind.worst, hMa80, foldedBase_slot0, Bool.and_self, Bool.not_true,
+          Bool.false_eq_true, ↓reduceIte, hB8] at hSt0
         let envEnd0 := (env0.setReg 1 (.slotBase 0)).setReg 2 (.slotDataLen 0)
         change (let (tEnv, eEnv) := refineTerm (.brCmpImm .ult 2 165 1 #[] 2 #[]) envEnd0
           checkEdge cpiAfterBadProg.entry.blocks.toList cert.entry.blocks tEnv 1 #[] &&
@@ -154,9 +155,20 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
         | some env2 =>
           rw [hGet2] at hEdge2 hBlk2
           simp only [Bool.and_eq_true] at hEdge2 hBlk2
+          have hKeep : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).sharpen 2
+              CmpOp.ult.invert (some (signExt32 165).toNat) =
+              refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0 := by
+            have h : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).getReg 2 =
+                .slotDataLen 0 := by
+              simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen]
+              split
+              · exact hEnd0Reg2
+              · exact hEnd0Reg2
+            unfold DataLenEnv.sharpen
+            rw [h]
           have hLe2 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).le env2 =
               true := by
-            simpa [DataLenEnv.bindParams, b2, refineKind, walkRefine] using hEdge2.2
+            simpa [DataLenEnv.bindParams, b2, refineKind, walkRefine, hKeep] using hEdge2.2
           have hMinEnd0 : envEnd0.getMinLen 0 = 0 := by simp only [envEnd0, getMinLen_setReg, hMin0]
           have h165Nat : (signExt32 165).toNat = 165 := by decide
           have hE1 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).getReg 1 =
@@ -273,13 +285,15 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
               simp only [checkMemAccess, getMinLen_setReg, hMinPost, rodataStride,
                 show (64 : Int16).toInt = 64 by decide]
               decide
-            rw [hFail, Bool.false_and] at hSt2
+            simp only [PtrKind.worst, hFail, Bool.false_and] at hSt2
             cases hSt2
           · rw [hUk] at hSt2
-            simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.false_and, Bool.not_false] at hSt2
+            simp only [PtrKind.worst, transferBinImm, getReg_setReg_same, checkMemAccess,
+              Bool.false_and, Bool.not_false] at hSt2
             cases hSt2
     · rw [hUnk] at hSt0
-      simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.false_and, Bool.not_false] at hSt0
+      simp only [PtrKind.worst, transferBinImm, getReg_setReg_same, checkMemAccess,
+        Bool.false_and, Bool.not_false] at hSt0
       cases hSt0
 
 /-! ### 2. Concrete Length-Changing CPI (`165 -> 100`) & End-to-End Post-CPI Reachability -/
