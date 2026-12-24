@@ -10,15 +10,13 @@ import LeanSVM.Verify.Hygiene
 
 End-to-end certification, `checked_result` / `cpi_checked_result`, and real `Chain` execution
 regression suite closing `lean-svm#132`:
-1. Defines real `VerifiedHandler` (`depositHandler`), `VerifiedCpiHandler2` (`cpiDepositHandler`
-   with real SPL Token `TransferChecked` via `splAfter`), and `VerifiedCloseHandler`
-   (`closeHandler`) entrypoints compiled via `dsl_entry`.
-2. Instantiates `VerifiedHandler.checked_result`, `VerifiedCpiHandler2.cpi_checked_result`, and
-   `VerifiedCloseHandler.checked_result` directly on the compiled `dsl_entry` entrypoints
-   (`depositEntry`, `cpiDepositEntry`, `closeEntry`).
+1. Defines real `VerifiedHandler` (`depositHandler`) and `VerifiedCpiHandler2` (`cpiDepositHandler`
+   with real SPL Token `TransferChecked` via `splAfter`) entrypoints compiled via `dsl_entry`.
+2. Instantiates `VerifiedHandler.checked_result` and `VerifiedCpiHandler2.cpi_checked_result`
+   directly on the compiled `dsl_entry` entrypoints (`depositEntry`, `cpiDepositEntry`).
 3. Constructs `Chain`-consistent fixtures via `WitnessKit.mkChain` (`Chain.keysConsistent` proved)
    and proves end-to-end `serializeTx` -> entrypoint -> `commitTx` execution + rejection witnesses
-   for `depositEntry` and `closeEntry` (with the 7-account `defaultCpiHandler` SPL CPI execution,
+   for `depositEntry` (with the 7-account `defaultCpiHandler` SPL CPI execution,
    discharged `cpi_checked_result`, and rejection suite in `LeanSVM.Verify.DslCheckedResultCpiTest`).
 4. Runs `compileEntrypointCertifiedStrict` in-file (0 heap, `lowerValid = true`, strict
    refinement) and `Hygiene.auditNamespace` (strictly `[propext, Classical.choice, Quot.sound]`).
@@ -38,7 +36,6 @@ open LeanSVM.Verify.CheckedProgramAuto LeanSVM.Svm.WitnessKit
 def VAULT_MAGIC : UInt64 := 0x434845434B454431
 def POOL_MAGIC  : UInt64 := 0x434845434B454432
 def ERR_ZERO    : UInt64 := 0x4101
-def ERR_NONZERO : UInt64 := 0x4102
 
 def mkVaultSpec (n : Nat) : AccountSpec (Fin n) where
   writable := true
@@ -207,60 +204,7 @@ theorem cpiDepositEntry_cpi_checked_result {sz hex} {c : Chain} {ms : List TxAcc
   cpiDepositHandler.cpi_checked_result art S Err.invalidAccountData slot hLen
     (cpiDepositEntry_eq ▸ hVal) ptr (cpiDepositEntry_eq ▸ obs)
 
-/-! ### 3. `VerifiedCloseHandler` (`closeHandler`) -> `closeEntry` -> `checked_result` -/
-
-def closeHandler : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
-  target := 0
-  dest := 1
-  specs := [(0, mkVaultSpec 3), (1, mkWrSpec 3), (2, mkAuthSpec 3)]
-  distinct := [(0, 1)]
-  read := Query.word 0 8
-  compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
-
-def closeEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry closeHandler getClockSlot Err.invalidAccountData input
-
-theorem closeEntry_eq :
-    closeEntry = closeHandler.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-theorem closeHandler_bounded : closeHandler.toClose.Bounded :=
-  closeHandler.bounded
-    (fun p hp => by
-      simp only [closeHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 3).Sat x 0 := hSat (0, mkVaultSpec 3) (by simp [closeHandler])
-      exact h0.fits (by decide) (by decide))
-
-theorem closeHandler_safe : closeHandler.toClose.Safe :=
-  closeHandler.safe (specT := mkVaultSpec 3) (specD := mkWrSpec 3)
-    (Or.inl (by simp [closeHandler]))
-    (by simp [closeHandler]) rfl rfl
-    (by simp [closeHandler]) rfl
-
-/-- Generic `VerifiedCloseHandler.checked_result` instance over compiled `closeEntry`. -/
-theorem closeEntry_checked_result {sz hex} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (S : StrictInput.Prefix 3 c ms sg ix pid) (sp slot : UInt64) (hLen : 3 ≤ ms.length)
-    {w : SvmState}
-    (time : TxExecState (fun _ => False) getClockSlot { S.slots.sPre with stackSp := sp } slot w)
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art closeEntry lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      DirectRuntimeObligations art closeEntry lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn
-      (closeHandler.model (Query.inputs c ms sg ix pid (prefixIndex 3 hLen)) slot)
-      (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
-  closeHandler.checked_result art closeHandler_safe closeHandler_bounded S
-    Err.invalidAccountData sp slot hLen time ptr (closeEntry_eq ▸ obs)
-
-/-! ### 4. Shared Real `Chain`-Consistent Fixture Builders (`WitnessKit.mkChain`) -/
+/-! ### 3. Shared Real `Chain`-Consistent Fixture Builders (`WitnessKit.mkChain`) -/
 
 def testPid      : Pubkey := ⟨1, 0, 0, 0⟩
 def testVaultKey : Pubkey := ⟨2, 0, 0, 0⟩
@@ -324,7 +268,7 @@ theorem clock_on_sPre {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
   obtain ⟨r, w, hExec, rfl, hSp, m, hw⟩ := SplExitAuto.clock_plain b.sPre hRoom hAlign
   exact ⟨w, hExec.run, hExec, hSp, m, hw⟩
 
-/-! ### 5. End-to-End `serializeTx` -> `depositEntry` / `closeEntry` -> `commitTx` + Rejections -/
+/-! ### 4. End-to-End `serializeTx` -> `depositEntry` -> `commitTx` + Rejections -/
 
 private def depositChain : Chain :=
   mkChain [(testVaultKey, testVaultAcct 100), (testAuthKey, testAuthAcct)] 99
@@ -441,126 +385,9 @@ theorem depositEntry_rejects_zero :
       exact Bool.noConfusion hEn
   | err e post => exact ⟨e, post, rfl⟩
 
-private def closeChain (bal : UInt64) : Chain :=
-  mkChain [(testVaultKey, testVaultAcct bal), (testPoolKey, testPoolAcct 0),
-    (testAuthKey, testAuthAcct)] 99
-
-private def closeMetas : List TxAccMeta :=
-  [⟨testVaultKey, true⟩, ⟨testPoolKey, true⟩, ⟨testAuthKey, false⟩]
-
-private def closeSigners : List Pubkey := [testAuthKey]
-
-theorem closeChain_keysConsistent (bal : UInt64) :
-    ∀ k, ((closeChain bal).acctOrEmpty k).key = k :=
-  chain_acctOrEmpty_key (closeChain bal)
-
-private theorem closeSetup (bal : UInt64) :
-    LocalTxSetup (closeChain bal) closeMetas closeSigners ByteArray.empty testPid := by
-  have hMax : MAX_PERMITTED_DATA_LENGTH = 10485760 := rfl
-  refine ⟨fun m hm => ?_, by decide, by decide, by decide⟩
-  simp only [closeMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
-  rcases hm with rfl | rfl | rfl
-  · change (mkVaultData VAULT_MAGIC bal 0).size ≤ _
-    rw [mkVaultData, size_patchFieldList 24 _, hMax]
-    omega
-  · change (mkVaultData POOL_MAGIC 0 0).size ≤ _
-    rw [mkVaultData, size_patchFieldList 24 _, hMax]
-    omega
-  · exact Nat.zero_le _
-
-private theorem close_eval_0 :
-    closeHandler.toClose.eval
-      (Query.inputs (closeChain 0) closeMetas closeSigners ByteArray.empty testPid
-        (prefixIndex 3 (by decide))) 99 = .ok () :=
-  rfl
-
-private theorem close_eval_5 :
-    closeHandler.toClose.eval
-      (Query.inputs (closeChain 5) closeMetas closeSigners ByteArray.empty testPid
-        (prefixIndex 3 (by decide))) 99 = .error ERR_NONZERO :=
-  rfl
-
-/-- End-to-end `serializeTx` -> `closeEntry` -> `commitTx` execution witness (drains 5000 lamports
-    from vault to pool: pool `5000 -> 10000`, vault reaped to `0`). -/
-theorem closeEntry_exec_commit :
-    ∃ post : SvmState,
-      closeEntry ACC_MEM_LO
-        (serializeTx (closeChain 0) closeMetas closeSigners ByteArray.empty testPid) = .ok () post ∧
-      let cPost := commitTx (closeChain 0) closeMetas closeSigners post
-      (cPost.acctOrEmpty testPoolKey).lamports = 10000 ∧
-      (cPost.acctOrEmpty testVaultKey).lamports = 0 := by
-  let S := StrictInput.Prefix.ofLocal 3 (closeSetup 0)
-  obtain ⟨w, _, hTime, _, _, _⟩ := clock_on_sPre (b := S.slots)
-  have hSp : ({ S.slots.sPre with stackSp := STACK_MEM_HI } : SvmState) = S.slots.sPre := rfl
-  have hSer : ({ S.slots.sPre with stackSp := STACK_MEM_HI } : SvmState) =
-      serializeTx (closeChain 0) closeMetas closeSigners ByteArray.empty testPid := rfl
-  have hVal := (closeHandler.verify_prefix closeHandler_safe closeHandler_bounded S
-    Err.invalidAccountData STACK_MEM_HI 99 (by decide) (hSp.symm ▸ hTime)).valid
-  rw [← closeEntry_eq, hSer] at hVal
-  have hEn : (closeHandler.model
-      (Query.inputs (closeChain 0) closeMetas closeSigners ByteArray.empty testPid
-        (prefixIndex 3 (by decide))) 99).Enabled (fun _ _ => False)
-      ⟨testPid, closeMetas, closeSigners⟩ (closeChain 0).acctOrEmpty := by
-    simp only [VerifiedCloseHandler.model, Query.Close.model, close_eval_0]
-    simp only [Query.Close.contract, Contract.Enabled,
-      closeChain, closeMetas, mkChain, testVaultAcct, testPoolAcct]
-    exact ⟨by decide, by decide, by decide, rfl, by decide, by decide⟩
-  have same := closeHandler.toClose.after_sameLive (c := closeChain 0) (ms := closeMetas) (sg := closeSigners)
-    (ix := ByteArray.empty) (pid := testPid) (prefixIndex 3 (by decide)) 99 close_eval_0
-  cases hRun : closeEntry ACC_MEM_LO
-      (serializeTx (closeChain 0) closeMetas closeSigners ByteArray.empty testPid) with
-  | err e post =>
-    rw [hRun] at hVal
-    cases hVal with
-    | err hNotEn => exact absurd hEn hNotEn
-  | ok u post =>
-    cases u
-    rw [hRun] at hVal
-    cases hVal with
-    | ok _ hEnc =>
-      refine ⟨post, rfl, ?_, ?_⟩
-      · have hCom := congrFun (Contract.commit_eq_to same hEnc) testPoolKey
-        dsimp only [Chain.acctOrEmpty]
-        rw [hCom]
-        simp only [Contract.commit, Query.Close.model, close_eval_0, Query.Close.contract]
-        rfl
-      · have hCom := congrFun (Contract.commit_eq_to same hEnc) testVaultKey
-        dsimp only [Chain.acctOrEmpty]
-        rw [hCom]
-        simp only [Contract.commit, Query.Close.model, close_eval_0, Query.Close.contract]
-        rfl
-
-/-- Real rejection witness: `closeEntry` rejects a non-zero vault (`bal = 5`) on `serializeTx`. -/
-theorem closeEntry_rejects_nonzero :
-    ∃ e post,
-      closeEntry ACC_MEM_LO
-        (serializeTx (closeChain 5) closeMetas closeSigners ByteArray.empty testPid) = .err e post := by
-  let S := StrictInput.Prefix.ofLocal 3 (closeSetup 5)
-  obtain ⟨w, _, hTime, _, _, _⟩ := clock_on_sPre (b := S.slots)
-  have hSp : ({ S.slots.sPre with stackSp := STACK_MEM_HI } : SvmState) = S.slots.sPre := rfl
-  have hSer : ({ S.slots.sPre with stackSp := STACK_MEM_HI } : SvmState) =
-      serializeTx (closeChain 5) closeMetas closeSigners ByteArray.empty testPid := rfl
-  have hVal := (closeHandler.verify_prefix closeHandler_safe closeHandler_bounded S
-    Err.invalidAccountData STACK_MEM_HI 99 (by decide) (hSp.symm ▸ hTime)).valid
-  rw [← closeEntry_eq, hSer] at hVal
-  cases hRun : closeEntry ACC_MEM_LO
-      (serializeTx (closeChain 5) closeMetas closeSigners ByteArray.empty testPid) with
-  | ok u post =>
-    cases u
-    rw [hRun] at hVal
-    cases hVal with
-    | ok hEn _ =>
-      exfalso
-      simp only [VerifiedCloseHandler.model, Query.Close.model, close_eval_5,
-        Query.Close.contract, Contract.Enabled] at hEn
-      exact Bool.noConfusion hEn
-  | err e post => exact ⟨e, post, rfl⟩
-
-/-! ### 6. Live Strict Compiler Certification Gate + Hygiene & Axiom Audit -/
-
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``depositEntry, ``cpiDepositEntry, ``closeEntry] do
+  for nm in [``depositEntry, ``cpiDepositEntry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
     | .ok res =>
       if !res.lowerValid then

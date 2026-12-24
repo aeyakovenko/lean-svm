@@ -1,4 +1,4 @@
-import LeanSVM.Verify.HandlerClose
+import LeanSVM.Verify.HandlerContract
 import LeanSVM.Verify.CheckedDispatch
 
 /-! Transport a validated contract through either checked ABI.
@@ -9,27 +9,19 @@ open CertifiedAdmissibility CheckedDispatch CheckedProgramAuto CertifiedProgramA
 
 variable {a : Contract} {s : Scope} {c : Chain} {ix : ByteArray} {pda : Pubkey → Pubkey → Prop}
 
-/-- Accounts that do not grow need no more memory at commit than they had at the start. -/
-theorem commit_bounds_to {after : AccountDb} {t : SvmState} (bounds : AgaveTxBounds c s.metas s.signers ix)
-    (size : NoLonger after c.acctOrEmpty) (bytes : Encodes c s after t) :
-    CommitSlotsInAccMem c s.metas s.signers t := by
+/-- Fixed-size field and balance effects cannot increase the memory needed by commit. -/
+theorem commit_bounds {t : SvmState} (bounds : AgaveTxBounds c s.metas s.signers ix)
+    (bytes : Encodes c s (a.apply c.acctOrEmpty) t) : CommitSlotsInAccMem c s.metas s.signers t := by
   intro i m spec metaAt specAt wr nd
   obtain ⟨hi, rfl⟩ := List.getElem?_eq_some_iff.mp metaAt
   obtain ⟨_, rfl⟩ := List.getElem?_eq_some_iff.mp specAt
   have span := serializeTx_slot_info c _ _ ix s.program bounds hi nd
-  have len := congrArg (fun r : ChainAcct => r.data.size) (bytes i hi wr nd)
+  have size := congrArg (fun r : ChainAcct => r.data.size) (bytes i hi wr nd)
+  have len := size.trans (a.metadata _ _).2.2.2
   simp only [readChainAcctFromSlot, readByteArray_size] at len
   refine ⟨span.1, ?_⟩
   rw [len]
-  exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (size _) _) (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) span.2.1)
-
-/-- Fixed-size field and balance effects cannot increase the memory needed by commit. -/
-theorem noLonger_apply (a : Contract) (db : AccountDb) : NoLonger (a.apply db) db := fun k =>
-  Nat.le_of_eq (a.metadata db k).2.2.2
-
-theorem commit_bounds {t : SvmState} (bounds : AgaveTxBounds c s.metas s.signers ix)
-    (bytes : Encodes c s (a.apply c.acctOrEmpty) t) : CommitSlotsInAccMem c s.metas s.signers t :=
-  commit_bounds_to bounds (a.noLonger_apply _) bytes
+  exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) span.2.1
 
 /-- Commit the machine's account memory only on a zero return. A nonzero
     return discards every write, even if the handler changed memory before failing. -/
@@ -50,14 +42,12 @@ def CheckedResult {sz hex} (art : CheckedArtifact sz hex) (x : Input)
 
 /-- Both checked ABIs, both outcomes. Validation is at the actual serialized entry
     stack. Error normalization in the checked dispatcher includes a source error of zero. -/
-theorem ValidatesTo.checked_result {sz hex} (art : CheckedArtifact sz hex)
+theorem Validates.checked_result {sz hex} (art : CheckedArtifact sz hex)
     {prog : Ptr → SolanaM Unit} {lowerPriv : Input → Ptr → Prop} {x : Input} {entry : SvmState}
     (obs : CheckedCursorRuntimeObligations art prog lowerPriv x entry ∨
       DirectRuntimeObligations art prog lowerPriv x entry)
     (bounds : AgaveTxBounds c s.metas s.signers ix)
-    {after : AccountDb} (same : a.Enabled pda s c.acctOrEmpty → SameLive after (a.apply c.acctOrEmpty))
-    (size : NoLonger after c.acctOrEmpty)
-    (valid : a.ValidatesTo after pda s c (prog x.ptr entry)) : CheckedResult art x a pda s c := by
+    (valid : a.Validates pda s c (prog x.ptr entry)) : CheckedResult art x a pda s c := by
   generalize run : prog x.ptr entry = result at valid
   cases valid with
   | @ok t enabled bytes =>
@@ -67,7 +57,7 @@ theorem ValidatesTo.checked_result {sz hex} (art : CheckedArtifact sz hex)
     obtain ⟨_, l, z, h, n, d, b, halt, rc, _, mem, safe, det⟩ := proof
     refine ⟨l, z, h, n, d, b, halt, safe, det, iff_of_true (by simp [rc]) enabled, ?_⟩
     simp only [machineAccounts, rc, BEq.rfl, ite_true]
-    rw [mem.commitTx_eq (commit_bounds_to bounds size bytes), commit_eq_to (same enabled) bytes]
+    rw [mem.commitTx_eq (commit_bounds bounds bytes), commit_eq bytes]
   | @err e t disabled =>
     let code := if e == 0 then Err.customBase else e
     have proof : ∃ rel, CheckedOutcomeCore art rel x code t ∧ code ≠ 0 :=
@@ -76,15 +66,6 @@ theorem ValidatesTo.checked_result {sz hex} (art : CheckedArtifact sz hex)
     obtain ⟨_, ⟨l, z, h, n, d, b, halt, rc, _, _, safe, det⟩, nz⟩ := proof
     refine ⟨l, z, h, n, d, b, halt, safe, det, ?_⟩
     simp [Outcome, machineAccounts, rc, nz, disabled]
-
-/-- `ValidatesTo.checked_result` for accounts that are what the contract computes. -/
-theorem Validates.checked_result {sz hex} (art : CheckedArtifact sz hex)
-    {prog : Ptr → SolanaM Unit} {lowerPriv : Input → Ptr → Prop} {x : Input} {entry : SvmState}
-    (obs : CheckedCursorRuntimeObligations art prog lowerPriv x entry ∨
-      DirectRuntimeObligations art prog lowerPriv x entry)
-    (bounds : AgaveTxBounds c s.metas s.signers ix)
-    (valid : a.Validates pda s c (prog x.ptr entry)) : CheckedResult art x a pda s c :=
-  (validatesTo_apply.mpr valid).checked_result art obs bounds (fun _ _ => .inl rfl) (a.noLonger_apply _)
 
 /-- Validate at the actual admissible entry state, including its stack pointer. Both
     checked ABIs preserve all account memory, even when host observations differ. -/

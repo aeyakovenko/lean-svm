@@ -1,5 +1,4 @@
-import LeanSVM.Svm.CheckerCloseFixtures.Impl
-import LeanSVM.Verify.Transaction
+import LeanSVM.Svm.CheckerCloseFixtures.Program
 
 /-!
 # LeanSVM.Svm.CheckerCloseFixtures.Audit
@@ -11,10 +10,10 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerCloseFixtures.Audit
 
-open LeanSVM LeanSVM.Verify LeanSVM.Svm.CheckerCloseFixtures.Impl
+open LeanSVM LeanSVM.Verify LeanSVM.Svm.CheckerCloseFixtures.Program
 
 def deployment (programId : Pubkey) (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop) : Deployment :=
-  .anyone programId (closeRecord.entryNoClock Err.invalidAccountData) isOffCurve isProgPda
+  .anyone programId closeEntry isOffCurve isProgPda
 
 /-- No instruction, of this program or of another one, leaves a part of a record behind: afterwards it either has its
     owner, its data and at least its lamports, or its balance was 0 and nothing at all is left at its address. This

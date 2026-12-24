@@ -34,7 +34,7 @@ Thin declarative handler and query surface for `lean-svm` programs (`lean-svm#12
 ## Audit Boundary
 - **Audited surface (statements and declarations):** programs using the declarative DSL in
   `<Prog>.Impl.*` and `<Prog>.Audit.*` import `LeanSVM.Svm.Decl` to write `Query`,
-  `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, and `VerifiedCloseHandler`
+  `VerifiedHandler`, `VerifiedHandler2`, and `VerifiedCpiHandler2`
   declarations without pulling in tactical proof automation or compiler validators.
 - **Kernel-checked proof bodies:** soundness theorems inside `LeanSVM.Verify.Query`,
   `LeanSVM.Verify.VerifiedHandler`, and `LeanSVM.Verify.VerifiedCpiHandler` are checked by the
@@ -60,11 +60,10 @@ export LeanSVM.Verify (Query)
 
 export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandler2)
 
-/-! ### Verified CPI & Account-Close Handler Surface -/
+/-! ### Verified CPI Handler Surface -/
 
 export LeanSVM.Verify.VerifiedCpiHandler
-  (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact
-   SplAuthKind SplTransferCall splAfter)
+  (VerifiedCpiHandler2 guardContract ofExcept Exact SplAuthKind SplTransferCall splAfter)
 
 /-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
         `DslCpiEffect`, `DslGenericEntry`, `DslLedger`, `DslTrailAndMatcher`) -/
@@ -178,8 +177,8 @@ export LeanSVM.Verify.DslFeeds
    decodeSwitchboardOnDemand querySwitchboardOnDemand)
 
 export LeanSVM.Verify.DslCpiBind
-  (BoundMetaEntry invokeBoundSigned BoundCpiTrace BoundCpiSpec SeedPartsValid
-   invokeBoundSigned_spec invokeBoundSigned_rejects_wrong_target)
+  (BoundMetaEntry invokeBoundSigned BoundCpiTrace SeedPartsValid invokeBoundSigned_spec
+   invokeBoundSigned_rejects_wrong_target)
 
 export LeanSVM.Verify.DslIxSysvar
   (sysvarInstructionsId byteArrayReadU16 requireIxSysvar queryU16

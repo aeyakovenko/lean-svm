@@ -92,27 +92,6 @@ theorem VerifiedCpiHandler2.cpi_checked_result {sz hex}
       pda ⟨pid, ms, sg⟩ c :=
   (ptr.symm ▸ hVal).checked_result art obs S.bounds
 
-theorem VerifiedCloseHandler.checked_result {sz hex}
-    (h : VerifiedCloseHandler (Fin n) len α β)
-    (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn (h.model (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot)
-      (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result
-    art obs S.bounds (fun enabled => h.toClose.after_sameLive (prefixIndex n hLen) slot
-      ((h.toClose.enabled safe (prefixIndex n hLen) slot).mp enabled))
-    (Contract.NoLonger.released (Contract.noLonger_apply _ _))
-
 end LeanSVM.Verify.VerifiedCpiHandler
 
 namespace LeanSVM.Verify.DslMultiWrite
@@ -145,13 +124,3 @@ theorem VerifiedHandlerN.checked_result {n : Nat} {sz hex}
 
 end LeanSVM.Verify.DslMultiWrite
 
-namespace LeanSVM.Verify.DslBranch
-open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
-open LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
-open LeanSVM.Verify.CheckedDispatch
-
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-  {k : Nat} {len : UInt64} {α β₁ β₂ : Type}
-
-end LeanSVM.Verify.DslBranch

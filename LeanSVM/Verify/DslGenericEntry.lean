@@ -143,9 +143,9 @@ open Lean Meta Elab Term
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2,
     ``VerifiedHandlerN,
-    ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
+    ``VerifiedCpiHandler2,
     ``Query.Update, ``Query.Update2, ``UpdateN,
-    ``Query.CpiUpdate2, ``Query.Close,
+    ``Query.CpiUpdate2,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
@@ -166,14 +166,11 @@ private def entryExtraDecls : Array Name := #[
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
-  ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
-  ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
-  -- Multi-target, call and close update engines
+  -- Multi-target and call update engines
   ``Query.Update2.run, ``UpdateN.run,
-  ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.release, ``storePubkeyAt,
-  ``Query.Close.runNoClock,
+  ``Query.CpiUpdate2.run, ``storePubkeyAt,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
   ``DslBranch.vec2,
   ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,
@@ -183,7 +180,7 @@ private def entryExtraDecls : Array Name := #[
   ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   -- PDA checks
-  ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
+  ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt,
   ``runCpiWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
   ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,

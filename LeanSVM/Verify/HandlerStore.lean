@@ -264,16 +264,6 @@ theorem encode_words {st : SvmState} {fields : Words}
   rw [readByteArray_size] at hj
   rw [byteArrayRead_readByteArray _ _ _ _ hj, byteArrayRead_readByteArray _ _ _ _ hj, done]
 
-theorem lamports_bound {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
-    {r : Fin s.metas.length} (hr : b.nonDup r = true) :
-    (b.slotPtr r + ABI.accLamportsOffset).toNat = (b.slotPtr r).toNat + 72 ∧
-    (b.slotPtr r + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 := by
-  have info := (b.slot_info hr).2.1
-  have h72 : (b.slotPtr r + ABI.accLamportsOffset).toNat = (b.slotPtr r).toNat + 72 :=
-    u64_add_toNat_noWrap (by change _ + 72 < _
-                             omega)
-  exact ⟨h72, by omega⟩
-
 theorem words_lamports (k : Pubkey) (fs : Words) (db : AccountDb) (x : Pubkey) :
     ((words k fs).apply db x).lamports = (db x).lamports := by
   induction fs generalizing db with

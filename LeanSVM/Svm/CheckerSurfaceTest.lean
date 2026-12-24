@@ -42,8 +42,7 @@ def internal : List String :=
 
 /-- Not decided yet, with what has to happen first. The audit refuses these too, until they are on the surface. -/
 def undecided : List (String × String) :=
-  [ ("DslCloseStep", "split off `closeAccountIf`, its only step, if a program still needs it. Else internal"),
-    ("DslWritesExt", "shorter `Writes`, used by Percolator's Insurance: needs an audit fixture, then surface"),
+  [ ("DslWritesExt", "shorter `Writes`, used by Percolator's Insurance: needs an audit fixture, then surface"),
     -- From before `Handler`: delete once no program uses them (lean-svm#210).
     ("DslPdaQuery", "replaced by `PdaCheck`"),
     ("DslPdaQueryCore", "goes with `DslPdaQuery`"),
@@ -51,7 +50,7 @@ def undecided : List (String × String) :=
     ("DslCreateRecordCore", "replaced by `Handler.createEntry`") ]
 
 /-- `undecided` may only get shorter. Lower this number with it. -/
-def undecidedMax : Nat := 6
+def undecidedMax : Nat := 5
 
 /-- What is wrong with the lists, for these files. -/
 def problems (files surface internal undecided : List String) (max : Nat) : List String :=

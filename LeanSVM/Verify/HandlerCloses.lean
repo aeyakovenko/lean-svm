@@ -2,7 +2,6 @@ import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.TransactionHandler
-import LeanSVM.Verify.HandlerClose
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.Hygiene
@@ -94,12 +93,29 @@ theorem run_closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι 
   rw [step]
   exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, done, after, emitted⟩
 
+/-- Memory after a close: all lamports of `target` moved to `dest`, whose balance is now `total`, and `target` has
+    length 0 and the System program as its owner. -/
+def closedState (target dest : AccountView) (total : UInt64) (w : SvmState) : SvmState :=
+  writePubkey (((w.writeU64 (dest + ABI.accLamportsOffset) total).writeU64 (target + ABI.accLamportsOffset) 0).writeU64
+    (target + ABI.accDataLenOffset) 0) (target + ABI.accOwnerOffset) Pubkey.zero
+
+/-- The stores of `closeTo` always succeed. -/
+private theorem stores_run (target dest : AccountView) (total : UInt64) (w : SvmState) :
+    (do
+      AccountView.setLamports dest total
+      AccountView.setLamports target 0
+      storeU64 target ABI.accDataLenOffset 0
+      storePubkeyAt target ABI.accOwnerOffset Pubkey.zero : SolanaM Unit) w =
+      .ok () (closedState target dest total w) := by
+  unfold storePubkeyAt closedState writePubkey
+  simp only [AccountView.setLamports, storeU64, rawStoreU64, Bind.bind, SolanaM.bind, u64_add_assoc]
+
 /-- What a successful `closeTo` did. -/
 theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo target dest s = .ok () t) :
     ∃ total : UInt64,
       total.toNat = (s.readU64 (dest + ABI.accLamportsOffset)).toNat +
         (s.readU64 (target + ABI.accLamportsOffset)).toNat ∧
-      t = Contract.closedState target dest total s := by
+      t = closedState target dest total s := by
   unfold closeTo AccountView.lamports at run
   obtain ⟨lam, s1, first, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
   obtain ⟨rfl, rfl⟩ := (rawLoadU64_ok_iff ..).mp first
@@ -107,7 +123,7 @@ theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo t
   obtain ⟨rfl, rfl⟩ := (rawLoadU64_ok_iff ..).mp second
   obtain ⟨total, s3, added, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
   obtain ⟨_, rfl, exact_, rfl⟩ := (checkedAdd64_ok_iff ..).mp added
-  rw [Query.Close.release_run] at run
+  rw [stores_run] at run
   cases run
   exact ⟨_, exact_, rfl⟩
 
@@ -121,8 +137,8 @@ theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.
     (sum : total.toNat = (done.readU64 (b.slotPtr j + ABI.accLamportsOffset)).toNat +
       (done.readU64 (b.slotPtr i + ABI.accLamportsOffset)).toNat) :
     ClosedInto c (commitIx c ms sg done)
-      (commitIx c ms sg (Contract.closedState (b.slotPtr i) (b.slotPtr j) total done)) (b.key i) (b.key j) := by
-  let post := Contract.closedState (b.slotPtr i) (b.slotPtr j) total done
+      (commitIx c ms sg (closedState (b.slotPtr i) (b.slotPtr j) total done)) (b.key i) (b.key j) := by
+  let post := closedState (b.slotPtr i) (b.slotPtr j) total done
   have neFin : i ≠ j := fun h => ne (congrArg b.key h)
   have at' (q : Fin ms.length) (hq : b.nonDup q = true) (off : UInt64) (fit : off.toNat ≤ 88) :
       (b.slotPtr q + off).toNat = (b.slotPtr q).toNat + off.toNat := by
@@ -364,13 +380,13 @@ private theorem closeTo_run (target dest : AccountView) (s : SvmState)
     (room : (s.readU64 (dest + ABI.accLamportsOffset)).toNat +
       (s.readU64 (target + ABI.accLamportsOffset)).toNat < 2 ^ 64) :
     ∃ t, closeTo target dest s = .ok () t ∧ t.cpiCalls = s.cpiCalls := by
-  refine ⟨Contract.closedState target dest
+  refine ⟨closedState target dest
     (s.readU64 (dest + ABI.accLamportsOffset) + s.readU64 (target + ABI.accLamportsOffset)) s, ?_, rfl⟩
   unfold closeTo AccountView.lamports
   refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, (rawLoadU64_ok_iff ..).mpr ⟨rfl, rfl⟩, ?_⟩
   refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, (rawLoadU64_ok_iff ..).mpr ⟨rfl, rfl⟩, ?_⟩
   refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, checkedAdd64_succeeds _ _ s room, ?_⟩
-  exact Query.Close.release_run ..
+  exact stores_run ..
 
 /-- A run of `h` whose end lets the close succeed is a run of the closing handler. -/
 theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
@@ -433,7 +449,7 @@ private theorem ran_closes_at {k n : Nat} {len : UInt64} {α β : Type}
   have first : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () { done with logs := logs } := by
     rw [routed, now]
     exact ranH
-  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = Contract.closedState _ _ total done := closeTo_ok close
+  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = closedState _ _ total done := closeTo_ok close
   obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds (step _ first) fits
   let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
   let idx := prefixIndex n count
@@ -450,7 +466,7 @@ private theorem ran_closes_at {k n : Nat} {len : UInt64} {α β : Type}
     unfold commitIx
     simp only [commitIxAcctsGo_logs]
   rw [logged done logs]
-  exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done)
+  exact (logged (closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done)
     l).symm ▸ shut
 
 /-- **A successful instruction of `h.closes target dest` is one of `h`, followed by the close.** `c₁` is what `h`
@@ -590,6 +606,45 @@ theorem ClosedInto.closed {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} 
   rw [gone]
   exact ⟨rfl, rfl, rfl⟩
 
+/-- A handler that writes no words and makes no call leaves every account as it was. -/
+theorem ran_idle {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    (quiet : ∀ v new p, (h c.slot).after v c.slot new p = Pure.pure ())
+    (silent : ∀ i v new, ((h c.slot).fields i v c.slot new).words = []) {dupErr : UInt64} {calls : List CpiCall}
+    (bounds : AgaveTxBounds c ms sg ix) (ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c' calls)
+    (funded : ∀ (count : n ≤ ms.length) i, (c.acctOrEmpty
+      ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key ((h c.slot).targets i))).lamports ≠ 0)
+    (fits : n < 2 ^ 64 := by decide) (q : Pubkey) : c'.acctOrEmpty q = c.acctOrEmpty q := by
+  obtain ⟨count, v, new, _, start, done, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wrote, stepped, agree, _, _⟩ :=
+    Handler.ran h safe bound bounds ran fits
+  rw [quiet] at stepped
+  have unmoved : done = start := by
+    cases stepped
+    rfl
+  rw [unmoved] at agree
+  have here : c'.acctOrEmpty q = (commitIx c ms sg start).acctOrEmpty q := by
+    unfold Chain.acctOrEmpty
+    rw [agree]
+  rw [here]
+  by_cases listed : q ∈ (List.ofFn fun i => ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key
+      ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)).map Prod.fst
+  · obtain ⟨p, member, rfl⟩ := List.mem_map.mp listed
+    obtain ⟨i, is⟩ := List.mem_ofFn.mp member
+    have none_ : p.2 = [] := is ▸ silent i v new
+    have held : (c.acctOrEmpty p.1).lamports ≠ 0 := is ▸ funded count i
+    cases found : c.accts p.1 with
+    | none =>
+      unfold Chain.acctOrEmpty at held
+      rw [found] at held
+      exact absurd rfl held
+    | some a =>
+      have written := wrote.written p member a found
+      rw [none_] at written
+      unfold Chain.acctOrEmpty
+      rw [written, found]
+      rfl
+  · exact wrote.others q listed
+
 /-- **What a successful close says, for a handler that only closes**: no words written, no call. The record is
     `Closed`; `dest` holds what it held, plus exactly the lamports of the record, also at the end of the transaction;
     no other address changed; and the two balances fit in 64 bits, which a promise about success has to ask. `ran` is
@@ -617,42 +672,13 @@ theorem closes_effect {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   intro t e
   obtain ⟨c₁, count, before, shut⟩ :=
     ran_closes h target dest safe bound writableTarget writableDest separate d.fits ran fits
-  obtain ⟨_, v, new, _, start, done, saw, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wrote, stepped, agree, _, _⟩ :=
-    Handler.ran h safe bound d.fits before fits
+  obtain ⟨_, _, _, _, _, _, saw, _⟩ := Handler.ran h safe bound d.fits before fits
   have keys : ∀ i, (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key i = d.key i :=
     fun i => (d.key_eq saw i).symm
-  rw [quiet] at stepped
-  have unmoved : done = start := by
-    cases stepped
-    rfl
-  rw [unmoved] at agree
-  have unchanged : ∀ q, c₁.acctOrEmpty q = d.c.acctOrEmpty q := by
-    intro q
-    have empty : ∀ p ∈ List.ofFn fun i => ((trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key
-        ((h d.c.slot).targets i), ((h d.c.slot).fields i v d.c.slot new).words),
-        p.2 = [] ∧ (d.c.acctOrEmpty p.1).lamports ≠ 0 := fun p member => by
-      obtain ⟨i, rfl⟩ := List.mem_ofFn.mp member
-      exact ⟨silent i v new, by rw [keys]; exact funded i⟩
-    have here : c₁.acctOrEmpty q = (commitIx d.c d.metas d.sg start).acctOrEmpty q := by
-      unfold Chain.acctOrEmpty
-      rw [agree]
-    rw [here]
-    by_cases listed : q ∈ (List.ofFn fun i => ((trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key
-        ((h d.c.slot).targets i), ((h d.c.slot).fields i v d.c.slot new).words)).map Prod.fst
-    · obtain ⟨p, member, rfl⟩ := List.mem_map.mp listed
-      obtain ⟨none_, held⟩ := empty p member
-      cases found : d.c.accts p.1 with
-      | none =>
-        unfold Chain.acctOrEmpty at held
-        rw [found] at held
-        exact absurd rfl held
-      | some a =>
-        have written := wrote.written p member a found
-        rw [none_] at written
-        unfold Chain.acctOrEmpty
-        rw [written, found]
-        rfl
-    · exact wrote.others q listed
+  have unchanged : ∀ q, c₁.acctOrEmpty q = d.c.acctOrEmpty q :=
+    ran_idle h safe bound quiet silent d.fits before (fun _ i => by
+      rw [keys]
+      exact funded i) fits
   have limit : ∀ q, InLimit d.c c₁ q := fun q => by
     unfold InLimit
     rw [unchanged]

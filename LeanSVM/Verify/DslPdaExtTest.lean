@@ -13,8 +13,7 @@ Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF cer
 2. Real off-curve PDA with `.u64Const` seed and `.const` bump (`[tag, mkt, u64Const, const_bump]`).
 3. Real off-curve PDA with TWO 8B `u64` seeds (`u64Ix` + `u64Field`) and dynamic `.field` bump
    (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`), matching Insurance pool derivation.
-4. End-to-end `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`) on `serializeTx`.
-7. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
+4. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
 -/
 set_option autoImplicit false
 
@@ -24,7 +23,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslPdaQuery LeanSVM.Verify.DslPdaExt
-open LeanSVM.Verify.DslCloseSilent LeanSVM.Verify.DslLifecycle LeanSVM.Verify.DslCpiEffect
+open LeanSVM.Verify.DslLifecycle LeanSVM.Verify.DslCpiEffect
 
 /-! ### 1. Concrete Real Off-Curve PDAs with 8-Byte `u64` Seeds -/
 
@@ -347,45 +346,7 @@ theorem serializeTx_insPda_accepts :
   obtain ⟨_, hFrame, hMeta, _⟩ := insPdaCheck.ok_frame hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs hOk
   exact ⟨s', hOk, hFrame, hMeta⟩
 
-/-! ### 2. Silent Close Handler (`VerifiedCloseHandlerSilent`) Behind `epochPdaCheck` -/
-
-def demoCloseSilent : VerifiedCloseHandlerSilent (Fin 3) 17 Unit Unit where
-  target   := 1
-  dest     := 2
-  specs    := [(1, { writable := true, owner := .program, minSize := 16 }),
-               (2, { writable := true, owner := .any, minSize := 0 })]
-  distinct := [(1, 2)]
-  read     := Query.pure ()
-  compute  := fun _ _ => Query.Scalar.pure ()
-
-private theorem demoCloseSilent_bounded : demoCloseSilent.Bounded :=
-  demoCloseSilent.bounded (by simp [demoCloseSilent, AccountSpec.WellFormed]) (fun _ _ _ _ => trivial)
-
-private theorem demoCloseSilent_safe : demoCloseSilent.Safe :=
-  demoCloseSilent.safe (specT := { writable := true, owner := .program, minSize := 16 })
-    (specD := { writable := true, owner := .any, minSize := 0 })
-    (Or.inl (by simp [demoCloseSilent])) (by simp [demoCloseSilent]) rfl rfl
-    (by simp [demoCloseSilent]) rfl
-
-/-- End-to-end `verify_close_silent_withPda` on `serializeTx`: validates
-    `guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)`. -/
-theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
-    (hNe : mktKey ≠ pdaKey ∧ mktKey ≠ destKey ∧ pdaKey ≠ destKey) :
-    let b := mkDemoBundle pdaKey hNe 16 1000 (by decide)
-    let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx progId demoIdx
-    (guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)).ValidatesTo
-      (demoCloseSilent.after x 0 (mkDemoChain pdaKey).acctOrEmpty)
-      (fun _ _ => False) ⟨progId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
-      (runCloseSilentWithPda epochPdaCheck (fun _ => demoCloseSilent) noClock
-        (Query.slotCursor b demoIdx) { b.sPre with stackSp := STACK_MEM_HI }) :=
-  verify_close_silent_withPda epochPdaCheck (fun _ => demoCloseSilent)
-    (fun _ => demoCloseSilent_safe) (fun _ => demoCloseSilent_bounded)
-    (mkDemoBundle pdaKey hNe 16 1000 (by decide)) demoIdx
-    (demoNonDup pdaKey hNe 16 1000 (by decide))
-    (epochPdaCheck_bnd pdaKey 16 1000) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
-
-/-! ### 3. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
+/-! ### 2. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
 
 /-- Entry point for the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`) alone. -/
 def pdaExtEntry (input : Ptr) : SolanaM Unit :=

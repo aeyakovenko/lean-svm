@@ -120,10 +120,9 @@ inductive TransactionStep (d : Deployment) : Chain → List TxEntry → Chain �
       TransactionStep d c [] c'
 
 /-- Any sequence of transactions from `c` to `c'`. `history` lists the entries of each one. Of the DSL handlers
-    only `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN` and
-    `VerifiedCloseHandler` are connected so far, and `VerifiedCpiHandler2` as far as what it read and that its
-    continuation ran (`LeanSVM.Verify.TransactionDsl`, `lean-svm#196`). The theorems of
-    the others speak of one instruction's older pre-state. -/
+    only `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN` and `Handler` are connected so far, and
+    `VerifiedCpiHandler2` as far as what it read and that its continuation ran (`LeanSVM.Verify.TransactionDsl`,
+    `lean-svm#196`). The theorems of the others speak of one instruction's older pre-state. -/
 abbrev Transactions (d : Deployment) (c c' : Chain) (history : List (List TxEntry)) : Prop :=
   ReachChain (TransactionStep d) c c' history
 

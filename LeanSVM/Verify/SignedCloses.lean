@@ -128,7 +128,7 @@ private theorem ran_at {k n : Nat} {len : UInt64} {α β : Type} {authority : Pd
       .ok () { done with logs := logs } := by
     rw [without]
     exact (goes _).trans ranH
-  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = Contract.closedState _ _ total done := closeTo_ok close
+  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = closedState _ _ total done := closeTo_ok close
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, saw, sat, _⟩ := signed_from h (dupErr := dupErr) (owned := owned)
     (unsigned := unsigned) safe bound bounds same stack now none first fits
   let b := distinct.slots
@@ -149,7 +149,7 @@ private theorem ran_at {k n : Nat} {len : UInt64} {α β : Type} {authority : Pd
   refine ⟨_, count, first, sameCalls.symm, ?_⟩
   have shut := closed_commit b (full _) (full dest) neKey (writable _ writableTarget) (writable _ writableDest) sum
   rw [logged done logs]
-  exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done)
+  exact (logged (closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done)
     l).symm ▸ shut
 
 /-- **A successful instruction of `signedClosesEntry` is one of `signedEntry`, followed by the close.** `c₁` is what

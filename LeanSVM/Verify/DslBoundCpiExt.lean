@@ -4,7 +4,7 @@ import LeanSVM.Verify.DslBoundCpiInvoke
 /-!
 # LeanSVM.Verify.DslBoundCpiExt
 
-Deliverable for `lean-svm#138` (`#128` Item `#26` gap) — Extended `BoundCpiSpec` with:
+Deliverable for `lean-svm#138` (`#128` Item `#26` gap) — a declared bound call with:
 - Runtime stored-key or constant target (`TargetKey ι`),
 - Unsigned (`signer := none`) and PDA-signed (`signer := some pda`) variants,
 - Straight-line declarative instruction data (`IxBytes`),

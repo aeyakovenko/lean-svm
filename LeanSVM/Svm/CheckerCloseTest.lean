@@ -11,5 +11,5 @@ instruction leaves a part of a record behind.
 
 set_option autoImplicit false
 
-#audit_check LeanSVM.Svm.CheckerCloseFixtures
+#audit_check LeanSVM.Svm.CheckerCloseFixtures [LeanSVM.Svm.CheckerCloseFixtures.Program]
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.CheckerCloseFixtures."

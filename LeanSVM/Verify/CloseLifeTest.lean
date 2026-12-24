@@ -1,7 +1,6 @@
 import LeanSVM.Verify.DslCreateRecordCore
-import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Verify.TransactionDsl
+import LeanSVM.Verify.HandlerCloses
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
 
@@ -19,28 +18,37 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.CloseLifeTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.DslCreateRecord LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.VerifiedCpiHandler
+open LeanSVM.Verify.DslCreateRecord LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.CallRecord
+open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.DslMultiWrite
 
 def TAG : UInt64 := 77
 
-def closeRecord : VerifiedCloseHandler (Fin 5) 2 Unit Unit where
-  target   := 2
-  dest     := 1
-  specs    := [(2, { writable := true, owner := .program, minSize := 64, magic := some (0, TAG) }),
-               (1, { writable := true, signer := true })]
-  distinct := [(2, 1)]
-  read     := Pure.pure ()
-  compute  := fun _ _ => Pure.pure ()
-  event    := fun _ _ _ lam => ⟨99, lam, 0, 0, 0⟩
+/-- The payer who signs closes the record. -/
+@[inline] def finish (_ : UInt64) : Handler 1 (Fin 5) 2 Unit Unit where
+  targets := fun _ => 2
+  specs := [(2, { writable := true, owner := .program, minSize := 64, magic := some (0, TAG) }),
+    (1, { writable := true, signer := true })]
+  errAlias := Err.invalidAccountData
+  read := Pure.pure ()
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.nil
+  event := fun _ slot _ => ⟨99, slot, 0, 0, 0⟩
 
-theorem closeRecord_safe : closeRecord.toClose.Safe := by dsl_safe closeRecord
-theorem closeRecord_bounded : closeRecord.toClose.Bounded := by dsl_bounded closeRecord
-
+/-- `finish`, after which the record is closed and its lamports go to the payer. -/
 @[noinline] def close (input : Ptr) : SolanaM Unit :=
-  dsl_entry closeRecord noClock Err.invalidAccountData input
+  dsl_entry (fun now => (finish now).closes 0 1) getClockSlot Err.invalidAccountData input
 
-theorem close_eq : close = closeRecord.entryNoClock Err.invalidAccountData :=
-  funext fun _ => DslEvent.verifiedBody_eq _ _
+theorem finish_safe (now : UInt64) : (finish now).toUpdateN.Safe :=
+  (finish now).toVerifiedHandlerN.safe
+    (tSpecs := fun _ => { writable := true, owner := .program, minSize := 64, magic := some (0, TAG) })
+    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
+    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => fun _ listed => nomatch listed)
+
+theorem finish_bounded (now : UInt64) : (finish now).toUpdateN.Bounded := by
+  refine (finish now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun _ _ _ _ => trivial)
+  simp only [finish, List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl
+  all_goals decide
 
 /-- Create the record. Only its first word is written, so a leftover in the last one would be seen. -/
 @[noinline] def create (sys payer record pid a b : Ptr) (bump : UInt8) : SolanaM Unit := do
@@ -71,18 +79,18 @@ theorem close_eq : close = closeRecord.entryNoClock Err.invalidAccountData :=
 
 def entry (input : Ptr) : SolanaM Unit := unroll_entry [body] (body input)
 
-/-- What a successful close leaves, before the transaction ends, whatever the other accounts are. -/
-theorem close_leaves_nothing {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (bounds : AgaveTxBounds c ms sg ix) {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
-    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
-    (ok : close ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
-      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post) :
-    ∃ count : 5 ≤ ms.length,
-      ClosedAfter c (commitIx c ms sg post) pid (ms[(prefixIndex 5 count 2).val].key)
-        (ms[(prefixIndex 5 count 1).val].key) := by
-  obtain ⟨count, _, closed⟩ :=
-    closeRecord.closed_of_entryNoClock closeRecord_safe closeRecord_bounded _ bounds (close_eq ▸ ok)
-  exact ⟨count, closed⟩
+/-- What a successful close leaves, before the transaction ends, whatever the other accounts are: the record is closed,
+    and its lamports are the payer's. `c₁` is what `finish` alone leaves. -/
+theorem close_leaves_nothing {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix) (ran : RanCalling close c ms sg ix pid c' calls) :
+    ∃ (c₁ : Chain) (count : 5 ≤ ms.length),
+      let x := trailingInputs c ms sg ix pid (prefixIndex 5 count) 5
+      RanCalling (Handler.entry finish getClockSlot Err.invalidAccountData) c ms sg ix pid c₁ calls ∧
+        Handler.ClosedInto c c₁ c' (x.key 2) (x.key 1) :=
+  Handler.ran_closes finish 0 1 (finish_safe _) (finish_bounded _) ⟨_, List.Mem.head _, rfl, rfl⟩
+    ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩
+    (by change (2 : Fin 5) ≠ 1
+        decide) bounds ran
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry with

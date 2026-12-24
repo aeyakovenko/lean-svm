@@ -9,8 +9,7 @@ Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.Dsl
   1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
   2. `VerifiedHandler2` (2-target, real `getClockSlot`),
   3. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
-  4. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`) +
-     `VerifiedCloseHandler` (account close + lamport drain, real `getClockSlot`),
+  4. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`),
   5. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
      `parsePrefixFlat_eq_parsePrefixStrict`.
 - Asserts for EVERY compiled entrypoint:
@@ -203,7 +202,7 @@ theorem settle4Entry_eq :
     settle4Entry = settle4.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-! ### 4. `VerifiedCpiHandler2` (SPL `TransferChecked`) & `VerifiedCloseHandler` -/
+/-! ### 4. `VerifiedCpiHandler2` (SPL `TransferChecked`) -/
 
 def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
   writable := true
@@ -241,22 +240,6 @@ def cpiDeposit2Entry (input : Ptr) : SolanaM Unit :=
 
 theorem cpiDeposit2Entry_eq :
     cpiDeposit2Entry = cpiDeposit2.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-def closeVault : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
-  target := 0
-  dest := 1
-  specs := [(0, mkVaultSpec 3), (1, mkWrSpec 3), (2, mkAuthSpec 3)]
-  distinct := [(0, 1)]
-  read := Query.word 0 8
-  compute := fun bal _slot => requireEq bal 0 ERR_LOW_BAL
-  event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
-
-def closeVaultEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry closeVault getClockSlot Err.invalidAccountData input
-
-theorem closeVaultEntry_eq :
-    closeVaultEntry = closeVault.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
 /-! ### 5. Direct Generic `verify_prefix` & `backward_ok_prefix` on Compiled Entrypoints -/
@@ -408,7 +391,6 @@ theorem cpiWithdrawNestedEntry_eq :
     ``settle3Entry,
     ``settle4Entry,
     ``cpiDeposit2Entry,
-    ``closeVaultEntry,
     ``cpiWithdrawNestedEntry
   ]
   for nm in targets do

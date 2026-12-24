@@ -57,7 +57,6 @@ import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.WireAuto
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
-import LeanSVM.Verify.HandlerClose
 import LeanSVM.Verify.HandlerCloses
 import LeanSVM.Verify.HandlerMeets
 import LeanSVM.Verify.HandlerMeetsSignedCloses
@@ -76,7 +75,6 @@ import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryMultiUpdate
 import LeanSVM.Verify.QueryCpiUpdate
 import LeanSVM.Verify.QueryCpiUpdateWitness
-import LeanSVM.Verify.QueryClose
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.QueryTrailing
 import LeanSVM.Verify.QueryTrailingDecode
@@ -241,7 +239,6 @@ import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSplSelfAuthCall
-import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460
@@ -254,7 +251,6 @@ import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslPostStage
-import LeanSVM.Verify.DslCloseStep
 import LeanSVM.Verify.DslStageRunKit
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslPdaQueryCore

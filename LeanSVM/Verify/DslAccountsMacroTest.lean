@@ -1,6 +1,7 @@
 import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslSplForward
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
@@ -106,46 +107,38 @@ def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
 def mkAuthSpec (n : Nat) : AccountSpec (Fin n) where
   signer := true
 
-def closeEscrowNamed : VerifiedCloseHandler (Fin CloseEscrow.count) 0 UInt64 Unit where
-  target := CloseEscrow.escrow
-  dest := CloseEscrow.dest
+@[inline] def emptyEscrowNamed (_ : UInt64) : Handler 1 (Fin CloseEscrow.count) 1 Unit Unit where
+  targets := fun _ => CloseEscrow.escrow
   specs := [
     (CloseEscrow.escrow, mkEscrowSpec CloseEscrow.count),
     (CloseEscrow.owner, mkAuthSpec CloseEscrow.count),
     (CloseEscrow.dest, mkWrSpec CloseEscrow.count)]
-  distinct := [(CloseEscrow.escrow, CloseEscrow.dest)]
-  read := Query.word CloseEscrow.escrow 8
-  compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
+  errAlias := Err.invalidAccountData
+  read := do check ((← Query.word CloseEscrow.escrow 8) == 0) ERR_NONZERO
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.nil
+  event := fun _ slot _ => ⟨7, slot, 0, 0, 0⟩
 
-def closeEscrowNumeric : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
-  target := 0
-  dest := 2
+@[inline] def emptyEscrowNumeric (_ : UInt64) : Handler 1 (Fin 3) 1 Unit Unit where
+  targets := fun _ => 0
   specs := [
     (0, mkEscrowSpec 3),
     (1, mkAuthSpec 3),
     (2, mkWrSpec 3)]
-  distinct := [(0, 2)]
-  read := Query.word 0 8
-  compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
+  errAlias := Err.invalidAccountData
+  read := do check ((← Query.word 0 8) == 0) ERR_NONZERO
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.nil
+  event := fun _ slot _ => ⟨7, slot, 0, 0, 0⟩
 
 def closeEscrowNamedEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry closeEscrowNamed getClockSlot Err.invalidAccountData input
+  dsl_entry (fun now => (emptyEscrowNamed now).closes 0 CloseEscrow.dest) getClockSlot Err.invalidAccountData input
 
 def closeEscrowNumericEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry closeEscrowNumeric getClockSlot Err.invalidAccountData input
-
-theorem closeEscrowNamedEntry_eq :
-    closeEscrowNamedEntry = closeEscrowNamed.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-theorem closeEscrowNumericEntry_eq :
-    closeEscrowNumericEntry = closeEscrowNumeric.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
+  dsl_entry (fun now => (emptyEscrowNumeric now).closes 0 2) getClockSlot Err.invalidAccountData input
 
 /-- Named and numeric handlers are definitionally equal. -/
-theorem closeEscrow_defeq : closeEscrowNamed = closeEscrowNumeric := rfl
+theorem emptyEscrow_defeq : emptyEscrowNamed = emptyEscrowNumeric := rfl
 
 /-! ### 4. `dsl_entry` Handler with Named Constants Proves Usual `iff` Directly -/
 

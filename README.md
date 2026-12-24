@@ -114,18 +114,17 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
   ```lean
   accounts CloseEscrow := escrow, owner, dest
 
-  def closeEscrow : VerifiedCloseHandler (Fin CloseEscrow.count) 0 UInt64 Unit where
-    target   := CloseEscrow.escrow
-    dest     := CloseEscrow.dest
-    specs    := [(CloseEscrow.escrow, escrowSpec), (CloseEscrow.owner, authSpec),
-                 (CloseEscrow.dest, wrSpec)]
-    distinct := [(CloseEscrow.escrow, CloseEscrow.dest)]
-    read     := Query.word CloseEscrow.escrow 8
-    compute  := fun bal _slot => requireEq bal 0 ERR_NONZERO
-    event    := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
+  @[inline] def emptyEscrow (_ : UInt64) : Handler 1 (Fin CloseEscrow.count) 1 Unit Unit where
+    targets  := fun _ => CloseEscrow.escrow
+    specs    := [(CloseEscrow.escrow, escrowSpec), (CloseEscrow.owner, authSpec), (CloseEscrow.dest, wrSpec)]
+    errAlias := Err.invalidAccountData
+    read     := do check ((← Query.word CloseEscrow.escrow 8) == 0) ERR_NONZERO
+    compute  := fun _ _ => Pure.pure ()
+    fields   := fun _ _ _ _ => Writes.nil
+    event    := fun _ slot _ => ⟨7, slot, 0, 0, 0⟩
 
   def closeEscrowEntry (input : Ptr) : SolanaM Unit :=
-    dsl_entry closeEscrow getClockSlot Err.invalidAccountData input
+    dsl_entry (fun now => (emptyEscrow now).closes 0 CloseEscrow.dest) getClockSlot Err.invalidAccountData input
   ```
 
   A close leaves nothing at the address: no lamports, no data, and the System program owns it again. Lamports sent
@@ -202,7 +201,7 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 | Known Divergence | Model Behavior vs. Mainnet Agave / sBPF v3 | Direction & Mitigation |
 |---|---|---|
-| **Out-of-bounds raw account/slot reads (`percolator-lean#235`)** | `rawLoadU64` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean)) reads total memory (where unmapped / past-`data_len` account bytes are zero-padded via `slotByte`), whereas mainnet Agave (SIMD-0460) faults on out-of-bounds / unmapped memory accesses. | **"Model allows more"** on unguarded raw loads. Mitigated in verified handlers by proving read bounds via `Query.Close.Bounded` ([`QueryClose.lean`](LeanSVM/Verify/QueryClose.lean)), `Query.Update2.Bounded` ([`QueryMultiUpdate.lean`](LeanSVM/Verify/QueryMultiUpdate.lean)), and `Query.CpiUpdate2.Bounded` ([`QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean), covering `u.read` only — reads inside `after` lie outside `Bounded`; see negative contrast `unguarded_not_bounded` in [`QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)). |
+| **Out-of-bounds raw account/slot reads (`percolator-lean#235`)** | `rawLoadU64` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean)) reads total memory (where unmapped / past-`data_len` account bytes are zero-padded via `slotByte`), whereas mainnet Agave (SIMD-0460) faults on out-of-bounds / unmapped memory accesses. | **"Model allows more"** on unguarded raw loads. Mitigated in verified handlers by proving read bounds via `Query.Update2.Bounded` ([`QueryMultiUpdate.lean`](LeanSVM/Verify/QueryMultiUpdate.lean)), and `Query.CpiUpdate2.Bounded` ([`QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean), covering `u.read` only — reads inside `after` lie outside `Bounded`; see negative contrast `unguarded_not_bounded` in [`QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)). |
 | **Hand-written SPL Token / Token-2022 CPI models (`#109`)** | `defaultCpiHandler` ([`Runtime.lean`](LeanSVM/Runtime.lean)) and `token2022CpiHandler` ([`Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean)) are hand-written Lean specifications rather than proofs derived from the deployed mainnet SPL bytecode; Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers) and SPL multisig are not modeled. | Covered by differential LiteSVM tests (`Examples/Amm`, `Lending`, `DutchAuction`, `BondingCurve`); handlers pin canonical program IDs (`checkTokenProg` / `checkTokenOr2022Prog`) and validate account owner/size/mint/state explicitly. |
 
 ---
@@ -308,7 +307,7 @@ same answer twice), SPL Token multisig transfers, programs that read the Instruc
 writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
 bytes.
 
-Of the DSL handlers, only `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN` and `VerifiedCloseHandler` are connected to `Transactions` so far, and `VerifiedCpiHandler2`
+Of the DSL handlers, only `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN` and `Handler` are connected to `Transactions` so far, and `VerifiedCpiHandler2`
 as far as what it read, that its continuation ran and, for one call made with `toAfter`, which call that was, not
 what the call did (`holds_of_entry` and `call_of_entry` in `LeanSVM/Verify/TransactionDsl.lean`, `lean-svm#196`).
 The theorems that carry older histories into `Transactions`

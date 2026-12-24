@@ -21,7 +21,6 @@ import LeanSVM.Verify.DslPdaStoredBumpTest
 import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest
-import LeanSVM.Verify.DslCloseSilentTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.DslPassedTest

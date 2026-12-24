@@ -19,7 +19,7 @@ are kernel-checked by Lean 4 and are **not** part of the audited specification.
 |---|---:|---|---|
 | [`LeanSVM/Svm/Spec.lean`](../Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-database DSL: little-endian byte ops (`bt`, `rd`, `wr`, `sub64`, `u64At`, `keyAt`), `Acct`/`Db`/`Ix`, declarative handler IR (`V`/`C`/`E`/`H`/`run`), foreign-program ownership rule (`OwnRule`/`Prog`/`World`), world traces (`Step`/`Reach`), and `Witnessed` non-vacuity combinators | Yes (once) |
 | [`LeanSVM/Svm/Chain.lean`](../Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement: `ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata` (zero `CheckedArtifact`, zero `CertifyBase`, zero `CertifiedProgramAuto`) | Statement only (once) |
-| [`LeanSVM/Svm/Decl.lean`](../Decl.lean) | 224 / 155 | Thin re-export boundary for declarative `Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Dsl*` handler kits, `Witnessed`, and `WitnessKit` | Statements only (once) |
+| [`LeanSVM/Svm/Decl.lean`](../Decl.lean) | 224 / 155 | Thin re-export boundary for declarative `Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `Dsl*` handler kits, `Witnessed`, and `WitnessKit` | Statements only (once) |
 | [`LeanSVM/Svm/WitnessKit.lean`](../WitnessKit.lean) | 285 / 205 | Fast concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) used in non-vacuity witnesses | Definitions only (once) |
 | [`LeanSVM/Svm/Checker.lean`](../Checker.lean) | 1,385 / 1,215 | CI audit-surface checker (`#audit_check`, `#audit_report`) enforcing import rules, Rule 2 `Svm.Decl` check, reach walk, axiom check, 1-to-1 non-trivial witness bijection, and code-line surface reporting | Yes (once, or cross-check manually via `#print axioms`) |
 
@@ -91,7 +91,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 |---|---:|---|
 | [`LeanSVM/Verify/Query.lean`](../../Verify/Query.lean) | 434 / 315 | `Query` declarative read/check/write DSL |
 | [`LeanSVM/Verify/VerifiedHandler.lean`](../../Verify/VerifiedHandler.lean) | 975 / 795 | `AccountSpec`, `VerifiedHandler`, `VerifiedHandler2` declarations |
-| [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,393 / 1,222 | `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `splAfter` declarations |
+| [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,393 / 1,222 | `VerifiedCpiHandler2`, `SplTransferCall`, `splAfter` declarations |
 
 ## 3. Top Theorem Shape
 

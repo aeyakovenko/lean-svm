@@ -6,7 +6,7 @@ description: >-
   programs written in Lean 4 with `lean-svm`. Activate whenever designing, porting,
   verifying, reviewing, or refactoring formal proofs for a `lean-svm` Solana program
   (DeFi protocols, vaults, AMMs, lending markets, escrows) to minimize Audit Surface LOC
-  using `VerifiedHandler`/`VerifiedCpiHandler2`/`VerifiedCloseHandler`, kernel-`rfl`
+  using `VerifiedHandler`/`VerifiedCpiHandler2`, kernel-`rfl`
   `unroll_handler`, `#audit_check`, `WitnessKit`, lazy-split incremental builds, and
   pure-kernel proofs (`[propext, Classical.choice, Quot.sound]`).
 ---
@@ -32,7 +32,7 @@ Every verified program splits cleanly into four namespaces checked by `#audit_ch
 
 | Directory | Human-Audited? | Role & Allowed Imports |
 |---|---|---|
-| `<Prog>/Impl/` | **Yes (per program)** | Declarative `handler = model` definitions (`VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`) wired **directly** into deployed `dispatch`. Imports `LeanSVM.Svm.Decl`, layout/constants. |
+| `<Prog>/Impl/` | **Yes (per program)** | Declarative `handler = model` definitions (`VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`) wired **directly** into deployed `dispatch`. Imports `LeanSVM.Svm.Decl`, layout/constants. |
 | `<Prog>/Audit/` | **Yes (per program)** | Protocol promise statements (`AllPromises`, marked `@[irreducible]`) + `*NV` witness signatures. **FORBIDDEN imports:** `<Prog>.Proofs.*`, `<Prog>.Verify.*`, `LeanSVM.CPI`, `LeanSVM.Verify.QueryByte`. |
 | `<Prog>/Proofs/` | **No (kernel-checked)** | Proofs of every promise & `*NV` witness (`Proofs/<Op>.lean` + `Proofs/<Op>NV.lean`). Do NOT cosmetically line-golf once clean and fast! |
 | `<Prog>/Abi/` | **Tests / `#guard`** | Concrete fixtures (`Fixtures.lean`) and `#guard` tests executing real `<Prog>.entrypoint` (never mock dispatchers). |
@@ -41,13 +41,13 @@ Every verified program splits cleanly into four namespaces checked by `#audit_ch
 **One-Time Audited `lean-svm` Surface (`LeanSVM/Svm/Spec/README.md` & `AUDIT.md`):**
 - `LeanSVM.Svm.Spec` — zero-import clean-room SVM account-database DSL (`Acct`/`Db`/`Ix`, `OwnRule`/`Prog`/`World`, `Step`/`Reach`, `Witnessed`).
 - `LeanSVM.Svm.Chain` — compiler-validator-free bytes-chain statement (`ChainRefines`, `ChainExecSpec`, `RawOutcome`).
-- `LeanSVM.Svm.Decl` — thin re-export boundary for `Query`, `VerifiedHandler*`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `Witnessed`, and `WitnessKit`.
+- `LeanSVM.Svm.Decl` — thin re-export boundary for `Query`, `VerifiedHandler*`, `VerifiedCpiHandler2`, `SplTransferCall`, `Witnessed`, and `WitnessKit`.
 - `LeanSVM.Svm.WitnessKit` — fast concrete buffer & `Chain` builders (`mkZeroBytes`, `patchFieldList`, `mkChain`).
 - `LeanSVM.Svm.Checker` — `#audit_check` / `#audit_report` enforcing import rules, reachability (`0 DEAD IMPL`), strict axioms, and 1-to-1 non-trivial witness bijection.
 
 ### 0.3 True `handler = model` — ZERO Dead Shadow Handlers
 - **NEVER** write a dead shadow `VerifiedHandler` alongside a raw `SolanaM` handler that `dispatch` does not actually call — `#audit_check` flags `DEAD IMPL` and pre-merge review flags shadow divergences as P1.
-- Write the **real deployed handler** using `LeanSVM.Svm.Decl` (`VerifiedHandler` / `VerifiedCpiHandler2` / `VerifiedCloseHandler`), wire `dispatch` directly to it (via `unroll_handler` + `verifiedBody`, §2.2), recompile and certify `build/<prog>.so`, and pass the full LiteSVM suite.
+- Write the **real deployed handler** using `LeanSVM.Svm.Decl` (`VerifiedHandler` / `VerifiedCpiHandler2`), wire `dispatch` directly to it (via `unroll_handler` + `verifiedBody`, §2.2), recompile and certify `build/<prog>.so`, and pass the full LiteSVM suite.
 - When proving promises over an existing non-DSL handler prior to DSL migration, state promises directly over the real `dispatch` (`runProg` / `progOk`) and reuse existing verified handler specs directly.
 
 ---
@@ -93,7 +93,7 @@ open LeanSVM.Svm.Decl
 ### 2.1 Handler Combinators
 - **`VerifiedHandler` / `VerifiedHandler2`:** Local program-owned account reads, guards (`AccountSpec` — writable, signer, owner, lamports unless the owner is `.any`, size, magic/tag, distinctness), and pure field writes (`Writes.put`).
 - **`VerifiedCpiHandler2`:** Account updates + one SPL Token transfer (`SplTransferCall`, `SplAuthKind` user-signed or PDA-signed, `splAfter`, `guardContract`, `ofExcept`, `Exact`). `h.isSafe` checks distinctness, writability, program ownership, and in-bounds writes; `h.execPrefixOk` captures serialized execution + `commitTx`.
-- **`VerifiedCloseHandler`:** Validated account close: all lamports to `dest`, data length 0, owner back to the System program. Nothing of the record is left within the transaction either (no same-tx revival, no marker needed). The address is free again, so never close a record that must be unique for good.
+- **`Handler … .closes target dest`:** a `Handler` whose last step closes a record: all lamports to `dest`, data length 0, owner back to the System program. Nothing of the record is left within the transaction either (no same-tx revival, no marker needed). The address is free again, so never close a record that must be unique for good.
 
 ### 2.2 Compiling `handler = model` Directly to Certified sBPF (`unroll_handler` + `verifiedBody`)
 Naive `VerifiedHandler.entry` / `.run` can fail LCNF lowering due to `parseSlotsStrict` closure recursion, un-unrolled `List` loops in `checkSpecs`/`checkDistinct`, and `Fin n` `Nat.decEq`. Flatten `VerifiedHandler.run` at elaboration time into straight-line, zero-allocation `SolanaM Unit` **anchored to the spec by kernel `rfl`**:
@@ -205,7 +205,7 @@ Work top-to-bottom. **Steps 1–6** catch the vast majority of mainnet exploits;
 | **Core** | **4. CPI safety** | Callee program ID pinned; PDA signer seeds match authority; source/dest/amount bound to validated accounts; untrusted callees cannot touch our accounts. | `VerifiedCpiHandler2`, `SplTransferAuto`, `CpiDecodeTactic`, `CpiStageTactic` |
 | **Core** | **5. Arithmetic & rounding** | Zero overflow/underflow/div-by-zero/truncation; every rounding favors protocol (`mulDiv64` / `mulDiv64Ceil`). | `MathAuto`, `UInt64ArithAuto`, `SharePoolTactic` |
 | **Core** | **6. Per-handler conservation (prices free)** | `Δ(splBalance vaultTok) = Δ(internal accounting)` and solvency (`C+I+R+S+F ≤ V`) hold with prices unconstrained. | `VerifiedCpiHandler2`, `VaultLedgerTrace`, `WritesWithin` |
-| **Safety** | **7. Account lifecycle** | Init-once (from dirty memory); close drains the lamports, sets the data length to 0 and gives the account back to the System program (no same-tx revival). | `VerifiedCloseHandler`, `CPI.zeroWords_exact` |
+| **Safety** | **7. Account lifecycle** | Init-once (from dirty memory); close drains the lamports, sets the data length to 0 and gives the account back to the System program (no same-tx revival). | `Handler.closes`, `CPI.zeroWords_exact` |
 | **Safety** | **8. Oracle authenticity** | Feed owner & ID pinned; staleness, confidence, and clamp (`maxMoveBps`) enforced; stale oracle blocks risky ops while permitting exits. | `OracleBoundsTactic`, `getClockSlot_spec` |
 | **Safety** | **9. Trace-level invariants** | Solvency vs real `ChainAcct.splAmount` & non-signer authorization hold across arbitrary interleaved txs, slot ticks, oracle updates, and unsolicited donations (`V ≤ splAmount`). | `LeanSVM.Svm.Spec` (`Reach.preserves_inv`), `ChainInvTactic`, `OwnerNiAuto` |
 | **User / Live** | **10. Non-signer loss bounds** | Without owner's signature, claim drops ONLY via spec mechanisms (PnL, funding, unhealthy liquidation, pro-rata ADL); idle-user & cross-market non-interference. | `SeparationFrameTactic`, `MonoTransportTactic`, `ReadsWithin` |

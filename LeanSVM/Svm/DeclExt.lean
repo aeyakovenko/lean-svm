@@ -1,6 +1,5 @@
 import LeanSVM.Svm.Decl
 import LeanSVM.Svm.AccountsMacro
-import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128
@@ -16,9 +15,7 @@ Opt-in extended declarative handler and verification combinator surface (`lean-s
 
 Programs that only need the core `LeanSVM.Svm.Decl` surface do NOT import this module (keeping
 downstream allowlists and transitive imports minimal). Programs that opt into:
-- `#35`: zero-log silent close (`VerifiedCloseHandlerSilent`),
-- `#36`: generic `zeroFillWrites`, `condQuery`, `whenQuery`, and `putPubkey` (`DslCloseSilent` /
-  `DslPubkeyQuery`),
+- `#36`: `putPubkey` (`DslPubkeyQuery`),
 - `#146`: 128-bit scalar arithmetic (`mulHi`, `divU128`, `mulDiv64Sat`, `scaleE6`,
   `scaleU128ToE6`, `DslArithU128`),
 - `#137`: address checks: `PdaCheck` (searches the bump, the default), `PdaCheck.storedBump` (a bump from an account
@@ -39,14 +36,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.DeclExt
 
-/-! ### `#35` Silent Close & `#36` Generic DSL Building Blocks -/
-
-export LeanSVM.Verify.DslCloseSilent
-  (VerifiedCloseHandlerSilent
-   zeroFillWrites zeroFillWrites_fits apply_zeroFillWrites_byte
-   apply_zeroFillWrites_word apply_zeroFillWrites_other_byte
-   condQuery condQuery_bounded condQuery_eval
-   whenQuery whenQuery_bounded whenQuery_eval)
+/-! ### `#36` Writing a key -/
 
 export LeanSVM.Verify.DslPubkeyQuery
   (putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte

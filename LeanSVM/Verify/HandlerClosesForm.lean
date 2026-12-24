@@ -1,5 +1,4 @@
 import LeanSVM.Verify.HandlerForm
-import LeanSVM.Verify.QueryClose
 
 /-!
 # Closing a record as the last step of a `Handler` (`lean-svm#199`)
@@ -19,12 +18,16 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.Handler
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
 
-/-- Move all lamports of `target` to `dest` and give `target` back to the System program, without data. -/
+/-- Move all lamports of `target` to `dest` and give `target` back to the System program, without data. If any step of
+    the instruction fails, the runtime drops all of its changes, so no half closed account can remain. -/
 @[inline, dsl_unroll] def closeTo (target dest : AccountView) : SolanaM Unit := do
   let lam ← AccountView.lamports target
   let held ← AccountView.lamports dest
   let total ← checkedAdd64 held lam
-  Query.Close.release target dest total
+  AccountView.setLamports dest total
+  AccountView.setLamports target 0
+  storeU64 target ABI.accDataLenOffset 0
+  storePubkeyAt target ABI.accOwnerOffset Pubkey.zero
 
 /-- `h`, and after its `after` step the close of the written account `target`, whose lamports go to `dest`. -/
 @[inline, dsl_unroll] def closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
