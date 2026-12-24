@@ -198,6 +198,9 @@ structure EscSummary where
   deepReads  : Bool := false
   /-- Bit `k`: memory behind value parameter `k` may be read at an unknown address or length. -/
   unknownReads : Nat := 0
+  /-- Bit `k`: memory may be read at an unknown address through a pointer that was itself loaded
+      from memory behind value parameter `k`. -/
+  unknownBehind : Nat := 0
   /-- `(k, lo, hi)`: bytes `[lo, hi)` relative to value parameter `k` the helper may READ
       (`uninitZeroWords`; a superset of nothing else: writes are not listed). -/
   reads      : Array (Nat × Int × Int) := #[]
@@ -4456,6 +4459,7 @@ private structure InitInfo where
   deepReads  : Bool := true
   reads      : Array (Nat × Int × Int) := #[]
   unknownReads : Nat := 0
+  unknownBehind : Nat := 0
   mustWrites : Array (Nat × Int × Int) := #[]
 
 /-- Frame words an outlined helper zero-fills in its prologue, plus its read / must-write summary
@@ -4468,8 +4472,8 @@ private structure InitInfo where
     buffers (`EscSummary.reads`, after their `mustWrites`), and, at descriptor syscalls and calls
     to helpers with `deepReads`, every buffer whose pointer is stored in frame memory (or passed to
     that helper). A read whose address or length has no fact (also with the facts the branch gives
-    its block) counts everything its pointer may reach: whole frame buffers, and for a parameter
-    `unknownReads`. Zeroing exactly those words at entry reproduces `SolanaM`'s fresh zeros; every
+    its block) counts everything its pointer may reach: whole frame buffers, and for parameters
+    `unknownReads` / `unknownBehind`, which the caller resolves against its arguments. Zeroing exactly those words at entry reproduces `SolanaM`'s fresh zeros; every
     other byte is written before it is read. -/
 private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (facts : Std.HashMap VReg IvFact)
     (blkFacts : Std.HashMap BlockId (Std.HashMap VReg IvFact))
@@ -4538,17 +4542,17 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
         if let .frame d := st.srcs[i]! then r := r ||| allocBits d
     return r
   -- A read at an unknown address or length through a pointer with provenance `m`:
-  -- `(frame bytes, parameters, whether memory behind pointers in parameters may be read)`.
-  let reach (m : Nat) : Nat × Nat × Bool := Id.run do
-    let mut params := 0
-    let mut behind := false
-    for i in [0:st.srcs.size] do
+  -- `(parameters read through, parameters whose stored pointers are read through)`.
+  let paramsIn (srcs : Array EscSrc) (m : Nat) : Nat × Nat := Id.run do
+    let mut direct := 0
+    let mut behind := 0
+    for i in [0:srcs.size] do
       if m &&& (1 <<< i) != 0 then
-        match st.srcs[i]! with
-        | .param k => params := params ||| (1 <<< k)
-        | .slot .. | .reachAt .. | .deep .. => behind := true
+        match srcs[i]! with
+        | .param k => direct := direct ||| (1 <<< k)
+        | .slot k _ | .reachAt k _ | .deep k _ => behind := behind ||| (1 <<< k)
         | .frame _ => pure ()
-    return (framesIn m, params, behind)
+    return (direct, behind)
   let lenOf (factOf : VReg → Option IvFact) (args : Array VReg) (j mul : Nat) : Option (Nat × Nat) :=
     match factOf (args.getD j 0) with
     | some (.scalar lo hi) => some (lo * mul, hi * mul)
@@ -4579,6 +4583,7 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
   let mut reads : Array Nat := Array.replicate nV 0
   let mut extraReads : Array (Nat × Int × Int) := #[]
   let mut unknown : Nat := 0
+  let mut unknownB : Nat := 0
   let mut unstable := false
   let mut outS : Std.HashMap BlockId (Nat × Array Nat) := {}
   for _ in [0:8] do
@@ -4612,6 +4617,8 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
           let mut wrP : Array (Nat × Nat) := #[]
           -- Provenance of the pointers read at an unknown address or length.
           let mut unk : Nat := 0
+          -- Provenance of arguments whose stored pointers a callee reads through.
+          let mut unkB : Nat := 0
           match s with
           | .store sz base off _ | .storeImm sz base off _ =>
             match where? facts.get? base off.toInt (memSizeBytes' sz) true with
@@ -4674,8 +4681,9 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                 -- Everything an argument may point into; used when its pack slot is unresolved.
                 let anyArg := st.allFrame ||| args.foldl (fun acc v => acc ||| st.mask v) 0
                 for k in [0:sm.numVals] do
-                  if sm.unknownReads &&& (1 <<< k) != 0 then
-                    unk := unk ||| (match argV k with | some v => st.mask v | none => anyArg)
+                  let argMask := match argV k with | some v => st.mask v | none => anyArg
+                  if sm.unknownReads &&& (1 <<< k) != 0 then unk := unk ||| argMask
+                  if sm.unknownBehind &&& (1 <<< k) != 0 then unkB := unkB ||| argMask
                 for (k, rlo, rhi) in sm.reads do
                   match argV k with
                   | some v =>
@@ -4700,10 +4708,16 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
             | none => rdF := rdF ||| framesIn (st.allFrame ||| args.foldl (fun acc v => acc ||| st.mask v) 0)
           | _ => pure ()
           if unk != 0 then
-            let (frames, params, behind) := reach unk
-            rdF := rdF ||| frames
-            unknown := unknown ||| params
-            if behind then deep := true
+            let (direct, behind) := paramsIn st.srcs unk
+            rdF := rdF ||| framesIn unk
+            unknown := unknown ||| direct
+            unknownB := unknownB ||| behind
+          if unkB != 0 then
+            -- Only what is stored behind the argument, not the argument's own buffer.
+            let (st', stored) := st.reachOf unkB
+            let (direct, behind) := paramsIn st'.srcs (unkB ||| stored)
+            rdF := rdF ||| framesIn stored
+            unknownB := unknownB ||| direct ||| behind
           need := need ||| (rdF &&& (top ^^^ cur))
           for (k, l, h) in rdP do
             if k < nV then
@@ -4745,7 +4759,7 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
     if let some ps := retP then
       for (l, h) in bitRanges ps[k]! 0 do mw := mw.push (k, l, h)
   return { zeroWords := words, deepReads := deep, reads := rd, unknownReads := unknown,
-           mustWrites := mw }
+           unknownBehind := unknownB, mustWrites := mw }
 
 /-- VRegs in `f` whose buffer address reaches an `isDescriptorSyscall` descriptor operand. -/
 private def collectDescriptorRegs (f : Func) (facts : Std.HashMap VReg IvFact) :
@@ -6246,6 +6260,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     deepReads := init.deepReads
     reads := init.reads
     unknownReads := init.unknownReads
+    unknownBehind := init.unknownBehind
     mustWrites := init.mustWrites
     retPtr
     retRange
