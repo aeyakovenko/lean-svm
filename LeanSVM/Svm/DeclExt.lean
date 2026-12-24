@@ -13,8 +13,6 @@ import LeanSVM.Verify.DslIdTable
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
-import LeanSVM.Verify.DslCalleeComp
-import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -222,30 +220,6 @@ export LeanSVM.Verify.DslBoundCpiExt
 /-! ### `#137` PDA checks -/
 
 export LeanSVM.Verify.DslPdaExt (PdaCheck PdaSeeds PdaSeedItem PdaGate entryWithPda runWithPda)
-
-/-! ### `#128 #3` Named Callee Contracts & Two-Program Interleaved Composition -/
-
-export LeanSVM.Verify.DslCalleeComp
-  (serializeTxWithLinkedCpi executeChainTxnWithLinkedCpi
-   executeChainTxnWithLinkedCpi_nil executeChainTxnWithCpi_slot executeChainTxnWithLinkedCpi_slot
-   executeChainTxnWithLinkedCpi_preserves executeChainTxnWithLinkedCpi_unchanged_of_not_writable
-   executeChainTxnWithLinkedCpi_err_eq
-   readPubkey_writeWords_disj TargetKey.field_read_preserved_of_disj
-   CalleeAuditSpec NamedCalleeContract CalleeChainBridge
-   CallerAuditSpec ComposedChainStep
-   compose_caller_callee_chain_step compose_verifiedCpi_callee_step
-   compose_verifiedCpi_callee_audit_step
-   TwoProgStep TwoProgReachable
-   twoProg_step_preserves_inv twoProg_trace_preserves_inv twoProg_trace_preserves_joint
-   NamedMatcherContract)
-
-/-! ### `#170` Bidirectional `composedStep_iff`, `twoProg_composeLiveness`, & `twoProg_trace` -/
-
-export LeanSVM.Verify.DslCalleeCompIff
-  (CalleeIffContract CallerPhaseSpec composedStep_iff composedStep_forward
-   TwoProgTag twoProgLabeledStep reachChain_to_star_twoProg
-   twoProg_composeLiveness twoProg_composeLiveness3 callerStage_of_composedStep
-   CalleeStepOf CallerStepOf twoProg_trace)
 
 /-! ### `#185` Sequences of Whole Transactions -/
 

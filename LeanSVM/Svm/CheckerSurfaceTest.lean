@@ -38,8 +38,7 @@ def internal : List String :=
     -- The attribute that `unroll_entry` reads: `DslGenericEntry`.
     "DslUnrollAttr",
     -- Fixtures and helpers of tests.
-    "DslCalleeCompCommit", "DslCalleeCompRouterElim", "DslCalleeCompRouterInv", "DslCalleeCompRouterSpec",
-    "DslCalleeCompSelfAuth", "DslCpiBurnWitnessReady", "DslCpiBurnWitnessState", "DslCpiClockT22Flat" ]
+    "DslCpiBurnWitnessReady", "DslCpiBurnWitnessState", "DslCpiClockT22Flat" ]
 
 /-- Not decided yet, with what has to happen first. The audit refuses these too, until they are on the surface. -/
 def undecided : List (String × String) :=

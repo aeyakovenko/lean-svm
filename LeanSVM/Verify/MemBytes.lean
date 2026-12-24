@@ -483,4 +483,32 @@ theorem readU32_writeU64_stride_disj (s : SvmState) (base : Ptr)
     (stride_field_toNat hNW hr hfr (by decide)).2
     (stride_slots_or_fields_disj hNW hr hw hfr hfw (by decide) (by decide) hDisj)
 
+/-- Eight bytes that are those of `v` read as `v`. -/
+theorem byteArrayReadU64_of_word {ba : ByteArray} {off : Nat} {v : UInt64}
+    (h : ∀ k < 8, byteArrayRead ba (off + k) = u64Byte v k) : byteArrayReadU64 ba off = v := by
+  let s0 : SvmState := { mem := fun _ => 0 }
+  have hR := byteArrayReadU64_eq_of_readU64 (ba := ByteArray.mk (Array.ofFn fun i : Fin 8 =>
+      u64Byte v i.val)) (s := s0.writeU64 ACC_MEM_LO v) (d := ACC_MEM_LO) (off := 0)
+    (show 0 + 8 ≤ 8 by omega) (by decide) (fun i hi => by
+      change i < 8 at hi
+      rw [writeU64_mem_byte s0 ACC_MEM_LO v hi]
+      unfold byteArrayRead
+      rw [dite_eq_left (show i < (ByteArray.mk (Array.ofFn fun i : Fin 8 => u64Byte v i.val)).size from
+        by simpa [ByteArray.size] using hi)]
+      exact (Array.getElem_ofFn (f := fun j : Fin 8 => u64Byte v j.val)
+        (by
+            rw [Array.size_ofFn]
+            exact hi)).symm)
+  rw [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0, SvmState.readU64_writeU64_same] at hR
+  refine Eq.trans ?_ hR.symm
+  refine byteArrayReadU64_eq_of_bytes fun k hk => ?_
+  rw [h k hk, Nat.zero_add]
+  unfold byteArrayRead
+  rw [dite_eq_left (show k < (ByteArray.mk (Array.ofFn fun i : Fin 8 => u64Byte v i.val)).size from
+    by simpa [ByteArray.size] using hk)]
+  exact (Array.getElem_ofFn (f := fun j : Fin 8 => u64Byte v j.val)
+    (by
+        rw [Array.size_ofFn]
+        exact hk)).symm
+
 end LeanSVM.Verify.MemBytes

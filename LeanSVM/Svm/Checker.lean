@@ -131,8 +131,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslCallSigner,
     `LeanSVM.Verify.DslBoundCpiInvoke,
     `LeanSVM.Verify.DslBoundCpiExt,
-    `LeanSVM.Verify.DslCalleeComp,
-    `LeanSVM.Verify.DslCalleeCompIff,
     `LeanSVM.Verify.DslIxSysvar,
     `LeanSVM.Verify.DslIxOpt,
     `LeanSVM.Verify.DslSpecN,
