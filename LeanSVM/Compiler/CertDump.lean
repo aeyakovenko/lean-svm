@@ -139,35 +139,25 @@ def isValidLeanIdent (s : String) : Bool :=
 private def fmtCompact (baseCol : Nat) (s : String) : String :=
   wrapLines baseCol 116 (collapseSpaces (shortenPrefixes s))
 
-private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
-  | c =>
-    if reprStr c == reprStr target then some []
-    else match c with
-    | .letBind _ _ body => (findMonoPath target body).map (0 :: ·)
-    | .jp _ _ jb body =>
-      match findMonoPath target jb with
-      | some p => some (0 :: p)
-      | none => (findMonoPath target body).map (1 :: ·)
-    | .cases _ alts dflt =>
-      let rec goAlts (idx : Nat) : List (Nat × List MonoVar × MonoCode) → Option (List Nat)
-        | [] => match dflt with
-          | some d => (findMonoPath target d).map (0 :: ·)
-          | none => none
-        | (_, _, b) :: rest =>
-          match findMonoPath target b with
-          | some p => some ((idx + 1) :: p)
-          | none => goAlts (idx + 1) rest
-      goAlts 0 alts
-    | _ => none
+/-- Declaration index and `subCode` path of each source subterm, by its printed text. -/
+private abbrev MonoPaths := Std.HashMap String (Nat × List Nat)
 
-private def renderNodeCode (decls : List MonoDecl) (c : MonoCode) : String :=
-  let rec go (idx : Nat) : List MonoDecl → String
-    | [] => "(" ++ collapseSpaces (shortenPrefixes (reprStr c)) ++ ")"
-    | d :: rest =>
-      match findMonoPath c d.body with
-      | some p => s!"(subCode (monoProg.decls[{idx}]!).body {reprStr p})"
-      | none => go (idx + 1) rest
-  go 0 decls
+/-- Add the subterms of `c`, which is at `path.reverse` in declaration `idx`. The first of equal texts is kept. -/
+private partial def indexMonoPaths (idx : Nat) (path : List Nat) (m : MonoPaths) (c : MonoCode) : MonoPaths :=
+  let m := m.insertIfNew (reprStr c) (idx, path.reverse)
+  match c with
+  | .letBind _ _ body => indexMonoPaths idx (0 :: path) m body
+  | .jp _ _ jb body => indexMonoPaths idx (1 :: path) (indexMonoPaths idx (0 :: path) m jb) body
+  | .cases _ alts dflt =>
+    let m := alts.zipIdx.foldl (fun m ((_, _, b), i) => indexMonoPaths idx ((i + 1) :: path) m b) m
+    dflt.toList.foldl (indexMonoPaths idx (0 :: path)) m
+  | _ => m
+
+private def renderNodeCode (paths : MonoPaths) (c : MonoCode) : String :=
+  let text := reprStr c
+  match paths[text]? with
+  | some (idx, p) => s!"(subCode (monoProg.decls[{idx}]!).body {reprStr p})"
+  | none => "(" ++ collapseSpaces (shortenPrefixes text) ++ ")"
 
 private def renderByteArray (baseCol : Nat) (ba : ByteArray) : String :=
   let bytes := ba.data.toList.map fun b => toString b.toNat
@@ -208,9 +198,9 @@ private def renderKontMode : KontMode → String
   | .direct s => s!".direct ({reprStr s})"
   | .loop s ds => s!".loop ({reprStr s}) {reprStr ds}"
 
-private def renderLowerNode (decls : List MonoDecl) (n : LowerNode) : String :=
+private def renderLowerNode (paths : MonoPaths) (n : LowerNode) : String :=
   let raw :=
-    s!"⟨{n.id}, {renderNodeCode decls n.srcCode}, {renderIRLoc n.irLoc}, {renderVarMap n.varMap}, " ++
+    s!"⟨{n.id}, {renderNodeCode paths n.srcCode}, {renderIRLoc n.irLoc}, {renderVarMap n.varMap}, " ++
     s!"{reprStr n.jpMap}, {reprStr n.callDepth?}, {shortenPrefixes (reprStr n.rule)}, " ++
     s!"{reprStr n.succs}, {renderKontMode n.kont}⟩"
   wrapLines 2 116 raw
@@ -219,7 +209,8 @@ private def renderHelperBinding (h : HelperBinding) : String :=
   s!"⟨{reprStr h.declName}, {reprStr h.helperLabel}, {h.entryNode}⟩"
 
 private def renderLowerCert (decls : List MonoDecl) (c : LowerCert) : String :=
-  let ns := c.nodes.toList.map (renderLowerNode decls)
+  let paths := decls.zipIdx.foldl (fun m (d, idx) => indexMonoPaths idx [] m d.body) {}
+  let ns := c.nodes.toList.map (renderLowerNode paths)
   let hs := c.helpers.toList.map renderHelperBinding
   let hsStr :=
     if hs.isEmpty then "#[]"
