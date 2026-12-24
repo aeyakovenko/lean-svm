@@ -24,7 +24,8 @@ private theorem up {i count : UInt64} (h : i < count) :
   have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp h
   have h1 : (1 : UInt64).toNat = 1 := rfl
   have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+    have := count.toNat_lt
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
   omega
 
 /-- Find `key` among the `count` words from byte 208 of the data at `d`. -/
@@ -49,7 +50,8 @@ def fill (d : Ptr) (j count : UInt64) : SolanaM Unit := do
 termination_by count.toNat - j.toNat
 decreasing_by exact up h
 
-/-- Read the first and last word of row `j` of `count`; a row is 48 bytes, from byte 16. -/
+/-- Read the first and last word of row `j` of `count`, where a row is 48 bytes, from byte 16.
+    `count` is a parameter so that the call can pass on that `j` is below it. -/
 @[noinline] def row (ix : Ptr) (j count : UInt64) : SolanaM Unit := do
   SolanaM.require (count != 0) Err.invalidInstructionData
   let item := ix + 16 + j * 48

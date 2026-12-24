@@ -373,7 +373,7 @@ theorem checkMemAccess_worst {layout : DataLenLayout} {env : DataLenEnv} {st : I
     have hGet : (env.learn base (.slotData slot o)).getReg base = .slotData slot o := by
       simp [DataLenEnv.learn, DataLenEnv.getReg, assocGet_set_same]
     refine ⟨env.learn base (.slotData slot o), learn_holds hEnv hK, ?_,
-      fun h => (by rw [hGet] at h; cases h)⟩
+      fun h => absurd (hGet.symm.trans h) (by simp)⟩
     rw [hGet]
     simp only [PtrKind.worst] at hChk
     by_cases hd : 0 ≤ off.toInt

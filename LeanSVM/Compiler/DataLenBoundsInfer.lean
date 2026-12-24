@@ -141,6 +141,7 @@ private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResol
       if !funcHasNoCpi hf then acc else
       let resolve := inferCall numSlots helpers depth
       let ranges := rangeFacts env hf args
+      -- The contract from what the arguments are at this call, without walking accounts.
       let flat : FuncDataLenCert :=
         { paramKinds := args.map env.getReg
           paramMinLens := env.minLen

@@ -290,7 +290,7 @@ private theorem callee_entry_of_contract {cert : DataLenBoundsCert} {layout : Da
         obtain ⟨g, hF, hSat⟩ := (Option.any_eq_true _ _).mp hA
         have hZip : (r, a) ∈ hf.params.toList.zip args.toList :=
           List.mem_of_getElem? (i := p.1) (List.getElem?_zip_eq_some.mpr
-            ⟨by rw [Array.getElem?_toList]; exact hr, by rw [Array.getElem?_toList]; exact ha⟩)
+            ⟨(Array.getElem?_toList ..).trans hr, (Array.getElem?_toList ..).trans ha⟩)
         have hVal : (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
             (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes).vregs r = c.st.vregs a :=
           bindParallelVals_at c.st.vregs hf.params.toList args.toList _ hNoDupP r a hZip
@@ -542,7 +542,9 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
           simp only [Bool.and_eq_true] at hq
           obtain ⟨⟨hLbl, hSome⟩, hAcc'⟩ := hq
           have hEntry := callee_entry_of_contract (c := c) hProg hHelper hBlk0 hMem
-            (by rw [hLbl, hAcc']; rfl) hHnd hEnv hRo hStkLo hStkHi
+            (by
+              rw [hLbl, hAcc']
+              rfl) hHnd hEnv hRo hStkLo hStkHi
           have ⟨hCe2, _⟩ := ihSegs (noCpi := true) (Or.inl rfl) hEntry
           obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp hSome
           have hChk := hEntry.1
@@ -555,8 +557,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
             rw [ha] at hf'
             have hZip : (p, a) ∈ hf.params.toList.zip args.toList :=
               List.mem_of_getElem? (i := 0) (List.getElem?_zip_eq_some.mpr
-                ⟨by rw [Array.getElem?_toList]; exact hP0,
-                  by rw [Array.getElem?_toList]; exact ha⟩)
+                ⟨(Array.getElem?_toList ..).trans hP0, (Array.getElem?_toList ..).trans ha⟩)
             have hVal : (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
                 (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes).vregs p =
                 c.st.vregs a :=
@@ -568,8 +569,17 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
         · cases hf'
       exact ⟨⟨hFuncOk, hHndPost, hNoCpi, blk, _, envEnd, hBlk, hSub', hStmts, hTerm,
         callPost_sound hBase hRetKind hFact,
-        by cases dst? <;> exact hRo, by cases dst? <;> exact hStkLo,
-        by cases dst? <;> exact hStkHi⟩, fun _ => by cases dst? <;> exact hHaMem⟩
+        by
+          cases dst?
+          all_goals exact hRo,
+        by
+          cases dst?
+          all_goals exact hStkLo,
+        by
+          cases dst?
+          all_goals exact hStkHi⟩, fun _ => by
+          cases dst?
+          all_goals exact hHaMem⟩
   · intro c blkJ tb tgt args hStmtsEq hBlkJ hEval hTb _ noCpi fcert _ hInv
     rcases hInv with ⟨hFuncOk, hHnd, hNoCpi, blk, env, envEnd, hBlk, _, hStmts, hTerm,
       hEnv, hRo, hStkLo, hStkHi⟩

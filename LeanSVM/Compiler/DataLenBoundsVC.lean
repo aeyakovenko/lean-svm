@@ -932,8 +932,8 @@ def stmtDst : Stmt → Option VReg
   | .syscall d _ _ | .call d _ _ => d
   | .store _ _ _ _ | .storeImm _ _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ => none
 
-/-- The parameter facts mention no register, and the header parameter of `retAfter` is the first
-    one and is never written. -/
+/-- The parameter facts mention only parameters, and the header parameter of `retAfter` is the
+    first one and is never written. -/
 def contractOk (f : Func) (fcert : FuncDataLenCert) : Bool :=
   fcert.paramWalk.all (fun p => p.2.ref.all f.params.contains) &&
   fcert.retAfter.all (fun r => f.params[0]? == some r && f.blocks.toList.all (fun b =>

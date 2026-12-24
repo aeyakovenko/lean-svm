@@ -44,7 +44,12 @@ theorem signExt32_toNat {imm : Int32} (h : 0 ≤ imm.toInt) :
     (signExt32 imm).toNat = imm.toInt.toNat := by
   have hLt : imm.toInt < 2147483648 := Int32.toInt_lt imm
   have h0 := signExt32_add_toNat (a := 0) (imm := imm)
-    (by simp only [UInt64.toNat_zero]; omega) (by simp only [UInt64.toNat_zero]; omega)
+    (by
+      simp only [UInt64.toNat_zero]
+      omega)
+    (by
+      simp only [UInt64.toNat_zero]
+      omega)
   simp only [UInt64.zero_add, UInt64.toNat_zero] at h0
   omega
 

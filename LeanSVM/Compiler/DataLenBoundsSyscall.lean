@@ -560,7 +560,9 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
       exact ⟨_, hTerm.1 (hFeas.1 hc), sharpen_sound
-        (walkRefine_sound (refineKind_sound hEnv hl hc) hc) (fun _ h => by cases h; omega) hc⟩
+        (walkRefine_sound (refineKind_sound hEnv hl hc) hc) (fun _ h => by
+          cases h
+          omega) hc⟩
     · rename_i hc
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
@@ -568,7 +570,9 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         rw [cmpOp_evalU64_invert, Bool.not_eq_true']
         exact Bool.eq_false_iff.mpr hc
       exact ⟨_, hTerm.2 (hFeas.2 (Bool.eq_false_iff.mpr hc)), sharpen_sound
-        (walkRefine_sound (refineKind_sound hEnv hl hInv) hInv) (fun _ h => by cases h; omega) hInv⟩
+        (walkRefine_sound (refineKind_sound hEnv hl hInv) hInv) (fun _ h => by
+          cases h
+          omega) hInv⟩
   | ret _ | unreach => simp [evalIRTerm] at hEval
 
 end LeanSVM.Compiler.DataLenBounds
