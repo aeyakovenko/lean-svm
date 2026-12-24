@@ -216,6 +216,11 @@ theorem foreign : ∀ y ∈ inv.infos, ¬ OwnedByProg caller mem y := by
   have first : ∀ y ∈ inv.infos, memReadU64 mem y.ownerPtr ≠ caller.w0 := by decide +kernel
   exact fun y member owned => first y member owned.1
 
+/-- And it owns none of them after the call: no owner changed. -/
+theorem foreignAfter : ∀ y ∈ inv.infos, ¬ OwnedByProg caller answer y := by
+  have first : ∀ y ∈ inv.infos, memReadU64 answer y.ownerPtr ≠ caller.w0 := by decide +kernel
+  exact fun y member owned => first y member owned.1
+
 theorem high : ∀ y ∈ inv.infos, ACC_MEM_LO.toNat ≤ y.ownerPtr.toNat ∧ ACC_MEM_LO.toNat ≤ (y.lamportsPtr + 8).toNat ∧
     ACC_MEM_LO.toNat ≤ y.dataPtr.toNat ∧ ACC_MEM_LO.toNat ≤ y.lamportsPtr.toNat := by decide +kernel
 
@@ -293,7 +298,10 @@ theorem policy : CpiPolicyNested caller cpi := by
     rw [← ok])
   rw [committed]
   have kept := keeps (progId := caller) cs listed foreign high
-  exact ⟨kept.1, fun y member _ owned => absurd owned (foreign y member), fun _ => kept.2⟩
+  refine ⟨kept.1, fun y member _ owned => absurd owned (foreign y member), fun _ => kept.2,
+    fun y member _ _ owned => absurd ?_ (foreignAfter y member)⟩
+  rw [committed]
+  exact owned
 
 /-! ### `Deployed` -/
 

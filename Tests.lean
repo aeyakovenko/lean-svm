@@ -102,6 +102,7 @@ import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest
 import LeanSVM.Verify.CallRecordTest
+import LeanSVM.Verify.CalleeDeployedTest
 import LeanSVM.Verify.ExactAccountsTest
 import LeanSVM.Svm.CheckerTxTest
 import LeanSVM.Svm.CheckerDslTxTest
