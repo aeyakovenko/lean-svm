@@ -72,4 +72,31 @@ def AnswersIfRuns (cpi : VerifyCpiHandler) (caller program : Pubkey) (entry : Pt
     (accounts : List (Pubkey × Bool × Bool)) (c : Chain) : Prop :=
   program ≠ caller → Runs caller program entry data accounts c → Accepts cpi program data accounts c
 
+namespace CalleeAnswers
+
+/-- The same transaction with every account passed writable. -/
+abbrev opened (ms : List TxAccMeta) : List TxAccMeta := ms.map ({ · with isWritable := true })
+
+theorem offsets_of_opened {c : Chain} {sg : List Pubkey} (all all' : List TxAccMeta) :
+    ∀ (rest : List TxAccMeta) (seen : List Pubkey) (k : Nat),
+    accOffsetNat (txAccSpecsAux c all' sg seen (opened rest)) k = accOffsetNat (txAccSpecsAux c all sg seen rest) k
+  | [], _, _ => rfl
+  | _ :: _, _, 0 => rfl
+  | m :: rest, seen, k + 1 => by
+    have later := offsets_of_opened (c := c) (sg := sg) all all' rest (m.key :: seen) k
+    simp only [opened, List.map_cons, txAccSpecsAux, accOffsetNat] at later ⊢
+    rw [later]
+    congr 1
+    cases findKeyIdx m.key seen.reverse with
+    | some _ => rfl
+    | none => rfl
+
+theorem ownChange_refl (program : Pubkey) (writable : Bool) (a : CpiAccountSnapshot) :
+    OwnChange program writable a a :=
+  ⟨fun _ => rfl, fun _ => ⟨rfl, rfl, UInt64.le_refl _⟩, fun changed => absurd rfl changed⟩
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CalleeAnswers."
+
+end CalleeAnswers
+
 end LeanSVM.Verify

@@ -18,25 +18,9 @@ namespace LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM LeanSVM.CPI LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.CallRecord
 open LeanSVM.Verify.DslSplForward LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.SplTokenSpecs TxForward TxCommitFrame
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBoundCpiExt
+open LeanSVM.Verify.CalleeAnswers (opened offsets_of_opened ownChange_refl)
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-
-/-- The same transaction with every account passed writable. -/
-private abbrev opened (ms : List TxAccMeta) : List TxAccMeta := ms.map ({ · with isWritable := true })
-
-private theorem offsets_of_opened (all all' : List TxAccMeta) :
-    ∀ (rest : List TxAccMeta) (seen : List Pubkey) (k : Nat),
-    accOffsetNat (txAccSpecsAux c all' sg seen (opened rest)) k = accOffsetNat (txAccSpecsAux c all sg seen rest) k
-  | [], _, _ => rfl
-  | _ :: _, _, 0 => rfl
-  | m :: rest, seen, k + 1 => by
-    have later := offsets_of_opened all all' rest (m.key :: seen) k
-    simp only [opened, List.map_cons, txAccSpecsAux, accOffsetNat] at later ⊢
-    rw [later]
-    congr 1
-    cases findKeyIdx m.key seen.reverse with
-    | some _ => rfl
-    | none => rfl
 
 /-- With distinct keys, committing with every account writable reads each account at its slot. -/
 private theorem opened_reads (bounds : AgaveTxBounds c ms sg ix) (keys : (ms.map TxAccMeta.key).Nodup)
@@ -118,10 +102,6 @@ private theorem snapshot_eq {x y : CpiAccountSnapshot} (key : x.key = y.key) (la
   cases owner
   cases data
   rfl
-
-private theorem ownChange_refl (program : Pubkey) (writable : Bool) (a : CpiAccountSnapshot) :
-    OwnChange program writable a a :=
-  ⟨fun _ => rfl, fun _ => ⟨rfl, rfl, UInt64.le_refl _⟩, fun changed => absurd rfl changed⟩
 
 /-- What a successful instruction did to every account: see the module's header. `plain`: the account that pays is not
 a wrapped-SOL account, so no lamports move. `other`: the caller of this program is not the token program. -/
