@@ -299,7 +299,6 @@ import LeanSVM.Verify.DslBoundCpiInvoke
 import LeanSVM.Verify.DslBoundCpiSigner
 import LeanSVM.Verify.DslPdaSeedFrame
 import LeanSVM.Verify.DslCpiRecord
-import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128Core

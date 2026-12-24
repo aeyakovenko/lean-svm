@@ -45,14 +45,13 @@ def undecided : List (String × String) :=
   [ ("DslCloseStep", "split off `closeAccountIf`, its only step, if a program still needs it. Else internal"),
     ("DslWritesExt", "shorter `Writes`, used by Percolator's Insurance: needs an audit fixture, then surface"),
     -- From before `Handler`: delete once no program uses them (lean-svm#210).
-    ("DslMatcherCpi", "replaced by `DslTrailAndMatcher`"),
     ("DslPdaQuery", "replaced by `PdaCheck`"),
     ("DslPdaQueryCore", "goes with `DslPdaQuery`"),
     ("DslPdaExtCpi", "replaced by `Handler.signedEntry`"),
     ("DslCreateRecordCore", "replaced by `Handler.createEntry`") ]
 
 /-- `undecided` may only get shorter. Lower this number with it. -/
-def undecidedMax : Nat := 7
+def undecidedMax : Nat := 6
 
 /-- What is wrong with the lists, for these files. -/
 def problems (files surface internal undecided : List String) (max : Nat) : List String :=
