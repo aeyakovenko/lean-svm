@@ -1,6 +1,7 @@
 import LeanSVM.Verify.DslCloseExt
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.ExampleHistory
 
 /-!
 # LeanSVM.Verify.DslCloseExtTest
@@ -27,8 +28,6 @@ open LeanSVM.Verify.DslEvent LeanSVM.Verify.DslCloseSilent LeanSVM.Verify.DslPos
 open LeanSVM.Verify.DslTrailAndMatcher LeanSVM.Verify.DslLifecycle
 open LeanSVM.Verify.DslCloseExt LeanSVM.Verify.ConstructiveChainAuto
 open LeanSVM.Verify.TxForward TxCommitFrame LeanSVM.Svm.WitnessKit
-
-deriving instance DecidableEq for ChainAcct
 
 private def kPid : Pubkey := ⟨0x1410, 0, 0, 1⟩
 private def kOwner : Pubkey := ⟨0x2410, 0, 0, 2⟩

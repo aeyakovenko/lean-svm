@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslCalleeCompAuditTest
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.ExampleHistory
 
 /-!
 # LeanSVM.Verify.DslCalleeCompSelfAuth
@@ -22,8 +23,6 @@ open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslTrailAndMatcher
 open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslCalleeCompIff
 open LeanSVM.Verify.DslCalleeCompTest LeanSVM.Verify.DslCalleeCompJointTest
 open LeanSVM.Verify.DslCalleeCompAuditTest
-
-deriving instance DecidableEq for ChainAcct
 
 /-- Close `a = b` with `Eq.refl a`, leaving the definitional-equality check to the kernel alone.
     Used where the goal mentions a free `VerifyCpiHandler` (so `decide +kernel` does not apply)
