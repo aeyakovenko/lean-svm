@@ -1,4 +1,4 @@
-import LeanSVM.Verify.DslPdaExt
+import LeanSVM.Verify.SignedHandlerForm
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
@@ -347,12 +347,18 @@ theorem serializeTx_insPda_accepts :
 
 /-! ### 2. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
 
-/-- Entry point for the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`) alone. -/
-def pdaExtEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 insPdaCheck (fun _ _ => (Pure.pure () : SolanaM Unit)) input)
+/-- Behind the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`), a handler that writes nothing. -/
+def nothing (_ : PdaSigner (Fin 3)) (_ : UInt64) : Handler 0 (Fin 3) 0 Unit Unit where
+  targets := fun i => i.elim0
+  specs := []
+  read := Query.pure ()
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields := fun i => i.elim0
+  event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩
 
-theorem pdaExtEntry_eq (input : Ptr) :
-    pdaExtEntry input = entryWithPda 3 insPdaCheck (fun _ _ => Pure.pure ()) input :=
+def pdaExtEntry (input : Ptr) : SolanaM Unit := unroll_entry (Handler.entryPda insPdaCheck nothing (input := input))
+
+theorem pdaExtEntry_eq (input : Ptr) : pdaExtEntry input = Handler.entryPda insPdaCheck nothing (input := input) :=
   DslEvent.verifiedBody_eq _ _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do

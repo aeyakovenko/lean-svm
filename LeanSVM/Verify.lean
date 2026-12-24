@@ -205,7 +205,6 @@ import LeanSVM.Verify.SignedMint
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
-import LeanSVM.Verify.VerifiedHandlerCert
 import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.DslLoop
@@ -242,7 +241,6 @@ import LeanSVM.Verify.DslFeedsChainlink
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
-import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.DslStageRunKit
 import LeanSVM.Verify.DslStageCheckKit

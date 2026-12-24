@@ -1,4 +1,4 @@
-import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslArith
@@ -55,9 +55,9 @@ def withdrawScalarCompute (cash locked reqAmt minReserve : UInt64) :
   let finalCash ← Scalar.sub cash' fee
   return (finalCash, fee)
 
-def shape1Handler : VerifiedHandler (Fin 2) 16
+def shape1Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
-  { target := 0
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -67,14 +67,14 @@ def shape1Handler : VerifiedHandler (Fin 2) 16
       let minRes ← Query.arg 8
       return (cash, locked, reqAmt, minRes)
     compute := fun r _ => withdrawScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
-    fields := fun _ _ out => Writes.put 8 out.1 (Writes.put 24 out.2 Writes.nil)
+    fields := fun _ _ _ out => Writes.put 8 out.1 (Writes.put 24 out.2 Writes.nil)
     event := fun _ _ out => ⟨1, out.1, out.2, 0, 0⟩ }
 
 def shape1Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry shape1Handler noClock Err.invalidAccountData input
 
 theorem shape1Entry_eq (input : Ptr) :
-    shape1Entry input = shape1Handler.entry noClock Err.invalidAccountData input := by
+    shape1Entry input = Handler.entry shape1Handler noClock Err.invalidAccountData input := by
   unfold shape1Entry
   exact verifiedBody_eq ..
 
@@ -100,9 +100,9 @@ def vaultScalarCompute (nav totalShares amt feeBps : UInt64) :
   let totalShares' ← Scalar.add totalShares shares
   return (nav', totalShares', shares)
 
-def shape2Handler : VerifiedHandler (Fin 2) 16
+def shape2Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
-  { target := 0
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -112,7 +112,7 @@ def shape2Handler : VerifiedHandler (Fin 2) 16
       let feeBps ← Query.arg 8
       return (nav, shares, amt, feeBps)
     compute := fun r _ => vaultScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
-    fields := fun _ _ out =>
+    fields := fun _ _ _ out =>
       Writes.put 8 out.1 (Writes.put 16 out.2.1 (Writes.put 24 out.2.2 Writes.nil))
     event := fun _ _ out => ⟨2, out.1, out.2.1, out.2.2, 0⟩ }
 
@@ -120,7 +120,7 @@ def shape2Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry shape2Handler noClock Err.invalidAccountData input
 
 theorem shape2Entry_eq (input : Ptr) :
-    shape2Entry input = shape2Handler.entry noClock Err.invalidAccountData input := by
+    shape2Entry input = Handler.entry shape2Handler noClock Err.invalidAccountData input := by
   unfold shape2Entry
   exact verifiedBody_eq ..
 
@@ -147,9 +147,9 @@ def insuranceScalarCompute (pool debt claim cap : UInt64) :
   let pool' ← Scalar.sub pool payout
   return (pool', newDebt, payout)
 
-def shape3Handler : VerifiedHandler (Fin 2) 16
+def shape3Handler (_ : UInt64) : Handler 1 (Fin 2) 16
     (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
-  { target := 0
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -159,7 +159,7 @@ def shape3Handler : VerifiedHandler (Fin 2) 16
       let cap ← Query.arg 8
       return (pool, debt, claim, cap)
     compute := fun r _ => insuranceScalarCompute r.1 r.2.1 r.2.2.1 r.2.2.2
-    fields := fun _ _ out =>
+    fields := fun _ _ _ out =>
       Writes.put 8 out.1 (Writes.put 16 out.2.1 (Writes.put 24 out.2.2 Writes.nil))
     event := fun _ _ out => ⟨3, out.1, out.2.1, out.2.2, 0⟩ }
 
@@ -167,15 +167,15 @@ def shape3Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry shape3Handler noClock Err.invalidAccountData input
 
 theorem shape3Entry_eq (input : Ptr) :
-    shape3Entry input = shape3Handler.entry noClock Err.invalidAccountData input := by
+    shape3Entry input = Handler.entry shape3Handler noClock Err.invalidAccountData input := by
   unfold shape3Entry
   exact verifiedBody_eq ..
 
 /-- Shape 4 (Insurance Op 4-like): `Query.branch` over `Query.word` reads (no `Query.specialize`),
     reading different offsets/accounts in each branch and checking a guard in each arm. -/
-def shape4Handler : VerifiedHandler (Fin 2) 8
+def shape4Handler (_ : UInt64) : Handler 1 (Fin 2) 8
     (UInt64 × UInt64) UInt64 :=
-  { target := 0
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -193,14 +193,14 @@ def shape4Handler : VerifiedHandler (Fin 2) 8
           return (v + bonus))
       return (base, argAmt)
     compute := fun r _ => Scalar.sub r.1 r.2
-    fields := fun _ _ out => Writes.put 32 out Writes.nil
+    fields := fun _ _ _ out => Writes.put 32 out Writes.nil
     event := fun _ _ out => ⟨4, out, 0, 0, 0⟩ }
 
 def shape4Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry shape4Handler noClock Err.invalidAccountData input
 
 theorem shape4Entry_eq (input : Ptr) :
-    shape4Entry input = shape4Handler.entry noClock Err.invalidAccountData input := by
+    shape4Entry input = Handler.entry shape4Handler noClock Err.invalidAccountData input := by
   unfold shape4Entry
   exact verifiedBody_eq ..
 
@@ -223,8 +223,8 @@ def recordPlanCompute (bal amt tier : UInt64) : Scalar PlanOut := do
   let flag : UInt64 := if tier == 0 then 1 else 2
   return { nextBal := nextBal, fee := fee, flag := flag }
 
-def shape5Handler : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64 × UInt64) PlanOut :=
-  { target := 0
+def shape5Handler (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) PlanOut :=
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -246,7 +246,7 @@ def shape5Handler : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64 × UInt64) PlanO
             return b2))
       return (bal, amt, tier)
     compute := fun r _ => recordPlanCompute r.1 r.2.1 r.2.2
-    fields := fun _ _ out =>
+    fields := fun _ _ _ out =>
       Writes.put 16 out.nextBal (Writes.put 24 out.fee (Writes.put 32 out.flag Writes.nil))
     event := fun _ _ out => ⟨5, out.nextBal, out.fee, out.flag, 0⟩ }
 
@@ -254,7 +254,7 @@ def shape5Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry shape5Handler noClock Err.invalidAccountData input
 
 theorem shape5Entry_eq (input : Ptr) :
-    shape5Entry input = shape5Handler.entry noClock Err.invalidAccountData input := by
+    shape5Entry input = Handler.entry shape5Handler noClock Err.invalidAccountData input := by
   unfold shape5Entry
   exact verifiedBody_eq ..
 
@@ -301,8 +301,8 @@ private def mkQueryInputs (d0 d1 ix : ByteArray) : Query.Inputs (Fin 2) :=
     pid := prog }
 
 /-- Shape 6: a `UInt16` field read with `Query.u16`. -/
-def shape6Handler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 :=
-  { target := 0
+def shape6Handler (_ : UInt64) : Handler 1 (Fin 2) 0 UInt64 UInt64 :=
+  { targets := fun _ => 0
     specs := [(0, spec0), (1, spec1)]
     distinct := [(0, 1)]
     read := do
@@ -310,7 +310,7 @@ def shape6Handler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 :=
       check (bps.toUInt64 <= 10000) 6001
       return bps.toUInt64
     compute := fun r _ => Scalar.pure r
-    fields := fun _ _ out => Writes.put 8 out Writes.nil
+    fields := fun _ _ _ out => Writes.put 8 out Writes.nil
     event := fun _ _ out => ⟨6, out, 0, 0, 0⟩ }
 
 def shape6Entry (input : Ptr) : SolanaM Unit :=
@@ -318,7 +318,7 @@ def shape6Entry (input : Ptr) : SolanaM Unit :=
 
 /-- The byte at 14 is the low one. -/
 theorem shape6_u16_non_vacuous :
-    shape6Handler.read.eval (mkQueryInputs (mkWordsBuf 0x0201000000000000 0 0) (mkWordsBuf 0 0 0) (mkArgBuf 0)) =
+    (shape6Handler 0).read.eval (mkQueryInputs (mkWordsBuf 0x0201000000000000 0 0) (mkWordsBuf 0 0 0) (mkArgBuf 0)) =
       .ok 0x0201 := rfl
 
 /-- Concrete non-vacuous witnesses for Shape 4 (`Query.branch`): BOTH arms succeed AND BOTH
@@ -328,10 +328,10 @@ theorem shape4_query_branch_non_vacuous :
     let xArm0Err := mkQueryInputs (mkWordsBuf 0 30 0) (mkWordsBuf 0 0 0) (mkArgBuf 40)
     let xArm1Ok := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 70 50) (mkArgBuf 100)
     let xArm1Err := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 20 30) (mkArgBuf 100)
-    shape4Handler.read.eval xArm0Ok = .ok (100, 40) ∧
-    shape4Handler.read.eval xArm0Err = .error 4001 ∧
-    shape4Handler.read.eval xArm1Ok = .ok (120, 100) ∧
-    shape4Handler.read.eval xArm1Err = .error 4002 :=
+    (shape4Handler 0).read.eval xArm0Ok = .ok (100, 40) ∧
+    (shape4Handler 0).read.eval xArm0Err = .error 4001 ∧
+    (shape4Handler 0).read.eval xArm1Ok = .ok (120, 100) ∧
+    (shape4Handler 0).read.eval xArm1Err = .error 4002 :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Concrete non-vacuous witnesses for Shape 5 (nested `Query.branch` across 3 arms + rejections). -/
@@ -342,12 +342,12 @@ theorem shape5_nested_query_branch_non_vacuous :
     let xT1Err := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 20 0) (mkArgBuf 50)
     let xT2Ok := mkQueryInputs (mkWordsBuf 2 0 0) (mkWordsBuf 0 0 90) (mkArgBuf 10)
     let xT2Err := mkQueryInputs (mkWordsBuf 2 0 0) (mkWordsBuf 0 0 15) (mkArgBuf 10)
-    shape5Handler.read.eval xT0Ok = .ok (200, 50, 0) ∧
-    shape5Handler.read.eval xT0Err = .error 5010 ∧
-    shape5Handler.read.eval xT1Ok = .ok (180, 50, 1) ∧
-    shape5Handler.read.eval xT1Err = .error 5011 ∧
-    shape5Handler.read.eval xT2Ok = .ok (90, 10, 2) ∧
-    shape5Handler.read.eval xT2Err = .error 5012 :=
+    (shape5Handler 0).read.eval xT0Ok = .ok (200, 50, 0) ∧
+    (shape5Handler 0).read.eval xT0Err = .error 5010 ∧
+    (shape5Handler 0).read.eval xT1Ok = .ok (180, 50, 1) ∧
+    (shape5Handler 0).read.eval xT1Err = .error 5011 ∧
+    (shape5Handler 0).read.eval xT2Ok = .ok (90, 10, 2) ∧
+    (shape5Handler 0).read.eval xT2Err = .error 5012 :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do

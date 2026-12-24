@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslEvent
-import LeanSVM.Verify.QueryTrailingDecode
+import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.DslAuto
 
 /-!
 `Query.withTrailing` compiles and certifies (lean-svm#188): a table account names a market key, the market is
@@ -11,7 +12,7 @@ open LeanSVM LeanSVM.Input
 open LeanSVM.Verify (Query)
 open LeanSVM.Verify.Query
 open LeanSVM.Verify.DslEvent (slot2)
-open LeanSVM.Verify.VerifiedHandler (VerifiedHandler AccountSpec prefixIndex guardedRead checkSpecs checkDistinct)
+open LeanSVM.Verify.VerifiedHandler (AccountSpec prefixIndex guardedRead checkSpecs checkDistinct)
 
 namespace LeanSVM.Verify.QueryTrailingTest
 
@@ -65,23 +66,18 @@ theorem found_declared_again : found kA metas = .error 8 := rfl
 
 /-! A whole handler: the price of the market named in the table is written into the table. -/
 
-@[inline] def record : VerifiedHandler (Fin 2) 0 UInt64 Unit where
-  target := 0
+@[inline] def record (_ : UInt64) : Handler 1 (Fin 2) 0 UInt64 Unit where
+  targets _ := 0
   specs := [(0, { writable := true, owner := .program, minSize := 80 })]
   read := priceQ
   compute _ _ := pure ()
-  fields price _ _ := Writes.put 72 price Writes.nil
+  fields _ price _ _ := Writes.put 72 price Writes.nil
   event _ _ _ := ⟨0, 0, 0, 0, 0⟩
 
-theorem record_safe : record.toUpdate.Safe := by
-  refine record.safe (.head _) rfl rfl fun x price _ _ _ _ _ _ _ f hf => ?_
-  simp only [record, Writes.put, Writes.nil, List.mem_singleton] at hf
-  subst hf
-  change 72 + 8 ≤ 80
-  decide
+theorem record_safe (now : UInt64) : (record now).toUpdateN.Safe := by dsl_safe record now
 
-theorem record_bounded : record.toUpdate.Bounded := by
-  refine record.bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
+theorem record_bounded (now : UInt64) : (record now).toUpdateN.Bounded := by
+  refine (record now).bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
   · simp only [record, List.mem_singleton] at hp
     subst hp
     exact ⟨trivial, trivial⟩
@@ -92,9 +88,7 @@ theorem record_bounded : record.toUpdate.Bounded := by
   exact ⟨market.fits (by decide) (by decide), fun _ _ =>
     ⟨table.fits (off := 64) (w := 8) (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩
 
-def recordEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [record, priceQ, marketSpec]
-    (record.entryTrailing (Pure.pure 0) 1 input)
+def recordEntry (input : Ptr) : SolanaM Unit := unroll_entry [priceQ] (Handler.entry record getClockSlot 1 input)
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``recordEntry with
@@ -103,23 +97,12 @@ def recordEntry (input : Ptr) : SolanaM Unit := do
     IO.println s!"[STRICT-CERT OK] recordEntry: insns={res.insnCount}"
   | .error err => throwError "recordEntry does not certify: {err}"
 
-theorem recordEntry_eq (input : Ptr) : recordEntry input = record.entryTrailing (Pure.pure 0) 1 input := rfl
+theorem recordEntry_eq : recordEntry = Handler.entry record getClockSlot 1 :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
 
 section Chain
 
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-  (b : TxSlotBundle c ms sg ix pid ms.length) (hn : 2 ≤ ms.length)
-  (full : ∀ j : Fin 2, b.nonDup (prefixIndex 2 hn j) = true) (sp : UInt64)
-include full
-
-theorem recordEntry_verified :
-    let x := trailingInputs c ms sg ix pid (prefixIndex 2 hn) 2
-    HandlerContract.Verified (record.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      (recordEntry ACC_MEM_LO) (TxCommitFrame.dirtyData b [prefixIndex 2 hn 0])
-      (record.toUpdate.Written x 0 (b.dataPtr (prefixIndex 2 hn 0)) b.sPre) := by
-  rw [show recordEntry ACC_MEM_LO = record.entryTrailing (Pure.pure 0) 1 ACC_MEM_LO from funext
-    fun _ => congrFun (recordEntry_eq _) _]
-  exact record.verify_trailing record_safe record_bounded b hn full 1 sp 0 (TxForward.fwd_of_eq rfl)
+variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {calls : List CpiCall}
 
 /-- The key the table names. -/
 def named (c : Chain) (table : Pubkey) : Pubkey := byteArrayReadPubkey (c.acctOrEmpty table).data 0
@@ -127,21 +110,24 @@ def named (c : Chain) (table : Pubkey) : Pubkey := byteArrayReadPubkey (c.acctOr
 /-- After a successful run: an account after the two declared ones has the key named in the table, belongs to
 the program, holds lamports, and its price is at least the floor in the table. All facts are about the accounts
 before. -/
-theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .ok () t) :
-    let table := ms[0].key
+theorem recordEntry_sound (bounds : AgaveTxBounds c ms sg ix) (done : RanCalling recordEntry c ms sg ix pid c' calls) :
+    ∃ count : 2 ≤ ms.length, let table := ms[0].key
     ∃ j : Fin ms.length, 2 ≤ j.val ∧ ms[j].key = named c table ∧
       (c.acctOrEmpty ms[j].key).owner = pid ∧ (c.acctOrEmpty ms[j].key).lamports ≠ 0 ∧
       16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
       byteArrayReadU64 (c.acctOrEmpty table).data 64 ≤ byteArrayReadU64 (c.acctOrEmpty ms[j].key).data 8 := by
-  intro table
-  obtain ⟨_, _, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
+  rw [recordEntry_eq] at done
+  obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, done, rfl, -⟩ := done
+  obtain ⟨count, price, _, -, -, -, read, -⟩ :=
+    Handler.ran_no_call record (record_safe _) (record_bounded _) (fun _ _ _ => rfl) bounds same stack now none done
+  refine ⟨count, ?_⟩
   change (findEval _ 7 8 _).bind _ = .ok price at read
   obtain ⟨e, found, read⟩ := succeeds_bind.mp read
   obtain ⟨mem, key, _⟩ := findEval_ok found
   change e ∈ trailingEntries c ms sg 2 at mem
   obtain ⟨j, after, rfl⟩ := mem_trailingEntries mem
   obtain ⟨⟨⟩, checked, read⟩ := query_bind.mp read
-  have market := (AccountSpec.check_eval_ok_iff none marketSpec _).mp checked
+  have market := (AccountSpec.check_eval_ok_iff _ marketSpec _).mp checked
   obtain ⟨p, hp, read⟩ := query_bind.mp read
   obtain ⟨floor, hf, read⟩ := query_bind.mp read
   obtain ⟨⟨⟩, enough, _⟩ := query_bind.mp read
@@ -152,13 +138,11 @@ theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre w
   exact of_decide_eq_true (succeeds_test.mp enough).1
 
 /-- Without such an account after the declared two, the run fails. -/
-theorem recordEntry_refuses (absent : ∀ j : Fin ms.length, 2 ≤ j.val → ms[j].key ≠ named c ms[0].key) :
-    ∃ e t, recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .err e t := by
-  cases run : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } with
-  | err e t => exact ⟨e, t, rfl⟩
-  | ok _ t =>
-    obtain ⟨j, after, key, _⟩ := recordEntry_sound b hn full sp run
-    exact absurd key (absent j after)
+theorem recordEntry_refuses (bounds : AgaveTxBounds c ms sg ix)
+    (absent : ∀ (count : 2 ≤ ms.length) (j : Fin ms.length), 2 ≤ j.val → ms[j].key ≠ named c ms[0].key) :
+    ¬ RanCalling recordEntry c ms sg ix pid c' calls := fun done =>
+  have ⟨count, j, after, key, _⟩ := recordEntry_sound bounds done
+  absent count j after key
 
 end Chain
 
@@ -178,9 +162,11 @@ private def chain (marketLamports : UInt64 := 1) : Chain :=
       else none
     keysConsistent := fun k a found => by
       split at found
-      · cases found; rfl
+      · cases found
+        rfl
       · split at found
-        · cases found; rfl
+        · cases found
+          rfl
         · cases found }
 
 private def tx (market : Pubkey) : List TxAccMeta := [⟨kA, true⟩, ⟨kB, false⟩, ⟨market, false⟩]

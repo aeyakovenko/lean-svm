@@ -11,7 +11,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerPdaFixtures.Proofs
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Verify.DslPdaExt
-open LeanSVM.Verify.VerifiedHandler LeanSVM.Svm.CheckerPdaFixtures
+open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Svm.CheckerPdaFixtures
 
 def progId : Pubkey := ⟨9, 0, 0, 0⟩
 def proposal : Pubkey := ⟨1, 0, 0, 0⟩
@@ -95,26 +95,26 @@ theorem vote_stores (pda : Pubkey → Pubkey → Prop) (scope : Scope) (x : Quer
   unfold Audit.HoldsFoundBump
   rw [(PdaCheck.matchesPda_iff _ _).mp hMatch, Option.map_some]
   generalize Impl.voteRecord.bump x = bump at hOk ⊢
-  unfold VerifiedHandler.model Query.Update.model at hOk ⊢
-  cases hEval : (Impl.castVote bump).toUpdate.eval x slot with
+  unfold VerifiedHandlerN.model UpdateN.model at hOk ⊢
+  cases hEval : (Impl.castVote bump).toUpdateN.eval x slot with
   | error _ =>
     rw [hEval] at hOk
     exact absurd hOk Bool.false_ne_true
   | ok fs =>
     rw [hEval] at hOk
-    obtain ⟨_, choice, _, _, _, rfl⟩ := (Query.Update.eval_ok ..).mp hEval
-    exact congrArg some (read_new_bump hOk).symm
+    obtain ⟨_, choice, _, _, _, rfl⟩ := (UpdateN.eval_ok ..).mp hEval
+    exact congrArg some (read_new_bump hOk.2).symm
 
 theorem change_keeps (x : Query.Inputs (Fin 3)) (slot : UInt64) (db : AccountDb)
     (h : Audit.HoldsFoundBump x (db (x.key 1))) :
     Audit.HoldsFoundBump x ((Impl.changeVote.model x slot).apply db (x.key 1)) := by
   unfold Audit.HoldsFoundBump at h ⊢
   rw [h]
-  unfold VerifiedHandler.model Query.Update.model
-  cases hEval : Impl.changeVote.toUpdate.eval x slot with
+  unfold VerifiedHandlerN.model UpdateN.model
+  cases hEval : Impl.changeVote.toUpdateN.eval x slot with
   | error _ => rfl
   | ok fs =>
-    obtain ⟨_, choice, _, _, _, rfl⟩ := (Query.Update.eval_ok ..).mp hEval
+    obtain ⟨_, choice, _, _, _, rfl⟩ := (UpdateN.eval_ok ..).mp hEval
     exact congrArg some (read_old_bump db (x.key 1) choice).symm
 
 theorem hot_path (x : Query.Inputs (Fin 3)) (hHolds : Audit.HoldsFoundBump x (x.acct 1))

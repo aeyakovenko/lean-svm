@@ -155,8 +155,6 @@ open Lean Meta Elab Term
 
 /-- Shared base unfold table for declarative handler unrolling (`unroll_handler`, `dsl_entry`, etc.). -/
 def unrollBaseDecls : Array Name := #[
-  ``VerifiedHandler.run, ``VerifiedHandler.toUpdate,
-  ``Query.Update.run,
   ``VerifiedHandler.guardedRead, ``VerifiedHandler.checkSpecs,
   ``VerifiedHandler.checkDistinct, ``VerifiedHandler.AccountSpec.check,
   ``VerifiedHandler.noClock,

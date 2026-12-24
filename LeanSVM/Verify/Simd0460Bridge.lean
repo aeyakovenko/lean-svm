@@ -1,16 +1,17 @@
 import LeanSVM.Verify.Simd0460
+import LeanSVM.Verify.DslMultiWrite
 
 /-!
 # LeanSVM.Verify.Simd0460Bridge
 
 Bridges `TxSlotBundle` / `serializeTx` to the SIMD-0460 strict-read model (`Simd0460`) and
-declarative `VerifiedHandler`:
+declarative `VerifiedHandlerN`:
 1. `StrictDecodes.ofTxSlotBundle`: every `TxSlotBundle` (`serializeTx`) satisfies `StrictDecodes`
    on `StrictState.ofSerializeTx`.
 2. `poisonSlotGrowthReserve` & `decodeSlots_poisonSlotGrowthReserve`: poisoning arbitrary bytes in
    `[dataPtr k + dataLen k, dataPtr k + dataLen k + 10240)` preserves `Query.Decodes`.
-3. `VerifiedHandler.simd0460_read_safe`: every
-   `VerifiedHandler` whose `AccountSpec`s enforce `minSize` and whose `read`
+3. `VerifiedHandlerN.simd0460_read_safe`: every
+   `VerifiedHandlerN` whose `AccountSpec`s enforce `minSize` and whose `read`
    is bounded from `AccountSpec.Sat` automatically satisfies `Bounded`, `AccountRegion.load = true`,
    and `GrowthReserveIndependent`.
 -/
@@ -20,7 +21,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.Simd0460
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
-open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslEvent
+open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslEvent
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.HandlerContract
 
 /-! ### 1. Shared Slot-Layout & Disjointness Helpers -/
@@ -355,7 +356,7 @@ theorem StrictDecodes.ofTxSlotBundle {c : Chain} {ms : List TxAccMeta}
     simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig
     exact hLoadOk (hHdrCan i ABI.accLamportsOffset 8 (by decide)) hOrig
 
-/-! ### 3. Growth-Reserve Independence & Universal `VerifiedHandler` Bridge -/
+/-! ### 3. Growth-Reserve Independence & Universal `VerifiedHandlerN` Bridge -/
 
 /-- Build a poisoned `SvmState` replacing every byte in `[dataPtr + dataLen, dataPtr + dataLen + 10240)`
     with `noise addr`, while leaving all other bytes untouched. -/
@@ -572,33 +573,33 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
 
-/-- **Universal `VerifiedHandler` SIMD-0460 Bridge**:
-    Every `VerifiedHandler` whose `AccountSpec`s are `WellFormed` and whose `read` query is bounded
+/-- **Universal `VerifiedHandlerN` SIMD-0460 Bridge**:
+    Every `VerifiedHandlerN` whose `AccountSpec`s are `WellFormed` and whose `read` query is bounded
     from `AccountSpec.Sat` automatically satisfies `Bounded`, `AccountRegion.load = true` for all
     fields within `minSize`, and `GrowthReserveIndependent`. -/
-theorem VerifiedHandler.simd0460_read_safe {ι α β : Type} {len : UInt64}
-    (h : VerifiedHandler ι len α β)
+theorem VerifiedHandlerN.simd0460_read_safe {k : Nat} {ι α β : Type} {len : UInt64}
+    (h : VerifiedHandlerN k ι len α β)
     (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →
       (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) → h.read.bounded x) :
-    h.toUpdate.Bounded ∧
+    h.toUpdateN.Bounded ∧
     (∀ x (i : ι) (spec : AccountSpec ι) (off : UInt64) (w : Nat) (delta : Int),
       spec.Sat x i → 0 < w → off.toNat + w ≤ spec.minSize.toNat →
       (Query.region x i delta).load off.toNat w = true) ∧
     (∀ x p s, len.toNat ≤ x.ix.size →
-      GrowthReserveIndependent len.toNat x p h.toUpdate.read.run s) := by
-  have hBound : h.toUpdate.Bounded := h.bounded hWf hRead
+      GrowthReserveIndependent len.toNat x p h.toUpdateN.read.run s) := by
+  have hBound : h.toUpdateN.Bounded := h.bounded hWf hRead
   exact ⟨hBound, fun _ _ _ _ _ delta hSat hw hFit => Query.Fits.load (hSat.fits hw hFit) delta,
-    fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdate.read (hBound _ hLen)⟩
+    fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdateN.read (hBound _ hLen)⟩
 
-/-- **Generic `VerifiedHandler` `StrictDataReadSafe` Bridge**:
-    For ANY `VerifiedHandler` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
+/-- **Generic `VerifiedHandlerN` `StrictDataReadSafe` Bridge**:
+    For ANY `VerifiedHandlerN` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
     with `WellFormed` specs and bounded `read`, its SIMD-0460 strict execution (`StrictQuery.runGuarded`)
     unconditionally satisfies `StrictDataReadSafe` on EVERY serialized transaction (`serializeTx`),
     regardless of account sizes (including 0-byte or short accounts). -/
-theorem VerifiedHandler.strictDataReadSafe_of_strictQuery {ι α β : Type} {len : UInt64}
+theorem VerifiedHandlerN.strictDataReadSafe_of_strictQuery {k : Nat} {ι α β : Type} {len : UInt64}
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (h : VerifiedHandler ι len α β)
+    (h : VerifiedHandlerN k ι len α β)
     (sq : StrictQuery ι len.toNat α) (hReadEq : sq.toQuery = h.read)
     (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →

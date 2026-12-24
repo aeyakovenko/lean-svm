@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.ExactAccounts
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Svm.AccountsMacro
@@ -18,20 +19,20 @@ open LeanSVM.Verify.CheckedDispatch LeanSVM.Verify.DslGenericEntry LeanSVM.Verif
 
 accounts Count := payer, record
 
-def count : VerifiedHandler (Fin Count.count) 1 UInt64 UInt64 where
-  target := Count.record
+def count (_ : UInt64) : Handler 1 (Fin Count.count) 1 UInt64 UInt64 where
+  targets := fun _ => Count.record
   specs := [(Count.payer, { signer := true }),
     (Count.record, { writable := true, owner := .program, minSize := 8 })]
   read := Query.word Count.record 0
   compute := fun v _ => Scalar.add v 1
-  fields := fun _ _ result => Writes.put 0 result Writes.nil
+  fields := fun _ _ _ result => Writes.put 0 result Writes.nil
   event := fun _ _ result => ⟨1, result, 0, 0, 0⟩
 
 def openEntry (input : Ptr) : SolanaM Unit := dsl_entry count getClockSlot Err.invalidAccountData input
 
 def exactEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly count getClockSlot Err.invalidAccountData input
 
-theorem exactEntry_eq : exactEntry = exactly 2 (count.entry getClockSlot Err.invalidAccountData) :=
+theorem exactEntry_eq : exactEntry = exactly 2 (Handler.entry count getClockSlot Err.invalidAccountData) :=
   funext fun input => congrFun (congrArg (exactly 2) (funext fun _ => DslEvent.verifiedBody_eq ..)) input
 
 /-- Opcode 0 takes exactly two accounts, opcode 1 two or more. -/
@@ -41,7 +42,7 @@ def table (input : Ptr) : SolanaM Unit :=
 theorem two_accounts {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {post : SvmState} (bounds : AgaveTxBounds c ms sg ix)
     (run : exactEntry ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () post) :
-    ms.length = 2 ∧ count.entry getClockSlot Err.invalidAccountData ACC_MEM_LO (serializeTx c ms sg ix pid) =
+    ms.length = 2 ∧ Handler.entry count getClockSlot Err.invalidAccountData ACC_MEM_LO (serializeTx c ms sg ix pid) =
       .ok () post := by
   rw [exactEntry_eq] at run
   exact exactly_ok bounds rfl run

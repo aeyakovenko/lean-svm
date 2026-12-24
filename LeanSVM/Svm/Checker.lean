@@ -118,7 +118,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslBoundCpiExt,
     `LeanSVM.Verify.DslIxSysvar,
     `LeanSVM.Verify.DslIxOpt,
-    `LeanSVM.Verify.DslSpecN,
     `LeanSVM.Verify.DslArithU128Core,
     `LeanSVM.Verify.DslArithU128,
     `LeanSVM.Verify.DslPostStage,
@@ -1120,9 +1119,7 @@ register_option leanSvm.checker.strictAuditImports : Bool := {
 /-- Handler / step return-type heads recognized as executable program handlers in `<pfx>.Impl.*`
     (excluded from non-handler `ImplInAudit` vocabulary accounting). -/
 private def handlerReturnHeads : List Name :=
-  [ `LeanSVM.Verify.VerifiedHandler.VerifiedHandler,
-    `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
-    `LeanSVM.Verify.Query.Update,
+  [ `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
     `LeanSVM.Verify.DslMultiWrite.UpdateN,
     `LeanSVM.SolanaM,
     `LeanSVM.SvmStep,

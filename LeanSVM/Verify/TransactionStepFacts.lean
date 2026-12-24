@@ -81,12 +81,6 @@ theorem Saw.signed {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix 
   rw [saw.signer] at h
   exact of_decide_eq_true h
 
-/-- A declared writable account was passed writable. -/
-theorem Saw.passedWritable {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid)
-    {spec : AccountSpec (Fin n)} {i : Fin n} (sat : spec.Sat x i) (writable : spec.writable = true) :
-    metaIsWritable ms (x.key i) = true :=
-  saw.writable i ▸ sat.writable writable
-
 /-- What any spec says about the data `c` holds there, also with `owner := .any`: the least size and the two tags.
     With `.any` nothing is known about the owner, nor that the account exists. -/
 theorem Saw.held {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid) {spec : AccountSpec (Fin n)}
@@ -115,52 +109,6 @@ theorem Wrote.foreign {writes : List (Pubkey × Contract.Words)} (wrote : Wrote 
   rw [same, show c.acctOrEmpty k = a by simp [Chain.acctOrEmpty, get]] at own
   exact other own
 
-/-- The same after the transaction removed accounts without lamports, for an account that was not written. -/
-theorem Wrote.reaped {writes : List (Pubkey × Contract.Words)} (wrote : Wrote c c' pid writes) {k : Pubkey}
-    (out : k ∉ writes.map Prod.fst) : (reapZeroLamportAccounts c').accts k = c.accts k ∨
-      ((reapZeroLamportAccounts c').accts k = none ∧ (c.acctOrEmpty k).lamports = 0) := by
-  cases get : c.accts k with
-  | some a =>
-    have now := wrote.kept k a get out
-    by_cases empty : a.lamports = 0
-    · exact .inr ⟨reapZeroLamportAccounts_accts_none_of_zero now empty, by simp [Chain.acctOrEmpty, get, empty]⟩
-    · exact .inl (reapZeroLamportAccounts_accts_some.mpr ⟨now, empty⟩)
-  | none =>
-    refine .inl ?_
-    have same := wrote.others k out
-    cases now : c'.accts k with
-    | none =>
-      cases after : (reapZeroLamportAccounts c').accts k with
-      | none => rfl
-      | some b =>
-        rw [(reapZeroLamportAccounts_accts_some.mp after).1] at now
-        cases now
-    | some b =>
-      simp only [Chain.acctOrEmpty, now, get] at same
-      exact reapZeroLamportAccounts_accts_none_of_zero now (by rw [same])
-
-private theorem words_at (k x : Pubkey) (fields : Contract.Words) (db : AccountDb) :
-    (Contract.words k fields).apply db x =
-      { db x with data := if x = k then afterWrites (db x) fields else (db x).data } := by
-  have meta_ := (Contract.words k fields).metadata db x
-  have lam := Contract.words_lamports k fields db x
-  have data : ((Contract.words k fields).apply db x).data =
-      if x = k then afterWrites (db x) fields else (db x).data := by
-    split
-    · next same =>
-      subst same
-      exact congrArg ChainAcct.data (words_apply_at x Pubkey.zero fields db (fun _ => db x) rfl)
-    · next different => rw [Contract.words_other _ _ _ _ different]
-  rw [← data]
-  generalize (Contract.words k fields).apply db x = new at meta_ lam ⊢
-  obtain ⟨key, owner, executable, size⟩ := meta_
-  cases new
-  cases old : db x
-  rw [old] at key owner executable lam
-  simp only at key owner executable lam
-  subst key owner executable lam
-  rfl
-
 /-- The accounts after a handler, from the model of its writes. -/
 private theorem of_accts {writes : List (Pubkey × Contract.Words)} {contract : Contract}
     (writable : ∀ p ∈ writes, metaIsWritable ms p.1 = true) (owned : ∀ p ∈ writes, (c.acctOrEmpty p.1).owner = pid)
@@ -188,18 +136,6 @@ private theorem of_accts {writes : List (Pubkey × Contract.Words)} {contract : 
       unfold Chain.acctOrEmpty
       rw [show c'.accts k = some (c.acctOrEmpty k) from new]
       rfl
-
-/-- For a handler that is not run by `h.entry`: the accounts after one write, before any removal. -/
-theorem Wrote.of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIsWritable ms t = true)
-    (owned : (c.acctOrEmpty t).owner = pid)
-    (accts : ∀ k, c'.accts k = if metaIsWritable ms k then
-      some ((Contract.words t fields).apply c.acctOrEmpty k) else c.accts k)
-    (slot : c'.slot = c.slot) : Wrote c c' pid [(t, fields)] := by
-  refine of_accts (by simpa using writable) (by simpa using owned) (fun k out => ?_) (fun p listed => ?_) accts slot
-  · exact Contract.words_other _ _ _ _ (by simpa using out)
-  · cases List.mem_singleton.mp listed
-    rw [words_at]
-    simp
 
 /-- The accounts after `k` writes, before any removal. -/
 theorem Wrote.of_many {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract.Words}
@@ -235,61 +171,5 @@ theorem Wrote.of_many {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract
     simp only at key owner executable lam
     subst key owner executable lam
     rfl
-
-/-! ### The handler kinds -/
-
-/-- One written account. -/
-theorem VerifiedHandler.VerifiedHandler.did {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
-    (bound : h.toUpdate.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ Wrote c c' pid [(x.key h.target, (h.fields v c.slot new).words)] := by
-  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
-  change (Query.Update.contract (x.key h.target) (h.toUpdate.eval x c.slot)).Enabled _ _ _ at enabled
-  change ∀ k, (commitIx c ms sg post).accts k = if metaIsWritable ms k then
-    some ((Query.Update.contract (x.key h.target) (h.toUpdate.eval x c.slot)).apply c.acctOrEmpty k)
-    else c.accts k at accts
-  cases eq : h.toUpdate.eval x c.slot with
-  | error e =>
-    rw [eq] at enabled
-    simp [Query.Update.contract, Contract.Enabled] at enabled
-  | ok fields =>
-    rw [eq] at accts
-    obtain ⟨writable, owned, _⟩ := safe x c.slot fields eq
-    obtain ⟨_, v, read, new, compute, rfl⟩ := (Query.Update.eval_ok ..).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
-      (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
-
-/-- `k` written accounts. -/
-theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β)
-    (safe : h.toUpdateN.Safe) (bound : h.toUpdateN.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ (∀ i j : Fin k, i ≠ j → x.key (h.targets i) ≠ x.key (h.targets j)) ∧
-      Wrote c c' pid (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) := by
-  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
-  change (DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
-    (h.toUpdateN.eval x c.slot)).Enabled _ _ _ at enabled
-  change ∀ a, (commitIx c ms sg post).accts a = if metaIsWritable ms a then
-    some ((DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
-      (h.toUpdateN.eval x c.slot)).apply c.acctOrEmpty a) else c.accts a at accts
-  cases eq : h.toUpdateN.eval x c.slot with
-  | error e =>
-    rw [eq] at enabled
-    simp [DslMultiWrite.UpdateN.contract, Contract.Enabled] at enabled
-  | ok fields =>
-    rw [eq] at accts
-    obtain ⟨distinct, each⟩ := safe x c.slot fields eq
-    obtain ⟨_, v, read, new, compute, rfl⟩ := (h.toUpdateN.eval_ok x c.slot fields).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
-      (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩
 
 end LeanSVM.Verify

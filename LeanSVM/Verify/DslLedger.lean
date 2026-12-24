@@ -4,7 +4,7 @@ import LeanSVM.Verify.VerifiedCpiHandler
 /-!
 # LeanSVM.Verify.DslLedger
 Footprint-framed ledger VCs (`KeyedLedger`/`LedgerSpec`/`SvmLedgerSpec`), per-op VCs for
-`VerifiedHandler` and `Svm.H`, plus
+`Svm.H`, plus
 multi-op `Reach`/`ChainTrace` lifting with `OwnRule` non-interference and SPL donation monotonicity.
 -/
 set_option autoImplicit false
@@ -112,11 +112,6 @@ theorem total_add_local_eq {fp : List κ} {db db' : κ → α}
   rw [L.total_eq_local_add_outside fp db', L.total_eq_local_add_outside fp db,
     L.outsideSum_eq_of_frame hFrame]
   omega
-theorem delta_preserves_ledger {fp : List κ} {db db' : κ → α}
-    (hFrame : ∀ k ∈ L.keys, k ∉ fp → L.contrib k (db' k) = L.contrib k (db k))
-    (hLocal : L.localSum fp db' = L.localSum fp db) : L.total db' = L.total db := by
-  have h := L.total_add_local_eq hFrame
-  omega
 theorem solvency_step_of_local_delta {fp : List κ} {db db' : κ → α} {B B' : Nat}
     (hFrame : ∀ k ∈ L.keys, k ∉ fp → L.contrib k (db' k) = L.contrib k (db k))
     (hSolv : L.total db ≤ B)
@@ -141,26 +136,7 @@ def LedgerSpec.Solvent (L : LedgerSpec) (vaultKey : Pubkey) (accts : Pubkey → 
   L.total accts ≤ vaultSplBalance accts vaultKey
 def SvmLedgerSpec.Solvent (L : SvmLedgerSpec) (backing : LeanSVM.Svm.Db → Nat) (db : LeanSVM.Svm.Db) : Prop :=
   L.total db ≤ backing db
-/-! ### 2. Per-Op VC Generators for `VerifiedHandler` and `Svm.H` -/
-namespace VerifiedHandler
-variable {ι α β : Type} {len : UInt64} (h : VerifiedHandler ι len α β)
-variable {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
-  {result : Pubkey → Option ChainAcct}
-theorem preserves_ledger_eq_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.target → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.target) result = L.singleContrib (x.key h.target) c.accts) :
-    L.total result = L.total c.accts := by
-  cases hOk : ok with
-  | false => rw [show result = c.accts by simpa [hOk] using step.2]
-  | true =>
-    refine L.delta_preserves_ledger (fp := [x.key h.target]) (fun k hk hNot => by
-      have hNe : k ≠ x.key h.target := by simpa [List.mem_singleton] using hNot
-      rw [h.nonTarget_unchanged x slot step hNe (live k hk hNe)]) ?_
-    rw [L.localSum_singleton, L.localSum_singleton]
-    exact hLocal hOk (step.1.mp hOk)
-end VerifiedHandler
+/-! ### 2. Per-Op VC Generators for `Svm.H` -/
 def effKey (ix : LeanSVM.Svm.Ix) : LeanSVM.Svm.E → LeanSVM.Svm.Key
   | .put i _ _ _ | .lam i _ => ix.key i
 def effsFootprint (ix : LeanSVM.Svm.Ix) (es : List LeanSVM.Svm.E) : List LeanSVM.Svm.Key :=

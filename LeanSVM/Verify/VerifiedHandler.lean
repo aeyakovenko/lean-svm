@@ -3,14 +3,12 @@ import LeanSVM.Verify.HandlerLedger
 import LeanSVM.Verify.StrictInputCore
 
 /-!
-Anchor-like `VerifiedHandler` Proving DSL (Layer 1):
+What every declared handler checks first (Layer 1):
 1. Generic `n`-account strict prefix parser (`parsePrefixStrict`) and `Query.run` dispatch bridge
    for arbitrary `n : Nat` and arbitrary `VerifyCpiHandler` (`sPreCpi`).
 2. Declarative `AccountSpec` (`writable`, `signer`, `owner`, `minSize`, `magic`, `tag`) compiling
    directly into `Query` checks so the handler IS the formal model.
-3. `VerifiedHandler` (1-target, backed by `Query.Update`) with the 4 generic Layer-1 extractors:
-   `bounded`/`safe`, existential-free `backward_ok`/`backward_ok_prefix`,
-   `protects`/`outcome_readOnly_unchanged`/`nonTarget_unchanged`, and `verify_prefix`/`checked_result`.
+3. `guardedRead`: the specs, the pairs that must be different accounts, then the declared read.
 -/
 namespace LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
@@ -211,19 +209,6 @@ theorem parseSlotsStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : Li
       (Nat.ne_of_lt hlt) (hNd i (by omega)) (hNd j (by omega))
   exact parseSlotsStrict_fail dupErr hv n 0 (by omega) hFail
 
-/-- Generic `n`-account alias rejection: `parsePrefixStrict n` rejects any `StrictInput.Aliased n ms`
-    with `.err dupErr s`, preserving the full state `s` (generalizing `StrictInput.pair`/`four` to all `n`). -/
-theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ixLen : UInt64} {s : SvmState} (n : Nat) (dupErr : UInt64)
-    (hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs c ms sg) ixLen)
-    (hAlias : StrictInput.Aliased n ms) (hLen : n ≤ ms.length) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s = .err dupErr s := by
-  have hNLeSpecs : n ≤ (txAccSpecs c ms sg).length := by rwa [txAccSpecs_length]
-  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
-  unfold parsePrefixStrict
-  rw [bind_ok hNum, hReq, pure_bind, hFirst,
-    StrictInput.bind_error (parseSlotsStrict_reject_alias n dupErr hv hAlias hLen)]
-
 section PrefixBridge
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
@@ -246,51 +231,6 @@ theorem cursor_query_bind_eq {ι α β : Type} {l : Nat} {s : SvmState}
   cases q.eval (Query.inputs c ms sg ix pid index) with
   | error e => rfl
   | ok a => rfl
-
-/-- **Generic `n`-Account Prefix + `Query.run` ⇒ `dispatch` Bridge**:
-    For ANY `n : Nat`, ANY `TxSlotBundle`, and ANY `SvmState` sharing serialized account memory
-    (`s.mem = b.sPre.mem` — covering `b.sPre`, `b.sPreCpi hCpi`, and `{ b.sPreCpi hCpi with stackSp := sp }`),
-    evaluating `parsePrefixStrict n` + `q.run` + `cont` reduces in ONE step to matching `q.eval`. -/
-theorem prefix_query_bind_eq {α β : Type} {l : Nat} {s : SvmState}
-    (n : Nat) (dupErr : UInt64) (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) (hMem : s.mem = b.sPre.mem)
-    (q : Query (Fin n) l α) (cont : Query.Cursor (Fin n) → α → SolanaM β)
-    (hIx : l ≤ ix.size) (hBound : q.bounded (Query.inputs c ms sg ix pid (prefixIndex n hLen))) :
-    (parsePrefixStrict n ACC_MEM_LO dupErr >>= fun cur => q.run cur >>= cont cur) s =
-    match q.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) with
-    | .error e => .err e s
-    | .ok a => cont (Query.slotCursor b (prefixIndex n hLen)) a s :=
-  cursor_query_bind_eq (parse := fun p => parsePrefixStrict n p dupErr)
-    b (prefixIndex n hLen) q cont (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)
-    hNd (MemStackOr.of_mem_eq hMem) hIx hBound
-
-/-- Corollary of `prefix_query_bind_eq` for `StrictInput.Prefix n` with arbitrary `cpiHandler` and `stackSp`. -/
-theorem prefix_query_bind_eq_ofPrefix {α β : Type} {l : Nat}
-    (n : Nat) (dupErr : UInt64) (S : StrictInput.Prefix n c ms sg ix pid)
-    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : n ≤ ms.length)
-    (q : Query (Fin n) l α) (cont : Query.Cursor (Fin n) → α → SolanaM β)
-    (hIx : l ≤ ix.size) (hBound : q.bounded (Query.inputs c ms sg ix pid (prefixIndex n hLen))) :
-    let st := { S.slots.sPreCpi hCpi with stackSp := sp }
-    (parsePrefixStrict n ACC_MEM_LO dupErr >>= fun cur => q.run cur >>= cont cur) st =
-    match q.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) with
-    | .error e => .err e st
-    | .ok a => cont (Query.slotCursor S.slots (prefixIndex n hLen)) a st :=
-  prefix_query_bind_eq (s := { S.slots.sPreCpi hCpi with stackSp := sp })
-    n dupErr S.slots hLen (fun j => S.full _ j.isLt) rfl q cont hIx hBound
-
-/-- Corollary of `prefix_query_bind_eq` for `LocalTxSetup` with arbitrary `cpiHandler` and `stackSp`. -/
-theorem prefix_query_bind_eq_local {α β : Type} {l : Nat}
-    (n : Nat) (dupErr : UInt64) (S : LocalTxSetup c ms sg ix pid)
-    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : n ≤ ms.length)
-    (q : Query (Fin n) l α) (cont : Query.Cursor (Fin n) → α → SolanaM β)
-    (hIx : l ≤ ix.size) (hBound : q.bounded (Query.inputs c ms sg ix pid (prefixIndex n hLen))) :
-    let st := { S.slots.sPreCpi hCpi with stackSp := sp }
-    (parsePrefixStrict n ACC_MEM_LO dupErr >>= fun cur => q.run cur >>= cont cur) st =
-    match q.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) with
-    | .error e => .err e st
-    | .ok a => cont (Query.slotCursor S.slots (prefixIndex n hLen)) a st :=
-  prefix_query_bind_eq (s := { S.slots.sPreCpi hCpi with stackSp := sp })
-    n dupErr S.slots hLen (fun _ => S.nonDup _) rfl q cont hIx hBound
 
 end PrefixBridge
 
@@ -601,12 +541,9 @@ theorem checkDistinct_eval_ok_iff {ι : Type} {l : Nat} (err : UInt64) (pairs : 
 /-- Clockless handler helper: trivial zero-cost clock returning `0` with no memory writes. -/
 @[inline] def noClock : SolanaM UInt64 := Pure.pure 0
 
-theorem noClock_exec (s : SvmState) : TxExecState (fun _ => False) noClock s 0 s :=
-  fwd_pure s 0
-
 /-! ### Shared Layer-1 Helpers (Factored Once Across 1-Target and 2-Target Handlers) -/
 
-/-- Compiled guard + read phase shared by all `VerifiedHandler*` combinators. -/
+/-- Compiled guard + read phase of every declared handler. -/
 @[inline] def guardedRead {ι α : Type} {l : Nat}
     (specs : List (ι × AccountSpec ι)) (errAlias : UInt64) (distinct : List (ι × ι))
     (read : Query ι l α) : Query ι l α := do
@@ -643,21 +580,6 @@ theorem wordStores_ok_tail {p : Ptr} {fs : Contract.Words} {tail : SolanaM Unit}
     simp only [wordStores, storeU64, rawStoreU64, Bind.bind, SolanaM.bind] at hRun
     exact ih hRun
 
-private theorem event_emit_ok_mem {ev : Event} {s post : SvmState}
-    (h : ev.emit s = .ok () post) : post.mem = s.mem := by
-  unfold Event.emit at h
-  rw [(fwd_log64 ..).run] at h
-  cases h
-  rfl
-
-theorem outcome_readOnly_unchanged {c : Chain} {s : Scope} {a : Contract} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey}
-    (step : a.Outcome pda s c ok result) (ro : metaIsWritable s.metas k = false) :
-    result k = c.accts k := by
-  rcases step.lookup k with keep | ⟨_, wr, _⟩
-  · exact keep
-  · exact False.elim (Bool.noConfusion (ro.symm.trans wr))
-
 theorem outcome_unchanged_of_apply_eq {c : Chain} {s : Scope} {a : Contract} {pda : Pubkey → Pubkey → Prop}
     {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey}
     (step : a.Outcome pda s c ok result) (hApp : a.apply c.acctOrEmpty k = c.acctOrEmpty k)
@@ -671,163 +593,5 @@ theorem outcome_unchanged_of_apply_eq {c : Chain} {s : Scope} {a : Contract} {pd
     | some r =>
       have hNz := live r hc
       simp [Chain.acctOrEmpty, hc, hNz]
-
-/-! ### 3. Layer-1 `VerifiedHandler` (1 Writable Target, Backed by `Query.Update`) -/
-
-/-- Anchor-like declarative 1-target verified handler.
-    Compiles directly to `Query.Update` so the handler IS the formal model. -/
-structure VerifiedHandler (ι : Type) (len : UInt64) (α β : Type) where
-  target   : ι
-  specs    : List (ι × AccountSpec ι)
-  distinct : List (ι × ι) := []
-  errAlias : UInt64 := Err.invalidAccountData
-  read     : Query ι len.toNat α
-  compute  : α → UInt64 → Scalar β
-  fields   : α → UInt64 → β → LeanSVM.Writes
-  event    : α → UInt64 → β → Event
-
-namespace VerifiedHandler
-variable {ι α β : Type} {len : UInt64} (h : VerifiedHandler ι len α β)
-
-/-- Direct compilation to `Query.Update` (zero separate functional model). -/
-@[inline] def toUpdate : Query.Update ι len α β where
-  target  := h.target
-  read    := guardedRead h.specs h.errAlias h.distinct h.read
-  compute := h.compute
-  fields  := h.fields
-  event   := h.event
-
-@[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit :=
-  h.toUpdate.run clock p
-
-def model (x : Query.Inputs ι) (slot : UInt64) : Contract :=
-  h.toUpdate.model x slot
-
-/-- Entrypoint wrapper combining `parsePrefixStrict n` with `h.run`. -/
-@[inline] def entry {n : Nat} (h : VerifiedHandler (Fin n) len α β)
-    (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
-  let cur ← parsePrefixStrict n input dupErr
-  h.run clock cur
-
-/-- **Extractor 1a (`bounded`)**: automatic SIMD-0460 read safety from `WellFormed` specs + read bounds. -/
-theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
-    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) : h.toUpdate.Bounded :=
-  guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
-
-/-- **Extractor 1b (`safe`)**: automatic write permission, owner, and bounds safety from declared `AccountSpec`. -/
-theorem safe {specT : AccountSpec ι} (hMem : (h.target, specT) ∈ h.specs)
-    (hWr : specT.writable = true) (hOwn : specT.owner = .program)
-    (hFields : ∀ x a slot b, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
-      Contract.Fits specT.minSize.toNat (h.fields a slot b).words) : h.toUpdate.Safe := by
-  intro x slot fs hOk
-  rw [Query.Update.eval_ok] at hOk
-  obtain ⟨hIx, a, hFull, b, hComp, rfl⟩ := hOk
-  obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
-  have hSatT := hSatAll (h.target, specT) hMem
-  have hOwnEq : (x.acct h.target).owner = x.pid := by simpa [hOwn] using hSatT.owner
-  exact ⟨hSatT.writable hWr, hOwnEq, hSatT.fitsWords (hFields x a slot b hIx hSatAll hDistAll hReadOk hComp)⟩
-
-/-- Existential-free backward post-specification: pins EVERY declared guard, the exact `read` value `a`,
-    the exact `compute` value `b`, and the exact post-state memory writes. -/
-def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (p : Ptr) : Prop :=
-  len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
-  match h.read.eval x with
-  | .error _ => False
-  | .ok a =>
-    match (h.compute a slot).eval with
-    | .error _ => False
-    | .ok b => post.mem = (Contract.writeWords p w (h.fields a slot b).words).mem
-
-/-- **Extractor 2a (`backward_ok`)**: From `h.run clock cur s = .ok () post` (for ANY `cpiHandler`!),
-    extracts `PostSpec` with ZERO existentials. -/
-theorem backward_ok (bound : h.toUpdate.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
-    {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
-    (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
-    (time : clock s = .ok slot w) (hOk : h.run clock cur s = .ok () post) :
-    h.PostSpec x slot w post (AccountView.dataPtr (cur.slot h.target)) := by
-  have hPerf := h.toUpdate.performs bound packet reads time
-  cases hEv : h.toUpdate.eval x slot with
-  | error _ =>
-    rw [hEv] at hPerf
-    obtain ⟨_, hErr⟩ := hPerf
-    rw [show h.toUpdate.run clock cur s = .ok () post from hOk] at hErr
-    cases hErr
-  | ok fs =>
-    rw [hEv] at hPerf
-    obtain ⟨_, hRun⟩ := hPerf
-    obtain ⟨hIx, a, hFull, b, hComp, hFs⟩ := (Query.Update.eval_ok ..).mp hEv
-    obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
-    rw [show h.toUpdate.run clock cur s = .ok () post from hOk] at hRun
-    refine ⟨hIx, hSat, hDist, ?_⟩
-    dsimp only [toUpdate] at hComp hFs
-    simp only [hRead, hComp]
-    simpa [toUpdate, hFs] using event_emit_ok_mem (wordStores_ok_tail hRun.symm)
-
-section ChainExtractors
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-  {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct}
-
-/-- **Extractor 2b (`backward_ok_prefix`)**: Direct backward extraction from `h.entry` on `sPreCpi`
-    for ANY `n : Nat`, ANY `VerifyCpiHandler`, and ANY `stackSp`. -/
-theorem backward_ok_prefix {n : Nat} (h : VerifiedHandler (Fin n) len α β) (bound : h.toUpdate.Bounded)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hCpi : VerifyCpiHandler) (sp dupErr : UInt64)
-    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
-    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
-    (time : clock { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
-    (hOk : h.entry clock dupErr ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
-    let idx := prefixIndex n hLen
-    h.PostSpec (Query.inputs c ms sg ix pid idx) slot w post (b.dataPtr (idx h.target).val) := by
-  let st := { b.sPreCpi hCpi with stackSp := sp }
-  let idx := prefixIndex n hLen
-  unfold entry at hOk
-  rw [bind_ok (parsePrefixStrict_valid_mem (s := st) n dupErr b hLen hNd rfl)] at hOk
-  exact h.backward_ok bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b idx hNd (memStackOr_sPreCpi b hCpi sp) hIx) time hOk
-
-/-- **Extractor 3 (`protects`, `nonTarget_unchanged`)**: Foreign-owner protection and non-target
-    preservation (combine with `outcome_readOnly_unchanged` for read-only slots). -/
-theorem protects {owner : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result) (other : s.program ≠ owner)
-    (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
-    Contract.Protects owner c result :=
-  step.protects (h.toUpdate.foreign x slot other) live
-
-theorem nonTarget_apply_eq (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb) {k : Pubkey}
-    (ne : k ≠ x.key h.target) : (h.model x slot).apply db k = db k := by
-  unfold model Query.Update.model
-  cases h.toUpdate.eval x slot with
-  | error => rfl
-  | ok fs => exact Contract.words_other (x.key h.target) k fs db ne
-
-theorem nonTarget_unchanged {k : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result) (ne : k ≠ x.key h.target)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
-  outcome_unchanged_of_apply_eq step (h.nonTarget_apply_eq x slot c.acctOrEmpty ne) live
-
-/-- **Extractor 4a (`verify_prefix`)**: One-shot forward + bidirectional validation directly for
-    `h.entry clock dupErr ACC_MEM_LO` on `StrictInput.Prefix n` (for arbitrary `slot : UInt64`,
-    or call `h.toUpdate.verifySlots` / `h.toUpdate.verify` directly for custom routing). -/
-theorem verify_prefix {n : Nat} (h : VerifiedHandler (Fin n) len α β)
-    (safe : h.toUpdate.Safe) (bound : h.toUpdate.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64)
-    (hLen : n ≤ ms.length) {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w) :
-    let idx := prefixIndex n hLen
-    let i := idx h.target
-    let x := Query.inputs c ms sg ix pid idx
-    Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
-      (h.entry clock dupErr ACC_MEM_LO) (dirtyData S.slots [i])
-      (h.toUpdate.Written x slot (S.slots.dataPtr i) S.slots.sPre) :=
-  h.toUpdate.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
-    dsimp only [entry]
-    rw [bind_ok (parsePrefixStrict_valid_mem (s := { S.slots.sPre with stackSp := sp })
-      n dupErr S.slots hLen (fun j => S.full _ j.isLt) rfl)]
-    rfl)
-
-end ChainExtractors
-
-end VerifiedHandler
 
 end LeanSVM.Verify.VerifiedHandler

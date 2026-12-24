@@ -5,7 +5,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.Simd0460Test
 
-Distinguishing witnesses and `VerifiedHandler` / `VerifiedHandlerEv` bridge tests for
+Distinguishing witnesses and `VerifiedHandlerN` bridge tests for
 Agave SIMD-0460 strict `data_len` read bounds (`percolator-lean#235`):
 
 1. **Concrete distinguishing handlers:**
@@ -21,9 +21,9 @@ Agave SIMD-0460 strict `data_len` read bounds (`percolator-lean#235`):
 3. **Grow-on-store contrast (`MAX_PERMITTED_DATA_INCREASE = 10240`):**
    - Writable program-owned 8-byte account grows on store at offset `8` and reads back `0xCAFEBABE`.
    - Read-only and foreign-owned 8-byte accounts fault with `.err .accessViolation` on store at offset `8`.
-4. **`VerifiedHandler` and `VerifiedHandlerEv` SIMD-0460 bridge witnesses:**
-   - Both `sampleHandler : VerifiedHandler` and `sampleEvHandler : VerifiedHandlerEv` (enforcing `minSize := 16`)
-     automatically satisfy `StrictDataReadSafe` (via `StrictQuery.runGuarded_strictDataReadSafe` +
+4. **`VerifiedHandlerN` SIMD-0460 bridge witnesses:**
+   - `sampleHandler : VerifiedHandlerN 1` (enforcing `minSize := 16`) automatically satisfies
+     `StrictDataReadSafe` (via `StrictQuery.runGuarded_strictDataReadSafe` +
      `StrictDecodes.ofTxSlotBundle`) AND `GrowthReserveIndependent` (verified on concrete growth-reserve
      poisoning `poisonSlotGrowthReserve`, contrasted with an unguarded `SolanaM` reader whose output
      changes from `0` to `0xAAAAAAAAAAAAAAAA` when bytes `[8, 16)` are poisoned with `0xAA`).
@@ -34,7 +34,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.Simd0460Test
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
-open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslEvent
+open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslEvent
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.Simd0460
 open LeanSVM.Svm.WitnessKit
 
@@ -56,7 +56,7 @@ def guardedReadQuery : StrictQuery (Fin 1) 0 UInt64 := do
 def guardedReadHandler (p : Query.Cursor (Fin 1)) : StrictM UInt64 :=
   guardedReadQuery.strictRun p
 
-/-- Raw `SolanaM` unguarded reader used to contrast growth-reserve dependence against `VerifiedHandler`. -/
+/-- Raw `SolanaM` unguarded reader used to contrast growth-reserve dependence against `VerifiedHandlerN`. -/
 def unguardedRawReader (p : Query.Cursor (Fin 1)) : SolanaM UInt64 :=
   loadU64 (AccountView.dataPtr (p.slot 0)) 8
 
@@ -454,7 +454,7 @@ theorem shared_txDelta_exhaustion_faults_second_account :
   exact ⟨hBAlone, storeU64_shared_txDelta_two_regions (by decide) (by decide) hIn hIn
     hDisjA hDisjB hStoreA hFailB⟩
 
-/-! ### 5. `VerifiedHandler` & `VerifiedHandlerEv` SIMD-0460 Bridge Witnesses -/
+/-! ### 5. `VerifiedHandlerN` SIMD-0460 Bridge Witnesses -/
 
 def acctSpec16 : AccountSpec (Fin 1) where
   writable := true
@@ -464,12 +464,12 @@ def acctSpec16 : AccountSpec (Fin 1) where
 
 def sampleStrictRead : StrictQuery (Fin 1) 0 UInt64 := StrictQuery.word 0 8
 
-def sampleHandler : VerifiedHandler (Fin 1) 0 UInt64 UInt64 where
-  target := 0
+def sampleHandler : VerifiedHandlerN 1 (Fin 1) 0 UInt64 UInt64 where
+  targets := fun _ => 0
   specs := [(0, acctSpec16)]
   read := sampleStrictRead.toQuery
   compute := fun v _ => Scalar.pure v
-  fields := fun _ _ v => Writes.put 8 v Writes.nil
+  fields := fun _ _ _ v => Writes.put 8 v Writes.nil
   event := fun _ _ v => ⟨1, v, 0, 0, 0⟩
 
 private theorem sampleSpecs_wf : ∀ q ∈ sampleHandler.specs, q.2.WellFormed := by
@@ -487,7 +487,7 @@ private theorem sampleRead_bounded :
   have h0 : acctSpec16.Sat x 0 := hSat (0, acctSpec16) (by simp [sampleHandler])
   exact h0.fits (by decide) (by decide)
 
-/-- Every `VerifiedHandler` whose `AccountSpec` enforces `minSize := 16` automatically satisfies
+/-- Every `VerifiedHandlerN` whose `AccountSpec` enforces `minSize := 16` automatically satisfies
     `StrictDataReadSafe` under `StrictM` for ALL serialized transactions (including short accounts)
     AND `GrowthReserveIndependent`! -/
 theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
@@ -499,21 +499,21 @@ theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
         sampleStrictRead (Query.slotCursor b idx))
       (StrictState.ofSerializeTx c ms sg ix pid delta) ∧
     GrowthReserveIndependent 0 (Query.inputs c ms sg ix pid idx) (Query.slotCursor b idx)
-      sampleHandler.toUpdate.read.run b.sPre :=
-  ⟨Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery sampleHandler sampleStrictRead rfl
+      sampleHandler.toUpdateN.read.run b.sPre :=
+  ⟨Simd0460.VerifiedHandlerN.strictDataReadSafe_of_strictQuery sampleHandler sampleStrictRead rfl
       sampleSpecs_wf sampleRead_bounded b idx hFull delta,
-    (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).2.2
+    (Simd0460.VerifiedHandlerN.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).2.2
       _ _ _ (Nat.zero_le _)⟩
 
 /-- Concrete growth-reserve poisoning contrast on the 8-byte account:
-    - `sampleHandler.toUpdate.read.run` returns the EXACT error `.err Err.accountDataTooSmall`
+    - `sampleHandler.toUpdateN.read.run` returns the EXACT error `.err Err.accountDataTooSmall`
       on BOTH `shortBundle.sPre` and the `0xAA`-poisoned state (`poisonSlotGrowthReserve`),
     - whereas raw `unguardedRawReader` changes its return value from `0` to `0xAAAAAAAAAAAAAAAA`! -/
 theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     let sClean := shortBundle.sPre
     let sPoison := poisonSlotGrowthReserve sClean (shortBundle.dataPtr 0) 8 (fun _ => 0xAA)
-    sampleHandler.toUpdate.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean ∧
-    sampleHandler.toUpdate.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison ∧
+    sampleHandler.toUpdateN.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean ∧
+    sampleHandler.toUpdateN.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison ∧
     unguardedRawReader shortCursor sClean = .ok 0 sClean ∧
     unguardedRawReader shortCursor sPoison = .ok 0xAAAAAAAAAAAAAAAA sPoison := by
   let sClean := shortBundle.sPre
@@ -533,16 +533,16 @@ theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
       change poisonSlotGrowthReserve sClean (shortBundle.dataPtr 0) (shortBundle.acct k0).data.size _ = _
       rw [hSz]
     exact hEqSt ▸ hRaw
-  have hBound : sampleHandler.toUpdate.read.bounded
+  have hBound : sampleHandler.toUpdateN.read.bounded
       (Query.inputs shortChain writableMetas [] ByteArray.empty testProgId id1) :=
-    (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).1
+    (Simd0460.VerifiedHandlerN.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).1
       _ (Nat.zero_le _)
-  have hEvErr : sampleHandler.toUpdate.read.eval
+  have hEvErr : sampleHandler.toUpdateN.read.eval
       (Query.inputs shortChain writableMetas [] ByteArray.empty testProgId id1) =
       .error Err.accountDataTooSmall := by
     have hAcct : shortChain.acctOrEmpty testAccKey = mkAcct testProgId shortData8 :=
       singleChain_acctOrEmpty testProgId shortData8
-    simp only [VerifiedHandler.toUpdate, VerifiedHandler.guardedRead, VerifiedHandler.checkSpecs,
+    simp only [VerifiedHandlerN.toUpdateN, VerifiedHandler.guardedRead, VerifiedHandler.checkSpecs,
       VerifiedHandler.checkDistinct, AccountSpec.check, sampleHandler, acctSpec16,
       Bind.bind, Query.bind, Query.writable, Query.same, Query.size, Query.check, Query.pure,
       Query.requireLamports, Query.lamports,
@@ -551,12 +551,12 @@ theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     have hW : metaIsWritable [{ key := testAccKey, isWritable := true }] testAccKey = true := by decide
     have hGt : (16 : UInt64) > 0 := by decide
     simp [hW, hGt, hAcct, mkAcct, shortData8_size]
-  have hCleanErr : sampleHandler.toUpdate.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean := by
-    have hV := sampleHandler.toUpdate.read.valid hDecClean hBound
+  have hCleanErr : sampleHandler.toUpdateN.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean := by
+    have hV := sampleHandler.toUpdateN.read.valid hDecClean hBound
     rw [hEvErr] at hV
     exact hV
-  have hPoisonErr : sampleHandler.toUpdate.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison := by
-    have hV := sampleHandler.toUpdate.read.valid hDecPoison hBound
+  have hPoisonErr : sampleHandler.toUpdateN.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison := by
+    have hV := sampleHandler.toUpdateN.read.valid hDecPoison hBound
     rw [hEvErr] at hV
     exact hV
   have hCleanVal : unguardedRawReader shortCursor sClean = .ok 0 sClean := by

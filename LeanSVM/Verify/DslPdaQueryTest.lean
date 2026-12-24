@@ -9,7 +9,6 @@ Non-vacuous `decide` + `serializeTx` witnesses for declarative `Query`-level PDA
 2. End-to-end `serializeTx` + `TxSlotBundle` witness proving `VerifiedPdaCheck.ok_iff` and
    `VerifiedPdaCheck.ok_frame` (including `MemStackOr`) on the real serialized transaction buffer.
 3. Negative spoofed-key witness proving `VerifiedPdaCheck.err_iff` rejects with `Err.invalidSeeds`.
-4. End-to-end `verifySlots_withPda` composition with a declarative `Query.Update` handler.
 -/
 set_option autoImplicit false
 
@@ -142,92 +141,6 @@ theorem serializeTx_pdaCheck_rejects_spoof :
     change pdaMatchesBytes (demoSeedBytes demoBump) demoProgId demoSpoofKey = false
     exact demoSpoofKey_fails_pda
   exact (demoPdaCheck.err_iff hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs).mpr hNoMatch
-
-/-- Simple 1-target `Query.Update` incrementing word 0 of the PDA account, composed with `demoPdaCheck`. -/
-def demoPdaUpdate : Query.Update (Fin 2) 8 UInt64 UInt64 where
-  target  := 1
-  read    := do
-    let w ← Query.writable 1
-    Query.check w Err.invalidAccountData
-    let own ← Query.same (.owner 1) .program
-    Query.check own Err.illegalOwner
-    let sz ← Query.size 1
-    Query.check (sz >= 16) Err.invalidAccountData
-    Query.word 1 0
-  compute := fun cur _ => Query.Scalar.pure (cur + 1)
-  fields  := fun _ _ nxt => Writes.put 0 nxt Writes.nil
-  event   := fun _ _ nxt => ⟨19, nxt, 0, 0, 0⟩
-
-private theorem demoPdaUpdate_safe : demoPdaUpdate.Safe := by
-  intro x slot fs hEv
-  simp only [Query.Update.eval, demoPdaUpdate, Bind.bind, Except.bind, Pure.pure, Except.pure,
-    Query.bind, Query.writable, Query.check, Query.same, Query.size, Query.word,
-    Query.Scalar.pure, Query.Key.get, throw, throwThe, MonadExceptOf.throw] at hEv
-  split at hEv
-  · cases hEv
-  · cases hWr : x.writable 1 with
-    | false => simp [hWr] at hEv
-    | true =>
-      by_cases hOwn : (x.acct 1).owner = x.pid
-      · by_cases hSz : (16 : UInt64) ≤ UInt64.ofNat (x.acct 1).data.size
-        · simp only [hWr, hOwn, hSz, decide_true, ↓reduceIte, Except.ok.injEq] at hEv
-          subst hEv
-          refine ⟨hWr, hOwn, fun f hf => ?_⟩
-          simp only [Writes.put, Writes.nil, List.mem_singleton] at hf
-          subst hf
-          dsimp only [demoPdaUpdate]
-          have hGe : (16 : UInt64).toNat ≤ (UInt64.ofNat (x.acct 1).data.size).toNat :=
-            UInt64.le_iff_toNat_le.mp hSz
-          rw [UInt64.toNat_ofNat'] at hGe
-          have hMod := Nat.mod_le (x.acct 1).data.size (2 ^ 64)
-          have h16 : (16 : UInt64).toNat = 16 := rfl
-          have h0 : (0 : UInt64).toNat = 0 := rfl
-          omega
-        · simp [hWr, hOwn, hSz] at hEv
-      · simp [hWr, hOwn] at hEv
-
-private theorem demoPdaUpdate_bounded : demoPdaUpdate.Bounded := by
-  intro x _
-  simp only [demoPdaUpdate, Bind.bind, Query.bind, Query.writable, Query.check, Query.same,
-    Query.size, Query.word, Query.Key.fits, Fits, AccountRegion.fits]
-  refine ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => ⟨⟨trivial, trivial⟩, fun _ _ =>
-    ⟨trivial, fun _ _ => ⟨trivial, fun sz hSzEq => ⟨trivial, fun _ hChk => ?_⟩⟩⟩⟩⟩⟩
-  cases hSzEq
-  by_cases hGeB : (16 : UInt64) ≤ UInt64.ofNat (x.acct 1).data.size
-  · have hGe : (16 : UInt64).toNat ≤ (UInt64.ofNat (x.acct 1).data.size).toNat :=
-      UInt64.le_iff_toNat_le.mp hGeB
-    have h16 : (16 : UInt64).toNat = 16 := rfl
-    have h0 : (0 : UInt64).toNat = 0 := rfl
-    omega
-  · simp [hGeB] at hChk
-
-private theorem serializeTx_verifySlots_withPda_of (pdaKey : Pubkey) (hNe : demoSeedKey ≠ pdaKey) :
-    let b := mkDemoBundle pdaKey hNe
-    let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx demoProgId demoIndex
-    Verified (modelWithPda demoPdaCheck demoPdaUpdate x 0) (fun _ _ => False)
-      ⟨demoProgId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
-      { b.sPre with stackSp := STACK_MEM_HI }
-      (runUpdateWithPda demoPdaCheck demoPdaUpdate (pure 0) (Query.slotCursor b demoIndex))
-      (dirtyData b [1])
-      (fun t => demoPdaCheck.matchesPda x = true ∧ demoPdaUpdate.Written x 0 (b.dataPtr 1) b.sPre t) :=
-  verifySlots_withPda demoPdaCheck demoPdaUpdate demoPdaUpdate_safe demoPdaUpdate_bounded
-    (mkDemoBundle pdaKey hNe) demoIndex (demoNonDup pdaKey hNe)
-    ⟨⟨trivial, trivial, trivial⟩, trivial⟩ STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, ⟨rfl, MemStackOr.refl s1 (fun _ => False), Nat.le_refl _, rfl, rfl, rfl⟩⟩)
-    rfl
-
-/-- End-to-end `verifySlots_withPda` theorem on `serializeTx`: proves `modelWithPda` validates
-    and writes the incremented word ONLY when the off-curve PDA matches! -/
-theorem serializeTx_verifySlots_withPda :
-    let b := mkDemoBundle demoPdaKey demoPdaKey_ne_seed
-    let x := Query.inputs (mkDemoChain demoPdaKey) (mkDemoMetas demoPdaKey) [] demoIx demoProgId demoIndex
-    Verified (modelWithPda demoPdaCheck demoPdaUpdate x 0) (fun _ _ => False)
-      ⟨demoProgId, mkDemoMetas demoPdaKey, []⟩ (mkDemoChain demoPdaKey)
-      { b.sPre with stackSp := STACK_MEM_HI }
-      (runUpdateWithPda demoPdaCheck demoPdaUpdate (pure 0) (Query.slotCursor b demoIndex))
-      (dirtyData b [1])
-      (fun t => demoPdaCheck.matchesPda x = true ∧ demoPdaUpdate.Written x 0 (b.dataPtr 1) b.sPre t) :=
-  serializeTx_verifySlots_withPda_of demoPdaKey demoPdaKey_ne_seed
 
 end LeanSVM.Verify.DslPdaQueryTest
 

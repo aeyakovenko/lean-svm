@@ -15,10 +15,11 @@ namespace LeanSVM.Svm.CheckerPdaFixtures.Program
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.VerifiedHandler LeanSVM.Svm.DeclExt LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 def voteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input)
+  unroll_entry (Handler.entryPda voteRecord (fun check _ => { castVote check.bump with }) (input := input))
 
 def changeVoteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input)
+  unroll_entry (Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => { changeVote with })
+    (input := input))
 
 def giveEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (Handler.signedEntry treasury give giveOne (input := input))
@@ -40,9 +41,11 @@ def changeVoteProgram (pid record : Pubkey) : Deployment :=
 
 /-- The entry points are the check in front of the handler. -/
 def EntriesCheckFirst : Prop :=
-  (∀ input, voteEntry input = entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input) ∧
+  (∀ input, voteEntry input =
+    Handler.entryPda voteRecord (fun check _ => { castVote check.bump with }) (input := input)) ∧
   (∀ input, changeVoteEntry input =
-    entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input) ∧
+    Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => { changeVote with })
+      (input := input)) ∧
   (∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)) ∧
   (∀ input, settleEntry input = Handler.signedClosesEntry payer settle 0 5 payOne (input := input)) ∧
   ∀ input, openEntry input = Handler.entryPda voteRecord (fun check now => { openVote check now with }) (input := input)

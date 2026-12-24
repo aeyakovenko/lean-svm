@@ -33,12 +33,12 @@ def inputs (record config : UInt64) : Query.Inputs (Fin 2) where
 
 theorem needs_lamports : Audit.NeedsLamports := by
   intro x slot writes ok
-  obtain ⟨_, _, read, _⟩ := (Impl.countHandler.toUpdate.eval_ok x slot writes).mp ok
+  obtain ⟨_, _, read, _⟩ := (Impl.countHandler.toUpdateN.eval_ok x slot writes).mp ok
   have sat := ((VerifiedHandler.guardedRead_eval_ok_iff ..).mp read).1
   exact ⟨(sat (0, Impl.recordSpec) (by simp [Impl.countHandler])).lamports rfl,
     (sat (1, Impl.configSpec) (by simp [Impl.countHandler])).lamports rfl⟩
 
 theorem audit_complete : Audit.AllPromises :=
-  ⟨needs_lamports, inputs 1 1, [(0, 6)], rfl, rfl, rfl⟩
+  ⟨needs_lamports, inputs 1 1, fun _ => [(0, 6)], rfl, rfl, rfl⟩
 
 end LeanSVM.Svm.CheckerLamportsFixtures.Proofs

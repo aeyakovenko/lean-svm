@@ -5,6 +5,7 @@ The unrolling elaborators recurse once per bound value and set their own limit. 
 is far below what the handler needs.
 -/
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerForm
 
 set_option autoImplicit false
 
@@ -14,7 +15,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
 
 @[inline] def w (i : UInt64) : Query (Fin 1) 0 UInt64 := Query.word 0 (8 * i)
 
-@[inline] def handler : VerifiedHandlerN 1 (Fin 1) 0 UInt64 UInt64 where
+@[inline] def handler (_ : UInt64) : Handler 1 (Fin 1) 0 UInt64 UInt64 where
   targets := id
   specs := [(0, { writable := true, owner := .program, minSize := 64 })]
   distinct := []
@@ -34,6 +35,6 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
 
 set_option maxRecDepth 100 in
 def entry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [handler, w] (handler.entry (pure 0) Err.invalidAccountData input)
+  unroll_entry [handler, w] (Handler.entry handler (pure 0) Err.invalidAccountData input)
 
 end LeanSVM.Verify.DslUnrollDepthTest

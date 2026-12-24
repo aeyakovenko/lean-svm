@@ -1,7 +1,8 @@
 import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline
-import LeanSVM.Verify.TransactionKept
+import LeanSVM.Verify.TransactionHandlerKept
+import LeanSVM.Verify.DslAuto
 
 /-!
 # `LeanSVM.Svm.CheckerDslTxTest` (`lean-svm#196`)
@@ -58,32 +59,19 @@ open Audit
 private def Closed (count deadline : Nat) (slot : Nat) (data : ByteArray) : Prop :=
   deadline ≤ slot ∧ (byteArrayReadU64 data 0).toNat = count ∧ (byteArrayReadU64 data 8).toNat = deadline
 
-private theorem safe (new : UInt64 → Scalar UInt64) : (counter new).toUpdate.Safe :=
-  (counter new).safe (specT := counterSpec) (by simp [counter]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [counter, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-      rw [hf]
-      dsimp only
-      decide)
+private theorem safe (new : UInt64 → Scalar UInt64) (now : UInt64) : (counter new now).toUpdateN.Safe := by
+  dsl_safe counter new now
 
-private theorem bounded (new : UInt64 → Scalar UInt64) : (counter new).toUpdate.Bounded :=
-  (counter new).bounded
-    (fun p hp => by
-      simp only [counter, List.mem_cons, List.not_mem_nil, or_false] at hp
-      subst hp
-      decide)
-    (fun x _ hSat _ => by
-      have own : counterSpec.Sat x 0 := hSat (0, counterSpec) (by simp [counter])
-      exact ⟨own.fits (by decide) (by decide), fun _ _ =>
-        ⟨own.fits (by decide) (by decide), fun _ _ => trivial⟩⟩)
+private theorem bounded (new : UInt64 → Scalar UInt64) (now : UInt64) : (counter new now).toUpdateN.Bounded := by
+  dsl_bounded counter new now
 
 /-- The one step that is about this program: after the deadline both instructions refuse. -/
 private theorem closed_keeps (new : UInt64 → Scalar UInt64) (key : Pubkey) (count deadline : Nat)
     (allowed : List TxAccMeta → List Pubkey → ByteArray → Prop) :
     EntryKeeps programId key 16 (Closed count deadline)
-      ((counter new).entry getClockSlot Err.invalidAccountData) allowed := by
-  refine VerifiedHandler.entryKeeps (counter new) (safe new) (bounded new) _ ?_
-  intro _ _ x slot v result _ _ _ read compute _ _ ⟨late, _, atEight⟩
+      (Handler.entry (counter new) getClockSlot Err.invalidAccountData) allowed := by
+  refine Handler.entryKeeps (counter new) (safe new) (bounded new) (fun _ _ _ _ => rfl) _ ?_
+  intro _ _ x slot v result _ _ _ _ read compute _ _ ⟨late, _, atEight⟩
   simp only [counter, Query.query_bind, Query.word] at read compute
   obtain ⟨_, _, _, second, pair⟩ := read
   cases second
@@ -101,9 +89,9 @@ private theorem final : Audit.Final := by
     refine dispatchRows_keeps rows _ fun row member => ?_
     simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at member
     rcases member with rfl | rfl
-    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : incrementEntry = increment.entry _ _) ▸
+    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : incrementEntry = Handler.entry increment _ _) ▸
         closed_keeps (Scalar.add · 1) key count deadline _
-    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : resetEntry = reset.entry _ _) ▸
+    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : resetEntry = Handler.entry reset _ _) ▸
         closed_keeps (fun _ => Scalar.pure 0) key count deadline _
   obtain ⟨a', get', own', size', lam', _, atCount', atDeadline'⟩ :=
     Transactions.keeps_record (d := deployment) (fun _ _ _ later ⟨late, facts⟩ => ⟨Nat.le_trans late later, facts⟩)

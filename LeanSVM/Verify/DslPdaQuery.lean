@@ -3,10 +3,9 @@ import LeanSVM.Verify.DslPdaQueryCore
 /-!
 # LeanSVM.Verify.DslPdaQuery
 
-Declarative `Query`-level and `VerifiedHandler`-compatible PDA check combinator (`lean-svm#128` `#19`):
+`Query`-level PDA check combinator (`lean-svm#128` `#19`):
 - `VerifiedPdaCheck` with exact `ok_iff`, `err_iff`, and `ok_frame` (`MemStackOr` + metadata preservation).
 - `slotCursor_keyPtr_above` & `VerifiedPdaCheck.ptrsAbove_slotCursor`: automatic pointer discharge on `TxSlotBundle`.
-- `runUpdateWithPda`, `modelWithPda`, and `verifySlots_withPda`: direct `Query.Update` / `VerifiedHandler` composition.
 -/
 set_option autoImplicit false
 
@@ -99,7 +98,7 @@ theorem ok_frame {l : Nat} (chk : VerifiedPdaCheck ι) {x : Query.Inputs ι} {p 
 
 end VerifiedPdaCheck
 
-/-! ### 2. `TxSlotBundle` Cursor Bridge & `VerifiedHandler` Composition -/
+/-! ### 2. `TxSlotBundle` Cursor Bridge -/
 
 theorem slotCursor_keyPtr_above {ι : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
@@ -176,125 +175,6 @@ theorem VerifiedPdaCheck.ptrsAbove_slotCursor {ι : Type} {c : Chain} {ms : List
   · cases h2 : chk.spec.seed2 with
     | none => trivial
     | some k => exact lift k (by simpa [h2] using hBnd.1.2.2)
-
-@[inline] def runUpdateWithPda {ι α β : Type} {len : UInt64}
-    (chk : VerifiedPdaCheck ι) (u : Query.Update ι len α β) (clock : SolanaM UInt64)
-    (p : Query.Cursor ι) : SolanaM Unit := do
-  chk.run p
-  u.run clock p
-
-def modelWithPda {ι α β : Type} {len : UInt64}
-    (chk : VerifiedPdaCheck ι) (u : Query.Update ι len α β)
-    (x : Query.Inputs ι) (slot : UInt64) : Contract :=
-  guardContract (chk.matchesPda x) (u.model x slot)
-
-open Contract in
-theorem verifySlots_withPda {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (chk : VerifiedPdaCheck ι) (u : Query.Update ι len α β)
-    (safe : u.Safe) (bound : u.Bounded)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ i, b.nonDup (index i) = true)
-    (hPdaBnd : chk.bounded (Query.inputs c ms sg ix pid index))
-    (sp slot : UInt64)
-    (hRoom : STACK_MEM_LO.toNat + 112 ≤ sp.toNat ∧ sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : sp.toNat % 8 = 0)
-    {clock : SolanaM UInt64} {prog : SolanaM Unit}
-    (time : ∀ s1, MemStackOr b.sPre s1 (fun _ => False) → s1.stackSp = sp - 112 →
-      SameMeta b.sPre s1 → ∃ w, TxExecState (fun _ => False) clock s1 slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = runUpdateWithPda chk u clock (Query.slotCursor b index) st) :
-    let i := index u.target
-    let x := Query.inputs c ms sg ix pid index
-    Verified (modelWithPda chk u x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c
-      { b.sPre with stackSp := sp } prog (dirtyData b [i])
-      (fun t => chk.matchesPda x = true ∧ u.Written x slot (b.dataPtr i) b.sPre t) := by
-  let i := index u.target
-  let x := Query.inputs c ms sg ix pid index
-  let st := { b.sPre with stackSp := sp }
-  have hDec0 : Query.Decodes 0 x (Query.slotCursor b index) st :=
-    Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
-  have hPtrs : chk.ptrsAbove (Query.slotCursor b index) st.stackSp :=
-    chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd
-  obtain ⟨s1, hPdaRun, hFrame1, hMeta1, hSp1, _⟩ :=
-    requirePdaMatches_exec chk.spec chk.expected chk.err hDec0 hPdaBnd hRoom hAlign hPtrs
-  have hRunEq : prog st = (chk.run (Query.slotCursor b index) >>= fun _ =>
-      u.run clock (Query.slotCursor b index)) st := route
-  cases hM : chk.matchesPda x with
-  | false =>
-    have hDis : ¬ (modelWithPda chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-      simp [modelWithPda, guardContract, Contract.Enabled, hM]
-    refine ⟨?_, fun h => False.elim (hDis h)⟩
-    have hM' : pdaMatchesBytes (chk.spec.seedList x) (chk.spec.prog.get x) (chk.expected.get x) = false := hM
-    have hErr : prog st = .err chk.err s1 := by
-      rw [hRunEq]
-      simp only [Bind.bind, SolanaM.bind, VerifiedPdaCheck.run, hPdaRun, hM']
-      rfl
-    rw [hErr]
-    exact .err hDis
-  | true =>
-    have hM' : pdaMatchesBytes (chk.spec.seedList x) (chk.spec.prog.get x) (chk.expected.get x) = true := hM
-    have hOk1 : chk.run (Query.slotCursor b index) st = .ok () s1 := by
-      change requirePdaMatches chk.spec chk.expected (Query.slotCursor b index) chk.err st = .ok () s1
-      rw [hPdaRun, hM']
-      rfl
-    have hProgStep : prog st = u.run clock (Query.slotCursor b index) s1 := by
-      rw [hRunEq]
-      simp only [Bind.bind, SolanaM.bind, hOk1]
-    obtain ⟨w, hTime⟩ := time s1 hFrame1 hSp1 hMeta1
-    have hSpLe : s1.stackSp.toNat ≤ st.stackSp.toNat := by
-      rw [hSp1]
-      have h112 : 112 ≤ sp.toNat := Nat.le_trans (Nat.le_add_left 112 STACK_MEM_LO.toNat) hRoom.1
-      rw [UInt64.toNat_sub_of_le sp 112 (UInt64.le_iff_toNat_le.mpr h112)]
-      change sp.toNat - 112 ≤ sp.toNat
-      omega
-    have hTimePre : TxExecState (fun _ => False) (chk.run (Query.slotCursor b index) >>= fun _ => clock)
-        st slot w :=
-      { run := by simp only [Bind.bind, SolanaM.bind, hOk1, hTime.run]
-        mem := fun a ha => (hTime.mem a ha).trans (hFrame1 a ha)
-        spGe := Nat.le_trans hTime.spGe hSpLe
-        slotEq := hTime.slotEq.trans hMeta1.1
-        clockUnixTs := hTime.clockUnixTs.trans hMeta1.2.1
-        clockEpoch := hTime.clockEpoch.trans hMeta1.2.2.1 }
-    have hPerf : Query.Update.Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
-      rw [hProgStep]
-      exact u.performs bound (p := Query.slotCursor b index) (x := x) b.ixSlice_len_toNat
-        (Query.decodeSlots b index full hFrame1) hTime.run
-    have hModEq : (modelWithPda chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
-        (u.model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-      simp [modelWithPda, guardContract, Contract.Enabled, Contract.apply, hM]
-    have hAppEq : (modelWithPda chk u x slot).apply c.acctOrEmpty =
-        (u.model x slot).apply c.acctOrEmpty := by
-      simp [modelWithPda, guardContract, Contract.apply]
-    cases hEv : u.eval x slot with
-    | error e =>
-      rw [hEv] at hPerf
-      obtain ⟨t, hErr⟩ := hPerf
-      have hDisU : ¬ (u.model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-        simp [Query.Update.model, Query.Update.contract, hEv, Contract.Enabled]
-      have hDis : ¬ (modelWithPda chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-        fun h => hDisU (hModEq.mp h)
-      refine ⟨?_, fun h => False.elim (hDis h)⟩
-      rw [hErr]
-      exact .err hDis
-    | ok fs =>
-      rw [hEv] at hPerf
-      obtain ⟨ev, ok⟩ := hPerf
-      obtain ⟨wr, own, fit⟩ := safe x slot fs hEv
-      have run := run_words (b := b) (i := i) (fields := fun _ => fs) (finish := fun _ => ev.emit)
-        (full _) fit hTimePre (fwd_log64 ..)
-      have done := CheckedDispatch.bind_ok (f := fun _ => wordStores (b.dataPtr i) fs ev.emit) hTimePre.run
-      have exec : TxExecState (dirtyData b [i]) prog st () _ :=
-        { run with run := ok.trans (done.symm.trans run.run) }
-      have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-        (full _) fit hTimePre.mem exec.mem rfl
-      have hEn : (modelWithPda chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-        hModEq.mpr (by
-          rw [Query.Update.model, hEv]
-          exact words_enabled wr own fit)
-      refine ⟨?_, fun _ => ⟨(), _, exec, hM, fs, w, hEv, hTimePre.mem, rfl⟩⟩
-      rw [show prog _ = _ from exec.run]
-      exact .ok hEn (by rwa [hAppEq, Query.Update.model, hEv])
 
 end LeanSVM.Verify.DslPdaQuery
 

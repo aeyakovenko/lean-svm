@@ -5,7 +5,6 @@ import LeanSVM.Verify.DslFeedsChainlink
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
-import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerForm
 import LeanSVM.Compiler.CertifyDriver
@@ -14,7 +13,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslB25Test
 
-Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#25..#29`
+Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#25..#28`
 (`#31` is verified in `LeanSVM.Svm.CheckerTest` and `Decl`/Rule 2 in `CheckerDeclTest`):
 1. **#25 (`DslFeeds`)**: Concrete Pyth V2 (`PriceUpdateV2` + slot & `publishTime` max-age +
    future-skew checks), Chainlink Solana OCR2 ring-buffer (`200 + idx * 48` with wrap-around
@@ -28,8 +27,6 @@ Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#
    `currentIndex = 1`) decoded cleanly via `decodeIxSysvarEntry` & `requireIxSysvar`.
 4. **#28 (`DslIxOpt`)**: Concrete 1B `[0x42]`, 9B, 10B, 17B, 40B, and 41B instruction payloads
    testing `ixOptU8`, `ixOptU64`, `ixOptPubkey`, and `IxReader.optU8`/`optU16`/`optU64`/`optPubkey`.
-5. **#29 (`DslSpecN`)**: Concrete 6-account flat handler (`unpack6`, `specs6`, `runFlat6`,
-   `VerifiedHandlerN.safeDistinct`).
 -/
 set_option autoImplicit false
 
@@ -39,7 +36,7 @@ open LeanSVM LeanSVM.Svm.WitnessKit LeanSVM.Verify LeanSVM.Verify.Query
 open LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DispatchAuto
 open LeanSVM.Verify.DslFeeds LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslIxSysvar
-open LeanSVM.Verify.DslIxOpt LeanSVM.Verify.DslSpecN
+open LeanSVM.Verify.DslIxOpt
 
 private def mkSingleInputs (k own pid : Pubkey) (data ix : ByteArray)
     (wr sg : Bool := false) : Query.Inputs Unit :=
@@ -540,80 +537,7 @@ theorem ixOpt_short_and_full_slices :
     (IxReader.optPubkey 9 Pubkey.zero).eval x41.ix = .ok sampleFeedId :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-! ### 5. Item #29 (`DslSpecN`) Concrete 6-Account Flat Handler Witness -/
-
-private def sample6Handler : VerifiedHandlerN 2 (Fin 6) 8 UInt64 UInt64 where
-  targets := fun i => if i.val == 0 then 0 else 1
-  specs := specs6
-    { writable := true, owner := .program, minSize := 16 }
-    { writable := true, owner := .program, minSize := 16 }
-    { signer := true }
-    {}
-    {}
-    {}
-  read := Query.arg 0
-  compute := fun amt _ => Pure.pure amt
-  fields := fun i _ _ amt =>
-    if i.val == 0 then LeanSVM.Writes.put 0 amt LeanSVM.Writes.nil
-    else LeanSVM.Writes.put 8 amt LeanSVM.Writes.nil
-  event := fun _ _ amt => ⟨1, amt, 0, 0, 0⟩
-
-theorem sample6Handler_safeDistinct : SafeDistinctUpdateN sample6Handler.toUpdateN := by
-  refine VerifiedHandlerN.safeDistinct sample6Handler
-    (fun i => if i.val == 0 then { writable := true, owner := .program, minSize := 16 }
-              else { writable := true, owner := .program, minSize := 16 })
-    ?_ ?_ ?_ ?_ ?_
-  · intro i j hij
-    rcases i with ⟨iv, hiv⟩
-    rcases j with ⟨jv, hjv⟩
-    match iv, hiv, jv, hjv with
-    | 0, _, 0, _ => exact absurd rfl hij
-    | 0, _, 1, _ =>
-      intro hEq
-      have hv : (0 : Nat) = 1 := congrArg Fin.val hEq
-      exact absurd hv (by decide)
-    | 1, _, 0, _ =>
-      intro hEq
-      have hv : (1 : Nat) = 0 := congrArg Fin.val hEq
-      exact absurd hv (by decide)
-    | 1, _, 1, _ => exact absurd rfl hij
-  · intro i
-    rcases i with ⟨iv, hiv⟩
-    match iv, hiv with
-    | 0, _ => simp [sample6Handler, specs6]
-    | 1, _ => simp [sample6Handler, specs6]
-  · intro i
-    rcases i with ⟨iv, hiv⟩
-    match iv, hiv with
-    | 0, _ | 1, _ => rfl
-  · intro i
-    rcases i with ⟨iv, hiv⟩
-    match iv, hiv with
-    | 0, _ | 1, _ => rfl
-  · intro _ _ _ b _ _ _ _ _ _ i
-    rcases i with ⟨iv, hiv⟩
-    match iv, hiv with
-    | 0, _ =>
-      intro w hw
-      have hw' : w = (0, b) := by
-        simpa [sample6Handler, LeanSVM.Writes.put, LeanSVM.Writes.nil] using hw
-      rw [hw']
-      change (0 : UInt64).toNat + 8 ≤ (16 : UInt64).toNat
-      decide
-    | 1, _ =>
-      intro w hw
-      have hw' : w = (8, b) := by
-        simpa [sample6Handler, LeanSVM.Writes.put, LeanSVM.Writes.nil] using hw
-      rw [hw']
-      change (8 : UInt64).toNat + 8 ≤ (16 : UInt64).toNat
-      decide
-
-theorem flat_unpack_equivalences (clock : SolanaM UInt64) (input : Ptr) :
-    runFlat6 (sample6Handler.run clock) input Err.invalidAccountData =
-      sample6Handler.entry clock Err.invalidAccountData input :=
-  runFlat6_eq_entry (sample6Handler.run clock) input Err.invalidAccountData
-
-/-! ### 6. A handler that reads a feed of Pyth (account 0) and one of Switchboard (account 1) and logs the prices -/
+/-! ### 5. A handler that reads a feed of Pyth (account 0) and one of Switchboard (account 1) and logs the prices -/
 
 @[inline] def readFeeds (_now : UInt64) : Handler 0 (Fin 3) 0 (PythV2Reading × SwitchboardV2Reading) Unit where
   targets := nofun

@@ -3,7 +3,7 @@ import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.Hygiene
 
 /-!
-Exact and largest sizes of accounts (`requireExactSize`, `requireMaxSize`, `withExactSizes`), and writes of a `u8`,
+Exact and largest sizes of accounts (`requireExactSize`, `requireMaxSize`), and writes of a `u8`,
 `u16` or `u32` inside a word (`putU8`, `putU16`, `putU32`): what is read back, and that the other bytes stay.
 -/
 set_option autoImplicit false
@@ -59,76 +59,6 @@ theorem requireMaxSize_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (maxLen err : 
     (requireMaxSize (l := l) i maxLen err).eval x = .ok () ↔
       UInt64.ofNat (x.acct i).data.size ≤ maxLen := by
   simp [requireMaxSize, Query.size, Query.check, Query.query_bind]
-
-/-- Chain a list of `(slot, exactLen, errCode)` exact-size guards into a single `Query`. -/
-@[inline] def requireExactSizes {ι : Type} {l : Nat} : List (ι × UInt64 × UInt64) → Query ι l Unit
-  | [] => Pure.pure ()
-  | (i, sz, err) :: rest => requireExactSize i sz err >>= fun _ => requireExactSizes rest
-
-theorem requireExactSizes_bounded {ι : Type} {l : Nat} (sizes : List (ι × UInt64 × UInt64))
-    (x : Query.Inputs ι) : (requireExactSizes (l := l) sizes).bounded x := by
-  induction sizes with
-  | nil => trivial
-  | cons hd tl ih =>
-    rcases hd with ⟨i, sz, err⟩
-    exact ⟨requireExactSize_bounded i sz err x, fun _ _ => ih⟩
-
-theorem requireExactSizes_eval_ok_iff {ι : Type} {l : Nat} (sizes : List (ι × UInt64 × UInt64))
-    (x : Query.Inputs ι) :
-    (requireExactSizes (l := l) sizes).eval x = .ok () ↔
-      ∀ p ∈ sizes, UInt64.ofNat (x.acct p.1).data.size = p.2.1 := by
-  induction sizes with
-  | nil => simp [requireExactSizes, Pure.pure, Query.pure]
-  | cons hd tl ih =>
-    rcases hd with ⟨i, sz, err⟩
-    unfold requireExactSizes
-    rw [Query.query_bind]
-    constructor
-    · rintro ⟨_, h1, hRest⟩ p hp
-      simp only [List.mem_cons] at hp
-      rcases hp with rfl | hMem
-      · exact (requireExactSize_eval_ok_iff i sz err x).mp h1
-      · exact (ih.mp hRest) p hMem
-    · intro hAll
-      exact ⟨(), (requireExactSize_eval_ok_iff i sz err x).mpr (hAll (i, sz, err) List.mem_cons_self),
-        ih.mpr fun p hp => hAll p (List.mem_cons_of_mem _ hp)⟩
-
-/-- Attach exact-size account guards `(slot, exactLen, errCode)` directly to a `VerifiedHandler`
-    so oversize accounts fail with the exact declared error code (e.g. `701` instead of `IAD`). -/
-@[inline] def withExactSizes {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedHandler ι len α β) :
-    VerifiedHandler ι len α β :=
-  { h with read := requireExactSizes sizes >>= fun _ => h.read }
-
-theorem withExactSizes_eval_ok_iff {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedHandler ι len α β)
-    (x : Query.Inputs ι) (slot : UInt64) (fs : Contract.Words) :
-    (withExactSizes sizes h).toUpdate.eval x slot = .ok fs ↔
-      (∀ p ∈ sizes, UInt64.ofNat (x.acct p.1).data.size = p.2.1) ∧ h.toUpdate.eval x slot = .ok fs := by
-  simp only [withExactSizes, VerifiedHandler.toUpdate, Query.Update.eval_ok,
-    guardedRead_eval_ok_iff, Query.query_bind]
-  constructor
-  · rintro ⟨hIx, a, ⟨hSat, hDist, _, hS, hR⟩, b, hComp, hFs⟩
-    exact ⟨(requireExactSizes_eval_ok_iff sizes x).mp hS, hIx, a, ⟨hSat, hDist, hR⟩, b, hComp, hFs⟩
-  · rintro ⟨hSz, hIx, a, ⟨hSat, hDist, hR⟩, b, hComp, hFs⟩
-    exact ⟨hIx, a, ⟨hSat, hDist, (), (requireExactSizes_eval_ok_iff sizes x).mpr hSz, hR⟩, b, hComp, hFs⟩
-
-theorem withExactSizes_bounded {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedHandler ι len α β)
-    (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
-    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) →
-      (∀ p ∈ sizes, UInt64.ofNat (x.acct p.1).data.size = p.2.1) → h.read.bounded x) :
-    (withExactSizes sizes h).toUpdate.Bounded :=
-  (withExactSizes sizes h).bounded hWf fun x hIx hSat hDist =>
-    ⟨requireExactSizes_bounded sizes x, fun _ hOk =>
-      hRead x hIx hSat hDist ((requireExactSizes_eval_ok_iff sizes x).mp hOk)⟩
-
-theorem withExactSizes_safe {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedHandler ι len α β)
-    (hSafe : h.toUpdate.Safe) : (withExactSizes sizes h).toUpdate.Safe := by
-  intro x slot fs hOk
-  exact hSafe x slot fs ((withExactSizes_eval_ok_iff sizes h x slot fs).mp hOk).2
 
 /-! ### Section 2: Item `#21` — Sub-Word `u8` / `u16` / `u32` Writes + Generic Frame Lemmas -/
 

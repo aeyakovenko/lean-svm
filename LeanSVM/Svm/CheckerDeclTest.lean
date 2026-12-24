@@ -8,7 +8,7 @@ import LeanSVM.Svm.Checker
 Focused regression test for `lean-svm#133` and `lean-svm#130`:
 1. Positive `DeclProg`: an `Impl`/`Audit`/`Proofs` program written purely through
    `import LeanSVM.Svm.Decl` using `AccountSpec` (with default `Err.*` fields from
-   `LeanSVM.Types`), `VerifiedHandler`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
+   `LeanSVM.Types`), `VerifiedHandlerN`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
    passes `collectAuditReport` Rule 1-5 with 0 errors and counts `LeanSVM.Types` / `Svm.Decl`
    surface honestly in `SvmAud`.
 2. Negative `BadForbiddenConstProg`: an `Impl` reaching a forbidden non-`Decl` constant
@@ -38,8 +38,8 @@ def authSpec : AccountSpec (Fin 2) where
   signer := true
   errSigner := Err.missingRequiredSignature
 
-def depositHandler : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
-  target := 0
+def depositHandler : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
+  targets := fun _ => 0
   specs := [(0, vaultSpec), (1, authSpec)]
   distinct := [(0, 1)]
   read := do
@@ -49,7 +49,7 @@ def depositHandler : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   compute := fun v _slot => do
     requirePos v.2 Err.invalidInstructionData
     checkedAdd v.1 v.2 (Err.custom 102)
-  fields := fun _ _ newBal => Writes.put 8 newBal Writes.nil
+  fields := fun _ _ _ newBal => Writes.put 8 newBal Writes.nil
   event := fun _ _ newBal => ⟨1, newBal, 0, 0, 0⟩
 
 def trivialStep (a : Nat) (_ : Unit) (b : Nat) : Prop := b = a + 1
@@ -59,7 +59,7 @@ end Impl
 namespace Audit
 
 def DepositSpecSurface : Prop :=
-  ∀ h : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64,
+  ∀ h : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64,
     h = Impl.depositHandler →
     Impl.vaultSpec.errWritable = Err.custom 101 ∧
     Impl.authSpec.errSigner = Err.missingRequiredSignature ∧
@@ -67,12 +67,12 @@ def DepositSpecSurface : Prop :=
 
 def DepositSpecSurfaceNV : Prop :=
   Witnessed
-    (fun h : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 => h = Impl.depositHandler)
+    (fun h : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 => h = Impl.depositHandler)
     (fun _ =>
       Impl.vaultSpec.errWritable = Err.custom 101 ∧
       Impl.authSpec.errSigner = Err.missingRequiredSignature ∧
       Impl.vaultSpec.errSize = Err.invalidAccountData)
-    (fun h => h.target = 0)
+    (fun h => h.targets 0 = 0)
 
 def SingleStepReach : Prop :=
   ∀ n : Nat, n > 0 →
@@ -150,8 +150,8 @@ namespace DeclExtPrimProg
 
 namespace Impl
 
-def primHandler : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
-  target := 0
+def primHandler : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
+  targets := fun _ => 0
   specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
   read := do
     let price ← Query.arg 0
@@ -167,7 +167,7 @@ def primHandler : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64
     let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.1 1000
     let satCeil ← LeanSVM.Svm.DeclExt.mulDiv64CeilSat s2 r.2.1 1000
     pure (sat + satCeil)
-  fields _ _ res := Writes.put 40 res Writes.nil
+  fields _ _ _ res := Writes.put 40 res Writes.nil
   event _ _ res := ⟨1, res, 0, 0, 0⟩
 
 end Impl
@@ -175,11 +175,11 @@ end Impl
 namespace Audit
 
 def PrimSurface : Prop :=
-  ∀ h : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64, h = Impl.primHandler → h.target = 0
+  ∀ h : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64, h = Impl.primHandler → h.targets 0 = 0
 
 def PrimSurfaceNV : Prop :=
-  Witnessed (fun h : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 => h = Impl.primHandler)
-    (fun h => h.target = 0) (fun h => h.target = 0)
+  Witnessed (fun h : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 => h = Impl.primHandler)
+    (fun h => h.targets 0 = 0) (fun h => h.targets 0 = 0)
 
 def AllPromises : Prop := PrimSurface ∧ PrimSurfaceNV
 
@@ -201,8 +201,8 @@ namespace IxKeyProg
 namespace Impl
 
 /-- Stores the first word of the key of account 0 of the running instruction. -/
-def keyHandler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 where
-  target := 0
+def keyHandler : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64 where
+  targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 8 }), (1, {})]
   read := do
     requireIxSysvar 1 Err.invalidAccountData
@@ -210,7 +210,7 @@ def keyHandler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 where
     let key ← LeanSVM.Svm.DeclExt.queryIxSysvarAccountKey (l := 0) 1 entry.2 0 Err.invalidAccountData
     return key.w0
   compute w _slot := pure w
-  fields _ _ w := Writes.put 0 w Writes.nil
+  fields _ _ _ w := Writes.put 0 w Writes.nil
   event _ _ w := ⟨1, w, 0, 0, 0⟩
 
 end Impl
@@ -218,11 +218,11 @@ end Impl
 namespace Audit
 
 def KeySurface : Prop :=
-  ∀ h : VerifiedHandler (Fin 2) 0 UInt64 UInt64, h = Impl.keyHandler → h.target = 0
+  ∀ h : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64, h = Impl.keyHandler → h.targets 0 = 0
 
 def KeySurfaceNV : Prop :=
-  Witnessed (fun h : VerifiedHandler (Fin 2) 0 UInt64 UInt64 => h = Impl.keyHandler) (fun h => h.target = 0)
-    (fun h => h.target = 0)
+  Witnessed (fun h : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64 => h = Impl.keyHandler) (fun h => h.targets 0 = 0)
+    (fun h => h.targets 0 = 0)
 
 def AllPromises : Prop := KeySurface ∧ KeySurfaceNV
 
@@ -294,7 +294,6 @@ open Lean Elab Command in
                 `LeanSVM.Verify.DslFeeds, `LeanSVM.Verify.DslFeedsChainlink,
                 `LeanSVM.Verify.DslCpiBind,
                 `LeanSVM.Verify.DslIxSysvar, `LeanSVM.Verify.DslIxOpt,
-                `LeanSVM.Verify.DslSpecN,
                 `LeanSVM.Verify.DslArithU128Core, `LeanSVM.Verify.DslArithU128] do
     unless LeanSVM.Svm.Checker.isAllowedImport pfx "Impl" okMod &&
            LeanSVM.Svm.Checker.isAllowedImport pfx "Audit" okMod do

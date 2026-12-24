@@ -13,7 +13,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Svm.DeclExt LeanSVM.Verify.DslBoundCpiExt
+open LeanSVM.Svm.DeclExt LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslMultiWrite
 
 /-- The one vote record (account 1) of a proposal (account 0) and a voter (account 2). -/
 def voteRecord : PdaCheck (Fin 3) where
@@ -23,17 +23,17 @@ def voteRecord : PdaCheck (Fin 3) where
   account := 1
 
 /-- Store the choice, and the bump that the search found. -/
-def castVote (bump : UInt8) : VerifiedHandler (Fin 3) 8 UInt64 Unit where
-  target  := 1
+def castVote (bump : UInt8) : VerifiedHandlerN 1 (Fin 3) 8 UInt64 Unit where
+  targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
   read    := Query.arg 0
   compute := fun _ _ => Query.Scalar.pure ()
-  fields  := fun choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
+  fields  := fun _ choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
   event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
 
 /-- Store the slot, and the bump that the check in front of the handler found. -/
 def openVote (check : DslPdaExt.PdaSigner (Fin 3)) (_now : UInt64) :
-    DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 0 Unit Unit where
+    VerifiedHandlerN 1 (Fin 3) 0 Unit Unit where
   targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
   read    := Query.pure ()
@@ -42,12 +42,12 @@ def openVote (check : DslPdaExt.PdaSigner (Fin 3)) (_now : UInt64) :
   event   := fun _ slot _ => ⟨4, slot, 0, 0, 0⟩
 
 /-- Store a new choice. The bump in the record stays. -/
-def changeVote : VerifiedHandler (Fin 3) 8 UInt64 Unit where
-  target  := 1
+def changeVote : VerifiedHandlerN 1 (Fin 3) 8 UInt64 Unit where
+  targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
   read    := Query.arg 0
   compute := fun _ _ => Query.Scalar.pure ()
-  fields  := fun choice _ _ => Writes.put 0 choice Writes.nil
+  fields  := fun _ choice _ _ => Writes.put 0 choice Writes.nil
   event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩
 
 /-- The treasury (account 0) of the program. -/
@@ -63,7 +63,7 @@ def giveOne : BoundCpiSpecExt (Fin 4) Unit Unit :=
       (BoundEntries.cons 0 false true BoundEntries.nil)))
 
 /-- Anyone may ask. No account of the program changes. -/
-def give (_ : UInt64) : DslMultiWrite.VerifiedHandlerN 0 (Fin 4) 0 Unit Unit where
+def give (_ : UInt64) : VerifiedHandlerN 0 (Fin 4) 0 Unit Unit where
   targets := fun i => i.elim0
   specs   := []
   read    := Query.pure ()
@@ -84,7 +84,7 @@ def payOne : BoundCpiSpecExt (Fin 6) Unit Unit :=
       (BoundEntries.cons 0 false true BoundEntries.nil)))
 
 /-- Mark the record as paid. -/
-def settle (_ : UInt64) : DslMultiWrite.VerifiedHandlerN 1 (Fin 6) 0 Unit Unit where
+def settle (_ : UInt64) : VerifiedHandlerN 1 (Fin 6) 0 Unit Unit where
   targets := fun _ => 4
   specs   := [(4, { writable := true, owner := .program, minSize := 8 }), (5, { writable := true })]
   read    := Query.pure ()

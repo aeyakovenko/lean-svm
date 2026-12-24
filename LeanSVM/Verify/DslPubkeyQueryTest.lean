@@ -1,4 +1,6 @@
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.HandlerForm
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
@@ -43,8 +45,8 @@ def signerSpec : AccountSpec (Fin 2) where
 
 /-! ### 1. `initAdminHandler`: `requirePubkeyFieldIsZero` + `argPubkey` + `putPubkey` -/
 
-def initAdminHandler : VerifiedHandler (Fin 2) 32 Pubkey Pubkey where
-  target := 0
+def initAdminHandler (_ : UInt64) : Handler 1 (Fin 2) 32 Pubkey Pubkey where
+  targets := fun _ => 0
   specs := [(0, adminAcctSpec), (1, signerSpec)]
   distinct := [(0, 1)]
   read := do
@@ -53,37 +55,27 @@ def initAdminHandler : VerifiedHandler (Fin 2) 32 Pubkey Pubkey where
   compute := fun pk _ => do
     Scalar.require ((pk.w0 ||| pk.w1 ||| pk.w2 ||| pk.w3) != 0) ERR_ZERO_NEW_ADMIN
     return pk
-  fields := fun _ _ pk => putPubkey 8 pk Writes.nil
+  fields := fun _ _ _ pk => putPubkey 8 pk Writes.nil
   event := fun _ _ pk => ⟨1, pk.w0, pk.w1, pk.w2, pk.w3⟩
 
 def initAdminEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [requirePubkeyFieldIsZero, pubkeyFieldIsZero, argPubkey, putPubkey]
-    (initAdminHandler.entry getClockSlot Err.invalidAccountData input)
+    (Handler.entry initAdminHandler getClockSlot Err.invalidAccountData input)
 
 theorem initAdminEntry_eq :
-    initAdminEntry = initAdminHandler.entry getClockSlot Err.invalidAccountData :=
+    initAdminEntry = Handler.entry initAdminHandler getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-theorem initAdminHandler_bounded : initAdminHandler.toUpdate.Bounded :=
-  initAdminHandler.bounded
-    (fun p hp => by
-      simp only [initAdminHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : adminAcctSpec.Sat x 0 := hSat (0, adminAcctSpec) (by simp [initAdminHandler])
-      exact ⟨requirePubkeyFieldIsZero_bounded 0 8 ERR_ALREADY_INIT (h0.fits (by decide) (by decide)),
-        fun _ _ => trivial⟩)
+theorem initAdminHandler_bounded (now : UInt64) : (initAdminHandler now).toUpdateN.Bounded := by
+  dsl_bounded initAdminHandler now
 
-theorem initAdminHandler_safe : initAdminHandler.toUpdate.Safe :=
-  initAdminHandler.safe (specT := adminAcctSpec) (by simp [initAdminHandler]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ =>
-      putPubkey_fits (by decide) (by decide) (fun _ hf => nomatch hf))
+theorem initAdminHandler_safe (now : UInt64) : (initAdminHandler now).toUpdateN.Safe := by
+  dsl_safe initAdminHandler now
 
 /-! ### 2. `updateCfgHandler`: `requirePubkeyFieldEqConst` + `requireKeyEqConst` + `pubkeyField` -/
 
-def updateCfgHandler : VerifiedHandler (Fin 2) 8 (Pubkey × UInt64) UInt64 where
-  target := 0
+def updateCfgHandler (_ : UInt64) : Handler 1 (Fin 2) 8 (Pubkey × UInt64) UInt64 where
+  targets := fun _ => 0
   specs := [(0, adminAcctSpec), (1, signerSpec)]
   distinct := [(0, 1)]
   read := do
@@ -93,38 +85,23 @@ def updateCfgHandler : VerifiedHandler (Fin 2) 8 (Pubkey × UInt64) UInt64 where
     let val ← Query.arg 0
     return (pk, val)
   compute := fun v _ => Scalar.pure v.2
-  fields := fun _ _ val => Writes.put 40 val Writes.nil
+  fields := fun _ _ _ val => Writes.put 40 val Writes.nil
   event := fun v _ val => ⟨2, v.1.w0, val, 0, 0⟩
 
 def updateCfgEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [requirePubkeyFieldEqConst, pubkeyFieldEqConst, requireKeyEqConst, keyEqConst,
     pubkeyField, EXPECTED_ADMIN]
-    (updateCfgHandler.entry noClock Err.invalidAccountData input)
+    (Handler.entry updateCfgHandler noClock Err.invalidAccountData input)
 
 theorem updateCfgEntry_eq :
-    updateCfgEntry = updateCfgHandler.entry noClock Err.invalidAccountData :=
+    updateCfgEntry = Handler.entry updateCfgHandler noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-theorem updateCfgHandler_bounded : updateCfgHandler.toUpdate.Bounded :=
-  updateCfgHandler.bounded
-    (fun p hp => by
-      simp only [updateCfgHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : adminAcctSpec.Sat x 0 := hSat (0, adminAcctSpec) (by simp [updateCfgHandler])
-      have hFit : Fits x 0 8 32 := h0.fits (by decide) (by decide)
-      refine ⟨requirePubkeyFieldEqConst_bounded 0 8 EXPECTED_ADMIN ERR_BAD_ADMIN hFit, fun _ _ => ?_⟩
-      refine ⟨requireKeyEqConst_bounded (.account 1) EXPECTED_ADMIN ERR_BAD_SIGNER trivial, fun _ _ => ?_⟩
-      exact ⟨hFit, fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩)
+theorem updateCfgHandler_bounded (now : UInt64) : (updateCfgHandler now).toUpdateN.Bounded := by
+  dsl_bounded updateCfgHandler now
 
-theorem updateCfgHandler_safe : updateCfgHandler.toUpdate.Safe :=
-  updateCfgHandler.safe (specT := adminAcctSpec) (by simp [updateCfgHandler]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [updateCfgHandler, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-      rcases hf with rfl
-      dsimp only
-      decide)
+theorem updateCfgHandler_safe (now : UInt64) : (updateCfgHandler now).toUpdateN.Safe := by
+  dsl_safe updateCfgHandler now
 
 /-! ### 3. Concrete Non-Vacuous Witnesses (Accept, Reject, `putPubkey` Readback & Frame) -/
 
@@ -175,27 +152,27 @@ private def mkUpdateInputs (storedAdmin signerKey : Pubkey) (val : UInt64) : Que
     | ⟨1, _⟩ => true
 
 theorem initAdmin_zero_accepts :
-    initAdminHandler.toUpdate.eval (mkInitInputs Pubkey.zero EXPECTED_ADMIN) 0 =
-      .ok (putPubkey 8 EXPECTED_ADMIN Writes.nil).words :=
+    (initAdminHandler 0).toUpdateN.eval (mkInitInputs Pubkey.zero EXPECTED_ADMIN) 0 =
+      .ok (fun _ => (putPubkey 8 EXPECTED_ADMIN Writes.nil).words) :=
   rfl
 
 theorem initAdmin_nonzero_rejects :
-    initAdminHandler.toUpdate.eval (mkInitInputs EXPECTED_ADMIN wrongAdmin) 0 =
+    (initAdminHandler 0).toUpdateN.eval (mkInitInputs EXPECTED_ADMIN wrongAdmin) 0 =
       .error ERR_ALREADY_INIT :=
   rfl
 
 theorem updateCfg_matching_accepts :
-    updateCfgHandler.toUpdate.eval (mkUpdateInputs EXPECTED_ADMIN EXPECTED_ADMIN 77) 0 =
-      .ok (Writes.put 40 77 Writes.nil).words :=
+    (updateCfgHandler 0).toUpdateN.eval (mkUpdateInputs EXPECTED_ADMIN EXPECTED_ADMIN 77) 0 =
+      .ok (fun _ => (Writes.put 40 77 Writes.nil).words) :=
   rfl
 
 theorem updateCfg_wrong_admin_rejects :
-    updateCfgHandler.toUpdate.eval (mkUpdateInputs wrongAdmin EXPECTED_ADMIN 77) 0 =
+    (updateCfgHandler 0).toUpdateN.eval (mkUpdateInputs wrongAdmin EXPECTED_ADMIN 77) 0 =
       .error ERR_BAD_ADMIN :=
   rfl
 
 theorem updateCfg_wrong_signer_rejects :
-    updateCfgHandler.toUpdate.eval (mkUpdateInputs EXPECTED_ADMIN wrongAdmin 77) 0 =
+    (updateCfgHandler 0).toUpdateN.eval (mkUpdateInputs EXPECTED_ADMIN wrongAdmin 77) 0 =
       .error ERR_BAD_SIGNER :=
   rfl
 

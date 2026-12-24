@@ -1,24 +1,14 @@
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.TransactionHandlerKept
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
 /-!
-Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.DslGenericEntry`:
-- Zero hand-written `unpackN`, zero `slotN`, zero manual unfold lists across ALL DSL shapes:
-  1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
-  2. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
-  3. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
-     `parsePrefixFlat_eq_parsePrefixStrict`.
-- Asserts for EVERY compiled entrypoint:
-  - Exact equality to `h.entry ...` (`verifiedBody_eq`, and `rfl` on `withPrefixFlat`),
-  - `LeanSVM.Compiler.compileEntrypoint` succeeds with `heapBytes == 0`,
-  - `LeanSVM.Compiler.compileEntrypointCertifiedStrict` succeeds with `lowerValid == true` and
-    `heapBytes == 0` (`certifyLoweredProg = true`, `validateLowerProgramABICursorScratch = true`,
-    `validateOptProgram = true`, `validateProgramRefinement = true`),
-  - Generic `h.verify_prefix` and `h.backward_ok_prefix` apply directly to the exact compiled
-    entrypoint with zero manual bridge proof.
-- Runs `Hygiene.auditNamespace` on both `DslGenericEntry.` and `DslGenericEntryTest.`.
+`dsl_entry` on handlers with one, three and four written accounts, without and with the clock:
+- each compiled entry point is equal to `Handler.entry ..`, so the theorems about `Handler` speak of it,
+- `compileEntrypoint` and `compileEntrypointCertifiedStrict` succeed with `heapBytes = 0` and `lowerValid = true`.
 -/
 namespace LeanSVM.Verify.DslGenericEntryTest
 
@@ -50,10 +40,10 @@ def mkPoolSpec (n : Nat) : AccountSpec (Fin n) where
 def mkAuthSpec (n : Nat) : AccountSpec (Fin n) where
   signer := true
 
-/-! ### 1. `VerifiedHandler` (1-Target, `noClock` + Real `getClockSlot` + `withPrefixFlat` `rfl`) -/
+/-! ### 1. One written account, without and with the clock -/
 
-def deposit1 : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
-  target := 0
+def deposit1 (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
+  targets := fun _ => 0
   specs := [(0, mkVaultSpec 2), (1, mkAuthSpec 2)]
   distinct := [(0, 1)]
   read := do
@@ -63,7 +53,7 @@ def deposit1 : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   compute := fun v _slot => do
     requirePos v.2 ERR_ZERO
     checkedAdd v.1 v.2
-  fields := fun _ slot newBal => Writes.put 8 newBal (Writes.put 16 slot Writes.nil)
+  fields := fun _ _ slot newBal => Writes.put 8 newBal (Writes.put 16 slot Writes.nil)
   event := fun v slot newBal => ⟨1, v.1, v.2, newBal, slot⟩
 
 def deposit1NoClockEntry (input : Ptr) : SolanaM Unit :=
@@ -72,33 +62,20 @@ def deposit1NoClockEntry (input : Ptr) : SolanaM Unit :=
 def deposit1ClockEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry deposit1 getClockSlot Err.invalidAccountData input
 
-def deposit1FlatEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry_flat (withPrefixFlat 2 input Err.invalidAccountData (deposit1.run getClockSlot))
-
 theorem deposit1NoClockEntry_eq :
-    deposit1NoClockEntry = deposit1.entry noClock Err.invalidAccountData :=
+    deposit1NoClockEntry = Handler.entry deposit1 noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
 theorem deposit1ClockEntry_eq :
-    deposit1ClockEntry = deposit1.entry getClockSlot Err.invalidAccountData :=
+    deposit1ClockEntry = Handler.entry deposit1 getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
-
-theorem deposit1FlatEntry_eq_rfl (input : Ptr) :
-    deposit1FlatEntry input =
-      withPrefixFlat 2 input Err.invalidAccountData (deposit1.run getClockSlot) := rfl
-
-theorem deposit1FlatEntry_eq_entry :
-    deposit1FlatEntry = deposit1.entry getClockSlot Err.invalidAccountData := by
-  funext input
-  rw [deposit1FlatEntry_eq_rfl]
-  exact withPrefixFlat_eq_parsePrefixStrict 2 input Err.invalidAccountData _
 
 theorem parsePrefixFlat_test_eq (n : Nat) (input : Ptr) :
     parsePrefixFlat n input Err.invalidAccountData =
       parsePrefixStrict n input Err.invalidAccountData :=
   parsePrefixFlat_eq_parsePrefixStrict n input Err.invalidAccountData
 
-/-! ### 2. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, Real `getClockSlot`) -/
+/-! ### 2. Three and four written accounts -/
 
 def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
   writable := true
@@ -106,7 +83,7 @@ def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
   minSize := 24
   magic := some (0, VAULT_MAGIC + 2)
 
-def settle3 : VerifiedHandlerN 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
+def settle3 (_ : UInt64) : Handler 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
   targets := vec3 0 1 2
   specs := [(0, mkVaultSpec 4), (1, mkPoolSpec 4), (2, mkDexSpec 4), (3, mkAuthSpec 4)]
   distinct := [(0, 1), (0, 2), (1, 2)]
@@ -129,7 +106,7 @@ def settle3 : VerifiedHandlerN 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64
     (fun _ slot o => Writes.put 8 o.2.2 (Writes.put 16 slot Writes.nil))
   event := fun _ slot o => ⟨4, o.1, o.2.1, o.2.2, slot⟩
 
-def settle4 : VerifiedHandlerN 4 (Fin 5) 16
+def settle4 (_ : UInt64) : Handler 4 (Fin 5) 16
     (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
     (UInt64 × UInt64 × UInt64 × UInt64) where
   targets := vec4 0 1 2 3
@@ -165,88 +142,26 @@ def settle4Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry settle4 getClockSlot Err.invalidAccountData input
 
 theorem settle3Entry_eq :
-    settle3Entry = settle3.entry getClockSlot Err.invalidAccountData :=
+    settle3Entry = Handler.entry settle3 getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
 theorem settle4Entry_eq :
-    settle4Entry = settle4.entry getClockSlot Err.invalidAccountData :=
+    settle4Entry = Handler.entry settle4 getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-! ### 5. Direct Generic `verify_prefix` & `backward_ok_prefix` on Compiled Entrypoints -/
+/-! ### 3. What a successful run did -/
 
-theorem deposit1_bounded : deposit1.toUpdate.Bounded :=
-  deposit1.bounded
-    (fun p hp => by
-      simp only [deposit1, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      · decide
-      · decide)
-    (fun x _ hSat _ => by
-      have hV : (mkVaultSpec 2).Sat x 0 := hSat (0, mkVaultSpec 2) (by simp [deposit1])
-      exact ⟨hV.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩)
-
-theorem deposit1_safe : deposit1.toUpdate.Safe :=
-  deposit1.safe (specT := mkVaultSpec 2) (by simp [deposit1]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [deposit1, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-      rcases hf with rfl | rfl
-      · dsimp only [mkVaultSpec]
-        decide
-      · dsimp only [mkVaultSpec]
-        decide)
-
-/-- Generic `verify_prefix` applies directly to the compiled `deposit1ClockEntry` via 1-line
-    `deposit1ClockEntry_eq` with zero manual bridge proof. -/
-theorem deposit1ClockEntry_verify_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} (S : StrictInput.Prefix 2 c ms sg ix pid) (sp slot : UInt64)
-    (hLen : 2 ≤ ms.length) {w : SvmState}
-    (time : TxExecState (fun _ => False) getClockSlot { S.slots.sPre with stackSp := sp } slot w) :
-    let idx := prefixIndex 2 hLen
-    let i := idx deposit1.target
-    let x := Query.inputs c ms sg ix pid idx
-    Verified (deposit1.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c
-      { S.slots.sPre with stackSp := sp } (deposit1ClockEntry ACC_MEM_LO)
-      (dirtyData S.slots [i]) (deposit1.toUpdate.Written x slot (S.slots.dataPtr i) S.slots.sPre) := by
-  rw [deposit1ClockEntry_eq]
-  exact deposit1.verify_prefix deposit1_safe deposit1_bounded S Err.invalidAccountData sp slot hLen time
-
-theorem settle4_bounded : settle4.toUpdateN.Bounded :=
-  settle4.bounded
-    (fun p hp => by
-      simp only [settle4, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl | rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 5).Sat x 0 := hSat (0, mkVaultSpec 5) (by simp [settle4])
-      have h1 : (mkVaultSpec 5).Sat x 1 := hSat (1, mkVaultSpec 5) (by simp [settle4])
-      have h2 : (mkPoolSpec 5).Sat x 2 := hSat (2, mkPoolSpec 5) (by simp [settle4])
-      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [settle4])
-      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
-        ⟨h1.fits (by decide) (by decide), fun _ _ =>
-          ⟨h2.fits (by decide) (by decide), fun _ _ =>
-            ⟨h3.fits (by decide) (by decide), fun _ _ =>
-              ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩⟩⟩⟩)
-
-/-- Generic `VerifiedHandlerN.backward_ok_prefix` applies directly to compiled `settle4Entry`. -/
-theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 5 ≤ ms.length)
-    (hNd : ∀ j : Fin 5, b.nonDup (prefixIndex 5 hLen j) = true)
-    {slot : UInt64} {w post : SvmState}
-    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
-    (hOk : settle4Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
-    let idx := prefixIndex 5 hLen
-    settle4.PostSpec (Query.inputs c ms sg ix pid idx) slot w post
-      (fun i => b.dataPtr (idx (settle4.targets i)).val) := by
-  rw [settle4Entry_eq] at hOk
-  exact settle4.backward_ok_prefix settle4_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
+/-- Four written accounts: accounts of other programs are as before. -/
+example (pid : Pubkey) : KeepsForeign settle4Entry pid := by
+  rw [settle4Entry_eq]
+  exact .handler settle4 (fun now => by dsl_safe settle4 now) (fun now => by dsl_bounded settle4 now)
+    (fun _ _ _ _ => rfl) _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   let targets : List Lean.Name := [
     ``deposit1NoClockEntry,
     ``deposit1ClockEntry,
-    ``deposit1FlatEntry,
     ``settle3Entry,
     ``settle4Entry
   ]

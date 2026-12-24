@@ -16,7 +16,7 @@
 import LeanSVM.Verify
 import LeanSVM.Verify.SharePoolAuto
 import LeanSVM.Verify.Token2022Ata170Test
-import LeanSVM.Verify.VerifiedHandlerTest
+import LeanSVM.Verify.HandlerRefusalsTest
 import LeanSVM.Verify.DslB25Test
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs

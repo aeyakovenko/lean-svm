@@ -6,10 +6,8 @@ import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.CalleeOrdered
 
 /-!
-The declared SPL Token transfer, and what the proofs about calls share:
-1. Bidirectional `Contract` combinators (`guardContract`, `ofExcept`, `Exact`).
-2. `SplTransferCall`, a `TransferChecked` that a `Handler` makes in `after`: `run`, `childScope`, `contract`,
-   `contract_foreign`.
+The declared SPL Token transfer: `SplTransferCall`, a `TransferChecked` that a `Handler` makes in
+`after`, and what its run means.
 -/
 set_option autoImplicit false
 
@@ -21,67 +19,11 @@ open LeanSVM.Verify.VerifiedHandler HandlerCpiWriteback
 open LeanSVM.Verify.CpiInvokeAuto CpiCommitAuto CpiSlotEffect CpiCallerTransport
 open LeanSVM.AccountView (dataPtr)
 
-/-! ### 1. Bidirectional `Contract` Combinators (`guardContract`, `ofExcept`, `Exact`) -/
-
-/-- Guard a `Contract` with a boolean precondition (`cond = false` unconditionally disables). -/
-def guardContract (cond : Bool) (body : Contract) : Contract := .seq (.require cond) body
-
-/-- Build a bidirectional `Contract` from an `Except`: `.error _` disables via `.require false`. -/
-def ofExcept {ε α : Type} (res : Except ε α) (body : α → Contract) : Contract :=
-  match res with | .error _ => .require false | .ok a => body a
-
-/-- Exact bidirectional enablement specification: `a.Enabled pda s db` holds iff `P` holds. -/
-def Exact (a : Contract) (P : Prop) (pda : Pubkey → Pubkey → Prop) (s : Scope) (db : AccountDb) : Prop :=
-  a.Enabled pda s db ↔ P
+/-! ### 1. From a validated run to the chain -/
 
 section ContractCombinators
-variable {ε α : Type} {a b : Contract} {P Q : Prop} {pda : Pubkey → Pubkey → Prop}
-  {s child : Scope} {db : AccountDb} {owner pid : Pubkey}
+variable {a : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}
 
-theorem guardContract_enabled (cond : Bool) (body : Contract) :
-    (guardContract cond body).Enabled pda s db ↔ cond = true ∧ body.Enabled pda s db := Iff.rfl
-theorem guardContract_foreign (cond : Bool) (body : Contract) (hNe : pid ≠ owner)
-    (hBody : body.Foreign owner pid) : (guardContract cond body).Foreign owner pid := ⟨hNe, hBody⟩
-theorem ofExcept_enabled (res : Except ε α) (body : α → Contract) :
-    (ofExcept res body).Enabled pda s db ↔ ∃ a, res = .ok a ∧ (body a).Enabled pda s db := by
-  cases res with | error _ => simp [ofExcept, Contract.Enabled] | ok _ => simp [ofExcept]
-theorem ofExcept_foreign (res : Except ε α) (body : α → Contract) (hNe : pid ≠ owner)
-    (hBody : ∀ v, res = .ok v → (body v).Foreign owner pid) : (ofExcept res body).Foreign owner pid := by
-  cases hR : res with | error _ => exact hNe | ok v => exact hBody v hR
-theorem Exact.of_guard (cond : Bool) (body : Contract) (hBody : cond = true → body.Enabled pda s db) :
-    Exact (guardContract cond body) (cond = true) pda s db := ⟨fun h => h.1, fun hc => ⟨hc, hBody hc⟩⟩
-theorem Exact.of_except (res : Except ε α) (body : α → Contract)
-    (hBody : ∀ v, res = .ok v → (body v).Enabled pda s db) :
-    Exact (ofExcept res body) (res.isOk = true) pda s db := by
-  cases res with
-  | error _ => simp [Exact, ofExcept, Contract.Enabled, Except.isOk, Except.toBool]
-  | ok v => simpa [Exact, ofExcept, Except.isOk, Except.toBool] using hBody v rfl
-theorem Exact.of_seq (ha : Exact a P pda s db) (hb : P → Exact b Q pda s (a.apply db)) :
-    Exact (.seq a b) (P ∧ Q) pda s db :=
-  ⟨fun ⟨h1, h2⟩ => ⟨ha.mp h1, (hb (ha.mp h1)).mp h2⟩, fun ⟨hp, hq⟩ => ⟨ha.mpr hp, (hb hp).mpr hq⟩⟩
-theorem Exact.of_invoke (hb : Exact b Q pda child db) :
-    Exact (.invoke child b) (s.grants child pda ∧ Q) pda s db :=
-  ⟨fun ⟨hg, hq⟩ => ⟨hg, hb.mp hq⟩, fun ⟨hg, hq⟩ => ⟨hg, hb.mpr hq⟩⟩
-/-- Extract full bidirectional semantics from `Exact` + `Contract.Outcome`. -/
-theorem Exact.outcome_iff {c : Chain} {ok : Bool} {next : Pubkey → Option ChainAcct}
-    (hEx : Exact a P pda s c.acctOrEmpty) (hOut : a.Outcome pda s c ok next) :
-    (ok = true ↔ P) ∧ (ok = false ↔ ¬ P) ∧ (¬ P → next = c.accts) ∧ (P → next = a.commit s c) := by
-  have hOk : ok = true ↔ P := hOut.1.trans hEx
-  have hErr : ok = false ↔ ¬ P := by
-    cases ok
-    · exact ⟨fun _ hp => Bool.noConfusion (hOk.mpr hp), fun _ => rfl⟩
-    · exact ⟨fun h => Bool.noConfusion h, fun hnp => False.elim (hnp (hOk.mp rfl))⟩
-  exact ⟨hOk, hErr, fun hnp => by simpa [hErr.mpr hnp] using hOut.2,
-    fun hp => by simpa [hOk.mpr hp] using hOut.2⟩
-private theorem exact_of_enabled_iff {r : Except ε α}
-    (h : a.Enabled pda s db ↔ ∃ v, r = .ok v) : Exact a (r.isOk = true) pda s db :=
-  h.trans (by cases r with | error _ => simp [Except.isOk, Except.toBool] | ok _ => simp [Except.isOk, Except.toBool])
-theorem Exact.of_verifiedHandler {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
-    {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler ι len α β) (safe : h.toUpdate.Safe)
-    (index : ι → Fin ms.length) (slot : UInt64) :
-    let x := Query.inputs c ms sg ix pid index
-    Exact (h.model x slot) ((h.toUpdate.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-  exact_of_enabled_iff (h.toUpdate.enabled safe index slot)
 /-- Execute a `SvmStep Unit` against chain `c`, committing writable accounts on `.ok` and rolling back on `.err`. -/
 def commitStep (c : Chain) (s : Scope) (r : SvmStep Unit) : Chain :=
   match r with | .ok () t => commitTx c s.metas s.signers t | .err _ _ => c
@@ -124,13 +66,6 @@ def AuthOk (auth : SplAuthKind ι α) (x : Query.Inputs ι) (sg : List Pubkey) (
     x.key k ∉ sg →
       pdaDerive (pda3SeedsBytes tag (x.key seedAcct) (bump a)) (pubkeyToBytes x.pid) =
         pubkeyToBytes (x.key k)
-
-/-- PDA authorization predicate matching a `SplAuthKind` for `HandlerContract.Scope.grants`. -/
-def pdaPred (auth : SplAuthKind ι α) (x : Query.Inputs ι) (a : α) : Pubkey → Pubkey → Prop :=
-  match auth with
-  | .signer _ => fun _ _ => False
-  | .pda _ tag seedAcct bump => fun pid k =>
-    pdaDerive (pda3SeedsBytes tag (x.key seedAcct) (bump a)) (pubkeyToBytes pid) = pubkeyToBytes k
 
 end SplAuthKind
 
@@ -179,15 +114,6 @@ theorem allows_token (t : TokenPrograms) : t.allows splTokenProgId = true := by
   cases t
   · decide
   · decide
-
-/-- What a declaration that accepts Token-2022 accepts. -/
-theorem allows_either {t : TokenPrograms} (t22 : t.allows splToken2022ProgId = true) {k : Pubkey}
-    (key : k = splTokenProgId ∨ k = splToken2022ProgId) : t.allows k = true := by
-  rcases key with rfl | rfl
-  · exact t.allows_token
-  · exact t22
-
-theorem allows_classic {k : Pubkey} : allows .classic k = true ↔ k = splTokenProgId := beq_iff_eq
 
 end TokenPrograms
 
@@ -262,95 +188,6 @@ theorem run_token {a : α} {b : β} {p : Query.Cursor ι} {s : SvmState}
 /-- Drop-in `Handler.after` executing `spl.run`. -/
 @[inline] def after : α → UInt64 → β → Query.Cursor ι → SolanaM Unit :=
   fun a _ b p => spl.run a b p
-
-/-- Functional `HandlerContract` model for the SPL transfer against intermediate database `db`.
-    Like the run, it is enabled only for an accepted token program. -/
-def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
-  guardContract (spl.programs.allows (x.key spl.tokProg))
-    (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b))
-
-/-- For an accepted program, the model is the plain transfer contract. -/
-theorem contract_enabled_of {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
-    {pda : Pubkey → Pubkey → Prop} {s : Scope} (allowed : spl.programs.allows (x.key spl.tokProg) = true) :
-    (spl.contract db x a b).Enabled pda s db' ↔
-      (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)).Enabled pda s db' :=
-  ⟨fun h => h.2, fun h => ⟨allowed, h⟩⟩
-
-theorem contract_enabled_token {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
-    {pda : Pubkey → Pubkey → Prop} {s : Scope} (key : x.key spl.tokProg = splTokenProgId) :
-    (spl.contract db x a b).Enabled pda s db' ↔
-      (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)).Enabled pda s db' :=
-  spl.contract_enabled_of (key ▸ spl.programs.allows_token)
-
-/-- The model accepts only an allowed program. -/
-theorem allowed_of_contract {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
-    {pda : Pubkey → Pubkey → Prop} {s : Scope} (h : (spl.contract db x a b).Enabled pda s db') :
-    spl.programs.allows (x.key spl.tokProg) = true := h.1
-
-/-- The model rejects every program that the run rejects. -/
-theorem contract_other_program {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
-    {pda : Pubkey → Pubkey → Prop} {s : Scope} (other : spl.programs.allows (x.key spl.tokProg) = false) :
-    ¬ (spl.contract db x a b).Enabled pda s db' := by
-  exact fun h => Bool.noConfusion (other.symm.trans (spl.allowed_of_contract h))
-
-/-- Canonical 4-account SPL `TransferChecked` child `Scope`: `[src(W), mint(R), dst(W), auth(S)]`
-    invoked on `x.key spl.tokProg`. -/
-def childScope (x : Query.Inputs ι) : Scope where
-  program := x.key spl.tokProg
-  metas   := [⟨x.key spl.src, true⟩, ⟨x.key spl.mint, false⟩, ⟨x.key spl.dst, true⟩, ⟨x.key spl.authAcct, false⟩]
-  signers := [x.key spl.authAcct]
-
-/-- Every account not owned by `x.key spl.tokProg` (e.g. non-SPL/Token-2022 program accounts) is
-    foreign-protected across the declarative SPL transfer contract. -/
-theorem contract_foreign (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β)
-    {owner : Pubkey} (hNe : x.key spl.tokProg ≠ owner) :
-    (spl.contract db x a b).Foreign owner (spl.childScope x).program :=
-  guardContract_foreign _ _ hNe (Contract.splTransfer_foreign (x.key spl.src) (x.key spl.dst) (spl.amount a b) hNe)
-
-theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
-    parent.grants (spl.childScope x) pda ↔
-      metaIsWritable parent.metas (x.key spl.src) = true ∧
-      metaIsWritable parent.metas (x.key spl.dst) = true ∧
-      (x.key spl.authAcct ∈ parent.signers ∨ pda parent.program (x.key spl.authAcct)) := by
-  constructor
-  · rintro ⟨hWr, hSg⟩
-    refine ⟨hWr (x.key spl.src) ?_, hWr (x.key spl.dst) ?_, hSg (x.key spl.authAcct) (by simp [childScope])⟩
-    · simp [childScope, metaIsWritable]
-    · simp [childScope, metaIsWritable]
-  · rintro ⟨hSrc, hDst, hAuth⟩
-    refine ⟨fun k hk => ?_, fun k hk => ?_⟩
-    · simp only [childScope, metaIsWritable, List.any_cons, List.any_nil, Bool.and_false,
-        Bool.and_true, Bool.or_false, Bool.false_or, Bool.or_eq_true, beq_iff_eq] at hk
-      rcases hk with rfl | rfl
-      · exact hSrc
-      · exact hDst
-    · simp only [childScope, List.mem_cons, List.not_mem_nil, or_false] at hk
-      exact hk ▸ hAuth
-
-private theorem prefixIndex_inj {ms : List TxAccMeta} {n : Nat} {h : n ≤ ms.length} {a b : Fin n}
-    (hEq : prefixIndex n h a = prefixIndex n h b) : a = b :=
-  Fin.ext (congrArg (fun x : Fin ms.length => x.val) hEq)
-
-/-- Build `TxCommitFrame.TransferSlots` for a prefix-indexed `SplTransferCall`. -/
-def transferSlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} {n : Nat} (spl : SplTransferCall (Fin n) α β)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
-    (hNeSD : spl.src ≠ spl.dst)
-    (hTokKey : b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId) :
-    TransferSlots b where
-  token := prefixIndex n hLen spl.tokProg
-  source := prefixIndex n hLen spl.src
-  mint := prefixIndex n hLen spl.mint
-  destination := prefixIndex n hLen spl.dst
-  authority := prefixIndex n hLen spl.authAcct
-  token_nonDup := hNd spl.tokProg
-  source_nonDup := hNd spl.src
-  mint_nonDup := hNd spl.mint
-  destination_nonDup := hNd spl.dst
-  authority_nonDup := hNd spl.authAcct
-  source_ne_destination := fun hEq => hNeSD (prefixIndex_inj hEq)
-  token_key := hTokKey
 
 end SplTransferCall
 

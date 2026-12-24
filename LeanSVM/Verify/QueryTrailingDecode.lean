@@ -256,63 +256,6 @@ theorem decodeTrailing (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι �
     omega
   simp [trailingCursor, trailingInputs, trailingEntries, Nat.mod_eq_of_lt small]
 
-/-- The lookup returns the record of a later transaction position: the one the model finds. -/
-theorem findRun_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
-    (frame : MemStackOr b.sPre t (fun _ => False)) {key : Ptr} {k : Pubkey} {missing dupErr : UInt64}
-    (hk : readPubkey t key = k) {acc : AccountView} {u : SvmState} :
-    ∀ (m n : Nat), ms.length - n = m → n ≤ ms.length →
-      findRun key missing dupErr (b.slotPtr n) (UInt64.ofNat m) t = .ok acc u →
-      ∃ j : Fin ms.length, n ≤ j.val ∧ acc = b.slotPtr j.val ∧
-        findEval k missing dupErr (trailingEntries c ms sg n) = .ok (trailingEntry c ms sg j) := by
-  have big : ms.length < 2 ^ 64 := by
-    have := b.hB.1
-    omega
-  intro m
-  induction m with
-  | zero =>
-    intro n _ _ run
-    rw [findRun, dite_eq_left (show UInt64.ofNat 0 = 0 from rfl)] at run
-    cases run
-  | succ m ih =>
-    intro n hm hn run
-    have lt : n < ms.length := by omega
-    have split : trailingEntries c ms sg n =
-        trailingEntry c ms sg ⟨n, lt⟩ :: trailingEntries c ms sg (n + 1) := by
-      unfold trailingEntries
-      rw [List.drop_eq_getElem_cons (by simpa using lt), List.map_cons, List.getElem_finRange]
-      rfl
-    have some_ : (UInt64.ofNat (m + 1)) ≠ 0 := by
-      intro h
-      have := congrArg UInt64.toNat h
-      rw [UInt64.toNat_ofNat_of_lt' (by change _ < 2 ^ 64; omega)] at this
-      exact absurd this (Nat.succ_ne_zero m)
-    have less : UInt64.ofNat (m + 1) - 1 = UInt64.ofNat m := by
-      rw [UInt64.ofNat_add]
-      exact UInt64.add_sub_cancel ..
-    have walk := walks (c := c) (sg := sg) b frame (l := 0) (Nat.zero_le _) _ n rfl hn
-    rw [split] at walk
-    obtain ⟨marker, reads, _⟩ := walk
-    rw [findRun, dite_eq_right some_] at run
-    cases hd : (trailingEntry c ms sg ⟨n, lt⟩).dup with
-    | true =>
-      simp only [Bind.bind, SolanaM.bind, marker, hd, ite_true] at run
-      cases run
-    | false =>
-      have eq : pubkeyEq (AccountView.keyPtr (b.slotPtr n)) key t =
-          .ok (decide ((trailingEntry c ms sg ⟨n, lt⟩).key = k)) t :=
-        (pubkeyEq_ok_iff ..).mpr ⟨by rw [(reads hd).key, hk], rfl⟩
-      simp only [Bind.bind, SolanaM.bind, marker, hd, Bool.false_eq_true, ite_false, eq, decide_eq_true_eq] at run
-      rw [split, findEval]
-      simp only [hd, Bool.false_eq_true, ite_false]
-      split at run
-      · rename_i hit
-        cases run
-        exact ⟨⟨n, lt⟩, Nat.le_refl _, rfl, ite_eq_left hit⟩
-      · rename_i miss
-        simp only [SolanaM.bind, nextCursor_slot b frame lt, less] at run
-        obtain ⟨j, after, same, found⟩ := ih (n + 1) (by omega) (by omega) run
-        exact ⟨j, by omega, same, (ite_eq_right miss).trans found⟩
-
 open FrameAuto TxCommitFrame in
 /-- The frame fact for a found account of a serialized transaction: after writes to the data of other accounts
 (and to the stack) it reads as before. -/
@@ -353,14 +296,6 @@ theorem readsAs_trailing (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms
       exact ⟨j', listed, by simp [firsts, this], inside⟩
     exact not_dirtyData_of_clean_slot (b := firsts b) within full clean
       (show inSpan x 1 x from ⟨Nat.le_refl _, by change x.toNat < x.toNat + 1; omega⟩) also
-
-/-- A query over the trailing accounts computes its result on the serialized input and leaves it unchanged. -/
-theorem run_trailing_eq {α : Type} (q : Query ι l α) (b : TxSlotBundle c ms sg ix pid ms.length)
-    (index : ι → Fin ms.length) (full : ∀ i, b.nonDup (index i) = true) (len : l ≤ ix.size) (n : Nat)
-    (hn : n ≤ ms.length) (bound : q.bounded (trailingInputs c ms sg ix pid index n)) :
-    q.run (trailingCursor b index n) b.sPre =
-      result b.sPre (q.eval (trailingInputs c ms sg ix pid index n)) :=
-  q.valid (decodeTrailing b index full (MemStackOr.refl b.sPre _) len n hn) bound
 
 /-- The serialized input stays valid at every stack pointer. -/
 theorem _root_.LeanSVM.Verify.ValidSerializedInput.atStack {s : SvmState} {input : Ptr}
@@ -414,77 +349,7 @@ theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : C
   rw [hSub, CheckedDispatch.bind_ok (hv.skipAccounts_valid n hLen), CheckedDispatch.bind_ok hIxLen, lenEq]
   rfl
 
-open Contract TxCommitFrame in
-/-- The chain-level statement of `Update.verifySlots` for a handler that reads trailing accounts. -/
-theorem Update.verifyTrailing {β γ : Type} {len : UInt64} (u : Update ι len β γ) (safe : u.Safe)
-    (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ j, b.nonDup (index j) = true) (n : Nat) (hn : n ≤ ms.length) (sp slot : UInt64)
-    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = u.run clock (trailingCursor b index n) st) :
-    let i := index u.target
-    let x := trailingInputs c ms sg ix pid index n
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) :=
-  u.verifyDecoded safe bound b index full (trailingEntries c ms sg n) ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩
-    { b.sPre with stackSp := sp } rfl
-    (fun len => decodeTrailing b index full (t := { b.sPre with stackSp := sp }) (MemStackOr.refl _ _) len n hn)
-    slot time route
-
 end LeanSVM.Verify.Query
-
-namespace LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify LeanSVM.Verify.Query ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
-
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-  {α β : Type} {len : UInt64}
-
-namespace VerifiedHandler
-
-/-- `entry` for a handler whose read looks accounts up among those after the declared ones. -/
-@[inline, dsl_unroll] def entryTrailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (clock : SolanaM UInt64)
-    (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
-  withPrefixTrailing n input dupErr fun cur => h.run clock cur
-
-/-- `verify_prefix` for `entryTrailing`: the model reads the declared accounts and the list of all others. -/
-theorem verify_trailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
-    (bound : h.toUpdate.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length) (hn : n ≤ ms.length)
-    (full : ∀ j : Fin n, b.nonDup (prefixIndex n hn j) = true) (dupErr sp slot : UInt64)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w) :
-    let idx := prefixIndex n hn
-    let x := trailingInputs c ms sg ix pid idx n
-    Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      (h.entryTrailing clock dupErr ACC_MEM_LO) (dirtyData b [idx h.target])
-      (h.toUpdate.Written x slot (b.dataPtr (idx h.target)) b.sPre) :=
-  h.toUpdate.verifyTrailing safe bound b (prefixIndex n hn) full n hn sp slot
-    (prog := h.entryTrailing clock dupErr ACC_MEM_LO) time
-    (withPrefixTrailing_run n dupErr (fun cur => h.run clock cur) b (b.validInput.atStack sp) hn full)
-
-/-- A successful run means that the specs, the distinctness rules and the read all passed. -/
-theorem accepted {ι : Type} (h : VerifiedHandler ι len α β) {x : Inputs ι} {slot : UInt64}
-    {pda : Pubkey → Pubkey → Prop} {s : Scope} {st t : SvmState} {prog : SolanaM Unit} {W : Ptr → Prop}
-    {view : SvmState → Prop} (v : Verified (h.model x slot) pda s c st prog W view) (ok : prog st = .ok () t) :
-    (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) ∧ ∃ a, h.read.eval x = .ok a := by
-  have valid := v.valid
-  rw [ok] at valid
-  cases valid with
-  | ok enabled _ =>
-    cases eq : h.toUpdate.eval x slot with
-    | error e =>
-      rw [VerifiedHandler.model, Query.Update.model, eq] at enabled
-      simp [Query.Update.contract, Contract.Enabled] at enabled
-    | ok fs =>
-      obtain ⟨_, a, read, _⟩ := (Query.Update.eval_ok ..).mp eq
-      change (guardedRead h.specs h.errAlias h.distinct h.read).eval x = .ok a at read
-      unfold guardedRead at read
-      obtain ⟨⟨⟩, specs, rest⟩ := Query.query_bind.mp read
-      obtain ⟨_, apart, body⟩ := Query.query_bind.mp rest
-      exact ⟨(checkSpecs_eval_ok_iff _ _).mp specs, (checkDistinct_eval_ok_iff _ _ _).mp apart, a, body⟩
-
-end VerifiedHandler
-end LeanSVM.Verify.VerifiedHandler
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedHandler."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."

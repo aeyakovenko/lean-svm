@@ -1,5 +1,5 @@
 import LeanSVM.Svm.Decl
-import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.DslMultiWrite
 
 /-!
 # LeanSVM.Svm.CheckerLamportsFixtures.Impl
@@ -13,6 +13,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerLamportsFixtures.Impl
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify.DslMultiWrite
 
 /-- Uses the default lamports check of `owner := .program`. -/
 def recordSpec : AccountSpec (Fin 2) where
@@ -27,8 +28,8 @@ def configSpec : AccountSpec (Fin 2) where
   errLamports := 4242
 
 /-- Adds the configured step to the counter in the record. -/
-def countHandler : VerifiedHandler (Fin 2) 0 (UInt64 × UInt64) UInt64 where
-  target := 0
+def countHandler : VerifiedHandlerN 1 (Fin 2) 0 (UInt64 × UInt64) UInt64 where
+  targets := fun _ => 0
   specs := [(0, recordSpec), (1, configSpec)]
   distinct := [(0, 1)]
   read := do
@@ -36,7 +37,7 @@ def countHandler : VerifiedHandler (Fin 2) 0 (UInt64 × UInt64) UInt64 where
     let step ← Query.word 1 0
     return (count, step)
   compute := fun v _ => Scalar.add v.1 v.2
-  fields := fun _ _ next => Writes.put 0 next Writes.nil
+  fields := fun _ _ _ next => Writes.put 0 next Writes.nil
   event := fun _ _ next => ⟨1, next, 0, 0, 0⟩
 
 end LeanSVM.Svm.CheckerLamportsFixtures.Impl

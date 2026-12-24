@@ -5,17 +5,11 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaExt
 
-PDA check prefix combinators in front of ANY `SolanaM`, Update and Create handler
-(`aeyakovenko/lean-svm#137`). Each takes a `PdaGate`, so it accepts every kind of check: use `PdaCheck`, the one
-canonical address of the seeds. The handler is a function of the checked bump, for signing or storing: write
-`fun bump => createVote bump`, or `fun _ => countVote` if it does not need the bump.
-1. **Generic `runWithPda` prefix combinator**:
-   - `runWithPda_exec`, `runWithPda_ok_elim`, `runWithPda_reject_before_mutation`, `runWithPda_validates`.
-   - `entryWithPda`: parse the accounts, check, run the handler. Compile it with `unroll_entry`.
-2. **First-class handler combinators**:
-   - `runUpdateWithPdaExt` / `verifySlots_withPdaExt` (`Query.Update`)
-
-The CPI handlers are in `DslPdaExtCpi`.
+A PDA check in front of any `SolanaM` handler (`aeyakovenko/lean-svm#137`). It takes a `PdaGate`, so it accepts
+every kind of check: use `PdaCheck`, the one canonical address of the seeds. The handler is a function of the checked
+bump, for signing or storing.
+`runWithPda` is the check and then the handler, `entryWithPda` also parses the accounts. An author declares
+`Handler.entryPda` (`SignedHandlerForm`), which is made of these.
 -/
 set_option autoImplicit false
 
@@ -41,25 +35,6 @@ theorem wordStores_eq_local (p : Ptr) (fs : Contract.Words) (tail : SolanaM Unit
     (body : UInt8 → Query.Cursor ι → SolanaM α) (p : Query.Cursor ι) : SolanaM α := do
   let bump ← chk.run p
   body bump p
-
-/-- Exact execution reduction for `runWithPda` before ANY `SolanaM` body:
-    rejects before invoking `body` on mismatch, or steps to `body (chk.bump x) p s1` with `MemStackOr` + `SameMeta`. -/
-theorem runWithPda_exec {ι α : Type} {l : Nat} (chk : PdaGate ι)
-    (body : UInt8 → Query.Cursor ι → SolanaM α) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp) :
-    ∃ s1 : SvmState,
-      runWithPda chk body p s = (if chk.matchesPda x then body (chk.bump x) p s1 else .err chk.err s1) ∧
-      MemStackOr s s1 (fun _ => False) ∧ SameMeta s s1 ∧ s1.stackSp = s.stackSp - 144 ∧
-      ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → s1.mem a = s.mem a := by
-  obtain ⟨s1, hRun, hFrame, hMeta, hSp, hAbove⟩ := chk.exec hDec hBnd hRoom hAlign hPtrs
-  refine ⟨s1, ?_, hFrame, hMeta, hSp, hAbove⟩
-  unfold runWithPda
-  simp only [Bind.bind, SolanaM.bind, hRun]
-  cases chk.matchesPda x with
-  | false => rfl
-  | true => rfl
 
 /-- Backward extraction: if `runWithPda chk body p s = .ok a post`, then the PDA matched AND
     `body (chk.bump x) p` succeeded from the state `s1` after the check, which left the accounts unchanged. -/
@@ -92,24 +67,6 @@ theorem runWithPda_oob_rejects {ι α : Type} {l : Nat} (chk : PdaGate ι)
   unfold runWithPda
   simp only [Bind.bind, SolanaM.bind, chk.oob_rejects hDec hOob]
 
-/-- If the check does not match, `runWithPda` fails with `chk.err` and the chain does not change. The memory outside the
-    stack region and the six fields of `SameMeta` (slot, Unix time, epoch, CPI trace, caller program id, CPI handler)
-    are as before. The theorem says nothing about the other fields of the state, such as the stack pointer. -/
-theorem runWithPda_reject_before_mutation {ι : Type} {l : Nat} (chk : PdaGate ι)
-    (body : UInt8 → Query.Cursor ι → SolanaM Unit) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (c : Chain) (sc : Scope)
-    (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
-    (hMismatch : chk.matchesPda x = false) :
-    ∃ s1 : SvmState,
-      runWithPda chk body p s = .err chk.err s1 ∧
-      MemStackOr s s1 (fun _ => False) ∧ SameMeta s s1 ∧
-      commitStep c sc (runWithPda chk body p s) = c := by
-  obtain ⟨s1, hRun, hFrame, hMeta, _, _⟩ := runWithPda_exec chk body hDec hBnd hRoom hAlign hPtrs
-  rw [hMismatch] at hRun
-  exact ⟨s1, hRun, hFrame, hMeta, by simp [commitStep, hRun]⟩
-
 /-- Parse the first `n` accounts, run the check, then the handler with the bump of the checked address. -/
 @[inline] def entryWithPda (n : Nat) (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit)
     (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit := do
@@ -131,133 +88,6 @@ theorem entryWithPda_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg :
       runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) s := by
   unfold entryWithPda
   rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)]
-
-/-- `entryWithPda_route_mem` in the form of the `route` argument of `verifySlots_withPdaExt`. -/
-theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr sp : UInt64)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
-    entryWithPda n chk body ACC_MEM_LO dupErr { b.sPre with stackSp := sp } =
-      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } :=
-  entryWithPda_route_mem chk body dupErr b hLen hNd rfl
-
-/-! ### 2. First-Class Combinators: Update & Create -/
-
-/-- Execute a `Query.Update` behind an extended PDA check (`runWithPda`). -/
-@[inline] def runUpdateWithPdaExt {ι α β : Type} {len : UInt64}
-    (chk : PdaGate ι) (u : UInt8 → Query.Update ι len α β) (clock : SolanaM UInt64)
-    (p : Query.Cursor ι) : SolanaM Unit :=
-  runWithPda chk (fun bump => (u bump).run clock) p
-
-def modelWithPdaExt {ι α β : Type} {len : UInt64}
-    (chk : PdaGate ι) (u : UInt8 → Query.Update ι len α β)
-    (x : Query.Inputs ι) (slot : UInt64) : Contract :=
-  guardContract (chk.matchesPda x) ((u (chk.bump x)).model x slot)
-
-open Contract in
-theorem verifySlots_withPdaExt {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (chk : PdaGate ι) (u : UInt8 → Query.Update ι len α β)
-    (safe : ∀ bump, (u bump).Safe) (bound : ∀ bump, (u bump).Bounded)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ i, b.nonDup (index i) = true)
-    (hPdaBnd : chk.bounded (Query.inputs c ms sg ix pid index))
-    (sp slot : UInt64)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ sp.toNat ∧ sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : sp.toNat % 8 = 0)
-    {clock : SolanaM UInt64} {prog : SolanaM Unit}
-    (time : ∀ s1, MemStackOr b.sPre s1 (fun _ => False) → s1.stackSp = sp - 144 →
-      SameMeta b.sPre s1 → ∃ w, TxExecState (fun _ => False) clock s1 slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = runUpdateWithPdaExt chk u clock (Query.slotCursor b index) st) :
-    let x := Query.inputs c ms sg ix pid index
-    let i := index (u (chk.bump x)).target
-    Verified (modelWithPdaExt chk u x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c
-      { b.sPre with stackSp := sp } prog (dirtyData b [i])
-      (fun t => chk.matchesPda x = true ∧ (u (chk.bump x)).Written x slot (b.dataPtr i) b.sPre t) := by
-  let x := Query.inputs c ms sg ix pid index
-  let i := index (u (chk.bump x)).target
-  let st := { b.sPre with stackSp := sp }
-  have hDec0 : Query.Decodes 0 x (Query.slotCursor b index) st :=
-    Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
-  have hPtrs : chk.ptrsAbove (Query.slotCursor b index) st.stackSp :=
-    chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd
-  obtain ⟨s1, hPdaRun, hFrame1, hMeta1, hSp1, _⟩ := chk.exec hDec0 hPdaBnd hRoom hAlign hPtrs
-  have hRunEq : prog st = (chk.run (Query.slotCursor b index) >>= fun bump =>
-      (u bump).run clock (Query.slotCursor b index)) st := route
-  cases hM : chk.matchesPda x with
-  | false =>
-    have hDis : ¬ (modelWithPdaExt chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-      simp [modelWithPdaExt, guardContract, Contract.Enabled, hM]
-    refine ⟨?_, fun h => False.elim (hDis h)⟩
-    have hErr : prog st = .err chk.err s1 := by
-      rw [hRunEq]
-      simp only [Bind.bind, SolanaM.bind, hPdaRun, hM, Bool.false_eq_true, ↓reduceIte]
-    rw [hErr]
-    exact .err hDis
-  | true =>
-    have hOk1 : chk.run (Query.slotCursor b index) st = .ok (chk.bump x) s1 := by
-      rw [hPdaRun, hM]
-      rfl
-    have hProgStep : prog st = (u (chk.bump x)).run clock (Query.slotCursor b index) s1 := by
-      rw [hRunEq]
-      simp only [Bind.bind, SolanaM.bind, hOk1]
-    obtain ⟨w, hTime⟩ := time s1 hFrame1 hSp1 hMeta1
-    have h144 : (144 : UInt64).toNat = 144 := rfl
-    have hSpLe : s1.stackSp.toNat ≤ st.stackSp.toNat := by
-      rw [hSp1]
-      have hLo : (144 : UInt64).toNat ≤ sp.toNat :=
-        h144 ▸ Nat.le_trans (Nat.le_add_left 144 STACK_MEM_LO.toNat) hRoom.1
-      rw [UInt64.toNat_sub_of_le sp 144 (UInt64.le_iff_toNat_le.mpr hLo), h144]
-      change sp.toNat - 144 ≤ sp.toNat
-      omega
-    have hTimePre : TxExecState (fun _ => False) (chk.run (Query.slotCursor b index) >>= fun _ => clock)
-        st slot w :=
-      { run := by simp only [Bind.bind, SolanaM.bind, hOk1, hTime.run]
-        mem := fun a ha => (hTime.mem a ha).trans (hFrame1 a ha)
-        spGe := Nat.le_trans hTime.spGe hSpLe
-        slotEq := hTime.slotEq.trans hMeta1.1
-        clockUnixTs := hTime.clockUnixTs.trans hMeta1.2.1
-        clockEpoch := hTime.clockEpoch.trans hMeta1.2.2.1 }
-    have hPerf : Query.Update.Performs (prog st) w (b.dataPtr i) ((u (chk.bump x)).eval x slot) := by
-      rw [hProgStep]
-      exact (u (chk.bump x)).performs (bound _) (p := Query.slotCursor b index) (x := x) b.ixSlice_len_toNat
-        (Query.decodeSlots b index full hFrame1) hTime.run
-    have hModEq : (modelWithPdaExt chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
-        ((u (chk.bump x)).model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-      simp [modelWithPdaExt, guardContract, Contract.Enabled, Contract.apply, hM]
-    have hAppEq : (modelWithPdaExt chk u x slot).apply c.acctOrEmpty =
-        ((u (chk.bump x)).model x slot).apply c.acctOrEmpty := by
-      simp [modelWithPdaExt, guardContract, Contract.apply]
-    cases hEv : (u (chk.bump x)).eval x slot with
-    | error e =>
-      rw [hEv] at hPerf
-      obtain ⟨t, hErr⟩ := hPerf
-      have hDisU : ¬ ((u (chk.bump x)).model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-        simp [Query.Update.model, Query.Update.contract, hEv, Contract.Enabled]
-      have hDis : ¬ (modelWithPdaExt chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-        fun h => hDisU (hModEq.mp h)
-      refine ⟨?_, fun h => False.elim (hDis h)⟩
-      rw [hErr]
-      exact .err hDis
-    | ok fs =>
-      rw [hEv] at hPerf
-      obtain ⟨ev, ok⟩ := hPerf
-      obtain ⟨wr, own, fit⟩ := (safe _) x slot fs hEv
-      have run := run_words (b := b) (i := i) (fields := fun _ => fs) (finish := fun _ => ev.emit)
-        (full _) fit hTimePre (fwd_log64 ..)
-      have done := CheckedDispatch.bind_ok (f := fun _ => wordStores (b.dataPtr i) fs ev.emit) hTimePre.run
-      have exec : TxExecState (dirtyData b [i]) prog st () _ :=
-        { run with run := ok.trans (done.symm.trans run.run) }
-      have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-        (full _) fit hTimePre.mem exec.mem rfl
-      have hEn : (modelWithPdaExt chk u x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-        hModEq.mpr (by
-          rw [Query.Update.model, hEv]
-          exact words_enabled wr own fit)
-      refine ⟨?_, fun _ => ⟨(), _, exec, hM, fs, w, hEv, hTimePre.mem, rfl⟩⟩
-      rw [show prog _ = _ from exec.run]
-      exact .ok hEn (by rwa [hAppEq, Query.Update.model, hEv])
 
 end LeanSVM.Verify.DslPdaExt
 

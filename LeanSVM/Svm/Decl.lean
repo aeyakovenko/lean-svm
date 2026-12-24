@@ -21,7 +21,6 @@ import LeanSVM.Verify.DslFeedsChainlink
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
-import LeanSVM.Verify.DslSpecN
 
 /-!
 # LeanSVM.Svm.Decl
@@ -31,7 +30,7 @@ Thin declarative handler and query surface for `lean-svm` programs (`lean-svm#12
 ## Audit Boundary
 - **Audited surface (statements and declarations):** programs using the declarative DSL in
   `<Prog>.Impl.*` and `<Prog>.Audit.*` import `LeanSVM.Svm.Decl` to write `Query`,
-  `VerifiedHandler` and `Handler`
+  `VerifiedHandlerN` and `Handler`
   declarations without pulling in tactical proof automation or compiler validators.
 - **Kernel-checked proof bodies:** soundness theorems inside `LeanSVM.Verify.Query`,
   `LeanSVM.Verify.VerifiedHandler`, and `LeanSVM.Verify.VerifiedCpiHandler` are checked by the
@@ -55,12 +54,12 @@ export LeanSVM.Verify (Query)
 
 /-! ### Verified Local Handler Surface -/
 
-export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler)
+export LeanSVM.Verify.VerifiedHandler (AccountSpec)
 
 /-! ### Verified CPI Handler Surface -/
 
 export LeanSVM.Verify.VerifiedCpiHandler
-  (guardContract ofExcept Exact SplAuthKind SplTransferCall splAfter)
+  (SplAuthKind SplTransferCall splAfter)
 
 /-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
         `DslCpiEffect`, `DslGenericEntry`, `DslLedger`) -/
@@ -106,9 +105,9 @@ export LeanSVM.Verify.DslPdaAndDelta
    balanceDeltaAcrossCpi_eq_token2022_transferChecked)
 
 export LeanSVM.Verify.DslSubWordAndSize
-  (requireExactSize requireMaxSize requireExactSizes withExactSizes patchWordU8 patchWordU16
-   patchWordU32 putU8 putU16 putU32 patchU8_byte putU8_read_self putU8_read_other_byte
-   patchU16_byte putU16_read_self putU16_read_other_byte patchU32_byte putU32_read_self
+  (requireExactSize requireMaxSize patchWordU8 patchWordU16 patchWordU32
+   putU8 putU16 putU32 patchU8_byte putU8_read_self putU8_read_other_byte patchU16_byte
+   putU16_read_self putU16_read_other_byte patchU32_byte putU32_read_self
    putU32_read_other_byte apply_putU8_byte apply_putU16_read_self apply_putU32_read_self)
 
 export LeanSVM.Verify.DslPubkeyQuery
@@ -135,9 +134,6 @@ export LeanSVM.Verify.Simd0460
    decodeSlots_poisonSlotGrowthReserve)
 
 abbrev strictDecodesOfTxSlotBundle := @LeanSVM.Verify.Simd0460.StrictDecodes.ofTxSlotBundle
-abbrev verifiedHandlerSimd0460ReadSafe := @LeanSVM.Verify.Simd0460.VerifiedHandler.simd0460_read_safe
-abbrev verifiedHandlerStrictDataReadSafe :=
-  @LeanSVM.Verify.Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery
 
 export LeanSVM.Verify.DslFeeds
   (u64ToI64 u32ToI32 u128ToI128 isPosI64 isNonNegI64 isPosI128
@@ -173,10 +169,6 @@ export LeanSVM.Verify.DslIxSysvar
 
 export LeanSVM.Verify.DslIxOpt
   (ixOptU64 ixOptPubkey ixOptU8 IxSliceMatches IxReader)
-
-export LeanSVM.Verify.DslSpecN
-  (slot6 slot7 slot8 unpack6 unpack7 unpack8 specs6 specs7 specs8 specsFin KeysDistinct
-   SafeDistinctUpdateN runFlat6 runFlat7 runFlat8 keysDistinct_of_prefix_nodup)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

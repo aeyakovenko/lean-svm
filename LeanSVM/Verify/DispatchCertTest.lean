@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerForm
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline
@@ -12,8 +13,8 @@ in LiteSVM, with the clock syscall: 331 to reach row 1 (of 2 rows or of 12), 341
 per row passed over.
 
 Recipe for an author: one `dsl_entry` definition for each handler, `rows` naming those definitions, and
-`unroll_entry (dispatchRows rows bad input)` as the entry point. A row that holds `h.entry ..` itself does not
-certify.
+`unroll_entry (dispatchRows rows bad input)` as the entry point. A row may also hold
+`Handler.entry h ..` itself (`inline1`).
 -/
 
 set_option autoImplicit false
@@ -27,8 +28,8 @@ def counterSpec : AccountSpec (Fin 1) where
   owner    := .program
   minSize  := 16
 
-def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64 × UInt64) UInt64 where
-  target  := 0
+def counter (new : UInt64 → Scalar UInt64) (_ : UInt64) : Handler 1 (Fin 1) 1 (UInt64 × UInt64) UInt64 where
+  targets := fun _ => 0
   specs   := [(0, counterSpec)]
   read    := do
     let count ← Query.word 0 0
@@ -37,12 +38,12 @@ def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64
   compute := fun v slot => do
     Scalar.require (decide (slot < v.2)) 1
     new v.1
-  fields  := fun _ _ result => Writes.put 0 result Writes.nil
+  fields  := fun _ _ _ result => Writes.put 0 result Writes.nil
   event   := fun _ _ result => ⟨1, result, 0, 0, 0⟩
 
-def increment : VerifiedHandler (Fin 1) 1 (UInt64 × UInt64) UInt64 := counter (Scalar.add · 1)
+def increment : UInt64 → Handler 1 (Fin 1) 1 (UInt64 × UInt64) UInt64 := counter (Scalar.add · 1)
 
-def reset : VerifiedHandler (Fin 1) 1 (UInt64 × UInt64) UInt64 := counter (fun _ => Scalar.pure 0)
+def reset : UInt64 → Handler 1 (Fin 1) 1 (UInt64 × UInt64) UInt64 := counter (fun _ => Scalar.pure 0)
 
 def incrementEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry increment getClockSlot Err.invalidAccountData input
@@ -97,24 +98,14 @@ theorem hand2_eq : hand2 = table2 := rfl
 
 theorem hand12_eq : hand12 = table12 := rfl
 
-def inlineRows : OpcodeRows := [(0, increment.entry getClockSlot Err.invalidAccountData)]
+def inlineRows : OpcodeRows := [(0, Handler.entry increment getClockSlot Err.invalidAccountData)]
 
 def inline1 (input : Ptr) : SolanaM Unit :=
   unroll_entry (dispatchRows inlineRows Err.invalidInstructionData input)
 
-/-- A row that holds `h.entry ..` is refused, and the error says what to do. -/
-private def inlineRefusal : String := "give each handler its own dsl_entry definition"
-
-#eval show Lean.Elab.Command.CommandElabM Unit from do
-  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``inline1 with
-  | .ok _ => throwError "inline1 certifies: make this a positive test and drop the advice"
-  | .error err =>
-    unless ((toString (repr err)).splitOn inlineRefusal).length > 1 do
-      throwError "unexpected refusal of inline1: {repr err}"
-
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``table2, ``hand2, ``table12, ``hand12,
+  for nm in [``table2, ``hand2, ``table12, ``hand12, ``inline1,
       ``LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline.entry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
     | .ok res =>

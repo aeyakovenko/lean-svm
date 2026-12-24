@@ -1,4 +1,6 @@
 import LeanSVM.Verify.DslPdaCanonical
+import LeanSVM.Verify.TransactionHandlerPda
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
@@ -11,7 +13,7 @@ A vote record that must be unique for its proposal and voter (`lean-svm#137`):
 2. The seeds have two real valid addresses, with bumps `255` and `254`. The canonical check accepts the account at
    the first and rejects the account at the second. This is what the check is for: a second record for the same
    proposal and voter would be a second vote.
-3. `castVote_verified`: the whole entry point against its contract on `serializeTx`, for any record account.
+3. `castVote_did`: what a successful vote did, for any record account.
 4. `canonical_record_accepted`, `second_record_rejected`: the entry point on concrete serialized transactions, up to
    the committed accounts.
 -/
@@ -34,19 +36,18 @@ def voteRecord : PdaCheck (Fin 3) where
   account := 1
 
 /-- Store the choice, and the canonical bump for later signing. -/
-def castVote (bump : UInt8) : VerifiedHandler (Fin 3) 8 UInt64 Unit where
-  target  := 1
+def castVote (check : PdaSigner (Fin 3)) (_ : UInt64) : Handler 1 (Fin 3) 8 UInt64 Unit where
+  targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
   read    := Query.arg 0
   compute := fun _ _ => Query.Scalar.pure ()
-  fields  := fun choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
+  fields  := fun _ choice _ _ => Writes.put 0 choice (Writes.put 8 check.bump.toUInt64 Writes.nil)
   event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
 
 def castVoteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input)
+  unroll_entry (Handler.entryPda voteRecord castVote (input := input))
 
-theorem castVoteEntry_eq :
-    castVoteEntry = fun input => entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input :=
+theorem castVoteEntry_eq : castVoteEntry = fun input => Handler.entryPda voteRecord castVote (input := input) :=
   funext fun _ => verifiedBody_eq _ _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -197,150 +198,43 @@ theorem accepted_record_unique (rec : Pubkey) (hNe : Distinct rec) {b : UInt8} {
 
 /-! ### 3. The whole entry point -/
 
-private theorem castVote_bounded (bump : UInt8) : (castVote bump).toUpdate.Bounded :=
-  (castVote bump).bounded (by simp [castVote, AccountSpec.WellFormed]) (fun _ _ _ _ => trivial)
+private theorem castVote_bounded (check : PdaSigner (Fin 3)) (now : UInt64) :
+    (castVote check now).toUpdateN.Bounded := by
+  dsl_bounded castVote check now
 
-private theorem castVote_safe (bump : UInt8) : (castVote bump).toUpdate.Safe :=
-  (castVote bump).safe (specT := { writable := true, owner := .program, minSize := 16 })
-    (by simp [castVote]) rfl rfl (fun _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [castVote, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-      rcases hf with rfl | rfl
-      · exact (by decide : (0 : UInt64).toNat + 8 ≤ (16 : UInt64).toNat)
-      · exact (by decide : (8 : UInt64).toNat + 8 ≤ (16 : UInt64).toNat))
+private theorem castVote_safe (check : PdaSigner (Fin 3)) (now : UInt64) : (castVote check now).toUpdateN.Safe := by
+  dsl_safe castVote check now
 
-/-- `castVoteEntry` on `serializeTx`, for any account in the record slot: it commits the vote exactly when the
-    contract is enabled, and the contract requires the canonical address. -/
-theorem castVote_verified (rec : Pubkey) (hNe : Distinct rec) :
-    let x := inputs rec
-    Verified (guardContract (voteRecord.matchesPda x) ((castVote (voteRecord.bump x)).model x 0))
-      (fun _ _ => False) ⟨progId, metas rec, [voter]⟩ (chain rec) (start rec hNe) (castVoteEntry ACC_MEM_LO)
-      (dirtyData (slots rec hNe) [idx rec 1])
-      (fun t => voteRecord.matchesPda x = true ∧
-        (castVote (voteRecord.bump x)).toUpdate.Written x 0 ((slots rec hNe).dataPtr (idx rec 1))
-          (slots rec hNe).sPre t) :=
-  verifySlots_withPdaExt voteRecord.gate (fun bump => (castVote bump).toUpdate) castVote_safe castVote_bounded
-    (slots rec hNe) (idx rec) (nonDup rec hNe) (bounded rec) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
-    ((congrFun (congrFun castVoteEntry_eq ACC_MEM_LO) _).trans
-      (entryWithPda_route voteRecord.gate (fun bump => (castVote bump).run noClock) _ _ (slots rec hNe)
-        (Nat.le_refl 3) (nonDup rec hNe)))
+/-- What a successful vote did, on any accounts: the record is at the one address of its proposal and voter, and got
+    the choice and the bump of that address. -/
+theorem castVote_did {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling castVoteEntry c ms sg ix pid c' calls) :
+    ∃ (x : Query.Inputs (Fin 3)) (choice : UInt64), Saw x c ms sg ix pid ∧ voteRecord.matchesPda x = true ∧
+      calls = [] ∧ Wrote c c' pid [(x.key 1, [(0, choice), (8, (voteRecord.bump x).toUInt64)])] := by
+  rw [castVoteEntry_eq] at ran
+  obtain ⟨_, choice, _, saw, checked, -, -, -, -, none, wrote⟩ :=
+    Handler.ran_pda_no_call castVote (fun _ => castVote_safe _ _) (fun _ => castVote_bounded _ _)
+      (fun _ _ _ _ => rfl) bounds ran
+  exact ⟨_, choice, saw, checked, none, wrote⟩
 
-/-! ### 4. Concrete transactions
+/-! ### 4. Concrete transactions: the kernel runs the entry point, with its search -/
 
-Each theorem runs the entry point on the serialized transaction of a chain with one record account, and commits the
-result. The kernel does not run the bump search inside the entry point. It decides `record_canonical` and
-`secondRecord_valid`, and `castVote_verified` carries them to the entry point. -/
+deriving instance DecidableEq for Except
 
-/-- The transaction that votes with `rec` as the record account. -/
-private abbrev voteTx (rec : Pubkey) : SvmState := serializeTx (chain rec) (metas rec) [voter] voteIx progId
-
-private abbrev committed (rec : Pubkey) (entry : Ptr → SolanaM Unit) : Chain :=
-  commitStep (chain rec) ⟨progId, metas rec, [voter]⟩ (entry ACC_MEM_LO (voteTx rec))
-
-/-- The record account after the vote: the choice `7`, then the bump. -/
-private def voted (rec : Pubkey) (bump : UInt64) : ChainAcct :=
-  ⟨rec, progId, 1000, ByteArray.mk (u64ToLeBytes 7 ++ u64ToLeBytes bump).toArray, false⟩
-
-private theorem chain_rec (rec : Pubkey) (hNe : Distinct rec) :
-    (chain rec).acctOrEmpty rec = ⟨rec, progId, 1000, ByteArray.mk (Array.replicate 16 0), false⟩ := by
-  simp [Chain.acctOrEmpty, chain, Ne.symm hNe.1]
-
-private theorem vote_eval (rec : Pubkey) (hNe : Distinct rec) (bump : UInt8) :
-    (castVote bump).toUpdate.eval (inputs rec) 0 = .ok [(0, 7), (8, bump.toUInt64)] := by
-  rw [Query.Update.eval_ok]
-  refine ⟨(by decide : (8 : UInt64).toNat ≤ voteIx.size), 7,
-    (guardedRead_eval_ok_iff ..).mpr ⟨fun p hp => ?_, by simp [castVote], ?_⟩, (), rfl, rfl⟩
-  · simp only [castVote, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl
-    · exact {
-        writable := fun _ => by simp [Query.inputs, metas, idx, prefixIndex, metaIsWritable]
-        signer   := fun h => (by cases h)
-        owner    := by
-          change ((chain rec).acctOrEmpty rec).owner = progId
-          rw [chain_rec rec hNe]
-        minSize  := fun _ => by
-          change (16 : UInt64) ≤ UInt64.ofNat ((chain rec).acctOrEmpty rec).data.size
-          rw [chain_rec rec hNe]
-          exact (by decide : (16 : UInt64) ≤ UInt64.ofNat 16)
-        magic    := fun _ _ h => (by cases h)
-        tag      := fun _ _ h => (by cases h)
-        lamports := fun _ => by
-          change ((chain rec).acctOrEmpty rec).lamports ≠ 0
-          rw [chain_rec rec hNe]
-          exact (by decide : (1000 : UInt64) ≠ 0) }
-    · exact {
-        writable := fun h => (by cases h)
-        signer   := fun _ => by simp [Query.inputs, metas, idx, prefixIndex]
-        owner    := trivial
-        minSize  := fun h => absurd h (by decide)
-        magic    := fun _ _ h => (by cases h)
-        tag      := fun _ _ h => (by cases h)
-        lamports := fun h => (by cases h) }
-  · exact congrArg Except.ok (by decide +kernel : byteArrayReadU64 voteIx 0 = 7)
-
-private theorem vote_commits (rec : Pubkey) (hNe : Distinct rec) (bump : UInt8) {entry : Ptr → SolanaM Unit}
-    {W : Ptr → Prop} {view : SvmState → Prop}
-    (h : Verified (guardContract true ((castVote bump).model (inputs rec) 0)) (fun _ _ => False)
-      ⟨progId, metas rec, [voter]⟩ (chain rec) (voteTx rec) (entry ACC_MEM_LO) W view) :
-    (∃ s', entry ACC_MEM_LO (voteTx rec) = .ok () s') ∧
-    (committed rec entry).accts rec = some (voted rec bump.toUInt64) := by
-  have hModel : (castVote bump).model (inputs rec) 0 = .words rec [(0, 7), (8, bump.toUInt64)] := by
-    unfold VerifiedHandler.model Query.Update.model
-    rw [vote_eval rec hNe bump]
-    rfl
-  rw [hModel] at h
-  have hWr : metaIsWritable (metas rec) rec = true := by simp [metas, metaIsWritable]
-  have hOk : (guardContract true (.words rec [(0, 7), (8, bump.toUInt64)])).Enabled (fun _ _ => False)
-      ⟨progId, metas rec, [voter]⟩ (chain rec).acctOrEmpty := by
-    refine ⟨rfl, Contract.words_enabled (db := (chain rec).acctOrEmpty) hWr (by rw [chain_rec rec hNe]) ?_⟩
-    rw [chain_rec rec hNe]
-    intro f hf
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
-    rcases hf with rfl | rfl
-    · exact (by decide : (0 : UInt64).toNat + 8 ≤ 16)
-    · exact (by decide : (8 : UInt64).toNat + 8 ≤ 16)
-  obtain ⟨_, s', hExec, _⟩ := h.forward hOk
-  refine ⟨⟨s', hExec.run⟩, ?_⟩
-  have hOut := (outcome_of_validates h.valid).2
-  rw [hExec.run] at hOut
-  unfold committed
-  rw [hExec.run, hOut]
-  have hAcct : (Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec =
-      voted rec bump.toUInt64 := by
-    simp only [Contract.words, Contract.apply, ↓reduceIte, chain_rec rec hNe]
-    refine congrArg (fun data => (⟨rec, progId, 1000, data, false⟩ : ChainAcct)) (congrArg ByteArray.mk ?_)
-    rfl
-  change (if metaIsWritable (metas rec) rec = true then _ else _) = _
-  rw [ite_eq_left hWr]
-  change (if ((Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec).lamports == 0
-    then none else some ((Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec)) = _
-  rw [hAcct]
-  rfl
+/-- The bytes of the record after the vote with `rec` as the record account, or the error code. -/
+private def voted (rec : Pubkey) : Except UInt64 (Option (List UInt8)) :=
+  match castVoteEntry ACC_MEM_LO (serializeTx (chain rec) (metas rec) [voter] voteIx progId) with
+  | .ok _ s => .ok (((commitStep (chain rec) ⟨progId, metas rec, [voter]⟩ (.ok () s)).accts rec).map
+      fun a => a.data.data.toList)
+  | .err e _ => .error e
 
 /-- `castVoteEntry` accepts the canonical record and commits the choice `7` and the canonical bump `255`. -/
-theorem canonical_record_accepted :
-    (∃ s', castVoteEntry ACC_MEM_LO (voteTx record) = .ok () s') ∧
-    (committed record castVoteEntry).accts record = some (voted record 255) := by
-  have h := castVote_verified record record_distinct
-  dsimp only at h
-  rw [record_match, record_bump] at h
-  exact vote_commits record record_distinct 255 h
+theorem canonical_record_accepted : voted record = .ok (some (u64ToLeBytes 7 ++ u64ToLeBytes 255)) := by
+  decide +kernel
 
-/-- `castVoteEntry` rejects the second valid address of the same seeds, and the chain does not change. -/
-theorem second_record_rejected :
-    (∃ s', castVoteEntry ACC_MEM_LO (voteTx secondRecord) = .err Err.invalidSeeds s') ∧
-    committed secondRecord castVoteEntry = chain secondRecord := by
-  obtain ⟨s', hErr, _, _, hChain⟩ := runWithPda_reject_before_mutation voteRecord
-    (fun bump => (castVote bump).run noClock) (chain secondRecord) ⟨progId, metas secondRecord, [voter]⟩
-    (decodes secondRecord secondRecord_distinct) (bounded _) ⟨by decide, by decide⟩ (by decide)
-    (voteRecord.gate.ptrsAbove_slotCursor _ (idx _) (nonDup _ _) (Nat.le_refl _) (bounded _)) second_no_match
-  have hRoute : castVoteEntry ACC_MEM_LO (voteTx secondRecord) = _ :=
-    (congrFun (congrFun castVoteEntry_eq ACC_MEM_LO) _).trans
-      (entryWithPda_route voteRecord.gate (fun bump => (castVote bump).run noClock) _ STACK_MEM_HI
-        (slots secondRecord secondRecord_distinct) (Nat.le_refl 3) (nonDup _ _))
-  unfold committed
-  rw [hRoute]
-  exact ⟨⟨s', hErr⟩, hChain⟩
+/-- `castVoteEntry` rejects the second valid address of the same seeds. -/
+theorem second_record_rejected : voted secondRecord = .error Err.invalidSeeds := by decide +kernel
 
 end LeanSVM.Verify.DslPdaCanonicalTest
 

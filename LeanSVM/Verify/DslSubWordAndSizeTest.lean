@@ -1,4 +1,6 @@
 import LeanSVM.Verify.DslSubWordAndSize
+import LeanSVM.Verify.HandlerForm
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
@@ -7,9 +9,9 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslSubWordAndSizeTest
 
 Regression & strict compiler certification suite for `lean-svm#128` Items `#20` and `#21`:
-1. **Item `#20` (Exact-size account check):** `exactCfgHandler` (`withExactSizes [(0, 24, 701)]`)
-   and the `AccountSpec.exactSize` field accept exact 24B accounts and reject 25B oversize and 16B
-   undersize accounts with exact error code `701` (not `IAD`).
+1. **Item `#20` (Exact-size account check):** `exactCfgHandler`, with the `AccountSpec.exactSize` field,
+   accepts exact 24B accounts and rejects 25B oversize and 16B undersize accounts with exact
+   error code `701` (not `IAD`).
 2. **Item `#21` (Sub-word `u8` / `u16` / `u32` writes + generic frame):** `flagHandler`
    writes a `u8` flag at byte 4, a `u16` fee at byte 6, and a `u32` counter
    at byte 12 via `putU8` / `putU16` / `putU32`, proving self-readback, intra-word
@@ -41,49 +43,28 @@ def cfgExactSpec : AccountSpec (Fin 2) :=
 def authSpec : AccountSpec (Fin 2) where
   signer := true
 
-def baseCfgHandler : VerifiedHandler (Fin 2) 8 UInt64 UInt64 where
-  target := 0
-  specs := [(0, cfgSpec), (1, authSpec)]
+/-- Item `#20` handler: rejects both undersize and oversize accounts in slot 0 with exact `701`. -/
+def exactCfgHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 UInt64 where
+  targets := fun _ => 0
+  specs := [(0, cfgExactSpec), (1, authSpec)]
   distinct := []
   read := Query.arg 0
   compute := fun v _ => Scalar.pure v
-  fields := fun _ slot v => Writes.put 8 v (Writes.put 16 slot Writes.nil)
+  fields := fun _ _ slot v => Writes.put 8 v (Writes.put 16 slot Writes.nil)
   event := fun v slot _ => ⟨1, v, slot, 0, 0⟩
 
-/-- Item `#20` handler: rejects both undersize and oversize accounts in slot 0 with exact `701`. -/
-def exactCfgHandler : VerifiedHandler (Fin 2) 8 UInt64 UInt64 :=
-  withExactSizes [(0, 24, ERR_EXACT)] baseCfgHandler
-
 def exactCfgEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [requireExactSizes, requireExactSize]
-    (exactCfgHandler.entry noClock Err.invalidAccountData input)
+  dsl_entry exactCfgHandler noClock Err.invalidAccountData input
 
 theorem exactCfgEntry_eq :
-    exactCfgEntry = exactCfgHandler.entry noClock Err.invalidAccountData :=
+    exactCfgEntry = Handler.entry exactCfgHandler noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-theorem exactCfgHandler_bounded : exactCfgHandler.toUpdate.Bounded :=
-  withExactSizes_bounded [(0, 24, ERR_EXACT)] baseCfgHandler
-    (fun p hp => by
-      simp only [baseCfgHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun _ _ _ _ _ => trivial)
+theorem exactCfgHandler_bounded (now : UInt64) : (exactCfgHandler now).toUpdateN.Bounded := by
+  dsl_bounded exactCfgHandler now
 
-theorem exactCfgHandler_safe : exactCfgHandler.toUpdate.Safe := by
-  refine withExactSizes_safe [(0, 24, ERR_EXACT)] baseCfgHandler ?_
-  refine baseCfgHandler.safe (specT := cfgSpec) (by simp [baseCfgHandler]) rfl rfl ?_
-  intro _ _ _ _ _ _ _ _ _ f hf
-  simp only [baseCfgHandler, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-  rcases hf with rfl | rfl
-  all_goals dsimp only
-  all_goals decide
-
-theorem exactCfgHandler_eval_ok_iff (x : Query.Inputs (Fin 2)) (slot : UInt64) (fs : Contract.Words) :
-    exactCfgHandler.toUpdate.eval x slot = .ok fs ↔
-      UInt64.ofNat (x.acct 0).data.size = 24 ∧ baseCfgHandler.toUpdate.eval x slot = .ok fs := by
-  rw [exactCfgHandler, withExactSizes_eval_ok_iff]
-  simp only [List.mem_singleton, forall_eq]
+theorem exactCfgHandler_safe (now : UInt64) : (exactCfgHandler now).toUpdateN.Safe := by
+  dsl_safe exactCfgHandler now
 
 /-! ### Concrete Non-Vacuous Witnesses for Item `#20` (24B accept, 25B -> 701, 16B -> 701) -/
 
@@ -112,16 +93,16 @@ private def mkCfgInputs (sz : Nat) : Query.Inputs (Fin 2) where
     | ⟨1, _⟩ => true
 
 theorem exact24_accepts :
-    exactCfgHandler.toUpdate.eval (mkCfgInputs 24) 7 =
-      .ok (Writes.put 8 42 (Writes.put 16 7 Writes.nil)).words :=
+    (exactCfgHandler 0).toUpdateN.eval (mkCfgInputs 24) 7 =
+      .ok (fun _ => (Writes.put 8 42 (Writes.put 16 7 Writes.nil)).words) :=
   rfl
 
 theorem oversize25_rejects_701 :
-    exactCfgHandler.toUpdate.eval (mkCfgInputs 25) 7 = .error ERR_EXACT :=
+    (exactCfgHandler 0).toUpdateN.eval (mkCfgInputs 25) 7 = .error ERR_EXACT :=
   rfl
 
 theorem undersize16_rejects_701 :
-    exactCfgHandler.toUpdate.eval (mkCfgInputs 16) 7 = .error ERR_EXACT :=
+    (exactCfgHandler 0).toUpdateN.eval (mkCfgInputs 16) 7 = .error ERR_EXACT :=
   rfl
 
 theorem exactSpec_accepts_24 : (cfgExactSpec.check (l := 8) 0).eval (mkCfgInputs 24) = .ok () :=
@@ -141,7 +122,7 @@ def flagSpec : AccountSpec (Fin 2) where
 /-- Item `#21` handler: updates a `u8` flag at byte 4, a `u16` fee at byte 6 (same word 0 as a
     4-byte magic at bytes `0..3`), and a `u32` counter at byte 12 (word 8, alongside a sibling
     `u32` at bytes `8..11`), leaving a `u64` balance at bytes `16..23` untouched. -/
-def flagHandler : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) (UInt8 × UInt16 × UInt32) where
+def flagHandler (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) (UInt8 × UInt16 × UInt32) where
   targets := fun _ => 0
   specs := [(0, flagSpec), (1, authSpec)]
   distinct := []
@@ -163,35 +144,19 @@ def flagHandler : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64 × UInt64) (UIn
 
 def flagEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [putU16, putU32, patchWordU8, patchWordU16, patchWordU32]
-    (flagHandler.entry noClock Err.invalidAccountData input)
+    (Handler.entry flagHandler noClock Err.invalidAccountData input)
 
 theorem flagEntry_eq :
-    flagEntry = flagHandler.entry noClock Err.invalidAccountData :=
+    flagEntry = Handler.entry flagHandler noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-theorem flagHandler_bounded : flagHandler.toUpdateN.Bounded :=
-  flagHandler.bounded
-    (fun p hp => by
-      simp only [flagHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : flagSpec.Sat x 0 := hSat (0, flagSpec) (by simp [flagHandler])
-      refine ⟨h0.fits (by decide) (by decide), fun _ _ => ?_⟩
-      refine ⟨h0.fits (by decide) (by decide), fun _ _ => ?_⟩
-      exact ⟨trivial, fun _ _ => trivial⟩)
+theorem flagHandler_bounded (now : UInt64) : (flagHandler now).toUpdateN.Bounded := by
+  dsl_bounded flagHandler now
 
-theorem flagHandler_safe : flagHandler.toUpdateN.Safe :=
-  flagHandler.safe (tSpecs := fun _ => flagSpec) (fun i j ne => absurd (Subsingleton.elim i j) ne)
-    (fun _ => by simp [flagHandler]) (fun _ => rfl) (fun _ => rfl)
-    (fun _ _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [flagHandler, putU16, putU32, Writes.put, Writes.nil, List.mem_cons,
-        List.not_mem_nil, or_false] at hf
-      rcases hf with rfl | rfl
-      all_goals dsimp only
-      all_goals decide)
+theorem flagHandler_safe (now : UInt64) : (flagHandler now).toUpdateN.Safe := by
+  dsl_safe flagHandler now
 
-/-! ### Concrete Combined `flagHandler.toUpdateN.eval` Witness (`u8` + `u16` + `u32`) -/
+/-! ### Concrete Combined `flagHandler` Witness (`u8` + `u16` + `u32`) -/
 
 private def flagInitData : ByteArray :=
   patch (patch (patch (ByteArray.mk (Array.replicate 24 0)) 0 (u64ToLeBytes 0x0000000043464731))
@@ -218,13 +183,13 @@ private def flagInputs : Query.Inputs (Fin 2) where
     | ⟨0, _⟩ => false
     | ⟨1, _⟩ => true
 
-/-- Concrete end-to-end `flagHandler.toUpdateN.eval` witness verifying combined `u8` (`0x05` at byte 4),
+/-- Concrete end-to-end `flagHandler` witness verifying combined `u8` (`0x05` at byte 4),
     `u16` (`0x1234` at bytes `6..7`), and `u32` (`0x00ABCDEF` at bytes `12..15`) word patches, preserved
     intra-word magic/sibling fields, untouched tail `u64`. -/
 theorem flagHandler_eval_concrete :
     let expectedWords : Contract.Words :=
       [(0, 0x1234000543464731), (8, 0x00ABCDEFDEADBEEF)]
-    flagHandler.toUpdateN.eval flagInputs 19 = .ok (fun _ => expectedWords) ∧
+    (flagHandler 0).toUpdateN.eval flagInputs 19 = .ok (fun _ => expectedWords) ∧
     let out := (((Contract.words testCfgKey expectedWords).apply
       (fun k => if k = testCfgKey then flagInputs.acct 0 else flagInputs.acct 1)) testCfgKey).data
     byteArrayReadU32 out 0 = 0x43464731 ∧

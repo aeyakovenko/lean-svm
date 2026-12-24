@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -25,8 +26,8 @@ def counterSpec : AccountSpec (Fin 1) where
   minSize  := 16
 
 /-- The handler that writes `new count` before the deadline. -/
-def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64 × UInt64) UInt64 where
-  target  := 0
+def counter (new : UInt64 → Scalar UInt64) (_ : UInt64) : Handler 1 (Fin 1) 1 (UInt64 × UInt64) UInt64 where
+  targets := fun _ => 0
   specs   := [(0, counterSpec)]
   read    := do
     let count ← Query.word 0 0
@@ -35,7 +36,7 @@ def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64
   compute := fun v slot => do
     Scalar.require (decide (slot < v.2)) 1
     new v.1
-  fields  := fun _ _ result => Writes.put 0 result Writes.nil
+  fields  := fun _ _ _ result => Writes.put 0 result Writes.nil
   event   := fun _ _ result => ⟨1, result, 0, 0, 0⟩
 
 def increment := counter fun count => Scalar.add count 1

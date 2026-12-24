@@ -20,20 +20,17 @@ open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslPdaQuery LeanSVM.Verify.Ds
 open LeanSVM.Verify.DslEvent LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslPdaCanonicalTest
 
 /-- Store a new choice. The bump in byte 8 stays. -/
-def changeVote : VerifiedHandler (Fin 3) 8 UInt64 Unit where
-  target  := 1
+def changeVote (_ : UInt64) : Handler 1 (Fin 3) 8 UInt64 Unit where
+  targets := fun _ => 1
   specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
   read    := Query.arg 0
   compute := fun _ _ => Query.Scalar.pure ()
-  fields  := fun choice _ _ => Writes.put 0 choice Writes.nil
+  fields  := fun _ choice _ _ => Writes.put 0 choice Writes.nil
   event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩
 
 def changeVoteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input)
-
-theorem changeVoteEntry_eq (input : Ptr) : changeVoteEntry input =
-    entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input :=
-  verifiedBody_eq _ _
+  unroll_entry (Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote)
+    (input := input))
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``changeVoteEntry with
@@ -47,8 +44,6 @@ theorem changeVoteEntry_eq (input : Ptr) : changeVoteEntry input =
 
 /-- The data of a vote record. -/
 private def vote (choice bump : UInt64) : ByteArray := ByteArray.mk (u64ToLeBytes choice ++ u64ToLeBytes bump).toArray
-
-deriving instance DecidableEq for Except
 
 /-- One vote record `rec` that belongs to `owner`. -/
 private def accounts (rec owner : Pubkey) (data : ByteArray) (k : Pubkey) : Option ChainAcct :=

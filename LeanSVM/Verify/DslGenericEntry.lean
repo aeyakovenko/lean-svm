@@ -141,9 +141,7 @@ section GenericEntryElab
 open Lean Meta Elab Term
 
 private def dslCarrierTypes : NameSet :=
-  [ ``VerifiedHandler,
-    ``VerifiedHandlerN,
-    ``Query.Update, ``UpdateN,
+  [ ``VerifiedHandlerN, ``UpdateN,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
@@ -160,8 +158,7 @@ private def dslCarrierTypes : NameSet :=
 private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
   ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
-  ``VerifiedHandler.entry,
-  ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
+  ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
   -- Multi-target and call update engines
@@ -176,7 +173,7 @@ private def entryExtraDecls : Array Name := #[
   ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   -- PDA checks
-  ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt,
+  ``entryWithPda, ``runWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
   ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
@@ -211,7 +208,7 @@ private def isDslCarrierType (ty : Expr) : MetaM Bool :=
       | _ => return false
     | _ => return false
 
-/-- Automatically collect all non-recursive user DSL helper definitions (`VerifiedHandler*`,
+/-- Automatically collect all non-recursive user DSL helper definitions (`Handler`,
     `AccountSpec`, `Query`, `Scalar`, `Writes`, `SplTransferCall`, `List` spec tables, etc.)
     transitively referenced from `root`. -/
 private partial def collectDslDecls (root : Expr) : MetaM (Array Name) := do
@@ -280,8 +277,8 @@ private partial def betaReduceFinCases (e : Expr) : MetaM Expr :=
           return .done reduced
     return .done sub)
 
-/-- Peel up to 3 outer entry wrappers (`VerifiedHandler*.entry`, `entryNoClock`, etc.) and, if the
-    head is `parsePrefixStrict n input dupErr >>= kont`, replace it with `withPrefixFlat n input
+/-- Peel up to 3 outer entry wrappers and, if the head is
+    `parsePrefixStrict n input dupErr >>= kont`, replace it with `withPrefixFlat n input
     dupErr kont` using a single O(1) `withPrefixFlat_eq_parsePrefixStrict` proof node. -/
 private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
   let mut cur := e
