@@ -6,8 +6,9 @@ import LeanSVM.Verify.TransactionHandlerTransfer
 # `Runs` for a handler that pays out of a token account of its own
 
 `runs_of_transfer`: an instruction of a declared handler that writes its own accounts and then makes one signed
-SPL Token `TransferChecked` obeys every account rule that `Runs` names, if it succeeds. All that the caller of the
-theorem proves about the handler's code is that it does succeed, whatever `inner` does.
+SPL Token `TransferChecked` obeys every account rule that `Runs` names, if it succeeds. The authority of the
+transfer may be a signer of the transaction or an address of the program. All that the caller of the theorem proves
+about the handler's code is that it does succeed, whatever `inner` does.
 -/
 set_option autoImplicit false
 
@@ -126,8 +127,7 @@ a wrapped-SOL account, so no lamports move. `other`: the caller of this program 
 theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spl : SplTransferCall (Fin n) α β} (declared : ∀ a slot new p, (h c.slot).after a slot new p = spl.run a new p)
-    (classic : spl.programs = .classic) {authority seedAcct : Fin n} {tag : UInt32} {bump : α → UInt8}
-    (signed : spl.auth = .pda authority tag seedAcct bump) (whole : ms.length = n)
+    (classic : spl.programs = .classic) (whole : ms.length = n)
     (apart : spl.src ≠ spl.dst) (clean : ∀ i, (h c.slot).targets i ≠ spl.src ∧ (h c.slot).targets i ≠ spl.dst)
     (plain : (c.acctOrEmpty (ms[spl.src.val]'(whole.symm ▸ spl.src.isLt)).key).splIsNative = 0)
     {caller : Pubkey} (other : caller ≠ splTokenProgId) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
@@ -178,9 +178,6 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
   obtain ⟨allowed, sent⟩ := spl.run_ok_iff.mp run_
   rw [classic] at allowed
   have token : accKey before (b.slotPtr (idx spl.tokProg).val) = splTokenProgId := beq_iff_eq.mp allowed
-  unfold SplTransferCall.send at sent
-  rw [signed] at sent
-  dsimp only at sent
   -- the slots
   have info : ∀ j : Fin ms.length, ACC_MEM_LO.toNat ≤ (b.slotPtr j.val).toNat ∧
       (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 < 2 ^ 64 := fun j => by
@@ -210,47 +207,72 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
   have lenNat (j : Fin ms.length) :
       (before.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat = (b.acct j).data.size := by
     rw [length, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (sizeOf j)]
-  have facts := tokenTransferCheckedSigned_general_ok_spec_of_model
-    (hCpi := before.cpiHandler) (fun mem inv token_ op => (handlerIs ▸ policy).1 mem inv (Or.inr ⟨token_, by
+  have inside : ∀ i : Fin n, (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64 := fun i => by
+    have := (info (idx i)).2
+    omega
+  have srcRoom : (b.slotPtr (idx spl.src).val).toNat + 88 +
+      (before.readU64 (b.slotPtr (idx spl.src).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
+    rw [lenNat]
+    exact (info _).2
+  have dstRoom : (b.slotPtr (idx spl.dst).val).toNat + 88 +
+      (before.readU64 (b.slotPtr (idx spl.dst).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
+    rw [lenNat]
+    exact (info _).2
+  have mintRoom : (b.slotPtr (idx spl.mint).val).toNat + 170 < 2 ^ 64 := by
+    have := (info (idx spl.mint)).2
+    omega
+  have keysApart : accKey before (b.slotPtr (idx spl.src).val) ≠ accKey before (b.slotPtr (idx spl.dst).val) := by
+    rw [keyBefore, keyBefore]
+    exact fun equal => differ (keyInj _ _ equal)
+  have slotsApart : spansDisjoint (b.slotPtr (idx spl.src).val) 253 (b.slotPtr (idx spl.dst).val) 253 := by
+    have := disjoint _ _ differ
+    unfold SlotDisjoint at this
+    have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    have h253 : (253 : UInt64).toNat = 253 := rfl
+    unfold spansDisjoint
+    omega
+  have known : ∀ mem inv, isSplTokenV1Inv mem inv → mem inv.dataPtr = 12 →
+      before.cpiHandler mem inv = defaultCpiHandler mem inv := fun mem inv token_ op =>
+    (handlerIs ▸ policy).1 mem inv (Or.inr ⟨token_, by
       rw [op]
-      decide⟩)) rfl (by
-      rw [low]
-      decide) high (info _).1 (by
-      have := (info (idx spl.tokProg)).2
-      omega) token (info (idx spl.src)).1 (by
-      have := (info (idx spl.src)).2
-      rw [lenNat]
-      exact this) (info (idx spl.dst)).1 (by
-      have := (info (idx spl.dst)).2
-      rw [lenNat]
-      exact this) (info (idx spl.mint)).1 (by
-      have := mintSpan.2
-      omega) (info (idx authority)).1 (by
-      have := (info (idx authority)).2
-      omega) (hSeedLo := ?seedLo) (hSeedNW := ?seedNW) (by
-      rw [keyBefore, keyBefore]
-      exact fun equal => differ (keyInj _ _ equal)) (by
-      have := disjoint _ _ differ
-      unfold SlotDisjoint at this
-      have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-      have h253 : (253 : UInt64).toNat = 253 := rfl
-      unfold spansDisjoint
-      omega) sent
-  case seedLo =>
-    have := info (idx seedAcct)
-    have at8 : (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat = (b.slotPtr (idx seedAcct).val).toNat + 8 :=
-      keyPtr_toNat_of_lt (by omega)
-    change ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat
-    omega
-  case seedNW =>
-    have := info (idx seedAcct)
-    have at8 : (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat = (b.slotPtr (idx seedAcct).val).toNat + 8 :=
-      keyPtr_toNat_of_lt (by omega)
-    change (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat + 32 < 2 ^ 64
-    omega
-  have footprint := facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have srcLen := facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
-  have lamports := facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+      decide⟩)
+  -- what the token program changes, for both kinds of authority
+  have effects : (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
+        ¬ SplTransferFootprintGen (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val) x →
+        done.mem x = before.mem x) ∧
+      before.readU64 (b.slotPtr (idx spl.src).val + ABI.accDataLenOffset) = 165 ∧
+      SplTransferLamports before done (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
+        (spl.amount v new) := by
+    unfold SplTransferCall.send at sent
+    cases kind : spl.auth with
+    | signer signer =>
+      rw [kind] at sent
+      dsimp only at sent
+      have facts := tokenTransferChecked_general_ok_of_model (hCpi := before.cpiHandler) known rfl (by
+        rw [low]
+        decide) high (info _).1 (inside _) token (info _).1 srcRoom (info _).1 dstRoom (info _).1 mintRoom
+        (info (idx signer)).1 (inside _) keysApart slotsApart sent
+      exact ⟨facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
+    | pda authority tag seedAcct bump =>
+      rw [kind] at sent
+      dsimp only at sent
+      have seed := info (idx seedAcct)
+      have at8 : (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat =
+          (b.slotPtr (idx seedAcct).val).toNat + 8 := keyPtr_toNat_of_lt (by omega)
+      have facts := tokenTransferCheckedSigned_general_ok_spec_of_model (hCpi := before.cpiHandler) known rfl (by
+        rw [low]
+        decide) high (info _).1 (inside _) token (info _).1 srcRoom (info _).1 dstRoom (info _).1 mintRoom
+        (info (idx authority)).1 (inside _) (hSeedLo := by
+          change ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat
+          omega) (hSeedNW := by
+          change (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)).toNat + 32 < 2 ^ 64
+          omega) keysApart slotsApart sent
+      exact ⟨facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1,
+        facts.1.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
+  obtain ⟨footprint, srcLen, lamports⟩ := effects
   have srcSize : (b.acct (idx spl.src)).data.size = 165 := by
     have := congrArg UInt64.toNat srcLen
     rw [lenNat] at this
@@ -597,8 +619,7 @@ the model says of the calls it does not describe. `Runs`'s account rules then ho
 theorem runs_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spl : SplTransferCall (Fin n) α β} (declared : ∀ a slot new p, (h c.slot).after a slot new p = spl.run a new p)
-    (classic : spl.programs = .classic) {authority seedAcct : Fin n} {tag : UInt32} {bump : α → UInt8}
-    (signed : spl.auth = .pda authority tag seedAcct bump) (apart : spl.src ≠ spl.dst)
+    (classic : spl.programs = .classic) (apart : spl.src ≠ spl.dst)
     (clean : ∀ i, (h c.slot).targets i ≠ spl.src ∧ (h c.slot).targets i ≠ spl.dst)
     {accounts : List (Pubkey × Bool × Bool)} (whole : accounts.length = n)
     (plain : (c.acctOrEmpty (accounts[spl.src.val]'(whole.symm ▸ spl.src.isLt)).1).splIsNative = 0)
@@ -620,7 +641,7 @@ theorem runs_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
       0 := by
     simp only [metasOf, List.getElem_map]
     exact plain
-  obtain ⟨each, elsewhere⟩ := rules_of_transfer h safe bound declared classic signed listed apart clean native other
+  obtain ⟨each, elsewhere⟩ := rules_of_transfer h safe bound declared classic listed apart clean native other
     bounds (st := { serializeTxWithCpi c (metasOf accounts) sg ix pid inner with
       linkedCalleeProgs := linked, cpiReturnDataHandler := returns }) policy rfl rfl rfl rfl run fits
   have account : ∀ a ∈ accounts, ({ key := a.1, isWritable := a.2.1 } : TxAccMeta) ∈ metasOf accounts :=
