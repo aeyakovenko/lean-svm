@@ -2780,7 +2780,10 @@ def computeForwardFactCert (f f' : Func) :
             for (tgt, args) in b'.term.edges do
               if let some tb := blkMap.get? tgt then
                 if tb.params.size == args.size then
-                  let edgeF := transferEdge endF tb args
+                  let edgeF0 := transferEdge endF tb args
+                  let edgeF := edgeF0.map fun
+                    | .isAlias r src => .isAlias r (resolveFactAlias edgeF0 edgeF0.length src)
+                    | fact => fact
                   match inMap.getD tgt none with
                   | none =>
                     inMap := inMap.insert tgt (some edgeF)
@@ -2812,7 +2815,10 @@ def computeForwardFactCert (f f' : Func) :
               for (tgt, args) in b'.term.edges do
                 if let some tb := blkMap.get? tgt then
                   if tb.params.size == args.size then
-                    let edgeF := transferEdge endF tb args
+                    let edgeF0 := transferEdge endF tb args
+                    let edgeF := edgeF0.map fun
+                      | .isAlias r src => .isAlias r (resolveFactAlias edgeF0 edgeF0.length src)
+                      | fact => fact
                     match inMap.getD tgt none with
                     | none =>
                       inMap := inMap.insert tgt (some edgeF)
