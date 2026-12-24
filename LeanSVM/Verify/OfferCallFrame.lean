@@ -25,6 +25,15 @@ def Matches {α β : Type} (r : SvmStep α) (m : Except UInt64 β) (R : β → �
   | .ok b => ∃ v s, r = .ok v s ∧ R b v s
   | .error _ => ∃ code s, r = .err code s
 
+/-- A weaker statement about the success. -/
+theorem Matches.weaken {α β : Type} {r : SvmStep α} {m : Except UInt64 β} {R R' : β → α → SvmState → Prop}
+    (matched : Matches r m R) (weaker : ∀ b v s, R b v s → R' b v s) : Matches r m R' := by
+  cases m with
+  | error => exact matched
+  | ok b =>
+    obtain ⟨v, s, ran, holds⟩ := matched
+    exact ⟨v, s, ran, weaker _ _ _ holds⟩
+
 /-- Two pieces after each other. -/
 theorem Matches.bind {α α' β β' : Type} {x : SolanaM α} {f : α → SolanaM α'} {m : Except UInt64 β}
     {g : β → Except UInt64 β'} {R : β → α → SvmState → Prop} {R' : β' → α' → SvmState → Prop} {s : SvmState}
@@ -323,6 +332,17 @@ def Works (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → P
       fun v _ s' => ∃ s0, s0 = { s with mem := s0.mem } ∧
         (∀ x : Ptr, x.toNat < buf.toNat ∨ buf.toNat + room ≤ x.toNat → s0.mem x = s.mem x) ∧
         written h v data rt rm run s0 = .ok () s'
+
+omit [InMemory α] in
+/-- A step that works in `room` bytes works with more. -/
+theorem Works.mono {room room' : Nat} {work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit}
+    (small : room ≤ room') (works : Works h room work) : Works h room' work := by
+  intro run legPtr answerPtr data rt rm s st g leg answer row p q fits h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 buf
+  have inner := works run legPtr answerPtr data rt rm s st g leg answer row p q (by omega) h1 h2 h3 h4 h5 h6 h7 h8
+    h9 h10 h11 h12
+  refine Matches.weaken inner ?_
+  rintro _ _ _ ⟨s0, same, frame, written⟩
+  exact ⟨s0, same, fun x out => frame x (out.imp id (Nat.le_trans (Nat.add_le_add_left small _))), written⟩
 
 omit [InMemory α] in
 /-- A step that is computed in the loop body itself needs nothing more. -/
