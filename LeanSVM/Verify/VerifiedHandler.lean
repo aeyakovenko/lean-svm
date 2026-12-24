@@ -202,7 +202,7 @@ structure AccountSpec (ι : Type) where
   signer      : Bool := false
   /-- Who must own the account. Unless this is `.any`, the account must also hold lamports, because the runtime
       removes an account without lamports at the end of the transaction, together with its data. For `.any`
-      there is `Query.requireLamports`; what the check does and does not promise is explained there. -/
+      there is `Query.requireLamports`. What the check does and does not promise is explained there. -/
   owner       : OwnerReq ι := .any
   minSize     : UInt64 := 0
   magic       : Option (UInt64 × UInt64) := none
@@ -214,7 +214,7 @@ structure AccountSpec (ι : Type) where
   errMagic    : UInt64 := Err.invalidAccountData
   errTag      : UInt64 := Err.invalidAccountData
   errLamports : UInt64 := Err.accountNotRentExempt
-  /-- The data must have exactly this length; refused with `errSize`. `minSize` is still what a handler's
+  /-- The data must have exactly this length, or the handler refuses with `errSize`. `minSize` is still what a handler's
       offsets are checked against, so give both. -/
   exactSize   : Option UInt64 := none
 
@@ -249,7 +249,8 @@ structure Sat (x : Query.Inputs ι) (i : ι) (spec : AccountSpec ι) : Prop wher
     byteArrayReadU32 (x.acct i).data off.toNat = expected
   lamports : spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0
   exactSize : ∀ n, spec.exactSize = some n → UInt64.ofNat (x.acct i).data.size = n := by
-    intro _ none; exact nomatch none
+    intro _ none
+    exact nomatch none
 
 /-- `Sat` implies the `Nat` data-length lower bound `spec.minSize.toNat ≤ (x.acct i).data.size`. -/
 theorem Sat.minSize_le {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}

@@ -28,6 +28,7 @@ import LeanSVM.Verify.DslStageCheckKitTest
 import LeanSVM.Verify.DslScalarQueryCertTest
 import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.HandlerReadsTest
+import LeanSVM.Verify.HandlerRefusalsTest
 import LeanSVM.Verify.DslCheckedResultTest
 import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.MemBytesTest

@@ -301,7 +301,7 @@ private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
   return (e, none)
 
 /-- `dsimp` to `rfl` normal form, with each `pure x >>= f` removed by `simp`, which leaves a proof step for it.
-    Returns the result and a proof of `e = result` where one of those steps was taken; the unfolding between the
+    Returns the result and a proof of `e = result` where one of those steps was taken. The unfolding between the
     steps is left to the kernel. -/
 private partial def reduceRecording (ctx : Simp.Context) (simprocs : Simp.SimprocsArray) (e : Expr) :
     MetaM (Expr × Option Expr) := do
@@ -358,7 +358,7 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
     | none, none => mkAppOptM ``Eq.refl #[ty, e]
     | none, some hM => mkEqSymm hM
   -- `proof` can state `workExpr = e` where `e3 = e` is wanted, equal by unfolding only. `mkAppM` would check that
-  -- with the elaborator's `isDefEq`, which does not finish on three stores; the kernel checks it anyway.
+  -- with the elaborator's `isDefEq`, which does not finish on three stores. The kernel checks it anyway.
   return mkApp4 (mkConst ``verifiedBody) ty e3 e proof
 
 /-- Elaborate with nothing left to fill in, such as the coercion of a `PdaCheck` to a `PdaGate`: the unroller only
