@@ -57,8 +57,8 @@ def CpiOwnerBytes (info : CpiAccountInfo) (x : UInt64) : Prop :=
 def modelledSystemOps : List UInt32 := [1, 2, 8]
 
 /-- The SPL Token instructions it implements: `Transfer`, `SetAuthority`, `MintTo`, `Burn`, `TransferChecked`,
-    `InitializeAccount3`. -/
-def modelledTokenOps : List UInt8 := [3, 6, 7, 8, 12, 18]
+    `InitializeAccount3`, `UnwrapLamports`. -/
+def modelledTokenOps : List UInt8 := [3, 6, 7, 8, 12, 18, 45]
 
 /-- A call whose behaviour `defaultCpiHandler` states. -/
 def IsModelledCall (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
@@ -76,9 +76,9 @@ theorem defaultCpiHandler_unmodelled_fails {mem : UInt64 → UInt8} {inv : CpiIn
   · rcases builtin with spl | sys
     · have op : mem inv.dataPtr ∉ modelledTokenOps := fun h => other (Or.inr ⟨spl, h⟩)
       simp only [modelledTokenOps, List.mem_cons, List.not_mem_nil, or_false, not_or] at op
-      obtain ⟨n3, n6, n7, n8, n12, n18⟩ := op
+      obtain ⟨n3, n6, n7, n8, n12, n18, n45⟩ := op
       obtain ⟨w0, w1, w2, w3⟩ := spl
-      simp [w0, w1, w2, w3, n3, n6, n7, n8, n12, n18, ite_self,
+      simp [w0, w1, w2, w3, n3, n6, n7, n8, n12, n18, n45, ite_self,
         show (CPI.TOKEN_PROG_W0 ||| CPI.TOKEN_PROG_W1 ||| CPI.TOKEN_PROG_W2 ||| CPI.TOKEN_PROG_W3) ≠ 0 by decide]
     · have op : memReadU32 mem inv.dataPtr ∉ modelledSystemOps := fun h => other (Or.inl ⟨sys, h⟩)
       simp only [modelledSystemOps, List.mem_cons, List.not_mem_nil, or_false, not_or] at op

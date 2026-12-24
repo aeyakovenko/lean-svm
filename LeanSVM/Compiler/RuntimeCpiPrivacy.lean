@@ -479,7 +479,66 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
                     cpi_lv hT hTD tgt.dataLen, 165
                     exact ite_err (by simp only [eqAt 108 hm hTD, eqU32 hm (vsh 129 4 hTD),
                       eq32 hm (vsh 133 32 hTD) hAK, eq32 hm (vsh 32 32 hTD) hAK]) hm fun _ => ⟨rfl, hSetOpt 129⟩
-            · refine ite_br (by simp only [hOp]) (fun _ => ?_) (fun _ => ⟨rfl, hm⟩)
+            · cb hOp
+              rotate_left
+              · refine ite_br (by simp only [hOp]) (fun _ => ?_) (fun _ => ⟨rfl, hm⟩)
+                refine dl_err 2 hm fun h2 => ?_
+                have hG := eqAtD 1 1 hm hD
+                refine ite_err (by simp only [hG]) hm fun hForm => ?_
+                rcases hInf : resolved with _ | ⟨src, _ | ⟨dst, _ | ⟨auth, _⟩⟩⟩
+                all_goals try exact ⟨rfl, hm⟩
+                obtain ⟨_, hW0', hSK, hSO, hSL, hSD⟩ := hI 0 src (by simp [hInf])
+                obtain ⟨_, hW1', hDK, _, hDL, _⟩ := hI 1 dst (by simp [hInf])
+                obtain ⟨hS2, _, hAK, _, _, _⟩ := hI 2 auth (by simp [hInf])
+                cpi_lv h1 hSD src.dataLen, 165
+                have hSA := eqU64 hm (vsh 64 8 hSD)
+                have hAmt : (if (m₁ (inv.dataPtr + 1) == 0) = true then memReadU64 m₁ (src.dataPtr + 64)
+                      else memReadU64 m₁ (inv.dataPtr + 2)) =
+                    (if (m₂ (inv.dataPtr + 1) == 0) = true then memReadU64 m₂ (src.dataPtr + 64)
+                      else memReadU64 m₂ (inv.dataPtr + 2)) := by
+                  rw [← hG, ← hSA]
+                  split
+                  · rfl
+                  · rename_i some_
+                    refine eqU64 hm (vshD 2 2 8 hD (by
+                      have h10 : ¬ inv.dataLen < 10 := fun short => by
+                        rw [beq_iff_eq] at some_
+                        simp [bne, some_, short] at hForm
+                      have := Nat.not_lt.mp fun lt => h10 (UInt64.lt_iff_toNat_lt.mpr lt)
+                      exact this))
+                have hDOp := eqU32 hm (vsh 72 4 hSD)
+                have hDKy := eq32 hm (vsh 76 32 hSD) hAK
+                have hDAm := eqU64 hm (vsh 121 8 hSD)
+                dsimp only
+                rw [← hAmt]
+                generalize (if (m₁ (inv.dataPtr + 1) == 0) = true then memReadU64 m₁ (src.dataPtr + 64)
+                  else memReadU64 m₁ (inv.dataPtr + 2)) = amt
+                refine ite_err (by simp only [hW0', hW1', hS2, eq32 hm hSO hP, eqAt 108 hm hSD,
+                  eqU32 hm (vsh 109 4 hSD), hSA]) hm fun _ => ?_
+                refine ite_err (by simp only [eq32 hm (vsh 32 32 hSD) hAK, hDOp, hDKy, hDAm]) hm fun _ => ?_
+                rw [← hDOp, ← hDKy, ← hDAm, ← hSA]
+                let m0 (m : Memory) := if (memReadU32 m₁ (src.dataPtr + 72) == 1 &&
+                    memEq32 m₁ (src.dataPtr + 76) auth.keyPtr) = true then
+                  if (memReadU64 m₁ (src.dataPtr + 121) - amt == 0) = true then
+                    memWriteU32 (memWriteU64 m (src.dataPtr + 121) (memReadU64 m₁ (src.dataPtr + 121) - amt))
+                      (src.dataPtr + 72) 0
+                  else memWriteU64 m (src.dataPtr + 121) (memReadU64 m₁ (src.dataPtr + 121) - amt) else m
+                have hm0 : MemAgreeOutside priv (m0 m₁) (m0 m₂) := by
+                  dsimp only [m0]
+                  split
+                  · split
+                    · exact wrU32 _ _ (wrU64 _ _ hm)
+                    · exact wrU64 _ _ hm
+                  · exact hm
+                refine ite_br rfl (fun _ => ⟨rfl, hm0⟩) (fun _ => ?_)
+                have hm1 := wrU64 (src.dataPtr + 64) (memReadU64 m₁ (src.dataPtr + 64) - amt) hm0
+                dsimp only [m0] at hm1
+                refine ite_br (by simp only [eq32 hm hSK hDK]) (fun _ => ⟨rfl, hm1⟩) (fun _ => ?_)
+                have hSL' := eqU64 hm1 hSL
+                have hDL' := eqU64 hm1 hDL
+                refine ite_err (by simp only [hSL', hDL']) hm fun _ => ?_
+                rw [← hSL', ← hDL']
+                exact ⟨rfl, wrU64 _ _ (wrU64 _ _ hm1)⟩
               refine dl_err 33 hm fun h33 => ?_
               rcases hInf : resolved with _ | ⟨acc, _ | ⟨mint, _⟩⟩
               all_goals try exact ⟨rfl, hm⟩

@@ -1924,6 +1924,21 @@ theorem defaultCpiHandler_systemAssign_exact_ok
     SECTION 4: GENERIC `CpiPolicy` ZERO-SIGNER & SINGLE-WRITABLE ISOLATION (W2/W7)
     =========================================================================== -/
 
+/-- `UnwrapLamports` fails without a signer. -/
+private theorem unwrap_fails_no_signer {mem : UInt64 → UInt8} {inv : CpiInvocation} (op : mem inv.dataPtr = 45)
+    (hNoSig : ∀ idx info, cpiCalleeIsSigner mem inv idx info = false) : defaultCpiHandler mem inv = (1, mem) := by
+  have byte0 : (memReadU32 mem inv.dataPtr).toUInt8 = 45 := by
+    rw [← op]
+    unfold memReadU32; exact u32_byte0 _ _ _ _
+  have system (n : UInt32) (other : n.toUInt8 ≠ 45) : (memReadU32 mem inv.dataPtr == n) = false :=
+    beq_false_of_ne fun same => other (same ▸ byte0)
+  unfold defaultCpiHandler
+  split
+  · rfl
+  · simp [op, hNoSig, system 1 (by decide), system 2 (by decide), system 8 (by decide)]
+    intros
+    split <;> rfl
+
 /-- **THEOREM (`defaultCpiHandler_fails_no_signer_non_assign`)**:
     Under `defaultCpiHandler`, if `mem inv.dataPtr ≠ 1` (not System `Assign` no-op),
     `mem inv.dataPtr ≠ 18` (not SPL `InitializeAccount3` 0-signer op), AND
@@ -1933,6 +1948,8 @@ theorem defaultCpiHandler_fails_no_signer_non_assign
     (hNe1 : mem inv.dataPtr ≠ 1) (hNe18 : mem inv.dataPtr ≠ 18)
     (hNoSig : ∀ idx info, cpiCalleeIsSigner mem inv idx info = false) :
     defaultCpiHandler mem inv = (1, mem) := by
+  by_cases h45 : mem inv.dataPtr = 45
+  · exact unwrap_fails_no_signer h45 hNoSig
   have hByte0 : (memReadU32 mem inv.dataPtr).toUInt8 = mem inv.dataPtr := by
     unfold memReadU32; exact u32_byte0 _ _ _ _
   have hOpSysNe1 : (memReadU32 mem inv.dataPtr == 1) = false := beq_false_of_ne fun heq => by
@@ -2021,6 +2038,8 @@ theorem defaultCpiHandler_fails_no_signer_non_assign
                         | nil => rfl
                         | cons s1 _ => simp [hNoSig 1 s1]
                   · simp -zeta only [h6, Bool.false_eq_true, ↓reduceIte]
+                    have h45' : (opSpl == 45) = false := beq_false_of_ne h45
+                    simp -zeta only [h45', Bool.false_eq_true, ↓reduceIte]
     · simp -zeta only [↓reduceIte]
       by_cases hLen : inv.dataLen < 4
       · simp -zeta only [hLen, ↓reduceIte]

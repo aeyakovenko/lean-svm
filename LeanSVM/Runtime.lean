@@ -1208,7 +1208,8 @@ def resolveDefaultCpiInfos (mem : UInt64 → UInt8) (inv : CpiInvocation) :
     - **SPL Token v1 ONLY** (`Tokenkeg...` — Token-2022 `TokenzQd...` is explicitly rejected here
       and out of SPL v1 scope because extensions like `TransferFee`/`TransferHook` alter semantics):
       `Transfer` (op 3), `TransferChecked` (op 12), `MintTo` (op 7), `Burn` (op 8),
-      `SetAuthority` (op 6), and `InitializeAccount3` (op 18), enforcing REAL `spl-token` v1 checks:
+      `SetAuthority` (op 6), `InitializeAccount3` (op 18) and p-token's `UnwrapLamports` (op 45), enforcing REAL
+      `spl-token` v1 checks:
       - `account.owner == TOKEN_PROGRAM_ID`, exact account size `dataLen == 165` & mint size `82`
       - `src.mint == dst.mint` (and `== mint.key`, `mint.is_initialized == 1`, `mint.decimals == dec`
         for `TransferChecked`)
@@ -1543,6 +1544,49 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
                 else m4
               (0, memWriteU8 m5 (acc.dataPtr + 108) 1)
           | _ => (1, mem)
+      else if op == 45 then
+        -- p-token@v1.0.0 UnwrapLamports(amount: COption<u64>): [src(W), dst(W), auth(S)].
+        -- Data `[45, 0]` (all of the balance) or `[45, 1, amount]`. Wrapped SOL only. A frozen account may unwrap.
+        if inv.dataLen < 2 then (1, mem)
+        else
+          let given := mem (inv.dataPtr + 1)
+          if given != 0 && (given != 1 || inv.dataLen < 10) then (1, mem)
+          else match resolved with
+            | src :: dst :: auth :: _ =>
+              let srcAmt := memReadU64 mem (src.dataPtr + 64)
+              let amt := if given == 0 then srcAmt else memReadU64 mem (inv.dataPtr + 2)
+              if !cpiCalleeIsWritable mem inv 0 src ||
+                 !cpiCalleeIsWritable mem inv 1 dst ||
+                 !cpiCalleeIsSigner mem inv 2 auth ||
+                 !memEq32 mem src.ownerPtr inv.progKeyPtr ||
+                 !validTokSize src.dataLen ||
+                 mem (src.dataPtr + 108) == 0 ||
+                 memReadU32 mem (src.dataPtr + 109) == 0 ||
+                 srcAmt < amt then (1, mem)
+              else
+                let delOpt := memReadU32 mem (src.dataPtr + 72)
+                let delAmt := memReadU64 mem (src.dataPtr + 121)
+                let asDelegate := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr
+                if !(if asDelegate then decide (delAmt ≥ amt) else memEq32 mem (src.dataPtr + 32) auth.keyPtr) then
+                  (1, mem)
+                else
+                  let m0 :=
+                    if asDelegate then
+                      let md := memWriteU64 mem (src.dataPtr + 121) (delAmt - amt)
+                      if delAmt - amt == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
+                    else mem
+                  if amt == 0 then (0, m0)
+                  else
+                    let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
+                    if memEq32 mem src.keyPtr dst.keyPtr then (0, m1)
+                    else
+                      let srcLam := memReadU64 m1 src.lamportsPtr
+                      let dstLam := memReadU64 m1 dst.lamportsPtr
+                      if srcLam < amt || dstLam + amt < dstLam then (1, mem)
+                      else
+                        let m2 := memWriteU64 m1 src.lamportsPtr (srcLam - amt)
+                        (0, memWriteU64 m2 dst.lamportsPtr (dstLam + amt))
+            | _ => (1, mem)
       else (1, mem)
   else (1, mem)
 
