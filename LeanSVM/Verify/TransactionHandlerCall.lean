@@ -3,9 +3,11 @@ import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.DslPdaSignerRun
 import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.TransactionHandlerSeeds
 
 /-!
-`Handler.works_call`: a handler whose `after` is one declared unsigned call succeeds. What the author still shows is
+`Handler.works_call_seeds`: a handler whose `after` is one declared call succeeds, where the call is not signed or
+signed by the seeds that it names. `works_call` is the unsigned case. What the author still shows is
 `Accepts`: the called program, given this data and these accounts, succeeds. The program in its slot, the privileges
 and the accounts passed are premises about the instruction, and the marshalling of the call is proved.
 -/
@@ -221,7 +223,7 @@ open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.Verified
 open LeanSVM.Verify.CallRecord LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslSplForward LeanSVM.Verify.Token2022Cpi
 open LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.CpiInvokeAuto (MetaEntry AccWindow)
-open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit LeanSVM.Verify.DslPdaQuery
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 
@@ -788,6 +790,24 @@ private theorem require_count {count limit : UInt64} (le : count ≤ limit) (f :
   rw [decide_eq_true le]
   rfl
 
+/-- A declared call, as the steps before `callBody`: its signer writes its seeds first. -/
+theorem toAfter_body_seeds {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Query.Cursor ι) (v : α) (slot : UInt64)
+    (new : β) (counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed)) :
+    spec.toAfter v slot new p =
+      (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
+        stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
+          (CallSigner.withOpt (CallSigner.ofSeeds (spec.signer v slot new)) p fun groups count =>
+            callBody spec p v slot new buf groups count)) := by
+  cases passing : spec.passed with
+  | none =>
+    simp only [BoundCpiSpecExt.toAfter, callBody, passing]
+    unfold invokeBoundExt
+    simp only [invokeBody_eq_invokeSigned]
+  | some max =>
+    simp only [BoundCpiSpecExt.toAfter, callBody, passing]
+    rw [PassedCall.invokeBoundPassed_eq]
+    simp only [require_count (counted max passing)]
+
 /-- A call with no signer of its own, as the steps before `callBody`. -/
 theorem toAfter_body {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Query.Cursor ι) (v : α) (slot : UInt64)
     (new : β) (unsigned : spec.signer v slot new = none)
@@ -796,17 +816,8 @@ theorem toAfter_body {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Qu
       (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
         stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
           (callBody spec p v slot new buf 0 0)) := by
-  cases passing : spec.passed with
-  | none =>
-    simp only [BoundCpiSpecExt.toAfter, callBody, passing, unsigned]
-    unfold invokeBoundExt
-    simp only [invokeBody_eq_invokeSigned]
-    rfl
-  | some max =>
-    simp only [BoundCpiSpecExt.toAfter, callBody, passing, unsigned]
-    rw [PassedCall.invokeBoundPassed_eq]
-    simp only [require_count (counted max passing)]
-    rfl
+  rw [toAfter_body_seeds spec p v slot new counted, unsigned]
+  rfl
 
 /-- A call signed with `signer`, as the steps before `callBody`. -/
 theorem toAfterSigned_body {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : DslPdaExt.PdaSigner ι)
@@ -1364,11 +1375,108 @@ theorem passed_tail {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index :
   have len : (trailingEntries c ms sg n).length = ms.length - n := by simp [trailingEntries]
   exact ⟨len ▸ few, fun j listed => dups _ (List.mem_map.mpr ⟨j, listed, rfl⟩)⟩
 
-/-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
-theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+/-- Who the seeds that a call names sign for. A call without seeds signs for nobody. The seeds of a tag, the key of
+account `j` and a bump sign for one address of the program. Not covered: seeds with a second key. -/
+def SignsFor {ι : Type} (x : Query.Inputs ι) (pid : Pubkey) : Option (PdaSpecN ι) → List Pubkey → Prop
+  | none, signs => signs = []
+  | some seeds, signs => ∃ j address, seeds.seed1 = some (.account j) ∧ seeds.seed2 = none ∧ signs = [address] ∧
+      pdaMatchesBytes (keySeeds seeds.tag (x.key j) seeds.bump) pid address = true
+
+/-- Writing the seeds of one account key succeeds, leaves the memory above the stack pointer and the state of the
+call as they were, and leaves the seeds in the buffer. -/
+private theorem write_one_key {ι : Type} (tag : UInt32) (j : ι) (bump : UInt8) (p : Query.Cursor ι) (s : SvmState)
+    (room : STACK_MEM_LO.toNat + 72 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
+    ∃ t, ({ tag := tag, seed1 := some (.account j), bump := bump } : PdaSpecN ι).write p s =
+        .ok (s.stackSp - 72 + 56) t ∧
+      t.stackSp = s.stackSp - 72 ∧ (∀ x : UInt64, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
+      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
+      t.txDataAllocated = s.txDataAllocated ∧ t.cpiBaselineMem = s.cpiBaselineMem ∧
+      t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      SplTokenSpecs.Pda3BufAt t (s.stackSp - 72) tag (p.slot j).keyPtr bump := by
+  have h72 : (72 : UInt64).toNat = 72 := rfl
+  have low : 0 < STACK_MEM_LO.toNat := by decide
+  have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+  have bufNat : (s.stackSp - 72).toNat = s.stackSp.toNat - 72 :=
+    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+  obtain ⟨ret, t, run, stack, handler, caller, allocated, baseline, privileges, lens⟩ :
+      ∃ ret t, CPI.writePdaSigner3 (s.stackSp - 72) tag (p.slot j).keyPtr bump
+          { s with stackSp := s.stackSp - 72 } = .ok ret t ∧ t.stackSp = s.stackSp - 72 ∧
+        t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
+        t.txDataAllocated = s.txDataAllocated ∧ t.cpiBaselineMem = s.cpiBaselineMem ∧
+        t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+    unfold CPI.writePdaSigner3
+    simp only [Bind.bind, SolanaM.bind, storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64,
+      Pure.pure, SolanaM.pure]
+    exact ⟨_, _, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨rfl, -, -, -, -, -, table, outside⟩ :=
+    SplTokenSpecs.mirrorWritePdaSigner3_ok_spec _ _ _ _ _ _ _ (by omega) run
+  refine ⟨t, ?_, stack, fun x above => outside x fun inside => ?_, handler, caller, allocated, baseline, privileges,
+    lens, table⟩
+  · change (stackAlloc 72 >>= fun buf => CPI.writePdaSigner3 buf tag (p.slot j).keyPtr bump) s = _
+    rw [CheckedDispatch.bind_ok (stackAlloc_ok_ext s 72 rfl)]
+    exact run
+  · have := inside.2
+    omega
+
+/-- The group in a buffer of three seeds: its place, its number of seeds and their bytes. -/
+private theorem seeds_in_buf {s : SvmState} {sbuf kp : Ptr} {tag : UInt32} {bump : UInt8}
+    (hpos : 0 < sbuf.toNat) (nw : sbuf.toNat + 72 < 2 ^ 64) (kpNe : kp ≠ 0)
+    (buf : SplTokenSpecs.Pda3BufAt s sbuf tag kp bump) :
+    memReadU64 s.mem (sbuf + 56) = sbuf + 8 ∧ memReadU64 s.mem (sbuf + 56 + 8) = 3 ∧ sbuf + 8 ≠ 0 ∧
+      decodeSignerSeedGroup s.mem (sbuf + 8) 3 = some (pda3SeedsBytes tag (readPubkey s kp) bump) := by
+  rcases buf with ⟨hTag, hBump, hA0, hL0, hA1, hL1, hA2, hL2, hS0, hSL⟩
+  have ne : ∀ c : UInt64, c.toNat ≤ 64 → sbuf + c ≠ 0 := fun c hc h => by
+    have := congrArg UInt64.toNat h
+    rw [u64_add_toNat_noWrap (by omega)] at this
+    change _ = 0 at this
+    omega
+  have sbufNe : sbuf ≠ 0 := fun h => by
+    have := congrArg UInt64.toNat h
+    change sbuf.toNat = 0 at this
+    omega
+  have a0 : memReadU64 s.mem (sbuf + 8) = sbuf := hA0
+  have l0 : memReadU64 s.mem (sbuf + 8 + 8) = 4 := by
+    rw [u64_add_assoc, show (8 : UInt64) + 8 = 16 from rfl]
+    exact hL0
+  have a1 : memReadU64 s.mem (sbuf + 8 + 16) = kp := by
+    rw [u64_add_assoc, show (8 : UInt64) + 16 = 24 from rfl]
+    exact hA1
+  have l1 : memReadU64 s.mem (sbuf + 8 + 16 + 8) = 32 := by
+    rw [u64_add_assoc, u64_add_assoc, show (8 : UInt64) + (16 + 8) = 32 from rfl]
+    exact hL1
+  have a2 : memReadU64 s.mem (sbuf + 8 + 16 + 16) = sbuf + 4 := by
+    rw [u64_add_assoc, u64_add_assoc, show (8 : UInt64) + (16 + 16) = 40 from rfl]
+    exact hA2
+  have l2 : memReadU64 s.mem (sbuf + 8 + 16 + 16 + 8) = 1 := by
+    rw [u64_add_assoc, u64_add_assoc, u64_add_assoc, show (8 : UInt64) + (16 + (16 + 8)) = 48 from rfl]
+    exact hL2
+  have three : memReadU64 s.mem (sbuf + 56 + 8) = 3 := by
+    rw [u64_add_assoc, show (56 : UInt64) + 8 = 64 from rfl]
+    exact hSL
+  refine ⟨hS0, three, ne 8 (by decide), ?_⟩
+  have decoded : decodeSignerSeedGroup s.mem (sbuf + 8) 3 =
+      some (memReadBytes s.mem sbuf 4 ++ (memReadBytes s.mem kp 32 ++ memReadBytes s.mem (sbuf + 4) 1)) := by
+    simp only [decodeSignerSeedGroup, a0, l0, a1, l1, a2, l2,
+      show decide ((4 : UInt64) > MAX_PDA_SEED_LEN) = false by decide,
+      show decide ((32 : UInt64) > MAX_PDA_SEED_LEN) = false by decide,
+      show decide ((1 : UInt64) > MAX_PDA_SEED_LEN) = false by decide, show ((4 : UInt64) != 0) = true by decide,
+      show ((32 : UInt64) != 0) = true by decide, show ((1 : UInt64) != 0) = true by decide,
+      beq_false_of_ne sbufNe, beq_false_of_ne kpNe, beq_false_of_ne (ne 4 (by decide)),
+      Bool.true_and, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+      show (4 : UInt64).toNat = 4 from rfl, show (32 : UInt64).toNat = 32 from rfl,
+      show (1 : UInt64).toNat = 1 from rfl, List.append_nil]
+  rw [decoded, memReadBytes_4_eq_u32ToLeBytes, memReadBytes_32_eq_pubkeyToBytes,
+    show memReadU32 s.mem sbuf = s.readU32 sbuf from rfl, hTag]
+  simp [memReadBytes, hBump, pda3SeedsBytes, List.append_assoc]
+
+/-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. The
+call is not signed, or signed by the seeds that it names (`SignsFor`). -/
+theorem call_step_seeds {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
-    (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
-    (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
+    {signs : List Pubkey} (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    (signing : SignsFor (trailingInputs c ms sg ix pid (prefixIndex n count) n) pid (spec.signer v slot new) signs)
+    {dirty : List (Fin ms.length)}
     {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
     {returns : ReturnData}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
@@ -1378,7 +1486,7 @@ theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β
     (privileges : ∀ e ∈ (spec.entries v slot new).list,
       (e.2.1 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).writable e.1 = true ∧
         ((trailingInputs c ms sg ix pid (prefixIndex n count) n).acct e.1).executable = false) ∧
-      (e.2.2 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1 ∈ sg))
+      (e.2.2 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1 ∈ signs ++ sg))
     (passed : PassedFits (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec)
     (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
       (calledWith (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec v slot new) c₁)
@@ -1406,10 +1514,8 @@ theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β
     rw [stack]
     decide
   have room := sized.room v slot new
-  rw [unsigned] at room
   have top : (STACK_MEM_HI - 40).toNat = STACK_MEM_HI.toNat - 40 := by decide
-  have none_ : (PdaSpecN.optReserve (none : Option (PdaSpecN (Fin n)))).toNat = 0 := rfl
-  rw [top, none_] at room
+  rw [top] at room
   have keyHere : ∀ i, accKey s (p.slot i) = x.key i := fun i =>
     (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots at_.memory (full i))).1
   let s1 : SvmState := { s with stackSp := s.stackSp - spec.ixReserve }
@@ -1419,9 +1525,10 @@ theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   have fits := sized.ixFits v slot new
   have len : data.byteLen ≤ spec.ixReserve.toNat := fits
-  obtain ⟨w, emitted, bytes, kept, sp, handler, -, -, privs, base, links, alloc, lens⟩ :=
+  obtain ⟨w, emitted, bytes, kept, sp, handler, callerKept, -, privs, base, links, alloc, lens⟩ :=
     IxBytes.write_spec (s.stackSp - spec.ixReserve) 0 data
-      (callBody spec p v slot new (s.stackSp - spec.ixReserve) 0 0) s1 (by
+      (CallSigner.withOpt (CallSigner.ofSeeds (spec.signer v slot new)) p fun groups count =>
+        callBody spec p v slot new (s.stackSp - spec.ixReserve) groups count) s1 (by
       rw [u64_add_0]
       omega) (by
       have := spec.ixReserve.toNat_lt
@@ -1435,16 +1542,136 @@ theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β
   have keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a := fun a far => by
     refine kept a (Or.inr ?_)
     omega
-  obtain ⟨t, run⟩ := invoke_step sized bounds count unique writable slotKey distinct
-    (fun e inside => (privileges e inside).1) (passed_tail passed) accepts at_.memory at_.wrote at_.lens (w := w)
-    (handler.trans at_.handler) (alloc.trans at_.allocated) (base.trans at_.baseline)
-    (privs.trans at_.privileges) (lens.trans at_.lens) keep (by omega) (by omega)
-    (buf := s.stackSp - spec.ixReserve) (by omega) (by
-      have := sized.ixFits v slot new
-      omega) bytes (groups := 0) (count := 0)
-    (fun _ _ _ zero _ _ => cpiSignerSeedsValid_of_zero _ _ zero)
-    (fun _ _ _ e inside signs => Or.inl ((privileges e inside).2 signs))
-  refine ⟨t, ?_⟩
+  have bufTop : (s.stackSp - spec.ixReserve).toNat + (spec.data v slot new).byteLen ≤ STACK_MEM_HI.toNat := by
+    have := sized.ixFits v slot new
+    omega
+  obtain ⟨t, run⟩ : ∃ t, (CallSigner.withOpt (CallSigner.ofSeeds (spec.signer v slot new)) p fun groups count =>
+      callBody spec p v slot new (s.stackSp - spec.ixReserve) groups count) w = .ok () t := by
+    cases named : spec.signer v slot new with
+    | none =>
+      rw [named] at signing room
+      obtain rfl : signs = [] := signing
+      have none_ : (PdaSpecN.optReserve (none : Option (PdaSpecN (Fin n)))).toNat = 0 := rfl
+      rw [none_] at room
+      exact invoke_step sized bounds count unique writable slotKey distinct
+        (fun e inside => (privileges e inside).1) (passed_tail passed) accepts at_.memory at_.wrote at_.lens (w := w)
+        (handler.trans at_.handler) (alloc.trans at_.allocated) (base.trans at_.baseline)
+        (privs.trans at_.privileges) (lens.trans at_.lens) keep (by omega) (by omega)
+        (buf := s.stackSp - spec.ixReserve) (by omega) bufTop bytes (groups := 0) (count := 0)
+        (fun _ _ _ zero _ _ => cpiSignerSeedsValid_of_zero _ _ zero)
+        (fun _ _ _ e inside signs => Or.inl ((privileges e inside).2 signs))
+    | some seeds =>
+      rw [named] at signing room
+      obtain ⟨j, address, one, two, rfl, is⟩ := signing
+      obtain ⟨tag, seed1, seed2, bump⟩ := seeds
+      obtain rfl : seed1 = some (.account j) := one
+      obtain rfl : seed2 = none := two
+      have some_ : (PdaSpecN.optReserve (some ({ tag := tag, seed1 := some (.account j), bump := bump } :
+          PdaSpecN (Fin n)))).toNat = 72 := rfl
+      rw [some_] at room
+      have h72 : (72 : UInt64).toNat = 72 := rfl
+      obtain ⟨u, write, uStack, uAbove, uHandler, uCaller, uAlloc, uBase, uPrivs, uLens, table⟩ :=
+        write_one_key tag j bump p w ⟨by omega, by omega⟩
+      have uNat : u.stackSp.toNat = w.stackSp.toNat - 72 := by
+        rw [uStack]
+        exact UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+      have caller : u.callerProgramId = pubkeyToBytes pid := by
+        rw [uCaller, show w.callerProgramId = s.callerProgramId from callerKept]
+        exact at_.caller
+      have bufW : (s.stackSp - spec.ixReserve).toNat = w.stackSp.toNat := by
+        rw [wNat, bufNat, stackNat]
+      have slots : ∀ i, ACC_MEM_LO.toNat ≤ (p.slot i).keyPtr.toNat ∧ (p.slot i).keyPtr.toNat + 32 < 2 ^ 64 :=
+        fun i => by
+          have bounds' : ACC_MEM_LO.toNat ≤ (b.slotPtr (idx i).val).toNat ∧
+              (b.slotPtr (idx i).val).toNat + 88 ≤ 2 ^ 64 := by
+            have := b.slot_info (full i)
+            exact ⟨by omega, by omega⟩
+          have key : (AccountView.keyPtr (b.slotPtr (idx i).val)).toNat = (b.slotPtr (idx i).val).toNat + 8 :=
+            u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
+          change ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx i).val)).toNat ∧
+            (AccountView.keyPtr (b.slotPtr (idx i).val)).toNat + 32 < 2 ^ 64
+          exact ⟨by omega, by omega⟩
+      have invoked := invoke_step sized bounds count unique writable slotKey distinct
+        (fun e inside => (privileges e inside).1) (passed_tail passed) accepts at_.memory at_.wrote at_.lens (w := u)
+        (uHandler.trans (handler.trans at_.handler)) (uAlloc.trans (alloc.trans at_.allocated))
+        (uBase.trans (base.trans at_.baseline)) (uPrivs.trans (privs.trans at_.privileges))
+        (uLens.trans (lens.trans at_.lens))
+        (fun a far => (uAbove a (by omega)).trans (keep a far)) (by omega) (by omega)
+        (buf := s.stackSp - spec.ixReserve) (by omega) bufTop
+        ((LeanSVM.Verify.DslPdaExt.memReadBytes_congr _ fun i inside => uAbove _ (by
+          rw [add_ofNat_toNat_ext (by
+            have := sized.ixFits v slot new
+            have : data.byteLen = (spec.data v slot new).byteLen := rfl
+            omega)]
+          omega)).trans bytes)
+        (groups := w.stackSp - 72 + 56) (count := 1) ?_ ?_
+      · obtain ⟨t, run⟩ := invoked
+        refine ⟨t, ?_⟩
+        change (({ tag := tag, seed1 := some (.account j), bump := bump } : PdaSpecN (Fin n)).write p >>=
+          fun group => callBody spec p v slot new (s.stackSp - spec.ixReserve) group 1) w = .ok () t
+        rw [CheckedDispatch.bind_ok write]
+        exact run
+      all_goals
+        have low : 0 < STACK_MEM_LO.toNat := by decide
+        have small : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+        have groupBuf : (w.stackSp - 72).toNat = w.stackSp.toNat - 72 :=
+          UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+        have hit := (pdaMatchesBytes_eq_true_iff _ _ _).mp is
+        rw [show flattenSeedBytes (keySeeds tag (x.key j) bump) = pda3SeedsBytes tag (x.key j) bump by
+          simp [keySeeds, flattenSeedBytes, pda3SeedsBytes]] at hit
+        have place : w.stackSp - 72 + 56 ≠ 0 := fun h => by
+          have := congrArg UInt64.toNat h
+          rw [u64_add_toNat_noWrap (by
+            have : (56 : UInt64).toNat = 56 := rfl
+            omega)] at this
+          change _ = 0 at this
+          have : (56 : UInt64).toNat = 56 := rfl
+          omega
+        have length : (pubkeyToBytes pid).length = 32 := rfl
+        have nonzero : ∀ i, (p.slot i).keyPtr ≠ 0 := fun i h => by
+          have := (slots i).1
+          rw [h] at this
+          exact absurd this (by decide)
+        have group : ∀ v : SvmState, (∀ a : Ptr, u.stackSp.toNat ≤ a.toNat → v.mem a = u.mem a) →
+            (∀ i, readPubkey v (p.slot i).keyPtr = x.key i) ∧
+            memReadU64 v.mem (w.stackSp - 72 + 56) = w.stackSp - 72 + 8 ∧
+            memReadU64 v.mem (w.stackSp - 72 + 56 + 8) = 3 ∧ w.stackSp - 72 + 8 ≠ 0 ∧
+            decodeSignerSeedGroup v.mem (w.stackSp - 72 + 8) 3 = some (pda3SeedsBytes tag (x.key j) bump) := by
+          intro v same
+          have memory : MemStackOr b.sPre v (dirtyData b dirty) := fun a outside => by
+            have far : STACK_MEM_HI.toNat ≤ a.toNat := Nat.le_of_not_lt fun h => outside (Or.inl h)
+            exact (same a (by omega)).trans ((uAbove a (by omega)).trans ((keep a far).trans (at_.memory a outside)))
+          have keys : ∀ i, readPubkey v (p.slot i).keyPtr = x.key i := fun i =>
+            (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots memory (full i))).1
+          have moved : SplTokenSpecs.Pda3BufAt v (w.stackSp - 72) tag (p.slot j).keyPtr bump :=
+            SplTokenSpecs.pda3Buf_transfer (by omega) (fun a inside => same a (by
+              have := inside.1
+              omega)) table
+          have found := seeds_in_buf (by omega) (by omega) (nonzero j) moved
+          rw [keys j] at found
+          exact ⟨keys, found⟩
+      · intro call v ptr len same caller'
+        obtain ⟨-, table0, count0, table1, decoded⟩ := group v same
+        unfold cpiSignerSeedsValid
+        rw [show (call.inv v).seedsLen = 1 from len, show (call.inv v).seedsPtr = w.stackSp - 72 + 56 from ptr,
+          show (call.inv v).callerProgramId = pubkeyToBytes pid from caller'.trans caller]
+        simp only [show (1 : UInt64).toNat = 1 from rfl, cpiSignerSeedsValidLoop, table0, count0,
+          show (3 : UInt64).toNat = 3 from rfl, decoded, length, hit.1, hit.2, Bool.and_true]
+        simp [place, table1, MAX_CPI_SIGNERS, MAX_PDA_SEEDS]
+      · intro v same caller' e inside signed
+        rcases List.mem_append.mp ((privileges e inside).2 signed) with own | outer
+        · refine Or.inr ?_
+          obtain ⟨keys, table0, count0, table1, decoded⟩ := group v same
+          rw [List.mem_singleton] at own
+          change cpiSignedBySeeds v.mem v.callerProgramId (p.slot e.1).keyPtr (w.stackSp - 72 + 56) 1 = true
+          have read : memReadBytes v.mem (p.slot e.1).keyPtr 32 = pubkeyToBytes address := by
+            rw [memReadBytes_32_eq_pubkeyToBytes, keys e.1, own]
+          rw [show v.callerProgramId = pubkeyToBytes pid from caller'.trans caller]
+          unfold cpiSignedBySeeds
+          simp only [show (1 : UInt64).toNat = 1 from rfl, cpiSignedBySeedsLoop, table0, count0,
+            show (3 : UInt64).toNat = 3 from rfl, decoded, length, hit.1, hit.2, read]
+          simp [place, table1, MAX_CPI_SIGNERS, MAX_PDA_SEEDS]
+        · exact Or.inl outer
   have counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed) := by
     intro max passing
     have few := (passed_tail passed max passing).1
@@ -1454,10 +1681,42 @@ theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β
     rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega),
       Nat.mod_eq_of_lt (by omega)]
     exact few
+  refine ⟨t, ?_⟩
   change spec.toAfter v slot new p s = .ok () t
-  rw [toAfter_body spec p v slot new unsigned counted, CheckedDispatch.bind_ok targetOk,
+  rw [toAfter_body_seeds spec p v slot new counted, CheckedDispatch.bind_ok targetOk,
     CheckedDispatch.bind_ok first]
   exact emitted.trans run
+
+/-- `call_step_seeds` for a call that is not signed. -/
+theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
+    (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    {dirty : List (Fin ms.length)}
+    {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : ReturnData}
+    (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
+    (slotKey : (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = program)
+    (distinct : ((spec.entries v slot new).list.map fun e =>
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1).Nodup)
+    (privileges : ∀ e ∈ (spec.entries v slot new).list,
+      (e.2.1 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).writable e.1 = true ∧
+        ((trailingInputs c ms sg ix pid (prefixIndex n count) n).acct e.1).executable = false) ∧
+      (e.2.2 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1 ∈ sg))
+    (passed : PassedFits (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec)
+    (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
+      (calledWith (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec v slot new) c₁)
+    {s : SvmState}
+    (targetOk : requireProgTarget
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
+      spec.target (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) spec.err s =
+      .ok () s)
+    (at_ : AtCall (canonical bounds pid) dirty writes cpi linked returns s) :
+    ∃ done, spec.toAfter v slot new (trailingCursor (canonical bounds pid) (prefixIndex n count) n) s =
+      .ok () done :=
+  call_step_seeds (signs := []) sized bounds count unique (by
+    rw [unsigned]
+    rfl) writable slotKey distinct privileges passed accepts targetOk at_
 
 /-- What the instruction must grant a declared call, on the accounts as they were: the program slot holds the
 target, the accounts passed are different, those passed writable are writable in the transaction and not programs,
@@ -1470,26 +1729,17 @@ structure CanCall {ι α β : Type} (x : Query.Inputs ι) (sg : List Pubkey) (pr
     x.writable e.1 = true ∧ (x.acct e.1).executable = false
   signed : ∀ e ∈ (spec.entries v slot new).list, e.2.2 = true → x.key e.1 ∈ sg
 
-/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds. The call goes to
-`spec.target`, a fixed program or a key read from the accounts, and is not signed by the calling program. If the
-instruction grants what the call passes (`CanCall`) and the called program accepts this data and these accounts as
-the handler's writes left them (`Accepts`), the instruction is a step of the transaction model, it made that call,
-and it wrote the declared words on every account that was not passed writable to the callee.
+/-- `works_call` for a call that is signed by the seeds that it names, or not signed. `signing` says which address
+those seeds sign for (`SignsFor`), and `can` counts it as a signer (`signs ++ sg`): the call may pass the program's own
+address as a signer. The seeds are a tag, the key of one account and a bump, as in `ran_call_signers`.
 
-`inside` says that a target read from account data lies within it, and `kept` that the handler does not write over it.
-The call reads the target after the writes. `kept` is found automatically for a handler with constant offsets.
-
-For a call with `passed := some max` the called program gets every account after the handler's too (`calledWith`), and
-`PassedFits` says what the instruction may name there.
-
-Not covered: the same account passed twice in one call. For a call signed for an address of the program see
-`works_signed`. -/
-theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+The other hypotheses are those of `works_call`. For a signer that an address check gives see `works_signed`. -/
+theorem works_call_seeds {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
     (declared : ∀ a slot new p,
       (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
-    (unsigned : ∀ a slot new, spec.signer a slot new = none)
+    {signs : List Pubkey}
     {dupErr : UInt64} (d : Deployment)
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
@@ -1503,8 +1753,10 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
       (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
     (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
     (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (signing : when_ v c.slot new = true → SignsFor (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)
+      d.progId (spec.signer v c.slot new) signs)
     (can : when_ v c.slot new = true →
-      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg
+      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) (signs ++ sg)
         (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) spec v c.slot new)
     (accepts : when_ v c.slot new = true → ∀ c₁, Wrote c c₁ d.progId
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
@@ -1549,7 +1801,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
             ((canonical bounds d.progId).hdr_unchanged_of_inDirtyDataSlots at_.memory
               (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
                 ⟨bounds, unique⟩ _ (spec.progSlot).isLt))).1.trans ((can yes).program.trans target.symm)⟩
-        refine call_step sized (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
+        refine call_step_seeds sized bounds count unique (signing yes) (fun i member => ?_) (can yes).program
           (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩)
           (passed yes) (accepts yes) targetOk at_
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
@@ -1564,6 +1816,68 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
   have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst result
   exact ⟨last.cpiCalls, c', step, called, wrote, post, run, sameCalls, commit⟩
+
+/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds. The call goes to
+`spec.target`, a fixed program or a key read from the accounts, and is not signed by the calling program. If the
+instruction grants what the call passes (`CanCall`) and the called program accepts this data and these accounts as
+the handler's writes left them (`Accepts`), the instruction is a step of the transaction model, it made that call,
+and it wrote the declared words on every account that was not passed writable to the callee.
+
+`inside` says that a target read from account data lies within it, and `kept` that the handler does not write over it.
+The call reads the target after the writes. `kept` is found automatically for a handler with constant offsets.
+
+For a call with `passed := some max` the called program gets every account after the handler's too (`calledWith`), and
+`PassedFits` says what the instruction may name there.
+
+Not covered: the same account passed twice in one call. For a call that is signed by seeds that it names see
+`works_call_seeds`, for a signer that an address check gives `works_signed`. -/
+theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
+    (declared : ∀ a slot new p,
+      (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    (unsigned : ∀ a slot new, spec.signer a slot new = none)
+    {dupErr : UInt64} (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {v : α} {new : β}
+    (sat : ∀ p ∈ (h c.slot).specs, p.2.Sat (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ (h c.slot).distinct, (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (can : when_ v c.slot new = true →
+      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg
+        (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) spec v c.slot new)
+    (accepts : when_ v c.slot new = true → ∀ c₁, Wrote c c₁ d.progId
+        (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
+          ((h c.slot).fields i v c.slot new).words)) →
+      Accepts cpi (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
+        (spec.data v c.slot new).toBytes
+        (calledWith (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) spec v c.slot new) c₁)
+    (inside : spec.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
+    (kept : ∀ i a slot new, spec.target.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
+    (fits : n < 2 ^ 64 := by decide)
+    (passed : when_ v c.slot new = true →
+      PassedFits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) spec := by
+        intro _ _ h
+        first | cases h | simp_all) :
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
+    ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
+      Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
+      ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post :=
+  works_call_seeds h safe bound sized declared (signs := []) d policy unlinked entryIs signed bounds count unique long
+    sat apart read computed (fun _ => by
+      rw [unsigned]
+      rfl) can accepts inside kept fits passed
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 
