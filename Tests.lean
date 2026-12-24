@@ -155,5 +155,6 @@ import LeanSVM.Verify.TransactionBurnTest
 import LeanSVM.Verify.RecordAddressKeptTest
 import LeanSVM.Verify.QueryFindPassedTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
+import LeanSVM.Verify.CalleeAnswersTransferTest
 import LeanSVM.Verify.TransactionHandlerWorksTest
 import LeanSVM.Verify.DslUnrollAttrTest
