@@ -249,13 +249,13 @@ When proving protocol math, multi-tx traces, or bridging existing non-DSL handle
   - *Why:* Lean 4.36 `lake` truncates and rewrites `.trace` files **in place (`O_TRUNC`)**. Hardlinked `.lake/build` files (`links > 1`) cause concurrent sibling worktrees to silently clobber each other's `.trace` inodes and trigger infinite 500-job rebuild cascades!
   - *Mandatory check after creating any worktree:* verify `stat -c '%h' <wt>/.lake/build/lib/lean/<Root>.trace` outputs **`1`**. If any build exhibits surprise full-repo cascades, immediately check `stat -c '%i links=%h'` across sibling worktrees and atomically break hardlinks (`copy2` + `os.replace`).
 - **Disjoint file ownership:** Parallel workers touch ONLY their assigned opcode/program files (`Impl/<Op>Dsl.lean`, `Audit/<Op>.lean`, `Proofs/<Op>.lean`, `Proofs/<Op>NV.lean`, `Abi/<Op>.lean`). Wire root umbrella files (`Dispatch.lean`, `Audit/Core.lean`, `Check.lean`, `MyProg.lean`) ONCE during merge.
-- **No mid-spike rebasing:** Commit each bounded ZTS half locally into the worker's worktree branch so workers never thrash rebasing mid-spike.
+- **No mid-spike rebasing:** Commit each finished piece locally into the worker's worktree branch so workers never thrash rebasing mid-spike.
 - **Bounded scope & fresh handoffs:** Cap each worker to 1–3 files (or 1 complex opcode). If a worker bloats past ~1,000 turns or stalls >10m on one tail lemma, kill it and spawn a fresh 0-context finisher over the edits on disk (or bisect and land green opcodes first). Never run `pkill`/`killall` on `lake`/`lean`.
 - **Surgical `edit_file` only:** On files >100 lines, patch only the target region (never full-file rewrites during iterative repair).
 
 ### 6.2 The 6-Step Parallel Work Loop
 Run this exact loop for every parallel worker branch:
-1. **Local worktree build:** Commit bounded ZTS halves locally until the slice compiles cleanly (`--wfail`, `Hygiene.auditNamespace`, certified `.so` + LiteSVM if handler code changed).
+1. **Local worktree build:** Commit finished pieces locally until the slice compiles cleanly (`--wfail`, `Hygiene.auditNamespace`, certified `.so` + LiteSVM if handler code changed).
 2. **Rebase onto `main`:** Rebase the completed worktree branch ONCE onto current `origin/main`.
 3. **Cross-branch deduplication:** Inspect what landed on `main` since branch creation — **NEVER** leave re-implemented helpers/macros/elaborators (e.g., `splV1AuthOk`, `unroll_handler`, `verifiedBody`, fixture builders) duplicated under a second name; port cleanly onto `main`'s shared helpers.
 4. **Pre-merge Astra review & local P0/P1 fixes:** Run a read-only pre-merge audit on the rebased commit checking all 6 items below, and fix every P0/P1 locally before pushing.

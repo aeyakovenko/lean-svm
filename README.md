@@ -140,7 +140,6 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
     and call-site lists are untrusted literals, and each `K`-block chunk is its own kernel-checked
     `decide +kernel` goal feeding `LowerProgramReplay.cursor_sound_checked`.
 - [`.agents/skills/lean-svm-verification/SKILL.md`](.agents/skills/lean-svm-verification/SKILL.md) — Reusable agent & developer formal verification skill covering the 13-step ROI-ordered Solana verification methodology, anti-circularity & proof-hygiene rules, K=4 adversarial minority-leader bounds, the `svm_struct`/`svm_accounts`/Typed DSL howto (`references/`), and Section 5's modular proof architecture & build-reuse guide for proving fast at scale
-- [`.agents/skills/svm-security-testing/SKILL.md`](.agents/skills/svm-security-testing/SKILL.md) — Reusable agent & developer security skill covering common SVM vulnerabilities (same-tx account revival, dirty-buffer init, owner/size/discriminator checks, spoofed `noop.so` CPIs, SPL/lamport self-transfer aliasing, share-pool inflation, and LiteSVM + `SvmState.mem` proof patterns)
 
 ---
 
