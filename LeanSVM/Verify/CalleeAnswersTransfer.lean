@@ -5,7 +5,7 @@ import LeanSVM.Verify.TransactionHandlerTransfer
 /-!
 # `Runs` for a handler that pays out of a token account of its own
 
-`Runs.of_transfer`: an instruction of a declared handler that writes its own accounts and then makes one signed
+`runs_of_transfer`: an instruction of a declared handler that writes its own accounts and then makes one signed
 SPL Token `TransferChecked` obeys every account rule that `Runs` names, if it succeeds. All that the caller of the
 theorem proves about the handler's code is that it does succeed, whatever `inner` does.
 -/

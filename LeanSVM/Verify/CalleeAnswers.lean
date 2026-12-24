@@ -33,10 +33,12 @@ def OwnChanges (program : Pubkey) (writable : Bool) (key : List UInt8) :
     | _, _ => OwnChanges program writable key now rest last
 
 /-- `entry`, run as one instruction of `program` on the chain `c` with these accounts and this data, succeeds, whatever
-the programs that it calls do within the rules of a step, and Solana accepts what it did: what the program did itself is
-an `OwnChange` of each account (`OwnChanges`), the lamports add up to what they were, no account changes its length, and
-it calls `caller` nowhere. The keys are distinct, and signers and writable accounts are exactly those that `accounts`
-flags. -/
+the programs that it calls do within the rules of a step, and Solana accepts what it did: what the program did
+itself is an `OwnChange` of each account (`OwnChanges`), the lamports add up to what they were, no account changes
+its length, and it does not itself call `caller`. That is enough: a failed call ends the run, and the run has to
+succeed for every `inner` within the rules, also for one that fails every call that the rules do not describe. So a
+successful run makes only the described calls, to the System program and SPL Token, and those call nobody. The keys
+are distinct, and signers and writable accounts are exactly those that `accounts` flags. -/
 def Runs (caller program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UInt8)
     (accounts : List (Pubkey × Bool × Bool)) (c : Chain) : Prop :=
   ∃ signers ix, ix.data.toList = data ∧ (∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ accounts) ∧
@@ -62,7 +64,7 @@ Why nothing else can refuse the call:
 * a caller that asks for a writable account or a signer that it does not have is refused by the runtime before `cpi` is
   asked (`cpiPrivilegesValid`), so `Accepts` never speaks of such a call;
 * Solana refuses a call of a program that is already running, except a program calling itself. So `program ≠ caller`,
-  and `Runs` asks that the called program calls `caller` nowhere. Taken for granted: `caller` was not itself called by
+  and by `Runs` the called program does not call `caller`. Taken for granted: `caller` was not itself called by
   `program`;
 * the model has no compute budget, and `Runs` does not count the depth of calls. Taken for granted: the budget that is
   left suffices for the called program, and the depth of calls allows the call and the calls that it makes. -/
