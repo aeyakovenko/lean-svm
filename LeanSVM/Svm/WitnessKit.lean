@@ -50,67 +50,67 @@ def mkZeroBytes (n : Nat) : ByteArray :=
     simp
   · rfl
 
+/-- `ps` written over the start of `xs`. Bytes past the end of `xs` are ignored. -/
+def patchFront : List UInt8 → List UInt8 → List UInt8
+  | [], _ => []
+  | xs, [] => xs
+  | _ :: xs, p :: ps => p :: patchFront xs ps
+
 /-- Splice a contiguous byte slice `ps` into `xs` starting at `off`, preserving `xs.length`
-    and ignoring any bytes past the end of `xs`. -/
-def patchList (xs : List UInt8) (off : Nat) (ps : List UInt8) : List UInt8 :=
-  if off < xs.length then
-    let n := min ps.length (xs.length - off)
-    xs.take off ++ ps.take n ++ xs.drop (off + n)
-  else xs
+    and ignoring any bytes past the end of `xs`. One pass and no lengths: the kernel runs it for every fact about an
+    example account. -/
+def patchList : List UInt8 → Nat → List UInt8 → List UInt8
+  | xs, 0, ps => patchFront xs ps
+  | [], _ + 1, _ => []
+  | x :: xs, off + 1, ps => x :: patchList xs off ps
+
+private theorem getElem?_patchFront (xs ps : List UInt8) (i : Nat) :
+    (patchFront xs ps)[i]? = xs[i]?.map fun x => (ps[i]?).getD x := by
+  induction xs generalizing ps i with
+  | nil => simp [patchFront]
+  | cons x xs ih =>
+    cases ps with
+    | nil => simp [patchFront]
+    | cons p ps =>
+      cases i with
+      | zero => simp [patchFront]
+      | succ i => simpa [patchFront] using ih ps i
+
+private theorem getElem?_patchList (xs ps : List UInt8) (off i : Nat) :
+    (patchList xs off ps)[i]? = xs[i]?.map fun x => if off ≤ i then (ps[i - off]?).getD x else x := by
+  induction off generalizing xs i with
+  | zero => simp [patchList, getElem?_patchFront]
+  | succ off ih =>
+    cases xs with
+    | nil => simp [patchList]
+    | cons x xs =>
+      cases i with
+      | zero => simp [patchList]
+      | succ i => simpa [patchList] using ih xs i
+
+private theorem length_patchFront (xs ps : List UInt8) : (patchFront xs ps).length = xs.length := by
+  induction xs generalizing ps with
+  | nil => rfl
+  | cons x xs ih =>
+    cases ps with
+    | nil => rfl
+    | cons p ps => exact congrArg (· + 1) (ih ps)
 
 @[simp] theorem length_patchList (xs : List UInt8) (off : Nat) (ps : List UInt8) :
     (patchList xs off ps).length = xs.length := by
-  unfold patchList
-  split
-  · simp only [List.length_append, List.length_take, List.length_drop]
-    omega
-  · rfl
+  induction off generalizing xs with
+  | zero => rw [patchList, length_patchFront]
+  | succ off ih =>
+    cases xs with
+    | nil => rfl
+    | cons x xs => rw [patchList, List.length_cons, ih, List.length_cons]
 
 theorem getElem_patchList {xs ps : List UInt8} {off i : Nat} (hi : i < xs.length) :
     (patchList xs off ps)[i]'(length_patchList xs off ps ▸ hi) =
       if off ≤ i then (ps[i - off]?).getD (xs[i]'hi) else xs[i]'hi := by
-  unfold patchList
-  by_cases hoff : off < xs.length
-  · simp only [ite_eq_left hoff]
-    have hLen1 : (xs.take off).length = off := by
-      simp only [List.length_take]
-      omega
-    have hLen2 : (ps.take (min ps.length (xs.length - off))).length =
-        min ps.length (xs.length - off) := by
-      simp only [List.length_take]
-      omega
-    by_cases hle : off ≤ i
-    · rw [ite_eq_left hle]
-      by_cases hIn : i < off + min ps.length (xs.length - off)
-      · have hLt12 : i < (xs.take off ++ ps.take (min ps.length (xs.length - off))).length := by
-          simp only [List.length_append, hLen1, hLen2]
-          omega
-        rw [List.getElem_append_left hLt12]
-        have hGe1 : (xs.take off).length ≤ i := by omega
-        rw [List.getElem_append_right hGe1]
-        simp only [List.getElem_take]
-        have hLtPs : i - off < ps.length := by omega
-        rw [List.getElem?_eq_getElem hLtPs, Option.getD_some]
-        congr 1
-        omega
-      · have hGe12 : (xs.take off ++ ps.take (min ps.length (xs.length - off))).length ≤ i := by
-          simp only [List.length_append, hLen1, hLen2]
-          omega
-        rw [List.getElem_append_right hGe12, List.getElem_drop]
-        have hGePs : ps.length ≤ i - off := by omega
-        rw [List.getElem?_eq_none hGePs, Option.getD_none]
-        congr 1
-        simp only [List.length_append, hLen1, hLen2]
-        omega
-    · rw [ite_eq_right hle]
-      have hLt12 : i < (xs.take off ++ ps.take (min ps.length (xs.length - off))).length := by
-        simp only [List.length_append, hLen1, hLen2]
-        omega
-      have hLt1 : i < (xs.take off).length := by omega
-      rw [List.getElem_append_left hLt12, List.getElem_append_left hLt1, List.getElem_take]
-  · simp only [ite_eq_right hoff]
-    have hNotLe : ¬ (off ≤ i) := by omega
-    rw [ite_eq_right hNotLe]
+  have at_ := getElem?_patchList xs ps off i
+  rw [List.getElem?_eq_getElem (length_patchList xs off ps ▸ hi), List.getElem?_eq_getElem hi] at at_
+  exact Option.some.inj at_
 
 /-- Patch a contiguous list of bytes into `ba` starting at `off` in one slice pass,
     preserving `ba.size` and ignoring any bytes past the end of `ba`. -/
