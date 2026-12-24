@@ -1,5 +1,6 @@
 import LeanSVM.Verify.OfferCallFrame
 import LeanSVM.Verify.AskHandlerRan
+import LeanSVM.Verify.OfferCallWorks
 
 /-!
 # The end of an `OfferCall`, on the chain (`lean-svm#188`)
