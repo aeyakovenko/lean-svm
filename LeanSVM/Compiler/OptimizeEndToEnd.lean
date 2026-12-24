@@ -2576,6 +2576,16 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
     rw [hInitEq, hSim P fuel 0 _ env h0Reach (hSat0 _)]
     exact h
 
+/-- Point an alias whose chain is too long at its origin. The validator follows at most 16 alias links
+    (`factsEq`), and a value gets one link at every join point it is handed through. A short chain stays as it
+    is: a join keeps a fact only if both edges know the register that it names. -/
+private def rootAliases (facts : List SymFact) : List SymFact :=
+  facts.map fun
+    | .isAlias r src =>
+      let root := resolveFactAlias facts facts.length src
+      .isAlias r (if resolveFactAlias facts 15 src == root then src else root)
+    | fact => fact
+
 /-- Untrusted certificate producer for `checkForwardOptStep`: computes BFS reachability from
     block `0` over `f'.blocks` and a fixed-point per-block `SymFact` invariant by forward
     dataflow intersection across incoming edges. -/
@@ -2780,10 +2790,7 @@ def computeForwardFactCert (f f' : Func) :
             for (tgt, args) in b'.term.edges do
               if let some tb := blkMap.get? tgt then
                 if tb.params.size == args.size then
-                  let edgeF0 := transferEdge endF tb args
-                  let edgeF := edgeF0.map fun
-                    | .isAlias r src => .isAlias r (resolveFactAlias edgeF0 edgeF0.length src)
-                    | fact => fact
+                  let edgeF := rootAliases (transferEdge endF tb args)
                   match inMap.getD tgt none with
                   | none =>
                     inMap := inMap.insert tgt (some edgeF)
@@ -2815,10 +2822,7 @@ def computeForwardFactCert (f f' : Func) :
               for (tgt, args) in b'.term.edges do
                 if let some tb := blkMap.get? tgt then
                   if tb.params.size == args.size then
-                    let edgeF0 := transferEdge endF tb args
-                    let edgeF := edgeF0.map fun
-                      | .isAlias r src => .isAlias r (resolveFactAlias edgeF0 edgeF0.length src)
-                      | fact => fact
+                    let edgeF := rootAliases (transferEdge endF tb args)
                     match inMap.getD tgt none with
                     | none =>
                       inMap := inMap.insert tgt (some edgeF)
