@@ -10,9 +10,9 @@ namespace LeanSVM.Verify.TypedRecordClearTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
 
-example : typed.toUpdateNEv.Bounded := by
-  refine typed.bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
-  · simp only [typed, VerifiedHandlerNEv.mk2, List.mem_cons, List.not_mem_nil, or_false] at hp
+example (now : UInt64) : (typed now).toUpdateN.Bounded := by
+  refine (typed now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
+  · simp only [typed, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl
     · exact Market.accountOf_wellFormed _ _ rfl (by decide)
     · exact Portfolio.accountOf_wellFormed _ _ rfl (by decide)
@@ -55,8 +55,8 @@ private theorem fits_append {n : Nat} {a b : HandlerContract.Contract.Words} (ha
     (hb : HandlerContract.Contract.Fits n b) : HandlerContract.Contract.Fits n (a ++ b) :=
   fun f m => (List.mem_append.mp m).elim (ha f) (hb f)
 
-example : typed.toUpdateNEv.Safe := by
-  refine typed.safe (tSpecs := fun i => if i = 0 then Market.accountOf 88 { writable := true }
+example (now : UInt64) : (typed now).toUpdateN.Safe := by
+  refine (typed now).toVerifiedHandlerN.safe (tSpecs := fun i => if i = 0 then Market.accountOf 88 { writable := true }
       else Portfolio.accountOf 664 { writable := true })
     ?_ (two (List.Mem.head _) (List.Mem.tail _ (List.Mem.head _))) (two rfl rfl) (two rfl rfl)
     (fun x a slot b _ _ _ got _ => ?_)
