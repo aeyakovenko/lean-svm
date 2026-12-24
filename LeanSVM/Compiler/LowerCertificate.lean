@@ -210,12 +210,18 @@ def VarRep.isLive : VarRep → Bool
   | .erased => false
   | _ => true
 
+mutual
 /-- Number of IR block-parameter registers consumed by a join-point variable representation. -/
 def VarRep.slotWidth : VarRep → Nat
   | .erased => 0
-  | .ctorTag _ [] => 0  -- `()` as a join parameter: a constant, with no register
+  | .ctorTag _ fs => VarRep.slotWidths fs  -- a record: its fields in order; `()` has none
   | .joinedStep _ _ => 2
   | _ => 1
+
+def VarRep.slotWidths : List VarRep → Nat
+  | [] => 0
+  | f :: fs => f.slotWidth + VarRep.slotWidths fs
+end
 
 /-- Join-point correspondence, recursive through the captured environments: every active join
     point resolves to a source closure whose body is the srcCode of its certificate node, whose

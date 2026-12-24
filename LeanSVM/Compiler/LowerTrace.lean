@@ -389,6 +389,8 @@ structure ReplayState where
   /-- Join slots (function, join point, position) that a jump showed to carry a `Bool`. They survive every
       rollback, so a wrong guess is tried once and not again under each enclosing join. -/
   boolHints : List ((Option String × MonoVar) × Nat) := []
+  /-- What each function of the program returns, as far as its own code shows it. -/
+  shapes : Option (Std.HashMap Lean.Name VarRep) := none
   inDeadJp : Bool := false
   deadStartSid : Option Nat := none
   failedTailCalls : List (Lean.Name × IRLoc) := []
@@ -1185,26 +1187,61 @@ private inductive JoinSlot where
   | joinedStep
   /-- Every jump passes `()` (or a `false` that is never anything else): no register. -/
   | unit
-  deriving DecidableEq, BEq
+  /-- A record: one slot for each field. -/
+  | record (tag : Nat) (fields : List JoinSlot)
+  deriving Inhabited, BEq
 
+mutual
 private def JoinSlot.width : JoinSlot → Nat
   | .erased | .unit => 0
   | .reg | .boolReg => 1
   | .joinedStep => 2
+  | .record _ fs => JoinSlot.widths fs
+
+private def JoinSlot.widths : List JoinSlot → Nat
+  | [] => 0
+  | s :: ss => s.width + JoinSlot.widths ss
+end
 
 private def joinSlotOfRep : VarRep → JoinSlot
   | .erased => .erased
   | .boolReg _ => .boolReg
   | .joinedStep _ _ => .joinedStep
   | .ctorTag 0 [] => .unit
+  | .ctorTag t (f :: fs) => .record t (fieldSlot f :: fieldSlots fs)
   | _ => .reg
+where
+  /-- A constant field of a record has a register, unlike a `()` parameter. -/
+  fieldSlot : VarRep → JoinSlot
+    | .erased => .erased
+    | .boolReg _ => .boolReg
+    | .ctorTag t [] => if t ≤ 1 then .boolReg else .reg
+    | .ctorTag t (f :: fs) => .record t (fieldSlot f :: fieldSlots fs)
+    | _ => .reg
+  fieldSlots : List VarRep → List JoinSlot
+    | [] => []
+    | f :: fs => fieldSlot f :: fieldSlots fs
+
+private def slotRep : JoinSlot → VarRep
+  | .erased => .erased
+  | .boolReg => .boolReg 0
+  | .reg => .reg 0
+  | .joinedStep => .joinedStep 0 0
+  | .unit => .ctorTag 0 []
+  | .record t fs => .ctorTag t (slotReps fs)
+where
+  slotReps : List JoinSlot → List VarRep
+    | [] => []
+    | f :: fs => slotRep f :: slotReps fs
 
 /-- `()` and `false` are the same constant: beside anything else the slot is a `Bool`. -/
 private def JoinSlot.asBool : JoinSlot → JoinSlot
   | .unit => .boolReg
   | s => s
 
-private def mergeSlot : JoinSlot → JoinSlot → JoinSlot
+private partial def mergeSlot : JoinSlot → JoinSlot → JoinSlot
+  | .record t a, .record _ b => .record t (a.zipWith mergeSlot b)
+  | .record t a, _ | _, .record t a => .record t a
   | .unit, .unit => .unit
   | .unit, .reg | .unit, .erased | .unit, .boolReg | .reg, .unit | .erased, .unit | .boolReg, .unit =>
     .boolReg
@@ -1232,71 +1269,107 @@ private def mergeMaskMaps (a b : Std.HashMap MonoVar (List JoinSlot)) :
       else acc
     | none => acc.insert k slotsB
 
+private def letRep (shapes : Std.HashMap Lean.Name VarRep) (vars : Std.HashMap MonoVar VarRep) :
+    MonoRhs → Option VarRep
+  | .atom a => atomRepMap vars a
+  | .ctor tag [] => some (.ctorTag tag [])
+  | .ctor tag args => some (.ctorTag tag (args.map fun a => (atomRepMap vars a).getD (.reg 0)))
+  | .proj idx src => match vars[src]? with
+    | some (.ctorTag _ fs) => fs[idx]?
+    | some (.joinedStep _ _) => if idx == 1 then some .erased else none
+    | some (.joinedPair _ _ _) => if idx == 1 then some .erased else none
+    | some (.joinedStruct _ _ _) => if idx == 1 then some .erased else none
+    | _ => none
+  | .app fn _ => primitiveJoinLayout fn <|> shapes[fn]?
+  | _ => none
+
+/-- The variables one arm of a `cases` sees. -/
+private def armVars (vars : Std.HashMap MonoVar VarRep) (discr : MonoVar) (isSvmStepCases : Bool)
+    (ctor : Nat) (ps : List MonoVar) : Std.HashMap MonoVar VarRep :=
+  let fields := match vars[discr]? with
+    | some (.ctorTag _ fs) => fs
+    | some (.joinedStep _ payload) => [.reg payload, .erased]
+    | some (.joinedPair _ v1 v2) =>
+      if ctor == 0 then [.ctorTag LowerSource.pairTag [.reg v1, .reg v2], .erased]
+      else [.reg v1, .erased]
+    | some (.joinedStruct _ okRep errReg) =>
+      if ctor == 0 then [okRep, .erased]
+      else [.reg errReg, .erased]
+    | _ => if isSvmStepCases then [.reg 0, .erased] else []
+  let cleared := ps.foldl (fun m v => m.erase v) vars
+  (ps.zip fields).foldl (init := cleared) fun m (v, r) => m.insert v r
+
+private def isStepCases (alts : List (Nat × List MonoVar × MonoCode)) (dflt : Option MonoCode) : Bool :=
+  match alts, dflt with
+  | [(0, [_, _], _), (1, [_, _], _)], none => true
+  | _, _ => false
+
+/-- The success of a `SolanaM` computation whose value is `()` or a record of two or more fields. Other results
+    keep the general rules. -/
+private def givesRecord : VarRep → Bool
+  | .ctorTag 0 [.ctorTag 0 [], .erased] => true
+  | .ctorTag 0 [.ctorTag 0 (_ :: _ :: _), .erased] => true
+  | _ => false
+
+/-- What `code` returns when it succeeds. Only the search uses it, to guess how many registers a join point
+    parameter takes; every jump is still checked. -/
+private def returnShape (shapes : Std.HashMap Lean.Name VarRep) :
+    Nat → Std.HashMap MonoVar VarRep → MonoCode → Option VarRep
+  | 0, _, _ => none
+  | fuel + 1, vars, .letBind dst rhs body =>
+    let vars := match letRep shapes vars rhs with
+      | some r => vars.insert dst r
+      | none => vars.erase dst
+    returnShape shapes fuel vars body
+  | fuel + 1, vars, .jp _ _ jb body => returnShape shapes fuel vars body <|> returnShape shapes fuel vars jb
+  | fuel + 1, vars, .cases discr alts dflt =>
+    let step := isStepCases alts dflt
+    alts.findSome? (fun (ctor, ps, b) => returnShape shapes fuel (armVars vars discr step ctor ps) b) <|>
+      dflt.bind (returnShape shapes fuel vars)
+  | _ + 1, vars, .ret v => vars[v]?.filter givesRecord
+  | _ + 1, _, _ => none
+
+/-- Three rounds: a shape passes through at most two calls of other functions. -/
+private def returnShapes (source : MonoProgram) : Std.HashMap Lean.Name VarRep :=
+  let round (shapes : Std.HashMap Lean.Name VarRep) := source.decls.foldl (init := shapes) fun acc d =>
+    match returnShape shapes 4096 {} d.body with
+    | some r => acc.insert d.name r
+    | none => acc
+  round (round (round {}))
+
 /-- Single-pass HashMap-backed parameter-layout inference for join points.
     Avoids O(|vars|) list filtering per `letBind` and O(J^2) mask list merges while preserving
     exact first-occurrence `VarMap` semantics. The checker independently verifies every edge. -/
-private def inferMasks (exact : Bool) :
+private def inferMasks (shapes : Std.HashMap Lean.Name VarRep) (exact : Bool) :
     Nat → Std.HashMap MonoVar VarRep → MonoCode → Std.HashMap MonoVar (List JoinSlot)
   | 0, _, _ => {}
   | fuel + 1, vars, .letBind dst rhs body =>
     let rep : Option VarRep := match rhs with
-      | .atom a => atomRepMap vars a
       | .ctor tag [] =>
-        if tag == 1 && passesToJoin dst 16 body then some (.boolReg 0)
-        else some (.ctorTag tag [])
-      | .ctor tag args => some (.ctorTag tag (args.map fun a =>
-          (atomRepMap vars a).getD (.reg 0)))
-      | .proj idx src => match vars[src]? with
-        | some (.ctorTag _ fs) => fs[idx]?
-        | some (.joinedStep _ _) => if idx == 1 then some .erased else none
-        | some (.joinedPair _ _ _) => if idx == 1 then some .erased else none
-        | some (.joinedStruct _ _ _) => if idx == 1 then some .erased else none
-        | _ => none
-      | .app fn _ => primitiveJoinLayout fn
-      | _ => none
+        if tag == 1 && passesToJoin dst 16 body then some (.boolReg 0) else letRep shapes vars rhs
+      | _ => letRep shapes vars rhs
     let vars' := match rep with
       | some r => vars.insert dst r
       | none => vars.erase dst
-    inferMasks exact fuel vars' body
+    inferMasks shapes exact fuel vars' body
   | fuel + 1, vars, .jp k kps jb body =>
-    let bodyMasks := inferMasks exact fuel vars body
+    let bodyMasks := inferMasks shapes exact fuel vars body
     let jbVars := match bodyMasks[k]? with
       | some bs =>
         if bs.length == kps.length then
           let cleared := kps.foldl (fun m v => m.erase v) vars
           (kps.zip bs).foldl (init := cleared) fun m (v, s) =>
-            let r := match s with
-              | .erased => VarRep.erased
-              | .boolReg => VarRep.boolReg 0
-              | .reg => VarRep.reg 0
-              | .joinedStep => VarRep.joinedStep 0 0
-              | .unit => VarRep.ctorTag 0 []
-            m.insert v r
+            m.insert v (slotRep s)
         else vars
       | none => vars
-    let jbMasks := inferMasks exact fuel jbVars jb
+    let jbMasks := inferMasks shapes exact fuel jbVars jb
     mergeMaskMaps jbMasks (bodyMasks.erase k)
   | fuel + 1, vars, .cases discr alts dflt =>
-    let isSvmStepCases :=
-      match alts, dflt with
-      | [(0, [_, _], _), (1, [_, _], _)], none => true
-      | _, _ => false
+    let step := isStepCases alts dflt
     let armMasks := alts.foldl (init := {}) fun acc (ctor, ps, body) =>
-      let fields := match vars[discr]? with
-        | some (.ctorTag _ fs) => fs
-        | some (.joinedStep _ payload) => [.reg payload, .erased]
-        | some (.joinedPair _ v1 v2) =>
-          if ctor == 0 then [.ctorTag LowerSource.pairTag [.reg v1, .reg v2], .erased]
-          else [.reg v1, .erased]
-        | some (.joinedStruct _ okRep errReg) =>
-          if ctor == 0 then [okRep, .erased]
-          else [.reg errReg, .erased]
-        | _ => if isSvmStepCases then [.reg 0, .erased] else []
-      let cleared := ps.foldl (fun m v => m.erase v) vars
-      let armVars := (ps.zip fields).foldl (init := cleared) fun m (v, r) => m.insert v r
-      mergeMaskMaps acc (inferMasks exact fuel armVars body)
+      mergeMaskMaps acc (inferMasks shapes exact fuel (armVars vars discr step ctor ps) body)
     match dflt with
-    | some b => mergeMaskMaps armMasks (inferMasks exact fuel vars b)
+    | some b => mergeMaskMaps armMasks (inferMasks shapes exact fuel vars b)
     | none => armMasks
   | _ + 1, vars, .jmp k args =>
     let m :=
@@ -1322,9 +1395,9 @@ private def usesAsSvmStep (v : MonoVar) : Nat → MonoCode → Bool
         dflt.any (usesAsSvmStep v fuel)
   | _ + 1, _ => false
 
-private def incomingJoinMask (j : MonoVar) (exact : Bool)
+private def incomingJoinMask (shapes : Std.HashMap Lean.Name VarRep) (j : MonoVar) (exact : Bool)
     (fuel : Nat) (vars : Std.HashMap MonoVar VarRep) (body : MonoCode) : Option (List JoinSlot) :=
-  (inferMasks exact fuel vars body)[j]?
+  (inferMasks shapes exact fuel vars body)[j]?
 
 /-- O(1) cached block lookup per function in `ReplayM`. -/
 private def findBlockM (p : Program) (helperLabel? : Option String) (bid : BlockId) :
@@ -1360,6 +1433,9 @@ private def joinReps : List JoinSlot → List VReg → Option (List VarRep)
   | [], [] => some []
   | .erased :: mask, regs => (joinReps mask regs).map (.erased :: ·)
   | .unit :: mask, regs => (joinReps mask regs).map (.ctorTag 0 [] :: ·)
+  | .record t fs :: mask, regs => do
+    let inner ← joinReps fs (regs.take (JoinSlot.widths fs))
+    (joinReps mask (regs.drop (JoinSlot.widths fs))).map (.ctorTag t inner :: ·)
   | .reg :: mask, r :: regs => (joinReps mask regs).map (.reg r :: ·)
   | .boolReg :: mask, r :: regs => (joinReps mask regs).map (.boolReg r :: ·)
   | .joinedStep :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStep t p :: ·)
@@ -2182,8 +2258,10 @@ def replay (source : MonoProgram) (p : Program) :
       let id := reserved
       let f ← requireSome "missing replay join function" (loc.func? p)
       let varsMap := varMapToHashMap vars
-      let rawMask := incomingJoinMask j true 512 varsMap body <|>
-        incomingJoinMask j false 512 varsMap body
+      let shapes := (← get).shapes.getD (returnShapes source)
+      modify fun st => { st with shapes := some shapes }
+      let rawMask := incomingJoinMask shapes j true 512 varsMap body <|>
+        incomingJoinMask shapes j false 512 varsMap body
       let mask : Option (List JoinSlot) := match rawMask with
         | some bs =>
           if bs.length == ps.length then

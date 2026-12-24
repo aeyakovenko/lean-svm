@@ -291,3 +291,6 @@ check_walk_neg dataWriteHelperWalkShapeEntrypoint multiacc_dup2:200 \
 check_walk zeroWordsWalkShapeEntrypoint nocursor zerowords_ok
 check_walk_neg zeroWordsWalkShapeEntrypoint zerowords_dup2:200 \
   zerowords_badowner2:201 zerowords_badmagic2:203
+# A record chosen by an `if` and used after it.
+lake env .lake/build/bin/lean-svm build Examples.RecordJoinProgramReplay Examples.RecordJoinProgramReplay.entry \
+  -o build/record_join.so --certify

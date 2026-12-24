@@ -182,8 +182,8 @@ def explain (env : Environment) (entry : Name) (msg : String) : String :=
           some (s!"\nin `{d.name}`, at the call of `{fn}`" ++ listing "with" (as.map (atom sc)))
         | _ => none
       let hint := if !head.endsWith "no checked replay join block" then "" else
-        "\n  Known causes: a record chosen by an `if` and used after it (choose each field with a @[noinline]" ++
-        "\n  function), and `||` in `require` (write `if x != 0 then Scalar.require y err`)."
+        "\n  Known causes: a record with a constant field chosen by an `if` and used after it (read or compute every" ++
+        "\n  field, or return single words), and `||` in `require` (write `if x != 0 then Scalar.require y err`)."
       if found.isEmpty then msg else head ++ "".intercalate (found.take 3) ++ hint
   | _ => msg
 

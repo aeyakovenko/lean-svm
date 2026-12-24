@@ -1129,214 +1129,174 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
 
 /-! ## 5. Join-point declaration -/
 
-/-- Expand flattened IR arguments in source binder order. Only registers consume an IR slot. -/
-def joinFields : List VarRep → List VReg → List VReg → Option (List VarRep)
-  | [], [], [] => some []
-  | .erased :: fs, bp, ar => (joinFields fs bp ar).map (.erased :: ·)
-  | .ctorTag t [] :: fs, bp, ar => (joinFields fs bp ar).map (.ctorTag t [] :: ·)
-  | .reg r :: fs, b :: bp, a :: ar =>
-    if r = b then (joinFields fs bp ar).map (.reg a :: ·) else none
-  | .boolReg r :: fs, b :: bp, a :: ar =>
-    if r = b then (joinFields fs bp ar).map (.boolReg a :: ·) else none
-  | .joinedStep t p :: fs, bt :: bp :: bps, at' :: ap :: ars =>
-    if t = bt ∧ p = bp then (joinFields fs bps ars).map (.joinedStep at' ap :: ·) else none
+mutual
+/-- One join parameter: the registers it takes from the block's parameters `bp`, each replaced by the jump's
+    argument `ar` in the same place. Returns what is left of both. -/
+def joinField : VarRep → List VReg → List VReg → Option (VarRep × List VReg × List VReg)
+  | .erased, bp, ar => some (.erased, bp, ar)
+  | .ctorTag t fs, bp, ar => (joinFieldList fs bp ar).map fun o => (.ctorTag t o.1, o.2)
+  | .reg r, b :: bp, a :: ar => if r = b then some (.reg a, bp, ar) else none
+  | .boolReg r, b :: bp, a :: ar => if r = b then some (.boolReg a, bp, ar) else none
+  | .joinedStep t p, bt :: bp :: bps, at' :: ap :: ars =>
+    if t = bt ∧ p = bp then some (.joinedStep at' ap, bps, ars) else none
   | _, _, _ => none
 
-/-- Expanded fields match the entry layout after the corresponding parallel register writes. -/
-theorem joinFields_matches {st post : IRState} : ∀ (fs : List VarRep) (bp ar : List VReg)
-    (fields : List VarRep) (vs : List MonoVal), joinFields fs bp ar = some fields →
-    (∀ b a, (b, a) ∈ bp.zip ar → post.vregs b = st.vregs a) →
-    VarRep.MatchesList st fields vs → VarRep.MatchesList post fs vs := by
-  intro fs
-  induction fs with
-  | nil =>
-    intro bp ar fields vs h _ hm
-    cases bp
-    all_goals cases ar
-    all_goals simp only [joinFields, Option.some.injEq] at h
-    all_goals first | contradiction | subst fields
-    cases vs
-    · trivial
-    · exact False.elim hm
-  | cons f fs ih =>
-    intro bp ar fields vs h hz hm
-    cases f with
-    | erased =>
-      obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-      cases vs with
-      | nil => simp [VarRep.MatchesList] at hm
-      | cons v vs =>
-        refine ⟨?_, ih bp ar rest vs hr hz hm.2⟩
-        have hv := hm.1
+/-- `joinField` over parameters, or over the fields of a record. -/
+def joinFieldList : List VarRep → List VReg → List VReg → Option (List VarRep × List VReg × List VReg)
+  | [], bp, ar => some ([], bp, ar)
+  | f :: fs, bp, ar =>
+    (joinField f bp ar).bind fun o =>
+      (joinFieldList fs o.2.1 o.2.2).map fun os => (o.1 :: os.1, os.2)
+end
+
+/-- Expand flattened IR arguments in source binder order. Only registers consume an IR slot, and none may be
+    left over. -/
+def joinFields (fs : List VarRep) (bp ar : List VReg) : Option (List VarRep) :=
+  match joinFieldList fs bp ar with
+  | some (out, [], []) => some out
+  | _ => none
+
+/-- `cb` and `ca` are the registers taken: as many of each, `width` in all, and writing `ca` to `cb` carries a
+    match of the arguments' representation over to the parameters'. -/
+private def Taken (bp ar bp' ar' : List VReg) (width : Nat) (moved : IRState → IRState → Prop) : Prop :=
+  ∃ cb ca : List VReg, bp = cb ++ bp' ∧ ar = ca ++ ar' ∧ cb.length = ca.length ∧ width = cb.length ∧
+    ∀ st post : IRState, (∀ b a, (b, a) ∈ cb.zip ca → post.vregs b = st.vregs a) → moved st post
+
+mutual
+private theorem joinField_taken : ∀ (f : VarRep) (bp ar : List VReg) (out : VarRep) (bp' ar' : List VReg),
+    joinField f bp ar = some (out, bp', ar') →
+    Taken bp ar bp' ar' f.slotWidth
+      (fun st post => ∀ v, VarRep.Matches st out v → VarRep.Matches post f v)
+  | .erased, bp, ar, out, bp', ar', h => by
+    simp only [joinField, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    refine ⟨[], [], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post _ v hv => ?_⟩
+    cases v
+    all_goals simp_all only [VarRep.Matches]
+  | .ctorTag t fs, bp, ar, out, bp', ar', h => by
+    simp only [joinField, Option.map_eq_some_iff, Prod.mk.injEq] at h
+    obtain ⟨⟨os, b', a'⟩, hr, rfl, hrest⟩ := h
+    simp only [Prod.mk.injEq] at hrest
+    obtain ⟨rfl, rfl⟩ := hrest
+    obtain ⟨cb, ca, h1, h2, h3, h4, h5⟩ := joinFieldList_taken fs bp ar os b' a' hr
+    refine ⟨cb, ca, h1, h2, h3, by simpa only [VarRep.slotWidth] using h4, fun st post hz v hv => ?_⟩
+    cases v with
+    | ctor t' vs =>
+      simp only [VarRep.Matches] at hv ⊢
+      exact ⟨hv.1, h5 st post hz vs hv.2⟩
+    | _ => simp [VarRep.Matches] at hv
+  | .reg r, bp, ar, out, bp', ar', h => by
+    match bp, ar, h with
+    | b :: bp, a :: ar, h =>
+      simp only [joinField] at h
+      split at h
+      next he =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        subst he
+        refine ⟨[r], [a], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post hz v hv => ?_⟩
+        have hr := hz r a (by simp)
         cases v
         all_goals simp_all only [VarRep.Matches]
-    | reg r =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons b bp =>
-        cases ar with
-        | nil => simp [joinFields] at h
-        | cons a ar =>
-          simp only [joinFields] at h
-          split at h
-          next he =>
-            subst b
-            obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-            cases vs with
-            | nil => simp [VarRep.MatchesList] at hm
-            | cons v vs =>
-              refine ⟨?_, ih bp ar rest vs hr ?_ hm.2⟩
-              · have hv := hm.1
-                cases v
-                all_goals simp_all only [VarRep.Matches, hz r a (List.mem_cons_self ..)]
-              · intro b a ha
-                exact hz b a (List.mem_cons_of_mem _ ha)
-          next he => simp at h
-    | boolReg r =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons b bp =>
-        cases ar with
-        | nil => simp [joinFields] at h
-        | cons a ar =>
-          simp only [joinFields] at h
-          split at h
-          next he =>
-            subst b
-            obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-            cases vs with
-            | nil => simp [VarRep.MatchesList] at hm
-            | cons v vs =>
-              refine ⟨?_, ih bp ar rest vs hr ?_ hm.2⟩
-              · have hv := hm.1
-                cases v
-                all_goals simp_all only [VarRep.Matches, hz r a (List.mem_cons_self ..), and_self]
-              · intro b a ha
-                exact hz b a (List.mem_cons_of_mem _ ha)
-          next he => simp at h
-    | joinedStep t p =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons bt bp =>
-        cases bp with
-        | nil => simp [joinFields] at h
-        | cons bp' bps =>
-          cases ar with
-          | nil => simp [joinFields] at h
-          | cons at' ar =>
-            cases ar with
-            | nil => simp [joinFields] at h
-            | cons ap ars =>
-              simp only [joinFields] at h
-              split at h
-              next he =>
-                obtain ⟨rfl, rfl⟩ := he
-                obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-                cases vs with
-                | nil => simp [VarRep.MatchesList] at hm
-                | cons v vs =>
-                  refine ⟨?_, ih bps ars rest vs hr ?_ hm.2⟩
-                  · have hv := hm.1
-                    have h1 := hz t at' (List.mem_cons_self ..)
-                    have h2 := hz p ap (List.mem_cons_of_mem _ (List.mem_cons_self ..))
-                    simpa only [VarRep.Matches, h1, h2] using hv
-                  · intro b a ha
-                    exact hz b a (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ha))
-              next => simp at h
-    | ctorTag t args =>
-      cases args with
-      | cons _ _ => simp [joinFields] at h
-      | nil =>
-        simp only [joinFields] at h
-        obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
-        cases vs with
-        | nil => simp [VarRep.MatchesList] at hm
-        | cons v vs =>
-          refine ⟨?_, ih bp ar rest vs hr hz hm.2⟩
-          have hv := hm.1
-          cases v with
-          | ctor t' ws =>
-            simp only [VarRep.Matches] at hv ⊢
-            cases ws with
-            | nil => exact ⟨hv.1, by simp [VarRep.MatchesList]⟩
-            | cons _ _ => simp [VarRep.MatchesList] at hv
-          | _ => simp [VarRep.Matches] at hv
-    | _ => simp [joinFields] at h
+      next => simp at h
+    | [], _, h => simp [joinField] at h
+    | _ :: _, [], h => simp [joinField] at h
+  | .boolReg r, bp, ar, out, bp', ar', h => by
+    match bp, ar, h with
+    | b :: bp, a :: ar, h =>
+      simp only [joinField] at h
+      split at h
+      next he =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        subst he
+        refine ⟨[r], [a], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post hz v hv => ?_⟩
+        have hr := hz r a (by simp)
+        cases v
+        all_goals simp_all only [VarRep.Matches, and_self]
+      next => simp at h
+    | [], _, h => simp [joinField] at h
+    | _ :: _, [], h => simp [joinField] at h
+  | .joinedStep t p, bp, ar, out, bp', ar', h => by
+    match bp, ar, h with
+    | bt :: bq :: bp, at' :: ap :: ar, h =>
+      simp only [joinField] at h
+      split at h
+      next he =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨rfl, rfl⟩ := he
+        refine ⟨[t, p], [at', ap], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post hz v hv => ?_⟩
+        have h1 := hz t at' (by simp)
+        have h2 := hz p ap (by simp)
+        simpa only [VarRep.Matches, h1, h2] using hv
+      next => simp at h
+    | [], _, h => simp [joinField] at h
+    | [_], _, h => simp [joinField] at h
+    | _ :: _ :: _, [], h => simp [joinField] at h
+    | _ :: _ :: _, [_], h => simp [joinField] at h
+  | .joinedPair _ _ _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct _ _ _, _, _, _, _, _, h => by simp [joinField] at h
+  | .constScalar _, _, _, _, _, _, h => by simp [joinField] at h
+  | .constNat _, _, _, _, _, _, h => by simp [joinField] at h
+  | .unitAny, _, _, _, _, _, h => by simp [joinField] at h
 
-theorem joinFields_live_count :
-    ∀ (fs : List VarRep) (bp ar : List VReg) (out : List VarRep),
-      joinFields fs bp ar = some out →
-      (fs.map VarRep.slotWidth).sum = bp.length := by
-  intro fs
+private theorem joinFieldList_taken : ∀ (fs : List VarRep) (bp ar : List VReg) (out : List VarRep)
+    (bp' ar' : List VReg), joinFieldList fs bp ar = some (out, bp', ar') →
+    Taken bp ar bp' ar' (VarRep.slotWidths fs)
+      (fun st post => ∀ vs, VarRep.MatchesList st out vs → VarRep.MatchesList post fs vs)
+  | [], bp, ar, out, bp', ar', h => by
+    simp only [joinFieldList, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    refine ⟨[], [], rfl, rfl, rfl, by simp [VarRep.slotWidths], fun st post _ vs hv => ?_⟩
+    cases vs
+    all_goals simp_all only [VarRep.MatchesList]
+  | f :: fs, bp, ar, out, bp', ar', h => by
+    simp only [joinFieldList, Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq] at h
+    obtain ⟨⟨o, b1, a1⟩, hf, ⟨os, b2, a2⟩, hfs, rfl, hrest⟩ := h
+    simp only [Prod.mk.injEq] at hrest
+    obtain ⟨rfl, rfl⟩ := hrest
+    obtain ⟨cb, ca, h1, h2, h3, h4, h5⟩ := joinField_taken f bp ar o b1 a1 hf
+    obtain ⟨db, da, k1, k2, k3, k4, k5⟩ := joinFieldList_taken fs b1 a1 os b2 a2 hfs
+    refine ⟨cb ++ db, ca ++ da, by rw [List.append_assoc, ← k1, ← h1], by rw [List.append_assoc, ← k2, ← h2],
+      by simp [h3, k3], by simp [VarRep.slotWidths, h4, k4], fun st post hz vs hv => ?_⟩
+    rw [List.zip_append h3] at hz
+    cases vs with
+    | nil => simp [VarRep.MatchesList] at hv
+    | cons v vs =>
+      simp only [VarRep.MatchesList] at hv ⊢
+      exact ⟨h5 st post (fun b a hm => hz b a (List.mem_append_left _ hm)) v hv.1,
+        k5 st post (fun b a hm => hz b a (List.mem_append_right _ hm)) vs hv.2⟩
+end
+
+/-- Expanded fields match the entry layout after the corresponding parallel register writes. -/
+theorem joinFields_matches {st post : IRState} (fs : List VarRep) (bp ar : List VReg)
+    (fields : List VarRep) (vs : List MonoVal) (h : joinFields fs bp ar = some fields)
+    (hz : ∀ b a, (b, a) ∈ bp.zip ar → post.vregs b = st.vregs a)
+    (hm : VarRep.MatchesList st fields vs) : VarRep.MatchesList post fs vs := by
+  unfold joinFields at h
+  split at h
+  next out hr =>
+    cases h
+    obtain ⟨cb, ca, h1, h2, _, _, h5⟩ := joinFieldList_taken fs bp ar _ [] [] hr
+    simp only [List.append_nil] at h1 h2
+    subst h1 h2
+    exact h5 st post hz vs hm
+  next => cases h
+
+private theorem slotWidths_eq_sum (fs : List VarRep) : VarRep.slotWidths fs = (fs.map VarRep.slotWidth).sum := by
   induction fs with
-  | nil =>
-    intro bp ar out h
-    cases bp with
-    | nil => rfl
-    | cons _ _ => simp [joinFields] at h
-  | cons f fs ih =>
-    intro bp ar out h
-    cases f with
-    | erased =>
-      simp only [joinFields, Option.map_eq_some_iff] at h
-      obtain ⟨rest, hr, _⟩ := h
-      simpa [VarRep.slotWidth] using ih bp ar rest hr
-    | reg r =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons b bp =>
-        cases ar with
-        | nil => simp [joinFields] at h
-        | cons a ar =>
-          simp only [joinFields] at h
-          split at h
-          · obtain ⟨rest, hr, _⟩ := Option.map_eq_some_iff.mp h
-            have hih := ih bp ar rest hr
-            simp only [List.map_cons, List.sum_cons, VarRep.slotWidth, List.length_cons]
-            omega
-          · simp at h
-    | boolReg r =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons b bp =>
-        cases ar with
-        | nil => simp [joinFields] at h
-        | cons a ar =>
-          simp only [joinFields] at h
-          split at h
-          · obtain ⟨rest, hr, _⟩ := Option.map_eq_some_iff.mp h
-            have hih := ih bp ar rest hr
-            simp only [List.map_cons, List.sum_cons, VarRep.slotWidth, List.length_cons]
-            omega
-          · simp at h
-    | joinedStep t p =>
-      cases bp with
-      | nil => simp [joinFields] at h
-      | cons bt bp =>
-        cases bp with
-        | nil => simp [joinFields] at h
-        | cons bp' bps =>
-          cases ar with
-          | nil => simp [joinFields] at h
-          | cons at' ar =>
-            cases ar with
-            | nil => simp [joinFields] at h
-            | cons ap ars =>
-              simp only [joinFields] at h
-              split at h
-              · obtain ⟨rest, hr, _⟩ := Option.map_eq_some_iff.mp h
-                have hih := ih bps ars rest hr
-                simp only [List.map_cons, List.sum_cons, VarRep.slotWidth, List.length_cons]
-                omega
-              · simp at h
-    | ctorTag t args =>
-      cases args with
-      | cons _ _ => simp [joinFields] at h
-      | nil =>
-        simp only [joinFields, Option.map_eq_some_iff] at h
-        obtain ⟨rest, hr, _⟩ := h
-        simpa [VarRep.slotWidth] using ih bp ar rest hr
-    | _ => simp [joinFields] at h
+  | nil => simp [VarRep.slotWidths]
+  | cons f fs ih => simp [VarRep.slotWidths, ih]
+
+theorem joinFields_live_count (fs : List VarRep) (bp ar : List VReg) (out : List VarRep)
+    (h : joinFields fs bp ar = some out) : (fs.map VarRep.slotWidth).sum = bp.length := by
+  unfold joinFields at h
+  split at h
+  next o hr =>
+    obtain ⟨cb, ca, h1, _, _, h4, _⟩ := joinFieldList_taken fs bp ar _ [] [] hr
+    rw [← slotWidths_eq_sum, h4, h1, List.append_nil]
+  next => cases h
 
 /-- The join entry node `i` is the body `jb`, sits at statement `0` of an existing block whose
     parameters are the join parameters (in order), and captures only live variables of `n`. -/

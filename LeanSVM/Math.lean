@@ -10,8 +10,8 @@ import LeanSVM.Input
 
 namespace LeanSVM.Math
 
-/-- `if c then a else b`, out of line. A record chosen by an `if` and used afterwards is refused by
-    certification (#218); choose each of its fields with this instead:
+/-- `if c then a else b`, out of line. An `if` that chooses a record with a constant field, used afterwards, is
+    refused by certification (#218); choose each of its fields with this instead:
     `⟨select64 c a.x b.x, select64 c a.y b.y⟩`. -/
 @[noinline] def select64 (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
 
