@@ -141,6 +141,16 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
   have hIxGe := layout.hIxGe
   cases hk : env.getReg base with
   | ixData o => exact Or.inr (Or.inl (checkMemAccess_ix_sound hEnv hk hChk))
+  | ixRoom n =>
+    refine Or.inr (Or.inl ?_)
+    rw [hk] at hb hChk
+    rcases hb with ⟨hLo, hHi⟩
+    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
+    rcases hChk with ⟨_, h1, h2⟩
+    have hNW := layout.hProgNW
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    unfold IxAccessInBounds
+    omega
   | progId =>
     refine Or.inr (Or.inr ?_)
     rw [hk] at hb hChk

@@ -316,6 +316,18 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     have hDp := s.dataPtr_toNat
     have hD := layout.hIxDisj s hsMem
     omega
+  | ixRoom n =>
+    rw [hk] at hBase hChk
+    rcases hBase with ⟨hLo, hHi⟩
+    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
+    rcases hChk with ⟨_, h1, h2⟩
+    have hNW := layout.hProgNW
+    have hIxGe := layout.hIxGe
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    refine access_in_bounds_of_disjoint fun s hsMem => Or.inr ?_
+    have hDp := s.dataPtr_toNat
+    have hD := layout.hIxDisj s hsMem
+    omega
   | stackPtr =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨hLo, hHi⟩
@@ -607,7 +619,8 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
       fun s' _ => ?_
     have hGe := s'.hGeLo
     exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
-  | ixLen | numAccs | progId | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
+  | ixLen | numAccs | progId | ixData _ | ixRoom _ | rodataPtr | slotDataLen _
+  | slotStrideUnaligned _ | slotStride _
   | constVal _ | cmpLen _ _ _ | unknown | atMost _ | slotDataTo _ _ =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk

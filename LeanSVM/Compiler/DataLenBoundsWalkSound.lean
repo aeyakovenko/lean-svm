@@ -40,6 +40,80 @@ private theorem atBoundary_slot {layout : DataLenLayout} {i : Nat} {v : UInt64}
 
 /-! ### 2. Facts gained by a statement -/
 
+private theorem addNew?_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {d : VReg} {v : UInt64} {o : Option WalkFact}
+    (hEnv : DataLenEnvHolds layout env (st.setVReg d v))
+    (h : ∀ f, o = some f → WalkHolds layout st.vregs v f) :
+    DataLenEnvHolds layout (env.addWalk? d o) (st.setVReg d v) := by
+  unfold DataLenEnv.addWalk?
+  split
+  · rename_i f
+    exact addWalk_sound hEnv fun hf => by
+      rw [IRState.setVReg_same]
+      exact walkHolds_setVReg hf (h f rfl)
+  · exact hEnv
+
+/-- A sum or product fact holds when the bound on `r` rules out wrap. -/
+private theorem timesFact_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {r : VReg} {c k : Nat} {f : WalkFact} {v : UInt64} (hEnv : DataLenEnvHolds layout env st)
+    (h : timesFact env r c k = some f)
+    (hv : c * (st.vregs r).toNat + k ≤ 10485760 → v.toNat = c * (st.vregs r).toNat + k) :
+    WalkHolds layout st.vregs v f := by
+  unfold timesFact at h
+  split at h
+  rotate_left
+  · cases h
+  rename_i n hk
+  split at h
+  rotate_left
+  · cases h
+  rename_i hLe
+  cases h
+  have hR := hEnv.hRegs r
+  rw [hk] at hR
+  change (st.vregs r).toNat ≤ n at hR
+  exact hv (Nat.le_trans (Nat.add_le_add_right (Nat.mul_le_mul_left c hR) k) hLe)
+
+/-- The room found behind an indexed row is there. -/
+private theorem ixRoomOf_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {lhs rhs : VReg} {n : Nat} (hEnv : DataLenEnvHolds layout env st)
+    (h : ixRoomOf env lhs rhs = some n) :
+    PtrKindHolds layout st.mem (st.vregs lhs + st.vregs rhs) (.ixRoom n) := by
+  unfold ixRoomOf at h
+  split at h
+  rotate_left
+  · cases h
+  rename_i off c k j hk hr
+  split at h
+  rotate_left
+  · cases h
+  rename_i s hj
+  split at h
+  rotate_left
+  · cases h
+  rename_i C K hs
+  split at h
+  rotate_left
+  · cases h
+  rename_i hc
+  cases h
+  have hL := hEnv.hRegs lhs
+  rw [hk] at hL
+  rcases hL with ⟨_, _, hL⟩
+  have hR : (st.vregs rhs).toNat = c * (st.vregs j).toNat + k := walkGet_sound hEnv.hWalk hr
+  have hJ : (st.vregs j).toNat < (st.vregs s).toNat := walkGet_sound hEnv.hWalk hj
+  have hS : C * (st.vregs s).toNat + K ≤ layout.ixLen := walkGet_sound hEnv.hWalk hs
+  have hMul : c * (st.vregs j).toNat + c ≤ C * (st.vregs s).toNat := by
+    rw [← Nat.mul_succ]
+    exact Nat.mul_le_mul hc.2.1 hJ
+  have hNW := layout.hProgNW
+  have hAdd : (st.vregs lhs + st.vregs rhs).toNat =
+      (st.vregs lhs).toNat + (st.vregs rhs).toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+  have h0 := hc.1
+  have h1 := hc.2.2
+  exact ⟨by omega, by omega⟩
+
 private theorem setVReg_self (st : IRState) (d : VReg) : st.setVReg d (st.vregs d) = st := by
   have h : (st.setVReg d (st.vregs d)).vregs = st.vregs := by
     funext r
@@ -190,7 +264,19 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
   unfold walkPost
   have hAdd : evalBinImm .add64 (st.vregs lhs) imm = st.vregs lhs + signExt32 imm := by
     simp [evalBinImm, BinOp.is32, BinOp.toAluOp, evalAlu64]
+  have hImm : 0 ≤ imm.toInt → (signExt32 imm).toNat = imm.toInt.toNat := signExt32_toNat
   cases op with
+  | mul64 =>
+    dsimp only
+    split
+    rotate_left
+    · exact hEnv'
+    rename_i h0
+    refine addNew?_sound hEnv' fun f hf => timesFact_sound hEnv hf fun hLe => ?_
+    have hMul : evalBinImm .mul64 (st.vregs lhs) imm = st.vregs lhs * signExt32 imm := by
+      simp [evalBinImm, BinOp.is32, BinOp.toAluOp, evalAlu64]
+    rw [hMul, UInt64.toNat_mul, hImm h0, Nat.mul_comm,
+      Nat.mod_eq_of_lt (by omega), Nat.add_zero]
   | add64 =>
     dsimp only
     split
@@ -208,6 +294,15 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
         refine addNew_sound hEnv' fun _ => ⟨s, hs, hr, ?_⟩
         rw [hAdd, hv, eq_of_beq h]
       · exact hEnv'
+    · rename_i c k r hw
+      split
+      rotate_left
+      · exact hEnv'
+      rename_i h0
+      refine addNew?_sound hEnv' fun f hf => timesFact_sound hEnv hf fun hLe => ?_
+      have hv : (st.vregs lhs).toNat = c * (st.vregs r).toNat + k :=
+        walkGet_sound hEnv.hWalk hw
+      rw [hAdd, UInt64.toNat_add, hImm h0, Nat.mod_eq_of_lt (by omega), hv, Nat.add_assoc]
     · split
       · rename_i h
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
@@ -297,6 +392,13 @@ private theorem walkBinOp_sound {layout : DataLenLayout} {env env' : DataLenEnv}
       refine addNew_sound hEnv' fun _ => ⟨i, s, hs, hl, ?_⟩
       rw [hAdd, hl, hr]
       exact atBoundary_succ hs
+    dsimp only
+    cases hRoom : ixRoomOf env lhs rhs with
+    | some n =>
+      refine setReg_self_sound hEnv' ?_
+      rw [IRState.setVReg_same, hAdd]
+      exact ixRoomOf_sound hEnv hRoom
+    | none => ?_
     dsimp only
     split
     · rename_i r r' hwl hwr
@@ -472,7 +574,7 @@ private theorem walkHolds_withRef {layout : DataLenLayout} {vr vr' : VReg → UI
     {f : WalkFact} {r s : VReg} (hr : f.ref = some r) (hs : vr' s = vr r)
     (h : WalkHolds layout vr x f) : WalkHolds layout vr' x (f.withRef s) := by
   cases f
-  case first _ | numDec _ | hdr => cases hr
+  case first _ | numDec _ | hdr | ixFits _ _ => cases hr
   all_goals cases hr
   all_goals simpa only [WalkFact.withRef, WalkHolds, hs] using h
 
@@ -487,7 +589,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
   · rename_i hr
     cases hRen
     cases f
-    case first _ | numDec _ | hdr => exact h
+    case first _ | numDec _ | hdr | ixFits _ _ => exact h
     all_goals cases hr
   · rename_i r hr
     split at hRen
@@ -503,7 +605,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
         cases hRen
         have hEq := hOther r (by simpa using hc)
         cases f
-        case first _ | numDec _ | hdr => exact h
+        case first _ | numDec _ | hdr | ixFits _ _ => exact h
         all_goals cases hr
         all_goals simpa only [WalkHolds, hEq] using h
 

@@ -67,6 +67,8 @@ inductive PtrKind where
   | atMost (n : Nat)
   /-- A pointer into the data of `slot`, at an offset from 0 to `max`. -/
   | slotDataTo (slot max : Nat)
+  /-- A pointer into the instruction data with at least `n` bytes of it left. -/
+  | ixRoom (n : Nat)
   | cmpLen (op : CmpOp) (slot : Nat) (bound : UInt64)
   | unknown
   deriving Repr, DecidableEq, Inhabited
@@ -180,15 +182,22 @@ def addWalk (env : DataLenEnv) (d : VReg) (f : WalkFact) : DataLenEnv :=
 def learn (env : DataLenEnv) (r : VReg) (k : PtrKind) : DataLenEnv :=
   { env with regs := assocSet env.regs r k }
 
-/-- Bound a register of unknown kind, under `op.evalU64 r w = true` with `w ≤ bound`. -/
-def sharpen (env : DataLenEnv) (r : VReg) (op : CmpOp) (bound : Option Nat) : DataLenEnv :=
-  match env.getReg r, bound with
-  | .unknown, some b =>
+/-- Give `r` the bound `u`, unless its kind already says as much. -/
+def bound (env : DataLenEnv) (r : VReg) (u : Nat) : DataLenEnv :=
+  match env.getReg r with
+  | .unknown => env.learn r (.upTo u)
+  | .atMost m => if u < m then env.learn r (.upTo u) else env
+  | _ => env
+
+/-- Bound a register under `op.evalU64 r w = true` with `w ≤ limit`. -/
+def sharpen (env : DataLenEnv) (r : VReg) (op : CmpOp) (limit : Option Nat) : DataLenEnv :=
+  match limit with
+  | some b =>
     match op with
-    | .ule | .eq => env.learn r (.upTo b)
-    | .ult => env.learn r (.upTo (b - 1))
+    | .ule | .eq => env.bound r b
+    | .ult => env.bound r (b - 1)
     | _ => env
-  | _, _ => env
+  | none => env
 
 def getMinLen (env : DataLenEnv) (slot : Nat) : Nat :=
   (assocGet env.minLen slot).getD 0
@@ -332,6 +341,8 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     !isWrite && (decide (eff = -8 ∧ w = 8) || decide (0 ≤ eff ∧ eff + (w : Int) ≤ env.ixMin))
   | .progId =>
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ 32)
+  | .ixRoom n =>
+    !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ n)
   | .stackPtr =>
     decide (w ≤ 1024)
   | .rodataPtr =>
@@ -504,6 +515,33 @@ def isMarkerAddr (numSlots : Nat) (env : DataLenEnv) (base : VReg) (disp : Int) 
    | .inputPtr => disp == 8 && decide (0 < numSlots)
    | _ => false)
 
+/-- The fact `c * r + k` about a sum or product, when the bound on `r` shows that it cannot
+    wrap. -/
+def timesFact (env : DataLenEnv) (r : VReg) (c k : Nat) : Option WalkFact :=
+  match env.getReg r with
+  | .atMost n => if c * n + k ≤ 10485760 then some (.times c k r) else none
+  | _ => none
+
+/-- Room left behind `lhs + rhs`: `lhs` points into the instruction data, `rhs` is `c * j + k`
+    with `j < s`, and `C * s + K` bytes of instruction data are known to exist. -/
+def ixRoomOf (env : DataLenEnv) (lhs rhs : VReg) : Option Nat :=
+  match env.getReg lhs, walkGet env.walk rhs with
+  | .ixData off, some (.times c k j) =>
+    match walkGet env.walk j with
+    | some (.below s) =>
+      match walkGet env.walk s with
+      | some (.ixFits C K) =>
+        if 0 ≤ off ∧ c ≤ C ∧ off.toNat + k ≤ K + c then some (K + c - off.toNat - k) else none
+      | _ => none
+    | _ => none
+  | _, _ => none
+
+/-- Add a fact when there is one. -/
+def DataLenEnv.addWalk? (env : DataLenEnv) (d : VReg) (f : Option WalkFact) : DataLenEnv :=
+  match f with
+  | some f => env.addWalk d f
+  | none => env
+
 /-- Walk facts gained by a statement, read off the pre-state `env` and added to `env'`. -/
 def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) : DataLenEnv :=
   match s with
@@ -529,6 +567,8 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
         if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideU r) else env'
       | some (.lenOf r) =>
         if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideUOf r) else env'
+      | some (.times c k r) =>
+        if 0 ≤ imm.toInt then env'.addWalk? d (timesFact env r c (k + imm.toInt.toNat)) else env'
       | _ =>
         let k := (0 - signExt32 imm).toNat
         if env.getReg lhs == .numAccs && decide (imm.toInt < 0 ∧ k ≤ numSlots) then
@@ -543,10 +583,15 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       | some (.strideUOf r) =>
         if signExt32 imm == ABI.align8Mask then env'.addWalk d (.strideOf r) else env'
       | _ => env'
+    | .mul64 =>
+      if 0 ≤ imm.toInt then env'.addWalk? d (timesFact env lhs imm.toInt.toNat 0) else env'
     | _ => env'
   | .binOp op d lhs rhs =>
     match op with
     | .add64 =>
+      match ixRoomOf env lhs rhs with
+      | some n => env'.setReg d (.ixRoom n)
+      | none =>
       match walkGet env.walk lhs, walkGet env.walk rhs with
       | some (.slot r), some (.stride r') => if r == r' then env'.addWalk d (.next r) else env'
       | _, _ =>
@@ -558,6 +603,12 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
     | _ => env'
   | _ => env'
 
+/-- A parameter fact of `params`, said of the arguments `args`. -/
+def argFact (params args : Array VReg) (f : WalkFact) : Option WalkFact :=
+  match f.ref with
+  | none => some f
+  | some r => ((params.toList.zip args.toList).find? (fun q => q.1 == r)).map (f.withRef ·.2)
+
 /-- Whether the value of `a` satisfies the walk fact `f`, as far as `env` shows. -/
 def argSatisfies (env : DataLenEnv) (a : VReg) (f : WalkFact) : Bool :=
   match f with
@@ -566,6 +617,7 @@ def argSatisfies (env : DataLenEnv) (a : VReg) (f : WalkFact) : Bool :=
     (match env.getReg a with | .slotBase _ => true | _ => false)
   | .first k => walkGet env.walk a == some (.first k) || env.getReg a == .slotBase k
   | .numDec k => walkGet env.walk a == some (.numDec k) || (k == 0 && env.getReg a == .numAccs)
+  | .below _ | .ixFits _ _ => walkGet env.walk a == some f
   | _ => false
 
 /-- A call of `hf` from `env` satisfies the contract `hc`. -/
@@ -576,7 +628,7 @@ def callAccepts (curRank : Nat) (env : DataLenEnv) (hf : Func) (args : Array VRe
     (List.range args.size).all (fun i => PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!) &&
     hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1)) &&
     hc.paramWalk.all (fun p => match args[p.1]? with
-      | some a => argSatisfies env a p.2
+      | some a => (argFact hf.params args p.2).any (argSatisfies env a)
       | none => false)
 
 /-- The fact about the boundary after the account whose header is in `a`. -/
@@ -755,7 +807,26 @@ def termFeasible (t : Term) (env : DataLenEnv) : Bool × Bool :=
 
 /-- Bounds on the two registers of a comparison that holds. -/
 def sharpenCmp (env : DataLenEnv) (op : CmpOp) (lhs rhs : VReg) (out : DataLenEnv) : DataLenEnv :=
+  -- A loop counter on its first pass is a constant: it takes the bound like a later pass.
+  let out := match env.getReg lhs, env.getReg rhs with
+    | .constVal _, .atMost _ => out.learn lhs .unknown
+    | _, _ => out
   (out.sharpen lhs op (env.getReg rhs).upper?).sharpen rhs op.flip (env.getReg lhs).upper?
+
+/-- Facts about a loop index, under `op.evalU64 lhs rhs = true`: it is below a count that bounds
+    the instruction data, or a multiple of a count fits into the instruction data. -/
+def factsCmp (env : DataLenEnv) (op : CmpOp) (lhs rhs : VReg) (out : DataLenEnv) : DataLenEnv :=
+  match op with
+  | .ult =>
+    match walkGet env.walk rhs, walkGet out.walk lhs with
+    | some (.ixFits _ _), none => out.addWalk lhs (.below rhs)
+    | _, _ => out
+  | .ule =>
+    match env.getReg rhs, walkGet env.walk lhs with
+    | .ixLen, some (.times c k r) =>
+      if walkGet out.walk r = none then out.addWalk r (.ixFits c k) else out
+    | _, _ => out
+  | _ => out
 
 /-- What the two edges of a comparison of two registers say about lengths and counts. -/
 def refineCmpRegs (op : CmpOp) (lhs rhs : VReg) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
@@ -778,7 +849,8 @@ def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
     | _ => (env, env)
   | .brCmp op lhs rhs _ _ _ _ =>
     let p := refineCmpRegs op lhs rhs env
-    (sharpenCmp env op lhs rhs p.1, sharpenCmp env op.invert lhs rhs p.2)
+    (factsCmp env op lhs rhs (sharpenCmp env op lhs rhs p.1),
+      factsCmp env op.invert lhs rhs (sharpenCmp env op.invert lhs rhs p.2))
   | .brCmpImm op lhs imm _ _ _ _ =>
     let bound := signExt32 imm
     ((walkRefine op lhs imm (refineKind (env.getReg lhs) op bound env)).sharpen lhs op
@@ -839,7 +911,7 @@ def stmtDst : Stmt → Option VReg
 /-- The parameter facts mention no register, and the header parameter of `retAfter` is the first
     one and is never written. -/
 def contractOk (f : Func) (fcert : FuncDataLenCert) : Bool :=
-  fcert.paramWalk.all (fun p => p.2.ref == none) &&
+  fcert.paramWalk.all (fun p => p.2.ref.all f.params.contains) &&
   fcert.retAfter.all (fun r => f.params[0]? == some r && f.blocks.toList.all (fun b =>
     !b.params.contains r && b.stmts.toList.all (fun s => stmtDst s != some r)))
 

@@ -64,8 +64,45 @@ theorem argSatisfies_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
       change st.vregs a = UInt64.ofNat layout.slots.length at hRegs
       show (st.vregs a).toNat + k = layout.slots.length
       rw [hRegs, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt, h0, Nat.add_zero]
+  | ixFits _ _ =>
+    simp only [argSatisfies, beq_iff_eq] at h
+    exact walkGet_sound hEnv.hWalk h
+  | times _ _ _ => cases hRef
   | cur _ | slot _ | len _ | strideU _ | stride _ | next _ | dec _ | lenOf _ | strideUOf _
-  | strideOf _ | after _ => cases hRef
+  | strideOf _ | after _ | below _ => cases hRef
+
+/-- A parameter fact of the callee, shown by the caller of the arguments, holds of the argument
+    once the parameters hold the arguments' values. -/
+theorem argFact_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {params args : Array VReg} {a : VReg} {f g : WalkFact}
+    (hEnv : DataLenEnvHolds layout env st) (hF : argFact params args f = some g)
+    (h : argSatisfies env a g = true) (vr : VReg → UInt64)
+    (hVr : ∀ q ∈ params.toList.zip args.toList, vr q.1 = st.vregs q.2) :
+    WalkHolds layout vr (st.vregs a) f := by
+  unfold argFact at hF
+  cases hRef : f.ref with
+  | none =>
+    rw [hRef] at hF
+    cases hF
+    exact argSatisfies_sound hEnv hRef h vr
+  | some r =>
+    rw [hRef] at hF
+    obtain ⟨q, hq, hg⟩ := Option.map_eq_some_iff.mp hF
+    have hqr : q.1 = r := by simpa using List.find?_some hq
+    have hVal := hVr q (List.mem_of_find?_eq_some hq)
+    subst hg
+    cases f with
+    | below s =>
+      have hs : s = r := Option.some.inj hRef
+      subst hs
+      simp only [WalkFact.withRef, argSatisfies, beq_iff_eq] at h
+      have hB : (st.vregs a).toNat < (st.vregs q.2).toNat := walkGet_sound hEnv.hWalk h
+      show (st.vregs a).toNat < (vr s).toNat
+      rw [← hqr, hVal]
+      exact hB
+    | first _ | numDec _ | hdr | ixFits _ _ => cases hRef
+    | cur _ | slot _ | len _ | strideU _ | stride _ | next _ | dec _ | lenOf _ | strideUOf _
+    | strideOf _ | after _ | times _ _ _ => simp [WalkFact.withRef, argSatisfies] at h
 
 /-- A call that returns the boundary after the account in `a` gives the fact of `afterFact`. -/
 theorem afterFact_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}

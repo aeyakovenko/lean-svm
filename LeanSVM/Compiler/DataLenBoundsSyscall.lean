@@ -357,6 +357,17 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
     · exact hEnv
   | _ => exact hEnv
 
+theorem bound_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg}
+    {u : Nat} (hEnv : DataLenEnvHolds layout env st) (h : (st.vregs r).toNat ≤ u) :
+    DataLenEnvHolds layout (env.bound r u) st := by
+  unfold DataLenEnv.bound
+  split
+  · exact learn_holds hEnv (upTo_holds h)
+  · split
+    · exact learn_holds hEnv (upTo_holds h)
+    · exact hEnv
+  · exact hEnv
+
 theorem sharpen_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg}
     {op : CmpOp} {bound : Option Nat} {w : UInt64}
     (hEnv : DataLenEnvHolds layout env st) (hb : ∀ b, bound = some b → w.toNat ≤ b)
@@ -366,18 +377,18 @@ theorem sharpen_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
   split
   rotate_left
   · exact hEnv
-  rename_i b _
+  rename_i b
   have hw := hb b rfl
   cases op with
   | eq =>
     have h : st.vregs r = w := eq_of_beq hCmp
-    exact learn_holds hEnv (upTo_holds (h ▸ hw))
+    exact bound_sound hEnv (h ▸ hw)
   | ule =>
     simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.le_iff_toNat_le] at hCmp
-    exact learn_holds hEnv (upTo_holds (by omega))
+    exact bound_sound hEnv (by omega)
   | ult =>
     simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] at hCmp
-    exact learn_holds hEnv (upTo_holds (by omega))
+    exact bound_sound hEnv (by omega)
   | ne | ugt | uge | slt | sle | sgt | sge => exact hEnv
 
 theorem upper_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {v : UInt64} {k : PtrKind}
@@ -395,9 +406,48 @@ theorem sharpenCmp_sound {layout : DataLenLayout} {env out : DataLenEnv} {st : I
     {op : CmpOp} {lhs rhs : VReg} (hEnv : DataLenEnvHolds layout env st)
     (hOut : DataLenEnvHolds layout out st)
     (hCmp : op.evalU64 (st.vregs lhs) (st.vregs rhs) = true) :
-    DataLenEnvHolds layout (sharpenCmp env op lhs rhs out) st :=
-  sharpen_sound (sharpen_sound hOut (upper_sound (hEnv.hRegs rhs)) hCmp)
+    DataLenEnvHolds layout (sharpenCmp env op lhs rhs out) st := by
+  unfold sharpenCmp
+  refine sharpen_sound (sharpen_sound ?_ (upper_sound (hEnv.hRegs rhs)) hCmp)
     (upper_sound (hEnv.hRegs lhs)) (by rwa [cmpOp_evalU64_flip])
+  split
+  · exact learn_holds hOut trivial
+  · exact hOut
+
+theorem factsCmp_sound {layout : DataLenLayout} {env out : DataLenEnv} {st : IRState}
+    {op : CmpOp} {lhs rhs : VReg} (hEnv : DataLenEnvHolds layout env st)
+    (hOut : DataLenEnvHolds layout out st)
+    (hCmp : op.evalU64 (st.vregs lhs) (st.vregs rhs) = true) :
+    DataLenEnvHolds layout (factsCmp env op lhs rhs out) st := by
+  unfold factsCmp
+  cases op with
+  | ult =>
+    dsimp only
+    split
+    rotate_left
+    · exact hOut
+    refine addWalk_sound hOut fun _ => ?_
+    simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] at hCmp
+    exact hCmp
+  | ule =>
+    dsimp only
+    split
+    rotate_left
+    · exact hOut
+    rename_i c k r hr hl
+    split
+    rotate_left
+    · exact hOut
+    refine addWalk_sound hOut fun _ => ?_
+    simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.le_iff_toNat_le] at hCmp
+    have hR := hEnv.hRegs rhs
+    rw [hr] at hR
+    change st.vregs rhs = UInt64.ofNat layout.ixLen at hR
+    have hL : (st.vregs lhs).toNat = c * (st.vregs r).toNat + k := walkGet_sound hEnv.hWalk hl
+    rw [hR, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hIxLen] at hCmp
+    show c * (st.vregs r).toNat + k ≤ layout.ixLen
+    omega
+  | eq | ne | ugt | uge | slt | sle | sgt | sge => exact hOut
 
 theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     {fcert : FuncDataLenCert} {env : DataLenEnv} {st : IRState} {t : Term}
@@ -497,8 +547,8 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
               exact hc)⟩
         · exact ⟨fun _ => hEnv, fun _ => hEnv⟩
     exact hPick _ _ hTerm.1 hTerm.2
-      (fun hc => sharpenCmp_sound hEnv (hRegs.1 hc) hc)
-      (fun hc => sharpenCmp_sound hEnv (hRegs.2 hc) hc)
+      (fun hc => factsCmp_sound hEnv (sharpenCmp_sound hEnv (hRegs.1 hc) hc) hc)
+      (fun hc => factsCmp_sound hEnv (sharpenCmp_sound hEnv (hRegs.2 hc) hc) hc)
   | brCmpImm op lhs imm tBlk tArgs eBlk eArgs =>
     simp only [TermEdgesOk, refineTerm] at hTerm
     simp only [evalIRTerm] at hEval

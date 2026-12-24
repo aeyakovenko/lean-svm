@@ -272,5 +272,8 @@ def WalkHolds (layout : DataLenLayout) (vr : VReg → UInt64) (v : UInt64) : Wal
   | .strideOf r => ∃ s ∈ layout.slots, vr r = s.basePtr ∧
       v = (UInt64.ofNat s.initDataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask
   | .after r => ∃ i s, layout.slots[i]? = some s ∧ vr r = s.basePtr ∧ AtBoundary layout (i + 1) v
+  | .below r => v.toNat < (vr r).toNat
+  | .times c k r => v.toNat = c * (vr r).toNat + k
+  | .ixFits c k => c * v.toNat + k ≤ layout.ixLen
 
 end LeanSVM.Compiler.DataLenBounds

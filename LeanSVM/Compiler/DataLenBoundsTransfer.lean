@@ -40,6 +40,14 @@ private theorem evalBinImm_eq_evalConst {op : BinOp} {a v : UInt64} {imm : Int32
   · simpa [h32] using h1
   · simpa [h32] using h1
 
+theorem signExt32_toNat {imm : Int32} (h : 0 ≤ imm.toInt) :
+    (signExt32 imm).toNat = imm.toInt.toNat := by
+  have hLt : imm.toInt < 2147483648 := Int32.toInt_lt imm
+  have h0 := signExt32_add_toNat (a := 0) (imm := imm)
+    (by simp only [UInt64.toNat_zero]; omega) (by simp only [UInt64.toNat_zero]; omega)
+  simp only [UInt64.zero_add, UInt64.toNat_zero] at h0
+  omega
+
 theorem transferAtMost_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {op : BinOp}
     {n : Nat} {a : UInt64} {imm : Int32} (h : a.toNat ≤ n) :
     PtrKindHolds layout mem (evalBinImm op a imm) (transferAtMost op n imm) := by
@@ -48,11 +56,7 @@ theorem transferAtMost_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {
   · trivial
   rename_i hImm
   have hImmLt : imm.toInt < 2147483648 := Int32.toInt_lt imm
-  have hSExt : (signExt32 imm).toNat = imm.toInt.toNat := by
-    have h0 := signExt32_add_toNat (a := 0) (imm := imm)
-      (by simp only [UInt64.toNat_zero]; omega) (by simp only [UInt64.toNat_zero]; omega)
-    simp only [UInt64.zero_add, UInt64.toNat_zero] at h0
-    omega
+  have hSExt := signExt32_toNat (imm := imm) (by omega)
   cases op with
   | add64 =>
     dsimp only [PtrKind.upTo]
@@ -211,7 +215,7 @@ theorem transferBinImm_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
       exact evalBinImm_eq_evalConst hEv
   | atMost n => exact transferAtMost_sound hLhs
   | slotStride _ | stackPtr | rodataPtr | cmpLen _ _ _ | unknown | ixLen | numAccs | progId
-  | slotDataTo _ _ => trivial
+  | slotDataTo _ _ | ixRoom _ => trivial
 
 private theorem u64_add_toNat_small {a c : UInt64} (h : a.toNat + c.toNat < 2 ^ 64) :
     (a + c).toNat = a.toNat + c.toNat := by
@@ -292,7 +296,8 @@ private theorem transferAddPtrConst_sound {layout : DataLenLayout} {mem : UInt64
       omega
     · trivial
   | slotStrideUnaligned _ | slotStride _ | stackPtr | rodataPtr | constVal _
-  | cmpLen _ _ _ | unknown | ixLen | numAccs | progId | atMost _ | slotDataTo _ _ => trivial
+  | cmpLen _ _ _ | unknown | ixLen | numAccs | progId | atMost _ | slotDataTo _ _
+  | ixRoom _ => trivial
 
 private theorem binOp_andStride_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {p : PtrKind} {x y c : UInt64}

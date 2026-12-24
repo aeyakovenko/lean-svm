@@ -4,9 +4,11 @@
   (`aeyakovenko/lean-svm#136`).
 
   The checker takes the bound on the index from the handler's own tests: `count ≤ limit`, then
-  `i < count`.  Each handler is certified at the largest `limit` that fits the 272 bytes it asks
-  for, and rejected at one more.
+  `i < count`.  Each account handler is certified at the largest `limit` that fits the 272 bytes it
+  asks for, and rejected at one more.  Rows of instruction data are bounded by the count the
+  handler checks against `ix_len`.
 -/
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.LowerTraceToExpr
@@ -47,6 +49,43 @@ def fill (d : Ptr) (j count : UInt64) : SolanaM Unit := do
 termination_by count.toNat - j.toNat
 decreasing_by exact up h
 
+/-- Read the first and last word of row `j` of `count`; a row is 48 bytes, from byte 16. -/
+@[noinline] def row (ix : Ptr) (j count : UInt64) : SolanaM Unit := do
+  SolanaM.require (count != 0) Err.invalidInstructionData
+  let item := ix + 16 + j * 48
+  SolanaM.require ((← loadU8 item 0) == 0) Err.invalidInstructionData
+  SolanaM.require ((← loadU64 item 40) == 0) Err.invalidInstructionData
+
+/-- Read the rows from `j` up to `count`. -/
+def rows (ix : Ptr) (j count : UInt64) : SolanaM Unit := do
+  if h : j < count then
+    row ix j count
+    rows ix (j + 1) count
+termination_by count.toNat - j.toNat
+decreasing_by exact up h
+
+/-- The first byte of the instruction data behind the accounts is the number of rows. -/
+@[inline] def withRows (stride : UInt64) (input : Ptr) (body : Ptr → UInt64 → SolanaM Unit) :
+    SolanaM Unit := do
+  let n ← loadU64 input 0
+  let second ← AccountView.nextCursor (input + 8)
+  let afterAccounts ← Input.skipAccounts second (n - 1)
+  let len ← loadU64 afterAccounts 0
+  SolanaM.require (len >= 16) Err.invalidInstructionData
+  let ix := afterAccounts + 8
+  let count := (← loadU8 ix 0).toUInt64
+  SolanaM.require (count <= 8) Err.invalidInstructionData
+  SolanaM.require (16 + count * stride <= len) Err.invalidInstructionData
+  body ix count
+
+def rows48 (input : Ptr) : SolanaM Unit := withRows 48 input fun ix n => rows ix 0 n
+
+/-- The length check allows 40 bytes for a row of 48. -/
+def rows40 (input : Ptr) : SolanaM Unit := withRows 40 input fun ix n => rows ix 0 n
+
+/-- One row past the last. -/
+def rows48Past (input : Ptr) : SolanaM Unit := withRows 48 input fun ix n => rows ix 0 (n + 1)
+
 @[inline] def withCount (limit : UInt64) (input : Ptr) (body : Ptr → UInt64 → SolanaM Unit) :
     SolanaM Unit := do
   SolanaM.require (decide ((← loadU64 input 88) >= 272)) Err.accountDataTooSmall
@@ -65,7 +104,8 @@ def fill17 (input : Ptr) : SolanaM Unit := withCount 17 input fun d n => fill d 
 open Lean Elab Command in
 run_cmd do
   for (src, name) in [(``lookup8, `lookup8Prog), (``lookup9, `lookup9Prog),
-      (``lookup8Past, `lookup8PastProg), (``fill16, `fill16Prog), (``fill17, `fill17Prog)] do
+      (``lookup8Past, `lookup8PastProg), (``fill16, `fill16Prog), (``fill17, `fill17Prog),
+      (``rows48, `rows48Prog), (``rows40, `rows40Prog), (``rows48Past, `rows48PastProg)] do
     match diagnoseStrict (← getEnv) src {} with
     | .error err => throwError "compiling {src} failed: {repr err}"
     | .ok res =>
@@ -90,6 +130,15 @@ theorem fill16_certified : (certifyReadBounds fill16Prog).isSome = true := by
   decide +kernel
 
 theorem fill17_rejected : certifyReadBounds fill17Prog = none := by
+  decide +kernel
+
+theorem rows48_certified : (certifyReadBounds rows48Prog).isSome = true := by
+  decide +kernel
+
+theorem rows40_rejected : certifyReadBounds rows40Prog = none := by
+  decide +kernel
+
+theorem rows48Past_rejected : certifyReadBounds rows48PastProg = none := by
   decide +kernel
 
 end Examples.RangeReadBounds

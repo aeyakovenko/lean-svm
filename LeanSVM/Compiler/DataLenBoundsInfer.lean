@@ -85,6 +85,17 @@ private def addContract (acc : HelperCerts) (lbl : String) (c : FuncDataLenCert)
     acc.filter (fun p => isFlat p.2) ++ [(lbl, c)] ++ acc.filter (fun p => !isFlat p.2)
   else acc ++ [(lbl, c)]
 
+/-- The facts about loop indices that `env` shows of the arguments, said of the parameters. -/
+private def rangeFacts (env : DataLenEnv) (hf : Func) (args : Array VReg) :
+    List (Nat × WalkFact) :=
+  (List.range args.size).filterMap fun i =>
+    match args[i]?.bind (walkGet env.walk) with
+    | some (.ixFits c k) => some (i, .ixFits c k)
+    | some (.below r) =>
+      ((List.range args.size).find? fun j => args[j]? == some r).bind fun j =>
+        hf.params[j]?.map fun p => (i, .below p)
+    | _ => none
+
 /-- The boundary `env` shows the value of `a` to be at. -/
 private def boundaryOf (env : DataLenEnv) (a : VReg) : Option Nat :=
   match walkGet env.walk a, env.getReg a with
@@ -122,14 +133,17 @@ private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResol
     | some hf =>
       if !funcHasNoCpi hf then acc else
       let resolve := inferCall numSlots helpers depth
+      let ranges := rangeFacts env hf args
       let flat : FuncDataLenCert :=
         { paramKinds := args.map env.getReg
           paramMinLens := env.minLen
           paramPreCpi := env.preCpi
+          paramWalk := ranges
           rank := depth
           blocks := [] }
       let accFlat :=
-        if acc.any (fun p => p.1 == lbl && isFlat p.2 && callAccepts (depth + 1) env hf args p.2)
+        if acc.any (fun p => p.1 == lbl && p.2.retAfter.isNone && p.2.paramWalk == ranges &&
+            callAccepts (depth + 1) env hf args p.2)
         then acc
         else match inferFunc numSlots helpers resolve hf flat acc with
           | some (hc, acc') => addContract acc' lbl hc

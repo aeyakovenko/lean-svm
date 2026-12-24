@@ -282,12 +282,12 @@ private theorem callee_entry_of_contract {cert : DataLenBoundsCert} {layout : Da
         (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
           c.st.rodataBase c.st.rodataBytes) := by
       refine addWalks_sound hc.paramWalk _ hKinds fun p hp r hr => ?_
-      simp only [contractOk, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at hContract
       have hA := List.all_eq_true.mp hWalkOk p hp
       cases ha : args[p.1]? with
       | none => simp [ha] at hA
       | some a =>
         rw [ha] at hA
+        obtain ⟨g, hF, hSat⟩ := (Option.any_eq_true _ _).mp hA
         have hZip : (r, a) ∈ hf.params.toList.zip args.toList :=
           List.mem_of_getElem? (i := p.1) (List.getElem?_zip_eq_some.mpr
             ⟨by rw [Array.getElem?_toList]; exact hr, by rw [Array.getElem?_toList]; exact ha⟩)
@@ -295,7 +295,8 @@ private theorem callee_entry_of_contract {cert : DataLenBoundsCert} {layout : Da
             (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes).vregs r = c.st.vregs a :=
           bindParallelVals_at c.st.vregs hf.params.toList args.toList _ hNoDupP r a hZip
         rw [hVal]
-        exact argSatisfies_sound hEnv (hContract.1 p hp) hA _
+        exact argFact_sound hEnv hF hSat _ fun q hq =>
+          bindParallelVals_at c.st.vregs hf.params.toList args.toList _ hNoDupP q.1 q.2 hq
     have hSpPlus : (c.st.stackPtr + 4096).toNat = c.st.stackPtr.toNat + 4096 := by
       rw [UInt64.toNat_add, show (4096 : UInt64).toNat = 4096 from rfl,
         Nat.mod_eq_of_lt (by omega)]

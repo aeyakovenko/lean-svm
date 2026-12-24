@@ -46,6 +46,13 @@ inductive WalkFact where
   | strideOf (r : VReg)
   /-- The boundary after that account. -/
   | after (r : VReg)
+  -- About a loop index and the instruction data.
+  /-- Less than the value of `r`. -/
+  | below (r : VReg)
+  /-- `c * r + k`, without wrap. -/
+  | times (c k : Nat) (r : VReg)
+  /-- `c` times the value, plus `k`, is at most `ix_len`. -/
+  | ixFits (c k : Nat)
   deriving Repr, DecidableEq, Inhabited
 
 instance : BEq WalkFact := ⟨fun a b => decide (a = b)⟩
@@ -54,9 +61,10 @@ instance : LawfulBEq WalkFact where
   rfl := decide_eq_true rfl
   eq_of_beq h := of_decide_eq_true h
 
-/-- The counter register a fact mentions. -/
+/-- The other register a fact mentions. -/
 def WalkFact.ref : WalkFact → Option VReg
-  | .first _ | .numDec _ | .hdr => none
+  | .first _ | .numDec _ | .hdr | .ixFits _ _ => none
+  | .below r | .times _ _ r => some r
   | .lenOf r | .strideUOf r | .strideOf r | .after r => some r
   | .cur r | .slot r | .len r | .strideU r | .stride r | .next r | .dec r => some r
 
@@ -76,6 +84,9 @@ def WalkFact.withRef (s : VReg) : WalkFact → WalkFact
   | .strideUOf _ => .strideUOf s
   | .strideOf _ => .strideOf s
   | .after _ => .after s
+  | .below _ => .below s
+  | .times c k _ => .times c k s
+  | .ixFits c k => .ixFits c k
 
 /-- First walk fact recorded for `r`. -/
 def walkGet (w : List (VReg × WalkFact)) (r : VReg) : Option WalkFact :=

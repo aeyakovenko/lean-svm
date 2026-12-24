@@ -157,15 +157,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
           simp only [Bool.and_eq_true] at hEdge2 hBlk2
           have hKeep : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).sharpen 2
               CmpOp.ult.invert (some (signExt32 165).toNat) =
-              refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0 := by
-            have h : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).getReg 2 =
-                .slotDataLen 0 := by
-              simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen]
-              split
-              · exact hEnd0Reg2
-              · exact hEnd0Reg2
-            unfold DataLenEnv.sharpen
-            rw [h]
+              refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0 := rfl
           have hLe2 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).le env2 =
               true := by
             simpa [DataLenEnv.bindParams, b2, refineKind, walkRefine, hKeep] using hEdge2.2

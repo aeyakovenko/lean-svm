@@ -140,6 +140,8 @@ def PtrKindHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) 
     -8 ≤ off ∧ off ≤ maxTrackedIxOff ∧ (v.toNat : Int) = (layout.ixBase.toNat : Int) + off
   | .ixLen => v = UInt64.ofNat layout.ixLen
   | .progId => v.toNat = layout.ixBase.toNat + layout.ixLen
+  | .ixRoom n =>
+    layout.ixBase.toNat ≤ v.toNat ∧ v.toNat + n ≤ layout.ixBase.toNat + layout.ixLen
   | .numAccs => v = UInt64.ofNat layout.slots.length
   | .stackPtr =>
     32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ ACC_MEM_LO.toNat
@@ -192,7 +194,7 @@ theorem ptrKindHolds_of_headersAgree {layout : DataLenLayout} {m1 m2 : UInt64 �
     exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _
   | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | atMost _
-  | slotDataTo _ _ | unknown => exact h
+  | slotDataTo _ _ | ixRoom _ | unknown => exact h
 
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where
@@ -231,7 +233,7 @@ theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v 
   have hR : ∀ r, f.ref = some r → (st.setVReg d v).vregs r = st.vregs r := fun r hr =>
     IRState.setVReg_ne st d r v fun he => hf (he ▸ hr)
   cases f
-  case first _ | numDec _ | hdr => exact h
+  case first _ | numDec _ | hdr | ixFits _ _ => exact h
   all_goals simpa only [WalkHolds, hR _ rfl] using h
 
 theorem walk_setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) :
