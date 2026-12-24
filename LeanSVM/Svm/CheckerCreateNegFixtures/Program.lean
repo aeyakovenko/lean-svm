@@ -32,8 +32,8 @@ def newAccount : CreateCall (Fin 4) Unit Unit where
 
 /-- The check is about account 3, so nothing says that account 0 is at its address. -/
 def signsForAnother (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithSigner 4
-    (PdaCheck.gate { tag := 2, seed1 := .account 1, seed2 := .account 1, account := 3 })
-    (fun signer p => newAccount.run signer () 0 () p) input)
+  withPrefixTrailing 4 input Err.invalidAccountData fun p =>
+    runWithSigner (PdaCheck.gate { tag := 2, seed1 := .account 1, seed2 := .account 1, account := 3 })
+      (fun signer p => newAccount.run signer () 0 () p) p
 
 end LeanSVM.Svm.CheckerCreateNegFixtures.Program

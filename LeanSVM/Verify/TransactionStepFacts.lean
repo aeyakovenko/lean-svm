@@ -81,6 +81,12 @@ theorem Saw.signed {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix 
   rw [saw.signer] at h
   exact of_decide_eq_true h
 
+/-- A declared writable account was passed writable. -/
+theorem Saw.passedWritable {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid)
+    {spec : AccountSpec (Fin n)} {i : Fin n} (sat : spec.Sat x i) (writable : spec.writable = true) :
+    metaIsWritable ms (x.key i) = true :=
+  saw.writable i ▸ sat.writable writable
+
 /-- What any spec says about the data `c` holds there, also with `owner := .any`: the least size and the two tags.
     With `.any` nothing is known about the owner, nor that the account exists. -/
 theorem Saw.held {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid) {spec : AccountSpec (Fin n)}

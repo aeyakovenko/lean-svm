@@ -173,7 +173,7 @@ private def entryExtraDecls : Array Name := #[
   ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   -- PDA checks
-  ``entryWithPda, ``runWithPda,
+  ``runWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
   ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,

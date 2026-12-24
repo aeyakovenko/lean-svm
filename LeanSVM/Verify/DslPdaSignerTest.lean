@@ -1,18 +1,14 @@
 import LeanSVM.Verify.DslPdaSigner
-import LeanSVM.Verify.DslCreateRecordCore
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.TxBuilderAuto
 import LeanSVM.Verify.Hygiene
-import LeanSVM.Compiler.CertifyDriver
 
 /-!
 # LeanSVM.Verify.DslPdaSignerTest
 
 The signer that a PDA check gives (`lean-svm#137`):
-1. `createEntry` checks the address, writes the signer group and creates the account with it. It passes the strict
-   certificate gate with 0 heap. Only its compilation is tested here, not what a run does.
-2. A signer cannot be written down, and a program cannot take the one for statements.
-3. `group_signs_authority_only`: on a real transaction the group is valid for the authority account and not for the
+1. A signer cannot be written down, and a program cannot take the one for statements.
+2. `group_signs_authority_only`: on a real transaction the group is valid for the authority account and not for the
    other accounts.
 -/
 set_option autoImplicit false
@@ -24,7 +20,7 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslPdaQuery LeanSVM.Verify.DslPdaExt
 open LeanSVM.Verify.DslGenericEntry
 
-/-! ### 1. The program -/
+/-! ### The check -/
 
 /-- The authority (account 2) of a vault (account 0). -/
 def vaultAuthority : PdaCheck (Fin 4) where
@@ -32,21 +28,7 @@ def vaultAuthority : PdaCheck (Fin 4) where
   seed1   := .account 0
   account := 2
 
-/-- Create the authority account with 64 bytes. Account 1 pays, account 3 is the System program. -/
-def createEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithSigner 4 vaultAuthority (fun signer p => do
-    let group ← signer.write p
-    DslCreateRecord.allocateRentExempt (p.slot 3) (p.slot 1) (p.slot 2) p.pid 64 (by decide) group) input)
-
-#eval show Lean.Elab.Command.CommandElabM Unit from do
-  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``createEntry with
-  | .ok res =>
-    if !res.lowerValid then throwError "lowerValid=false"
-    if res.heapBytes != 0 then throwError "{res.heapBytes}B heap"
-    IO.println s!"[STRICT-CERT OK] createEntry: heap={res.heapBytes}B lowerValid={res.lowerValid}"
-  | .error err => throwError "compileEntrypointCertifiedStrict failed: {err}"
-
-/-! ### 2. No signer without a check -/
+/-! ### 1. No signer without a check -/
 
 /--
 error: Invalid `⟨...⟩` notation: Constructor for `LeanSVM.Verify.DslPdaExt.PdaSigner` is marked as private
@@ -63,7 +45,7 @@ error: failed to compile definition, consider marking it as 'noncomputable' beca
 def signerWithoutCheck (x : Query.Inputs (Fin 4)) (p : Query.Cursor (Fin 4)) : SolanaM Ptr :=
   (vaultAuthority.gate.signer x).write p
 
-/-! ### 3. A real transaction -/
+/-! ### 2. A real transaction -/
 
 private def progId : Pubkey :=
   ⟨0x4142434445464748, 0x5152535455565758, 0x6162636465666768, 0x7172737475767778⟩

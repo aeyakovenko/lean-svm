@@ -1,17 +1,25 @@
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerCreateFixtures.Proofs
 import LeanSVM.Svm.CheckerCreateNegFixtures.Audit
+import LeanSVM.Compiler.CertifyDriver
 
 /-!
 # LeanSVM.Svm.CheckerCreateTest
 
-A program that creates an account with `Handler.createEntry` passes `#audit_check` (`lean-svm#140`). A program that
+A program that creates an account with `Handler.createEntry` passes `#audit_check` and the strict certificate
+gate (`lean-svm#140`). A program that
 calls the parts of a creation itself, without the address check, is refused.
 -/
 
 set_option autoImplicit false
 
 #audit_check LeanSVM.Svm.CheckerCreateFixtures [LeanSVM.Svm.CheckerCreateFixtures.Program]
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv)
+      ``LeanSVM.Svm.CheckerCreateFixtures.Program.entry with
+  | .ok res => unless res.lowerValid && res.heapBytes == 0 do throwError "valid={res.lowerValid} heap={res.heapBytes}"
+  | .error err => throwError "compileEntrypointCertifiedStrict failed: {err}"
 
 -- The definition under the step has a private name, so a program cannot go around the refusals below.
 /-- error: Unknown constant `LeanSVM.Verify.CreateCall.allocate` -/

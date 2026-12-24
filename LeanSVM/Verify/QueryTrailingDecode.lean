@@ -297,12 +297,6 @@ theorem readsAs_trailing (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms
     exact not_dirtyData_of_clean_slot (b := firsts b) within full clean
       (show inSpan x 1 x from ⟨Nat.le_refl _, by change x.toNat < x.toNat + 1; omega⟩) also
 
-/-- The serialized input stays valid at every stack pointer. -/
-theorem _root_.LeanSVM.Verify.ValidSerializedInput.atStack {s : SvmState} {input : Ptr}
-    {accs : List SerializedAccSpec} {ixLen : UInt64} (v : ValidSerializedInput s input accs ixLen) (sp : UInt64) :
-    ValidSerializedInput { s with stackSp := sp } input accs ixLen :=
-  ⟨v.aboveAccLo, v.noWrap, v.lenLt64, v.numAccsEq, v.slotsValid, v.ixLenEq⟩
-
 /-- The entry parser hands its continuation `trailingCursor`. -/
 theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : Cursor (Fin n) → SolanaM β)
     (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}

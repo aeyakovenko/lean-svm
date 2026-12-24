@@ -42,12 +42,6 @@ def prefixIndex {ms : List TxAccMeta} (n : Nat) (hLen : n ≤ ms.length) : Fin n
   let ixPtr := after + 8
   return Query.Cursor.fixed slots { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
 
-theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} {k : Nat}
-    (b : TxSlotBundle c ms sg ix pid k) (hCpi : VerifyCpiHandler) (sp : UInt64) :
-    MemStackOr b.sPre { b.sPreCpi hCpi with stackSp := sp } (fun _ => False) :=
-  MemStackOr.of_mem_eq rfl
-
 /-- The first steps of an entry that parses `n` accounts, on a valid serialized input. -/
 theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (n : Nat) (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) (hN : n ≤ accs.length) :
@@ -106,58 +100,6 @@ theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
       · intro j'
         simp [Nat.add_assoc, Nat.add_comm 1 j'.val]
     · rw [Nat.add_assoc, Nat.add_comm 1 k]
-
-/-- Under any `ValidSerializedInput s ACC_MEM_LO specs ixLen` (including marshaled CPI callee states),
-    `parsePrefixStrict n` succeeds with the exact positional `Query.Cursor (Fin n)` and preserves `s`. -/
-theorem parsePrefixStrict_valid_specs {s : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
-    (n : Nat) (dupErr : UInt64) (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
-    (hLen : n ≤ specs.length) (hNd : ∀ j : Fin n, (specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s =
-      .ok (Query.Cursor.fixed (fun j : Fin n => accPtr ACC_MEM_LO specs j.val)
-        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen }
-        (afterAccsPtr ACC_MEM_LO specs + 8 + ixLen)) s := by
-  have hLt64 : specs.length < 2 ^ 64 := hv.lenLt64
-  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hLen
-  have hSub : UInt64.ofNat specs.length - UInt64.ofNat n = UInt64.ofNat (specs.length - n) := by
-    apply UInt64.toNat_inj.mp
-    rw [u64_sub_toNat_noWrap, UInt64.toNat_ofNat', UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-      Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega)]
-    exact hLen
-  have hSlots : parseSlotsStrict n (accPtr ACC_MEM_LO specs 0) dupErr s =
-      .ok (fun j : Fin n => accPtr ACC_MEM_LO specs j.val, accPtr ACC_MEM_LO specs n) s := by
-    simpa [Nat.zero_add] using parseSlotsStrict_valid dupErr hv n 0 (by omega)
-      (fun j => by simpa [Nat.zero_add] using hNd j)
-  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO specs) s = .ok ixLen s := by
-    change SvmStep.ok (s.readU64 (afterAccsPtr ACC_MEM_LO specs)) s = .ok ixLen s
-    rw [hv.ixLenEq]
-  unfold parsePrefixStrict
-  rw [bind_ok hNum, hReq, pure_bind, hFirst, bind_ok hSlots]
-  dsimp only
-  rw [hSub, bind_ok (hv.skipAccounts_valid n hLen), bind_ok hIxLen]
-  rfl
-
-/-- Under `ValidSerializedInput` and non-duplicate prefix slots, `parsePrefixStrict n` succeeds
-    with the exact `Query.slotCursor` and preserves `s` completely (for ANY `cpiHandler` and `stackSp`). -/
-theorem parsePrefixStrict_valid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} {s : SvmState} (n : Nat) (dupErr : UInt64)
-    (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hv : ValidSerializedInput s ACC_MEM_LO b.specs (UInt64.ofNat ix.size))
-    (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s = .ok (Query.slotCursor b (prefixIndex n hLen)) s := by
-  have hNLe : n ≤ b.specs.length := by
-    rw [TxSlotBundle.specs, txAccSpecs_length]
-    exact hLen
-  exact parsePrefixStrict_valid_specs n dupErr hv hNLe
-    (fun j => by simpa [TxSlotBundle.specs, prefixIndex] using b.hNonDup (prefixIndex n hLen j) (hNd j))
-
-theorem parsePrefixStrict_valid_mem {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} {s : SvmState} (n : Nat) (dupErr : UInt64)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) (hMem : s.mem = b.sPre.mem) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s = .ok (Query.slotCursor b (prefixIndex n hLen)) s :=
-  parsePrefixStrict_valid n dupErr b (validSerializedInput_of_mem_eq hMem b.validInput) hLen hNd
 
 private theorem parseSlotsStrict_fail {s : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64} (dupErr : UInt64)
@@ -579,19 +521,5 @@ theorem wordStores_ok_tail {p : Ptr} {fs : Contract.Words} {tail : SolanaM Unit}
   | cons f rest ih =>
     simp only [wordStores, storeU64, rawStoreU64, Bind.bind, SolanaM.bind] at hRun
     exact ih hRun
-
-theorem outcome_unchanged_of_apply_eq {c : Chain} {s : Scope} {a : Contract} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey}
-    (step : a.Outcome pda s c ok result) (hApp : a.apply c.acctOrEmpty k = c.acctOrEmpty k)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) :
-    result k = c.accts k := by
-  rcases step.lookup k with keep | ⟨_, _, write⟩
-  · exact keep
-  · rw [write, hApp]
-    cases hc : c.accts k with
-    | none => simp [Chain.acctOrEmpty, hc]
-    | some r =>
-      have hNz := live r hc
-      simp [Chain.acctOrEmpty, hc, hNz]
 
 end LeanSVM.Verify.VerifiedHandler

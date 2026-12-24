@@ -8,8 +8,8 @@ import LeanSVM.Verify.Hygiene
 A PDA check in front of any `SolanaM` handler (`aeyakovenko/lean-svm#137`). It takes a `PdaGate`, so it accepts
 every kind of check: use `PdaCheck`, the one canonical address of the seeds. The handler is a function of the checked
 bump, for signing or storing.
-`runWithPda` is the check and then the handler, `entryWithPda` also parses the accounts. An author declares
-`Handler.entryPda` (`SignedHandlerForm`), which is made of these.
+`runWithPda` is the check and then the handler. An author declares `Handler.entryPda` (`SignedHandlerForm`), which is
+made of it.
 -/
 set_option autoImplicit false
 
@@ -67,27 +67,10 @@ theorem runWithPda_oob_rejects {ι α : Type} {l : Nat} (chk : PdaGate ι)
   unfold runWithPda
   simp only [Bind.bind, SolanaM.bind, chk.oob_rejects hDec hOob]
 
-/-- Parse the first `n` accounts, run the check, then the handler with the bump of the checked address. -/
-@[inline] def entryWithPda (n : Nat) (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit)
-    (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit := do
-  let cur ← parsePrefixStrict n input dupErr
-  runWithPda chk body cur
-
 /-- The first `n` accounts are different slots of the transaction. -/
 theorem prefixIndex_injective {ms : List TxAccMeta} {n : Nat} {hLen : n ≤ ms.length} {i j : Fin n}
     (h : prefixIndex n hLen i = prefixIndex n hLen j) : i = j :=
   Fin.ext (congrArg (fun k : Fin ms.length => k.val) h)
-
-/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. `s` may have any
-    CPI handler and any stack pointer. -/
-theorem entryWithPda_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr : UInt64)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
-    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {s : SvmState} (hMem : s.mem = b.sPre.mem) :
-    entryWithPda n chk body ACC_MEM_LO dupErr s =
-      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) s := by
-  unfold entryWithPda
-  rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)]
 
 end LeanSVM.Verify.DslPdaExt
 

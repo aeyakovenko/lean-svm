@@ -6,8 +6,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaSigner
 
-Sign a CPI with the seeds of a PDA check (`lean-svm#137`). `runWithSigner chk body` and `entryWithSigner n chk body`
-check `chk` and then give `body` the signer: the seeds of the check and the bump that it found. There is no other way
+Sign a CPI with the seeds of a PDA check (`lean-svm#137`). `runWithSigner chk body` checks
+`chk` and then gives `body` the signer: the seeds of the check and the bump that it found. There is no other way
 to write a `PdaSigner`, its constructor is private. So a handler does not choose seeds, bump or program id.
 
 Privacy is a rule for authors, not a fact of the logic: a tactic such as `constructor` can still build a signer. A
@@ -32,7 +32,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.TxForward
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.DslPdaQuery TxCommitFrame
 
-/-- The signer of a CPI: the seeds of a check and the bump that it found. Get it from `entryWithSigner`. -/
+/-- The signer of a CPI: the seeds of a check and the bump that it found. Get it from `Handler.entryPda`. -/
 structure PdaSigner (ι : Type) extends PdaSeeds ι where
   private mk ::
   bump : UInt8
@@ -48,12 +48,6 @@ noncomputable def PdaGate.signer {ι : Type} (chk : PdaGate ι) (x : Query.Input
     (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (p : Query.Cursor ι)
     (_owned : chk.seeds.prog = .program := by rfl) : SolanaM α :=
   runWithPda chk (fun bump => body ⟨chk.seeds, bump⟩) p
-
-/-- The entry point: parse `n` accounts, check `chk`, run `body` with the signer for the checked account. -/
-@[inline, dsl_unroll] def entryWithSigner (n : Nat) (chk : PdaGate (Fin n))
-    (body : PdaSigner (Fin n) → Query.Cursor (Fin n) → SolanaM Unit) (input : Ptr)
-    (dupErr : UInt64 := Err.invalidAccountData) (_owned : chk.seeds.prog = .program := by rfl) : SolanaM Unit :=
-  entryWithPda n chk (fun bump => body ⟨chk.seeds, bump⟩) input dupErr
 
 /-- A successful run passed the check, and ran `body` with the signer of the check, from the state `s1` after the check.
     Only stack memory below the old stack pointer changed until then. -/
@@ -74,17 +68,6 @@ theorem runWithSigner_oob_rejects {ι α : Type} {l : Nat} (chk : PdaGate ι)
     {p : Query.Cursor ι} {s : SvmState} (hDec : Query.Decodes l x p s) (hOob : ¬ chk.bounded x) :
     runWithSigner chk body p owned s = .err chk.err s :=
   runWithPda_oob_rejects chk _ hDec hOob
-
-/-- On a serialized transaction, `entryWithSigner` is `runWithSigner` on the account slots. `s` may have any CPI
-    handler and any stack pointer. -/
-theorem entryWithSigner_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : PdaSigner (Fin n) → Query.Cursor (Fin n) → SolanaM Unit)
-    (dupErr : UInt64) (owned : chk.seeds.prog = .program) (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {s : SvmState}
-    (hMem : s.mem = b.sPre.mem) :
-    entryWithSigner n chk body ACC_MEM_LO dupErr owned s =
-      runWithSigner chk body (Query.slotCursor b (prefixIndex n hLen)) owned s :=
-  entryWithPda_route_mem chk _ dupErr b hLen hNd hMem
 
 namespace PdaSigner
 variable {ι : Type}

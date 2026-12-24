@@ -9,7 +9,7 @@ import LeanSVM.Verify.Hygiene
 from an account of the program:
 
 ```
-entryWithPda 3 (voteRecord.storedBump (holder := .voteRecord) (off := 8)) handler input
+Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote) (input := input)
 ```
 
 **It proves less than `PdaCheck`.** The account is at a VALID address of the seeds, not at the one address: the same
