@@ -12,6 +12,9 @@ authority.
 - `accepts_of_ready`: with the CPI policy and `BurnReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `burned`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Burned`.
 
+The token program ignores bytes after the amount. The `_trailing` forms take the data with any such bytes `rest`, for
+a program that sends one call site with different instructions of one length.
+
 `Examples/BurnTally.lean` shows it end to end.
 -/
 set_option autoImplicit false
@@ -51,7 +54,7 @@ structure Shown (mem : UInt64 → UInt8) (inv : CpiInvocation) (c : Chain) (src 
   mintAt : Of mem m c mint
   authAt : Of mem a c auth
   token : isSplTokenV1Inv mem inv
-  length : inv.dataLen.toNat = 9
+  length : 9 ≤ inv.dataLen.toNat
   op : mem inv.dataPtr = 8
   amount : memReadU64 mem (inv.dataPtr + 1) = amount
   metas : ∃ m₀ m₁ m₂, decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat = [m₀, m₁, m₂] ∧
@@ -59,8 +62,9 @@ structure Shown (mem : UInt64 → UInt8) (inv : CpiInvocation) (c : Chain) (src 
     memReadPubkey mem m₂.pubkeyPtr = auth
   count : inv.metasLen = 3
 
-theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
-    (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c) :
+theorem shown_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} {rest : List UInt8}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c) :
     ∃ s m a, Shown mem inv c src mint auth amount s m a := by
   have infos := at_.infos
   unfold accounts at infos
@@ -71,19 +75,28 @@ theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mi
     ⟨_, _, _, List.eq_getElem_of_length_eq_three _ three_⟩
   · rw [h] at infos
     simp only [List.map_cons, List.map_nil, List.cons.injEq, and_true] at infos
-    have length : inv.dataLen.toNat = 9 := by
+    have length : inv.dataLen.toNat = 9 + rest.length := by
       have := congrArg List.length at_.data
-      rwa [bytes_length] at this
-    have bytes := at_.data
-    rw [length] at bytes
+      rw [bytes_length, List.length_append] at this
+      exact this
+    have first : ∀ (n k : Nat) (p : UInt64), (memReadBytes mem p (n + k)).take n = memReadBytes mem p n := by
+      intro n k
+      induction n with
+      | zero => exact fun _ => rfl
+      | succ n ih =>
+        intro p
+        rw [Nat.add_right_comm]
+        exact congrArg (mem p :: ·) (ih (p + 1))
+    have bytes := congrArg (List.take 9) at_.data
+    rw [length, first] at bytes
     change mem inv.dataPtr :: memReadBytes mem (inv.dataPtr + 1) 8 = 8 :: u64ToLeBytes amount at bytes
-    injection bytes with op rest
+    injection bytes with op tail
     have value : memReadU64 mem (inv.dataPtr + 1) = amount := by
-      rw [memReadBytes_8_eq_u64ToLeBytes] at rest
+      rw [memReadBytes_8_eq_u64ToLeBytes] at tail
       have both : pubkeyToBytes ⟨memReadU64 mem (inv.dataPtr + 1), 0, 0, 0⟩ = pubkeyToBytes ⟨amount, 0, 0, 0⟩ := by
         unfold pubkeyToBytes
         dsimp only
-        rw [rest]
+        rw [tail]
       exact congrArg Pubkey.w0 (pubkeyToBytes_injective both)
     have program : memReadPubkey mem inv.progKeyPtr = splTokenProgId := pubkey_of_bytes at_.program
     have token : isSplTokenV1Inv mem inv :=
@@ -106,7 +119,7 @@ theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mi
         have := size inv.metasLen.toNat inv.metasPtr
         rw [e] at this
         exact UInt64.toNat_inj.mp this.symm
-      exact ⟨s, m, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length, op, value,
+      exact ⟨s, m, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length ▸ Nat.le_add_right _ _, op, value,
         ⟨m₀, m₁, m₂, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1⟩, three⟩
 
 /-- Each account of the instruction is found by its key. The source may be its own authority: the third one found is
@@ -167,8 +180,8 @@ private theorem offset (p : UInt64) (k : Nat) (fits : p.toNat + k < 2 ^ 64) :
   rw [u64_add_toNat_noWrap (by omega), this]
 
 private theorem geometry {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} {s m a : CpiAccountInfo}
-    (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+    {amount : UInt64} {rest : List UInt8} {s m a : CpiAccountInfo}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (h : Shown mem inv c src mint auth amount s m a) (differ : src ≠ mint)
     (srcLen : s.dataLen.toNat = 165) (mintLen : m.dataLen.toNat = 82) : Apart s m := by
   have srcMember : s ∈ inv.infos := h.infos ▸ List.mem_cons_self
@@ -199,14 +212,11 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
     BurnReady c src mint auth amount ∧
       mem' = memWriteU64 (memWriteU64 (splDelegateMem mem s a amount) (s.dataPtr + 64)
         (memReadU64 mem (s.dataPtr + 64) - amount)) (m.dataPtr + 36) (memReadU64 mem (m.dataPtr + 36) - amount) := by
-  have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr (by
-    rw [h.length]
-    decide)
+  have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr h.length
   obtain ⟨notSystem, isToken⟩ := isSplTokenV1Inv_flags h.token
   have one : ¬ inv.dataLen < 1 := fun less => by
     have := UInt64.lt_iff_toNat_lt.mp less
-    rw [h.length] at this
-    exact absurd this (by decide)
+    exact absurd (Nat.lt_of_le_of_lt h.length this) (by decide)
   have nine : ¬ inv.dataLen < 9 := UInt64.not_lt.mpr long
   have pointer : inv.metasPtr ≠ 0 := fun zero => by
     have none_ : resolveDefaultCpiInfos mem inv = none := by
@@ -289,16 +299,18 @@ theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
   exact srcWords.mint.symm.trans (((memEq32_iff_memReadPubkey ..).mp sameMint).trans h.mintAt.key)
 
 /-- If the token program accepts, the accounts were as it asks. -/
-theorem ready_of_accepted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+theorem ready_of_accepted_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain}
+    {src mint auth : Pubkey} {amount : UInt64} {rest : List UInt8}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
     BurnReady c src mint auth amount := by
-  obtain ⟨s, m, a, h⟩ := shown at_
+  obtain ⟨s, m, a, h⟩ := shown_trailing at_
   exact (inverted h differ other accepted).1
 
 /-- With the accounts ready and the privileges of the instruction, the token program accepts. -/
-theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+theorem accepted_of_ready_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} {rest : List UInt8}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount)
     (privileges : ∀ s m a, inv.infos = [s, m, a] → cpiCalleeIsWritable mem inv 0 s = true ∧
       cpiCalleeIsWritable mem inv 1 m = true ∧ cpiCalleeIsSigner mem inv 2 a = true) :
@@ -306,7 +318,7 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
   obtain ⟨differ, other, own⟩ : src ≠ mint ∧ mint ≠ auth ∧ src ≠ auth := by
     simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at apart
     exact ⟨apart.1.1, apart.2.1, apart.1.2⟩
-  obtain ⟨s, m, a, h⟩ := shown at_
+  obtain ⟨s, m, a, h⟩ := shown_trailing at_
   obtain ⟨writeSrc, writeMint, signs⟩ := privileges s m a h.infos
   have pointer : inv.metasPtr ≠ 0 := fun zero => by
     unfold cpiCalleeIsWritable at writeSrc
@@ -319,14 +331,11 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
   have mintLen : m.dataLen = 82 := UInt64.toNat_inj.mp (h.mintAt.size.trans mintSize)
   have srcWords := words h.srcAt srcSize
   obtain ⟨w45, w36⟩ := mint_words h.mintAt mintSize
-  have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr (by
-    rw [h.length]
-    decide)
+  have long : inv.dataLen ≥ 9 := UInt64.le_iff_toNat_le.mpr h.length
   obtain ⟨notSystem, isToken⟩ := isSplTokenV1Inv_flags h.token
   have one : ¬ inv.dataLen < 1 := fun less => by
     have := UInt64.lt_iff_toNat_lt.mp less
-    rw [h.length] at this
-    exact absurd this (by decide)
+    exact absurd (Nat.lt_of_le_of_lt h.length this) (by decide)
   have nine : ¬ inv.dataLen < 9 := UInt64.not_lt.mpr long
   obtain ⟨r, found, -, same⟩ := resolved h differ other pointer
   rw [same own] at found
@@ -363,8 +372,8 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
 
 /-- Only the source and the mint can be written: the authority is passed read-only. -/
 private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} {s m a info : CpiAccountInfo}
-    (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+    {amount : UInt64} {rest : List UInt8} {s m a info : CpiAccountInfo}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (h : Shown mem inv c src mint auth amount s m a) (apart : [src, mint, auth].Nodup) (listed : info ∈ inv.infos)
     (allows : cpiMetaAllowsWrite mem inv info = true) : info = s ∨ info = m := by
   rw [h.infos] at listed
@@ -389,15 +398,16 @@ private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chai
 
 /-- Where the program answers as Solana's token program does, a `Burn` from accounts that are ready is accepted, with
 the limits that `Accepts` asks for: the called program changes only bytes of the two accounts' data. -/
-theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
-    (policy : CpiPolicyNested pid cpi) (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount) :
-    Accepts cpi splTokenProgId (data amount) (accounts src mint auth) c := by
+theorem accepts_of_ready_trailing {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} (rest : List UInt8) (policy : CpiPolicyNested pid cpi) (apart : [src, mint, auth].Nodup)
+    (ready : BurnReady c src mint auth amount) :
+    Accepts cpi splTokenProgId (data amount ++ rest) (accounts src mint auth) c := by
   intro mem inv shown_
   obtain ⟨differ, other, own⟩ : src ≠ mint ∧ mint ≠ auth ∧ src ≠ auth := by
     simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at apart
     exact ⟨apart.1.1, apart.2.1, apart.1.2⟩
-  obtain ⟨s, m, a, h⟩ := shown shown_
-  obtain ⟨mem', accepted⟩ := accepted_of_ready shown_ apart ready fun s' m' a' infos => by
+  obtain ⟨s, m, a, h⟩ := shown_trailing shown_
+  obtain ⟨mem', accepted⟩ := accepted_of_ready_trailing shown_ apart ready fun s' m' a' infos => by
     have declared := shown_.privileges
     refine ⟨?_, ?_, ?_⟩
     · refine (declared 0 _ s' rfl ?_).1 rfl
@@ -466,12 +476,13 @@ theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {sr
 
 /-- If the token program accepts a `Burn` and `c'` holds what it left in the accounts it owns, then the tokens are
 gone from `c` to `c'`. `answered` is what `Handler.accepted_call` and `Handler.accepted_signed` give. -/
-theorem burned {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Chain} {src mint auth : Pubkey}
-    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+theorem burned_trailing {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} {rest : List UInt8}
+    (at_ : Presents mem inv splTokenProgId (data amount ++ rest) (accounts src mint auth) c)
     (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem'))
     (answered : Answered mem' inv splTokenProgId (accounts src mint auth) c c') :
     Burned c c' mint src auth amount := by
-  obtain ⟨s, m, a, h⟩ := shown at_
+  obtain ⟨s, m, a, h⟩ := shown_trailing at_
   obtain ⟨ready, writes⟩ := inverted h differ other accepted
   have srcSize : (c.acctOrEmpty src).data.size = 165 := ready.source.2.1
   have mintSize : (c.acctOrEmpty mint).data.size = 82 := ready.mintAccount.2
@@ -672,6 +683,39 @@ theorem burned {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Chain
       same s src 165 h.srcAt srcSize srcSizeNow srcShows.2 j fun lt => srcPlain none j lt out⟩
   · exact ⟨mintOwnerKept, mintSizeNow.trans mintSize.symm, fun _ => mintLam, fun j out =>
       same m mint 82 h.mintAt mintSize mintSizeNow mintShows.2 j fun lt => mintByte j lt out⟩
+
+/-! ### Without trailing bytes -/
+
+theorem shown {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
+    (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c) :
+    ∃ s m a, Shown mem inv c src mint auth amount s m a :=
+  shown_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_)
+
+theorem ready_of_accepted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+    (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem')) :
+    BurnReady c src mint auth amount :=
+  ready_of_accepted_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_) differ other accepted
+
+theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+    (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount)
+    (privileges : ∀ s m a, inv.infos = [s, m, a] → cpiCalleeIsWritable mem inv 0 s = true ∧
+      cpiCalleeIsWritable mem inv 1 m = true ∧ cpiCalleeIsSigner mem inv 2 a = true) :
+    ∃ mem', defaultCpiHandler mem inv = (0, mem') :=
+  accepted_of_ready_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_) apart ready privileges
+
+theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
+    (policy : CpiPolicyNested pid cpi) (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount) :
+    Accepts cpi splTokenProgId (data amount) (accounts src mint auth) c :=
+  List.append_nil (data amount) ▸ accepts_of_ready_trailing [] policy apart ready
+
+theorem burned {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Chain} {src mint auth : Pubkey}
+    {amount : UInt64} (at_ : Presents mem inv splTokenProgId (data amount) (accounts src mint auth) c)
+    (differ : src ≠ mint) (other : mint ≠ auth) (accepted : defaultCpiHandler mem inv = (0, mem'))
+    (answered : Answered mem' inv splTokenProgId (accounts src mint auth) c c') :
+    Burned c c' mint src auth amount :=
+  burned_trailing (rest := []) ((List.append_nil (data amount)).symm ▸ at_) differ other accepted answered
 
 /-- A call of a handler that burned tokens: what `Handler.accepted_call` and `Handler.accepted_signed` give, for a
 `Burn`. `c₁` is the chain at the time of the call, after the handler's writes. -/
