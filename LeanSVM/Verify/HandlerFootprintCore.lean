@@ -24,9 +24,6 @@
        `commitTx_slot_unchanged_readU8/U16/U32/U64/I64/Pubkey_of_writesWithin`,
        `commitTx_slot_unchanged_field_of_writesWithin`,
        `commitTx_frozenSpans_preserved`, `commitTx_frozenSpans_preserved_of_writesWithin`).
-    6. Combined SPL Transfer + State-Slots Frame (`commitTx_splTransfer_and_stateSlot_frame`,
-       `commitTx_tokenTransferChecked_and_stateSlots_frame`,
-       `commitTx_tokenTransferCheckedSigned_and_stateSlots_frame`).
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
   ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.

@@ -326,15 +326,6 @@ theorem execute_words_at (sp : UInt64) {m : SolanaM Unit} {Q : SvmState → Prop
   obtain ⟨u, t, cert, view, _, pre, writes⟩ := run
   exact ⟨u, t, cert, view, encode_words slots fits pre cert.mem writes⟩
 
-/-- The canonical serializer starts at the top of the stack. -/
-theorem execute_words {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
-    (slots : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
-    (run : TxExecution (dirtyData b [i]) m b.sPre fun _ t => Q t ∧
-      ∃ w, MemStackOr b.sPre w (fun _ => False) ∧ t.mem = (writeWords (b.dataPtr i) w fields).mem) :
-    TxExecution (dirtyData b [i]) m b.sPre fun _ t =>
-      Q t ∧ Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t :=
-  execute_words_at STACK_MEM_HI slots fits run
-
 end Contract
 end LeanSVM.Verify.HandlerContract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract."

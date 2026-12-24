@@ -10,7 +10,7 @@ Realistic 8-leg portfolio test suite for `LeanSVM.Verify.DslLoop`:
 2. Market-key lookup & first-free-slot allocation search (`findSlot`, `findSlotOrFail`) with
    hit, miss, and full-table witnesses.
 3. Active-leg count & total-margin accumulation (`foldSlots`) ignoring inactive slots.
-4. Single-leg alloc/free writes (`writeSlot`, `writeSlotBytes`) with `fits` + `slot_frame` + header
+4. Single-leg alloc/free writes (`writeSlot`, `writeSlotBytes`) with `fits` + header
    preservation theorems and concrete `Contract.writeWords` execution witnesses.
 5. Conditional per-leg settle (`mapSlotsWhen`) with `fits`, header framing, and inactive-slot
    preservation theorems and concrete execution witness.

@@ -93,27 +93,5 @@ theorem CheckedResult.agrees {sz hex} {art : CheckedArtifact sz hex} {x : Input}
   have eq := Bool.eq_iff_iff.mpr (actual.1.trans model.1.symm)
   exact ⟨eq, actual.2.trans (by rw [eq, ← model.2])⟩
 
-/-- The enabled functional step determines the exact database written by the machine.
-    This statement requires runtime evidence for the input, but no handler success,
-    post-state, account bounds on output or separate handler-to-dispatch routing proof. -/
-theorem Validates.checked_cursor {sz hex} (art : CheckedArtifact sz hex)
-    {prog : Ptr → SolanaM Unit} {lowerPriv : Input → Ptr → Prop} {x : Input}
-    {sp : UInt64} {cpi : VerifyCpiHandler} (ptr : x.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art prog lowerPriv x
-      (serializeTxWithCpiSp c s.metas s.signers ix s.program cpi sp))
-    (stack : StackSpAccAgreement prog ACC_MEM_LO (serializeTxWithCpi c s.metas s.signers ix s.program cpi)
-      (serializeTxWithCpiSp c s.metas s.signers ix s.program cpi sp))
-    (bounds : AgaveTxBounds c s.metas s.signers ix)
-    (valid : a.Validates pda s c (prog ACC_MEM_LO (serializeTxWithCpi c s.metas s.signers ix s.program cpi)))
-    (enabled : a.Enabled pda s c.acctOrEmpty) :
-    ∃ load z, CheckedElfExec art x load z ∧
-      (commitTx c s.metas s.signers (machineSvmState z)).accts = a.commit s c := by
-  obtain ⟨t, run, bytes⟩ := valid.success enabled
-  obtain ⟨load, z, elf, len, digest, binding, halts, rc, result, safe, det⟩ :=
-    lift_chain_txn_canon_cursor_to_checked_elf art ptr obs run stack (commit_bounds bounds bytes)
-  refine ⟨load, z, ⟨elf, len, digest, binding, halts, rc, safe, det⟩, ?_⟩
-  rw [result]
-  simpa only [executeChainTxnWithCpi, run] using commit_eq bytes
-
 end LeanSVM.Verify.HandlerContract.Contract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract.Contract."

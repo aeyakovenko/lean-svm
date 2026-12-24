@@ -97,9 +97,6 @@ theorem total_eq_local_add_outside (fp : List κ) (db : κ → α) :
   unfold total localSum outsideSum
   rw [← hBool]
   exact sumKeys_partition L.contrib (fun k => decide (k ∈ fp)) L.keys db
-theorem outside_footprint_eq {fp : List κ} {db db' : κ → α}
-    (hFrame : ∀ k, k ∉ fp → db' k = db k) {k : κ} (hk : k ∉ fp) :
-    L.contrib k (db' k) = L.contrib k (db k) := by rw [hFrame k hk]
 theorem outsideSum_eq_of_frame {fp : List κ} {db db' : κ → α}
     (hFrame : ∀ k ∈ L.keys, k ∉ fp → L.contrib k (db' k) = L.contrib k (db k)) :
     L.outsideSum fp db' = L.outsideSum fp db :=
@@ -118,10 +115,6 @@ theorem solvency_step_of_local_delta {fp : List κ} {db db' : κ → α} {B B' :
     (hDelta : L.localSum fp db' + B ≤ L.localSum fp db + B') : L.total db' ≤ B' := by
   have h := L.total_add_local_eq hFrame
   omega
-theorem delta_preserves_le {fp : List κ} {db db' : κ → α}
-    (hFrame : ∀ k ∈ L.keys, k ∉ fp → L.contrib k (db' k) = L.contrib k (db k))
-    (hLocal : L.localSum fp db' ≤ L.localSum fp db) : L.total db' ≤ L.total db :=
-  L.solvency_step_of_local_delta hFrame (Nat.le_refl _) (Nat.add_le_add_right hLocal _)
 theorem localSum_singleton (k : κ) (db : κ → α) : L.localSum [k] db = L.singleContrib k db :=
   sumKeys_filter_singleton L.contrib L.nodup k db
 theorem localSum_pair {k₁ k₂ : κ} (hNe : k₁ ≠ k₂) (db : κ → α) :
@@ -153,22 +146,6 @@ theorem applyE_outside_footprint (ix : LeanSVM.Svm.Ix) (db0 : LeanSVM.Svm.Db)
     | put i _ _ _ | lam i _ =>
       simp only [LeanSVM.Svm.ap1]
       exact LeanSVM.Svm.upd_ne db (ix.key i) k _ hOut.1
-theorem svmHandler_preserves_solvency_of_local_vc (L : SvmLedgerSpec)
-    (backing : LeanSVM.Svm.Db → Nat) (Wd : LeanSVM.Svm.World) (h : LeanSVM.Svm.H)
-    (hNoCpi : h.cpi = none) {ix : LeanSVM.Svm.Ix} {db post : LeanSVM.Svm.Db}
-    (hRun : LeanSVM.Svm.run Wd h ix db = .ok post) (hSolv : L.Solvent backing db)
-    (hDelta : (∀ ce ∈ h.checks, LeanSVM.Svm.evalC ix db ce.1 = true) →
-      L.localSum (effsFootprint ix h.effs) post + backing db ≤
-        L.localSum (effsFootprint ix h.effs) db + backing post) : L.Solvent backing post := by
-  unfold LeanSVM.Svm.run at hRun
-  cases hFail : LeanSVM.Svm.firstFail ix db h.checks with
-  | some _ => exact False.elim (by simp [hFail] at hRun)
-  | none =>
-    rw [hFail, hNoCpi] at hRun
-    cases hRun
-    exact L.solvency_step_of_local_delta (fp := effsFootprint ix h.effs)
-      (fun k _ hOut => by rw [applyE_outside_footprint ix db h.effs db hOut])
-      hSolv (hDelta ((LeanSVM.Svm.firstFail_none_iff ix db h.checks).mp hFail))
 /-! ### 4. Multi-Op Trace & `Reach` / `ChainTrace` Lifting (`MultiOpLedger`) -/
 namespace MultiOpLedger
 def SvmContribProtected (pid : LeanSVM.Svm.Key) (L : SvmLedgerSpec) : Prop :=

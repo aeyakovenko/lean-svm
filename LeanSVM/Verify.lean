@@ -30,7 +30,6 @@ import LeanSVM.Verify.SharePool
 import LeanSVM.Verify.SplTokenSpecs
 import LeanSVM.Verify.ChainLiveness
 import LeanSVM.Verify.HandlerFootprintCore
-import LeanSVM.Verify.HandlerFootprint
 import LeanSVM.Verify.ProgramTrace
 import LeanSVM.Verify.CalleeLinkResolve
 import LeanSVM.Verify.CalleeLink

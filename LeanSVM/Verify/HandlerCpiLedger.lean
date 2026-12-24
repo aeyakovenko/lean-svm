@@ -57,24 +57,6 @@ theorem SplNativeSafe.store_nonNative_disjoint {k : Pubkey} {off : Nat} {bytes :
       kept 111 (by omega) (by omega), kept 112 (by omega) (by omega)]
   exact ⟨post.1, by simpa [patch_size] using post.2.1, flag ▸ post.2.2⟩
 
-theorem SplNativeSafe.transfer_nonNative {src dst : Pubkey} {amount : UInt64}
-    (nonNat : ¬ NativeAccount (db src)) (noWrap : (db dst).lamports.toNat + amount.toNat < 2 ^ 64) :
-    SplNativeSafe (.transfer src dst amount) s db := by
-  refine .excess fun x hx => ?_
-  by_cases hs : x = src
-  · subst hs
-    simp only [apply, ↓reduceIte] at hx
-    exact False.elim (nonNat hx)
-  · by_cases hd : x = dst
-    · subst hd
-      simp only [apply, hs, ↓reduceIte] at hx ⊢
-      refine ⟨hx, ?_⟩
-      change (db x).splAmount.toNat + (db x).lamports.toNat ≤
-        (db x).splAmount.toNat + ((db x).lamports + amount).toNat
-      rw [u64_add_toNat_noWrap noWrap]
-      omega
-    · simp only [apply, hs, hd, ↓reduceIte] at hx ⊢
-      exact ⟨hx, Nat.le_refl _⟩
 theorem SplNativeSafe.excess_of_enabled (safe : a.SplNativeSafe s db) (enabled : a.Enabled pda s db)
     (k : Pubkey) (native : NativeAccount (a.apply db k)) :
     NativeAccount (db k) ∧
@@ -128,12 +110,5 @@ theorem Outcome.ledger_of_splSafe (run : a.Outcome pda s c ok next.accts)
 theorem Outcome.protects_tree {owner : Pubkey} (run : a.Outcome pda s c ok next.accts)
     (other : a.Foreign owner s.program) (initial : LedgerFunds c) : Protects owner c next.accts :=
   run.protects other (fun k _ r hr => initial.live k r hr)
-/-- Credit-monotonicity companion to `Outcome.protects_tree` under `LedgerFunds`. -/
-theorem Outcome.keep_credit_tree {owner : Pubkey} (run : a.Outcome pda s c ok next.accts)
-    (other : a.Foreign owner s.program) (initial : LedgerFunds c)
-    (k : Pubkey) (old : ChainAcct) (found : c.accts k = some old) (owns : old.owner = owner) :
-    ∃ lam, old.lamports.toNat ≤ lam.toNat ∧ next.accts k = some { old with lamports := lam } :=
-  run.keep_credit other (fun k _ r hr => initial.live k r hr) k old found owns
-
 end LeanSVM.Verify.HandlerContract.Contract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract.Contract."

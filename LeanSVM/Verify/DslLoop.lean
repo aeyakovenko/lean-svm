@@ -98,8 +98,6 @@ theorem fits_field {x : Query.Inputs ι} (ht : t.FitsTable x)
     Query ι l Bool := Query.same (t.key i off) other
 theorem byte_bounded {l : Nat} {x : Query.Inputs ι} (ht : t.FitsTable x) (i : Fin t.count)
     {off : Nat} (hf : off + 1 ≤ t.stride) : (t.byte (l := l) i off).bounded x := t.fits_field ht hf
-theorem tag_bounded {l : Nat} {x : Query.Inputs ι} (ht : t.FitsTable x) (i : Fin t.count)
-    {off : Nat} (hf : off + 4 ≤ t.stride) : (t.tag (l := l) i off).bounded x := t.fits_field ht hf
 theorem word_bounded {l : Nat} {x : Query.Inputs ι} (ht : t.FitsTable x) (i : Fin t.count)
     {off : Nat} (hf : off + 8 ≤ t.stride) : (t.word (l := l) i off).bounded x := t.fits_field ht hf
 theorem sameKey_bounded {l : Nat} {x : Query.Inputs ι} (ht : t.FitsTable x) (i : Fin t.count)
@@ -190,13 +188,6 @@ theorem foldSlots_eval_pure {α : Type} (init : α) (step : Fin t.count → α �
     (t.foldSlots init step).eval x = .ok ((List.finRange t.count).foldl (fun a i => f i a) init) := by
   rw [t.foldSlots_eval, show (fun a i => (step i a).eval x) = (fun a i => Except.ok (f i a)) from
     funext fun a => funext fun i => hp i a, foldlM_ok_eq_foldl]
-theorem foldSlots_valid {α : Type} (init : α) (step : Fin t.count → α → Query ι l α)
-    {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (hDec : Query.Decodes l x p s) (hb : ∀ (i : Fin t.count) (a : α), (step i a).bounded x) :
-    (t.foldSlots init step).run p s =
-      Query.result s ((List.finRange t.count).foldlM (fun a i => (step i a).eval x) init) := by
-  rw [(t.foldSlots init step).valid hDec (t.foldSlots_bounded init step x hb), t.foldSlots_eval]
-
 @[inline] def allSlots (checkSlot : Fin t.count → Query ι l Unit) : Query ι l Unit :=
   t.foldSlots () (fun i _ => checkSlot i)
 theorem allSlots_bounded (checkSlot : Fin t.count → Query ι l Unit) (x : Query.Inputs ι)
@@ -207,12 +198,6 @@ theorem allSlots_eval_ok_iff (checkSlot : Fin t.count → Query ι l Unit) (x : 
   unfold allSlots
   rw [t.foldSlots_eval, foldlM_unit_ok_iff]
   exact ⟨fun h i => h i (List.mem_finRange i), fun h i _ => h i⟩
-theorem allSlots_valid (checkSlot : Fin t.count → Query ι l Unit)
-    {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (hDec : Query.Decodes l x p s) (hb : ∀ i : Fin t.count, (checkSlot i).bounded x) :
-    (t.allSlots checkSlot).run p s = Query.result s ((t.allSlots checkSlot).eval x) :=
-  (t.allSlots checkSlot).valid hDec (t.allSlots_bounded checkSlot x hb)
-
 @[inline] def allSlotsPred (pred : Fin t.count → Query ι l Bool) (err : UInt64) : Query ι l Unit :=
   t.allSlots (fun i => Query.bind (pred i) (fun ok => Query.check ok err))
 theorem allSlotsPred_bounded (pred : Fin t.count → Query ι l Bool) (err : UInt64)
@@ -268,12 +253,6 @@ theorem findSlot_bounded (pred : Fin t.count → Query ι l Bool) (x : Query.Inp
 theorem findSlotOrFail_bounded (pred : Fin t.count → Query ι l Bool) (err : UInt64) (x : Query.Inputs ι)
     (hb : ∀ i, (pred i).bounded x) : (t.findSlotOrFail pred err).bounded x :=
   findMapList_bounded pred id _ (List.finRange t.count) x (fun i _ => hb i) trivial
-theorem findSlotIdx_bounded (pred : Fin t.count → Query ι l Bool) (x : Query.Inputs ι)
-    (hb : ∀ i, (pred i).bounded x) : (t.findSlotIdx pred).bounded x :=
-  findMapList_bounded pred _ _ (List.finRange t.count) x (fun i _ => hb i) trivial
-theorem findSlotIdxOrFail_bounded (pred : Fin t.count → Query ι l Bool) (err : UInt64) (x : Query.Inputs ι)
-    (hb : ∀ i, (pred i).bounded x) : (t.findSlotIdxOrFail pred err).bounded x :=
-  findMapList_bounded pred _ _ (List.finRange t.count) x (fun i _ => hb i) trivial
 theorem findSlot_eval_pure (pred : Fin t.count → Query ι l Bool) (p : Fin t.count → Bool)
     (x : Query.Inputs ι) (hp : ∀ i, (pred i).eval x = .ok (p i)) :
     (t.findSlot pred).eval x = .ok ((List.finRange t.count).find? p) := by
@@ -306,12 +285,6 @@ theorem findSlot_eval_none_iff (pred : Fin t.count → Query ι l Bool) (p : Fin
   · cases hpi : p i with | false => rfl | true => exact absurd hpi (h i (List.mem_finRange i))
   · rw [h i]
     decide
-theorem findSlot_valid (pred : Fin t.count → Query ι l Bool) (p : Fin t.count → Bool)
-    {x : Query.Inputs ι} {c : Query.Cursor ι} {s : SvmState}
-    (hDec : Query.Decodes l x c s) (hb : ∀ i, (pred i).bounded x) (hp : ∀ i, (pred i).eval x = .ok (p i)) :
-    (t.findSlot pred).run c s = .ok ((List.finRange t.count).find? p) s := by
-  rw [(t.findSlot pred).valid hDec (t.findSlot_bounded pred x hb), t.findSlot_eval_pure pred p x hp]
-  rfl
 theorem findSlotOrFail_eval_ok_iff (pred : Fin t.count → Query ι l Bool) (err : UInt64)
     (p : Fin t.count → Bool) (x : Query.Inputs ι) (k : Fin t.count)
     (hp : ∀ i, (pred i).eval x = .ok (p i)) :
@@ -328,20 +301,6 @@ theorem findSlotOrFail_eval_err_iff (pred : Fin t.count → Query ι l Bool) (er
   unfold findSlotOrFail
   rw [findMapList_eval_pure pred id _ p (List.finRange t.count) x (fun i _ => hp i)]
   cases (List.finRange t.count).find? p with | none => simp [queryFail] | some _ => simp
-theorem findSlotIdx_eval_pure (pred : Fin t.count → Query ι l Bool) (p : Fin t.count → Bool)
-    (x : Query.Inputs ι) (hp : ∀ i, (pred i).eval x = .ok (p i)) :
-    (t.findSlotIdx pred).eval x = .ok (match (List.finRange t.count).find? p with
-      | some k => UInt64.ofNat k.val | none => UInt64.ofNat t.count) := by
-  unfold findSlotIdx
-  rw [findMapList_eval_pure pred _ _ p (List.finRange t.count) x (fun i _ => hp i)]
-  cases (List.finRange t.count).find? p with | none => rfl | some _ => rfl
-theorem findSlotIdxOrFail_eval_pure (pred : Fin t.count → Query ι l Bool) (err : UInt64)
-    (p : Fin t.count → Bool) (x : Query.Inputs ι) (hp : ∀ i, (pred i).eval x = .ok (p i)) :
-    (t.findSlotIdxOrFail pred err).eval x =
-      match (List.finRange t.count).find? p with | some k => .ok (UInt64.ofNat k.val) | none => .error err := by
-  unfold findSlotIdxOrFail
-  rw [findMapList_eval_pure pred _ (queryFail err) p (List.finRange t.count) x (fun i _ => hp i)]
-  cases (List.finRange t.count).find? p with | none => rfl | some _ => rfl
 end SlotTable
 end BoundedReads
 
@@ -396,9 +355,6 @@ theorem writeSlot_words {ι : Type} (t : SlotTable ι) (i : Fin t.count) (fields
 @[inline] def writeSlotAt {ι : Type} (t : SlotTable ι) (idx : UInt64) : List (Nat × UInt64) → LeanSVM.Writes
   | [] => .nil
   | (off, val) :: rest => .put (t.fieldOffAt idx off) val (writeSlotAt t idx rest)
-theorem writeSlotAt_eq_writeSlot {ι : Type} (t : SlotTable ι) (i : Fin t.count)
-    (fields : List (Nat × UInt64)) : t.writeSlotAt (UInt64.ofNat i.val) fields = t.writeSlot i fields := by
-  induction fields with | nil => rfl | cons f _ ih => simp [writeSlotAt, writeSlot, t.fieldOffAt_eq_fieldOff i f.1, ih]
 @[inline] def mapSlotsWhenList {ι : Type} (t : SlotTable ι) (cond : Fin t.count → Bool)
     (perSlot : Fin t.count → List (Nat × UInt64)) : List (Fin t.count) → LeanSVM.Writes
   | [] => .nil
@@ -422,10 +378,6 @@ theorem mapSlotsWhen_words {ι : Type} (t : SlotTable ι) (cond : Fin t.count �
   t.mapSlotsWhenList_words cond perSlot (List.finRange t.count)
 @[inline] def mapSlots {ι : Type} (t : SlotTable ι)
     (perSlot : Fin t.count → List (Nat × UInt64)) : LeanSVM.Writes := t.mapSlotsWhen (fun _ => true) perSlot
-theorem mapSlots_words {ι : Type} (t : SlotTable ι) (perSlot : Fin t.count → List (Nat × UInt64)) :
-    (t.mapSlots perSlot).words =
-      (List.finRange t.count).flatMap (fun i => (perSlot i).map (fun f => (t.fieldOff i.val f.1, f.2))) := by
-  simpa [mapSlots] using t.mapSlotsWhen_words (fun _ => true) perSlot
 @[inline] def writeSlotBytes {ι : Type} (t : SlotTable ι) (i : Fin t.count) : List (Nat × UInt8) → ByteWrites
   | [] => .nil
   | (off, val) :: rest => .put (t.fieldOff i.val off) val (writeSlotBytes t i rest)
@@ -435,15 +387,9 @@ theorem writeSlotBytes_bytes {ι : Type} (t : SlotTable ι) (i : Fin t.count) (f
 @[inline] def writeSlotBytesAt {ι : Type} (t : SlotTable ι) (idx : UInt64) : List (Nat × UInt8) → ByteWrites
   | [] => .nil
   | (off, val) :: rest => .put (t.fieldOffAt idx off) val (writeSlotBytesAt t idx rest)
-theorem writeSlotBytesAt_eq_writeSlotBytes {ι : Type} (t : SlotTable ι) (i : Fin t.count)
-    (fields : List (Nat × UInt8)) :
-    t.writeSlotBytesAt (UInt64.ofNat i.val) fields = t.writeSlotBytes i fields := by
-  induction fields with
-  | nil => rfl
-  | cons f _ ih => simp [writeSlotBytesAt, writeSlotBytes, t.fieldOffAt_eq_fieldOff i f.1, ih]
 end SlotTable
 
-/-! ### 4. Generic Write Bounds (`fits`) and Memory Framing (`slot_frame`) -/
+/-! ### 4. Generic Write Bounds (`fits`) and Memory Framing -/
 
 theorem writeWords_mem_of_each {p a : Ptr} {st : SvmState} {ws : Contract.Words}
     (hEach : ∀ w ∈ ws, (p + w.1).toNat + 8 ≤ 2 ^ 64 ∧ ¬ inSpan (p + w.1) 8 a) :
@@ -490,10 +436,6 @@ theorem mapSlotsWhen_fits {dataSize : Nat} (hSz : t.totalSize ≤ dataSize)
     simp only [hc, ↓reduceIte, List.mem_map] at hmem
     obtain ⟨f, hfmem, rfl⟩ := hmem
     exact t.fieldOff_fits_dataSize hSz i (hf i hc f hfmem)
-theorem mapSlots_fits {dataSize : Nat} (hSz : t.totalSize ≤ dataSize)
-    {perSlot : Fin t.count → List (Nat × UInt64)}
-    (hf : ∀ i : Fin t.count, SlotFieldsFit t.stride (perSlot i)) :
-    Contract.Fits dataSize (t.mapSlots perSlot).words := t.mapSlotsWhen_fits hSz (fun i _ => hf i)
 theorem writeSlotBytes_fits {dataSize : Nat} (hSz : t.totalSize ≤ dataSize) (i : Fin t.count)
     {fields : List (Nat × UInt8)} (hf : SlotByteFieldsFit t.stride fields) :
     ByteWrites.Fits dataSize (t.writeSlotBytes i fields).bytes := by
@@ -557,15 +499,6 @@ private theorem mapSlotsWhen_mem_of_outside {p a : Ptr} {st : SvmState}
     obtain ⟨f, hfmem, rfl⟩ := hmem
     exact t.field_word_span_avoids hNoWrap (hf i hci f hfmem) (hOut i hci)
 
-/-- **Slot Framing (`slot_frame`):** writing slot `i` preserves every byte of every other slot `j ≠ i`. -/
-theorem slot_frame {p : Ptr} {st : SvmState} (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64)
-    {i j : Fin t.count} (hne : j ≠ i) {fields : List (Nat × UInt64)} (hf : SlotFieldsFit t.stride fields)
-    {off : Nat} (hoff : off < t.stride) :
-    (Contract.writeWords p st (t.writeSlot i fields).words).mem (p + t.fieldOff j.val off) =
-      st.mem (p + t.fieldOff j.val off) := by
-  have hj := t.ptr_fieldOff_toNat hNoWrap j off 1 (by omega) (by omega)
-  have hdisj := t.slots_disjoint (fun h => hne (Fin.ext h))
-  exact t.writeSlot_mem_outside_slot hNoWrap i hf (by omega)
 theorem writeSlot_frame_outside_table {p a : Ptr} {st : SvmState}
     (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64) (i : Fin t.count)
     {fields : List (Nat × UInt64)} (hf : SlotFieldsFit t.stride fields)
@@ -597,12 +530,6 @@ theorem mapSlotsWhen_frame_outside_table {p a : Ptr} {st : SvmState}
     have hbase := t.slotOffNat_ge_base i.val
     have hend := t.slotOffNat_add_stride_le i.isLt
     omega)
-theorem mapSlots_frame_outside_table {p a : Ptr} {st : SvmState}
-    (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64) {perSlot : Fin t.count → List (Nat × UInt64)}
-    (hf : ∀ i : Fin t.count, SlotFieldsFit t.stride (perSlot i))
-    (hOut : a.toNat < p.toNat + t.base ∨ p.toNat + t.totalSize ≤ a.toNat) :
-    (Contract.writeWords p st (t.mapSlots perSlot).words).mem a = st.mem a :=
-  t.mapSlotsWhen_frame_outside_table hNoWrap (fun i _ => hf i) hOut
 theorem mapSlotsWhen_frame_inactive {p : Ptr} {st : SvmState}
     (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64) {cond : Fin t.count → Bool}
     {perSlot : Fin t.count → List (Nat × UInt64)}
@@ -641,22 +568,11 @@ theorem writeSlotBytes_frame_other_slot {p : Ptr} {st : SvmState}
   have hj := t.ptr_fieldOff_toNat hNoWrap j off 1 (by omega) (by omega)
   have hdisj := t.slots_disjoint (fun h => hne (Fin.ext h))
   exact t.writeSlotBytes_mem_outside_slot hNoWrap i hf (by omega)
-theorem writeSlotBytes_frame_outside_table {p a : Ptr} {st : SvmState}
-    (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64) (i : Fin t.count)
-    {fields : List (Nat × UInt8)} (hf : SlotByteFieldsFit t.stride fields)
-    (hOut : a.toNat < p.toNat + t.base ∨ p.toNat + t.totalSize ≤ a.toNat) :
-    (writeBytes p st (t.writeSlotBytes i fields).bytes).mem a = st.mem a := by
-  have hbase := t.slotOffNat_ge_base i.val
-  have hend := t.slotOffNat_add_stride_le i.isLt
-  exact t.writeSlotBytes_mem_outside_slot hNoWrap i hf (by omega)
 end SlotTable
 
 /-! ### 5. Kernel-`rfl` Compile-Time Unroller (`verifiedLoop` / `unroll_loop`) -/
 
 @[inline] def verifiedLoop {α : Type} (compiled : α) {spec : α} (_ : compiled = spec) : α := compiled
-theorem verifiedLoop_eq {α : Type} (compiled : α) {spec : α} (h : compiled = spec) :
-    verifiedLoop compiled h = spec := h
-
 open Lean Meta Elab Term in
 /-- Shared unfold list for `SlotTable` loops (`unroll_loop` and `DslGenericEntry.dsl_entry`). -/
 def unrollLoopDecls : Array Name := #[
