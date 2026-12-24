@@ -25,10 +25,10 @@ def payOut : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
   { transfer with signer := fun _ _ _ => some { tag := 0x746c7576, bump := 253 } }
 
 /-- `deposit` with the vault's signature on its transfer instead of the payer's. -/
-def badDeposit : VerifiedCpiHandler2 (Fin 7) 9 UInt64 Unit :=
-  { deposit with
+def badDeposit (now : UInt64) : Handler 0 (Fin 7) 9 UInt64 Unit :=
+  { deposit now with
     specs := [(0, cell), (1, cell), (2, {}), (3, {})]
-    after := fun a s r p => payOut.toAfter a s r p >>= fun _ => Pure.pure () }
+    after := fun a slot b p => payOut.toAfter a slot b p }
 
 def badDepositEntry (input : Ptr) : SolanaM Unit := dsl_entry badDeposit getClockSlot Err.invalidAccountData input
 

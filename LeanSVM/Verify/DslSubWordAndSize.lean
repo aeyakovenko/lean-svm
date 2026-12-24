@@ -130,12 +130,6 @@ theorem withExactSizes_safe {ι α β : Type} {len : UInt64}
   intro x slot fs hOk
   exact hSafe x slot fs ((withExactSizes_eval_ok_iff sizes h x slot fs).mp hOk).2
 
-/-- Attach exact-size account guards directly to a `VerifiedCpiHandler2`. -/
-@[inline] def withExactSizesCpi2 {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedCpiHandler2 ι len α β) :
-    VerifiedCpiHandler2 ι len α β :=
-  { h with read := requireExactSizes sizes >>= fun _ => h.read }
-
 /-! ### Section 2: Item `#21` — Sub-Word `u8` / `u16` / `u32` Writes + Generic Frame Lemmas -/
 
 /-- Replace byte `lane` (`0 ≤ lane < 8`) of a little-endian 64-bit word `orig` with `v : UInt8`.

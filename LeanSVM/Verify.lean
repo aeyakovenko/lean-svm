@@ -73,8 +73,6 @@ import LeanSVM.Verify.OfferCallDirect
 import LeanSVM.Verify.CalleeWrites
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryMultiUpdate
-import LeanSVM.Verify.QueryCpiUpdate
-import LeanSVM.Verify.QueryCpiUpdateWitness
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.QueryTrailing
 import LeanSVM.Verify.QueryTrailingDecode
@@ -205,7 +203,6 @@ import LeanSVM.Verify.CpiSlotEffect
 import LeanSVM.Verify.SplExitAuto
 import LeanSVM.Verify.SignedMint
 import LeanSVM.Verify.HandlerCpiWriteback
-import LeanSVM.Verify.HandlerCpiForwarded
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.VerifiedHandlerCert
@@ -234,7 +231,6 @@ import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
-import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSplSelfAuthCall
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
@@ -262,7 +258,6 @@ import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
-import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.DslPdaSignerRun
 import LeanSVM.Verify.DslPdaSignerApart

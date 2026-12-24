@@ -9,8 +9,7 @@ Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.Dsl
   1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
   2. `VerifiedHandler2` (2-target, real `getClockSlot`),
   3. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
-  4. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`),
-  5. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
+  4. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
      `parsePrefixFlat_eq_parsePrefixStrict`.
 - Asserts for EVERY compiled entrypoint:
   - Exact equality to `h.entry ...` (`verifiedBody_eq`, and `rfl` on `withPrefixFlat`),
@@ -202,46 +201,6 @@ theorem settle4Entry_eq :
     settle4Entry = settle4.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-! ### 4. `VerifiedCpiHandler2` (SPL `TransferChecked`) -/
-
-def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
-  writable := true
-
-def splDepositCall : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  tokProg := 2
-  src := 3
-  mint := 4
-  dst := 5
-  auth := .signer 6
-  amount := fun r _ => r.2.2
-  decimals := fun _ => 6
-
-def cpiDeposit2 : VerifiedCpiHandler2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  first := 0
-  second := 1
-  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (3, mkWrSpec 7), (5, mkWrSpec 7), (6, mkAuthSpec 7)]
-  distinct := [(0, 1), (3, 5)]
-  read := do
-    let vBal ← Query.word 0 8
-    let pBal ← Query.word 1 8
-    let amt ← Query.arg 0
-    return (vBal, pBal, amt)
-  compute := fun r _slot => do
-    requirePos r.2.2 ERR_ZERO
-    let vNew ← checkedAdd r.1 r.2.2
-    let pNew ← checkedAdd r.2.1 r.2.2
-    return (vNew, pNew)
-  fields₁ := fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil)
-  fields₂ := fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil)
-  after := splAfter splDepositCall
-
-def cpiDeposit2Entry (input : Ptr) : SolanaM Unit :=
-  dsl_entry cpiDeposit2 getClockSlot Err.invalidAccountData input
-
-theorem cpiDeposit2Entry_eq :
-    cpiDeposit2Entry = cpiDeposit2.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
 /-! ### 5. Direct Generic `verify_prefix` & `backward_ok_prefix` on Compiled Entrypoints -/
 
 theorem deposit1_bounded : deposit1.toUpdate.Bounded :=
@@ -280,32 +239,6 @@ theorem deposit1ClockEntry_verify_prefix {c : Chain} {ms : List TxAccMeta} {sg :
   rw [deposit1ClockEntry_eq]
   exact deposit1.verify_prefix deposit1_safe deposit1_bounded S Err.invalidAccountData sp slot hLen time
 
-theorem cpiDeposit2_bounded : cpiDeposit2.toCpiUpdate2.Bounded :=
-  cpiDeposit2.bounded
-    (fun p hp => by
-      simp only [cpiDeposit2, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl | rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 7).Sat x 0 := hSat (0, mkVaultSpec 7) (by simp [cpiDeposit2])
-      have h1 : (mkPoolSpec 7).Sat x 1 := hSat (1, mkPoolSpec 7) (by simp [cpiDeposit2])
-      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
-        ⟨h1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩)
-
-/-- Generic `VerifiedCpiHandler2.backward_ok_prefix` applies directly to compiled `cpiDeposit2Entry`. -/
-theorem cpiDeposit2Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 7 ≤ ms.length)
-    (hNd : ∀ j : Fin 7, b.nonDup (prefixIndex 7 hLen j) = true)
-    {slot : UInt64} {w post : SvmState}
-    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
-    (hOk : cpiDeposit2Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
-    let idx := prefixIndex 7 hLen
-    cpiDeposit2.PostSpec (Query.inputs c ms sg ix pid idx) slot (Query.slotCursor b idx) w post := by
-  rw [cpiDeposit2Entry_eq] at hOk
-  exact cpiDeposit2.backward_ok_prefix cpiDeposit2_bounded b
-    (st := { b.sPreCpi hCpi with stackSp := sp }) rfl Err.invalidAccountData hLen hNd time hOk
-
 theorem settle4_bounded : settle4.toUpdateN.Bounded :=
   settle4.bounded
     (fun p hp => by
@@ -337,50 +270,6 @@ theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : 
   rw [settle4Entry_eq] at hOk
   exact settle4.backward_ok_prefix settle4_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
 
-/-! ### 6. `VerifiedCpiHandler2` with nested `Scalar` steps -/
-
-/-- Item #16: Op-7-style `VerifiedCpiHandler2` with nested `Scalar.bind` + `checkedSub`/`checkedAdd`/
-    `requireLe` (IM/capital/vault bounds), compiled ONCE via `dsl_entry` (0 triple-copy). -/
-def cpiWithdrawNested :
-    VerifiedCpiHandler2 (Fin 7) 8
-      (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
-  first := 0
-  second := 1
-  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (6, mkAuthSpec 7)]
-  distinct := [(0, 1)]
-  read := do
-    let cap ← Query.word 0 8
-    let imReq ← Query.word 0 16
-    let vault ← Query.word 1 8
-    let amt ← Query.arg 0
-    return (cap, imReq, vault, amt)
-  compute := fun r _slot => do
-    requirePos r.2.2.2 ERR_ZERO
-    let capNew ← checkedSub r.1 r.2.2.2 ERR_LOW_BAL
-    requireLe r.2.1 capNew ERR_LOW_BAL
-    let vaultNew ← checkedSub r.2.2.1 r.2.2.2 ERR_LOW_BAL
-    let totCheck ← checkedAdd capNew r.2.2.2
-    requireEq totCheck r.1 ERR_LOW_BAL
-    return (capNew, vaultNew, r.2.2.2)
-  fields₁ := fun _ slot res => Writes.put 8 res.1 (Writes.put 16 slot Writes.nil)
-  fields₂ := fun _ slot res => Writes.put 8 res.2.1 (Writes.put 16 slot Writes.nil)
-  after := splAfter {
-    tokProg := 2
-    src := 3
-    mint := 4
-    dst := 5
-    auth := .signer 6
-    amount := fun _ res => res.2.2
-    decimals := fun _ => 6
-  }
-
-def cpiWithdrawNestedEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry cpiWithdrawNested getClockSlot Err.invalidAccountData input
-
-theorem cpiWithdrawNestedEntry_eq :
-    cpiWithdrawNestedEntry = cpiWithdrawNested.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   let targets : List Lean.Name := [
@@ -389,9 +278,7 @@ theorem cpiWithdrawNestedEntry_eq :
     ``deposit1FlatEntry,
     ``transfer2Entry,
     ``settle3Entry,
-    ``settle4Entry,
-    ``cpiDeposit2Entry,
-    ``cpiWithdrawNestedEntry
+    ``settle4Entry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with

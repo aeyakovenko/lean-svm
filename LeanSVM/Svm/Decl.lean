@@ -13,7 +13,6 @@ import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
-import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460Bridge
@@ -61,7 +60,7 @@ export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandl
 /-! ### Verified CPI Handler Surface -/
 
 export LeanSVM.Verify.VerifiedCpiHandler
-  (VerifiedCpiHandler2 guardContract ofExcept Exact SplAuthKind SplTransferCall splAfter)
+  (guardContract ofExcept Exact SplAuthKind SplTransferCall splAfter)
 
 /-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
         `DslCpiEffect`, `DslGenericEntry`, `DslLedger`) -/
@@ -106,16 +105,11 @@ export LeanSVM.Verify.DslPdaAndDelta
    balanceDeltaAcrossCpi balanceDeltaAcrossCpi_ok_iff
    balanceDeltaAcrossCpi_eq_token2022_transferChecked)
 
-export LeanSVM.Verify.DslSplForward
-  (SafeDistinct verify_cpi_state_distinct SplChainPreV1 SplModelPred
-   verifiedCpiHandler2_spl_iff)
-
 export LeanSVM.Verify.DslSubWordAndSize
-  (requireExactSize requireMaxSize requireExactSizes withExactSizes withExactSizesCpi2
-   patchWordU8 patchWordU16 patchWordU32 putU8 putU16 putU32 patchU8_byte putU8_read_self
-   putU8_read_other_byte patchU16_byte putU16_read_self putU16_read_other_byte patchU32_byte
-   putU32_read_self putU32_read_other_byte apply_putU8_byte apply_putU16_read_self
-   apply_putU32_read_self)
+  (requireExactSize requireMaxSize requireExactSizes withExactSizes patchWordU8 patchWordU16
+   patchWordU32 putU8 putU16 putU32 patchU8_byte putU8_read_self putU8_read_other_byte
+   patchU16_byte putU16_read_self putU16_read_other_byte patchU32_byte putU32_read_self
+   putU32_read_other_byte apply_putU8_byte apply_putU16_read_self apply_putU32_read_self)
 
 export LeanSVM.Verify.DslPubkeyQuery
   (pubkeyField argPubkey argPubkeyAt
@@ -191,24 +185,6 @@ def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Veri
     (hLen : n ≤ metas.length) : QueryInputs (Fin n) :=
   LeanSVM.Verify.Query.inputs c metas signers ix pid
     (LeanSVM.Verify.VerifiedHandler.prefixIndex n hLen)
-
-/-- Declarative safety predicate (`distinct` targets, writable, program-owned, in-bounds writes)
-    for a `VerifiedCpiHandler2`. -/
-def VerifiedCpiHandler2.isSafe {ι α β : Type} {len : UInt64}
-    (h : VerifiedCpiHandler2 ι len α β) : Prop :=
-  h.toCpiUpdate2.Safe
-
-/-- Declarative serialized-transaction execution predicate for a `VerifiedCpiHandler2` on a
-    canonical `n`-account prefix: runs `h.entry` from `serializeTx c metas signers ix pid` with
-    constant clock `slot` and returns the committed `Chain` via `commitTx`. -/
-def VerifiedCpiHandler2.execPrefixOk {n : Nat} {len : UInt64} {α β : Type}
-    (h : VerifiedCpiHandler2 (Fin n) len α β) (slot dupErr : UInt64)
-    (c cPost : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
-    (signers : List LeanSVM.Verify.Pubkey) (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) : Prop :=
-  ∃ post : LeanSVM.SvmState,
-    h.entry (pure slot) dupErr LeanSVM.Verify.ACC_MEM_LO
-      (LeanSVM.Verify.serializeTx c metas signers ix pid) = .ok () post ∧
-    cPost = LeanSVM.Verify.commitTx c metas signers post
 
 /-! ### Semantic Witness & Trace-Invariant Combinators -/
 

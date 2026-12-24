@@ -8,18 +8,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslCheckedResultTest
 
-End-to-end certification, `checked_result` / `cpi_checked_result`, and real `Chain` execution
-regression suite closing `lean-svm#132`:
-1. Defines real `VerifiedHandler` (`depositHandler`) and `VerifiedCpiHandler2` (`cpiDepositHandler`
-   with real SPL Token `TransferChecked` via `splAfter`) entrypoints compiled via `dsl_entry`.
-2. Instantiates `VerifiedHandler.checked_result` and `VerifiedCpiHandler2.cpi_checked_result`
-   directly on the compiled `dsl_entry` entrypoints (`depositEntry`, `cpiDepositEntry`).
-3. Constructs `Chain`-consistent fixtures via `WitnessKit.mkChain` (`Chain.keysConsistent` proved)
-   and proves end-to-end `serializeTx` -> entrypoint -> `commitTx` execution + rejection witnesses
-   for `depositEntry` (with the 7-account `defaultCpiHandler` SPL CPI execution,
-   discharged `cpi_checked_result`, and rejection suite in `LeanSVM.Verify.DslCheckedResultCpiTest`).
-4. Runs `compileEntrypointCertifiedStrict` in-file (0 heap, `lowerValid = true`, strict
-   refinement) and `Hygiene.auditNamespace` (strictly `[propext, Classical.choice, Quot.sound]`).
+From a certified binary to the chain (`lean-svm#132`): `depositEntry` compiles and certifies, `checked_result` speaks
+of the binary that comes out, and on concrete accounts a deposit commits and a deposit of 0 is refused.
 -/
 
 set_option autoImplicit false
@@ -42,15 +32,6 @@ def mkVaultSpec (n : Nat) : AccountSpec (Fin n) where
   owner := .program
   minSize := 24
   magic := some (0, VAULT_MAGIC)
-
-def mkPoolSpec (n : Nat) : AccountSpec (Fin n) where
-  writable := true
-  owner := .program
-  minSize := 24
-  magic := some (0, POOL_MAGIC)
-
-def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
-  writable := true
 
 def mkAuthSpec (n : Nat) : AccountSpec (Fin n) where
   signer := true
@@ -126,83 +107,6 @@ theorem depositEntry_checked_result {sz hex} {c : Chain} {ms : List TxAccMeta} {
       (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
   depositHandler.checked_result art depositHandler_safe depositHandler_bounded S
     Err.invalidAccountData sp slot hLen time ptr (depositEntry_eq ▸ obs)
-
-/-! ### 2. `VerifiedCpiHandler2` (`cpiDepositHandler`) -> `cpiDepositEntry` -> `cpi_checked_result` -/
-
-def splDepositCall : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  tokProg := 2
-  src := 3
-  mint := 4
-  dst := 5
-  auth := .signer 6
-  amount := fun r _ => r.2.2
-  decimals := fun _ => 6
-
-def cpiDepositHandler :
-    VerifiedCpiHandler2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  first := 0
-  second := 1
-  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (3, mkWrSpec 7), (5, mkWrSpec 7),
-    (6, mkAuthSpec 7)]
-  distinct := [(0, 1), (3, 5)]
-  read := do
-    let vBal ← Query.word 0 8
-    let pBal ← Query.word 1 8
-    let amt ← Query.arg 0
-    return (vBal, pBal, amt)
-  compute := fun r _slot => do
-    requirePos r.2.2 ERR_ZERO
-    let vNew ← checkedAdd r.1 r.2.2
-    let pNew ← checkedAdd r.2.1 r.2.2
-    return (vNew, pNew)
-  fields₁ := fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil)
-  fields₂ := fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil)
-  after := splAfter splDepositCall
-
-def cpiDepositEntry (input : Ptr) : SolanaM Unit :=
-  dsl_entry cpiDepositHandler getClockSlot Err.invalidAccountData input
-
-theorem cpiDepositEntry_eq :
-    cpiDepositEntry = cpiDepositHandler.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-theorem cpiDepositHandler_bounded : cpiDepositHandler.toCpiUpdate2.Bounded :=
-  cpiDepositHandler.bounded
-    (fun p hp => by
-      simp only [cpiDepositHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl | rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 7).Sat x 0 := hSat (0, mkVaultSpec 7) (by simp [cpiDepositHandler])
-      have h1 : (mkPoolSpec 7).Sat x 1 := hSat (1, mkPoolSpec 7) (by simp [cpiDepositHandler])
-      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
-        ⟨h1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩)
-
-theorem cpiDepositHandler_safe : cpiDepositHandler.toCpiUpdate2.Safe :=
-  cpiDepositHandler.safe (spec₁ := mkVaultSpec 7) (spec₂ := mkPoolSpec 7)
-    (Or.inl (by simp [cpiDepositHandler]))
-    (by simp [cpiDepositHandler]) rfl rfl
-    (by simp [cpiDepositHandler]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ => ⟨fits_put24 _ _, fits_put24 _ _⟩)
-
-/-- Generic `VerifiedCpiHandler2.cpi_checked_result` instance over compiled `cpiDepositEntry`. -/
-theorem cpiDepositEntry_cpi_checked_result {sz hex} {c : Chain} {ms : List TxAccMeta}
-    {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (S : StrictInput.Prefix 7 c ms sg ix pid) {st : SvmState} (slot : UInt64)
-    (hLen : 7 ≤ ms.length) {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (hVal : (cpiDepositHandler.cpiModel (Query.inputs c ms sg ix pid (prefixIndex 7 hLen))
-      slot child body).Validates pda ⟨pid, ms, sg⟩ c (cpiDepositEntry ACC_MEM_LO st))
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art cpiDepositEntry lowerPriv xIn st ∨
-      DirectRuntimeObligations art cpiDepositEntry lowerPriv xIn st) :
-    Contract.CheckedResult art xIn
-      (cpiDepositHandler.cpiModel (Query.inputs c ms sg ix pid (prefixIndex 7 hLen))
-        slot child body) pda ⟨pid, ms, sg⟩ c :=
-  cpiDepositHandler.cpi_checked_result art S Err.invalidAccountData slot hLen
-    (cpiDepositEntry_eq ▸ hVal) ptr (cpiDepositEntry_eq ▸ obs)
 
 /-! ### 3. Shared Real `Chain`-Consistent Fixture Builders (`WitnessKit.mkChain`) -/
 
@@ -387,7 +291,7 @@ theorem depositEntry_rejects_zero :
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``depositEntry, ``cpiDepositEntry] do
+  for nm in [``depositEntry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
     | .ok res =>
       if !res.lowerValid then

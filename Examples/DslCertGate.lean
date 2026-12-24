@@ -2,9 +2,11 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslFeeds
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
-import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.HandlerForm
+import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Compiler.CertifyDriver
 
 /-!
 # Examples.DslCertGate
@@ -13,8 +15,8 @@ Strict `--certify` sBPF v3 compile gates (`4/4` stages PASS, `0 B` heap) coverin
 Issue `#128` features flagged as needing a real sBPF `--certify` gate:
 - **Op 0 (`#11` `DslLoop`)**: `certGateLoop` — `SlotTable` 4-leg `allSlotsPred` freshness walk
   + `foldSlots` active margin sum + `writeSlot` via `unroll_loop`.
-- **Op 1 (`#22` `VerifiedCpiHandler2` SPL `TransferChecked`)**: `certGateSplCpi2` — declarative
-  2-target `VerifiedCpiHandler2` with `SplTransferCall.run` (user-signed SPL `TransferChecked`).
+- **Op 1 (`#22` `Handler` with an SPL `TransferChecked`)**: `certGateSpl` — a handler that
+  writes two records and calls `SplTransferCall.run` (user-signed SPL `TransferChecked`).
 - **Op 2 (`#25` `DslFeeds` Pyth V2)**: `certGatePythV2` — `queryPythV2` + `requireValidPythV2`
   (discriminator, verification level, feed ID, positive price, confidence bps, slot & publishTime
   freshness / future-skew guards) writing the verified price to the target account.
@@ -30,7 +32,7 @@ set_option autoImplicit false
 namespace Examples.DslCertGate
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslArith LeanSVM.Verify.DslLoop
+open LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslBranch LeanSVM.Verify.DslArith LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslFeeds LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslIxSysvar
 open LeanSVM.Verify.DslEvent LeanSVM.Verify.DslGenericEntry
 
@@ -88,7 +90,7 @@ theorem certGateLoop_eq (input : Ptr) :
       (Input.parseStrict2 input Err.invalidAccountData >>= fun r =>
         certGateLoopSpec r.1 r.2.1 r.2.2.1 r.2.2.2) := rfl
 
-/-! ### Gate 1 (`#22` `VerifiedCpiHandler2` SPL `TransferChecked`) -/
+/-! ### Gate 1 (`#22` `Handler` with an SPL `TransferChecked`) -/
 
 private def gateStateSpec : AccountSpec (Fin 7) :=
   { writable := true, owner := .program, minSize := 24 }
@@ -102,10 +104,9 @@ private def gateSplCall : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) (
   amount   := fun r _ => r.2.2
   decimals := fun _ => 6
 
-/-- Declarative 2-target `VerifiedCpiHandler2` with SPL `TransferChecked` CPI. -/
-def gateSplHandler : VerifiedCpiHandler2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  first    := 0
-  second   := 1
+/-- Two records and a `TransferChecked` that the user signed. -/
+@[inline] def gateSplHandler (now : UInt64) : Handler 2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+  targets  := vec2 0 1
   specs    := [(0, gateStateSpec), (1, gateStateSpec), (5, { signer := true })]
   distinct := [(0, 1)]
   read     := do
@@ -117,16 +118,16 @@ def gateSplHandler : VerifiedCpiHandler2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) 
     let b0' ← DslArith.checkedSub r.1 r.2.2 Err.insufficientFunds
     let b1' ← DslArith.checkedAdd r.2.1 r.2.2 Err.arithmeticOverflow
     return (b0', b1')
-  fields₁  := fun _ slot res => Writes.put 8 res.1 (Writes.put 16 slot Writes.nil)
-  fields₂  := fun _ slot res => Writes.put 8 res.2 (Writes.put 16 slot Writes.nil)
+  fields   := vec2 (fun _ _ res => Writes.put 8 res.1 (Writes.put 16 now Writes.nil))
+    (fun _ _ res => Writes.put 8 res.2 (Writes.put 16 now Writes.nil))
+  event    := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩
   after    := fun a _ b p => gateSplCall.run a b p
 
-/-- Certified `#22` (`VerifiedCpiHandler2` SPL `TransferChecked`) entrypoint via `dsl_entry`. -/
-def certGateSplCpi2 (input : Ptr) : SolanaM Unit :=
+/-- Certified `#22` (`Handler` with an SPL `TransferChecked`) entrypoint via `dsl_entry`. -/
+def certGateSpl (input : Ptr) : SolanaM Unit :=
   dsl_entry gateSplHandler getClockSlot Err.invalidAccountData input
 
-theorem certGateSplCpi2_eq :
-    certGateSplCpi2 = gateSplHandler.entry getClockSlot Err.invalidAccountData :=
+theorem certGateSpl_eq : certGateSpl = Handler.entry gateSplHandler getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
 /-! ### Gate 2 (`#25` `DslFeeds` Pyth V2 PriceUpdateV2) -/
@@ -229,11 +230,17 @@ def dslCertGateEntrypoint (input : Ptr) : SolanaM Unit := do
   SolanaM.require (ixLen >= 1) Err.invalidInstructionData
   let op ← loadU8 (after + 8) 0
   if op == 0 then certGateLoop input
-  else if op == 1 then certGateSplCpi2 input
+  else if op == 1 then certGateSpl input
   else if op == 2 then certGatePythV2 input
   else if op == 3 then certGateCpiBind input
   else if op == 4 then certGateIxSysvar input
   else SolanaM.fail Err.invalidInstructionData
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``dslCertGateEntrypoint with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+  | .error err => throwError "does not certify: {err}"
 
 end Examples.DslCertGate
 

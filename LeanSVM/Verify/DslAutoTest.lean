@@ -1,21 +1,18 @@
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionStepFacts
 import LeanSVM.Verify.DslAccountsMacroTest
-import LeanSVM.Verify.DslLedgerTest
 
 /-!
-`dsl_safe` and `dsl_bounded` on handlers of the other test files: the handler before a close, and two writes followed by
-a call. `TransactionBallotTest` uses them for one and two plain writes.
+`dsl_safe` and `dsl_bounded` on handlers of the other test files: the handler before a close. `TransactionVaultTest`
+uses them for handlers that make a call, `TransactionBallotTest` for one and two plain writes.
 -/
 namespace LeanSVM.Verify.DslAutoTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
-open VerifiedHandler DslAccountsMacroTest DslLedgerTest
+open VerifiedHandler DslAccountsMacroTest
 
 example (now : UInt64) : (emptyEscrowNamed now).toUpdateN.Safe := by dsl_safe emptyEscrowNamed now
 example (now : UInt64) : (emptyEscrowNamed now).toUpdateN.Bounded := by dsl_bounded emptyEscrowNamed now
-example : poolDeposit.toCpiUpdate2.Safe := by dsl_safe poolDeposit
-example : poolDeposit.toCpiUpdate2.Bounded := by dsl_bounded poolDeposit
 
 /-- An account the program may write. -/
 def cell : AccountSpec (Fin 3) := { writable := true, owner := .program, minSize := 48 }

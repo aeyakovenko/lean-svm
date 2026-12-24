@@ -106,11 +106,10 @@ export LeanSVM.Verify.MemBytes
 /-! ### `#138` Extended Runtime-Target / Unsigned / Declarative-Ix `BoundCpiSpecExt` -/
 
 export LeanSVM.Verify.DslBoundCpiExt
-  (TargetKey CpiTarget CpiTarget.storedKey keyPtrExt
-   requireProgTarget requireProgTarget_ok_iff requireProgTarget_reject
-   IxAtom IxBytes IxDataSpec writeIxAtoms ixAtomsByteLen ixAtomsToBytes
-   PdaSpecN pdaWrite_spec BoundEntries invokeBoundExt invokeBoundExt_spec
-   invokeBoundExt_rejects_wrong_target BoundCpiSpecExt only_invokes_bound_target)
+  (TargetKey CpiTarget CpiTarget.storedKey keyPtrExt requireProgTarget requireProgTarget_ok_iff
+   requireProgTarget_reject IxAtom IxBytes IxDataSpec writeIxAtoms ixAtomsByteLen
+   ixAtomsToBytes PdaSpecN pdaWrite_spec BoundEntries invokeBoundExt invokeBoundExt_spec
+   invokeBoundExt_rejects_wrong_target BoundCpiSpecExt)
 
 /-! ### `#137` PDA checks -/
 

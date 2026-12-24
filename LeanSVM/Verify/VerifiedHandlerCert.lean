@@ -63,37 +63,6 @@ theorem VerifiedHandler2.checked_result {n : Nat} {sz hex} (h : VerifiedHandler2
 
 end LeanSVM.Verify.VerifiedHandler
 
-namespace LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
-open LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
-open LeanSVM.Verify.CheckedDispatch
-
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-  {n : Nat} {len : UInt64} {α β : Type}
-
-/-- Lift any `cpiModel` `Validates` (from `cpi_compose_*`) straight to certified ELF
-    `CheckedResult`. -/
-theorem VerifiedCpiHandler2.cpi_checked_result {sz hex}
-    (h : VerifiedCpiHandler2 (Fin n) len α β)
-    (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (dupErr slot : UInt64)
-    (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (hVal : (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body).Validates
-      pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st))
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st) :
-    Contract.CheckedResult art xIn
-      (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body)
-      pda ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ hVal).checked_result art obs S.bounds
-
-end LeanSVM.Verify.VerifiedCpiHandler
-
 namespace LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler

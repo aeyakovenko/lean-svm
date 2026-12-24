@@ -484,46 +484,4 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
       · exact far spl.dst notDst (by omega) dstSize
     · exact (len_after_writes b same hj nodup).trans (by rw [key])
 
-/-- `did` for a handler with two written accounts whose one call is a declared token transfer. -/
-theorem VerifiedCpiHandler.VerifiedCpiHandler2.transferred {n : Nat} {len : UInt64} {α β : Type}
-    (h : VerifiedCpiHandler2 (Fin n) len α β) (spl : SplTransferCall (Fin n) α β) {rest : α → UInt64 → β → SolanaM Unit}
-    (one : ∀ a slot r p, h.after a slot r p = spl.run a r p >>= fun _ => rest a slot r)
-    (quiet : ∀ a slot r, KeepsAccounts (rest a slot r))
-    (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe) {c' : Chain} {calls : List CpiCall} {dupErr : UInt64}
-    (bounds : AgaveTxBounds c ms sg ix) (ran : RanCalling (h.entry getClockSlot dupErr) c ms sg ix pid c' calls)
-    (distinct : spl.src ≠ spl.dst := by decide) (cleanSrc : spl.src ∉ [h.first, h.second] := by decide)
-    (cleanDst : spl.dst ∉ [h.first, h.second] := by decide) (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ spl.programs.allows (x.key spl.tokProg) = true ∧
-      (x.key spl.tokProg = splTokenProgId →
-        spl.auth.AuthOk x sg v ∧
-        Transferred c c' (x.key spl.mint) (x.key spl.src) (x.key spl.dst) (x.key spl.authAcct) (spl.amount v new) ∧
-        WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
-          (x.key h.second, (h.fields₂ v c.slot new).words)] [x.key spl.src, x.key spl.dst]) := by
-  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, policy, _, run, rfl, -⟩ := ran
-  obtain ⟨b, count, v, new, mid, full, saw, sat, read, computed, _, called, midSame, low, _, handler, who, rights,
-    wrote⟩ := h.before bound safe bounds same stack now none caller privileges run fits
-  rw [one] at called
-  obtain ⟨⟨⟩, post', sent, last⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp called
-  obtain ⟨_, after⟩ := quiet _ _ _ _ _ _ last
-  have inj (i j : Fin n) (ne : i ≠ j) : prefixIndex n count i ≠ prefixIndex n count j := fun same' =>
-    ne (Fin.ext (by simpa [prefixIndex] using congrArg Fin.val same'))
-  have clean (i : Fin n) (out : i ∉ [h.first, h.second]) :
-      prefixIndex n count i ∉ [prefixIndex n count h.first, prefixIndex n count h.second] := by
-    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at out ⊢
-    exact ⟨inj _ _ out.1, inj _ _ out.2⟩
-  have room : spl.auth.minStack ≤ mid.stackSp.toNat := by
-    rw [low]
-    cases spl.auth with
-    | signer => exact (by decide : 376 ≤ (STACK_MEM_HI - 40).toNat)
-    | pda => exact (by decide : 449 ≤ (STACK_MEM_HI - 40).toNat)
-  obtain ⟨allowed, then_⟩ := spl.transferred b (prefixIndex n count) full (handler ▸ policy) midSame room (by
-      rw [low]
-      decide) who rights (clean _ cleanSrc) (clean _ cleanDst) (inj _ _ distinct) sent after
-  refine ⟨_, v, new, saw, sat, read, computed, allowed, fun classic => ?_⟩
-  obtain ⟨signed, moved, others⟩ := then_ classic
-  refine ⟨signed, moved, WroteBut.of_agree wrote (fun k free => ?_) rfl⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at free
-  exact others k free.1 free.2
-
 end LeanSVM.Verify

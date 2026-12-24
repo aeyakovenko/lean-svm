@@ -16,8 +16,6 @@ import LeanSVM.Verify.DslPdaCanonicalTest
 import LeanSVM.Verify.DslPdaSignerTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
 import LeanSVM.Verify.ApartTest
-import LeanSVM.Verify.DslSplForwardTest
-import LeanSVM.Verify.DslSplForwardExecTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.DslPassedTest
@@ -31,7 +29,6 @@ import LeanSVM.Verify.DslScalarQueryCertTest
 import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.HandlerReadsTest
 import LeanSVM.Verify.DslCheckedResultTest
-import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.MemBytesTest
 import LeanSVM.Verify.DslArithU128Test
@@ -84,8 +81,6 @@ import LeanSVM.Svm.CheckerDslTxTest
 import LeanSVM.Verify.DispatchCertTest
 import LeanSVM.Verify.TransactionBallotTest
 import LeanSVM.Verify.TransactionKeepingTest
-import LeanSVM.Verify.TransactionStepCpiTest
-import LeanSVM.Verify.TransactionTransferTest
 import LeanSVM.Verify.TransactionVaultTest
 import LeanSVM.Verify.TransactionHandlerPdaTest
 import LeanSVM.Verify.HandlerMeetsPdaTest

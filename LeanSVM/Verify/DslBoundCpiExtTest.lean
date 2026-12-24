@@ -1,20 +1,14 @@
 import LeanSVM.Verify.DslBoundCpiExt
-import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Compiler.CertifyDriver
 
 /-!
 # LeanSVM.Verify.DslBoundCpiExtTest
 
-Concrete non-vacuous execution witnesses and strict 0-heap sBPF v3 certification gate for
-`lean-svm#138` (`DslBoundCpiExt`):
+Concrete runs of a bound call (`lean-svm#138`). `TransactionHandlerTest` certifies a handler that makes one.
 1. Runtime stored-key target (`.field vault 0`) + unsigned CPI (`signer := none`) + straight-line
    `IxBytes` (`[.u8 7, .u64 42000]`) -> proves BOTH forward execution (`invokeSigned_forward`) AND
    backward `BoundCpiTrace` (`invokeBoundExt_spec`) with exact target key, exact 9-byte payload,
    `groups = 0 ∧ count = 0`, and singleton `cpiTrace`!
 2. Wrong-target rejection witness on runtime stored-key target (`invokeBoundExt_rejects_wrong_target`).
-3. `compileEntrypointCertifiedStrict` (`heapBytes = 0`, `lowerValid = true`) for BOTH unsigned
-   and 3-seed PDA-signed `VerifiedCpiHandler2` entrypoints with runtime stored-key targets via
-   `dsl_entry`!
 -/
 set_option autoImplicit false
 
@@ -23,7 +17,7 @@ namespace LeanSVM.Verify.DslBoundCpiExtTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.MathSpecs
 
 /-! ### 1. Concrete Non-Vacuous Execution Witnesses (Runtime `.field` Target + `IxBytes`) -/
 
@@ -70,9 +64,6 @@ private abbrev runtimeTarget : TargetKey WSlot :=
 
 @[inline] private def wEntriesRO : BoundEntries WSlot :=
   BoundEntries.cons ⟨0, by decide⟩ false false BoundEntries.nil
-
-@[inline] private def wEntriesWR : BoundEntries WSlot :=
-  BoundEntries.cons ⟨0, by decide⟩ true false BoundEntries.nil
 
 private theorem readPk_writePk_disj_w (s : SvmState) (p q : Ptr) (pk : Pubkey)
     (hp : p.toNat + 32 ≤ 2 ^ 64) (hq : q.toNat + 32 ≤ 2 ^ 64)
@@ -411,75 +402,6 @@ theorem witness_wrong_target_rejects :
   apply invokeBoundExt_rejects_wrong_target
   rw [witness_progKey_eq, witness_storedKey_eq]
   decide
-
-/-! ### 2. Strict 0-Heap sBPF v3 Compilation Gate (Runtime Stored-Key Target, Unsigned & PDA-Signed) -/
-
-private def vSpec : AccountSpec WSlot := { writable := true, owner := .program, minSize := 64 }
-private def rSpec : AccountSpec WSlot := { writable := true, owner := .program, minSize := 16 }
-
-private abbrev testPda : PdaSpecN WSlot :=
-  ⟨0x5641554C, some (.account 0), none, 254⟩
-
-def unsignedRuntimeSpec : BoundCpiSpecExt WSlot UInt64 UInt64 :=
-  BoundCpiSpecExt.unsigned runtimeTarget 2 128 16
-    (fun _ _ amt => coreWithdrawIx amt)
-    (fun _ _ _ => wEntriesWR)
-
-def signedRuntimeSpec : BoundCpiSpecExt WSlot UInt64 UInt64 :=
-  BoundCpiSpecExt.signed runtimeTarget 2 128 16
-    (fun _ _ amt => coreWithdrawIx amt)
-    (fun _ _ _ => wEntriesWR)
-    (fun _ _ _ => testPda)
-
-def unsignedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
-  first    := 0
-  second   := 1
-  specs    := [(0, vSpec), (1, rSpec)]
-  distinct := [(0, 1)]
-  read     := Query.arg 0 (by decide)
-  compute  := fun amt _ => Query.Scalar.pure amt
-  fields₁  := fun _ _ _ => LeanSVM.Writes.nil
-  fields₂  := fun _ slot _ => LeanSVM.Writes.put 0 slot LeanSVM.Writes.nil
-  after    := unsignedRuntimeSpec.toAfter
-
-def signedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
-  first    := 0
-  second   := 1
-  specs    := [(0, vSpec), (1, rSpec)]
-  distinct := [(0, 1)]
-  read     := Query.arg 0 (by decide)
-  compute  := fun amt _ => Query.Scalar.pure amt
-  fields₁  := fun _ _ _ => LeanSVM.Writes.nil
-  fields₂  := fun _ slot _ => LeanSVM.Writes.put 0 slot LeanSVM.Writes.nil
-  after    := signedRuntimeSpec.toAfter
-
-/-- Real unsigned runtime-target `BoundCpiSpecExt` entrypoint via `unroll_entry` (0 heap!). -/
-def unsignedRuntimeBoundEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [unsignedRuntimeSpec, BoundCpiSpecExt.toAfter, BoundCpiSpecExt.unsigned,
-    invokeBoundExt, requireProgTarget, keyPtrExt, coreWithdrawIx, IxBytes.u8, IxBytes.u64,
-    IxBytes.nil, wEntriesWR, BoundEntries.cons, BoundEntries.nil, PdaSpecN.withOpt]
-    (unsignedBoundHandler.entry getClockSlot Err.invalidAccountData input)
-
-/-- Real PDA-signed runtime-target `BoundCpiSpecExt` entrypoint via `unroll_entry` (0 heap!). -/
-def signedRuntimeBoundEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [signedRuntimeSpec, BoundCpiSpecExt.toAfter, BoundCpiSpecExt.signed,
-    invokeBoundExt, requireProgTarget, keyPtrExt, coreWithdrawIx, IxBytes.u8, IxBytes.u64,
-    IxBytes.nil, wEntriesWR, BoundEntries.cons, BoundEntries.nil, testPda,
-    PdaSpecN.withOpt, PdaSpecN.write]
-    (signedBoundHandler.entry getClockSlot Err.invalidAccountData input)
-
-#eval show Lean.Elab.Command.CommandElabM Unit from do
-  let env ← Lean.getEnv
-  for nm in [``unsignedRuntimeBoundEntry, ``signedRuntimeBoundEntry] do
-    match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
-    | .ok res =>
-      if !res.lowerValid then
-        throwError "compileEntrypointCertifiedStrict lowerValid=false for {nm}"
-      if res.heapBytes != 0 then
-        throwError "compileEntrypointCertifiedStrict allocated {res.heapBytes}B heap for {nm}"
-      IO.println s!"[STRICT-CERT OK] {nm}: heap={res.heapBytes}B lowerValid={res.lowerValid}"
-    | .error err =>
-      throwError "compileEntrypointCertifiedStrict failed for {nm}: {err}"
 
 end LeanSVM.Verify.DslBoundCpiExtTest
 

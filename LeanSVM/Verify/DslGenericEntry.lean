@@ -7,7 +7,7 @@ import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DispatchRows
-import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaStoredBump
 
 /-!
@@ -143,9 +143,7 @@ open Lean Meta Elab Term
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2,
     ``VerifiedHandlerN,
-    ``VerifiedCpiHandler2,
     ``Query.Update, ``Query.Update2, ``UpdateN,
-    ``Query.CpiUpdate2,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
@@ -165,12 +163,11 @@ private def entryExtraDecls : Array Name := #[
   ``VerifiedHandler.entry,
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
-  ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
   -- Multi-target and call update engines
   ``Query.Update2.run, ``UpdateN.run,
-  ``Query.CpiUpdate2.run, ``storePubkeyAt,
+  ``storePubkeyAt,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
   ``DslBranch.vec2,
   ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,
@@ -181,7 +178,6 @@ private def entryExtraDecls : Array Name := #[
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   -- PDA checks
   ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt,
-  ``runCpiWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
   ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,

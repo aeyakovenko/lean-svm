@@ -1,6 +1,5 @@
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
 

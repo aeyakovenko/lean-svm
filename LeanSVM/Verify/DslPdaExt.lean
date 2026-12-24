@@ -110,32 +110,6 @@ theorem runWithPda_reject_before_mutation {ι : Type} {l : Nat} (chk : PdaGate �
   rw [hMismatch] at hRun
   exact ⟨s1, hRun, hFrame, hMeta, by simp [commitStep, hRun]⟩
 
-/-- Any validated body stays validated behind `chk`, with the PDA check added to the contract. -/
-theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
-    (body : UInt8 → Query.Cursor ι → SolanaM Unit) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    {a : Contract} {pda : Pubkey → Pubkey → Prop} {sc : Scope} {c : Chain}
-    (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
-    (hBody : ∀ s1, chk.matchesPda x = true → MemStackOr s s1 (fun _ => False) → SameMeta s s1 →
-      s1.stackSp = s.stackSp - 144 → a.Validates pda sc c (body (chk.bump x) p s1)) :
-    (guardContract (chk.matchesPda x) a).Validates pda sc c (runWithPda chk body p s) := by
-  obtain ⟨s1, hRun, hFrame, hMeta, hSp, _⟩ := runWithPda_exec chk body hDec hBnd hRoom hAlign hPtrs
-  rw [hRun]
-  cases hM : chk.matchesPda x with
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    exact .err fun hEn => by simp [guardContract, Contract.Enabled] at hEn
-  | true =>
-    simp only [↓reduceIte]
-    have hV := hBody s1 hM hFrame hMeta hSp
-    generalize hBRun : body (chk.bump x) p s1 = r at hV ⊢
-    cases hV with
-    | err hDis =>
-      exact .err fun hEn => hDis hEn.2
-    | ok hEn hEnc =>
-      exact .ok ⟨rfl, hEn⟩ hEnc
-
 /-- Parse the first `n` accounts, run the check, then the handler with the bump of the checked address. -/
 @[inline] def entryWithPda (n : Nat) (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit)
     (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit := do

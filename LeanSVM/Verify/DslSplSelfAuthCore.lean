@@ -1,4 +1,4 @@
-import LeanSVM.Verify.DslSplForward
+import LeanSVM.Verify.DslSplForwardCall
 
 /-!
 Self-authority (`auth = src`) view geometry and `mirrorExecTransferChecked_selfAuth_fwd`.

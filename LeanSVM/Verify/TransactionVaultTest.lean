@@ -1,7 +1,7 @@
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.TransactionDsl
-import LeanSVM.Verify.TransactionStepCpi
+import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.TransactionHandlerSigned
 
 /-!
@@ -32,16 +32,14 @@ def transfer : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
       (BoundEntries.cons 4 false true BoundEntries.nil)))
 
 /-- Anyone pays in, from a token account that they sign for. -/
-def deposit : VerifiedCpiHandler2 (Fin 7) 9 UInt64 Unit where
-  first    := 0
-  second   := 1
-  specs    := [(0, cell), (1, cell), (2, {}), (3, {}), (4, { signer := true })]
-  distinct := [(0, 1)]
-  read     := Query.arg 1
-  compute  := fun _ _ => Pure.pure ()
-  fields₁  := fun _ _ _ => Writes.nil
-  fields₂  := fun _ _ _ => Writes.nil
-  after    := fun a s r p => transfer.toAfter a s r p >>= fun _ => Pure.pure ()
+@[inline] def deposit (_ : UInt64) : Handler 0 (Fin 7) 9 UInt64 Unit where
+  targets := fun i => i.elim0
+  specs   := [(0, cell), (1, cell), (2, {}), (3, {}), (4, { signer := true })]
+  read    := Query.arg 1
+  compute := fun _ _ => Pure.pure ()
+  fields  := fun i => i.elim0
+  event   := fun amount slot _ => ⟨0, amount, slot, 0, 0⟩
+  after   := fun a slot b p => transfer.toAfter a slot b p
 
 /-- Account 4 is at the vault's address: seed "vult". -/
 def vaultAuthority : PdaCheck (Fin 7) where
@@ -60,11 +58,7 @@ def vaultAuthority : PdaCheck (Fin 7) where
   fields  := fun i => i.elim0
   event   := fun amount slot _ => ⟨1, amount, slot, 0, 0⟩
 
-def depositEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [transfer, BoundCpiSpecExt.unsigned, BoundCpiSpecExt.toAfter, invokeBoundExt,
-    requireProgTarget, keyPtrExt, IxBytes.u8, IxBytes.u64, IxBytes.nil, BoundEntries.cons, BoundEntries.nil,
-    PdaSpecN.withOpt]
-    (deposit.entry getClockSlot Err.invalidAccountData input)
+def depositEntry (input : Ptr) : SolanaM Unit := dsl_entry deposit getClockSlot Err.invalidAccountData input
 def withdrawEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (Handler.signedEntry vaultAuthority withdraw transfer (input := input))
 
@@ -98,15 +92,17 @@ def SignsOnlyForOwner : Prop :=
 private theorem entry_eq : entry = dispatchRows rows Err.invalidInstructionData :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
-private theorem depositEntry_eq : depositEntry = deposit.entry getClockSlot :=
+private theorem depositEntry_eq : depositEntry = Handler.entry deposit getClockSlot Err.invalidAccountData :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 private theorem withdrawEntry_eq : withdrawEntry = fun input =>
     Handler.signedEntry vaultAuthority withdraw transfer (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
-private theorem deposit_safe : deposit.toCpiUpdate2.Safe := by dsl_safe deposit
-private theorem deposit_bounded : deposit.toCpiUpdate2.Bounded := by dsl_bounded deposit
+private theorem deposit_safe (now : UInt64) : (deposit now).toUpdateN.Safe :=
+  (deposit now).safe (tSpecs := fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0)
+    (fun i => i.elim0) (fun _ _ _ _ _ _ _ _ _ i => i.elim0)
+private theorem deposit_bounded (now : UInt64) : (deposit now).toUpdateN.Bounded := by dsl_bounded deposit now
 private theorem withdraw_safe (now : UInt64) : (withdraw now).toUpdateN.Safe :=
   (withdraw now).safe (tSpecs := fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0)
     (fun i => i.elim0) (fun _ _ _ _ _ _ _ _ _ i => i.elim0)
@@ -118,15 +114,6 @@ private theorem transfer_sized : Handler.WellSized transfer := by
   all_goals
     simp only [transfer, BoundCpiSpecExt.unsigned]
     decide
-
-private theorem deposit_after (a : UInt64) (slot : UInt64) (r : Unit) (p : Cursor (Fin 7)) :
-    deposit.after a slot r p = transfer.toAfter a slot r p >>= fun _ => Pure.pure () := rfl
-
-/-- The scratch space of a call fits below the clock. -/
-private theorem room (signer : Nat) (small : signer ≤ 56) :
-    STACK_MEM_LO.toNat + 16 + signer + 256 ≤ (STACK_MEM_HI - 40).toNat := by
-  have : STACK_MEM_LO.toNat + 16 + 56 + 256 ≤ (STACK_MEM_HI - 40).toNat := by decide
-  omega
 
 /-- The one call of an instruction does not pass the authority as a signer unless the instruction is the owner's
     `withdraw`. -/
@@ -144,17 +131,16 @@ private theorem each {authority : Pubkey} {c c' : Chain} {ms : List TxAccMeta} {
   simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
   rcases member with ⟨_, rfl⟩ | ⟨tag, rfl⟩
   · rw [depositEntry_eq] at done
-    obtain ⟨x, _, _, sent, saw, sat, -, -, -, only, is, -⟩ :=
-      deposit.did (spec := transfer) (rest := fun _ _ _ => Pure.pure ()) deposit_after
-        (fun _ _ _ => KeepsAccounts.pure ()) deposit_bounded deposit_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl)
-        rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 0 (by decide)) bounds done
+    obtain ⟨_, _, _, saw, sat, -, -, -, called, -⟩ := Handler.ran_call deposit (deposit_safe _) (deposit_bounded _)
+      (when_ := fun _ _ _ => true) transfer_sized (fun _ _ _ _ => rfl) bounds done
+    obtain ⟨sent, only, is⟩ := called
     rw [only, List.mem_singleton] at made
     subst made
     have listed := signs
     unfold CpiCall.hasAccount at listed
     rw [is.2.1] at listed
-    simp only [transfer, BoundCpiSpecExt.unsigned, BoundEntries.cons, BoundEntries.nil, List.map_cons,
-      List.map_nil, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false, Bool.true_eq_false,
+    simp only [Handler.calledWith, transfer, BoundCpiSpecExt.unsigned, BoundEntries.cons, BoundEntries.nil,
+      List.map_cons, List.map_nil, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false, Bool.true_eq_false,
       Bool.false_eq_true, and_false, false_or] at listed
     obtain ⟨same, -⟩ := listed
     have held := saw.signed (sat (4, { signer := true }) (by simp [deposit])) rfl
