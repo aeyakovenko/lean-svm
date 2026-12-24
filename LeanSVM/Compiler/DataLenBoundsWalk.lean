@@ -53,6 +53,14 @@ inductive WalkFact where
   | times (c k : Nat) (r : VReg)
   /-- `c` times the value, plus `k`, is at most `ix_len`. -/
   | ixFits (c k : Nat)
+  -- About a loop that counts `r` down while an offset moves up by `c`.
+  /-- The value plus `c * r` is at most `k`. -/
+  | sumLe (c k : Nat) (r : VReg)
+  /-- The same, with `0 < r`. -/
+  | sumPos (c k : Nat) (r : VReg)
+  /-- The offset has moved and `r` not yet: `0 < r` and the value plus `c * r` is at most
+      `k + c`. -/
+  | sumNext (c k : Nat) (r : VReg)
   deriving Repr, DecidableEq, Inhabited
 
 instance : BEq WalkFact := ⟨fun a b => decide (a = b)⟩
@@ -64,7 +72,7 @@ instance : LawfulBEq WalkFact where
 /-- The other register a fact mentions. -/
 def WalkFact.ref : WalkFact → Option VReg
   | .first _ | .numDec _ | .hdr | .ixFits _ _ => none
-  | .below r | .times _ _ r => some r
+  | .below r | .times _ _ r | .sumLe _ _ r | .sumPos _ _ r | .sumNext _ _ r => some r
   | .lenOf r | .strideUOf r | .strideOf r | .after r => some r
   | .cur r | .slot r | .len r | .strideU r | .stride r | .next r | .dec r => some r
 
@@ -87,6 +95,9 @@ def WalkFact.withRef (s : VReg) : WalkFact → WalkFact
   | .below _ => .below s
   | .times c k _ => .times c k s
   | .ixFits c k => .ixFits c k
+  | .sumLe c k _ => .sumLe c k s
+  | .sumPos c k _ => .sumPos c k s
+  | .sumNext c k _ => .sumNext c k s
 
 /-- First walk fact recorded for `r`. -/
 def walkGet (w : List (VReg × WalkFact)) (r : VReg) : Option WalkFact :=
@@ -121,6 +132,10 @@ def walkBind (w : List (VReg × WalkFact)) (params : List VReg) (pairs : List (V
     match pairs.find? (fun q => walkGet w q.2 == some (.dec r)) with
     | some q => some (.cur q.1)
     | none => walkRename params pairs (.next r)
+  | some (.sumNext c k r) =>
+    match pairs.find? (fun q => walkGet w q.2 == some (.dec r)) with
+    | some q => some (.sumLe c k q.1)
+    | none => walkRename params pairs (.sumNext c k r)
   | some f => walkRename params pairs f
 
 end LeanSVM.Compiler.DataLenBounds

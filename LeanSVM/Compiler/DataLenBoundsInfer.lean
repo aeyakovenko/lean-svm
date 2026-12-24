@@ -94,7 +94,14 @@ private def rangeFacts (env : DataLenEnv) (hf : Func) (args : Array VReg) :
     | some (.below r) =>
       ((List.range args.size).find? fun j => args[j]? == some r).bind fun j =>
         hf.params[j]?.map fun p => (i, .below p)
-    | _ => none
+    | _ =>
+      -- A constant offset followed by a constant count of words: a countdown loop over them.
+      match (args[i]?.map env.getReg), (args[i + 1]?.map env.getReg), hf.params[i + 1]? with
+      | some (.constVal off), some (.constVal n), some p =>
+        if 0 < n.toNat ∧ off.toNat + 8 * n.toNat ≤ 10485760 then
+          some (i, .sumLe 8 (off.toNat + 8 * n.toNat) p)
+        else none
+      | _, _, _ => none
 
 /-- The boundary `env` shows the value of `a` to be at. -/
 private def boundaryOf (env : DataLenEnv) (a : VReg) : Option Nat :=

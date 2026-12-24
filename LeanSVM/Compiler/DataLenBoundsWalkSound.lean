@@ -74,15 +74,36 @@ private theorem timesFact_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
   change (st.vregs r).toNat ≤ n at hR
   exact hv (Nat.le_trans (Nat.add_le_add_right (Nat.mul_le_mul_left c hR) k) hLe)
 
-/-- The room found behind an indexed row is there. -/
-private theorem ixRoomOf_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
-    {lhs rhs : VReg} {n : Nat} (hEnv : DataLenEnvHolds layout env st)
-    (h : ixRoomOf env lhs rhs = some n) :
-    PtrKindHolds layout st.mem (st.vregs lhs + st.vregs rhs) (.ixRoom n) := by
-  unfold ixRoomOf at h
+/-- The pointer a loop offset gives is in the range its kind says. -/
+private theorem indexedPtr_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {lhs rhs : VReg} {kind : PtrKind} (hEnv : DataLenEnvHolds layout env st)
+    (h : indexedPtr env lhs rhs = some kind) :
+    PtrKindHolds layout st.mem (st.vregs lhs + st.vregs rhs) kind := by
+  unfold indexedPtr at h
   split at h
-  rotate_left
+  rotate_right
   · cases h
+  rotate_left
+  · rename_i slot off c k r hk hr
+    split at h
+    rotate_left
+    · cases h
+    rename_i hc
+    cases h
+    have hL := hEnv.hRegs lhs
+    rw [hk] at hL
+    rcases hL with ⟨s, hs, _, _, hv⟩
+    have hR : 0 < (st.vregs r).toNat ∧ (st.vregs rhs).toNat + c * (st.vregs r).toNat ≤ k :=
+      walkGet_sound hEnv.hWalk hr
+    have hMul : c ≤ c * (st.vregs r).toNat := Nat.le_mul_of_pos_right c hR.1
+    have hNW := s.hNoWrap
+    have hM : maxTrackedDataOff = 10485760 := rfl
+    have hM' : maxTrackedDataOff.toNat = 10485760 := rfl
+    obtain ⟨h0, h1, h2⟩ := hc
+    have hAdd : (st.vregs lhs + st.vregs rhs).toNat =
+        (st.vregs lhs).toNat + (st.vregs rhs).toNat := by
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+    exact ⟨s, off.toNat + (st.vregs rhs).toNat, hs, by omega, by omega, by omega⟩
   rename_i off c k j hk hr
   split at h
   rotate_left
@@ -303,6 +324,22 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
       have hv : (st.vregs lhs).toNat = c * (st.vregs r).toNat + k :=
         walkGet_sound hEnv.hWalk hw
       rw [hAdd, UInt64.toNat_add, hImm h0, Nat.mod_eq_of_lt (by omega), hv, Nat.add_assoc]
+    · rename_i c k r hw
+      split
+      rotate_left
+      · exact hEnv'
+      rename_i hc
+      refine addNew_sound hEnv' fun _ => ?_
+      have hv : 0 < (st.vregs r).toNat ∧ (st.vregs lhs).toNat + c * (st.vregs r).toNat ≤ k :=
+        walkGet_sound hEnv.hWalk hw
+      have hMul : c ≤ c * (st.vregs r).toNat := Nat.le_mul_of_pos_right c hv.1
+      have h0 : 0 ≤ imm.toInt := by omega
+      have hS : (signExt32 imm).toNat = c := by
+        rw [hImm h0]
+        omega
+      refine ⟨hv.1, ?_⟩
+      rw [hAdd, UInt64.toNat_add, hS, Nat.mod_eq_of_lt (by omega)]
+      omega
     · split
       · rename_i h
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
@@ -393,11 +430,11 @@ private theorem walkBinOp_sound {layout : DataLenLayout} {env env' : DataLenEnv}
       rw [hAdd, hl, hr]
       exact atBoundary_succ hs
     dsimp only
-    cases hRoom : ixRoomOf env lhs rhs with
-    | some n =>
+    cases hRoom : indexedPtr env lhs rhs with
+    | some kind =>
       refine setReg_self_sound hEnv' ?_
       rw [IRState.setVReg_same, hAdd]
-      exact ixRoomOf_sound hEnv hRoom
+      exact indexedPtr_sound hEnv hRoom
     | none => ?_
     dsimp only
     split
@@ -530,6 +567,38 @@ private theorem walkEnter_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
       · exact hAcc
   exact h env.walk env hEnv.hWalk hEnv
 
+private theorem countEnter_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {x : VReg} (hEnv : DataLenEnvHolds layout env st) (hx : st.vregs x ≠ 0)
+    (hFacts : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2) :
+    DataLenEnvHolds layout (countEnter x env) st := by
+  unfold countEnter
+  have hPos : 0 < (st.vregs x).toNat :=
+    Nat.pos_of_ne_zero fun h => hx (UInt64.toNat_inj.mp h)
+  have h : ∀ (w : List (VReg × WalkFact)) (acc : DataLenEnv),
+      (∀ p ∈ w, WalkHolds layout st.vregs (st.vregs p.1) p.2) →
+      DataLenEnvHolds layout acc st →
+      DataLenEnvHolds layout (w.foldl (fun acc p =>
+        match p.2 with
+        | .sumLe c k r => if r == x then acc.addWalk p.1 (.sumPos c k x) else acc
+        | _ => acc) acc) st := by
+    intro w
+    induction w with
+    | nil => exact fun _ _ h => h
+    | cons p rest ih =>
+      intro acc hw hAcc
+      refine ih _ (fun q hq => hw q (List.mem_cons_of_mem _ hq)) ?_
+      dsimp only
+      split
+      · rename_i c k r hp
+        split
+        · rename_i hr
+          have hF := hw p List.mem_cons_self
+          rw [hp, eq_of_beq hr] at hF
+          exact addWalk_sound hAcc fun _ => ⟨hPos, hF⟩
+        · exact hAcc
+      · exact hAcc
+  exact h _ _ hFacts hEnv
+
 theorem walkRefine_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {op : CmpOp} {lhs : VReg} {imm : Int32} (hEnv : DataLenEnvHolds layout env st)
     (hCmp : op.evalU64 (st.vregs lhs) (signExt32 imm) = true) :
@@ -542,7 +611,10 @@ theorem walkRefine_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
     rw [show signExt32 0 = 0 by decide] at hCmp
     cases op with
     | eq => exact walkExit_sound hEnv (eq_of_beq hCmp)
-    | ne => exact walkEnter_sound hEnv (by simpa [CmpOp.evalU64] using hCmp)
+    | ne =>
+      have hx : st.vregs lhs ≠ 0 := by simpa [CmpOp.evalU64] using hCmp
+      have h := walkEnter_sound hEnv hx
+      exact countEnter_sound h hx h.hWalk
     | _ => exact hEnv
   · exact hEnv
 
@@ -655,7 +727,27 @@ private theorem walkBind_sound {layout : DataLenLayout} {env : DataLenEnv} {st :
         layout.slots.length - (st.vregs r).toNat + 1 by omega]
       exact hB
     · exact walkRename_sound hAt hOther hBind hF
-  · rename_i f _ _ hw
+  · rename_i c k r hw
+    have hF : 0 < (st.vregs r).toNat ∧ (st.vregs a).toNat + c * (st.vregs r).toNat ≤ k + c :=
+      walkGet_sound hEnv.hWalk hw
+    split at hBind
+    · rename_i q hq
+      cases hBind
+      have h2 : walkGet env.walk q.2 = some (.dec r) := by simpa using List.find?_some hq
+      have hD : st.vregs q.2 = st.vregs r - 1 := walkGet_sound hEnv.hWalk h2
+      have hV := hAt q.1 q.2 (List.mem_of_find?_eq_some hq)
+      have h1n : (1 : UInt64).toNat = 1 := rfl
+      have hSub : (st.vregs q.2).toNat = (st.vregs r).toNat - 1 := by
+        rw [hD, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1n]
+      have hMul : c * (st.vregs r).toNat = c * ((st.vregs r).toNat - 1) + c := by
+        rw [← Nat.mul_succ]
+        congr 1
+        omega
+      show (st.vregs a).toNat + c * (vr' q.1).toNat ≤ k
+      rw [hV, hSub]
+      omega
+    · exact walkRename_sound hAt hOther hBind hF
+  · rename_i f _ _ _ hw
     exact walkRename_sound hAt hOther hBind (walkGet_sound hEnv.hWalk hw)
 
 theorem bindParams_sound {layout : DataLenLayout} {params args : Array VReg}

@@ -275,5 +275,8 @@ def WalkHolds (layout : DataLenLayout) (vr : VReg → UInt64) (v : UInt64) : Wal
   | .below r => v.toNat < (vr r).toNat
   | .times c k r => v.toNat = c * (vr r).toNat + k
   | .ixFits c k => c * v.toNat + k ≤ layout.ixLen
+  | .sumLe c k r => v.toNat + c * (vr r).toNat ≤ k
+  | .sumPos c k r => 0 < (vr r).toNat ∧ v.toNat + c * (vr r).toNat ≤ k
+  | .sumNext c k r => 0 < (vr r).toNat ∧ v.toNat + c * (vr r).toNat ≤ k + c
 
 end LeanSVM.Compiler.DataLenBounds

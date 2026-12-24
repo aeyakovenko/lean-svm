@@ -6,7 +6,7 @@
   The checker takes the bound on the index from the handler's own tests: `count ≤ limit`, then
   `i < count`.  Each account handler is certified at the largest `limit` that fits the 272 bytes it
   asks for, and rejected at one more.  Rows of instruction data are bounded by the count the
-  handler checks against `ix_len`.
+  handler checks against `ix_len`.  A countdown loop keeps `offset + 8 * words` below a constant.
 -/
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
@@ -101,11 +101,21 @@ def lookup8Past (input : Ptr) : SolanaM Unit := withCount 8 input fun d n => loo
 def fill16 (input : Ptr) : SolanaM Unit := withCount 16 input fun d n => fill d 0 n
 def fill17 (input : Ptr) : SolanaM Unit := withCount 17 input fun d n => fill d 0 n
 
+/-- `CPI.zeroWords` counts the words down while the offset goes up: 32 words from byte 16 end at
+    272, 33 do not fit. -/
+@[inline] def wipe (words : UInt64) (input : Ptr) : SolanaM Unit := do
+  SolanaM.require (decide ((← loadU64 input 88) >= 272)) Err.accountDataTooSmall
+  CPI.zeroWords (input + 96 + 16) 0 words
+
+def wipe32 (input : Ptr) : SolanaM Unit := wipe 32 input
+def wipe33 (input : Ptr) : SolanaM Unit := wipe 33 input
+
 open Lean Elab Command in
 run_cmd do
   for (src, name) in [(``lookup8, `lookup8Prog), (``lookup9, `lookup9Prog),
       (``lookup8Past, `lookup8PastProg), (``fill16, `fill16Prog), (``fill17, `fill17Prog),
-      (``rows48, `rows48Prog), (``rows40, `rows40Prog), (``rows48Past, `rows48PastProg)] do
+      (``rows48, `rows48Prog), (``rows40, `rows40Prog), (``rows48Past, `rows48PastProg),
+      (``wipe32, `wipe32Prog), (``wipe33, `wipe33Prog)] do
     match diagnoseStrict (← getEnv) src {} with
     | .error err => throwError "compiling {src} failed: {repr err}"
     | .ok res =>
@@ -139,6 +149,12 @@ theorem rows40_rejected : certifyReadBounds rows40Prog = none := by
   decide +kernel
 
 theorem rows48Past_rejected : certifyReadBounds rows48PastProg = none := by
+  decide +kernel
+
+theorem wipe32_certified : (certifyReadBounds wipe32Prog).isSome = true := by
+  decide +kernel
+
+theorem wipe33_rejected : certifyReadBounds wipe33Prog = none := by
   decide +kernel
 
 end Examples.RangeReadBounds

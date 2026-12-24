@@ -522,19 +522,30 @@ def timesFact (env : DataLenEnv) (r : VReg) (c k : Nat) : Option WalkFact :=
   | .atMost n => if c * n + k ≤ 10485760 then some (.times c k r) else none
   | _ => none
 
-/-- Room left behind `lhs + rhs`: `lhs` points into the instruction data, `rhs` is `c * j + k`
-    with `j < s`, and `C * s + K` bytes of instruction data are known to exist. -/
-def ixRoomOf (env : DataLenEnv) (lhs rhs : VReg) : Option Nat :=
+/-- The kind of the pointer `lhs + rhs` when `rhs` is an offset moved by a loop.
+    Instruction data: `rhs` is `c * j + k` with `j < s`, and `C * s + K` bytes are known to
+    exist.  Account data: `rhs + c * n ≤ k` with `0 < n`. -/
+def indexedPtr (env : DataLenEnv) (lhs rhs : VReg) : Option PtrKind :=
   match env.getReg lhs, walkGet env.walk rhs with
   | .ixData off, some (.times c k j) =>
     match walkGet env.walk j with
     | some (.below s) =>
       match walkGet env.walk s with
       | some (.ixFits C K) =>
-        if 0 ≤ off ∧ c ≤ C ∧ off.toNat + k ≤ K + c then some (K + c - off.toNat - k) else none
+        if 0 ≤ off ∧ c ≤ C ∧ off.toNat + k ≤ K + c then some (.ixRoom (K + c - off.toNat - k))
+        else none
       | _ => none
     | _ => none
+  | .slotData slot off, some (.sumPos c k _) =>
+    if 0 ≤ off ∧ c ≤ k ∧ off + (k - c : Nat) ≤ maxTrackedDataOff then
+      some (.slotDataTo slot (off.toNat + (k - c)))
+    else none
   | _, _ => none
+
+/-- `f` is about an offset that moved while `r` has yet to count down. -/
+def WalkFact.countsDown (r : VReg) : WalkFact → Bool
+  | .sumNext _ _ s => s == r
+  | _ => false
 
 /-- Add a fact when there is one. -/
 def DataLenEnv.addWalk? (env : DataLenEnv) (d : VReg) (f : Option WalkFact) : DataLenEnv :=
@@ -569,11 +580,13 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
         if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideUOf r) else env'
       | some (.times c k r) =>
         if 0 ≤ imm.toInt then env'.addWalk? d (timesFact env r c (k + imm.toInt.toNat)) else env'
+      | some (.sumPos c k r) =>
+        if imm.toInt = c ∧ k + c ≤ 10485760 then env'.addWalk d (.sumNext c k r) else env'
       | _ =>
         let k := (0 - signExt32 imm).toNat
         if env.getReg lhs == .numAccs && decide (imm.toInt < 0 ∧ k ≤ numSlots) then
           env'.addWalk d (.numDec k)
-        else if imm == -1 && env.walk.any (fun p => p.2 == .next lhs) then
+        else if imm == -1 && env.walk.any (fun p => p.2 == .next lhs || p.2.countsDown lhs) then
           env'.addWalk d (.dec lhs)
         else env'
     | .and64 =>
@@ -589,8 +602,8 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
   | .binOp op d lhs rhs =>
     match op with
     | .add64 =>
-      match ixRoomOf env lhs rhs with
-      | some n => env'.setReg d (.ixRoom n)
+      match indexedPtr env lhs rhs with
+      | some k => env'.setReg d k
       | none =>
       match walkGet env.walk lhs, walkGet env.walk rhs with
       | some (.slot r), some (.stride r') => if r == r' then env'.addWalk d (.next r) else env'
@@ -618,6 +631,10 @@ def argSatisfies (env : DataLenEnv) (a : VReg) (f : WalkFact) : Bool :=
   | .first k => walkGet env.walk a == some (.first k) || env.getReg a == .slotBase k
   | .numDec k => walkGet env.walk a == some (.numDec k) || (k == 0 && env.getReg a == .numAccs)
   | .below _ | .ixFits _ _ => walkGet env.walk a == some f
+  | .sumLe c k r =>
+    match env.getReg a, env.getReg r with
+    | .constVal x, .constVal y => decide (x.toNat + c * y.toNat ≤ k)
+    | _, _ => false
   | _ => false
 
 /-- A call of `hf` from `env` satisfies the contract `hc`. -/
@@ -787,12 +804,19 @@ def walkExit (x : VReg) (env : DataLenEnv) : DataLenEnv :=
 def walkEnter (x : VReg) (env : DataLenEnv) : DataLenEnv :=
   env.walk.foldl (fun acc p => if p.2 == .cur x then acc.addWalk p.1 (.slot x) else acc) env
 
+/-- The counter `x` of a countdown loop is nonzero. -/
+def countEnter (x : VReg) (env : DataLenEnv) : DataLenEnv :=
+  env.walk.foldl (fun acc p =>
+    match p.2 with
+    | .sumLe c k r => if r == x then acc.addWalk p.1 (.sumPos c k x) else acc
+    | _ => acc) env
+
 /-- Refine walk facts along `op lhs imm = true`. -/
 def walkRefine (op : CmpOp) (lhs : VReg) (imm : Int32) (env : DataLenEnv) : DataLenEnv :=
   if imm == 0 then
     match op with
     | .eq => walkExit lhs env
-    | .ne => walkEnter lhs env
+    | .ne => countEnter lhs (walkEnter lhs env)
     | _ => env
   else env
 

@@ -67,7 +67,7 @@ theorem argSatisfies_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
   | ixFits _ _ =>
     simp only [argSatisfies, beq_iff_eq] at h
     exact walkGet_sound hEnv.hWalk h
-  | times _ _ _ => cases hRef
+  | times _ _ _ | sumLe _ _ _ | sumPos _ _ _ | sumNext _ _ _ => cases hRef
   | cur _ | slot _ | len _ | strideU _ | stride _ | next _ | dec _ | lenOf _ | strideUOf _
   | strideOf _ | after _ | below _ => cases hRef
 
@@ -100,8 +100,26 @@ theorem argFact_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
       show (st.vregs a).toNat < (vr s).toNat
       rw [← hqr, hVal]
       exact hB
+    | sumLe c k s =>
+      have hs : s = r := Option.some.inj hRef
+      subst hs
+      simp only [WalkFact.withRef, argSatisfies] at h
+      split at h
+      rotate_left
+      · cases h
+      rename_i x y hx hy
+      have hX := hEnv.hRegs a
+      have hY := hEnv.hRegs q.2
+      rw [hx] at hX
+      rw [hy] at hY
+      change st.vregs a = x at hX
+      change st.vregs q.2 = y at hY
+      show (st.vregs a).toNat + c * (vr s).toNat ≤ k
+      rw [← hqr, hVal, hX, hY]
+      exact of_decide_eq_true h
     | first _ | numDec _ | hdr | ixFits _ _ => cases hRef
-    | cur _ | slot _ | len _ | strideU _ | stride _ | next _ | dec _ | lenOf _ | strideUOf _
+    | sumPos _ _ _ | sumNext _ _ _ | cur _ | slot _ | len _ | strideU _ | stride _ | next _
+    | dec _ | lenOf _ | strideUOf _
     | strideOf _ | after _ | times _ _ _ => simp [WalkFact.withRef, argSatisfies] at h
 
 /-- A call that returns the boundary after the account in `a` gives the fact of `afterFact`. -/
