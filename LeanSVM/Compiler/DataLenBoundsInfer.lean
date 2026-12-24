@@ -66,7 +66,7 @@ private def inferRetKind (numSlots rank : Nat) (helpers : List Func) (acc : Help
 private def inferFunc (numSlots : Nat) (helpers : List Func) (resolve : CallResolver)
     (f : Func) (c : FuncDataLenCert) (acc : HelperCerts) :
     Option (FuncDataLenCert × HelperCerts) :=
-  let initEnv := DataLenEnv.ofParams f.params c.paramKinds c.paramMinLens c.paramPreCpi
+  let initEnv := entryEnv f c
   let fuel := (f.blocks.size + 1) * 32
   match inferWorklist numSlots c.rank helpers resolve f.blocks.toList fuel [(0, initEnv)] [0] acc with
   | none => none
@@ -75,6 +75,44 @@ private def inferFunc (numSlots : Nat) (helpers : List Func) (resolve : CallReso
               retKind := inferRetKind numSlots c.rank helpers acc' f envMap
               blocks := envMap }, acc')
 
+/-- A contract that requires no walk facts and promises none. -/
+private def isFlat (c : FuncDataLenCert) : Bool := c.paramWalk.isEmpty && c.retAfter.isNone
+
+/-- Add a contract.  Flat ones stay in front, because a call takes its result kind from the first
+    contract that accepts it. -/
+private def addContract (acc : HelperCerts) (lbl : String) (c : FuncDataLenCert) : HelperCerts :=
+  if isFlat c then
+    acc.filter (fun p => isFlat p.2) ++ [(lbl, c)] ++ acc.filter (fun p => !isFlat p.2)
+  else acc ++ [(lbl, c)]
+
+/-- The boundary `env` shows the value of `a` to be at. -/
+private def boundaryOf (env : DataLenEnv) (a : VReg) : Option Nat :=
+  match walkGet env.walk a, env.getReg a with
+  | some (.first k), _ => some k
+  | _, .slotBase k => some k
+  | _, _ => none
+
+/-- `k`, if `env` shows the value of `a` to be `n - k`. -/
+private def countOf (env : DataLenEnv) (a : VReg) : Option Nat :=
+  match walkGet env.walk a with
+  | some (.numDec k) => some k
+  | _ => if env.getReg a == .numAccs then some 0 else none
+
+/-- The contracts about the account walk that a call may be checked under: the parameter facts
+    and the header parameter.  One says that the callee returns the boundary after the account
+    in its first argument.  The other is a walk of `n - k` accounts from boundary `k`. -/
+private def walkShapes (env : DataLenEnv) (hf : Func) (args : Array VReg) :
+    List (List (Nat × WalkFact) × Option VReg) :=
+  let step :=
+    match args[0]?, hf.params[0]? with
+    | some a, some p => if argSatisfies env a .hdr then [([(0, .hdr)], some p)] else []
+    | _, _ => []
+  let walk := (List.range args.size).findSome? fun i =>
+    (args[i]?.bind (boundaryOf env)).bind fun k =>
+      ((List.range args.size).find? fun j => args[j]?.bind (countOf env) == some k).map fun j =>
+        ([(i, .first k), (j, .numDec k)], none)
+  step ++ walk.toList
+
 /-- Resolve calls made by a function of rank `depth`.  Its callees get rank `depth - 1`. -/
 private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResolver
   | 0, acc, _, _ => acc
@@ -82,18 +120,36 @@ private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResol
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | none => acc
     | some hf =>
-      if acc.any (fun p => p.1 == lbl && callAccepts (depth + 1) env hf args p.2) then acc
-      else if funcHasNoCpi hf then
-        let c : FuncDataLenCert :=
-          { paramKinds := args.map env.getReg
-            paramMinLens := env.minLen
-            paramPreCpi := env.preCpi
-            rank := depth
-            blocks := [] }
-        match inferFunc numSlots helpers (inferCall numSlots helpers depth) hf c acc with
-        | some (hc, acc') => acc' ++ [(lbl, hc)]
-        | none => acc
-      else acc
+      if !funcHasNoCpi hf then acc else
+      let resolve := inferCall numSlots helpers depth
+      let flat : FuncDataLenCert :=
+        { paramKinds := args.map env.getReg
+          paramMinLens := env.minLen
+          paramPreCpi := env.preCpi
+          rank := depth
+          blocks := [] }
+      let accFlat :=
+        if acc.any (fun p => p.1 == lbl && isFlat p.2 && callAccepts (depth + 1) env hf args p.2)
+        then acc
+        else match inferFunc numSlots helpers resolve hf flat acc with
+          | some (hc, acc') => addContract acc' lbl hc
+          | none => acc
+      (walkShapes env hf args).foldl (fun acc (facts, header) =>
+        if acc.any (fun p => p.1 == lbl && p.2.paramWalk == facts &&
+            callAccepts (depth + 1) env hf args p.2) then acc
+        else
+          let c : FuncDataLenCert :=
+            { paramKinds := Array.replicate args.size .unknown
+              paramPreCpi := env.preCpi
+              rank := depth
+              blocks := []
+              paramWalk := facts
+              retAfter := header }
+          match inferFunc numSlots helpers resolve hf c acc with
+          | some (hc, acc') =>
+            if checkFuncDataLenBounds numSlots helpers acc' hf hc then addContract acc' lbl hc
+            else acc
+          | none => acc) accFlat
   | _ + 1, acc, _, _ => acc
 
 /-- Deepest helper call chain that is inferred. -/
