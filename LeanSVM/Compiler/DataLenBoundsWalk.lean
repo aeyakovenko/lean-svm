@@ -35,6 +35,17 @@ inductive WalkFact where
   | next (r : VReg)
   /-- `R - 1`. -/
   | dec (r : VReg)
+  -- Inside a helper that has no counter register, relative to a register holding a header.
+  /-- The header of some account. -/
+  | hdr
+  /-- The `data_len` of the account whose header is in `r`. -/
+  | lenOf (r : VReg)
+  /-- `data_len + 10343` of that account. -/
+  | strideUOf (r : VReg)
+  /-- The aligned stride of that account. -/
+  | strideOf (r : VReg)
+  /-- The boundary after that account. -/
+  | after (r : VReg)
   deriving Repr, DecidableEq, Inhabited
 
 instance : BEq WalkFact := ⟨fun a b => decide (a = b)⟩
@@ -45,7 +56,8 @@ instance : LawfulBEq WalkFact where
 
 /-- The counter register a fact mentions. -/
 def WalkFact.ref : WalkFact → Option VReg
-  | .first _ | .numDec _ => none
+  | .first _ | .numDec _ | .hdr => none
+  | .lenOf r | .strideUOf r | .strideOf r | .after r => some r
   | .cur r | .slot r | .len r | .strideU r | .stride r | .next r | .dec r => some r
 
 /-- Replace the counter register a fact mentions. -/
@@ -59,6 +71,11 @@ def WalkFact.withRef (s : VReg) : WalkFact → WalkFact
   | .stride _ => .stride s
   | .next _ => .next s
   | .dec _ => .dec s
+  | .hdr => .hdr
+  | .lenOf _ => .lenOf s
+  | .strideUOf _ => .strideUOf s
+  | .strideOf _ => .strideOf s
+  | .after _ => .after s
 
 /-- First walk fact recorded for `r`. -/
 def walkGet (w : List (VReg × WalkFact)) (r : VReg) : Option WalkFact :=

@@ -423,13 +423,13 @@ def loadKind (numSlots : Nat) (preCpi : Bool) (bk : PtrKind) (disp : Int) : PtrK
 /-- A header read through a walk slot. -/
 def walkReadOk (env : DataLenEnv) (base : VReg) (disp : Int) (w : Nat) : Bool :=
   match walkGet env.walk base with
-  | some (.slot _) => decide (0 ≤ disp ∧ disp + (w : Int) ≤ 88)
+  | some (.slot _) | some .hdr => decide (0 ≤ disp ∧ disp + (w : Int) ≤ 88)
   | _ => false
 
 /-- `[base + disp]` is the duplicate-marker byte of a non-duplicate account slot. -/
 def isMarkerAddr (numSlots : Nat) (env : DataLenEnv) (base : VReg) (disp : Int) : Bool :=
   (match walkGet env.walk base with
-   | some (.slot _) => disp == 0
+   | some (.slot _) | some .hdr => disp == 0
    | _ => false) ||
   (match env.getReg base with
    | .slotBase _ => disp == 0
@@ -449,6 +449,8 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       match walkGet env.walk base with
       | some (.slot r) =>
         if env.preCpi && off.toInt == 80 then env'.addWalk d (.len r) else env'
+      | some .hdr =>
+        if env.preCpi && off.toInt == 80 then env'.addWalk d (.lenOf base) else env'
       | _ => env'
     | _ => env'
   | .binImm op d lhs imm =>
@@ -457,6 +459,8 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       match walkGet env.walk lhs with
       | some (.len r) =>
         if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideU r) else env'
+      | some (.lenOf r) =>
+        if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideUOf r) else env'
       | _ =>
         let k := (0 - signExt32 imm).toNat
         if env.getReg lhs == .numAccs && decide (imm.toInt < 0 ∧ k ≤ numSlots) then
@@ -468,6 +472,8 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       match walkGet env.walk lhs with
       | some (.strideU r) =>
         if signExt32 imm == ABI.align8Mask then env'.addWalk d (.stride r) else env'
+      | some (.strideUOf r) =>
+        if signExt32 imm == ABI.align8Mask then env'.addWalk d (.strideOf r) else env'
       | _ => env'
     | _ => env'
   | .binOp op d lhs rhs =>
@@ -476,6 +482,7 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       match walkGet env.walk lhs, walkGet env.walk rhs with
       | some (.slot r), some (.stride r') => if r == r' then env'.addWalk d (.next r) else env'
       | _, _ =>
+        if walkGet env.walk rhs == some (.strideOf lhs) then env'.addWalk d (.after lhs) else
         match env.getReg lhs, env.getReg rhs with
         | .slotBase k, .slotStride k' =>
           if k == k' then env'.addWalk d (.first (k + 1)) else env'

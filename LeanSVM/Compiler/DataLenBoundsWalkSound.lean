@@ -94,6 +94,11 @@ private theorem marker_value {layout : DataLenLayout} {env : DataLenEnv} {st : I
       have h0 : off.toInt = 0 := eq_of_beq h
       have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
       exact hAt s (List.mem_of_getElem? hs) (by omega)
+    · rename_i hw
+      rcases walkGet_sound hEnv.hWalk hw with ⟨s, hs, hv⟩
+      have h0 : off.toInt = 0 := eq_of_beq h
+      have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
+      exact hAt s hs (by omega)
     · cases h
   · have hb := hEnv.hRegs base
     split at h
@@ -155,6 +160,24 @@ private theorem walkLoad_sound {layout : DataLenLayout} {env env' : DataLenEnv} 
         rw [hAddr]
         exact (hEnv.hPreCpi h.1 s (List.mem_of_getElem? hs)).1
       · exact hEnv'
+    · rename_i hw
+      split
+      · rename_i h
+        simp only [Bool.and_eq_true, beq_iff_eq] at h
+        rcases walkGet_sound hEnv.hWalk hw with ⟨s, hs, hv⟩
+        refine addNew_sound hEnv' fun _ => ⟨s, hs, hv, ?_⟩
+        have hNW := s.hNoWrap
+        have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
+        have hAddr : st.vregs base + signExt16 off = s.basePtr + ABI.accDataLenOffset := by
+          apply UInt64.toNat_inj.mp
+          have h2 := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+          have h3 : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
+            rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
+              Nat.mod_eq_of_lt (by omega)]
+          omega
+        rw [hAddr]
+        exact (hEnv.hPreCpi h.1 s hs).1
+      · exact hEnv'
     · exact hEnv'
   | b2 | b4 => exact hEnv'
 
@@ -176,6 +199,13 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
       · rename_i h
         rcases walkGet_sound hEnv.hWalk hw with ⟨h0, h1, s, hs, hv⟩
         refine addNew_sound hEnv' fun _ => ⟨h0, h1, s, hs, ?_⟩
+        rw [hAdd, hv, eq_of_beq h]
+      · exact hEnv'
+    · rename_i r hw
+      split
+      · rename_i h
+        rcases walkGet_sound hEnv.hWalk hw with ⟨s, hs, hr, hv⟩
+        refine addNew_sound hEnv' fun _ => ⟨s, hs, hr, ?_⟩
         rw [hAdd, hv, eq_of_beq h]
       · exact hEnv'
     · split
@@ -211,6 +241,13 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
       · rename_i h
         rcases walkGet_sound hEnv.hWalk hw with ⟨h0, h1, s, hs, hv⟩
         refine addNew_sound hEnv' fun _ => ⟨h0, h1, s, hs, ?_⟩
+        simp [evalBinImm, BinOp.is32, BinOp.toAluOp, evalAlu64, eq_of_beq h, hv]
+      · exact hEnv'
+    · rename_i r hw
+      split
+      · rename_i h
+        rcases walkGet_sound hEnv.hWalk hw with ⟨s, hs, hr, hv⟩
+        refine addNew_sound hEnv' fun _ => ⟨s, hs, hr, ?_⟩
         simp [evalBinImm, BinOp.is32, BinOp.toAluOp, evalAlu64, eq_of_beq h, hv]
       · exact hEnv'
     · exact hEnv'
@@ -251,6 +288,15 @@ private theorem walkBinOp_sound {layout : DataLenLayout} {env env' : DataLenEnv}
           exact atBoundary_succ hs
         · exact hEnv'
       · exact hEnv'
+    have hAfter : walkGet env.walk rhs = some (.strideOf lhs) →
+        DataLenEnvHolds layout (env'.addWalk d (.after lhs))
+          (st.setVReg d (evalBinOp .add64 (st.vregs lhs) (st.vregs rhs))) := by
+      intro hw
+      rcases walkGet_sound hEnv.hWalk hw with ⟨s, hMem, hl, hr⟩
+      rcases List.getElem?_of_mem hMem with ⟨i, hs⟩
+      refine addNew_sound hEnv' fun _ => ⟨i, s, hs, hl, ?_⟩
+      rw [hAdd, hl, hr]
+      exact atBoundary_succ hs
     dsimp only
     split
     · rename_i r r' hwl hwr
@@ -265,7 +311,10 @@ private theorem walkBinOp_sound {layout : DataLenLayout} {env env' : DataLenEnv}
         rw [hAdd, hl, hr, hEq]
         exact atBoundary_succ hs
       · exact hEnv'
-    · exact hFirst _ _ rfl rfl
+    · split
+      · rename_i h
+        exact hAfter (eq_of_beq h)
+      · exact hFirst _ _ rfl rfl
   | _ => exact hEnv'
 
 /-- Single plain statement soundness: preserves `DataLenEnvHolds` and enforces `StmtAccessInBounds`
@@ -452,7 +501,7 @@ private theorem walkHolds_withRef {layout : DataLenLayout} {vr vr' : VReg → UI
     {f : WalkFact} {r s : VReg} (hr : f.ref = some r) (hs : vr' s = vr r)
     (h : WalkHolds layout vr x f) : WalkHolds layout vr' x (f.withRef s) := by
   cases f
-  case first _ | numDec _ => cases hr
+  case first _ | numDec _ | hdr => cases hr
   all_goals cases hr
   all_goals simpa only [WalkFact.withRef, WalkHolds, hs] using h
 
@@ -467,7 +516,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
   · rename_i hr
     cases hRen
     cases f
-    case first _ | numDec _ => exact h
+    case first _ | numDec _ | hdr => exact h
     all_goals cases hr
   · rename_i r hr
     split at hRen
@@ -483,7 +532,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
         cases hRen
         have hEq := hOther r (by simpa using hc)
         cases f
-        case first _ | numDec _ => exact h
+        case first _ | numDec _ | hdr => exact h
         all_goals cases hr
         all_goals simpa only [WalkHolds, hEq] using h
 

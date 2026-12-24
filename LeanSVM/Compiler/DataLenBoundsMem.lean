@@ -200,6 +200,19 @@ theorem walkReadOk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
     simp only [checkSlotBaseAccess, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true,
       decide_eq_true_eq]
     exact Or.inl h
+  · rename_i hw
+    rcases walkGet_sound hEnv.hWalk hw with ⟨s, hMem, hv⟩
+    rcases List.getElem?_of_mem hMem with ⟨i, hs⟩
+    simp only [decide_eq_true_eq] at h
+    have hNW := s.hNoWrap
+    have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
+    have hoLe : off.toInt < 32768 := Int16.toInt_lt off
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    refine slotBase_access_sound (env := env) (isWrite := false) (slot := i) (disp := off.toInt)
+      hEnv.hLive hs (hEnv.hMinLen _ s hs) (by omega) ?_
+    simp only [checkSlotBaseAccess, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true,
+      decide_eq_true_eq]
+    exact Or.inl h
   · cases h
 
 /-- General bounds soundness for ANY access width `w ≤ 1024` (covering both direct IR loads/stores

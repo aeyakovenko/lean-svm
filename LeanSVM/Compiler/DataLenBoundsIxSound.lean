@@ -248,6 +248,15 @@ private theorem walkReadOk_below_ix {layout : DataLenLayout} {env : DataLenEnv} 
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     have hD := layout.hIxDisj s (List.mem_of_getElem? hs)
     omega
+  · rename_i hw
+    rcases walkGet_sound hEnv.hWalk hw with ⟨s, hMem, hv⟩
+    simp only [decide_eq_true_eq] at h
+    have hNW := s.hNoWrap
+    have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
+    have hoLe : off.toInt < 32768 := Int16.toInt_lt off
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    have hD := layout.hIxDisj s hMem
+    omega
   · cases h
 
 /-- At any cursor satisfying `CursorInv`, the next load is below the instruction data, inside it,

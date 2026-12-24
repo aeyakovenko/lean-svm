@@ -265,5 +265,12 @@ def WalkHolds (layout : DataLenLayout) (vr : VReg → UInt64) (v : UInt64) : Wal
   | .next r => 0 < (vr r).toNat ∧ (vr r).toNat ≤ layout.slots.length ∧
       AtBoundary layout (layout.slots.length - (vr r).toNat + 1) v
   | .dec r => v = vr r - 1
+  | .hdr => ∃ s ∈ layout.slots, v = s.basePtr
+  | .lenOf r => ∃ s ∈ layout.slots, vr r = s.basePtr ∧ v = UInt64.ofNat s.initDataLen
+  | .strideUOf r => ∃ s ∈ layout.slots, vr r = s.basePtr ∧
+      v = UInt64.ofNat s.initDataLen + ABI.accStrideRoundAdd
+  | .strideOf r => ∃ s ∈ layout.slots, vr r = s.basePtr ∧
+      v = (UInt64.ofNat s.initDataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask
+  | .after r => ∃ i s, layout.slots[i]? = some s ∧ vr r = s.basePtr ∧ AtBoundary layout (i + 1) v
 
 end LeanSVM.Compiler.DataLenBounds
