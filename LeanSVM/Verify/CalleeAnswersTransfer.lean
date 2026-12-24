@@ -3,7 +3,7 @@ import LeanSVM.Verify.CallEnds
 import LeanSVM.Verify.TransactionHandlerTransfer
 
 /-!
-# `Runs` for a handler that pays out of a token account of its own
+# `Runs` for a handler that makes one token transfer
 
 `runs_of_transfer`: an instruction of a declared handler that writes its own accounts and then makes one signed
 SPL Token `TransferChecked` obeys every account rule that `Runs` names, if it succeeds. The authority of the
