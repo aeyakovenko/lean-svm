@@ -86,6 +86,7 @@ import LeanSVM.Verify.PromiseHistory
 import LeanSVM.Verify.EveryOwned
 import LeanSVM.Verify.RecordAddress
 import LeanSVM.Verify.HistoryStays
+import LeanSVM.Verify.ExampleHistory
 import LeanSVM.Verify.InstructionsAccount
 import LeanSVM.Verify.PromiseWords
 import LeanSVM.Verify.PromiseSyntax
