@@ -25,7 +25,10 @@ theorem certifyReadBounds_checks {prog : LeanSVM.Compiler.Program} {cert : DataL
 /-- One-line CLI status. -/
 def readBoundsStatus (prog : LeanSVM.Compiler.Program) : String :=
   match certifyReadBounds prog with
-  | some cert => s!"  read-bounds  : PASS (IR account-data bounds, minSlots={cert.minSlots})"
+  | some cert =>
+    let accounts := if cert.minSlots == 1 then "account" else "accounts"
+    "  read-bounds  : PASS (IR account-data bounds, for calls with at least " ++
+      s!"{cert.minSlots} {accounts})"
   | none => "  read-bounds  : NOT CERTIFIED (checkDataLenBounds found no certificate)"
 
 /-- Section appended to a `--dump-cert` module, stated about its `optProg` definition. -/

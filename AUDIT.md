@@ -188,6 +188,8 @@ rather than formal proof:
      to suffice.
    - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
+     The certificate assumes that the call has at least `minSlots` accounts, which the status line names and the sender
+     chooses: it says nothing about a call with fewer.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level
      account-data fact for transactions without duplicate accounts: the duplicate-marker branch of the
      account walk is pruned because every slot's marker byte is `0xff` in that case. Behind the
