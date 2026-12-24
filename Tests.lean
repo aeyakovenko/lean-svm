@@ -131,6 +131,7 @@ import Examples.StructReturnReplay
 import Examples.NestedJoinStackAlloc
 import LeanSVM.Verify.QueryTrailingTest
 import LeanSVM.Verify.TransactionTrailingTest
+import LeanSVM.Verify.TransactionHandlerAcceptedSeedsTest
 import LeanSVM.Verify.TransactionHandlerTest
 import LeanSVM.Verify.TypedRecordTest
 import LeanSVM.Verify.TypedRecordClearTest

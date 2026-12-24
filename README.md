@@ -261,7 +261,7 @@ Which handler form:
   `Handler.ran` is for proving another kind of step. `TransactionHandlerTest` has an example.
   If a check needs the unix time (such as the age of a price), the handler takes `Handler.ClockNow` instead of the
   slot and is declared with `dsl_entry h Handler.getClockNow dupErr input`; `Handler.untimed` then gives the same theorems, for
-  the handler at `c.unixTimestamp`.
+  the handler at `c.unixTimestamp` (`Handler.untimed_linked` for `Handler.accepted_all`).
 
 An instruction that creates an account of the program declares it as a `CreateCall` (address, payer, size, first
 contents) and its entry as `Handler.createEntry`, which also checks the address. It uses the lamports that somebody

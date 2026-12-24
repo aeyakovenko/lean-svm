@@ -572,8 +572,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count_ : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
-    {signer : Option (CallSigner (Fin n))} (which : signer = none ∨ ∃ g, signer = some (.checked g))
-    {before done : SvmState} {err : UInt64}
+    {signer : Option (CallSigner (Fin n))} {before done : SvmState} {err : UInt64}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
     (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + (CallSigner.optReserve signer).toNat + spec.reserve.toNat ≤
@@ -630,7 +629,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
   have wPriv : sPre.callerSlotPrivileges = b.sPre.callerSlotPrivileges :=
     wire.privileges.symm.trans (privU.trans privileges)
   have wLens : sPre.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens :=
-    wire.origDataLens.symm.trans ((lensU which).trans lens)
+    wire.origDataLens.symm.trans (lensU.trans lens)
   have size : (UInt64.ofNat (spec.data v slot new).byteLen).toNat = (spec.data v slot new).byteLen := by
     have fit := sized.ixFits v slot new
     have := spec.ixReserve.toNat_lt
@@ -644,7 +643,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
   obtain ⟨mem', presents, accepted, answered, funds⟩ := answered_of_tables (before := before) (done := done)
     (program := x.key spec.progSlot) bounds idx (fun _ _ => prefixIndex_injective) n full writable rfl memory lens
     (fun a far => kept a (by omega)) (Nat.le_trans low room.2)
-    (wire.privileges.symm.trans (privU.trans privileges)) (wire.origDataLens.symm.trans ((lensU which).trans lens))
+    (wire.privileges.symm.trans (privU.trans privileges)) (wire.origDataLens.symm.trans (lensU.trans lens))
     wire signed bytes
   exact ⟨u.mem, _, _, presents, handler ▸ accepted, answered, funds.1,
     fun listed => funds.2 (committed_of_linked presents (linkedU ▸ listed))⟩
@@ -661,12 +660,13 @@ private theorem canonical_full (bounds : AgaveTxBounds c ms sg ix) (j : Fin ms.l
   rfl
 
 /-- `answered_of_invoke` for the call of `spec`, with or without accounts passed on. The called program was shown
-`calledWith`. -/
+`calledWith`. A call that passes accounts on must be unsigned or signed for a checked address (`which`). -/
 theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count_ : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
-    {signer : Option (CallSigner (Fin n))} (which : signer = none ∨ ∃ g, signer = some (.checked g))
+    {signer : Option (CallSigner (Fin n))}
+    (which : spec.passed ≠ none → signer = none ∨ ∃ g, signer = some (.checked g))
     {before done : SvmState} {err : UInt64}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
@@ -702,7 +702,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     simp only [passing] at run
     simp only [calledWith, passing]
     obtain ⟨mem, inv, mem', presents, accepted, answered, funds, holds⟩ :=
-      answered_of_invoke sized bounds count_ unique writable which memory room privileges lens run
+      answered_of_invoke sized bounds count_ unique writable memory room privileges lens run
     exact ⟨mem, inv, mem', presents, accepted, answered, funds, fun _ => holds⟩
   | some max =>
     simp only [passing] at run
@@ -718,7 +718,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
         (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room memory run
     have rightsW : w.callerSlotPrivileges = before.callerSlotPrivileges ∧
         w.callerSlotOrigDataLens = before.callerSlotOrigDataLens := by
-      rcases which with none_ | ⟨g, checked⟩
+      rcases which (passing ▸ nofun) with none_ | ⟨g, checked⟩
       · exact (plainW none_).2
       · obtain ⟨_, _, -, -, -, -, -, -, -, priv, lens_⟩ := checkedW g checked
         exact ⟨priv, lens_⟩
@@ -827,7 +827,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
     exact ⟨sized.room v' c.slot new', by decide⟩
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized
-      bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2) (Or.inl none_) memory room
+      bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2) (fun _ => Or.inl none_) memory room
       privileges lens stepped
   exact ⟨_, mem, inv, mem', wrote, presents, handler ▸ accepted, answered_congr agree answered⟩
 
@@ -841,14 +841,27 @@ private theorem holds_congr {mem' : UInt64 → UInt8} {inv : CpiInvocation}
   rw [equal]
   exact holds i a info declared here wants kept
 
+/-- `untimed` for an instruction whose linked programs are known: what `accepted_all` asks for. -/
+theorem untimed_linked {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    {dupErr : UInt64} {calls : List CpiCall} {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanLinked linked cpi (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls)
+    (fits : n < 2 ^ 64 := by decide) :
+    RanLinked linked cpi (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c'
+      calls := by
+  obtain ⟨st, post, links, own, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, run,
+    done, recorded⟩ := ran
+  exact ⟨st, post, links, own, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked,
+    untimed_run h bounds same stack time run fits, done, recorded⟩
+
 /-- `accepted_call`'s second conclusion, for a call to a program that the instruction started with as linked
-(`AcceptedAll`). Only for a call that passes no accounts on. -/
+(`AcceptedAll`). The call may be unsigned or signed by seeds that it names (`spec.signer`). Only for a call that
+passes no accounts on. -/
 theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {spec : BoundCpiSpecExt (Fin n) α β}
     (sized : WellSized spec) {when_ : α → UInt64 → β → Bool}
     (declared : ∀ a slot new p,
       (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
-    (unsigned : ∀ a slot b, spec.signer a slot b = none)
     (direct : spec.passed = none) {dupErr : UInt64} {calls : List CpiCall} {cpi : VerifyCpiHandler}
     {linked : List (List UInt8)} (bounds : AgaveTxBounds c ms sg ix)
     (success : RanLinked linked cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls)
@@ -870,8 +883,6 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   subst is
   rw [declared, ite_eq_left yes] at stepped
   unfold BoundCpiSpecExt.toAfter at stepped
-  have none_ : CallSigner.ofSeeds (spec.signer v' c.slot new') = Option.none :=
-    CallSigner.ofSeeds_none (unsigned ..)
   have room : STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (CallSigner.optReserve (CallSigner.ofSeeds (spec.signer v' c.slot new'))).toNat + spec.reserve.toNat ≤
         before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
@@ -879,8 +890,9 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     exact ⟨sized.room v' c.slot new', by decide⟩
   obtain ⟨mem, inv, mem', presents, accepted, -, -, holds⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized
-      bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2) (Or.inl none_) memory room
-      (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+      bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2)
+      (fun passing => absurd direct passing)
+      memory room (privileges.trans privilegesAre) (lens.trans lensAre) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted,
     holds_congr agree (holds direct ((linkedIs.trans links).symm ▸ listed))⟩
 
@@ -927,7 +939,7 @@ theorem accepted_signed_all {k n : Nat} {len : UInt64} {α β : Type} {authority
     exact ⟨by omega, by omega⟩
   obtain ⟨mem, inv, mem', presents, accepted, -, -, holds⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
-      count unique (dirty_writable bounds count _ writes_ keys) (Or.inr ⟨_, rfl⟩) memory at_
+      count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
       (privileges.trans privilegesAre) (lens.trans lensAre) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted,
     holds_congr agree (holds direct ((linkedIs.trans links).symm ▸ listed))⟩
@@ -989,7 +1001,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
     exact ⟨by omega, by omega⟩
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
-      count unique (dirty_writable bounds count _ writes_ keys) (Or.inr ⟨_, rfl⟩) memory at_
+      count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
       (privileges.trans privilegesAre) (lens.trans lensAre) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted, answered_congr agree answered⟩
 
@@ -1065,7 +1077,7 @@ theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       exact ⟨by omega, by omega⟩
     obtain ⟨mem, inv, mem', presents, accepted, -, funds⟩ :=
       answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
-        count unique (dirty_writable bounds count _ writes_ keys) (Or.inr ⟨_, rfl⟩) memory at_
+        count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
         (privileges.trans privilegesAre) (lens.trans lensAre) stepped
     obtain ⟨program, takes⟩ := accepts made
     obtain ⟨answer, again, -, writeback, -⟩ := takes _ wrote mem inv (program ▸ presents)

@@ -315,8 +315,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
         sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
         sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
       uPost.callerProgramId = s.callerProgramId ∧ uPost.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      ((signer = none ∨ ∃ g, signer = some (.checked g)) →
-        uPost.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+      uPost.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
       sPre.stackSp.toNat ≤ s.stackSp.toNat ∧ (∀ x, s.stackSp.toNat ≤ x.toNat → sPre.mem x = s.mem x) := by
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hIxSp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
@@ -462,7 +461,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
     (marshal_linkedCalleeProgs hMar).trans hLinkPre
   rw [hSpPre] at wire signed hTarget hDataBytes hTrace
   refine ⟨groups, count, sPre, uPost, ?_, hDataBytes, wire.dataLen, hNone, hSome,
-    hTrace, hUHand, hULink, hMemAboveS, hSignPre, ?_, ?_, fun which => ?_, ?_, fun x hx => ?_⟩
+    hTrace, hUHand, hULink, hMemAboveS, hSignPre, ?_, ?_, ?_, ?_, fun x hx => ?_⟩
   · exact {
       wire      := wire
       signed    := signed
@@ -476,9 +475,10 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
   · exact wire.caller.trans hProgPre
   · exact wire.privileges.trans hPrivPre
   · refine wire.origDataLens.trans ?_
-    rcases which with same | ⟨g, same⟩
-    · exact hLensPre same
-    · obtain ⟨_, _, _, _, _, _, lens⟩ := hSignPre (.checked g) same
+    cases signer with
+    | none => exact hLensPre rfl
+    | some sg =>
+      obtain ⟨_, _, _, _, _, _, lens⟩ := hSignPre sg rfl
       exact lens
   · rw [hSpPre, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
     omega

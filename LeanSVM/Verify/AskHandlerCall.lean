@@ -394,7 +394,7 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     rw [views, metas] at wire signed
     refine ⟨_, _, _, _, sPre, u, ?_, ?_, keep_of sPre kept, Nat.le_trans lowS room.2,
       wire.privileges.symm.trans (privU.trans privileges),
-      wire.origDataLens.symm.trans ((lensU (Or.inl rfl)).trans lens), wire, signed, ?_⟩
+      wire.origDataLens.symm.trans (lensU.trans lens), wire, signed, ?_⟩
     · intro e member
       obtain ⟨d, -, rfl⟩ := List.mem_map.mp member
       exact full d.1
@@ -513,7 +513,7 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     have := (dirtyOk i member).2.2
     exact this
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ := Handler.answered_of_spec
-    (dirty := dirty) sized bounds count unique writesMeta (Or.inl none_')
+    (dirty := dirty) sized bounds count unique writesMeta (fun _ => Or.inl none_')
     memory room rights held run_
   have hi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have untouched : ∀ key, key ∉ Handler.passedTo x (some spec) v slot new →

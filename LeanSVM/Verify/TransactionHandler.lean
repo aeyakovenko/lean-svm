@@ -69,15 +69,14 @@ private theorem writeWordsN_only_mem (s : SvmState) : ∀ (k : Nat) (ps : Fin k 
 
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-/-- A successful instruction of a timed handler is one of `entry`, for the handler at the chain's unix time: `ran`,
-    `ran_call` and the other theorems about `entry` apply to it. -/
-theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
-    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : RanCalling (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
-    RanCalling (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, run, done,
-    recorded⟩ := ran
-  refine ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, ?_, done, recorded⟩
+/-- A successful run of a timed handler on a transaction's input is one of `entry`, for the handler at the unix time
+in the state. -/
+theorem untimed_run {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState} {time : UInt64}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI)
+    (at_ : st.unixTimestamp = time) (run : entryTimed h getClockNow dupErr ACC_MEM_LO st = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    entry (fun slot => h ⟨slot, time⟩) getClockSlot dupErr ACC_MEM_LO st = .ok () post := by
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -87,9 +86,20 @@ theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Hand
   unfold entryTimed at run
   unfold entry
   rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full] at run ⊢
-  rw [CheckedDispatch.bind_ok (getClockNow_of stack clock.run), time] at run
+  rw [CheckedDispatch.bind_ok (getClockNow_of stack clock.run), at_] at run
   rw [CheckedDispatch.bind_ok clock.run]
   exact run
+
+/-- A successful instruction of a timed handler is one of `entry`, for the handler at the chain's unix time: `ran`,
+    `ran_call` and the other theorems about `entry` apply to it. -/
+theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    RanCalling (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c' calls := by
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, run, done,
+    recorded⟩ := ran
+  exact ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked,
+    untimed_run h bounds same stack time run fits, done, recorded⟩
 
 /-- A run of `h` after the accounts are parsed and the clock is read, from any stack position. `w` is the state in
 which it starts: the accounts are as the transaction gave them. `before` and `done` are the states before and after
