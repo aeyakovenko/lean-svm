@@ -166,7 +166,6 @@ private def entryExtraDecls : Array Name := #[
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerEv.entry,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
-  ``VerifiedHandlerN.mk3, ``VerifiedHandlerN.mk4,
   ``VerifiedHandlerNEv.entry, ``VerifiedHandlerNEv.run, ``VerifiedHandlerNEv.toUpdateNEv,
   ``VerifiedHandlerNEv.mk2, ``VerifiedHandlerNEv.mk3, ``VerifiedHandlerNEv.mk4,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,

@@ -3,9 +3,9 @@ import LeanSVM.Compiler.Driver
 
 /-!
 Non-vacuity, compiler-lowering, and hygiene test suite for `LeanSVM.Verify.DslMultiWrite`:
-- Realistic 4-target trade-settlement handler (`demoSettle4 : VerifiedHandler4 (Fin 5) ...`):
+- Realistic 4-target trade-settlement handler (`demoSettle4 : VerifiedHandlerN 4 (Fin 5) ...`):
   2 portfolios + market + dex (4 distinct writable program accounts) + 1 read-only keeper signer,
-  plus 3-target `demoSettle3 : VerifiedHandler3 (Fin 4) ...` (portfolio + market + dex + keeper).
+  plus 3-target `demoSettle3 : VerifiedHandlerN 3 (Fin 4) ...` (portfolio + market + dex + keeper).
 - Live `LeanSVM.Compiler.compileEntrypoint` regression gate proving BOTH unrolled 3-target and
   4-target handlers (anchored by kernel `rfl` via `unroll_multi`) compile with **0 heap bytes**.
 - Proves concrete positive non-vacuity witness on a real `LocalTxSetup` (all 4 accounts updated
@@ -51,62 +51,64 @@ def settleDistinct : List (Fin 5 × Fin 5) :=
 def settle3Distinct : List (Fin 4 × Fin 4) :=
   [(0, 1), (0, 2), (1, 2)]
 
-def demoSettle4 : VerifiedHandler4 (Fin 5) 16
+def demoSettle4 : VerifiedHandlerN 4 (Fin 5) 16
     (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64) :=
-  VerifiedHandlerN.mk4 0 1 2 3
-    [(0, mkPortSpec 5), (1, mkPortSpec 5), (2, mkMktSpec 5), (3, mkDexSpec 5), (4, mkKeeperSpec 5)]
-    settleDistinct
-    (do
-      let cashA ← Query.word 0 8
-      let posA ← Query.word 0 16
-      let cashB ← Query.word 1 8
-      let posB ← Query.word 1 16
-      let oi ← Query.word 2 8
-      let feePool ← Query.word 3 8
-      let trades ← Query.word 3 16
-      let notional ← Query.arg 0
-      let fee ← Query.arg 8
-      return (cashA, posA, cashB, posB, oi, feePool, trades, notional, fee))
-    (fun r _slot => do
-      let (cashA, posA, cashB, posB, oi, feePool, trades, notional, fee) := r
-      let afterNotional ← Scalar.sub cashA notional
-      let cashA' ← Scalar.sub afterNotional fee
-      let cashB' ← Scalar.add cashB notional
-      let posA' ← Scalar.add posA notional
-      let posB' ← Scalar.sub posB notional
-      let oi' ← Scalar.add oi notional
-      let feePool' ← Scalar.add feePool fee
-      let trades' ← Scalar.add trades 1
-      return (cashA', posA', cashB', posB', oi', feePool', trades'))
+    (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64) where
+  targets := vec4 0 1 2 3
+  specs := [(0, mkPortSpec 5), (1, mkPortSpec 5), (2, mkMktSpec 5), (3, mkDexSpec 5), (4, mkKeeperSpec 5)]
+  distinct := settleDistinct
+  read := do
+    let cashA ← Query.word 0 8
+    let posA ← Query.word 0 16
+    let cashB ← Query.word 1 8
+    let posB ← Query.word 1 16
+    let oi ← Query.word 2 8
+    let feePool ← Query.word 3 8
+    let trades ← Query.word 3 16
+    let notional ← Query.arg 0
+    let fee ← Query.arg 8
+    return (cashA, posA, cashB, posB, oi, feePool, trades, notional, fee)
+  compute := fun r _slot => do
+    let (cashA, posA, cashB, posB, oi, feePool, trades, notional, fee) := r
+    let afterNotional ← Scalar.sub cashA notional
+    let cashA' ← Scalar.sub afterNotional fee
+    let cashB' ← Scalar.add cashB notional
+    let posA' ← Scalar.add posA notional
+    let posB' ← Scalar.sub posB notional
+    let oi' ← Scalar.add oi notional
+    let feePool' ← Scalar.add feePool fee
+    let trades' ← Scalar.add trades 1
+    return (cashA', posA', cashB', posB', oi', feePool', trades')
+  fields := vec4
     (fun _ _ o => Writes.put 8 o.1 (Writes.put 16 o.2.1 Writes.nil))
     (fun _ _ o => Writes.put 8 o.2.2.1 (Writes.put 16 o.2.2.2.1 Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.2.2.2.1 (Writes.put 16 slot Writes.nil))
     (fun _ _ o => Writes.put 8 o.2.2.2.2.2.1 (Writes.put 16 o.2.2.2.2.2.2 Writes.nil))
-    (fun _ slot o => ⟨11, o.1, o.2.2.1, o.2.2.2.2.1, slot⟩)
+  event := fun _ slot o => ⟨11, o.1, o.2.2.1, o.2.2.2.2.1, slot⟩
 
-def demoSettle3 : VerifiedHandler3 (Fin 4) 16
-    (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
-  VerifiedHandlerN.mk3 0 1 2
-    [(0, mkPortSpec 4), (1, mkMktSpec 4), (2, mkDexSpec 4), (3, mkKeeperSpec 4)]
-    settle3Distinct
-    (do
-      let cash ← Query.word 0 8
-      let oi ← Query.word 1 8
-      let feePool ← Query.word 2 8
-      let notional ← Query.arg 0
-      let fee ← Query.arg 8
-      return (cash, oi, feePool, notional, fee))
-    (fun r _slot => do
-      let (cash, oi, feePool, notional, fee) := r
-      let cash' ← Scalar.sub cash fee
-      let oi' ← Scalar.add oi notional
-      let feePool' ← Scalar.add feePool fee
-      return (cash', oi', feePool'))
+def demoSettle3 : VerifiedHandlerN 3 (Fin 4) 16
+    (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
+  targets := vec3 0 1 2
+  specs := [(0, mkPortSpec 4), (1, mkMktSpec 4), (2, mkDexSpec 4), (3, mkKeeperSpec 4)]
+  distinct := settle3Distinct
+  read := do
+    let cash ← Query.word 0 8
+    let oi ← Query.word 1 8
+    let feePool ← Query.word 2 8
+    let notional ← Query.arg 0
+    let fee ← Query.arg 8
+    return (cash, oi, feePool, notional, fee)
+  compute := fun r _slot => do
+    let (cash, oi, feePool, notional, fee) := r
+    let cash' ← Scalar.sub cash fee
+    let oi' ← Scalar.add oi notional
+    let feePool' ← Scalar.add feePool fee
+    return (cash', oi', feePool')
+  fields := vec3
     (fun _ _ o => Writes.put 8 o.1 Writes.nil)
     (fun _ slot o => Writes.put 8 o.2.1 (Writes.put 16 slot Writes.nil))
     (fun _ _ o => Writes.put 8 o.2.2 Writes.nil)
-    (fun _ slot o => ⟨12, o.1, o.2.1, o.2.2, slot⟩)
+  event := fun _ slot o => ⟨12, o.1, o.2.1, o.2.2, slot⟩
 
 @[inline] def demoSettle4Entry (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
   demoSettle4.entry clock Err.invalidAccountData input
@@ -153,13 +155,13 @@ def demoSettle4CompiledEntry (input : Ptr) : SolanaM Unit := do
 theorem demoSettle3_bounded : demoSettle3.toUpdateN.Bounded :=
   demoSettle3.bounded
     (fun p hp => by
-      simp only [demoSettle3, VerifiedHandlerN.mk3, List.mem_cons, List.not_mem_nil, or_false] at hp
+      simp only [demoSettle3, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl | rfl
       all_goals decide)
     (fun x _ hSat _ => by
-      have h0 : (mkPortSpec 4).Sat x 0 := hSat (0, mkPortSpec 4) (by simp [demoSettle3, VerifiedHandlerN.mk3])
-      have h1 : (mkMktSpec 4).Sat x 1 := hSat (1, mkMktSpec 4) (by simp [demoSettle3, VerifiedHandlerN.mk3])
-      have h2 : (mkDexSpec 4).Sat x 2 := hSat (2, mkDexSpec 4) (by simp [demoSettle3, VerifiedHandlerN.mk3])
+      have h0 : (mkPortSpec 4).Sat x 0 := hSat (0, mkPortSpec 4) (by simp [demoSettle3])
+      have h1 : (mkMktSpec 4).Sat x 1 := hSat (1, mkMktSpec 4) (by simp [demoSettle3])
+      have h2 : (mkDexSpec 4).Sat x 2 := hSat (2, mkDexSpec 4) (by simp [demoSettle3])
       exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
         ⟨h1.fits (by decide) (by decide), fun _ _ =>
           ⟨h2.fits (by decide) (by decide), fun _ _ =>
@@ -171,22 +173,22 @@ theorem demoSettle3_safe : demoSettle3.toUpdateN.Safe :=
       match i, j with
       | ⟨0, _⟩, ⟨0, _⟩ | ⟨1, _⟩, ⟨1, _⟩ | ⟨2, _⟩, ⟨2, _⟩ => absurd rfl hij
       | ⟨0, _⟩, ⟨1, _⟩ | ⟨0, _⟩, ⟨2, _⟩ | ⟨1, _⟩, ⟨2, _⟩ =>
-          Or.inl (by simp [demoSettle3, VerifiedHandlerN.mk3, vec3, settle3Distinct])
+          Or.inl (by simp [demoSettle3, vec3, settle3Distinct])
       | ⟨1, _⟩, ⟨0, _⟩ | ⟨2, _⟩, ⟨0, _⟩ | ⟨2, _⟩, ⟨1, _⟩ =>
-          Or.inr (by simp [demoSettle3, VerifiedHandlerN.mk3, vec3, settle3Distinct]))
-    (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => by simp [demoSettle3, VerifiedHandlerN.mk3, vec3])
+          Or.inr (by simp [demoSettle3, vec3, settle3Distinct]))
+    (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => by simp [demoSettle3, vec3])
     (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl)
     (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ => rfl)
     (fun _ _ _ _ _ _ _ _ _ i f hf =>
       match i with
       | ⟨0, _⟩ | ⟨2, _⟩ => by
-        simp only [demoSettle3, VerifiedHandlerN.mk3, vec3, Writes.put, Writes.nil,
+        simp only [demoSettle3, vec3, Writes.put, Writes.nil,
           List.mem_cons, List.not_mem_nil, or_false] at hf
         subst hf
         dsimp only [mkPortSpec, mkDexSpec, vec3]
         decide
       | ⟨1, _⟩ => by
-        simp only [demoSettle3, VerifiedHandlerN.mk3, vec3, Writes.put, Writes.nil,
+        simp only [demoSettle3, vec3, Writes.put, Writes.nil,
           List.mem_cons, List.not_mem_nil, or_false] at hf
         rcases hf with rfl | rfl
         · dsimp only [mkMktSpec, vec3]
@@ -197,14 +199,14 @@ theorem demoSettle3_safe : demoSettle3.toUpdateN.Safe :=
 theorem demoSettle4_bounded : demoSettle4.toUpdateN.Bounded :=
   demoSettle4.bounded
     (fun p hp => by
-      simp only [demoSettle4, VerifiedHandlerN.mk4, List.mem_cons, List.not_mem_nil, or_false] at hp
+      simp only [demoSettle4, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl | rfl | rfl
       all_goals decide)
     (fun x _ hSat _ => by
-      have h0 : (mkPortSpec 5).Sat x 0 := hSat (0, mkPortSpec 5) (by simp [demoSettle4, VerifiedHandlerN.mk4])
-      have h1 : (mkPortSpec 5).Sat x 1 := hSat (1, mkPortSpec 5) (by simp [demoSettle4, VerifiedHandlerN.mk4])
-      have h2 : (mkMktSpec 5).Sat x 2 := hSat (2, mkMktSpec 5) (by simp [demoSettle4, VerifiedHandlerN.mk4])
-      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [demoSettle4, VerifiedHandlerN.mk4])
+      have h0 : (mkPortSpec 5).Sat x 0 := hSat (0, mkPortSpec 5) (by simp [demoSettle4])
+      have h1 : (mkPortSpec 5).Sat x 1 := hSat (1, mkPortSpec 5) (by simp [demoSettle4])
+      have h2 : (mkMktSpec 5).Sat x 2 := hSat (2, mkMktSpec 5) (by simp [demoSettle4])
+      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [demoSettle4])
       exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
         ⟨h0.fits (by decide) (by decide), fun _ _ =>
           ⟨h1.fits (by decide) (by decide), fun _ _ =>
@@ -221,17 +223,17 @@ theorem demoSettle4_safe : demoSettle4.toUpdateN.Safe :=
       | ⟨0, _⟩, ⟨0, _⟩ | ⟨1, _⟩, ⟨1, _⟩ | ⟨2, _⟩, ⟨2, _⟩ | ⟨3, _⟩, ⟨3, _⟩ => absurd rfl hij
       | ⟨0, _⟩, ⟨1, _⟩ | ⟨0, _⟩, ⟨2, _⟩ | ⟨0, _⟩, ⟨3, _⟩
       | ⟨1, _⟩, ⟨2, _⟩ | ⟨1, _⟩, ⟨3, _⟩ | ⟨2, _⟩, ⟨3, _⟩ =>
-          Or.inl (by simp [demoSettle4, VerifiedHandlerN.mk4, vec4, settleDistinct])
+          Or.inl (by simp [demoSettle4, vec4, settleDistinct])
       | ⟨1, _⟩, ⟨0, _⟩ | ⟨2, _⟩, ⟨0, _⟩ | ⟨3, _⟩, ⟨0, _⟩
       | ⟨2, _⟩, ⟨1, _⟩ | ⟨3, _⟩, ⟨1, _⟩ | ⟨3, _⟩, ⟨2, _⟩ =>
-          Or.inr (by simp [demoSettle4, VerifiedHandlerN.mk4, vec4, settleDistinct]))
-    (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => by simp [demoSettle4, VerifiedHandlerN.mk4, vec4])
+          Or.inr (by simp [demoSettle4, vec4, settleDistinct]))
+    (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => by simp [demoSettle4, vec4])
     (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl)
     (fun i => match i with | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => rfl)
     (fun _ _ _ _ _ _ _ _ _ i f hf =>
       match i with
       | ⟨0, _⟩ | ⟨1, _⟩ | ⟨2, _⟩ | ⟨3, _⟩ => by
-        simp only [demoSettle4, VerifiedHandlerN.mk4, vec4, Writes.put, Writes.nil,
+        simp only [demoSettle4, vec4, Writes.put, Writes.nil,
           List.mem_cons, List.not_mem_nil, or_false] at hf
         rcases hf with rfl | rfl
         · dsimp only [mkPortSpec, mkMktSpec, mkDexSpec, vec4]

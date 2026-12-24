@@ -4,8 +4,7 @@ import LeanSVM.Verify.DslEvent
 
 /-!
 Generic multi-account validated updates (`UpdateN`, `VerifiedHandlerN`) for arbitrary `k : Nat`
-targets, plus zero-allocation `Update3`/`Update4` and `VerifiedHandler3`/`VerifiedHandler4`
-builders (`mk3`, `mk4`) for 3- and 4-target Core ops (e.g., two portfolios + market + dex).
+targets. `vec3` and `vec4` give the targets and the writes of three or four accounts.
 For every concrete `k`, `emitTargets k` unfolds by `rfl` to straight-line `storeU64` + `log64`.
 -/
 namespace LeanSVM.Verify.DslMultiWrite
@@ -561,27 +560,11 @@ theorem verify_prefix {n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (safe
 end ChainExtractors
 end VerifiedHandlerN
 
-/-! ### 3. Zero-Allocation `Update3`/`Update4` & `VerifiedHandler3`/`VerifiedHandler4` -/
+/-! ### 3. Three and four targets -/
 @[inline] def vec3 {α : Type} (a₀ a₁ a₂ : α) : Fin 3 → α
   | ⟨0, _⟩ => a₀ | ⟨1, _⟩ => a₁ | ⟨2, _⟩ => a₂
 @[inline] def vec4 {α : Type} (a₀ a₁ a₂ a₃ : α) : Fin 4 → α
   | ⟨0, _⟩ => a₀ | ⟨1, _⟩ => a₁ | ⟨2, _⟩ => a₂ | ⟨3, _⟩ => a₃
-abbrev Update3 := UpdateN 3
-abbrev Update4 := UpdateN 4
-abbrev VerifiedHandler3 := VerifiedHandlerN 3
-abbrev VerifiedHandler4 := VerifiedHandlerN 4
-@[inline] def VerifiedHandlerN.mk3 {ι α β : Type} {len : UInt64} (t₁ t₂ t₃ : ι)
-    (specs : List (ι × AccountSpec ι)) (distinct : List (ι × ι)) (read : Query ι len.toNat α)
-    (compute : α → UInt64 → Scalar β) (f₁ f₂ f₃ : α → UInt64 → β → LeanSVM.Writes)
-    (event : α → UInt64 → β → Event) (errAlias : UInt64 := Err.invalidAccountData) :
-    VerifiedHandler3 ι len α β :=
-  ⟨vec3 t₁ t₂ t₃, specs, distinct, errAlias, read, compute, vec3 f₁ f₂ f₃, event⟩
-@[inline] def VerifiedHandlerN.mk4 {ι α β : Type} {len : UInt64} (t₁ t₂ t₃ t₄ : ι)
-    (specs : List (ι × AccountSpec ι)) (distinct : List (ι × ι)) (read : Query ι len.toNat α)
-    (compute : α → UInt64 → Scalar β) (f₁ f₂ f₃ f₄ : α → UInt64 → β → LeanSVM.Writes)
-    (event : α → UInt64 → β → Event) (errAlias : UInt64 := Err.invalidAccountData) :
-    VerifiedHandler4 ι len α β :=
-  ⟨vec4 t₁ t₂ t₃ t₄, specs, distinct, errAlias, read, compute, vec4 f₁ f₂ f₃ f₄, event⟩
 theorem emitTargets_zero {ι : Type} (ts : Fin 0 → ι) (fs : Fin 0 → LeanSVM.Writes)
     (p : Cursor ι) (ev : SolanaM Unit) : emitTargets 0 ts fs p ev = ev := rfl
 theorem emitTargets_succ {ι : Type} {k : Nat} (ts : Fin (k + 1) → ι) (fs : Fin (k + 1) → LeanSVM.Writes)
@@ -927,8 +910,6 @@ macro "unroll_multi " "[" ds:ident,* "]" t:term : term =>
     LeanSVM.Verify.DslMultiWrite.UpdateNEv.run,
     LeanSVM.Verify.DslMultiWrite.emitTargets,
     LeanSVM.Verify.DslMultiWrite.vec3, LeanSVM.Verify.DslMultiWrite.vec4,
-    LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.mk3,
-    LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.mk4,
     LeanSVM.Verify.DslMultiWrite.VerifiedHandlerNEv.mk2,
     LeanSVM.Verify.DslMultiWrite.VerifiedHandlerNEv.mk3,
     LeanSVM.Verify.DslMultiWrite.VerifiedHandlerNEv.mk4,

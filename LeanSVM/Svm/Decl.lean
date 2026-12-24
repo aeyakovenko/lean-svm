@@ -82,7 +82,7 @@ export LeanSVM.Verify.DslLoop (SlotTable verifiedLoop verifiedLoop_eq)
 
 export LeanSVM.Verify.DslMultiWrite
   (UpdateN VerifiedHandlerN UpdateNEv VerifiedHandlerNEv
-   Update3 Update4 VerifiedHandler3 VerifiedHandler4 vec3 vec4)
+   vec3 vec4)
 
 export LeanSVM.Verify.DslBranch
   (condWrites whenWrites appendWrites condScalar vec2)

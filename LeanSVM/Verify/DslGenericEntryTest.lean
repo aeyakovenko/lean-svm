@@ -9,7 +9,7 @@ Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.Dsl
   1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
   2. `VerifiedHandler2` (2-target, real `getClockSlot`),
   3. `VerifiedHandlerEv` (silent 0-CU AND logged, real `getClockSlot`),
-  4. `VerifiedHandler3` & `VerifiedHandler4` (`DslMultiWrite`, real `getClockSlot`),
+  4. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
   6. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`) +
      `VerifiedCloseHandler` (account close + lamport drain, real `getClockSlot`),
   7. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
@@ -177,7 +177,7 @@ theorem loggedEvEntry_eq :
     loggedEvEntry = loggedEv.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-! ### 4. `VerifiedHandler3` & `VerifiedHandler4` (`DslMultiWrite`, Real `getClockSlot`) -/
+/-! ### 4. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, Real `getClockSlot`) -/
 
 def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
   writable := true
@@ -185,55 +185,57 @@ def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
   minSize := 24
   magic := some (0, VAULT_MAGIC + 2)
 
-def settle3 : VerifiedHandler3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
-  VerifiedHandlerN.mk3 0 1 2
-    [(0, mkVaultSpec 4), (1, mkPoolSpec 4), (2, mkDexSpec 4), (3, mkAuthSpec 4)]
-    [(0, 1), (0, 2), (1, 2)]
-    (do
-      let a0 ← Query.word 0 8
-      let a1 ← Query.word 1 8
-      let a2 ← Query.word 2 8
-      let amt ← Query.arg 0
-      return (a0, a1, a2, amt))
-    (fun r _slot => do
-      let (a0, a1, a2, amt) := r
-      requirePos amt ERR_ZERO
-      let n0 ← checkedSub a0 amt ERR_LOW_BAL
-      let n1 ← checkedAdd a1 amt
-      let n2 ← checkedAdd a2 1
-      return (n0, n1, n2))
+def settle3 : VerifiedHandlerN 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
+  targets := vec3 0 1 2
+  specs := [(0, mkVaultSpec 4), (1, mkPoolSpec 4), (2, mkDexSpec 4), (3, mkAuthSpec 4)]
+  distinct := [(0, 1), (0, 2), (1, 2)]
+  read := do
+    let a0 ← Query.word 0 8
+    let a1 ← Query.word 1 8
+    let a2 ← Query.word 2 8
+    let amt ← Query.arg 0
+    return (a0, a1, a2, amt)
+  compute := fun r _slot => do
+    let (a0, a1, a2, amt) := r
+    requirePos amt ERR_ZERO
+    let n0 ← checkedSub a0 amt ERR_LOW_BAL
+    let n1 ← checkedAdd a1 amt
+    let n2 ← checkedAdd a2 1
+    return (n0, n1, n2)
+  fields := vec3
     (fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.1 (Writes.put 16 slot Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.2 (Writes.put 16 slot Writes.nil))
-    (fun _ slot o => ⟨4, o.1, o.2.1, o.2.2, slot⟩)
+  event := fun _ slot o => ⟨4, o.1, o.2.1, o.2.2, slot⟩
 
-def settle4 : VerifiedHandler4 (Fin 5) 16
+def settle4 : VerifiedHandlerN 4 (Fin 5) 16
     (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (UInt64 × UInt64 × UInt64 × UInt64) :=
-  VerifiedHandlerN.mk4 0 1 2 3
-    [(0, mkVaultSpec 5), (1, mkVaultSpec 5), (2, mkPoolSpec 5), (3, mkDexSpec 5), (4, mkAuthSpec 5)]
-    [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
-    (do
-      let cA ← Query.word 0 8
-      let cB ← Query.word 1 8
-      let oi ← Query.word 2 8
-      let fees ← Query.word 3 8
-      let notional ← Query.arg 0
-      let fee ← Query.arg 8
-      return (cA, cB, oi, fees, notional, fee))
-    (fun r _slot => do
-      let (cA, cB, oi, fees, notional, fee) := r
-      let afterN ← checkedSub cA notional ERR_LOW_BAL
-      let cA' ← checkedSub afterN fee ERR_LOW_BAL
-      let cB' ← checkedAdd cB notional
-      let oi' ← checkedAdd oi notional
-      let fees' ← checkedAdd fees fee
-      return (cA', cB', oi', fees'))
+    (UInt64 × UInt64 × UInt64 × UInt64) where
+  targets := vec4 0 1 2 3
+  specs := [(0, mkVaultSpec 5), (1, mkVaultSpec 5), (2, mkPoolSpec 5), (3, mkDexSpec 5), (4, mkAuthSpec 5)]
+  distinct := [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+  read := do
+    let cA ← Query.word 0 8
+    let cB ← Query.word 1 8
+    let oi ← Query.word 2 8
+    let fees ← Query.word 3 8
+    let notional ← Query.arg 0
+    let fee ← Query.arg 8
+    return (cA, cB, oi, fees, notional, fee)
+  compute := fun r _slot => do
+    let (cA, cB, oi, fees, notional, fee) := r
+    let afterN ← checkedSub cA notional ERR_LOW_BAL
+    let cA' ← checkedSub afterN fee ERR_LOW_BAL
+    let cB' ← checkedAdd cB notional
+    let oi' ← checkedAdd oi notional
+    let fees' ← checkedAdd fees fee
+    return (cA', cB', oi', fees')
+  fields := vec4
     (fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.1 (Writes.put 16 slot Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.2.1 (Writes.put 16 slot Writes.nil))
     (fun _ slot o => Writes.put 8 o.2.2.2 (Writes.put 16 slot Writes.nil))
-    (fun _ slot o => ⟨5, o.1, o.2.1, o.2.2.1, slot⟩)
+  event := fun _ slot o => ⟨5, o.1, o.2.1, o.2.2.1, slot⟩
 
 def settle3Entry (input : Ptr) : SolanaM Unit :=
   dsl_entry settle3 getClockSlot Err.invalidAccountData input
@@ -396,14 +398,14 @@ theorem cpiDeposit2Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {s
 theorem settle4_bounded : settle4.toUpdateN.Bounded :=
   settle4.bounded
     (fun p hp => by
-      simp only [settle4, VerifiedHandlerN.mk4, List.mem_cons, List.not_mem_nil, or_false] at hp
+      simp only [settle4, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl | rfl | rfl
       all_goals decide)
     (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 5).Sat x 0 := hSat (0, mkVaultSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
-      have h1 : (mkVaultSpec 5).Sat x 1 := hSat (1, mkVaultSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
-      have h2 : (mkPoolSpec 5).Sat x 2 := hSat (2, mkPoolSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
-      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
+      have h0 : (mkVaultSpec 5).Sat x 0 := hSat (0, mkVaultSpec 5) (by simp [settle4])
+      have h1 : (mkVaultSpec 5).Sat x 1 := hSat (1, mkVaultSpec 5) (by simp [settle4])
+      have h2 : (mkPoolSpec 5).Sat x 2 := hSat (2, mkPoolSpec 5) (by simp [settle4])
+      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [settle4])
       exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
         ⟨h1.fits (by decide) (by decide), fun _ _ =>
           ⟨h2.fits (by decide) (by decide), fun _ _ =>

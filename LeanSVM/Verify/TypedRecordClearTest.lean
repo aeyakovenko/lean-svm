@@ -2,6 +2,7 @@ import LeanSVM.Compiler.Driver
 import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.HandlerForm
 import LeanSVM.Verify.TypedRecord
 
 /-!
@@ -13,7 +14,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.TypedRecordClearTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.DslArith LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslBranch
 
 def badMagic : UInt64 := 7
 def wrongMarket : UInt64 := 8
@@ -84,33 +85,36 @@ structure New where
     return ⟨oi, total, openLegs, capital, lockedTotal⟩
 
 open Clear in
-@[inline] def typed : VerifiedHandlerNEv 2 (Fin 2) 9 (Place × Old) New :=
-  VerifiedHandlerNEv.mk2 market portfolio
-    [(market, Market.accountOf 88 { writable := true }), (portfolio, Portfolio.accountOf 664 { writable := true })]
-    [(market, portfolio)]
-    (read := do
-      check ((← Market.q.status market) == 1) wrongState
-      let n ← arg 1
-      check (n < 8) wrongState
-      let leg := 24 + 80 * n
-      check (← same (Leg.qAt.market portfolio leg) (.account market)) wrongMarket
-      let word0 ← Leg.qAt.raw0 portfolio leg
-      let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
-      check ((← Leg.qAt.entry portfolio leg) == (← Side.qAt.entry market side)) wrongState
-      let place : Place := ⟨leg, side, (← Leg.qAt.pnl portfolio leg) == 0⟩
-      return (place, ⟨word0, ← Leg.qAt.units portfolio leg, ← Leg.qAt.lockedMm portfolio leg,
-        ← Side.qAt.oi market side, ← Side.qAt.units market side, ← Side.qAt.index market side,
-        ← Market.q.activeLegs market, ← Portfolio.q.capital portfolio, ← Portfolio.q.lockedMm portfolio⟩))
-    (compute := closeOne)
-    (f₁ := fun (p, x) _ n => Side.setAt p.side [.oi n.oi, .units n.total, .index x.index]
+@[inline] def typed (_now : UInt64) : Handler 2 (Fin 2) 9 (Place × Old) New where
+  targets := vec2 market portfolio
+  specs := [(market, Market.accountOf 88 { writable := true }),
+    (portfolio, Portfolio.accountOf 664 { writable := true })]
+  distinct := [(market, portfolio)]
+  errAlias := wrongState
+  read := do
+    check ((← Market.q.status market) == 1) wrongState
+    let n ← arg 1
+    check (n < 8) wrongState
+    let leg := 24 + 80 * n
+    check (← same (Leg.qAt.market portfolio leg) (.account market)) wrongMarket
+    let word0 ← Leg.qAt.raw0 portfolio leg
+    let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
+    check ((← Leg.qAt.entry portfolio leg) == (← Side.qAt.entry market side)) wrongState
+    let place : Place := ⟨leg, side, (← Leg.qAt.pnl portfolio leg) == 0⟩
+    return (place, ⟨word0, ← Leg.qAt.units portfolio leg, ← Leg.qAt.lockedMm portfolio leg,
+      ← Side.qAt.oi market side, ← Side.qAt.units market side, ← Side.qAt.index market side,
+      ← Market.q.activeLegs market, ← Portfolio.q.capital portfolio, ← Portfolio.q.lockedMm portfolio⟩)
+  compute := closeOne
+  fields := vec2
+    (fun (p, x) _ n => Side.setAt p.side [.oi n.oi, .units n.total, .index x.index]
       (Market.set [.activeLegs n.openLegs]))
-    (f₂ := fun (p, x) _ n =>
+    (fun (p, x) _ n =>
       let sums (w : Writes) := Portfolio.set [.capital n.capital, .lockedMm n.lockedTotal]
         (Leg.setAt p.leg [.units 0, .lockedMm 0] w)
       condWrites p.empty
         (sums (Leg.setAt p.leg [.raw0 0, .marketId 0, .market Pubkey.zero, .entry 0]))
         (sums (Leg.setAt p.leg [.raw0 (x.word0 &&& ~~~((0xFF : UInt64) <<< 8))])))
-    (errAlias := wrongState)
+  event := fun _ slot n => ⟨59, slot, n.capital, n.total, 0⟩
 
 /-! ### The same handler with raw offsets -/
 
@@ -123,32 +127,36 @@ open Clear in
     tag := some (0, 0x4F4C4650), errTag := badMagic }
 
 open Clear in
-@[inline] def raw : VerifiedHandlerNEv 2 (Fin 2) 9 (Place × Old) New :=
-  VerifiedHandlerNEv.mk2 market portfolio [(market, marketSpec), (portfolio, portfolioSpec)] [(market, portfolio)]
-    (read := do
-      check ((← byte market 4) == 1) wrongState
-      let n ← arg 1
-      check (n < 8) wrongState
-      let leg := 24 + 80 * n
-      check (← same (.field portfolio (leg + 16)) (.account market)) wrongMarket
-      let word0 ← word portfolio leg
-      let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
-      check ((← word portfolio (leg + 56)) == (← word market (side + 72))) wrongState
-      let place : Place := ⟨leg, side, (← word portfolio (leg + 64)) == 0⟩
-      return (place, ⟨word0, ← word portfolio (leg + 48), ← word portfolio (leg + 72),
-        ← word market (side + 24), ← word market (side + 40), ← word market (side + 56),
-        ← word market 16, ← word portfolio 8, ← word portfolio 16⟩))
-    (compute := closeOne)
-    (f₁ := fun (p, x) _ n => .put (p.side + 24) n.oi <| .put (p.side + 40) n.total <|
+@[inline] def raw (_now : UInt64) : Handler 2 (Fin 2) 9 (Place × Old) New where
+  targets := vec2 market portfolio
+  specs := [(market, marketSpec), (portfolio, portfolioSpec)]
+  distinct := [(market, portfolio)]
+  errAlias := wrongState
+  read := do
+    check ((← byte market 4) == 1) wrongState
+    let n ← arg 1
+    check (n < 8) wrongState
+    let leg := 24 + 80 * n
+    check (← same (.field portfolio (leg + 16)) (.account market)) wrongMarket
+    let word0 ← word portfolio leg
+    let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
+    check ((← word portfolio (leg + 56)) == (← word market (side + 72))) wrongState
+    let place : Place := ⟨leg, side, (← word portfolio (leg + 64)) == 0⟩
+    return (place, ⟨word0, ← word portfolio (leg + 48), ← word portfolio (leg + 72),
+      ← word market (side + 24), ← word market (side + 40), ← word market (side + 56),
+      ← word market 16, ← word portfolio 8, ← word portfolio 16⟩)
+  compute := closeOne
+  fields := vec2
+    (fun (p, x) _ n => .put (p.side + 24) n.oi <| .put (p.side + 40) n.total <|
       .put (p.side + 56) x.index <| .put 16 n.openLegs .nil)
-    (f₂ := fun (p, x) _ n =>
+    (fun (p, x) _ n =>
       let sums (w : Writes) := .put 8 n.capital <| .put 16 n.lockedTotal <|
         .put (p.leg + 48) 0 <| .put (p.leg + 72) 0 w
       condWrites p.empty
         (sums (.put p.leg 0 <| .put (p.leg + 8) 0 <| .put (p.leg + 16) 0 <| .put (p.leg + 24) 0 <|
           .put (p.leg + 32) 0 <| .put (p.leg + 40) 0 <| .put (p.leg + 56) 0 .nil))
         (sums (.put p.leg (x.word0 &&& ~~~((0xFF : UInt64) <<< 8)) .nil)))
-    (errAlias := wrongState)
+  event := fun _ slot n => ⟨59, slot, n.capital, n.total, 0⟩
 
 def typedEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly typed LeanSVM.getClockSlot 1 input
 
