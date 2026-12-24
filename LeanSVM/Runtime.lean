@@ -1547,6 +1547,8 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
       else if op == 45 then
         -- p-token@v1.0.0 UnwrapLamports(amount: COption<u64>): [src(W), dst(W), auth(S)].
         -- Data `[45, 0]` (all of the balance) or `[45, 1, amount]`. Wrapped SOL only. A frozen account may unwrap.
+        -- The runtime's rent check does not stop a first credit below the rent minimum to the incinerator: it exempts
+        -- that address (a test on LiteSVM unwraps 10 tokens' worth to it).
         if inv.dataLen < 2 then (1, mem)
         else
           let given := mem (inv.dataPtr + 1)
