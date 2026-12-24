@@ -206,9 +206,9 @@ rather than formal proof:
      SIMD-0460 direct-mapping model (`StrictState` with shared tx-wide `txDelta`, `StrictM`,
      `StrictError.accessViolation`, `StrictDataReadSafe`, `StrictQuery`, `GrowthReserveIndependent`) where reads in
      `[data_len, data_len + 10240)` fault with `.accessViolation` unless grown via a writable program-owned store
-     (`AccountRegion.store` within the shared 20 MiB transaction resize budget). Every `VerifiedHandler` /
-     `VerifiedHandlerEv` whose `AccountSpec`s are `WellFormed` and whose `read` is bounded satisfies `Bounded` and
-     `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandler` / `VerifiedHandlerEv` whose read is
+     (`AccountRegion.store` within the shared 20 MiB transaction resize budget). Every `VerifiedHandler`
+     whose `AccountSpec`s are `WellFormed` and whose `read` is bounded satisfies `Bounded` and
+     `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandler` whose read is
      built via `StrictQuery` additionally satisfies `StrictDataReadSafe` (`strictDataReadSafe_of_strictQuery`).
      [`LeanSVM/Verify/HandlerReads.lean`](LeanSVM/Verify/HandlerReads.lean) (`Handler.behind_ignored`) proves for
      every `Handler` and `VerifiedHandlerN` with a `Bounded` theorem that the bytes behind an account's data never

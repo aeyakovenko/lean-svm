@@ -125,7 +125,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslSpecN,
     `LeanSVM.Verify.DslArithU128Core,
     `LeanSVM.Verify.DslArithU128,
-    `LeanSVM.Svm.DeclStage,
     `LeanSVM.Verify.DslPostStage,
     `LeanSVM.Verify.DslStageRunKit,
     `LeanSVM.Verify.Simd0460,
@@ -1132,9 +1131,7 @@ register_option leanSvm.checker.strictAuditImports : Bool := {
 private def handlerReturnHeads : List Name :=
   [ `LeanSVM.Verify.VerifiedHandler.VerifiedHandler,
     `LeanSVM.Verify.VerifiedHandler.VerifiedHandler2,
-    `LeanSVM.Verify.DslEvent.VerifiedHandlerEv,
     `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
-    `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerNEv,
     `LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2,
     `LeanSVM.Verify.VerifiedCpiHandler.VerifiedCloseHandler,
     `LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent,

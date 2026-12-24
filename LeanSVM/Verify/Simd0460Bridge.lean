@@ -4,13 +4,13 @@ import LeanSVM.Verify.Simd0460
 # LeanSVM.Verify.Simd0460Bridge
 
 Bridges `TxSlotBundle` / `serializeTx` to the SIMD-0460 strict-read model (`Simd0460`) and
-declarative `VerifiedHandler` / `VerifiedHandlerEv`:
+declarative `VerifiedHandler`:
 1. `StrictDecodes.ofTxSlotBundle`: every `TxSlotBundle` (`serializeTx`) satisfies `StrictDecodes`
    on `StrictState.ofSerializeTx`.
 2. `poisonSlotGrowthReserve` & `decodeSlots_poisonSlotGrowthReserve`: poisoning arbitrary bytes in
    `[dataPtr k + dataLen k, dataPtr k + dataLen k + 10240)` preserves `Query.Decodes`.
-3. `VerifiedHandler.simd0460_read_safe` & `VerifiedHandlerEv.simd0460_read_safe`: every
-   `VerifiedHandler` / `VerifiedHandlerEv` whose `AccountSpec`s enforce `minSize` and whose `read`
+3. `VerifiedHandler.simd0460_read_safe`: every
+   `VerifiedHandler` whose `AccountSpec`s enforce `minSize` and whose `read`
    is bounded from `AccountSpec.Sat` automatically satisfies `Bounded`, `AccountRegion.load = true`,
    and `GrowthReserveIndependent`.
 -/
@@ -355,7 +355,7 @@ theorem StrictDecodes.ofTxSlotBundle {c : Chain} {ms : List TxAccMeta}
     simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig
     exact hLoadOk (hHdrCan i ABI.accLamportsOffset 8 (by decide)) hOrig
 
-/-! ### 3. Growth-Reserve Independence & Universal `VerifiedHandler` / `VerifiedHandlerEv` Bridge -/
+/-! ### 3. Growth-Reserve Independence & Universal `VerifiedHandler` Bridge -/
 
 /-- Build a poisoned `SvmState` replacing every byte in `[dataPtr + dataLen, dataPtr + dataLen + 10240)`
     with `noise addr`, while leaving all other bytes untouched. -/
@@ -591,23 +591,6 @@ theorem VerifiedHandler.simd0460_read_safe {ι α β : Type} {len : UInt64}
   exact ⟨hBound, fun _ _ _ _ _ delta hSat hw hFit => Query.Fits.load (hSat.fits hw hFit) delta,
     fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdate.read (hBound _ hLen)⟩
 
-/-- **Universal `VerifiedHandlerEv` SIMD-0460 Bridge**:
-    Same automatic SIMD-0460 read safety for event-declaring `VerifiedHandlerEv`. -/
-theorem VerifiedHandlerEv.simd0460_read_safe {ι α β : Type} {len : UInt64}
-    (h : VerifiedHandlerEv ι len α β)
-    (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
-    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →
-      (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) → h.read.bounded x) :
-    h.toUpdateEv.Bounded ∧
-    (∀ x (i : ι) (spec : AccountSpec ι) (off : UInt64) (w : Nat) (delta : Int),
-      spec.Sat x i → 0 < w → off.toNat + w ≤ spec.minSize.toNat →
-      (Query.region x i delta).load off.toNat w = true) ∧
-    (∀ x p s, len.toNat ≤ x.ix.size →
-      GrowthReserveIndependent len.toNat x p h.toUpdateEv.read.run s) := by
-  have hBound : h.toUpdateEv.Bounded := h.bounded hWf hRead
-  exact ⟨hBound, fun _ _ _ _ _ delta hSat hw hFit => Query.Fits.load (hSat.fits hw hFit) delta,
-    fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdateEv.read (hBound _ hLen)⟩
-
 /-- **Generic `VerifiedHandler` `StrictDataReadSafe` Bridge**:
     For ANY `VerifiedHandler` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
     with `WellFormed` specs and bounded `read`, its SIMD-0460 strict execution (`StrictQuery.runGuarded`)
@@ -616,26 +599,6 @@ theorem VerifiedHandlerEv.simd0460_read_safe {ι α β : Type} {len : UInt64}
 theorem VerifiedHandler.strictDataReadSafe_of_strictQuery {ι α β : Type} {len : UInt64}
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (h : VerifiedHandler ι len α β)
-    (sq : StrictQuery ι len.toNat α) (hReadEq : sq.toQuery = h.read)
-    (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
-    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →
-      (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) → h.read.bounded x)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ j, b.nonDup (index j) = true) (delta : Int := 0) :
-    StrictDataReadSafe
-      (StrictQuery.runGuarded (len := len) h.specs h.errAlias h.distinct sq (Query.slotCursor b index))
-      (StrictState.ofSerializeTx c ms sg ix pid delta) :=
-  StrictQuery.runGuarded_strictDataReadSafe (len := len) (x := Query.inputs c ms sg ix pid index)
-    h.specs h.errAlias h.distinct sq hWf
-    (fun x hLen hSat hDist => hReadEq ▸ hRead x hLen hSat hDist)
-    b.ixSlice_len_toNat (fun hLen => StrictDecodes.ofTxSlotBundle b index full hLen delta)
-
-/-- **Generic `VerifiedHandlerEv` `StrictDataReadSafe` Bridge**:
-    Same unconditional `StrictDataReadSafe` guarantee for event-declaring `VerifiedHandlerEv`
-    whose `read` query is backed by a `StrictQuery`. -/
-theorem VerifiedHandlerEv.strictDataReadSafe_of_strictQuery {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (h : VerifiedHandlerEv ι len α β)
     (sq : StrictQuery ι len.toNat α) (hReadEq : sq.toQuery = h.read)
     (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →

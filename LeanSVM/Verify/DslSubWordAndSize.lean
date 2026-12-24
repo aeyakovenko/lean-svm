@@ -3,62 +3,10 @@ import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.Hygiene
 
 /-!
-# LeanSVM.Verify.DslSubWordAndSize
-
-Deliverables for `lean-svm#128` Items `#20`, `#21`, and the `00:18Z` `DslEvent` nit:
-1. **Item `#20` — Exact-size account check (`requireExactSize`, `requireMaxSize`,
-   `withExactSizes`, `withExactSizesEv`, `withExactSizesCpi2`):**
-   rejects oversize AND undersize accounts with the exact declared error code (fixing
-   Governance `IAD -> 701` mismatches), with full `bounded` and `eval_ok_iff` support.
-2. **Item `#21` — Sub-word `u8` / `u16` / `u32` writes + generic frame lemmas (`patchWordU8`,
-   `patchWordU16`, `patchWordU32`, `putU8`, `putU16`, `putU32`):** straight-line read-modify-write
-   on `LeanSVM.Writes` (0 heap, compiles via `compileEntrypointCertifiedStrict`) with generic
-   self-readback and intra-word / inter-word preservation theorems for `u8`/`u16`/`u32`/`u64`/`Pubkey`.
-3. **`DslEvent` nit (`VerifiedHandlerEv.nonTarget_apply_eq`, `VerifiedHandlerEv.nonTarget_unchanged`,
-   `VerifiedHandlerEv.protects`):** explicit 1-line frame for `VerifiedHandlerEv`.
+Exact and largest sizes of accounts (`requireExactSize`, `requireMaxSize`, `withExactSizes`), and writes of a `u8`,
+`u16` or `u32` inside a word (`putU8`, `putU16`, `putU32`): what is read back, and that the other bytes stay.
 -/
 set_option autoImplicit false
-
-namespace LeanSVM.Verify.DslEvent
-
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
-open LeanSVM.Verify.VerifiedHandler
-
-namespace VerifiedHandlerEv
-variable {ι α β : Type} {len : UInt64} {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-  {ok : Bool} {result : Pubkey → Option ChainAcct} (h : VerifiedHandlerEv ι len α β)
-
-/-- Foreign-owner protection for `VerifiedHandlerEv` (twin of `VerifiedHandler.protects`). -/
-theorem protects {owner : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result) (other : s.program ≠ owner)
-    (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
-    Contract.Protects owner c result := by
-  refine step.protects ?_ live
-  unfold model UpdateEv.model
-  cases h.toUpdateEv.evalWords x slot with
-  | error => exact other
-  | ok fs =>
-    induction fs with
-    | nil => exact other
-    | cons _ _ ih => exact ⟨other, ih⟩
-
-/-- `VerifiedHandlerEv.model` leaves every non-target key untouched in `AccountDb`. -/
-theorem nonTarget_apply_eq (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb) {k : Pubkey}
-    (ne : k ≠ x.key h.target) : (h.model x slot).apply db k = db k := by
-  unfold model UpdateEv.model
-  cases h.toUpdateEv.evalWords x slot with
-  | error => rfl
-  | ok fs => exact Query.Update2.words_other (x.key h.target) k fs db ne
-
-/-- Explicit 1-line non-target frame for `VerifiedHandlerEv` (twin of `VerifiedHandler.nonTarget_unchanged`). -/
-theorem nonTarget_unchanged {k : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result) (ne : k ≠ x.key h.target)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
-  outcome_unchanged_of_apply_eq step (h.nonTarget_apply_eq x slot c.acctOrEmpty ne) live
-
-end VerifiedHandlerEv
-
-end LeanSVM.Verify.DslEvent
 
 namespace LeanSVM.Verify.DslSubWordAndSize
 
@@ -181,12 +129,6 @@ theorem withExactSizes_safe {ι α β : Type} {len : UInt64}
     (hSafe : h.toUpdate.Safe) : (withExactSizes sizes h).toUpdate.Safe := by
   intro x slot fs hOk
   exact hSafe x slot fs ((withExactSizes_eval_ok_iff sizes h x slot fs).mp hOk).2
-
-/-- Attach exact-size account guards directly to a `VerifiedHandlerEv`. -/
-@[inline] def withExactSizesEv {ι α β : Type} {len : UInt64}
-    (sizes : List (ι × UInt64 × UInt64)) (h : VerifiedHandlerEv ι len α β) :
-    VerifiedHandlerEv ι len α β :=
-  { h with read := requireExactSizes sizes >>= fun _ => h.read }
 
 /-- Attach exact-size account guards directly to a `VerifiedCpiHandler2`. -/
 @[inline] def withExactSizesCpi2 {ι α β : Type} {len : UInt64}
@@ -637,4 +579,3 @@ theorem apply_putU32_read_self (db : AccountDb) (k : Pubkey) (wordOff lane : UIn
 end LeanSVM.Verify.DslSubWordAndSize
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslSubWordAndSize."
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslEvent.VerifiedHandlerEv.nonTarget"

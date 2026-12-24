@@ -316,33 +316,6 @@ theorem VerifiedHandler.VerifiedHandler2.did {n : Nat} (h : VerifiedHandler2 (Fi
       (saw.writable _ ▸ writable') (saw.acct _ ▸ saw.program ▸ owned) (saw.acct _ ▸ saw.program ▸ owned')
       accts rfl⟩
 
-/-- One written account and an event. -/
-theorem DslEvent.VerifiedHandlerEv.did {n : Nat} (h : DslEvent.VerifiedHandlerEv (Fin n) len α β)
-    (safe : h.toUpdateEv.Safe) (bound : h.toUpdateEv.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ Wrote c c' pid [(x.key h.target, (h.fields v c.slot new).words)] := by
-  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
-  change (Query.Update.contract (x.key h.target) (h.toUpdateEv.evalWords x c.slot)).Enabled _ _ _ at enabled
-  change ∀ k, (commitIx c ms sg post).accts k = if metaIsWritable ms k then
-    some ((Query.Update.contract (x.key h.target) (h.toUpdateEv.evalWords x c.slot)).apply c.acctOrEmpty k)
-    else c.accts k at accts
-  cases eq : h.toUpdateEv.eval x c.slot with
-  | error e =>
-    rw [show h.toUpdateEv.evalWords x c.slot = .error e by simp only [DslEvent.UpdateEv.evalWords, eq]] at enabled
-    simp [Query.Update.contract, Contract.Enabled] at enabled
-  | ok result =>
-    obtain ⟨fields, event⟩ := result
-    rw [show h.toUpdateEv.evalWords x c.slot = .ok fields by simp only [DslEvent.UpdateEv.evalWords, eq]] at accts
-    obtain ⟨writable, owned, _⟩ := safe x c.slot fields event eq
-    obtain ⟨_, v, read, new, compute, rfl, _⟩ := (h.toUpdateEv.eval_ok_iff x c.slot fields event).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
-      (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
-
 /-- `k` written accounts. -/
 theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β)
     (safe : h.toUpdateN.Safe) (bound : h.toUpdateN.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
@@ -367,37 +340,6 @@ theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.Verifi
     rw [eq] at accts
     obtain ⟨distinct, each⟩ := safe x c.slot fields eq
     obtain ⟨_, v, read, new, compute, rfl⟩ := (h.toUpdateN.eval_ok x c.slot fields).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
-      (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩
-
-/-- `k` written accounts and an event. -/
-theorem DslMultiWrite.VerifiedHandlerNEv.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len α β)
-    (safe : h.toUpdateNEv.Safe) (bound : h.toUpdateNEv.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ (∀ i j : Fin k, i ≠ j → x.key (h.targets i) ≠ x.key (h.targets j)) ∧
-      Wrote c c' pid (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) := by
-  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
-  change (DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
-    (h.toUpdateNEv.evalWords x c.slot)).Enabled _ _ _ at enabled
-  change ∀ a, (commitIx c ms sg post).accts a = if metaIsWritable ms a then
-    some ((DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
-      (h.toUpdateNEv.evalWords x c.slot)).apply c.acctOrEmpty a) else c.accts a at accts
-  cases eq : h.toUpdateNEv.eval x c.slot with
-  | error e =>
-    rw [show h.toUpdateNEv.evalWords x c.slot = .error e by
-      simp only [DslMultiWrite.UpdateNEv.evalWords, eq]] at enabled
-    simp [DslMultiWrite.UpdateN.contract, Contract.Enabled] at enabled
-  | ok result =>
-    obtain ⟨fields, event⟩ := result
-    rw [show h.toUpdateNEv.evalWords x c.slot = .ok fields by
-      simp only [DslMultiWrite.UpdateNEv.evalWords, eq]] at accts
-    obtain ⟨distinct, each⟩ := safe x c.slot fields event eq
-    obtain ⟨_, v, read, new, compute, rfl, _⟩ := (h.toUpdateNEv.eval_ok_iff x c.slot fields event).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
     exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
       (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩

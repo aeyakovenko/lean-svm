@@ -6,7 +6,7 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.Simd0460
 
 Agave SIMD-0460 (`virtual_address_space_adjustments` + direct mapping) strict `data_len`
-read-bounds execution model and `VerifiedHandler` / `VerifiedHandlerEv` bridge (`percolator-lean#235`).
+read-bounds execution model and `VerifiedHandler` bridge (`percolator-lean#235`).
 
 Under SIMD-0460:
 1. Each non-duplicate account slot `k` maps readable account data strictly to
@@ -16,7 +16,7 @@ Under SIMD-0460:
 3. Stores to writable program-owned accounts in `[dataPtr k, dataPtr k + limit)` grow the mapped
    region via `AccountRegion.store` (`MAX_PERMITTED_DATA_INCREASE = 10240`), making newly grown
    bytes readable to subsequent loads. Read-only or foreign-owned stores fault with `.accessViolation`.
-4. Every `VerifiedHandler` / `VerifiedHandlerEv` whose `AccountSpec`s enforce `minSize` and whose
+4. Every `VerifiedHandler` whose `AccountSpec`s enforce `minSize` and whose
    `Query` reads satisfy `off + width ≤ minSize` automatically satisfies `StrictDataReadSafe`
    (under `StrictM`) and `GrowthReserveIndependent` (under arbitrary growth-reserve poisoning).
 -/

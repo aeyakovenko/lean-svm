@@ -472,14 +472,6 @@ def sampleHandler : VerifiedHandler (Fin 1) 0 UInt64 UInt64 where
   fields := fun _ _ v => Writes.put 8 v Writes.nil
   event := fun _ _ v => ⟨1, v, 0, 0, 0⟩
 
-def sampleEvHandler : VerifiedHandlerEv (Fin 1) 0 UInt64 UInt64 where
-  target := 0
-  specs := [(0, acctSpec16)]
-  read := sampleStrictRead.toQuery
-  compute := fun v _ => Scalar.pure v
-  fields := fun _ _ v => Writes.put 8 v Writes.nil
-  event := fun _ _ _ => none
-
 private theorem sampleSpecs_wf : ∀ q ∈ sampleHandler.specs, q.2.WellFormed := by
   intro q hq
   simp only [sampleHandler, List.mem_singleton] at hq
@@ -511,22 +503,6 @@ theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
   ⟨Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery sampleHandler sampleStrictRead rfl
       sampleSpecs_wf sampleRead_bounded b idx hFull delta,
     (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).2.2
-      _ _ _ (Nat.zero_le _)⟩
-
-/-- Same automatic SIMD-0460 bridge for `VerifiedHandlerEv` (`sampleEvHandler`). -/
-theorem sampleEvHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
-    {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : Fin 1 → Fin ms.length)
-    (hFull : ∀ j, b.nonDup (idx j) = true) (delta : Int := 0) :
-    StrictDataReadSafe
-      (StrictQuery.runGuarded (len := 0) sampleEvHandler.specs sampleEvHandler.errAlias sampleEvHandler.distinct
-        sampleStrictRead (Query.slotCursor b idx))
-      (StrictState.ofSerializeTx c ms sg ix pid delta) ∧
-    GrowthReserveIndependent 0 (Query.inputs c ms sg ix pid idx) (Query.slotCursor b idx)
-      sampleEvHandler.toUpdateEv.read.run b.sPre :=
-  ⟨Simd0460.VerifiedHandlerEv.strictDataReadSafe_of_strictQuery sampleEvHandler sampleStrictRead rfl
-      sampleSpecs_wf sampleRead_bounded b idx hFull delta,
-    (Simd0460.VerifiedHandlerEv.simd0460_read_safe sampleEvHandler sampleSpecs_wf sampleRead_bounded).2.2
       _ _ _ (Nat.zero_le _)⟩
 
 /-- Concrete growth-reserve poisoning contrast on the 8-byte account:

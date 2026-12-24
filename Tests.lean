@@ -2,7 +2,6 @@ import LeanSVM.Verify.DslArithTest
 import LeanSVM.Verify.DslCertifyDiagTest
 import LeanSVM.Verify.DslAccountsMacroTest
 import LeanSVM.Verify.DslAutoTest
-import LeanSVM.Verify.DslEventTest
 import LeanSVM.Verify.DslReplayBoundTest
 import LeanSVM.Verify.DslUnrollDepthTest
 import LeanSVM.Verify.CpiStaleLengthTest
@@ -31,7 +30,6 @@ import LeanSVM.Verify.HandlerMeetsCreateTest
 import LeanSVM.Verify.HandlerRouteTest
 import LeanSVM.Verify.DslPassedWorksTest
 import LeanSVM.Verify.DslPubkeyQueryTest
-import LeanSVM.Verify.DslPostStageTest
 import LeanSVM.Verify.DslStageCheckKitTest
 import LeanSVM.Verify.DslScalarQueryCertTest
 import LeanSVM.Verify.Simd0460Test

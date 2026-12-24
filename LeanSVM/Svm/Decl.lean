@@ -75,14 +75,12 @@ export LeanSVM.Verify.DslArith
    pubkeyEq4 pubkeyEq4_eq_beq pubkeyEq4_eq_true_iff requirePubkeyEq4)
 
 export LeanSVM.Verify.DslEvent
-  (DeclEvent UpdateEv VerifiedHandlerEv verifiedBody verifiedBody_eq
-   slot2 slot3 slot4 slot5)
+  (DeclEvent verifiedBody verifiedBody_eq slot2 slot3 slot4 slot5)
 
 export LeanSVM.Verify.DslLoop (SlotTable verifiedLoop verifiedLoop_eq)
 
 export LeanSVM.Verify.DslMultiWrite
-  (UpdateN VerifiedHandlerN UpdateNEv VerifiedHandlerNEv
-   vec3 vec4)
+  (UpdateN VerifiedHandlerN vec3 vec4)
 
 export LeanSVM.Verify.DslBranch
   (condWrites whenWrites appendWrites condScalar vec2)
@@ -126,13 +124,11 @@ export LeanSVM.Verify.DslSplForward
    verifiedCpiHandler2_spl_iff)
 
 export LeanSVM.Verify.DslSubWordAndSize
-  (requireExactSize requireMaxSize requireExactSizes
-   withExactSizes withExactSizesEv withExactSizesCpi2
-   patchWordU8 patchWordU16 patchWordU32 putU8 putU16 putU32
-   patchU8_byte putU8_read_self putU8_read_other_byte
-   patchU16_byte putU16_read_self putU16_read_other_byte
-   patchU32_byte putU32_read_self putU32_read_other_byte
-   apply_putU8_byte apply_putU16_read_self apply_putU32_read_self)
+  (requireExactSize requireMaxSize requireExactSizes withExactSizes withExactSizesCpi2
+   patchWordU8 patchWordU16 patchWordU32 putU8 putU16 putU32 patchU8_byte putU8_read_self
+   putU8_read_other_byte patchU16_byte putU16_read_self putU16_read_other_byte patchU32_byte
+   putU32_read_self putU32_read_other_byte apply_putU8_byte apply_putU16_read_self
+   apply_putU32_read_self)
 
 export LeanSVM.Verify.DslPubkeyQuery
   (pubkeyField argPubkey argPubkeyAt
@@ -159,11 +155,8 @@ export LeanSVM.Verify.Simd0460
 
 abbrev strictDecodesOfTxSlotBundle := @LeanSVM.Verify.Simd0460.StrictDecodes.ofTxSlotBundle
 abbrev verifiedHandlerSimd0460ReadSafe := @LeanSVM.Verify.Simd0460.VerifiedHandler.simd0460_read_safe
-abbrev verifiedHandlerEvSimd0460ReadSafe := @LeanSVM.Verify.Simd0460.VerifiedHandlerEv.simd0460_read_safe
 abbrev verifiedHandlerStrictDataReadSafe :=
   @LeanSVM.Verify.Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery
-abbrev verifiedHandlerEvStrictDataReadSafe :=
-  @LeanSVM.Verify.Simd0460.VerifiedHandlerEv.strictDataReadSafe_of_strictQuery
 
 export LeanSVM.Verify.DslFeeds
   (u64ToI64 u32ToI32 u128ToI128 isPosI64 isNonNegI64 isPosI128

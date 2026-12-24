@@ -141,10 +141,10 @@ section GenericEntryElab
 open Lean Meta Elab Term
 
 private def dslCarrierTypes : NameSet :=
-  [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
-    ``VerifiedHandlerN, ``VerifiedHandlerNEv,
+  [ ``VerifiedHandler, ``VerifiedHandler2,
+    ``VerifiedHandlerN,
     ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
-    ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``UpdateNEv,
+    ``Query.Update, ``Query.Update2, ``UpdateN,
     ``Query.CpiUpdate2, ``Query.Close,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
@@ -164,17 +164,14 @@ private def entryExtraDecls : Array Name := #[
   ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
   ``VerifiedHandler.entry,
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
-  ``VerifiedHandlerEv.entry,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
-  ``VerifiedHandlerNEv.entry, ``VerifiedHandlerNEv.run, ``VerifiedHandlerNEv.toUpdateNEv,
-  ``VerifiedHandlerNEv.mk2, ``VerifiedHandlerNEv.mk3, ``VerifiedHandlerNEv.mk4,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
   ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
   ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
   -- Multi-target, call and close update engines
-  ``Query.Update2.run, ``UpdateN.run, ``UpdateNEv.run,
+  ``Query.Update2.run, ``UpdateN.run,
   ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.release, ``storePubkeyAt,
   ``Query.Close.runNoClock,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
