@@ -322,7 +322,7 @@ theorem ran_at (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
         ((h c.slot).compute a c.slot).eval = .ok new ∧
         l.result a ix (startTable h l x a c.slot new) = .ok table ∧ post.cpiCalls = [] ∧
         Changes c (commitIx c ms sg post) (x.key l.table) table := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]

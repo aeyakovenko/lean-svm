@@ -77,7 +77,7 @@ theorem untimed_run {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → 
     (at_ : st.unixTimestamp = time) (run : entryTimed h getClockNow dupErr ACC_MEM_LO st = .ok () post)
     (fits : n < 2 ^ 64 := by decide) :
     entry (fun slot => h ⟨slot, time⟩) getClockSlot dupErr ACC_MEM_LO st = .ok () post := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]
@@ -223,7 +223,7 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         (∀ i, x.writable ((h c.slot).targets i) = true) ∧
         before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
         ((ms.take n).map TxAccMeta.key).Nodup ∧ post.mem = done.mem := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]

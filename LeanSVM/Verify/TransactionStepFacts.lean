@@ -150,7 +150,7 @@ private theorem words_at (k x : Pubkey) (fields : Contract.Words) (db : AccountD
     · next same =>
       subst same
       exact congrArg ChainAcct.data (words_apply_at x Pubkey.zero fields db (fun _ => db x) rfl)
-    · next different => rw [Query.Update2.words_other _ _ _ _ different]
+    · next different => rw [Contract.words_other _ _ _ _ different]
   rw [← data]
   generalize (Contract.words k fields).apply db x = new at meta_ lam ⊢
   obtain ⟨key, owner, executable, size⟩ := meta_
@@ -196,7 +196,7 @@ theorem Wrote.of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIsWr
       some ((Contract.words t fields).apply c.acctOrEmpty k) else c.accts k)
     (slot : c'.slot = c.slot) : Wrote c c' pid [(t, fields)] := by
   refine of_accts (by simpa using writable) (by simpa using owned) (fun k out => ?_) (fun p listed => ?_) accts slot
-  · exact Query.Update2.words_other _ _ _ _ (by simpa using out)
+  · exact Contract.words_other _ _ _ _ (by simpa using out)
   · cases List.mem_singleton.mp listed
     rw [words_at]
     simp
@@ -211,14 +211,14 @@ theorem Wrote.of_two {t u : Pubkey} {first second : Contract.Words} (distinct : 
     (by simp [owned, owned']) (fun k out => ?_) (fun p listed => ?_) accts slot
   · simp only [List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false, not_or] at out
     change (Contract.words u second).apply ((Contract.words t first).apply c.acctOrEmpty) k = _
-    rw [Query.Update2.words_other _ _ _ _ out.2, Query.Update2.words_other _ _ _ _ out.1]
+    rw [Contract.words_other _ _ _ _ out.2, Contract.words_other _ _ _ _ out.1]
   · simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
     change (Contract.words u second).apply ((Contract.words t first).apply c.acctOrEmpty) p.1 = _
     rcases listed with rfl | rfl
-    · rw [Query.Update2.words_other _ _ _ _ distinct, words_at]
+    · rw [Contract.words_other _ _ _ _ distinct, words_at]
       simp
     · have before : (Contract.words t first).apply c.acctOrEmpty u = c.acctOrEmpty u :=
-        Query.Update2.words_other _ _ _ _ distinct.symm
+        Contract.words_other _ _ _ _ distinct.symm
       rw [words_at, before]
       simp
 

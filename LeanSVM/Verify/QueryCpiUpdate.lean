@@ -62,7 +62,7 @@ theorem localModel_foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} 
   unfold localModel
   cases u.eval x slot with
   | error => exact ne
-  | ok _ => exact ⟨Update2.words_foreign _ _ ne, Update2.words_foreign _ _ ne⟩
+  | ok _ => exact ⟨Contract.words_foreign _ _ ne, Contract.words_foreign _ _ ne⟩
 private theorem wordStores_eq (p : Ptr) (fs : Contract.Words) (tail : SolanaM Unit) (w : SvmState) :
     wordStores p fs tail w = tail (Contract.writeWords p w fs) := by
   induction fs generalizing w with
@@ -124,7 +124,7 @@ theorem localModel_enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot 
   | ok r =>
     obtain ⟨v, res, fs₁, fs₂⟩ := r
     obtain ⟨ne, wr₁, own₁, fit₁, wr₂, own₂, fit₂⟩ := safe x slot v res fs₁ fs₂ eq
-    have same₂ := Update2.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty ne.symm
+    have same₂ := Contract.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty ne.symm
     exact ⟨fun _ => ⟨(v, res, fs₁, fs₂), rfl⟩, fun _ =>
       ⟨Contract.words_enabled wr₁ own₁ fit₁, Contract.words_enabled wr₂ (same₂ ▸ own₂) (same₂ ▸ fit₂)⟩⟩
 private theorem localModel_disabled {index : ι → Fin ms.length} {slot e : UInt64}
@@ -188,7 +188,7 @@ private theorem run_error_state (bound : u.Bounded) {bs : TxSlotBundle c ms sg i
     (err : u.eval (inputs c ms sg ix pid index) slot = .error e) :
     ∃ t, u.run clock (slotCursor bs index) st = .err e t :=
   u.run_error bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index) bs.ixSlice_len_toNat
-    (decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run err
+    (decodeSlots (t := st) bs index full (MemStackOr.of_mem_eq hMem)) time.run err
 
 /-- On `.ok`, `u.run` writes both local batches into `mid`, hands off to `u.after`, and certifies
     `Contract.Encodes` for `u.localModel` at `mid` via `Update2.encode_words2` from any initial
@@ -204,7 +204,7 @@ theorem run_to_mid_state (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle 
     Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid := by
   obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe (inputs c ms sg ix pid index) slot v res fs₁ fs₂ ok
   have hPerf := u.performs bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index)
-    bs.ixSlice_len_toNat (decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run
+    bs.ixSlice_len_toNat (decodeSlots (t := st) bs index full (MemStackOr.of_mem_eq hMem)) time.run
   rw [ok] at hPerf
   have hWMem : MemStackOr bs.sPre w (fun _ => False) := fun x hx => (time.mem x hx).trans (congrFun hMem x)
   refine ⟨hPerf.trans ((wordStores_eq ..).trans (wordStores_eq ..)), ?_⟩

@@ -438,7 +438,7 @@ private theorem ran_closes_at {k n : Nat} {len : UInt64} {α β : Type}
       entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post₀ ∧ post₀.cpiCalls = post.cpiCalls ∧
       ClosedInto c (commitIx c ms sg post₀) (commitIx c ms sg post) (x.key ((h c.slot).targets target))
         (x.key dest) := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   obtain ⟨w, routed⟩ := route (k := k) (len := len) (α := α) (β := β) (dupErr := dupErr) bounds same stack distinct
     count
   let b := distinct.slots
@@ -514,7 +514,7 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   have same : st.mem = (serializeTx c ms sg ix pid).mem := rfl
   have stack : st.stackSp = STACK_MEM_HI := rfl
   have now : st.slot = c.slot := rfl
-  obtain ⟨_, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨_, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   obtain ⟨w, routed⟩ := route (α := α) (β := β) (k := k) (len := len) (dupErr := dupErr) bounds same stack distinct
     count
   have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid (commitIx c ms sg post) post.cpiCalls :=

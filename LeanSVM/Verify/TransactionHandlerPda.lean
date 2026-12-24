@@ -41,7 +41,7 @@ theorem entryPda_checked {k n : Nat} {len : UInt64} {α β : Type} {check : PdaG
         w.stackSp = STACK_MEM_HI - 184 ∧ w.slot = c.slot ∧ w.callerProgramId = st.callerProgramId ∧
         w.cpiHandler = st.cpiHandler ∧ SameRecord st w ∧
         (h (check.signer x) c.slot).run (pure c.slot) (trailingCursor b (prefixIndex n count) n) w = .ok () post := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   let b := distinct.slots
   have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)

@@ -382,7 +382,7 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
   intro c c' ms sg ix pid dupErr calls cpi bounds fits checked success
   obtain ⟨st, post, own, same, stack, now, time, none_, caller, privileges, lens, rent, policy, unlinked, run,
     committed, recorded⟩ := success
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]

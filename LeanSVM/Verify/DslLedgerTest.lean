@@ -124,12 +124,12 @@ private theorem xferHandler_commits {sz1 mag0 mag1 o₂ evTag : UInt64} (o2n : N
     have hApp0 : ((xferHandler sz1 mag0 mag1 o₂ evTag).model x slot).apply c.acctOrEmpty (x.key 0) =
         withData c0 (patch c0.data 8 (u64ToLeBytes (byteArrayReadU64 c0.data 8 - byteArrayReadU64 x.ix 0))) := by
       rw [VerifiedHandler2.model, Query.Update2.model, hEv]
-      exact (Query.Update2.words_other (x.key 1) (x.key 0) _ _ hNe01).trans (words_put_self (x.key 0) 8 8 rfl _ _)
+      exact (Contract.words_other (x.key 1) (x.key 0) _ _ hNe01).trans (words_put_self (x.key 0) 8 8 rfl _ _)
     have hApp1 : ((xferHandler sz1 mag0 mag1 o₂ evTag).model x slot).apply c.acctOrEmpty (x.key 1) =
         withData c1 (patch c1.data o2n (u64ToLeBytes (byteArrayReadU64 c1.data o2n + byteArrayReadU64 x.ix 0))) := by
       rw [VerifiedHandler2.model, Query.Update2.model, hEv]
       dsimp only [Query.Update2.contract, Contract.apply, VerifiedHandler2.toUpdate2, xferHandler]
-      rw [words_put_self (x.key 1) o₂ o2n ho2, Query.Update2.words_other (x.key 0) (x.key 1) _ _ (Ne.symm hNe01)]
+      rw [words_put_self (x.key 1) o₂ o2n ho2, Contract.words_other (x.key 0) (x.key 1) _ _ (Ne.symm hNe01)]
     exact ⟨hS0, hS1, hLe, hNw,
       (commit_target_some (k := x.key 0) step hEn.1.1.1 (hL0 _ hS0.2.2.2) (by rw [hApp0])).trans (congrArg some hApp0),
       (commit_target_some (k := x.key 1) step hEn.2.1.1 (hL1 _ hS1.2.2.2) (by rw [hApp1])).trans (congrArg some hApp1)⟩
@@ -164,7 +164,7 @@ private theorem cpi2_targets_apply {n : Nat} {D : UInt64} {α β : Type} (h : Ve
       exact (Contract.splTransfer_apply_other hNs hNd).trans rfl
   exact ⟨hSat, hNe01, hRd, hComp, hE₁, hE₂, hL.1, hL.2,
     (hSpl _ (Ne.symm hDisj.1) (Ne.symm hDisj.2.2.1)).trans
-      (Query.Update2.words_other (x.key h.second) (x.key h.first) fs₂ _ hNe01),
+      (Contract.words_other (x.key h.second) (x.key h.first) fs₂ _ hNe01),
     hSpl _ (Ne.symm hDisj.2.1) (Ne.symm hDisj.2.2.2)⟩
 /-! ### 1. Core-Like 5-Bucket CPI Deposit & Withdraw (`after = splAfter`, Direct Handler Proofs) -/
 def MAGIC_MKT : UInt64 := 0x4D4B5431
@@ -289,7 +289,7 @@ private theorem core_cpi_margin_solvency (isDep : Bool) {pid vaultKey : Pubkey} 
   rw [hF0, hF1, (hE₂.symm : fs₂ = Writes.nil.words)] at hA1
   have hApp0 := hA0.trans (words_put_self (x.key 0) 8 8 rfl b c.acctOrEmpty)
   have hRes0 := (commit_target_some step hEn0.1.1 (hL0 _ hSome0) (by rw [hApp0])).trans (congrArg some hApp0)
-  have hApp1 := hA1.trans (Query.Update2.words_other (x.key 0) (x.key 1) fs₁ c.acctOrEmpty (Ne.symm hNe01))
+  have hApp1 := hA1.trans (Contract.words_other (x.key 0) (x.key 1) fs₁ c.acctOrEmpty (Ne.symm hNe01))
   have hRes1 := commit_unchanged step (by simpa [Writes.nil, Contract.words, Contract.apply] using hApp1) hL1
   have hA : a = (byteArrayReadU64 (x.acct 0).data 8, byteArrayReadU64 x.ix 0) := by
     simpa [coreMarginH, Query.word, Query.arg, Bind.bind, Query.bind, Pure.pure, Query.pure, Except.bind] using hRd.symm
@@ -645,7 +645,7 @@ theorem pool_deposit_preserves_nav_solvency {pid vaultKey : Pubkey} {ks : List P
   have hApp0 : (poolDeposit.splModel poolDepositSpl x slot c.acctOrEmpty).apply c.acctOrEmpty (x.key 0) =
       withData c0 (patch (patch c0.data 8 (u64ToLeBytes sh')) 16 (u64ToLeBytes v16)) :=
     by simpa [Writes.put, Writes.nil, Contract.words, Contract.apply, withData, c0] using hA0
-  rw [words_put_self (x.key 1) 8 8 rfl, Query.Update2.words_other (x.key 0) (x.key 1) fs₁ _ (Ne.symm hNe01)] at hA1
+  rw [words_put_self (x.key 1) 8 8 rfl, Contract.words_other (x.key 0) (x.key 1) fs₁ _ (Ne.symm hNe01)] at hA1
   have hRes0 := (commit_target_some step hEn0.1.1 (hL0 _ hSome0) (by rw [hApp0])).trans (congrArg some hApp0)
   have hRes1 := (commit_target_some step hEn1.1.1 (hL1 _ hSome1) (by rw [hA1])).trans (congrArg some hA1)
   obtain ⟨hR0, _, hR16⟩ := patch2_reads c0.data sh' v16 hSz0

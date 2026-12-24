@@ -35,8 +35,8 @@ private theorem midAcct_clean {ι α β : Type} {len : UInt64} {c : Chain}
   change (CpiUpdate2.localContract (x.key h.first) (x.key h.second) (h.eval x slot)).apply c.acctOrEmpty (x.key k) = _
   rw [hEv]
   simp only [Query.CpiUpdate2.localContract, Contract.apply]
-  rw [Query.Update2.words_other (x.key h.second) (x.key k) fs₂ _ hNe2,
-      Query.Update2.words_other (x.key h.first) (x.key k) fs₁ _ hNe1]
+  rw [Contract.words_other (x.key h.second) (x.key k) fs₂ _ hNe2,
+      Contract.words_other (x.key h.first) (x.key k) fs₁ _ hNe1]
   rfl
 
 private theorem midState_memStackOr_distinct {ι α β : Type} {len : UInt64} {c : Chain}

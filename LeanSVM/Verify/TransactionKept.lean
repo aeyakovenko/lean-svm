@@ -160,7 +160,7 @@ private theorem words_keeps {s : Nat} {t : Pubkey} {fields : Contract.Words} {db
   · subst same
     rw [words_apply_at t Pubkey.zero fields db (fun _ => a) at_]
     exact step rfl
-  · rw [Query.Update2.words_other _ _ _ _ (Ne.symm same), at_]
+  · rw [Contract.words_other _ _ _ _ (Ne.symm same), at_]
     exact holds
 
 private theorem record_of_apply {a : ChainAcct} {ms : List TxAccMeta} {contract : Contract}
@@ -307,7 +307,7 @@ theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedHandler2
     · have other : key ≠ x.key h.first := fun e => distinct (e.symm.trans target.symm)
       rw [show afterWrites ((Contract.words (x.key h.first) (h.fields₁ v c.slot new).words).apply c.acctOrEmpty key)
           (h.fields₂ v c.slot new).words = afterWrites a (h.fields₂ v c.slot new).words by
-        rw [Query.Update2.words_other _ _ _ _ other, acct]]
+        rw [Contract.words_other _ _ _ _ other, acct]]
       exact old _ target ▸ second ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok) keys sat read compute target
         ((old _ target).symm ▸ sized) ((old _ target).symm ▸ holds)
 
@@ -351,7 +351,7 @@ theorem contractNGo_data :
       rw [contractNGo_data k (fun i => ks i.succ) (fun i => fs i.succ) _ db
         (fun a b ne => distinct a.succ b.succ fun e => ne (Fin.succ_inj.mp e)) i]
       exact congrArg (fun a => afterWrites a (fs i.succ))
-        (Query.Update2.words_other (ks 0) (ks i.succ) (fs 0) (acc.apply db) (distinct i.succ 0 (Fin.succ_ne_zero i)))
+        (Contract.words_other (ks 0) (ks i.succ) (fs 0) (acc.apply db) (distinct i.succ 0 (Fin.succ_ne_zero i)))
 
 theorem contractNGo_lamports (x : Pubkey) :
     ∀ (k : Nat) (ks : Fin k → Pubkey) (fs : Fin k → Contract.Words) (acc : Contract) (db : AccountDb),

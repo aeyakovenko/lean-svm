@@ -48,7 +48,7 @@ theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {k : Nat}
     (b : TxSlotBundle c ms sg ix pid k) (hCpi : VerifyCpiHandler) (sp : UInt64) :
     MemStackOr b.sPre { b.sPreCpi hCpi with stackSp := sp } (fun _ => False) :=
-  Query.Update.memStackOr_of_mem_eq rfl
+  MemStackOr.of_mem_eq rfl
 
 /-- The first steps of an entry that parses `n` accounts, on a valid serialized input. -/
 theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
@@ -262,7 +262,7 @@ theorem prefix_query_bind_eq {α β : Type} {l : Nat} {s : SvmState}
     | .ok a => cont (Query.slotCursor b (prefixIndex n hLen)) a s :=
   cursor_query_bind_eq (parse := fun p => parsePrefixStrict n p dupErr)
     b (prefixIndex n hLen) q cont (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)
-    hNd (Query.Update.memStackOr_of_mem_eq hMem) hIx hBound
+    hNd (MemStackOr.of_mem_eq hMem) hIx hBound
 
 /-- Corollary of `prefix_query_bind_eq` for `StrictInput.Prefix n` with arbitrary `cpiHandler` and `stackSp`. -/
 theorem prefix_query_bind_eq_ofPrefix {α β : Type} {l : Nat}
@@ -799,7 +799,7 @@ theorem nonTarget_apply_eq (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb
   unfold model Query.Update.model
   cases h.toUpdate.eval x slot with
   | error => rfl
-  | ok fs => exact Query.Update2.words_other (x.key h.target) k fs db ne
+  | ok fs => exact Contract.words_other (x.key h.target) k fs db ne
 
 theorem nonTarget_unchanged {k : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result) (ne : k ≠ x.key h.target)
@@ -975,8 +975,8 @@ theorem nonTarget_apply_eq (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb
   | error => rfl
   | ok fs =>
     simp only [Query.Update2.contract, Contract.apply, toUpdate2]
-    rw [Query.Update2.words_other (x.key h.second) k fs.2 _ ne₂,
-      Query.Update2.words_other (x.key h.first) k fs.1 _ ne₁]
+    rw [Contract.words_other (x.key h.second) k fs.2 _ ne₂,
+      Contract.words_other (x.key h.first) k fs.1 _ ne₁]
 
 theorem nonTarget_unchanged {k : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result)

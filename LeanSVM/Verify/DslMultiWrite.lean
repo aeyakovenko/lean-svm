@@ -85,7 +85,7 @@ theorem contractNGo_foreign {owner pid : Pubkey} (ne : pid ≠ owner) :
     acc.Foreign owner pid → (contractNGo k ks fs acc).Foreign owner pid
   | 0, _, _, _, hAcc => hAcc
   | k + 1, ks, fs, acc, hAcc => contractNGo_foreign ne k (fun i => ks i.succ) (fun i => fs i.succ)
-      (.seq acc (.words (ks 0) (fs 0))) ⟨hAcc, Update2.words_foreign _ _ ne⟩
+      (.seq acc (.words (ks 0) (fs 0))) ⟨hAcc, Contract.words_foreign _ _ ne⟩
 theorem contractNGo_other {x : Pubkey} :
     ∀ (k : Nat) (ks : Fin k → Pubkey) (fs : Fin k → Contract.Words) (acc : Contract) (db : AccountDb),
     (∀ i : Fin k, x ≠ ks i) → (contractNGo k ks fs acc).apply db x = acc.apply db x
@@ -94,7 +94,7 @@ theorem contractNGo_other {x : Pubkey} :
     dsimp only [contractNGo]
     rw [contractNGo_other k (fun i => ks i.succ) (fun i => fs i.succ)
       (.seq acc (.words (ks 0) (fs 0))) db (fun i => hNe i.succ)]
-    exact Update2.words_other (ks 0) x (fs 0) (acc.apply db) (hNe 0)
+    exact Contract.words_other (ks 0) x (fs 0) (acc.apply db) (hNe 0)
 theorem contractN_other {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract.Words}
     {db : AccountDb} {x : Pubkey} (hNe : ∀ i : Fin k, x ≠ ks i) :
     (contractN k ks fs).apply db x = db x := contractNGo_other k ks fs (.require true) db hNe
@@ -114,7 +114,7 @@ theorem contractNGo_enabled {pda : Pubkey → Pubkey → Prop} {s : Scope} {db :
       ⟨hAcc, Contract.words_enabled wr0 (hEq0.symm ▸ own0) (hEq0.symm ▸ fit0)⟩
       (fun i => by
         simp only [Contract.apply]
-        rw [Update2.words_other (ks 0) (ks i.succ) (fs 0) (acc.apply db)
+        rw [Contract.words_other (ks 0) (ks i.succ) (fs 0) (acc.apply db)
           (hDist i.succ 0 (Fin.succ_ne_zero i)), hAccOther i.succ])
       (fun i j hij => hDist i.succ j.succ fun h => hij (Fin.succ_inj.mp h)) (fun i => hOk i.succ)
 
@@ -202,7 +202,7 @@ theorem encode_words_snoc {b : TxSlotBundle c s.metas s.signers ix s.program s.m
       exact liftMem runJPrev.mem x (outside_dirty_list nd
         (fun r hr => List.mem_singleton.mp hr ▸ ⟨hqj, allNdJ⟩) ⟨lo, hiX⟩)
     exact eqSlot.trans ((hEncPrev qIdx hq wr full).trans
-      (Update2.words_other (b.key j) (all.key q) fsJ _ neKj).symm)
+      (Contract.words_other (b.key j) (all.key q) fsJ _ neKj).symm)
 theorem encode_wordsNGo {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length} :
     ∀ (k : Nat) (idx : Fin k → Fin s.metas.length) (fs : Fin k → Contract.Words)
       (prev : Contract) (prevSlots : List (Fin s.metas.length)) {tPrev post : SvmState},
@@ -235,7 +235,7 @@ theorem encode_wordsNGo {b : TxSlotBundle c s.metas s.signers ix s.program s.met
           ⟨fun i hEq => hDist 0 i.succ (Fin.succ_ne_zero i).symm (congrArg b.key hEq), hNd 0⟩))
       (fun i => by
         simp only [Contract.apply]
-        rw [Update2.words_other (b.key (idx 0)) (b.key (idx i.succ)) (fs 0) _
+        rw [Contract.words_other (b.key (idx 0)) (b.key (idx i.succ)) (fs 0) _
           (hDist i.succ 0 (Fin.succ_ne_zero i)), hPrevOther i.succ])
       hMem1 (encode_words_snoc (hNd 0) (fun r hr => ⟨(hPrevDisj r hr).1 0, (hPrevDisj r hr).2⟩)
         (hFit 0) hMemPrev hEncPrev (hPrevOther 0) rfl) hDone
@@ -381,7 +381,7 @@ theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg i
   let x := inputs c ms sg ix pid index
   have result : Performs (prog st) w (fun i => b.dataPtr (idx i)) (u.eval x slot) :=
     route ▸ u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (Query.Update.memStackOr_of_mem_eq same)) time.run
+      (decodeSlots b index full (MemStackOr.of_mem_eq same)) time.run
   have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with

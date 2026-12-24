@@ -116,10 +116,6 @@ theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     obtain ⟨wr, own, fit⟩ := safe x slot fields eq
     exact ⟨fun _ => ⟨fields, rfl⟩, fun _ => Contract.words_enabled wr own fit⟩
 
-/-- Any two states with identical memory satisfy `MemStackOr` with empty write region. -/
-theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
-    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
-
 open Contract in
 /-- `verifyAt` for a cursor that also carries trailing accounts: `es` is what the query sees in them. -/
 theorem verifyDecoded (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Bounded)
@@ -182,7 +178,7 @@ theorem verifyAt (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Boun
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) :=
   verifyDecoded u safe bound b index full [] ⟨0, 0⟩ st same
-    (decodeSlots b index full (memStackOr_of_mem_eq same)) slot time route
+    (decodeSlots b index full (MemStackOr.of_mem_eq same)) slot time route
 
 open Contract in
 /-- `verifyAt` on the serialized state of `serializeTx`. -/

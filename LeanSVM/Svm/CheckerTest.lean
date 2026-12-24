@@ -642,7 +642,7 @@ private theorem Proofs.withdraw_entry_of_exec {c : LeanSVM.Verify.Chain}
     b.ixSlice_len_toNat
     (fun hIx => LeanSVM.Verify.Query.decodeSlots b
       (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen) hNd
-      (LeanSVM.Verify.Query.Update.memStackOr_of_mem_eq rfl) hIx)
+      (MemStackOr.of_mem_eq rfl) hIx)
     (rfl : (pure 0 : LeanSVM.SolanaM UInt64) b.sPre = .ok 0 b.sPre)
   rw [hEval] at hPerf
   unfold LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2.run

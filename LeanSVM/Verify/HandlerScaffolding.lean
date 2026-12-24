@@ -174,6 +174,10 @@ theorem readPubkey_eq_of_mem_agree {s1 s2 : SvmState} {p : UInt64}
 theorem MemStackOr.refl (s : SvmState) (writes : Ptr → Prop) : MemStackOr s s writes :=
   memEqOutside_refl s.mem _
 
+/-- Two states with the same memory agree everywhere. -/
+theorem MemStackOr.of_mem_eq {s1 s2 : SvmState} (same : s2.mem = s1.mem) : MemStackOr s1 s2 (fun _ => False) :=
+  fun x _ => congrFun same x
+
 theorem MemStackOr.weaken {s1 s2 : SvmState} {w1 w2 : Ptr → Prop}
     (hSub : ∀ x, w1 x → w2 x) (h : MemStackOr s1 s2 w1) : MemStackOr s1 s2 w2 :=
   memEqOutside_weaken h fun x hx => hx.elim Or.inl (fun hw => Or.inr (hSub x hw))

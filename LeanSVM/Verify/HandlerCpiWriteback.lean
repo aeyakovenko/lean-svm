@@ -9,7 +9,7 @@ writeback helpers lifted out of program-specific CPI proofs so every `LeanSVM` h
 reuse them directly.
 
 Note: `not_inSpan_of_spansDisjoint` lives in `LeanSVM.Verify.Memory`, `Contract.words_lamports`
-lives in `LeanSVM.Verify.HandlerStore`, and `words_foreign` lives in `LeanSVM.Verify.QueryMultiUpdate`.
+lives in `LeanSVM.Verify.HandlerStore`, and so does `Contract.words_foreign`.
 -/
 set_option autoImplicit false
 

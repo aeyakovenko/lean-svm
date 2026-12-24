@@ -117,7 +117,7 @@ private theorem ran_at {k n : Nat} {len : UInt64} {α β : Type} {authority : Pd
       post₀.cpiCalls = post.cpiCalls ∧
       ClosedInto c (commitIx c ms sg post₀) (commitIx c ms sg post) (x.key ((h c.slot).targets target))
         (x.key dest) := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   obtain ⟨without, with_⟩ := split_signed h (call := call) (when_ := when_) (dupErr := dupErr) (owned := owned)
     (unsigned := unsigned) target dest bounds same distinct count
   rw [with_] at run
@@ -205,7 +205,7 @@ theorem works_signed_closes {k n : Nat} {len : UInt64} {α β : Type} {authority
   intro x
   let st := start c ms sg ix pid cpi linked returns
   have same : st.mem = (serializeTx c ms sg ix pid).mem := rfl
-  obtain ⟨_, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨_, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   obtain ⟨without, with_⟩ := split_signed h (call := call) (when_ := when_) (dupErr := dupErr) (owned := owned)
     (unsigned := unsigned) target dest bounds same distinct count
   have inner := run

@@ -84,7 +84,7 @@ theorem localModel_enabled_distinct {ι α β : Type} {len : UInt64} {c : Chain}
   | ok r =>
     obtain ⟨v, res, fs₁, fs₂⟩ := r
     obtain ⟨wr₁, own₁, fit₁, wr₂, own₂, fit₂⟩ := safe x slot v res fs₁ fs₂ hKeyNe eq
-    have same₂ := Update2.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty hKeyNe.symm
+    have same₂ := Contract.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty hKeyNe.symm
     exact ⟨fun _ => ⟨(v, res, fs₁, fs₂), rfl⟩, fun _ =>
       ⟨Contract.words_enabled wr₁ own₁ fit₁, Contract.words_enabled wr₂ (same₂ ▸ own₂) (same₂ ▸ fit₂)⟩⟩
 
@@ -106,7 +106,7 @@ theorem run_to_mid_state_distinct {ι α β : Type} {len : UInt64} {c : Chain}
     bs.key_ne hNe (full u.first) (full u.second)
   obtain ⟨_, _, fit₁, _, _, fit₂⟩ := safe (Query.inputs c ms sg ix pid index) slot v res fs₁ fs₂ hKeyNe ok
   have hPerf := u.performs bound (x := Query.inputs c ms sg ix pid index) (p := Query.slotCursor bs index)
-    bs.ixSlice_len_toNat (Query.decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run
+    bs.ixSlice_len_toNat (Query.decodeSlots (t := st) bs index full (MemStackOr.of_mem_eq hMem)) time.run
   rw [ok] at hPerf
   have hWMem : MemStackOr bs.sPre w (fun _ => False) := fun x hx => (time.mem x hx).trans (congrFun hMem x)
   refine ⟨hPerf.trans ((wordStores_eq_local ..).trans (wordStores_eq_local ..)), ?_⟩
@@ -149,7 +149,7 @@ theorem verify_cpi_state_distinct {ι α β : Type} {len : UInt64} {c : Chain}
   | error e =>
     have hErr := u.run_error bound (x := Query.inputs c ms sg ix pid index) (p := Query.slotCursor bs index)
       bs.ixSlice_len_toNat
-      (Query.decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run eq
+      (Query.decodeSlots (t := st) bs index full (MemStackOr.of_mem_eq hMem)) time.run eq
     exact hErr.choose_spec ▸ .err fun en => by
       have hDis : ¬ (u.localModel (Query.inputs c ms sg ix pid index) slot).Enabled pda ⟨pid, ms, sg⟩
           c.acctOrEmpty := by

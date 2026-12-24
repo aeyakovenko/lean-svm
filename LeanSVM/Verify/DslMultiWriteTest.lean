@@ -443,9 +443,9 @@ theorem demoSettle4_nonvacuous_ok :
       rw [show expWords = vec4 [(8, 145), (16, 60)] [(8, 150), (16, 30)] [(8, 550), (16, 77)] [(8, 15), (16, 4)]
         from rfl, contractN4_rfl]
       simp only [Contract.apply]
-      rw [Update2.words_other dexKey portAKey _ _ (by decide),
-        Update2.words_other marketKey portAKey _ _ (by decide),
-        Update2.words_other portBKey portAKey _ _ (by decide)]
+      rw [Contract.words_other dexKey portAKey _ _ (by decide),
+        Contract.words_other marketKey portAKey _ _ (by decide),
+        Contract.words_other portBKey portAKey _ _ (by decide)]
     rw [hV] at hA
     have hB : settleChain.acctOrEmpty portAKey =
         { key := portAKey, owner := settlePid, lamports := 1000, data := portAData0 } := by
@@ -459,9 +459,9 @@ theorem demoSettle4_nonvacuous_ok :
       rw [show expWords = vec4 [(8, 145), (16, 60)] [(8, 150), (16, 30)] [(8, 550), (16, 77)] [(8, 15), (16, 4)]
         from rfl, contractN4_rfl]
       simp only [Contract.apply]
-      rw [Update2.words_other dexKey portBKey _ _ (by decide),
-        Update2.words_other marketKey portBKey _ _ (by decide)]
-      exact words_at portBKey _ (Update2.words_other portAKey portBKey _ _ (by decide))
+      rw [Contract.words_other dexKey portBKey _ _ (by decide),
+        Contract.words_other marketKey portBKey _ _ (by decide)]
+      exact words_at portBKey _ (Contract.words_other portAKey portBKey _ _ (by decide))
     rw [hV] at hA
     have hB : settleChain.acctOrEmpty portBKey =
         { key := portBKey, owner := settlePid, lamports := 1000, data := portBData0 } := by
@@ -475,10 +475,10 @@ theorem demoSettle4_nonvacuous_ok :
       rw [show expWords = vec4 [(8, 145), (16, 60)] [(8, 150), (16, 30)] [(8, 550), (16, 77)] [(8, 15), (16, 4)]
         from rfl, contractN4_rfl]
       simp only [Contract.apply]
-      rw [Update2.words_other dexKey marketKey _ _ (by decide)]
+      rw [Contract.words_other dexKey marketKey _ _ (by decide)]
       refine words_at marketKey _ ?_
-      rw [Update2.words_other portBKey marketKey _ _ (by decide),
-        Update2.words_other portAKey marketKey _ _ (by decide)]
+      rw [Contract.words_other portBKey marketKey _ _ (by decide),
+        Contract.words_other portAKey marketKey _ _ (by decide)]
     rw [hV] at hA
     have hB : settleChain.acctOrEmpty marketKey =
         { key := marketKey, owner := settlePid, lamports := 1000, data := marketData0 } := by
@@ -494,9 +494,9 @@ theorem demoSettle4_nonvacuous_ok :
         from rfl, contractN4_rfl]
       simp only [Contract.apply]
       refine words_at dexKey _ ?_
-      rw [Update2.words_other marketKey dexKey _ _ (by decide),
-        Update2.words_other portBKey dexKey _ _ (by decide),
-        Update2.words_other portAKey dexKey _ _ (by decide)]
+      rw [Contract.words_other marketKey dexKey _ _ (by decide),
+        Contract.words_other portBKey dexKey _ _ (by decide),
+        Contract.words_other portAKey dexKey _ _ (by decide)]
     rw [hV] at hA
     have hB : settleChain.acctOrEmpty dexKey =
         { key := dexKey, owner := settlePid, lamports := 1000, data := dexData0 } := by

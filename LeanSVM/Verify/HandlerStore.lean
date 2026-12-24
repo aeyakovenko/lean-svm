@@ -264,6 +264,20 @@ theorem encode_words {st : SvmState} {fields : Words}
   rw [readByteArray_size] at hj
   rw [byteArrayRead_readByteArray _ _ _ _ hj, byteArrayRead_readByteArray _ _ _ _ hj, done]
 
+theorem words_foreign (k : Pubkey) (fs : Words) {owner pid : Pubkey} (ne : pid ≠ owner) :
+    (words k fs).Foreign owner pid := by
+  induction fs with
+  | nil => exact ne
+  | cons _ _ ih => exact ⟨ne, ih⟩
+
+theorem words_other (k x : Pubkey) (fs : Words) (db : AccountDb) (ne : x ≠ k) :
+    (words k fs).apply db x = db x := by
+  induction fs generalizing db with
+  | nil => rfl
+  | cons _ _ ih =>
+    refine (ih _).trans ?_
+    simp [apply, ne]
+
 theorem words_lamports (k : Pubkey) (fs : Words) (db : AccountDb) (x : Pubkey) :
     ((words k fs).apply db x).lamports = (db x).lamports := by
   induction fs generalizing db with

@@ -61,7 +61,7 @@ theorem met_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Route
   have distinct : ((d.metas.take n).map (·.key)).Nodup := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := first
     unfold Handler.signedEntry at run
-    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same small run
+    obtain ⟨_, parsed⟩ := HandlerContract.StrictInput.Prefix.of_ok dupErr d.fits same small run
     exact parsed.unique
   obtain ⟨_, v, new, saw, pda, sat, read, computed, _, called, signers, wrote, program, further⟩ :=
     Handler.ran_signed g safe bound sized d.fits first apart room small

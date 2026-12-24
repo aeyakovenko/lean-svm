@@ -259,7 +259,7 @@ private theorem entry_step {c : Chain} {ix : ByteArray} (S : LocalTxSetup c meta
     VerifiedHandler.parsePrefixStrict_valid_mem 9 4 S.slots metas_len S.nonDup (agave_mem_eq c ix)]
   have hPerf := handler.toCpiUpdate2.performs handler_bounded (x := x) (p := Query.slotCursor S.slots idx9)
     S.slots.ixSlice_len_toNat
-    (fun hI => Query.decodeSlots S.slots idx9 S.nonDup (Query.Update.memStackOr_of_mem_eq (agave_mem_eq c ix)) hI)
+    (fun hI => Query.decodeSlots S.slots idx9 S.nonDup (MemStackOr.of_mem_eq (agave_mem_eq c ix)) hI)
     (rfl : (Pure.pure 42 : SolanaM UInt64) _ = .ok 42 _)
   rw [hEval] at hPerf
   exact hPerf

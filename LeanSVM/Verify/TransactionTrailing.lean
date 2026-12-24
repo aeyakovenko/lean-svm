@@ -16,6 +16,43 @@ def queueEntry (input : Ptr) : SolanaM Unit := unroll_entry_flat [..] (entryTrai
 `second`; accounts after the declared ones are only read.
 -/
 
+namespace LeanSVM.Verify.HandlerContract.StrictInput
+open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler ConstructiveChainAuto TxForward TxCommitFrame
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- An entry that succeeds got its `n` declared accounts, and they are distinct. -/
+theorem Prefix.of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (fits : n < 2 ^ 64) {value : α'}
+    {rest : Query.Cursor (Fin n) → SolanaM α'}
+    (run : withPrefixTrailing n ACC_MEM_LO dupErr rest st = .ok value post) :
+    ∃ _ : n ≤ ms.length, Prefix n c ms sg ix pid := by
+  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
+    validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+  have count : n ≤ ms.length := by
+    refine Classical.byContradiction fun few => ?_
+    have small : decide (st.readU64 ACC_MEM_LO ≥ UInt64.ofNat n) = false := by
+      refine decide_eq_false fun enough => ?_
+      have le := UInt64.le_iff_toNat_le.mp enough
+      have length := bounds.1
+      rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+        Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (by omega)] at le
+      exact few le
+    unfold withPrefixTrailing Input.numAccounts rawLoadU64 at run
+    simp only [Bind.bind, SolanaM.bind, SolanaM.require, small, Bool.false_eq_true, ↓reduceIte] at run
+    cases run
+  have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
+    refine Classical.byContradiction fun alias => ?_
+    have le : n ≤ (txAccSpecs c ms sg).length := by rwa [txAccSpecs_length]
+    obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n valid le
+    unfold withPrefixTrailing at run
+    rw [CheckedDispatch.bind_ok hNum, hReq, pure_bind, hFirst, DslGenericEntry.parseSlotsFlat_eq_parseSlotsStrict,
+      bind_error (parseSlotsStrict_reject_alias n dupErr valid alias count)] at run
+    cases run
+  exact ⟨count, bounds, unique⟩
+
+end LeanSVM.Verify.HandlerContract.StrictInput
+
 namespace LeanSVM.Verify.Query
 open ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
 
@@ -57,36 +94,6 @@ clock slot: the slot is read first. `h` may use it in its checks; it is the same
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (Pure.pure now) cur
 
-/-- An entry with trailing accounts that succeeds got `n` distinct declared accounts. -/
-theorem prefixTrailing_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
-    {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (fits : n < 2 ^ 64) {value : α'}
-    {rest : Query.Cursor (Fin n) → SolanaM α'}
-    (run : withPrefixTrailing n ACC_MEM_LO dupErr rest st = .ok value post) :
-    ∃ _ : n ≤ ms.length, StrictInput.Prefix n c ms sg ix pid := by
-  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
-    validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
-  have count : n ≤ ms.length := by
-    refine Classical.byContradiction fun few => ?_
-    have small : decide (st.readU64 ACC_MEM_LO ≥ UInt64.ofNat n) = false := by
-      refine decide_eq_false fun enough => ?_
-      have le := UInt64.le_iff_toNat_le.mp enough
-      have length := bounds.1
-      rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-        Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (by omega)] at le
-      exact few le
-    unfold withPrefixTrailing Input.numAccounts rawLoadU64 at run
-    simp only [Bind.bind, SolanaM.bind, SolanaM.require, small, Bool.false_eq_true, ↓reduceIte] at run
-    cases run
-  have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
-    refine Classical.byContradiction fun alias => ?_
-    have le : n ≤ (txAccSpecs c ms sg).length := by rwa [txAccSpecs_length]
-    obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n valid le
-    unfold withPrefixTrailing at run
-    rw [CheckedDispatch.bind_ok hNum, hReq, pure_bind, hFirst, DslGenericEntry.parseSlotsFlat_eq_parseSlotsStrict,
-      StrictInput.bind_error (parseSlotsStrict_reject_alias n dupErr valid alias count)] at run
-    cases run
-  exact ⟨count, bounds, unique⟩
-
 /-- What one successful instruction did: the handler's checks on the accounts as they were, and every account
 afterwards. The first conjuncts say what `x` is. -/
 theorem ran_trailing_at {n : Nat} (h : UInt64 → VerifiedHandler2 (Fin n) len α β)
@@ -113,7 +120,7 @@ theorem ran_trailing_at {n : Nat} (h : UInt64 → VerifiedHandler2 (Fin n) len �
           else c.accts k) ∧
         ∀ k, k ≠ x.key (h c.slot).first → k ≠ x.key (h c.slot).second →
           (commitIx c ms sg post).acctOrEmpty k = c.acctOrEmpty k := by
-  obtain ⟨count, distinct⟩ := prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]
@@ -210,7 +217,7 @@ theorem ran_trailing_at {n : Nat} (h : UInt64 → VerifiedHandler2 (Fin n) len �
         rw [accts k]
         split
         · refine .inl (congrArg some ?_)
-          exact (Query.Update2.words_other _ k _ _ ne₂).trans (Query.Update2.words_other _ k _ _ ne₁)
+          exact (Contract.words_other _ k _ _ ne₂).trans (Contract.words_other _ k _ _ ne₁)
         · exact .inr rfl
       rcases kept with kept | kept
       all_goals simp [Chain.acctOrEmpty, kept]

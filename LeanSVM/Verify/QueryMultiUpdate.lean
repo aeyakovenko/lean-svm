@@ -63,26 +63,12 @@ theorem eval_ok (x : Inputs ι) (slot : UInt64) (fs₁ fs₂ : Contract.Words) :
   rename_i fits
   simp only [Nat.le_of_not_lt fits, true_and, succeeds_bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq]
 
-theorem words_foreign (k : Pubkey) (fs : Contract.Words) {owner pid : Pubkey} (ne : pid ≠ owner) :
-    (Contract.words k fs).Foreign owner pid := by
-  induction fs with
-  | nil => exact ne
-  | cons _ _ ih => exact ⟨ne, ih⟩
-
 theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid ≠ owner) :
     (u.model x slot).Foreign owner pid := by
   unfold model
   cases u.eval x slot with
   | error => exact ne
-  | ok fs => exact ⟨words_foreign _ _ ne, words_foreign _ _ ne⟩
-
-theorem words_other (k x : Pubkey) (fs : Contract.Words) (db : AccountDb) (ne : x ≠ k) :
-    (Contract.words k fs).apply db x = db x := by
-  induction fs generalizing db with
-  | nil => rfl
-  | cons _ _ ih =>
-    refine (ih _).trans ?_
-    simp [Contract.apply, ne]
+  | ok fs => exact ⟨Contract.words_foreign _ _ ne, Contract.words_foreign _ _ ne⟩
 
 private theorem words_at (k : Pubkey) (fs : Contract.Words) {db₁ db₂ : AccountDb} (eq : db₁ k = db₂ k) :
     (Contract.words k fs).apply db₁ k = (Contract.words k fs).apply db₂ k := by
@@ -262,7 +248,7 @@ theorem encode_words2 {s : Scope}
     have hEnc : readChainAcctFromSlot t1' (all.key q) (all.slotPtr q) (all.acct q).executable =
         (words (b.key q) fs₂).apply c.acctOrEmpty (all.key q) := enc2' qIdx hq wr full
     exact eqSlot.trans (hEnc.trans
-      (words_at (b.key q) fs₂ (words_other (b.key i) (b.key q) fs₁ c.acctOrEmpty neKey.symm)).symm)
+      (words_at (b.key q) fs₂ (Contract.words_other (b.key i) (b.key q) fs₁ c.acctOrEmpty neKey.symm)).symm)
   · have neKj : all.key q ≠ b.key j := fun e => hqj (Fin.ext
       (txAccSpecs_nonDup_unique c s.metas s.signers q.isLt j.isLt (all.hNonDup q nd) (b.hNonDup j hj) e))
     have eqSlot : readChainAcctFromSlot post (all.key q) (all.slotPtr q) (all.acct q).executable =
@@ -272,7 +258,7 @@ theorem encode_words2 {s : Scope}
       exact liftMem run2.mem x (outside_dirty_single hqj nd allNdJ ⟨lo, hiX⟩)
     have hEnc : readChainAcctFromSlot t1 (all.key q) (all.slotPtr q) (all.acct q).executable =
         (words (b.key i) fs₁).apply c.acctOrEmpty (all.key q) := enc1 qIdx hq wr full
-    exact eqSlot.trans (hEnc.trans (words_other (b.key j) (all.key q) fs₂ _ neKj).symm)
+    exact eqSlot.trans (hEnc.trans (Contract.words_other (b.key j) (all.key q) fs₂ _ neKj).symm)
 
 private theorem enabled_rest (safe : u.Safe) (index : ι → Fin ms.length) (es : List TrailEntry) (slot : UInt64) :
     let x : Inputs ι := { inputs c ms sg ix pid index with rest := es }
@@ -285,7 +271,7 @@ private theorem enabled_rest (safe : u.Safe) (index : ι → Fin ms.length) (es 
   | ok fs =>
     obtain ⟨fs₁, fs₂⟩ := fs
     obtain ⟨ne, wr₁, own₁, fit₁, wr₂, own₂, fit₂⟩ := safe x slot fs₁ fs₂ eq
-    have same₂ := words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty ne.symm
+    have same₂ := Contract.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty ne.symm
     refine ⟨fun _ => ⟨(fs₁, fs₂), rfl⟩, fun _ => ⟨Contract.words_enabled wr₁ own₁ fit₁, ?_⟩⟩
     exact Contract.words_enabled wr₂ (by rw [same₂]
                                          exact own₂) (by rw [same₂]
@@ -378,8 +364,8 @@ theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg i
     let x := inputs c ms sg ix pid index
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b [i, j]) (u.Written x slot (b.dataPtr i) (b.dataPtr j) b.sPre) :=
-  u.verifyDecoded safe bound b index full [] ⟨0, 0⟩ st (Update.memStackOr_of_mem_eq same)
-    (fun len => decodeSlots b index full (Update.memStackOr_of_mem_eq same) len) slot time route
+  u.verifyDecoded safe bound b index full [] ⟨0, 0⟩ st (MemStackOr.of_mem_eq same)
+    (fun len => decodeSlots b index full (MemStackOr.of_mem_eq same) len) slot time route
 
 open Contract in
 /-- `verifyAt` on the serialized state of `serializeTx`. -/

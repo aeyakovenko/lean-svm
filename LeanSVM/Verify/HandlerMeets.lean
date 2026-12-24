@@ -595,7 +595,7 @@ theorem met_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → 
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
-    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
+    obtain ⟨_, parsed⟩ := HandlerContract.StrictInput.Prefix.of_ok dupErr d.fits same fits run
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
   obtain ⟨_, v, new, _, sat, read, computed, _, called, wrote, program, -⟩ :=
@@ -763,7 +763,7 @@ theorem met_passed_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α →
   obtain ⟨count, ran⟩ := RanCalling.upTo d.fits (d.ran_routed routed ok) fits
   have distinct : ((d.metas.take n).map (·.key)).Nodup := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
-    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same small run
+    obtain ⟨_, parsed⟩ := HandlerContract.StrictInput.Prefix.of_ok dupErr d.fits same small run
     exact parsed.unique
   obtain ⟨_, v, new, _, sat, read, computed, _, called, wrote, program, further⟩ :=
     Handler.ran_call h safe bound sized declared d.fits ran small
@@ -875,7 +875,7 @@ theorem met_signed_with_routed (routed : Routes entryPoint op
   have distinct : d.Distinct := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
     unfold Handler.signedEntryWith Handler.entryPda at run
-    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
+    obtain ⟨_, parsed⟩ := HandlerContract.StrictInput.Prefix.of_ok dupErr d.fits same fits run
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
   obtain ⟨_, v, new, _, pda, sat, read, computed, _, called, signers, wrote, program, -⟩ :=
@@ -1108,7 +1108,7 @@ theorem met_passed_signed_routed (routed : Routes entryPoint op
   have distinct : ((d.metas.take n).map (·.key)).Nodup := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
     unfold Handler.signedEntry Handler.entryPda at run
-    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same small run
+    obtain ⟨_, parsed⟩ := HandlerContract.StrictInput.Prefix.of_ok dupErr d.fits same small run
     exact parsed.unique
   obtain ⟨_, v, new, _, pda, sat, read, computed, _, called, signers, wrote, program, further⟩ :=
     Handler.ran_signed g safe bound sized d.fits ran apart room small

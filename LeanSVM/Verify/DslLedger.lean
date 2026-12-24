@@ -312,8 +312,8 @@ private theorem localModel_apply_ne (x : Query.Inputs ι) (slot : UInt64) (db : 
   | error => rfl
   | ok r =>
     simp only [Query.CpiUpdate2.localContract, Contract.apply, VerifiedCpiHandler.VerifiedCpiHandler2.toCpiUpdate2]
-    rw [Query.Update2.words_other (x.key h.second) k r.2.2.2 _ ne₂,
-      Query.Update2.words_other (x.key h.first) k r.2.2.1 _ ne₁]
+    rw [Contract.words_other (x.key h.second) k r.2.2.2 _ ne₂,
+      Contract.words_other (x.key h.first) k r.2.2.1 _ ne₁]
 private theorem targets_ne_of_localEnabled (x : Query.Inputs ι) (slot : UInt64)
     (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
     (hEn : (h.localModel x slot).Enabled pda s c.acctOrEmpty) : x.key h.first ≠ x.key h.second := by

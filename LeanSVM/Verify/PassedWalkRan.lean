@@ -29,7 +29,7 @@ theorem ran (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix)
         (∀ k, k ∉ out.map Prod.fst → c'.acctOrEmpty k = c.acctOrEmpty k) := by
   obtain ⟨st, post, same, stack, now, run, rfl⟩ := success
   unfold Walk.entry PassedWalk.main at run
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok w.errDup bounds same fits run
+  obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok w.errDup bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]

@@ -200,7 +200,7 @@ theorem ranDirect (k : Direct h ask step top room askWork work) (g : γ) (only :
   obtain ⟨st, post, rfl, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, rfl⟩ := did
   have unfolded := run
   unfold mainDirect mainWith at unfolded
-  obtain ⟨count, S⟩ := VerifiedHandler2.prefixTrailing_of_ok h.reads.err bounds same nFit unfolded
+  obtain ⟨count, S⟩ := StrictInput.Prefix.of_ok h.reads.err bounds same nFit unfolded
   have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true :=
     fun j => S.full _ j.isLt
   have long := main_long h ask step top (fun _ _ _ _ => Pure.pure ()) room bounds count full same stack run

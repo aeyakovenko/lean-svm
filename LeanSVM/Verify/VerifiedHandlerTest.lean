@@ -428,7 +428,7 @@ theorem demoTransfer_nonvacuous_ok :
       Query.Update2.contract, Contract.apply, hK0, hK1] at hAcc
     have hNe : vaultKey ≠ vault2Key := by decide
     have hWr : metaIsWritable transferMetas vaultKey = true := by decide
-    rw [hWr, ite_eq_left rfl, Query.Update2.words_other vault2Key vaultKey [(8, 67)] _ hNe] at hAcc
+    rw [hWr, ite_eq_left rfl, Contract.words_other vault2Key vaultKey [(8, 67)] _ hNe] at hAcc
     have hV : transferChain.acctOrEmpty vaultKey =
         { key := vaultKey, owner := demoPid, lamports := 1000, data := validVaultData } := by
       simp [transferChain, Chain.acctOrEmpty]

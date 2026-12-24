@@ -101,7 +101,7 @@ theorem met_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {
   · rw [ite_eq_right few, ite_eq_left many] at run
     cases run
   rw [ite_eq_right few, ite_eq_right many] at run
-  obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits
+  obtain ⟨_, parsed⟩ := StrictInput.Prefix.of_ok dupErr d.fits
     (show d.start.mem = (serializeTx d.c d.metas d.sg d.ix d.pid).mem from rfl) small run
   obtain ⟨_, did⟩ := AskHandler.ran h d.c d.committed d.metas d.sg d.ix d.pid dupErr d.calls d.cpi d.fits small checked
     ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩

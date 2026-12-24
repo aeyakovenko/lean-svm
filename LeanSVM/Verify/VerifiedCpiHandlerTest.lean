@@ -778,7 +778,7 @@ private theorem callee_marshal_view (poolBal userBal extBal amt : UInt64)
       (Query.inputs (calleeViewChain u.mem inv) (calleeViewMetas u.mem inv) (calleeViewSigners u.mem inv)
         (calleeViewIx u.mem inv) calleePid (prefixIndex 1 hLen))
       (Query.slotCursor bCal (prefixIndex 1 hLen)) cs :=
-    Query.decodeSlots bCal (prefixIndex 1 hLen) (fun _ => rfl) (Query.Update.memStackOr_of_mem_eq hView.mem)
+    Query.decodeSlots bCal (prefixIndex 1 hLen) (fun _ => rfl) (MemStackOr.of_mem_eq hView.mem)
       (by rw [hIxEq, u64Data_size]
           decide)
   rwa [hInEq] at hDec

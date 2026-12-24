@@ -426,7 +426,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.before {n : Nat} {len : UInt64} {
   have wrote₂ := DslPostStage.writeWords_memStackOr (b := b) (fs := (h.fields₂ v c.slot new).words) mid₁
     (full h.second) ((acct h.second).symm ▸ fit₂)
   have start : MemStackOr b.sPre w (TxCommitFrame.dirtyData b []) :=
-    (MemStackOr.trans_same (Query.Update.memStackOr_of_mem_eq (s1 := b.sPre) same) kept).weaken
+    (MemStackOr.trans_same (MemStackOr.of_mem_eq (s1 := b.sPre) same) kept).weaken
       fun _ none => False.elim none
   have midSame := DslPostStage.memStackOr_dirty_append (DslPostStage.memStackOr_dirty_append start wrote₁) wrote₂
   have low : mid.stackSp = STACK_MEM_HI - 40 := by

@@ -357,8 +357,8 @@ theorem nonTarget_local_unchanged (x : Query.Inputs ι) (slot : UInt64)
   | error => rfl
   | ok r =>
     simp only [Query.CpiUpdate2.localContract, Contract.apply, toCpiUpdate2]
-    rw [Query.Update2.words_other (x.key h.second) k r.2.2.2 _ ne₂,
-      Query.Update2.words_other (x.key h.first) k r.2.2.1 _ ne₁]
+    rw [Contract.words_other (x.key h.second) k r.2.2.2 _ ne₂,
+      Contract.words_other (x.key h.first) k r.2.2.1 _ ne₁]
 theorem exact_local {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (safe : h.toCpiUpdate2.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
@@ -396,7 +396,7 @@ theorem backward_ok_prefix (bound : h.toCpiUpdate2.Bounded) (b : TxSlotBundle c 
   unfold entry at hOk
   rw [bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)] at hOk
   exact h.backward_ok bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (Query.Update.memStackOr_of_mem_eq hMem) hIx) time hOk
+    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (MemStackOr.of_mem_eq hMem) hIx) time hOk
 private theorem entry_route_prefix (S : StrictInput.Prefix n c ms sg ix pid)
     {st : SvmState} (hMem : st.mem = S.slots.sPre.mem) (dupErr : UInt64) (hLen : n ≤ ms.length)
     (clock : SolanaM UInt64) :
@@ -1155,8 +1155,8 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
     unfold localModel Query.CpiUpdate2.localModel
     rw [hEv']
     simp only [Query.CpiUpdate2.localContract, Contract.apply, toCpiUpdate2]
-    rw [Query.Update2.words_other (x.key h.second) (x.key k) fs₂ _ (hKeyNe h2),
-      Query.Update2.words_other (x.key h.first) (x.key k) fs₁ _ (hKeyNe h1)]
+    rw [Contract.words_other (x.key h.second) (x.key k) fs₂ _ (hKeyNe h2),
+      Contract.words_other (x.key h.first) (x.key k) fs₁ _ (hKeyNe h1)]
     rfl
   have hMidSrc := hMidAcctEq hCleanSrc₁ hCleanSrc₂
   have hMidDst := hMidAcctEq hCleanDst₁ hCleanDst₂
