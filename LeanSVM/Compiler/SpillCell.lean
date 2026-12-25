@@ -19,12 +19,14 @@ def spillAccessOk (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
   | _ => true
 
 /-- A frame or buffer pointer ends below the cell. `purePtrBox` only says "above the frames", so it is refused; the
-other pointers `spillWritable` takes are not at the cell. -/
+`noFrame` may wrap, so it is no span to write (a load through it has its own clause in `stmtKeepsCell`);
+the other pointers `spillWritable` takes are not at the cell. -/
 def spillBelowCell (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .stackPtr _ _ _ h => decide (spHi + h + n ≤ 0x20003FFF8)
   | .regionPtr _ _ _ h => decide (h + n ≤ 0x3EFF8)
   | .purePtrBox _ => n == 0
+  | .noFrame .. => n == 0
   | _ => true
 
 /-- The `n` bytes at `w` may be written in a program with `alloc`. -/
@@ -159,6 +161,7 @@ def stmtKeepsCell (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : Spill
       cellSpan spHi p (rodataStride sz) || match p with
         | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
         | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
+        | .noFrame _ room => decide (rodataStride sz ≤ room)
         | _ => false
   | .loadStack sz _ o | .storeStack sz o _ | .storeStackImm sz o _ =>
       cellSpan spHi (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
@@ -170,12 +173,26 @@ theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} 
     (hOk : (cellSpan spHi p (rodataStride sz) || match p with
       | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
       | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
+      | .noFrame _ room => decide (rodataStride sz ≤ room)
       | _ => false) = true)
     (ha : stackCell.toNat ≤ a.toNat) (ha' : a.toNat < stackCell.toNat + 8) :
     ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
   have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
   have cell : stackCell.toNat = 8590196728 := by decide
   intro k hk
+  by_cases hNF : ∃ f r, p = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hNF
+    have pos : 0 < rodataStride sz := by cases sz <;> decide
+    have room : rodataStride sz ≤ r := by
+      simp only [cellSpan, spillBelowCell, spillAddr, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq,
+        decide_eq_true_eq] at hOk
+      omega
+    intro eq
+    have m := hMod k (show k < r by omega)
+    have at_ : a.toNat = (w.toNat + k) % 2 ^ 64 := by
+      rw [eq, UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod]
+    rw [← at_] at m
+    omega
   refine Away.ne (n := memSizeNat sz) ?_ hk
   rw [← stride]
   rw [Bool.or_eq_true] at hOk
@@ -195,6 +212,7 @@ theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} 
     simp only [SpillVal.Models, spillAddr] at hMod
     simp only [decide_eq_true_eq] at hOk
     exact Or.inr ⟨by omega, by omega⟩
+  case noFrame f r => exact absurd ⟨f, r, rfl⟩ hNF
   all_goals cases hOk
 
 /-- A statement that is no `alloc` and whose stores miss the cell leaves it alone. -/

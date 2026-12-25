@@ -40,6 +40,9 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .bits l h mask value => l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h ∧
       w &&& mask = value &&& mask
   | .numAccs l h => l ≤ w.toNat ∧ w.toNat ≤ h
+  | .noFrame floor room => ∀ i : Nat, i < room →
+      (w.toNat + i) % 2 ^ 64 < 0x200000000 ∨ 0x400000000 ≤ (w.toNat + i) % 2 ^ 64 ∨
+        (0x200001000 + floor ≤ (((w.toNat + i) % 2 ^ 64 : Nat) : Int) ∧ (w.toNat + i) % 2 ^ 64 < 0x20003FFF8)
   | _ => True
 
 /-- Validated serialized-input witness backing loop-invariant account-walk values. -/
@@ -158,8 +161,8 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
   | .acc0 (.fixedDataLen idx minLen) => ∃ hk : idx < ws.accs.length,
       (ws.accs[idx]'hk).isDup = false ∧ minLen ≤ (ws.accs[idx]'hk).dataLen.toNat ∧
       w = (ws.accs[idx]'hk).dataLen
-  | .acc0 (.fixedDataBound idx slack) => ∃ hk : idx < ws.accs.length,
-      (ws.accs[idx]'hk).isDup = false ∧ w.toNat + slack ≤ (ws.accs[idx]'hk).dataLen.toNat
+  | .acc0 (.fixedDataBound idx slack below) => ∃ hk : idx < ws.accs.length,
+      (ws.accs[idx]'hk).isDup = false ∧ w.toNat + slack ≤ (ws.accs[idx]'hk).dataLen.toNat ∧ w.toNat ≤ below
   | .ixBound base step lo hi =>
       0 ≤ lo ∧ lo ≤ hi ∧ lo ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ hi ∧
       base + w.toNat * step ≤ ws.ixLen.toNat
@@ -227,6 +230,78 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
 
 namespace SpillSafeProofs
 
+/-- An address at or above the input base has `2^32` bytes outside every frame: a wrapped sum
+    ends below `2^32`, under the stack. -/
+theorem noFrame_of_input (sp frameLo : Int) (w : UInt64) (f : Int) (r : Nat)
+    (hW : 0x400000000 ≤ w.toNat) (hr : r ≤ 4294967296) :
+    (SpillVal.noFrame f r).Models sp frameLo w := by
+  intro i hi
+  have := w.toNat_lt
+  by_cases h : w.toNat + i < 2 ^ 64
+  · rw [Nat.mod_eq_of_lt h]; omega
+  · omega
+
+theorem noFrame_mono (sp frameLo : Int) (w : UInt64) {f f' : Int} {r r' : Nat} (hf : f ≤ f') (hr : r ≤ r')
+    (m : (SpillVal.noFrame f' r').Models sp frameLo w) : (SpillVal.noFrame f r).Models sp frameLo w := by
+  intro i hi
+  rcases m i (Nat.lt_of_lt_of_le hi hr) with h | h | ⟨h1, h2⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr ⟨by omega, h2⟩)
+
+theorem noFrame_add (sp frameLo : Int) (w : UInt64) (f : Int) (r k : Nat) (hk : k ≤ r)
+    (m : (SpillVal.noFrame f r).Models sp frameLo w) :
+    (SpillVal.noFrame f (r - k)).Models sp frameLo (w + UInt64.ofNat k) := by
+  intro i hi
+  have hA : ((w + UInt64.ofNat k).toNat + i) % 2 ^ 64 = (w.toNat + (k + i)) % 2 ^ 64 := by
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod, Nat.mod_add_mod, Nat.add_assoc]
+  rw [hA]
+  exact m (k + i) (by omega)
+
+theorem asNoFrame_models (sp frameLo : Int) (a : SpillVal) (w : UInt64) (f : Int) (r : Nat)
+    (hA : asNoFrame a = some (f, r)) (m : a.Models sp frameLo w) :
+    (SpillVal.noFrame f r).Models sp frameLo w := by
+  unfold asNoFrame at hA
+  split at hA
+  · simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨rfl, rfl⟩ := hA
+    exact m
+  · rename_i kind
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    cases kind <;> simp only [SpillVal.Models, spillAddr] at m
+    exact noFrame_of_input sp frameLo w _ _ m.1 (Nat.le_refl _)
+  · rename_i kind off
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    cases kind <;> simp only [SpillVal.Models, spillAddr] at m
+    exact noFrame_of_input sp frameLo w _ _ m.2.2.1 (Nat.le_refl _)
+  · rename_i bl bh l h
+    split at hA
+    case isFalse => cases hA
+    rename_i hC
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨rfl, rfl⟩ := hA
+    simp only [SpillVal.Models, spillAddr] at m
+    have hTop : regionTop = 258040 := rfl
+    intro i hi
+    have := w.toNat_lt
+    rw [Nat.mod_eq_of_lt (by omega)]
+    exact Or.inr (Or.inr ⟨by omega, by omega⟩)
+  · split at hA
+    case h_2 => cases hA
+    rename_i l h hv
+    split at hA
+    case isFalse => cases hA
+    rename_i hC
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    unfold SpillVal.Models at m
+    rw [hv] at m
+    exact noFrame_of_input sp frameLo w _ _ (by omega) (by omega)
+
 /-- Accepted input offsets lie strictly above the entire SVM stack mapping. -/
 theorem spillInput_disjoint_stack (l h : Int) (w : UInt64)
     (safe : spillInput l h = true)
@@ -243,6 +318,17 @@ theorem spillWritable_disjoint_spills (sp frameLo : Int) (p : SpillVal) (w : UIn
   unfold spillWritable at safe
   cases hv : spillAddr p
   all_goals rw [hv] at model safe
+  case noFrame f r =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, inputFloor] at safe
+    obtain ⟨hf', hr⟩ := safe
+    have hf : (8589930496 : Int) ≤ f := of_decide_eq_true hf'
+    intro i hi
+    have h := model i (Nat.lt_of_lt_of_le hi hr)
+    have := w.toNat_lt
+    by_cases hw : w.toNat + i < 2 ^ 64
+    · rw [Nat.mod_eq_of_lt hw] at h
+      omega
+    · omega
   all_goals simp_all [spillRegionDisjointFromSpills, spillInput]
   all_goals omega
 
@@ -720,7 +806,11 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
       rcases model with ⟨_, _, hm, rfl⟩
       simp only [spillRange]
       omega
-    | state _ | dataLen | stride _ | fixedDataBound _ _ =>
+    | state _ | dataLen | stride _ =>
+      simp only [spillRange]
+      omega
+    | fixedDataBound idx slack below =>
+      rcases model with ⟨_, _, _, hb⟩
       simp only [spillRange]
       omega
   case ixBound base step lo hi =>
