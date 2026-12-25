@@ -81,7 +81,7 @@ fn a_hash_over_a_null_slice_aborts() {
     let program = Address::new_from_array([9; 32]);
     let other = Address::new_from_array([1; 32]);
     for entry in ["sha256Null", "keccak256Null", "blake3Null"] {
-        // Not certified: the certificate asks for readable slices, and these are not.
+        // Not certified: `--certify` rejects keccak256 and BLAKE3 calls, also over readable slices.
         let elf = build(entry, &[]);
         let (mut svm, payer) = svm();
         svm.add_program(program, &elf).unwrap();
@@ -97,6 +97,11 @@ fn a_hash_over_a_null_slice_aborts() {
             "{entry}: {result:?}"
         );
     }
+}
+
+/// `TokenError::NotRentExempt`.
+fn not_rent_exempt() -> Result<(), TransactionError> {
+    Err(TransactionError::InstructionError(0, InstructionError::Custom(0)))
 }
 
 #[test]
@@ -125,14 +130,11 @@ fn initialize_account3_asks_for_the_rent_minimum_of_the_sysvar() {
         };
         send(&mut svm, &payer, ix).map(|_| ())
     };
+    assert_eq!(run(1_000_000_000), Ok(()));
+    assert_eq!(run(1000), not_rent_exempt());
+    // lean-svm#194: with mainnet's sysvar the boundary is where the model's default rent puts it.
     assert_eq!(run(TOKEN_ACCOUNT_MINIMUM), Ok(()));
-    for lamports in [TOKEN_ACCOUNT_MINIMUM - 1, 1000] {
-        // `TokenError::NotRentExempt`
-        assert_eq!(
-            run(lamports),
-            Err(TransactionError::InstructionError(0, InstructionError::Custom(0)))
-        );
-    }
+    assert_eq!(run(TOKEN_ACCOUNT_MINIMUM - 1), not_rent_exempt());
 }
 
 #[test]

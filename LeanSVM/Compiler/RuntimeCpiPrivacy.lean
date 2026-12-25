@@ -573,13 +573,13 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
               by_cases hNat : isNativeMintKey m₁ mint.keyPtr = true
               · have hNat2 : isNativeMintKey m₂ mint.keyPtr = true := hNM.symm.trans hNat
                 refine ite_err (by simp only [hW0', eq32 hm hAO hP, eqAt 108 hm hAD,
-                  eqAZ hm (vsh 64 101 hAD), hNat, hNat2, hAL', Bool.not_true, Bool.false_and, Bool.true_and,
+                  eqAZ hm (vsh 64 101 hAD), hNat, hNat2, hAL', Bool.not_true, Bool.false_and,
                   Bool.or_false]) hm fun _ => ?_
                 rw [hNat, hNat2]
                 exact ⟨rfl, hWrite true⟩
               · have hNat1 : isNativeMintKey m₁ mint.keyPtr = false := Bool.eq_false_iff.mpr hNat
                 have hNat2 : isNativeMintKey m₂ mint.keyPtr = false := hNM.symm.trans hNat1
-                simp only [hNat1, hNat2, Bool.not_false, Bool.true_and, Bool.false_and, Bool.or_false]
+                simp only [hNat1, hNat2, Bool.not_false, Bool.true_and, Bool.or_false]
                 cpi_lv h2 hMD mint.dataLen, 82
                 refine ite_err (by simp only [hW0', eq32 hm hAO hP, eq32 hm hMO hP,
                   eqAt 108 hm hAD, eqAt 45 hm hMD, eqAZ hm (vsh 64 101 hAD), hAL']) hm fun _ => ?_
