@@ -27,6 +27,9 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .inputPtr l h => 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h
   | .stackPtr bl bh l h => frameLo ≤ sp + bl ∧ bl ≤ l ∧ h ≤ bh ∧
       sp + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ sp + h
+  -- Offsets from the entry frame's `r10`: the address does not depend on the depth.
+  | .regionPtr bl bh l h => frameLo ≤ 0x200001000 + bl ∧ bl ≤ l ∧ h ≤ bh ∧
+      0x200001000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x200001000 + h
   | .purePtrBox n => frameLo ≤ (w.toNat : Int) ∧ (w.toNat : Int) + n ≤ 2^64
   | .callerBox _ n z => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
       ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int)) ∧

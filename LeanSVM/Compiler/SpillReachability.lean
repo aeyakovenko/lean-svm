@@ -99,7 +99,10 @@ def frameSpillPrivate (p : Program) (fcert : FrameLayoutCert) (ec : FuncCert) (h
   ∃ d hc u, reachableFrame p fcert ec hs d hc u ∧
     inFrameSpill (initStackSp + 4096 * UInt64.ofNat d) (fcBase hc) (fcTotal hc) a
 def spillAccessOk (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
-  spillWritable p n && match spillAddr p with | .stackPtr _ bh _ _ => decide (spHi + bh ≤ 2 ^ 64) | _ => true
+  spillWritable p n && match spillAddr p with
+  | .stackPtr _ bh _ _ => decide (spHi + bh ≤ 2 ^ 64)
+  | .regionPtr _ bh _ _ => decide (0x200001000 + bh ≤ (2 : Int) ^ 64)
+  | _ => true
 def checkSpillAccess (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv)
     (s : Stmt) (rodataSize : Nat := 0) : Bool :=
   match s with
