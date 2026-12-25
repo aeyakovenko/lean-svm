@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.ObservationCore
+import LeanSVM.Compiler.ProgramRefinement
 import LeanSVM.Verify.World
 
 /-!
@@ -39,6 +40,21 @@ theorem solanaSyscallSem_unsupported_none (sym : String)
   split
   all_goals first | rfl | exact absurd (by simp [supportedHostSyscalls]) hNotSup
 
+/-- A serialized transaction leaves the stack, and so the cell, zero. -/
+theorem loadBytes_serializeMem_stackCell (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (progId : Pubkey) :
+    Proofs.loadBytes (serializeMem c metas signers ix progId) stackCell .b8 = 0 := by
+  refine (ProgramRefinement.loadBytes_eq_of_mem_agree _ (fun _ => 0) _ .b8 fun k hk => ?_).trans rfl
+  change k < 8 at hk
+  have below : (stackCell + UInt64.ofNat k).toNat < ACC_MEM_LO.toNat := by
+    have hc : stackCell.toNat = 8590196728 := by decide
+    have hacc : ACC_MEM_LO.toNat = 17179869184 := by decide
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := k) (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+  unfold serializeMem
+  exact ite_eq_left below
+
 /-- Actual Agave/SVM input domain: serialized & aligned inputs, stack geometry, supported host
     syscalls, observable account memory (`≥ ACC_MEM_LO`), and clean initial return data.
     Covers top-level transaction executions (`cpiBaselineNone`), not CPI callee re-entry where
@@ -54,6 +70,13 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
     ∀ sym : String, sym ∉ supportedHostSyscalls →
       ∀ args mem md, solanaSyscallSem.call sym args mem md = none
   cpiBaselineNone : x.hostState.cpiBaselineMem = none
+  /-- The count of bytes `stackAlloc` has taken (lean-svm#173) is zero when the program starts. A fact about Solana,
+  trusted: every invocation, nested ones too, gets a zeroed stack. In `solana-program-runtime` 4.3.2 every invocation
+  of a loaded program (`solana-bpf-loader-program` 4.3.2, `src/lib.rs:142`) runs `execute`, which builds its VM with
+  `create_vm!` (`src/vm.rs:292`) on a stack from a pool (`:123`) and puts it back after the run (`:320`). The pool's
+  stacks are zero-filled at the start (`src/mem_pool.rs:105-108`), again when put back (`:44-60`), and a new one is
+  zero-filled when the pool is empty (`:125-129`). -/
+  stackZero : Proofs.loadBytes x.initMem stackCell .b8 = 0
   callerOrigLensValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
       ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
@@ -79,6 +102,7 @@ theorem RuntimeInputContract.with_privateRegion {x : Input} {s : SvmState}
   cleanReturnData := h.cleanReturnData
   supportedHostOps := h.supportedHostOps
   cpiBaselineNone := h.cpiBaselineNone
+  stackZero := h.stackZero
   callerOrigLensValid := h.callerOrigLensValid
 
 /-- Every input satisfying `RuntimeInputContract` has an 8-byte aligned input pointer. -/
@@ -219,6 +243,7 @@ theorem RuntimeInputContract.of_serializeTxWithCpiSp
       cleanReturnData := ⟨rfl, rfl, rfl⟩
       supportedHostOps := solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
+      stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         callerOrigLens_of_serialize hv rfl⟩ }
 
@@ -246,6 +271,7 @@ theorem RuntimeInputContract.of_serializeTx
       cleanReturnData := ⟨rfl, rfl, rfl⟩
       supportedHostOps := solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
+      stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         callerOrigLens_of_serialize hv rfl⟩ }
   have hSp : s.stackSp = STACK_MEM_HI := rfl

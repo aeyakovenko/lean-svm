@@ -293,7 +293,7 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
          (1, { entries := [] }),
          (2, { entries := [] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
-    [], false⟩,
+    [], false, none⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)⟩

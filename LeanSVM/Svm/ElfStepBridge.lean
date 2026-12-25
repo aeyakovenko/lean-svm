@@ -141,6 +141,18 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         cleanReturnData := ⟨rfl, rfl, rfl⟩
         supportedHostOps := solanaSyscallSem_unsupported_none
         cpiBaselineNone := rfl
+        stackZero := by
+          refine (Compiler.ProgramRefinement.loadBytes_eq_of_mem_agree _ (serializeMem c₀ metas signers data progId)
+            _ .b8 fun k hk => ?_).trans (Compiler.ExecutionContract.loadBytes_serializeMem_stackCell _ _ _ _ _)
+          change k < 8 at hk
+          have hc : stackCell.toNat = 8590196728 := by decide
+          have hlo : STACK_MEM_LO.toNat = 8589934592 := rfl
+          have at_ : (stackCell + UInt64.ofNat k).toNat = 8590196728 + k := by
+            rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := k) (by omega),
+              Nat.mod_eq_of_lt (by omega), hc]
+          change overlayRodata _ _ (serializeMem c₀ metas signers data progId) _ = _
+          unfold overlayRodata
+          rw [ite_eq_right (by omega)]
         callerOrigLensValid := ⟨_, _, valid, fun k hk hNd => by
           have lens : x.hostState.callerSlotOrigDataLens =
               origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c₀ metas signers) := rfl

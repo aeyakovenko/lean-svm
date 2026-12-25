@@ -148,7 +148,8 @@ being in a helper frame (row 2), which c does not change.
 
 * The machine the theorem is stated over (`rawMachineStep?`) has no regions: memory is total, `call`/`exit` touch
   registers only, the one memory-free trap is division by zero. So the theorem cannot see an access fault. "The
-  region is mapped" is trusted, today for the frames, under c for everything up to 0x200040000.
+  region is mapped" is trusted, today for the frames, under c for everything up to 0x200040000. So is that the eight
+  cell bytes are zero when the program starts (`RuntimeInputContract.stackZero`): no certificate can show it.
 * agave 4.3.2 / solana-sbpf 0.23.0 source, v3: one region of 64 x 4096 at 0x200000000, gap 0, `r10` + 4096 per
   call, zero-filled when returned to the pool.
 * LiteSVM 0.18.2, v3, interpreter (this machine is aarch64; the x86_64 JIT was not run), hand-assembled program,
