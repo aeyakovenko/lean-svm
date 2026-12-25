@@ -31,6 +31,7 @@ import LeanSVM.Compiler.CompileProofs
 import LeanSVM.Compiler.OptimizeProofs
 import LeanSVM.Compiler.OptimizeForwardProofs
 import LeanSVM.Compiler.OptimizeEndToEnd
+import LeanSVM.Compiler.ProgramRefusal
 import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver

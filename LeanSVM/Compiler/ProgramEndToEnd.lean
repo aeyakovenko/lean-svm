@@ -1541,11 +1541,15 @@ def SyscallAdmissible (Active D D' : UInt64 → Prop) (ir : IRState) (env : Host
     (sym : String) (args : Array VReg) : Prop :=
   (∀ a, D' a → D a) ∧
   (∀ a, Active a → D' a) ∧
-  ∀ (mem : UInt64 → UInt8) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : Host),
+  (∀ (mem : UInt64 → UInt8) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : Host),
     MemAgreeOutside D ir.mem mem →
     SpillFrame D' Active
       (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env)
-      ir.mem mem rv mem' env'
+      ir.mem mem rv mem' env') ∧
+  -- A refused call stays refused on the machine's memory.
+  (∀ mem : UInt64 → UInt8, MemAgreeOutside D ir.mem mem →
+    solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
+    solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none)
 
 /-- Memory premises along the actual statement evaluator with continuation `cont`. -/
 def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : Nat)
@@ -2271,7 +2275,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
     _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
-  have hframe := hs.2.2 s.mem rv mem' env' hr.2.2.2.2.1
+  have hframe := hs.2.2.1 s.mem rv mem' env' hr.2.2.2.2.1
   let a := runInsns W s (argMoves fc.alloc args)
   obtain ⟨mem2, hmem2⟩ := hframe.1 he
   have hcall : solanaSyscallSem.call sym (a.regs .r1, a.regs .r2, a.regs .r3,

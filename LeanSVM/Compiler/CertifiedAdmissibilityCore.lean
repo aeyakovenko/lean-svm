@@ -382,9 +382,12 @@ structure RuntimeAdmissibility (p : Program) (ec : FuncCert) (hs : List FuncCert
     (∀ a, ActiveAndSaved fc ir.stackPtr saved a → D a) →
     (∀ a, D a → x.privateRegion a) →
     (∀ a, ActiveAndSaved fc ir.stackPtr saved a → stmtNextDirty D ir (.syscall dst sym args) a) ∧
-    ∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
+    (∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
       SpillFrame (stmtNextDirty D ir (.syscall dst sym args)) (ActiveAndSaved fc ir.stackPtr saved)
-        (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env'
+        (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env') ∧
+    (∀ mem, MemAgreeOutside D ir.mem mem →
+      solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
+      solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none)
 
 private theorem reach_saved_subset_private {p ec hs x}
     (hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
@@ -442,7 +445,8 @@ theorem RuntimeAdmissibility.ofGlobal {p : Program} {ec : FuncCert} {hs : List F
         exact stmt_disjoint_mono _ _ ir s (ReachD.dirty_subset_private hFSub hrD) hAcc,
     host := fun f fc d saved dst sym args ss D ir env hrD _ _ =>
       ⟨fun _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach),
-       fun _ _ _ _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach)⟩ }
+       fun _ _ _ _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach),
+       fun _ _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach)⟩ }
 
 /-- Derive the recursive machine premises by induction on fuel and statement suffixes. -/
 theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec hs x) :
@@ -554,7 +558,7 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
           | syscall dst sym args =>
             have hHost := h.host f fc d saved dst sym args ss D st md hsuf hAct (hPrivAll hsuf)
             refine ⟨stmtNextDirty D st (.syscall dst sym args),
-              ⟨fun a ha => stmtNextDirty_sub D st (.syscall dst sym args) ha, hHost.1, hHost.2⟩,
+              ⟨fun a ha => stmtNextDirty_sub D st (.syscall dst sym args) ha, hHost.1, hHost.2.1, hHost.2.2⟩,
               fun rv mem' md' he => ?_⟩
             have hSpRet : (retState st dst rv mem').stackPtr = st.stackPtr := retState_stackPtr st dst rv mem'
             exact rest (stmtNextDirty D st (.syscall dst sym args)) _ _ (.syscall hsuf he)

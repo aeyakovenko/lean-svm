@@ -97,6 +97,19 @@ def SlicesVisible (R : UInt64 → Prop) (s : SvmState) (p : UInt64) : Nat → Pr
     BytesVisible R (s.readU64 p) (s.readU64 (p + 8)).toNat ∧
     SlicesVisible R s (p + 16) n
 
+/-- Visibility of slices does not depend on which of two agreeing memories is read. -/
+theorem slicesVisible_agree (R : Ptr → Prop) (s t : SvmState) (p : UInt64) (n : Nat)
+    (hm : MemAgreeOutside R s.mem t.mem) (hr : SlicesVisible R s p n) :
+    SlicesVisible R t p n := by
+  induction n generalizing p with
+  | zero => trivial
+  | succ n ih =>
+    have hp := readWord_agree R s t p hm hr.1
+    have hl := readWord_agree R s t (p + 8) hm hr.2.1
+    refine ⟨hr.1, hr.2.1, ?_, ih _ hr.2.2.2⟩
+    rw [← hp, ← hl]
+    exact hr.2.2.1
+
 theorem readSlices_agree (R : UInt64 → Prop) (s t : SvmState) (p : UInt64) (n : Nat)
     (hm : MemAgreeOutside R s.mem t.mem) (hr : SlicesVisible R s p n) :
     s.readSliceVec p n = t.readSliceVec p n := by

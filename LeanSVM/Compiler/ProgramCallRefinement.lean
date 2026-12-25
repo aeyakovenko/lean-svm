@@ -836,6 +836,67 @@ def LocalCallSim (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Opt
         postOuter liveAfter (retState irst d? rv mem') (toMach ms3) ∧
       ms3.frames = ms.frames ∧ ms3.host = env' ∧ ms3.status = .running
 
+/-- The argument moves and the `call` of a local call enter the callee. This half of
+    `LocalCallSim` needs no result of the callee's run. -/
+theorem localCall_entry (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
+    (tgt : String) (args : Array VReg) (hLen : args.size ≤ 5)
+    (hArgsV : ∀ a ∈ args.toList, vregLocValid (callBase fc) (callTotal fc) fc.alloc a = true)
+    (insns : Array SBPF.Insn) (ms : MachineState) (outer : UInt64 → Prop) (irst : IRState)
+    (tpc : Nat) (hRun : ms.status = .running) (hDepth : ms.frames.length + 1 < maxCallDepth)
+    (hLab : findLabelIdx insns tgt = some tpc)
+    (hRef : IRRefinesMachSpill fc.alloc (callBase fc) (callTotal fc) outer
+      (liveBeforeStmt (.call d? tgt args) liveAfter) irst (toMach ms)) :
+    let ms1 := stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)
+    ms1.pc = tpc ∧ ms1.status = .running ∧ ms1.regs Reg.r10 = irst.stackPtr + 4096 ∧
+      ms1.mem = ms.mem ∧ ms1.host = ms.host ∧ ms1.rodataBase = ms.rodataBase ∧
+      ms1.frames = pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
+      ∀ (i : Nat) (hi : i < args.size) (r : Reg), argRegList[i]? = some r →
+        ms1.regs r = irst.vregs args[i] := by
+  have hPh := argMoves_phase fc.alloc (callBase fc) (callTotal fc) outer
+    (liveBeforeStmt (.call d? tgt args) liveAfter) args insns ms irst hRun hRef hLen
+    (fun a ha => ⟨used_mem_liveBefore _ _ a ha, hArgsV a ha⟩)
+  obtain ⟨hArgV, hMem1, hRo1, hCS1, hHost1, hFr1, hRun1, hPc1⟩ := hPh
+  have hNot : ¬ ((runInsns insns ms (argMoves fc.alloc args)).frames.length + 1 ≥ maxCallDepth) := by
+    rw [hFr1]
+    omega
+  have hCall : stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt) =
+      pushFrame (runInsns insns ms (argMoves fc.alloc args))
+        ((runInsns insns ms (argMoves fc.alloc args)).pc + 1) tpc := by
+    simp only [stepAt, hNot, ↓reduceIte, hLab]
+  have hR10 := hCS1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+  have hFrM : (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)).frames =
+      pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames := by
+    rw [hCall]
+    simp only [pushFrame, pushedFrame, hFr1, hPc1]
+    rw [hCS1 Reg.r6 (Or.inl rfl), hCS1 Reg.r7 (Or.inr (Or.inl rfl)),
+      hCS1 Reg.r8 (Or.inr (Or.inr (Or.inl rfl))),
+      hCS1 Reg.r9 (Or.inr (Or.inr (Or.inr (Or.inl rfl))))]
+    rw [hR10]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hCall]
+    rfl
+  · rw [hCall]
+    exact hRun1
+  · rw [hCall]
+    simp only [pushFrame, beq_self_eq_true, ↓reduceIte]
+    rw [hR10, hRef.sp_eq]
+    rfl
+  · rw [hCall]
+    exact hMem1
+  · rw [hCall]
+    exact hHost1
+  · rw [hCall]
+    exact hRo1
+  · exact hFrM
+  · intro i hi r hr
+    rw [hCall]
+    have hr10 : (r == Reg.r10) = false := by
+      have hmem : r ∈ argRegList := List.mem_of_getElem? hr
+      simp only [argRegList, List.mem_cons, List.not_mem_nil, or_false] at hmem
+      rcases hmem with rfl | rfl | rfl | rfl | rfl
+      all_goals decide
+    simp only [pushFrame, hr10, Bool.false_eq_true, ↓reduceIte]
+    exact hArgV i hi r hr
 theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
     (tgt : String) (args : Array VReg) (hf0 : Func)
     (hFind : findHelper? p.helpers.toList tgt = some hf0) (hAr : args.size = hf0.params.size)
@@ -868,31 +929,8 @@ theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d
       hCS1 Reg.r8 (Or.inr (Or.inr (Or.inl rfl))),
       hCS1 Reg.r9 (Or.inr (Or.inr (Or.inr (Or.inl rfl))))]
     rw [hR10]
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
-  · rw [hCall]
-    rfl
-  · rw [hCall]
-    exact hRun1
-  · rw [hCall]
-    simp only [pushFrame, beq_self_eq_true, ↓reduceIte]
-    rw [hR10, hRef.sp_eq]
-    rfl
-  · rw [hCall]
-    exact hMem1
-  · rw [hCall]
-    exact hHost1
-  · rw [hCall]
-    exact hRo1
-  · exact hFrM
-  · intro i hi r hr
-    rw [hCall]
-    have hr10 : (r == Reg.r10) = false := by
-      have hmem : r ∈ argRegList := List.mem_of_getElem? hr
-      simp only [argRegList, List.mem_cons, List.not_mem_nil, or_false] at hmem
-      rcases hmem with rfl | rfl | rfl | rfl | rfl
-      all_goals decide
-    simp only [pushFrame, hr10, Bool.false_eq_true, ↓reduceIte]
-    exact hArgV i hi r hr
+  refine ⟨localCall_entry fc liveAfter d? tgt args hLen hArgsV insns ms outer irst tpc
+    hRun hDepth hLab hRef, ?_⟩
   · intro n hSt hExit hFr hR0 hHost hRo hMemC hSpill
     generalize machineRun insns p.rodata n
       (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)) = sC
