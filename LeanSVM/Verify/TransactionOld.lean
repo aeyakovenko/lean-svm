@@ -10,8 +10,6 @@ import LeanSVM.Verify.Transaction
 * An older "external transaction" is included only when it is one other-program instruction under
   `AgaveExternalIxStep` with a `LiveChain` result. The older external conditions are weaker than that rule
   (they allow states that the rule does not), so older sequences with arbitrary external steps are NOT included.
-* There is no theorem for whole `ChainTrace` or `ExtendedChainTrace` values: their steps carry no label to
-  state these conditions on. Their single steps are covered by the theorems below.
 * The message layer's `execMultiIxTx` is a `TransactionStep`, or changes nothing.
 
 These carry histories over, not theorems about a handler, and they assume:

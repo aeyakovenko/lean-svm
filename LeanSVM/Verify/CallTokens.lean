@@ -11,7 +11,7 @@ import LeanSVM.Verify.DslLedgerExt
 `CpiPolicyNested` says nothing about who may take tokens out of a token account: a called program that is nowhere
 described may write any token account that it is handed. `CalleeKeepsTokenRule` is Solana's token program's rule for
 it, for the call and all that it calls: an assumption about the programs that are deployed, the same one that
-`EntryStep` makes of an instruction of another program (`SplTokenV1AcctRuleFull`).
+`EntryStep` makes of an instruction of another program (`TokenProgramRule`).
 
 `ran_signed_tokens` says what it gives for the chain after an instruction that makes one declared, signed call.
 

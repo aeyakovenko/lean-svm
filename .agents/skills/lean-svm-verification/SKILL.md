@@ -214,7 +214,7 @@ Work top-to-bottom. **Steps 1–6** catch the vast majority of mainnet exploits;
 | **User / Live** | **12. Liveness & DoS** | Single-signer exit succeeds with bounded CUs/accounts in any honest-leader slot; censorship cannot poison or expire later exits. | `ConstructiveChainAuto`, `defaultCpiHandler_*_succeeds` |
 | **Binary** | **13. Binary-level assurance** | Certified sBPF v3 `.so` (`lean-svm certify` + `build --certify`), `ChainRefines` / `FullCursorReplayCertificate`, pinned `.so` SHA-256 + LiteSVM suite. | `LeanSVM.Svm.Chain`, `CheckedProgramAuto`, `SourceSimulationGen` |
 
-**Adversarial Minority Leader Model (`K = 4` Slots):** Safety theorems (Steps 1–9) hold automatically under `ChainStep.tick` (`c.slot ≤ c'.slot`) and arbitrary `externalTx`. For DeFi protocols also prove: (a) **K-slot oracle blackout bound** (`maxMoveBps` compounded over `K + 1 = 5` slots, `mmBps + maxMoveBps ≤ imBps`, `liqFeeBps ≤ mmBps` ⇒ `shortfall = 0`), (b) **toxic-flow edge bound** over `maxFeedAge + K`, and (c) **censorship-resilient liveness** (exit succeeds in any honest-leader slot).
+**Adversarial Minority Leader Model (`K = 4` Slots):** Safety theorems (Steps 1–9) hold automatically across passing time (`TransactionStep.timePasses`) and arbitrary instructions of other programs (`EntryStep.other`). For DeFi protocols also prove: (a) **K-slot oracle blackout bound** (`maxMoveBps` compounded over `K + 1 = 5` slots, `mmBps + maxMoveBps ≤ imBps`, `liqFeeBps ≤ mmBps` ⇒ `shortfall = 0`), (b) **toxic-flow edge bound** over `maxFeedAge + K`, and (c) **censorship-resilient liveness** (exit succeeds in any honest-leader slot).
 
 ---
 

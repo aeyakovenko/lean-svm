@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslLedger
-/-! # End-to-End Tests for `LeanSVM.Verify.DslLedger` (Core 5-bucket + `Svm.Reach` + Share-Pool) -/
+/-! # End-to-End Tests for `LeanSVM.Verify.DslLedger` (Core 5-bucket + `Svm.Reach`) -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.DslLedgerTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
@@ -246,38 +246,6 @@ theorem svmCore_concrete_witness :
       rw [svmFee_outside (by decide +kernel) (by decide +kernel), Svm.upd_ne _ _ _ _ (by decide +kernel),
         svmReb_outside (by decide +kernel)]⟩
   all_goals decide +kernel
-/-! ### 3. Share-Pool NAV Solvency + Share-Sum Concrete Witness + Tightened `ChainTrace` -/
-def MAGIC_POOL : UInt64 := 0x504F4F4C
-def MAGIC_LP   : UInt64 := 0x4C505348
-def navContrib (pid : Pubkey) (_k : Pubkey) : Option ChainAcct → Nat
-  | none => 0
-  | some a => if a.owner != pid then 0
-    else if byteArrayReadU64 a.data 0 == MAGIC_POOL || byteArrayReadU64 a.data 0 == MAGIC_LP then
-      (byteArrayReadU64 a.data 16).toNat else 0
-def navSolvencyLedger (pid : Pubkey) (ks : List Pubkey) (hNd : ks.Nodup) : LedgerSpec := ⟨ks, hNd, navContrib pid⟩
-private abbrev poolNavInv (progId vaultKey vaultMint vaultPdaAuth : Pubkey) (isOffCurve : IsOffCurvePda)
-    (isProgPda : Pubkey → Prop) (ks : List Pubkey) (hNd : ks.Nodup) :=
-  MultiOpLedger.ChainLedgerInv progId (navSolvencyLedger progId ks hNd) vaultKey vaultMint vaultPdaAuth
-    isOffCurve isProgPda
-/-- Multi-op `ChainTrace` lift exercising tightened `VaultPdaGuarded` (`externalTx_pda_vault_non_debit`). -/
-theorem pool_chainTrace_preserves_nav_solvency {progId vaultKey vaultMint vaultPdaAuth : Pubkey}
-    {entrypoint : Ptr → SolanaM Unit} {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
-    {ks : List Pubkey} (hNd : ks.Nodup) (route : ByteArray → Nat) (footprint : Nat → List TxAccMeta → List Pubkey)
-    (hOpStep : ∀ i c metas signers ix sPost, route ix = i →
-      poolNavInv progId vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda ks hNd c →
-      (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
-      entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost →
-      let c' := commitTx c metas signers sPost
-      let L := navSolvencyLedger progId ks hNd
-      (∀ k ∈ ks, k ∉ footprint i metas → navContrib progId k (c'.accts k) = navContrib progId k (c.accts k)) ∧
-      (L.localSum (footprint i metas) c'.accts + vaultSplBalance c.accts vaultKey ≤
-        L.localSum (footprint i metas) c.accts + vaultSplBalance c'.accts vaultKey) ∧
-      MultiOpLedger.AllProgOwned progId L c' ∧
-      MultiOpLedger.VaultPdaGuarded isOffCurve isProgPda vaultKey vaultMint vaultPdaAuth c')
-    {c₀ c₁ : Chain} (hTr : ChainTrace progId entrypoint isOffCurve isProgPda allowedSigners c₀ c₁)
-    (hInit : poolNavInv progId vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda ks hNd c₀) :
-    poolNavInv progId vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda ks hNd c₁ :=
-  MultiOpLedger.chainTrace_preserves_solvency route footprint (fun _ _ _ _ => rfl) hOpStep hTr hInit
 end LeanSVM.Verify.DslLedgerTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLedger."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLedgerTest."

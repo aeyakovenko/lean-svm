@@ -5,6 +5,7 @@
   Pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.MessageLayer
+import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.DslLifecycle
@@ -84,14 +85,11 @@ def systemTransferIxData (amt : UInt64) : ByteArray :=
     ((amt >>> 16) &&& 0xFF).toUInt8, ((amt >>> 24) &&& 0xFF).toUInt8,
     ((amt >>> 32) &&& 0xFF).toUInt8, ((amt >>> 40) &&& 0xFF).toUInt8,
     ((amt >>> 48) &&& 0xFF).toUInt8, ((amt >>> 56) &&& 0xFF).toUInt8]
-open Classical in
 /-- Generic System Program `Transfer` semantics matching `LeanSVM/Runtime.lean:1233-1255`: checks
     `pid = systemProgId`, 12-byte LE payload with opcode `2`, `metas = mSrc :: mDst :: _`,
-    `mSrc` signer + writable + system-owned + 0-byte data, `mDst` writable, balance/overflow bounds.
-    Only on chains whose token accounts are plain, so that it is a `PlainExternalIxStep`. -/
-noncomputable def systemTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
+    `mSrc` signer + writable + system-owned + 0-byte data, `mDst` writable, balance/overflow bounds. -/
+def systemTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
   fun pid c metas signers ixData =>
-    if ¬ TokensPlain c then none else
     if pid == systemProgId && decide (12 ≤ ixData.size) && (byteArrayReadU32 ixData 0 == 2) then
       match metas with
       | mSrc :: mDst :: _ =>
@@ -127,12 +125,9 @@ private theorem u64_no_wrap {a b : UInt64} (h : !(decide (a + b < a)) = true) : 
 theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : List TxAccMeta}
     {signers : List Pubkey} {ixData : ByteArray}
     (hRun : systemTransferExtExec extPid c1 metas signers ixData = some c2) :
-    PlainExternalIxStep extPid testOffCurve testOffCurve (fun k => k = aliceKey) c1 c2 := by
+    AgaveExternalIxStep extPid testOffCurve testOffCurve (fun k => k = aliceKey) c1 c2 ∧
+      c2 = { c1 with accts := c2.accts, keysConsistent := c2.keysConsistent } := by
   unfold systemTransferExtExec at hRun
-  split at hRun
-  · cases hRun
-  rename_i plain
-  replace plain : TokensPlain c1 := Classical.not_not.mp plain
   split at hRun
   · rename_i hHdr
     have hPid : extPid = Pubkey.zero := beq_iff_eq.mp (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hHdr).1).1
@@ -152,12 +147,12 @@ theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : L
             u64_no_wrap (Bool.and_eq_true .. |>.mp hCond).2
           split at hRun
           · cases hRun
-            refine ⟨⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
+            exact ⟨⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
               fun _ _ _ _ hW hP hO => False.elim (not_fresh_same hP hO hW),
-              fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
+              fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩, rfl⟩
           · cases hRun
             refine ⟨⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
-              fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
+              fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, rfl⟩
             · by_cases hks : k = mSrc.key
               · subst hks
                 have hA : c1.acctOrEmpty mSrc.key = a := by simp [Chain.acctOrEmpty, hGet]
@@ -280,17 +275,6 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     dsimp only [commitIx, midChain, mkTwoChain]
     congr 1
     exact funext accts
-private theorem midChain_plain : TokensPlain midChain := fun k a get token => by
-  change (if k == receiptKey then some midReceiptAcct else
-    if k == aliceKey then some midAliceAcct else none) = some a at get
-  split at get
-  · cases get
-    exact absurd token.1 (by decide)
-  split at get
-  · cases get
-    exact absurd token.1 (by decide)
-  cases get
-
 private theorem transfer_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) midChain ixTransfer = some revivedChain := by
   have hPid : ixProgramId (mkTestMsg ixs) ixTransfer = Pubkey.zero := rfl
@@ -303,7 +287,6 @@ private theorem transfer_exec_step (ixs : List CompiledIx) :
   dsimp only
   rw [show (Pubkey.zero == closePid) = false by decide, ite_eq_right Bool.false_ne_true]
   unfold systemTransferExtExec
-  rw [ite_eq_right (not_not_intro midChain_plain)]
   have hHdr : (Pubkey.zero == systemProgId && decide (12 ≤ (systemTransferIxData 1100000).size) &&
       (byteArrayReadU32 (systemTransferIxData 1100000) 0 == 2)) = true := by decide
   have hAmt : byteArrayReadU64 (systemTransferIxData 1100000) 4 = 1100000 := by decide
@@ -362,6 +345,37 @@ private theorem revivedAlice_rentValid :
   have hSz : revivedAliceAcct.data.size = 0 := rfl
   have hL : revivedAliceAcct.lamports.toNat = 5400000 := rfl
   exact rentValid_default (by omega) (by omega)
+private def testDeployment : Deployment where
+  progId := closePid
+  entrypoint := receiptCloseEntry
+  isOffCurve := testOffCurve
+  isProgPda := testOffCurve
+  userSigns := fun k => k = aliceKey
+  pdaSigns := fun _ => False
+private theorem close_step : ∃ entry, EntryStep testDeployment initChain entry midChain := by
+  have one := receiptClose_exec_step []
+  rw [runIx_close_eq] at one
+  cases run : receiptCloseEntry ACC_MEM_LO
+      (serializeTxWithCpi initChain closeMetas [aliceKey] closeData closePid defaultCpiHandler) with
+  | err _ _ => simp [run] at one
+  | ok u post =>
+    cases u
+    rw [run] at one
+    rw [← show commitIx initChain closeMetas [aliceKey] post = midChain from Option.some.inj one]
+    refine ⟨_, .ours (linked := []) (returns := fun _ _ => none)
+      (defaultCpiHandler_satisfies_cpiPolicyNested closePid) (fun k hk => ?_) (by
+        unfold AgaveTxBounds
+        decide +kernel) unlinked_nil run rfl⟩
+    obtain rfl : k = aliceKey := List.mem_singleton.mp hk
+    exact .inl ⟨rfl, (by decide : aliceKey ≠ ⟨99, 0, 0, 0⟩)⟩
+private theorem transfer_step : ∃ entry, EntryStep testDeployment midChain entry revivedChain := by
+  have run := transfer_exec_step []
+  unfold execCompiledIx at run
+  dsimp only at run
+  rw [show ixProgramId (mkTestMsg []) ixTransfer = Pubkey.zero from rfl,
+    show (Pubkey.zero == closePid) = false by decide, ite_eq_right Bool.false_ne_true] at run
+  have sound := systemTransferExtExec_sound run
+  exact ⟨_, .other (show Pubkey.zero ≠ closePid by decide) sound.1 sound.2⟩
 /-- **Witness 1**: right after the close, inside the transaction, the address looks like one that was never used. -/
 theorem close_midTx_address_empty :
     ∃ cMid, runIx (mkTestMsg [ixClose, ixTransfer]) initChain ixClose = some cMid ∧
@@ -380,8 +394,7 @@ theorem close_then_transfer_leaves_plain_account :
     SanitizedTx verifySigTest testMsgBytes initChain msg testSigs ∧
     RentStateTransitionValid initChain.rent initReceiptAcct revivedReceiptAcct ∧
     RentStateTransitionValid initChain.rent initAliceAcct revivedAliceAcct ∧
-    (∃ cPre, InTxTrace closePid receiptCloseEntry testOffCurve testOffCurve (fun k => k = aliceKey) initChain cPre ∧
-      cFinal = reapZeroLamportAccounts cPre) ∧
+    (∃ entries, TransactionStep testDeployment initChain entries cFinal) ∧
     (∃ aFinal, cFinal.accts receiptKey = some aFinal ∧ aFinal.owner = Pubkey.zero ∧ aFinal.lamports = 1100000 ∧
       aFinal.data = ByteArray.empty) ∧ cFinal.accts aliceKey = some revivedAliceAcct := by
   intro msg cFinal
@@ -395,11 +408,11 @@ theorem close_then_transfer_leaves_plain_account :
     change (match runIxs msg initChain [ixClose, ixTransfer] with
       | some cf => reapZeroLamportAccounts cf | none => initChain) = _
     rw [hIxs]
-  exact ⟨hSan, revivedReceipt_rentValid, revivedAlice_rentValid,
-    ⟨revivedChain, execCompiledIxs_refines_inTxTrace (defaultCpiHandler_satisfies_cpiPolicyAgave closePid)
-      (sanitizedTx_signers_authorized_and_onCurve hSan testCrypto)
-      (fun _ _ _ _ _ _ _ _ hRun => systemTransferExtExec_sound hRun) [ixClose, ixTransfer] initChain revivedChain hIxs,
-      hFinalEq⟩,
+  obtain ⟨_, closed⟩ := close_step
+  obtain ⟨_, sent⟩ := transfer_step
+  have step := TransactionStep.transaction (d := testDeployment) (LeanSVM.Verify.DslLiveness.ReachChain.cons closed (.single sent))
+  rw [← hFinalEq] at step
+  exact ⟨hSan, revivedReceipt_rentValid, revivedAlice_rentValid, ⟨_, step⟩,
     ⟨revivedReceiptAcct, hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_fst _ _, by decide⟩,
       rfl, rfl, rfl⟩,
     hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_snd alice_ne_receipt, by decide⟩⟩
@@ -408,8 +421,7 @@ theorem close_single_ix_reaped_at_tx_end :
     let msg := mkTestMsg [ixClose]
     let cFinal := runTx msg initChain
     SanitizedTx verifySigTest testMsgBytes initChain msg testSigs ∧
-    ExtendedChainTrace closePid receiptCloseEntry testOffCurve testOffCurve
-      (fun k => k = aliceKey) (fun _ => False) initChain cFinal ∧
+    (∃ entries, TransactionStep testDeployment initChain entries cFinal) ∧
     cFinal.accts receiptKey = none ∧ cFinal.accts aliceKey = some midAliceAcct := by
   intro msg cFinal
   have hSan := mkTestMsg_sanitized [ixClose] (fun _ h => by
@@ -420,8 +432,10 @@ theorem close_single_ix_reaped_at_tx_end :
       | some cf => reapZeroLamportAccounts cf | none => initChain) = _
     rw [runIxs_some (receiptClose_exec_step _)]
     rfl
-  exact ⟨hSan, singleIxTx_target_refines_extendedChainTrace (cix := ixClose) rfl rfl initChain_live
-    hSan testCrypto (defaultCpiHandler_satisfies_cpiPolicyAgave closePid),
+  obtain ⟨_, closed⟩ := close_step
+  have step := TransactionStep.transaction (d := testDeployment) (LeanSVM.Verify.DslLiveness.ReachChain.single closed)
+  rw [← hFinalEq] at step
+  exact ⟨hSan, ⟨_, step⟩,
     hFinalEq ▸ reapZeroLamportAccounts_accts_none_of_zero (a := midReceiptAcct) (two_fst _ _) rfl,
     hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_snd alice_ne_receipt, by decide⟩⟩
 /-- Error code of a run, `none` if it succeeds. -/

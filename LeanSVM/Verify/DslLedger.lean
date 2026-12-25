@@ -5,7 +5,7 @@ import LeanSVM.Verify.VerifiedCpiHandler
 # LeanSVM.Verify.DslLedger
 Footprint-framed ledger VCs (`KeyedLedger`/`LedgerSpec`/`SvmLedgerSpec`), per-op VCs for
 `Svm.H`, plus
-multi-op `Reach`/`ChainTrace` lifting with `OwnRule` non-interference and SPL donation monotonicity.
+multi-op `Reach` lifting with `OwnRule` non-interference.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.DslLedger
@@ -146,7 +146,7 @@ theorem applyE_outside_footprint (ix : LeanSVM.Svm.Ix) (db0 : LeanSVM.Svm.Db)
     | put i _ _ _ | lam i _ =>
       simp only [LeanSVM.Svm.ap1]
       exact LeanSVM.Svm.upd_ne db (ix.key i) k _ hOut.1
-/-! ### 3. Multi-Op Trace & `Reach` / `ChainTrace` Lifting (`MultiOpLedger`) -/
+/-! ### 3. Multi-Op `Reach` Lifting (`MultiOpLedger`) -/
 namespace MultiOpLedger
 def SvmContribProtected (pid : LeanSVM.Svm.Key) (L : SvmLedgerSpec) : Prop :=
   (∀ k ∈ L.keys, ∀ a₁ a₂ : LeanSVM.Svm.Acct,
@@ -194,78 +194,5 @@ theorem reach_preserves_solvency {ι : Type} [DecidableEq ι] {Wd : LeanSVM.Svm.
     have hBack := hExtBacking q ix db post hNe hOk
     unfold SvmLedgerSpec.Solvent at *
     omega
-/-- Existential-free PDA-guarded SPL Token v1 vault invariant pinning exact `vaultMint` and
-    off-curve `progId` PDA authority `vaultPdaAuth` (compatible with `externalTx_pda_vault_non_debit`). -/
-def VaultPdaGuarded (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop)
-    (vaultKey vaultMint vaultPdaAuth : Pubkey) (c : Chain) : Prop :=
-  match c.accts vaultKey with
-  | none => False
-  | some a =>
-    a.isInitSplTokenV1 ∧ a.splMint = vaultMint ∧ a.splOwner = vaultPdaAuth ∧
-      isOffCurve vaultPdaAuth ∧ isProgPda vaultPdaAuth ∧
-      a.splDelegateOpt = 0 ∧ a.splCloseAuthOpt = 0
-def AllProgOwned (progId : Pubkey) (L : LedgerSpec) (c : Chain) : Prop :=
-  ∀ k ∈ L.keys, match c.accts k with | none => False | some a => a.owner = progId
-def ChainLedgerInv (progId : Pubkey) (L : LedgerSpec) (vaultKey vaultMint vaultPdaAuth : Pubkey)
-    (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop) (c : Chain) : Prop :=
-  L.Solvent vaultKey c.accts ∧ AllProgOwned progId L c ∧
-    VaultPdaGuarded isOffCurve isProgPda vaultKey vaultMint vaultPdaAuth c
-/-- Lift routed per-op footprint VCs directly to `ChainTrace`: discharges slot ticks, Agave
-    foreign ownership, lamport credits, and unsolicited SPL vault donations via
-    `externalTx_pda_vault_non_debit`. -/
-theorem chainTrace_preserves_solvency {ι : Type} {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
-    {L : LedgerSpec} {vaultKey vaultMint vaultPdaAuth : Pubkey}
-    (route : ByteArray → ι) (footprint : ι → List TxAccMeta → List Pubkey)
-    (hLamIndep : ∀ k ∈ L.keys, ∀ a : ChainAcct, ∀ lam : UInt64,
-      L.contrib k (some { a with lamports := lam }) = L.contrib k (some a))
-    (hOpStep : ∀ i c metas signers ix sPost, route ix = i →
-      ChainLedgerInv progId L vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda c →
-      (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
-      entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost →
-      let c' := commitTx c metas signers sPost
-      (∀ k ∈ L.keys, k ∉ footprint i metas → L.contrib k (c'.accts k) = L.contrib k (c.accts k)) ∧
-      (L.localSum (footprint i metas) c'.accts + vaultSplBalance c.accts vaultKey ≤
-        L.localSum (footprint i metas) c.accts + vaultSplBalance c'.accts vaultKey) ∧
-      AllProgOwned progId L c' ∧
-      VaultPdaGuarded isOffCurve isProgPda vaultKey vaultMint vaultPdaAuth c')
-    {c0 cN : Chain}
-    (hTr : ChainTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 cN)
-    (hInit : ChainLedgerInv progId L vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda c0) :
-    ChainLedgerInv progId L vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda cN := by
-  refine chainTrace_preserves ?_ ?_ ?_ hTr hInit
-  · intro c metas signers ix sPost hInv hSign hOk
-    obtain ⟨hFr, hLoc, hOwn', hV'⟩ := hOpStep (route ix) c metas signers ix sPost rfl hInv hSign hOk
-    exact ⟨L.solvency_step_of_local_delta hFr hInv.1 hLoc, hOwn', hV'⟩
-  · intro c c' hInv _ hAccts
-    simpa [ChainLedgerInv, LedgerSpec.Solvent, AllProgOwned, VaultPdaGuarded, vaultSplBalance, hAccts] using hInv
-  · intro c c' hInv hOwn _ hSpl _
-    have hKeyStep : ∀ k ∈ L.keys, L.contrib k (c'.accts k) = L.contrib k (c.accts k) ∧
-        match c'.accts k with | none => False | some a => a.owner = progId := fun k hk => by
-      have hOw := hInv.2.1 k hk
-      cases hc : c.accts k with
-      | none => simp [hc] at hOw
-      | some a =>
-        have ha : a.owner = progId := by simpa [hc] using hOw
-        obtain ⟨lam', _, hEq'⟩ := hOwn k a hc ha
-        rw [hEq']
-        exact ⟨hLamIndep k hk a lam', ha⟩
-    have hV := hInv.2.2
-    unfold VaultPdaGuarded at hV
-    cases hcv : c.accts vaultKey with
-    | none => simp [hcv] at hV
-    | some v =>
-      rw [hcv] at hV
-      obtain ⟨hInitV, hMintV, hOwnV, hOffV, hPdaV, hDelV, hClsV⟩ := hV
-      obtain ⟨v', hcv', hInit', hMint', hOwn', hDel', hCls', hBal⟩ :=
-        externalTx_pda_vault_non_debit hSpl hcv hInitV (hOwnV.symm ▸ hOffV)
-          (hOwnV.symm ▸ hPdaV) hDelV hClsV
-      refine ⟨?_, fun k hk => (hKeyStep k hk).2, by
-        simpa [VaultPdaGuarded, hcv'] using
-          ⟨hInit', hMint'.trans hMintV, hOwn'.trans hOwnV, hOffV, hPdaV, hDel', hCls'⟩⟩
-      have hSolv : L.total c.accts ≤ v.splAmount.toNat := by
-        simpa [LedgerSpec.Solvent, vaultSplBalance, hcv] using hInv.1
-      simpa [LedgerSpec.Solvent, KeyedLedger.total, vaultSplBalance, hcv',
-        sumKeys_congr fun k hk => (hKeyStep k hk).1] using Nat.le_trans hSolv hBal
 end MultiOpLedger
 end LeanSVM.Verify.DslLedger
