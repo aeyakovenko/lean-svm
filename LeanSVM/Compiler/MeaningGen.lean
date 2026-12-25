@@ -149,6 +149,8 @@ private structure Own where
   measure : Option Measure := none
   /-- Whether it is the function that is being read. -/
   self : Bool := false
+  /-- Whether no code of it builds a failure. -/
+  total : Bool := false
 
 /-- The encoding of a word result. -/
 private def scalarEnc : String := "_root_.LeanSVM.Compiler.LowerSemantics.MonoVal.scalar"
@@ -385,10 +387,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     | _, _ =>
       let some o := (← get).own.find? (·.name == fn) | fail s!"no rule for a call of {fn}"
       unless o.sig.monadic do fail s!"the result of the pure function {fn} is matched"
-      let .cases _ [_, (1, [x', y'], .letBind z (.ctor 1 [.var x'', .var y'']) (.ret z'))] none :=
-          (MonoCode.cases s alts none) | fail s!"the error of {fn} is not passed on"
-      unless x' == x && y' == y && x'' == x && y'' == y && z' == z do
-        fail s!"the error of {fn} is not passed on"
+      let dropped := alts matches [_, (1, _, .unreach)]
+      if dropped then
+        unless o.total && !o.self do fail s!"the error of {fn} is dropped"
+      else
+        let [_, (1, [x', y'], .letBind z (.ctor 1 [.var x'', .var y'']) (.ret z'))] := alts
+          | fail s!"the error of {fn} is not passed on"
+        unless x' == x && y' == y && x'' == x && y'' == y && z' == z do
+          fail s!"the error of {fn} is not passed on"
       let vars := atomVars args
       unless vars.length == args.length && args.length == o.sig.words + 1 do fail s!"the arguments of {fn}"
       let bs ← vars.mapM (bound env)
@@ -399,8 +405,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
       let binder := if o.sig.word then s!"x{x}" else s!"_u{x}"
-      pure (s!"{app} >>= fun {binder} =>\n{t}",
-        s!"refine {lib}node_bind {proof} {argList (bs.map (·.proof))} (by decide) (fun {binder} _ => ?_)" :: p)
+      let line := if dropped then
+          let all := String.join (xs.map fun x => s!" {x.1}")
+          s!"refine {lib}node_call {proof} {argList (bs.map (·.proof))} ({o.fnName}_total{all}) " ++
+            s!"(fun {binder} _ => ?_)"
+        else s!"refine {lib}node_bind {proof} {argList (bs.map (·.proof))} (by decide) (fun {binder} _ => ?_)"
+      pure (s!"{app} >>= fun {binder} =>\n{t}", line :: p)
   | .letBind v (.app fn args) b => do
     match (← get).own.find? (·.name == fn) with
     | some o =>
@@ -672,6 +682,14 @@ private partial def order (decls : List MonoDecl) (seen : List Lean.Name) (d : M
       height := max height ((done.find? (·.1.name == n)).map (·.2 + 1) |>.getD 1)
   return done ++ [(d, height)]
 
+/-- Whether a code builds a failure. -/
+private partial def fails : MonoCode → Bool
+  | .letBind _ (.ctor 1 _) _ => true
+  | .letBind _ _ b => fails b
+  | .jp _ _ jb b => fails jb || fails b
+  | .cases _ alts d => alts.any (fun (_, _, b) => fails b) || (d.map fails).getD false
+  | _ => false
+
 /-- How a variable is computed, for the variables that a counter may be. -/
 private partial def definitions : MonoCode → List (MonoVar × MonoRhs)
   | .letBind v r b => (v, r) :: definitions b
@@ -769,6 +787,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut sources : List String := []
   let mut allFuns : List String := []
   let mut recursive : List String := []
+  let mut totals : List String := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
     let some s := (if isEntry then some ⟨1, true, false⟩ else sig f.name)
@@ -783,7 +802,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let measure := if calledBySelf && !isEntry then measureOf f s.words else none
     if calledBySelf && measure.isNone then .error s!"the recursive function {f.name}: no counter found"
     let self : List Own := match measure with
-      | some _ => [⟨f.name, index, s, height, "_enc_", "", s!"_root_.{f.name}", measure, true⟩]
+      | some _ => [⟨f.name, index, s, height, "_enc_", "", s!"_root_.{f.name}", measure, true, false⟩]
       | none => []
     let env : Env := (f.params.zipIdx.map fun (p, i) =>
       (p, local' (if i < s.words then .word s!"a{i}" else .erased))).reverse
@@ -859,19 +878,22 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"    {meas}⟩\n\n" ++
       source ++ rewrite ++
       s!"  svm_same [{", ".intercalate same}]\n\n"
-    let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false⟩
+    let total := s.monadic && !isEntry && !fails f.body &&
+      (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
+        o.total || !o.sig.monadic
+    let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, total⟩
     sources := if isEntry then sources else sources ++ [s!"{fn}_source"]
     if let some m := measure then
       -- That a recursive function never fails with `0` is by induction on its counter.
       let all := " ".intercalate ws
-      let inner := recursive.map (s!"apply {·} | ")
+      let inner := recursive.map (s!"with_reducible apply {·} | ")
       text := text ++
         s!"theorem {fn}_codes_below : ∀ (n : _root_.Nat){binders}, ({m.term now}).toNat < n →\n" ++
         s!"    _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0 (_root_.{f.name} {all}) := by\n" ++
         s!"  intro n\n  induction n with\n" ++
         s!"  | zero => intro {all} h; exact absurd h (_root_.Nat.not_lt_zero _)\n" ++
         s!"  | succ n ih =>\n    intro {all} hk\n    rw [← {fn}_source]\n    delta {blocks}\n" ++
-        s!"    repeat' (first\n      | (apply ih; exact _root_.Nat.lt_of_lt_of_le (by svm_down) " ++
+        s!"    repeat' (first\n      | (with_reducible apply ih; exact _root_.Nat.lt_of_lt_of_le (by svm_down) " ++
         s!"(_root_.Nat.le_of_lt_succ hk))\n      | {String.join inner}svm_code_step)\n\n" ++
         s!"theorem {fn}_codes{binders} :\n" ++
         s!"    _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0 ({fn} {all}) := by\n" ++
@@ -879,6 +901,27 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       recursive := recursive ++ [s!"{fn}_codes"]
     else
       allFuns := (fn :: st.funs.toList.reverse) ++ allFuns
+    if total then
+      let all := " ".intercalate ws
+      let goal := s!"{lib}Total ({fn} {all})"
+      let inner := totals.map (s!"with_reducible apply {·} | ")
+      match measure with
+      | some m =>
+        text := text ++
+          s!"theorem {fn}_total_below : ∀ (n : _root_.Nat){binders}, ({m.term now}).toNat < n →\n" ++
+          s!"    {lib}Total (_root_.{f.name} {all}) := by\n" ++
+          s!"  intro n\n  induction n with\n" ++
+          s!"  | zero => intro {all} h; exact absurd h (_root_.Nat.not_lt_zero _)\n" ++
+          s!"  | succ n ih =>\n    intro {all} hk\n    rw [← {fn}_source]\n    delta {blocks}\n" ++
+          s!"    repeat' (first\n      | (with_reducible apply ih; exact _root_.Nat.lt_of_lt_of_le (by svm_down) " ++
+          s!"(_root_.Nat.le_of_lt_succ hk))\n      | {String.join inner}svm_total_step)\n\n" ++
+          s!"theorem {fn}_total{binders} : {goal} := by\n" ++
+          s!"  rw [{fn}_source]\n  exact {fn}_total_below _ {all} (_root_.Nat.lt_succ_self _)\n\n"
+      | none =>
+        text := text ++
+          s!"theorem {fn}_total{binders} : {goal} := by\n" ++
+          s!"  delta {blocks}\n  repeat' (first | {String.join inner}svm_total_step)\n\n"
+      totals := totals ++ [s!"{fn}_total"]
     st := { st with own := st.own.filter (!·.self) ++ [own] }
   -- The table, and each entry against it.
   let sdkUsed := m.decls.filter isKnown
@@ -942,7 +985,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
     s!"  delta {" ".intercalate allFuns}\n" ++
-    s!"  repeat' (first | {String.join (recursive.map (s!"apply {·} | "))}svm_code_step)\n\n" ++
+    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step)\n\n" ++
     "theorem meaningCorrespondence (P : _root_.LeanSVM.Compiler.LowerObservation.Input → " ++
       "_root_.LeanSVM.SvmState → Prop)\n" ++
     "    (hP : ∀ x s, P x s → x.ptr = _root_.LeanSVM.ACC_MEM_LO) :\n" ++

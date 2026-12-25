@@ -19,6 +19,8 @@ import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.MeaningArithTest
+import LeanSVM.Verify.MeaningHelperTest
+import LeanSVM.Verify.MeaningLoopTest
 import LeanSVM.Verify.DslPassedTest
 import LeanSVM.Verify.CallOursTest
 import LeanSVM.Verify.HandlerMeetsCreateTest

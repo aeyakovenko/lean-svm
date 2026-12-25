@@ -119,4 +119,36 @@ macro_rules
                  | exact up_lt (UInt64.not_le.mp (by assumption))
                  | exact half_lt (by assumption))
 
+/-! ## The generated function of code that cannot fail -/
+
+def Total {α : Type} (m : SolanaM α) : Prop := ∀ s, ∃ a s', m s = .ok a s'
+
+theorem total_bindM {α β : Type} {m : SolanaM α} {f : α → SolanaM β} (hm : Total m) (hf : ∀ a, Total (f a)) :
+    Total (m >>= f) := fun s => by
+  obtain ⟨a, t, ha⟩ := hm s
+  obtain ⟨b, u, hb⟩ := hf a t
+  refine ⟨b, u, ?_⟩
+  change SolanaM.bind m f s = _
+  unfold SolanaM.bind
+  rw [ha]
+  exact hb
+
+theorem total_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α} (hm : c → Total m) (hn : ¬c → Total n) :
+    Total (if c then m else n) := by
+  split
+  · exact hm ‹_›
+  · exact hn ‹_›
+
+/-- One step into a generated function. -/
+syntax "svm_total_step" : tactic
+macro_rules
+  | `(tactic| svm_total_step) =>
+    `(tactic| first
+                 | refine total_bindM ?_ (fun _ => ?_)
+                 | refine total_ite (fun _ => ?_) (fun _ => ?_)
+                 | exact next_total _
+                 | exact skip_total _ _
+                 | exact pubkeyEq_total _ _
+                 | exact fun _ => ⟨_, _, rfl⟩)
+
 end LeanSVM.Compiler.Meaning

@@ -22,7 +22,7 @@
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
-  LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Svm.RealBytesChainProg \
+  LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro
@@ -88,6 +88,9 @@ passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 # Functions of the program's own that stay calls in compiled code.
 own=LeanSVM.Verify.MeaningHelperTest
 passes "$own" "$own.joinEntry" certifiedElf_so
+# Functions that call themselves, one shape of counter each.
+loop=LeanSVM.Verify.MeaningLoopTest
+passes "$loop" "$loop.loopsEntry" certifiedElf_so
 # The arithmetic nodes. The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
 passes "$arith" "$arith.entry" certifiedElf_so

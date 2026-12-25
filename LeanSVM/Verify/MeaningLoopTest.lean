@@ -21,7 +21,39 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega), UInt64.toNat_one]
   omega
 
-def clearEntry (input : Ptr) : SolanaM Unit := do
+/-- A counter that goes up below a bound. -/
+@[noinline] def mark (base i n : UInt64) : SolanaM Unit := do
+  if _h : i < n then
+    storeU64 base 16 i
+    mark base (i + 1) n
+  else return ()
+termination_by (n - i).toNat
+decreasing_by
+  rw [UInt64.lt_iff_toNat_lt] at _h
+  have hn := n.toNat_lt
+  have h1 : (i + 1).toNat = i.toNat + 1 := by rw [UInt64.toNat_add, UInt64.toNat_one]; omega
+  rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega),
+    UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega), h1]
+  omega
+
+/-- A counter that halves. -/
+@[noinline] def bits (base bit : UInt64) : SolanaM Unit := do
+  if _h : bit = 0 then return ()
+  else
+    storeU64 base 24 bit
+    bits base (bit >>> 1)
+termination_by bit.toNat
+decreasing_by
+  have h0 : bit.toNat ≠ 0 := fun e => _h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
+  omega
+
+/-- All three shapes: below a bound read from the input, halving, and down to zero. -/
+def loopsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  mark input 0 n
+  bits input 64
   clear input 8 2
 
 end LeanSVM.Verify.MeaningLoopTest
