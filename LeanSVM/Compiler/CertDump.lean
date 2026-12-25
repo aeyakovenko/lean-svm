@@ -304,7 +304,7 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
     if hs.isEmpty then "#[]"
     else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
   -- `rest_k` is the nodes from chunk `k` on. An array built by appending or pushing is
-  -- quadratic for the kernel; a chain of conses is walked once.
+  -- quadratic for the kernel, and a chain of conses is walked once.
   let ty := "_root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
   let rests := (List.range (chunkCount c)).reverse.map fun k =>
     let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
@@ -524,7 +524,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
     (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
     "set_option autoImplicit false\n\n" ++
-    "-- The kernel checks every theorem below; nothing here is run.\n" ++
+    "-- The kernel checks every theorem below and nothing here is run.\n" ++
     "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
   let (monoText, srcNames) := renderMonoProg ev.monoProg
@@ -575,12 +575,14 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "optCert.entryTrace\n" ++
     "     (by decide +kernel) (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
-    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperMachList ++ "],\n" ++
-    s!"   by decide +kernel, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
+    "   by decide +kernel, (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
     "   by simp only [_root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns,\n" ++
     "        _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
@@ -602,12 +604,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "textWitness.bytes ++\n" ++
     "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
-    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
+    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64) (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) " ++
-    "_root_.LeanSVM.Verify.sha256InitState,\n" ++
+    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64)\n" ++
+    "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
     "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else

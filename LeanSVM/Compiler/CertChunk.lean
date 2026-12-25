@@ -17,8 +17,8 @@ theorem all_append_true {α : Type} {p : α → Bool} {a b : List α}
     (ha : a.all p = true) (hb : b.all p = true) : (a ++ b).all p = true := by
   simp only [List.all_append, ha, hb, Bool.and_self]
 
-/-- Byte arrays are equal when their lists are. The kernel compares the lists in one pass;
-    its comparison of arrays indexes a list for each element. -/
+/-- Byte arrays are equal when their lists are. The kernel compares the lists in one pass.
+    Its comparison of arrays indexes a list for each element. -/
 theorem byteArray_eq_of_toList {a b : ByteArray} (h : a.data.toList = b.data.toList) : a = b := by
   obtain ⟨⟨a⟩⟩ := a
   obtain ⟨⟨b⟩⟩ := b

@@ -16,7 +16,7 @@ unsafe def main (args : List String) : IO Unit := do
   let inputCtx := Parser.mkInputContext input file
   let t0 ← IO.monoMsNow
   let (header, parserState, messages) ← Parser.parseHeader inputCtx
-  let opts := Elab.async.set (maxRecDepth.set {} 1000000) false
+  let opts := Elab.async.set {} false
   let (env, messages) ← processHeader header opts messages inputCtx
   IO.println s!"import {(← IO.monoMsNow) - t0} ms rss {← rssMB} MB"
   let mut st : Frontend.State := { commandState := Command.mkState env messages opts, parserState, cmdPos := parserState.pos }
