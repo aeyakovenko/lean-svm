@@ -318,4 +318,73 @@ theorem gskip_eq {s : SvmState} {input : Ptr} {accs : List SerializedAccSpec} {i
     simp only [hne, ↓reduceDIte, Guarded.bind, gnext_eq _ _ h1 h2, hv.nextCursor_at hlt, hsub]
     exact ih (k + 1) (by omega)
 
+/-! ## Syscalls
+
+One rule for every syscall that is a source action: where the source refuses, the meaning has
+none, as for a load. -/
+
+/-- The action where it succeeds. -/
+def gok {α : Type} (act : SolanaM α) : Guarded α := fun s =>
+  match act s with
+  | .ok a s' => some (.ok a s')
+  | .err _ _ => none
+
+theorem noErr_ok {α : Type} (act : SolanaM α) : NoErr (gok act) := by
+  intro s c s' h
+  unfold gok at h
+  split at h <;> cases h
+
+/-- A syscall leaves its status in the word, not an `SvmStep`. -/
+def liftSys (g : Guarded Unit) : M := fun mc =>
+  match g (SvmState.ofMemMeta mc.mem mc.host) with
+  | some (.ok _ s) => some (.scalar 0, ⟨s.mem, s.toMeta, mc.sp⟩)
+  | _ => none
+
+theorem apply_syscall (m : MonoProgram) (ro : MonoRodata) (call : Calls) (sym : String)
+    (hx : externOk sym = true) (l : Vars) (args : List MonoAtom) (xs : List MonoVal)
+    (ha : atoms l args = some xs) (t : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
+    (ht : sysArgs xs = some t) (act : SolanaM Unit)
+    (hc : ∀ mem md, CompileProofs.solanaSyscallSem.call sym t mem md
+      = match act (SvmState.ofMemMeta mem md) with
+        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .err _ _ => none) :
+    denoteRhs m ro call l (.externCall sym args) = liftSys (gok act) := by
+  funext mc
+  have h : evalAtoms ⟨look l, []⟩ args = some xs :=
+    (atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args).trans ha
+  simp only [denoteRhs, hx, Bool.true_eq_false, ite_false, evalRhs, h, ht, hc, liftSys, gok]
+  cases act (SvmState.ofMemMeta mc.mem mc.host) <;> rfl
+
+theorem bind_liftSys {β : Type} {enc : β → MonoVal} {g : Guarded Unit} {f : Unit → Guarded β}
+    {K : MonoVal → M} {mc : MonoMach} (h : NoErr g)
+    (hok : ∀ mc', K (.scalar 0) mc' = liftG enc (f ()) mc') :
+    M.bind (liftSys g) K mc = liftG enc (Guarded.bind g f) mc := by
+  unfold M.bind liftSys liftG Guarded.bind
+  cases e : g (SvmState.ofMemMeta mc.mem mc.host) with
+  | none => rfl
+  | some r =>
+    cases r with
+    | ok a s =>
+      simp only [hok, liftG]
+      rw [SvmState.ofMemMeta_toMeta]
+    | err c s => exact absurd e (h _ _ _)
+
+theorem log64_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
+    CompileProofs.solanaSyscallSem.call "sol_log_64_" (a, b, c, d, e) mem md
+      = match sysLog64 a b c d e (SvmState.ofMemMeta mem md) with
+        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .err _ _ => none := rfl
+
+theorem memcpy_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
+    CompileProofs.solanaSyscallSem.call "sol_memcpy_" (a, b, c, d, e) mem md
+      = match sysMemcpy a b c (SvmState.ofMemMeta mem md) with
+        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .err _ _ => none := rfl
+
+theorem memset_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
+    CompileProofs.solanaSyscallSem.call "sol_memset_" (a, b, c, d, e) mem md
+      = match sysMemset a b c (SvmState.ofMemMeta mem md) with
+        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .err _ _ => none := rfl
+
 end LeanSVM.Compiler.Meaning
