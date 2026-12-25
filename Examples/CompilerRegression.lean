@@ -425,15 +425,74 @@ def rentEntrypoint (_input : Ptr) : SolanaM Unit := do
   let rc ← sysGetRent buf
   SolanaM.require (rc == 0) rc
 
+/-! Out of a buffer's bounds: refused without `--certify` too. -/
+
+@[noinline] def boundsMk40 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 40
+  storeU64 buf 0 x
+  pure buf
+
+@[noinline] def boundsMk16 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 x
+  pure buf
+
+def boundsStore (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let buf ← stackAlloc 40
+  storeU64 buf 40 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 buf 0)
+
+def boundsReturnedLoad (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let p ← boundsMk40 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 40)
+
+def boundsReturnedVar (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  let p ← boundsMk16 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p ix.len)
+
+def boundsReturnedMemset (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let p ← boundsMk40 1
+  memset p 0 48
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 0)
+
+def boundsReturnedCpi (_input : Ptr) : SolanaM Unit := do
+  let d ← boundsMk16 1
+  let rc ← sysInvokeSignedC d 0 0 0 0
+  SolanaM.require (rc == 0) Err.invalidArgument
+
+/-- A returned pointer stored into memory would lose its buffer's size. -/
+@[noinline] def boundsStash (d : Ptr) (x : UInt64) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 x
+  storeU64 d 0 buf
+
+def boundsStashed (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let d ← stackAlloc 8
+  boundsStash d 1
+  let p ← loadU64 d 0
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 16)
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
-  -- 1. and 2. A `stackAlloc` pointer may leave the helper that made it: nothing is given back before the
-  --    instruction ends (lean-svm#173).
+  for n in [``boundsStore, ``boundsReturnedLoad, ``boundsReturnedVar, ``boundsReturnedMemset, ``boundsReturnedCpi,
+      ``boundsStashed] do
+    match LeanSVM.Compiler.compileEntrypoint env n with
+    | .ok _ => throwError s!"REGRESSION: {n} compiled"
+    | .error e =>
+      unless (e.splitOn "stackAlloc-derived pointer").length > 1 do
+        throwError s!"REGRESSION: {n} refused for another reason: {e}"
+  -- 1. The helper returns its buffer, which stays taken until the instruction ends (lean-svm#173).
   match LeanSVM.Compiler.compileEntrypointCertified env ``escapingStackEntry with
   | .ok _ => pure ()
   | .error e => throwError s!"REGRESSION: escapingStackEntry failed --certify: {e}"
+  -- 2. A returned pointer into the middle of a buffer is as good: the whole buffer stays taken.
   match LeanSVM.Compiler.compileEntrypointCertified env ``escapingStackOffsetEntry with
   | .ok _ => pure ()
   | .error e => throwError s!"REGRESSION: escapingStackOffsetEntry failed --certify: {e}"
