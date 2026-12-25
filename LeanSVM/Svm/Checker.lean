@@ -1134,15 +1134,15 @@ private def madeByStructure (env : Environment) (n : Name) : CommandElabM Bool :
   go n (← place n)
 
 /-- Why `n` can run as something else than theorems say about it (see `LeanSVM/Compiler/ReplacedCode.lean`). A program
-    has no use for any of this, so also a proved `@[csimp]` equation is refused. What Lean makes itself for an enumeration
-    (`ctorIdx`) and for recursion is fine. -/
+    has no use for any of this, so also a proved `@[csimp]` equation is refused. What Lean makes itself for an
+    enumeration (`ctorIdx`) and for recursion is fine. -/
 private def notAsWritten? (env : Environment) (n : Name) (ci : ConstantInfo) : Option String :=
   if let some why := replacedCode? env n then some s!"it uses {why}"
-  else if isExtern env n then some "it is `extern`"
+  else if isExtern env n then some "its code is foreign, not Lean"
   else if (getInitFnNameFor? env n).isSome || isIOUnitInitFn env n then some "`initialize` sets it"
   else if (replacement? ci).isSome then some "with `@[csimp]` this equation replaces code"
   else if ci matches .opaqueInfo _ then some "it is `partial` or `opaque`"
-  else if ci.isUnsafe && !isAutoInductCtorIdx env n.getPrefix n then some "it is `unsafe`"
+  else if ci.isUnsafe && !isAutoInductCtorIdx env n.getPrefix n then some "it is not a safe definition"
   else none
 
 /-- The rules for the code of the program `pfx`: its `Impl` modules and its deployed modules (`extraAllowed`).

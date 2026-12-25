@@ -43,9 +43,9 @@ def refuses (pfx entry : Name) (deployed : List Name) (parts : List String) : El
 
 /-- Everything that runs as something else, and why. The entry reaches none of it. -/
 def replaced : List (String × String) :=
-  [("byAttribute", "which has `@[implemented_by]`"), ("byName", "handwritten"), ("byExtern", "`extern`"),
-   ("byEquation", "`@[csimp]`"), ("byUnsafe", "`unsafe`"), ("byPartial", "`partial`"), ("byOpaque", "`opaque`"),
-   ("byInitialize", "`initialize`"), ("byInit", "`initialize`"), ("byStart", "`initialize`")]
+  [("byAttribute", "which has `@[implemented_by]`"), ("byName", "handwritten"), ("byExtern", "its code is foreign"),
+   ("byEquation", "`@[csimp]`"), ("byUnsafe", "not a safe definition"), ("byPartial", "`partial`"),
+   ("byOpaque", "`opaque`"), ("byInitialize", "`initialize`"), ("byInit", "`initialize`"), ("byStart", "`initialize`")]
 
 #eval refuses `LeanSVM.Svm.CheckerReplacedFixtures `LeanSVM.Svm.CheckerReplacedFixtures.Program.entry
   [`LeanSVM.Svm.CheckerReplacedFixtures.Program]
