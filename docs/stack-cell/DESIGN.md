@@ -425,3 +425,8 @@ buffer, each refused.
 * With 3c: `--certify` also runs `checkFrameLayout` (frames at most 4096 bytes). The gate does not run it yet.
 * The loop refusal is one check on the IR, `AllocBound.checkAllocBound`, run by every compile before the trace check.
 * A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.
+
+## What is trusted
+
+`RuntimeInputContract.stackZero`: the eight bytes of the cell are zero when the program starts, because Solana gives
+every invocation a zeroed stack. No certificate can show this.

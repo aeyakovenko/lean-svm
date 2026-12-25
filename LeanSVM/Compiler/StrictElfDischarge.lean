@@ -45,7 +45,7 @@ theorem runtimeInputContract_abiObservation {x : Input} {s : SvmState}
     · have hGap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
       omega
     · exact h.observableAccounts addr hOld,
-    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.callerOrigLensValid⟩
+    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.stackZero, h.callerOrigLensValid⟩
 
 /-- Computable check that a function or program contains no `.syscall` statements. -/
 def noSyscallsFunc (f : Func) : Bool :=

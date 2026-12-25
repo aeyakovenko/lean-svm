@@ -154,14 +154,14 @@ theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr}
       hAcc.readU64 (by omega) (by omega)]
     exact hs
 
-/-- Any serialized transaction from `serializeTxWithRodata` whose `.rodata` span lies strictly
-    below `ACC_MEM_LO` satisfies `RuntimeInputContract` AND `RodataMirror` simultaneously. -/
+/-- Any serialized transaction from `serializeTxWithRodata` whose `.rodata` span lies
+    below the stack satisfies `RuntimeInputContract` AND `RodataMirror` simultaneously. -/
 theorem RuntimeInputContract.of_serializeTxWithRodata
     (rodataBase : UInt64) (rodataBytes : ByteArray)
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (progId : Pubkey) (cpi : VerifyCpiHandler)
     (initSp : UInt64) (privateRegion : UInt64 → Prop)
-    (hRoDisj : rodataBase.toNat + rodataBytes.size ≤ ACC_MEM_LO.toNat)
+    (hRoLow : rodataBase.toNat + rodataBytes.size ≤ STACK_MEM_LO.toNat)
     (hSp : 0 < initSp.toNat ∧ initSp.toNat ≤ STACK_MEM_HI.toNat ∧ initSp.toNat % 8 = 0)
     (hMaxAccs : metas.length ≤ 255)
     (hDataSmall : ∀ m ∈ metas,
@@ -174,6 +174,22 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
     let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase privateRegion
     RuntimeInputContract x s ∧ RodataMirror x.initMem rodataBase rodataBytes := by
   intro s x
+  have hRoDisj : rodataBase.toNat + rodataBytes.size ≤ ACC_MEM_LO.toNat :=
+    Nat.le_trans hRoLow (by decide)
+  have hZero : LeanSVM.Compiler.Proofs.loadBytes s.mem stackCell .b8 = 0 := by
+    refine (LeanSVM.Compiler.ProgramRefinement.loadBytes_eq_of_mem_agree _
+      (serializeMem c metas signers ix progId) _ .b8 fun k hk => ?_).trans
+      (ExecutionContract.loadBytes_serializeMem_stackCell _ _ _ _ _)
+    change k < 8 at hk
+    have hc : stackCell.toNat = 8590196728 := by decide
+    have hlo : STACK_MEM_LO.toNat = 8589934592 := rfl
+    have at_ : (stackCell + UInt64.ofNat k).toNat = 8590196728 + k := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := k) (by omega),
+        Nat.mod_eq_of_lt (by omega), hc]
+    change overlayRodata _ _ _ _ = _
+    unfold overlayRodata
+    rw [ite_eq_right (by omega)]
+    rfl
   have hvBase := ExecutionContract.serializeTxWithCpiSp_valid_input
     c metas signers ix progId cpi initSp hMaxAccs hDataSmall hNoWrap
   have hAccEq : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat →
@@ -189,6 +205,7 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
       cleanReturnData := ⟨rfl, rfl, rfl⟩
       supportedHostOps := ExecutionContract.solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
+      stackZero := hZero
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         fun k hk hNd => by
           have hPtr : x.ptr = ACC_MEM_LO := rfl
@@ -347,7 +364,7 @@ private theorem trivial_chain_witness
     {cpiTcb : VerifyCpiHandler → Prop} (progId : Pubkey)
     (hElf : verifyCertifiedElfBytes elfBytes asm.bytes rodataBytes = .ok ())
     (hAsm : assemble trivialInsns rodataBase rodataBytes.size = .ok asm)
-    (hRoDisj : rodataBase.toNat + rodataBytes.size ≤ ACC_MEM_LO.toNat)
+    (hRoDisj : rodataBase.toNat + rodataBytes.size ≤ STACK_MEM_LO.toNat)
     (hCpi : cpiTcb defaultCpiHandler) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithRodata rodataBase rodataBytes emptyChain [] [] ByteArray.empty progId

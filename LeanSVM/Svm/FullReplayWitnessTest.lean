@@ -107,7 +107,7 @@ private theorem oneAcctTx_setup (progId acctKey : Pubkey) (priv : Ptr → Prop)
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 8 witnessRodata emptyChain [m] []
     ByteArray.empty progId defaultCpiHandler sbpfInitStackSp priv
-    (show (8 : UInt64).toNat + witnessRodata.size ≤ ACC_MEM_LO.toNat from by decide)
+    (show (8 : UInt64).toNat + witnessRodata.size ≤ STACK_MEM_LO.toNat from by decide)
     sbpfInitStackSp_geometry (by simp) hSmall hNW hPrivAcc
   have hBase := serializeTxWithCpiSp_valid_input emptyChain [m] [] ByteArray.empty progId
     defaultCpiHandler sbpfInitStackSp (by simp) hSmall hNW
@@ -316,7 +316,7 @@ def cursorSpillLogCert : FullCursorReplayCertificate :=
    ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
-    [], false⟩,
+    [], false, none⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)⟩
@@ -807,7 +807,7 @@ def directSpillLogCert : FullReplayCertificate :=
     spillCert := ⟨0x200000000,
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
         summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
-      [], false⟩,
+      [], false, none⟩,
     hSpillProgFrame := by decide, entryParam := 0, hSpillEntryParams := rfl,
     hSpillEntryEnv := rfl,
     syscallPreservesRodata := fun _ _ _ _ _ => syscallPreservesRodata_of_pureSyscalls (by decide),
