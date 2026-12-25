@@ -5,6 +5,7 @@
   per block. Here the blocks are walked in order, each emitted once, and the terminator position
   is where the walk stands. `checkFunctionReplayFast_of_walk` shows that this is enough.
 -/
+import LeanSVM.Compiler.CodeTree
 import LeanSVM.Compiler.MachineReplayFast
 
 set_option autoImplicit false
@@ -433,37 +434,62 @@ theorem termPc_at (f : Func) (ob : Array Block) (ls : List (VReg × Loc)) (pre p
 
 /-! ### The walk -/
 
+/-- What the walk reads from an array of instructions. -/
+structure View where
+  get : Nat → Option Insn
+  find : String → Option Nat
+  size : Nat
+
+/-- The array read as the checks define it. -/
+def View.ofArray (code : Array Insn) : View :=
+  ⟨fun i => code[i]?, findLabelIdx code, code.size⟩
+
+/-- The same through a tree and a label table, which the kernel reads in less than linear time. -/
+def View.fast (code : Array Insn) : View :=
+  let tree := CodeTree.build 10 code.toList
+  let table := CodeTree.labelsFrom 0 code.toList
+  ⟨fun i => tree.get i, CodeTree.findIn table, code.size⟩
+
+theorem View.fast_eq (code : Array Insn) : View.fast code = View.ofArray code := by
+  have hget : (fun i => (CodeTree.build 10 code.toList).get i) = fun i => code[i]? := by
+    funext i
+    rw [CodeTree.get_build, Array.getElem?_toList]
+  have hfind : CodeTree.findIn (CodeTree.labelsFrom 0 code.toList) = findLabelIdx code := by
+    funext name
+    exact CodeTree.findIn_labelsOf code name
+  simp only [View.fast, View.ofArray, hget, hfind]
+
 /-- The checks of one block, given its compare counter and terminator position. -/
-def blockOk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (code : Array Insn)
+def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
     (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
   let L := blockCodeL f ls b c
-  let a := bodyPcL whole f ls offset b
+  let a := bodyPcLWith whole.find whole.size f ls offset b
   let opCode := operandCodeL ls b.term
   let dpc := tpc + opCode.length
   decide (c ≤ code.size) &&
   decide (a + L.length = offset + tpc) &&
-  checkPlaced whole L.toArray a &&
-  checkLabels whole L.toArray a &&
+  checkPlacedWith whole.get (fun i => L.toArray[i]?) L.toArray.size a &&
+  checkLabelsWith whole.find (fun i => L.toArray[i]?) L.toArray.size a &&
   checkBlockWithCallsL prog f ob total outCert ls b &&
-  checkDataRefinementL f code total inCert outCert ls b &&
+  checkDataRefinementLWith f code.find total inCert outCert ls b &&
   bEquiv && noDup &&
   (findBlock? f.blocks.toList b.id == some b) &&
-  checkPath code (code.size + 1) tpc opCode dpc &&
-  (termArms b.term).all (checkArmAtL f ls code b dpc) &&
+  checkPathWith code.get code.find (code.size + 1) tpc opCode dpc &&
+  (termArms b.term).all (checkArmAtLWith code.get code.find code.size f ls b dpc) &&
   (match b.term with
-   | .ret _ => decide (code[dpc]? = some .exit)
+   | .ret _ => decide (code.get dpc = some .exit)
    | .unreach => false
    | _ => true)
 
-def walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block) (total : Nat)
-    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (code : Array Insn)
+def walk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
     (bEquiv noDup : Bool) (offset : Nat) : List Block → St → Bool
   | [], _ => true
   | b :: rest, st =>
     let h := headL f ls b st
-    blockOk prog whole f ob total inCert outCert ls code bEquiv noDup offset b st.2 h.1.size &&
-    walk prog whole f ob total inCert outCert ls code bEquiv noDup offset rest
+    blockOk prog whole code f ob total inCert outCert ls bEquiv noDup offset b st.2 h.1.size &&
+    walk prog whole code f ob total inCert outCert ls bEquiv noDup offset rest
       (termL f ls (findIn ob.toList) b.term (rest.head?.map (·.id)) h)
 
 theorem ids_apart (ob pre post : List Block) (b : Block) (h : ob = pre ++ b :: post)
@@ -520,8 +546,8 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
     (hu : Unique (generateFuncCodeL f ob ls)) (rest pre : List Block)
     (hsplit : ob.toList = pre ++ rest) (st : St)
     (hst : st = walkTo f ls (findIn ob.toList) (rest.head?.map (·.id)) pre (#[], 0))
-    (hw : walk prog whole f ob total inCert outCert ls (generateFuncCodeL f ob ls) bEquiv
-      (listNoDup (ob.toList.map (·.id))) offset rest st = true) :
+    (hw : walk prog (.ofArray whole) (.ofArray (generateFuncCodeL f ob ls)) f ob total inCert outCert
+      ls bEquiv (listNoDup (ob.toList.map (·.id))) offset rest st = true) :
     ∀ b ∈ rest, checkBlockReplayFast prog whole f ob total inCert outCert ls
       (generateFuncCodeL f ob ls) bEquiv (listNoDup (ob.toList.map (·.id))) offset b = true := by
   induction rest generalizing pre st with
@@ -536,7 +562,7 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
       rw [← hst'] at hpc
       obtain ⟨htpc, htake⟩ := hpc
       have hb := hw'.1
-      unfold blockOk at hb
+      unfold blockOk View.ofArray at hb
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩ := hb
       unfold checkBlockReplayFast
@@ -577,11 +603,12 @@ def checkFunctionWalk (prog : Program) (whole : Array Insn)
   (if func.isEntry then checkEntryPrologueL fcFunc code ls
    else checkHelperPrologueL fcFunc total code ls) &&
   checkParametersL fcFunc total ls &&
-  checkPlaced whole code offset &&
-  checkLabels whole code offset &&
+  checkPlacedWith (View.fast whole).get (View.fast code).get (View.fast code).size offset &&
+  checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset &&
   fcFunc.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
   noDup &&
-  walk prog whole fcFunc ob total inCert outCert ls code bEquiv noDup offset ob.toList (#[], 0)
+  walk prog (.fast whole) (.fast code) fcFunc ob total inCert outCert ls bEquiv noDup offset
+    ob.toList (#[], 0)
 
 theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
     (func fcFunc : Func) (ob : Array Block) (total : Nat)
@@ -590,6 +617,7 @@ theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
     checkFunctionReplayFast prog whole func fcFunc ob total inCert outCert ls offset = true := by
   unfold checkFunctionWalk at h
   unfold checkFunctionReplayFast
+  simp only [View.fast_eq] at h
   simp only [Bool.and_eq_true] at h ⊢
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, hn⟩, hw⟩ := h
   refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, ?_⟩

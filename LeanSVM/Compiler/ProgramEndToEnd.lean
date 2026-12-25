@@ -214,17 +214,25 @@ theorem helperPrologue_refines (fc : FuncCert) (h : checkHelperPrologue fc = tru
   exact emitParallelLocMoves_refines_entryPrologue fc.alloc (fcBase fc) (fcTotal fc)
     outer fc.func.params.toList live irst (dataState s) hLen hND hValid hDisj hSub hMem hSp hRo hArgs
 
-/-- All instructions of a local function are present at an explicit whole-program offset. -/
+/-- All instructions of a local function are present at an explicit whole-program offset.
+    `checkPlacedWith` reads both arrays through `get`: see `LeanSVM.Compiler.CodeTree`. -/
+def checkPlacedWith (getW getL : Nat → Option Insn) (size offset : Nat) : Bool :=
+  (List.range size).all fun i => decide (getW (offset + i) = getL i)
+
 def checkPlaced (whole localCode : Array Insn) (offset : Nat) : Bool :=
-  (List.range localCode.size).all fun i => decide (whole[offset + i]? = localCode[i]?)
+  checkPlacedWith (fun i => whole[i]?) (fun i => localCode[i]?) localCode.size offset
 
 /-- First label resolution must agree with the local function after relocation.
     This rejects collisions between helper names, block labels and comparison labels. -/
-def checkLabels (whole localCode : Array Insn) (offset : Nat) : Bool :=
-  (List.range localCode.size).all fun i =>
-    match localCode[i]? with
-    | some (.label name) => decide (findLabelIdx whole name = some (offset + i))
+def checkLabelsWith (findW : String → Option Nat) (getL : Nat → Option Insn)
+    (size offset : Nat) : Bool :=
+  (List.range size).all fun i =>
+    match getL i with
+    | some (.label name) => decide (findW name = some (offset + i))
     | _ => true
+
+def checkLabels (whole localCode : Array Insn) (offset : Nat) : Bool :=
+  checkLabelsWith (findLabelIdx whole) (fun i => localCode[i]?) localCode.size offset
 
 /-- Every local label resolves to its actual globally placed PC. -/
 theorem checkLabels_sound (whole localCode : Array Insn) (offset : Nat)
@@ -279,9 +287,9 @@ theorem checkPath_relocate (localCode whole : Array Insn) (offset : Nat)
     (h : checkPath localCode fuel pc moves target = true) :
     checkPath whole fuel (offset + pc) moves (offset + target) = true := by
   induction fuel generalizing pc moves with
-  | zero => simp [checkPath] at h
+  | zero => simp [checkPath, checkPathWith] at h
   | succ fuel ih =>
-    simp only [checkPath] at h ⊢
+    simp only [checkPath, checkPathWith] at h ih ⊢
     have ht : (offset + pc == offset + target) = (pc == target) := by
       apply Bool.eq_iff_iff.mpr
       simp only [beq_iff_eq, Nat.add_left_cancel_iff]
@@ -298,7 +306,7 @@ theorem checkPath_relocate (localCode whole : Array Insn) (offset : Nat)
         cases i with
         | label name =>
           simp only [hi] at h
-          change checkPath whole fuel (offset + pc + 1) moves (offset + target) = true
+          change checkPathWith _ _ fuel (offset + pc + 1) moves (offset + target) = true
           simpa only [Nat.add_assoc] using ih (pc + 1) moves h
         | ja name =>
           simp only [hi] at h
@@ -307,7 +315,8 @@ theorem checkPath_relocate (localCode whole : Array Insn) (offset : Nat)
           | some dst =>
             rw [hj] at h
             change (match findLabelIdx whole name with
-              | some dst => checkPath whole fuel dst moves (offset + target)
+              | some dst => checkPathWith (fun pc => whole[pc]?) (findLabelIdx whole) fuel dst moves
+                  (offset + target)
               | none => false) = true
             rw [hl name dst hj]
             exact ih dst moves h
@@ -330,7 +339,7 @@ theorem choiceDest_relocate (localCode whole : Array Insn) (offset : Nat)
     choiceDest whole (offset + pc) name choice = some (offset + dst) := by
   cases choice with
   | false =>
-    simp only [choiceDest, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h ⊢
+    simp only [choiceDest, choiceDestWith, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h ⊢
     omega
   | true => exact hl name dst h
 
@@ -342,7 +351,10 @@ theorem checkChoice_relocate (localCode whole : Array Insn) (offset : Nat)
     (fuel pc : Nat) (test : EdgeTest) (choice : Bool) (moves : List Insn) (target : Nat)
     (h : checkChoice localCode fuel pc test choice moves target = true) :
     checkChoice whole fuel (offset + pc) test choice moves (offset + target) = true := by
-  unfold checkChoice at h ⊢
+  unfold checkChoice checkChoiceWith at h ⊢
+  simp only [checkPathWith_array] at h ⊢
+  rw [show choiceDestWith (findLabelIdx localCode) = choiceDest localCode from rfl] at h
+  rw [show choiceDestWith (findLabelIdx whole) = choiceDest whole from rfl]
   cases hi : localCode[pc]? with
   | none => simp [hi] at h
   | some i =>
@@ -724,7 +736,7 @@ def checkLabelsWithMap (lmap : Std.HashMap String Nat) (localCode : Array Insn) 
 theorem checkLabelsWithMap_eq_checkLabels (whole localCode : Array Insn) (offset : Nat) :
     checkLabelsWithMap (buildLabelMap whole) localCode offset =
       checkLabels whole localCode offset := by
-  simp only [checkLabelsWithMap, checkLabels, buildLabelMap_get?_eq_findLabelIdx]
+  simp only [checkLabelsWithMap, checkLabels, checkLabelsWith, buildLabelMap_get?_eq_findLabelIdx]
 
 /-- HashMap-backed first statement PC, agreeing with `bodyPc` when given `buildLabelMap W`. -/
 def bodyPcWithMap (W : Array Insn) (lmap : Std.HashMap String Nat) (fc : FuncCert) (o : Nat)
