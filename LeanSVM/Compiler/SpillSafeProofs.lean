@@ -241,7 +241,24 @@ theorem spillInput_disjoint_stack (l h : Int) (w : UInt64)
 /-- A checked writable region cannot overlap any caller spill slot. -/
 theorem spillWritable_disjoint_spills (sp frameLo : Int) (p : SpillVal) (w : UInt64) (n : Nat)
     (frame : frameLo ≤ 0x300000000) (model : p.Models sp frameLo w)
-    (safe : spillWritable p n = true) : spillRegionDisjointFromSpills sp frameLo w n := by sorry
+    (safe : spillWritable p n = true) : spillRegionDisjointFromSpills sp frameLo w n := by
+  unfold SpillVal.Models at model
+  unfold spillWritable at safe
+  cases hv : spillAddr p
+  all_goals rw [hv] at model safe
+  case noFrame f r =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq, inputFloor] at safe
+    obtain ⟨hf', hr⟩ := safe
+    have hf : (8589930496 : Int) ≤ f := of_decide_eq_true hf'
+    intro i hi
+    have h := model i (Nat.lt_of_lt_of_le hi hr)
+    have := w.toNat_lt
+    by_cases hw : w.toNat + i < 2 ^ 64
+    · rw [Nat.mod_eq_of_lt hw] at h
+      omega
+    · omega
+  all_goals simp_all [spillRegionDisjointFromSpills, spillInput]
+  all_goals omega
 
 /-- Bounded addition is ordinary integer addition whenever its upper endpoint cannot wrap. -/
 theorem spillBin_bounded_sound (sp frameLo l h : Int) (c w : UInt64)
@@ -689,7 +706,48 @@ theorem accWalk_accRead_of_kind {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int
 
 theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
     (v : SpillVal) (w : UInt64) (model : v.ModelsWalk ws k sp frameLo w) :
-    (spillRange v).1 ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ (spillRange v).2 := by sorry
+    (spillRange v).1 ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ (spillRange v).2 := by
+  have size := w.toNat_lt
+  have hByte : ∀ b : UInt8, (UInt64.ofNat b.toNat).toNat < 256 := fun b => by
+    have h8 := UInt8.toNat_lt b
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans h8 (by decide))]
+    exact h8
+  cases v
+  case accDupByte =>
+    rcases model with ⟨_, rfl⟩
+    have _ := hByte (ws.initMem (accPtr ACC_MEM_LO ws.accs k))
+    simp only [spillRange]
+    omega
+  case acc0 v0 =>
+    cases v0 with
+    | dupByte =>
+      rcases model with ⟨_, rfl⟩
+      have _ := hByte (ws.initMem (accPtr ACC_MEM_LO ws.accs 0))
+      simp only [spillRange]
+      omega
+    | fixedDup idx =>
+      rcases model with ⟨_, rfl⟩
+      have _ := hByte (ws.initMem (accPtr ACC_MEM_LO ws.accs idx))
+      simp only [spillRange]
+      omega
+    | fixedDataLen idx m =>
+      rcases model with ⟨_, _, hm, rfl⟩
+      simp only [spillRange]
+      omega
+    | state _ | dataLen | stride _ =>
+      simp only [spillRange]
+      omega
+    | fixedDataBound idx slack below =>
+      rcases model with ⟨_, _, _, hb⟩
+      simp only [spillRange]
+      omega
+  case ixBound base step lo hi =>
+    simp only [spillRange]
+    exact ⟨model.2.2.1, model.2.2.2.1⟩
+  all_goals try (simp only [SpillVal.ModelsWalk] at model
+                 exact spillRange_models sp frameLo _ w model)
+  all_goals simp only [spillRange]
+  all_goals omega
 
 private theorem accOffsetNat_lt_step {accs : List SerializedAccSpec} {i j : Nat}
     (hij : i < j) (hj : j ≤ accs.length) :
