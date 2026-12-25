@@ -74,4 +74,14 @@ holds. Where a host call writes is not checked here; that is the `host` field of
 /-- info: false -/
 #guard_msgs in #eval accepted (program #[.alloc 5 16, .binImm .add64 6 5 8, .load .b8 7 6 8])
 
+-- One caller passes an unknown value: the join is unknown and the load is refused.
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .unknown)] } [] (.load .b8 1 0 0) = false := by decide
+
+-- A value outside every frame: a load passes, a store does not.
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.load .b8 1 0 0) = true := by decide
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.store .b8 0 0 1) = false := by decide
+
 end LeanSVM.Compiler.SpillAllocTest
