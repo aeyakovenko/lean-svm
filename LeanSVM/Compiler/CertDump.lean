@@ -454,7 +454,9 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     let prev := (List.range i).map fun k =>
       s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from (by kernel_rfl),\n" ++
       s!"         helperCertSpec_{k}.code_eq_codeL"
+    let replays := ", ".intercalate ("machEntry" :: (List.range (i + 1)).map (s!"machHelper_{·}"))
     let base :=
+      replays ++ ",\n         " ++
       "_root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
       "         _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
       "         show optProg.entry = entryCertSpec.toFuncCert.func from (by kernel_rfl),\n" ++
