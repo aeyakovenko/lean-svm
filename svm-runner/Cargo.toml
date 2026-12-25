@@ -17,3 +17,7 @@ solana-signer = "3"
 solana-transaction = "4"
 solana-transaction-error = "3"
 solana-rent = "4.4"
+
+[dev-dependencies]
+# The VM inside `litesvm`; keep it the version that Cargo.lock has for it.
+solana-sbpf = "=0.23.0"

@@ -3600,6 +3600,7 @@ dependencies = [
  "solana-keypair",
  "solana-message",
  "solana-rent",
+ "solana-sbpf",
  "solana-signer",
  "solana-transaction",
  "solana-transaction-error",
