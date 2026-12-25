@@ -391,9 +391,28 @@ multiple of 8.
   only outside the live spills.
 * The trace check has one rule: `top := top - size`, the frames are not reached, no allocation on a loop, `dst` points
   into `[top, old top)`. Any other store to the cell's address is refused like a store to any constant address.
-* The kernel-path spill analysis refuses `alloc` (3b), and so does the address audit of `ReplaySpills`.
-* The lowering's escape gate (`stackEscapeAnalysis`) follows `stackAddr` only, so it no longer sees any `stackAlloc`
-  buffer. A plain build now refuses no out-of-range access to one; the trace check does.
+* The kernel-path spill analysis refuses `alloc`, and its checker refuses a whole program that has one.
 * Every program that allocates is refused by `--certify` until the replay rule (3c).
 * Still open: the loop refusal is in the lowering and twice in the trace check, not one check on the IR.
-* A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.
+
+### The access check (lowering)
+
+`stackEscapeAnalysis` sees each `alloc` buffer as one more slot below the frame, so offsets, syscall ranges and CPI and
+slice descriptors are checked against the buffer's size in a plain build too. A buffer may leave its helper only as the
+direct result, which carries its size to the caller (`EscSummary.retAlloc`). Still refused, because the caller could not
+know the size: a pointer stored outside the frame, held in a returned buffer, returned in the error slot or inside a
+larger value, or joined with a pointer that is no buffer.
+
+## Step 3b: the model's stack and the cell
+
+`STACK_MEM_HI = 0x20003FFF8`: the model's buffers are at the program's addresses, and the cell is outside the
+backend-private region, so it is never dirty. `checkFrameLayout` allows one frame fewer, since the VM's last frame
+ends on the cell.
+
+`cellOf p` is the cell's eight bytes in a program that has an `alloc`, and nothing in one that has none.
+It is asked for in two places: `stmtAccessSafe` (loads and stores), and `SyscallAdmissible` (writes of a host call).
+`stmtAccessSafe.cell_kept` and `SyscallAdmissible.cell_kept` are what the relation to the source will use. Calls need
+no clause: their statements are asked one by one. `ReplaySpills` discharges both for programs with `alloc`; the kernel
+path only for programs without.
+
+Left for the relation proof: a host call that READS the cell. The source reads 0 there and the program the count.

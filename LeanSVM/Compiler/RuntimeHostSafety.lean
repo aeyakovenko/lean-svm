@@ -57,6 +57,29 @@ abbrev HostSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) :
     (∀ mem, MemAgreeOutside D ir.mem mem →
       solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
       solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none)
+/-- A program without `alloc` has no stack cell, so the host field asks no more of it. -/
+theorem HostSafe.withCell {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} (h : HostSafe p ec hs x)
+    (hc : ∀ a, ¬ ProgramEndToEnd.cellOf p a) : ∀ f fc d saved dst sym args ss D ir env,
+    ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
+    (∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a) →
+    (∀ a, D a → x.privateRegion a) →
+    (∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a →
+      stmtNextDirty D ir (.syscall dst sym args) a) ∧
+    (∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
+      SpillFrame (stmtNextDirty D ir (.syscall dst sym args))
+        (fun a => ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a ∨ ProgramEndToEnd.cellOf p a)
+        (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env') ∧
+    (∀ mem, MemAgreeOutside D ir.mem mem →
+      solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
+      solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none) := by
+  intro f fc d saved dst sym args ss D ir env hr hAct hPriv
+  obtain ⟨keep, frame, refused⟩ := h f fc d saved dst sym args ss D ir env hr hAct hPriv
+  refine ⟨keep, fun mem rv mem' env' hm => ?_, refused⟩
+  have base := frame mem rv mem' env' hm
+  refine ⟨base.1, fun run mem2 run2 => ?_⟩
+  have out := base.2 run mem2 run2
+  exact ⟨out.1, fun a ha => out.2 a (ha.resolve_right (hc a))⟩
+
 /-! ### 2. Syscall `SpillFrame` Theorems -/
 theorem clock_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irMem machMem : Memory)
     (rv : UInt64) (mem' : Memory) (env' : Host) (hAgree : MemAgreeOutside S irMem machMem)

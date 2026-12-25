@@ -2163,6 +2163,32 @@ def stmtIsStore : Stmt → Bool
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => true
   | _ => false
 
+theorem storeBytes_outside (mem : UInt64 → UInt8) (addr : UInt64) (sz : MemSize)
+    (val a : UInt64) (hNe : ∀ j < memSizeNat sz, addr + UInt64.ofNat j ≠ a) :
+    storeBytes mem addr sz val a = mem a := by
+  have h0 : addr ≠ a := by simpa using hNe 0 (by cases sz
+                                                 all_goals decide)
+  cases sz with
+  | b1 => simp [storeBytes, writeByte, Ne.symm h0]
+  | b2 =>
+    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
+    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1]
+  | b4 =>
+    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
+    have h2 : addr + 2 ≠ a := hNe 2 (by decide)
+    have h3 : addr + 3 ≠ a := hNe 3 (by decide)
+    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1, Ne.symm h2, Ne.symm h3]
+  | b8 =>
+    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
+    have h2 : addr + 2 ≠ a := hNe 2 (by decide)
+    have h3 : addr + 3 ≠ a := hNe 3 (by decide)
+    have h4 : addr + 4 ≠ a := hNe 4 (by decide)
+    have h5 : addr + 5 ≠ a := hNe 5 (by decide)
+    have h6 : addr + 6 ≠ a := hNe 6 (by decide)
+    have h7 : addr + 7 ≠ a := hNe 7 (by decide)
+    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1, Ne.symm h2, Ne.symm h3,
+      Ne.symm h4, Ne.symm h5, Ne.symm h6, Ne.symm h7]
+
 /-- Byte addresses written identically by IR and machine on an ordinary store `s`. -/
 def stmtCleared (ir : IRState) : Stmt → UInt64 → Prop
   | .store sz b off _ | .storeImm sz b off _ =>

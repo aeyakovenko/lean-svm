@@ -376,14 +376,15 @@ structure RuntimeAdmissibility (p : Program) (ec : FuncCert) (hs : List FuncCert
       ¬ inFrameSpill fr.1 fr.2.1 fr.2.2 a)
   access : ∀ f fc d saved D s ss ir env,
     ReachD p ec hs x f fc d saved D (.stmts (s :: ss)) ir env →
-    stmtAccessSafe (ActiveAndSaved fc ir.stackPtr saved) D ir s
+    stmtAccessSafe (cellOf p) (ActiveAndSaved fc ir.stackPtr saved) D ir s
   host : ∀ f fc d saved dst sym args ss D ir env,
     ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
     (∀ a, ActiveAndSaved fc ir.stackPtr saved a → D a) →
     (∀ a, D a → x.privateRegion a) →
     (∀ a, ActiveAndSaved fc ir.stackPtr saved a → stmtNextDirty D ir (.syscall dst sym args) a) ∧
     (∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
-      SpillFrame (stmtNextDirty D ir (.syscall dst sym args)) (ActiveAndSaved fc ir.stackPtr saved)
+      SpillFrame (stmtNextDirty D ir (.syscall dst sym args))
+        (fun a => ActiveAndSaved fc ir.stackPtr saved a ∨ cellOf p a)
         (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env') ∧
     (∀ mem, MemAgreeOutside D ir.mem mem →
       solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
@@ -426,7 +427,8 @@ theorem RuntimeAdmissibility.ofGlobal {p : Program} {ec : FuncCert} {hs : List F
       Reach p ec hs x f fc d saved (.stmts (s :: ss)) ir env →
       stmtMemDisjointFromSpills x.privateRegion ir s)
     (hNoSys : ∀ f fc d saved dst sym args ss ir env,
-      Reach p ec hs x f fc d saved (.stmts (.syscall dst sym args :: ss)) ir env → False) :
+      Reach p ec hs x f fc d saved (.stmts (.syscall dst sym args :: ss)) ir env → False)
+    (hNoAlloc : p.allocates = false := by decide) :
     RuntimeAdmissibility p ec hs x :=
   have hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
       ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a :=
@@ -436,13 +438,12 @@ theorem RuntimeAdmissibility.ofGlobal {p : Program} {ec : FuncCert} {hs : List F
     access := fun f fc d saved D s ss ir env hrD => by
       have hr := hrD.toReach
       have hAcc := hAccess f fc d saved s ss ir env hr
-      by_cases hSt : stmtIsStore s = true
-      · simp only [stmtAccessSafe, hSt, ↓reduceIte]
-        exact stmt_disjoint_mono _ _ ir s
+      refine stmtAccessSafe.of_noCell (fun a h => absurd (hNoAlloc.symm.trans h.1) (by decide)) ?_
+      split
+      · exact stmt_disjoint_mono _ _ ir s
           (fun a ha => ha.elim (hFSub _ _ _ _ _ _ _ hr a)
             (fun ⟨fr, hm, hs⟩ => reach_saved_subset_private hFSub hr fr hm a hs)) hAcc
-      · simp only [stmtAccessSafe, Bool.eq_false_iff.mpr hSt, Bool.false_eq_true, ↓reduceIte]
-        exact stmt_disjoint_mono _ _ ir s (ReachD.dirty_subset_private hFSub hrD) hAcc,
+      · exact stmt_disjoint_mono _ _ ir s (ReachD.dirty_subset_private hFSub hrD) hAcc,
     host := fun f fc d saved dst sym args ss D ir env hrD _ _ =>
       ⟨fun _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach),
        fun _ _ _ _ _ => False.elim (hNoSys f fc d saved dst sym args ss ir env hrD.toReach),

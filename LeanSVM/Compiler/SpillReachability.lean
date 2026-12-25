@@ -416,6 +416,8 @@ private def checkSpillFuncWith (acc : SpillCheckOps) (cert : SpillProgCert) (u :
 private def checkSpillProgWith (acc : SpillCheckOps) (maxDepth : Nat) (initStackSp : Int)
     (cert : SpillProgCert) (p : Program) : Bool :=
   let (eLo, eHi) := nodeSpBounds initStackSp (depthsOfNode p maxDepth 0)
+  -- `alloc` is not followed, and a program without it has no stack cell to keep away from (`cellOf`).
+  !p.allocates &&
   decide (cert.frameLo ≤ 0x300000000) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
@@ -695,6 +697,14 @@ private theorem ancestorsAtDist_succ_left {p : Program} {u v anc : Nat}
     obtain ⟨w, hw, hwA⟩ := ha
     rw [ancestorsAtDist, mem_dedupNat, List.mem_flatMap]
     exact ⟨w, ancestorsAtDist_succ_left hCaller m hw, hwA⟩
+private theorem checkSpillProgWith_noCell {acc maxDepth initStackSp cert p}
+    (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) : ∀ a, ¬ cellOf p a := by
+  intro a c
+  simp only [checkSpillProgWith, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact absurd (h.1.1.1.1.1.1.1.symm.trans c.1) (by decide)
+theorem checkSpillProgFrame_noCell {fcert ec hs initStackSp cert p}
+    (h : checkSpillProgFrame fcert ec hs initStackSp cert p = true) : ∀ a, ¬ cellOf p a :=
+  checkSpillProgWith_noCell h
 private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) :
     cert.frameLo ≤ 0x300000000 ∧ cert.entry.summary.calleeInit = [] ∧
@@ -711,7 +721,7 @@ private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
           (nodeSpBounds initStackSp (depthsOfNode p maxDepth (i + 1))).2 hfc hf = true := by
   simp only [checkSpillProgWith, Bool.and_eq_true, decide_eq_true_eq,
     List.all_eq_true, List.mem_range, Bool.not_eq_true'] at h
-  refine ⟨h.1.1.1.1.1.1, List.isEmpty_iff.mp h.1.1.1.1.1.2, h.1.1.1.1.2, ⟨h.1.1.1.2, h.1.1.2⟩, h.1.2,
+  refine ⟨h.1.1.1.1.1.1.2, List.isEmpty_iff.mp h.1.1.1.1.1.2, h.1.1.1.1.2, ⟨h.1.1.1.2, h.1.1.2⟩, h.1.2,
     fun i hf hGet hNe => ?_⟩
   have hLt := array_lt_of_getElem? hGet
   have hI := h.2 i hLt
@@ -4927,7 +4937,7 @@ private theorem spillAccessOk_disjoint {sp spHi frameLo : Int} {p : SpillVal} {w
 /-- The `RuntimeAdmissibility.access` obligation over `ReachD`. -/
 abbrev AccessSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Prop :=
   ∀ f fc d saved D s ss ir env, ReachD p ec hs x f fc d saved D (.stmts (s :: ss)) ir env →
-    stmtAccessSafe (ActiveAndSaved fc ir.stackPtr saved) D ir s
+    stmtAccessSafe (cellOf p) (ActiveAndSaved fc ir.stackPtr saved) D ir s
 /-- Universal static discharge of `RuntimeAdmissibility.access` from `checkSpillProg`. -/
 theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -4941,6 +4951,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata))
     (hNoWalk : scert.useAccWalk = false := by decide) : AccessSafe p ec hs x := by
   intro f fc d saved D s ss ir env hr
+  refine stmtAccessSafe.of_noCell (checkSpillProgWith_noCell hProg) ?_
   have hFrame : scert.frameLo ≤ 0x300000000 := (checkSpillProgWith_parts hProg).1
   have hBoxV : BoxOpsValid { acc := fun _ lo hi sa e w s =>
       match s with | .call _ _ _ => w.isEmpty | _ => checkSpillAccess lo hi scert.frameLo sa e s 0 }
@@ -5389,31 +5400,6 @@ private theorem spillAccessOkFrameRel_disjoint_dirty {fcert ec hs p} {x : Input}
         frameSpillPrivate_mem_allReachSpills hMaxF hCert hSpLo hSpHi hd hu hPriv
       have hDisj := hAll iv hIvMem
       omega
-private theorem storeBytes_outside (mem : UInt64 → UInt8) (addr : UInt64) (sz : MemSize)
-    (val a : UInt64) (hNe : ∀ j < memSizeNat sz, addr + UInt64.ofNat j ≠ a) :
-    storeBytes mem addr sz val a = mem a := by
-  have h0 : addr ≠ a := by simpa using hNe 0 (by cases sz
-                                                 all_goals decide)
-  cases sz with
-  | b1 => simp [storeBytes, writeByte, Ne.symm h0]
-  | b2 =>
-    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
-    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1]
-  | b4 =>
-    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
-    have h2 : addr + 2 ≠ a := hNe 2 (by decide)
-    have h3 : addr + 3 ≠ a := hNe 3 (by decide)
-    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1, Ne.symm h2, Ne.symm h3]
-  | b8 =>
-    have h1 : addr + 1 ≠ a := hNe 1 (by decide)
-    have h2 : addr + 2 ≠ a := hNe 2 (by decide)
-    have h3 : addr + 3 ≠ a := hNe 3 (by decide)
-    have h4 : addr + 4 ≠ a := hNe 4 (by decide)
-    have h5 : addr + 5 ≠ a := hNe 5 (by decide)
-    have h6 : addr + 6 ≠ a := hNe 6 (by decide)
-    have h7 : addr + 7 ≠ a := hNe 7 (by decide)
-    simp [storeBytes, writeByte, Ne.symm h0, Ne.symm h1, Ne.symm h2, Ne.symm h3,
-      Ne.symm h4, Ne.symm h5, Ne.symm h6, Ne.symm h7]
 private theorem rodataMirror_storeBytes {mem : UInt64 → UInt8} {base addr val : UInt64} {ro : ByteArray}
     {sz : MemSize} (hMir : RodataMirror mem base ro)
     (hRoBound : base.toNat + ro.size ≤ STACK_MEM_LO.toNat)
@@ -5819,6 +5805,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
   have hBoxV := boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq
   refine ⟨?_, ?_⟩
   · intro f fc d saved D s ss ir env hr
+    refine stmtAccessSafe.of_noCell (checkSpillProgWith_noCell hProg) ?_
     obtain ⟨u, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, hW, hSafe, hRun⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hr
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
@@ -5873,7 +5860,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
       have hIdxLt : (ir.vregs idx).toNat < n := by omega
       obtain ⟨hBase, hBytes, hMirCur⟩ :=
         reach_rodata_mirror walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hMir hRoBound hSysRo hr
-      simp only [stmtAccessSafe, stmtMemDisjointFromSpills]
+      simp only [stmtMemDisjointFromSpills, stmtIsStore, Bool.false_eq_true, ↓reduceIte]
       rw [hBase, hBytes]
       refine ⟨fun k hk hIn => ?_, rodataLoad_mem_eq_of_mirror ir.mem x.rodataBase p.rodata sz roOff n
         (ir.vregs idx) hMirCur hIdxLt hFit⟩

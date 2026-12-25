@@ -40,7 +40,7 @@ theorem syscall_trap (p : Program) (fc : FuncCert) (S : Saved)
     (hp : Placed W s.pc (stmtCode fc (.syscall d sym args) cnt))
     (hr : BlockStateRel fc (liveBeforeStmt (.syscall d sym args) live) ir.stackPtr D ir s)
     (he : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem s.host = none)
-    (hs : SyscallAdmissible (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args) :
+    {cell : UInt64 → Prop} (hs : SyscallAdmissible cell (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args) :
     Traps W ro s := by
   have hsim : SyscallSim fc live d sym args := (checked_call p fc _ live rfl hcheck).2
   have hat : checkCallRefinementAt p fc live (.syscall d sym args) = true :=
@@ -293,7 +293,7 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
         obtain ⟨D', hSyscAdm, hTail⟩ := had
         cases hcall : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem s.host with
         | none =>
-          exact syscall_trap p fc S D D' d sym args mid cnt _ p.rodata ir s head hp.1
+          exact syscall_trap p fc S D D' d sym args mid cnt _ p.rodata ir s head hp.1 (cell := cellOf p)
             (hr.1.symm ▸ hr) hcall (hr.1.symm ▸ hSyscAdm)
         | some result =>
           obtain ⟨rv, mem, env⟩ := result

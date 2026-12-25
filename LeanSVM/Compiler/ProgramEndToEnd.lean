@@ -1530,26 +1530,114 @@ theorem evalIRBlocksDirty_or {p hs x f fuel depth bid irst env} {D E : UInt64 �
     evalIRBlocksDirty p hs x f fuel depth bid irst env D a ∨ E a :=
   evalIRBlocksDirty_or_gen (fun _ hb => hb) a h
 
-/-- Stores require disjointness only from `Active`, while non-store ops require disjointness from `D`. -/
-def stmtAccessSafe (Active D : UInt64 → Prop) (ir : IRState) (s : Stmt) : Prop :=
-  if stmtIsStore s then stmtMemDisjointFromSpills Active ir s
-  else stmtMemDisjointFromSpills D ir s
+/-- The bytes of `stackCell`, the word after the stack region (lean-svm#173), in a program that uses it. -/
+def cellOf (p : Program) (a : UInt64) : Prop :=
+  p.allocates = true ∧ stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
+
+/-- What a statement must stay away from. Stores: the live spills, `Active`. Other statements: the dirty bytes, `D`.
+Both also the cell, which only `alloc` reads and writes; `alloc` needs the cell clean, and that is all. -/
+def accessAvoid (cell Active D : UInt64 → Prop) (s : Stmt) : UInt64 → Prop :=
+  match s with
+  | .alloc .. => D
+  | _ => fun a => (if stmtIsStore s then Active a else D a) ∨ cell a
+
+def stmtAccessSafe (cell Active D : UInt64 → Prop) (ir : IRState) (s : Stmt) : Prop :=
+  stmtMemDisjointFromSpills (accessAvoid cell Active D s) ir s
+
+private theorem avoid_mono {S T : UInt64 → Prop} (h : ∀ a, S a → T a) {ir : IRState} {s : Stmt}
+    (hs : stmtMemDisjointFromSpills T ir s) : stmtMemDisjointFromSpills S ir s := by
+  cases s
+  all_goals first
+    | trivial
+    | exact fun k hk hS => hs k hk (h _ hS)
+    | exact ⟨fun k hk hS => hs.1 k hk (h _ hS), hs.2⟩
+
+theorem stmtAccessSafe.mono {cell A A' D D' : UInt64 → Prop} (hA : ∀ a, A' a → A a) (hD : ∀ a, D' a → D a)
+    {ir : IRState} {s : Stmt} (hs : stmtAccessSafe cell A D ir s) : stmtAccessSafe cell A' D' ir s := by
+  refine avoid_mono (fun a ha => ?_) hs
+  have key : (if stmtIsStore s then A' a else D' a) → (if stmtIsStore s then A a else D a) := by
+    split
+    · exact hA a
+    · exact hD a
+  cases s
+  all_goals first
+    | exact hD a ha
+    | exact Or.imp key id ha
+
+theorem stmtAccessSafe.store {cell A D : UInt64 → Prop} {ir : IRState} {s : Stmt} (hs : stmtAccessSafe cell A D ir s)
+    (hSt : stmtIsStore s = true) : stmtMemDisjointFromSpills A ir s := by
+  refine avoid_mono (fun a ha => ?_) hs
+  cases s
+  all_goals first
+    | (cases hSt; done)
+    | exact Or.inl (by simpa only [hSt, ↓reduceIte] using ha)
+
+theorem stmtAccessSafe.other {cell A D : UInt64 → Prop} {ir : IRState} {s : Stmt} (hs : stmtAccessSafe cell A D ir s)
+    (hSt : stmtIsStore s = false) : stmtMemDisjointFromSpills D ir s := by
+  refine avoid_mono (fun a ha => ?_) hs
+  unfold accessAvoid
+  split
+  · exact ha
+  · exact Or.inl (by simpa only [hSt, Bool.false_eq_true, ↓reduceIte] using ha)
+
+/-- A program without `alloc` has no cell to keep away from. -/
+theorem stmtAccessSafe.of_noCell {cell A D : UInt64 → Prop} {ir : IRState} {s : Stmt} (h : ∀ a, ¬ cell a)
+    (hs : stmtMemDisjointFromSpills (if stmtIsStore s then A else D) ir s) : stmtAccessSafe cell A D ir s := by
+  refine avoid_mono (fun a ha => ?_) hs
+  cases s
+  all_goals first
+    | exact ha
+    | exact ha.resolve_right (h a)
+
+/-- A statement that is admissible, neither `alloc` nor a call, leaves the cell as it was. -/
+theorem stmtAccessSafe.cell_kept {cell A D : UInt64 → Prop} {ir ir' : IRState} {s : Stmt}
+    (hs : stmtAccessSafe cell A D ir s) (hna : s.isAlloc = false) (hc : callLike s = false)
+    (he : evalIRStmt s ir = some ir') : ∀ a, cell a → ir'.mem a = ir.mem a := by
+  intro a ha
+  have away : ∀ x : UInt64, ¬ accessAvoid cell A D s x → x ≠ a := fun x hx h => by
+    refine hx ?_
+    unfold accessAvoid
+    split
+    · cases hna
+    · exact Or.inr (h ▸ ha)
+  cases s
+  case alloc => cases hna
+  case call => cases hc
+  case syscall => cases hc
+  case store | storeImm | storeStack | storeStackImm =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    rw [← he]
+    exact storeBytes_outside _ _ _ _ _ fun j hj => away _ (hs j hj)
+  all_goals
+    simp only [evalIRStmt] at he
+    repeat' split at he
+    all_goals
+      cases he
+      try rfl
 
 /-- Host calls tolerate differences inside `D`, may clear dirty bytes down to `D'`,
     and must leave `Active` unmodified. -/
-def SyscallAdmissible (Active D D' : UInt64 → Prop) (ir : IRState) (env : Host)
+def SyscallAdmissible (cell Active D D' : UInt64 → Prop) (ir : IRState) (env : Host)
     (sym : String) (args : Array VReg) : Prop :=
   (∀ a, D' a → D a) ∧
   (∀ a, Active a → D' a) ∧
   (∀ (mem : UInt64 → UInt8) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : Host),
     MemAgreeOutside D ir.mem mem →
-    SpillFrame D' Active
+    SpillFrame D' (fun a => Active a ∨ cell a)
       (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env)
       ir.mem mem rv mem' env') ∧
   -- A refused call stays refused on the machine's memory.
   (∀ mem : UInt64 → UInt8, MemAgreeOutside D ir.mem mem →
     solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
     solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none)
+
+/-- So does an admissible host call. -/
+theorem SyscallAdmissible.cell_kept {cell Active D D' : UInt64 → Prop} {ir : IRState} {env env' : Host}
+    {sym : String} {args : Array VReg} {rv : UInt64} {mem' : UInt64 → UInt8}
+    (hs : SyscallAdmissible cell Active D D' ir env sym args)
+    (he : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = some (rv, mem', env')) :
+    ∀ a, cell a → mem' a = ir.mem a :=
+  fun a ha => (((hs.2.2.1 ir.mem rv mem' env' fun _ _ => rfl).2 he) mem' he).2 a (Or.inr ha)
 
 /-- Memory premises along the actual statement evaluator with continuation `cont`. -/
 def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : Nat)
@@ -1562,7 +1650,7 @@ def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
     match s with
     | .syscall d sym args =>
       ∃ D' : UInt64 → Prop,
-        SyscallAdmissible (ActiveAndSaved fc ir.stackPtr S) D D' ir env sym args ∧
+        SyscallAdmissible (cellOf p) (ActiveAndSaved fc ir.stackPtr S) D D' ir env sym args ∧
         ∀ rv mem' env', solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env =
           some (rv, mem', env') →
           StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
@@ -1584,7 +1672,7 @@ def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
             StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
               (retState ir d rv mem') env')
     | _ =>
-      stmtAccessSafe (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
+      stmtAccessSafe (cellOf p) (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
       ∀ ir', evalIRStmt s ir = some ir' →
         StatementsAdmissible p hs x fuel fc depth S calleeSafe cont
           (stmtNextDirty D ir s) rest ir' env
@@ -1832,13 +1920,13 @@ theorem stmt_disjoint_mono (P Q : UInt64 → Prop) (ir : IRState) (s : Stmt)
 /-- Shadow simulation for stores, clearing the stored bytes from `D` while preserving `Active`. -/
 private theorem stmt_shadow_dirty (Active D : UInt64 → Prop) (ir ir' : IRState) (m : Mem) (s : Stmt)
     (hc : callLike s = false) (h : evalIRStmt s ir = some ir') (hm : MemAgreeOutside D ir.mem m)
-    (hs : stmtAccessSafe Active D ir s) (hAct : ∀ a, Active a → D a) :
+    {cell : UInt64 → Prop} (hs : stmtAccessSafe cell Active D ir s) (hAct : ∀ a, Active a → D a) :
     ∃ m', evalIRStmt s (ir.setMem m) = some (ir'.setMem m') ∧
       MemAgreeOutside (stmtNextDirty D ir s) ir'.mem m' ∧ (∀ a, Active a → m' a = m a) ∧
       (∀ a, Active a → stmtNextDirty D ir s a) ∧ stmtMemDisjointFromSpills Active (ir.setMem m) s := by
   by_cases hSt : stmtIsStore s = true
   · have hSafe : stmtMemDisjointFromSpills Active ir s := by
-      simpa only [stmtAccessSafe, hSt, ↓reduceIte] using hs
+      exact hs.store hSt
     have hCleared : ∀ a, Active a → ¬ stmtCleared ir s a := by
       intro a ha hc'
       cases s
@@ -1878,7 +1966,7 @@ private theorem stmt_shadow_dirty (Active D : UInt64 → Prop) (ir ir' : IRState
            cases hSt
   · have hF : stmtIsStore s = false := Bool.eq_false_iff.mpr hSt
     have hSafeD : stmtMemDisjointFromSpills D ir s := by
-      simpa only [stmtAccessSafe, hF, Bool.false_eq_true, ↓reduceIte] using hs
+      exact hs.other hF
     obtain ⟨m', he, hAg, hKeep, hSafeSh⟩ := plain_shadow D ir ir' m s h hm hSafeD
     have hNext : stmtNextDirty D ir s = D := by
       cases s
@@ -1928,7 +2016,7 @@ theorem plain_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (d : Nat) (S :
     (hp : Placed W ms.pc (stmtCode fc s cnt))
     (hr : BlockStateRel fc (liveBeforeStmt s live) ir.stackPtr D ir ms)
     (he : evalIRStmt s ir = some ir')
-    (hs : stmtAccessSafe (ActiveAndSaved fc ir.stackPtr S) D ir s)
+    {cell : UInt64 → Prop} (hs : stmtAccessSafe cell (ActiveAndSaved fc ir.stackPtr S) D ir s)
     (hAct : ∀ a, ActiveAndSaved fc ir.stackPtr S a → D a)
     (ha : FrameAdmissible x fc d S ir.stackPtr) :
     ∃ z, RunsTo W ro ms z ∧ z.pc = ms.pc + (stmtCode fc s cnt).length ∧
@@ -2272,7 +2360,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
     (hp : Placed W s.pc (stmtCode fc (.syscall d sym args) cnt))
     (hr : BlockStateRel fc (liveBeforeStmt (.syscall d sym args) live) ir.stackPtr D ir s)
     (he : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem s.host = some (rv, mem', env'))
-    (hs : SyscallAdmissible (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args)
+    {cell : UInt64 → Prop} (hs : SyscallAdmissible cell (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args)
     (ha : FrameAdmissible x fc depth S ir.stackPtr) :
     ∃ z, RunsTo W ro s z ∧ z.pc = s.pc + (stmtCode fc (.syscall d sym args) cnt).length ∧
       BlockStateRel fc live (retState ir d rv mem').stackPtr D' (retState ir d rv mem') z ∧
@@ -2333,7 +2421,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
         exact hAgree.mono (fun _ hD => Or.inl hD)
       · intro addr hF
         rw [hcallSt]
-        exact hKeepAct addr (Or.inl hF)
+        exact hKeepAct addr (Or.inl (Or.inl hF))
       · rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, show (Reg.r10 == Reg.r0) = false from by decide,
           Bool.false_eq_true, ↓reduceIte]
@@ -2362,7 +2450,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
     rw [hcs] at hmstore
     intro fr hf addr _ hsaved
     have hn := fun hc => ha.2.2.2.2.2 fr hf addr hc hsaved
-    have hhostkeep := hKeepAct addr (Or.inr ⟨fr, hf, hsaved⟩)
+    have hhostkeep := hKeepAct addr (Or.inl (Or.inr ⟨fr, hf, hsaved⟩))
     have hsstore := hmstore addr hn
     have hm2 : (stepAt W a (.callSyscall sym)).mem addr = mem2 addr := by rw [hcallSt]
     exact hsstore.trans (hm2.trans hhostkeep)
@@ -2644,7 +2732,7 @@ theorem statements_plain (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
     (cont : (UInt64 → Prop) → IRState → Host → Prop) (D : UInt64 → Prop)
     (s : Stmt) (rest : List Stmt) (ir : IRState) (env : Host) (hc : callLike s = false) :
     StatementsAdmissible p hs x fuel fc depth S safe cont D (s :: rest) ir env ↔
-      stmtAccessSafe (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
+      stmtAccessSafe (cellOf p) (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
         ∀ ir', evalIRStmt s ir = some ir' →
           StatementsAdmissible p hs x fuel fc depth S safe cont (stmtNextDirty D ir s) rest ir' env := by
   cases s
@@ -2652,11 +2740,11 @@ theorem statements_plain (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
 
 /-- Store disjointness preserves `Active ⊆ stmtNextDirty D ir s` for ordinary statements. -/
 theorem active_stmtNextDirty (Active D : UInt64 → Prop) (ir : IRState) (s : Stmt)
-    (hc : callLike s = false) (hSafe : stmtAccessSafe Active D ir s) (hAct : ∀ a, Active a → D a) :
+    (hc : callLike s = false) {cell : UInt64 → Prop} (hSafe : stmtAccessSafe cell Active D ir s) (hAct : ∀ a, Active a → D a) :
     ∀ a, Active a → stmtNextDirty D ir s a := by
   intro a ha
   by_cases hSt : stmtIsStore s = true
-  · have hDisj : stmtMemDisjointFromSpills Active ir s := by simpa only [stmtAccessSafe, hSt, ↓reduceIte] using hSafe
+  · have hDisj : stmtMemDisjointFromSpills Active ir s := hSafe.store hSt
     simp only [stmtNextDirty, hSt, ↓reduceIte]
     refine And.intro (hAct a ha) ?_
     cases s
@@ -2747,7 +2835,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
         simp only [hstmt] at he
         have hsp := (evalIRStmt_sp stmt ir ir1 hstmt).trans hr.1
         obtain ⟨z, hz, hpc, hrel, hframes, hhost, _, hkeep⟩ :=
-          plain_sim_keeps p fc x depth S D stmt mid cnt _ p.rodata ir ir1 s hc head hp.1
+          plain_sim_keeps p fc x depth S D stmt mid cnt _ p.rodata ir ir1 s hc head hp.1 (cell := cellOf p)
             (hr.1.symm ▸ hr) hstmt (hr.1.symm ▸ hsafe) (hr.1.symm ▸ hAct) (hr.1.symm ▸ ha)
         have hAct1 := active_stmtNextDirty (ActiveAndSaved fc sp S) D ir stmt hc
           (hr.1.symm ▸ hsafe) hAct
@@ -2764,7 +2852,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
           simp only [evalIRProgStmts_cons_eq, hcall] at he
           obtain ⟨D', hSyscAdm, hTail⟩ := had
           obtain ⟨z, hz, hpc, hrel, hframes, hhost, _, hkeep⟩ :=
-            syscall_sim_keeps p fc x depth S D D' d sym args mid cnt _ p.rodata ir s rv mem env
+            syscall_sim_keeps p fc x depth S D D' d sym args mid cnt _ p.rodata ir s rv mem env (cell := cellOf p)
               head hp.1 (hr.1.symm ▸ hr) hcall (hr.1.symm ▸ hSyscAdm) (hr.1.symm ▸ ha)
           have hsp : (retState ir d rv mem).stackPtr = sp := by
             cases d

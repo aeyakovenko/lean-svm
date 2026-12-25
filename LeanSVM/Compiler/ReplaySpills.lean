@@ -42,8 +42,11 @@ private theorem mark_clear {D w} (c : Clear D w) (ir : IRState) (s : Stmt) :
     all_goals exact h.2 ⟨k, hk, he.symm⟩
   · exact c a ha (stmtNextDirty_sub _ _ _ h)
 
+/-- Not a byte of `stackCell`, which only `alloc` may touch. -/
+private def notCell (a : Ptr) : Bool := !decide (stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8)
+
 private def access (allowed : Ptr → Bool) (w : Written) (ir : IRState) (s : Stmt) : Bool :=
-  (touched ir s).all (fun a => if stmtIsStore s then allowed a else
+  (touched ir s).all (fun a => (s.isAlloc || notCell a) && if stmtIsStore s then allowed a else
     decide (a.toNat < STACK_MEM_LO.toNat ∨ STACK_MEM_HI.toNat ≤ a.toNat) || w.contains a) &&
   match s with
   | .rodataLoad sz _ r off n =>
@@ -53,25 +56,39 @@ private def access (allowed : Ptr → Bool) (w : Written) (ir : IRState) (s : St
 
 private abbrev Protects (allowed : Ptr → Bool) (A : Ptr → Prop) := ∀ a, allowed a = true → ¬ A a
 
-private theorem safe {A D allowed w ir s}
+private theorem not_cell {p : Program} {a : Ptr} (h : notCell a = true) : ¬ cellOf p a := by
+  simp only [notCell, Bool.not_eq_true', decide_eq_false_iff_not] at h
+  exact fun c => h c.2
+
+private theorem safe {p : Program} {A D allowed w ir s}
     (live : Protects allowed A) (c : Clear D w) (stack : ∀ a, D a → backendPrivate a)
-    (ok : access allowed w ir s = true) : stmtAccessSafe A D ir s := by
+    (ok : access allowed w ir s = true) : stmtAccessSafe (cellOf p) A D ir s := by
   obtain ⟨bytes, mirror⟩ := Bool.and_eq_true _ _ |>.mp ok
-  have all : ∀ a ∈ touched ir s, ¬ (if stmtIsStore s then A else D) a := by
+  have all : ∀ a ∈ touched ir s, ¬ accessAvoid (cellOf p) A D s a := by
     intro a ha
-    have h := List.all_eq_true.mp bytes a ha
-    by_cases hs : stmtIsStore s = true
-    all_goals simp only [hs, ↓reduceIte, Bool.false_eq_true] at h ⊢
-    · exact live a h
-    · simp only [Bool.or_eq_true, decide_eq_true_eq, Std.HashSet.contains_iff_mem] at h
-      rcases h with outside | hw
-      · intro hd
-        have := stack a hd
-        unfold backendPrivate at this
-        omega
-      · exact c a hw
+    obtain ⟨away, h⟩ := Bool.and_eq_true _ _ |>.mp (List.all_eq_true.mp bytes a ha)
+    have plain : ¬ (if stmtIsStore s then A a else D a) := by
+     by_cases hs : stmtIsStore s = true
+     all_goals simp only [hs, ↓reduceIte, Bool.false_eq_true] at h ⊢
+     · exact live a h
+     · simp only [Bool.or_eq_true, decide_eq_true_eq, Std.HashSet.contains_iff_mem] at h
+       rcases h with outside | hw
+       · intro hd
+         have := stack a hd
+         unfold backendPrivate at this
+         omega
+       · exact c a hw
+    unfold accessAvoid
+    split
+    · exact plain
+    · rename_i na
+      refine not_or.mpr ⟨plain, not_cell ?_⟩
+      have : s.isAlloc = false := by
+        cases s
+        all_goals first | rfl | exact absurd rfl (na _ _)
+      simpa only [this, Bool.false_or] using away
   cases s
-  all_goals simp only [stmtAccessSafe, stmtIsStore, ↓reduceIte, Bool.false_eq_true,
+  all_goals simp only [stmtAccessSafe, accessAvoid, stmtIsStore, ↓reduceIte, Bool.false_eq_true,
     stmtMemDisjointFromSpills, touched, List.mem_map, List.mem_range] at all ⊢
   all_goals try trivial
   all_goals try refine ⟨?_, beq_iff_eq.mp mirror⟩
@@ -132,7 +149,7 @@ private def audit (p : Program) (hs : List FuncCert) :
       | none => match s with
         | .syscall dst sym args =>
           let ca := evalCallArgs ir args
-          if ReplaySyscall.check allowed sym ca.1 then
+          if ReplaySyscall.check (fun a => allowed a && notCell a) sym ca.1 then
             match solanaSyscallSem.call sym ca ir.mem env with
             | none => none
             | some (rv, mem, e) =>
@@ -483,7 +500,7 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     have sub := ReachD.dirty_subset_private
       (fun _ _ _ _ _ _ _ hr' => (frames _ _ _ _ _ _ _ hr').2.2.2.2.2.1) hr
     rw [priv] at sub
-    apply safe live c (fun a ha => (sub a ha).1)
+    apply safe (p := p) live c (fun a ha => (sub a ha).1)
     unfold audit at ok
     split at ok
     · assumption
@@ -495,7 +512,13 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     split at ok
     · rename_i guard
       intro act sub
-      exact RuntimeHostSafety.syscall_spillFrame act sub fun _ _ => ReplaySyscall.argsSafe live guard
+      have base := RuntimeHostSafety.syscall_spillFrame (priv := x.privateRegion) (dst := dst) (env := env) act sub fun _ _ =>
+        ReplaySyscall.argsSafe (fun a h => live a ((Bool.and_eq_true _ _).mp h).1) guard
+      refine ⟨base.1, fun mem rv mem' env' hm => ?_, base.2.2⟩
+      exact RuntimeHostSafety.syscall_spillFrame_at (priv := fun a => x.privateRegion a ∨ cellOf p a)
+        (fun a h => Or.inl (sub a h)) (fun a h => h.imp (fun h => sub a (act a h)) id) mem rv mem' env' hm
+        (ReplaySyscall.argsSafe (fun a h bad => let h' := (Bool.and_eq_true _ _).mp h
+          bad.elim (live a h'.1) (not_cell h'.2)) guard)
     · cases ok
 
 /-- A successful result is a checked run of the extracted source plus a check of every

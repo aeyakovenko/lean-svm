@@ -75,6 +75,7 @@ theorem inputRep_and_runtimeAdmissibility_nonvacuous
   · intro f fc d saved dst sym args ss ir env hr
     rcases (error_reach hr).2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  · decide +kernel
 
 end LeanSVM.Verify.CertifiedProgramAuto
 

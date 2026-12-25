@@ -139,7 +139,8 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
       rodata := hRodata,
       frame := hFrame,
       access := hAccess,
-      host := reach_host_spillFrame_priv hPriv hCpiPriv hHost }
+      host := (reach_host_spillFrame_priv hPriv hCpiPriv hHost).withCell
+        (SpillReachability.checkSpillProgFrame_noCell hProg) }
 
 /-- Shared M10 (`FrameSafe`), M11b (`AccessSafe` via `reach_access_disjoint_frameSpills`),
     and M12 (`HostSafe`) discharge into `RuntimeAdmissibility`. -/

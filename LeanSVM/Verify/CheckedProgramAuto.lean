@@ -177,6 +177,7 @@ theorem constant_checked_refines_nonvacuous
     · intro f fc d saved dst sym args ss ir env hr
       rcases (constant_reach hr).2.2.2.2.2 with hloc | hloc
       all_goals cases hloc
+    · decide +kernel
   have obs : DirectRuntimeObligations constantCheckedArtifact constOkEntry
       LowerScratchObs.EmptyPrivate x s := {
     sourceCorr := CertifiedEndToEnd.constant_correspondence

@@ -278,6 +278,14 @@ structure Program where
 
 /-! ### Statement / Terminator Queries -/
 
+def Stmt.isAlloc : Stmt → Bool
+  | .alloc .. => true
+  | _ => false
+
+def Program.allocates (p : Program) : Bool :=
+  -- Over lists, so that the kernel can run it.
+  (p.entry :: p.helpers.toList).any fun f => f.blocks.toList.any fun b => b.stmts.toList.any Stmt.isAlloc
+
 def Stmt.defReg? : Stmt → Option VReg
   | .constImm d _          => some d
   | .constRodata d _       => some d

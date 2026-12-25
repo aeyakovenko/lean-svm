@@ -281,6 +281,7 @@ theorem error_runtime : RuntimeAdmissibility errorProgram errorCert [] errorInpu
   · intro f fc d saved dst sym args ss ir env hr
     rcases (error_reach hr).2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  · decide +kernel
 
 def errorEntry : Entrypoint := fun _ => SolanaM.fail 7
 
