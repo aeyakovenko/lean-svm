@@ -4,7 +4,8 @@ import LeanSVM.Compiler.StrictElfDischargeCursor
 /-!
 # `ElfMatches` for the bytes of a certified ELF (`lean-svm#173`)
 
-From a compiler certificate and its front-end record, with one more fact about the program (`StartIndependent`).
+From a compiler certificate and its front-end record, with `StartIndependent` (proved for programs without stack
+buffers in `ElfStepNoAlloc`).
 The same proof as `FullCursorReplayCertificate.toChainRefines_of_tcb`, started on the model's own state, for every
 handler of calls that sees only the call, and keeping the calls that the certificate proves.
 -/
@@ -117,62 +118,6 @@ theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr
       rw [rawMachineHalts_deterministic _ _ _ _ _ halts halts', rc]
       exact nonzero
 
-/-! ## `StartIndependent` for programs that do not use the stack cursor, without `.rodata` -/
-
-/-- The result of a run, with the stack cursor set to `sp`. -/
-def moveSp {α : Type} (sp : UInt64) : SvmStep α → SvmStep α
-  | .ok a t => .ok a { t with stackSp := sp }
-  | .err code t => .err code { t with stackSp := sp }
-
-/-- `m` neither reads nor moves the stack cursor. -/
-def StackBlind {α : Type} (m : SolanaM α) : Prop :=
-  ∀ (s : SvmState) (sp : UInt64), m { s with stackSp := sp } = moveSp sp (m s)
-
-namespace StackBlind
-variable {α β : Type}
-
-theorem pure (a : α) : StackBlind (Pure.pure a : SolanaM α) := fun _ _ => rfl
-theorem fail (code : UInt64) : StackBlind (SolanaM.fail code : SolanaM α) := fun _ _ => rfl
-theorem load (p : Ptr) : StackBlind (rawLoadU64 p) := fun _ _ => rfl
-theorem store (p : Ptr) (v : UInt64) : StackBlind (rawStoreU64 p v) := fun s sp => by
-  simp only [rawStoreU64, moveSp, SvmState.writeU64, SvmState.writeU32, SvmState.writeU16, SvmState.writeU8]
-
-theorem bind {m : SolanaM α} {f : α → SolanaM β} (hm : StackBlind m) (hf : ∀ a, StackBlind (f a)) :
-    StackBlind (m >>= f) := by
-  intro s sp
-  change SolanaM.bind m f _ = moveSp sp (SolanaM.bind m f s)
-  unfold SolanaM.bind
-  rw [hm s sp]
-  cases m s with
-  | ok a t => exact hf a t sp
-  | err code t => rfl
-
-theorem ite {c : Prop} [Decidable c] {m n : SolanaM α} (hm : StackBlind m) (hn : StackBlind n) :
-    StackBlind (if c then m else n) := by
-  split
-  · exact hm
-  · exact hn
-
-end StackBlind
-
-theorem startIndependent_of_stackBlind {entry : Ptr → SolanaM Unit} (blind : StackBlind (entry ACC_MEM_LO)) :
-    StartIndependent 0 ByteArray.empty entry := by
-  intro c metas signers data progId cpi linked returns _
-  have nothing : ∀ s : SvmState, elfStart 0 ByteArray.empty s = { s with stackSp := sbpfInitStackSp } := by
-    intro s
-    have mem : overlayRodata 0 ByteArray.empty s.mem = s.mem := by
-      funext a
-      have none : ¬ ((0 : UInt64).toNat ≤ a.toNat ∧ a.toNat < (0 : UInt64).toNat + ByteArray.empty.size) := by
-        simp
-      simp only [overlayRodata, none, ↓reduceIte]
-    simp only [elfStart, mem]
-  rw [nothing, blind (instrStart c metas signers data progId cpi linked returns) sbpfInitStackSp]
-  cases entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns) with
-  | ok u t =>
-    simp only [moveSp, SameResult]
-    exact ⟨fun _ _ => rfl, trivial⟩
-  | err code t => simp only [moveSp, SameResult]
-
 /-- The handler that the model starts with sees only the call. -/
 theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler (fun _ _ => none) :=
   fun priv _ => RuntimeCpiPrivacy.defaultCpiHandler_respects_private priv
@@ -180,5 +125,4 @@ theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler
 end LeanSVM.Svm
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elfMatches_of_certificate"
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.startIndependent_of_stackBlind"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.defaultCpiHandler_sees_only_the_call"

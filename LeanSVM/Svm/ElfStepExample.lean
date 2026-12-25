@@ -1,4 +1,4 @@
-import LeanSVM.Svm.ElfStepBridge
+import LeanSVM.Svm.ElfStepNoAlloc
 import LeanSVM.Svm.FrontendDischargeTest
 import LeanSVM.Verify.ChainLiveness
 
@@ -110,12 +110,6 @@ private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertF
     (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     FrontendDischargeTest.helperFixture_neverErr0
 
-private theorem blind : StackBlind (helperCertFixtureEntry ACC_MEM_LO) := by
-  refine StackBlind.bind (StackBlind.load _) fun n => StackBlind.ite (StackBlind.fail _) ?_
-  refine StackBlind.bind (StackBlind.load _) fun len => StackBlind.ite (StackBlind.fail _) ?_
-  exact StackBlind.bind (StackBlind.load _) fun v =>
-    StackBlind.bind (StackBlind.store _ _) fun _ => StackBlind.pure _
-
 private theorem no_rodata : cert.optReplay.optProg.rodata = ByteArray.empty := by
   have size : cert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel
   exact ByteArray.ext (Array.eq_empty_of_size_eq_zero size)
@@ -133,7 +127,10 @@ theorem elf_matches :
     rw [no_rodata]
     rfl
   rw [base, no_rodata]
-  exact startIndependent_of_stackBlind blind
+  exact startIndependent_of_noAlloc cert helperCertFixtureEntry tcb
+    (SourceSimExec.SafeEntry.sourceCorrespondence SourceSimExecChainTest.helperFixture_safe rfl
+      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => trivial))
+    (by decide +kernel) FrontendDischargeTest.helperFixture_neverErr0
 
 /-- **The promise for the bytes of the ELF.** -/
 theorem elf_addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :

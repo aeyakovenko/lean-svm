@@ -170,7 +170,7 @@ def SameResult : SvmStep Unit → SvmStep Unit → Prop
   | _, _ => False
 
 /-- The program's result does not depend on where its stack starts or on `.rodata` being in memory. The one fact
-about the program that the certificate does not give yet. -/
+about the program that the certificate does not give yet, and `ElfStepNoAlloc` proves it without stack buffers. -/
 def StartIndependent (rodataBase : UInt64) (rodata : ByteArray) (entry : Ptr → SolanaM Unit) : Prop :=
   ∀ c metas signers data progId cpi linked returns, SolanaFacts progId cpi linked returns c metas signers data →
     SameResult (entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns))
