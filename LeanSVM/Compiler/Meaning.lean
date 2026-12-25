@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.LowerSemantics
 import LeanSVM.Compiler.SyscallSemantics
 import LeanSVM.Compiler.CompileProofs
+import LeanSVM.Compiler.EntrypointSemantics
 
 set_option autoImplicit false
 
@@ -256,17 +257,28 @@ theorem bind_ret (x : M) : (M.bind x fun v mc => some (v, mc)) = x := by
   unfold M.bind
   cases x mc <;> rfl
 
-/-- A load never fails, so the lowered error arm is never looked at. -/
-theorem bind_loadU64 {β : Type} {enc' : β → MonoVal} {a : UInt64} {f : UInt64 → SolanaM β}
-    {K : MonoVal → M} {mc : MonoMach}
-    (hok : ∀ v, K (.ctor 0 [.scalar v, .erased]) mc = liftStep enc' (f v) mc) :
-    M.bind (liftStep .scalar (rawLoadU64 a)) K mc
-      = liftStep enc' (SolanaM.bind (rawLoadU64 a) f) mc := by
-  cases mc with | mk mem host sp =>
-  unfold M.bind
-  show K (.ctor 0 [.scalar _, .erased]) _ = _
-  rw [SvmState.toMeta_ofMemMeta]
-  exact hok _
+/-- An action that never fails (a load, a store): the lowered error arm is never looked at. -/
+theorem bind_total {α β : Type} {enc : α → MonoVal} {enc' : β → MonoVal} {act : SolanaM α}
+    {f : α → SolanaM β} {K : MonoVal → M} {mc : MonoMach} (h : ∀ s, ∃ a s', act s = .ok a s')
+    (hok : ∀ a mc', K (.ctor 0 [enc a, .erased]) mc' = liftStep enc' (f a) mc') :
+    M.bind (liftStep enc act) K mc = liftStep enc' (SolanaM.bind act f) mc := by
+  obtain ⟨a, s, e⟩ := h (SvmState.ofMemMeta mc.mem mc.host)
+  unfold M.bind liftStep SolanaM.bind
+  simp only [e, hok, liftStep]
+  rw [SvmState.ofMemMeta_toMeta]
+
+/-- A join point as a function of its arguments. It has a name so that a program's equations can
+    say what it is once, and not look inside it at each jump. -/
+def joinFn (m : MonoProgram) (ro : MonoRodata) (call : Calls) (ps : List MonoVar)
+    (jb : MonoCode) (l : Vars) (J : Jps) : List MonoVal → M := fun args mc =>
+  match bindL l ps args with
+  | some l' => denote m ro call jb l' J mc
+  | none => none
+
+theorem denote_jp (m : MonoProgram) (ro : MonoRodata) (call : Calls) (j : MonoVar)
+    (ps : List MonoVar) (jb body : MonoCode) (l : Vars) (J : Jps) :
+    denote m ro call (.jp j ps jb body) l J
+      = denote m ro call body l ((j, joinFn m ro call ps jb l J) :: J) := rfl
 
 /-- A `Bool` match in the lowered code. -/
 theorem alts_bool (m : MonoProgram) (ro : MonoRodata) (call : Calls) (b : Bool) (dflt : M)
@@ -612,5 +624,43 @@ theorem sound (T : Calls) (μ : Lean.Name → List MonoVal → Nat)
       · cases h'
     · intro j f hf
       cases hf
+
+/-- From the table to the statement the lowering theorems start from. -/
+theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc : CallsOk m ro T)
+    (entry : Ptr → SolanaM Unit) (d : MonoDecl) (p : MonoVar) (hd : findDecl m m.entry = some d)
+    (hp : d.params = [p])
+    (hT : ∀ ptr, T m.entry [.scalar ptr] = liftStep (fun _ => .erased) (entry ptr)) :
+    LeanSVM.Compiler.EntrypointSemantics.SourceCorrespondence entry m ro := by
+  intro x s hRep code s' hrun
+  obtain ⟨hmem, _, hhost⟩ := hRep
+  have hs : SvmState.ofMemMeta x.initMem x.hostState = s := by
+    rw [hmem, hhost]
+    exact SvmState.ofMemMeta_toMeta s
+  have hbind : bindAll MonoEnv.empty d.params [.scalar x.ptr]
+      = some (MonoEnv.empty.bind p (.scalar x.ptr)) := by rw [hp]; rfl
+  have hinit : MonoState.init m x = .running d.body (MonoEnv.empty.bind p (.scalar x.ptr)) []
+      ⟨x.initMem, x.hostState, x.initStackSp⟩ := by simp only [MonoState.init, hd, hbind]
+  have finish : ∀ v, entryCode v = some code →
+      liftStep (fun _ => .erased) (entry x.ptr) ⟨x.initMem, x.hostState, x.initStackSp⟩
+        = some (v, ⟨s'.mem, s'.toMeta, x.initStackSp⟩) →
+      ∃ y, MonoHalts m ro x y ∧ LeanSVM.Compiler.EntrypointSemantics.OutputRep x y code s' := by
+    intro v hv hl
+    have hcall := hc m.entry [.scalar x.ptr] ⟨x.initMem, x.hostState, x.initStackSp⟩ v
+      ⟨s'.mem, s'.toMeta, x.initStackSp⟩ (by rw [hT]; exact hl) d hd _ hbind
+    obtain ⟨r, e', hrun', hr⟩ := hcall []
+    refine ⟨⟨code, s'.mem, s'.toMeta⟩, ?_, rfl, rfl, fun _ _ => rfl⟩
+    unfold MonoHalts
+    rw [hinit]
+    exact stepStar_trans m ro hrun' (.step (.retTop (by rw [hr]; exact hv)) (.refl _))
+  unfold SolanaM.runEntry at hrun
+  cases h : entry x.ptr s with
+  | ok u s₁ =>
+    rw [h] at hrun
+    cases hrun
+    exact finish (.ctor 0 [.erased, .erased]) rfl (by simp only [liftStep, hs, h])
+  | err c s₁ =>
+    rw [h] at hrun
+    cases hrun
+    exact finish (.ctor 1 [.scalar c, .erased]) rfl (by simp only [liftStep, hs, h])
 
 end LeanSVM.Compiler.Meaning
