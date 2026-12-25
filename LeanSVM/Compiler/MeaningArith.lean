@@ -185,26 +185,6 @@ local macro "narrow_width" T:ident bits:num mask:num shmask:num log:num : comman
       exact Nat.mod_mod_of_dvd _ (Nat.pow_dvd_pow 2 (by decide : $bits ≤ 64))
     simp only [h]
 
-  theorem $(n "apply_div") {a b : $T} (hd : findDecl m $(q "div") = none) :
-      applyFn m ro call $(q "div") [.scalar a.toUInt64, .scalar b.toUInt64]
-        = fun mc => some (.scalar (a / b).toUInt64, mc) := by
-    rw [apply_binop m ro call (f := fun x y => (x &&& $mask) / (y &&& $mask)) hd rfl]
-    have h : a.toUInt64 / b.toUInt64 = (a / b).toUInt64 := by
-      apply UInt64.toNat_inj.mp
-      rw [UInt64.toNat_div, $(t "toNat_toUInt64"):ident, $(t "toNat_toUInt64"):ident,
-        $(t "toNat_toUInt64"):ident, $(t "toNat_div"):ident]
-    simp only [$(n "keep"):ident, h]
-
-  theorem $(n "apply_mod") {a b : $T} (hd : findDecl m $(q "mod") = none) :
-      applyFn m ro call $(q "mod") [.scalar a.toUInt64, .scalar b.toUInt64]
-        = fun mc => some (.scalar (a % b).toUInt64, mc) := by
-    rw [apply_binop m ro call (f := fun x y => (x &&& $mask) % (y &&& $mask)) hd rfl]
-    have h : a.toUInt64 % b.toUInt64 = (a % b).toUInt64 := by
-      apply UInt64.toNat_inj.mp
-      rw [UInt64.toNat_mod, $(t "toNat_toUInt64"):ident, $(t "toNat_toUInt64"):ident,
-        $(t "toNat_toUInt64"):ident, $(t "toNat_mod"):ident]
-    simp only [$(n "keep"):ident, h]
-
   theorem $(n "apply_land") {a b : $T} (hd : findDecl m $(q "land") = none) :
       applyFn m ro call $(q "land") [.scalar a.toUInt64, .scalar b.toUInt64]
         = fun mc => some (.scalar (a &&& b).toUInt64, mc) := by
