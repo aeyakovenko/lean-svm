@@ -120,27 +120,75 @@ def start : SvmState :=
   { serializeTxWithCpi d.c d.metas d.sg d.ix d.pid d.cpi with
     linkedCalleeProgs := d.linked, cpiReturnDataHandler := d.returns }
 
-/-- The call succeeds. -/
-def ok : Prop := ∃ post, entry ACC_MEM_LO d.start = .ok () post
+/-- The call succeeds: the program returns success, and Solana accepts what it did with owners and lengths
+(`EndAccepted`). -/
+def ok : Prop := ∃ post, entry ACC_MEM_LO d.start = .ok () post ∧ EndAccepted d.c d.metas d.sg d.pid post
+
+/-- The state in which a call that succeeds ends; `none` for a call that does not (`ok_iff_result`). -/
+def result : Option SvmState :=
+  match entry ACC_MEM_LO d.start with
+  | .ok _ post => if EndAccepted d.c d.metas d.sg d.pid post then some post else none
+  | .err _ _ => none
+
+theorem result_of_run {post : SvmState} (run : entry ACC_MEM_LO d.start = .ok () post)
+    (accepted : EndAccepted d.c d.metas d.sg d.pid post) : d.result = some post := by
+  simp [result, run, accepted]
+
+theorem of_result {post : SvmState} (is : d.result = some post) :
+    entry ACC_MEM_LO d.start = .ok () post ∧ EndAccepted d.c d.metas d.sg d.pid post := by
+  unfold result at is
+  split at is
+  · next run =>
+    split at is
+    · next accepted =>
+      cases is
+      exact ⟨run, accepted⟩
+    · cases is
+  · cases is
+
+theorem ok_iff_result : d.ok ↔ ∃ post, d.result = some post :=
+  ⟨fun ⟨post, run, accepted⟩ => ⟨post, d.result_of_run run accepted⟩, fun ⟨post, is⟩ => ⟨post, d.of_result is⟩⟩
+
+theorem ok.run {d : Attempt entry op n} (ok : d.ok) : ∃ post, entry ACC_MEM_LO d.start = .ok () post :=
+  have ⟨post, run, _⟩ := ok
+  ⟨post, run⟩
+
+theorem ok.accepted {d : Attempt entry op n} (ok : d.ok) {post : SvmState}
+    (run : entry ACC_MEM_LO d.start = .ok () post) : EndAccepted d.c d.metas d.sg d.pid post := by
+  obtain ⟨post', run', accepted⟩ := ok
+  cases run.symm.trans run'
+  exact accepted
+
+/-- A run in which the program showed every owner and length as Solana last saw them succeeds. -/
+theorem ok_of_run {post : SvmState} (run : entry ACC_MEM_LO d.start = .ok () post)
+    (synced : Synced d.c d.metas d.sg post) : d.ok :=
+  ⟨post, run, synced.endAccepted⟩
+
+/-- For a call on given accounts: evaluate it. -/
+theorem ok_of_check (check : acceptedAfter d.c d.metas d.sg d.pid (entry ACC_MEM_LO d.start) = true) : d.ok := by
+  unfold acceptedAfter at check
+  split at check
+  · next post run => exact ⟨post, run, of_decide_eq_true check⟩
+  · cases check
 
 /-- The chain right after the instruction, with the accounts without lamports still there. A refused call changes
 nothing, as the Solana runtime ensures. -/
 def committed : Chain :=
-  match entry ACC_MEM_LO d.start with
-  | .ok _ post => commitIx d.c d.metas d.sg post
-  | .err _ _ => d.c
+  match d.result with
+  | some post => commitIx d.c d.metas d.sg post
+  | none => d.c
 
 /-- `committed` without the accounts that the call changed and left without lamports. -/
 def after : Chain :=
-  match entry ACC_MEM_LO d.start with
-  | .ok _ _ => removeEmptied d.c d.committed
-  | .err _ _ => d.c
+  match d.result with
+  | some _ => removeEmptied d.c d.committed
+  | none => d.c
 
 /-- The calls of other programs that a successful call made, in order. -/
 def calls : List CpiCall :=
-  match entry ACC_MEM_LO d.start with
-  | .ok _ post => post.cpiCalls
-  | .err _ _ => []
+  match d.result with
+  | some post => post.cpiCalls
+  | none => []
 
 /-- The account that `m` names, as this call leaves it. -/
 def accountAt {R : Type} (m : TxAccMeta) (read : ByteArray → R) : AttemptAccount R :=
@@ -169,7 +217,7 @@ nothing about the program. -/
 theorem refused (no : ¬ d.ok) : d.after = d.c := by
   unfold after
   split
-  · next post run => exact absurd ⟨post, run⟩ no
+  · next post is => exact absurd (d.ok_iff_result.mpr ⟨post, is⟩) no
   · rfl
 
 /-- A call with fewer than `n` accounts is refused. -/

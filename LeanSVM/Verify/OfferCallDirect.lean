@@ -84,7 +84,8 @@ theorem from_reply {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → U
     Matches (afterCall h step top asked.asked.read (C.b.slotPtr n) (C.b.dataPtr (C.decl h.reads.taker.acc))
         (C.b.dataPtr (C.decl h.reads.maker.acc)) (C.table h.reads.taker) (C.table h.reads.maker) C.run t)
       (h.after C.x C.x asked.asked (InMemory.read t (C.run + 288)))
-      fun out _ last => Replied c c (commitIx c ms sg last) pid out ∧ last.cpiCalls = base.cpiCalls := by
+      fun out _ last => Replied c c (commitIx c ms sg last) pid out ∧ last.cpiCalls = base.cpiCalls ∧
+        (Synced c ms sg s → SlotsHeld C.b s → Synced c ms sg last) := by
   intro C t
   obtain ⟨most, read⟩ := preEval_ok h pre
   obtain ⟨specs, -, -⟩ := (guardedRead_eval_ok_iff ..).mp read
@@ -180,7 +181,10 @@ theorem from_reply {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → U
     refine ⟨v, last, ran, replied_quiet (ended_replied h bounds count (frameAt h room) k.fits full admits tables
       (fun key _ => (quiet key).1) start (fun _ _ => rfl) ended) quiet, ?_⟩
     obtain ⟨_, _, _, -, -, -, -, -, only⟩ := ended
-    exact (congrArg SvmState.cpiCalls only.same).trans calls
+    have same := (congrArg SvmState.cpiCalls only.same).trans calls
+    exact ⟨same, fun synced held => synced_after_loops h C (fun i low => full ⟨i.val, low⟩) fixed once synced held
+      (same.trans (congrArg SvmState.cpiCalls rep.only.same).symm)
+      fun y above outside => (only.mem y above outside).trans (up y above)⟩
 
 /-- `main` is the empty reply, then `afterCall` on the state with no answer used. -/
 theorem direct_route {run : Ptr} {s : SvmState} (onStack : run.toNat + 40 ≤ STACK_MEM_HI.toNat) (f : SolanaM Unit) :
@@ -241,7 +245,7 @@ theorem ranDirect (k : Direct h ask step top room askWork work) (g : γ) (only :
         cases tail.symm.trans no
       | ok out =>
         rw [model] at pass
-        obtain ⟨⟨⟩, last, ends, replied_, quiet⟩ := pass
+        obtain ⟨⟨⟩, last, ends, replied_, quiet, -⟩ := pass
         have both := tail.symm.trans ends
         cases both
         refine ⟨asked.asked, out, ?_, ?_, only (InMemory.read _ _) ▸ model, replied_⟩
@@ -276,11 +280,18 @@ theorem worksDirect (k : Direct h ask step top room askWork work) (g : γ) (only
   obtain ⟨out, model⟩ := good
   rw [← only (InMemory.read (s₁.writeU64 (frameAt h room + 32) 0) (frameAt h room + 288))] at model
   rw [model] at pass
-  obtain ⟨⟨⟩, last, ends, -⟩ := pass
+  obtain ⟨⟨⟩, last, ends, -, -, kept⟩ := pass
+  let C : Ctx n c ms sg ix d.progId := ctx bounds d.progId count (frameAt h room)
+  have memory : MemStackOr C.b.sPre s₁ (TxCommitFrame.dirtyData C.b []) := cl.clean.weaken fun _ none => False.elim none
+  have silent : s₁.cpiCalls = [] := (congrArg SvmState.cpiCalls rep.only.same).trans
+    ((congrArg SvmState.cpiCalls shape).trans rfl)
+  have accepted := (kept (Synced.of_data_writes memory silent) (SlotsHeld.of_data_writes memory)).endAccepted
+    (program := d.progId)
   have run : mainDirect h ask step top room getClockSlot ACC_MEM_LO st = .ok () last :=
     route.trans ((direct_route at40 _).trans ends)
   exact ⟨commitIx c ms sg last, last.cpiCalls, .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed
-    bounds unlinked (entryIs.trans run) rfl, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy,
+    bounds unlinked (entryIs.trans run) rfl accepted, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    policy,
     unlinked, run, rfl, rfl⟩
 
 end LeanSVM.Verify.OfferCall.Join

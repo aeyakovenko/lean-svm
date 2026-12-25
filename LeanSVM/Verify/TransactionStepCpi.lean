@@ -57,7 +57,7 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
     (step : EntryStep d c (.ours ms sg ix calls) c') :
     AgaveTxBounds c ms sg ix ∧ RanCalling d.entrypoint c ms sg ix d.progId c' calls := by
   cases step with
-  | ours policy _ bounds unlinked ok recorded =>
+  | ours policy _ bounds unlinked ok recorded _ =>
     exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
       by exact rfl, by exact rfl, by exact rfl, policy, unlinked, ok, rfl, recorded⟩
 

@@ -406,8 +406,10 @@ theorem attempt_ok (wf : w.WellFormed) (d : Attempt entry op n)
     (unique : ((d.metas.take n).map TxAccMeta.key).Nodup) {out : List (Pubkey × Contract.Words)}
     (evaluated : w.eval (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n) d.c.slot = .ok out) :
     d.ok := by
-  obtain ⟨post, succeeds, -⟩ := entry_runs wf d.fits d.enough unique (st := d.start) rfl rfl rfl evaluated
-  exact ⟨post, runs.trans succeeds⟩
+  obtain ⟨post, succeeds, calls, frame⟩ := entry_runs wf d.fits d.enough unique (st := d.start) rfl rfl rfl evaluated
+  exact d.ok_of_run (runs.trans succeeds) (Synced.of_data_region frame (fun J nd => by
+    have whole := (PassedCall.every (HandlerContract.canonical d.fits d.pid)).hNonDup J nd
+    simp [HandlerContract.canonical, whole]) (calls.trans rfl))
 
 end PassedWalk.Walk
 end LeanSVM.Verify

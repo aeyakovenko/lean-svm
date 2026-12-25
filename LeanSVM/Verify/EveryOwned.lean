@@ -32,8 +32,8 @@ theorem everyOwned_of_reached (entry : Ptr → SolanaM Unit) (P : Pubkey → Pub
       intro start
       refine ih ?_
       cases step with
-      | ours policy signed bounds unlinked run recorded =>
-        exact keeps dep _ _ _ _ _ _ is notSystem (.ours policy signed bounds unlinked run recorded) start
+      | ours policy signed bounds unlinked run recorded accepted =>
+        exact keeps dep _ _ _ _ _ _ is notSystem (.ours policy signed bounds unlinked run recorded accepted) start
       | @other _ p notOurs rules _ =>
         intro k a' get own
         have new (h : c.accts k = none ∨ ∃ a, c.accts k = some a ∧ a.owner ≠ dep.progId) :

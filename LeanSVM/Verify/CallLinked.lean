@@ -179,16 +179,20 @@ theorem prefill (at_ : Ptr) (acc : AccountView) {done : SolanaM Unit} (rest : Ke
 end KeepsTables
 
 open KeepsTables in
-private theorem tables_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+theorem tables_invokeSigned (reserve : UInt64) (program : AccountView) (ix : ByteSlice) (entries : List MetaEntry)
+    (views : List AccountView) (groups count : Ptr) :
+    KeepsTables (invokeSigned reserve program ix entries views groups count) :=
+  bind (stack _) fun buf => bind (bind (infos _ _) fun _ => bind (metas _ _) fun _ => instruction _ _ _ _ _ _)
+    fun _ => call (callArgs buf entries views groups count)
+
+open KeepsTables in
+theorem tables_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView)
     (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64) :
     KeepsTables (invokeBoundExt target reserve ixReserve program ix entries signed p err) := by
-  have tables (ixBuf groups count : UInt64) : KeepsTables (invokeSigned reserve program ⟨ixBuf, ix.len⟩
-      (toMetaEntries p entries.list) (toAccountViews p entries.list) groups count) :=
-    bind (stack _) fun buf => bind (bind (infos _ _) fun _ => bind (metas _ _) fun _ => instruction _ _ _ _ _ _)
-      fun _ => call (callArgs buf (toMetaEntries p entries.list) (toAccountViews p entries.list) groups count)
   have body (ixBuf groups count : UInt64) := invokeBody_eq_invokeSigned reserve program ixBuf ix.len entries
-    groups count p ▸ tables ixBuf groups count
+    groups count p ▸ tables_invokeSigned reserve program ⟨ixBuf, ix.len⟩ (toMetaEntries p entries.list)
+      (toAccountViews p entries.list) groups count
   refine bind (fun _ _ _ run => ?_) fun _ => bind (stack _) fun ixBuf => data _ _ _ ?_
   · rw [((requireProgTarget_ok_iff ..).mp run).1]
     exact ⟨rfl, rfl⟩
@@ -197,7 +201,7 @@ private theorem tables_invokeBoundExt {ι : Type} (target : TargetKey ι) (reser
     | some pda => exact bind (signer pda p) fun groups => body ixBuf groups 1
 
 open KeepsTables in
-private theorem tables_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+theorem tables_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι))
     (p : Query.Cursor ι) (max : Nat) (err : UInt64) :
     KeepsTables (invokeBoundPassed target reserve ixReserve program ix entries signed p max err) := by

@@ -138,7 +138,7 @@ private theorem pays_ran : ∃ made c', EntryStep deployment chain (.ours metas 
           rw [same] at listed
           exact List.mem_singleton.mp listed)
       exact token_accepts c₁ (kept _ (by decide)) (kept _ (by decide)))
-  obtain ⟨calls, c', step, called, -, post, run, recorded, held⟩ := done
+  obtain ⟨calls, c', step, called, -, post, run, recorded, held, -⟩ := done
   obtain ⟨made, one, -⟩ := called
   subst one
   refine ⟨made, c', step, _, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,

@@ -192,9 +192,9 @@ theorem meets_routed (routed : Routes entryPoint op
     (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
     (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
-    (fun s _ => ⟨s, by rw [quiet]; rfl⟩)
-  obtain ⟨_, _, _, post, _, _, _, run, _⟩ := works
-  refine ⟨post, ?_⟩
+    (fun s at_ => ⟨s, by rw [quiet]; rfl, at_.synced.1.endAccepted⟩)
+  obtain ⟨_, _, _, post, _, _, _, run, -, -, -, -, -, accepted⟩ := works
+  refine ⟨post, ?_, accepted⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run
@@ -483,8 +483,8 @@ theorem meets_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes ent
     (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
     (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
-    (fun s _ => ⟨s, by rw [quiet]; rfl⟩)
-  obtain ⟨before, done, _, post, atCall, after, _, run, rfl, _, agree, _, _⟩ := works
+    (fun s at_ => ⟨s, by rw [quiet]; rfl, at_.synced.1.endAccepted⟩)
+  obtain ⟨before, done, _, post, atCall, after, _, run, rfl, _, agree, _, calls, accepted⟩ := works
   rw [quiet] at after
   have unmoved : done = before := by
     cases after
@@ -497,15 +497,15 @@ theorem meets_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes ent
       rw [agree q, unmoved]
     rw [here]
     exact d.lamports_kept atCall.wrote (d.targets_exist h owned sat) q
-  obtain ⟨post', run', _⟩ := Handler.works_closes (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix)
+  obtain ⟨post', run', -, accepted', -⟩ := Handler.works_closes (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix)
     (pid := d.pid) h target dest safe bound writableTarget writableDest separate (dupErr := dupErr) d.fits d.policy
-    d.unlinked run d.enough (by
+    d.unlinked run d.enough (.inl ⟨calls.trans (unmoved ▸ atCall.calls), accepted⟩) (by
       intro x
       change ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key dest)).lamports.toNat +
         ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64
       rw [kept, kept]
       exact room) fits
-  refine ⟨post', ?_⟩
+  refine ⟨post', ?_, accepted'⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run'
@@ -556,13 +556,13 @@ theorem ran_with_routed {handler : Ptr → SolanaM Unit} (routed : Routes entryP
       (CheckedDispatch.exactly n handler tooMany)) (ok : d.ok)
     (fits : n < 2 ^ 64 := by decide) :
     d.metas.length = n ∧ RanWith d.cpi handler d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
-  obtain ⟨post, run⟩ := ok
+  obtain ⟨post, run, accepted⟩ := ok
   have committed : d.committed = commitIx d.c d.metas d.sg post := by
     unfold Attempt.committed
-    rw [run]
+    rw [d.result_of_run run accepted]
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
-    rw [run]
+    rw [d.result_of_run run accepted]
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits] at run
   by_cases few : d.metas.length < n
   · rw [ite_eq_left few] at run
@@ -659,8 +659,8 @@ theorem meets_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α �
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
     (fun yes => (calls v new read computed yes).1)
     (fun yes => (calls v new read computed yes).2) inside kept fits
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
-  refine ⟨post, ?_⟩
+  obtain ⟨_, _, _, _, _, post, run, -, -, accepted⟩ := works
+  refine ⟨post, ?_, accepted⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run
@@ -816,8 +816,8 @@ theorem meets_passed_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α �
     (fun p listed => d.apart_of_first distinct (apart p listed)) read computed
     (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2.2) inside kept small
     (fun yes => (calls v new read computed yes).2.1)
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
-  refine ⟨post, ?_⟩
+  obtain ⟨_, _, _, _, _, post, run, -, -, accepted⟩ := works
+  refine ⟨post, ?_, accepted⟩
   have enough := d.enough
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
@@ -948,8 +948,8 @@ theorem meets_signed_with_routed (routed : Routes entryPoint op
     (fun p listed => d.apart_of_distinct count distinct (distinctSpec p listed)) read computed
     (fun yes => (calls v new read computed yes).1)
     (fun yes => (calls v new read computed yes).2) apart room inside kept fits
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
-  refine ⟨post, ?_⟩
+  obtain ⟨_, _, _, _, _, post, run, -, -, synced, -⟩ := works
+  refine ⟨post, ?_, synced.endAccepted⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run
@@ -1166,8 +1166,8 @@ theorem meets_passed_signed_routed (routed : Routes entryPoint op
     (fun p listed => d.apart_of_first distinct (distinctSpec p listed)) read computed
     (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2.2) apart room inside
     kept small (fun yes => (calls v new read computed yes).2.1)
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
-  refine ⟨post, ?_⟩
+  obtain ⟨_, _, _, _, _, post, run, -, -, synced, -⟩ := works
+  refine ⟨post, ?_, synced.endAccepted⟩
   have enough := d.enough
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]

@@ -82,7 +82,8 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
       -- what the pass over the answers starts from
       Rep h (ctx bounds pid count run) room y after post a.asked.read g
         ⟨(x.acct h.reads.taker.acc).data, (x.acct h.reads.maker.acc).data, [], 0, a.asked.state⟩ ∧
-      ∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → post.mem p = after.mem p := by
+      (∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → post.mem p = after.mem p) ∧
+      (base.cpiCalls = [] → Synced c ms sg post ∧ SlotsHeld (canonical bounds pid) post) := by
   intro x data
   have few : a.asked.offers.length ≤ 8 := asked.few
   have size := offers_len h fits few
@@ -124,7 +125,9 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   rw [cpi] at left
   refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩,
     FrameCall.sizes bounds count unique aligned sized isReady called, sat, good, ?_,
-    kept_high h fits asked.fixed.onStack g t⟩
+    kept_high h fits asked.fixed.onStack g t, fun none => FrameCall.synced bounds count unique aligned sized isReady
+      (before_.trans none) called (kept_high h fits asked.fixed.onStack g t)
+      ((congrArg SvmState.cpiCalls (InMemory.frame t (run + 288) g)).trans rfl)⟩
   · rw [programKey, pidKey] at differ
     simpa using differ
   · have stored := InMemory.frame t (run + 288) g

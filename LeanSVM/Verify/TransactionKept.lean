@@ -65,7 +65,7 @@ theorem EntryStep.keeps_record (later : ∀ s s' data, s ≤ s' → P s data →
     (keeps : EntryKeeps d.progId key size P d.entrypoint allowed) {e : TxEntry} (step : EntryStep d c e c')
     (ok : e.Allowed allowed) (record : Record d.progId key size P c) : Record d.progId key size P c' := by
   cases step with
-  | ours _ _ bounds _ run _ =>
+  | ours _ _ bounds _ run _ _ =>
     exact keeps c _ _ _ _ _ record ok bounds (by exact rfl) (by exact rfl) (by exact rfl) (by exact rfl) run
   | other notOurs rules _ =>
     obtain ⟨a, get, own, sized, lam, holds⟩ := record

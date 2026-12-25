@@ -24,7 +24,8 @@ def SameContents (accounts : List (Pubkey × Bool × Bool)) (c₀ c₁ : Chain) 
   ∀ a ∈ accounts, CpiAccountSnapshot.of (c₀.acctOrEmpty a.1) = CpiAccountSnapshot.of (c₁.acctOrEmpty a.1)
 
 /-- One successful instruction of `entry` at `program`, on the chain `c`, with these accounts and data, leaving `c'`.
-What it calls obeys the rules of a step (`CpiPolicyNested`, `PinnedUnlinked`). -/
+What it calls obeys the rules of a step (`CpiPolicyNested`, `PinnedUnlinked`), and Solana accepts what it left
+(`EndAccepted`), as it does at the end of a called instruction. -/
 def CalleeRan (program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UInt8)
     (accounts : List (Pubkey × Bool × Bool)) (c c' : Chain) : Prop :=
   ∃ inner linked returns signers ix post,
@@ -33,6 +34,7 @@ def CalleeRan (program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UIn
     AgaveTxBounds c (metasOf accounts) signers ix ∧
     entry ACC_MEM_LO { serializeTxWithCpi c (metasOf accounts) signers ix program inner with
       linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post ∧
+    EndAccepted c (metasOf accounts) signers program post ∧
     c' = commitIx c (metasOf accounts) signers post
 
 /-- ASSUMED about Solana and about what is deployed: `program` runs `entry`, and the calls of `cpi` go to it as calls

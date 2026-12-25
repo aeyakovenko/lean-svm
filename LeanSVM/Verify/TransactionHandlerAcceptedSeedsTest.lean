@@ -252,7 +252,7 @@ private theorem poke_ran : ∃ c' calls, EntryStep deployment chain (.ours metas
           rw [same] at listed
           exact List.mem_singleton.mp listed)
       exact callee_accepts c₁ _ (kept _ (by decide)) (kept _ (by decide)))
-  obtain ⟨calls, c', step, -, -, post, run, recorded, held⟩ := done
+  obtain ⟨calls, c', step, -, -, post, run, recorded, held, -⟩ := done
   exact ⟨c', calls, step, Handler.start chain metas [] packet programId cpi [pubkeyToBytes callee] (fun _ _ => none),
     post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
     timed.trans run, held,

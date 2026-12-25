@@ -193,6 +193,9 @@ theorem works_signed_closes {k n : Nat} {len : UInt64} {α β : Type} {authority
     (run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO
       (start c ms sg ix pid cpi linked returns) = .ok () post)
     (count : n ≤ ms.length)
+    (shown : let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      Synced c ms sg post ∧ SlotsHeld (canonical (ix := ix) (sg := sg) bounds pid) post ∧
+        ((commitIx c ms sg post).acctOrEmpty (x.key ((h c.slot).targets target))).owner = pid)
     (room : let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ((commitIx c ms sg post).acctOrEmpty (x.key dest)).lamports.toNat +
         ((commitIx c ms sg post).acctOrEmpty (x.key ((h c.slot).targets target))).lamports.toNat < 2 ^ 64)
@@ -200,6 +203,7 @@ theorem works_signed_closes {k n : Nat} {len : UInt64} {α β : Type} {authority
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     ∃ post', signedClosesEntry authority h target dest call when_ dupErr owned unsigned ACC_MEM_LO
         (start c ms sg ix pid cpi linked returns) = .ok () post' ∧ post'.cpiCalls = post.cpiCalls ∧
+      EndAccepted c ms sg pid post' ∧
       ClosedInto c (commitIx c ms sg post) (commitIx c ms sg post') (x.key ((h c.slot).targets target))
         (x.key dest) := by
   intro x
@@ -237,7 +241,8 @@ theorem works_signed_closes {k n : Nat} {len : UInt64} {α β : Type} {authority
     unfold Chain.acctOrEmpty
     rw [slot_, shape]
     rfl
-  obtain ⟨post', ran', calls⟩ := closes_of_run _ target dest c.slot _ inner fun done shape => by
+  obtain ⟨post', done, total, logs, logs', shape, closedIs, ran', calls⟩ := closes_of_run _ target dest c.slot _ inner
+    fun done shape => by
     obtain ⟨l, shape⟩ := shape
     change (done.readU64 (b.slotPtr (idx dest) + ABI.accLamportsOffset)).toNat +
       (done.readU64 (b.slotPtr (idx ((h c.slot).targets target)) + ABI.accLamportsOffset)).toNat < 2 ^ 64
@@ -250,7 +255,9 @@ theorem works_signed_closes {k n : Nat} {len : UInt64} {α β : Type} {authority
   obtain ⟨post₀, _, first, _, shut⟩ := ran_at h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) target dest
     safe bound writableTarget writableDest separate bounds same rfl rfl rfl run' fits
   obtain rfl : post₀ = post := (SvmStep.ok.inj (first.symm.trans run)).2
-  exact ⟨post', run', calls, shut⟩
+  obtain ⟨synced, lengths, still⟩ := shown
+  exact ⟨post', run', calls, EndAccepted.closed_synced (full _) (full _) (writable _ writableTarget) synced lengths
+    still shape closedIs, shut⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

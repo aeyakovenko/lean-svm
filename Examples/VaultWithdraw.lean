@@ -109,12 +109,13 @@ def WithdrawsOnlyIfAllowed : Prop := ∀ d : Call, d.ok →
 
 /-- **An allowed withdrawal succeeds**, if Core accepts the payment once the position says nothing is owed. Four more
 things are asked, which are not checks of this program:
-* the account in the `core` slot is the Core program;
+* the account in the `core` slot is the Core program, which is not this program (a program may call itself, and then
+  the callee may give the position away);
 * the payee can be written, since Core is given it writable;
 * the payee is not a program;
 * `LamportsFit`: the instruction's accounts hold less lamports than will ever exist. -/
 def AllowedWithdrawsSucceed : Prop := ∀ d : Call, Allowed d →
-  d.core.key = coreProgram → d.payee.writable → d.payee.old.executable = false →
+  d.core.key = coreProgram → d.pid ≠ coreProgram → d.payee.writable → d.payee.old.executable = false →
   d.LamportsFit →
   (∀ c₁, Wrote d.c c₁ d.pid [(d.position.key, (Position.set [.owed 0]).words)] →
     Accepts d.cpi coreProgram (1 :: u64ToLeBytes d.position.before.owed) (payAccounts d) c₁) →
@@ -266,7 +267,8 @@ theorem withdrawsOnlyIfAllowed : WithdrawsOnlyIfAllowed := by
     rw [kept]
 
 theorem allowedWithdrawsSucceed : AllowedWithdrawsSucceed := by
-  intro d ⟨all, few, signed, writable, positionWritable, isRecord, owned, pda⟩ core payeeWritable payeeData funds
+  intro d ⟨all, few, signed, writable, positionWritable, isRecord, owned, pda⟩ core foreign payeeWritable
+    payeeData funds
     accepts
   have first : ((d.metas.take Withdraw.count).map (·.key)).Nodup :=
     all.sublist ((List.take_sublist _ _).map _)
@@ -294,7 +296,7 @@ theorem allowedWithdrawsSucceed : AllowedWithdrawsSucceed := by
     (withdraw_bounded d.c.slot) payOut_sized ⟨_, List.Mem.head _, rfl, rfl⟩
     ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ (show Withdraw.position ≠ Withdraw.owner by decide)
     (fun _ listed => nomatch listed) (Nat.zero_le _) met ⟨trivial, trivial, trivial, trivial⟩
-    ((pda_iff d.inputs).mpr pda) (fun v new read _ _ => ?_) funds
+    ((pda_iff d.inputs).mpr pda) (fun v new read _ _ => ?_) (fun self => foreign (self.symm.trans core)) funds
   have owed : v = d.position.before.owed := (Except.ok.inj (reads.symm.trans read)).symm
   have apart (i j : Fin Withdraw.count) (ne : i ≠ j) : d.key i ≠ d.key j := d.apart_of_first first ne
   have program : d.inputs.key payOut.progSlot = coreProgram := core

@@ -91,7 +91,7 @@ theorem someoneSignedNV : SomeoneSignedNV := by
   have step : EntryStep deployment chain (.ours metas [owner] data post.cpiCalls)
       (commitIx chain metas [owner] post) :=
     .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested programId)
-      signed bounds unlinked_nil run rfl
+      signed bounds unlinked_nil run rfl (EndAccepted.of_step (by decide +kernel) run)
   exact ⟨_, _, _, _, _, _, step⟩
 
 theorem audit_complete : AllPromises := ⟨someoneSigned, someoneSignedNV⟩

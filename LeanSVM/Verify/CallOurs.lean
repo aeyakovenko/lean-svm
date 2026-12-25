@@ -797,26 +797,47 @@ theorem ran_signed_ours {k n : Nat} {len : UInt64} {α β : Type} {authority : P
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       let g := h (authority.signer x) c.slot
       ∃ (v : α) (new : β), g.read.eval x = .ok v ∧ (g.compute v c.slot).eval = .ok new ∧
-        (x.key call.progSlot ≠ pid → ∃ c₁, Wrote c c₁ pid
+        (x.key call.progSlot ≠ pid → (∃ c₁, Wrote c c₁ pid
           (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧ OursKept pid c₁ c' ∧
-          GivenZero pid c₁ c') := by
+          GivenZero pid c₁ c') ∧ ∀ i, (c'.acctOrEmpty (x.key (g.targets i))).owner = pid) := by
   unfold signedEntryWith at success
   obtain ⟨count, v, new, b, before, done, -, -, -, read, computed, -, at_, memory, low, -, -, -, policy, unlinked, -,
     -, lens, slots, wrote, stepped, agree, -⟩ :=
     ran_pda _ (fun signer => safe signer) (fun signer => bound signer) bounds
       success fits
-  refine ⟨count, v, new, read, computed, fun other => ⟨_, wrote, both_congr ?_ agree⟩⟩
-  dsimp only at stepped
-  split at stepped
-  · unfold BoundCpiSpecExt.toAfterSigned at stepped
-    refine ours_kept_by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?_ policy
-      unlinked (fun self => other ((at_ call.progSlot).2.symm.trans self)) lens stepped
-    have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
-    rw [low, top]
-    change STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ _ ∧ _
-    exact ⟨by omega, by omega⟩
-  · cases stepped
-    exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ notOurs ours => absurd ours notOurs⟩
+  -- the call takes nothing from what the handler's writes left
+  have kept (other : (trailingInputs c ms sg ix pid (prefixIndex n count) n).key call.progSlot ≠ pid) :
+      OursKept pid (commitIx c ms sg before) c' ∧ GivenZero pid (commitIx c ms sg before) c' := by
+    refine both_congr ?_ agree
+    dsimp only at stepped
+    split at stepped
+    · unfold BoundCpiSpecExt.toAfterSigned at stepped
+      refine ours_kept_by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?_ policy
+        unlinked (fun self => other ((at_ call.progSlot).2.symm.trans self)) lens stepped
+      have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
+      rw [low, top]
+      change STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ _ ∧ _
+      exact ⟨by omega, by omega⟩
+    · cases stepped
+      exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ notOurs ours => absurd ours notOurs⟩
+  refine ⟨count, v, new, read, computed, fun other => ⟨⟨_, wrote, kept other⟩, fun i => ?_⟩⟩
+  have owned := wrote.owned _ (List.mem_ofFn.mpr ⟨i, rfl⟩)
+  have was : ((commitIx c ms sg before).acctOrEmpty
+      ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key
+        ((h (authority.signer (trailingInputs c ms sg ix pid (prefixIndex n count) n)) c.slot).targets i))).owner =
+      pid := by
+    unfold Chain.acctOrEmpty at owned ⊢
+    rcases commitIx_accts_cases c ms sg before _ with same | ⟨j, hj, key, -, first, entry⟩
+    · rw [same]
+      exact owned
+    · rw [entry]
+      obtain ⟨nd, is⟩ := slots ⟨j, hj⟩ first
+      refine (slot_at b memory (fun _ _ => rfl) ⟨j, hj⟩ nd).owner.trans ?_
+      refine (congrArg (·.owner) is).trans ?_
+      change (c.acctOrEmpty (ms[j]'hj).key).owner = pid
+      rw [key]
+      exact owned
+  exact (congrArg (·.owner) ((kept other).1 _ was).1).trans was
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 end Handler
@@ -895,7 +916,7 @@ theorem signed_calls_keep_ours (h : PdaSigner (Fin n) → UInt64 → VerifiedHan
   obtain ⟨_, v', new', read', computed', kept⟩ := Handler.ran_signed_ours h safe bound sized d.fits ran room fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
-  exact kept other
+  exact (kept other).1
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Attempt."
 end Attempt

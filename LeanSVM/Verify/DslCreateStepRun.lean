@@ -164,7 +164,7 @@ private theorem createdAs_of_effect {c' after : Chain} {owner payer record : Pub
     dsimp only at at_
     rwa [← all, offPayer] at at_
 
-private theorem rent_calls {space v : UInt64} {small : space ≤ 10240} {s t : SvmState}
+theorem rent_calls {space v : UInt64} {small : space ≤ 10240} {s t : SvmState}
     (run : rentMinimum space small s = .ok v t) : t.cpiCalls = s.cpiCalls := by
   have rent (p : Ptr) : CallRecord.KeepsCalls (getRent p) := fun _ _ _ h => by
     unfold getRent sysGetRent at h
@@ -276,7 +276,7 @@ namespace CreateTokenCall
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-private theorem requireNotWrappedSol_ok {mint : AccountView} {s t : SvmState}
+theorem requireNotWrappedSol_ok {mint : AccountView} {s t : SvmState}
     (run : requireNotWrappedSol mint s = .ok () t) :
     t = s ∧ accKey s mint ≠ nativeMintPubkey := by
   unfold requireNotWrappedSol at run

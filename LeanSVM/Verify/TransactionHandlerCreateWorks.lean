@@ -1,3 +1,4 @@
+import LeanSVM.Verify.EndAcceptedCreate
 import LeanSVM.Verify.CreateHandlerForm
 import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslCreateStepWorks
@@ -66,7 +67,8 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
       ∃ done, new.run (new.address.gate.signer x) v c.slot computed
         (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () done)
     (nothing : (h (new.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
-    ∃ post, createAccountEntry new h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post := by
+    ∃ post, createAccountEntry new h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post ∧
+      EndAccepted c ms sg pid post := by
   let S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let idx := prefixIndex n count
@@ -145,11 +147,23 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
       rw [writes, new.address.toPdaSeeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full
         seedsInside k _ _ w fit fun i => seedsApart i v c.slot computed, midInputs_clean b idx full fresh]
       rfl)
-  obtain ⟨last, handled, -, -⟩ := rest done (by
+  have silent : before.cpiCalls = [] := by
+    rw [only, shape]
+    exact record.calls
+  have lens : before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := by
+    rw [only, shape]
+    exact record.dataLens
+  have synced : Synced c ms sg done := by
+    refine InSync.of_newAccount (b := b) (idx := idx) full (p := trailingCursor b idx n) (fun _ => rfl)
+      ⟨Synced.of_data_writes memory silent, SlotsHeld.of_data_writes memory, lens, ?_, ?_⟩ ?_ stepped
+    all_goals
+      rw [low]
+      decide
+  obtain ⟨last, handled, -, -, logs, only_logs⟩ := rest done (by
     change (new.run _ v c.slot computed _ >>= fun _ => (h (gate.signer x) c.slot).after v c.slot computed _) before = _
     rw [show (h (gate.signer x) c.slot).after = _ from nothing]
     exact then_nothing.mpr stepped)
-  refine ⟨last, ?_⟩
+  refine ⟨last, ?_, only_logs ▸ synced.endAccepted⟩
   unfold createAccountEntry
   rw [withPrefixTrailing_run n dupErr _ b valid count full]
   unfold runWithSigner runWithPda
@@ -173,7 +187,8 @@ theorem createEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
-    ∃ post, createEntry create h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post := by
+    ∃ post, createEntry create h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post ∧
+      EndAccepted c ms sg pid post := by
   have run := createAccountEntry_runs (.record create) (fun _ => h) (dupErr := dupErr) (returns := returns) policy
     unlinked bounds count unique long rfl safe bound sat apart read computed can.atItsAddress can.seedsInside
     seedsApart (fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds =>
@@ -207,10 +222,11 @@ theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       RanCalling (createEntry create h dupErr) c ms sg ix d.progId c' calls := by
-  obtain ⟨last, run⟩ := createEntry_runs h (create := create) (dupErr := dupErr) safe bound (returns := returns) policy
-    unlinked bounds count unique long sat apart read computed can seedsApart nothing
+  obtain ⟨last, run, accepted⟩ := createEntry_runs h (create := create) (dupErr := dupErr) safe bound
+    (returns := returns) policy unlinked bounds count unique long sat apart read computed can seedsApart nothing
   exact ⟨last.cpiCalls, commitIx c ms sg last,
-    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
+    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
+      rfl accepted,
     start c ms sg ix d.progId cpi linked returns, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
     run, rfl, rfl⟩
 
@@ -237,7 +253,7 @@ theorem createTokenEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (create 
       ((((h (create.address.gate.signer x) c.slot).fields i a slot b').words.map Prod.fst)) = true)
     (nothing : (h (create.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ post, createAccountEntry (.token create) h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
-      .ok () post := by
+      .ok () post ∧ EndAccepted c ms sg pid post := by
   refine createAccountEntry_runs (.token create) h (dupErr := dupErr) (returns := returns) policy unlinked bounds count
     unique long inputs safe bound sat apart read computed can.atItsAddress can.seedsInside seedsApart
     (fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds => ?_)
@@ -284,10 +300,11 @@ theorem works_create_token {k n : Nat} {len : UInt64} {α β : Type} (create : C
     (nothing : (h (create.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       RanCalling (createAccountEntry (.token create) h dupErr) c ms sg ix d.progId c' calls := by
-  obtain ⟨last, run⟩ := createTokenEntry_runs create h (dupErr := dupErr) (returns := returns) policy unlinked foreign
-    bounds count unique long inputs safe bound sat apart read computed can seedsApart nothing
+  obtain ⟨last, run, accepted⟩ := createTokenEntry_runs create h (dupErr := dupErr) (returns := returns) policy unlinked
+    foreign bounds count unique long inputs safe bound sat apart read computed can seedsApart nothing
   exact ⟨last.cpiCalls, commitIx c ms sg last,
-    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
+    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
+      rfl accepted,
     start c ms sg ix d.progId cpi linked returns, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
     run, rfl, rfl⟩
 

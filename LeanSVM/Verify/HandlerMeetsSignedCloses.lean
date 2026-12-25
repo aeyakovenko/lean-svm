@@ -1,3 +1,4 @@
+import LeanSVM.Verify.CallOurs
 import LeanSVM.Verify.HandlerMeets
 import LeanSVM.Verify.SignedCloses
 import LeanSVM.Verify.TransactionHandlerAccepted
@@ -10,6 +11,9 @@ hand further accounts on (`passed`); without `passed`, `call.more` is 0 and the 
 
 The close comes after the call, so what is said about the call and the writes is said about the chain `c₁` between the
 two, which `ClosedInto` relates to what the instruction leaves.
+
+`meets` asks that the called program is not this one (`other`): a call of the program to itself could give the record
+away before the close.
 -/
 set_option autoImplicit false
 
@@ -114,7 +118,7 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
       when_ v d.c.slot new = true →
         Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
         Handler.PassedFits d.inputs call ∧ d.CalleeAccepts { g d.c.slot with } call v new)
-    (funds : d.LamportsFit)
+    (other : d.inputs.key call.progSlot ≠ d.pid) (funds : d.LamportsFit)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
@@ -135,10 +139,22 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
     (fun p listed => d.apart_of_first distinct (distinctSpec p listed)) read computed
     (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2.2) apart room inside
     kept small (fun yes => (calls v new read computed yes).2.1)
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
+  obtain ⟨_, _, _, _, _, post, run, _, _, synced, lengths⟩ := works
   have keys (i : Fin n) : d.key i = (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n).key i := rfl
-  obtain ⟨post', closed, -, -⟩ := Handler.works_signed_closes (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix)
+  -- the call leaves the record the program's
+  have still : ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key ((g d.c.slot).targets target))).owner = d.pid := by
+    have ran : RanCalling (Handler.signedEntry authority g call when_ dupErr owned unsigned) d.c d.metas d.sg d.ix d.pid
+        (commitIx d.c d.metas d.sg post) post.cpiCalls :=
+      ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, rfl, rfl⟩
+    obtain ⟨_, v', new', -, -, ours⟩ := Handler.ran_signed_ours (dupErr := dupErr) (owned := owned)
+      (unsigned := unsigned)
+      (fun _ => g) (fun _ => safe) (fun _ => bound) sized
+      d.fits ran room small
+    exact (ours other).2 _
+  obtain ⟨post', closed, -, accepted, -⟩ := Handler.works_signed_closes (c := d.c) (ms := d.metas) (sg := d.sg)
+    (ix := d.ix)
     (pid := d.pid) g target dest safe bound writableTarget writableDest separate d.fits run d.enough
+    ⟨synced, lengths, still⟩
     (by
       intro x
       change _ + _ < _
@@ -148,7 +164,7 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
         (st := d.start) d.fits rfl rfl rfl rfl rfl rfl rfl run room d.enough read computed
         (fun yes => ⟨(calls v new read computed yes).1.program, (calls v new read computed yes).2.2⟩) small
         (2 ^ 63) funds _ (listed dest) _ (listed _) (d.apart_of_first distinct (Ne.symm separate))) small
-  refine ⟨post', ?_⟩
+  refine ⟨post', ?_, accepted⟩
   have enough := d.enough
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
@@ -169,7 +185,7 @@ theorem meets_signed_closes (target : Fin k) (dest : Fin n) (table : entryPoint 
       when_ v d.c.slot new = true →
         Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
         Handler.PassedFits d.inputs call ∧ d.CalleeAccepts { g d.c.slot with } call v new)
-    (funds : d.LamportsFit)
+    (other : d.inputs.key call.progSlot ≠ d.pid) (funds : d.LamportsFit)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
@@ -178,7 +194,7 @@ theorem meets_signed_closes (target : Fin k) (dest : Fin n) (table : entryPoint 
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (fits : n + call.more < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok :=
   d.meets_signed_closes_routed g target dest (Routes.of_rows table member unique) safe bound sized writableTarget
-    writableDest separate distinctSpec long met bounded pda calls funds apart room inside kept fits
+    writableDest separate distinctSpec long met bounded pda calls other funds apart room inside kept fits
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Attempt."
 

@@ -7,6 +7,7 @@
 -/
 import LeanSVM
 import LeanSVM.Verify.CalleeLink
+import LeanSVM.Verify.EndAccepted
 import LeanSVM.Verify.Harness
 
 open LeanSVM
@@ -368,5 +369,18 @@ private def lengths (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : List (Li
 #guard lengths allocateTx allocate == [([0], [165])]
 #guard lengths (calleeTx 2 shrink [0x12, 0x34]) disownByCall == [([2], [1])]
 #guard lengths (calleeTx 2 idle [0x12, 0x34]) disownByCall == [([2], [2])]
+
+/-! `EndAccepted`, which a step of the transaction model asks of this program's own run, does check it. -/
+
+private def endAccepted (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool :=
+  match tx.run handler with
+  | .ok () post => decide (EndAccepted tx.toChain tx.toMetas tx.toSigners tx.programId post)
+  | .err _ _ => false
+
+#guard endAccepted (ownTx [0x12, 0x34]) shrink
+#guard !endAccepted (ownTx [0x12, 0x34]) disown
+#guard endAccepted (ownTx [0, 0]) disown
+#guard !endAccepted (ownTx [0x12, 0x34]) disownThenCall
+#guard !endAccepted (ownTx [0, 0, 0, 0, 0, 0, 0, 0]) growAroundCall
 
 end Examples.ModelGaps

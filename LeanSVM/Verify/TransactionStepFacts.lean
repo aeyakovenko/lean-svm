@@ -28,7 +28,7 @@ theorem EntryStep.ran {d : Deployment} {calls : List CpiCall}
     (step : EntryStep d c (.ours ms sg ix calls) c') :
     AgaveTxBounds c ms sg ix ∧ Ran d.entrypoint c ms sg ix d.progId c' := by
   cases step with
-  | ours _ _ bounds _ ok _ => exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, ok, rfl⟩
+  | ours _ _ bounds _ ok _ _ => exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, ok, rfl⟩
 
 /-- The row of the dispatch table whose tag is the first data byte is what ran. -/
 theorem Ran.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} (bounds : AgaveTxBounds c ms sg ix)

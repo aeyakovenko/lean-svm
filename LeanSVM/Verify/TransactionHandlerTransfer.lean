@@ -1,3 +1,4 @@
+import LeanSVM.Verify.CallLinked
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionStepCpi
 import LeanSVM.Verify.Token2022Transfer
@@ -415,6 +416,42 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
       exact whole _ _ _ sent
     obtain ⟨made0, one⟩ := one
     exact finish one after handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
+
+private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amount : UInt64) (decimals : UInt8)
+    (signers : Ptr) : CallLinked.KeepsTables (mirrorExecTransferChecked tokProg accs amount decimals signers) := by
+  unfold mirrorExecTransferChecked
+  have info (p : Ptr) (a : AccountView) : CallLinked.KeepsTables (CPI.writeAccountInfo p a) := fun _ _ _ run => by
+    cases run
+    exact ⟨rfl, rfl⟩
+  have meta_ (p : Ptr) (a : AccountView) (w g : UInt8) : CallLinked.KeepsTables (CPI.writeMeta p a w g) :=
+    fun _ _ _ run => by
+      cases run
+      exact ⟨rfl, rfl⟩
+  have load (p off : UInt64) : CallLinked.KeepsTables (loadU64 p off) := fun _ _ _ run => by
+    cases run
+    exact ⟨rfl, rfl⟩
+  exact .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ =>
+    .bind (.stack _) fun _ => .bind (.store8 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+    .bind (.store8 _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ =>
+    .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (info _ _) fun _ =>
+    .bind (info _ _) fun _ => .bind (info _ _) fun _ => .bind (info _ _) fun _ =>
+    .bind (.instruction _ _ _ _ _ _) fun _ => .call ⟨_, _, _, _, _⟩
+
+/-- A transfer leaves the data lengths that the runtime holds for the accounts. -/
+theorem lens_run (spl : SplTransferCall ι α β) {a : α} {r : β} {p : Query.Cursor ι} {s t : SvmState}
+    (run : spl.run a r p s = .ok () t) : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+  have whole : CallLinked.KeepsTables (spl.send a r p) := by
+    unfold SplTransferCall.send
+    split
+    · exact .bind (.stack _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+        .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => lens_transferChecked _ _ _ _ _
+    · exact .bind (.stack _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+        .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store32 _ _ _) fun _ =>
+        .bind (.store8 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+        .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+        .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
+        lens_transferChecked _ _ _ _ _
+  exact (whole s () t ((spl.run_ok_iff).mp run).2).2
 
 end VerifiedCpiHandler.SplTransferCall
 

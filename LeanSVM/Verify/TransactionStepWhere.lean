@@ -32,24 +32,24 @@ def EntryStepWhere (d : Deployment) (good : VerifyCpiHandler → List (List UInt
       PinnedUnlinked linked ∧
       d.entrypoint ACC_MEM_LO { serializeTxWithCpi c accounts signers data d.progId cpi with
         linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post ∧
-      post.cpiCalls = calls ∧ c' = commitIx c accounts signers post
+      post.cpiCalls = calls ∧ c' = commitIx c accounts signers post ∧ EndAccepted c accounts signers d.progId post
   | .other p => EntryStep d c (.other p) c'
 
 variable {d : Deployment} {good : VerifyCpiHandler → List (List UInt8) → Prop} {c c' : Chain}
 
 theorem EntryStepWhere.step {e : TxEntry} (run : EntryStepWhere d good c e c') : EntryStep d c e c' := by
   match e, run with
-  | .ours _ _ _ _, ⟨_, _, _, _, _, policy, signed, bounds, unlinked, ok, recorded, after⟩ =>
+  | .ours _ _ _ _, ⟨_, _, _, _, _, policy, signed, bounds, unlinked, ok, recorded, after, accepted⟩ =>
     subst after
-    exact .ours policy signed bounds unlinked ok recorded
+    exact .ours policy signed bounds unlinked ok recorded accepted
   | .other _, run => exact run
 
 /-- With nothing assumed it is `EntryStep`. -/
 theorem entryStepWhere_true {e : TxEntry} : EntryStepWhere d (fun _ _ => True) c e c' ↔ EntryStep d c e c' := by
   refine ⟨EntryStepWhere.step, fun run => ?_⟩
   cases run with
-  | ours policy signed bounds unlinked ok recorded =>
-    exact ⟨_, _, _, _, trivial, policy, signed, bounds, unlinked, ok, recorded, rfl⟩
+  | ours policy signed bounds unlinked ok recorded accepted =>
+    exact ⟨_, _, _, _, trivial, policy, signed, bounds, unlinked, ok, recorded, rfl, accepted⟩
   | other notOurs rules sameClock => exact .other notOurs rules sameClock
 
 /-- An instruction of the program, in the form that `accepted_all` and `accepted_signed_all` take. -/
@@ -57,7 +57,7 @@ theorem EntryStepWhere.ranLinked {accounts : List TxAccMeta} {signers : List Pub
     {calls : List CpiCall} (run : EntryStepWhere d good c (.ours accounts signers data calls) c') :
     ∃ cpi linked, good cpi linked ∧ AgaveTxBounds c accounts signers data ∧
       RanLinked linked cpi d.entrypoint c accounts signers data d.progId c' calls := by
-  obtain ⟨cpi, linked, returns, post, holds, policy, -, bounds, unlinked, ok, recorded, after⟩ := run
+  obtain ⟨cpi, linked, returns, post, holds, policy, -, bounds, unlinked, ok, recorded, after, -⟩ := run
   exact ⟨cpi, linked, holds, bounds,
     ⟨{ serializeTxWithCpi c accounts signers data d.progId cpi with
         linkedCalleeProgs := linked, cpiReturnDataHandler := returns }, post,

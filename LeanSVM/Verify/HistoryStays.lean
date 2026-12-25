@@ -50,9 +50,10 @@ theorem stays_of_history (entry : Ptr → SolanaM Unit) (is : ByteArray → Prop
     refine ih (at_.later (.entry step (.nil _))) fun k a get own lamports kind => ?_
     obtain ⟨a₁, get₁, own₁, lamports₁, kind₁, same₁⟩ := before k a get own lamports kind
     cases step with
-    | ours policy signed bounds unlinked run recorded =>
+    | ours policy signed bounds unlinked run recorded accepted =>
       obtain ⟨a₂, get₂, own₂, lamports₂, kind₂, same₂⟩ :=
-        keeps dep _ _ _ _ _ _ at_ (.ours policy signed bounds unlinked run recorded) k a₁ get₁ own₁ lamports₁ kind₁
+        keeps dep _ _ _ _ _ _ at_ (.ours policy signed bounds unlinked run recorded accepted)
+          k a₁ get₁ own₁ lamports₁ kind₁
       exact ⟨a₂, get₂, own₂, lamports₂, kind₂, trans _ _ _ same₁ same₂⟩
     | @other _ p notOurs rules _ =>
       obtain ⟨lam, more, now⟩ := rules.ownerRule k a₁ get₁ (fun e => notOurs (e.symm.trans own₁))

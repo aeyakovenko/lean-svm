@@ -1,4 +1,5 @@
 import LeanSVM.Verify.AskHandlerAccounts
+import LeanSVM.Verify.EndAcceptedHandler
 import LeanSVM.Verify.CallLength
 
 /-!
@@ -65,6 +66,45 @@ private def raw : List UInt8 → IxBytes
 private theorem raw_bytes : ∀ l : List UInt8, (raw l).toBytes = l
   | [] => rfl
   | v :: rest => congrArg (v :: ·) (raw_bytes rest)
+
+/-- The call shows every owner and length as at the start, and Solana has them as the memory holds them afterwards.
+`post` may differ from the state right after the call on the stack. -/
+theorem synced (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (sized : 40 + 72 * accounts.length ≤ reserve.toNat)
+    {before after post : SvmState} (ready : Ready bounds pid reserve data len before) (none : before.cpiCalls = [])
+    (called : frameCall reserve program accounts
+      (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) data len before =
+        .ok () after)
+    (above : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → post.mem x = after.mem x)
+    (calls : post.cpiCalls = after.cpiCalls) :
+    Synced c ms sg post ∧ SlotsHeld (canonical bounds pid) post := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j =>
+    (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ j.isLt
+  have memory : MemStackOr b.sPre before (dirtyData b []) :=
+    fun y out => ready.inputs y (Nat.le_of_not_lt fun under => out (Or.inl under))
+  have counted : (flags accounts).length = accounts.length := List.length_map _
+  have stack : MathSpecs.StackRoom before reserve.toNat := by
+    have := ready.above
+    have := ready.top
+    have := ready.room
+    exact ⟨by omega, by omega⟩
+  have made := Synced.of_invokeSigned (b := b) (Synced.of_data_writes memory none) (SlotsHeld.of_data_writes memory)
+    (fun a member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      exact ⟨prefixIndex n count e.1, PassedCall.every_full (full e.1), rfl⟩)
+    ready.lens aligned (by
+      simp only [toMetaEntries, toAccountViews, List.length_map, counted]
+      omega)
+    stack called
+  refine made.1.frame made.2 calls fun J nd x lo _ _ => above x ?_
+  have slot := ((PassedCall.every b).slot_info nd).1
+  change ACC_MEM_LO.toNat ≤ (b.slotPtr J.val).toNat at slot
+  change (b.slotPtr J.val).toNat ≤ x.toNat at lo
+  have below : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  exact Nat.le_trans below (Nat.le_trans slot lo)
 
 /-- What the call did, if it returned. -/
 theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)

@@ -200,12 +200,7 @@ def pays : Call := call Program.entry programId 1 7 start metas [signer] data (b
   ⟨by decide, by decide +kernel, by decide +kernel⟩ (by decide)
 
 /-- The kernel runs the program, with the model of SPL Token for its call. -/
-theorem succeeds : pays.ok := by
-  have good : (match Program.entry ACC_MEM_LO pays.start with | .ok _ _ => true | .err _ _ => false) = true := by
-    decide +kernel
-  split at good
-  · next post run => exact ⟨post, run⟩
-  · cases good
+theorem succeeds : pays.ok := pays.ok_of_check (by decide +kernel)
 
 def keys : Fin 7 → Pubkey :=
   fun i => [receiver, vault, authority, mint, splTokenProgId, signer, record].get i

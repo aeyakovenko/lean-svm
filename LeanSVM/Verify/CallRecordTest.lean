@@ -142,7 +142,7 @@ theorem entry_calls : ∃ c' call,
   refine ⟨_, call, .ours (linked := []) (returns := fun _ _ => none) (othersAccept_allowed progId)
     (fun _ member => absurd member List.not_mem_nil) bounds (by
       unfold PinnedUnlinked
-      decide) run recorded, is⟩
+      decide) run recorded (EndAccepted.of_step (by decide +kernel) run), is⟩
 
 /-- The account that was not passed keeps its data, whatever the called program does. -/
 theorem other_account_kept {post : SvmState} (run : entry ACC_MEM_LO before = .ok () post) (n : Fin 165) :

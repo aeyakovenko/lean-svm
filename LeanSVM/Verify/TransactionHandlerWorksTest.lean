@@ -372,8 +372,8 @@ theorem allowed_ok (d : Attempt (Handler.entry fieldPing getClockSlot 1) 7 2) (a
     allowed.holds (fun _ no => nomatch no) rfl rfl
     (fun _ => ⟨allowed.program, List.nodup_nil, fun _ no => (nomatch no), fun _ no => (nomatch no)⟩)
     (fun _ c₁ _ => allowed.accepts c₁) (inside := inside)
-  obtain ⟨_, _, _, _, _, post, run, -⟩ := done
-  exact ⟨post, run⟩
+  obtain ⟨_, _, _, _, _, post, run, -, -, accepted⟩ := done
+  exact ⟨post, run, accepted⟩
 
 private def vaultKey : Pubkey := ⟨5, 0, 0, 0⟩
 

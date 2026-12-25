@@ -1,3 +1,4 @@
+import LeanSVM.Verify.EndAcceptedHandler
 import LeanSVM.Verify.PassedWalkRan
 import LeanSVM.Verify.PassedWalkRuns
 import LeanSVM.Verify.TransactionHandlerWorks
@@ -170,12 +171,15 @@ theorem eval_steps {x : Query.Inputs (Fin n)} {slot : UInt64} {out : List (Pubke
   exact ⟨a, s1, s2, g, sums, Nat.le_of_not_lt long, read, Nat.le_of_not_lt notMany, Decidable.not_not.mp count,
     ok_forM admits, by simpa using rising, looked, decided, written, mapped⟩
 
-/-- The program succeeds from every state that holds the serialized instruction, and makes no call. -/
+/-- The program succeeds from every state that holds the serialized instruction, makes no call, and writes only to
+the stack and to account data. -/
 theorem entry_runs (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
     (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) {out : List (Pubkey × Contract.Words)}
     (evaluated : w.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) c.slot = .ok out) :
-    ∃ post, w.entry getClockSlot ACC_MEM_LO st = .ok () post ∧ post.cpiCalls = st.cpiCalls := by
+    ∃ post, w.entry getClockSlot ACC_MEM_LO st = .ok () post ∧ post.cpiCalls = st.cpiCalls ∧
+      MemStackOr (HandlerContract.canonical (ix := ix) (sg := sg) bounds pid).sPre post
+        (DataRegion (HandlerContract.canonical (ix := ix) (sg := sg) bounds pid)) := by
   obtain ⟨a, S1, S2, g, sums, long, read, notMany, used, admits, rising, looked, decided, written_, mapped⟩ :=
     (eval_steps evaluated).run
   let b := HandlerContract.canonical (ix := ix) bounds pid
@@ -327,7 +331,10 @@ theorem entry_runs (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix) (coun
     then_runs (loadState_block blk3) (emit_run ..)
   have finished := sumAll_runs records16 w.sums sums wf.sums mapped
     (fun sums => loadState runPtr >>= fun S => (w.finish a S sums).emit (b.dataPtr h) (pure ())) s18 last
-  refine ⟨s18, ?_, ?_⟩
+  have mem18 := mem16.write hFull (show Contract.Fits _ (w.finish a g.state sums).words by
+    rw [written.table_, headTable, applyWordsBytes_size]
+    exact fun f member => Nat.le_trans (finishFits a g.state sums f member) minLe)
+  refine ⟨s18, ?_, ?_, mem18.rest⟩
   rotate_left
   · have c0 : w0.cpiCalls = st.cpiCalls := by rw [shape]
     have c10 : s10.cpiCalls = w0.cpiCalls :=
@@ -384,10 +391,13 @@ theorem Walk.works (wf : w.WellFormed) (d : Deployment) {cpi : VerifyCpiHandler}
     (evaluated : w.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) c.slot = .ok out) :
     ∃ c', EntryStep d c (.ours ms sg ix []) c' ∧ Ran (w.entry getClockSlot) c ms sg ix d.progId c' ∧
       Wrote c c' d.progId out := by
-  obtain ⟨post, succeeds, calls⟩ := entry_runs wf bounds count unique
+  obtain ⟨post, succeeds, calls, frame⟩ := entry_runs wf bounds count unique
     (st := Handler.start c ms sg ix d.progId cpi linked returns) rfl rfl rfl evaluated
+  have synced : Synced c ms sg post := Synced.of_data_region frame (fun J nd => by
+    have whole := (PassedCall.every (HandlerContract.canonical bounds d.progId)).hNonDup J nd
+    simp [HandlerContract.canonical, whole]) (calls.trans rfl)
   have step : EntryStep d c (.ours ms sg ix []) (commitIx c ms sg post) :=
-    .ours policy signed bounds unlinked (entryIs.trans succeeds) (calls.trans rfl)
+    .ours policy signed bounds unlinked (entryIs.trans succeeds) (calls.trans rfl) synced.endAccepted
   have ran_ : Ran (w.entry getClockSlot) c ms sg ix d.progId (commitIx c ms sg post) :=
     ⟨Handler.start c ms sg ix d.progId cpi linked returns, post, rfl, rfl, rfl, succeeds, rfl⟩
   have small : n < 2 ^ 64 := by

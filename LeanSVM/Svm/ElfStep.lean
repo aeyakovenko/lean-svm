@@ -56,11 +56,12 @@ def elfInput (so : ByteArray) (s : SvmState) : Input :=
     rodataBase := elfRodataBase so
     hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
 
-/-- A check of the Solana runtime that `EntryStep` does not make: no written account grew by more than 10240 bytes. -/
+/-- A check of the Solana runtime that `EntryStep` does not make: no account grew by more than 10240 bytes. A
+read-only account cannot grow at all. -/
 def LengthsOk (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (post : SvmState) : Prop :=
   ∀ (i : Nat) (m : TxAccMeta) (spec : SerializedAccSpec),
     metas[i]? = some m → (txAccSpecs c metas signers)[i]? = some spec →
-    metaIsWritable metas m.key = true → spec.isDup = false →
+    spec.isDup = false →
     (post.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i + ABI.accDataLenOffset)).toNat ≤
       spec.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
@@ -96,6 +97,8 @@ structure ElfRan (so : ByteArray) (c : Chain) (metas : List TxAccMeta)
     (elfInput so (instrStart c metas signers data progId cpi linked returns)) z
   succeeded : z.retCode = 0
   lengths : LengthsOk c metas signers (machineSvmState z)
+  /-- Solana accepts what the instruction did with owners and lengths. -/
+  accepted : EndAccepted c metas signers progId (machineSvmState z)
 
 /-- `EntryStep` with the machine in the place of the Lean program. -/
 inductive ElfStep (so : ByteArray) (d : Deployment) :
@@ -146,6 +149,7 @@ def ElfStepCompleteStatement : Prop :=
       ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns signers →
       d.entrypoint ACC_MEM_LO (instrStart c metas signers data d.progId cpi linked returns) = .ok () post →
       LengthsOk c metas signers post →
+      EndAccepted c metas signers d.progId post →
       ElfStep so d c (.ours metas signers data post.cpiCalls) (commitIx c metas signers post)
 
 /-- `Attempt`, which `svm_call` and the per-call promises use: it succeeds exactly when the ELF does, and then both

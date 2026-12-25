@@ -136,10 +136,10 @@ theorem accts_of {c : Chain} {k : Pubkey} (live : (c.acctOrEmpty k).lamports ≠
 /-- A call that succeeds commits the memory in which it ended. -/
 theorem committed_eq {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} {d : Attempt entry op n} (ok : d.ok) :
     ∃ post, d.committed = commitIx d.c d.metas d.sg post := by
-  obtain ⟨post, run⟩ := ok
+  obtain ⟨post, run, accepted⟩ := ok
   refine ⟨post, ?_⟩
   unfold Attempt.committed
-  rw [run]
+  rw [d.result_of_run run accepted]
 
 private theorem commit_eq {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {post : SvmState}
     (others : c = { c' with accts := c.accts, keysConsistent := c.keysConsistent })
@@ -224,17 +224,17 @@ theorem other {dep : Deployment} {c : Chain} {p : Pubkey} {a old : ChainAcct} (n
 theorem stepped {dep : Deployment} (d : Attempt entry op n) (ours : d.pid = dep.progId) (ok : d.ok)
     (runs : dep.entrypoint = entry) (signed : ExtendedSignerOk dep.isOffCurve dep.userSigns dep.pdaSigns d.sg) :
     Stepped dep d := by
-  obtain ⟨post, run⟩ := ok
+  obtain ⟨post, run, accepted⟩ := ok
   have committed : d.committed = commitIx d.c d.metas d.sg post := by
     unfold Attempt.committed
-    rw [run]
+    rw [d.result_of_run run accepted]
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
-    rw [run]
+    rw [d.result_of_run run accepted]
   refine ⟨ours, ?_⟩
   rw [committed, calls]
   refine .ours (cpi := d.cpi) (linked := d.linked) (returns := d.returns) (ours ▸ d.policy) signed d.fits d.unlinked
-    ?_ rfl
+    ?_ rfl (ours ▸ accepted)
   have start : d.start = { serializeTxWithCpi d.c d.metas d.sg d.ix d.pid d.cpi with
       linkedCalleeProgs := d.linked, cpiReturnDataHandler := d.returns } := rfl
   rw [runs, ← ours, ← run, start]

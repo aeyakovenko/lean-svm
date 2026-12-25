@@ -416,7 +416,7 @@ theorem deployed : Deployed program entry cpi [pubkeyToBytes program] := by
   refine ⟨chain, left, same, presents.sysvars.trans shown.sysvars.symm,
     ⟨defaultCpiHandler, [], fun _ _ => none, [source],
     ByteArray.mk data.toArray, final, defaultCpiHandler_satisfies_cpiPolicyNested program, unlinked_nil, rfl,
-    ?_, ?_, ran, rfl⟩, holds, fun j a x h h' wants => ?_⟩
+    ?_, ?_, ran, EndAccepted.of_step (by decide +kernel) ran, rfl⟩, holds, fun j a x h h' wants => ?_⟩
   · intro k
     constructor
     · intro member

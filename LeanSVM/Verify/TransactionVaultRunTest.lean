@@ -114,6 +114,7 @@ theorem broken_breaks : ∃ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubk
       (commitIx start (metas vault thief pda stranger) [] post) :=
     .ours (cpi := defaultCpiHandler) (linked := []) (returns := fun _ _ => none)
       (defaultCpiHandler_satisfies_cpiPolicyNested _) (fun _ member => nomatch member) bounds unlinked_nil run h
+      (EndAccepted.of_step (by decide +kernel) run)
   refine ⟨start, _, _, _, _, _, call, .cons (.transaction (.cons step (.nil _))) (.nil _), List.mem_singleton.mpr rfl,
     ?_, List.not_mem_nil⟩
   unfold CpiCall.hasAccount

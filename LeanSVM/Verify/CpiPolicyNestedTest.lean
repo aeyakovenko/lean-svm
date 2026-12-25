@@ -219,7 +219,8 @@ theorem entry_changes_token :
       rw [List.map_eq_nil_iff] at none
       exact ⟨call, none ▸ shape, program⟩
     exact ⟨_, _, .ours (linked := [pubkeyToBytes calleeId]) (returns := fun _ _ => none)
-      (writesForeign_allowed progId) signed bounds unlinked run rfl, one, by decide +kernel, changed⟩
+      (writesForeign_allowed progId) signed bounds unlinked run rfl
+      (EndAccepted.of_step (by decide +kernel) run), one, by decide +kernel, changed⟩
 
 /-! ### A callee that hands an account over
 

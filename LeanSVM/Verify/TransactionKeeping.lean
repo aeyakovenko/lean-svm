@@ -100,8 +100,8 @@ theorem KeptKeeping.other_record (base : KeptKeeping d other keeps allowed Given
     fun c c' slot accts inv => ?_⟩
   · obtain ⟨one, assumed⟩ := step
     cases one with
-    | ours policy signed bounds unlinked run recorded =>
-      exact ours c _ _ _ _ _ ok inv.1 inv.2 (.ours policy signed bounds unlinked run recorded)
+    | ours policy signed bounds unlinked run recorded accepted =>
+      exact ours c _ _ _ _ _ ok inv.1 inv.2 (.ours policy signed bounds unlinked run recorded accepted)
     | @other _ p notOurs rules _ =>
       by_cases same : p = other
       · subst same

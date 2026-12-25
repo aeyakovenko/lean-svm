@@ -1,5 +1,6 @@
 import LeanSVM.Verify.CpiPolicyNested
 import LeanSVM.Verify.MessageLayer
+import LeanSVM.Verify.EndAccepted
 
 /-!
 # Sequences of whole transactions (`lean-svm#185`)
@@ -126,7 +127,8 @@ inductive EntryStep (d : Deployment) : Chain → TxEntry → Chain → Prop wher
       (unlinked : PinnedUnlinked linked)
       (ok : d.entrypoint ACC_MEM_LO { serializeTxWithCpi c accounts signers data d.progId cpi with
         linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
-      (recorded : post.cpiCalls = calls) :
+      (recorded : post.cpiCalls = calls)
+      (accepted : EndAccepted c accounts signers d.progId post) :
       EntryStep d c (.ours accounts signers data calls) (commitIx c accounts signers post)
   | other {c c' p} (notOurs : p ≠ d.progId)
       (rules : AgaveExternalIxStep p d.isOffCurve d.isProgPda d.userSigns c c')

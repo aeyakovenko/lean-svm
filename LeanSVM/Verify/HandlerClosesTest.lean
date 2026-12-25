@@ -153,11 +153,13 @@ structure Allowed {op : UInt8} (d : Attempt wipeEntry op 2) : Prop where
 
 /-- An allowed call succeeds, whatever the called programs do. -/
 theorem allowed_ok {op : UInt8} (d : Attempt wipeEntry op 2) (allowed : Allowed d) : d.ok := by
-  obtain ⟨before, done, _, post, at_, stepped, -, run, rfl, -, agree, -⟩ := Handler.works (c := d.c) (ms := d.metas)
-    (sg := d.sg) (ix := d.ix) stamp (stamp_safe _) (stamp_bounded _) (dupErr := 1) (returns := d.returns)
+  obtain ⟨before, done, _, post, at_, stepped, -, run, rfl, -, agree, -, calls, accepted⟩ :=
+    Handler.works (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix) stamp (stamp_safe _) (stamp_bounded _)
+    (dupErr := 1) (returns := d.returns)
     ⟨d.pid, Handler.entry stamp getClockSlot 1, fun _ => False, fun _ => False, fun _ => True, fun _ => True⟩
     d.policy d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, not_false⟩) d.fits d.enough allowed.unique d.opcode.1
-    (v := ()) (new := ()) allowed.sat (fun _ member => nomatch member) rfl rfl (fun s _ => ⟨s, rfl⟩)
+    (v := ()) (new := ()) allowed.sat (fun _ member => nomatch member) rfl rfl
+    (fun s at_ => ⟨s, rfl, at_.synced.1.endAccepted⟩)
   cases stepped
   have funded : ∀ p ∈ [(d.key 0, ((stamp d.c.slot).fields 0 () d.c.slot ()).words)],
       (d.c.acctOrEmpty p.1).lamports ≠ 0 := fun p member => by
@@ -168,15 +170,15 @@ theorem allowed_ok {op : UInt8} (d : Attempt wipeEntry op 2) (allowed : Allowed 
       unfold Chain.acctOrEmpty
       rw [agree]
       exact Handler.Wrote.lamports at_.wrote funded k
-  obtain ⟨post', ran', -⟩ := Handler.works_closes stamp 0 1 (stamp_safe _) (stamp_bounded _)
+  obtain ⟨post', ran', -, accepted', -⟩ := Handler.works_closes stamp 0 1 (stamp_safe _) (stamp_bounded _)
     ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ ⟨_, List.Mem.head _, rfl, rfl⟩
     (by change (0 : Fin 2) ≠ 1
-        decide) d.fits d.policy d.unlinked run d.enough (by
+        decide) d.fits d.policy d.unlinked run d.enough (.inl ⟨calls.trans at_.calls, accepted⟩) (by
       change ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 1)).lamports.toNat +
         ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 0)).lamports.toNat < 2 ^ 64
       rw [same, same]
       exact allowed.room)
-  exact ⟨post', ran'⟩
+  exact ⟨post', ran', accepted'⟩
 
 /-! ### A concrete run -/
 

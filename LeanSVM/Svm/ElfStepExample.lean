@@ -156,15 +156,16 @@ theorem elf_runs : ∃ z, ElfRan cert.elfBytes chain metas [] ByteArray.empty Pu
     rw [run] at succeeds
     cases succeeds
   | ok u post =>
-    obtain ⟨z, halts, rc, _, _, keep⟩ := certified.elf solana run
-    refine ⟨z, solana, halts, rc, keep fun i m spec hm hs _ _ => ?_⟩
-    obtain ⟨_, _, done⟩ := run_eq run
-    cases i with
-    | succ i => cases hm
-    | zero =>
-      cases hs
-      rw [done]
-      decide +kernel
+    obtain ⟨z, halts, rc, _, _, keep, holds⟩ := certified.elf solana run
+    have lengths : LengthsOk chain metas [] post := fun i m spec hm hs _ => by
+      obtain ⟨_, _, done⟩ := run_eq run
+      cases i with
+      | succ i => cases hm
+      | zero =>
+        cases hs
+        rw [done]
+        decide +kernel
+    exact ⟨z, solana, halts, rc, keep lengths, holds lengths (EndAccepted.of_step (by decide +kernel) run)⟩
 
 /-! ## All of it, about the bytes -/
 

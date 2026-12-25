@@ -318,6 +318,40 @@ theorem to_call (k : Compiled h ask step top call room reserve askWork work) (bo
     · rw [shape]
       exact Nat.le_refl _
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+/-- After the loops only account data and the frame differ, so every owner and length stays. No account is passed
+twice. -/
+theorem synced_after_loops (C : Ctx n c ms sg ix pid) (declared : ∀ i : Fin ms.length, i.val < n → C.b.nonDup i = true)
+    {room : Nat} {at_ s t : SvmState} (fixed : Fixed h C room at_) (fresh : ∀ e ∈ C.x.rest, e.dup = false)
+    (synced : Synced c ms sg s) (held : SlotsHeld C.b s) (calls : t.cpiCalls = s.cpiCalls)
+    (kept : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
+      (∀ j : Fin ms.length, (j = C.decl h.reads.taker.acc ∨ j = C.decl h.reads.maker.acc ∨ n ≤ j.val) →
+        y.toNat < (C.b.dataPtr j).toNat ∨ (C.b.dataPtr j).toNat + (C.b.acct j).data.size ≤ y.toNat) →
+      t.mem y = s.mem y) :
+    Synced c ms sg t := by
+  have once (i : Fin ms.length) : C.b.nonDup i = true := by
+    by_cases low : i.val < n
+    · exact declared i low
+    have := C.enough
+    have lt : i.val - n < C.x.rest.length := by
+      have := i.isLt
+      omega
+    have full := ((fixed.passed _ lt).2 (fresh _ (List.getElem_mem lt))).1
+    rwa [show C.passed _ lt = i from Fin.ext (show n + (i.val - n) = i.val by omega)] at full
+  refine (synced.frame held calls fun J nd y lo hi _ => ?_).1
+  have above := ((PassedCall.every C.b).slot_info nd).1
+  change ACC_MEM_LO.toNat ≤ (C.b.slotPtr J.val).toNat at above
+  change (C.b.slotPtr J.val).toNat ≤ y.toNat at lo
+  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  refine kept y (Nat.le_trans stack (Nat.le_trans above lo)) fun j _ => ?_
+  have apart := DslCreateRecord.header_kept C.b J.isLt (C.b.hNonDup J (once J)) (dirty := [j]) lo hi
+  refine Decidable.byContradiction fun inside => apart ⟨j, List.mem_singleton.mpr rfl, once j, ?_⟩
+  obtain ⟨low, high⟩ := not_or.mp inside
+  change (C.b.dataPtr j.val).toNat ≤ y.toNat ∧
+    y.toNat < (C.b.dataPtr j.val).toNat + ((C.b.acct j).data.size + 10240)
+  exact ⟨Nat.not_lt.mp low, Nat.lt_of_lt_of_le (Nat.not_le.mp high)
+    (Nat.add_le_add_left (Nat.le_add_right _ _) _)⟩
+
 /-- From the call to the end: it succeeds exactly if `after` does, and then the chain is as `Replied` says. -/
 theorem from_call (k : Compiled h ask step top call room reserve askWork work) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length)
@@ -341,7 +375,7 @@ theorem from_call (k : Compiled h ask step top call room reserve askWork work) (
         (C.b.dataPtr (C.decl h.reads.maker.acc)) (C.table h.reads.taker) (C.table h.reads.maker) C.run s)
       (h.after C.x (trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n) asked.asked g)
       fun out _ last => Replied c (commitIx c ms sg t) (commitIx c ms sg last) pid out ∧
-        last.cpiCalls = s.cpiCalls := by
+        last.cpiCalls = s.cpiCalls ∧ (Synced c ms sg s → SlotsHeld C.b s → Synced c ms sg last) := by
   intro C
   obtain ⟨most, read⟩ := preEval_ok h pre
   obtain ⟨specs, -, -⟩ := (guardedRead_eval_ok_iff ..).mp read
@@ -370,7 +404,10 @@ theorem from_call (k : Compiled h ask step top call room reserve askWork work) (
     refine ⟨v, last, ran,
       ended_replied h bounds count (frameAt h room) k.fits full admits tables stay rep high ended, ?_⟩
     obtain ⟨_, _, _, -, -, -, -, -, only⟩ := ended
-    exact (congrArg SvmState.cpiCalls only.same).trans (congrArg SvmState.cpiCalls rep.only.same).symm
+    have calls := (congrArg SvmState.cpiCalls only.same).trans (congrArg SvmState.cpiCalls rep.only.same).symm
+    refine ⟨calls, fun synced held => synced_after_loops h C (fun i low => full ⟨i.val, low⟩) rep.fixed
+      (fun e at_ => (admit_ok h (admits e at_)).1) synced held calls
+      fun y above outside => (only.mem y above outside).trans (rep.only.mem y above outside).symm⟩
 
 /-- A run of `main` that succeeded did what `Ran` says. -/
 theorem ran (k : Compiled h ask step top call room reserve askWork work) :
@@ -408,7 +445,7 @@ theorem ran (k : Compiled h ask step top call room reserve askWork work) :
       obtain ⟨base, s₁, route, shape, begins, rep, asks⟩ := start
       obtain ⟨⟨⟩, mid, sent, tail⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp (route.symm.trans run)
       obtain ⟨t, g, notSelf, called, exact_, ⟨made, recorded, isCall⟩, sizes, sat, answer, rep₂,
-          high⟩ :=
+          high, -⟩ :=
         Send.send_ran h S.2 long k.reserveAligned k.reserveHolds k.callIs k.fits begins rep asks st.slot sent
       have pass := from_call h k bounds count full pre all called sat rep₂ high
       dsimp only at pass
@@ -422,7 +459,7 @@ theorem ran (k : Compiled h ask step top call room reserve askWork work) :
       | ok out =>
         rw [show h.after (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)).x _ _ _ = _ from model]
           at pass
-        obtain ⟨⟨⟩, last, ends, replied_, quiet⟩ := pass
+        obtain ⟨⟨⟩, last, ends, replied_, quiet, -⟩ := pass
         have both := tail.symm.trans ends
         cases both
         refine ⟨asked.asked, commitIx c ms sg t, g, out, ?_, notSelf, ⟨made, ?_, now ▸ isCall⟩, ?_,
@@ -463,7 +500,7 @@ theorem works (k : Compiled h ask step top call room reserve askWork work) :
       rw [handler] at called
       obtain ⟨sat, g, _, answer, -⟩ := good c₂ called
       exact ⟨sat, g, answer⟩)
-  obtain ⟨t, g, -, called, -, -, -, sat, answer, rep₂, high⟩ :=
+  obtain ⟨t, g, -, called, -, -, -, sat, answer, rep₂, high, synced⟩ :=
     Send.send_ran h unique long k.reserveAligned k.reserveHolds k.callIs k.fits begins rep asks c.slot sent
   rw [handler] at called
   obtain ⟨-, g', out, answer', model⟩ := good _ called
@@ -475,11 +512,14 @@ theorem works (k : Compiled h ask step top call room reserve askWork work) :
   dsimp only at pass
   rw [show h.after (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)).x _ _ _ = _ from model]
     at pass
-  obtain ⟨⟨⟩, last, ends, -⟩ := pass
+  obtain ⟨⟨⟩, last, ends, -, -, kept⟩ := pass
+  obtain ⟨synced, held⟩ := synced (by rw [shape]; rfl)
+  have accepted := (kept synced held).endAccepted (program := d.progId)
   have run : main h ask step top call room getClockSlot ACC_MEM_LO st = .ok () last :=
     route.trans ((CheckedDispatch.bind_ok sent).trans ends)
   exact ⟨commitIx c ms sg last, last.cpiCalls, .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed
-    bounds unlinked (entryIs.trans run) rfl, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy,
+    bounds unlinked (entryIs.trans run) rfl accepted, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    policy,
     unlinked, run, rfl, rfl⟩
 
 end

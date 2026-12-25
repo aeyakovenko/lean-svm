@@ -51,7 +51,7 @@ theorem signed_keeps {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix
     (when_ := fun a _ _ => a != 0) (unsigned := fun _ _ _ => rfl) (fun _ => record_safe c.slot)
     (fun _ => record_bounded c.slot) forward_sized bounds success
   refine ⟨count, fun other => ?_⟩
-  obtain ⟨c₁, wrote, rest⟩ := kept other
+  obtain ⟨⟨c₁, wrote, rest⟩, -⟩ := kept other
   exact ⟨c₁, _, wrote, rest.1⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CallOursTest."

@@ -277,7 +277,8 @@ theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority :
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
       ∃ post, signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO
           (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post ∧ Synced c ms sg post ∧
+        SlotsHeld (canonical (ix := ix) (sg := sg) bounds d.progId) post := by
   intro x writes
   subst chosen
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
@@ -373,7 +374,32 @@ theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority :
         change (_, _, _) = c.sysvars
         rw [meta1.1, meta1.2.1, record.rent]
         rfl
-  obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
+  obtain ⟨last, ran_, sameCalls, -, logs, only_logs⟩ := finish done stepped
+  have silent : before.cpiCalls = [] := by
+    rw [only, shape]
+    exact record.calls
+  have kept_ : Synced c ms sg done ∧ SlotsHeld b done := by
+    have synced : Synced c ms sg before := Synced.of_data_writes memory silent
+    change (if when_ v c.slot new then call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b idx n)
+      else (pure () : SolanaM Unit)) before = .ok () done at stepped
+    cases yes : when_ v c.slot new with
+    | false =>
+      simp only [yes, Bool.false_eq_true, ite_false] at stepped
+      cases stepped
+      exact ⟨synced, SlotsHeld.of_data_writes memory⟩
+    | true =>
+      simp only [yes, ite_true] at stepped
+      refine (synced_declared_call sized synced (SlotsHeld.of_data_writes memory) (by
+        rw [only, shape]
+        exact record.dataLens) memory bounds full (signer := some (.checked (authority.signer x))) ?_ stepped)
+      rw [show before.stackSp = STACK_MEM_HI - 184 by
+        rw [only]
+        exact sp]
+      refine ⟨?_, by decide⟩
+      have signerSmall : (CallSigner.optReserve (some (.checked (authority.signer x) :
+          CallSigner (Fin n)))).toNat ≤ 160 := Nat.le_refl (160 : UInt64).toNat
+      have frame : (STACK_MEM_HI - 184).toNat + 344 = STACK_MEM_HI.toNat + 160 := by decide
+      omega
   have run : signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
     unfold signedEntryWith entryPda
     rw [withPrefixTrailing_run n dupErr _ b valid count full]
@@ -394,8 +420,9 @@ theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority :
     rw [computed] at computed'
     exact Except.ok.inj computed'
   exact ⟨last.cpiCalls, commitIx c ms sg last,
-    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
-    called, others, last, run, rfl, rfl⟩
+    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl
+      (only_logs ▸ kept_.1.endAccepted),
+    called, others, last, run, rfl, rfl, only_logs ▸ kept_.1, only_logs ▸ kept_.2⟩
 
 /-- An instruction of `signedEntry` succeeds and is a step of the transaction model. The accounts and data meet the
 specs and the address check as they are on the chain, `read` and `compute` succeed, and `apart` says that the handler
@@ -459,7 +486,8 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
       ∃ post, signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO
           (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-        post.cpiCalls = calls ∧ c' = commitIx c ms sg post :=
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post ∧ Synced c ms sg post ∧
+        SlotsHeld (canonical (ix := ix) (sg := sg) bounds d.progId) post :=
   works_signed_with (fun _ => h) (dupErr := dupErr) (owned := owned) (unsigned := unsigned) (fun _ => safe)
     (fun _ => bound) sized d policy unlinked entryIs signed bounds count unique long rfl bounded accepted sat distinct
     read computed can accepts (fun _ => apart) room inside (fun _ => kept) fits passed

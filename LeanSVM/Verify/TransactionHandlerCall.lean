@@ -17,10 +17,6 @@ namespace LeanSVM.Verify
 
 open LeanSVM
 
-/-- An account as a called program reads it. -/
-def CpiAccountSnapshot.of (a : ChainAcct) : CpiAccountSnapshot :=
-  { key := pubkeyToBytes a.key, lamports := a.lamports, owner := pubkeyToBytes a.owner, data := a.data.data.toList }
-
 /-- The pointers of `info` are those of one account in the input region, laid out as the runtime does: the key, the
 owner, the lamports and the data, in that order. The entry itself is on the stack. -/
 structure InSlot (info : CpiAccountInfo) : Prop where
@@ -1773,13 +1769,13 @@ theorem works_call_seeds {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
       ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post ∧ EndAccepted c ms sg d.progId post := by
   intro x writes
   have done := works_stored h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read
     computed (dupErr := dupErr) (fun w frame at_ => by
       rw [declared]
       cases yes : when_ v c.slot new with
-      | false => exact ⟨_, rfl⟩
+      | false => exact ⟨_, rfl, at_.synced.1.endAccepted⟩
       | true =>
         have evaluated : (h c.slot).toUpdateN.eval x c.slot =
             .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
@@ -1796,12 +1792,16 @@ theorem works_call_seeds {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
             ((canonical bounds d.progId).hdr_unchanged_of_inDirtyDataSlots at_.memory
               (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
                 ⟨bounds, unique⟩ _ (spec.progSlot).isLt))).1.trans ((can yes).program.trans target.symm)⟩
-        refine call_step_seeds sized bounds count unique (signing yes) (fun i member => ?_) (can yes).program
-          (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩)
-          (passed yes) (accepts yes) targetOk at_
-        obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
-        exact (each j).1)
-  obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done
+        obtain ⟨done, ran⟩ := call_step_seeds sized bounds count unique (signing yes) (fun i member => by
+            obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
+            exact (each j).1)
+          (can yes).program (can yes).different
+          (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩) (passed yes) (accepts yes)
+          targetOk at_
+        exact ⟨done, ran, (at_.synced_call sized bounds
+          (fun i => StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
+            ⟨bounds, unique⟩ _ i.isLt) ran).1.endAccepted⟩)
+  obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls, accepted⟩ := done
   obtain ⟨_, v', new', _, _, read', computed', _, called, wrote, -⟩ :=
     ran_call h safe bound sized declared bounds success fits
   have value : v' = v := by
@@ -1810,7 +1810,7 @@ theorem works_call_seeds {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
   subst value
   have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst result
-  exact ⟨last.cpiCalls, c', step, called, wrote, post, run, sameCalls, commit⟩
+  exact ⟨last.cpiCalls, c', step, called, wrote, post, run, sameCalls, commit, accepted⟩
 
 /-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds. The call goes to
 `spec.target`, a fixed program or a key read from the accounts, and is not signed by the calling program. If the
@@ -1868,7 +1868,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
       ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-        post.cpiCalls = calls ∧ c' = commitIx c ms sg post :=
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post ∧ EndAccepted c ms sg d.progId post :=
   works_call_seeds h safe bound sized declared (signs := []) d policy unlinked entryIs signed bounds count unique long
     sat apart read computed (fun _ => by
       rw [unsigned]

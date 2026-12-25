@@ -169,11 +169,14 @@ def start (data : ByteArray) (choice : UInt64) : SvmState :=
   { serializeTxWithCpi (bank data) metas [voter] (choose choice) progId defaultCpiHandler with
     linkedCalleeProgs := [], cpiReturnDataHandler := fun _ _ => none }
 
-/-- The choice and the bump in the record after the transaction, and the number of calls. -/
+/-- The choice and the bump in the record after the transaction, and the number of calls, if the run succeeds. -/
 def result (entry : Ptr → SolanaM Unit) (data : ByteArray) (choice : UInt64) : Option (UInt64 × UInt8 × Nat) :=
   match entry ACC_MEM_LO (start data choice) with
-  | .ok _ post => ((reapZeroLamportAccounts (commitIx (bank data) metas [voter] post)).accts record).map fun a =>
-      (byteArrayReadU64 a.data 0, byteArrayRead a.data 8, post.cpiCalls.length)
+  | .ok _ post =>
+    if EndAccepted (bank data) metas [voter] progId post then
+      ((reapZeroLamportAccounts (commitIx (bank data) metas [voter] post)).accts record).map fun a =>
+        (byteArrayReadU64 a.data 0, byteArrayRead a.data 8, post.cpiCalls.length)
+    else none
   | .err _ _ => none
 
 theorem changes {program : Pubkey → Pubkey → Deployment} {entry : Ptr → SolanaM Unit}
@@ -196,13 +199,16 @@ theorem changes {program : Pubkey → Pubkey → Deployment} {entry : Ptr → So
       fun k member => by
         obtain rfl := List.mem_singleton.mp member
         exact Or.inl ⟨trivial, by decide +kernel⟩
+    split at done
+    case isFalse => cases done
+    case isTrue accepted =>
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp done
     simp only [Prod.mk.injEq] at facts
     have silent := List.eq_nil_of_length_eq_zero facts.2.2
     have step : EntryStep (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data)
         (.ours metas [voter] (choose choice) post.cpiCalls) (commitIx (bank data) metas [voter] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested progId)
-        signed bounds unlinked_nil run rfl
+        signed bounds unlinked_nil run rfl accepted
     have run : Transactions (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data) _ _ :=
       .cons (.transaction (.cons step (.nil _))) (.nil _)
     rw [← is, silent] at run

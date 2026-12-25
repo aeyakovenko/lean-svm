@@ -444,7 +444,7 @@ theorem works_run (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
       l.result a ix (startTable h l x a c.slot new) = .ok table →
       ∃ last, Handler.entry (withLoop h l) getClockSlot dupErr ACC_MEM_LO
           (Handler.start c ms sg ix pid cpi linked returns) = .ok () last ∧ last.cpiCalls = [] ∧
-        Changes c (commitIx c ms sg last) (x.key l.table) table := by
+        Changes c (commitIx c ms sg last) (x.key l.table) table ∧ EndAccepted c ms sg pid last := by
   intro x a new table sat apart read computed folded
   let S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -484,17 +484,22 @@ theorem works_run (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
   have none : last.cpiCalls = [] := by
     rw [logged]
     exact calls_
-  exact ⟨last, run, none, changed bounds count full writable held logged⟩
+  have synced : Synced c ms sg last := Synced.of_data_region (by rw [logged]; exact held.rest)
+    (fun J nd => by
+      have whole := (PassedCall.every b).hNonDup J nd
+      simp [canonical, whole]) none
+  exact ⟨last, run, none, changed bounds count full writable held logged, synced.endAccepted⟩
 
 theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
     (refines : l.Refines) (checked : Checked h l) : Works h l := by
   intro c ms sg ix dupErr d cpi linked returns policy unlinked entryIs signed bounds count unique long x a new table
     sat apart read computed folded
-  obtain ⟨last, run, none, changed⟩ := works_run h l safe bound refines checked c ms sg ix d.progId dupErr cpi linked
-    returns bounds count unique long a new table sat apart read computed folded
+  obtain ⟨last, run, none, changed, accepted⟩ := works_run h l safe bound refines checked c ms sg ix d.progId dupErr cpi
+    linked returns bounds count unique long a new table sat apart read computed folded
   refine ⟨commitIx c ms sg last, ?_, changed⟩
   rw [← none]
-  exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl
+  exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
+    rfl accepted
 
 end LeanSVM.Verify.StepHandler

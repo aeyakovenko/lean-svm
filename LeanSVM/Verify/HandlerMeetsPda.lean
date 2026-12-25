@@ -58,11 +58,12 @@ theorem meets_pda_routed (routed : Routes entryPoint op
   let dep : Deployment :=
     { progId := d.pid, entrypoint := Handler.entryPda check h dupErr owned, isOffCurve := fun _ => False,
       isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
-  obtain ⟨_, _, _, post, run, _⟩ := Handler.works_pda_no_call h (dupErr := dupErr) (owned := owned) safe bound quiet dep
+  obtain ⟨_, _, _, post, run, -, -, accepted⟩ := Handler.works_pda_no_call h (dupErr := dupErr) (owned := owned) safe
+    bound quiet dep
     (ms := d.metas) (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy
     d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long bounded pda sat
     (fun p listed => d.apart_of_distinct count distinct (apart _ p listed)) read computed
-  refine ⟨post, ?_⟩
+  refine ⟨post, ?_, accepted⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run

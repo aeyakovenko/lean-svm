@@ -70,19 +70,20 @@ variable {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entr
 def key (i : Fin n) : Pubkey := (d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)).key
 
 theorem after_eq (h : d.ok) : d.after = removeEmptied d.c d.committed := by
-  obtain ⟨post, run⟩ := h
+  obtain ⟨post, is⟩ := d.ok_iff_result.mp h
   unfold Attempt.after
-  rw [run]
+  rw [is]
 
 /-- A successful attempt, in the form the theorems about handlers take. -/
 theorem ran (h : d.ok) : RanCalling entry d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
-  obtain ⟨post, run⟩ := h
+  obtain ⟨post, is⟩ := d.ok_iff_result.mp h
+  have run := (d.of_result is).1
   have committed : d.committed = commitIx d.c d.metas d.sg post := by
     unfold Attempt.committed
-    rw [run]
+    rw [is]
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
-    rw [run]
+    rw [is]
   exact ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
 
 /-- With a dispatch table, the row of the opcode ran. `table` is usually `rfl`. -/
@@ -200,16 +201,17 @@ theorem ofStep {deployment : Deployment} {c c' : Chain} {ms : List TxAccMeta} {s
     ∃ a : Attempt deployment.entrypoint (byteArrayRead ix 0) 0, a.c = c ∧ a.pid = deployment.progId ∧ a.sg = sg ∧
       a.ix = ix ∧ a.metas = ms ∧ a.ok ∧ a.committed = c' ∧ a.calls = calls := by
   cases step with
-  | @ours _ _ _ _ cpi linked returns post policy _ bounds unlinked run recorded =>
+  | @ours _ _ _ _ cpi linked returns post policy _ bounds unlinked run recorded accepted =>
     let a : Attempt deployment.entrypoint (byteArrayRead ix 0) 0 :=
       { c, pid := deployment.progId, sg, ix, metas := ms, cpi, linked, returns, enough := Nat.zero_le _,
         fits := bounds, opcode := ⟨data, rfl⟩, policy, unlinked }
     have ran : deployment.entrypoint ACC_MEM_LO a.start = .ok () post := run
-    refine ⟨a, rfl, rfl, rfl, rfl, rfl, ⟨post, ran⟩, ?_, ?_⟩
+    have is : a.result = some post := a.result_of_run ran accepted
+    refine ⟨a, rfl, rfl, rfl, rfl, rfl, ⟨post, ran, accepted⟩, ?_, ?_⟩
     · unfold Attempt.committed
-      rw [ran]
+      rw [is]
     · unfold Attempt.calls
-      rw [ran]
+      rw [is]
       exact recorded
 
 /-- A successful instruction of a program with a dispatch table: the row of its first data byte ran. -/

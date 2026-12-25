@@ -124,7 +124,7 @@ private theorem record_step (later : ∀ s s' data, s ≤ s' → P s data → P 
     (step : EntryStep d c e c') (ok : e.Allowed allowed) (now : known c)
     (record : Record d.progId key size P c) : Record d.progId key size P c' := by
   cases step with
-  | ours _ _ bounds _ run _ =>
+  | ours _ _ bounds _ run _ _ =>
     exact keeps c _ _ _ _ _ now record ok bounds (by exact rfl) (by exact rfl) (by exact rfl) (by exact rfl) run
   | other notOurs rules _ =>
     obtain ⟨a, get, own, sized, lam, holds⟩ := record

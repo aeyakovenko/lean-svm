@@ -105,6 +105,7 @@ theorem close_possible : Audit.KeptOrGoneNV := by
     have step : EntryStep (Audit.deployment programKey (fun _ => False) (fun _ => False)) start
         (.ours metas [payeeKey] ix post.cpiCalls) (commitIx start metas [payeeKey] post) :=
       .ours (defaultCpiHandler_satisfies_cpiPolicyNested _) (fun _ _ => .inl ⟨trivial, id⟩) bounds unlinked_nil run rfl
+        (EndAccepted.of_step (by decide +kernel) run)
     obtain ⟨_, _, _, _, shut⟩ := closed step.ranCalling.1 step.ranCalling.2
     have gone : (commitIx start metas [payeeKey] post).accts recordKey = _ := shut.gone
     refine ⟨programKey, start, _, _, recordKey, step, rfl, rfl, by decide, ?_⟩

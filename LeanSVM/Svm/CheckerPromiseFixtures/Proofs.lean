@@ -233,17 +233,6 @@ private def attempt {op : UInt8} {n : Nat} (metas : List TxAccMeta) (ix : ByteAr
     returns := fun _ _ => none, enough, fits, opcode,
     policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
 
-private def succeeds {op : UInt8} {n : Nat} (d : Attempt entry op n) : Bool :=
-  match entry ACC_MEM_LO d.start with
-  | .ok _ _ => true
-  | .err _ _ => false
-
-private theorem ok_of {op : UInt8} {n : Nat} (d : Attempt entry op n) (h : succeeds d = true) : d.ok := by
-  unfold succeeds at h
-  split at h
-  · next post run => exact ⟨post, run⟩
-  · cases h
-
 private def stampMetas : List TxAccMeta := [⟨record, true⟩, ⟨signer, false⟩]
 
 private def payMetas : List TxAccMeta :=
@@ -265,8 +254,8 @@ private def stampCall : Stamp :=
 private def payCall : Pay :=
   attempt payMetas payIx (by decide) (fits _ _ (by decide) (by decide +kernel) (by decide +kernel)) (by decide)
 
-private theorem stamps : stampCall.ok := ok_of _ (by decide +kernel)
-private theorem pays : payCall.ok := ok_of _ (by decide +kernel)
+private theorem stamps : stampCall.ok := Attempt.ok_of_check _ (by decide +kernel)
+private theorem pays : payCall.ok := Attempt.ok_of_check _ (by decide +kernel)
 
 theorem audit_complete : AllPromises := by
   refine ⟨?_, ⟨stampCall, stamps⟩, fun d h => (stamped d h).1, ⟨stampCall, stamps, (stamped _ stamps).1⟩,

@@ -129,6 +129,216 @@ theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo t
 
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
+/-- What `closeTo` leaves alone: all but the closed record's owner, lamports and length, and the other account's
+lamports. -/
+private theorem closed_mem (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.length}
+    (hi : b.nonDup i = true) (hj : b.nonDup j = true) (done : SvmState) (total : UInt64) (x : Ptr)
+    (no : ¬ ((b.slotPtr i).toNat + 40 ≤ x.toNat ∧ x.toNat < (b.slotPtr i).toNat + 88))
+    (nd : ¬ ((b.slotPtr j).toNat + 72 ≤ x.toNat ∧ x.toNat < (b.slotPtr j).toNat + 80)) :
+    (closedState (b.slotPtr i) (b.slotPtr j) total done).mem x = done.mem x := by
+  have at' (q : Fin ms.length) (hq : b.nonDup q = true) (off : UInt64) (fit : off.toNat ≤ 88) :
+      (b.slotPtr q + off).toNat = (b.slotPtr q).toNat + off.toNat := by
+    have info := (b.slot_info hq).2.1
+    exact u64_add_toNat_noWrap (by omega)
+  have ownI : (b.slotPtr i + ABI.accOwnerOffset).toNat = (b.slotPtr i).toNat + 40 := at' i hi _ (by decide)
+  have lamI : (b.slotPtr i + ABI.accLamportsOffset).toNat = (b.slotPtr i).toNat + 72 := at' i hi _ (by decide)
+  have lenI : (b.slotPtr i + ABI.accDataLenOffset).toNat = (b.slotPtr i).toNat + 80 := at' i hi _ (by decide)
+  have lamJ : (b.slotPtr j + ABI.accLamportsOffset).toNat = (b.slotPtr j).toNat + 72 := at' j hj _ (by decide)
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have boundI := (b.slot_info hi).2.1
+  have boundJ := (b.slot_info hj).2.1
+  change (writePubkey _ _ _).mem x = _
+  rw [mem_writePubkey_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                          omega),
+    mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                     omega),
+    mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                     omega),
+    mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                     omega)]
+
+/-- A record of the program's can be closed after any run that Solana accepts, if Solana last saw the record as the
+program's: an account without data may go to another owner. `short`: no call was made, or no account had grown by
+more than 10 KiB. -/
+private theorem EndAccepted.closed {b : TxSlotBundle c ms sg ix pid ms.length} {i j : Fin ms.length}
+    (hi : b.nonDup i = true) (hj : b.nonDup j = true) {done post : SvmState} {total : UInt64} {logs : List String}
+    (accepted : EndAccepted c ms sg pid done)
+    (mine : (lastSynced done.cpiCalls (CpiAccountSnapshot.of (c.acctOrEmpty (b.key i)))).owner = pubkeyToBytes pid)
+    (short : ∀ J : Fin ms.length, (PassedCall.every b).nonDup J = true → done.cpiCalls = [] ∨
+      (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat ≤ (b.acct J).data.size + 10240)
+    (is : post = { closedState (b.slotPtr i) (b.slotPtr j) total done with logs := logs }) :
+    EndAccepted c ms sg pid post := by
+  intro slot listed first
+  have calls : post.cpiCalls = done.cpiCalls := by
+    rw [is]
+    rfl
+  obtain ⟨sends, ended⟩ := accepted slot listed first
+  refine ⟨calls ▸ sends, ?_⟩
+  obtain ⟨J, nd, meta_, at_⟩ := slot_of_first_mention b listed first
+  rw [calls, meta_, at_]
+  rw [meta_, at_] at ended
+  change SyncAccepted _ _ (lastSynced _ (CpiAccountSnapshot.of (c.acctOrEmpty (b.key J))))
+    (slotSnapshot post (b.key J) (b.slotPtr J.val))
+  change SyncAccepted _ _ (lastSynced _ (CpiAccountSnapshot.of (c.acctOrEmpty (b.key J))))
+    (slotSnapshot done (b.key J) (b.slotPtr J.val)) at ended
+  have fi := PassedCall.every_full hi
+  have fj := PassedCall.every_full hj
+  have limJ := ((PassedCall.every b).slot_info nd).2.1
+  change (b.slotPtr J.val).toNat + 88 + (b.acct J).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 at limJ
+  have cap : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have off (o : UInt64) (small : o.toNat ≤ 88) : (b.slotPtr J.val + o).toNat = (b.slotPtr J.val).toNat + o.toNat :=
+    u64_add_toNat_noWrap (by omega)
+  have postMem : post.mem = (closedState (b.slotPtr i) (b.slotPtr j) total done).mem := by
+    rw [is]
+  by_cases same : J = i
+  · -- the closed record: no data, and it was the program's
+    subst same
+    have length : post.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) = 0 := by
+      have boundI := (b.slot_info hi).2.1
+      have lenI : (b.slotPtr J.val + ABI.accDataLenOffset).toNat = (b.slotPtr J.val).toNat + 80 := off _ (by decide)
+      have ownI : (b.slotPtr J.val + ABI.accOwnerOffset).toNat = (b.slotPtr J.val).toNat + 40 := off _ (by decide)
+      have h32 : (32 : UInt64).toNat = 32 := rfl
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      rw [readU64_eq_of_memEqRange (s2 := closedState (b.slotPtr J.val) (b.slotPtr j) total done) (by omega)
+        fun x _ => by rw [postMem]]
+      change (writePubkey _ _ _).readU64 _ = _
+      rw [readU64_eq_of_memEqRange (by omega) fun x hx => mem_writePubkey_outside_span _ _ x _ (by omega) (by
+          unfold inSpan at hx ⊢
+          omega),
+        readU64_writeU64_same']
+    have empty : (slotSnapshot post (b.key J) (b.slotPtr J.val)).data = [] := by
+      apply List.eq_nil_of_length_eq_zero
+      change (readByteArray post _ (post.readU64 _).toNat).data.toList.length = 0
+      rw [length, Array.length_toList]
+      exact Array.size_ofFn ..
+    refine ⟨fun _ => ⟨mine, ?_, ?_⟩, fun _ => ⟨mine, fun byte member => ?_⟩⟩
+    all_goals
+      rw [empty] at *
+    · exact Nat.zero_le _
+    · exact Nat.zero_le _
+    · cases member
+  · -- every other account: the close writes nothing that Solana looks at
+    have apartI := (PassedCall.every b).disj_hdr same nd fi
+    have headerI := apartI.1
+    have dataI := (PassedCall.every b).disj_hdr (i := i) (j := J) (Ne.symm same) fi nd
+    have lengthSame : post.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) =
+        done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) ∧
+        readPubkey post (b.slotPtr J.val + ABI.accOwnerOffset) =
+          readPubkey done (b.slotPtr J.val + ABI.accOwnerOffset) := by
+      have kept (x : Ptr) (lo : (b.slotPtr J.val).toNat + 40 ≤ x.toNat) (hi' : x.toNat < (b.slotPtr J.val).toNat + 88)
+          (notLamports : ¬ ((b.slotPtr J.val).toNat + 72 ≤ x.toNat ∧ x.toNat < (b.slotPtr J.val).toNat + 80)) :
+          post.mem x = done.mem x := by
+        rw [postMem]
+        refine closed_mem b hi hj done total x (fun inside => ?_) (fun inside => ?_)
+        · change spansDisjoint (b.slotPtr J.val) 88 (b.slotPtr i.val) 88 at headerI
+          unfold spansDisjoint at headerI
+          have h88 : (88 : UInt64).toNat = 88 := rfl
+          omega
+        · by_cases dest : J = j
+          · exact notLamports (dest ▸ inside)
+          · have other := ((PassedCall.every b).disj_hdr dest nd fj).1
+            change spansDisjoint (b.slotPtr J.val) 88 (b.slotPtr j.val) 88 at other
+            unfold spansDisjoint at other
+            have h88 : (88 : UInt64).toNat = 88 := rfl
+            omega
+      have lenAt : (b.slotPtr J.val + ABI.accDataLenOffset).toNat = (b.slotPtr J.val).toNat + 80 := off _ (by decide)
+      have ownAt : (b.slotPtr J.val + ABI.accOwnerOffset).toNat = (b.slotPtr J.val).toNat + 40 := off _ (by decide)
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      have h32 : (32 : UInt64).toNat = 32 := rfl
+      refine ⟨readU64_eq_of_memEqRange (by omega) fun x hx => ?_, readPubkey_eq_of_memEqRange (by omega) fun x hx => ?_⟩
+      all_goals
+        unfold inSpan at hx
+        exact kept x (by omega) (by omega) (by omega)
+    obtain ⟨length, owner⟩ := lengthSame
+    -- the data lies before the next slot
+    have short : (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat ≤
+        (b.acct J).data.size + 10240 := by
+      rcases short J nd with quiet | held
+      case inr => exact held
+      rw [quiet] at ended
+      have shown : (slotSnapshot done (b.key J) (b.slotPtr J.val)).data.length =
+          (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat := by
+        change (readByteArray done _ (done.readU64 _).toNat).data.toList.length = _
+        rw [Array.length_toList]
+        exact Array.size_ofFn ..
+      have before : (CpiAccountSnapshot.of (c.acctOrEmpty (b.key J))).data.length = (b.acct J).data.size :=
+        Array.length_toList
+      by_cases grew : (slotSnapshot done (b.key J) (b.slotPtr J.val)).data.length =
+          (CpiAccountSnapshot.of (c.acctOrEmpty (b.key J))).data.length
+      · omega
+      · have most : (slotSnapshot done (b.key J) (b.slotPtr J.val)).data.length ≤
+            (CpiAccountSnapshot.of (c.acctOrEmpty (b.key J))).data.length + 10240 := (ended.1 grew).2.1
+        omega
+    have data : readByteArray post (AccountView.dataPtr (b.slotPtr J.val))
+          (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat =
+        readByteArray done (AccountView.dataPtr (b.slotPtr J.val))
+          (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat := by
+      have dataAt : (AccountView.dataPtr (b.slotPtr J.val)).toNat = (b.slotPtr J.val).toNat + 88 := off 88 (by decide)
+      refine byteArray_ext_of_read_eq (by simp only [readByteArray_size]) fun k lt => ?_
+      rw [readByteArray_size] at lt
+      rw [byteArrayRead_readByteArray _ _ _ _ lt, byteArrayRead_readByteArray _ _ _ _ lt]
+      have here : (AccountView.dataPtr (b.slotPtr J.val) + UInt64.ofNat k).toNat =
+          (b.slotPtr J.val).toNat + 88 + k := by
+        rw [u64_add_ofNat_toNat_noWrap (by omega), dataAt]
+      have length_ : (UInt64.ofNat (b.acct J).data.size + ABI.maxPermittedDataIncrease).toNat =
+          (b.acct J).data.size + 10240 := by
+        rw [u64_add_toNat_noWrap, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+        · rfl
+        · rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+          omega
+      have h88 : (88 : UInt64).toNat = 88 := rfl
+      rw [postMem]
+      refine closed_mem b hi hj done total _ (fun inside => ?_) (fun inside => ?_)
+      · have apart := dataI.2
+        change spansDisjoint (b.slotPtr i.val) 88 (AccountView.dataPtr (b.slotPtr J.val))
+          (UInt64.ofNat (b.acct J).data.size + ABI.maxPermittedDataIncrease) at apart
+        unfold spansDisjoint at apart
+        omega
+      · by_cases dest : J = j
+        · subst dest
+          omega
+        · have apart := ((PassedCall.every b).disj_hdr (i := j) (j := J) (Ne.symm dest) fj nd).2
+          change spansDisjoint (b.slotPtr j.val) 88 (AccountView.dataPtr (b.slotPtr J.val))
+            (UInt64.ofNat (b.acct J).data.size + ABI.maxPermittedDataIncrease) at apart
+          unfold spansDisjoint at apart
+          omega
+    have ownerSame : (slotSnapshot post (b.key J) (b.slotPtr J.val)).owner =
+        (slotSnapshot done (b.key J) (b.slotPtr J.val)).owner := congrArg pubkeyToBytes owner
+    have dataSame : (slotSnapshot post (b.key J) (b.slotPtr J.val)).data =
+        (slotSnapshot done (b.key J) (b.slotPtr J.val)).data := by
+      change (readByteArray post _ (post.readU64 _).toNat).data.toList = (readByteArray done _ _).data.toList
+      rw [length, data]
+    unfold SyncAccepted GrowsWithinLimit GivesAwayOnlyEmpty at ended ⊢
+    rw [ownerSame, dataSame]
+    exact ended
+
+/-- A record of the program's can be closed after a run that shows Solana every owner and length (`Synced`) and leaves
+the record the program's: `before`, which is `done` but for its logs. -/
+theorem EndAccepted.closed_synced {b : TxSlotBundle c ms sg ix pid ms.length} {i j : Fin ms.length}
+    (hi : b.nonDup i = true) (hj : b.nonDup j = true) (writable : metaIsWritable ms (b.key i) = true)
+    {before done post : SvmState} {total : UInt64} {logs logs' : List String} (synced : Synced c ms sg before)
+    (lengths : SlotsHeld b before) (still : ((commitIx c ms sg before).acctOrEmpty (b.key i)).owner = pid)
+    (shape : before = { done with logs := logs' })
+    (is : post = { closedState (b.slotPtr i) (b.slotPtr j) total done with logs := logs }) :
+    EndAccepted c ms sg pid post := by
+  have synced_ : Synced c ms sg done := by
+    rw [shape] at synced
+    exact synced
+  have lengths_ : SlotsHeld b done := by
+    rw [shape] at lengths
+    exact lengths
+  refine EndAccepted.closed hi hj (Synced.endAccepted synced_) ?_ (fun J nd => .inr (lengths_ J nd).2) is
+  have slot : (commitIx c ms sg before).accts (b.key i) =
+      some (readChainAcctFromSlot before (b.key i) (b.slotPtr i.val) (c.acctOrEmpty (b.key i)).executable) := by
+    refine commitIx_slot before _ writable _ fun q' hq' key' nodup' => ?_
+    have eq : q' = i.val := txAccSpecs_nonDup_unique c ms sg hq' i.isLt nodup' (b.hNonDup _ hi) key'
+    subst eq
+    rfl
+  unfold Chain.acctOrEmpty at still
+  rw [slot, shape] at still
+  exact (Synced.at_slot b synced_ _ (PassedCall.every_full hi)).1.symm.trans (congrArg pubkeyToBytes still)
+
 /-- The commit of the closed memory, seen from the commit of the memory before the close. -/
 theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.length}
     (hi : b.nonDup i = true) (hj : b.nonDup j = true) (ne : b.key i ≠ b.key j)
@@ -155,16 +365,7 @@ theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.
   have agree (x : Ptr)
       (no : ¬ ((b.slotPtr i).toNat + 40 ≤ x.toNat ∧ x.toNat < (b.slotPtr i).toNat + 88))
       (nd : ¬ ((b.slotPtr j).toNat + 72 ≤ x.toNat ∧ x.toNat < (b.slotPtr j).toNat + 80)) :
-      post.mem x = done.mem x := by
-    change (writePubkey _ _ _).mem x = _
-    rw [mem_writePubkey_outside_span _ _ _ _ (by omega) (by unfold inSpan
-                                                            omega),
-      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
-                                                       omega),
-      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
-                                                       omega),
-      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
-                                                       omega)]
+      post.mem x = done.mem x := closed_mem b hi hj done total x no nd
   -- the closed account
   have ownerT : readPubkey post (b.slotPtr i + ABI.accOwnerOffset) = Pubkey.zero :=
     readPubkey_writePubkey_same _ _ _ (by omega)
@@ -394,7 +595,9 @@ theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k 
     (room : ∀ done : SvmState, (∃ l, post = { done with logs := l }) →
       (done.readU64 (p.slot dest + ABI.accLamportsOffset)).toNat +
         (done.readU64 (p.slot (h.targets target) + ABI.accLamportsOffset)).toNat < 2 ^ 64) :
-    ∃ post', (h.closes target dest).run (pure slot) p s = .ok () post' ∧ post'.cpiCalls = post.cpiCalls := by
+    ∃ post' done total logs logs', post = { done with logs := logs } ∧
+      post' = { closedState (p.slot (h.targets target)) (p.slot dest) total done with logs := logs' } ∧
+      (h.closes target dest).run (pure slot) p s = .ok () post' ∧ post'.cpiCalls = post.cpiCalls := by
   unfold Handler.run at run
   obtain ⟨_, s1, enough, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
   obtain ⟨a, s2, read, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
@@ -412,7 +615,8 @@ theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k 
   have shape : post = { done with logs := l } := (SvmStep.ok.inj (logged.symm.trans emitted)).2
   obtain ⟨closed, close, calls⟩ := closeTo_run _ _ done (room done ⟨l, shape⟩)
   obtain ⟨l', emitted'⟩ := silent closed
-  refine ⟨{ closed with logs := l' }, ?_, by rw [shape]; exact calls⟩
+  obtain ⟨total, -, is⟩ := closeTo_ok close
+  refine ⟨{ closed with logs := l' }, done, total, l, l', shape, is ▸ rfl, ?_, by rw [shape]; exact calls⟩
   unfold Handler.run closes
   refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s1, enough, ?_⟩
   refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s2, read, ?_⟩
@@ -491,8 +695,10 @@ theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     rfl, calls_.trans recorded⟩, shut⟩
 
 /-- **If `h` succeeds, so does `h.closes target dest`.** On one and the same start of a transaction: the same called
-    programs, the same calls made, and the accounts are those that `h` alone leaves with the record closed. The one
-    condition is that the lamports of the two accounts, as `h` leaves them, fit in 64 bits together. -/
+    programs, the same calls, and the accounts are those that `h` alone leaves with the record closed. `shown`: `h` made
+    no call, or its calls left every owner and length as the runtime last saw them and the record still belongs to the
+    program. A called program that may change the record's owner is what this excludes. `room`: the lamports of the two
+    accounts, as `h` leaves them, fit in 64 bits together. -/
 theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     (writableTarget : (h c.slot).Writable ((h c.slot).targets target)) (writableDest : (h c.slot).Writable dest)
@@ -501,6 +707,10 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     (policy : CpiPolicyNested pid cpi) (unlinked : PinnedUnlinked linked) {post : SvmState}
     (run : entry h getClockSlot dupErr ACC_MEM_LO (Handler.start c ms sg ix pid cpi linked returns) = .ok () post)
     (count : n ≤ ms.length)
+    (shown : let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      post.cpiCalls = [] ∧ EndAccepted c ms sg pid post ∨
+        Synced c ms sg post ∧ SlotsHeld (canonical (ix := ix) (sg := sg) bounds pid) post ∧
+          ((commitIx c ms sg post).acctOrEmpty (x.key ((h c.slot).targets target))).owner = pid)
     (room : let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ((commitIx c ms sg post).acctOrEmpty (x.key dest)).lamports.toNat +
         ((commitIx c ms sg post).acctOrEmpty (x.key ((h c.slot).targets target))).lamports.toNat < 2 ^ 64)
@@ -508,6 +718,7 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     ∃ post', entry (fun now => (h now).closes target dest) getClockSlot dupErr ACC_MEM_LO
         (Handler.start c ms sg ix pid cpi linked returns) = .ok () post' ∧ post'.cpiCalls = post.cpiCalls ∧
+      EndAccepted c ms sg pid post' ∧
       ClosedInto c (commitIx c ms sg post) (commitIx c ms sg post') (x.key ((h c.slot).targets target))
         (x.key dest) := by
   let st := Handler.start c ms sg ix pid cpi linked returns
@@ -546,7 +757,8 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   have h_run : (h c.slot).run (pure c.slot) (trailingCursor b idx n) w = .ok () post := by
     rw [← now, ← routed h]
     exact run
-  obtain ⟨post', shutRun, calls⟩ := closes_of_run (h c.slot) target dest c.slot (trailingCursor b idx n) h_run
+  obtain ⟨post', done, total, logs, logs', shape, closedIs, shutRun, calls⟩ :=
+    closes_of_run (h c.slot) target dest c.slot (trailingCursor b idx n) h_run
     fun done ⟨l, shape⟩ => by
       change (done.readU64 (b.slotPtr (idx dest) + ABI.accLamportsOffset)).toNat +
         (done.readU64 (b.slotPtr (idx ((h c.slot).targets target)) + ABI.accLamportsOffset)).toNat < 2 ^ 64
@@ -555,21 +767,38 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   have ran' : entry (fun now => (h now).closes target dest) getClockSlot dupErr ACC_MEM_LO st = .ok () post' := by
     rw [routed, now]
     exact shutRun
-  refine ⟨post', ran', calls, ?_⟩
+  have owned : (b.acct (idx ((h c.slot).targets target))).owner = pid := by
+    obtain ⟨_, v, new, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wrote, -⟩ :=
+      Handler.ran h safe bound bounds first fits
+    exact wrote.owned _ (List.mem_ofFn.mpr ⟨target, rfl⟩)
+  have shut_ : EndAccepted c ms sg pid post' := by
+    rcases shown with ⟨silent, accepted⟩ | ⟨synced, lengths, still⟩
+    · have quiet : done.cpiCalls = [] := by
+        rw [shape] at silent
+        exact silent
+      have done_ : EndAccepted c ms sg pid done := by
+        rw [shape] at accepted
+        exact accepted
+      refine EndAccepted.closed (full _) (full _) done_ ?_ (fun _ _ => .inl quiet) closedIs
+      rw [quiet]
+      exact congrArg pubkeyToBytes owned
+    · exact EndAccepted.closed_synced (full _) (full _) (writable _ writableTarget) synced lengths still shape closedIs
+  refine ⟨post', ran', calls, shut_, ?_⟩
   obtain ⟨post₀, _, first', _, shut⟩ := ran_closes_at h target dest safe bound writableTarget writableDest separate
     bounds same stack now (fun _ ran₀ =>
       ⟨st, _, same, stack, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, ran₀, rfl, rfl⟩) ran' fits
   have eq : post₀ = post := (SvmStep.ok.inj (first'.symm.trans run)).2
   exact eq ▸ shut
 
-/-- `works_closes` for a step of a history: what a theorem such as `works_call` gives about the program without the
-    close holds for the program with it. -/
+/-- `works_closes` for a step of a history that made no call: what is known about the program without the close holds
+    for the program with it. -/
 theorem works_closes_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     (writableTarget : (h c.slot).Writable ((h c.slot).targets target)) (writableDest : (h c.slot).Writable dest)
     (separate : (h c.slot).targets target ≠ dest) {dupErr : UInt64} {d : Deployment} {calls : List CpiCall}
     {c₁ : Chain} (is : d.entrypoint = entry h getClockSlot dupErr)
     (step : EntryStep d c (.ours ms sg ix calls) c₁) (count : n ≤ ms.length)
+    (silent : calls = [])
     (room : let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
       (c₁.acctOrEmpty (x.key dest)).lamports.toNat +
         (c₁.acctOrEmpty (x.key ((h c.slot).targets target))).lamports.toNat < 2 ^ 64)
@@ -579,11 +808,11 @@ theorem works_closes_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         (.ours ms sg ix calls) c' ∧
       ClosedInto c c₁ c' (x.key ((h c.slot).targets target)) (x.key dest) := by
   cases step with
-  | ours policy signed bounds unlinked ok recorded =>
+  | ours policy signed bounds unlinked ok recorded accepted =>
     rw [is] at ok
-    obtain ⟨post', ran', calls_, shut⟩ := works_closes h target dest safe bound writableTarget writableDest separate
-      bounds policy unlinked ok count room fits
-    exact ⟨_, EntryStep.ours policy signed bounds unlinked ran' (calls_.trans recorded), shut⟩
+    obtain ⟨post', ran', calls_, accepted', shut⟩ := works_closes h target dest safe bound writableTarget writableDest
+      separate bounds policy unlinked ok count (.inl ⟨recorded.trans silent, accepted⟩) room fits
+    exact ⟨_, EntryStep.ours policy signed bounds unlinked ran' (calls_.trans recorded) accepted', shut⟩
 
 /-- In the words of promises: the account in position `i` of an attempted call, if it is the closed one, is `Closed`,
     and `dest` holds what it held before the close plus exactly the lamports of the closed account. `c₁` is what the

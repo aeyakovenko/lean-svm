@@ -365,7 +365,7 @@ private theorem close_step : ∃ entry, EntryStep testDeployment initChain entry
     refine ⟨_, .ours (linked := []) (returns := fun _ _ => none)
       (defaultCpiHandler_satisfies_cpiPolicyNested closePid) (fun k hk => ?_) (by
         unfold AgaveTxBounds
-        decide +kernel) unlinked_nil run rfl⟩
+        decide +kernel) unlinked_nil run rfl (EndAccepted.of_step (by decide +kernel) run)⟩
     obtain rfl : k = aliceKey := List.mem_singleton.mp hk
     exact .inl ⟨rfl, (by decide : aliceKey ≠ ⟨99, 0, 0, 0⟩)⟩
 private theorem transfer_step : ∃ entry, EntryStep testDeployment midChain entry revivedChain := by

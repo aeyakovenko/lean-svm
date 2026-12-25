@@ -149,7 +149,7 @@ private theorem open_rises :
       fun _ member => absurd member List.not_mem_nil
     have step : EntryStep deployment start (.ours metas [] oneByte post.cpiCalls) (commitIx start metas [] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested programId)
-        signed bounds unlinked_nil run rfl
+        signed bounds unlinked_nil run rfl (EndAccepted.of_step (by decide +kernel) run)
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp result
     simp only [Prod.mk.injEq] at facts
     exact ⟨_, _, a, .cons (.transaction (.cons step (.nil _))) (.nil _), get, facts.1⟩

@@ -90,23 +90,27 @@ theorem works_pda_no_call {k n : Nat} {len : UInt64} {α β : Type} {check : Pda
       ∃ c', EntryStep d c (.ours ms sg ix []) c' ∧
         Wrote c c' d.progId (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧
         ∃ post, entryPda check h dupErr owned ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-          post.cpiCalls = [] ∧ c' = commitIx c ms sg post := by
+          post.cpiCalls = [] ∧ c' = commitIx c ms sg post ∧ EndAccepted c ms sg d.progId post := by
   intro x g v new bounded accepted sat apart read computed
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
   obtain ⟨w, fresh, record, runs⟩ := entryPda_runs h (dupErr := dupErr) (owned := owned)
     (st := start c ms sg ix d.progId cpi linked returns) bounds rfl rfl rfl count unique bounded accepted
-  obtain ⟨before, only, -, -, -, wrote, finish⟩ :=
+  obtain ⟨before, only, stackOnly, -, -, wrote, finish⟩ :=
     run_from g (safe _) (bound _) bounds count (fun j => S.full _ j.isLt) long sat apart read computed fresh
-  obtain ⟨last, ran_, sameCalls, agree⟩ := finish before (congrFun (quiet _ v new _) before)
+  obtain ⟨last, ran_, sameCalls, agree, logs, shape⟩ := finish before (congrFun (quiet _ v new _) before)
+  have silent : before.cpiCalls = [] := by
+    rw [only]
+    exact record.calls
+  have accepted : EndAccepted c ms sg d.progId last :=
+    shape ▸ (Synced.of_data_writes stackOnly silent).endAccepted
   have run := runs.trans ran_
   have none : last.cpiCalls = [] := by
-    rw [sameCalls, only]
-    exact record.calls
+    rw [sameCalls, silent]
   refine ⟨commitIx c ms sg last, .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds
-    unlinked (entryIs.trans run) none,
+    unlinked (entryIs.trans run) none accepted,
     ⟨wrote.owned, fun p member a found => (agree _).trans (wrote.written p member a found),
       fun q a found free => (agree _).trans (wrote.kept q a found free), fun q free => ?_, rfl, rfl⟩,
-    last, run, none, rfl⟩
+    last, run, none, rfl, accepted⟩
   refine Eq.trans ?_ (wrote.others q free)
   unfold Chain.acctOrEmpty
   rw [agree q]

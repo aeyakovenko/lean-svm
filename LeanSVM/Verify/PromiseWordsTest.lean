@@ -12,6 +12,8 @@ import LeanSVM.Verify.PromiseHistory
    by one that also empties the data and gives the account back.
 3. `svm_call` with a binder: the sentence about the number of accounts speaks of every value of it.
 4. `passed`: the accounts after the declared ones, under the name `svm_call` gives them.
+5. A program that succeeds but gives away an account that still has data: Solana refuses the instruction, so the call
+   is not `ok` and `after` is the chain before.
 -/
 
 set_option autoImplicit false
@@ -66,20 +68,12 @@ private def call : Loose :=
     returns := fun _ _ => none, enough := by decide, fits := bounds, opcode := by decide,
     policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
 
-private theorem succeeds : (match looseEntry ACC_MEM_LO call.start with | .ok _ _ => true | .err _ _ => false) =
-    true := by
-  decide +kernel
-
 /-- The call succeeds, and the write is in the chain before the account is removed. Afterwards nothing is there, so
     neither sentence holds. -/
 theorem vanishes : call.ok ∧ byteArrayReadU64 (call.committed.acctOrEmpty record).data 0 = 100 ∧
     ¬ call.record.Survives ∧ call.record.after ≠ { call.record.before with slot := call.c.slot } ∧
     ¬ call.record.OnlyDataChanges := by
-  refine ⟨?_, by decide +kernel, ?_, ?_, fun only => only.1 (by decide +kernel)⟩
-  · have h := succeeds
-    split at h
-    · next post run => exact ⟨post, run⟩
-    · cases h
+  refine ⟨call.ok_of_check (by decide +kernel), by decide +kernel, ?_, ?_, fun only => only.1 (by decide +kernel)⟩
   · change ¬ (call.after.acctOrEmpty record).lamports ≠ 0
     decide +kernel
   · intro same
@@ -136,17 +130,6 @@ private def onFunded (entry : Ptr → SolanaM Unit) : Attempt entry 0 Stamp.coun
     cpi := defaultCpiHandler, linked := [], returns := fun _ _ => none, enough := by decide, fits := fundedBounds,
     opcode := by decide, policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
 
-private def succeedsOn (entry : Ptr → SolanaM Unit) : Bool :=
-  match entry ACC_MEM_LO (onFunded entry).start with
-  | .ok _ _ => true
-  | .err _ _ => false
-
-private theorem ok_of (entry : Ptr → SolanaM Unit) (h : succeedsOn entry = true) : (onFunded entry).ok := by
-  unfold succeedsOn at h
-  split at h
-  · next post run => exact ⟨post, run⟩
-  · cases h
-
 /-- Taking only the lamports: the account is gone in `after`, but its data and owner are still there right after the
     instruction, so it is not closed. -/
 theorem drainedNotClosed : Drain.record (onFunded drainEntry) |>.Closed → False := by
@@ -157,10 +140,10 @@ theorem drainedNotClosed : Drain.record (onFunded drainEntry) |>.Closed → Fals
   decide +kernel
 
 theorem drains : (onFunded drainEntry).ok ∧ (onFunded drainEntry).after.accts record = none :=
-  ⟨ok_of _ (by decide +kernel), by decide +kernel⟩
+  ⟨Attempt.ok_of_check _ (by decide +kernel), by decide +kernel⟩
 
 theorem closes : (onFunded closeEntry).ok ∧ (Shut.record (onFunded closeEntry)).Closed := by
-  refine ⟨ok_of _ (by decide +kernel), ?_⟩
+  refine ⟨Attempt.ok_of_check _ (by decide +kernel), ?_⟩
   change ((onFunded closeEntry).committed.acctOrEmpty record).lamports = 0 ∧
     ((onFunded closeEntry).committed.acctOrEmpty record).data.size = 0 ∧
     ((onFunded closeEntry).committed.acctOrEmpty record).owner = systemProgId
@@ -186,12 +169,7 @@ private def longer : Longer :=
 /-- The call succeeds with one account more, and that account keeps its owner. -/
 theorem passedKeepOwner : longer.ok ∧ longer.others.map (·.key) = [other] ∧
     ∀ a ∈ longer.others, a.new.owner = a.old.owner := by
-  refine ⟨?_, rfl, fun a member => ?_⟩
-  · have h : (match looseEntry ACC_MEM_LO longer.start with | .ok _ _ => true | .err _ _ => false) = true := by
-      decide +kernel
-    split at h
-    · next post run => exact ⟨post, run⟩
-    · cases h
+  refine ⟨longer.ok_of_check (by decide +kernel), rfl, fun a member => ?_⟩
   · change a ∈ [longer.accountAt ⟨other, true⟩ Mark.readBytes] at member
     rw [List.mem_singleton.mp member]
     change (longer.after.acctOrEmpty other).owner = (funded.acctOrEmpty other).owner
@@ -218,6 +196,40 @@ theorem atLeastTwo : Either.AtLeastThisManyAccounts := by
     obtain ⟨count, _⟩ := Handler.ran pay (pay_safe _) (pay_bounded _) d.fits (payRan d h)
       (show Pay.count < 2 ^ 64 by decide)
     exact Nat.le_trans (by decide : Stamp.count ≤ Pay.count) count
+
+/-! ### An account with data is given away -/
+
+/-- Writes a new owner into the first account and returns success. -/
+def giveAwayEntry (input : Ptr) : SolanaM Unit := storeU64 (input + 8) ABI.accOwnerOffset 7
+
+private def filled : ChainAcct :=
+  { emptied with lamports := 1000000000, data := ByteArray.mk (List.replicate 8 1).toArray }
+
+private def holding : Chain :=
+  { slot := 100
+    accts := fun k => [filled].find? (·.key == k)
+    keysConsistent := fun k a found => by
+      have := List.find?_some found
+      exact beq_iff_eq.mp this }
+
+private def givenAway : Attempt giveAwayEntry 0 1 :=
+  { c := holding, pid := programId, sg := [], ix := data, metas := [⟨record, true⟩], cpi := defaultCpiHandler,
+    linked := [], returns := fun _ _ => none, enough := by decide,
+    fits := by
+      refine ⟨by decide, fun m member => ?_, by decide +kernel⟩
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+      subst member
+      decide +kernel
+    opcode := by decide, policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
+
+#guard match giveAwayEntry ACC_MEM_LO givenAway.start with | .ok _ _ => true | .err _ _ => false
+#guard givenAway.result.isNone
+
+theorem givenAway_refused : ¬ givenAway.ok ∧ givenAway.after = givenAway.c := by
+  have refused : givenAway.result = none := Option.isNone_iff_eq_none.mp (by decide +kernel)
+  refine ⟨fun ok => ?_, by unfold Attempt.after; rw [refused]⟩
+  obtain ⟨post, is⟩ := (givenAway.ok_iff_result).mp ok
+  cases refused.symm.trans is
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.PromiseWordsTest."
 

@@ -144,11 +144,11 @@ theorem meets_create_routed {create : CreateCall (Fin n) α β} (routed : Routes
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
     exact distinct
-  obtain ⟨post, run⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
+  obtain ⟨post, run, accepted⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
     (returns := d.returns) d.policy d.unlinked d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed can seedsApart
     nothing
-  refine ⟨post, ?_⟩
+  refine ⟨post, ?_, accepted⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run

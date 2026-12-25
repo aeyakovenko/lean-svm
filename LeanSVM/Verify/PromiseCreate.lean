@@ -74,10 +74,10 @@ theorem create_ok (d : Attempt entry op n) {k : Nat} {len : UInt64} {α β : Typ
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) : d.ok := by
-  obtain ⟨post, run⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
+  obtain ⟨post, run, accepted⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
     (returns := d.returns) d.policy d.unlinked d.fits d.enough unique long sat apart read computed can seedsApart
     nothing
-  exact ⟨post, runs.trans run⟩
+  exact ⟨post, runs.trans run, accepted⟩
 
 end Attempt
 end LeanSVM.Verify

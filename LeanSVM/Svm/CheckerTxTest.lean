@@ -181,7 +181,7 @@ private theorem never_down : Audit.NeverDown := by
   refine Transactions.induct (fun _ x => Counter x key n) ?_ ?_ ?_ run before
   · intro _ s _ s' inv step
     cases step with
-    | ours _ _ bounds _ ok _ => exact instruction_keeps inv _ _ _ _ _ _ bounds _ ok
+    | ours _ _ bounds _ ok _ _ => exact instruction_keeps inv _ _ _ _ _ _ bounds _ ok
     | other notOurs rules _ =>
       obtain ⟨a, get, own, size, lam, le⟩ := inv
       obtain ⟨lam', more, get'⟩ := rules.ownerRule key a get (by
@@ -241,7 +241,7 @@ private theorem increment_runs :
     have step : EntryStep deployment start (.ours metas [] ByteArray.empty post.cpiCalls)
         (commitIx start metas [] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested programId)
-        signed bounds unlinked_nil run rfl
+        signed bounds unlinked_nil run rfl (EndAccepted.of_step (by decide +kernel) run)
     refine ⟨_, _, .cons (.transaction (.cons step (.nil _))) (.nil _), ?_⟩
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp result
     simp only [Prod.mk.injEq] at facts

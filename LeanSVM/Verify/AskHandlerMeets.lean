@@ -86,13 +86,13 @@ theorem met_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {
     d.MeetsPassed (h d.c.slot).toHandler (h d.c.slot).call.more ∧
       (h d.c.slot).Did d.cpi d.c d.committed d.pid d.calls d.inputsOn := by
   have small : n < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) fits
-  obtain ⟨post, run⟩ := ok
+  obtain ⟨post, run, accepted⟩ := ok
   have committed : d.committed = commitIx d.c d.metas d.sg post := by
     unfold Attempt.committed
-    rw [run]
+    rw [d.result_of_run run accepted]
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
-    rw [run]
+    rw [d.result_of_run run accepted]
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits] at run
   by_cases few : d.metas.length < n
   · rw [ite_eq_left few] at run
@@ -181,7 +181,7 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
     (fun w frame at_ => by
       let before : SvmState := writeWordsN k (fun i => b.dataPtr (idx (H.targets i)))
         (fun i => (H.fields i v d.c.slot new).words) w
-      change ∃ done, H.rest v d.c.slot new p before = .ok () done
+      change ∃ done, H.rest v d.c.slot new p before = .ok () done ∧ EndAccepted d.c d.metas d.sg d.pid done
       have dirtyOk : ∀ i ∈ slotsListN k fun j => idx (H.targets j), AskHandler.Touched d.fits d.pid n i := by
         intro i member
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
@@ -222,14 +222,36 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
       have settleRun : (H.settle v d.c.slot new g).run after = .ok e after := by
         rw [Scalar.valid, settled]
         rfl
-      obtain ⟨last, stored⟩ : ∃ last, emitTargets m H.replyTargets (fun i => H.replies i v d.c.slot new g e) p
+      let written := writeWordsN m (fun i => b.dataPtr (idx (H.replyTargets i)))
+        (fun i => (H.replies i v d.c.slot new g e).words) after
+      obtain ⟨last, log, -⟩ := Contract.logged (H.event v d.c.slot new g e).id (H.event v d.c.slot new g e).a
+        (H.event v d.c.slot new g e).b (H.event v d.c.slot new g e).c (H.event v d.c.slot new g e).d written
+      have stored : emitTargets m H.replyTargets (fun i => H.replies i v d.c.slot new g e) p
           (H.event v d.c.slot new g e).emit after = .ok () last := by
         rw [emitTargets_valid, Handler.wordStoresN_run]
+        exact log.run
+      -- the writes after the call change account data only
+      obtain ⟨-, replyEach⟩ := checked.replySafe d.inputs (d.inputsOn (commitIx d.c d.metas d.sg after))
+        v new g e rfl rfl rfl
+        (fun i j ne => d.apart_of_first unique ne) sat apartKeys read computed answerSat answered settled
+      have logs : ∃ l, last = { written with logs := l } := by
+        have r := log.run
+        cases r
         exact ⟨_, rfl⟩
+      obtain ⟨l, same⟩ := logs
+      obtain ⟨synced, held⟩ := at_.synced_call checked.sized d.fits full called
+      have replied := DslPostStage.writeWordsN_memStackOr (b := b) (fun i => idx (H.replyTargets i))
+        (fun i => (H.replies i v d.c.slot new g e).words) after (fun _ => full _) (fun i => (replyEach i).2.2.1)
+      have calls : last.cpiCalls = after.cpiCalls := by
+        rw [same]
+        exact (congrArg SvmState.cpiCalls (Handler.writeWordsN_mem_only after m _ _)).trans rfl
+      have accepted := (synced.data_writes held calls (show MemStackOr after last _ by
+        rw [same]
+        exact replied)).1.endAccepted (program := d.pid)
       exact ⟨last, (CheckedDispatch.bind_ok notSelf).trans ((CheckedDispatch.bind_ok rfl).trans
         ((CheckedDispatch.bind_ok called).trans ((CheckedDispatch.bind_ok answerRun).trans
-          ((CheckedDispatch.bind_ok settleRun).trans stored))))⟩)
-  obtain ⟨_, _, _, post, _, _, _, run, _⟩ := works
+          ((CheckedDispatch.bind_ok settleRun).trans stored)))), accepted⟩)
+  obtain ⟨_, _, _, post, _, _, _, run, -, -, -, -, -, accepted⟩ := works
   -- `whole` only logs one line more
   obtain ⟨_, w, clock, rfl⟩ := fwd_getClockSlot_at_entry d.start rfl
   have valid : ValidSerializedInput d.start ACC_MEM_LO b.specs (UInt64.ofNat d.ix.size) := by
@@ -245,8 +267,11 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
   have longer : (H.whole).run (pure d.c.slot) p w = .ok () post :=
     (route (fun cur t => (h t).whole.run (pure t) cur)).symm.trans run
   rw [AskHandler.run_whole] at longer
-  obtain ⟨_, last, ran, _⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp longer
-  refine ⟨last, ?_⟩
+  obtain ⟨_, last, ran, log⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp longer
+  have accepted' : EndAccepted d.c d.metas d.sg d.pid last := by
+    cases log
+    exact accepted
+  refine ⟨last, ?_, accepted'⟩
   have enough := d.enough
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
