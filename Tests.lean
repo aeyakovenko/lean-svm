@@ -22,6 +22,7 @@ import LeanSVM.Verify.MeaningArithTest
 import LeanSVM.Verify.MeaningHelperTest
 import LeanSVM.Verify.MeaningLoopTest
 import LeanSVM.Verify.MeaningMemTest
+import LeanSVM.Verify.MeaningRefusalTest
 import LeanSVM.Verify.DslPassedTest
 import LeanSVM.Verify.CallOursTest
 import LeanSVM.Verify.HandlerMeetsCreateTest
@@ -112,6 +113,7 @@ import LeanSVM.Compiler.DataLenBoundsIxTest
 import Examples.CounterReadBounds
 import Examples.TwoAccountReadBounds
 import LeanSVM.Compiler.SpillTransferTest
+import LeanSVM.Compiler.ValidateTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
 import LeanSVM.Verify.DslWritesExtTest
 import LeanSVM.Verify.DslSplProgramCheckTest

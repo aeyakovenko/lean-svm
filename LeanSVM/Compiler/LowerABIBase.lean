@@ -154,7 +154,7 @@ theorem checkValueABI_sound (ctx : LowerCtx) (n : LowerNode)
       split at h
       next => contradiction
       next act ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨_, hbody⟩, hdepth⟩, hjps⟩, hwrite⟩, hvars⟩ := h
         intro ks x ms ic cs hrel _
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -332,7 +332,7 @@ theorem checkBoolCtorMaterialize_sound (ctx : LowerCtx) (n : LowerNode)
     next s hn =>
       split at h
       next r w ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨rfl, hbody, hflow⟩, hjps⟩, hwrite⟩, _⟩, hvars⟩ := h
         intro ks x ms ic cs hrel _
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -393,13 +393,13 @@ def checkLayoutLocal (ctx : LowerCtx) (n : LowerNode) : Bool :=
         (match act.write with
         | none => true
         | some r => decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun p =>
+        VarMap.allMem n.varMap s.varMap (fun p kept =>
           if p.1 = dst then
             match act.write with
             | none => checkResult n.varMap rhs p.2
             | some r => (decide (p.2 = .reg r) && checkResult n.varMap rhs act.input) ||
                 (checkResult n.varMap rhs p.2 && avoids r p.2)
-          else decide (p ∈ n.varMap) &&
+          else kept &&
             match act.write with
             | none => true
             | some r => avoids r p.2)
@@ -505,7 +505,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
       split at h
       next => contradiction
       next act ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨_, hbody⟩, hdepth⟩, hjps⟩, hwrite⟩, hvars⟩ := h
         intro ks x ms ic cs hrel _
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -685,7 +685,7 @@ theorem sound (production : Bool) (ctx : LowerCtx) (n : LowerNode)
         obtain ⟨h, hguard⟩ := Bool.and_eq_true_iff.mp h
         obtain ⟨h, hprotect⟩ := Bool.and_eq_true_iff.mp h
         have hout := of_decide_eq_true hprotect
-        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hdecl, hsafe⟩, hslice⟩, hloc⟩, hnd⟩, ha⟩, hb⟩, hbody⟩, hdepth⟩, hjps⟩,
           hjp⟩, hvars⟩ := h
         intro ks x ms ic cs hrel _
@@ -834,7 +834,7 @@ theorem facts_step_abi {fs : List RegFact} {production : Bool} {ctx : LowerCtx} 
         obtain ⟨h, hguard⟩ := Bool.and_eq_true_iff.mp h
         obtain ⟨h, hprotect⟩ := Bool.and_eq_true_iff.mp h
         have hout := of_decide_eq_true hprotect
-        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hdecl, hsafe⟩, hslice⟩, hloc⟩, hnd⟩, ha⟩, hb⟩, hbody⟩, hdepth⟩, hjps⟩,
           hjp⟩, hvars⟩ := h
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb', ⟨blk', hblk', hstmts⟩,

@@ -158,7 +158,7 @@ theorem cur_sourceCorr :
   have hHostEq : x.hostState = s.toMeta := hi.2.2
   rw [cursorSpillLogEntry_eval] at hr
   dsimp only at hr
-  let sp1 : UInt64 := x.initStackSp - sourceAlign8 8
+  let sp1 : UInt64 := x.hostState.stackSp - sourceAlign8 8
   let s1 : SvmState := { s with stackSp := s.stackSp - sourceAlign8 8 }
   have hLoadN : s1.readU64 x.ptr = loadBytes x.initMem x.ptr .b8 :=
     readU64_eq_loadBytes x.initMem s1 x.ptr hMemEq
@@ -166,7 +166,8 @@ theorem cur_sourceCorr :
   let s2 : SvmState := s1.writeU64 s1.stackSp n
   have hBufEq : s1.stackSp = sp1 := by
     dsimp only [s1, sp1]
-    rw [hSpEq]
+    rw [hHostEq]
+    rfl
   have hMem2 : s2.mem = storeBytes x.initMem sp1 .b8 n := by
     dsimp only [s2]
     rw [hBufEq, CompileProofs.svmState_writeU64_eq_storeBytes]
@@ -194,7 +195,7 @@ theorem cur_sourceCorr :
                       (.step (.retTop rfl) (.refl _))))))))))
   have hMetaEq : host2 = ({ s2 with logs := s2.logs ++ [s!"{v} {v} {v} {v} {v}"] }).toMeta := by
     dsimp only [host2, host1, s2, s1, sp1]
-    rw [hHostEq, hSpEq]
+    rw [hHostEq]
     rfl
   exact ⟨⟨0, mem2, host2⟩, hSteps, OutputRep.of_exact rfl hMetaEq hMem2.symm⟩
 
@@ -382,10 +383,11 @@ private theorem cur_srcObs (x : Input) (s : SvmState)
   obtain ⟨v, hv⟩ : ∃ v : UInt64, loadBytes mem2 sp1 .b8 = v := ⟨_, rfl⟩
   let host1 : CompileProofs.SvmMeta := { x.hostState with stackSp := sp1 }
   let host2 : CompileProofs.SvmMeta := { host1 with logs := host1.logs ++ [s!"{v} {v} {v} {v} {v}"] }
-  let mc0 : MonoMach := ⟨x.initMem, x.hostState, sbpfInitStackSp⟩
-  let mc1 : MonoMach := ⟨x.initMem, host1, sp1⟩
-  let mc2 : MonoMach := ⟨mem2, host1, sp1⟩
-  let mc3 : MonoMach := ⟨mem2, host2, sp1⟩
+  have hH : x.hostState.stackSp = sbpfInitStackSp := hRic.inputRep.host_stackSp.trans hSp
+  let mc0 : MonoMach := ⟨x.initMem, x.hostState⟩
+  let mc1 : MonoMach := ⟨x.initMem, host1⟩
+  let mc2 : MonoMach := ⟨mem2, host1⟩
+  let mc3 : MonoMach := ⟨mem2, host2⟩
   let e0 := MonoEnv.empty.bind 0 (.scalar x.ptr)
   let e1 := e0.bind 1 (okVal (.scalar sp1))
   let e2 := e1.bind 2 (.scalar sp1)
@@ -408,10 +410,11 @@ private theorem cur_srcObs (x : Input) (s : SvmState)
   let st9 : MonoState := .running curCode8 e9 [] mc3
   let stH : MonoState := .halted ⟨0, mem2, host2⟩
   have hInit : MonoState.init curMono x = st0 := by
-    unfold MonoState.init curMono
-    rw [hSp]
     rfl
-  have h01 : MonoStep curMono [] st0 st1 := .letVal rfl
+  have h01 : MonoStep curMono [] st0 st1 := .letVal (by
+    show RhsOut.val (okVal (.scalar (x.hostState.stackSp - sourceAlign8 8)))
+      ⟨x.initMem, { x.hostState with stackSp := x.hostState.stackSp - sourceAlign8 8 }⟩ = _
+    rw [hH])
   have h12 : MonoStep curMono [] st1 st2 := .letVal rfl
   have h23 : MonoStep curMono [] st2 st3 := .letVal (by
     rw [evalRhs_cur_load e2 mc1 0 x.ptr rfl, hn])
@@ -443,7 +446,7 @@ private theorem cur_srcObs (x : Input) (s : SvmState)
       | step hX _ =>
         dsimp only [stH] at hX
         cases hX
-  have hr0 : ReachableAllocNode curLowerReplay.ctx x 0 [] st0 := .init hInit rfl rfl
+  have hr0 : ReachableAllocNode curLowerReplay.ctx x 0 [] st0 := .init hInit rfl rfl hRic.inputRep.host_stackSp
   have hr1 : ReachableAllocNode curLowerReplay.ctx x 1 [] st1 :=
     .stepLocal hr0 h01 rfl List.mem_cons_self rfl rfl
   have hr2 : ReachableAllocNode curLowerReplay.ctx x 2 [] st2 :=
@@ -482,7 +485,7 @@ private theorem cur_srcObs (x : Input) (s : SvmState)
     · exact absurd h (by simp [stH])
   · rcases hReach st hst with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     · obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
-      rw [hSp]
+      rw [show x.hostState.stackSp = sbpfInitStackSp from hH, hSp]
       exact hSp0
     · obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
       rw [hSp]
@@ -550,10 +553,9 @@ private theorem cur_srcObs (x : Input) (s : SvmState)
             rw [hInit]
             exact .refl _, h01,
           .step h12 (.step h23 (.step h34 (.step h45 (.refl _)))),
-          show (sourceAlign8 8).toNat ≤ sbpfInitStackSp.toNat from by decide,
-          show (sbpfInitStackSp - sourceAlign8 8).toNat ≤ (sbpfInitStackSp - sourceAlign8 8).toNat from
-            Nat.le_refl _,
-          show (sbpfInitStackSp - sourceAlign8 8).toNat + 8 ≤ sbpfInitStackSp.toNat from by decide⟩
+          show (sourceAlign8 8).toNat ≤ x.hostState.stackSp.toNat from hH ▸ by decide,
+          show (x.hostState.stackSp - sourceAlign8 8).toNat ≤ sp1.toNat from hH ▸ Nat.le_refl _,
+          show sp1.toNat + 8 ≤ x.hostState.stackSp.toNat from hH ▸ by decide⟩
       · cases (MonoState.running.inj hm).1.trans hC
       · cases (MonoState.running.inj hm).1.trans hC
       · cases (MonoState.running.inj hm).1.trans hC

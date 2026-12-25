@@ -23,7 +23,7 @@ theorem apply_unop {fn : Lean.Name} {a : UInt64} {f : UInt64 → UInt64} (hd : f
     (hf : scalarUnOps.lookup fn = some f) :
     applyFn m ro call fn [.scalar a] = fun mc => some (.scalar (f a), mc) := by
   funext mc
-  simp only [applyFn, hd, evalPrim, hf]
+  simp only [applyFn_prim m ro call hd, evalPrim, hf]
 
 /-! ### Nodes -/
 
@@ -39,7 +39,7 @@ theorem node_two {v a b : MonoVar} {fn : Lean.Name} {x y z : UInt64} {g : M}
     (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
     (h : denote m ro call B ((v, .scalar z) :: l) J mc = g mc) :
     denote m ro call (.letBind v (.app fn [.var a, .var b]) B) l J mc = g mc := by
-  simp only [denote, rhs_two hr ha hb, M.bind]
+  rw [denote_let_val (rhs_two hr ha hb) (fun _ _ _ e => by cases e)]
   exact h
 
 theorem node_one {v a : MonoVar} {fn : Lean.Name} {x z : UInt64} {g : M}
@@ -51,7 +51,7 @@ theorem node_one {v a : MonoVar} {fn : Lean.Name} {x z : UInt64} {g : M}
     rw [rhs_app]
     simp only [atoms, atom, ha]
     exact hr
-  simp only [denote, hr', M.bind]
+  rw [denote_let_val hr' (fun _ _ _ e => by cases e)]
   exact h
 
 /-- A match on the outcome of a comparison. -/
@@ -61,7 +61,20 @@ theorem node_if {α : Type} {enc : α → MonoVal} {v : MonoVar} {c : Prop} [Dec
     (h0 : ¬c → denote m ro call B0 l J mc = liftStep enc g0 mc) :
     denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc
       = liftStep enc (if c then g1 else g0) mc := by
-  simp only [denote, hv, scrutinee, alts_bool]
+  simp only [denote, denoteR, R.out, hv, scrutinee, alts_bool]
+  by_cases e : c
+  · simp only [e, decide_true, ↓reduceIte]
+    exact h1 e
+  · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
+    exact h0 e
+
+/-- `node_if` in a function that is not in `SolanaM`. -/
+theorem node_ifPure {α : Type} {enc : α → MonoVal} {v : MonoVar} {c : Prop} [Decidable c] {x y : α} {B0 B1 : MonoCode}
+    (hv : look l v = some (.scalar (boolW (decide c))))
+    (h1 : c → denote m ro call B1 l J mc = pureStep enc x mc)
+    (h0 : ¬c → denote m ro call B0 l J mc = pureStep enc y mc) :
+    denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc = pureStep enc (if c then x else y) mc := by
+  simp only [denote, denoteR, Meaning.R.out, hv, scrutinee, alts_bool]
   by_cases e : c
   · simp only [e, decide_true, ↓reduceIte]
     exact h1 e

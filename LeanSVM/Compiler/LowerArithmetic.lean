@@ -499,9 +499,9 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
         decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
         p.written.all (fun r => decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun q =>
+        VarMap.allMem n.varMap s.varMap (fun q kept =>
           if q.1 = dst then decide (q.2 = .reg p.rOut)
-          else decide (q ∈ n.varMap) && p.written.all (fun r => avoidsB r q.2))
+          else kept && p.written.all (fun r => avoidsB r q.2))
     | _, _ => false
   | _, _ => false
 
@@ -523,7 +523,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
       split at h
       · contradiction
       next p hp =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨hv0, hv1⟩, hdst⟩, hbody⟩, hdepth⟩, hjps⟩, hprot⟩, hvars⟩ := h
         obtain ⟨⟨⟨f, hf, ⟨b0, hb0, hpre, hterm⟩, ⟨zb, hz, hzp, hzs, hzt⟩, ⟨nb, hn, hnp, hns, hnt⟩,
           ⟨jb, hj, hjp⟩⟩, hloc, hregs⟩, hdiv, hmask⟩ := extract_sound hp

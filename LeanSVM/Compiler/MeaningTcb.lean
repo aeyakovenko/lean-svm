@@ -20,7 +20,7 @@ open LeanSVM.Compiler.StrictElfDischargeCursor
 open LeanSVM.Compiler.FrontendDischarge (NeverErr0)
 
 theorem namedFrontendTcb_of_correspondence {c : FullCursorReplayCertificate} {f : Entrypoint}
-    (hCorr : SourceCorrespondenceOn
+    (hCorr : SourceCorrespondenceOrRefusesOn
       (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       f c.lowerReplay.monoProg c.lowerReplay.rodata)
     (hNoPriv : checkNoPrivate c.lowerReplay.ctx = true)
@@ -30,7 +30,7 @@ theorem namedFrontendTcb_of_correspondence {c : FullCursorReplayCertificate} {f 
     (hNoAlloc : monoProgHasNoStackAlloc c.lowerReplay.monoProg = true)
     (hErr : NeverErr0 (f ACC_MEM_LO)) :
     NamedFrontendTcb c f where
-  sourceCorrespondence := hCorr.orRefuses
+  sourceCorrespondence := hCorr
   boundaryAddrs := fun h => absurd (hNoPriv.symm.trans h) (by decide)
   monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
   srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)

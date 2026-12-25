@@ -421,7 +421,7 @@ theorem arm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body : Mon
     cases hms
     obtain ⟨tb, hbt, hfind, _, hnd, hprot, hloc, hdep, hstep⟩ :=
       edge_run hT hE hEdge hf hb hblk hstmts
-    simp only [hbt, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
+    simp only [hbt, VarMap.allMem_eq, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
       List.any_eq_true] at hvm
     refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_
@@ -678,7 +678,7 @@ theorem switchArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body
     have hbt : blockAt ctx n tgt = some tb := by
       simpa [blockAt, hf] using hfind
     simp only [armCheck, edgeCheck, hbt, hp, Bool.and_eq_true, decide_eq_true_eq,
-      List.all_eq_true] at hArm
+      VarMap.allMem_eq, List.all_eq_true] at hArm
     obtain ⟨⟨⟨⟨hloc, hdep⟩, _⟩, hjpsub⟩, hvm⟩ := hArm
     refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs hrun cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_ hguarded
@@ -803,7 +803,8 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
                     rw [hd1] at hJ hsel
                     simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hJ
                     obtain ⟨rfl, rfl⟩ := hJ
-                    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsel
+                    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
+                      List.all_eq_true] at hsel
                     exact same_rel hrel hloc hdep hsel.1.symm
                       (fun p hp => hv p (hsel.2 p hp)) (jp_subset hjpsub hj)
                 | some alt =>
@@ -811,7 +812,7 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
                   rw [hf1] at hJ hsel
                   simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hJ
                   obtain ⟨e1, hbind, rfl, rfl⟩ := hJ
-                  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsel
+                  simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at hsel
                   obtain ⟨⟨⟨hsb, hnd⟩, _⟩, hall⟩ := hsel
                   refine same_rel hrel hloc hdep hsb.symm ?_ ?_
                   · intro p hp
@@ -875,7 +876,7 @@ theorem checkJp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {ps : List 
                 cases hq2 : ctx.cert.nodes[q.2]? with
                 | none => simp [hq2] at he
                 | some e =>
-                  simp only [hq2, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+                  simp only [hq2, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true,
                     Bool.or_eq_true] at he
                   obtain ⟨⟨⟨⟨⟨⟨hes, _⟩, _⟩, hfst⟩, hall⟩, hlocE⟩, hjbk⟩ := he
                   refine ⟨⟨ps, jb, env.vars, env.jps⟩, e, ?_, rfl, hes, hfst, ?_, ?_⟩
@@ -1107,7 +1108,7 @@ theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {payl
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1235,7 +1236,7 @@ theorem joinedPairOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1312,7 +1313,7 @@ theorem joinedStructOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx 
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1419,7 +1420,7 @@ theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode} [
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1789,7 +1790,8 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         have hpair := Option.some.inj (hgood.symm.trans ht)
                         obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
                         unfold succOk at hsuccOk
-                        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsuccOk
+                        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
+                          List.all_eq_true] at hsuccOk
                         obtain ⟨⟨⟨hsrc, hdepth⟩, hjps⟩, hvars⟩ := hsuccOk
                         have hbb : blk = b := by
                           unfold locBlock? at hblock
@@ -2033,9 +2035,9 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
         decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
         p.written.all (fun r => decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun q =>
+        VarMap.allMem n.varMap s.varMap (fun q kept =>
           if q.1 = dst then decide (q.2 = .reg p.rOut)
-          else decide (q ∈ n.varMap) && p.written.all (fun r => avoidsB r q.2)))
+          else kept && p.written.all (fun r => avoidsB r q.2)))
     | _, _ => false
   | _, _ => false
 
@@ -2056,9 +2058,9 @@ def checkArithmeticDiamondWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode
         decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
         p.written.all (fun r => decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun q =>
+        VarMap.allMem n.varMap s.varMap (fun q kept =>
           if q.1 = dst then decide (q.2 = .reg p.rOut)
-          else decide (q ∈ n.varMap) && p.written.all (fun r => avoidsB r q.2)))
+          else kept && p.written.all (fun r => avoidsB r q.2)))
     | _, _ => false
   | _, _ => false
 
@@ -2087,7 +2089,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
       · contradiction
       next p hp =>
         obtain ⟨hguard, h⟩ := Bool.and_eq_true_iff.mp h
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨houtSafe, hv0⟩, hv1⟩, hdst⟩, hbody⟩, hdepth⟩, hjps⟩, hprot⟩, hvars⟩ := h
         obtain ⟨⟨⟨f, hf, ⟨b0, hb0, hpre, hterm⟩, ⟨zb, hz, hzp, hzs, hzt⟩, ⟨nb, hn, hnp, hns, hnt⟩,
           ⟨jb, hj, hjp⟩⟩, hloc, hregs⟩, hdiv, hmask⟩ := extract_sound hp
@@ -2276,9 +2278,9 @@ def checkRodataGet (ctx : LowerCtx) (n : LowerNode) : Bool :=
                                   decide (jpProtected ctx v s.jpMap) &&
                                   decide (jpProtected ctx z s.jpMap) &&
                                   decide (jpProtected ctx rOut s.jpMap) &&
-                                  s.varMap.all (fun p =>
+                                  VarMap.allMem n.varMap s.varMap (fun p kept =>
                                     if p.1 = dst then decide (p.2 = .reg rOut)
-                                    else decide (p ∈ n.varMap) && avoids v p.2 &&
+                                    else kept && avoids v p.2 &&
                                       avoids z p.2 && avoids rOut p.2))
                                 | none => false
                               | none => false
@@ -2395,7 +2397,8 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                   obtain ⟨hguards, h⟩ := Bool.and_eq_true_iff.mp h
                                   simp only [Bool.and_eq_true] at hguards
                                   obtain ⟨⟨⟨⟨hg0, hgIn0⟩, hgIn1⟩, hgOob0⟩, hgOob1⟩ := hguards
-                                  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+                                  simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
+                                    List.all_eq_true,
                                     and_assoc] at h
                                   obtain ⟨houtSafe, h⟩ := h
                                   obtain ⟨hterm0, hstmtEnd, hinP, hszI, hrIdxI, hlenI, hinTerm, hoobP,
@@ -2728,11 +2731,11 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
       (match d with
       | none => true
       | some r => decide (jpProtected ctx r s.jpMap)) &&
-      s.varMap.all (fun p => if p.1 = dst then
+      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
         match d with
         | none => false
         | some r => decide (p.2 = .reg r)
-        else decide (p ∈ n.varMap) && match d with
+        else kept && match d with
           | none => true
           | some r => avoids r p.2)
   | _, _, _ => false)
@@ -2860,7 +2863,7 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
     split at hc
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, beq_iff_eq] at hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true, beq_iff_eq] at hc
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨houtSafe, hbody⟩, hloc⟩, hdepth⟩, hjps⟩, hsym⟩, hlen⟩, hargs⟩, hwrite⟩, hvars⟩ := hc
       subst irSym
       obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -2956,7 +2959,7 @@ theorem checkSyscall_refuses_at {ctx n} (hc : checkSyscall ctx n = true)
     split at hc
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, beq_iff_eq] at hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hc
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hsym⟩, hlen⟩, hargs⟩, _⟩, _⟩ := hc
       subst irSym
       obtain ⟨code, env', k', mc', hms, hc, _, _, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -3054,11 +3057,11 @@ def checkSyscallWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :
       (match d with
       | none => true
       | some r => decide (jpProtected ctx r s.jpMap)) &&
-      s.varMap.all (fun p => if p.1 = dst then
+      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
         match d with
         | none => false
         | some r => decide (p.2 = .reg r)
-        else decide (p ∈ n.varMap) && match d with
+        else kept && match d with
           | none => true
           | some r => avoids r p.2)
   | _, _, _ => false)

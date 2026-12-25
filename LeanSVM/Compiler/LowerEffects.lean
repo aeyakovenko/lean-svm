@@ -38,11 +38,11 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
       (match d with
       | none => true
       | some r => decide (jpProtected ctx r s.jpMap)) &&
-      s.varMap.all (fun p => if p.1 = dst then
+      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
         match d with
         | none => false
         | some r => decide (p.2 = .reg r)
-        else decide (p ∈ n.varMap) && match d with
+        else kept && match d with
           | none => true
           | some r => avoids r p.2)
   | _, _, _ => false
@@ -171,7 +171,7 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
     split at hc
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, beq_iff_eq] at hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true, beq_iff_eq] at hc
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨hbody, hloc⟩, hdepth⟩, hjps⟩, hsym⟩, hlen⟩, hargs⟩, hwrite⟩, hvars⟩ := hc
       subst irSym
       intro ks ms ic cs hrel
@@ -323,7 +323,7 @@ def concreteState : IRState :=
     mem := fun _ => 0, stackPtr := 0, rodataBase := 0, rodataBytes := ByteArray.empty }
 
 def concreteEnv : MonoEnv := ⟨fun r => some (.scalar (concreteState.vregs r)), []⟩
-def concreteMach : MonoMach := ⟨concreteState.mem, {}, 0⟩
+def concreteMach : MonoMach := ⟨concreteState.mem, {}⟩
 def concreteInput : Input :=
   { ptr := 16, initMem := concreteState.mem, initStackSp := 0, hostState := {}
     privateRegion := fun a => a = 99 }
@@ -349,7 +349,7 @@ private theorem concrete_fill : memFillBytes (fun _ => 0) 16 7 1 = fun a => if a
 theorem concrete_runs :
     MonoStep memsetCtx.source memsetCtx.rodata concreteSource
       (.running (.ret 4) (concreteEnv.bind 4 (.scalar 0)) []
-        ⟨fun a => if a == 16 then 7 else 0, {}, 0⟩) :=
+        ⟨fun a => if a == 16 then 7 else 0, {}⟩) :=
   .letVal (concrete_fill ▸ rfl)
 
 /-- Applying the universal simulation to an inhabited relation and an actual successful syscall. -/
@@ -358,7 +358,7 @@ theorem concrete_simulated :
       StackSegs memsetCtx.target (concreteCursor :: []) (ic' :: cs') ∧
       StateRel memsetCtx n' ks' concreteInput
         (.running (.ret 4) (concreteEnv.bind 4 (.scalar 0)) []
-          ⟨fun a => if a == 16 then 7 else 0, {}, 0⟩) ic' cs' :=
+          ⟨fun a => if a == 16 then 7 else 0, {}⟩) ic' cs' :=
   (memset_simulation [] concreteInput concreteSource concreteCursor [] concrete_related).2
     _ _ _ _ concrete_runs
 

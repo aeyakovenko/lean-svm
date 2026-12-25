@@ -34,18 +34,16 @@ theorem bind_same {α β : Type} (a : SolanaM α) {f g : α → SolanaM β} (h :
   rw [funext h]
 
 theorem ite_same {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b' : α} (h : c ↔ d)
-    (ha : a = b) (hb : a' = b') : (if c then a else a') = if d then b else b' := by
-  subst ha hb
+    (ha : c → a = b) (hb : ¬c → a' = b') : (if c then a else a') = if d then b else b' := by
   by_cases hc : c
-  · rw [ite_eq_left hc, ite_eq_left (h.mp hc)]
-  · rw [ite_eq_right hc, ite_eq_right (fun hd => hc (h.mpr hd))]
+  · rw [ite_eq_left hc, ite_eq_left (h.mp hc), ha hc]
+  · rw [ite_eq_right hc, ite_eq_right (fun hd => hc (h.mpr hd)), hb hc]
 
 theorem ite_swap {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b' : α} (h : c ↔ ¬d)
-    (ha : a = b') (hb : a' = b) : (if c then a else a') = if d then b else b' := by
-  subst ha hb
+    (ha : c → a = b') (hb : ¬c → a' = b) : (if c then a else a') = if d then b else b' := by
   by_cases hc : c
-  · rw [ite_eq_left hc, ite_eq_right (h.mp hc)]
-  · rw [ite_eq_right hc, ite_eq_left (Classical.byContradiction fun hd => hc (h.mpr hd))]
+  · rw [ite_eq_left hc, ite_eq_right (h.mp hc), ha hc]
+  · rw [ite_eq_right hc, ite_eq_left (Classical.byContradiction fun hd => hc (h.mpr hd)), hb hc]
 
 /-! `&&`, `||`, `==` and `xor` on `Bool` compile to matches on their operands; `!` swaps the arms. -/
 
@@ -74,7 +72,7 @@ macro_rules
     `(tactic| (try delta $(ds.getElems)*
                try simp only [LeanSVM.Verify.DslEvent.verifiedBody, SolanaM.require, Input.numAccounts,
                  Input.firstAccount, AccountView.requireNonDup, AccountView.isWritable, AccountView.ownerPtr,
-                 AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64,
+                 AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64, setReturnData,
                  ABI.accDataOffset, ABI.accIsWritableOffset, ABI.accOwnerOffset, ABI.accLamportsOffset,
                  ABI.accDataLenOffset, UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind',
                  src_fail_bind, src_ite_bind, dite_eq_ite,
@@ -82,10 +80,18 @@ macro_rules
                repeat (any_goals (first
                  | with_reducible rfl
                  | refine bind_same _ fun _ => ?_
-                 | (refine ite_swap ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
-                 | (refine ite_same ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
+                 | (refine ite_swap ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
+                 -- A condition that was matched before and passed through a join.
+                 | rw [ite_eq_left (by assumption)]
+                 | rw [ite_eq_right (by assumption)]
+                 | (refine ite_same ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
                  | split
-                 | rfl))))
+                 | rfl
+                 | simp only [UInt64.add_zero, UInt64.zero_add]
+                 -- A `Bool` that the source writes with `==` and `&&`.
+                 | (rw [Bool.eq_iff_iff]; simp_all; done)
+                 -- A branch that the conditions already matched rule out.
+                 | (exfalso; (try simp only [decide_eq_true_eq, beq_iff_eq] at *); first | contradiction | (simp_all; done))))))
 
 /-! ## The generated function never fails with code `0` -/
 
@@ -111,6 +117,14 @@ theorem pubkeyEq_total (p q : Ptr) (s : SvmState) : ∃ a s', pubkeyEq p q s = S
     | (intro s; split <;> revert s)
     | exact fun _ => ⟨_, _, rfl⟩)
 
+theorem neverErr0_sysSetReturnData (p len : UInt64) : NeverErr0 (sysSetReturnData p len) := by
+  intro s e s' h
+  unfold sysSetReturnData at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 /-- `ite` with its condition in the context of each arm, where a recursive call needs it. -/
 theorem neverErr0_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
     (hm : c → NeverErr0 m) (hn : ¬c → NeverErr0 n) : NeverErr0 (if c then m else n) := by
@@ -129,7 +143,8 @@ macro_rules
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)
-                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩))
+                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩)
+                 | exact neverErr0_sysSetReturnData _ _)
 
 /-- The argument of a recursive call is below that of the function. -/
 syntax "svm_down" : tactic

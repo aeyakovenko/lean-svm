@@ -157,9 +157,9 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
     intro x s hR st hst
     have hInit : MonoState.init c.lowerReplay.monoProg x = .running body
         (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s) := by
-      have hM : (⟨x.initMem, x.hostState, x.initStackSp⟩ : MonoMach) = machOf s := by
+      have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
         simp only [machOf, MonoMach.mk.injEq]
-        exact ⟨hR.inputRep.1, hR.inputRep.2.2, hR.inputRep.2.1⟩
+        exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
       rw [← hM, ← hR.ptrEq]
       unfold MonoState.init
       rw [hEntry]

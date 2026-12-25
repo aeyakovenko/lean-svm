@@ -87,8 +87,8 @@ theorem readInput_sourceCorr_on (P : Input → SvmState → Prop) :
     readU64_eq_loadBytes x.initMem s x.ptr hi.1
   dsimp only [SolanaM.runEntry, readInputEntry, Input.numAccounts, rawStackAlloc, rawLoadU64,
     SolanaM.fail, Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at hr
-  let sp1 : UInt64 := x.initStackSp - sourceAlign8 8
-  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }, sp1⟩
+  let sp1 : UInt64 := x.hostState.stackSp - sourceAlign8 8
+  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }⟩
   let e1 := (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (okVal (.scalar sp1))
   let v : UInt64 := loadBytes x.initMem x.ptr .b8
   let e2 := e1.bind 2 (okVal (.scalar v))
@@ -105,7 +105,7 @@ theorem readInput_sourceCorr_on (P : Input → SvmState → Prop) :
   have hMeta : { x.hostState with stackSp := sp1 } =
       { s with stackSp := s.stackSp - sourceAlign8 8 }.toMeta := by
     dsimp only [sp1]
-    rw [hi.2.2, hi.2.1]
+    rw [hi.2.2]
     rfl
   have hRead : ({ s with stackSp := s.stackSp - (8 + 7 &&& 18446744073709551608) }.readU64 x.ptr) =
       v := hLoad
@@ -311,7 +311,7 @@ theorem readInput_old_hSrcObs_unsatisfiable :
   let xBad : Input := Input.ofSvmState 0 s0 sbpfInitStackSp 0 (fun _ => False)
   have hObs := hAll xBad rfl
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
-  let mc1 : MonoMach := ⟨xBad.initMem, { xBad.hostState with stackSp := sp1 }, sp1⟩
+  let mc1 : MonoMach := ⟨xBad.initMem, { xBad.hostState with stackSp := sp1 }⟩
   let e1 := (MonoEnv.empty.bind 0 (.scalar (0 : UInt64))).bind 1 (okVal (.scalar sp1))
   let st1 : MonoState := .running readInputCode1 e1 [] mc1
   have hReach1 : MonoStepStar readInputMono [] (MonoState.init readInputMono xBad) st1 :=
@@ -340,16 +340,18 @@ private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁)
     discharges ALL `CursorSourceObligations`, including `BoundaryAddrsInAccountMem` at node 1
     (`rawLoadU64 input`). -/
 theorem readInput_cursor_srcObs_of_ptr (x : Input)
-    (hPtr : x.ptr = ACC_MEM_LO) (hSp : x.initStackSp = sbpfInitStackSp) :
+    (hPtr : x.ptr = ACC_MEM_LO) (hHost : x.hostState.stackSp = x.initStackSp)
+    (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations readInputBundle readInputLowerReplay.ctx x := by
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
-  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }, sp1⟩
+  have hH : x.hostState.stackSp = sbpfInitStackSp := hHost.trans hSp
+  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }⟩
   let e1 := (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (okVal (.scalar sp1))
   let v : UInt64 := loadBytes x.initMem x.ptr .b8
   let e2 := e1.bind 2 (okVal (.scalar v))
   let e3 := e2.bind 3 (.scalar v)
   let st0 : MonoState := .running readInputCode0 (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-    ⟨x.initMem, x.hostState, sbpfInitStackSp⟩
+    ⟨x.initMem, x.hostState⟩
   let st1 : MonoState := .running readInputCode1 e1 [] mc1
   let st2 : MonoState := .running readInputCode2 e2 [] mc1
   let st3 : MonoState := .running readInputCode3 e3 [] mc1
@@ -360,13 +362,14 @@ theorem readInput_cursor_srcObs_of_ptr (x : Input)
   let st7 : MonoState := .running (.ret 5) (e3.bind 5 (.scalar 1)) [] mc1
   let stH1 : MonoState := .halted ⟨1, x.initMem, { x.hostState with stackSp := sp1 }⟩
   have hInit : MonoState.init readInputMono x = st0 := by
-    unfold MonoState.init readInputMono
-    rw [hSp]
     rfl
-  have h01 : MonoStep readInputMono [] st0 st1 := .letVal rfl
+  have h01 : MonoStep readInputMono [] st0 st1 := .letVal (by
+    show RhsOut.val (okVal (.scalar (x.hostState.stackSp - sourceAlign8 8)))
+      ⟨x.initMem, { x.hostState with stackSp := x.hostState.stackSp - sourceAlign8 8 }⟩ = _
+    rw [hH])
   have h12 : MonoStep readInputMono [] st1 st2 := .letVal rfl
   have h23 : MonoStep readInputMono [] st2 st3 := .letVal rfl
-  have hr0 : ReachableAllocNode readInputLowerReplay.ctx x 0 [] st0 := .init hInit rfl rfl
+  have hr0 : ReachableAllocNode readInputLowerReplay.ctx x 0 [] st0 := .init hInit rfl rfl hHost
   have hr1 : ReachableAllocNode readInputLowerReplay.ctx x 1 [] st1 :=
     .stepLocal hr0 h01 rfl List.mem_cons_self rfl rfl
   have hr2 : ReachableAllocNode readInputLowerReplay.ctx x 2 [] st2 :=
@@ -447,7 +450,7 @@ theorem readInput_cursor_srcObs_of_ptr (x : Input)
   · intro st hst _ _ _ _ hm
     rcases hReach st hst with rfl | rfl | rfl | rfl | ⟨_, rfl | rfl | rfl⟩ | ⟨_, rfl | rfl | rfl⟩
     · obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
-      rw [hSp]
+      rw [show x.hostState.stackSp = sbpfInitStackSp from hH, hSp]
       exact hSp0
     · obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
       rw [hSp]
@@ -513,7 +516,7 @@ theorem readInput_cursor_srcObs_of_ptr (x : Input)
 theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
     (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations readInputBundle readInputLowerReplay.ctx x :=
-  readInput_cursor_srcObs_of_ptr x hRic.ptrEq hSp
+  readInput_cursor_srcObs_of_ptr x hRic.ptrEq hRic.inputRep.host_stackSp hSp
 
 /-- **ZERO-PREMISE NON-VACUITY WITNESS (`#129`)**: instantiates
     `FullCursorReplayCertificate.toChainRefines` for the input-reading program `readInputEntry`

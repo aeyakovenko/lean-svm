@@ -56,6 +56,47 @@ abbrev VarMap := List (MonoVar × VarRep)
 def VarMap.lookup? (m : VarMap) (v : MonoVar) : Option VarRep :=
   (m.find? (fun p => p.1 == v)).map (·.2)
 
+/-- `VarMap.allMem` from `rest`, the part of `ys` after the last entry found in it. -/
+def VarMap.allMemFrom [DecidableEq VarRep] (ys : VarMap)
+    (f : MonoVar × VarRep → Bool → Bool) : VarMap → VarMap → Bool
+  | [], _ => true
+  | p :: xs, rest =>
+    match rest.dropWhile (fun q => !decide (q = p)) with
+    | _ :: after => f p true && VarMap.allMemFrom ys f xs after
+    | [] => f p (decide (p ∈ ys)) && VarMap.allMemFrom ys f xs rest
+
+/-- `xs.all (fun p => f p (decide (p ∈ ys)))`, walking `ys` along `xs`: linear when `xs` and `ys`
+    keep their common entries in the same order. `allMem_eq` needs no such order. -/
+def VarMap.allMem [DecidableEq VarRep] (ys xs : VarMap) (f : MonoVar × VarRep → Bool → Bool) : Bool :=
+  VarMap.allMemFrom ys f xs ys
+
+theorem VarMap.allMemFrom_eq [DecidableEq VarRep] (ys : VarMap)
+    (f : MonoVar × VarRep → Bool → Bool) (xs rest : VarMap)
+    (h : ∀ q ∈ rest, q ∈ ys) :
+    VarMap.allMemFrom ys f xs rest = xs.all (fun p => f p (decide (p ∈ ys))) := by
+  induction xs generalizing rest with
+  | nil => rfl
+  | cons p xs ih =>
+    have hsub : ∀ q ∈ rest.dropWhile (fun q => !decide (q = p)), q ∈ ys :=
+      fun q hq => h q ((List.dropWhile_sublist _).subset hq)
+    rw [VarMap.allMemFrom, List.all_cons]
+    split
+    next x after heq =>
+      have hne : rest.dropWhile (fun q => !decide (q = p)) ≠ [] := by
+        rw [heq]
+        exact List.cons_ne_nil _ _
+      have hhead := List.head_dropWhile_not (fun q => !decide (q = p)) hne
+      simp only [heq, List.head_cons, Bool.not_eq_false', decide_eq_true_eq] at hhead
+      have hp : p ∈ ys := by
+        rw [← hhead]
+        exact hsub x (heq ▸ List.mem_cons_self)
+      rw [ih after (fun q hq => hsub q (heq ▸ List.mem_cons_of_mem _ hq)), decide_eq_true hp]
+    next => rw [ih rest h]
+
+@[simp] theorem VarMap.allMem_eq [DecidableEq VarRep] (ys xs : VarMap) (f : MonoVar × VarRep → Bool → Bool) :
+    VarMap.allMem ys xs f = xs.all (fun p => f p (decide (p ∈ ys))) :=
+  VarMap.allMemFrom_eq ys f xs ys (fun _ h => h)
+
 /-- Static IR program point: `none` is the entry function, `some l` the helper whose
     `Func.labelPrefix` is `l` (exactly what `IRStep.call` resolves through `findHelper?`). -/
 structure IRLoc where
@@ -714,7 +755,7 @@ def EmptyOK (K : KontSpec) : Prop :=
     related to the call-frame stack `ks` / caller cursors `cs`, the IR cursor `ic` sits at
     `n.irLoc`, memory agrees outside the compiler-private region, host metadata and rodata image agree, the
     IR hardware call-frame pointer is exactly `initStackSp + 4096 * ks.length` (decoupled from the
-    source-level `mc.sp`), every `varMap` entry matches, and the join points correspond. -/
+    source-level `mc.host.stackSp`), every `varMap` entry matches, and the join points correspond. -/
 def StateRelWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
     (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧ code = n.srcCode ∧
@@ -729,16 +770,15 @@ def StateRelWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) (ks : List Call
     JpEnvRel ctx n.jpMap env.jps ic.st
 
 /-- Allocation state is separate from the fixed hardware frame pointer. Source allocation
-updates its frontier and host cursor, while `stackAddr` leaves the host cursor unchanged. -/
+updates its frontier (the host cursor), while `stackAddr` leaves the host cursor unchanged. -/
 structure AllocationCursor where
   sourceFrontier : UInt64
-  sourceHostCursor : UInt64
   hostCursor : UInt64
 
 /-- Every cursor component is tied to the operational state. All other host fields agree
 exactly, so cursor normalization alone cannot justify a syscall simulation. -/
 def AllocationCursor.Rel (c : AllocationCursor) (mc : MonoMach) (ic : IRCursor) : Prop :=
-  c.sourceFrontier = mc.sp ∧ c.sourceHostCursor = mc.host.stackSp ∧
+  c.sourceFrontier = mc.host.stackSp ∧
   c.hostCursor = ic.env.stackSp ∧ { mc.host with stackSp := c.hostCursor } = ic.env
 
 /-- Definitionally `StateRelWith PlainK`, with the body expanded so existing `rw` proofs
@@ -1467,7 +1507,7 @@ theorem witness_entry : EntryRel witnessCtx := by
   have hI : MonoState.init witnessCtx.source x =
       .running (.letBind 1 (.atom (.lit (.uint64 42))) (.ret 1))
         (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+        ⟨x.initMem, x.hostState⟩ := rfl
   rw [hI] at hInit
   cases hInit
   refine ⟨witnessBlk, rfl, witnessNode0, rfl, ?_⟩

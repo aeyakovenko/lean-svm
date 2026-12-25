@@ -40,17 +40,17 @@ def checkStartFree (m : MonoProgram) : Bool :=
 
 /-! ## Moving the stack pointer -/
 
-def moveMc (sp h : UInt64) (mc : MonoMach) : MonoMach := ⟨mc.mem, { mc.host with stackSp := h }, sp⟩
+def moveMc (h : UInt64) (mc : MonoMach) : MonoMach := ⟨mc.mem, { mc.host with stackSp := h }⟩
 
 def moveOut (h : UInt64) (y : Output) : Output := { y with finalHost := { y.finalHost with stackSp := h } }
 
-def move (sp h : UInt64) : MonoState → MonoState
-  | .running code env k mc => .running code env k (moveMc sp h mc)
+def move (h : UInt64) : MonoState → MonoState
+  | .running code env k mc => .running code env k (moveMc h mc)
   | .halted y => .halted (moveOut h y)
   | .trapped => .trapped
 
-def moveRhs (sp h : UInt64) : RhsOut → RhsOut
-  | .val v mc => .val v (moveMc sp h mc)
+def moveRhs (h : UInt64) : RhsOut → RhsOut
+  | .val v mc => .val v (moveMc h mc)
   | .call b e => .call b e
   | .trap => .trap
 
@@ -69,26 +69,26 @@ theorem call_move (sym : String) (hSym : sym = "sol_set_return_data" ∨ sym = "
     all_goals rfl
   · rfl
 
-theorem memPrim_move (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : MonoMach) (sp h : UInt64)
+theorem memPrim_move (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : MonoMach) (h : UInt64)
     (ok : fn ≠ `LeanSVM.rawStackAlloc) :
-    evalMemPrim ro fn xs (moveMc sp h mc) = moveRhs sp h (evalMemPrim ro fn xs mc) := by
+    evalMemPrim ro fn xs (moveMc h mc) = moveRhs h (evalMemPrim ro fn xs mc) := by
   have no : (fn == `LeanSVM.rawStackAlloc) = false := beq_false_of_ne ok
   unfold evalMemPrim
   simp only [no, Bool.false_eq_true, ↓reduceIte]
   repeat' split
   all_goals rfl
 
-theorem prim_move (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : MonoMach) (sp h : UInt64)
+theorem prim_move (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : MonoMach) (h : UInt64)
     (ok : fn ≠ `LeanSVM.rawStackAlloc) :
-    evalPrim ro fn xs (moveMc sp h mc) = moveRhs sp h (evalPrim ro fn xs mc) := by
+    evalPrim ro fn xs (moveMc h mc) = moveRhs h (evalPrim ro fn xs mc) := by
   unfold evalPrim
-  simp only [memPrim_move ro fn _ mc sp h ok]
+  simp only [memPrim_move ro fn _ mc h ok]
   repeat' split
   all_goals rfl
 
-theorem rhs_move (m : MonoProgram) (ro : MonoRodata) (e : MonoEnv) (mc : MonoMach) (sp h : UInt64)
+theorem rhs_move (m : MonoProgram) (ro : MonoRodata) (e : MonoEnv) (mc : MonoMach) (h : UInt64)
     (rhs : MonoRhs) (ok : rhsOk rhs = true) :
-    evalRhs m ro e (moveMc sp h mc) rhs = moveRhs sp h (evalRhs m ro e mc rhs) := by
+    evalRhs m ro e (moveMc h mc) rhs = moveRhs h (evalRhs m ro e mc rhs) := by
   cases rhs with
   | atom a =>
     simp only [evalRhs]
@@ -104,7 +104,7 @@ theorem rhs_move (m : MonoProgram) (ro : MonoRodata) (e : MonoEnv) (mc : MonoMac
     all_goals rfl
   | app fn args =>
     have no : fn ≠ `LeanSVM.rawStackAlloc := by simpa [rhsOk] using ok
-    simp only [evalRhs, prim_move ro fn _ mc sp h no]
+    simp only [evalRhs, prim_move ro fn _ mc h no]
     repeat' split
     all_goals rfl
   | externCall sym args =>
@@ -204,21 +204,21 @@ theorem select_ok {e e' : MonoEnv} {alts : List (Nat × List MonoVar × MonoCode
 
 /-! ## One step, then a run -/
 
-theorem step_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m = true) (sp h : UInt64)
+theorem step_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m = true) (h : UInt64)
     {a b : MonoState} (step : MonoStep m ro a b) (ok : StateOk a) :
-    MonoStep m ro (move sp h a) (move sp h b) ∧ StateOk b := by
+    MonoStep m ro (move h a) (move h b) ∧ StateOk b := by
   have decls : ∀ d ∈ m.decls, codeOk d.body = true := List.all_eq_true.mp check
   cases step with
   | @letVal _ rhs body e _ mc x mc' value =>
     obtain ⟨code, kont, jps⟩ := ok
     simp only [codeOk, Bool.and_eq_true] at code
     refine ⟨.letVal ?_, code.2, kont, jps⟩
-    rw [rhs_move m ro e mc sp h rhs code.1, value]
+    rw [rhs_move m ro e mc h rhs code.1, value]
     rfl
   | @letCall _ rhs body e _ mc cb e' called =>
     obtain ⟨code, kont, jps⟩ := ok
     simp only [codeOk, Bool.and_eq_true] at code
-    refine ⟨.letCall (by rw [rhs_move m ro e mc sp h rhs code.1, called]
+    refine ⟨.letCall (by rw [rhs_move m ro e mc h rhs code.1, called]
                          rfl), ?_⟩
     cases rhs with
     | atom _ | ctor _ _ | proj _ _ | externCall _ _ =>
@@ -253,7 +253,7 @@ theorem step_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m 
   | @letTrap _ rhs _ e _ mc trapped =>
     obtain ⟨code, _, _⟩ := ok
     simp only [codeOk, Bool.and_eq_true] at code
-    exact ⟨.letTrap (by rw [rhs_move m ro e mc sp h rhs code.1, trapped]
+    exact ⟨.letTrap (by rw [rhs_move m ro e mc h rhs code.1, trapped]
                         rfl), trivial⟩
   | jpDef =>
     obtain ⟨code, kont, jps⟩ := ok
@@ -314,21 +314,21 @@ theorem init_ok {m : MonoProgram} (check : checkStartFree m = true) (x : Input) 
       exact ⟨List.all_eq_true.mp check d (List.mem_of_find?_eq_some found), (fun _ h => nomatch h),
         (bindAll_jps d.params [.scalar x.ptr] MonoEnv.empty e bound).symm ▸ JpsOk.nil⟩
 
-theorem star_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m = true) (sp h : UInt64)
+theorem star_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m = true) (h : UInt64)
     {a b : MonoState} (run : MonoStepStar m ro a b) (ok : StateOk a) :
-    MonoStepStar m ro (move sp h a) (move sp h b) := by
+    MonoStepStar m ro (move h a) (move h b) := by
   induction run with
   | refl => exact .refl _
   | step first _ ih =>
-    obtain ⟨moved, next⟩ := step_move check sp h first ok
+    obtain ⟨moved, next⟩ := step_move check h first ok
     exact .step moved (ih next)
 
 /-- The lowered program halts alike from any stack pointer. -/
 theorem halts_move {m : MonoProgram} {ro : MonoRodata} (check : checkStartFree m = true) (x : Input)
     (sp h : UInt64) {y : Output} (run : MonoHalts m ro x y) :
     MonoHalts m ro { x with initStackSp := sp, hostState := { x.hostState with stackSp := h } } (moveOut h y) := by
-  have moved := star_move check sp h run (init_ok check x)
-  have start : move sp h (MonoState.init m x) =
+  have moved := star_move check h run (init_ok check x)
+  have start : move h (MonoState.init m x) =
       MonoState.init m { x with initStackSp := sp, hostState := { x.hostState with stackSp := h } } := by
     unfold MonoState.init
     cases findDecl m m.entry with

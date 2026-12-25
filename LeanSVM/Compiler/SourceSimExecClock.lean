@@ -21,7 +21,7 @@ local instance : DecidableEq MonoCode := fun a b =>
     whose certificate nodes are all listed in `allowedStackLoadNodes`. -/
 def stackWindow (ctx : LowerCtx) (bcert : BoundaryLoadCert) (ms : MonoState) (addr : Ptr)
     (n : Nat) : Prop :=
-  ∃ code env k mc, ms = .running code env k mc ∧ mc.sp.toNat ≤ addr.toNat ∧
+  ∃ code env k mc, ms = .running code env k mc ∧ mc.host.stackSp.toNat ≤ addr.toNat ∧
     addr.toNat + n ≤ sbpfInitStackSp.toNat ∧
     (ctx.cert.nodes.toList.all fun nd =>
       !decide (nd.srcCode = code) || bcert.allowedStackLoadNodes.contains nd.id) = true
@@ -102,7 +102,6 @@ theorem exec_getClock {v : MonoVar} {args : List MonoAtom} {body : MonoCode} {p 
   have hRhs : evalRhs m ro e (machOf s) (.externCall "sol_get_clock_sysvar" args) =
       .val (.scalar 0) (machOf (clockWrite p s)) := by
     simp only [evalRhs, hArgs, sysArgs, machOf, hCall]
-    rfl
   exact .cons (safe_not_load rfl) (.letVal hRhs) next
 
 end LeanSVM.Compiler.SourceSimExec

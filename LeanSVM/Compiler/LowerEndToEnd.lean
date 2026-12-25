@@ -182,14 +182,14 @@ theorem checkRootBinding_sound (m : MonoProgram) (ro : MonoRodata) (p : Program)
           intro x code env k mc hinit
           have hinit' : MonoState.init m x =
               .running d.body (MonoEnv.empty.bind q (.scalar x.ptr)) []
-                ⟨x.initMem, x.hostState, x.initStackSp⟩ := by
+                ⟨x.initMem, x.hostState⟩ := by
             simp [MonoState.init, hd, hp, bindAll]
           rw [hinit'] at hinit
           cases hinit
           obtain ⟨blk, hblk'⟩ := hblk
           refine ⟨blk, hblk', n, hn, ?_⟩
           refine ⟨d.body, MonoEnv.empty.bind q (.scalar x.ptr), [],
-            ⟨x.initMem, x.hostState, x.initStackSp⟩, rfl, hsrc.symm, ?_, ?_, ?_, ?_,
+            ⟨x.initMem, x.hostState⟩, rfl, hsrc.symm, ?_, ?_, ?_, ?_,
             ⟨blk, hblk', ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
           · exact KontRel.start hsite KontRel.nil
           · intro dd hdd

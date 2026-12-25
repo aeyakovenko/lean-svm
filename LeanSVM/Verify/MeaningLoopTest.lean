@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.StepLoop
 
 /-!
 Recursive functions that `Compiler.Meaning` reads back (lean-svm#173): one shape of counter each.
@@ -49,11 +50,87 @@ decreasing_by
   simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
   omega
 
-/-- All three shapes: below a bound read from the input, halving, and down to zero. -/
+/-- A pure function, halving by division. -/
+@[noinline] def total (acc bit : UInt64) : UInt64 :=
+  if _h : bit > 0 then total (acc + bit) (bit / 2) else acc
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
+/-- The call of itself is in a join point, declared before the counter is checked. -/
+@[noinline] def capped (acc cap bit : UInt64) : UInt64 :=
+  if _h : bit > 0 then
+    let next := if acc + bit <= cap then acc + bit else acc
+    capped next cap (bit / 2)
+  else acc
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
+/-- The counter reaches the call of itself as a parameter of a join point. -/
+@[noinline] def tally (input : Ptr) (i count acc : UInt64) : SolanaM UInt64 := do
+  if _h : i < count then
+    let x ← loadU64 input
+    if x == 7 then
+      let s := acc + x
+      let c := if s < acc then (1 : UInt64) else 0
+      tally input (i + 1) count (s + c)
+    else
+      let s := acc + (x ^^^ 5)
+      let c := if s < acc then (3 : UInt64) else 0
+      tally input (i + 1) count (s + c)
+  else return acc
+termination_by (count.toNat - i.toNat)
+decreasing_by
+  all_goals
+    have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp _h
+    have h1 : (i + 1).toNat = i.toNat + 1 := by
+      rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+    omega
+
+/-- A search: the call of itself is in a join point, and the counter is compared before the jumps to it. -/
+@[noinline] def search (input : Ptr) (count id i : UInt64) : SolanaM UInt64 := do
+  if h : i ≥ count then return count
+  else
+    if (← loadU64 input) != 0 then
+      if (← loadU64 (input + 8)) == id then return i
+    search input count id (i + 1)
+termination_by (count.toNat - i.toNat)
+decreasing_by
+  all_goals
+    have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp h)
+    have h1 : (i + 1).toNat = i.toNat + 1 := by
+      rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+    omega
+
+@[noinline] def stamp (base j off : UInt64) : SolanaM Unit := do
+  storeU64 base 40 (j + off)
+  storeU64 base 48 j
+  return ()
+
+/-- The library's loop of steps, with a body that is one call. -/
+@[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
+  StepLoop.steps (fun j => stamp base j off) 0 n
+
+/-- Every shape: a bound read from the input, halving, down to zero, and a recursive call inside a join. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   mark input 0 n
   bits input 64
+  storeU64 input 8 (total 0 n)
+  storeU64 input 24 (capped 0 n 4096)
+  let sum ← tally input 0 n 0
+  storeU64 input 32 sum
   clear input 8 2
+  stampEach input 40 n
+
+def searchEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let at_ ← search input n 5 0
+  storeU64 input 16 at_
 
 end LeanSVM.Verify.MeaningLoopTest

@@ -142,8 +142,8 @@ private def Cover (ctx : LowerCtx) (x : Input) (ms : MonoState) (sp : UInt64) : 
     MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x)
       (.running nA.srcCode env0 k0 mc0) ∧
     MonoStep ctx.source ctx.rodata (.running nA.srcCode env0 k0 mc0) s1 ∧
-    MonoStepStar ctx.source ctx.rodata s1 ms ∧ mc0.sp = x.initStackSp ∧
-    sp = mc0.sp - sourceAlign8 w
+    MonoStepStar ctx.source ctx.rodata s1 ms ∧ mc0.host.stackSp = x.initStackSp ∧
+    sp = mc0.host.stackSp - sourceAlign8 w
 
 /-- The environment carries the tag node `nid` relies on. -/
 private def TagOK (ctx : LowerCtx) (nid : Nat) (env : MonoEnv) : Prop :=
@@ -153,7 +153,7 @@ private def TagOK (ctx : LowerCtx) (nid : Nat) (env : MonoEnv) : Prop :=
 private def Tracked (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
   ∀ code env k mc, ms = .running code env k mc →
     k = [] ∧ (∃ nid, ReachableAllocNode ctx x nid [] ms ∧ TagOK ctx nid env) ∧
-      Cover ctx x ms mc.sp
+      Cover ctx x ms mc.host.stackSp
 
 private theorem Cover.step {ctx : LowerCtx} {x : Input} {a b : MonoState} {sp : UInt64}
     (h : Cover ctx x a sp) (hs : MonoStep ctx.source ctx.rodata a b) : Cover ctx x b sp := by
@@ -320,7 +320,7 @@ private theorem tracked_step {rf : LowerRegFacts.RegFactsCert} {layout : FrameLa
           unfold checkAllocNode at hAlloc
           rw [hcode] at hAlloc
           simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at hAlloc
-          have h0 : mc.sp = x.initStackSp := by rw [hSp, hAlloc.1, UInt64.add_zero]
+          have h0 : mc.host.stackSp = x.initStackSp := by rw [hSp, hAlloc.1, UInt64.add_zero]
           cases args with
           | nil => simp [evalAtoms] at hE
           | cons sa as =>
@@ -337,7 +337,7 @@ private theorem tracked_step {rf : LowerRegFacts.RegFactsCert} {layout : FrameLa
             refine .inr ⟨nid, n, v, sa, w, as, code', env, [], mc, _, hn, hcode, hsa, hAlloc.2,
               hcode ▸ hr.toMonoStepStar, hcode ▸ .letVal (by simpa only [evalRhs, hNo, hE] using hv),
               .refl _, h0, hW⟩
-      · have hSame : mc'.sp = mc.sp := evalRhs_nonAlloc_sp (fun args h => hA ⟨args, h⟩) hv
+      · have hSame : mc'.host.stackSp = mc.host.stackSp := evalRhs_nonAlloc_sp (fun args h => hA ⟨args, h⟩) hv
         exact hSame ▸ hCov.step (.letVal hv)
     | @letCall v rhs body _ _ _ _ _ hc =>
       cases rhs with
@@ -474,9 +474,9 @@ theorem sourceCorrespondence_of_clockEntry {c : FullCursorReplayCertificate} {f 
         (.running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s))
         (.halted (outOf (f ACC_MEM_LO s))) := by
     intro x s hR hSp
-    have hM : (⟨x.initMem, x.hostState, x.initStackSp⟩ : MonoMach) = machOf s := by
+    have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
       simp only [machOf, MonoMach.mk.injEq]
-      exact ⟨hR.inputRep.1, hR.inputRep.2.2, hR.inputRep.2.1⟩
+      exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
     have hs : setSp s sbpfInitStackSp = s := setSp_self (hR.inputRep.2.1.symm.trans hSp)
     refine ⟨?_, hs ▸ hSafe s⟩
     rw [← hM, ← hR.ptrEq]
@@ -526,9 +526,9 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
         (.running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s))
         (.halted (outOf (f ACC_MEM_LO s))) := by
     intro x s hR hSp
-    have hM : (⟨x.initMem, x.hostState, x.initStackSp⟩ : MonoMach) = machOf s := by
+    have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
       simp only [machOf, MonoMach.mk.injEq]
-      exact ⟨hR.inputRep.1, hR.inputRep.2.2, hR.inputRep.2.1⟩
+      exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
     have hs : setSp s sbpfInitStackSp = s := setSp_self (hR.inputRep.2.1.symm.trans hSp)
     refine ⟨?_, hs ▸ hSafe s⟩
     rw [← hM, ← hR.ptrEq]
@@ -558,7 +558,7 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
       have hcode : n.srcCode = body := of_decide_eq_true hE1.1
       obtain ⟨rfl, rfl, rfl, rfl⟩ := MonoState.running.inj hms
       refine ⟨rfl, ⟨_, .init (show MonoState.init c.lowerReplay.ctx.source x = _ from hInit) hN
-        hcode, fun m v t hm ht => ?_⟩, .inl ?_⟩
+        hcode hR.inputRep.host_stackSp, fun m v t hm ht => ?_⟩, .inl ?_⟩
       · cases hm.symm.trans hN
         cases hE1.2.symm.trans ht
       · exact hR.inputRep.2.1.symm
@@ -588,12 +588,12 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
         · rw [h0, hSp] at hLo
           omega
         refine ⟨nid, nA, d, sa, sz, rest, b, e0, k0, mc0, s1, h1, h2, h3, h4, h5, h6, h7, ?_⟩
-        have h8' : mc0.sp = sbpfInitStackSp := h8.trans hSp
-        have hle : (sourceAlign8 sz).toNat ≤ mc0.sp.toNat := by
+        have h8' : mc0.host.stackSp = sbpfInitStackSp := h8.trans hSp
+        have hle : (sourceAlign8 sz).toNat ≤ mc0.host.stackSp.toNat := by
           apply Decidable.byContradiction
           intro hgt
           have h1' := (sourceAlign8 sz).toNat_lt
-          have h2' : mc0.sp.toNat < (sourceAlign8 sz).toNat := Nat.not_le.mp hgt
+          have h2' : mc0.host.stackSp.toNat < (sourceAlign8 sz).toNat := Nat.not_le.mp hgt
           rw [h9, UInt64.toNat_sub] at hLo
           rw [h8'] at hLo h2'
           rw [Nat.mod_eq_of_lt (by omega)] at hLo

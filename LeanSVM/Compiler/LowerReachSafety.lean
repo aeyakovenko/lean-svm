@@ -306,7 +306,7 @@ def srcClockPrivate (ctx : LowerCtx) (x : Input) (a : Ptr) : Prop :=
     MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) (.running code env k mc) ∧
     n ∈ ctx.cert.nodes.toList ∧ n.srcCode = code ∧
     LowerCursorDisplaced.displacedClockOff? ctx n = some off ∧
-    inSpan (mc.sp - 40) 40 a
+    inSpan (mc.host.stackSp - 40) 40 a
 /-- Compiler-owned scratch privacy region (ABI scratch + displaced clock buffers ONLY,
     excluding user `rawStackAlloc` buffers). -/
 def lowerPrivate (ctx : LowerCtx) (x : Input) (a : Ptr) : Prop :=
@@ -581,7 +581,7 @@ def witnessCtx : LowerCtx :=
     cert := { nodes := #[witnessCallNode], entry := 0, helpers := #[] } }
 def witnessInput (mem : UInt64 → UInt8) (host : Host) : Input :=
   { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-    hostState := host, rodataBase := 0, privateRegion := backendPrivate }
+    hostState := { host with stackSp := STACK_MEM_LO + 4096 }, rodataBase := 0, privateRegion := backendPrivate }
 /-- Non-vacuous depth-1 witness (`entry → helper1 → helper2`): proves `Reach` at depth 1,
     `lowerPrivate_sub_observation`, `reachable_abiScratch` on BOTH caller buffer (`-16`) and
     callee zero (`4088`) non-aliasing with `entry`, and `ReachableScratchAt`. -/
@@ -605,7 +605,8 @@ theorem witness_m13a_depth1 (mem : UInt64 → UInt8) (host : Host)
   let ir1 := initFuncIRState witnessHelper1 [] ir0.mem (ir0.stackPtr + 4096) ir0.rodataBase ir0.rodataBytes
   let call : CallSyntax := ⟨some 2, "helper2", #[0], some ⟨0, -16, [(-16, 1)]⟩, [4088]⟩
   have hReach : Reach witnessProg ec [hc1, hc2] (witnessInput mem host) witnessHelper1 hc1 1
-      [(STACK_MEM_LO + 4096, fcBase ec, fcTotal ec)] (.stmts witnessHelper1.blocks[0]!.stmts.toList) ir1 host :=
+      [(STACK_MEM_LO + 4096, fcBase ec, fcTotal ec)] (.stmts witnessHelper1.blocks[0]!.stmts.toList) ir1
+        (witnessInput mem host).hostState :=
     Reach.body (Reach.callee (Reach.body Reach.entry (b := witnessEntry.blocks[0]!) rfl)
       (hf := witnessHelper1) (hc := hc1) rfl rfl List.mem_cons_self rfl) (b := witnessHelper1.blocks[0]!) rfl
   have hLo : STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat := by decide

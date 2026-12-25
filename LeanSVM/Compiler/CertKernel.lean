@@ -111,13 +111,19 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
+  -- A program with a syscall that can be refused has only the weaker correspondence.
+  let refusing := match meaning with
+    | some text => (text.splitOn "theorem meaningCorrespondence (").length == 1
+    | none => false
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
   -- With the read-back of the lowered code there is no symbolic run of the source.
   (match meaning with
   | some text => text ++
-    s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
+    let (statement, proof) := if refusing then ("SourceCorrespondenceOrRefusesOn", "meaningCorrespondenceOrRefuses")
+      else ("SourceCorrespondenceOn", "meaningCorrespondence")
+    s!"theorem frontendCorr : {c}ExecutionContract.{statement}\n" ++
     s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
-    "  meaningCorrespondence _ (fun _ _ h => h.ptrEq)\n\n"
+    s!"  {proof} _ (fun _ _ h => h.ptrEq)\n\n"
   | none =>
     (if clock then clockSafety entry ds param else accountSafety entry ds param) ++
     s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
@@ -132,7 +138,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"    _root_.{entry} :=\n" ++
   (if meaning.isSome then
     s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
-    "    (meaningCorrespondence _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
+    "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
     "    (by decide +kernel) (by decide +kernel) neverErr0\n\n"
   else if clock then
     s!"  {c}ClockDischarge.namedFrontendTcb_of_clockEntry (c := fullCert)\n" ++
@@ -150,7 +156,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
     "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noAlloc fullCert\n" ++
     s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
-    "    frontendCorr.orRefuses (by decide +kernel) neverErr0\n\n"
+    s!"    {if refusing then "frontendCorr" else "frontendCorr.orRefuses"} (by decide +kernel) neverErr0\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
@@ -171,19 +177,62 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
+/-- The type of an argument for the read-back: an integer, a `Bool`, a structure of at least two such
+fields, none dependent, or an abbreviation of these. A structure of one field is lowered to the field. -/
+private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGen.Shape
+  | 0, _ => none
+  | fuel + 1, e => do
+    if e.isAppOfArity ``Prod 2 then
+      let a ← meaningShape env fuel e.appFn!.appArg!
+      let b ← meaningShape env fuel e.appArg!
+      return .record s!"(_root_.Prod {a.type} {b.type})" "Prod.mk" pairTag [("fst", a), ("snd", b)]
+    let .const type _ := e | none
+    if type == ``UInt64 then return .word 64
+    if type == ``UInt8 then return .word 8
+    if type == ``UInt16 then return .word 16
+    if type == ``UInt32 then return .word 32
+    if type == ``Bool then return .bool
+    let some constant := env.find? type | none
+    -- An abbreviation, such as `Ptr`, is what it stands for.
+    if let .defnInfo d := constant then
+      if d.hints.isAbbrev then return ← meaningShape env fuel d.value
+    let .inductInfo info := constant | none
+    let [ctor] := info.ctors | none
+    let .ctorInfo c ← env.find? ctor | none
+    unless info.numParams == 0 && info.numIndices == 0 && isStructure env type && 2 ≤ c.numFields do none
+    let rec fields : Expr → Option (List (String × MeaningGen.Shape))
+      | .forallE name t b _ => do
+        let s ← meaningShape env fuel t
+        let rest ← fields b
+        return (name.toString, s) :: rest
+      | _ => some []
+    return .record s!"_root_.{type}" ctor.toString (ordinaryCtorTag c.cidx) (← fields c.type)
+
+/-- What a function that the compiler made is: its types are those of its compiled code. -/
+private def liftedSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
+  let decl ← LowerExtract.lookupMonoDecl? env n
+  let result := decl.params.foldl (fun t _ => t.bindingBody!) decl.type
+  let params := decl.params.toList.map fun p => (meaningShape env 4 p.type).getD .ignored
+  if result.isAppOfArity ``SvmStep 1 then
+    let value := result.appArg!
+    let shape ← if value.isConstOf ``PUnit then some none else (meaningShape env 4 value).map some
+    -- The last parameter is the state.
+    return ⟨params.dropLast, true, shape, true⟩
+  return ⟨params, false, some (← meaningShape env 4 result), true⟩
+
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
-  let info ← env.find? n
-  let isWord (e : Expr) := e.isConstOf ``UInt64 || e.isConstOf ``Ptr
-  let rec go : Expr → Nat → Option MeaningGen.Sig
-    | .forallE _ t b _, k => if isWord t then go b (k + 1) else none
+  let some info := env.find? n | liftedSig env n
+  let rec go : Expr → List MeaningGen.Shape → Option MeaningGen.Sig
+    | .forallE _ t b _, k => match meaningShape env 4 t with
+      | some s => go b (k ++ [s])
+      | none => none
     | e, k =>
-      if isWord e then some ⟨k, false, true⟩
+      if let some s := meaningShape env 4 e then some ⟨k, false, some s, false⟩
       else if !e.isAppOfArity ``SolanaM 1 then none
-      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, false⟩
-      else if isWord e.appArg! then some ⟨k, true, true⟩
-      else none
-  go info.type 0
+      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, none, false⟩
+      else (meaningShape env 4 e.appArg!).map fun s => ⟨k, true, some s, false⟩
+  go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
     `chunks`, which only need `base` and can be compiled at the same time, then `final`, which

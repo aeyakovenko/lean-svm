@@ -88,11 +88,10 @@ def bindAll (e : MonoEnv) : List MonoVar → List MonoVal → Option MonoEnv
 /-- Immutable rodata tables: table id (the scalar passed as `tbl`) ↦ serialized elements. -/
 abbrev MonoRodata := List (UInt64 × ByteArray)
 
-/-- Mutable machine registers: memory, host metadata, and the stack pointer. -/
+/-- Mutable machine state: memory and host metadata, which holds the stack allocation cursor. -/
 structure MonoMach where
   mem  : UInt64 → UInt8
   host : SvmMeta
-  sp   : UInt64
 
 /-- Continuation frames: a pending `letBind dst (app f ..) body` awaiting the callee's result. -/
 inductive MonoFrame where
@@ -271,8 +270,8 @@ def evalMemPrim (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : Mon
   if fn == `LeanSVM.rawStackAlloc then
     match rtArgs 1 xs with
     | some [.scalar n] =>
-      let next := mc.sp - ((n + 7) &&& 0xFFFFFFFFFFFFFFF8)
-      .val (okVal (.scalar next)) { mc with sp := next, host := { mc.host with stackSp := next } }
+      let next := mc.host.stackSp - ((n + 7) &&& 0xFFFFFFFFFFFFFFF8)
+      .val (okVal (.scalar next)) { mc with host := { mc.host with stackSp := next } }
     | _ => .trap
   else .trap
 
@@ -423,7 +422,7 @@ def MonoState.init (m : MonoProgram) (x : Input) : MonoState :=
   match findDecl m m.entry with
   | some d =>
     match bindAll MonoEnv.empty d.params [.scalar x.ptr] with
-    | some e => .running d.body e [] ⟨x.initMem, x.hostState, x.initStackSp⟩
+    | some e => .running d.body e [] ⟨x.initMem, x.hostState⟩
     | none => .trapped
   | none => .trapped
 
@@ -823,7 +822,7 @@ def stackAllocProg : MonoProgram :=
 
 theorem witness_stack_alloc_halts (x : Input) :
     MonoHalts stackAllocProg [] x
-      ⟨x.initStackSp - 16, x.initMem, { x.hostState with stackSp := x.initStackSp - 16 }⟩ := by
+      ⟨x.hostState.stackSp - 16, x.initMem, { x.hostState with stackSp := x.hostState.stackSp - 16 }⟩ := by
   refine .step (.letVal rfl) ?_
   refine .step (.letVal rfl) ?_
   refine .step (.casesTake rfl) ?_
@@ -845,14 +844,14 @@ theorem witness_ofNatTruncate_u8 (x : Input) :
   refine .step (.letVal rfl) ?_
   exact .step (.retTop rfl) (.refl _)
 
-/-- Allocating `10` bytes and returning `SvmStep.ok ()` leaves `host.stackSp = initStackSp - 16`. -/
+/-- Allocating `10` bytes and returning `SvmStep.ok ()` lowers `host.stackSp` by `16`. -/
 def allocOk : MonoProgram :=
   mkProg (.letBind 1 (.atom (.lit (.uint64 10)))
     (.letBind 2 (.app `LeanSVM.rawStackAlloc [.var 1, .erased]) (.ret 2)))
 
 theorem witness_allocOk_stackSp (x : Input) :
     MonoHalts allocOk [] x
-      ⟨0, x.initMem, { x.hostState with stackSp := x.initStackSp - 16 }⟩ := by
+      ⟨0, x.initMem, { x.hostState with stackSp := x.hostState.stackSp - 16 }⟩ := by
   refine .step (.letVal rfl) ?_
   refine .step (.letVal rfl) ?_
   exact .step (.retTop rfl) (.refl _)

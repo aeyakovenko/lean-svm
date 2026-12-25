@@ -21,9 +21,9 @@ def joinedArmWith (boolMode : Bool) (ctx : LowerCtx) (n : LowerNode) (payload : 
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
     | some s, some tb =>
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
+      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 ∈ ps then decide (p ∈ ps.zip [okResultRep boolMode payload, .erased])
-        else decide (p ∈ n.varMap))
+        else kept)
     | _, _ => false
 
 theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode}

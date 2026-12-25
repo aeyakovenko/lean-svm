@@ -226,9 +226,9 @@ def checkRodataGet (ctx : LowerCtx) (n : LowerNode) : Bool :=
                                   decide (jpProtected ctx v s.jpMap) &&
                                   decide (jpProtected ctx z s.jpMap) &&
                                   decide (jpProtected ctx rOut s.jpMap) &&
-                                  s.varMap.all (fun p =>
+                                  VarMap.allMem n.varMap s.varMap (fun p kept =>
                                     if p.1 = dst then decide (p.2 = .reg rOut)
-                                    else decide (p ∈ n.varMap) && avoids v p.2 &&
+                                    else kept && avoids v p.2 &&
                                       avoids z p.2 && avoids rOut p.2)
                                 | none => false
                               | none => false
@@ -437,7 +437,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                 | none => simp [hparamE] at h
                                 | some rOut =>
                                   simp only [hparamE] at h
-                                  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+                                  simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true,
                                     and_assoc] at h
                                   obtain ⟨hterm0, hstmtEnd, hinP, hszI, hrIdxI, hlenI, hinTerm, hoobP,
                                     hzVal, hoobTerm, heid, hmod, -, hlenMax, -, -, -, hbytes, -, hnoDecl,
@@ -756,7 +756,7 @@ theorem witness_simulation (idx : UInt64) : NodeSimulation (witnessCtx idx) witn
 def witnessEnv (idx : UInt64) (x : Input) : MonoEnv :=
   (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (.scalar idx)
 
-def witnessMach (x : Input) : MonoMach := ⟨x.initMem, x.hostState, x.initStackSp⟩
+def witnessMach (x : Input) : MonoMach := ⟨x.initMem, x.hostState⟩
 
 def witnessState (idx : UInt64) (x : Input) : MonoState :=
   .running witnessCode (witnessEnv idx x) [] (witnessMach x)

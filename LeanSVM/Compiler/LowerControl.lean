@@ -457,8 +457,8 @@ def armCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VR
   edgeCheck ctx n s tgt args && decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
   match blockAt ctx n tgt with
   | none => false
-  | some tb => s.varMap.all (fun p =>
-      (decide (p ∈ n.varMap) && tb.params.toList.all (fun pr => avoids pr p.2)) ||
+  | some tb => VarMap.allMem n.varMap s.varMap (fun p kept =>
+      (kept && tb.params.toList.all (fun pr => avoids pr p.2)) ||
       (tb.params.toList.zip args.toList).any (fun q =>
         decide (p.2 = .reg q.1) && decide ((p.1, VarRep.reg q.2) ∈ n.varMap)))
 
@@ -472,7 +472,7 @@ def armCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Arra
 @[csimp] theorem armCheck_eq_fast : @armCheck = @armCheckFast := by
   funext ctx n s tgt args
   unfold armCheck armCheckFast
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.armVarsFast_eq]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.armVarsFast_eq]
 
 /-- Some successor whose source code is `body` is reached through the jump `(tgt, args)`. -/
 def armTo (ctx : LowerCtx) (n : LowerNode) (body : MonoCode) (tgt : BlockId)
@@ -508,7 +508,7 @@ theorem arm_sound {ctx : LowerCtx} {n : LowerNode} {body : MonoCode} {tgt : Bloc
     cases hms
     obtain ⟨tb, hbt, hfind, _, hnd, hprot, hloc, hdep, hstep⟩ :=
       edge_run hT hE hEdge hf hb hblk hstmts
-    simp only [hbt, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
+    simp only [hbt, VarMap.allMem_eq, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
       List.any_eq_true] at hvm
     refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_
@@ -926,7 +926,7 @@ theorem switchArm_sound {ctx : LowerCtx} {n : LowerNode} {body : MonoCode} {tgt 
     have hbt : blockAt ctx n tgt = some tb := by
       simpa [blockAt, hf] using hfind
     simp only [armCheck, edgeCheck, hbt, hp, Bool.and_eq_true, decide_eq_true_eq,
-      List.all_eq_true] at hArm
+      VarMap.allMem_eq, List.all_eq_true] at hArm
     obtain ⟨⟨⟨⟨hloc, hdep⟩, _⟩, hjpsub⟩, hvm⟩ := hArm
     refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs hrun cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_ hrun
@@ -1008,11 +1008,11 @@ def checkFold (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
       match alts.find? (fun a => a.1 == tag) with
       | some (_, ps, b) =>
         decide (s.srcCode = b) && listNoDup ps && ps.length == fields.length &&
-          s.varMap.all (fun p =>
-            if p.1 ∈ ps then decide (p ∈ ps.zip fields) else decide (p ∈ n.varMap))
+          VarMap.allMem n.varMap s.varMap (fun p kept =>
+            if p.1 ∈ ps then decide (p ∈ ps.zip fields) else kept)
       | none =>
         match dflt with
-        | some b => decide (s.srcCode = b) && s.varMap.all (fun p => decide (p ∈ n.varMap))
+        | some b => decide (s.srcCode = b) && VarMap.allMem n.varMap s.varMap (fun _ kept => kept)
         | none => false
   | _, _ => false
 
@@ -1043,7 +1043,8 @@ def checkFoldFast (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
       xs.all (fun p => decide (p ∈ ys)) := fun xs ys => by
     rw [LowerEdgeFast.varMapSubsetFast_eq, Bool.eq_iff_iff]
     simp only [decide_eq_true_eq, List.all_eq_true]
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq, hsub]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq,
+    hsub]
 
 theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
     {alts : List (Nat × List MonoVar × MonoCode)} {dflt : Option MonoCode}
@@ -1093,7 +1094,8 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
                     rw [hd1] at hJ hsel
                     simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hJ
                     obtain ⟨rfl, rfl⟩ := hJ
-                    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsel
+                    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
+                      List.all_eq_true] at hsel
                     exact same_rel hrel hloc hdep hsel.1.symm
                       (fun p hp => hv p (hsel.2 p hp)) (jp_subset hjpsub hj)
                 | some alt =>
@@ -1101,7 +1103,7 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
                   rw [hf1] at hJ hsel
                   simp only [Option.map_eq_some_iff, Prod.mk.injEq] at hJ
                   obtain ⟨e1, hbind, rfl, rfl⟩ := hJ
-                  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsel
+                  simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at hsel
                   obtain ⟨⟨⟨hsb, hnd⟩, _⟩, hall⟩ := hsel
                   refine same_rel hrel hloc hdep hsb.symm ?_ ?_
                   · intro p hp
@@ -1307,7 +1309,7 @@ def jpEntryOK (ctx : LowerCtx) (n : LowerNode) (ps : List MonoVar) (jb : MonoCod
   | some e =>
     decide (e.srcCode = jb) && decide (∀ q ∈ e.jpMap, q ∈ n.jpMap) && listNoDup ps &&
     decide ((e.varMap.take ps.length).map Prod.fst = ps) &&
-    e.varMap.all (fun p => decide (p.1 ∈ ps) || decide (p ∈ n.varMap)) &&
+    VarMap.allMem n.varMap e.varMap (fun p kept => decide (p.1 ∈ ps) || kept) &&
     decide (e.irLoc = ⟨n.irLoc.helperLabel?, e.irLoc.blockId, 0⟩) &&
     match blockAt ctx n e.irLoc.blockId with
     | none => false
@@ -1334,6 +1336,7 @@ def jpEntryOKFast (ctx : LowerCtx) (n : LowerNode) (ps : List MonoVar) (jb : Mon
 @[csimp] theorem jpEntryOK_eq_fast : @jpEntryOK = @jpEntryOKFast := by
   funext ctx n ps jb i
   unfold jpEntryOK jpEntryOKFast
+  simp only [VarMap.allMem_eq]
   cases ctx.cert.nodes[i]? with
   | none => rfl
   | some e =>
@@ -1429,7 +1432,7 @@ theorem checkJp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {ps : List 
                 cases hq2 : ctx.cert.nodes[q.2]? with
                 | none => simp [hq2] at he
                 | some e =>
-                  simp only [hq2, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+                  simp only [hq2, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true,
                     Bool.or_eq_true] at he
                   obtain ⟨⟨⟨⟨⟨⟨hes, _⟩, _⟩, hfst⟩, hall⟩, hlocE⟩, hjbk⟩ := he
                   refine ⟨⟨ps, jb, env.vars, env.jps⟩, e, ?_, rfl, hes, hfst, ?_, ?_⟩
@@ -1733,9 +1736,9 @@ def joinedArmWith (boolMode : Bool) (ctx : LowerCtx) (n : LowerNode) (payload : 
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
     | some s, some tb =>
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
+      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 ∈ ps then decide (p ∈ ps.zip [okResultRep boolMode payload, .erased])
-        else decide (p ∈ n.varMap))
+        else kept)
     | _, _ => false
 
 /-- Runtime form of `joinedArmWith`: linear-time `jpMap`/`varMap` checks. -/
@@ -1752,7 +1755,7 @@ def joinedArmWithFast (boolMode : Bool) (ctx : LowerCtx) (n : LowerNode) (payloa
 @[csimp] theorem joinedArmWith_eq_fast : @joinedArmWith = @joinedArmWithFast := by
   funext boolMode ctx n payload ps body tgt
   unfold joinedArmWith joinedArmWithFast
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
 theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode}
     {payload : VReg} {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
@@ -1770,7 +1773,7 @@ theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode}
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1805,8 +1808,8 @@ def joinedArm (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
     | some s, some tb =>
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
-        if p.1 ∈ ps then decide (p ∈ ps.zip [.reg payload, .erased]) else decide (p ∈ n.varMap))
+      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && VarMap.allMem n.varMap s.varMap (fun p kept =>
+        if p.1 ∈ ps then decide (p ∈ ps.zip [.reg payload, .erased]) else kept)
     | _, _ => false
 
 /-- Runtime form of `joinedArm`: linear-time `jpMap`/`varMap` checks. -/
@@ -1823,7 +1826,7 @@ def joinedArmFast (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
 @[csimp] theorem joinedArm_eq_fast : @joinedArm = @joinedArmFast := by
   funext ctx n payload ps body tgt
   unfold joinedArm joinedArmFast
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
 /-- One joined-result error arm binds `[.reg payload, .erased]` and may also narrow the
     scrutinee `d` to `.ctorTag 1 [.reg payload, .erased]` when not shadowed by `ps`. -/
@@ -1928,7 +1931,7 @@ theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} {payload : VReg}
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -1996,10 +1999,10 @@ def joinedPairOkArm (ctx : LowerCtx) (n : LowerNode) (v1 v2 : VReg) (ps : List M
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
     | some s, some tb =>
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
+      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 ∈ ps then
           decide (p ∈ ps.zip [.ctorTag LowerSource.pairTag [.reg v1, .reg v2], .erased])
-        else decide (p ∈ n.varMap))
+        else kept)
     | _, _ => false
 
 /-- Runtime form of `joinedPairOkArm`: linear-time `jpMap`/`varMap` checks. -/
@@ -2017,7 +2020,7 @@ def joinedPairOkArmFast (ctx : LowerCtx) (n : LowerNode) (v1 v2 : VReg) (ps : Li
 @[csimp] theorem joinedPairOkArm_eq_fast : @joinedPairOkArm = @joinedPairOkArmFast := by
   funext ctx n v1 v2 ps body tgt
   unfold joinedPairOkArm joinedPairOkArmFast
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
 /-- Dispatch a dynamic pair-valued SvmStep using the actual zero-tag branch. -/
 def checkJoinedPairCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -2047,7 +2050,7 @@ theorem joinedPairOkArm_sound {ctx : LowerCtx} {n : LowerNode} {v1 v2 : VReg}
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0
@@ -2114,10 +2117,10 @@ def joinedStructOkArm (ctx : LowerCtx) (n : LowerNode) (okRep : VarRep) (ps : Li
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
     | some s, some tb =>
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
+      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 ∈ ps then
           decide (p ∈ ps.zip [okRep, .erased])
-        else decide (p ∈ n.varMap))
+        else kept)
     | _, _ => false
 
 /-- Runtime form of `joinedStructOkArm`: linear-time `jpMap`/`varMap` checks. -/
@@ -2134,7 +2137,7 @@ def joinedStructOkArmFast (ctx : LowerCtx) (n : LowerNode) (okRep : VarRep) (ps 
 @[csimp] theorem joinedStructOkArm_eq_fast : @joinedStructOkArm = @joinedStructOkArmFast := by
   funext ctx n okRep ps body tgt
   unfold joinedStructOkArm joinedStructOkArmFast
-  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+  simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
 /-- Dispatch a dynamic structured-payload SvmStep using the actual zero-tag branch. -/
 def checkJoinedStructCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -2163,7 +2166,7 @@ theorem joinedStructOkArm_sound {ctx : LowerCtx} {n : LowerNode} {okRep : VarRep
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
-    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at ha
+    simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
     obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
     have hrel0 := hrel
     obtain ⟨_, _, _, _, hms, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, hj⟩ := hrel0

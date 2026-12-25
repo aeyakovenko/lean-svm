@@ -44,17 +44,16 @@ private theorem evalRhs_clock_sp1 (e : MonoEnv) (mc : MonoMach) (v : MonoVar)
   simp only [evalRhs, evalAtoms, evalAtom, hV, Bind.bind, Option.bind, Pure.pure,
     sysArgs, CompileProofs.solanaSyscallSem, sysGetClock_sp1, clockPostState_toMeta]
   cases mc
-  rename_i m h s
+  rename_i m h
   cases h
   rfl
 
 private theorem evalRhs_alloc40 (e : MonoEnv) (mc : MonoMach) (vn vs : MonoVar)
     (hN : e.vars vn = some (.scalar 40)) (hS : e.vars vs = some .erased) :
     evalRhs monoProg monoRodata e mc (.app `LeanSVM.rawStackAlloc [.var vn, .var vs]) =
-      .val (okVal (.scalar (mc.sp - sourceAlign8 40)))
+      .val (okVal (.scalar (mc.host.stackSp - sourceAlign8 40)))
         { mc with
-          sp := mc.sp - sourceAlign8 40,
-          host := { mc.host with stackSp := mc.sp - sourceAlign8 40 } } := by
+          host := { mc.host with stackSp := mc.host.stackSp - sourceAlign8 40 } } := by
   simp only [evalRhs, evalAtoms, evalAtom, hN, hS, Bind.bind, Option.bind, Pure.pure,
     findDecl, monoProg, List.find?, evalPrim, evalMemPrim, loadOps, storeOps, rodataOps,
     List.lookup, rtArgs, sourceAlign8]
@@ -115,18 +114,19 @@ private theorem stateOk_halted (x : Input) (y : Output) : StateOk x (.halted y) 
     cases h
 
 private theorem bump_ok_sp0 {x : Input} {c : MonoCode} {e : MonoEnv} {k : List MonoFrame}
-    {mem : UInt64 → UInt8} {host : CompileProofs.SvmMeta} (hSp : x.initStackSp = sbpfInitStackSp) :
-    SrcBumpReady fullCert.cursorBundle.clock x (.running c e k ⟨mem, host, sbpfInitStackSp⟩) := by
+    {mem : UInt64 → UInt8} {host : CompileProofs.SvmMeta} (hSp : x.initStackSp = sbpfInitStackSp)
+    (hH : host.stackSp = sbpfInitStackSp) :
+    SrcBumpReady fullCert.cursorBundle.clock x (.running c e k ⟨mem, host⟩) := by
   intro _ _ _ _ h
   obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj h
-  rw [hSp]
+  rw [hSp, show ({ mem := mem, host := host } : MonoMach).host.stackSp = sbpfInitStackSp from hH]
   change sbpfInitStackSp.toNat - 40 ≤ sbpfInitStackSp.toNat ∧
     sbpfInitStackSp.toNat ≤ sbpfInitStackSp.toNat ∧ sbpfInitStackSp.toNat % 8 = 0
   decide
 
 private theorem bump_ok_sp1 {x : Input} {c : MonoCode} {e : MonoEnv} {k : List MonoFrame}
     {mem : UInt64 → UInt8} {host : CompileProofs.SvmMeta} (hSp : x.initStackSp = sbpfInitStackSp) :
-    SrcBumpReady fullCert.cursorBundle.clock x (.running c e k ⟨mem, host, sp1⟩) := by
+    SrcBumpReady fullCert.cursorBundle.clock x (.running c e k ⟨mem, { host with stackSp := sp1 }⟩) := by
   intro _ _ _ _ h
   obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj h
   rw [hSp]
@@ -181,14 +181,15 @@ private def clockExpected (mem : UInt64 → UInt8) (host : CompileProofs.SvmMeta
       ⟨0, storeBytes mem1 (ACC_MEM_LO + 96) .b8 slot, host1⟩
 
 private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
-    (hSp : x.initStackSp = sbpfInitStackSp) :
+    (hHost : x.hostState.stackSp = x.initStackSp) (hSp : x.initStackSp = sbpfInitStackSp) :
     TrackedPath x (MonoState.init monoProg x) (.halted (clockExpected x.initMem x.hostState)) := by
-  let mc0 : MonoMach := ⟨x.initMem, x.hostState, sbpfInitStackSp⟩
+  have hH : x.hostState.stackSp = sbpfInitStackSp := hHost.trans hSp
+  let mc0 : MonoMach := ⟨x.initMem, x.hostState⟩
   have hInit : MonoState.init monoProg x =
       .running (lowerCert.nodes[0]'(by decide)).srcCode
         (MonoEnv.empty.bind 0 (.scalar ACC_MEM_LO)) [] mc0 := by
     unfold MonoState.init monoProg lowerCert
-    rw [hPtr, hSp]
+    rw [hPtr]
     rfl
   rw [hInit]
   let n := loadBytes x.initMem ACC_MEM_LO .b8
@@ -199,7 +200,7 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
   let e3 := (e2.bind 3 (.scalar n)).bind 4 .erased
   let e4 := e3.bind 5 (.scalar 0)
   have hr0 : ReachableAllocNode fullCert.lowerReplay.ctx x 0 []
-      (.running (lowerCert.nodes[0]'(by decide)).srcCode e0 [] mc0) := .init hInit rfl rfl
+      (.running (lowerCert.nodes[0]'(by decide)).srcCode e0 [] mc0) := .init hInit rfl rfl hHost
   have hs01 : MonoStep monoProg monoRodata
       (.running (lowerCert.nodes[0]'(by decide)).srcCode e0 [] mc0)
       (.running (lowerCert.nodes[1]'(by decide)).srcCode e1 [] mc0) := .letVal rfl
@@ -227,11 +228,11 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
     .letVal (evalRhs_u64_decEq e4 mc0 3 5 n 0 rfl rfl rfl)
   have hr5 : ReachableAllocNode fullCert.lowerReplay.ctx x 5 [] _ :=
     .stepLocal hr4 hs45 rfl (by decide) rfl rfl
-  refine .cons (stateOk_nonload hr0 (bump_ok_sp0 hSp) rfl) hs01
-    (.cons (stateOk_accLoad hr1 (bump_ok_sp0 hSp) rfl ⟨by decide, by decide⟩) hs12
-    (.cons (stateOk_nonload hr2 (bump_ok_sp0 hSp) rfl) hs23
-    (.cons (stateOk_nonload hr3 (bump_ok_sp0 hSp) rfl) hs34
-    (.cons (stateOk_nonload hr4 (bump_ok_sp0 hSp) rfl) hs45 ?_))))
+  refine .cons (stateOk_nonload hr0 (bump_ok_sp0 hSp hH) rfl) hs01
+    (.cons (stateOk_accLoad hr1 (bump_ok_sp0 hSp hH) rfl ⟨by decide, by decide⟩) hs12
+    (.cons (stateOk_nonload hr2 (bump_ok_sp0 hSp hH) rfl) hs23
+    (.cons (stateOk_nonload hr3 (bump_ok_sp0 hSp hH) rfl) hs34
+    (.cons (stateOk_nonload hr4 (bump_ok_sp0 hSp hH) rfl) hs45 ?_))))
   by_cases hn : n = 0
   · simp only [clockExpected, n, hn, ↓reduceIte, beq_self_eq_true] at hr5 ⊢
     let e31 := e4.bind 6 (.scalar (boolW true))
@@ -252,10 +253,10 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
         (.running (lowerCert.nodes[33]'(by decide)).srcCode e33 [] mc0) := .letVal rfl
     have hr33 : ReachableAllocNode fullCert.lowerReplay.ctx x 33 [] _ :=
       .stepLocal hr32 hs32_33 rfl (by decide) rfl rfl
-    exact .cons (stateOk_nonload hr5 (bump_ok_sp0 hSp) rfl) hs5_31
-      (.cons (stateOk_nonload hr31 (bump_ok_sp0 hSp) rfl) hs31_32
-      (.cons (stateOk_nonload hr32 (bump_ok_sp0 hSp) rfl) hs32_33
-      (.cons (stateOk_nonload hr33 (bump_ok_sp0 hSp) rfl) (.retTop rfl) (.refl _))))
+    exact .cons (stateOk_nonload hr5 (bump_ok_sp0 hSp hH) rfl) hs5_31
+      (.cons (stateOk_nonload hr31 (bump_ok_sp0 hSp hH) rfl) hs31_32
+      (.cons (stateOk_nonload hr32 (bump_ok_sp0 hSp hH) rfl) hs32_33
+      (.cons (stateOk_nonload hr33 (bump_ok_sp0 hSp hH) rfl) (.retTop rfl) (.refl _))))
   · rw [beq_false_of_ne hn] at hr5 ⊢
     let e6 := e4.bind 6 (.scalar (boolW false))
     let e7 := e6.bind 7 (.scalar 88)
@@ -302,13 +303,13 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
       .letVal (evalRhs_u64_decLt e11 mc0 10 12 dlen 8 rfl rfl rfl)
     have hr12 : ReachableAllocNode fullCert.lowerReplay.ctx x 12 [] _ :=
       .stepLocal hr11 hs11_12 rfl (by decide) rfl rfl
-    refine .cons (stateOk_nonload hr5 (bump_ok_sp0 hSp) rfl) hs5_6
-      (.cons (stateOk_nonload hr6 (bump_ok_sp0 hSp) rfl) hs6_7
-      (.cons (stateOk_nonload hr7 (bump_ok_sp0 hSp) rfl) hs7_8
-      (.cons (stateOk_accLoad hr8 (bump_ok_sp0 hSp) rfl ⟨by decide, by decide⟩) hs8_9
-      (.cons (stateOk_nonload hr9 (bump_ok_sp0 hSp) rfl) hs9_10
-      (.cons (stateOk_nonload hr10 (bump_ok_sp0 hSp) rfl) hs10_11
-      (.cons (stateOk_nonload hr11 (bump_ok_sp0 hSp) rfl) hs11_12 ?_))))))
+    refine .cons (stateOk_nonload hr5 (bump_ok_sp0 hSp hH) rfl) hs5_6
+      (.cons (stateOk_nonload hr6 (bump_ok_sp0 hSp hH) rfl) hs6_7
+      (.cons (stateOk_nonload hr7 (bump_ok_sp0 hSp hH) rfl) hs7_8
+      (.cons (stateOk_accLoad hr8 (bump_ok_sp0 hSp hH) rfl ⟨by decide, by decide⟩) hs8_9
+      (.cons (stateOk_nonload hr9 (bump_ok_sp0 hSp hH) rfl) hs9_10
+      (.cons (stateOk_nonload hr10 (bump_ok_sp0 hSp hH) rfl) hs10_11
+      (.cons (stateOk_nonload hr11 (bump_ok_sp0 hSp hH) rfl) hs11_12 ?_))))))
     by_cases hd : dlen < 8
     · simp only [clockExpected, n, dlen, hn, hd, decide_true, ↓reduceIte] at hr12 ⊢
       let e28 := e11.bind 13 (.scalar (boolW true))
@@ -329,17 +330,17 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
           (.running (lowerCert.nodes[30]'(by decide)).srcCode e30 [] mc0) := .letVal rfl
       have hr30 : ReachableAllocNode fullCert.lowerReplay.ctx x 30 [] _ :=
         .stepLocal hr29 hs29_30 rfl (by decide) rfl rfl
-      exact .cons (stateOk_nonload hr12 (bump_ok_sp0 hSp) rfl) hs12_28
-        (.cons (stateOk_nonload hr28 (bump_ok_sp0 hSp) rfl) hs28_29
-        (.cons (stateOk_nonload hr29 (bump_ok_sp0 hSp) rfl) hs29_30
-        (.cons (stateOk_nonload hr30 (bump_ok_sp0 hSp) rfl) (.retTop rfl) (.refl _))))
+      exact .cons (stateOk_nonload hr12 (bump_ok_sp0 hSp hH) rfl) hs12_28
+        (.cons (stateOk_nonload hr28 (bump_ok_sp0 hSp hH) rfl) hs28_29
+        (.cons (stateOk_nonload hr29 (bump_ok_sp0 hSp hH) rfl) hs29_30
+        (.cons (stateOk_nonload hr30 (bump_ok_sp0 hSp hH) rfl) (.retTop rfl) (.refl _))))
     · simp only [clockExpected, n, dlen, hn, hd, decide_false, ↓reduceIte] at hr12 ⊢
       let host1 := { x.hostState with stackSp := sp1 }
-      let mc1 : MonoMach := ⟨x.initMem, host1, sp1⟩
+      let mc1 : MonoMach := ⟨x.initMem, host1⟩
       let mem1 := (clockPostState (SvmState.ofMemMeta x.initMem host1)).mem
-      let mc2 : MonoMach := ⟨mem1, host1, sp1⟩
+      let mc2 : MonoMach := ⟨mem1, host1⟩
       let slot := loadBytes mem1 sp1 .b8
-      let mc3 : MonoMach := ⟨storeBytes mem1 (ACC_MEM_LO + 96) .b8 slot, host1, sp1⟩
+      let mc3 : MonoMach := ⟨storeBytes mem1 (ACC_MEM_LO + 96) .b8 slot, host1⟩
       let e13 := e11.bind 13 (.scalar (boolW false))
       let e14 := e13.bind 14 (.scalar 40)
       let e15 := e14.bind 15 (okVal (.scalar sp1))
@@ -368,7 +369,8 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
       have hs14_15 : MonoStep monoProg monoRodata
           (.running (lowerCert.nodes[14]'(by decide)).srcCode e14 [] mc0)
           (.running (lowerCert.nodes[15]'(by decide)).srcCode e15 [] mc1) :=
-        .letVal (evalRhs_alloc40 e14 mc0 14 11 rfl rfl)
+        .letVal (by
+          rw [evalRhs_alloc40 e14 mc0 14 11 rfl rfl, show mc0.host.stackSp = sbpfInitStackSp from hH])
       have hr15 : ReachableAllocNode fullCert.lowerReplay.ctx x 15 [] _ :=
         .stepLocal hr14 hs14_15 rfl (by decide) rfl rfl
       have hs15_16 : MonoStep monoProg monoRodata
@@ -460,14 +462,14 @@ private theorem clock_trackedPath (x : Input) (hPtr : x.ptr = ACC_MEM_LO)
             .running (lowerCert.nodes[15]'(by decide)).srcCode e15 [] mc1,
             rfl, rfl, rfl, by decide, hTo14, hs14_15,
             .step hs15_16 (.step hs16_17 (.step hs17_18 (.step hs18_19 (.refl _)))),
-            show (sourceAlign8 40).toNat ≤ sbpfInitStackSp.toNat from by decide,
-            Nat.le_refl _,
-            show sp1.toNat + 8 ≤ sbpfInitStackSp.toNat from by decide⟩
+            show (sourceAlign8 40).toNat ≤ x.hostState.stackSp.toNat from hH ▸ by decide,
+            show (x.hostState.stackSp - sourceAlign8 40).toNat ≤ sp1.toNat from hH ▸ Nat.le_refl _,
+            show sp1.toNat + 8 ≤ x.hostState.stackSp.toNat from hH ▸ by decide⟩
         · intro nd hNd dst args body _ _ _ _ _ _ _ hC _
           exact (no_sha_clock nd hNd dst args body hC).elim
-      exact .cons (stateOk_nonload hr12 (bump_ok_sp0 hSp) rfl) hs12_13
-        (.cons (stateOk_nonload hr13 (bump_ok_sp0 hSp) rfl) hs13_14
-        (.cons (stateOk_nonload hr14 (bump_ok_sp0 hSp) rfl) hs14_15
+      exact .cons (stateOk_nonload hr12 (bump_ok_sp0 hSp hH) rfl) hs12_13
+        (.cons (stateOk_nonload hr13 (bump_ok_sp0 hSp hH) rfl) hs13_14
+        (.cons (stateOk_nonload hr14 (bump_ok_sp0 hSp hH) rfl) hs14_15
         (.cons (stateOk_nonload hr15 (bump_ok_sp1 hSp) rfl) hs15_16
         (.cons (stateOk_nonload hr16 (bump_ok_sp1 hSp) rfl) hs16_17
         (.cons (stateOk_nonload hr17 (bump_ok_sp1 hSp) rfl) hs17_18
@@ -534,7 +536,7 @@ theorem clockCertFixture_sourceCorr :
   rw [hEq] at hEntry
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
   refine ⟨clockExpected x.initMem x.hostState,
-    (clock_trackedPath x hP.1.ptrEq hP.2).toStar, ?_⟩
+    (clock_trackedPath x hP.1.ptrEq hP.1.inputRep.host_stackSp hP.2).toStar, ?_⟩
   have hOutEq : clockExpected x.initMem x.hostState = clockExpected s.mem s.toMeta := by
     rw [hi.1, hi.2.2]
   rw [hOutEq]
@@ -545,18 +547,18 @@ theorem clockCertFixture_sourceCorr :
 theorem clockCertFixture_frontendTcb : NamedFrontendTcb fullCert clockCertFixtureEntry :=
   { sourceCorrespondence := clockCertFixture_sourceCorr.orRefuses
     monoTrackable := fun _ x _ hRic hSp _ _ _ _ hst =>
-      let ⟨nid, hr⟩ := ((clock_trackedPath x hRic.ptrEq hSp).all_ok
+      let ⟨nid, hr⟩ := ((clock_trackedPath x hRic.ptrEq hRic.inputRep.host_stackSp hSp).all_ok
         (fun _ h => nomatch h) (stateOk_halted x _) _ hst).1 _ _ _ _ rfl |>.1
       ⟨nid, [], hr⟩
     srcBumpReady := fun _ x _ hRic hSp st hst =>
       match st with
       | .running c e k mc =>
-        (((clock_trackedPath x hRic.ptrEq hSp).all_ok
+        (((clock_trackedPath x hRic.ptrEq hRic.inputRep.host_stackSp hSp).all_ok
           (fun _ h => nomatch h) (stateOk_halted x _) _ hst).1 c e k mc rfl).2
       | .halted _ => fun _ _ _ _ h => nomatch h
       | .trapped => fun _ _ _ _ h => nomatch h
     boundaryAddrs := fun _ x _ hRic hSp st hst =>
-      ((clock_trackedPath x hRic.ptrEq hSp).all_ok
+      ((clock_trackedPath x hRic.ptrEq hRic.inputRep.host_stackSp hSp).all_ok
         (fun _ h => nomatch h) (stateOk_halted x _) st hst).2
     extraSyscalls := fun _ h => absurd rfl h
     errNonZero := fun _ s errCode post hRic hSp hErr => by

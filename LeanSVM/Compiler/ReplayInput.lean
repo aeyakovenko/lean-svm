@@ -66,7 +66,7 @@ private def inFrame (ctx : LowerCtx) (x : Input) (rf : LowerRegFacts.RegFactsCer
       n.srcCode != code || (checkAllocABICert rf ctx n &&
         match nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n, n.callDepth? with
         | some site, some d => decide (k.length < d) ||
-          mc.sp == x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off +
+          mc.host.stackSp == x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off +
             UInt64.ofNat (align8 site.bytes)
         | _, _ => false)
   | _ => false
@@ -127,7 +127,7 @@ private def clockSlots (ctx : LowerCtx) (clocks : List (MonoCode × Ptr)) :
     let slots' := clocks.foldl (fun acc pt =>
       if pt.1 != code then acc else
         (acc.insertMany (ReplaySyscall.writes "sol_get_clock_sysvar" pt.2)).insertMany
-          (ReplaySyscall.writes "sol_get_clock_sysvar" (mc.sp - 40))) slots
+          (ReplaySyscall.writes "sol_get_clock_sysvar" (mc.host.stackSp - 40))) slots
     match advance ctx.source ctx.rodata (.running code env k mc) with
     | some next => clockSlots ctx clocks fuel next.val slots'
     | none => slots'
@@ -138,8 +138,8 @@ private def scratch (slots : Std.HashSet Ptr) (_ : Input) (a : Ptr) := a ∈ slo
 private def frontier (slots : Std.HashSet Ptr) (points : Sites) : MonoState → Bool
   | s@(.running code _ _ mc) =>
     let clock := ReplaySyscall.check (fun a => slots.contains a && a < ACC_MEM_LO) "sol_get_clock_sysvar"
-    ((points.alloc.all fun pt => pt.1 != code || pt.2 == mc.sp) || points.frame s) &&
-    (points.clocks.all fun pt => pt.1 != code || (clock (mc.sp - 40) && clock pt.2))
+    ((points.alloc.all fun pt => pt.1 != code || pt.2 == mc.host.stackSp) || points.frame s) &&
+    (points.clocks.all fun pt => pt.1 != code || (clock (mc.host.stackSp - 40) && clock pt.2))
   | _ => true
 
 private theorem frontier_sound {ctx x s slots} (h : frontier slots (sites ctx x) s = true) :
@@ -183,13 +183,13 @@ private def inBounds (size : Nat) (slots : Std.HashSet Ptr) (nodes : List LowerN
       | some (.scalar p) =>
         let stop := p.toNat + memSizeNat w
         decide ((ACC_MEM_LO.toNat ≤ p.toNat ∧ stop ≤ 2 ^ 64 ∧ stop ≤ ACC_MEM_LO.toNat + size) ∨
-          (STACK_MEM_LO.toNat ≤ p.toNat ∧ mc.sp.toNat ≤ p.toNat ∧ stop ≤ sbpfInitStackSp.toNat)) &&
+          (STACK_MEM_LO.toNat ≤ p.toNat ∧ mc.host.stackSp.toNat ≤ p.toNat ∧ stop ≤ sbpfInitStackSp.toNat)) &&
         ((List.range (memSizeNat w)).all (fun i => !(slots.contains (p + UInt64.ofNat i))) ||
           nodes.all fun n => n.srcCode != .letBind dst (.app fn args) body)
       | _ => false
   | .running (.letBind _ (.externCall sym args) _) env _ mc =>
     match (evalAtoms env args).bind sysArgs with
-    | some a => ReplaySyscall.check (fun b => mc.sp ≤ b && b < sbpfInitStackSp) sym a.1
+    | some a => ReplaySyscall.check (fun b => mc.host.stackSp ≤ b && b < sbpfInitStackSp) sym a.1
     | none => false
   | _ => true
 

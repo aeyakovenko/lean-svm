@@ -3,6 +3,7 @@ import LeanSVM.Compiler.LowerEffects
 import LeanSVM.Compiler.LowerScratchCore
 import LeanSVM.Verify.Memory
 import LeanSVM.Compiler.LowerSyscallFraming
+import LeanSVM.Compiler.StackHostFree
 
 /-!
 Steps 70–72: local static allocation correspondence and clock-buffer framing.
@@ -185,19 +186,18 @@ theorem Layout.size_bound {f : Func} {s : Site} (h : Layout f s) : s.bytes ≤ 4
 /-- This is the source bump, not an abstract substitute for `evalMemPrim`. -/
 theorem source_allocation (ro : MonoRodata) (n : UInt64) (mc : MonoMach) :
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar n, .erased] mc =
-      .val (okVal (.scalar (mc.sp - sourceAlign8 n)))
+      .val (okVal (.scalar (mc.host.stackSp - sourceAlign8 n)))
         { mc with
-          sp := mc.sp - sourceAlign8 n
-          host := { mc.host with stackSp := mc.sp - sourceAlign8 n } } := by
+          host := { mc.host with stackSp := mc.host.stackSp - sourceAlign8 n } } := by
   rfl
 
 /-- Frontier equality is necessary: a static site cannot simulate arbitrary dynamic bumps. -/
 def Frontier (s : Site) (mc : MonoMach) (st : IRState) : Prop :=
-  mc.sp = st.stackPtr + signExt16 s.off + UInt64.ofNat (align8 s.bytes)
+  mc.host.stackSp = st.stackPtr + signExt16 s.off + UInt64.ofNat (align8 s.bytes)
 
 theorem frontier_result {f : Func} {s : Site} {mc : MonoMach} {st : IRState}
     (hl : Layout f s) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 /-- Accepted instructions compute exactly the source result at a matching frontier.
@@ -205,11 +205,10 @@ No claim that the source's internal bump equals the IR's unchanged r10 is made. 
 theorem allocation_correspondence {f : Func} {s : Site} {stmt : Stmt}
     (h : checkStackAlloc f s stmt = true) (ro : MonoRodata) (mc : MonoMach) (st : IRState)
     (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAlloc_sound h).2]
   have hp := frontier_result (checkStackAlloc_sound h).1 hf
@@ -474,17 +473,16 @@ theorem LayoutProg.size_bound {p : Program} {f : Func} {s : Site} (h : LayoutPro
 
 theorem frontier_result_prog {p : Program} {f : Func} {s : Site} {mc : MonoMach} {st : IRState}
     (hl : LayoutProg p f s) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 theorem allocation_correspondence_prog {p : Program} {f : Func} {s : Site} {stmt : Stmt}
     (h : checkStackAllocProg p f s stmt = true) (ro : MonoRodata) (mc : MonoMach) (st : IRState)
     (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAllocProg_sound h).2]
   have hp := frontier_result_prog (checkStackAllocProg_sound h).1 hf
@@ -928,18 +926,17 @@ theorem LayoutSites.size_bound {p : Program} {f : Func} {s : Site}
 theorem frontier_result_sites {p : Program} {f : Func} {s : Site}
     {extraSites : List (VReg × Int16 × Nat)} {mc : MonoMach} {st : IRState}
     (hl : LayoutSites p f s extraSites) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 theorem allocation_correspondence_sites {p : Program} {f : Func} {s : Site}
     {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
     (h : checkStackAllocSites p f s extraSites stmt = true) (ro : MonoRodata)
     (mc : MonoMach) (st : IRState) (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAllocSites_sound h).2]
   have hp := frontier_result_sites (checkStackAllocSites_sound h).1 hf
@@ -1023,7 +1020,7 @@ theorem stackAlloc_preserves_live_values {f : Func} {site : Site} {stmt : Stmt}
   exact ⟨st.setVReg site.dst (st.stackPtr + signExt16 site.off), rfl,
     matches_write _ _ _ _ v ha hv⟩
 
-/-- Unlike `StateRelWith`, this relation records both host cursors without identifying them.
+/-- Unlike `StateRelWith`, this relation records both cursors without identifying them.
 A consumer must prove a cursor-aware syscall rule before using it for composition. -/
 def StateRelABI (site : Site) (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor) : Prop :=
   cursor.Rel mc ic ∧ Frontier site mc ic.st
@@ -1035,36 +1032,36 @@ theorem stackAlloc_simulationABI {f : Func} {site : Site} {stmt : Stmt}
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence h ro mc ic.st hr.2
   have hf := frontier_result (checkStackAlloc_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 theorem stackAlloc_simulationABI_prog {p : Program} {f : Func} {site : Site} {stmt : Stmt}
     (h : checkStackAllocProg p f site stmt = true) (ro : MonoRodata)
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence_prog h ro mc ic.st hr.2
   have hf := frontier_result_prog (checkStackAllocProg_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 theorem stackAlloc_simulationABI_sites {p : Program} {f : Func} {site : Site}
     {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
@@ -1072,18 +1069,18 @@ theorem stackAlloc_simulationABI_sites {p : Program} {f : Func} {site : Site}
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence_sites h ro mc ic.st hr.2
   have hf := frontier_result_sites (checkStackAllocSites_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 /-- An exact-host intermediate relation cannot simulate allocation when the cursors differ.
 This obstruction is independent of frame geometry and memory privacy. -/
@@ -1537,12 +1534,12 @@ theorem wrong_instruction_rejected :
 theorem witness_frame : Frame witnessFunc framePointer := ⟨by decide, by decide⟩
 
 theorem witness_source_allocation (ro : MonoRodata) (mem : Ptr → UInt8) (host : SvmMeta) :
-    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar 40, .erased] ⟨mem, host, framePointer⟩ =
-      .val (okVal (.scalar clockPointer)) ⟨mem, { host with stackSp := clockPointer }, clockPointer⟩ := by
+    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar 40, .erased] ⟨mem, { host with stackSp := framePointer }⟩ =
+      .val (okVal (.scalar clockPointer)) ⟨mem, { host with stackSp := clockPointer }⟩ := by
   rw [source_allocation]
   have hp : framePointer - sourceAlign8 40 = clockPointer := by decide
   change RhsOut.val (okVal (.scalar (framePointer - sourceAlign8 40)))
-    ⟨mem, { host with stackSp := framePointer - sourceAlign8 40 }, framePointer - sourceAlign8 40⟩ = _
+    ⟨mem, { host with stackSp := framePointer - sourceAlign8 40 }⟩ = _
   rw [hp]
 
 theorem witness_clock (s : SvmState) :
@@ -1632,7 +1629,8 @@ theorem witness_ir_results (s : SvmState) :
 def witnessProgram : Program := { entry := witnessFunc, rodata := ByteArray.empty }
 
 def witnessInput (s : SvmState) : Input :=
-  { ptr := ACC_MEM_LO, initMem := s.mem, initStackSp := framePointer, hostState := s.toMeta }
+  { ptr := ACC_MEM_LO, initMem := s.mem, initStackSp := framePointer,
+    hostState := { s.toMeta with stackSp := framePointer } }
 
 theorem witness_ir_return (s : SvmState) :
     (witnessEnd s).Ret s.unixTimestamp (clockWrite clockPointer s).mem
@@ -1644,10 +1642,12 @@ theorem witness_ir_return (s : SvmState) :
 /-- A complete fuel-free execution also reaches a real return block. -/
 theorem witness_ir_execution (s : SvmState) :
     IRHalts witnessProgram (witnessInput s)
-      ⟨s.unixTimestamp, (clockWrite clockPointer s).mem, (clockWrite clockPointer s).toMeta⟩ := by
+      ⟨s.unixTimestamp, (clockWrite clockPointer s).mem,
+        (clockWrite clockPointer { s with stackSp := framePointer }).toMeta⟩ := by
   apply irRun_to_halts
-  refine ⟨witnessFunc.blocks[0]!, rfl, witnessEnd s, ?_, witness_ir_return s⟩
-  exact witness_ir_segments witnessProgram s
+  refine ⟨witnessFunc.blocks[0]!, rfl, witnessEnd { s with stackSp := framePointer }, ?_,
+    witness_ir_return { s with stackSp := framePointer }⟩
+  exact witness_ir_segments witnessProgram { s with stackSp := framePointer }
 
 /-- The corresponding real source primitive sequence returns both clock fields. -/
 def sourceClockProgram : SolanaM (UInt64 × UInt64) := do
@@ -1734,29 +1734,29 @@ theorem witness_mono_halts (s : SvmState) :
       ⟨s.unixTimestamp, (clockWrite clockPointer { s with stackSp := clockPointer }).mem,
         (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩ := by
     refine .step (.letVal (x := okVal (.scalar clockPointer))
-      (mc' := ⟨s.mem, { s.toMeta with stackSp := clockPointer }, clockPointer⟩) ?_) ?_
+      (mc' := ⟨s.mem, { s.toMeta with stackSp := clockPointer }⟩) ?_) ?_
     · change evalMemPrim witnessRodata `LeanSVM.rawStackAlloc
-        [.scalar 40, .erased] ⟨s.mem, s.toMeta, framePointer⟩ = _
+        [.scalar 40, .erased] ⟨s.mem, { s.toMeta with stackSp := framePointer }⟩ = _
       rw [source_allocation, hp]
     refine .step (.letVal rfl) ?_
     refine .step (.letVal (x := .scalar 0)
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change (match solanaSyscallSem.call "sol_get_clock_sysvar" (clockPointer, 0, 0, 0, 0)
           s.mem { s.toMeta with stackSp := clockPointer } with
-        | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host, clockPointer⟩
+        | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host⟩
         | none => RhsOut.trap) = _
       rw [hc]
     refine .step (.letVal (x := okVal (.scalar s.slot))
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change RhsOut.val (okVal (.scalar (loadBytes _ clockPointer .b8))) _ = _
       rw [← svmState_readU64_eq_loadBytes, hslot]
     refine .step (.letVal rfl) ?_
     refine .step (.letVal rfl) ?_
     refine .step (.letVal (x := okVal (.scalar s.unixTimestamp))
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change RhsOut.val (okVal (.scalar (loadBytes _ (clockPointer + 32) .b8))) _ = _
       rw [← svmState_readU64_eq_loadBytes, htime]
     refine .step (.letVal rfl) ?_
@@ -1767,7 +1767,7 @@ theorem witness_mono_halts (s : SvmState) :
 theorem witness_ir_halts (s : SvmState) :
     ∃ irOut, IRHalts witnessProgram (witnessInput s) irOut ∧
       irOut.retCode = s.unixTimestamp ∧ irOut.finalMem = (clockWrite clockPointer s).mem ∧
-      irOut.finalHost = (clockWrite clockPointer s).toMeta :=
+      irOut.finalHost = (clockWrite clockPointer { s with stackSp := framePointer }).toMeta :=
   ⟨_, witness_ir_execution s, rfl, rfl, rfl⟩
 
 /-- Both outputs are obtained from actual halting executions on precisely the same input. -/
@@ -1782,7 +1782,7 @@ theorem witness_source_ir_correspondence (s : SvmState) :
   refine ⟨srcOut, irOut, hs, hi, ?_, hrs, hri⟩
   refine ⟨hrs.trans hri.symm, ?_, ?_⟩
   · change { srcOut.finalHost with stackSp := 0 } = { irOut.finalHost with stackSp := 0 }
-    rw [hhi]
+    rw [hhi, clock_host_bump _ _ s (by decide)]
     exact hhs
   · intro addr _
     change srcOut.finalMem addr = irOut.finalMem addr
@@ -1908,9 +1908,6 @@ theorem prim_rebase (ro : MonoRodata) (fn : Lean.Name) (vs : List MonoVal) (mc :
               | exact mem_rebase ro fn _ mc sp hne))
     | exact mem_rebase ro fn _ mc sp hne
 
-def rebaseCall (sp : UInt64) (r : Option (UInt64 × (UInt64 → UInt8) × SvmMeta)) :=
-  r.map fun (v, mem, host) => (v, mem, { host with stackSp := sp })
-
 def SafeSyscall (sym : String) : Prop :=
   sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
     sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
@@ -1919,238 +1916,6 @@ def SafeSyscall (sym : String) : Prop :=
     sym = "sol_blake3" ∨ sym = "sol_secp256k1_recover"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
-
-private theorem writeBytes_stackSp (s : SvmState) (sp p : UInt64) (bs : List UInt8) :
-    ({ s with stackSp := sp } : SvmState).writeBytes p bs =
-      { s.writeBytes p bs with stackSp := sp } := by
-  induction bs generalizing s p with
-  | nil => rfl
-  | cons b bs ih => exact ih (s.writeU8 p b) (p + 1)
-
-private theorem readBytes_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).readBytes p n = s.readBytes p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih => simp only [SvmState.readBytes, SvmState.readU8, ih]
-
-private def stepRebase (sp : UInt64) : SvmStep UInt64 → SvmStep UInt64
-  | .ok rc s' => .ok rc { s' with stackSp := sp }
-  | .err code s' => .err code { s' with stackSp := sp }
-
-private theorem applyPdaResult_stackSp (d e sp : UInt64) (s : SvmState)
-    (r : Option (List UInt8 × UInt8)) :
-    applyPdaResult d e { s with stackSp := sp } r = stepRebase sp (applyPdaResult d e s r) := by
-  cases r with
-  | none => rfl
-  | some p =>
-    rcases p with ⟨digest, bump⟩
-    dsimp only [applyPdaResult]
-    by_cases h : (d == 0 || e == 0 || (d.toNat ≤ e.toNat && e.toNat < d.toNat + 32)) = true
-    · simp only [h, ↓reduceIte, stepRebase]
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, stepRebase]
-      have hw8 : ({ s with stackSp := sp } : SvmState).writeU8 e bump =
-          { s.writeU8 e bump with stackSp := sp } := rfl
-      rw [hw8, writeBytes_stackSp]
-
-private theorem tryFindPdaDecoded_stackSp (c d e sp : UInt64) (s : SvmState)
-    (r : Option (List UInt8)) :
-    tryFindPdaDecoded c d e { s with stackSp := sp } r =
-      stepRebase sp (tryFindPdaDecoded c d e s r) := by
-  cases r with
-  | none => rfl
-  | some seedBytes =>
-    unfold tryFindPdaDecoded
-    rw [readBytes_stackSp s sp c 32]
-    exact applyPdaResult_stackSp d e sp s _
-
-private theorem pda_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
-    sysTryFindProgramAddress a b c d e { s with stackSp := sp } =
-      stepRebase sp (sysTryFindProgramAddress a b c d e s) := by
-  unfold sysTryFindProgramAddress
-  by_cases h1 : (c == 0 || b > MAX_PDA_SEEDS ||
-      (b != 0 && (a == 0 || a.toNat % 8 != 0))) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    have hmem : ({ s with stackSp := sp } : SvmState).mem = s.mem := rfl
-    rw [hmem]
-    generalize decodeSignerSeedGroup s.mem a b.toNat = dec
-    cases dec with
-    | none => rfl
-    | some seedBytes =>
-      dsimp only
-      by_cases h2 : (b == MAX_PDA_SEEDS) = true
-      · simp only [h2, ↓reduceIte, stepRebase]
-      · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-        exact tryFindPdaDecoded_stackSp c d e sp s (some seedBytes)
-
-private theorem call_rebase_of_step (fn : SvmState → SvmStep UInt64) (mem : UInt64 → UInt8)
-    (host : SvmMeta) (sp : UInt64)
-    (hstep : fn { SvmState.ofMemMeta mem host with stackSp := sp } =
-      stepRebase sp (fn (SvmState.ofMemMeta mem host))) :
-    (match fn { SvmState.ofMemMeta mem host with stackSp := sp } with
-     | .ok rc s' => some (rc, s'.mem, s'.toMeta)
-     | .err _ _ => none) =
-    rebaseCall sp (match fn (SvmState.ofMemMeta mem host) with
-      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
-      | .err _ _ => none) := by
-  rw [hstep]
-  cases fn (SvmState.ofMemMeta mem host) with
-  | ok rc s' => rfl
-  | err _ _ => rfl
-
-private theorem rent_step_stackSp (p sp : UInt64) (s : SvmState) :
-    sysGetRent p { s with stackSp := sp } = stepRebase sp (sysGetRent p s) := by
-  unfold sysGetRent
-  by_cases h1 : (p == 0) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h2 : (decide (p.toNat ≥ ACC_MEM_LO.toNat) || (p.toNat % 8 != 0)) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase]
-      have hrent : ({ s with stackSp := sp } : SvmState).rent = s.rent := rfl
-      rw [hrent, writeBytes_stackSp]
-
-private theorem getReturnData_step_stackSp (a b c sp : UInt64) (s : SvmState) :
-    sysGetReturnData a b c { s with stackSp := sp } =
-      stepRebase sp (sysGetReturnData a b c s) := by
-  have hrd : ({ s with stackSp := sp } : SvmState).returnData = s.returnData := rfl
-  have hid : ({ s with stackSp := sp } : SvmState).returnDataProgramId =
-      s.returnDataProgramId := rfl
-  unfold sysGetReturnData
-  dsimp only
-  rw [hrd, hid]
-  by_cases h1 : (min b.toNat s.returnData.length == 0) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h2 : (a == 0 || c == 0 ||
-        !(a.toNat + min b.toNat s.returnData.length ≤ c.toNat || c.toNat + 32 ≤ a.toNat)) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem hasNullSlice_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).hasNullSlice p n = s.hasNullSlice p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih =>
-    simp only [SvmState.hasNullSlice, ih]
-    rfl
-
-private theorem readSliceVec_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).readSliceVec p n = s.readSliceVec p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih =>
-    have h64 : ∀ a, ({ s with stackSp := sp } : SvmState).readU64 a = s.readU64 a := fun _ => rfl
-    simp only [SvmState.readSliceVec, ih, h64, readBytes_stackSp]
-
-/-- The three slice hashes (`sol_sha256`, `sol_keccak256`, `sol_blake3`) differ only in `hash`. -/
-private theorem sliceHash_step_stackSp (hash : List UInt8 → List UInt8)
-    (p n out sp : UInt64) (s : SvmState) :
-    (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-        ({ s with stackSp := sp } : SvmState).hasNullSlice p n.toNat then
-      SvmStep.err Err.invalidArgument { s with stackSp := sp }
-    else .ok 0 (({ s with stackSp := sp } : SvmState).writeBytes out
-      (hash (({ s with stackSp := sp } : SvmState).readSliceVec p n.toNat)))) =
-    stepRebase sp
-      (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-          s.hasNullSlice p n.toNat then
-        SvmStep.err Err.invalidArgument s
-      else .ok 0 (s.writeBytes out (hash (s.readSliceVec p n.toNat)))) := by
-  rw [hasNullSlice_stackSp, readSliceVec_stackSp]
-  by_cases hg : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-      s.hasNullSlice p n.toNat) = true
-  · simp only [hg, ↓reduceIte, stepRebase]
-  · simp only [hg, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem secp256k1_step_stackSp (hashPtr recoveryId sigPtr resultPtr sp : UInt64)
-    (s : SvmState) :
-    sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr { s with stackSp := sp } =
-      stepRebase sp (sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr s) := by
-  unfold sysSecp256k1Recover
-  simp only [readBytes_stackSp]
-  repeat' split
-  all_goals simp only [stepRebase, writeBytes_stackSp]
-
-private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
-    sysCreateProgramAddress a b c d { s with stackSp := sp } =
-      stepRebase sp (sysCreateProgramAddress a b c d s) := by
-  unfold sysCreateProgramAddress
-  by_cases h1 : (c == 0 || b > MAX_PDA_SEEDS || (b != 0 && a == 0)) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h1b : (b != 0 && a.toNat % 8 != 0) = true
-    · simp only [h1b, ↓reduceIte, stepRebase]
-    · simp only [h1b, Bool.false_eq_true, ↓reduceIte]
-      cases decodeSignerSeedGroup s.mem a b.toNat with
-      | none => rfl
-      | some seedBytes =>
-        dsimp only
-        rw [readBytes_stackSp]
-        cases Ed25519.isOffCurveBytes (Sha256.hash (seedBytes ++ s.readBytes c 32 ++ pdaMarkerBytes)) with
-        | false => rfl
-        | true =>
-          by_cases hd : (d == 0) = true
-          · simp only [hd, ↓reduceIte, stepRebase]
-          · simp only [hd, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem createPda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_create_program_address" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_create_program_address" args mem host) :=
-  call_rebase_of_step (sysCreateProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1)
-    mem host sp (createPda_step_stackSp _ _ _ _ sp _)
-
-private theorem pda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_try_find_program_address" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_try_find_program_address" args mem host) :=
-  call_rebase_of_step (sysTryFindProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2)
-    mem host sp (pda_step_stackSp _ _ _ _ _ sp _)
-
-private theorem invoke_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
-    sysInvokeSignedC a b c d e { s with stackSp := sp } =
-      stepRebase sp (sysInvokeSignedC a b c d e s) := by
-  unfold sysInvokeSignedC
-  dsimp only
-  by_cases h1 : (a == 0 || (c != 0 && b == 0) || c > 255) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId
-      s.txDataAllocated s.callerSlotPrivileges s.slot s.epochStartTimestamp
-      s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens = inv
-    by_cases h2 : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-      by_cases h3 : (s.cpiBaselineMem.isSome &&
-          !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
-            s.cpiBaselineSlots) = true
-      · simp only [h3, ↓reduceIte, stepRebase]
-      · simp only [h3, Bool.false_eq_true, ↓reduceIte]
-        have hmode : cpiModeOf { s with stackSp := sp } inv = cpiModeOf s inv := rfl
-        rw [hmode]
-        by_cases h4 : ((s.cpiHandler s.mem inv).1 != 0) = true
-        · simp only [h4, ↓reduceIte, stepRebase]
-        · simp only [h4, Bool.false_eq_true, ↓reduceIte]
-          by_cases h5 : (cpiModeOf s inv == .committed &&
-              !cpiCommittedWritebackOk s.mem (s.cpiHandler s.mem inv).2 inv) = true
-          · simp only [h5, ↓reduceIte, stepRebase]
-          · simp only [h5, Bool.false_eq_true, ↓reduceIte]
-            by_cases h6 : (!cpiDataLensValid s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv)) = true
-            · simp only [h6, ↓reduceIte, stepRebase]
-            · simp only [h6, Bool.false_eq_true, ↓reduceIte]
-              generalize cpiTotalDataIncrease s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv) = growth
-              by_cases h7 : (s.txDataAllocated + growth < s.txDataAllocated ||
-                  s.txDataAllocated + growth > MAX_TX_DATA_ALLOC) = true
-              · simp only [h7, ↓reduceIte, stepRebase]
-              · simp only [h7, Bool.false_eq_true, ↓reduceIte, stepRebase]
-
-private theorem invoke_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_invoke_signed_c" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_invoke_signed_c" args mem host) :=
-  call_rebase_of_step (sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2)
-    mem host sp (invoke_step_stackSp _ _ _ _ _ sp _)
 
 theorem clock_call (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
     (mem : UInt64 → UInt8) (host : SvmMeta) :
@@ -2171,50 +1936,10 @@ theorem clock_call (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
       rw [clock_meta, SvmState.toMeta_ofMemMeta]
 
 theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
+    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (_ : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
-    rfl
-  · rw [clock_call, clock_call]
-    split
-    · rfl
-    · split
-      · rfl
-      · change some (0, (clockWrite args.1
-          { SvmState.ofMemMeta mem host with stackSp := sp }).mem, _) = _
-        rw [clock_memory_bump]
-        rfl
-  · exact call_rebase_of_step (sysGetRent args.1) mem host sp (rent_step_stackSp args.1 sp _)
-  · exact createPda_call_rebase args mem host sp
-  · exact pda_call_rebase args mem host sp
-  · exact invoke_call_rebase args mem host sp
-  · simp only [solanaSyscallSem, sysSetReturnData]
-    by_cases hg : (decide (args.2.1 > MAX_RETURN_DATA) || args.2.1 != 0 && args.1 == 0) = true
-    · simp only [hg, ite_true]
-      rfl
-    · simp only [hg, Bool.false_eq_true, ite_false]
-      have hS : SvmState.ofMemMeta mem { host with stackSp := sp } =
-          { SvmState.ofMemMeta mem host with stackSp := sp } := rfl
-      rw [hS, readBytes_stackSp]
-      rfl
-  · simp only [solanaSyscallSem, sysMemset]
-    by_cases hg : (args.1 == 0 && args.2.2.1 != 0) = true
-    · simp only [hg, ite_true]
-      rfl
-    · simp only [hg, Bool.false_eq_true, ite_false]
-      rfl
-  · exact call_rebase_of_step (sysGetReturnData args.1 args.2.1 args.2.2.1) mem host sp
-      (getReturnData_step_stackSp _ _ _ sp _)
-  · exact call_rebase_of_step (sysSha256 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Sha256.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysKeccak256 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Keccak256.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysBlake3 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Blake3.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysSecp256k1Recover args.1 args.2.1 args.2.2.1 args.2.2.2.1)
-      mem host sp (secp256k1_step_stackSp _ _ _ _ sp _)
+      StackHostFree.rebaseCall sp (solanaSyscallSem.call sym args mem host) :=
+  StackHostFree.call sym args mem host sp
 
 def SafeRhs : MonoRhs → Prop
   | .app fn _ => fn ≠ `LeanSVM.rawStackAlloc

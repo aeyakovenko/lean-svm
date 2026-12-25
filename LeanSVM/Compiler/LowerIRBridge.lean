@@ -14,6 +14,7 @@
   * `irRun_iff_evalIRProg : IRRun p x y ↔ IRHalts p x y`.
 -/
 import LeanSVM.Compiler.LowerObservation
+import LeanSVM.Compiler.StackHostFree
 
 namespace LeanSVM.Compiler.LowerIRBridge
 
@@ -264,6 +265,91 @@ theorem cursor_ret_halts (p : Program) {c : IRCursor} {v : UInt64} {m : UInt64 �
   unfold evalCursor
   rw [hB, hs, evalIRProgStmts_nil]
   simp only [hT, hM, hE]
+
+/-! ## The evaluator does not read the host's stack pointer -/
+
+/-- The host state with another stack pointer. -/
+def hostSp (sp : UInt64) (env : SvmMeta) : SvmMeta := { env with stackSp := sp }
+
+/-- A run's outcome with another stack pointer in its host state. -/
+def outcomeSp (sp : UInt64) : IRProgOutcome SvmMeta → IRProgOutcome SvmMeta
+  | .halted v m e => .halted v m (hostSp sp e)
+  | .stuck => .stuck
+
+theorem call_hostSp (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (mem : UInt64 → UInt8)
+    (env : SvmMeta) (sp : UInt64) :
+    solanaSyscallSem.call sym args mem (hostSp sp env) =
+      (solanaSyscallSem.call sym args mem env).map fun r => (r.1, r.2.1, hostSp sp r.2.2) :=
+  StackHostFree.call sym args mem env sp
+
+theorem eval_hostSp (p : Program) (sp : UInt64) : ∀ fuel,
+    (∀ f bid st env, evalIRProgBlocks p solanaSyscallSem f fuel bid st (hostSp sp env) =
+      outcomeSp sp (evalIRProgBlocks p solanaSyscallSem f fuel bid st env)) ∧
+    (∀ ss st env, evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss st (hostSp sp env) =
+      (evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss st env).map
+        fun r => (r.1, hostSp sp r.2)) := by
+  intro fuel
+  induction fuel using Nat.strongRecOn with
+  | _ fuel ih =>
+    have blocks : ∀ f bid st env, evalIRProgBlocks p solanaSyscallSem f fuel bid st (hostSp sp env) =
+        outcomeSp sp (evalIRProgBlocks p solanaSyscallSem f fuel bid st env) := by
+      intro f bid st env
+      cases fuel with
+      | zero => simp only [evalIRProgBlocks, outcomeSp]
+      | succ n =>
+        rw [evalIRProgBlocks, evalIRProgBlocks]
+        cases findBlock? f.blocks.toList bid with
+        | none => rfl
+        | some blk =>
+          dsimp only
+          rw [(ih n (Nat.lt_succ_self n)).2]
+          cases evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n blk.stmts.toList st env with
+          | none => rfl
+          | some r =>
+            obtain ⟨st1, env1⟩ := r
+            simp only [Option.map_some]
+            cases evalIRTerm blk.term st1 with
+            | ret v => rfl
+            | trap => rfl
+            | jump tgt args =>
+              dsimp only
+              cases findBlock? f.blocks.toList tgt with
+              | none => rfl
+              | some tb =>
+                dsimp only
+                split
+                · exact (ih n (Nat.lt_succ_self n)).1 _ _ _ _
+                · rfl
+    refine ⟨blocks, fun ss => ?_⟩
+    induction ss with
+    | nil => intro st env; simp only [evalIRProgStmts_nil, Option.map_some]
+    | cons s rest ihs =>
+      intro st env
+      rw [evalIRProgStmts_cons_eq, evalIRProgStmts_cons_eq]
+      cases s
+      case syscall dst sym args =>
+        dsimp only
+        rw [call_hostSp]
+        cases solanaSyscallSem.call sym (evalCallArgs st args) st.mem env with
+        | none => rfl
+        | some r => exact ihs _ _
+      case call dst name args =>
+        dsimp only
+        cases findHelper? p.helpers.toList name with
+        | none => rfl
+        | some hf =>
+          dsimp only
+          split
+          · rw [blocks]
+            cases evalIRProgBlocks p solanaSyscallSem hf fuel 0 _ env with
+            | stuck => rfl
+            | halted v m e => exact ihs _ _
+          · rfl
+      all_goals
+        dsimp only
+        cases evalIRStmt _ st with
+        | none => rfl
+        | some st1 => exact ihs _ _
 
 /-! ## 3. `IRRun` implies fuel-indexed halting -/
 

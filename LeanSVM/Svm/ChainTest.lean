@@ -223,19 +223,19 @@ private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64
 
 private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := (readInput_sourceCorr_on _).orRefuses
-  monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).track
-  srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).bump
-  boundaryAddrs := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).acc
-  extraSyscalls := fun _ _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).extra
+  monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).track
+  srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).bump
+  boundaryAddrs := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).acc
+  extraSyscalls := fun _ _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).extra
   errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
 
 private theorem readInput_calleeTcb :
     CalleeFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := readInput_sourceCorr_on _
-  monoTrackable := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).track
-  srcBumpReady := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).bump
-  boundaryAddrs := fun x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).acc
-  extraSyscalls := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).extra
+  monoTrackable := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).track
+  srcBumpReady := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).bump
+  boundaryAddrs := fun x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).acc
+  extraSyscalls := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).extra
   errNonZero := fun _ _ _ _ _ h => readInput_errNz h
   syscallPreservesRodata := fun _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide)
   hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)

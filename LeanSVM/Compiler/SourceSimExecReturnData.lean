@@ -118,13 +118,12 @@ theorem exec_sha256 {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {
   replace next := next hNull
   generalize Sha256.hash (s.readSliceVec p n.toNat) = dg at next hOk
   have hMeta : (s.writeBytes out dg).toMeta = s.toMeta := writeBytes_meta _ _ _
-  have hSp : (s.writeBytes out dg).stackSp = s.stackSp := congrArg SvmMeta.stackSp hMeta
   have hCall : solanaSyscallSem.call "sol_sha256" (p, n, out, 0, 0) s.mem s.toMeta =
       some (0, (s.writeBytes out dg).mem, s.toMeta) := by
     simp only [solanaSyscallSem, SvmState.ofMemMeta_toMeta, hOk, hMeta]
   have hRhs : evalRhs m ro e (machOf s) (.externCall "sol_sha256" args) =
       .val (.scalar 0) (machOf (s.writeBytes out dg)) := by
-    simp only [evalRhs, hArgs, sysArgs, machOf, hCall, hMeta, hSp]
+    simp only [evalRhs, hArgs, sysArgs, machOf, hCall, hMeta]
   refine .cons ⟨?_, ?_, ?_⟩ (.letVal hRhs) next
   · intro _ _ _ _ _ _ _ _ _ hm _ _
     cases (MonoState.running.inj hm).1
