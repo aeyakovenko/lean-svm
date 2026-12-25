@@ -97,10 +97,50 @@ holds. -/
 example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
     { entries := [(0, .unknown)] } [] (.load .b8 1 0 0) = false := by decide
 
+-- A load through `noFrame` whose room would reach the cell is refused; with room enough it keeps the cell.
+example : stmtKeepsCell 0x200001000 0x200001000 0x200000000 0 { entries := [(0, .noFrame 0 4)] }
+    (.load .b8 1 0 0) = false := by decide
+example : stmtKeepsCell 0x200001000 0x200001000 0x200000000 0 { entries := [(0, .noFrame 0 8)] }
+    (.load .b8 1 0 0) = true := by decide
+
 -- A value outside every frame: a load passes, a store does not.
 example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
     { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.load .b8 1 0 0) = true := by decide
 example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
     { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.store .b8 0 0 1) = false := by decide
+
+/-! Each host call that writes: refused when the write crosses the cell. `v1` is a buffer of 128 bytes, the topmost,
+`v2` its last byte, `v3` the length 16; `v5` is no pointer (the one-byte bump of the last call cannot be made to
+cross: a pointer past the buffer is not formed). -/
+
+def calls (sym : String) (args : Array VReg) : Program where
+  entry := { body #[] with
+    blocks := #[{ id := 0, term := .ret 4,
+                  stmts := #[.alloc 1 128, .binImm .add64 2 1 127, .constImm 3 16, .syscall (some 5) sym args,
+                    .constImm 4 0] }] }
+  helpers := #[]
+  rodata := ByteArray.empty
+
+/-- A call, with a write inside the buffer and one over the cell. -/
+def writes : List (String × Array VReg × Array VReg) :=
+  [("sol_memcpy_", #[1, 1, 3], #[2, 1, 3]),
+   ("sol_memset_", #[1, 3, 3], #[2, 3, 3]),
+   ("sol_memcmp_", #[1, 1, 3, 1], #[1, 1, 3, 2]),
+   ("sol_sha256", #[1, 3, 1], #[1, 3, 2]),
+   ("sol_keccak256", #[1, 3, 1], #[1, 3, 2]),
+   ("sol_blake3", #[1, 3, 1], #[1, 3, 2]),
+   ("sol_secp256k1_recover", #[1, 3, 1, 1], #[1, 3, 1, 2]),
+   ("sol_get_clock_sysvar", #[1], #[2]),
+   ("sol_get_rent_sysvar", #[1], #[2]),
+   ("sol_get_return_data", #[1, 3, 1], #[2, 3, 1]),
+   ("sol_get_return_data", #[1, 3, 1], #[1, 3, 2]),
+   ("sol_create_program_address", #[1, 3, 1, 1], #[1, 3, 1, 2]),
+   ("sol_try_find_program_address", #[1, 3, 1, 1, 1], #[1, 3, 1, 2, 1]),
+   ("sol_try_find_program_address", #[1, 3, 1, 1, 1], #[1, 3, 1, 1, 5])]
+
+/-- info: true -/
+#guard_msgs in #eval writes.all fun (sym, inside, _) => accepted (calls sym inside)
+/-- info: true -/
+#guard_msgs in #eval writes.all fun (sym, _, over) => !accepted (calls sym over)
 
 end LeanSVM.Compiler.SpillAllocTest
