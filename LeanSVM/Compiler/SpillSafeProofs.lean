@@ -881,7 +881,9 @@ theorem nonDupBody_not_walkHeader {ws : SpillWalkSpec} {j : Nat}
     have hStep := accOffsetNat_lt_step hj (Nat.le_refl ws.accs.length)
     omega
 
--- liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillSafeProofs.")
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillSafeProofs.")
 
 end SpillSafeProofs
 

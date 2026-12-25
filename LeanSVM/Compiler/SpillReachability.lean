@@ -7041,4 +7041,6 @@ theorem parseIxOnly_negative_rejected :
     chk { parseIxOnlySpillCert with useAccWalk := false } parseIxOnlyProg = false := by
   decide +kernel
 end LeanSVM.Compiler.SpillReachability
--- liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillReachability.")
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillReachability.")

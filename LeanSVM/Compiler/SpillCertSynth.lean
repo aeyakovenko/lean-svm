@@ -915,6 +915,6 @@ theorem synthSpillProgCert_entry_calleeEntry (p : Program) (p0 : VReg)
   rw [outer_entry_calleeEntry, hParams]
   rfl
 
--- #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillCertSynth."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillCertSynth."
 
 end LeanSVM.Compiler.SpillCertSynth

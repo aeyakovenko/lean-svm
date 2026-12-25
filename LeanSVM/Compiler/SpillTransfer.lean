@@ -10431,6 +10431,7 @@ theorem negative_unsound_rejected :
       (.syscall none "sol_invoke_signed_c" #[]) = false ∧
     checkSpillCallSummary 0x200001000 0x200002000 { entries := [] } { entries := [(5, .range 0 10)] } (some 5) #[]
       ⟨#[], { entries := [] }, .unknown, [], [], false, false⟩ = false := by decide
--- #eval show CommandElabM Unit from
--- liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.")
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.")
 end LeanSVM.Compiler.SpillTransfer
