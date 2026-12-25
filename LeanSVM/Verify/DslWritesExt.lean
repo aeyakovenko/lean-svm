@@ -6,13 +6,12 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslWritesExt
 
-Composable `@[inline]` `LeanSVM.Writes` combinators built purely on `Writes.put` so they work
-seamlessly with every `Handler`,
+Composable `@[inline]` `LeanSVM.Writes` combinators, so they work seamlessly with every `Handler`,
 `Query.UpdateN`, and straight-line sBPF lowering:
 1. `Writes.putPubkey` and `Writes.putPubkeyWords` — 32-byte `Pubkey` / 4-word write, with
    `Contract.Fits`, `AccountDb` readback/frame, and `pubkeyCopy` equivalence.
-2. `Writes.putZeroWords` — fixed-length 8-byte-aligned zero fill, with `Contract.Fits`,
-   exact byte/`u64` readback/frame, and `SolanaM` equivalence to `CPI.zeroWords`.
+2. `Writes.putZeroWords` — clear many words with a loop (`CPI.zeroWords`), with `Contract.Fits` and exact byte/`u64`
+   readback/frame.
 3. `Writes.putU32InWord` and `Writes.putU8sInWord` — full-word packed `u32` pair and 8-byte
    `u8` tuple writes (zero read-modify-write overhead on init/overwrite), with `Contract.Fits`,
    exact lane readback, and inter-word frame preservation.
@@ -39,21 +38,47 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract
   | 0, rest => rest
   | n + 1, rest => (off, 0) :: zeroWordList (off + 8) n rest
 
-/-- Straight-line `storeU64` emitter for `count` consecutive zeroed 8-byte words starting at `off`. -/
-@[inline] def emitZeroWords (p off : Ptr) : Nat → SolanaM Unit → SolanaM Unit
-  | 0, done => done
-  | n + 1, done => storeU64 p off 0 >>= fun _ => emitZeroWords p (off + 8) n done
+/-- `CPI.zeroWords` stores the words of `zeroWordList`. -/
+theorem zeroWords_then (p : Ptr) (words : List (UInt64 × UInt64)) (done : SolanaM Unit) :
+    ∀ (n : Nat) (off : UInt64), n < UInt64.size →
+      (CPI.zeroWords p off (UInt64.ofNat n) >>= fun _ => wordStores p words done) =
+        wordStores p (zeroWordList off n words) done
+  | 0, _, _ => funext fun s => by
+    change SolanaM.bind (CPI.zeroWords p _ 0) _ s = wordStores p words done s
+    rw [CPI.zeroWords.eq_def]
+    rfl
+  | n + 1, off, small => funext fun s => by
+    have some_ : (UInt64.ofNat (n + 1) == 0) = false := beq_eq_false_iff_ne.mpr fun h => by
+      have same := congrArg UInt64.toNat h
+      rw [UInt64.toNat_ofNat_of_lt' small] at same
+      exact Nat.succ_ne_zero n same
+    have one : (1 : UInt64) ≤ UInt64.ofNat (n + 1) := by
+      rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat_of_lt' small]
+      exact Nat.succ_pos n
+    have less : UInt64.ofNat (n + 1) - 1 = UInt64.ofNat n := UInt64.toNat_inj.mp (by
+      rw [UInt64.toNat_sub_of_le _ _ one, UInt64.toNat_ofNat_of_lt' small, UInt64.toNat_ofNat_of_lt' (by omega)]
+      rfl)
+    have step : (CPI.zeroWords p off (UInt64.ofNat (n + 1)) >>= fun _ => wordStores p words done) s =
+        (storeU64 p off 0 >>= fun _ =>
+          CPI.zeroWords p (off + 8) (UInt64.ofNat n) >>= fun _ => wordStores p words done) s := by
+      change SolanaM.bind (CPI.zeroWords p off (UInt64.ofNat (n + 1))) _ s = _
+      rw [CPI.zeroWords.eq_def]
+      simp only [some_, Bool.false_eq_true, ↓reduceDIte, less, Bind.bind, SolanaM.bind]
+      cases storeU64 p off 0 s with
+      | ok _ _ => rfl
+      | err _ _ => rfl
+    rw [step, zeroWords_then p words done n (off + 8) (by omega)]
+    rfl
 
-/-- Zero `count` consecutive 8-byte words starting at byte offset `off` via unrolled `storeU64`s. -/
-@[inline] def putZeroWords (off : UInt64) (count : Nat) (rest : Writes) : Writes :=
-  ⟨zeroWordList off count rest.words,
-   fun p done => emitZeroWords p off count (rest.emit p done),
+/-- Clear `count` words of 8 bytes, from byte `off` on. The program stores them in a loop, so its size does not depend
+on `count`. -/
+@[inline] def putZeroWords (off count : UInt64) (rest : Writes) : Writes :=
+  ⟨zeroWordList off count.toNat rest.words,
+   fun p done => CPI.zeroWords p off count >>= fun _ => rest.emit p done,
    fun p done => by
-     induction count generalizing off with
-     | zero => exact rest.valid p done
-     | succ n ih =>
-       simp only [zeroWordList, emitZeroWords, wordStores]
-       rw [ih (off + 8)]⟩
+     have stores := zeroWords_then p rest.words done count.toNat off count.toNat_lt
+     rw [UInt64.ofNat_toNat] at stores
+     rw [rest.valid, stores]⟩
 
 /-- Pack two little-endian `UInt32` values (`lo` at bytes `0..3`, `hi` at bytes `4..7`) into one `UInt64`. -/
 @[inline] def packU32Pair (lo hi : UInt32) : UInt64 :=
@@ -287,30 +312,30 @@ theorem putPubkey_emit_eq_pubkeyCopy (base off src : Ptr) (s : SvmState)
 
 /-! ### 3. `Writes.putZeroWords` Theorems -/
 
-theorem putZeroWords_fits {sz : Nat} (off : UInt64) (count : Nat) (rest : Writes)
+private theorem zeroWordList_fits {sz : Nat} (off : UInt64) (count : Nat) (rest : Contract.Words)
     (hFit : off.toNat + 8 * count ≤ sz) (hNoWrap : off.toNat + 8 * count < 2 ^ 64)
-    (hRest : Contract.Fits sz rest.words) :
-    Contract.Fits sz (Writes.putZeroWords off count rest).words := by
+    (hRest : Contract.Fits sz rest) :
+    Contract.Fits sz (Writes.zeroWordList off count rest) := by
   induction count generalizing off with
   | zero => exact hRest
   | succ n ih =>
     have hNext : (off + 8).toNat = off.toNat + 8 := u64_add_ofNat_toNat (k := 8) (by omega)
     intro f hf
-    simp only [Writes.putZeroWords, Writes.zeroWordList, List.mem_cons] at hf
+    simp only [Writes.zeroWordList, List.mem_cons] at hf
     rcases hf with rfl | hMem
     · dsimp only
       omega
     · exact ih (off + 8) (by omega) (by omega) f hMem
 
-theorem apply_putZeroWords_byte (db : AccountDb) (k : Pubkey) (off : UInt64) (count : Nat)
+private theorem apply_zeroWordList_byte (db : AccountDb) (k : Pubkey) (off : UInt64) (count : Nat)
     (hFit : off.toNat + 8 * count ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count < 2 ^ 64)
     (j : Nat) :
     byteArrayRead
-      (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data) j =
+      (((Contract.words k (Writes.zeroWordList off count [])).apply db k).data) j =
       if off.toNat ≤ j ∧ j < off.toNat + 8 * count then 0 else byteArrayRead (db k).data j := by
   induction count generalizing off db with
   | zero =>
-    simp only [Writes.putZeroWords, Writes.zeroWordList, Writes.nil, Contract.words, Contract.apply,
+    simp only [Writes.zeroWordList, Contract.words, Contract.apply,
       Nat.mul_zero, Nat.add_zero]
     rw [ite_eq_right_iff.mpr fun h => by omega]
   | succ n ih =>
@@ -320,7 +345,7 @@ theorem apply_putZeroWords_byte (db : AccountDb) (k : Pubkey) (off : UInt64) (co
       simp [db1, Contract.apply]
     have hSz1 : (db1 k).data.size = (db k).data.size := by rw [hD1, patch_size]
     change byteArrayRead
-      (((Contract.words k (Writes.putZeroWords (off + 8) n Writes.nil).words).apply db1 k).data) j = _
+      (((Contract.words k (Writes.zeroWordList (off + 8) n [])).apply db1 k).data) j = _
     rw [ih db1 (off + 8) (by omega) (by omega)]
     by_cases hTail : (off + 8).toNat ≤ j ∧ j < (off + 8).toNat + 8 * n
     · have hAll : off.toNat ≤ j ∧ j < off.toNat + 8 * (n + 1) := by omega
@@ -332,9 +357,23 @@ theorem apply_putZeroWords_byte (db : AccountDb) (k : Pubkey) (off : UInt64) (co
       · have hNotAll : ¬ (off.toNat ≤ j ∧ j < off.toNat + 8 * (n + 1)) := by omega
         rw [ite_eq_right hHd, ite_eq_right hNotAll]
 
-theorem apply_putZeroWords_read_u64 (db : AccountDb) (k : Pubkey) (off : UInt64) (count : Nat)
-    (hFit : off.toNat + 8 * count ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count < 2 ^ 64)
-    {idx : Nat} (hIdx : idx < count) :
+theorem putZeroWords_fits {sz : Nat} (off count : UInt64) (rest : Writes)
+    (hFit : off.toNat + 8 * count.toNat ≤ sz) (hNoWrap : off.toNat + 8 * count.toNat < 2 ^ 64)
+    (hRest : Contract.Fits sz rest.words) :
+    Contract.Fits sz (Writes.putZeroWords off count rest).words :=
+  zeroWordList_fits off count.toNat rest.words hFit hNoWrap hRest
+
+theorem apply_putZeroWords_byte (db : AccountDb) (k : Pubkey) (off count : UInt64)
+    (hFit : off.toNat + 8 * count.toNat ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count.toNat < 2 ^ 64)
+    (j : Nat) :
+    byteArrayRead
+      (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data) j =
+      if off.toNat ≤ j ∧ j < off.toNat + 8 * count.toNat then 0 else byteArrayRead (db k).data j :=
+  apply_zeroWordList_byte db k off count.toNat hFit hNoWrap j
+
+theorem apply_putZeroWords_read_u64 (db : AccountDb) (k : Pubkey) (off count : UInt64)
+    (hFit : off.toNat + 8 * count.toNat ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count.toNat < 2 ^ 64)
+    {idx : Nat} (hIdx : idx < count.toNat) :
     byteArrayReadU64
       (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data)
       (off.toNat + 8 * idx) = 0 := by
@@ -342,7 +381,7 @@ theorem apply_putZeroWords_read_u64 (db : AccountDb) (k : Pubkey) (off : UInt64)
       (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data)
       (off.toNat + 8 * idx + m) = 0 := fun m hm => by
     rw [apply_putZeroWords_byte db k off count hFit hNoWrap (off.toNat + 8 * idx + m)]
-    have hIn : off.toNat ≤ off.toNat + 8 * idx + m ∧ off.toNat + 8 * idx + m < off.toNat + 8 * count := by
+    have hIn : off.toNat ≤ off.toNat + 8 * idx + m ∧ off.toNat + 8 * idx + m < off.toNat + 8 * count.toNat := by
       omega
     exact ite_eq_left hIn
   let a := ((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data
@@ -361,59 +400,24 @@ theorem apply_putZeroWords_read_u64 (db : AccountDb) (k : Pubkey) (off : UInt64)
   rw [h0, h1, h2, h3, h4, h5, h6, h7]
   rfl
 
-theorem apply_putZeroWords_read_other_byte (db : AccountDb) (k : Pubkey) (off : UInt64) (count : Nat)
-    (hFit : off.toNat + 8 * count ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count < 2 ^ 64)
-    {j : Nat} (hOut : j < off.toNat ∨ off.toNat + 8 * count ≤ j) :
+theorem apply_putZeroWords_read_other_byte (db : AccountDb) (k : Pubkey) (off count : UInt64)
+    (hFit : off.toNat + 8 * count.toNat ≤ (db k).data.size) (hNoWrap : off.toNat + 8 * count.toNat < 2 ^ 64)
+    {j : Nat} (hOut : j < off.toNat ∨ off.toNat + 8 * count.toNat ≤ j) :
     byteArrayRead
       (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data) j =
       byteArrayRead (db k).data j := by
   rw [apply_putZeroWords_byte db k off count hFit hNoWrap j]
   exact ite_eq_right_iff.mpr fun h => by omega
 
-theorem apply_putZeroWords_preserves_other_u64 (db : AccountDb) (k : Pubkey) (off : UInt64)
-    (count otherOff : Nat) (hFit : off.toNat + 8 * count ≤ (db k).data.size)
-    (hNoWrap : off.toNat + 8 * count < 2 ^ 64)
-    (hDisj : otherOff + 8 ≤ off.toNat ∨ off.toNat + 8 * count ≤ otherOff) :
+theorem apply_putZeroWords_preserves_other_u64 (db : AccountDb) (k : Pubkey) (off count : UInt64)
+    (otherOff : Nat) (hFit : off.toNat + 8 * count.toNat ≤ (db k).data.size)
+    (hNoWrap : off.toNat + 8 * count.toNat < 2 ^ 64)
+    (hDisj : otherOff + 8 ≤ off.toNat ∨ off.toNat + 8 * count.toNat ≤ otherOff) :
     byteArrayReadU64
       (((Contract.words k (Writes.putZeroWords off count Writes.nil).words).apply db k).data) otherOff =
       byteArrayReadU64 (db k).data otherOff :=
   byteArrayReadU64_congr fun m hm =>
     apply_putZeroWords_read_other_byte db k off count hFit hNoWrap (by omega)
-
-/-- Exact `SolanaM` equivalence between `Writes.putZeroWords` and `CPI.zeroWords`. -/
-theorem putZeroWords_emit_eq_zeroWords (base off : Ptr) (count : Nat) (hCnt : count < 2 ^ 64) :
-    (Writes.putZeroWords off count Writes.nil).emit base (Pure.pure ()) =
-      CPI.zeroWords base off (UInt64.ofNat count) := by
-  induction count generalizing off with
-  | zero =>
-    funext s
-    rw [CPI.zeroWords]
-    rfl
-  | succ n ih =>
-    have hNe : (UInt64.ofNat (n + 1) == 0) = false := by
-      apply beq_false_of_ne
-      intro h0
-      have hN := congrArg UInt64.toNat h0
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCnt] at hN
-      have hZ : (0 : UInt64).toNat = 0 := rfl
-      omega
-    have hSub : UInt64.ofNat (n + 1) - 1 = UInt64.ofNat n := by
-      apply UInt64.toNat_inj.mp
-      have hLe : (1 : UInt64) ≤ UInt64.ofNat (n + 1) := by
-        rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCnt]
-        have h1 : (1 : UInt64).toNat = 1 := rfl
-        omega
-      rw [UInt64.toNat_sub_of_le _ _ hLe, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-        Nat.mod_eq_of_lt hCnt, Nat.mod_eq_of_lt (by omega)]
-      have h1 : (1 : UInt64).toNat = 1 := rfl
-      omega
-    funext s
-    rw [CPI.zeroWords]
-    simp only [hNe, Bool.false_eq_true, ↓reduceDIte, hSub]
-    change (storeU64 base off 0 >>= fun _ =>
-        (Writes.putZeroWords (off + 8) n Writes.nil).emit base (Pure.pure ())) s =
-      (storeU64 base off 0 >>= fun _ => CPI.zeroWords base (off + 8) (UInt64.ofNat n)) s
-    rw [ih (off + 8) (by omega)]
 
 /-! ### 4. `Writes.putU32InWord` & `Writes.putU8sInWord` Theorems -/
 

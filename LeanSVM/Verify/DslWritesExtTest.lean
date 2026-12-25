@@ -12,8 +12,7 @@ Regression, theorem-witness, `#guard`, and strict compiler certification suite f
 `LeanSVM.Verify.DslWritesExt`:
 1. Composed `Handler` using `Writes.putPubkey`, `Writes.putZeroWords`,
    `Writes.putU32InWord`, and `Writes.putU8sInWord` in a single straight-line `fields` block.
-2. Generic `Fits`, readback, inter-word frame, `pubkeyCopy`, and `CPI.zeroWords` equivalence
-   witnesses.
+2. Generic `Fits`, readback, inter-word frame, and `pubkeyCopy` equivalence witnesses.
 3. Executable `#guard` checks and concrete `eval` / `Contract.words` roundtrip proofs.
 4. Live `compileEntrypointCertifiedStrict` 0-heap gate + `Hygiene.auditNamespace`.
 -/
@@ -62,7 +61,7 @@ def initRecordHandler (_ : UInt64) : Handler 1 (Fin 2) 40 (Pubkey × UInt64) (Pu
 
 def initRecordEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [DslPubkeyQuery.argPubkey, Writes.putPubkey, Writes.putPubkeyWords, Writes.putU32InWord,
-    Writes.putU8sInWord, Writes.putZeroWords, Writes.emitZeroWords]
+    Writes.putU8sInWord, Writes.putZeroWords]
     (Handler.entry initRecordHandler noClock Err.invalidAccountData input)
 
 theorem initRecordEntry_eq :
@@ -81,14 +80,14 @@ def packedWriteHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 (UInt32 × UInt
       (Writes.putU8sInWord 40 1 2 3 4 5 6 7 8 Writes.nil)
   event := fun _ slot res => ⟨1, res.1.toUInt64, res.2.toUInt64, slot, 0⟩
 
-/-- Dedicated 0-heap certified handler exercising `Writes.putZeroWords`. -/
+/-- Clears 96 words, then writes one more. -/
 def zeroWordsHandler (_ : UInt64) : Handler 1 (Fin 2) 8 UInt64 UInt64 where
   targets := fun _ => 0
-  specs := [(0, initSpec), (1, authSpec)]
+  specs := [(0, { initSpec with minSize := 784 }), (1, authSpec)]
   distinct := []
   read := Query.arg 0
   compute := fun v _ => Scalar.pure v
-  fields := fun _ _ _ _ => Writes.putZeroWords 48 2 Writes.nil
+  fields := fun _ _ _ v => Writes.putZeroWords 8 96 (Writes.put 776 v Writes.nil)
   event := fun _ slot v => ⟨2, v, slot, 0, 0⟩
 
 def packedWriteEntry (input : Ptr) : SolanaM Unit :=
@@ -96,7 +95,7 @@ def packedWriteEntry (input : Ptr) : SolanaM Unit :=
     (Handler.entry packedWriteHandler noClock Err.invalidAccountData input)
 
 def zeroWordsEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [Writes.putZeroWords, Writes.emitZeroWords]
+  unroll_entry [Writes.putZeroWords]
     (Handler.entry zeroWordsHandler noClock Err.invalidAccountData input)
 
 theorem packedWriteEntry_eq :
@@ -222,11 +221,6 @@ theorem u32Pair_and_u8s_roundtrip (db : AccountDb) (k : Pubkey) (hSz : 64 ≤ (d
   · exact apply_putU32InWord_preserves_other_u64 db k 32 lo hi 40 (by decide)
   · exact apply_putU8sInWord_read_byte db k 40 b0 b1 b2 b3 b4 b5 b6 b7 hFit40 (lane := 0) (by decide)
   · exact apply_putU8sInWord_read_byte db k 40 b0 b1 b2 b3 b4 b5 b6 b7 hFit40 (lane := 7) (by decide)
-
-theorem emit_zeroWords_4_eq (base off : Ptr) :
-    (Writes.putZeroWords off 4 Writes.nil).emit base (Pure.pure ()) =
-      CPI.zeroWords base off 4 :=
-  putZeroWords_emit_eq_zeroWords base off 4 (by decide)
 
 theorem emit_putPubkey_eq_pubkeyCopy_example (s : SvmState) :
     (Writes.putPubkey 0 (readPubkey s (ACC_MEM_LO + 0x100)) Writes.nil).emit

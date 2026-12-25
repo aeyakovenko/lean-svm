@@ -71,6 +71,7 @@ import LeanSVM.Verify.OfferCallCopy
 import LeanSVM.Verify.OfferCallDirect
 import LeanSVM.Verify.CalleeWrites
 import LeanSVM.Verify.QueryUpdate
+import LeanSVM.Verify.QueryShared
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.QueryTrailing
 import LeanSVM.Verify.QueryTrailingDecode
