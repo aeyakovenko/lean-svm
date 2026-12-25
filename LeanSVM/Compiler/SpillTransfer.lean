@@ -7809,8 +7809,7 @@ theorem writtenAfterSyscall_sound (D : UInt64 → Prop) (sp spLo spHi frameLo : 
               (ProgramRefinement.evalCallArgs ir args).2.1 > 20000) = true
           · rcases hHash with rfl | rfl | rfl
             all_goals (simp only [CompileProofs.solanaSyscallSem, sysSha256, sysKeccak256, sysBlake3,
-                hC, ↓reduceIte] at hSys
-                       cases hSys)
+                hC] at hSys; cases hSys)
           · simp only [Bool.not_eq_true] at hC
             exact hC
         simp only [ProgramRefinement.evalCallArgs] at hSha

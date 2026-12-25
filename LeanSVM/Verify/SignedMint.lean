@@ -263,7 +263,7 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
   have sep := (geo.disjoint 0 1 (by simp) (by simp) (by simp)).1
   have ms := (geo.shape 0 (by simp)).ptrs.2.2.2.1
   have ds := (geo.shape 1 (by simp)).ptrs.2.2.2.1
-  simp only [List.getElem_cons_zero, List.getElem_cons_succ, h.sizes.2] at sep ms ds
+  simp only [List.getElem_cons_zero, List.getElem_cons_succ] at sep ms ds
   have dis : spansDisjoint (m.dataPtr + 36) 8 (d.dataPtr + 64) 8 := by
     unfold spansDisjoint
     svm_frame_arith

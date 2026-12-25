@@ -579,7 +579,7 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
                 exact ⟨rfl, hWrite true⟩
               · have hNat1 : isNativeMintKey m₁ mint.keyPtr = false := Bool.eq_false_iff.mpr hNat
                 have hNat2 : isNativeMintKey m₂ mint.keyPtr = false := hNM.symm.trans hNat1
-                simp only [hNat1, hNat2, Bool.not_false, Bool.true_and, Bool.or_false]
+                simp only [hNat1, hNat2, Bool.not_false, Bool.true_and]
                 cpi_lv h2 hMD mint.dataLen, 82
                 refine ite_err (by simp only [hW0', eq32 hm hAO hP, eq32 hm hMO hP,
                   eqAt 108 hm hAD, eqAt 45 hm hMD, eqAZ hm (vsh 64 101 hAD), hAL']) hm fun _ => ?_
