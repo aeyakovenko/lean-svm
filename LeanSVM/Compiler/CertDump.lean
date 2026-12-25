@@ -382,6 +382,29 @@ private def walkPieces (sizes : List Nat) : List (Nat × Nat) :=
   let (done, first, count, _) := sizes.foldl step ([], 0, 0, 0)
   (if count == 0 then done else (first, count) :: done).reverse
 
+/-- The frontier check of the nodes in pieces: theorems that may be compiled apart, and the text
+    that joins them into `certBundle`. -/
+private def renderBundleChecks (nodes : Nat) : List String × String :=
+  let c := "_root_.LeanSVM.Compiler."
+  let p := s!"({c}LowerReachAlloc.checkFrontierNode checkedRegFacts.cert cursorBundle.frame\n" ++
+    "    cursorBundle.alloc ⟨monoProg, monoRodata, rawProg, lowerCert⟩)"
+  let size := 32
+  let count := (nodes + size - 1) / size
+  let thms := (List.range count).map fun k =>
+    s!"theorem frontierPiece_{k} : (_root_.List.range' {k * size} {min size (nodes - k * size)}).all\n" ++
+    s!"    {p} = true := by decide +kernel"
+  let join :=
+    s!"theorem frontierFrom_{count} : (_root_.List.range' {nodes} 0).all\n" ++
+    s!"    {p} = true := _root_.rfl\n" ++
+    "".intercalate ((List.range count).reverse.map fun k =>
+      s!"theorem frontierFrom_{k} : (_root_.List.range' {k * size} {nodes - k * size}).all\n" ++
+      s!"    {p} = true :=\n" ++
+      s!"  {c}CertChunk.all_range_join frontierPiece_{k} frontierFrom_{k + 1}\n") ++
+    s!"theorem certBundle : {c}LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
+    "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
+    s!"  {c}CertChunk.cursorBundle_of_pieces (by decide +kernel) frontierFrom_0\n"
+  (thms, join)
+
 /-- The machine replay of one function: the theorems about its pieces, which may be compiled apart,
     and the text that joins them into `name : spec.checkFast optProg wholeInsns func offset`. -/
 private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (offset : Nat) :
@@ -543,6 +566,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           s!"          decide +kernel,\n" ++
           s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
+  let bundleChecks := renderBundleChecks ev.lowerCert.nodes.size
   let entryMach := renderMachineChecks "machEntryFast" "entryCertSpec" "optProg.entry" entrySpec 0
   let helperMach := (List.range helperSpecs.length).map fun i =>
     renderMachineChecks s!"machHelperFast_{i}" s!"helperCertSpec_{i}" s!"optProg.helpers[{i}]!"
@@ -696,9 +720,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n" ++
-    "theorem certBundle : _root_.LeanSVM.Compiler.LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
-    "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.CertChunk.cursorBundle_of_fast (by decide +kernel)\n" ++
+    bundleChecks.2 ++
     "theorem certFrameLayout : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout cursorBundle.frame\n" ++
     "    optReplay.optProg = true := by decide +kernel\n" ++
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames cursorBundle.frame\n" ++
@@ -789,7 +811,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms ++ machThms, rest := replayDefs }
+  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms ++ machThms ++ bundleChecks.1, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
