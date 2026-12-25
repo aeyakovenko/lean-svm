@@ -16,12 +16,14 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
   let mut inDeg : Array Nat := Array.replicate n 0
   for u in [0:n] do
     for blk in funcs[u]!.blocks do for s in blk.stmts do
-      if let .call _ lbl _ := s then
+      match s with
+      | .call _ lbl _ | .callTagWord _ _ lbl _ =>
         match labelToNode.get? lbl with
         | none => return some s!"TraceSpillSafe violation: call to unknown helper '{lbl}'"
         | some v =>
           adj := adj.modify u (·.push v)
           inDeg := inDeg.modify v (· + 1)
+      | _ => pure ()
   let mut queue : Array Nat := #[]
   for i in [0:n] do if inDeg[i]! == 0 then queue := queue.push i
   let mut depth : Array (Option Nat) := (Array.replicate n none).set! 0 (some 0)
@@ -403,7 +405,7 @@ private def spillEdges : Term → Array (BlockId × Array VReg)
   | .jmp t a => #[(t, a)] | _ => #[]
 private abbrev SpillMemo := Std.HashMap
   (Nat × String × Int × Array (VReg × SpillVal) × Array (Int × SpillVal) ×
-    (Bool × Array Nat × Int) × Nat × Array (Nat × Nat)) (Array (SpillState × SpillVal))
+    (Bool × Array Nat × Int) × Nat × Array (Nat × Nat)) (Array (SpillState × SpillVal × SpillVal))
 private structure FuncCache where
   blocks : Std.HashMap BlockId Block
   first : Block
@@ -428,7 +430,7 @@ private def spillMayWrite (helpers : Std.HashMap String Func) : Nat → Array St
   | 0, _ => true
   | fuel + 1, stmts => stmts.any fun
     | .store .. | .storeImm .. | .syscall .. => true
-    | .call _ label _ => match helpers.get? label with
+    | .call _ label _ | .callTagWord _ _ label _ => match helpers.get? label with
       | some callee => callee.blocks.any fun b => spillMayWrite helpers fuel b.stmts
       | none => true
     | _ => false
@@ -589,7 +591,7 @@ private def spillReach (mem : Std.HashMap Int SpillVal) (args : Array SpillVal) 
   let near (k : Int) := boxes.any fun (lo, hi) => lo < k + 8 && k < hi
   if mem.fold (fun bad k v => bad || (near k && spillPointer v)) false then none else some near
 private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
-    StateT SpillCache (Except String) (Array (SpillState × SpillVal))
+    StateT SpillCache (Except String) (Array (SpillState × SpillVal × SpillVal))
   | 0, _, _, _ => throw "analysis call-depth exhausted"
   | fuel + 1, f, sp, initial => do
     let ck := (fuel, f.labelPrefix, sp, initial.regs.toArray.qsort (·.1 < ·.1),
@@ -634,7 +636,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
     let mut pendingCount : Nat := 1
     let mut minOrd : Nat := ord0
     let mut queued := states.map fun _ _ => true
-    let mut results : Array (SpillState × SpillVal) := #[]
+    let mut results : Array (SpillState × SpillVal × SpillVal) := #[]
     let mut visited := 0
     while pendingCount > 0 do
       if visited > 65538 * (f.blocks.size + 1) then throw "analysis partition budget exhausted"
@@ -707,7 +709,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                               spans := s.spans.map (fun _ n => min n 10336),
                               regs := s.regs.map (fun _ v => spillScalar v),
                               mem := s.mem.map (fun _ v => spillScalar v) }
-            | .call _ label args =>
+            | .call _ label args | .callTagWord _ _ label args =>
               let callee ← spillRequire (helpers.get? label) "unknown callee"
               unless args.size == callee.params.size do throw "call arity"
               let hasStackArg := args.any fun a => match get a with
@@ -718,7 +720,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                   top := s.top, floor := s.floor }
               for i in [:callee.params.size] do
                 cs := cs.put callee.params[i]! (args[i]?.map get |>.getD .unknown)
-              let run (c : SpillState) : StateT SpillCache (Except String) (Array (SpillState × SpillVal)) :=
+              let run (c : SpillState) : StateT SpillCache (Except String) (Array (SpillState × SpillVal × SpillVal)) :=
                 fun cache => (spillFunc prog fuel callee (sp + 4096) c cache).mapError
                   (fun e => s!"{callee.name}: {e}")
               -- Give the callee only the entries it can reach, so that the others do not make each call differ.
@@ -743,7 +745,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 | .stackPtr bl _ _ _ => if bl < sp then v else .unknown
                 | .purePtrBox _ => .unknown
                 | _ => v
-              for (out, rv) in outs do
+              for (out, rv, word) in outs do
                 if out.top < s.top && fc.looped.contains b.id then throw s!"allocation on a loop: call of {callee.name}"
                 let mem' :=
                   if hasStackArg then
@@ -761,13 +763,17 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                                    layoutClean := out.layoutClean, top := out.top,
                                    minAccounts := out.minAccounts, spans := out.spans
                                    cpiTouched := out.cpiTouched }
-                calls := calls.push (st.defRegs.foldl (fun ns d => ns.put d (live rv)) ns)
+                calls := calls.push <| match st with
+                  | .callTagWord t w _ _ => (ns.put t (live rv)).put w (live word)
+                  | _ => st.defRegs.foldl (fun ns d => ns.put d (live rv)) ns
             | _ => pure ()
             if let some (p, n, v) := write then
               unless spillWritable p n do throw s!"unsafe destination: {formatStmt st}, {repr p}"
               s := spillWrite s p n v
             for d in st.defRegs do s := s.put d value
-            match st with | .call .. => next := next ++ calls | _ => next := next.push s
+            match st with
+            | .call .. | .callTagWord .. => next := next ++ calls
+            | _ => next := next.push s
           paths := next
         let mut branches := #[]
         for s in paths do
@@ -838,13 +844,19 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 buckets := buckets.modify ord (·.push k)
                 pendingCount := pendingCount + 1
                 if ord < minOrd then minOrd := ord
-          if let .ret r := b.term then
-            let rv := s.get r
+          -- The word travels with its tag: exits are kept apart by whether the tag is 0.
+          let exit? : Option (SpillVal × SpillVal) := match b.term with
+            | .ret r => some (s.get r, .unknown)
+            | .retTagWord r w => some (s.get r, s.get w)
+            | _ => none
+          if let some (rv, word) := exit? then
             let retState := { s with regs := {} }
             let cls (v : SpillVal) := if v == .const 0 then 0 else if (spillRange v).1 > 0 then 1 else 2
-            match results.findIdx? (fun p => cls p.2 == cls rv && p.1.top == retState.top) with
-            | none => results := results.push (retState, rv)
-            | some i => results := results.set! i ((spillJoin results[i]!.1 retState).1, results[i]!.2.join rv)
+            match results.findIdx? (fun p => cls p.2.1 == cls rv && p.1.top == retState.top) with
+            | none => results := results.push (retState, rv, word)
+            | some i =>
+              results := results.set! i
+                ((spillJoin results[i]!.1 retState).1, results[i]!.2.1.join rv, results[i]!.2.2.join word)
     modify (fun st => { st with memo := st.memo.insert ck results })
     return results
 /-- The longest chain of calls from the entry: `n` rounds reach every chain, as `checkCallGraph` has refused
@@ -857,8 +869,10 @@ private def longestCallChain (prog : Program) (helpers : Std.HashMap String Func
     for f in level do
       for b in f.blocks do
         for st in b.stmts do
-          if let .call _ label _ := st then
+          match st with
+          | .call _ label _ | .callTagWord _ _ label _ =>
             if let some callee := helpers.get? label then next := next.insert label callee
+          | _ => pure ()
     level := next.toArray.map (·.2)
     unless level.isEmpty do d := d + 1
   return d

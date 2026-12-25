@@ -116,4 +116,48 @@ def loopingCall : Program :=
 /-- info: some "TraceSpillSafe violation in 'entry': allocation on a loop: call of one" -/
 #guard_msgs (whitespace := lax) in #eval checkSpillSafety loopingCall
 
+/-! ## Two result words
+
+`pick` returns tag 0 with a place in 0..7, or tag 1 with any 8 bytes of the input. The word keeps its range only
+with its tag: the entry may write the input at that place where the tag is 0, and nowhere else. -/
+
+private def pick : Func where
+  name := "pick"
+  labelPrefix := "fn_3_"
+  isEntry := false
+  params := #[0]
+  blocks := #[
+    { id := 0, stmts := #[.load .b1 1 0 0], term := .brCmpImm .eq 1 0 1 #[] 2 #[] },
+    { id := 1, stmts := #[.load .b1 2 0 1, .binImm .and64 3 2 7, .constImm 4 0], term := .retTagWord 4 3 },
+    { id := 2, stmts := #[.load .b8 5 0 8, .constImm 6 1], term := .retTagWord 6 5 }]
+  nextVReg := 7
+
+/-- The entry writes one byte at `v2` of the input on the edge to `onZero`. -/
+private def use (onZero onOther : BlockId) (callee : Func := pick) : Program :=
+  { program with
+    entry := { entry with nextVReg := 6, blocks := #[
+      { id := 0, stmts := #[.callTagWord 1 2 "fn_3_" #[0]], term := .brCmpImm .eq 1 0 onZero #[] onOther #[] },
+      { id := 1, stmts := #[.binOp .add64 3 0 2, .constImm 4 0, .store .b1 3 0 4], term := .ret 4 },
+      { id := 2, stmts := #[.constImm 4 0], term := .ret 4 }] }
+    helpers := #[callee] }
+
+/-- info: true -/
+#guard_msgs in #eval (checkSpillSafety (use 1 2)).isNone
+/- The same write where the tag is not 0. -/
+/-- info: false -/
+#guard_msgs in #eval (checkSpillSafety (use 2 1)).isNone
+
+/-- `pick`, but before returning it writes through eight bytes of the input, which may point at a spill. -/
+private def spoils : Func :=
+  { pick with blocks := #[pick.blocks[0]!, pick.blocks[1]!,
+    { id := 2, stmts := #[.load .b8 5 0 8, .constImm 6 1, .store .b8 5 0 6], term := .retTagWord 6 5 }] }
+
+/-- info: false -/
+#guard_msgs in #eval (checkSpillSafety (use 1 2 spoils)).isNone
+
+/-- info: some "TraceSpillSafe violation: recursive call to outlined helper (cycle in call graph)" -/
+#guard_msgs (whitespace := lax) in
+#eval checkSpillSafety (use 1 2 { pick with blocks := #[
+  { id := 0, stmts := #[.callTagWord 1 2 "fn_3_" #[0]], term := .retTagWord 1 2 }] })
+
 end LeanSVM.Compiler.SpillSafeRegionTest
