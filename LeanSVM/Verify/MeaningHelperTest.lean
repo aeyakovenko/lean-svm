@@ -48,9 +48,15 @@ structure Pair where
   let r : Pair := ⟨p.low + q.low, p.high + q.high⟩
   r.low ^^^ r.high
 
+/-- A pair of structures as a result, taken apart by the caller. -/
+@[noinline] def split (input x : UInt64) : SolanaM (Pair × Pair) := do
+  let y ← loadU64 input
+  return (⟨x, y⟩, ⟨y, 1⟩)
+
 def pairEntry (input : Ptr) : SolanaM Unit := do
   let a ← loadU64 input
   let b ← loadU64 (input + 8)
-  note (both ⟨a, b⟩ ⟨b, 7⟩)
+  let (p, q) ← split input 8
+  note (both ⟨a, b⟩ ⟨b, 7⟩ + both p q)
 
 end LeanSVM.Verify.MeaningHelperTest

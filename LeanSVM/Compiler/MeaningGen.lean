@@ -35,11 +35,11 @@ inductive Shape where
   deriving Inhabited
 
 /-- What a function of the program is in the source: the types of its arguments, whether it runs in
-`SolanaM`, and whether it returns a word or `()`. -/
+`SolanaM`, and what it returns, with `none` for `()`. -/
 structure Sig where
   params : List Shape
   monadic : Bool
-  word : Bool
+  result : Option Shape
 
 def Sig.words (s : Sig) : Nat := s.params.length
 
@@ -52,9 +52,9 @@ private partial def Shape.value (term : String) : Shape → Value
   | .record _ _ tag fields =>
     .record tag (fields.map fun (f, s) => s.value s!"({term}).{f}") (some term)
 
-private def Shape.type : Shape → String
+def Shape.type : Shape → String
   | .word bits => s!"_root_.UInt{bits}"
-  | .record type .. => s!"_root_.{type}"
+  | .record type .. => type
 
 /-- What the lowered code holds for a value. -/
 private partial def Value.held : Value → String
@@ -231,6 +231,15 @@ private def scalarEnc : String := "_root_.LeanSVM.Compiler.LowerSemantics.MonoVa
 
 private def unitEnc (unit : Option String) : String := s!"(fun _ => {unit.getD "(.ctor 0 [])"})"
 
+/-- How a result of this type is held by the lowered code. -/
+private def resultEnc (shape : Shape) : String :=
+  match shape with
+  | .word 64 => scalarEnc
+  | _ => s!"(fun r => {(shape.value "r").held})"
+
+/-- The type of the source of what a function returns. -/
+private def resultType (result : Option Shape) : String := (result.map Shape.type).getD "_root_.Unit"
+
 /-- The names that the calls of a block and of the blocks after it use. -/
 private partial def calls (known : List Lean.Name) : MonoCode → List Lean.Name
   | .letBind _ (.app fn _) b => ((if known.contains fn then [fn] else []) ++ calls known b).eraseDups
@@ -325,7 +334,7 @@ private structure State where
   /-- Whether the function at hand returns a word. -/
   pureResult : Bool := false
   /-- Whether it returns a word in `SolanaM`. -/
-  wordResult : Bool := false
+  result : Option Shape := none
   /-- The variables of the parameters of the function at hand, and its measure. -/
   params : List MonoVar := []
   measure : Option Measure := none
@@ -523,10 +532,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let xs ← ((vars.take o.sig.words).zip o.sig.params).mapM fun (x, s) => arg s env x
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
       let proof ← callProof o (xs.map (·.1))
-      let value : Value := if o.sig.word then .word s!"x{x}" else .opaque
+      let value : Value := (o.sig.result.map (·.value s!"x{x}")).getD .opaque
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
-      let binder := if o.sig.word then s!"x{x}" else s!"_u{x}"
+      let binder := if o.sig.result.isSome then s!"x{x}" else s!"_u{x}"
       let line := if dropped then
           let all := String.join (xs.map fun x => s!" {x.1}")
           s!"refine {lib}node_call {proof} {argList (bs.map (·.proof))} ({o.fnName}_total{all}) " ++
@@ -624,9 +633,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     pure (t, [s!"exact {lib}node_word {p}"])
   | .letBind w (.ctor 0 [.var a, .var st]) (.ret r) => do
     unless r == w do fail "unexpected return"
-    if (← get).wordResult then
-      let (t, p) ← word env a
-      pure (s!"{svm}SolanaM.pure {t}", [s!"exact {lib}node_ok {p} {(← bound env st).proof}"])
+    if let some shape := (← get).result then
+      let b ← bound env a
+      let some t := shape.term b.value | fail "the program returns something else than its type says"
+      pure (s!"{svm}SolanaM.pure {t}", [s!"exact {lib}node_ok {b.proof} {(← bound env st).proof}"])
     else
       let ⟨.unit, p⟩ ← bound env a | fail "the program returns something else than `()`"
       setUnit "(.ctor 0 [])"
@@ -691,10 +701,9 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
         let .ret r := b | fail s!"the result of {fn} is used"
         unless r == v do fail s!"the result of {fn} is used"
         let st ← get
-        if o.sig.word then
-          unless st.wordResult do fail s!"the word that {fn} returns ends a `Unit` function"
-        else
-          if st.wordResult then fail s!"{fn} ends a function that returns a word"
+        unless resultType o.sig.result == resultType st.result do
+          fail s!"{fn} ends a function with another result type"
+        if o.sig.result.isNone then
           unless o.self do setUnit o.unit
         pure (app, [s!"exact {lib}node_tail {proof} {argList (bs.map (·.proof))}"])
       else
@@ -795,9 +804,9 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     joinProofs := joinProofs ++ s!" hj{j}"
   let names := " ".intercalate (taken.flatMap fun v =>
     ((inner.lookup v).map (·.value.leaves)).getD [])
-  let wordResult := (← get).wordResult
+  let result := (← get).result
   let type := if pureResult then "_root_.UInt64"
-    else if wordResult then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
+    else s!"{svm}SolanaM {resultType result}"
   let value := if pureResult then s!"{lib}pureStep ({name} {names}) mc"
     else s!"{lib}liftStep _enc_ ({name} {names}) mc"
   let decl :=
@@ -945,7 +954,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut totals : List String := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
-    let some s := (if isEntry then some ⟨[.word 64], true, false⟩ else sig f.name)
+    let some s := (if isEntry then some ⟨[.word 64], true, none⟩ else sig f.name)
       | .error s!"the signature of {f.name}"
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
@@ -965,13 +974,13 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let env : Env := (f.params.zipIdx.map fun (p, i) => (p, local' (ofParam i))).reverse
     let binders := if ws.isEmpty then "" else s!" {typed s.params ws}"
     let body := s!"meaningBody{index}"
-    st := { st with pureResult := !s.monadic, wordResult := s.monadic && s.word, unit := none,
+    st := { st with pureResult := !s.monadic, result := if s.monadic then s.result else none, unit := none,
                     decls := #[], codes := #[], funs := #[], own := st.own ++ self,
                     params := f.params.take s.words, measure := measure, guarded := false }
     let root := s!"meaningBlk{st.next}"
     let (_, st') ← (block body [] env f.body).run st
     st := st'
-    let enc := if s.word then scalarEnc else unitEnc st.unit
+    let enc := (s.result.map resultEnc).getD (unitEnc st.unit)
     let freeWords := (f.params.zipIdx.filter fun (_, i) => i < s.words)
     -- The block takes the arguments that it reads, in the order in which it reads them.
     let mvars := (measure.map (·.places)).getD [] |>.filterMap (f.params[·]?)
@@ -979,7 +988,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let rootArgs := " ".intercalate <| rootReads.flatMap fun v =>
       (((freeWords.find? (·.1 == v)).map fun (_, i) => (ofParam i).leaves)).getD []
     let type := if !s.monadic then "_root_.UInt64"
-      else if s.word then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
+      else s!"{svm}SolanaM {resultType s.result}"
     let values := f.params.zipIdx.map fun (p, i) =>
       s!"({p}, {(ofParam i).held})"
     let env' := s!"[{", ".intercalate values.reverse}]"
@@ -1100,7 +1109,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut done : List Own := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
-    let some s := (if isEntry then some ⟨[.word 64], true, false⟩ else sig f.name) | .error "signature"
+    let some s := (if isEntry then some ⟨[.word 64], true, none⟩ else sig f.name) | .error "signature"
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
     let ws := words s.words

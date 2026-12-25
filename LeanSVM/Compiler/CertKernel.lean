@@ -176,6 +176,10 @@ fields, none dependent. A structure of one field is lowered to the field. -/
 private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGen.Shape
   | 0, _ => none
   | fuel + 1, e => do
+    if e.isAppOfArity ``Prod 2 then
+      let a ← meaningShape env fuel e.appFn!.appArg!
+      let b ← meaningShape env fuel e.appArg!
+      return .record s!"(_root_.Prod {a.type} {b.type})" "Prod.mk" pairTag [("fst", a), ("snd", b)]
     let .const type _ := e | none
     if type == ``UInt64 || type == ``Ptr then return .word 64
     if type == ``UInt8 then return .word 8
@@ -191,7 +195,7 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
         let rest ← fields b
         return (name.toString, s) :: rest
       | _ => some []
-    return .record type.toString ctor.toString (ordinaryCtorTag c.cidx) (← fields c.type)
+    return .record s!"_root_.{type}" ctor.toString (ordinaryCtorTag c.cidx) (← fields c.type)
 
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
@@ -202,11 +206,10 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
       | some s => go b (k ++ [s])
       | none => none
     | e, k =>
-      if isWord e then some ⟨k, false, true⟩
+      if isWord e then some ⟨k, false, some (.word 64)⟩
       else if !e.isAppOfArity ``SolanaM 1 then none
-      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, false⟩
-      else if isWord e.appArg! then some ⟨k, true, true⟩
-      else none
+      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, none⟩
+      else (meaningShape env 4 e.appArg!).map fun s => ⟨k, true, some s⟩
   go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
