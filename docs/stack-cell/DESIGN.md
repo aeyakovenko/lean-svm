@@ -422,5 +422,6 @@ names. A reading call admitted there must keep its range off the cell (the sourc
 For 3c: a negative test with a store, a load and a host-call write aimed at the cell through a pointer that is no
 buffer, each refused.
 
+* With 3c: `--certify` also runs `checkFrameLayout` (frames at most 4096 bytes). The gate does not run it yet.
 * The loop refusal is one check on the IR, `AllocBound.checkAllocBound`, run by every compile before the trace check.
 * A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.

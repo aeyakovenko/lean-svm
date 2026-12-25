@@ -48,7 +48,8 @@ structure CompileResult where
 
 /-- What a lowered program must pass before anything is compiled from it. The bound on stack buffers goes before the
 spill check, whose loop over states need not end on a loop that allocates. It is checked on the lowered program and on
-the optimised one, which the certificate runs (`AllocBound.alloc_stays_above_frames`), both at the lowered depth. -/
+the optimised one, which the certificate runs, both at the lowered depth. This is only the early, readable refusal: a
+proof that uses `AllocBound.alloc_stays_above_frames` has the kernel decide `checkAllocBound` itself. -/
 def compileGate (checkSpills : Bool) (prog : Program) : Option String :=
   (checkCallGraph prog).orElse fun _ => (AllocBound.allocGate prog).orElse fun _ =>
     (if AllocBound.usesAlloc prog then
