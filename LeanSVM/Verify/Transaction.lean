@@ -104,9 +104,6 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     * `progId` calling itself does not run its code again: such a call leaves the accounts of `progId`
       unconstrained, and may change anything the runtime lets `progId` change. A promise that needs records
       unchanged by a call has to show that the called program is not `progId`.
-    * A call inside a called program that moves a non-empty account to a new owner when the program that
-      `progId` called is neither the old nor the new owner, such as closing a token account one level down
-      (`lean-svm#193`).
     * A called program that calls back into `progId`, which Solana refuses except for direct self-calls.
     * An upgrade of the program: `progId` always runs `entrypoint`.
     * SPL Token `FreezeAccount`: the token rule keeps an initialized account unfrozen.

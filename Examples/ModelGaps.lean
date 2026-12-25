@@ -175,6 +175,42 @@ def disownThenCall (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
 
+/-! ### #193: a callee has another program give an account away -/
+
+/-- Has the System program assign its account to the program at `[7; 32]`. Accounts: the account, which signs, the
+System program. -/
+def assignAway (input : Ptr) : SolanaM Unit := do
+  let (account, system, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 160
+  let metas := buf + 40
+  let infos := buf + 56
+  let data := buf + 112
+  storeU32 data 0 1
+  storeU64 data 4 0x0707070707070707
+  storeU64 data 12 0x0707070707070707
+  storeU64 data 20 0x0707070707070707
+  storeU64 data 28 0x0707070707070707
+  CPI.writeMeta metas account 1 1
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr system) metas 1 data 36
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- Calls `assignAway` on its account. Accounts: the account, which signs, the System program, the callee. -/
+def assignByCall (input : Ptr) : SolanaM Unit := do
+  let (account, system, callee, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 184
+  let metas := buf + 40
+  let infos := buf + 72
+  let out := buf + 176
+  CPI.writeMeta metas account 1 1
+  CPI.writeMeta (metas + 16) system 0 0
+  CPI.writeAccountInfo infos account
+  CPI.writeAccountInfo (infos + 56) system
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 2 out 0
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -278,6 +314,12 @@ private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then
 -- #237: the entry's length must be the account's also for one passed read-only. Here the account is empty.
 #guard cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [other]
 #guard !cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [{ other with dataLen := 8 }]
+
+-- #193: a linked callee may come back with an account under a third owner, whatever it holds: here it starts with
+-- 8 bytes and the byte at 3000, in its owner, changes. (`assignByCall` is too slow to run here. LiteSVM runs it.)
+private def given : CpiInvocation := { lengthCells with infos := [{ other with dataLen := 8 }] }
+
+#guard cpiCommittedWritebackOk before (fun a => if a == 3000 then 7 else before a) given
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall

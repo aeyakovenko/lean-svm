@@ -455,7 +455,8 @@ theorem data_commit {views : List AccountView}
     cpiCommittedWritebackOk mem prop inv = true ∧
     cpiTotalDataIncrease mem prop inv (cpiActiveInfos mem inv) = 0 := by
   have kept := committed_headers valid frame res nd
-  obtain ⟨lens, ok, _⟩ := agave_commit_checks_ok (cs' := v) res all nd geom len (fun i hi _ => kept i hi)
+  obtain ⟨lens, ok, _⟩ := agave_commit_checks_ok (cs' := v) res all nd geom len
+    (fun i hi _ => ⟨(kept i hi).1, (kept i hi).2.1⟩)
   refine ⟨cpiDataLensValid_active _ _ _ lens, ok, cpiTotalDataIncrease_eq_zero_of_pointwise _ ?_⟩
   intro info member write
   have inside := cpiActiveInfos_mem member

@@ -141,24 +141,6 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
       rw [u64_add_toNat_noWrap (by omega), eight]
     rw [word _ (by omega) (header info member _ (by omega) (by omega) (by omega))]
     exact (at_.lengths info member).symm
-  have owner : ∀ info ∈ inv.infos, memEq32Across mem' mem info.ownerPtr info.ownerPtr = true := fun info member => by
-    have slot := at_.slots info member
-    have low := slot.low
-    have := slot.high
-    have far : 32 ≤ ACC_MEM_LO.toNat := by decide
-    have size : (32 : UInt64).toNat = 32 := rfl
-    have at_32 : info.ownerPtr.toNat = info.lamportsPtr.toNat - 32 := by
-      rw [slot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), size]
-    have part : ∀ (d : Ptr) (k : Nat), d.toNat = k → k ≤ 24 →
-        memReadU64 mem' (info.ownerPtr + d) = memReadU64 mem (info.ownerPtr + d) := fun d k is le => by
-      have at_d : (info.ownerPtr + d).toNat = info.lamportsPtr.toNat - 32 + k := by
-        rw [u64_add_toNat_noWrap (by omega), at_32, is]
-      exact word _ (by omega) (header info member _ (by omega) (by omega) (by omega))
-    have first : memReadU64 mem' info.ownerPtr = memReadU64 mem info.ownerPtr :=
-      word _ (by omega) (header info member _ (by omega) (by omega) (by omega))
-    unfold memEq32Across
-    rw [first, part 8 8 rfl (by omega), part 16 16 rfl (by omega), part 24 24 rfl (by omega)]
-    simp
   refine ⟨?_, ?_, ?_⟩
   · refine List.all_eq_true.mpr fun info active => ?_
     have member := cpiActiveInfos_mem active
@@ -176,9 +158,7 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
     simp [small info member writable, entry info member, length info member]
   · unfold cpiCommittedWritebackOk
-    simp only [Bool.and_eq_true, beq_iff_eq]
-    refine ⟨sum, List.all_eq_true.mpr fun info active => ?_⟩
-    simp [owner info (cpiActiveInfos_mem active)]
+    exact beq_iff_eq.mpr sum
   · rw [CpiInvokeAuto.cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ fun info active _ _ => by
       rw [entry info (cpiActiveInfos_mem active)]
       exact UInt64.le_refl _]

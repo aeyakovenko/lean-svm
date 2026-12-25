@@ -1194,21 +1194,15 @@ def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
     else newLen ≤ oldLen + MAX_PERMITTED_DATA_INCREASE && (ownSame ||
       (decide ((slotPtr + 88).toNat + newLen.toNat < 2 ^ 64) && memZeroBool curMem (slotPtr + 88) newLen.toNat))
 
-/-- Committed-writeback guards: lamport conservation (deduped by slot) and no owner change
-    on non-zero-data accounts, evaluated strictly over `cpiActiveInfos origMem inv`.
-    There is no rule that the data is zero when the called program gives its own account away: without the calls that
-    it made itself this would refuse a legitimate close and re-creation inside it. A linked callee is checked by
-    `cpiDirectDiffValid` (lean-svm#180). -/
+/-- The committed-writeback guard: lamports are conserved over the writable entries of `cpiActiveInfos origMem inv`,
+each slot counted once. Nothing is asked of owners: Solana lets only the program that executes an instruction give away
+a writable account of its own, with all data zero, and checks nothing more when the instruction returns to its caller.
+What the linked callee does itself is checked by `cpiDirectDiffValid` (lean-svm#180), and what it has another program
+do is checked in that nested call, so it may come back with any owner (lean-svm#193). -/
 def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
   let active := cpiActiveInfos origMem inv
   cpiLamportsSumDedup origMem proposedMem inv origMem active ==
-    cpiLamportsSumDedup origMem proposedMem inv proposedMem active &&
-  active.all fun info =>
-    !cpiMetaAllowsWrite origMem inv info ||
-    info.dataLen == 0 ||
-    memEq32 proposedMem info.ownerPtr inv.progKeyPtr ||
-    memEq32 origMem info.ownerPtr inv.progKeyPtr ||
-    memEq32Across proposedMem origMem info.ownerPtr info.ownerPtr
+    cpiLamportsSumDedup origMem proposedMem inv proposedMem active
 
 /-- Accepted committed proposals conserve mathematical lamports, without a word-size bound. -/
 theorem committed_lamports_conserved_nat (origMem proposedMem : UInt64 → UInt8)
@@ -1216,8 +1210,8 @@ theorem committed_lamports_conserved_nat (origMem proposedMem : UInt64 → UInt8
     cpiLamportsSumDedup origMem proposedMem inv proposedMem (cpiActiveInfos origMem inv) =
       cpiLamportsSumDedup origMem proposedMem inv origMem (cpiActiveInfos origMem inv) := by
   unfold cpiCommittedWritebackOk at accepted
-  simp only [Bool.and_eq_true, beq_iff_eq] at accepted
-  exact accepted.1.symm
+  simp only [beq_iff_eq] at accepted
+  exact accepted.symm
 
 /-- Resolve each `SolAccountMeta` in `ms` against `infos` by 32-byte pubkey equality
     (`memEq32 mem info.keyPtr m.pubkeyPtr`), falling back to executable caller slots in

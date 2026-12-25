@@ -1,5 +1,5 @@
-// What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #194, #234,
-// #256).
+// What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #193, #194,
+// #234, #256).
 // The `#guard`s of that module state the same outcomes for the runtime model.
 use {
     litesvm::LiteSVM,
@@ -246,4 +246,31 @@ fn an_owner_change_needs_all_data_zero() {
         on_account("disownByCall", "disown", CALLEE, vec![0x12, 0x34]),
         Err(InstructionError::ModifiedProgramId)
     );
+}
+
+#[test]
+fn a_nested_call_gives_an_account_to_a_third_program() {
+    let program = Address::new_from_array([9; 32]);
+    let callee = Address::new_from_array([8; 32]);
+    let account = Keypair::new();
+    let system = Address::new_from_array([0; 32]);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked("assignByCall")).unwrap();
+    svm.add_program(callee, &compile_unchecked("assignAway")).unwrap();
+    put(&mut svm, account.pubkey(), system, 1_000_000_000, vec![0; 8]);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(account.pubkey(), true),
+            AccountMeta::new_readonly(system, false),
+            AccountMeta::new_readonly(callee, false),
+        ],
+    };
+    let message = Message::new(&[ix], Some(&payer.pubkey()));
+    let tx = Transaction::new(&[&payer, &account], message, svm.latest_blockhash());
+    svm.send_transaction(tx).map_err(|e| e.err).unwrap();
+    let after = svm.get_account(&account.pubkey()).unwrap();
+    assert_eq!(after.owner, Address::new_from_array([7; 32]));
+    assert_eq!(after.data, vec![0; 8]);
 }
