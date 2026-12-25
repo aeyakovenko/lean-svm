@@ -14,7 +14,10 @@ private def inInput : SpillVal → Bool
   | _ => false
 
 private def bounded (v : SpillVal) : Option (Int × Int) :=
-  let (l, h) := spillRange v
+  -- a value compared against an account's data length is at most the largest data length
+  let (l, h) := match v with
+    | .acc0 (.fixedDataBound ..) | .acc0 (.fixedDataLen ..) | .acc0 .dataLen => ((0 : Int), (2 : Int) ^ 24)
+    | _ => spillRange v
   if 0 ≤ l && l ≤ h && h ≤ coarseBound then some (l, h) else none
 
 private def pow2Above (h : Int) : Int := Id.run do
