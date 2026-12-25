@@ -162,7 +162,7 @@ theorem witness_m13d_endToEnd (mem : UInt64 → UInt8) (host : Host) :
   obtain ⟨hLo, hHi, hAl⟩ : STACK_MEM_LO.toNat + 128 ≤ (STACK_MEM_LO + 4096).toNat ∧
       (STACK_MEM_LO + 4096).toNat + 4096 * 1 ≤ STACK_MEM_HI.toNat ∧ (STACK_MEM_LO + 4096).toNat % 8 = 0 := by decide
   exact ⟨hBundle, by decide +kernel, cursorConditions_of_replay hBundle hLo hHi hAl
-    hTrack hBump hAcc (fun _ _ => extraSyscallSafe_nil rfl _ _)⟩
+    hTrack hBump (fun _ => hAcc) (fun _ _ _ => extraSyscallSafe_nil rfl _ _)⟩
 /-- Negative rejection checks: undeclared loads, stack-region literal loads, unapproved syscalls, SHA-256. -/
 theorem boundaryLoads_rejects_invalid :
     let mkBad (c : MonoCode) (r : LowerRule) : LowerCtx :=
@@ -342,6 +342,6 @@ theorem witness_fix5_liveStackAlloc_load (mem : UInt64 → UInt8) (host : Host) 
   have hOutside16 := (liveStackAlloc_outside_lowerPrivate (x := x) hLay hDep hAlc hClk hDisj hLo hHi
     hTrack hBump hLive16).2
   exact ⟨hBundle, by decide +kernel, by decide +kernel, by decide +kernel, hAbi24, hOutside16,
-    cursorConditions_of_replay hBundle hLo hHi hAl hTrack hBump hAcc (fun _ _ => extraSyscallSafe_nil rfl _ _)⟩
+    cursorConditions_of_replay hBundle hLo hHi hAl hTrack hBump (fun _ => hAcc) (fun _ _ _ => extraSyscallSafe_nil rfl _ _)⟩
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerReachEndToEnd."
 end LeanSVM.Compiler.LowerReachEndToEnd

@@ -257,7 +257,8 @@ structure CursorSourceObligations (b : CursorReplayBundle) (ctx : LowerCtx) (x :
   bump : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → SrcBumpReady b.clock x s
   acc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
     BoundaryAddrsInAccountMem b.loads ctx x s
-  extra : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+  extra : ∀ s,
+    MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
     ExtraSyscallSafe b.loads (lowerPrivate ctx x) s
 
 /-! ## 2. Bundled `FullCursorReplayCertificate` (Facts-as-Data — ZERO `computeRegFacts`!) -/
@@ -363,7 +364,7 @@ theorem toCursorObligationsCert (c : FullCursorReplayCertificate) {x : Input}
   simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at hL
   have hB := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
   exact cursorConditions_of_replay_cert c.hCursorBundle (hSp ▸ hB.1) (hSp ▸ hB.2)
-    (hSp ▸ sbpfInitStackSp_geometry.2.2) hSrc.track hSrc.bump hSrc.acc hSrc.extra
+    (hSp ▸ sbpfInitStackSp_geometry.2.2) hSrc.track hSrc.bump (fun _ => hSrc.acc) (fun _ => hSrc.extra)
 /-- Legacy `CursorObligations` discharge when `regFacts.cert = computeRegFacts`. -/
 theorem toCursorObligations (c : FullCursorReplayCertificate)
     (hRegFacts : c.lowerReplay.regFacts.cert = LowerRegFacts.computeRegFacts c.lowerReplay.target)
@@ -456,12 +457,12 @@ structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypo
     ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
       (MonoState.init c.lowerReplay.monoProg x) st → SrcBumpReady c.cursorBundle.clock x st
-  boundaryAddrs : ∀ (x : Input) (s : SvmState),
+  boundaryAddrs : checkNoPrivate c.lowerReplay.ctx = false → ∀ (x : Input) (s : SvmState),
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
       (MonoState.init c.lowerReplay.monoProg x) st →
       BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st
-  extraSyscalls : c.cursorBundle.loads.extraSyscallSyms ≠ [] →
+  extraSyscalls : checkNoPrivate c.lowerReplay.ctx = false → c.cursorBundle.loads.extraSyscallSyms ≠ [] →
     ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
       (MonoState.init c.lowerReplay.monoProg x) st →
@@ -481,21 +482,21 @@ theorem cursorObligationsCert_of_frontend (c : FullCursorReplayCertificate) {x :
     (hBump : monoProgHasNoStackAlloc c.lowerReplay.monoProg = false →
       ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
         (MonoState.init c.lowerReplay.monoProg x) st → SrcBumpReady c.cursorBundle.clock x st)
-    (hAcc : ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-      (MonoState.init c.lowerReplay.monoProg x) st →
+    (hAcc : checkNoPrivate c.lowerReplay.ctx = false → ∀ st,
+      MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata (MonoState.init c.lowerReplay.monoProg x) st →
       BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st)
-    (hExtraSys : c.cursorBundle.loads.extraSyscallSyms ≠ [] →
+    (hExtraSys : checkNoPrivate c.lowerReplay.ctx = false → c.cursorBundle.loads.extraSyscallSyms ≠ [] →
       ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
         (MonoState.init c.lowerReplay.monoProg x) st →
         ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st) :
     CursorObligationsCert c.lowerReplay.regFacts.cert (lowerPrivate c.lowerReplay.ctx)
       c.lowerReplay.ctx x := by
-  have hExtra : ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-      (MonoState.init c.lowerReplay.monoProg x) st →
+  have hExtra : checkNoPrivate c.lowerReplay.ctx = false → ∀ st,
+      MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata (MonoState.init c.lowerReplay.monoProg x) st →
       ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st :=
-    fun st hst =>
+    fun hNo st hst =>
       if hNil : c.cursorBundle.loads.extraSyscallSyms = [] then extraSyscallSafe_nil hNil _ st
-      else hExtraSys hNil st hst
+      else hExtraSys hNo hNil st hst
   cases hFast : checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
       c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
       c.cursorBundle.loads.allowedStackShaNodes.isEmpty with
@@ -507,14 +508,14 @@ theorem cursorObligationsCert_of_frontend (c : FullCursorReplayCertificate) {x :
     exact cursorConditions_of_replay_cert_noAlloc c.hCursorBundle hFast.1.1 hFast.1.2 hFast.2
       (hSp ▸ hB.1) (hSp ▸ hB.2) hAcc hExtra
   | false =>
-    exact c.toCursorObligationsCert hSp
-      { track := hTrack hFast
-        bump := fun st hst =>
-          match hNo : monoProgHasNoStackAlloc c.lowerReplay.monoProg with
-          | true => srcBumpReady_of_noStackAlloc hNo hSp hst
-          | false => hBump hNo st hst
-        acc := hAcc
-        extra := hExtra }
+    have hL := c.hFrameLayout
+    simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at hL
+    have hB := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
+    exact cursorConditions_of_replay_cert c.hCursorBundle (hSp ▸ hB.1) (hSp ▸ hB.2)
+      (hSp ▸ sbpfInitStackSp_geometry.2.2) (hTrack hFast) (fun st hst =>
+        match hNo : monoProgHasNoStackAlloc c.lowerReplay.monoProg with
+        | true => srcBumpReady_of_noStackAlloc hNo hSp hst
+        | false => hBump hNo st hst) hAcc hExtra
 
 /-- Discharge `CursorObligationsCert` directly from `NamedFrontendTcb`. -/
 theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificate}
@@ -523,8 +524,8 @@ theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificat
     CursorObligationsCert c.lowerReplay.regFacts.cert (lowerPrivate c.lowerReplay.ctx)
       c.lowerReplay.ctx x :=
   cursorObligationsCert_of_frontend c hSp (fun h => hTcb.monoTrackable h x s hRic hSp)
-    (fun h => hTcb.srcBumpReady h x s hRic hSp) (hTcb.boundaryAddrs x s hRic hSp)
-    (fun h => hTcb.extraSyscalls h x s hRic hSp)
+    (fun h => hTcb.srcBumpReady h x s hRic hSp) (fun h => hTcb.boundaryAddrs h x s hRic hSp)
+    (fun hNo h => hTcb.extraSyscalls hNo h x s hRic hSp)
 
 /-- End-to-end cursor-scratch specification over domain `P` (legacy `CheckedArtifact` view). -/
 def StrictCursorDischargeSpecOn (P : Input → SvmState → Prop)

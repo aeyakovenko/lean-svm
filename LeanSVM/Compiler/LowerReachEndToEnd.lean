@@ -1,5 +1,5 @@
 /- LeanSVM.Compiler.LowerReachEndToEnd — M13d (`#169` / `lean-svm#76`): boundary load discharge
-   (`reachable_boundaryLoadsOutsidePrivate`) and unified cursor replay discharge
+   (`boundaryAccess_of_scratch`) and unified cursor replay discharge
    (`CursorReplayBundle`, `cursorConditions_of_replay`). -/
 import LeanSVM.Compiler.LowerReachStackAlloc
 set_option autoImplicit false
@@ -38,6 +38,29 @@ private theorem sysArgs_len3 {xs : List MonoVal} {ca} (hLen : xs.length = 3)
   rcases v3 with _ | _ | _ | _
   all_goals try cases hSys
   exact ⟨_, _, _, rfl, rfl⟩
+/-- No certificate node reserves an out-slot word or a clock buffer. -/
+def checkNoPrivate (ctx : LowerCtx) : Bool :=
+  LowerABIEndToEnd.checkNoScratch ctx && ctx.cert.nodes.toList.all fun n => (displacedClockOff? ctx n).isNone
+
+theorem lowerPrivate_empty {ctx : LowerCtx} (h : checkNoPrivate ctx = true) (x : Input) (a : Ptr) :
+    ¬ lowerPrivate ctx x a := by
+  obtain ⟨hAbi, hClock⟩ := Bool.and_eq_true_iff.mp h
+  have hNoClock : ∀ n ∈ ctx.cert.nodes.toList, displacedClockOff? ctx n = none := fun n hn =>
+    Option.isNone_iff_eq_none.mp (List.all_eq_true.mp hClock n hn)
+  have hNoWord : ∀ n ∈ ctx.cert.nodes.toList, ∀ call m, callSyntax? ctx n = some call →
+      siteMode? ctx n = some m → reservedOffsets call m = [] := by
+    intro n hn call m hc hm
+    have hNode := List.all_eq_true.mp hAbi n hn
+    simpa [hc, hm] using hNode
+  rintro (⟨n, hn, _, call, m, off, hc, hm, _, _, hoff, _⟩ | ⟨n, hn, _, off, _, hclock, _⟩ |
+    ⟨_, _, _, _, n, off, _, hn, _, hclock, _⟩)
+  · rw [hNoWord n hn call m hc hm] at hoff
+    cases hoff
+  · rw [hNoClock n hn] at hclock
+    cases hclock
+  · rw [hNoClock n hn] at hclock
+    cases hclock
+
 /-- Boundary access only requires visibility of account memory and of the authorized live buffers. -/
 theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoadCert}
     {ctx : LowerCtx} {x : Input} (hBnd : checkBoundaryLoads fcert bcert ctx = true)
@@ -99,30 +122,37 @@ theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoa
               exact (hExtra s hs) dst sym args body env k mc xs callArgs rv mem host mem2
                 hEq hNode hEv hSys hAgree hCall
 
-/-- M13d core theorem 1 (`reachable_boundaryLoadsOutsidePrivate`): discharges
-    `BoundaryLoadsOutsidePrivate` from `checkBoundaryLoads`, `lowerPrivate ctx`,
-    and live stack-alloc safety (`hStackVis`). -/
-theorem reachable_boundaryLoadsOutsidePrivate {fcert : FrameLayoutCert} {bcert : BoundaryLoadCert}
-    {ccert : ClockLayoutCert} {ctx : LowerCtx} {x : Input}
-    (hLay : checkFrameLayout fcert ctx.target = true) (hD : checkCertCallDepths fcert ctx = true)
-    (hClock : checkClockLayout fcert ccert ctx = true) (hBnd : checkBoundaryLoads fcert bcert ctx = true)
-    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
-    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hBump : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → SrcBumpReady ccert x s)
+/-- With no private memory every load reads outside it and every syscall respects it. -/
+theorem boundaryAccess_of_noPrivate {ctx : LowerCtx} (h : checkNoPrivate ctx = true) (x : Input)
+    (s : MonoState) :
+    BoundaryLoadsOutsidePrivate ctx { x with privateRegion := lowerPrivate ctx x } s := by
+  have hNone := lowerPrivate_empty h x
+  intro _
+  refine ⟨fun _ _ _ _ _ _ _ _ _ _ _ _ i _ => hNone _, ?_⟩
+  intro _ sym _ _ _ _ mc _ callArgs rv mem host mem2 _ _ _ hAgree hCall
+  have hEq : mc.mem = mem2 := funext fun a => hAgree a (hNone a)
+  exact ⟨mem, hEq ▸ hCall, fun _ _ => rfl⟩
+
+/-- Load separation: free without private memory, else from account-memory and syscall facts. -/
+theorem boundaryAccess_of_scratch {fcert : FrameLayoutCert} {bcert : BoundaryLoadCert}
+    {ctx : LowerCtx} {x : Input} (hBnd : checkBoundaryLoads fcert bcert ctx = true)
+    (hVis : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → ¬ lowerPrivate ctx x a)
     (hStackVis : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       ∀ n ∈ ctx.cert.nodes.toList,
         (bcert.allowedStackLoadNodes.contains n.id = true ∨
           bcert.allowedStackShaNodes.contains n.id = true) →
       ∀ p nB, BytesInLiveStackAlloc ctx x s p nB →
         p.toNat + nB ≤ 2 ^ 64 ∧ ∀ i < nB, ¬ lowerPrivate ctx x (p + UInt64.ofNat i))
-    (hAcc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hAcc : checkNoPrivate ctx = false → ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       BoundaryAddrsInAccountMem bcert ctx x s)
-    (hExtra : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hExtra : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       ExtraSyscallSafe bcert (lowerPrivate ctx x) s) :
     ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       BoundaryLoadsOutsidePrivate ctx { x with privateRegion := lowerPrivate ctx x } s := by
-  exact boundaryAccess_of_visible hBnd
-    (lowerPrivate_sub_observation_of_clock hLay hD hClock hSpLo hSpHi hBump).2.2.2 hStackVis hAcc hExtra
+  cases hNo : checkNoPrivate ctx with
+  | true => exact fun s _ => boundaryAccess_of_noPrivate hNo x s
+  | false => exact boundaryAccess_of_visible hBnd hVis hStackVis (hAcc hNo) (hExtra hNo)
 
 /-! ### 2. Unified `CursorReplayBundle` & `cursorConditions_of_replay` -/
 /-- Unified static certificate bundle covering all M13a-d cursor-scratch obligations. -/
@@ -169,7 +199,7 @@ structure CursorObligations (priv : Input → Ptr → Prop) (ctx : LowerCtx) (x 
   frontier : Cursor.ReachableFrontierAt ctx x
   clock : ReachableDisplacedClockAt priv ctx x
   privSub : ∀ a, priv x a → backendPrivate a ∧ a.toNat < ACC_MEM_LO.toNat
-private theorem siteNodeConsistencyWith_sound {rf : LowerRegFacts.RegFactsCert} {ctx : LowerCtx}
+theorem siteNodeConsistencyWith_sound {rf : LowerRegFacts.RegFactsCert} {ctx : LowerCtx}
     (h : checkSiteNodeConsistencyWith rf ctx = true) :
     ∀ (nid : Nat) n, ctx.cert.nodes[nid]? = some n → ∀ n2 ∈ ctx.cert.nodes.toList, n2.srcCode = n.srcCode →
       (∃ s2 d2, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n2.irLoc) ctx n2 = some s2 ∧
@@ -200,9 +230,11 @@ theorem cursorConditions_of_replay_cert_noAlloc {rf : LowerRegFacts.RegFactsCert
     (hNoStackS : b.loads.allowedStackShaNodes = [])
     (hSpLo : STACK_MEM_LO.toNat + b.frame.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * b.frame.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hAcc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hAcc : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       BoundaryAddrsInAccountMem b.loads ctx x s)
-    (hExtra : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hExtra : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       ExtraSyscallSafe b.loads (lowerPrivate ctx x) s) :
     CursorObligationsCert rf (lowerPrivate ctx) ctx x := by
   simp only [checkCursorReplayBundleWith, Bool.and_eq_true] at hBundle
@@ -219,7 +251,7 @@ theorem cursorConditions_of_replay_cert_noAlloc {rf : LowerRegFacts.RegFactsCert
     (fun _ ⟨_, _, _, _, n, _, _, hn, _, off, _⟩ => (hNoClock n hn _ off).elim)
   refine ⟨reachableScratchAt_of_layout hLay hDepths x, ?_, ?_, ?_,
     fun a ha => ⟨hObs.2.1 a ha, hObs.2.2.1 a ha⟩⟩
-  · exact boundaryAccess_of_visible hBnd hObs.2.2.2
+  · exact boundaryAccess_of_scratch hBnd hObs.2.2.2
       (fun _ _ _ _ hAl => by
         rcases hAl with hL | hS
         · simp [hNoStackL] at hL
@@ -240,9 +272,11 @@ theorem cursorConditions_of_replay_cert {rf : LowerRegFacts.RegFactsCert}
     (hSpHi : x.initStackSp.toNat + 4096 * b.frame.maxDepth ≤ STACK_MEM_HI.toNat)
     (hSpAlign : x.initStackSp.toNat % 8 = 0) (hTrack : MonoTrackable ctx x)
     (hBump : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → SrcBumpReady b.clock x s)
-    (hAcc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hAcc : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       BoundaryAddrsInAccountMem b.loads ctx x s)
-    (hExtra : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hExtra : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       ExtraSyscallSafe b.loads (lowerPrivate ctx x) s) :
     CursorObligationsCert rf (lowerPrivate ctx) ctx x := by
   simp only [checkCursorReplayBundleWith, Bool.and_eq_true] at hBundle
@@ -265,10 +299,11 @@ theorem cursorConditions_of_replay_cert {rf : LowerRegFacts.RegFactsCert}
     · exact liveStackAlloc_outside_lowerPrivate_with hLay hDepths hAlloc hClock hDisj hSpLo hSpHi
         hTrack hBump hLive
   exact ⟨reachableScratchAt_of_layout hLay hDepths x,
-    reachable_boundaryLoadsOutsidePrivate hLay hDepths hClock hBnd hSpLo hSpHi hBump hStackVis hAcc hExtra,
+    boundaryAccess_of_scratch hBnd
+      (lowerPrivate_sub_observation_of_clock hLay hDepths hClock hSpLo hSpHi hBump).2.2.2 hStackVis hAcc hExtra,
     reachableFrontierCertAt_of_nodeFrontier hAlloc hNoAlias hTrack (siteNodeConsistencyWith_sound hSiteC),
     reachable_clock hClock hSpLo hSpHi hSpAlign hBump, fun a ha => ⟨hObs.2.1 a ha, hObs.2.2.1 a ha⟩⟩
-/-- M13d core theorem 2 (`cursorConditions_of_replay`): discharges ALL five cursor-side runtime
+/-- `cursorConditions_of_replay`: discharges ALL five cursor-side runtime
     obligations into compiler-scratch `lowerPrivate ctx` (excluding user `rawStackAlloc` buffers). -/
 theorem cursorConditions_of_replay {b : CursorReplayBundle} {ctx : LowerCtx} {x : Input}
     (hBundle : checkCursorReplayBundle b ctx = true)
@@ -276,9 +311,11 @@ theorem cursorConditions_of_replay {b : CursorReplayBundle} {ctx : LowerCtx} {x 
     (hSpHi : x.initStackSp.toNat + 4096 * b.frame.maxDepth ≤ STACK_MEM_HI.toNat)
     (hSpAlign : x.initStackSp.toNat % 8 = 0) (hTrack : MonoTrackable ctx x)
     (hBump : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → SrcBumpReady b.clock x s)
-    (hAcc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hAcc : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       BoundaryAddrsInAccountMem b.loads ctx x s)
-    (hExtra : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+    (hExtra : checkNoPrivate ctx = false → ∀ s,
+      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       ExtraSyscallSafe b.loads (lowerPrivate ctx x) s) :
     CursorObligations (lowerPrivate ctx) ctx x :=
   let h := cursorConditions_of_replay_cert hBundle hSpLo hSpHi hSpAlign hTrack hBump hAcc hExtra

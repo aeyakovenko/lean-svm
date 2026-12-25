@@ -86,7 +86,7 @@ theorem miniMatcher_chainRefines :
   RealBytesChainTest.chainRefines_of_tcb
     { RealBytesChainTest.miniMatcher_frontendTcb with
       sourceCorrespondence := miniMatcher_frontend.1
-      boundaryAddrs := miniMatcher_frontend.2 }
+      boundaryAddrs := fun _ => miniMatcher_frontend.2 }
 
 /-! ## 3. `helperCertFixtureEntry` (Certified Helper Call) -/
 

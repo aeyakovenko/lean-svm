@@ -137,10 +137,10 @@ theorem namedFrontendTcb_of_safeEntry {c : FullCursorReplayCertificate} {f : Ent
     NamedFrontendTcb c f :=
   have hFront := SafeEntry.frontendObligations (c := c) hSafe hEntry hNoExt (fun _ _ _ _ => trivial)
   { sourceCorrespondence := hFront.1
-    boundaryAddrs := hFront.2
+    boundaryAddrs := fun _ => hFront.2
     monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
     srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)
-    extraSyscalls := fun h => absurd hNoExtra h
+    extraSyscalls := fun _ h => absurd hNoExtra h
     errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
 
 end LeanSVM.Compiler.FrontendDischarge

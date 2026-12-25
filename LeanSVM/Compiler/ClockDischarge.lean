@@ -613,10 +613,10 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
     exact hB
   exact
     { sourceCorrespondence := hSrc
-      boundaryAddrs := hBoundary
+      boundaryAddrs := fun _ => hBoundary
       monoTrackable := fun _ => hTrack
       srcBumpReady := fun _ => hBump
-      extraSyscalls := fun h => absurd hSyms h
+      extraSyscalls := fun _ h => absurd hSyms h
       errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
 
 end LeanSVM.Compiler.ClockDischarge

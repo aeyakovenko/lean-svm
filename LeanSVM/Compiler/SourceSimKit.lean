@@ -295,14 +295,14 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
       exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
     monoTrackable := fun h => Bool.noConfusion (h.symm.trans hFast)
     srcBumpReady := fun h => Bool.noConfusion (h.symm.trans hNoAlloc)
-    boundaryAddrs := fun x _ hRic _ st hst => by
+    boundaryAddrs := fun _ x _ hRic _ st hst => by
       have hSafe := (hPath x hRic.ptrEq).all_safe
         (fun _ h => nomatch h) (safe_halted _) st hst
       refine ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
           Or.inl ((hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
         fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
           (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
-    extraSyscalls := fun h => absurd hNoExtra h
+    extraSyscalls := fun _ h => absurd hNoExtra h
     errNonZero := fun x s errCode post hRic _ hErr => hErrNz x s errCode post hRic hErr }
 
 end LeanSVM.Compiler.SourceSimKit

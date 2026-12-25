@@ -159,10 +159,10 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
     hSafe.sourceCorrespondence hEntry (fun _ _ hP => hP.1.ptrEq) (fun _ _ _ _ => trivial)
   refine
     { sourceCorrespondence := hCorr
-      boundaryAddrs := fun x s hR _ st hst => ?_
+      boundaryAddrs := fun _ x s hR _ st hst => ?_
       monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
       srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)
-      extraSyscalls := fun _ x s hR hSp st hst => ?_
+      extraSyscalls := fun _ _ x s hR hSp st hst => ?_
       errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
   · have h := hAll x s hR st hst
     exact ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>

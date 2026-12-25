@@ -549,10 +549,10 @@ theorem clockCertFixture_frontendTcb : NamedFrontendTcb fullCert clockCertFixtur
           (fun _ h => nomatch h) (stateOk_halted x _) _ hst).1 c e k mc rfl).2
       | .halted _ => fun _ _ _ _ h => nomatch h
       | .trapped => fun _ _ _ _ h => nomatch h
-    boundaryAddrs := fun x _ hRic hSp st hst =>
+    boundaryAddrs := fun _ x _ hRic hSp st hst =>
       ((clock_trackedPath x hRic.ptrEq hSp).all_ok
         (fun _ h => nomatch h) (stateOk_halted x _) st hst).2
-    extraSyscalls := fun h => absurd rfl h
+    extraSyscalls := fun _ h => absurd rfl h
     errNonZero := fun _ s errCode post hRic hSp hErr => by
       have hSpS : s.stackSp = sbpfInitStackSp := hRic.inputRep.2.1.symm.trans hSp
       dsimp only [clockCertFixtureEntry, rawLoadU64, Bind.bind, SolanaM.bind] at hErr

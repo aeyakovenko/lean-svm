@@ -225,8 +225,8 @@ private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert read
   sourceCorrespondence := readInput_sourceCorr_on _
   monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).track
   srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).bump
-  boundaryAddrs := fun x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).acc
-  extraSyscalls := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).extra
+  boundaryAddrs := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).acc
+  extraSyscalls := fun _ _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).extra
   errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
 
 private theorem readInput_calleeTcb :

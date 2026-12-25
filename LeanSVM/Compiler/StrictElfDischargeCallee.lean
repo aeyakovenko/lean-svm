@@ -130,7 +130,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
       (hTcb.hostSafe x' s hDom hIn'.privEq hIn'.cpiPriv)
     have hObs := cursorObligationsCert_of_frontend c (x := abiObservationInput x') hAbi.2
       (fun h => hTcb.monoTrackable h _ s hAbi) (fun h => hTcb.srcBumpReady h _ s hAbi)
-      (hTcb.boundaryAddrs _ s hAbi) (fun h => hTcb.extraSyscalls h _ s hAbi)
+      (fun _ => hTcb.boundaryAddrs _ s hAbi) (fun _ h => hTcb.extraSyscalls h _ s hAbi)
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ := c.machineHalts_of_admissible ha hObs
       (hTcb.sourceCorrespondence _ s hAbi.1.inputRep hAbi rc post hRun)
     obtain ⟨s0, sN, hInp, hFuel, hOut⟩ := hHalts
