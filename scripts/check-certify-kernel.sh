@@ -94,7 +94,7 @@ passes "$loop" "$loop.loopsEntry" certifiedElf_so
 # Arithmetic, then loads, stores and `Bool` operations. The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.boolJoinEntry" "$arith.entry" "$mem.entry" "$mem.orEntry" "$mem.xorEntry"; do
+for d in "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
   passes "${d%.*}" "$d" certifiedElf_so
   if grep -q "read-back not available" "$work/$d.log"; then
     echo "FAIL: $d was not read back"

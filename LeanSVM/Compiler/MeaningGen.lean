@@ -602,6 +602,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)",
       s!"have hj{j} : {fact} :=\n    ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
         s!"      rw [hg{j}]\n" ++
+        -- The unifier does not look through the join by itself to a variable that holds a condition.
+        (if kinds.contains .cond then s!"      unfold {lib}joinOf\n      simp only [{lib}bindL]\n" else "") ++
         s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}⟩"]
       ++ shift ++ p)
   | .jmp j args => do

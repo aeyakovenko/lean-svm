@@ -34,18 +34,16 @@ theorem bind_same {α β : Type} (a : SolanaM α) {f g : α → SolanaM β} (h :
   rw [funext h]
 
 theorem ite_same {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b' : α} (h : c ↔ d)
-    (ha : a = b) (hb : a' = b') : (if c then a else a') = if d then b else b' := by
-  subst ha hb
+    (ha : c → a = b) (hb : ¬c → a' = b') : (if c then a else a') = if d then b else b' := by
   by_cases hc : c
-  · rw [ite_eq_left hc, ite_eq_left (h.mp hc)]
-  · rw [ite_eq_right hc, ite_eq_right (fun hd => hc (h.mpr hd))]
+  · rw [ite_eq_left hc, ite_eq_left (h.mp hc), ha hc]
+  · rw [ite_eq_right hc, ite_eq_right (fun hd => hc (h.mpr hd)), hb hc]
 
 theorem ite_swap {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b' : α} (h : c ↔ ¬d)
-    (ha : a = b') (hb : a' = b) : (if c then a else a') = if d then b else b' := by
-  subst ha hb
+    (ha : c → a = b') (hb : ¬c → a' = b) : (if c then a else a') = if d then b else b' := by
   by_cases hc : c
-  · rw [ite_eq_left hc, ite_eq_right (h.mp hc)]
-  · rw [ite_eq_right hc, ite_eq_left (Classical.byContradiction fun hd => hc (h.mpr hd))]
+  · rw [ite_eq_left hc, ite_eq_right (h.mp hc), ha hc]
+  · rw [ite_eq_right hc, ite_eq_left (Classical.byContradiction fun hd => hc (h.mpr hd)), hb hc]
 
 /-! `&&`, `||`, `==` and `xor` on `Bool` compile to matches on their operands; `!` swaps the arms. -/
 
@@ -82,10 +80,15 @@ macro_rules
                repeat (any_goals (first
                  | with_reducible rfl
                  | refine bind_same _ fun _ => ?_
-                 | (refine ite_swap ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
-                 | (refine ite_same ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
+                 | (refine ite_swap ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
+                 -- A condition that was matched before and passed through a join.
+                 | rw [ite_eq_left (by assumption)]
+                 | rw [ite_eq_right (by assumption)]
+                 | (refine ite_same ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
                  | split
-                 | rfl))))
+                 | rfl
+                 -- A branch that the conditions already matched rule out.
+                 | (exfalso; (try simp only [decide_eq_true_eq, beq_iff_eq] at *); first | contradiction | (simp_all; done))))))
 
 /-! ## The generated function never fails with code `0` -/
 

@@ -13,7 +13,8 @@ namespace LeanSVM.Verify.MeaningMemTest
 
 open LeanSVM
 
-/-- Copy four fields of account data, then check conditions on them. -/
+/-- Copy four fields of account data, then check conditions on them. So many conditions in one
+function make join points that take a `Bool`. -/
 def entry (input : Ptr) : SolanaM Unit := do
   let data := AccountView.dataPtr (Input.firstAccount input)
   let len ← AccountView.dataLen (Input.firstAccount input)
@@ -31,17 +32,7 @@ def entry (input : Ptr) : SolanaM Unit := do
   SolanaM.require (a != 0 && d != 1) Err.invalidInstructionData
   SolanaM.require (decide (a < 9) == decide (b < 9)) Err.invalidInstructionData
   SolanaM.require small Err.invalidInstructionData
-  pure ()
-
-/-! `||` and `xor`. -/
-
-def orEntry (input : Ptr) : SolanaM Unit := do
-  let a ← loadU64 input 0
   SolanaM.require (decide (a < 9) || decide (a == 64)) Err.invalidInstructionData
-  pure ()
-
-def xorEntry (input : Ptr) : SolanaM Unit := do
-  let a ← loadU64 input 0
   SolanaM.require (xor (decide (a < 9)) (decide (a < 7))) Err.invalidInstructionData
   pure ()
 
