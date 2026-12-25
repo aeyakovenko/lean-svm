@@ -210,6 +210,25 @@ def SpillEnv.leWith (valLe : SpillVal → SpillVal → Bool) (a b : SpillEnv) : 
 def SpillEnv.le (a b : SpillEnv) : Bool := a.leWith SpillVal.le b
 theorem spillVal_le_sound (sp frameLo : Int) (a b : SpillVal) (w : UInt64)
     (hLe : SpillVal.le a b = true) (hMod : a.Models sp frameLo w) : b.Models sp frameLo w := by
+  by_cases hb : ∃ f r, b = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hb
+    by_cases hab : a = .noFrame f r
+    · exact hab ▸ hMod
+    by_cases ha0 : a = .bot
+    · subst ha0; exact False.elim hMod
+    have hc : (a == .bot || SpillVal.noFrame f r == .unknown || a == .noFrame f r) = false := by
+      simp [ha0, hab]
+    unfold SpillVal.le at hLe
+    rw [hc] at hLe
+    cases a
+    all_goals try simp only [Bool.false_eq_true, ite_false] at hLe
+    all_goals (
+      split at hLe
+      case h_2 => exact Bool.noConfusion hLe
+      rename_i f' r' hA
+      simp only [decide_eq_true_eq] at hLe
+      exact noFrame_mono sp frameLo w hLe.1 hLe.2 (asNoFrame_models sp frameLo _ w _ _ hA hMod))
+  replace hb : ∀ f r, b ≠ .noFrame f r := fun f r h => hb ⟨f, r, h⟩
   unfold SpillVal.le at hLe
   split at hLe
   · rename_i hT
@@ -219,6 +238,7 @@ theorem spillVal_le_sound (sp frameLo : Int) (a b : SpillVal) (w : UInt64)
     · exact trivial
     · exact hMod
   · split at hLe
+    case h_13 => exact absurd rfl (hb _ _)
     · rename_i k1 k2 _
       cases k1 with
       | accRead r1 =>
@@ -457,10 +477,85 @@ theorem models_of_modelsWalk_not_walk {ws : SpillWalkSpec} {k : Nat} {sp frameLo
     cases z
     all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
   | _ => simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+def isAccBasePtr : SpillVal → Bool
+  | .accWalk false _ | .accWalkOff _ _ => true
+  | v => match spillAddr v with
+    | .inputPtr l _ => decide (0 ≤ l)
+    | _ => false
+private theorem isAccBasePtr_ge_accLo {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64} (hBase : isAccBasePtr v = true)
+    (hMod : v.ModelsWalk ws k sp frameLo w) : 0x400000000 ≤ w.toNat := by
+  cases v with
+  | accWalk next kind =>
+    cases next with
+    | true => exact Bool.noConfusion hBase
+    | false =>
+      have h0 : (0 : Int) ≤ kind.maxOff := by
+        cases kind
+        all_goals simp only [WalkKind.maxOff]
+        all_goals try split
+        all_goals omega
+      exact (accWalk_accRead_of_kind (r := 0) hMod h0).1
+  | accWalkOff kind off =>
+    have hOB := accWalkOff_models_off_bounds hMod
+    exact (accWalkOff_bounds (n := 1) (by omega) hMod ⟨hOB.1, by omega⟩).2
+  | _ =>
+    dsimp only [isAccBasePtr] at hBase
+    cases hA : spillAddr _ with
+    | inputPtr l h =>
+      rw [hA] at hBase
+      have hL0 := of_decide_eq_true hBase
+      have hNW := isWalk_false_of_spillAddr_eq hA rfl
+      have hM := models_of_modelsWalk_not_walk hNW hMod
+      unfold SpillVal.Models at hM
+      rw [hA] at hM
+      omega
+    | _ =>
+      rw [hA] at hBase
+      exact Bool.noConfusion hBase
+private theorem asNoFrame_modelsWalk {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {a : SpillVal} {w : UInt64} {f : Int} {r : Nat}
+    (hA : asNoFrame a = some (f, r)) (hMod : a.ModelsWalk ws k sp frameLo w) :
+    (SpillVal.noFrame f r).Models sp frameLo w := by
+  by_cases ha : a.isWalk = false
+  · exact SpillSafeProofs.asNoFrame_models sp frameLo a w f r hA (models_of_modelsWalk_not_walk ha hMod)
+  cases a
+  case accWalk next kind =>
+    cases next
+    case true => simp [asNoFrame, spillAddr] at hA
+    case false =>
+      simp only [asNoFrame, Option.some.injEq, Prod.mk.injEq] at hA
+      obtain ⟨_, rfl⟩ := hA
+      exact SpillSafeProofs.noFrame_of_input sp frameLo w _ _ (isAccBasePtr_ge_accLo rfl hMod) (Nat.le_refl _)
+  case accWalkOff kind off =>
+    simp only [asNoFrame, Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    exact SpillSafeProofs.noFrame_of_input sp frameLo w _ _ (isAccBasePtr_ge_accLo rfl hMod) (Nat.le_refl _)
+  all_goals simp [SpillVal.isWalk, SpillVal.isWalkStep, asNoFrame, spillAddr] at ha hA
 theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (a b : SpillVal) (w : UInt64)
     (hLe : SpillVal.le a b = true) (hMod : a.ModelsWalk ws k sp frameLo w) :
     b.ModelsWalk ws k sp frameLo w := by
+  by_cases hb : ∃ f r, b = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hb
+    change (SpillVal.noFrame f r).Models sp frameLo w
+    by_cases hab : a = .noFrame f r
+    · subst hab; exact hMod
+    by_cases ha0 : a = .bot
+    · subst ha0; exact False.elim hMod
+    have hc : (a == .bot || SpillVal.noFrame f r == .unknown || a == .noFrame f r) = false := by
+      simp [ha0, hab]
+    unfold SpillVal.le at hLe
+    rw [hc] at hLe
+    cases a
+    all_goals try simp only [Bool.false_eq_true, ite_false] at hLe
+    all_goals (
+      split at hLe
+      case h_2 => exact Bool.noConfusion hLe
+      rename_i f' r' hA
+      simp only [decide_eq_true_eq] at hLe
+      exact SpillSafeProofs.noFrame_mono sp frameLo w hLe.1 hLe.2 (asNoFrame_modelsWalk hA hMod))
+  replace hb : ∀ f r, b ≠ .noFrame f r := fun f r h => hb ⟨f, r, h⟩
   by_cases ha : a.isWalk = false
   · have hb : b.isWalk = false ∨ b = .unknown ∨ (∃ r2, b = .accWalk false (.accRead r2)) ∨
         (∃ cl n, b = .callerBox cl n .hdrSafe) := by
@@ -473,6 +568,7 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
         · exact Or.inr (Or.inl rfl)
         · exact Or.inl ha
       · split at hLe
+        case h_13 => exact absurd rfl (hb _ _)
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
@@ -544,6 +640,7 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
       · exact trivial
       · exact hMod
     · split at hLe
+      case h_13 => exact absurd rfl (hb _ _)
       · rename_i k1 k2 _
         by_cases hAR : ∃ r2, k2 = .accRead r2
         · rcases hAR with ⟨r2, rfl⟩
@@ -2980,42 +3077,6 @@ private theorem findPtrUpper_sound {env : SpillEnv} {st : IRState} {r : VReg} {h
       simpa [AffRel.Models, beq_iff_eq.mp hEq] using h0
     · cases hR
   | _ => cases hR
-def isAccBasePtr : SpillVal → Bool
-  | .accWalk false _ | .accWalkOff _ _ => true
-  | v => match spillAddr v with
-    | .inputPtr l _ => decide (0 ≤ l)
-    | _ => false
-private theorem isAccBasePtr_ge_accLo {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
-    {v : SpillVal} {w : UInt64} (hBase : isAccBasePtr v = true)
-    (hMod : v.ModelsWalk ws k sp frameLo w) : 0x400000000 ≤ w.toNat := by
-  cases v with
-  | accWalk next kind =>
-    cases next with
-    | true => exact Bool.noConfusion hBase
-    | false =>
-      have h0 : (0 : Int) ≤ kind.maxOff := by
-        cases kind
-        all_goals simp only [WalkKind.maxOff]
-        all_goals try split
-        all_goals omega
-      exact (accWalk_accRead_of_kind (r := 0) hMod h0).1
-  | accWalkOff kind off =>
-    have hOB := accWalkOff_models_off_bounds hMod
-    exact (accWalkOff_bounds (n := 1) (by omega) hMod ⟨hOB.1, by omega⟩).2
-  | _ =>
-    dsimp only [isAccBasePtr] at hBase
-    cases hA : spillAddr _ with
-    | inputPtr l h =>
-      rw [hA] at hBase
-      have hL0 := of_decide_eq_true hBase
-      have hNW := isWalk_false_of_spillAddr_eq hA rfl
-      have hM := models_of_modelsWalk_not_walk hNW hMod
-      unfold SpillVal.Models at hM
-      rw [hA] at hM
-      omega
-    | _ =>
-      rw [hA] at hBase
-      exact Bool.noConfusion hBase
 def accSpanAdd (env : SpillEnv) (p o : VReg) : Option SpillVal :=
   let direct := env.affRels.findSome? fun rel => match rel with
     | .accSpan b (some o') rem pad =>

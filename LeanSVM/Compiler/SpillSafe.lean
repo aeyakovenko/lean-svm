@@ -130,10 +130,11 @@ def inputFloor : Int := 0x1FFFFF000
 /-- What a pointer value says about staying out of the frames. -/
 def asNoFrame : SpillVal → Option (Int × Nat)
   | .noFrame f r => some (f, r)
-  | .inputPtr l h => if 0 ≤ l && l ≤ h && h < 4294967296 then some (inputFloor, (4294967296 - h).toNat) else none
-  | .accWalk .. | .accWalkOff .. | .accOffset .. | .accCursor _ | .accLength _ => some (inputFloor, 4294967296)
+  | .accWalk false _ | .accWalkOff .. => some (inputFloor, 4294967296)
   | .regionPtr bl bh _ h => if 0 ≤ bl && h ≤ bh && bh ≤ regionTop then some (bl, (bh - h).toNat) else none
-  | _ => none
+  | v => match spillAddr v with
+    | .inputPtr l h => if 0 ≤ l && l ≤ h && h < 4294967296 then some (inputFloor, (4294967296 - h).toNat) else none
+    | _ => none
 def spillCapacity : SpillVal → Nat
   | .stackPtr _ bh _ h | .regionPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n _ => n | _ => 0
 def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=

@@ -230,6 +230,69 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
 
 namespace SpillSafeProofs
 
+/-- An address at or above the input base has `2^32` bytes outside every frame: a wrapped sum
+    ends below `2^32`, under the stack. -/
+theorem noFrame_of_input (sp frameLo : Int) (w : UInt64) (f : Int) (r : Nat)
+    (hW : 0x400000000 ≤ w.toNat) (hr : r ≤ 4294967296) :
+    (SpillVal.noFrame f r).Models sp frameLo w := by
+  intro i hi
+  have := w.toNat_lt
+  by_cases h : w.toNat + i < 2 ^ 64
+  · rw [Nat.mod_eq_of_lt h]; omega
+  · omega
+
+theorem noFrame_mono (sp frameLo : Int) (w : UInt64) {f f' : Int} {r r' : Nat} (hf : f ≤ f') (hr : r ≤ r')
+    (m : (SpillVal.noFrame f' r').Models sp frameLo w) : (SpillVal.noFrame f r).Models sp frameLo w := by
+  intro i hi
+  rcases m i (Nat.lt_of_lt_of_le hi hr) with h | h | ⟨h1, h2⟩
+  · exact Or.inl h
+  · exact Or.inr (Or.inl h)
+  · exact Or.inr (Or.inr ⟨by omega, h2⟩)
+
+theorem asNoFrame_models (sp frameLo : Int) (a : SpillVal) (w : UInt64) (f : Int) (r : Nat)
+    (hA : asNoFrame a = some (f, r)) (m : a.Models sp frameLo w) :
+    (SpillVal.noFrame f r).Models sp frameLo w := by
+  unfold asNoFrame at hA
+  split at hA
+  · simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨rfl, rfl⟩ := hA
+    exact m
+  · rename_i kind
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    cases kind <;> simp only [SpillVal.Models, spillAddr] at m
+    exact noFrame_of_input sp frameLo w _ _ m.1 (Nat.le_refl _)
+  · rename_i kind off
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    cases kind <;> simp only [SpillVal.Models, spillAddr] at m
+    exact noFrame_of_input sp frameLo w _ _ m.2.2.1 (Nat.le_refl _)
+  · rename_i bl bh l h
+    split at hA
+    case isFalse => cases hA
+    rename_i hC
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨rfl, rfl⟩ := hA
+    simp only [SpillVal.Models, spillAddr] at m
+    have hTop : regionTop = 258040 := rfl
+    intro i hi
+    have := w.toNat_lt
+    rw [Nat.mod_eq_of_lt (by omega)]
+    exact Or.inr (Or.inr ⟨by omega, by omega⟩)
+  · split at hA
+    case h_2 => cases hA
+    rename_i l h hv
+    split at hA
+    case isFalse => cases hA
+    rename_i hC
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+    simp only [Option.some.injEq, Prod.mk.injEq] at hA
+    obtain ⟨_, rfl⟩ := hA
+    unfold SpillVal.Models at m
+    rw [hv] at m
+    exact noFrame_of_input sp frameLo w _ _ (by omega) (by omega)
+
 /-- Accepted input offsets lie strictly above the entire SVM stack mapping. -/
 theorem spillInput_disjoint_stack (l h : Int) (w : UInt64)
     (safe : spillInput l h = true)
