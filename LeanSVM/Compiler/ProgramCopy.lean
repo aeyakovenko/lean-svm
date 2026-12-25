@@ -57,6 +57,7 @@ def copyStmt : Stmt → Stmt
   | .syscall dst? sym args => .syscall (dst?.map fresh) (copyString sym) (copyRegs args)
   | .call dst? fnLabel args => .call (dst?.map fresh) (copyString fnLabel) (copyRegs args)
   | .rodataLoad sz dst idx roOff nElems => .rodataLoad sz (fresh dst) idx roOff nElems
+  | .alloc dst size => .alloc (fresh dst) size
 
 theorem option_map_fresh (o : Option VReg) : o.map fresh = o := by
   cases o with

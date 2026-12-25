@@ -118,6 +118,7 @@ def stmtImmWellFormed : Stmt → Bool
     | .lsh32 | .rsh32                   => 0 ≤ imm.toInt && imm.toInt < 32
     | .div64 | .mod64 | .div32 | .mod32 => imm.toInt ≠ 0
     | _                                 => true
+  | .alloc _ size => 0 ≤ size.toInt && size.toInt % 8 == 0
   | _ => true
 
 /-- Pure lookup of a block by `BlockId` in a block list. -/

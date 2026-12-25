@@ -2871,6 +2871,74 @@ theorem emitStmt_stackAddr_sound (f : Func) (alloc : AllocResult)
            fun o hdisj =>
              loadBytes_storeBytes_b8_nonOverlapping_stack st.mem (st.regs Reg.r10) o soff _ (hdisj soff rfl)⟩
 
+/-- **THEOREM (`CodeGen.emitStmt .alloc` Soundness)**: the cell gets the new count and the destination the address that
+far below it; only `r0` and the destination change. A spilled destination borrows `r1` through its own slot, which must
+not overlap the cell. -/
+theorem emitStmt_alloc_sound (f : Func) (alloc : AllocResult) (dst : VReg) (size : Int32) (cnt : Nat)
+    (st : MachState)
+    (hDstNotImm : ∀ v, getLoc alloc dst ≠ .imm v)
+    (hDstNotR0 : getLoc alloc dst ≠ .reg Reg.r0)
+    (hDstNotR10 : getLoc alloc dst ≠ .reg Reg.r10)
+    (hSlot : ∀ soff, getLoc alloc dst = .stack soff →
+      (∀ m v, loadBytes (storeBytes m (st.regs Reg.r10 + signExt16 soff) .b8 v) stackCell .b8 =
+        loadBytes m stackCell .b8) ∧
+      (∀ m v, loadBytes (storeBytes m stackCell .b8 v) (st.regs Reg.r10 + signExt16 soff) .b8 =
+        loadBytes m (st.regs Reg.r10 + signExt16 soff) .b8)) :
+    let total := evalBinImm .add64 (loadBytes st.mem stackCell .b8) size
+    let st' := execStraight (emitStmt f alloc (.alloc dst size) cnt #[]).1.toList st
+    readLoc st' (getLoc alloc dst) = stackCell - total ∧
+    (∀ r', r' ≠ Reg.r0 → Loc.reg r' ≠ getLoc alloc dst → st'.regs r' = st.regs r') ∧
+    st'.mem = (match getLoc alloc dst with
+      | .stack soff => storeBytes (storeBytes (storeBytes st.mem (st.regs Reg.r10 + signExt16 soff) .b8
+          (st.regs Reg.r1)) stackCell .b8 total) (st.regs Reg.r10 + signExt16 soff) .b8 (stackCell - total)
+      | _ => storeBytes st.mem stackCell .b8 total) := by
+  have h0 : ∀ a : UInt64, a + signExt16 (0 : Int16) = a := by
+    intro a
+    have : signExt16 (0 : Int16) = 0 := by decide
+    rw [this, UInt64.add_zero]
+  have hc : ∀ (pr : Reg) (val : UInt64) (acc : Array Insn),
+      emitConst64 pr val acc = acc ++ emitConst64 pr val #[] := by
+    intro pr val acc
+    unfold emitConst64
+    cases fitsInt32 val with
+    | some _ => simp
+    | none => cases fitsUInt32 val <;> simp
+  unfold emitStmt emitStmtWith
+  dsimp only
+  generalize stackCell = c at hSlot ⊢
+  cases hdst : getLoc alloc dst with
+  | imm v => exact absurd hdst (hDstNotImm v)
+  | reg dr =>
+    have hd0 : dr ≠ Reg.r0 := fun h => hDstNotR0 (hdst.trans (congrArg Loc.reg h))
+    simp only [Array.toList_push, Array.toList_append, execStraight_append,
+      emitConst64_sound, List.cons_append, List.nil_append, List.append_assoc, execStraight_cons,
+      execStraight_nil, execInsn, evalAlu64, evalBinImm, BinOp.is32, BinOp.toAluOp, Bool.false_eq_true,
+      ↓reduceIte, readLoc, setReg_same, setReg_mem, setMem_regs, setMem_mem, h0,
+      setReg_ne _ Reg.r0 dr _ hd0, true_and]
+    refine ⟨fun r' hr0 hr => ?_, trivial⟩
+    have hne : r' ≠ dr := fun h => hr (congrArg Loc.reg h)
+    simp only [setReg_ne _ _ _ _ hne, setMem_regs, setReg_ne _ _ _ _ hr0]
+  | stack soff =>
+    obtain ⟨hA, hB⟩ := hSlot soff hdst
+    have hsame : ∀ m a v, loadBytes (storeBytes m a .b8 v) a .b8 = v := loadBytes_storeBytes_b8_same
+    simp only [hc Reg.r1 c (#[].push _), Array.toList_push, Array.toList_append, execStraight_append,
+      emitConst64_sound, List.cons_append, List.nil_append, List.append_assoc, execStraight_cons,
+      execStraight_nil, execInsn, readLoc, h0]
+    -- the memory operations must stay opaque: the kernel would otherwise evaluate them
+    generalize loadBytes = L at hA hB hsame ⊢
+    generalize storeBytes = T at hA hB hsame ⊢
+    simp only [evalAlu64, evalBinImm, BinOp.is32, BinOp.toAluOp, Bool.false_eq_true,
+      ↓reduceIte, setReg_same, setReg_mem, setMem_regs, setMem_mem, hA, hB, hsame,
+      setReg_ne _ Reg.r0 Reg.r1 _ (by decide : Reg.r1 ≠ Reg.r0),
+      setReg_ne _ Reg.r1 Reg.r0 _ (by decide : Reg.r0 ≠ Reg.r1),
+      setReg_ne _ Reg.r1 Reg.r10 _ (by decide : Reg.r10 ≠ Reg.r1),
+      setReg_ne _ Reg.r0 Reg.r10 _ (by decide : Reg.r10 ≠ Reg.r0), true_and]
+    refine ⟨fun r' hr0 _ => ?_, trivial⟩
+    by_cases h : r' = Reg.r1
+    · subst h
+      simp only [setReg_same]
+    · simp only [setReg_ne _ _ _ _ h, setMem_regs, setReg_ne _ _ _ _ hr0]
+
 /-! ## 8. `RegAlloc` Scratch-Register Disjointness & Completeness Proofs -/
 
 private theorem not_isScratchLoc (o : Option Loc) :
@@ -5194,7 +5262,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
       | constImm d' v' => exact absurd rfl (hnotc d' v')
       | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
       | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _
-      | loadStack _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _
+      | loadStack _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | alloc _ _
       | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
     · intro d' val v hs himm; subst hs; subst himm
       exact eq_of_beq h.2

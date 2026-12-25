@@ -140,6 +140,10 @@ namespace BinOp
     | .rsh32  => some (a.toUInt32 >>> (b.toUInt32 &&& 31)).toUInt64
 end BinOp
 
+/-- The last word of the VM's stack region: how many bytes below it `stackAlloc` has taken. The VM zeroes the
+region, so it starts at 0. -/
+def stackCell : UInt64 := 0x20003FFF8
+
 /-- SSA IR statement. -/
 inductive Stmt where
   | constImm (dst : VReg) (val : UInt64)
@@ -164,6 +168,9 @@ inductive Stmt where
       `idx ≥ nElems`. `CodeGen` emits an unguarded `ldx`, so `Lower` always dominates it by an
       explicit `idx < nElems` branch. -/
   | rodataLoad (sz : SBPF.MemSize) (dst idx : VReg) (roOff : UInt32) (nElems : Nat)
+  /-- `stackAlloc` (lean-svm#173): add `size` to the count of bytes taken, kept in `stackCell`, and set `dst` to the
+      address that far below the cell. Nothing gives the bytes back. -/
+  | alloc (dst : VReg) (size : Int32)
   deriving Repr, BEq, Inhabited
 
 /-- SSA basic block terminator (supports block parameters for zero-overhead SSA). -/
@@ -289,6 +296,7 @@ def Stmt.defReg? : Stmt → Option VReg
   | .syscall d? _ _        => d?
   | .call d? _ _           => d?
   | .rodataLoad _ d _ _ _  => some d
+  | .alloc d _             => some d
 
 def Stmt.hasSideEffect : Stmt → Bool
   | .binOp op _ _ _   => op.mayTrap
@@ -301,6 +309,7 @@ def Stmt.hasSideEffect : Stmt → Bool
   | .syscall ..       => true
   | .call ..          => true
   | .rodataLoad ..    => true -- unguarded `ldx` in `CodeGen`: never dropped or speculated
+  | .alloc ..         => true
   | _                 => false
 
 def Stmt.isCallLike : Stmt → Bool
@@ -325,6 +334,7 @@ def Stmt.usedRegs : Stmt → Array VReg
   | .syscall _ _ args      => args
   | .call _ _ args         => args
   | .rodataLoad _ _ i _ _  => #[i]
+  | .alloc _ _             => #[]
 
 def Term.usedRegs : Term → Array VReg
   | .jmp _ args                     => args
@@ -362,6 +372,7 @@ def formatStmt : Stmt → String
   | .storeStack sz off v   => s!"  store.{repr sz} [r10 + {off}], v{v}"
   | .storeStackImm sz off i=> s!"  storeImm.{repr sz} [r10 + {off}], {i}"
   | .stackAddr d off       => s!"  v{d} = r10 + {off}"
+  | .alloc d size          => s!"  v{d} = alloc {size}"
   | .syscall none s a      => s!"  syscall {s}({fmtVRegs a})"
   | .syscall (some d) s a  => s!"  v{d} = syscall {s}({fmtVRegs a})"
   | .call none s a         => s!"  call {s}({fmtVRegs a})"

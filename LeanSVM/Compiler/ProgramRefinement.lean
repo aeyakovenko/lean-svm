@@ -1874,6 +1874,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | storeImm _ _ _ _ => simp [stmtIsNonMem] at hNotMem
   | storeStack _ _ _ => simp [stmtIsNonMem] at hNotMem
   | storeStackImm _ _ _ => simp [stmtIsNonMem] at hNotMem
+  | alloc _ _ => simp [stmtIsNonMem] at hNotMem
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
@@ -2154,11 +2155,12 @@ def stmtMemDisjointFromSpills (S : UInt64 → Prop) (irst : IRState) (s : Stmt) 
       ¬ S (rodataAddr irst.rodataBase sz roOff (irst.vregs idx) + UInt64.ofNat k)) ∧
     loadBytes irst.mem (rodataAddr irst.rodataBase sz roOff (irst.vregs idx)) sz =
       rodataLoadVal irst.rodataBytes sz roOff n (irst.vregs idx)
+  | .alloc _ _ => ∀ k < memSizeNat .b8, ¬ S (stackCell + UInt64.ofNat k)
   | _ => True
 
 /-- Whether `s` is an ordinary byte store whose written span clears dirty bytes. -/
 def stmtIsStore : Stmt → Bool
-  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => true
+  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => true
   | _ => false
 
 /-- Byte addresses written identically by IR and machine on an ordinary store `s`. -/
@@ -2167,6 +2169,7 @@ def stmtCleared (ir : IRState) : Stmt → UInt64 → Prop
       fun a => ∃ k < memSizeNat sz, a = ir.vregs b + signExt16 off + UInt64.ofNat k
   | .storeStack sz off _ | .storeStackImm sz off _ =>
       fun a => ∃ k < memSizeNat sz, a = ir.stackPtr + signExt16 off + UInt64.ofNat k
+  | .alloc _ _ => fun a => ∃ k < memSizeNat .b8, a = stackCell + UInt64.ofNat k
   | _ => fun _ => False
 
 /-- Output byte addresses overwritten identically by IR and machine when syscall `sym` succeeds
@@ -2466,6 +2469,98 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
       (by rw [hLoadEq, hRef.sp_eq]; exact hE.1)
       (fun r' hr0 hrD _ _ _ _ => hE.2.1 r' hr0 hrD)
       (hE.2.1 Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)) hE.2.2
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at hStep
+    have hdstP := stmtDstValid_sound base total alloc (.alloc d size) d hDstV rfl
+    have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
+    have hCell : ∀ k < memSizeNat .b8, ¬ S (stackCell + UInt64.ofNat k) := hMemDisj
+    have hIn : ∀ o : Int16, getLoc alloc d = .stack o → ∀ k < 8,
+        inFrameSpill irst.stackPtr base total (mst.regs Reg.r10 + signExt16 o + UInt64.ofNat k) := by
+      intro o hl k hk
+      have hP := hdstP.1
+      rw [hl] at hP
+      have hB := (locWellFormed_sound base total).2.1 o hP
+      exact ⟨o, k, hB.2.1, hB.1, hk, by rw [hRef.sp_eq]⟩
+    have hOff : ∀ o : Int16, getLoc alloc d = .stack o → ∀ (m : UInt64 → UInt8) (v a : UInt64), ¬ S a →
+        storeBytes m (mst.regs Reg.r10 + signExt16 o) .b8 v a = m a := by
+      intro o hl m v a ha
+      refine storeBytes_eq_outside m _ .b8 v a (fun k hk h => ha ?_)
+      rw [h]; exact Or.inr (hIn o hl k hk)
+    have hSlot : ∀ soff, getLoc alloc d = .stack soff →
+        (∀ m v, loadBytes (storeBytes m (mst.regs Reg.r10 + signExt16 soff) .b8 v) stackCell .b8 =
+          loadBytes m stackCell .b8) ∧
+        (∀ m v, loadBytes (storeBytes m stackCell .b8 v) (mst.regs Reg.r10 + signExt16 soff) .b8 =
+          loadBytes m (mst.regs Reg.r10 + signExt16 soff) .b8) := by
+      intro soff hl
+      refine ⟨fun m v => loadBytes_eq_of_mem_agree _ _ _ _ (fun k hk => hOff soff hl m v _ (hCell k hk)),
+        fun m v => loadBytes_eq_of_mem_agree _ _ _ _ (fun k hk => ?_)⟩
+      refine storeBytes_eq_outside m _ .b8 v _ (fun j hj h => hCell j hj ?_)
+      rw [← h]; exact Or.inr (hIn soff hl k hk)
+    have hE := emitStmt_alloc_sound f alloc d size cnt mst hNI hdstP.2.1 hdstP.2.2.1 hSlot
+    dsimp only at hE
+    obtain ⟨hVal, hRegs, hMemM⟩ := hE
+    have hLoadEq := hMemLoadEq stackCell .b8 hCell
+    rw [← hLoadEq] at hVal hMemM
+    have hR10 := hRegs Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)
+    change IRRefinesMachSpill alloc base total outerSpills liveAfter irst'
+      (execStraight (emitStmt f alloc (.alloc d size) cnt #[]).1.toList mst)
+    generalize htot : evalBinImm .add64 (loadBytes irst.mem stackCell .b8) size = total' at hVal hMemM hStep
+    generalize hmst : execStraight (emitStmt f alloc (.alloc d size) cnt #[]).1.toList mst = mst' at hVal hRegs hMemM hR10 ⊢
+    have hMemAg : MemAgreeOutside S (storeBytes irst.mem stackCell .b8 total') mst'.mem := by
+      rw [hMemM]
+      cases hl : getLoc alloc d with
+      | imm v => exact absurd hl (hNI v)
+      | reg _ => exact (storeBytes_user_preserves_agree _ _ _ _ _ hRef.mem_agree hCell).1
+      | stack soff =>
+        have h1 : MemAgreeOutside S irst.mem
+            (storeBytes mst.mem (mst.regs Reg.r10 + signExt16 soff) .b8 (mst.regs Reg.r1)) := fun a ha =>
+          (hRef.mem_agree a ha).trans (hOff soff hl _ _ a ha).symm
+        have h2 := (storeBytes_user_preserves_agree _ _ stackCell .b8 total' h1 hCell).1
+        exact fun a ha => (h2 a ha).trans (hOff soff hl _ _ a ha).symm
+    refine ⟨by rw [← hStep, IRState.setVReg_mem, IRState.setVReg_stackPtr, IRState.setMem_mem,
+              IRState.setMem_stackPtr]; exact hMemAg,
+            by rw [← hStep, IRState.setVReg_stackPtr, IRState.setMem_stackPtr, hR10, hRef.sp_eq],
+            by rw [← hStep, IRState.setVReg_rodata, IRState.setMem_rodata, ← hmst, execStraight_rodata,
+              hRef.rodata_eq], ?_⟩
+    intro u hu
+    by_cases hud : u = d
+    · subst hud; rw [← hStep, IRState.setVReg_same, hVal]
+    · rw [← hStep, IRState.setVReg_ne _ d u _ hud, IRState.setMem_vregs,
+        hLivePre u hu (by simp [Stmt.defReg?, hud])]
+      have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
+      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d rfl u hu hud)
+      cases hlocU : getLoc alloc u with
+      | imm _ => rfl
+      | reg ru =>
+        have hruR0 : ru ≠ Reg.r0 := fun h => huProps.2.1 (hlocU.trans (congrArg Loc.reg h))
+        have hruD : Loc.reg ru ≠ getLoc alloc d := fun h => hnc.1 ru ru h.symm hlocU rfl
+        simp only [readLoc, hRegs ru hruR0 hruD]
+      | stack ou =>
+        rw [hlocU] at huProps
+        have hB := (locWellFormed_sound base total).2.1 ou huProps.1
+        have huIn : ∀ k < 8, S (mst.regs Reg.r10 + signExt16 ou + UInt64.ofNat k) := fun k hk =>
+          Or.inr ⟨ou, k, hB.2.1, hB.1, hk, by rw [hRef.sp_eq]⟩
+        have hSkip : ∀ (m : UInt64 → UInt8) (v : UInt64),
+            loadBytes (storeBytes m stackCell .b8 v) (mst.regs Reg.r10 + signExt16 ou) .b8 =
+              loadBytes m (mst.regs Reg.r10 + signExt16 ou) .b8 := by
+          intro m v
+          refine loadBytes_eq_of_mem_agree _ _ _ _ (fun k hk => ?_)
+          refine storeBytes_eq_outside m _ .b8 v _ (fun j hj h => hCell j hj ?_)
+          rw [← h]; exact huIn k hk
+        unfold readLoc
+        rw [hR10, hMemM]
+        cases hl : getLoc alloc d with
+        | imm v => exact absurd hl (hNI v)
+        | reg _ => exact (hSkip _ _).symm
+        | stack soff =>
+          have hFar : Int.natAbs (ou.toInt - soff.toInt) ≥ 8 := by
+            have := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d rfl u hu hud)
+            rw [hl, hlocU] at this
+            have h := this.2 soff ou rfl rfl
+            omega
+          dsimp only
+          rw [loadBytes_storeBytes_b8_nonOverlapping_stack _ _ _ _ _ hFar, hSkip,
+            loadBytes_storeBytes_b8_nonOverlapping_stack _ _ _ _ _ hFar]
   | stackAddr d off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
     have hdstP := stmtDstValid_sound base total alloc (.stackAddr d off) d hDstV rfl
