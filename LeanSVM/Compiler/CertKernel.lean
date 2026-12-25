@@ -175,15 +175,20 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
   let info ← env.find? n
   let isWord (e : Expr) := e.isConstOf ``UInt64 || e.isConstOf ``Ptr
-  let rec go : Expr → Nat → Option MeaningGen.Sig
-    | .forallE _ t b _, k => if isWord t then go b (k + 1) else none
+  let width (e : Expr) : Option Nat :=
+    if isWord e then some 64 else if e.isConstOf ``UInt8 then some 8
+    else if e.isConstOf ``UInt16 then some 16 else if e.isConstOf ``UInt32 then some 32 else none
+  let rec go : Expr → List Nat → Option MeaningGen.Sig
+    | .forallE _ t b _, k => match width t with
+      | some w => go b (k ++ [w])
+      | none => none
     | e, k =>
       if isWord e then some ⟨k, false, true⟩
       else if !e.isAppOfArity ``SolanaM 1 then none
       else if e.appArg!.isConstOf ``Unit then some ⟨k, true, false⟩
       else if isWord e.appArg! then some ⟨k, true, true⟩
       else none
-  go info.type 0
+  go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
     `chunks`, which only need `base` and can be compiled at the same time, then `final`, which

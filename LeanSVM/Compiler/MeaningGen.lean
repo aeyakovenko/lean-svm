@@ -25,12 +25,14 @@ private inductive Value where
   | unit
   | erased
 
-/-- What a function of the program is in the source: the number of its word arguments, whether it
+/-- What a function of the program is in the source: the widths of its integer arguments, whether it
 runs in `SolanaM`, and whether it returns a word or `()`. -/
 structure Sig where
-  words : Nat
+  widths : List Nat
   monadic : Bool
   word : Bool
+
+def Sig.words (s : Sig) : Nat := s.widths.length
 
 private structure Bound where
   value : Value
@@ -176,6 +178,24 @@ private def hypName (own : List Own) (n : Lean.Name) : String :=
 
 private def words (n : Nat) : List String := (List.range n).map (s!"a{·}")
 
+/-- What the lowered code holds for the integer `t`. -/
+private def held (bits : Nat) (t : String) : String := if bits = 64 then t else s!"{t}.toUInt64"
+
+/-- The lowered arguments for the variables `ws` of a function with these widths. -/
+private def heldArgs (widths : List Nat) (ws : List String) : List String :=
+  (widths.zip ws).map fun (b, t) => s!".scalar {held b t}"
+
+/-- The variables `ws` with their types. -/
+private def typed (widths : List Nat) (ws : List String) : String :=
+  " ".intercalate <| (widths.zip ws).map fun (b, t) => s!"({t} : _root_.UInt{b})"
+
+/-- Whether the words that a function takes hold integers of its widths, and the integers in them. -/
+private def narrowed (widths : List Nat) (ws : List String) : Option String × List String :=
+  let checks := (widths.zip ws).filterMap fun (b, t) =>
+    if b = 64 then none else some s!"{t} = {t}.toUInt{b}.toUInt64"
+  (if checks.isEmpty then none else some (" ∧ ".intercalate checks),
+   (widths.zip ws).map fun (b, t) => if b = 64 then t else s!"{t}.toUInt{b}")
+
 /-- What a block assumes about a function that it calls. -/
 private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : String :=
   match sdk.find? (·.1 == n), own.find? (·.name == n) with
@@ -183,9 +203,9 @@ private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : Strin
   | _, some o =>
     -- The arguments of a recursive call must not hide those of the function.
     let ws := if o.self then (List.range o.sig.words).map (s!"b{·}") else words o.sig.words
-    let binder := if ws.isEmpty then "" else s!"∀ {" ".intercalate ws} : _root_.UInt64, "
+    let binder := if ws.isEmpty then "" else s!"∀ {typed o.sig.widths ws}, "
     let app := " ".intercalate (o.fnName :: ws)
-    let xs := ws.map (s!".scalar {·}")
+    let xs := heldArgs o.sig.widths ws
     let (xs, value) := if o.sig.monadic then
         (xs ++ [".erased"], s!"{lib}liftStep {o.enc} ({app})")
       else (xs, s!"{lib}pureStep ({app})")
@@ -413,7 +433,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let vars := atomVars args
       unless vars.length == args.length && args.length == o.sig.words + 1 do fail s!"the arguments of {fn}"
       let bs ← vars.mapM (bound env)
-      let xs ← (vars.take o.sig.words).mapM (word env)
+      let xs ← ((vars.take o.sig.words).zip o.sig.widths).mapM fun (x, b) => int b env x
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
       let proof ← callProof o
       let value : Value := if o.sig.word then .word s!"x{x}" else .opaque
@@ -433,7 +453,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let count := if o.sig.monadic then o.sig.words + 1 else o.sig.words
       unless vars.length == args.length && args.length == count do fail s!"the arguments of {fn}"
       let bs ← vars.mapM (bound env)
-      let xs ← (vars.take o.sig.words).mapM (word env)
+      let xs ← ((vars.take o.sig.words).zip o.sig.widths).mapM fun (x, b) => int b env x
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
       let proof ← callProof o
       if o.sig.monadic then
@@ -736,7 +756,8 @@ private partial def selfCalls (self : Lean.Name) : MonoCode → List (List MonoA
   | _ => []
 
 /-- The counter of a function that calls itself. -/
-private def measureOf (d : MonoDecl) (words : Nat) : Option Measure := do
+private def measureOf (d : MonoDecl) (widths : List Nat) : Option Measure := do
+  let words := widths.length
   let calls := selfCalls d.name d.body
   let defs := definitions d.body
   let params := d.params.take words
@@ -757,6 +778,7 @@ private def measureOf (d : MonoDecl) (words : Nat) : Option Measure := do
     | some (.var x) => params[j]? == some x
     | _ => false
   (List.range words).findSome? fun i => do
+    unless widths[i]? == some 64 do none
     let kind ← match calls.head? with
       | some as => as[i]?.bind (step i)
       | none => none
@@ -793,10 +815,13 @@ private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
       let bound := match o.measure with
         | some m => s!"have := _root_.UInt64.toNat_lt {m.term fun i => ws[i]?.getD "_"}; "
         | none => ""
-      let args := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
+      let args := s!"[{", ".intercalate (heldArgs o.sig.widths ws ++
         (if o.sig.monadic then [".erased"] else []))}]"
       let call := s!"{lib}apply_table monoProg monoRodata meaningFns {entry} ({level}) {args} _root_.rfl " ++
         s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega)"
+      -- The table's entry checks that the words of narrow arguments are in range.
+      let call := if o.sig.widths.all (· == 64) then call else
+        s!"({call}).trans (by simp [{entry}])"
       -- A function's call of itself is stated with its source.
       if o.self then s!"({lambda}by rw [← meaningFn{o.index}_source]; exact {call})"
       else s!"({lambda}{call})"
@@ -821,7 +846,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut totals : List String := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
-    let some s := (if isEntry then some ⟨1, true, false⟩ else sig f.name)
+    let some s := (if isEntry then some ⟨[64], true, false⟩ else sig f.name)
       | .error s!"the signature of {f.name}"
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
@@ -830,14 +855,16 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     unless f.params.length == s.words + states do .error s!"the parameters of {f.name}"
     let ws := words s.words
     let calledBySelf := !(selfCalls f.name f.body).isEmpty
-    let measure := if calledBySelf && !isEntry then measureOf f s.words else none
+    let measure := if calledBySelf && !isEntry then measureOf f s.widths else none
     if calledBySelf && measure.isNone then .error s!"the recursive function {f.name}: no counter found"
     let self : List Own := match measure with
       | some _ => [⟨f.name, index, s, height, "_enc_", "", s!"_root_.{f.name}", measure, true, false⟩]
       | none => []
     let env : Env := (f.params.zipIdx.map fun (p, i) =>
-      (p, local' (if i < s.words then .word s!"a{i}" else .erased))).reverse
-    let binders := if ws.isEmpty then "" else s!" ({" ".intercalate ws} : _root_.UInt64)"
+      (p, local' (match s.widths[i]? with
+        | some b => valueOf b s!"a{i}"
+        | none => .erased))).reverse
+    let binders := if ws.isEmpty then "" else s!" {typed s.widths ws}"
     let body := s!"meaningBody{index}"
     st := { st with pureResult := !s.monadic, wordResult := s.monadic && s.word, unit := none,
                     decls := #[], codes := #[], funs := #[], own := st.own ++ self,
@@ -855,7 +882,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let type := if !s.monadic then "_root_.UInt64"
       else if s.word then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
     let values := f.params.zipIdx.map fun (p, i) =>
-      s!"({p}, {if i < s.words then s!".scalar a{i}" else ".erased"})"
+      s!"({p}, {match s.widths[i]? with | some b => s!".scalar {held b s!"a{i}"}" | none => ".erased"})"
     let env' := s!"[{", ".intercalate values.reverse}]"
     let used := calls (known st.own) f.body
     let now := fun i => s!"a{i}"
@@ -867,8 +894,13 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let looks := String.join <| rootReads.map fun _ => " _root_.rfl"
     let pattern := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
-    let runValue := if s.monadic then s!"{lib}liftStep {enc} ({app})"
-      else s!"{lib}pureStep ({app})"
+    let (inRange, ints) := narrowed s.widths ws
+    let call := " ".intercalate (fn :: ints)
+    let runValue := if s.monadic then s!"{lib}liftStep {enc} ({call})"
+      else s!"{lib}pureStep ({call})"
+    let runValue := match inRange with
+      | some c => s!"if {c} then {runValue} else fun _ => _root_.Option.none"
+      | none => runValue
     let blocks := " ".intercalate (fn :: st.funs.toList.reverse)
     let source := if isEntry then
         -- The entry is compared with the source at the address where the input is.
@@ -969,11 +1001,12 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut done : List Own := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
-    let some s := (if isEntry then some ⟨1, true, false⟩ else sig f.name) | .error "signature"
+    let some s := (if isEntry then some ⟨[64], true, false⟩ else sig f.name) | .error "signature"
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
     let ws := words s.words
     let some own := st.own.find? (·.name == f.name) | .error "function"
+    let (inRange, ints) := narrowed s.widths ws
     let seen := done ++ (if own.measure.isSome then [{ own with self := true }] else [])
     let used := calls (known seen) f.body
     let level := s!"2 ^ 65 * {height}" ++
@@ -981,7 +1014,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let givens := String.join <| used.map (s!"\n      {give seen level ·}")
     let pattern := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
-    let proof := s!"({fn}_lowered ({lib}calling meaningFns ({level})){String.join (ws.map (s!" {·}"))}" ++
+    let proof := s!"({fn}_lowered ({lib}calling meaningFns ({level})){String.join (ints.map (s!" {·}"))}" ++
       s!"{givens}\n      mc)"
     text := text ++
       s!"theorem {fn}_sound : {lib}Fn.Sound monoProg monoRodata meaningFns {fn}Entry := by\n" ++
@@ -989,7 +1022,17 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"  match args, h with\n" ++
       s!"  | {pattern}, h =>\n" ++
       s!"    cases hl\n" ++
-      s!"    exact {proof}.trans h\n\n"
+      (match inRange with
+        | none => s!"    exact {proof}.trans h\n\n"
+        | some _c =>
+          let parts := (s.widths.zipIdx.filter (·.1 != 64)).map fun (_, i) => s!"h{i}"
+          -- From the words of the table's entry to the integers of the theorem about the code.
+          s!"    dsimp only [{fn}Entry] at h\n" ++
+          s!"    split at h\n    case isFalse => cases h\n    case isTrue hr =>\n" ++
+          (if parts.length = 1 then s!"      have {parts.head!} := hr\n"
+           else s!"      obtain ⟨{", ".intercalate parts}⟩ := hr\n") ++
+          s!"      refine _root_.Eq.trans ?_ (({proof}).trans h)\n" ++
+          s!"      simp only [{", ".intercalate (parts.map (s!"← {·}"))}]\n      try rfl\n\n")
     done := done ++ [own]
   let has (n : Lean.Name) := sdkUsed.any (·.name == n)
   let cases := todo.map (fun x => s!"meaningFn{m.decls.findIdx (·.name == x.1.name)}_sound") ++

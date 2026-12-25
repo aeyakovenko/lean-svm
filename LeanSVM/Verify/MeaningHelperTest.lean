@@ -36,4 +36,12 @@ def joinEntry (input : Ptr) : SolanaM Unit := do
   let m ← loadU64 input
   note (mix k m)
 
+/-- Narrow arguments. -/
+@[noinline] def scaled (x : UInt64) (by_ : UInt8) (plus : UInt32) : UInt64 := x * by_.toUInt64 + plus.toUInt64
+
+def narrowEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let k ← loadU8 (input + 8)
+  note (scaled a k 7)
+
 end LeanSVM.Verify.MeaningHelperTest
