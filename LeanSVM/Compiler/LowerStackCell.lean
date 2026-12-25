@@ -14,7 +14,8 @@ namespace LeanSVM.Compiler.LowerStackCell
 
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics LowerProofs LowerCertificate
 open LowerIRBridge ProgramRefinement LowerValue Proofs CompileProofs LowerABIEndToEnd LowerCursorDisplaced
-open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask LowerEndToEnd LeanSVM.Compiler.LowerScratchObs
+open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask LowerEndToEnd
+open LeanSVM.Compiler.LowerScratchObs
 
 /-- The eight bytes of the stack cell. -/
 def CellByte (a : UInt64) : Prop := stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
@@ -334,6 +335,7 @@ def checkAllocCell (ctx : LowerCtx) (n : LowerNode) : Bool :=
   | .letBind dst (.app fn [sizeAtom, stateAtom]) body, [j], some (r, size) =>
     match ctx.cert.nodes[j]?, allocSize? (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) n.varMap sizeAtom with
     | some s, some bytes =>
+      pendingNotAt ctx n.kont.site n.irLoc &&
       decide (fn = `LeanSVM.rawStackAlloc ∧ findDecl ctx.source fn = none ∧ allocErased n.varMap stateAtom = true ∧
         s.srcCode = body ∧ signExt32 size = (bytes + 7) &&& 0xFFFFFFFFFFFFFFF8 ∧
         NodePreserves ctx n s dst ⟨0, 0, r, [], []⟩)
@@ -609,6 +611,260 @@ theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : chec
       exact cell
     · rw [spE, host']
 
+private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (h : checkAllocCell ctx n = true) :
+    ∃ dst sizeAtom stateAtom body j r size s bytes,
+      n.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc [sizeAtom, stateAtom]) body ∧ n.succs = [j] ∧
+      allocStmt? ctx n = some (r, size) ∧ ctx.cert.nodes[j]? = some s ∧
+      allocSize? (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) n.varMap sizeAtom = some bytes ∧
+      findDecl ctx.source `LeanSVM.rawStackAlloc = none ∧ allocErased n.varMap stateAtom = true ∧ s.srcCode = body ∧
+      signExt32 size = (bytes + 7) &&& 0xFFFFFFFFFFFFFFF8 ∧ NodePreserves ctx n s dst ⟨0, 0, r, [], []⟩ ∧
+      pendingNotAt ctx n.kont.site n.irLoc = true := by
+  unfold checkAllocCell at h
+  split at h
+  next dst fn sizeAtom stateAtom body j r size hc hs ha =>
+    split at h
+    next s bytes hn hb =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨hpend, rfl, hd, he, hbody, hsize, hp⟩ := h
+      exact ⟨dst, sizeAtom, stateAtom, body, j, r, size, s, bytes, hc, hs, ha, hn, hb, hd, he, hbody, hsize, hp,
+        hpend⟩
+    next => cases h
+  next => cases h
+
+/-- The IR statement of an `alloc` node, in the block the cursor is in. -/
+private theorem alloc_head {ctx : LowerCtx} {n : LowerNode} {r : VReg} {size : Int32} {ic : IRCursor} {blk : Block}
+    (h : allocStmt? ctx n = some (r, size)) (hf : n.irLoc.func? ctx.target = some ic.func)
+    (hbid : ic.bid = n.irLoc.blockId) (hblk : findBlock? ic.func.blocks.toList ic.bid = some blk)
+    (hs : ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx) :
+    ic.stmts = .alloc r size :: blk.stmts.toList.drop (n.irLoc.stmtIdx + 1) := by
+  unfold allocStmt? at h
+  rw [hbid] at hblk
+  simp only [hf, hblk, Bind.bind, Option.bind] at h
+  split at h
+  next r' size' rest heq =>
+    cases h
+    rw [hs, heq]
+    congr 1
+    rw [← List.drop_drop, heq]
+    rfl
+  next => cases h
+
+theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (h : checkAllocCell ctx n = true) :
+    NodeStep ctx x n := by
+  intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
+  subst hms
+  obtain ⟨dst, sizeAtom, stateAtom, body, j, r, size, s, bytes, hcode, hsucc, hstmt, hnode, hbytes, hdecl,
+    herased, hbody, hsize, hpres, hpend⟩ := alloc_unpack h
+  obtain ⟨hloc, hflow, hjps, hjprot, hout, hresult, hvars⟩ := hpres
+  obtain ⟨_, _, _, _, eq, _, hk, hd, hf, hbid, ⟨blk, hblk, hstmts⟩, hm, _, hsp, hro, hv, hj⟩ := hr
+  cases eq
+  have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := patch_agrees_of_rel hm
+  have facts : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st :=
+    cursor_atLoc (hk.1.2 ic List.mem_cons_self) hf hbid hblk hstmts
+  have args : evalAtoms env [sizeAtom, stateAtom] = some [.scalar bytes, .erased] :=
+    allocArgs_evalAtoms hbytes herased facts hv
+  let next := mc.host.stackSp - ((bytes + 7) &&& 0xFFFFFFFFFFFFFFF8)
+  let mc1 : MonoMach := { mc with host := { mc.host with stackSp := next } }
+  have rhs : evalRhs ctx.source ctx.rodata env mc (.app `LeanSVM.rawStackAlloc [sizeAtom, stateAtom]) =
+      .val (okVal (.scalar next)) mc1 := by
+    simp only [evalRhs, args, hdecl]
+    rfl
+  let total := evalBinImm .add64 (loadBytes ic.st.mem stackCell .b8) size
+  let ptr := stackCell - total
+  have pointer : ptr = next := by
+    show stackCell - (loadBytes ic.st.mem stackCell .b8 + signExt32 size) = next
+    rw [cell, hsize]
+    show _ = mc.host.stackSp - ((bytes + 7) &&& 0xFFFFFFFFFFFFFFF8)
+    grind
+  let ic' : IRCursor :=
+    { ic with stmts := blk.stmts.toList.drop (n.irLoc.stmtIdx + 1),
+              st := (ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)).setVReg r ptr }
+  have seg : IRSegs ctx.target ic ic' :=
+    .single (.plain (alloc_head hstmt hf hbid hblk hstmts) rfl rfl)
+  have stack := StackSegs.of_segs seg cs
+  have written : ∀ a, ¬CellByte a → storeBytes ic.st.mem stackCell .b8 total a = ic.st.mem a := fun a ha =>
+    storeBytes_eq_outside _ _ _ _ _ (fun i hi e => ha (e ▸ cell_bytes i hi))
+  have guarded : GuardedFuture ctx n.kont.site ic ic' :=
+    GuardedFuture.single_checked hpend ⟨hf, hbid, blk, hblk, hstmts⟩
+      (.plain (alloc_head hstmt hf hbid hblk hstmts) rfl rfl)
+  have kept : LowerHelperABI.stable (LowerHelperABI.modeOf ctx n.irLoc.helperLabel?) ic.st ic'.st := by
+    intro sg hsg
+    rw [hsg] at hout
+    simp [ic', IRState.setVReg, IRState.setMem, hout]
+  have frames : abiK ctx s (noPriv x) ic' k ks cs := by
+    have label : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by simp [hloc]
+    change ABIFramesScoped ctx (noPriv x) (LowerHelperABI.modeOf ctx s.irLoc.helperLabel?) ic'
+      s.irLoc.helperLabel? s.kont k ks cs
+    rw [label, hflow.1]
+    exact ABIFramesScoped.transport hk.1.1 guarded kept
+  have mem' : patch ic'.st.mem mc.mem = ic'.st.mem := by
+    refine patch_eq fun a ha => ?_
+    show mc.mem a = storeBytes ic.st.mem stackCell .b8 total a
+    rw [written a ha]
+    exact agree a ha
+  constructor
+  · intro y hs
+    rw [hcode] at hs
+    cases hs
+  · intro code' env' k' mc' hs
+    rw [hcode] at hs
+    cases hs with
+    | letCall he => rw [rhs] at he; cases he
+    | letVal he =>
+      rw [rhs] at he
+      cases he
+      have same : StackSegs ctx.target (ic :: cs) (ic' :: cs) := stack
+      refine ⟨j, by simp [hsucc], s, ks, ic', cs, hnode, same, _, k, mc1, by rw [hbody], ?_, ?_, ?_⟩
+      · refine ⟨s.srcCode, _, k, _, rfl, rfl,
+          ⟨⟨frames, StackSegs_preserves_facts (compute_checked ctx.target) same hk.1.2⟩,
+            StackSegs_preserves_narrowFacts (computeNarrow_checked ctx.target) same hk.2⟩,
+          hflow.depth hd, ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, host.symm ▸ rfl, hsp, hro, ?_, ?_⟩
+        · simpa [hloc, IRLoc.func?, ic'] using hf
+        · simpa [hloc, ic'] using hbid
+        · simp only [hloc, ic']
+        · show MemAgreeOutside _ (patch ic'.st.mem mc.mem) ic'.st.mem
+          rw [mem']
+          exact fun _ _ => rfl
+        · intro p hp
+          by_cases heq : p.1 = dst
+          · have hrep := hvars p hp
+            simp only [heq, ite_true] at hrep
+            refine ⟨okVal (.scalar next), by simp [MonoEnv.bind, heq], ?_⟩
+            simp [hrep, okVal, VarRep.Matches, VarRep.MatchesList, ic', IRState.setVReg, pointer]
+          · have hsave := hvars p hp
+            simp only [heq, ite_false] at hsave
+            obtain ⟨v, he, hm⟩ := hv p hsave.1
+            refine ⟨v, by simpa [MonoEnv.bind, heq] using he, matches_write _ _ _ _ _ hsave.2 ?_⟩
+            exact LowerCursorDisplaced.matches_regs_eq (a := ic.st)
+              (b := ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)) rfl p.2 v hm
+        · exact jp_write hjprot
+            (LowerCursorDisplaced.jp_regs_eq (a := ic.st)
+              (b := ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)) rfl (jp_subset hjps hj)) ptr
+      · show loadBytes (storeBytes ic.st.mem stackCell .b8 total) stackCell .b8 = stackCell - next
+        rw [loadBytes_storeBytes_b8_same, ← pointer]
+        show total = stackCell - (stackCell - total)
+        grind
+      · show { mc1.host with stackSp := ic.env.stackSp } = ic.env
+        exact host
+
+/-! ## 6. The whole run -/
+
+theorem node_step {ctx : LowerCtx} {x : Input} (nodes : checkCellNodes ctx = true) (clean : CellClean ctx.target x) :
+    ∀ n ∈ ctx.cert.nodes.toList, NodeStep ctx x n := by
+  intro n hn
+  simp only [checkCellNodes, Bool.and_eq_true, List.all_eq_true] at nodes
+  obtain ⟨⟨hkind, hscratch⟩, all⟩ := nodes
+  obtain alloc | rest := Bool.or_eq_true_iff.mp (all n hn)
+  · exact node_alloc alloc
+  · simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
+    obtain ⟨⟨⟨safe, hmem⟩, hext⟩, hsim⟩ := rest
+    exact node_ordinary hkind hscratch hn clean (by simpa using safe) (by simpa using hmem) (by simpa using hext) hsim
+
+private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
+    (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
+    (hsim : ∀ n ∈ ctx.cert.nodes.toList, NodeStep ctx x n) :
+    ∀ k ms y n ks ic cs, MonoStepN ctx.source ctx.rodata k ms (.halted y) → n ∈ ctx.cert.nodes.toList →
+      NodeRel ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
+      IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) →
+      ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        CursorObsEqOutside cellPriv x y z := by
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro ms y n ks ic cs hsteps hn hr hg hb
+    have reached := CursorReach.of_good cs ic hg hb
+    obtain ⟨hh, hnext⟩ := hsim n hn blk0 ks ms ic cs entry reached hr
+    cases hsteps with
+    | zero =>
+      obtain ⟨_, _, _, hms, _⟩ := hr
+      cases hms
+    | @succ k' _ mid _ hs hrest =>
+      cases mid with
+      | halted o =>
+        have ho : o = y := by
+          cases hrest with
+          | zero => rfl
+          | succ h _ => cases h
+        subst o
+        have hcs : cs = [] := by
+          obtain ⟨env, kont, mc, hms, hsr, _⟩ := hr
+          obtain ⟨_, _, _, _, he, _, hk, _⟩ := hsr
+          cases he
+          subst hms
+          have : kont = [] := by
+            generalize hc : n.srcCode = code at hs
+            cases hs
+            rfl
+          subst this
+          exact (withNarrowFacts_empty (withFacts_empty LowerABIEndToEnd.abi_empty) hk).2
+        subst cs
+        exact hh y hs
+      | trapped =>
+        cases hrest with
+        | succ h _ => cases h
+      | running code env kont mc =>
+        obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
+        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
+        have down := hbot ic cs ic' cs' rfl rfl
+        obtain ⟨last, z, hrun, hret, ho⟩ := ih k' (Nat.lt_succ_self k') _ y n' ks' ic' cs' hrest hmem hr' hg'
+          (hb.trans down)
+        exact ⟨last, z, down.trans hrun, hret, ho⟩
+
+/-- The source program refines the IR with the cell as the only private memory. -/
+theorem replay_with_cell {ctx : LowerCtx} {x : Input} (entry : EntryRelWith certifiedNarrowK ctx)
+    (nodes : checkCellNodes ctx = true) (clean : CellClean ctx.target x) (start : x.hostState.stackSp = stackCell)
+    (zero : loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt cellPriv ctx.source ctx.rodata ctx.target x := by
+  intro y hy
+  unfold MonoHalts at hy
+  generalize hinit : MonoState.init ctx.source x = s at hy
+  cases s with
+  | halted o =>
+    unfold MonoState.init at hinit
+    split at hinit
+    · split at hinit
+      all_goals cases hinit
+    · cases hinit
+  | trapped =>
+    cases hy with
+    | step h _ => cases h
+  | running code env k mc =>
+    have initial : mc.mem = x.initMem ∧ mc.host = x.hostState := by
+      unfold MonoState.init at hinit
+      split at hinit
+      · split at hinit
+        all_goals cases hinit
+        all_goals exact ⟨rfl, rfl⟩
+      · cases hinit
+    obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
+    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
+    have rel : NodeRel ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
+      have ⟨_, _, _, _, eq, hc, _⟩ := hr
+      cases eq
+      have same : patch (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
+        have : (initCursor ctx.target (noPriv x) blk).st.mem = mc.mem := by
+          rw [initial.1]
+          exact bindParallelVals_mem ..
+        rw [this]
+        exact patch_eq fun _ _ => rfl
+      have cursor : (initCursor ctx.target (noPriv x) blk).env = mc.host := by
+        rw [initial.2]
+        rfl
+      refine ⟨env, k, mc, by rw [hc], ?_, ?_, ?_⟩
+      · rw [same, cursor, ← hc]
+        exact hr
+      · have : (initCursor ctx.target (noPriv x) blk).st.mem = x.initMem := bindParallelVals_mem ..
+        rw [this, zero, initial.2, start]
+        rfl
+      · rw [cursor]
+    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb (node_step nodes clean) steps _ y n [] _ [] hsteps hm rel
+      trivial (.refl _)
+    exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
+
 end LeanSVM.Compiler.LowerStackCell
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerStackCell."
+
+#print axioms LeanSVM.Compiler.LowerStackCell.replay_with_cell
