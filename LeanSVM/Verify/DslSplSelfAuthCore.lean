@@ -520,7 +520,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
   have hPropEq : prop' = prop := congrArg Prod.snd (hCall'.symm.trans hCallA)
   subst prop'
   have hCommit : cpiModeOf u (L.call.inv u) == .committed →
-      cpiCommittedWritebackOk u.mem prop (L.call.inv u) = true := fun hCom => by
+      cpiLamportsBalanced u.mem prop (L.call.inv u) = true := fun hCom => by
     have hProgBytes : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 = pubkeyToBytes (accKey s0 tokProg) := by
       rw [wire.programPtr, memReadBytes_32_eq_pubkeyToBytes_mem]
       exact congrArg pubkeyToBytes (key_eq_abv tokProg geom.tokOk.1 geom.tokOk.2

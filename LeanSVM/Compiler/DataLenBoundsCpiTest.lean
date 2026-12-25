@@ -430,8 +430,7 @@ private theorem sysInvokeSignedC_resize_bounded
                   decide (info.infoPtr.toNat + 24 ≤ ACC_MEM_LO.toNat)) = true
               · simp only [resizeCpiHandler, hInfos, hCond, ↓reduceIte, Prod.mk.injEq] at hH
                 rcases hH with ⟨_, hPropEq⟩
-                by_cases h5 : (cpiModeOf s inv == .committed &&
-                    !cpiCommittedWritebackOk s.mem propMem inv) = true
+                by_cases h5 : (!cpiLamportsBalanced s.mem propMem inv) = true
                 · simp only [inv, h5, ↓reduceIte] at hS
                   cases hS
                 · simp only [inv, h5] at hS

@@ -24,7 +24,7 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
       cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
         s.cpiBaselineSlots = true)
     (hCall : s.cpiHandler s.mem inv = (0, propMem))
-    (hWb : cpiModeOf s inv = .committed → cpiCommittedWritebackOk s.mem propMem inv = true)
+    (hWb : cpiLamportsBalanced s.mem propMem inv = true)
     (hLens : cpiDataLensValid s.mem propMem inv (cpiActiveInfos s.mem inv) = true)
     (hNoWrap : s.txDataAllocated ≤ s.txDataAllocated + cpiTotalDataIncrease s.mem propMem inv
       (cpiActiveInfos s.mem inv))
@@ -65,10 +65,7 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
     cases h : s.cpiBaselineMem.isSome
     · rfl
     · simp [hBase h]
-  have wb : (cpiModeOf s inv == .committed && !cpiCommittedWritebackOk s.mem propMem inv) = false := by
-    cases h : cpiModeOf s inv
-    · rfl
-    · simp [hWb h]
+  have wb : (!cpiLamportsBalanced s.mem propMem inv) = false := by simp [hWb]
   have noWrap : ¬ (s.txDataAllocated +
       cpiTotalDataIncrease s.mem propMem inv (cpiActiveInfos s.mem inv) <
       s.txDataAllocated) := UInt64.not_lt.mpr hNoWrap

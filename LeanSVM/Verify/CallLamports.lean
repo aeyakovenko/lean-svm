@@ -3,11 +3,10 @@ import LeanSVM.Verify.DslCreateRecordSlots
 
 /-!
 How many lamports two accounts can hold after a call that the runtime's writeback guard accepts
-(`cpiCommittedWritebackOk`, which `Accepts` asks for).
+(`cpiLamportsBalanced`, which `Accepts` asks for).
 
-The guard keeps the sum over the accounts the call may write. For a called program that is not linked, the writeback
-drops a debit of an account that program does not own and keeps the matching credit, so the model alone only gives twice
-the bound.
+The guard keeps the sum over the accounts the call may write, and the writeback writes the lamports of each of them.
+`FundsKept` states twice the bound, which is more than that needs.
 -/
 set_option autoImplicit false
 
@@ -17,7 +16,7 @@ open LeanSVM
 /-- If the writeback guard holds for what the call proposes, `mem'`, and any different accounts of the instruction held
 less than `bound` lamports together before it, then two of them hold less than `2 * bound` after it. -/
 def FundsKept (mem mem' : UInt64 → UInt8) (inv : CpiInvocation) (keys : List Pubkey) (c c' : Chain) : Prop :=
-  cpiCommittedWritebackOk mem mem' inv = true → ∀ bound : Nat,
+  cpiLamportsBalanced mem mem' inv = true → ∀ bound : Nat,
     (∀ ks : List Pubkey, ks.Nodup → (∀ k ∈ ks, k ∈ keys) →
       (ks.map fun k => (c.acctOrEmpty k).lamports.toNat).sum < bound) →
     ∀ a ∈ keys, ∀ b ∈ keys, a ≠ b →
@@ -407,7 +406,7 @@ theorem funds_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin m
     exact txAccSpecs_nonDup_key_ne c ms sg (Nat.lt_of_lt_of_le J.isLt b.hLen) (Nat.lt_of_lt_of_le K.isLt b.hLen)
       apart (b.hNonDup _ ndJ) (b.hNonDup _ ndK) same
   obtain ⟨l', inside, nodup, covered, sum⟩ := sum_listed u.mem prop inv (cpiActiveInfos u.mem inv)
-  have conserved := committed_lamports_conserved_nat u.mem prop inv accepted
+  have conserved := balanced_lamports_nat u.mem prop inv accepted
   rw [sum, sum] at conserved
   let keyOf : CpiAccountInfo → Pubkey := fun i => readPubkey u i.keyPtr
   let new : CpiAccountInfo → Nat := fun i => (memReadU64 prop i.lamportsPtr).toNat

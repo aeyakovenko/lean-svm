@@ -894,7 +894,6 @@ inductive CpiWritebackMode where
     at CPI commit rather than re-evaluated on every byte read!). -/
 structure CpiWriteWindow where
   lamportsPtr     : UInt64
-  lamportsAllowed : Bool
   ownerPtr        : UInt64
   infoPtr         : UInt64
   dataPtr         : UInt64
@@ -939,19 +938,15 @@ theorem cpiWritebackDataLen_le {origLen newLen : UInt64}
     exact UInt64.le_trans hlt hcap
 
 /-- Compute the Agave write window for one `SolAccountInfo` (returns `none` if not callee-writable).
-    `.direct`: per-instruction ownership — `owner`/`data_len`/`data` require callee ownership;
-    non-owned writable accounts may only receive non-decreasing lamport credits.
-    `.committed`: linked nested execution already enforced per-instruction ownership, so every
-    writable account's lamports/owner/data_len/data is copied back (subject to the guards in
-    `cpiCommittedWritebackOk`). -/
+    The lamports of every such account are copied back, subject to `cpiLamportsBalanced`.
+    `.direct`: `owner`/`data_len`/`data` require callee ownership.
+    `.committed`: linked nested execution already enforced per-instruction ownership, so
+    owner/data_len/data of every writable account are copied back too. -/
 def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
     (info : CpiAccountInfo) (mode : CpiWritebackMode := .direct) : Option CpiWriteWindow :=
   if !cpiMetaAllowsWrite origMem inv info then none
   else
     let isOwned := memEq32 origMem info.ownerPtr inv.progKeyPtr
-    let lamportsAllowed :=
-      mode == .committed || isOwned ||
-        memReadU64 proposedMem info.lamportsPtr ≥ memReadU64 origMem info.lamportsPtr
     let maxLen :=
       if mode == .committed || isOwned then
         let newLen := memReadU64 proposedMem (info.infoPtr + 16)
@@ -959,7 +954,6 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
       else 0
     some {
       lamportsPtr     := info.lamportsPtr
-      lamportsAllowed := lamportsAllowed
       ownerPtr        := info.ownerPtr
       infoPtr         := info.infoPtr
       dataPtr         := info.dataPtr
@@ -969,7 +963,7 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
 
 /-- O(1) address-membership check against a precomputed `CpiWriteWindow`. -/
 @[inline] def CpiWriteWindow.contains (w : CpiWriteWindow) (a : UInt64) : Bool :=
-  (w.lamportsAllowed && (a - w.lamportsPtr < 8)) ||
+  (a - w.lamportsPtr < 8) ||
   (w.isOwned && (
     (a - w.ownerPtr < 32) ||
     (a - (w.infoPtr + 16) < 8) ||
@@ -982,8 +976,8 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
     - **Agave Account-Ownership Rule (A3/C10)**: `owner` (32B), `data_len` (`infoPtr+16` &
       `lamportsPtr+8`), and `data` (up to `dataLen + 10240`) may ONLY be modified when the
       account is owned by the CPI callee (`memEq32 origMem info.ownerPtr inv.progKeyPtr = true`).
-    - `lamports` (8B) may be modified freely by the account's owner, or credited (non-decreasing)
-      by any callee holding the account writable. -/
+    - `lamports` (8B) may be modified by any callee holding the account writable (the sum is
+      checked by `cpiLamportsBalanced`). -/
 def cpiAccountWritable (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
     (info : CpiAccountInfo) (a : UInt64) (mode : CpiWritebackMode := .direct) : Bool :=
   match cpiWriteWindowOf origMem proposedMem inv info mode with
@@ -1194,22 +1188,24 @@ def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
     else newLen ≤ oldLen + MAX_PERMITTED_DATA_INCREASE && (ownSame ||
       (decide ((slotPtr + 88).toNat + newLen.toNat < 2 ^ 64) && memZeroBool curMem (slotPtr + 88) newLen.toNat))
 
-/-- The committed-writeback guard: lamports are conserved over the writable entries of `cpiActiveInfos origMem inv`,
-each slot counted once. Nothing is asked of owners: Solana lets only the program that executes an instruction give away
-a writable account of its own, with all data zero, and checks nothing more when the instruction returns to its caller.
-What the linked callee does itself is checked by `cpiDirectDiffValid` (lean-svm#180), and what it has another program
-do is checked in that nested call, so it may come back with any owner (lean-svm#193). -/
-def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
+/-- Lamports are conserved over the writable entries of `cpiActiveInfos origMem inv`, each slot counted once. Solana
+refuses an instruction whose lamports do not balance, and one that takes lamports from an account that its program does
+not own. The model checks the first and not the second, in both writeback modes: a debit by the called program itself
+cannot be told from one by a program that it calls, which Solana allows (lean-svm#220). So the model has outcomes that
+Solana does not; `CpiPolicyNested` keeps the accounts of the calling program. Nothing is asked of owners: what the
+linked callee does itself is checked by `cpiDirectDiffValid` (lean-svm#180), and what it has another program do is
+checked in that nested call, so it may come back with any owner (lean-svm#193). -/
+def cpiLamportsBalanced (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
   let active := cpiActiveInfos origMem inv
   cpiLamportsSumDedup origMem proposedMem inv origMem active ==
     cpiLamportsSumDedup origMem proposedMem inv proposedMem active
 
 /-- Accepted committed proposals conserve mathematical lamports, without a word-size bound. -/
-theorem committed_lamports_conserved_nat (origMem proposedMem : UInt64 → UInt8)
-    (inv : CpiInvocation) (accepted : cpiCommittedWritebackOk origMem proposedMem inv = true) :
+theorem balanced_lamports_nat (origMem proposedMem : UInt64 → UInt8)
+    (inv : CpiInvocation) (accepted : cpiLamportsBalanced origMem proposedMem inv = true) :
     cpiLamportsSumDedup origMem proposedMem inv proposedMem (cpiActiveInfos origMem inv) =
       cpiLamportsSumDedup origMem proposedMem inv origMem (cpiActiveInfos origMem inv) := by
-  unfold cpiCommittedWritebackOk at accepted
+  unfold cpiLamportsBalanced at accepted
   simp only [beq_iff_eq] at accepted
   exact accepted.symm
 
@@ -3735,8 +3731,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
       let (rc, proposedMem) := s.cpiHandler s.mem inv
       if rc != 0 then
         .err rc s
-      else if cpiModeOf s inv == .committed &&
-          !cpiCommittedWritebackOk s.mem proposedMem inv then
+      else if !cpiLamportsBalanced s.mem proposedMem inv then
         .err 1 s
       else
         let active := cpiActiveInfos s.mem inv

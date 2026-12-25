@@ -452,7 +452,7 @@ theorem data_commit {views : List AccountView}
       resolved[i].dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
     let prop := commitCpiCalleeWritable mem inv v
     cpiDataLensValid mem prop inv (cpiActiveInfos mem inv) = true ∧
-    cpiCommittedWritebackOk mem prop inv = true ∧
+    cpiLamportsBalanced mem prop inv = true ∧
     cpiTotalDataIncrease mem prop inv (cpiActiveInfos mem inv) = 0 := by
   have kept := committed_headers valid frame res nd
   obtain ⟨lens, ok, _⟩ := agave_commit_checks_ok (cs' := v) res all nd geom len

@@ -26,8 +26,8 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
   inputsVisible : CpiInputsVisible priv m₁ m₂ (invocation m₁ env a)
   privValidEq : cpiPrivilegesValid m₁ (invocation m₁ env a) = cpiPrivilegesValid m₂ (invocation m₁ env a)
   infosValidEq : cpiAccountInfosValid m₁ (invocation m₁ env a) = cpiAccountInfosValid m₂ (invocation m₁ env a)
-  committedEq : cpiCommittedWritebackOk m₁ (pOf env m₁ m₁ a) (invocation m₁ env a) =
-    cpiCommittedWritebackOk m₂ (pOf env m₁ m₂ a) (invocation m₁ env a)
+  balancedEq : cpiLamportsBalanced m₁ (pOf env m₁ m₁ a) (invocation m₁ env a) =
+    cpiLamportsBalanced m₂ (pOf env m₁ m₂ a) (invocation m₁ env a)
   dataLensEq : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a) (cpiActiveInfos m₁ (invocation m₁ env a)) =
     cpiDataLensValid m₂ (pOf env m₁ m₂ a) (invocation m₁ env a) (cpiActiveInfos m₂ (invocation m₁ env a))
   dataIncEq : cpiTotalDataIncrease m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
@@ -676,29 +676,23 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
       Bool.false_eq_true, ↓reduceIte] at hC
     obtain ⟨hPv, hC⟩ := step_ite hC
     obtain ⟨hRc0, hC⟩ := step_ite hC
-    obtain ⟨hCom, hC⟩ := step_ite hC
+    obtain ⟨hBal, hC⟩ := step_ite hC
     obtain ⟨hLen, hC⟩ := step_ite hC
     obtain ⟨hBud, _⟩ := step_ite hC
     have hPv' := Bool.or_eq_false_iff.mp hPv
     exact ⟨hPtr, by simpa [inv, invocation] using hPv'.1, by simpa [inv, invocation] using hPv'.2, hc.baselineNone,
       Prod.ext (by simpa [inv, invocation, bne] using hRc0) rfl,
-      by simpa [inv, invocation, p1, cpiProp, SvmState.ofMemMeta, hc.baselineNone] using hCom,
+      by simpa [inv, invocation, p1, cpiProp, SvmState.ofMemMeta, hc.baselineNone] using hBal,
       by simpa [inv, invocation, p1, cpiProp] using hLen, by simpa [inv, invocation, p1, cpiProp] using hBud⟩
   have hR2 : CpiReady machMem p2 env a :=
     { pointers := hR1.pointers, privileges := hc.invEq ▸ hc.privValidEq ▸ hR1.privileges,
       infos := hc.invEq ▸ hc.infosValidEq ▸ hR1.infos, baseline := hc.baselineNone,
       callee := hc.invEq ▸ Prod.ext (hRc.symm.trans (by simpa [inv] using congrArg Prod.fst hR1.callee)) rfl,
-      committed := by rw [← hc.invEq]
-                      have hPK : memReadBytes machMem inv.progKeyPtr 32 = memReadBytes irMem inv.progKeyPtr 32 :=
-                        (eqReadBytes hAgPriv hc.inputsVisible.1).symm
-                      have hM : cpiModeOf (SvmState.ofMemMeta machMem env) inv =
-                          cpiModeOf (SvmState.ofMemMeta irMem env) inv := by
-                        simp only [cpiModeOf, SvmState.ofMemMeta, hPK]
-                        rfl
-                      change (cpiModeOf (SvmState.ofMemMeta machMem env) inv == .committed &&
-                        !cpiCommittedWritebackOk machMem p2 inv) = false
-                      rw [hM, ← hc.committedEq]
-                      exact hR1.committed
+      balanced := by
+        rw [← hc.invEq]
+        change cpiLamportsBalanced machMem p2 inv = true
+        rw [← hc.balancedEq]
+        exact hR1.balanced
       lengths := hc.invEq ▸ hc.dataLensEq ▸ hR1.lengths, budget := hc.invEq ▸ hc.dataIncEq ▸ hR1.budget }
   have hInvEq := hc.invEq
   have ⟨h1, h2, hObs⟩ := invoke_calls_agree (fun _ => priv) (dummyIn priv irMem env) irMem machMem p1 p2 env a
@@ -1045,7 +1039,7 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   have hDec := eqDecodeCpiMetas (n := (invocation m₁ env a).metasLen.toNat) hAg hMetas
   refine
     { handler := h.handler, baselineNone := h.baselineNone, invEq := hInv.symm,
-      inputsVisible := ?_, privValidEq := ?_, infosValidEq := ?_, committedEq := ?_,
+      inputsVisible := ?_, privValidEq := ?_, infosValidEq := ?_, balancedEq := ?_,
       dataLensEq := ?_, dataIncEq := ?_, returnedEq := ?_, windowsEq := ?_, windowsDisjoint := ?_ }
   · rw [← hInv]
     refine ⟨hKey, hData, hMetas, fun m hm => hKeys m (hDec ▸ hm), fun idx info hi => ?_,
@@ -1056,7 +1050,7 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
       exact ⟨h1.symm, h2.symm, h3⟩
   · rw [← hInv]; exact h.privValidEq.symm
   · rw [← hInv]; exact h.infosValidEq.symm
-  · simp only [pOf, ← hInv]; exact h.committedEq.symm
+  · simp only [pOf, ← hInv]; exact h.balancedEq.symm
   · simp only [pOf, ← hInv]; exact h.dataLensEq.symm
   · simp only [pOf, ← hInv]; exact h.dataIncEq.symm
   · simp only [pOf, ← hInv]; exact h.returnedEq.symm
@@ -1459,9 +1453,9 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       infosValidEq := by
         rw [hInv0]
         simp [inv0, cpiAccountInfosValid, cpiActiveInfos],
-      committedEq := by
+      balancedEq := by
         rw [hInv0]
-        simp [inv0, cpiCommittedWritebackOk, cpiLamportsSumDedup, cpiActiveInfos],
+        simp [inv0, cpiLamportsBalanced, cpiLamportsSumDedup, cpiActiveInfos],
       dataLensEq := by
         rw [hInv0]
         simp [inv0, cpiDataLensValid, cpiActiveInfos],

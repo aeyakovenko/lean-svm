@@ -891,7 +891,7 @@ theorem cpiTotalDataIncrease_eq_zero_of_pointwise {origMem prop : UInt64 → UIn
     · simp [hLen info List.mem_cons_self hW]
 
 /-- Canonical fast-path discharge of all three Agave runtime post-CPI commit checks
-    (`cpiDataLensValid`, `cpiCommittedWritebackOk`, and `cpiTotalDataIncrease = 0`) when
+    (`cpiDataLensValid`, `cpiLamportsBalanced`, and `cpiTotalDataIncrease = 0`) when
     `inv.infos = resolved` and the linked callee preserves lamports pointwise and data lengths
     with zero growth. -/
 theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
@@ -911,7 +911,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       cs'.readU64 (slot + ABI.accDataLenOffset) = (resolved[i]'hi).dataLen) :
     let prop := commitCpiCalleeWritable origMem inv cs'
     cpiDataLensValid origMem prop inv inv.infos = true ∧
-    cpiCommittedWritebackOk origMem prop inv = true ∧
+    cpiLamportsBalanced origMem prop inv = true ∧
     cpiTotalDataIncrease origMem prop inv inv.infos = 0 := by
   have hInfoPt : ∀ info ∈ inv.infos, cpiMetaAllowsWrite origMem inv info = true →
       memReadU64 (commitCpiCalleeWritable origMem inv cs') info.lamportsPtr =
@@ -943,7 +943,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       cases memEq32 origMem info.ownerPtr inv.progKeyPtr
       · simp [r2, r3, kept, ← r5]
       · simp [r2, r3, kept, ← r5, decide_eq_true r6]
-  · unfold cpiCommittedWritebackOk
+  · unfold cpiLamportsBalanced
     exact beq_iff_eq.mpr (cpiLamportsSumDedup_eq_of_pointwise (cpiActiveInfos origMem inv)
       (fun info hMem hW => (hInfoPt info (cpiActiveInfos_mem hMem) hW).1)).symm
   · exact cpiTotalDataIncrease_eq_zero_of_pointwise inv.infos

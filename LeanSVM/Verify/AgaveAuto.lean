@@ -331,7 +331,7 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
       s.callerSlotOrigDataLens) == .committed →
-      cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
+      cpiLamportsBalanced s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
         s.callerSlotOrigDataLens) = true)
@@ -357,7 +357,7 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
       s.unixTimestamp s.rent s.callerSlotOrigDataLens) == CpiWritebackMode.committed &&
-      !cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
+      !cpiLamportsBalanced s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
         s.unixTimestamp s.rent s.callerSlotOrigDataLens)) = false := by

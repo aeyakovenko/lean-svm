@@ -1117,7 +1117,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch
       env.leaderScheduleEpoch env.unixTimestamp env.rent env.callerSlotOrigDataLens = inv0 from hInv]
     simp [cpiPrivilegesValid, inv0, cpiSignerSeedsValid, cpiAccountInfosValid,
-      hBase, hCpi inv0 rfl, cpiCommittedWritebackOk, cpiActiveInfos, cpiDataLensValid,
+      hBase, hCpi inv0 rfl, cpiLamportsBalanced, cpiActiveInfos, cpiDataLensValid,
       cpiTotalDataIncrease, hTx, MAX_TX_DATA_ALLOC, hRet inv0 rfl, hEmp]
     exact rfl
 

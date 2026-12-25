@@ -282,7 +282,7 @@ private theorem callee_accepts (c : Chain) : Accepts callee calleeId [7] [] c :=
   refine ⟨mem, ite_eq_left ⟨shown.program, one, byte, none_⟩, ?_, ?_, ?_⟩
   · rw [active]
     rfl
-  · unfold cpiCommittedWritebackOk
+  · unfold cpiLamportsBalanced
     rw [active]
     simp [cpiLamportsSumDedup]
   · rw [active]

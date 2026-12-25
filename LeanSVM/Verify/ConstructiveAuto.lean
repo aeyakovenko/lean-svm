@@ -1863,7 +1863,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     rw [hNot]
     rfl
   have commitOk : cpiModeOf pre inv == .committed →
-      cpiCommittedWritebackOk pre.mem proposed inv = true := by
+      cpiLamportsBalanced pre.mem proposed inv = true := by
     intro hCom
     rw [modeDirect] at hCom
     cases hCom
@@ -2512,7 +2512,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     rw [hNot]
     rfl
   have commitOk : cpiModeOf pre inv == .committed →
-      cpiCommittedWritebackOk pre.mem proposed inv = true := by
+      cpiLamportsBalanced pre.mem proposed inv = true := by
     intro hCom
     rw [modeDirect] at hCom
     cases hCom
