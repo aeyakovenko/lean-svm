@@ -387,4 +387,227 @@ theorem memset_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileP
         | .ok () s => some (0, s.mem, s.toMeta)
         | .err _ _ => none := rfl
 
+/-! ## One lemma per node
+
+A proof by these looks at the head of the code only, so its cost is the number of nodes. -/
+
+section Nodes
+
+variable {m : MonoProgram} {ro : MonoRodata} {call : Calls} {α : Type} {enc : α → MonoVal}
+variable {l : Vars} {J : Jps} {mc : MonoMach} {B B0 B1 : MonoCode}
+
+/-- A load and the match on its result, whose error arm the compiler dropped. -/
+theorem node_load64 (hd : findDecl m ``rawLoadU64 = none) {v a st x y : MonoVar} {p : UInt64}
+    {f : UInt64 → Guarded α} (ha : look l a = some (.scalar p)) (hs : look l st = some .erased)
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, .scalar w) :: (v, .ctor 0 [.scalar w, .erased]) :: l) J mc'
+        = liftG enc (f w) mc') :
+    denote m ro call (.letBind v (.app ``rawLoadU64 [.var a, .var st])
+        (.cases v [(0, [x, y], B), (1, [x, y], .unreach)] none)) l J mc
+      = liftG enc (Guarded.bind (gload p) f) mc := by
+  have hr : denoteRhs m ro call l (.app ``rawLoadU64 [.var a, .var st])
+      = liftG .scalar (gload p) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hs]
+    exact apply_loadU64 m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_liftG_total (noErr_load p) (fun w mc' => ?_)
+  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  exact h w mc'
+
+theorem node_lit {v : MonoVar} {c : MonoLit} {g : M} (h : denote m ro call B ((v, litVal c) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.atom (.lit c)) B) l J mc = g mc := by
+  simp only [denote, rhs_lit, M.bind]
+  exact h
+
+theorem node_ctor {v : MonoVar} {tag : Nat} {args : List MonoAtom} {xs : List MonoVal} {g : M}
+    (ha : atoms l args = some xs) (h : denote m ro call B ((v, .ctor tag xs) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.ctor tag args) B) l J mc = g mc := by
+  simp only [denote, rhs_ctor, ha, M.bind]
+  exact h
+
+theorem node_add (hd : findDecl m `UInt64.add = none) {v a b : MonoVar} {x y : UInt64} {g : M}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h : denote m ro call B ((v, .scalar (x + y)) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.app `UInt64.add [.var a, .var b]) B) l J mc = g mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.add [.var a, .var b])
+      = fun mc => some (.scalar (x + y), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_add m ro call hd
+  simp only [denote, hr, M.bind]
+  exact h
+
+/-- A word comparison and the match on it. -/
+theorem node_ifEq (hd : findDecl m `UInt64.decEq = none) {v a b : MonoVar} {x y : UInt64}
+    {g1 g0 : Guarded α} (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h1 : x = y → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftG enc g1 mc)
+    (h0 : x ≠ y → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftG enc g0 mc) :
+    denote m ro call (.letBind v (.app `UInt64.decEq [.var a, .var b])
+        (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
+      = liftG enc (if x = y then g1 else g0) mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.decEq [.var a, .var b])
+      = fun mc => some (.scalar (boolW (decide (x = y))), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_decEq m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr, M.bind, hk, scrutinee, alts_bool]
+  by_cases e : x = y
+  · simp only [e, decide_true, ↓reduceIte]
+    subst e
+    exact h1 rfl
+  · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
+    exact h0 e
+
+/-- `decEq` as the function's last value. -/
+theorem node_retEq (hd : findDecl m `UInt64.decEq = none) {v w a b st : MonoVar} {x y : UInt64}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (hs : look ((v, .scalar (boolW (decide (x = y)))) :: l) st = some .erased)
+    (hv : look ((v, .scalar (boolW (decide (x = y)))) :: l) v
+      = some (.scalar (boolW (decide (x = y))))) :
+    denote m ro call (.letBind v (.app `UInt64.decEq [.var a, .var b])
+        (.letBind w (.ctor 0 [.var v, .var st]) (.ret w))) l J mc
+      = liftG id (gpure (.scalar (boolW (decide (x = y))))) mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.decEq [.var a, .var b])
+      = fun mc => some (.scalar (boolW (decide (x = y))), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_decEq m ro call hd
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((w, z) :: u) w = some z := fun z u => by simp [look]
+  simp only [denote, hr, M.bind, rhs_ctor, atoms, atom, hv, hs, hk, liftG_pure, id]
+
+/-- A constant result already in scope. -/
+theorem node_retCtor {w a st : MonoVar} {x : MonoVal} (ha : look l a = some x)
+    (hs : look l st = some .erased) :
+    denote m ro call (.letBind w (.ctor 0 [.var a, .var st]) (.ret w)) l J mc
+      = liftG id (gpure x) mc := by
+  have hk : ∀ z : MonoVal, look ((w, z) :: l) w = some z := fun z => by simp [look]
+  simp only [denote, M.bind, rhs_ctor, atoms, atom, ha, hs, hk, liftG_pure, id]
+
+end Nodes
+
+/-! ## `pubkeyEq`
+
+The lowered code writes `false` in two ways, so the function's value is the encoded word, and what
+it means is said by what a `cases` does with it. -/
+
+def pubkeyEqDecl : MonoDecl :=
+  { name := `LeanSVM.pubkeyEq, params := [0, 1, 2], body := MonoCode.letBind 3 (MonoRhs.app `LeanSVM.rawLoadU64
+  [MonoAtom.var 0, MonoAtom.var 2]) (MonoCode.cases 3 [(0, [4, 5], MonoCode.letBind 6 (MonoRhs.app `LeanSVM.rawLoadU64
+  [MonoAtom.var 1, MonoAtom.var 5]) (MonoCode.cases 6 [(0, [7, 8], MonoCode.letBind 9 (MonoRhs.app `UInt64.decEq
+  [MonoAtom.var 4, MonoAtom.var 7]) (MonoCode.cases 9 [(0, [], MonoCode.letBind 10 (MonoRhs.ctor 0 [MonoAtom.var 9,
+  MonoAtom.var 8]) (MonoCode.ret 10)), (1, [], MonoCode.letBind 10 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 8)))
+  (MonoCode.letBind 11 (MonoRhs.app `UInt64.add [MonoAtom.var 0, MonoAtom.var 10]) (MonoCode.letBind 12 (MonoRhs.app
+  `LeanSVM.rawLoadU64 [MonoAtom.var 11, MonoAtom.var 8]) (MonoCode.cases 12 [(0, [13, 14], MonoCode.letBind 15
+  (MonoRhs.app `UInt64.add [MonoAtom.var 1, MonoAtom.var 10]) (MonoCode.letBind 16 (MonoRhs.app `LeanSVM.rawLoadU64
+  [MonoAtom.var 15, MonoAtom.var 14]) (MonoCode.cases 16 [(0, [17, 18], MonoCode.letBind 19 (MonoRhs.ctor 0 [])
+  (MonoCode.letBind 20 (MonoRhs.app `UInt64.decEq [MonoAtom.var 13, MonoAtom.var 17]) (MonoCode.cases 20 [(0, [],
+  MonoCode.letBind 21 (MonoRhs.ctor 0 [MonoAtom.var 19, MonoAtom.var 18]) (MonoCode.ret 21)), (1, [], MonoCode.letBind
+  21 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 16))) (MonoCode.letBind 22 (MonoRhs.app `UInt64.add [MonoAtom.var 0,
+  MonoAtom.var 21]) (MonoCode.letBind 23 (MonoRhs.app `LeanSVM.rawLoadU64 [MonoAtom.var 22, MonoAtom.var 18])
+  (MonoCode.cases 23 [(0, [24, 25], MonoCode.letBind 26 (MonoRhs.app `UInt64.add [MonoAtom.var 1, MonoAtom.var 21])
+  (MonoCode.letBind 27 (MonoRhs.app `LeanSVM.rawLoadU64 [MonoAtom.var 26, MonoAtom.var 25]) (MonoCode.cases 27 [(0,
+  [28, 29], MonoCode.letBind 30 (MonoRhs.app `UInt64.decEq [MonoAtom.var 24, MonoAtom.var 28]) (MonoCode.cases 30 [(0,
+  [], MonoCode.letBind 31 (MonoRhs.ctor 0 [MonoAtom.var 19, MonoAtom.var 29]) (MonoCode.ret 31)), (1, [],
+  MonoCode.letBind 31 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 24))) (MonoCode.letBind 32 (MonoRhs.app `UInt64.add
+  [MonoAtom.var 0, MonoAtom.var 31]) (MonoCode.letBind 33 (MonoRhs.app `LeanSVM.rawLoadU64 [MonoAtom.var 32,
+  MonoAtom.var 29]) (MonoCode.cases 33 [(0, [34, 35], MonoCode.letBind 36 (MonoRhs.app `UInt64.add [MonoAtom.var 1,
+  MonoAtom.var 31]) (MonoCode.letBind 37 (MonoRhs.app `LeanSVM.rawLoadU64 [MonoAtom.var 36, MonoAtom.var 35])
+  (MonoCode.cases 37 [(0, [38, 39], MonoCode.letBind 40 (MonoRhs.app `UInt64.decEq [MonoAtom.var 34, MonoAtom.var 38])
+  (MonoCode.letBind 41 (MonoRhs.ctor 0 [MonoAtom.var 40, MonoAtom.var 39]) (MonoCode.ret 41))), (1, [38, 39],
+  MonoCode.unreach)] none))), (1, [34, 35], MonoCode.unreach)] none))))] none)), (1, [28, 29], MonoCode.unreach)]
+  none))), (1, [24, 25], MonoCode.unreach)] none))))] none))), (1, [17, 18], MonoCode.unreach)] none))), (1, [13, 14],
+  MonoCode.unreach)] none))))] none)), (1, [7, 8], MonoCode.unreach)] none)), (1, [4, 5], MonoCode.unreach)] none) }
+
+def gpubkeyEq (p q : Ptr) : Guarded MonoVal :=
+  Guarded.bind (gload p) fun a0 =>
+  Guarded.bind (gload q) fun b0 =>
+  if a0 = b0 then
+    Guarded.bind (gload (p + 8)) fun a1 =>
+    Guarded.bind (gload (q + 8)) fun b1 =>
+    if a1 = b1 then
+      Guarded.bind (gload (p + 16)) fun a2 =>
+      Guarded.bind (gload (q + 16)) fun b2 =>
+      if a2 = b2 then
+        Guarded.bind (gload (p + 24)) fun a3 =>
+        Guarded.bind (gload (q + 24)) fun b3 =>
+        gpure (.scalar (boolW (decide (a3 = b3))))
+      else gpure (.ctor 0 [])
+    else gpure (.ctor 0 [])
+  else gpure (.scalar (boolW false))
+
+theorem pubkeyEq_eq (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (call : Calls)
+    (p q : UInt64) (mc : MonoMach) :
+    denote m ro call pubkeyEqDecl.body [(2, .erased), (1, .scalar q), (0, .scalar p)] [] mc
+      = liftG id (gpubkeyEq p q) mc := by
+  unfold gpubkeyEq
+  dsimp only [pubkeyEqDecl]
+  repeat (any_goals (first
+    | refine node_load64 hp.load64 rfl rfl (fun _ _ => ?_)
+    | refine node_ifEq hp.decEq64 rfl rfl (fun _ => ?_) (fun _ => ?_)
+    | exact node_retEq hp.decEq64 rfl rfl rfl rfl
+    | exact node_retCtor rfl rfl
+    | refine node_add hp.add rfl rfl ?_
+    | refine node_lit ?_
+    | refine node_ctor rfl ?_))
+
+/-- What `cases` does with the encoded value. -/
+def BoolVal (v : MonoVal) (b : Bool) : Prop := scrutinee v = some (b.toNat, [])
+
+/-- Under the load facts the two keys are read, the source returns, and the value is its `Bool`. -/
+theorem gpubkeyEq_safe (p q : Ptr) (s : SvmState)
+    (hp : ∀ o : UInt64, o = 0 ∨ o = 8 ∨ o = 16 ∨ o = 24 → BytesInAccountMem (p + o) 8)
+    (hq : ∀ o : UInt64, o = 0 ∨ o = 8 ∨ o = 16 ∨ o = 24 → BytesInAccountMem (q + o) 8) :
+    ∃ v b, gpubkeyEq p q s = some (.ok v s) ∧ pubkeyEq p q s = .ok b s ∧ BoolVal v b := by
+  have h0 : ∀ x : UInt64, x + 0 = x := fun x => by
+    apply UInt64.toBitVec_inj.mp
+    simp
+  have p0 := h0 p ▸ hp 0 (.inl rfl)
+  have q0 := h0 q ▸ hq 0 (.inl rfl)
+  have p1 := hp 8 (.inr (.inl rfl))
+  have q1 := hq 8 (.inr (.inl rfl))
+  have p2 := hp 16 (.inr (.inr (.inl rfl)))
+  have q2 := hq 16 (.inr (.inr (.inl rfl)))
+  have p3 := hp 24 (.inr (.inr (.inr rfl)))
+  have q3 := hq 24 (.inr (.inr (.inr rfl)))
+  have go : ∀ {β : Type} (a : UInt64) (f : UInt64 → Guarded β), BytesInAccountMem a 8 →
+      Guarded.bind (gload a) f s = f (s.readU64 a) s := fun a f h => by
+    simp only [Guarded.bind, gload, h, ite_true, rawLoadU64]
+  have src : ∀ b, (pubkeyEq p q s = .ok b s) =
+      ((if s.readU64 p = s.readU64 q then
+          if s.readU64 (p + 8) = s.readU64 (q + 8) then
+            if s.readU64 (p + 16) = s.readU64 (q + 16) then
+              SvmStep.ok (s.readU64 (p + 24) == s.readU64 (q + 24)) s
+            else .ok false s
+          else .ok false s
+        else .ok false s) = .ok b s) := by
+    intro b
+    congr 1
+    unfold pubkeyEq
+    by_cases e0 : s.readU64 p = s.readU64 q <;>
+    by_cases e1 : s.readU64 (p + 8) = s.readU64 (q + 8) <;>
+    by_cases e2 : s.readU64 (p + 16) = s.readU64 (q + 16) <;>
+    simp [rawLoadU64, bind, SolanaM.bind, pure, SolanaM.pure, e0, e1, e2]
+  unfold gpubkeyEq
+  simp only [src, go p _ p0, go q _ q0]
+  by_cases e0 : s.readU64 p = s.readU64 q
+  · rw [if_pos e0, if_pos e0, go _ _ p1, go _ _ q1]
+    by_cases e1 : s.readU64 (p + 8) = s.readU64 (q + 8)
+    · rw [if_pos e1, if_pos e1, go _ _ p2, go _ _ q2]
+      by_cases e2 : s.readU64 (p + 16) = s.readU64 (q + 16)
+      · rw [if_pos e2, if_pos e2, go _ _ p3, go _ _ q3]
+        refine ⟨_, _, rfl, rfl, ?_⟩
+        unfold BoolVal scrutinee boolW
+        by_cases e3 : s.readU64 (p + 24) = s.readU64 (q + 24)
+        · simp [e3]
+        · simp [e3, beq_false_of_ne e3]
+      · rw [ite_eq_right e2, ite_eq_right e2]
+        exact ⟨_, _, rfl, rfl, rfl⟩
+    · rw [ite_eq_right e1, ite_eq_right e1]
+      exact ⟨_, _, rfl, rfl, rfl⟩
+  · rw [ite_eq_right e0, ite_eq_right e0]
+    exact ⟨_, _, rfl, rfl, rfl⟩
+
 end LeanSVM.Compiler.Meaning
