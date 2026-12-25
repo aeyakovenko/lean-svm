@@ -361,7 +361,7 @@ private def given : CpiInvocation := { lengthCells with infos := [{ other with d
 -- #220: lamports from nowhere are refused. A debit is written back also for an account that the called program does not
 -- own: a call that it makes itself may have paid from it.
 #guard !cpiLamportsBalanced before (fun a => if a == 4000 then 1 else before a) given
-#guard cpiAddrWritable before before given 4000
+#guard cpiAddrWritable (fun a => if a == 4000 then 5 else before a) before given 4000
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall
