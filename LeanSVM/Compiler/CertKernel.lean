@@ -171,16 +171,35 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
+/-- The type of an argument for the read-back: an integer, or a structure of at least two such
+fields, none dependent. A structure of one field is lowered to the field. -/
+private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGen.Shape
+  | 0, _ => none
+  | fuel + 1, e => do
+    let .const type _ := e | none
+    if type == ``UInt64 || type == ``Ptr then return .word 64
+    if type == ``UInt8 then return .word 8
+    if type == ``UInt16 then return .word 16
+    if type == ``UInt32 then return .word 32
+    let .inductInfo info ← env.find? type | none
+    let [ctor] := info.ctors | none
+    let .ctorInfo c ← env.find? ctor | none
+    unless info.numParams == 0 && info.numIndices == 0 && isStructure env type && 2 ≤ c.numFields do none
+    let rec fields : Expr → Option (List (String × MeaningGen.Shape))
+      | .forallE name t b _ => do
+        let s ← meaningShape env fuel t
+        let rest ← fields b
+        return (name.toString, s) :: rest
+      | _ => some []
+    return .record type.toString ctor.toString (ordinaryCtorTag c.cidx) (← fields c.type)
+
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
   let info ← env.find? n
   let isWord (e : Expr) := e.isConstOf ``UInt64 || e.isConstOf ``Ptr
-  let width (e : Expr) : Option Nat :=
-    if isWord e then some 64 else if e.isConstOf ``UInt8 then some 8
-    else if e.isConstOf ``UInt16 then some 16 else if e.isConstOf ``UInt32 then some 32 else none
-  let rec go : Expr → List Nat → Option MeaningGen.Sig
-    | .forallE _ t b _, k => match width t with
-      | some w => go b (k ++ [w])
+  let rec go : Expr → List MeaningGen.Shape → Option MeaningGen.Sig
+    | .forallE _ t b _, k => match meaningShape env 4 t with
+      | some s => go b (k ++ [s])
       | none => none
     | e, k =>
       if isWord e then some ⟨k, false, true⟩

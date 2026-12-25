@@ -40,4 +40,17 @@ def joinEntry (input : Ptr) : SolanaM Unit := do
   let narrow ← loadU8 (input + 8)
   note (scaled (mix k m) narrow 7)
 
+structure Pair where
+  (low high : UInt64)
+
+/-- A structure as an argument, and one built in the body. -/
+@[noinline] def both (p q : Pair) : UInt64 :=
+  let r : Pair := ⟨p.low + q.low, p.high + q.high⟩
+  r.low ^^^ r.high
+
+def pairEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  note (both ⟨a, b⟩ ⟨b, 7⟩)
+
 end LeanSVM.Verify.MeaningHelperTest

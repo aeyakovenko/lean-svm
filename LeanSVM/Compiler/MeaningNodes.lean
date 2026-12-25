@@ -282,6 +282,13 @@ theorem half_lt {b : UInt64} (h : ¬b = 0) : (b >>> 1).toNat < b.toNat := by
   simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
   omega
 
+/-- The match on a structure of one constructor. -/
+theorem node_record {v : MonoVar} {tag : Nat} {ps : List MonoVar} {xs : List MonoVal} {l' : Vars}
+    {r : Option (MonoVal × MonoMach)} (hv : look l v = some (.ctor tag xs)) (hb : bindL l ps xs = some l')
+    (h : denote m ro call B l' J mc = r) : denote m ro call (.cases v [(tag, ps, B)] none) l J mc = r := by
+  simp only [denote, hv, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, hb]
+  exact h
+
 /-! ### Join points -/
 
 /-- What `denote` makes of a join point. -/
