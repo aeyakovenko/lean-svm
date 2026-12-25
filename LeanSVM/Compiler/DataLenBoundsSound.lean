@@ -625,7 +625,7 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
         · simp only [hStkSym]
           trivial
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _
-    | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | call _ _ _ | rodataLoad _ _ _ _ _ => trivial
+    | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | call _ _ _ | rodataLoad _ _ _ _ _ | alloc _ _ => trivial
 
 /-! ### 3. Main Soundness Theorems & Certified Artifact Wrapper -/
 
