@@ -126,6 +126,7 @@ def spillAccessOkNonWalk (spLo spHi : Int) (ancSpills allSpills written : List (
       (isWrite || ivCoveredBy (l, h + (n : Int)) written ||
         allSpills.all (fun iv => decide (h + (n : Int) ≤ iv.1 ∨ iv.2 ≤ l)))
   | .purePtrBox _ => false
+  | .noFrame .. => !isWrite
   | _ => decide (n = 0)
 def spillAccessOkFrameRel (spLo spHi : Int) (ancSpills allSpills : List (Int × Int))
     (written : List (Int × Int)) (isWrite : Bool) (p : SpillVal) (n : Nat) : Bool :=
@@ -521,8 +522,13 @@ def checkSpillProgFrame (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List Fun
     (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
   checkSpillProgWith (frameOps fcert ec hs cert p) false fcert.maxDepth initStackSp cert p
 /-- A load or store inside an `alloc` buffer. The buffers are above every frame, so no spill is there. -/
-private def regionAccess (spLo spHi : Int) (env : SpillEnv) : Stmt → Bool
-  | .load sz _ b o | .store sz b o _ | .storeImm sz b o _ =>
+private def regionAccess (allocLo : Option Int) (spLo spHi : Int) (env : SpillEnv) : Stmt → Bool
+  | .load sz _ b o =>
+      match spillShiftAddrRange spLo spHi (env.get b) o with
+      | .noFrame f r => decide (rodataStride sz ≤ r ∧ allocLo.getD inputFloor ≤ f)
+      | .regionPtr bl bh l h => spillWritable (.regionPtr bl bh l h) (rodataStride sz)
+      | _ => false
+  | .store sz b o _ | .storeImm sz b o _ =>
       let p := spillShiftAddrRange spLo spHi (env.get b) o
       (match p with | .regionPtr .. => true | _ => false) && spillWritable p (rodataStride sz)
   | _ => false
@@ -531,7 +537,7 @@ until the reachability proofs carry the bound of `AllocBound`. -/
 def checkSpillProgFrameAllocUnproved (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
   let ops := frameOps fcert ec hs cert p
-  checkSpillProgWith { ops with acc := fun u lo hi sa e w s => regionAccess lo hi e s || ops.acc u lo hi sa e w s }
+  checkSpillProgWith { ops with acc := fun u lo hi sa e w s => regionAccess cert.allocLo lo hi e s || ops.acc u lo hi sa e w s }
     true fcert.maxDepth initStackSp cert p
 /-! ### 2. Call-Graph Reachability, Transfer, Terminator, and Evaluator Soundness -/
 private theorem retState_fields (ir : IRState) (dst? : Option VReg) (rv : UInt64) (mem' : UInt64 → UInt8) :
@@ -2531,26 +2537,34 @@ private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi 
   by_cases hWalkB : (env.get b).isWalk = true
   · have hNotStack : ∀ n, writtenInsertVal spLo spHi (spillShiftAddrRange spLo spHi (env.get b) o) n w = w := by
       intro n
-      generalize hP : env.get b = pv at hWalkB ⊢
-      cases pv with
-      | accWalk next kind =>
-        cases next
-        · dsimp only [spillShiftAddrRange]
+      have hCore : writtenInsertVal spLo spHi (spillShiftAddrRangeCore spLo spHi (env.get b) o) n w = w := by
+        generalize hP : env.get b = pv at hWalkB ⊢
+        cases pv with
+        | accWalk next kind =>
+          cases next
+          · dsimp only [spillShiftAddrRangeCore]
+            split
+            all_goals simp [writtenInsertVal, spillAddr]
+          · simp [spillShiftAddrRangeCore, writtenInsertVal, spillAddr]
+        | accWalkOff _ _ =>
+          dsimp only [spillShiftAddrRangeCore]
           split
           all_goals simp [writtenInsertVal, spillAddr]
-        · simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
-      | accWalkOff _ _ =>
-        dsimp only [spillShiftAddrRange]
-        split
-        all_goals simp [writtenInsertVal, spillAddr]
-      | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _
-        | accCount | accCountGe _ | accRem _ | ixBound _ _ _ _ | accIxLen | acc0 _ =>
-        simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
-      | callerBox _ _ _ =>
-        dsimp only [spillShiftAddrRange, spillAddr]
-        split
-        all_goals simp [writtenInsertVal, spillAddr]
-      | _ => exact Bool.noConfusion hWalkB
+        | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _
+          | accCount | accCountGe _ | accRem _ | ixBound _ _ _ _ | accIxLen | acc0 _ =>
+          simp [spillShiftAddrRangeCore, writtenInsertVal, spillAddr]
+        | callerBox _ _ _ =>
+          dsimp only [spillShiftAddrRangeCore, spillAddr]
+          split
+          all_goals simp [writtenInsertVal, spillAddr]
+        | _ => exact Bool.noConfusion hWalkB
+      unfold spillShiftAddrRange
+      split
+      case h_2 => exact hCore
+      split
+      case h_2 => simp [writtenInsertVal, spillAddr]
+      split
+      all_goals simp [writtenInsertVal, spillAddr]
     have hSub : ∀ a, ProgramRefinement.stmtNextDirty D ir s a → D a :=
       fun _ => ProgramRefinement.stmtNextDirty_sub D ir _
     have hSp' := ProgramBlockRefinement.evalIRStmt_sp s ir ir' hEval
@@ -3941,14 +3955,14 @@ private theorem valCallerBoxSafe_add_u64 {saved : List (UInt64 × Nat × Nat)} {
       Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.add_assoc]
   exact ⟨fun k hk => (hEq k hk) ▸ hSafe.1 (z.toNat + k) (by omega),
     fun hc k hk => (hEq k hk) ▸ hSafe.2 hc (z.toNat + k) (by omega)⟩
-private theorem valCallerBoxSafe_shift {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
+private theorem valCallerBoxSafe_shiftCore {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
     {walk? : Option SpillWalkSpec} {kw : Nat} {sp spLo spHi frameLo : Int} {p : SpillVal} {w : UInt64}
     {off : Int16}
     (hMod : ValModelsOpt walk? kw sp frameLo p w) (hSafe : ValCallerBoxSafe saved D p w) :
-    ValCallerBoxSafe saved D (spillShiftAddrRange spLo spHi p off) (w + signExt16 off) := by
+    ValCallerBoxSafe saved D (spillShiftAddrRangeCore spLo spHi p off) (w + signExt16 off) := by
   cases p with
   | callerBox clean n ba =>
-    dsimp only [spillShiftAddrRange, spillAddr]
+    dsimp only [spillShiftAddrRangeCore, spillAddr]
     split
     · rename_i hCond
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
@@ -3966,10 +3980,23 @@ private theorem valCallerBoxSafe_shift {saved : List (UInt64 × Nat × Nat)} {D 
     · exact trivial
   | _ =>
     apply valCallerBoxSafe_of_not_box
-    dsimp only [spillShiftAddrRange, spillAddr]
+    dsimp only [spillShiftAddrRangeCore, spillAddr]
     try split
     all_goals try split
     all_goals rfl
+private theorem valCallerBoxSafe_shift {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
+    {walk? : Option SpillWalkSpec} {kw : Nat} {sp spLo spHi frameLo : Int} {p : SpillVal} {w : UInt64}
+    {off : Int16}
+    (hMod : ValModelsOpt walk? kw sp frameLo p w) (hSafe : ValCallerBoxSafe saved D p w) :
+    ValCallerBoxSafe saved D (spillShiftAddrRange spLo spHi p off) (w + signExt16 off) := by
+  have hCore := valCallerBoxSafe_shiftCore (spLo := spLo) (spHi := spHi) (off := off) hMod hSafe
+  unfold spillShiftAddrRange
+  split
+  case h_2 => exact hCore
+  split
+  case h_2 => exact valCallerBoxSafe_of_not_box rfl
+  split
+  all_goals exact valCallerBoxSafe_of_not_box rfl
 private theorem valCallerBoxSafe_binTransfer {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
     {walk? : Option SpillWalkSpec} {kw : Nat} {sp frameLo : Int} {op : BinOp} {a b : SpillVal}
     {w z : UInt64}
@@ -5702,9 +5729,24 @@ private theorem spillAccessOk_disjoint {sp spHi frameLo : Int} {p : SpillVal} {w
     (hMod : p.Models sp frameLo w) (hOk : spillAccessOk spHi p n = true) : ∀ k < n, ¬ S (w + UInt64.ofNat k) := by
   obtain ⟨hWr, hNW⟩ := Bool.and_eq_true _ _ |>.mp hOk
   have hDisj := spillWritable_disjoint_spills sp frameLo p w n hFrame hMod hWr
+  by_cases hNF : ∃ f r, p = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hNF
+    intro k hk hIn
+    simp only [spillWritable, spillAddr, inputFloor, Bool.and_eq_true, decide_eq_true_eq] at hWr
+    have hf : (8589930496 : Int) ≤ f := of_decide_eq_true hWr.1
+    have hA : (w + UInt64.ofNat k).toNat = (w.toNat + k) % 2 ^ 64 := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod]
+    have hM := hMod k (show k < r by omega)
+    rw [← hA] at hM
+    have ⟨hLo, hUp⟩ := hS _ hIn
+    change 0x200000000 ≤ (w + UInt64.ofNat k).toNat at hLo
+    omega
   have hNoWrap : w.toNat + n ≤ 2 ^ 64 := by
     simp only [SpillVal.Models, spillWritable] at hMod hWr
     cases hv : spillAddr p
+    case noFrame f r =>
+      refine absurd ⟨f, r, ?_⟩ hNF
+      cases p <;> simp_all [spillAddr]
     all_goals rw [hv] at hMod hWr hNW
     all_goals simp only [spillInput, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hWr hNW
     all_goals have _ := w.toNat_lt
@@ -6028,8 +6070,8 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
     {walk? : Option SpillWalkSpec} {k : Nat}
     (hn : 0 < n) (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : ValModelsOpt walk? k sp frameLo p w)
     (hOk : spillAccessOkFrameRel spLo spHi ancSpills allSpills written isWrite p n = true) :
-    ∀ j < n, STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat ∧
-      (STACK_MEM_HI.toNat ≤ (w + UInt64.ofNat j).toNat ∨
+    ∀ j < n, (isWrite = true → STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat) ∧
+      (¬ (STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat ∧ (w + UInt64.ofNat j).toNat < STACK_MEM_HI.toNat) ∨
         (∃ clean bytes ba, p = .callerBox clean bytes ba ∧ n ≤ bytes ∧ (isWrite = true ∨ clean = true) ∧
           ((w + UInt64.ofNat j).toNat : Int) < sp - 4096) ∨
         ∃ bl bh l h : Int, spillAddr p = .stackPtr bl bh l h ∧
@@ -6038,6 +6080,28 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
           (∀ iv ∈ ancSpills, h + (n : Int) ≤ iv.1 ∨ iv.2 ≤ l) ∧
           (isWrite = true ∨ ivCoveredBy (l, h + (n : Int)) written = true ∨
             ∀ iv ∈ allSpills, h + (n : Int) ≤ iv.1 ∨ iv.2 ≤ l)) := by
+  by_cases hNF : ∃ f r, p = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hNF
+    have hNotW : ∀ kind off, spillAddr (.noFrame f r) ≠ .accWalkOff kind off := fun _ _ h => SpillVal.noConfusion h
+    have hNotB : ∀ clean bytes ba, spillAddr (.noFrame f r) ≠ .callerBox clean bytes ba :=
+      fun _ _ _ h => SpillVal.noConfusion h
+    rw [spillAccessOkFrameRel_nonWalkOff hNotW hNotB] at hOk
+    have hWr : spillWritable (.noFrame f r) n = true := (Bool.and_eq_true _ _ |>.mp hOk).1
+    have hRead : isWrite = false := by
+      have := (Bool.and_eq_true _ _ |>.mp hOk).2
+      simpa [spillAddr] using this
+    have hM := valModelsOpt_nonWalkOff_to_models hn hNotW hWr hMod
+    simp only [spillWritable, spillAddr, inputFloor, Bool.and_eq_true, decide_eq_true_eq] at hWr
+    have hf : (8589930496 : Int) ≤ f := of_decide_eq_true hWr.1
+    intro j hj
+    refine ⟨fun h => Bool.noConfusion (hRead.symm.trans h), Or.inl ?_⟩
+    have hA : (w + UInt64.ofNat j).toNat = (w.toNat + j) % 2 ^ 64 := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod]
+    have hB := hM j (show j < r by omega)
+    rw [← hA] at hB
+    have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
+    have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
+    omega
   by_cases hWO : ∃ kind off, spillAddr p = .accWalkOff kind off
   · obtain ⟨kind, off, hv⟩ := hWO
     have hP : p = .accWalkOff kind off := by
@@ -6063,7 +6127,7 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
       exact Nat.mod_eq_of_lt (by omega)
     have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
     have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
-    exact ⟨by omega, Or.inl (by omega)⟩
+    exact ⟨fun _ => by omega, Or.inl (by omega)⟩
   · by_cases hCB : ∃ clean bytes ba, spillAddr p = .callerBox clean bytes ba
     · obtain ⟨clean, bytes, ba, hv⟩ := hCB
       have hP : p = .callerBox clean bytes ba := by
@@ -6093,6 +6157,9 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
       simp only [spillWritable, Bool.and_eq_true] at hOk
       simp only [SpillVal.Models] at hM
       cases hv : spillAddr p
+      case noFrame f r =>
+        refine absurd ⟨f, r, ?_⟩ hNF
+        cases p <;> simp_all [spillAddr]
       all_goals rw [hv] at hM hOk
       all_goals simp only [spillInput, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq,
         List.all_eq_true] at hOk
@@ -6106,12 +6173,12 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
           exact Nat.mod_eq_of_lt (by omega)
         have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
         have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
-        exact ⟨by omega, Or.inl (by omega)⟩
+        exact ⟨fun _ => by omega, Or.inl (by omega)⟩
       · have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
           rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
           exact Nat.mod_eq_of_lt (by omega)
         have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-        refine ⟨by omega, Or.inr (Or.inr ⟨_, _, _, _, rfl, by omega, by omega, hOk.2.1.2, ?_⟩)⟩
+        refine ⟨fun _ => by omega, Or.inr (Or.inr ⟨_, _, _, _, rfl, by omega, by omega, hOk.2.1.2, ?_⟩)⟩
         rcases hOk.2.2 with h1 | hAll
         · rcases h1 with hW | hCov
           · exact Or.inl hW
@@ -6121,9 +6188,10 @@ private theorem spillAccessOkFrameRel_ge_stackLo {spLo spHi sp frameLo : Int}
     {ancSpills allSpills written : List (Int × Int)} {isWrite : Bool} {p : SpillVal} {w : UInt64} {n : Nat}
     {walk? : Option SpillWalkSpec} {k : Nat}
     (hn : 0 < n) (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : ValModelsOpt walk? k sp frameLo p w)
-    (hOk : spillAccessOkFrameRel spLo spHi ancSpills allSpills written isWrite p n = true) :
+    (hOk : spillAccessOkFrameRel spLo spHi ancSpills allSpills written isWrite p n = true)
+    (hW : isWrite = true) :
     ∀ j < n, STACK_MEM_LO.toNat ≤ (w + UInt64.ofNat j).toNat := fun j hj =>
-  (spillAccessOkFrameRel_bounds hn hLo hHi hMod hOk j hj).1
+  (spillAccessOkFrameRel_bounds hn hLo hHi hMod hOk j hj).1 hW
 private theorem spillAccessOkFrameRel_disjoint_anc {fcert ec hs p} {x : Input}
     {u d : Nat} {fc : FuncCert} {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop} {ir : IRState}
     {spLo spHi frameLo : Int} {allSpills written : List (Int × Int)} {isWrite : Bool}
@@ -6156,7 +6224,9 @@ private theorem spillAccessOkFrameRel_disjoint_anc {fcert ec hs p} {x : Input}
       exact inFrameSpill_subset_backendPrivate (by omega) (by omega) (by omega) hFrSpill
   rcases (spillAccessOkFrameRel_bounds hn hLo hHi hMod hOk k hk).2 with
       hGeHi | ⟨clean, bytes, _, rfl, hNLe, _, hBelow⟩ | ⟨_, _, l, h, _, haL, haH, hAnc, _⟩
-  · have := hBP.2
+  · have := hBP.1
+    have := hBP.2
+    have : STACK_MEM_LO.toNat = 0x200000000 := rfl
     omega
   · rcases hAct with hCur | ⟨fr, hFrMem, hFrSpill⟩
     · have hTot : fcTotal fc ≤ 4096 := Nat.le_trans (nodeCerts_tot hCert hCU) hMaxF
@@ -6189,7 +6259,9 @@ private theorem spillAccessOkFrameRel_disjoint_dirty {fcert ec hs p} {x : Input}
   rcases (spillAccessOkFrameRel_bounds hn hLo hHi hMod hOk k hk).2 with
       hGeHi | ⟨clean, bytes, _, rfl, hNLe, hClOr, _⟩ | ⟨_, _, l, h, _, haL, haH, _, hRest⟩
   · have hBP := frameSpillPrivate_subset_backendPrivate hMaxF hCert hSpLo hSpHi hPriv
+    have := hBP.1
     have := hBP.2
+    have : STACK_MEM_LO.toNat = 0x200000000 := rfl
     omega
   · have hClean : clean = true := hClOr.resolve_left (by decide)
     exact hBox.2 hClean k (Nat.lt_of_lt_of_le hk hNLe) hD
@@ -6253,13 +6325,13 @@ private theorem evalIRStmt_rodata_pres {spLo spHi frameLo : Int}
     subst hEval
     exact with_envModels_reg_val hMod b fun k hReg =>
       let hD := spillAccessOkFrameRel_ge_stackLo (hStr sz) hLo hHi
-        (shiftAddrRange_sound_opt hLo hHi hReg) hAcc
+        (shiftAddrRange_sound_opt hLo hHi hReg) hAcc rfl
       ⟨hBase, hBytes, rodataMirror_storeBytes hMir hRoBound (fun j hj => hD j (hSz sz ▸ hj))⟩
   | storeStack sz o _ | storeStackImm sz o _ =>
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
     have hD := spillAccessOkFrameRel_ge_stackLo (hStr sz) hLo hHi
-      (frameSlotRange_sound_opt (walk? := walk?) (k := 0) hLo hHi hMod.1) hAcc
+      (frameSlotRange_sound_opt (walk? := walk?) (k := 0) hLo hHi hMod.1) hAcc rfl
     exact ⟨hBase, hBytes, rodataMirror_storeBytes hMir hRoBound (fun j hj => hD j (hSz sz ▸ hj))⟩
   | binOp _ _ _ _ | binImm _ _ _ _ =>
     simp only [evalIRStmt] at hEval

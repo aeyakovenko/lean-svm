@@ -93,6 +93,22 @@ holds. -/
 /-- info: false -/
 #guard_msgs in #eval accepted (program #[.alloc 5 16, .binImm .add64 6 5 8, .load .b8 7 6 8])
 
+-- One caller passes an unknown value: the join is unknown and the load is refused.
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .unknown)] } [] (.load .b8 1 0 0) = false := by decide
+
+-- A load through `noFrame` whose room would reach the cell is refused; with room enough it keeps the cell.
+example : stmtKeepsCell 0x200001000 0x200001000 0x200000000 0 { entries := [(0, .noFrame 0 4)] }
+    (.load .b8 1 0 0) = false := by decide
+example : stmtKeepsCell 0x200001000 0x200001000 0x200000000 0 { entries := [(0, .noFrame 0 8)] }
+    (.load .b8 1 0 0) = true := by decide
+
+-- A value outside every frame: a load passes, a store does not.
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.load .b8 1 0 0) = true := by decide
+example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
+    { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.store .b8 0 0 1) = false := by decide
+
 /-! Each host call that writes: refused when the write crosses the cell. `v1` is a buffer of 128 bytes, the topmost,
 `v2` its last byte, `v3` the length 16; `v5` is no pointer (the one-byte bump of the last call cannot be made to
 cross: a pointer past the buffer is not formed). -/
