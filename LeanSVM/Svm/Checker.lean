@@ -1,4 +1,5 @@
 import Lean
+import LeanSVM.Compiler.ReplacedCode
 
 /-!
 # LeanSVM.Svm.Checker
@@ -26,6 +27,7 @@ set_option autoImplicit false
 open Lean Elab Command Meta
 
 namespace LeanSVM.Svm.Checker
+open LeanSVM.Compiler (replacedCode? replacement? isAutoInductCtorIdx)
 
 private def nameParts (n : Name) : List String :=
   n.components.map fun c => match c with
@@ -1131,12 +1133,26 @@ private def madeByStructure (env : Environment) (n : Name) : CommandElabM Bool :
     | .anonymous => return false
   go n (← place n)
 
+/-- Why `n` can run as something else than theorems say about it (see `LeanSVM/Compiler/ReplacedCode.lean`). A program
+    has no use for any of this, so also a proved `@[csimp]` equation is refused. What Lean makes itself for an enumeration
+    (`ctorIdx`) and for recursion is fine. -/
+private def notAsWritten? (env : Environment) (n : Name) (ci : ConstantInfo) : Option String :=
+  if let some why := replacedCode? env n then some s!"it uses {why}"
+  else if isExtern env n then some "it is `extern`"
+  else if (getInitFnNameFor? env n).isSome || isIOUnitInitFn env n then some "`initialize` sets it"
+  else if (replacement? ci).isSome then some "with `@[csimp]` this equation replaces code"
+  else if ci matches .opaqueInfo _ then some "it is `partial` or `opaque`"
+  else if ci.isUnsafe && !isAutoInductCtorIdx env n.getPrefix n then some "it is `unsafe`"
+  else none
+
 /-- The rules for the code of the program `pfx`: its `Impl` modules and its deployed modules (`extraAllowed`).
     1. `Impl` imports only what it may, and a deployed module only the SDK, `Impl` and other deployed modules. The entry
        of a program is unrolled, and then the names of its handlers are gone. The import still shows their module.
     2. No declaration of `Impl` reaches a forbidden constant (`walkReach`), `Audit` or `Proofs`, whatever its name is.
        Only what `madeByStructure` is left out. The same for `entries`.
     3. No declaration of a deployed module names what no program may name (`neverInProgram`).
+    4. Every declaration of both runs as it is written (`notAsWritten?`), theorems and generated ones included.
+       Modules of the SDK are not the program: they may have proved `@[csimp]` equations.
     `#impl_check` and `#audit_check` both use this. -/
 private def implErrors (env : Environment) (pfx : Name) (entries extraAllowed : List Name) :
     CommandElabM (List String) := do
@@ -1160,6 +1176,13 @@ private def implErrors (env : Environment) (pfx : Name) (entries extraAllowed : 
     else if (modOf env n).any (isDeployedExtraMod pfx extraAllowed) then
       (roots, (ci.getUsedConstantsAsSet.toList.filter neverInProgram).map ((n, ·)) ++ named)
     else (roots, named)
+  let ours (n : Name) : Bool :=
+    declSubDir env pfx n == some "Impl" ||
+      (modOf env n).any fun m => isDeployedExtraMod pfx extraAllowed m && !isSdkMod pfx m
+  errs := env.constants.fold (init := errs) fun errs n ci =>
+    match if ours n then notAsWritten? env n ci else none with
+    | some why => errs.push s!"CODE RULE [{pfx}]: {n} does not run as written: {why}"
+    | none => errs
   let roots ← impl.filterM fun n => return !(← madeByStructure env n)
   let (reach, reached) := walkReach env pfx (entries ++ roots) false extraAllowed
   let bad := (reached ++ named).eraseDups

@@ -17,6 +17,7 @@ import Lean.Compiler.LCNF.PhaseExt
 import LeanSVM.Runtime
 import LeanSVM.Rodata
 import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.ReplacedCode
 import LeanSVM.Compiler.Validate
 import Std.Data.HashMap
 
@@ -7734,71 +7735,11 @@ def foldDecidedZeroTests (f : Func) : Func :=
       | _ => b
   { f with blocks := blocks' }
 
-/-- Exact Lean 4 toolchain `Init.*` modules whose `@[implemented_by]` intrinsics are
-    built into Lean itself (never a user-spoofable module-root prefix). -/
-private def allowedCoreImplByModules : Std.HashSet Name :=
-  Std.HashSet.ofList [
-    `Init.Prelude, `Init.Core, `Init.Data.Array.Basic, `Init.Data.Array.BasicAux,
-    `Init.Data.Array.Attach, `Init.Data.ByteArray.Basic, `Init.Data.List.Attach,
-    `Init.Data.List.BasicAux, `Init.Data.Option.Attach, `Init.Data.Ord.Basic,
-    `Init.Data.Repr, `Init.Data.String.Decode, `Init.Data.String.Slice,
-    `Init.Data.String.Pattern.Basic, `Init.Data.String.Pattern.String,
-    `Init.Data.Vector.Attach, `Init.Data.Format.Basic, `Init.Data.Nat.Internal.Linear,
-    `Init.Data.Nat.Internal.SOM, `Init.Data.Int.Linear, `Init.Data.RArray,
-    `Init.Data.Float.Model.Unpacked.Basic, `Init.Data.Float.Model.Unpacked.Round,
-    `Init.Data.Float.Model.Unpacked.Sign, `Init.Data.FloatArray.Basic,
-    `Init.Data.Dyadic.Basic, `Init.Data.AC, `Init.Data.Iterators.Basic,
-    `Init.Data.Iterators.Combinators.Monadic.Append, `Init.Dynamic, `Init.Meta.Defs,
-    `Init.MetaTypes, `Init.ShareCommon, `Init.System.IO, `Init.System.IOError,
-    `Init.System.ST, `Init.Util, `Init.WFExtrinsicFix, `Init.While
-  ]
-
-private def isAllowedCoreImplByModule (env : Environment) (nm : Name) : Bool :=
-  match env.getModuleIdxFor? nm with
-  | some idx => allowedCoreImplByModules.contains (env.header.moduleNames[idx.toNat]!)
-  | none => false
-
-private def peelLambdaCount : Expr → Nat × Expr
-  | .lam _ _ b _ =>
-    let (n, body) := peelLambdaCount b
-    (n + 1, body)
-  | e => (0, e)
-
-private def isCasesOnCtorIdxBody (p : Name) (numCtors : Nat) (e : Expr) : Bool :=
-  let fn := e.getAppFn
-  let args := e.getAppArgs
-  if fn.constName? != some (p.str "casesOn") || args.size < numCtors then false
-  else
-    let start := args.size - numCtors
-    (List.range numCtors).all fun i =>
-      let (_, armBody) := peelLambdaCount args[start + i]!
-      armBody == .lit (.natVal i)
-
-/-- True iff `nm` is Lean's compiler-generated `T.ctorIdx` for a safe multi-constructor
-    non-`Prop` inductive whose kernel body is `T.casesOn` returning `0, 1, ...` and whose
-    `T.ctorIdx._impl` is literally the unsafe `getObjTagNat` body at the exact arity. -/
-private def isAutoInductCtorIdx (env : Environment) (nm implNm : Name) : Bool :=
-  if implNm != nm.str "_impl" then false
-  else match nm with
-  | .str p "ctorIdx" =>
-    match env.find? p, env.find? nm, env.find? implNm with
-    | some (.inductInfo ind), some (.defnInfo nmDef), some (.defnInfo implDef) =>
-      let wantArity := ind.numParams + ind.numIndices + 1
-      let (nmArity, nmBody) := peelLambdaCount nmDef.value
-      let (implArity, implBody) := peelLambdaCount implDef.value
-      let isObjTag := match implBody with
-        | .app (.app (.const ``getObjTagNat _) tyArg) (.bvar 0) =>
-          tyArg.getAppFn.constName? == some p
-        | _ => false
-      !ind.isUnsafe && ind.numCtors > 1 &&
-        peelForallTy nmDef.type == .const ``Nat [] &&
-        nmArity == wantArity && isCasesOnCtorIdxBody p ind.numCtors nmBody &&
-        implDef.safety == .unsafe && implArity == wantArity && isObjTag
-    | _, _, _ => false
-  | _ => false
-
-private def checkNoImplementedBy (env : Environment) (entryName : Name) :
+/-- The code below the entry point must be the definitions that theorems speak about (`replacedCode?`), and every
+    equation that can replace a function in compiled code must be proved. -/
+private def checkCompiledAsDefined (env : Environment) (entryName : Name) :
     Except String Unit := do
+  let equations := replacements env
   let mut work : Array Name := #[entryName]
   let mut seen : Std.HashSet Name := {}
   while !work.isEmpty do
@@ -7806,27 +7747,28 @@ private def checkNoImplementedBy (env : Environment) (entryName : Name) :
     work := work.pop
     if !seen.contains nm then
       seen := seen.insert nm
-      if let some implNm := Compiler.getImplementedBy? env nm then
-        let autoCtor := isAutoInductCtorIdx env nm implNm
-        if !isAllowedCoreImplByModule env nm && !autoCtor then
-          throw (s!"entrypoint '{entryName}' transitively depends on '{nm}' which has `@[implemented_by]` " ++
-            "(lean-svm#60: native replacement code is invisible to the sBPF compiler and certifier)")
+      if let some why := replacedCode? env nm then
+        throw (s!"entrypoint '{entryName}' transitively depends on {why} " ++
+          "(lean-svm#60: native replacement code is invisible to the sBPF compiler and certifier)")
+      for (other, thm) in equations.getD nm [] do
+        if isUnproved env thm then
+          throw (s!"entrypoint '{entryName}' transitively depends on '{nm}', and with '{thm}' Lean can compile " ++
+            "something else for it, but that equation is not proved")
+        -- `other` can be compiled for `nm` and be inlined, so that no code names it.
+        if !seen.contains other then work := work.push other
       match env.find? nm with
       | some ci =>
         for dep in ci.getUsedConstantsAsSet do
           if !seen.contains dep then work := work.push dep
       | none => pure ()
-      -- Follow `@[csimp]` constant replacements so `@[csimp]` -> `@[implemented_by]` is caught.
-      if let some ent := (Compiler.CSimp.ext.getState env).map.find? nm then
-        if !seen.contains ent.toDeclName then work := work.push ent.toDeclName
-      -- Also walk LCNF references so `@[csimp]` rewrites to `@[implemented_by]` targets are caught.
+      -- What the compiled code names can be more than what the definition names.
       if let some lcnfDecl := lookupDecl? env nm then
         if let .code body := lcnfDecl.value then
           for dep in codeConstRefs body #[] do
             if !seen.contains dep then work := work.push dep
 
 def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Program := do
-  checkNoImplementedBy env entryName
+  checkCompiledAsDefined env entryName
   let some decl := lookupDecl? env entryName
     | throw s!"entrypoint declaration '{entryName}' not found in LCNF environment (ensure module is built and imported)"
   let body ← match decl.value with

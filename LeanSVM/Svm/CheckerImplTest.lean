@@ -2,12 +2,13 @@ import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerCreateFixtures.Program
 import LeanSVM.Svm.CheckerHandlerFixtures.Program
 import LeanSVM.Svm.CheckerHiddenFixtures.Program
+import LeanSVM.Svm.CheckerReplacedFixtures.Program
 import LeanSVM.Svm.CheckerUnlistedFixtures.Program
 
 /-!
 `#impl_check` (`lean-svm#251`): a program with declared handlers passes. It refuses a program with a hidden step in
-`Impl`, one with code in a module that is not listed, one without anything in `Impl`, and an entry that is not in a
-listed module.
+`Impl`, one with code in a module that is not listed, one without anything in `Impl`, an entry that is not in a listed
+module, and code that does not run as it is written.
 -/
 set_option autoImplicit false
 
@@ -39,3 +40,17 @@ def refuses (pfx entry : Name) (deployed : List Name) (parts : List String) : El
 #eval refuses `LeanSVM.Svm.CheckerCreateFixtures `LeanSVM.Svm.CheckerCreateFixtures.Program.entry []
   ["Program.entry is in LeanSVM.Svm.CheckerCreateFixtures.Program, which is not listed",
    "Program is neither in Impl"]
+
+/-- Everything that runs as something else, and why. The entry reaches none of it. -/
+def replaced : List (String × String) :=
+  [("byAttribute", "which has `@[implemented_by]`"), ("byName", "handwritten"), ("byExtern", "`extern`"),
+   ("byEquation", "`@[csimp]`"), ("byUnsafe", "`unsafe`"), ("byPartial", "`partial`"), ("byOpaque", "`opaque`"),
+   ("byInitialize", "`initialize`"), ("byInit", "`initialize`"), ("byStart", "`initialize`")]
+
+#eval refuses `LeanSVM.Svm.CheckerReplacedFixtures `LeanSVM.Svm.CheckerReplacedFixtures.Program.entry
+  [`LeanSVM.Svm.CheckerReplacedFixtures.Program]
+  (["Impl", "Program"].flatMap fun part => replaced.map fun (name, _) =>
+    s!"CheckerReplacedFixtures.{part}.{name} does not run as written: ")
+
+#eval refuses `LeanSVM.Svm.CheckerReplacedFixtures `LeanSVM.Svm.CheckerReplacedFixtures.Program.entry
+  [`LeanSVM.Svm.CheckerReplacedFixtures.Program] (replaced.map (·.2))

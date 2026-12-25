@@ -449,7 +449,7 @@ theorem entryImplBy_stores_zero (input : Ptr) (s : SvmState) :
   simp [entryImplBy, spec_zero]
 
 /-- PDD audit regression: spoofed `T.ctorIdx` on a `Prop` inductive with `_impl` suffix
-    must NOT bypass `checkNoImplementedBy`. -/
+    must NOT bypass `checkCompiledAsDefined`. -/
 inductive SpoofProp : Prop where
   | mk
 
@@ -463,7 +463,7 @@ def entrySpoofCtorIdx (input : Ptr) : SolanaM Unit :=
 
 /-- PDD audit regression: spoofed `T.ctorIdx` on a non-syntactic `Prop` inductive
     (`id Prop`) with extra dummy parameter and wildcarded `getObjTagNat Nat` must NOT
-    bypass `checkNoImplementedBy`. -/
+    bypass `checkCompiledAsDefined`. -/
 inductive SpoofIdProp : id Prop where
   | mk
 
@@ -757,6 +757,70 @@ run_cmd do
   expectReject env ``entrySpoofIdPropCtorIdx "implemented_by"
   expectReject env ``entryCsimpImplBy "implemented_by"
   expectNatOverflowFault env
+
+/-! Lean compiles what has the name `f._unsafe_rec` for `f`, and with `@[csimp]` the other side of an equation. Neither
+may be something else than `f` (`lean-svm#251`). -/
+
+/-- Compile `replacedEntry` with `replacedFee` as the commands define it. They leave nothing behind: the axioms would
+    stay in the file, and Lean panics when it writes C code for a handwritten `_unsafe_rec`. -/
+private def withReplaced (commands : CommandElabM (Array Syntax)) (check : Environment → CommandElabM Unit) :
+    CommandElabM Unit := do
+  let before ← get
+  for c in ← commands do elabCommand c
+  elabCommand (← `(command| def $(mkIdent `replacedEntry) (input : Ptr) : SolanaM Unit := do
+    storeU64 input 0 ($(mkIdent `replacedFee) (← loadU64 input 8))))
+  if (← get).messages.hasErrors then throwError "the definitions of the test do not elaborate"
+  check (← getEnv)
+  set before
+
+private def replacedName : Name := `Examples.Issue60Regression.replacedEntry
+
+private def refuseReplaced (why : String) (commands : CommandElabM (Array Syntax)) : CommandElabM Unit :=
+  withReplaced commands fun env => expectReject env replacedName why
+
+set_option hygiene false in
+run_cmd do
+  refuseReplaced "handwritten" do return #[
+    ← `(command| def replacedFee._unsafe_rec (n : UInt64) : UInt64 := n + 100),
+    ← `(command| def replacedFee (n : UInt64) : UInt64 := n)]
+  refuseReplaced "handwritten" do return #[
+    ← `(command| @[noinline] def replacedFee._unsafe_rec (n : UInt64) : UInt64 := n + 100),
+    ← `(command| @[noinline] def replacedFee (n : UInt64) : UInt64 := n)]
+  refuseReplaced "handwritten" do return #[
+    ← `(command| partial def replacedFee._unsafe_rec (n : UInt64) : UInt64 := replacedFee._unsafe_rec (n + 1)),
+    ← `(command| def replacedFee (n : UInt64) : UInt64 := n)]
+  let fees := do return #[
+    ← `(command| def otherFee (n : UInt64) : UInt64 := n + 100),
+    ← `(command| def replacedFee (n : UInt64) : UInt64 := n)]
+  refuseReplaced "not proved" do return (← fees) ++ #[
+    ← `(command| axiom wish : @replacedFee = @otherFee),
+    ← `(command| @[csimp] theorem replacedFee_eq : @replacedFee = @otherFee := wish)]
+  refuseReplaced "not proved" do return (← fees) ++ #[
+    ← `(command| axiom wish : @replacedFee = @otherFee),
+    ← `(command| attribute [local csimp] wish)]
+  refuseReplaced "not proved" do return (← fees) ++ #[
+    ← `(command| unsafe def wish : @replacedFee = @otherFee := wish),
+    ← `(command| attribute [csimp] wish)]
+  -- The equation is proved, and `otherFee` is inlined: only the equation leads to the function that is replaced.
+  let throughInlined (inner : Array Syntax) : CommandElabM (Array Syntax) := do return inner ++ #[
+    ← `(command| @[inline] def otherFee (n : UInt64) : UInt64 := inner n),
+    ← `(command| def replacedFee (n : UInt64) : UInt64 := n),
+    ← `(command| theorem replacedFee_eq : @replacedFee = @otherFee := rfl),
+    ← `(command| attribute [local csimp] replacedFee_eq)]
+  refuseReplaced "implemented_by" do throughInlined #[
+    ← `(command| def innerImpl (n : UInt64) : UInt64 := n + 100),
+    ← `(command| @[inline, implemented_by innerImpl] def inner (n : UInt64) : UInt64 := n)]
+  refuseReplaced "handwritten" do throughInlined #[
+    ← `(command| @[inline] def inner._unsafe_rec (n : UInt64) : UInt64 := n + 100),
+    ← `(command| @[inline] def inner (n : UInt64) : UInt64 := n)]
+  withReplaced (do return #[
+      ← `(command| def otherFee (n : UInt64) : UInt64 := n + 0),
+      ← `(command| def replacedFee (n : UInt64) : UInt64 := n),
+      ← `(command| @[csimp] theorem replacedFee_eq : @replacedFee = @otherFee := by
+        funext n
+        simp [replacedFee, otherFee])]) fun env => do
+    if let .error e := compileEntrypointCertifiedStrict env replacedName then
+      throwError "a proved equation is fine: {e}"
 
 end Checks
 
