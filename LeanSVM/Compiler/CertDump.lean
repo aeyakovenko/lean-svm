@@ -399,10 +399,12 @@ private def renderBundleChecks (nodes : Nat) : List String × String :=
     "".intercalate ((List.range count).reverse.map fun k =>
       s!"theorem frontierFrom_{k} : (_root_.List.range' {k * size} {nodes - k * size}).all\n" ++
       s!"    {p} = true :=\n" ++
-      s!"  {c}CertChunk.all_range_join frontierPiece_{k} frontierFrom_{k + 1}\n") ++
+      s!"  {c}CertChunk.all_range_join (first := {k * size}) (count := {min size (nodes - k * size)})\n" ++
+      s!"    (rest := {nodes - min nodes ((k + 1) * size)}) frontierPiece_{k} frontierFrom_{k + 1}\n") ++
     s!"theorem certBundle : {c}LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
     "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
-    s!"  {c}CertChunk.cursorBundle_of_pieces (by decide +kernel) frontierFrom_0\n"
+    s!"  {c}CertChunk.cursorBundle_of_pieces (count := {nodes}) (by decide +kernel) (by kernel_rfl)\n" ++
+    "    frontierFrom_0\n"
   (thms, join)
 
 /-- The machine replay of one function: the theorems about its pieces, which may be compiled apart,

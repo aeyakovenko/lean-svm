@@ -139,13 +139,13 @@ theorem all_range_join {p : Nat → Bool} {first count rest : Nat}
   rfl
 
 theorem cursorBundle_of_pieces {rf : RegFactsCert} {b : CursorReplayBundle} {ctx : LowerCtx}
-    (hrest : cursorBundleRest rf b ctx = true)
-    (hnodes : (List.range' 0 ctx.cert.nodes.size).all
-      (checkFrontierNode rf b.frame b.alloc ctx) = true) :
+    {count : Nat}
+    (hrest : cursorBundleRest rf b ctx = true) (hcount : ctx.cert.nodes.size = count)
+    (hnodes : (List.range' 0 count).all (checkFrontierNode rf b.frame b.alloc ctx) = true) :
     checkCursorReplayBundleWith rf b ctx = true := by
   unfold cursorBundleRest at hrest
   unfold checkCursorReplayBundleWith checkAllocFrontierWith
-  rw [List.range_eq_range', hnodes, Bool.and_true]
+  rw [hcount, List.range_eq_range', hnodes, Bool.and_true]
   simp only [Bool.and_eq_true] at hrest ⊢
   obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := hrest
   exact ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, noCodeAlias_of_fast h4⟩, siteNodeConsistency_of_fast h5⟩, h6⟩,
