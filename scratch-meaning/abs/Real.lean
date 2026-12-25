@@ -161,16 +161,20 @@ theorem cb_sum (c : Calls) (x y z w : MonoVal) :
   apply_call prog [] c rfl rfl rfl
 
 
-theorem p_load (c : Calls) (a : UInt64) : applyFn prog [] c `LeanSVM.rawLoadU64 [.scalar a, .erased] = liftG .scalar (gload a) :=
+theorem p_load (c : Calls) (a : UInt64) : applyFn prog [] c `LeanSVM.rawLoadU64 [.scalar a, .erased]
+    = liftG .scalar (gload a) :=
   apply_loadU64 prog [] c no_load
 theorem p_store (c : Calls) (a v : UInt64) : applyFn prog [] c `LeanSVM.rawStoreU64 [.scalar a, .scalar v, .erased]
       = liftG (fun _ => .erased) (gstore a v) :=
   (apply_storeU64 prog [] c no_store).trans (liftG_some _ (rawStoreU64 a v)).symm
-theorem p_add (c : Calls) (a b : UInt64) : applyFn prog [] c `UInt64.add [.scalar a, .scalar b] = fun mc => some (.scalar (a + b), mc) :=
+theorem p_add (c : Calls) (a b : UInt64)
+    : applyFn prog [] c `UInt64.add [.scalar a, .scalar b] = fun mc => some (.scalar (a + b), mc) :=
   apply_add prog [] c no_add
-theorem p_sub (c : Calls) (a b : UInt64) : applyFn prog [] c `UInt64.sub [.scalar a, .scalar b] = fun mc => some (.scalar (a - b), mc) :=
+theorem p_sub (c : Calls) (a b : UInt64)
+    : applyFn prog [] c `UInt64.sub [.scalar a, .scalar b] = fun mc => some (.scalar (a - b), mc) :=
   apply_sub prog [] c no_sub
-theorem p_land (c : Calls) (a b : UInt64) : applyFn prog [] c `UInt64.land [.scalar a, .scalar b] = fun mc => some (.scalar (a &&& b), mc) :=
+theorem p_land (c : Calls) (a b : UInt64)
+    : applyFn prog [] c `UInt64.land [.scalar a, .scalar b] = fun mc => some (.scalar (a &&& b), mc) :=
   apply_land prog [] c no_land
 theorem p_eq (c : Calls) (a b : UInt64) : applyFn prog [] c `UInt64.decEq [.scalar a, .scalar b]
       = fun mc => some (.scalar (boolW (decide (a = b))), mc) :=
@@ -192,7 +196,8 @@ theorem eq_bump (p : UInt64) (mc : MonoMach) :
     | (with_reducible_and_instances refine bind_liftG_total ?total (fun _ _ => ?_)
        case total => first | exact noErr_load _ | exact noErr_store _ _ | exact sum_total _ _ _)
     | with_reducible_and_instances refine bind_liftG (fun _ _ => ?_) (fun _ _ => ?_)
-    | simp (disch := first | assumption | exact sub_lt _ (by assumption) | omega) only [denote, denoteDflt, scrutinee, bindL, List.cons.injEq, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms, atom, look,
+    | simp (disch := first | assumption | exact sub_lt _ (by assumption) | omega) only [denote, denoteDflt,
+        scrutinee, bindL, List.cons.injEq, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms, atom, look,
         p_load, p_store, p_add, p_sub, p_land, p_eq, p_lt,
         cb_bump, cb_sum, b_bump, b_sum, litVal, ite_self, ↓reduceIte,
         Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, Option.bind_eq_bind, Option.bind_some, bind_ret,
@@ -216,7 +221,8 @@ theorem eq_sum (p k a : UInt64) (mc : MonoMach) :
     | (with_reducible_and_instances refine bind_liftG_total ?total (fun _ _ => ?_)
        case total => first | exact noErr_load _ | exact noErr_store _ _ | exact sum_total _ _ _)
     | with_reducible_and_instances refine bind_liftG (fun _ _ => ?_) (fun _ _ => ?_)
-    | simp (disch := first | assumption | exact sub_lt _ (by assumption) | omega) only [denote, denoteDflt, scrutinee, bindL, List.cons.injEq, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms, atom, look,
+    | simp (disch := first | assumption | exact sub_lt _ (by assumption) | omega) only [denote, denoteDflt,
+        scrutinee, bindL, List.cons.injEq, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms, atom, look,
         p_load, p_store, p_add, p_sub, p_land, p_eq, p_lt,
         cb_bump, cb_sum, b_bump, b_sum, litVal, ite_self, ↓reduceIte,
         Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, Option.bind_eq_bind, Option.bind_some, bind_ret,

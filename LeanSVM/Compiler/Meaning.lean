@@ -255,13 +255,15 @@ theorem apply_land {a b : UInt64} (hd : findDecl m `UInt64.land = none) :
 
 theorem apply_decEq {a b : UInt64} (hd : findDecl m `UInt64.decEq = none) :
     applyFn m ro call `UInt64.decEq [.scalar a, .scalar b] = fun mc => some (.scalar (boolW (decide (a = b))), mc) := by
-  rw [apply_binop m ro call (f := fun x y => boolW ((x &&& 0xFFFFFFFFFFFFFFFF) == (y &&& 0xFFFFFFFFFFFFFFFF))) hd rfl rfl]
+  rw [apply_binop m ro call (f := fun x y => boolW ((x &&& 0xFFFFFFFFFFFFFFFF) == (y &&& 0xFFFFFFFFFFFFFFFF))) hd
+      rfl rfl]
   simp only [and_all_ones]
   rfl
 
 theorem apply_decLt {a b : UInt64} (hd : findDecl m `UInt64.decLt = none) :
     applyFn m ro call `UInt64.decLt [.scalar a, .scalar b] = fun mc => some (.scalar (boolW (decide (a < b))), mc) := by
-  rw [apply_binop m ro call (f := fun x y => boolW (decide ((x &&& 0xFFFFFFFFFFFFFFFF) < (y &&& 0xFFFFFFFFFFFFFFFF)))) hd rfl rfl]
+  rw [apply_binop m ro call (f := fun x y => boolW (decide ((x &&& 0xFFFFFFFFFFFFFFFF) < (y &&&
+      0xFFFFFFFFFFFFFFFF)))) hd rfl rfl]
   simp only [and_all_ones]
 
 theorem apply_call {fn : Lean.Name} {xs : List MonoVal} {d : MonoDecl}
