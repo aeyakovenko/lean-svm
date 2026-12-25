@@ -92,6 +92,21 @@ decreasing_by
       rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
     omega
 
+/-- A search: the call of itself is in a join point, and the counter is compared before the jumps to it. -/
+@[noinline] def search (input : Ptr) (count id i : UInt64) : SolanaM UInt64 := do
+  if h : i ≥ count then return count
+  else
+    if (← loadU64 input) != 0 then
+      if (← loadU64 (input + 8)) == id then return i
+    search input count id (i + 1)
+termination_by (count.toNat - i.toNat)
+decreasing_by
+  all_goals
+    have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp (UInt64.not_le.mp h)
+    have h1 : (i + 1).toNat = i.toNat + 1 := by
+      rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+    omega
+
 @[noinline] def stamp (base j off : UInt64) : SolanaM Unit := do
   storeU64 base 40 (j + off)
   storeU64 base 48 j
@@ -112,5 +127,10 @@ def loopsEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 32 sum
   clear input 8 2
   stampEach input 40 n
+
+def searchEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let at_ ← search input n 5 0
+  storeU64 input 16 at_
 
 end LeanSVM.Verify.MeaningLoopTest
