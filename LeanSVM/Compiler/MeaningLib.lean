@@ -346,7 +346,7 @@ theorem apply_syscall (m : MonoProgram) (ro : MonoRodata) (call : Calls) (sym : 
     (ht : sysArgs xs = some t) (act : SolanaM Unit)
     (hc : ∀ mem md, CompileProofs.solanaSyscallSem.call sym t mem md
       = match act (SvmState.ofMemMeta mem md) with
-        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .ok () s => some (0, s.mem, s.toMeta)
         | .err _ _ => none) :
     denoteRhs m ro call l (.externCall sym args) = liftSys (gok act) := by
   funext mc
@@ -372,19 +372,19 @@ theorem bind_liftSys {β : Type} {enc : β → MonoVal} {g : Guarded Unit} {f : 
 theorem log64_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
     CompileProofs.solanaSyscallSem.call "sol_log_64_" (a, b, c, d, e) mem md
       = match sysLog64 a b c d e (SvmState.ofMemMeta mem md) with
-        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .ok () s => some (0, s.mem, s.toMeta)
         | .err _ _ => none := rfl
 
 theorem memcpy_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
     CompileProofs.solanaSyscallSem.call "sol_memcpy_" (a, b, c, d, e) mem md
       = match sysMemcpy a b c (SvmState.ofMemMeta mem md) with
-        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .ok () s => some (0, s.mem, s.toMeta)
         | .err _ _ => none := rfl
 
 theorem memset_call (a b c d e : UInt64) (mem : UInt64 → UInt8) (md : CompileProofs.SvmMeta) :
     CompileProofs.solanaSyscallSem.call "sol_memset_" (a, b, c, d, e) mem md
       = match sysMemset a b c (SvmState.ofMemMeta mem md) with
-        | .ok _ s => some (0, s.mem, s.toMeta)
+        | .ok () s => some (0, s.mem, s.toMeta)
         | .err _ _ => none := rfl
 
 end LeanSVM.Compiler.Meaning
