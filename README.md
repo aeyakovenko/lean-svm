@@ -205,6 +205,13 @@ The runtime semantics model and loader rule are validated by the repository's di
 | **Bytes behind `data_len` after a call (`#237`)** | After a successful call Solana clears the bytes behind the data of an account that the program itself owns and passes writable. The model keeps them. | **The model says something false** about a hand-written program that stores something behind `data_len` and reads it after a call. Nothing in the DSL does that. |
 | **Hand-written SPL Token / Token-2022 CPI models (`#109`)** | `defaultCpiHandler` ([`Runtime.lean`](LeanSVM/Runtime.lean)) and `token2022CpiHandler` ([`Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean)) are hand-written Lean specifications rather than proofs derived from the deployed mainnet SPL bytecode; Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers) and SPL multisig are not modeled. | Covered by differential LiteSVM tests (`Examples/Amm`, `Lending`, `DutchAuction`, `BondingCurve`); handlers pin canonical program IDs (`checkTokenProg` / `checkTokenOr2022Prog`) and validate account owner/size/mint/state explicitly. |
 
+#### What `CertifiedElf` does not say
+
+[`Svm/ElfStep.lean`](LeanSVM/Svm/ElfStep.lean) states what it means that a deployed ELF does what its Lean program does (`lean-svm certify --kernel-proof`). The machine it runs the bytes on is not the whole runtime:
+
+- **Memory regions (`#136`).** A load or store outside the mapped memory aborts on chain. The machine of `ElfStep` knows no regions ([`V3Machine.lean`](LeanSVM/SBPF/V3Machine.lean) does, and no end-to-end statement uses it). So the direction "the program succeeds in the model, so the ELF succeeds on chain" holds only if all its accesses are in bounds, and nothing proves that they are.
+- **Compute budget.** The machine of `ElfStep` does not meter compute units. A run that the chain stops for its budget succeeds in the model.
+
 ---
 
 ## Proving a DSL Handler
