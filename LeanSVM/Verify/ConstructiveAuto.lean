@@ -561,7 +561,7 @@ theorem pda3_signedBySeeds_ok
       pubkeyToBytes (accKey s authority))
     (hPdaOffCurve : ConcreteIsOffCurvePda (accKey s authority)) :
     cpiSignedBySeeds sPre.mem sPre.callerProgramId (AccountView.keyPtr authority) (sbuf + 88) 1 = true := by
-  have hStackHiN : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have hStackHiN : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   let seedBuf := sbuf + 32
   let seedsArr := sbuf + 40
   let signersArr := sbuf + 88
@@ -1237,7 +1237,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
   let metas := buf + 40
   let infos := buf + 104
   let data := buf + 328
-  have hStackHi : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have hStackHi : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   have lo := room.1
   have hi := room.2
   have natBuf : buf.toNat = st.stackSp.toNat - 344 := by
@@ -1981,7 +1981,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   let metas := buf + 40
   let infos := buf + 104
   let data := buf + 328
-  have hStackHi : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have hStackHi : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   have lo := room.1
   have hi := room.2
   have natBuf : buf.toNat = st.stackSp.toNat - 344 := by
@@ -2620,7 +2620,7 @@ theorem tokenTransferCheckedSigned_succeeds {s : SvmState} {token src mint dst a
       splBalance t src = splBalance s src - amount ∧ splBalance t dst = splBalance s dst + amount) := by
   have lo := room.1
   have hi := room.2
-  have maxSp : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have maxSp : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have authH := input.authoritySpan
   obtain ⟨st, extend, slot, stamp, epoch, sp, handler, caller, alloc, privSt,
     hBase, hSlots, hLinked, hOrig, h0, h1, h2, h3, tTag, tBump,
@@ -2695,7 +2695,7 @@ theorem tokenTransferCheckedSigned_succeeds_linked
         (s.cpiBaselineMem.isSome = true → t.cpiBaselineMem = some t.mem)) := by
   have lo := room.1
   have hi := room.2
-  have maxSp : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have maxSp : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have authH := input.authoritySpan
   obtain ⟨st, extend, slot, stamp, epoch, sp, handler, caller, alloc, privSt,
     hBase, hSlots, hLinked, hOrig, h0, h1, h2, h3, tTag, tBump,

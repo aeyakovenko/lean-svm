@@ -58,9 +58,10 @@ abbrev SPL_TOKEN_DELEGATED_AMT_OFF: UInt64 := 121
 abbrev SPL_TOKEN_CLOSE_OPT_OFF    : UInt64 := 129
 abbrev SPL_TOKEN_CLOSE_AUTH_OFF   : UInt64 := 133
 
-/-- Solana sBPF virtual memory region boundaries. -/
+/-- Solana sBPF virtual memory region boundaries. The stack ends one word early: that word counts the bytes
+`stackAlloc` has taken (`stackCell`). -/
 abbrev STACK_MEM_LO : UInt64 := 0x200000000
-abbrev STACK_MEM_HI : UInt64 := 0x300000000
+abbrev STACK_MEM_HI : UInt64 := 0x20003FFF8
 export LeanSVM (ACC_MEM_LO)
 
 /-- Read a 32-byte `Pubkey` directly from a raw byte map `mem`. -/
@@ -538,14 +539,14 @@ theorem readPubkey_writePubkey_disjoint (s : SvmState) (a b : UInt64) (k : Pubke
   | nil => rfl
   | cons b rest ih => exact (ih (s.writeU8 a b) (a + 1)).trans (writeU8_cpiTrace s a b)
 
-/-- Any write span below `STACK_MEM_HI` (`0x300000000`) is disjoint from every account address
+/-- Any write span below `STACK_MEM_HI` (`0x20003FFF8`) is disjoint from every account address
     `accAddr ≥ ACC_MEM_LO` (`0x400000000`). -/
 theorem stack_span_disjoint_account {addr len x : UInt64}
     (hStack : addr.toNat + len.toNat ≤ STACK_MEM_HI.toNat)
     (hAcc : ACC_MEM_LO.toNat ≤ x.toNat) :
     ¬ inSpan addr len x := by
   intro hx
-  have h1 : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have h1 : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   have h2 : ACC_MEM_LO.toNat = 0x400000000 := by decide
   unfold inSpan at hx
   omega
@@ -555,7 +556,7 @@ theorem writeU64_stack_preserves_acc_mem (s : SvmState) (addr v x : UInt64)
     (hStack : addr.toNat + 8 ≤ STACK_MEM_HI.toNat)
     (hAcc : ACC_MEM_LO.toNat ≤ x.toNat) :
     (s.writeU64 addr v).mem x = s.mem x := by
-  have hHi : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   have h8 : (8 : UInt64).toNat = 8 := rfl
   exact mem_writeU64_outside_span s addr x v (by omega)
     (stack_span_disjoint_account (by rw [h8]; exact hStack) hAcc)
@@ -565,7 +566,7 @@ theorem writeBytes_stack_preserves_acc_mem (s : SvmState) (addr : UInt64) (bs : 
     (hStack : addr.toNat + bs.length ≤ STACK_MEM_HI.toNat)
     (hAcc : ACC_MEM_LO.toNat ≤ x.toNat) :
     (s.writeBytes addr bs).mem x = s.mem x := by
-  have hHi : STACK_MEM_HI.toNat = 0x300000000 := by decide
+  have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
   have hLo : ACC_MEM_LO.toNat = 0x400000000 := by decide
   exact SvmState.writeBytes_mem_outside s addr bs x (by omega) (Or.inr (by omega))
 

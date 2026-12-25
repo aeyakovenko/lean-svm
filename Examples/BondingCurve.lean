@@ -553,7 +553,7 @@ theorem entrypoint_sell_postBurn_frame
   have nd2 : b.nonDup mintSlot = true := rfl
   have hStack0 : MathSpecs.StackRoom b.sPre 320 := by
     have hEq : b.sPre.stackSp = STACK_MEM_HI := rfl
-    have hHi : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     exact ⟨by rw [hEq, hHi]; omega, StepFrame.sPre_stackHi⟩
   have hRoom8 : 8 ≤ b.sPre.stackSp.toNat := by have := hStack0.1; omega
   svm_symexec hBranch 18

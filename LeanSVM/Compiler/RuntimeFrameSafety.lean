@@ -46,7 +46,8 @@ def checkFuncLayout (cert : FrameLayoutCert) (callerRank : Nat) (f : Func) : Boo
   f.blocks.toList.all (fun b => checkStmtsCalls cert.helperRanks callerRank b.stmts.toList)
 /-- Computable Boolean checker for acyclic call-graph rank decrease and frame size bounds. -/
 def checkFrameLayout (cert : FrameLayoutCert) (p : Program) : Bool :=
-  decide (cert.maxDepth < maxCallDepth) && decide (cert.maxFrameBytes ≤ 4096) &&
+  -- The deepest frame the VM allows ends on the stack cell, so it is not used.
+  decide (cert.maxDepth < maxCallDepth - 1) && decide (cert.maxFrameBytes ≤ 4096) &&
   checkFuncLayout cert cert.entryRank p.entry &&
   p.helpers.toList.all fun hf => match lookupRank cert.helperRanks hf.labelPrefix with
     | some r => checkFuncLayout cert r hf
@@ -195,7 +196,7 @@ private def LocInFunc (f : Func) : Location → Prop
   | .stmts ss => ∀ s ∈ ss, ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList
 
 theorem checkFrameLayout_parts {cert p} (h : checkFrameLayout cert p = true) :
-    cert.maxDepth < maxCallDepth ∧
+    cert.maxDepth < maxCallDepth - 1 ∧
     cert.maxFrameBytes ≤ 4096 ∧
     checkFuncLayout cert cert.entryRank p.entry = true ∧
     ∀ hf ∈ p.helpers.toList, ∃ r, lookupRank cert.helperRanks hf.labelPrefix = some r ∧
@@ -326,7 +327,7 @@ theorem reach_frame_disjoint {cert p ec hs x f fc d saved loc ir env}
   have hFrEq : fr.1 = x.initStackSp + UInt64.ofNat (d' * 4096) := by rw [hFrSp, mul_4096_u64]
   rw [hCurEq] at haCur
   rw [hFrEq] at haSaved
-  have hMax64 : d < 64 := Nat.lt_of_le_of_lt hd hMaxD
+  have hMax64 : d < 64 := Nat.lt_of_le_of_lt hd (Nat.lt_of_lt_of_le hMaxD (Nat.sub_le _ _))
   exact inFrameSpill_disjoint_of_distinct_depth x.initStackSp d' d fr.2.1 fr.2.2
     (fcBase fc) (fcTotal fc) hd' hMax64 (by omega) (by omega) a haSaved haCur
 
@@ -350,10 +351,10 @@ theorem frame_of_layout {cert p ec hs x}
     (hPriv : ∀ a, backendPrivate a → x.privateRegion a) :
     FrameSafe p ec hs x := by
   intro f fc d saved loc ir env hr
-  have hMaxD : cert.maxDepth < maxCallDepth := (checkFrameLayout_parts hLay).1
+  have hMaxD : cert.maxDepth < maxCallDepth - 1 := (checkFrameLayout_parts hLay).1
   have hd : d ≤ cert.maxDepth := reach_depth_bound hLay hr
   obtain ⟨hNW, hLo, hHi, hBP, hDisj⟩ := reach_frame_disjoint hLay hCert hSpLo hSpHi hr
-  exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd hMaxD, hNW, hLo, hHi,
+  exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd (Nat.lt_of_lt_of_le hMaxD (Nat.sub_le _ _)), hNW, hLo, hHi,
     fun a ha => hPriv a (hBP a ha), hDisj⟩
 
 /-! ### 3b. Exact M9 ↔ M10 Bridge (`ExecutionContract` → `frame_of_layout`) -/

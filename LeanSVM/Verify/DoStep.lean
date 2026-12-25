@@ -349,7 +349,7 @@ theorem do_getSlot_ok {slotOut : UInt64} {s s' : SvmState}
     hFrame x (fun hin => by unfold inSpan at hin; rw [hSubNat, h40] at hin; omega)
   have hAccPres : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → s'.mem x = s.mem x := fun x hx =>
     hStackOut x (by
-      have hHi : STACK_MEM_HI.toNat = 0x300000000 := by decide
+      have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := by decide
       have hLo : ACC_MEM_LO.toNat = 0x400000000 := by decide
       omega)
   exact ⟨hSlot, hSlotPres, hSp', hStackOut, hAccPres⟩

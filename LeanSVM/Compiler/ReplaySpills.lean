@@ -470,7 +470,7 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
   have frames : FrameSafe p ec hs x := by
     intro f fc d saved loc ir env hr
     obtain ⟨nw, lo, hi, back, sep⟩ := reach_frame_disjoint frame certs b.1 b.2 hr
-    refine ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt (reach_depth_bound frame hr) depth, nw, lo, hi, ?_, sep⟩
+    refine ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt (reach_depth_bound frame hr) (Nat.lt_of_lt_of_le depth (Nat.sub_le _ _)), nw, lo, hi, ?_, sep⟩
     intro a ha
     rw [priv]
     exact ⟨back a ha, _, _, _, _, _, _, _, _, hr, by omega, ha⟩
