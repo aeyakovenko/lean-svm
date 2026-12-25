@@ -397,12 +397,27 @@ theorem checkEdgeRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
 
 /-! ## 4. Fast `FunctionReplay` and `MachineReplay` Constructors -/
 
+/-- The compare counter the emitter holds when it reaches `b`. -/
+def guessCounterL (f : Func) (orderedBlocks : Array Block) (ls : List (VReg × Loc)) (b : Block) : Nat :=
+  (orderedBlocks.toList.takeWhile (fun blk => blk.id != b.id)).foldl
+    (fun c blk => blk.stmts.toList.foldl (fun c s => (emitStmtL f ls s c #[]).2) c) 0
+
+/-- The counters to try: the guess first, so that the search normally ends at once, then all. -/
+def counterCandidates (guess codeSize : Nat) : List Nat :=
+  [guess].filter (· ≤ codeSize) ++ List.range (codeSize + 1)
+
+theorem le_of_mem_counterCandidates {guess codeSize c : Nat}
+    (h : c ∈ counterCandidates guess codeSize) : c ≤ codeSize := by
+  rcases List.mem_append.mp h with h | h
+  · exact of_decide_eq_true (List.mem_filter.mp h).2
+  · exact Nat.lt_succ_iff.mp (List.mem_range.mp h)
+
 /-- Find the comparison counter `c ≤ codeSize` matching block `b`'s emitted slice without `Std.HashMap`. -/
 def findBlockCounterL (whole : Array Insn) (f : Func) (orderedBlocks : Array Block)
     (ls : List (VReg × Loc)) (codeSize offset : Nat) (b : Block) : Option Nat :=
   let a := bodyPcL whole f ls offset b
   let tpc := termPcL f orderedBlocks ls b
-  (List.range (codeSize + 1)).find? fun c =>
+  (counterCandidates (guessCounterL f orderedBlocks ls b) codeSize).find? fun c =>
     let L := blockCodeL f ls b c
     decide (a + L.length = offset + tpc) &&
     checkPlaced whole L.toArray a &&
@@ -434,7 +449,8 @@ def mkBlockReplayOfFast (prog : Program) (whole : Array Insn) (fc : FuncCert)
   | none =>
     absurd (hFind ▸ hAnd1.1) (by decide)
   | some c =>
-    have hMem : c ∈ List.range (code.size + 1) := List.mem_of_find?_eq_some hFind
+    have hMem : c ∈ counterCandidates (guessCounterL fc.func fc.alloc.orderedBlocks ls b) code.size :=
+      List.mem_of_find?_eq_some hFind
     have hPred : (decide (bodyPcL whole fc.func ls offset b + (blockCodeL fc.func ls b c).length =
         offset + termPcL fc.func fc.alloc.orderedBlocks ls b) &&
         checkPlaced whole (blockCodeL fc.func ls b c).toArray (bodyPcL whole fc.func ls offset b) &&
@@ -457,7 +473,7 @@ def mkBlockReplayOfFast (prog : Program) (whole : Array Insn) (fc : FuncCert)
           cmpCounter := c,
           hCounterBound := by
             rw [generateFuncCodeWithAlloc_eq_L fc.func fc.alloc ls hLocs]
-            exact Nat.lt_succ_iff.mp (List.mem_range.mp hMem),
+            exact le_of_mem_counterCandidates hMem,
           hEndPc := by
             rw [bodyPc_eq_L whole fc ls hLocs, blockCode_eq_L fc ls hLocs, termPc_eq_L fc ls hLocs]
             exact of_decide_eq_true hP2.1,

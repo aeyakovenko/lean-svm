@@ -3,6 +3,7 @@
   certificate into the statements the whole-program soundness theorems ask for.
 -/
 import LeanSVM.Compiler.LowerReachEndToEnd
+import LeanSVM.Compiler.MachineReplayFast
 import Lean.Elab.Tactic.Basic
 
 set_option autoImplicit false
@@ -134,6 +135,20 @@ theorem cursorBundle_of_fast {rf : RegFactsCert} {b : CursorReplayBundle} {ctx :
   obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
   exact ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, noCodeAlias_of_fast h4⟩, siteNodeConsistency_of_fast h5⟩, h6⟩,
     h7⟩, h8⟩
+
+open MachineReplayFast CertifiedEmission in
+/-- The emitted program from the list-based code of each function, compared as lists. -/
+theorem certifiedInsns_of_codeL {prog : Program} {whole : Array SBPF.Insn} (e : FuncCertSpec)
+    (hs : List FuncCertSpec) (hE : e.func = prog.entry) (hH : hs.map (·.func) = prog.helpers.toList)
+    (h : whole.toList = (hs.foldl (fun acc s => acc ++ s.codeL) e.codeL).toList) :
+    whole = certifiedInsns prog e.toFuncCert (hs.map (·.toFuncCert)) := by
+  unfold certifiedInsns
+  rw [← hH, ← hE, List.zip_map', List.foldl_map]
+  refine (Array.toList_inj.mp h).trans ?_
+  congr 1
+  · funext acc s
+    exact congrArg (acc ++ ·) s.code_eq_codeL.symm
+  · exact e.code_eq_codeL.symm
 
 /-- Closes `a = b` by `Eq.refl a` and leaves the comparison to the kernel: the elaborator's
     own comparison of long computed values runs out of recursion depth first. -/

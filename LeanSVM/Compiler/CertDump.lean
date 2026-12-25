@@ -474,20 +474,15 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
           s!"          decide +kernel,\n" ++
           s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
-  let helperFuncList :=
-    wrapLines 10 116 ("[" ++ String.intercalate ", "
-      ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}.toFuncCert.func") ++ "]")
-  let helperCodeEqs :=
-    (List.range helperSpecs.length).map fun i => s!"        helperCertSpec_{i}.code_eq_codeL"
-  let hWholeExtra :=
-    if helperSpecs.isEmpty then ""
-    else
-      ",\n        _root_.List.map, _root_.List.zip, _root_.List.zipWith, _root_.List.foldl,\n" ++
-      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ "\n        from (by kernel_rfl),\n" ++
-      String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
+    s!"theorem machHelperFast_{i} :\n" ++
+    s!"    helperCertSpec_{i}.checkFast optProg wholeInsns optProg.helpers[{i}]! {hOffs[i]!} = true := by\n" ++
+    "  decide +kernel\n" ++
+    s!"def machHelper_{i} : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
-    s!"    {hOffs[i]!} (by decide +kernel)"
+    s!"    {hOffs[i]!} machHelperFast_{i}\n\n"
+  let helperSpecNames :=
+    ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}"))
   let witness := if proveWitness then "syscallWitness" else "hSys"
   let (rodataHostLine, hostSafeLine) ←
     if usePure then
@@ -577,19 +572,26 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
+    "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
+    "theorem machEntryFast : entryCertSpec.checkFast optProg wholeInsns optProg.entry 0 = true := by\n" ++
+    "  decide +kernel\n" ++
+    "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
+    "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
+    "".intercalate helperMachList ++
+    "theorem machWhole : wholeInsns = _root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns optProg\n" ++
+    "    entryCertSpec.toFuncCert\n" ++
+    "    [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}.toFuncCert")) ++
+    "] :=\n" ++
+    "  _root_.LeanSVM.Compiler.CertChunk.certifiedInsns_of_codeL entryCertSpec\n" ++
+    "    [" ++ helperSpecNames ++ "] (by kernel_rfl) (by kernel_rfl) (by decide +kernel)\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
-    "   entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 (by decide +kernel),\n" ++
-    "   [" ++ String.intercalate ",\n" helperMachList ++ "],\n" ++
+    "   machEntry,\n" ++
+    "   [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"machHelper_{·}")) ++ "],\n" ++
     "   by decide +kernel, (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
-    "   by simp only [_root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns,\n" ++
-    "        _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
-    "        _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
-    "        show optProg.entry = entryCertSpec.toFuncCert.func from (by kernel_rfl),\n" ++
-    "        entryCertSpec.code_eq_codeL" ++ hWholeExtra ++ "]\n" ++
-    "      decide +kernel⟩\n\n" ++
+    "   machWhole⟩\n\n" ++
     "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
     "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
     "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
@@ -606,6 +608,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
+    "def elfReadback :=\n" ++
+    "  elfReplay.readback_universal (by decide +kernel) (by decide +kernel) (by decide +kernel)\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
@@ -641,7 +645,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    hMachLink := (by kernel_rfl),\n" ++
     "    elfBytes := elfBytes,\n" ++
     "    elfReplay := elfReplay,\n" ++
-    "    hReadback := elfReplay.readback_universal (by decide +kernel) (by decide +kernel) (by decide +kernel),\n" ++
+    "    hReadback := elfReadback,\n" ++
     "    elfSha256 := dig,\n" ++
     "    shaTrace := ⟨shaChunk, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩,\n" ++
     s!"    expectedSize := {res.elfBytes.size},\n" ++
