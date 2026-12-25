@@ -28,6 +28,7 @@ import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Compiler.StrictElfDischargeCursor
+import LeanSVM.Compiler.CertChunk
 
 set_option autoImplicit false
 
@@ -141,7 +142,7 @@ private def fmtCompact (baseCol : Nat) (s : String) : String :=
 
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
-    if reprStr c == reprStr target then some []
+    if c == target then some []
     else match c with
     | .letBind _ _ body => (findMonoPath target body).map (0 :: ·)
     | .jp _ _ jb body =>
@@ -159,15 +160,6 @@ private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List
           | none => goAlts (idx + 1) rest
       goAlts 0 alts
     | _ => none
-
-private def renderNodeCode (decls : List MonoDecl) (c : MonoCode) : String :=
-  let rec go (idx : Nat) : List MonoDecl → String
-    | [] => "(" ++ collapseSpaces (shortenPrefixes (reprStr c)) ++ ")"
-    | d :: rest =>
-      match findMonoPath c d.body with
-      | some p => s!"(subCode (monoProg.decls[{idx}]!).body {reprStr p})"
-      | none => go (idx + 1) rest
-  go 0 decls
 
 private def renderByteArray (baseCol : Nat) (ba : ByteArray) : String :=
   let bytes := ba.data.toList.map fun b => toString b.toNat
@@ -208,23 +200,118 @@ private def renderKontMode : KontMode → String
   | .direct s => s!".direct ({reprStr s})"
   | .loop s ds => s!".loop ({reprStr s}) {reprStr ds}"
 
-private def renderLowerNode (decls : List MonoDecl) (n : LowerNode) : String :=
-  let raw :=
-    s!"⟨{n.id}, {renderNodeCode decls n.srcCode}, {renderIRLoc n.irLoc}, {renderVarMap n.varMap}, " ++
-    s!"{reprStr n.jpMap}, {reprStr n.callDepth?}, {shortenPrefixes (reprStr n.rule)}, " ++
-    s!"{reprStr n.succs}, {renderKontMode n.kont}⟩"
-  wrapLines 2 116 raw
-
 private def renderHelperBinding (h : HelperBinding) : String :=
   s!"⟨{reprStr h.declName}, {reprStr h.helperLabel}, {h.entryNode}⟩"
 
+/-! ### Certificate data as small shared definitions (`lean-svm#173`)
+
+Each node writes out its whole `varMap` and the path to its code, so one literal for the
+certificate grows with the square of the program and elaborates worse than that. Here equal
+tails of `varMap`s and equal prefixes of code paths are one definition each. -/
+
+/-- Nodes in one chunk theorem. -/
+private def chunkSize : Nat := 8
+
+private structure Share where
+  codes : Std.HashMap (String × Nat) String := {}
+  maps : Std.HashMap (String × String) String := {}
+  defs : Array String := #[]
+
+private def shareCode (parent : String) (step : Nat) : StateM Share String := do
+  if let some name := (← get).codes[(parent, step)]? then return name
+  let name := s!"code_{(← get).codes.size}"
+  modify fun st => { st with
+    codes := st.codes.insert (parent, step) name,
+    defs := st.defs.push
+      s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := subCode {parent} [{step}]" }
+  return name
+
+private def shareEntry (tail entry : String) : StateM Share String := do
+  if let some name := (← get).maps[(entry, tail)]? then return name
+  let name := s!"vars_{(← get).maps.size}"
+  modify fun st => { st with
+    maps := st.maps.insert (entry, tail) name,
+    defs := st.defs.push
+      s!"def {name} : _root_.LeanSVM.Compiler.LowerCertificate.VarMap := {entry} :: {tail}" }
+  return name
+
+private def codeName (decls : List MonoDecl) (c : MonoCode) : StateM Share String := do
+  let rec go (idx : Nat) : List MonoDecl → StateM Share String
+    | [] => pure ("(" ++ collapseSpaces (shortenPrefixes (reprStr c)) ++ ")")
+    | d :: rest =>
+      match findMonoPath c d.body with
+      | some p => p.foldlM shareCode s!"(monoProg.decls[{idx}]!).body"
+      | none => go (idx + 1) rest
+  go 0 decls
+
+private def shareNode (decls : List MonoDecl) (i : Nat) (n : LowerNode) : StateM Share Unit := do
+  let code ← codeName decls n.srcCode
+  let vars ← n.varMap.foldrM
+    (fun (v, r) tail => shareEntry tail s!"({v}, {renderVarRep r})") "[]"
+  let body :=
+    s!"⟨{n.id}, {code}, {renderIRLoc n.irLoc}, {vars}, " ++
+    s!"{reprStr n.jpMap}, {reprStr n.callDepth?}, {shortenPrefixes (reprStr n.rule)}, " ++
+    s!"{reprStr n.succs}, {renderKontMode n.kont}⟩"
+  modify fun st => { st with
+    defs := st.defs.push
+      s!"def node_{i} : _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n{wrapLines 2 116 body}" }
+
+private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) / chunkSize
+
+/-- `chunk_0 ++ (chunk_1 ++ ..)` folded by `f`, starting from `nil`. -/
+private def chunkFold (k : Nat) (f : Nat → String → String) (nil : String) : String :=
+  (List.range k).foldr f nil
+
 private def renderLowerCert (decls : List MonoDecl) (c : LowerCert) : String :=
-  let ns := c.nodes.toList.map (renderLowerNode decls)
+  let st := ((List.range c.nodes.size).forM fun i => do
+    if let some n := c.nodes[i]? then shareNode decls i n).run {} |>.2
+  let chunks := (List.range (chunkCount c)).map fun k =>
+    let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
+    s!"def chunk_{k} : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  [" ++
+      ", ".intercalate (ids.map fun i => s!"node_{i}") ++ "]"
   let hs := c.helpers.toList.map renderHelperBinding
   let hsStr :=
     if hs.isEmpty then "#[]"
     else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
-  s!"⟨#[\n{String.intercalate ",\n" ns}\n], {c.entry}, {hsStr}⟩"
+  "\n".intercalate st.defs.toList ++ "\n\n" ++ "\n".intercalate chunks ++ "\n\n" ++
+  "def nodeList : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  " ++
+    chunkFold (chunkCount c) (fun k acc => s!"chunk_{k} ++ ({acc})") "[]" ++ "\n\n" ++
+  "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
+    s!"⟨nodeList.toArray, {c.entry}, {hsStr}⟩"
+
+/-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
+    computed once and written out. -/
+private def renderLowerChecks (ctx : LowerCtx) (rf : LowerRegFacts.RegFactsCert)
+    (nf : LowerNarrowMask.NarrowFactsCert) : String :=
+  let c := "_root_.LeanSVM.Compiler."
+  let tbl := LowerABIEndToEnd.buildABITables ctx
+  let outs := LowerNarrowMask.helperOutSummaries ctx.target nf
+  let strs (l : List (Option String)) := reprStr l
+  let bad := "[" ++ ", ".intercalate (tbl.badBodyNodes.map fun n => s!"node_{n.id}") ++ "]"
+  let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
+  let pred (t o : String) :=
+    s!"{c}LowerProgramReplay.replayNodePred .cursorScratch {t} {o}\n" ++
+    s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
+  s!"def abiTables : {c}LowerABIEndToEnd.ABITables :=\n" ++
+  s!"  ⟨{shortenPrefixes (reprStr tbl.modes)}, {strs tbl.scalarOk}, {strs tbl.scalarOkBool},\n" ++
+  s!"   {strs tbl.scalarOkErased}, {strs tbl.scalarOkUnit}, {strs tbl.scalarOkUnitAny},\n" ++
+  s!"   {reprStr tbl.suspended}, {bad}⟩\n\n" ++
+  s!"theorem abiTables_eq : {c}LowerABIEndToEnd.buildABITables {ctxText} = abiTables := by\n" ++
+  "  kernel_rfl\n\n" ++
+  s!"def outSummaries : _root_.List {c}LowerNarrowMask.OutSlotSummary := {reprStr outs}\n\n" ++
+  s!"theorem outSummaries_eq :\n" ++
+  s!"    {c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert = outSummaries := by\n" ++
+  "  kernel_rfl\n\n" ++
+  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "abiTables" "outSummaries"}\n\n" ++
+  "\n".intercalate ((List.range (chunkCount ctx.cert)).map fun k =>
+    s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel") ++ "\n\n" ++
+  "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true :=\n  " ++
+    chunkFold (chunkCount ctx.cert)
+      (fun k acc => s!"{c}CertChunk.all_append_true chunkOk_{k}\n  ({acc})") "_root_.rfl" ++ "\n\n" ++
+  "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
+  s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
+      s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
+  "  rw [abiTables_eq, outSummaries_eq]\n  exact nodesOk\n\n"
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -314,7 +401,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     throw "renderCursorCertModule: assembled instructions failed checkAsmBridge"
   let helperLowerDefs := (List.range res.rawProg.helpers.size).map fun i =>
     let lbl := res.rawProg.helpers[i]!.labelPrefix
-    s!"  ⟨_root_.Option.some {reprStr lbl}, by decide +kernel⟩"
+    s!"  ⟨_root_.Option.some {reprStr lbl}, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩"
   let helperRegParts := (List.range res.rawProg.helpers.size).map fun i =>
     s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩"
   let helperOptDefs := (List.range res.optCert.helperTraces.length).map fun i =>
@@ -393,10 +480,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!"   ELF size: {res.elfBytes.size} B, SHA-256: {shaHex} -/\n" ++
     s!"import {targetMod}\n" ++
     "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
+    "import LeanSVM.Compiler.CertChunk\n" ++
     "import LeanSVM.Compiler.MachineReplayFast\n" ++
     "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
     (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
     "set_option autoImplicit false\n\n" ++
+    "-- The kernel checks every theorem below; nothing here is run.\n" ++
+    "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
   let dataDefs :=
     "private def subCode : _root_.LeanSVM.Compiler.LowerSource.MonoCode → _root_.List _root_.Nat →\n" ++
@@ -414,7 +504,6 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
     s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
-    s!"def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
     s!"{renderLowerCert ev.monoProg.decls ev.lowerCert}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
     "def regFactsCert : _root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert :=\n" ++ fmtCompact 2 (reprStr rf)
@@ -444,11 +533,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
     "    [" ++ String.intercalate ",\n" helperRegParts ++ "] _root_.rfl\n\n" ++
+    renderLowerChecks ctx rf nf ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
-    "   ⟨_root_.Option.none, by decide +kernel⟩,\n" ++
+    "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
     "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], _root_.rfl, by decide +kernel⟩\n\n" ++
     "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
     "  ⟨rawProg, optProg, optCert,\n" ++
@@ -477,7 +567,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "   match _root_.LeanSVM.Compiler.ElfReplay.encodeSegment labelWitness.finalLabels (if optProg.rodata.size " ++
     "> 0 then 8 else 0)\n" ++
     "       optProg.rodata.size 0 wholeInsns.toList with\n" ++
-    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, _root_.rfl⟩\n\n" ++
+    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, by kernel_rfl⟩\n\n" ++
     "def elfBytes : _root_.ByteArray :=\n" ++
     "  _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ " ++
     "textWitness.bytes ++\n" ++
