@@ -42,6 +42,7 @@ def joinEntry (input : Ptr) : SolanaM Unit := do
 
 structure Pair where
   (low high : UInt64)
+  deriving BEq
 
 /-- A structure as an argument, and one built in the body. -/
 @[noinline] def both (p q : Pair) : UInt64 :=
@@ -86,5 +87,15 @@ def valueEntry (input : Ptr) : SolanaM Unit := do
   let a ← loadU64 input
   let p := spread a 9
   note (both p fixedPair + p.high)
+
+/-- A `Bool` as an argument, from a comparison and from another function's result. -/
+@[noinline] def choose (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
+
+@[noinline] def samePair (p q : Pair) : Bool := p == q
+
+def boolEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let k := choose (a < 7) a 3
+  note (choose (samePair ⟨a, k⟩ ⟨k, 3⟩) k a)
 
 end LeanSVM.Verify.MeaningHelperTest

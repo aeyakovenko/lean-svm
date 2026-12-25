@@ -88,20 +88,13 @@ passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 # Functions of the program's own that stay calls in compiled code.
 own=LeanSVM.Verify.MeaningHelperTest
 passes "$own" "$own.joinEntry" certifiedElf_so
-for d in viewEntry valueEntry; do
-  passes "$own" "$own.$d" certifiedElf_so
-  if grep -q "read-back not available" "$work/$own.$d.log"; then
-    echo "FAIL: $own.$d was not read back"
-    exit 1
-  fi
-done
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
-# Arithmetic, then loads, stores and `Bool` operations. The older path must not be what passed.
+# Types of arguments and results, arithmetic, then loads, stores and `Bool` operations. The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
   passes "${d%.*}" "$d" certifiedElf_so
   if grep -q "read-back not available" "$work/$d.log"; then
     echo "FAIL: $d was not read back"

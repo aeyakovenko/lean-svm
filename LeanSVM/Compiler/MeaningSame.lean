@@ -88,6 +88,8 @@ macro_rules
                  | split
                  | rfl
                  | simp only [UInt64.add_zero, UInt64.zero_add]
+                 -- A `Bool` that the source writes with `==` and `&&`.
+                 | (rw [Bool.eq_iff_iff]; simp_all; done)
                  -- A branch that the conditions already matched rule out.
                  | (exfalso; (try simp only [decide_eq_true_eq, beq_iff_eq] at *); first | contradiction | (simp_all; done))))))
 

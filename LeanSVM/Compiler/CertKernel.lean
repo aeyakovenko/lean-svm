@@ -171,7 +171,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
-/-- The type of an argument for the read-back: an integer, a structure of at least two such
+/-- The type of an argument for the read-back: an integer, a `Bool`, a structure of at least two such
 fields, none dependent, or an abbreviation of these. A structure of one field is lowered to the field. -/
 private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGen.Shape
   | 0, _ => none
@@ -185,6 +185,7 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
     if type == ``UInt8 then return .word 8
     if type == ``UInt16 then return .word 16
     if type == ``UInt32 then return .word 32
+    if type == ``Bool then return .bool
     let some constant := env.find? type | none
     -- An abbreviation, such as `Ptr`, is what it stands for.
     if let .defnInfo d := constant then

@@ -289,6 +289,18 @@ theorem node_record {v : MonoVar} {tag : Nat} {ps : List MonoVar} {xs : List Mon
   simp only [denote, hv, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, hb]
   exact h
 
+/-! ### `Bool` -/
+
+/-- A `Bool` as the condition that `if` makes of it. -/
+theorem look_bool {v : MonoVar} {b : Bool} (h : look l v = some (.scalar (boolW b))) :
+    look l v = some (.scalar (boolW (decide (b = true)))) := by
+  rw [h, Bool.decide_eq_true]
+
+theorem boolW_ne_zero (b : Bool) : (boolW b != 0) = b := by
+  cases b
+  · rfl
+  · rfl
+
 /-! ### Join points -/
 
 /-- What `denote` makes of a join point. -/

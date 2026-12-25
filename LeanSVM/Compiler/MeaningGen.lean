@@ -20,6 +20,8 @@ private inductive Value where
   | narrow (bits : Nat) (term : String)
   /-- The outcome of a comparison, as the condition that the source would write. -/
   | cond (term : String)
+  /-- A `Bool` that the source has as a term. -/
+  | bool (term : String)
   /-- What a call of `pubkeyEq` wrote: only a `cases` reads it. -/
   | opaque
   | unit
@@ -28,9 +30,10 @@ private inductive Value where
   | record (tag : Nat) (fields : List Value) (whole : Option String)
   deriving Inhabited
 
-/-- The type of an argument in the source: an integer, or a structure of such types. -/
+/-- The type of an argument in the source: an integer, a `Bool`, or a structure of such types. -/
 inductive Shape where
   | word (bits : Nat)
+  | bool
   | record (type ctor : String) (tag : Nat) (fields : List (String × Shape))
   deriving Inhabited
 
@@ -49,33 +52,39 @@ private def valueOf (bits : Nat) (term : String) : Value :=
 /-- What the variable that the source writes as `term` stands for. -/
 private partial def Shape.value (term : String) : Shape → Value
   | .word bits => valueOf bits term
+  | .bool => .bool term
   | .record _ _ tag fields =>
     .record tag (fields.map fun (f, s) => s.value s!"({term}).{f}") (some term)
 
 def Shape.type : Shape → String
   | .word bits => s!"_root_.UInt{bits}"
+  | .bool => "_root_.Bool"
   | .record type .. => type
+
+private def boolWord (term : String) : String := s!"(_root_.LeanSVM.Compiler.LowerSemantics.boolW {term})"
 
 /-- What the lowered code holds for a value. -/
 private partial def Value.held : Value → String
   | .word t => s!".scalar {t}"
   | .narrow _ t => s!".scalar ({t}).toUInt64"
+  | .bool t => s!".scalar {boolWord t}"
   | .record tag fields _ => s!".ctor {tag} [{", ".intercalate (fields.map Value.held)}]"
   | .erased => ".erased"
   | _ => ".ctor 0 []"
 
 /-- The integers in a value, as terms. -/
 private partial def Value.leaves : Value → List String
-  | .word t | .narrow _ t => [t]
+  | .word t | .narrow _ t | .bool t => [t]
   | .cond t => [s!"({t})"]
   | .record _ fields _ => fields.flatMap Value.leaves
   | _ => []
 
-/-- A value with a variable of `name` in place of each integer, and those variables with their
-widths. -/
-private partial def Value.abstract (name : String) : Value → Option (List (String × Nat) × Value)
-  | .word _ => some ([(name, 64)], .word name)
-  | .narrow bits _ => some ([(name, bits)], .narrow bits name)
+/-- A value with a variable of `name` in place of each integer and `Bool`, and those variables with
+their types. -/
+private partial def Value.abstract (name : String) : Value → Option (List (String × String) × Value)
+  | .word _ => some ([(name, "_root_.UInt64")], .word name)
+  | .narrow bits _ => some ([(name, s!"_root_.UInt{bits}")], .narrow bits name)
+  | .bool _ => some ([(name, "_root_.Bool")], .bool name)
   | .erased => some ([], .erased)
   | .record tag fields _ => do
     let parts ← fields.zipIdx.mapM fun (f, i) => f.abstract s!"{name}_{i}"
@@ -86,6 +95,8 @@ private partial def Value.abstract (name : String) : Value → Option (List (Str
 private partial def Shape.term : Shape → Value → Option String
   | .word 64, .word t => some t
   | .word b, .narrow n t => if b = n then some t else none
+  | .bool, .bool t => some t
+  | .bool, .cond c => some s!"(_root_.Decidable.decide ({c}))"
   | .record _ ctor tag fields, .record tag' values whole => do
     unless tag == tag' && fields.length == values.length do none
     match whole with
@@ -96,11 +107,12 @@ private partial def Shape.term : Shape → Value → Option String
   | _, _ => none
 
 /-- How a function of the table takes the argument `name` apart: the pattern on the lowered value, the
-term of the source, and the words that must hold an integer of a width. -/
-private partial def Shape.pattern (name : String) : Shape → String × String × List (String × Nat)
+term of the source, and the words that must hold less than 64 bits, each with the word made from that term. -/
+private partial def Shape.pattern (name : String) : Shape → String × String × List (String × String)
   | .word bits =>
     if bits = 64 then (s!".scalar {name}", name, [])
-    else (s!".scalar {name}", s!"{name}.toUInt{bits}", [(name, bits)])
+    else (s!".scalar {name}", s!"{name}.toUInt{bits}", [(name, s!"{name}.toUInt{bits}.toUInt64")])
+  | .bool => (s!".scalar {name}", s!"({name} != 0)", [(name, boolWord s!"({name} != 0)")])
   | .record _ ctor tag fields =>
     let parts := fields.zipIdx.map fun ((_, s), i) => s.pattern s!"{name}_{i}"
     (s!".ctor {tag} [{", ".intercalate (parts.map (·.1))}]",
@@ -269,13 +281,13 @@ private def typed (params : List Shape) (ws : List String) : String :=
 
 /-- How a function of the table takes its arguments `ws` apart. -/
 private def patterns (params : List Shape) (ws : List String) :
-    List String × List String × List (String × Nat) :=
+    List String × List String × List (String × String) :=
   let parts := (params.zip ws).map fun (s, t) => s.pattern t
   (parts.map (·.1), parts.map (·.2.1), parts.flatMap (·.2.2))
 
-private def inRange (checks : List (String × Nat)) : Option String :=
+private def inRange (checks : List (String × String)) : Option String :=
   if checks.isEmpty then none
-  else some (" ∧ ".intercalate (checks.map fun (t, b) => s!"{t} = {t}.toUInt{b}.toUInt64"))
+  else some (" ∧ ".intercalate (checks.map fun (t, w) => s!"{t} = {w}"))
 
 /-- What a block assumes about a function that it calls. -/
 private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : String :=
@@ -713,7 +725,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
   | .cases s [(0, [], b0), (1, [], b1)] none => do
-    let ⟨.cond c, p⟩ ← bound env s | fail "a match on something else than a comparison"
+    let (c, p) ← match ← bound env s with
+      | ⟨.cond c, p⟩ => pure (c, p)
+      | ⟨.bool t, p⟩ => pure (s!"{t} = true", s!"({lib}look_bool {p})")
+      | _ => fail "a match on something else than a comparison"
     let st ← get
     let decided ← match st.measure with
       | some m =>
@@ -865,7 +880,7 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
       inner := (v, ⟨.unit, s!"h{v}"⟩) :: inner
     | x =>
       let some (vars, x') := x.abstract s!"v{v}" | fail s!"variable {v} after a load, a store, a call or a join"
-      params := params ++ String.join (vars.map fun (n, bits) => s!" ({n} : _root_.UInt{bits})")
+      params := params ++ String.join (vars.map fun (n, type) => s!" ({n} : {type})")
       args := args ++ String.join (x.leaves.map (s!" {·}"))
       hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some ({x'.held}))"
       inner := (v, ⟨x', s!"h{v}"⟩) :: inner
@@ -1042,7 +1057,7 @@ private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
         s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega)"
       -- The table's entry checks that the words of narrow arguments are in range.
       let call := if (patterns o.sig.params ws).2.2.isEmpty then call else
-        s!"({call}).trans (by simp [{entry}])"
+        s!"({call}).trans (by simp [{entry}, {lib}boolW_ne_zero])"
       -- A function's call of itself is stated with its source.
       if o.self then s!"({lambda}by rw [← meaningFn{o.index}_source]; exact {call})"
       else s!"({lambda}{call})"
