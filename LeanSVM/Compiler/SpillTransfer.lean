@@ -6685,12 +6685,32 @@ def checkWalkEdgeSucc (bound tgtEnv : SpillEnv) : Bool :=
     | .accWalk false .any => bound.get p.1 == .accWalk true .any
     | .accIdx d false false => bound.get p.1 == .accIdx d true false
     | tv => !tv.isWalkStep && SpillVal.le (bound.get p.1) tv
+/-- Entry into an account walk that starts at account `idx`, after the accounts before it were read one by one. -/
+def checkWalkEdgeAt (idx : Nat) (bound tgtEnv : SpillEnv) : Bool :=
+  tgtEnv.affRels.isEmpty &&
+  tgtEnv.stackSlots.isEmpty &&
+  tgtEnv.boxSlots.isEmpty &&
+  tgtEnv.entries.any (fun p => match tgtEnv.get p.1 with
+    | .accWalk false .any | .accIdx _ false false => true | _ => false) &&
+  tgtEnv.entries.all fun p => match tgtEnv.get p.1 with
+    | .accWalk false .any => match bound.get p.1 with
+      | .accWalk false (.fixed i _ _) => i == idx
+      | _ => false
+    | .accIdx true false false => bound.get p.1 == .accRem idx
+    | .accIdx false false false => false
+    | tv => !tv.isWalkStep && SpillVal.le (bound.get p.1) tv
+/-- `checkWalkEdgeAt` at the account that the remaining-account counter names. -/
+def checkWalkEdgeRem (bound tgtEnv : SpillEnv) : Bool :=
+  bound.entries.any fun p => match bound.get p.1 with
+    | .accRem idx => checkWalkEdgeAt idx bound tgtEnv
+    | _ => false
 def checkSpillEdge (srcEnv dstEnv : SpillEnv) (params args : Array VReg)
     (useWalk : Bool := false) (allowWalkStep : Bool := true) : Bool :=
   let bound := bindSpillParams srcEnv params args
   params.size == args.size &&
   (bound.le dstEnv ||
-    (useWalk && allowWalkStep && (checkWalkEdge0 bound dstEnv || checkWalkEdgeSucc bound dstEnv)))
+    (useWalk && allowWalkStep &&
+      (checkWalkEdge0 bound dstEnv || checkWalkEdgeSucc bound dstEnv || checkWalkEdgeRem bound dstEnv)))
 private theorem bindParallel_models (sp frameLo : Int) (f : VReg → SpillVal) (g : VReg → UInt64)
     (hFG : ∀ r, (f r).Models sp frameLo (g r)) :
     ∀ (ps args : List VReg) (env : SpillEnv) (st : IRState), SpillEnvModels sp frameLo env st →
@@ -6954,7 +6974,7 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
           · exact trivial, hk, hBRegs⟩
     · have hAllow : allowWalkStep = true := hWEdge.1.2
       subst hAllow
-      rcases hWEdge.2 with hE0 | hES
+      rcases hWEdge.2 with (hE0 | hES) | hER
       · simp only [checkWalkEdge0, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at hE0
         have hExD : SpillEnvExtra sp frameLo dstEnv (bindBlockParams params args st) ws := by
           refine ⟨fun rel h => ?_, fun sl h => ?_, fun bs h => ?_⟩
@@ -7078,6 +7098,98 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
                 (spillVal_le_sound_walk ws k sp frameLo _ _ _ hSpec.2 hBR)
         · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMemD ⟨v, hv⟩),
             SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
+      · simp only [checkWalkEdgeRem, List.any_eq_true] at hER
+        obtain ⟨q, _, hq⟩ := hER
+        obtain ⟨idx, hER⟩ : ∃ idx, checkWalkEdgeAt idx (bindSpillParams srcEnv params args) dstEnv = true := by
+          cases hQ : (bindSpillParams srcEnv params args).get q.1
+          all_goals rw [hQ] at hq
+          all_goals try exact Bool.noConfusion hq
+          exact ⟨_, hq⟩
+        simp only [checkWalkEdgeAt, Bool.and_eq_true, List.all_eq_true, List.any_eq_true,
+          List.isEmpty_iff] at hER
+        obtain ⟨⟨⟨⟨hAffE, hSlE⟩, hBxE⟩, ⟨p0, hp0Mem, hp0Kind⟩⟩, hAll⟩ := hER
+        have walkAt : ∀ r, (match (bindSpillParams srcEnv params args).get r with
+            | .accWalk false (.fixed i _ _) => i == idx
+            | _ => false) = true → idx ≤ ws.accs.length ∧
+              (bindBlockParams params args st).vregs r = accPtr ACC_MEM_LO ws.accs idx := by
+          intro r h
+          have hBR := hBRegs r
+          change ((bindSpillParams srcEnv params args).get r).ModelsWalk ws k sp frameLo _ at hBR
+          cases hB : (bindSpillParams srcEnv params args).get r
+          all_goals rw [hB] at h hBR
+          all_goals try exact Bool.noConfusion h
+          case accWalk next kind =>
+            cases next
+            · cases kind
+              all_goals try exact Bool.noConfusion h
+              obtain rfl := beq_iff_eq.mp h
+              exact ⟨hBR.1, hBR.2.2.2⟩
+            · exact Bool.noConfusion h
+        have remAt : ∀ r, (bindSpillParams srcEnv params args).get r = .accRem idx → idx ≤ ws.accs.length ∧
+            (bindBlockParams params args st).vregs r = UInt64.ofNat (ws.accs.length - idx) := by
+          intro r h
+          have hBR := hBRegs r
+          change ((bindSpillParams srcEnv params args).get r).ModelsWalk ws k sp frameLo _ at hBR
+          rw [h] at hBR
+          exact hBR
+        have hkIdx : idx ≤ ws.accs.length := by
+          have hP := hAll p0 hp0Mem
+          cases hD0 : dstEnv.get p0.1
+          all_goals rw [hD0] at hp0Kind hP
+          all_goals try contradiction
+          case accWalk next kind =>
+            cases next
+            · cases kind
+              all_goals try contradiction
+              exact (walkAt _ hP).1
+            · contradiction
+          case accIdx d next inB =>
+            cases next
+            · cases inB
+              · cases d
+                · exact Bool.noConfusion hP
+                · exact (remAt _ (beq_iff_eq.mp hP)).1
+              · contradiction
+            · contradiction
+        have hExD : SpillEnvExtra sp frameLo dstEnv (bindBlockParams params args st) ws := by
+          refine ⟨fun rel h => ?_, fun sl h => ?_, fun bs h => ?_⟩
+          · rw [hAffE] at h
+            cases h
+          · rw [hSlE] at h
+            cases h
+          · rw [hBxE] at h
+            cases h
+        refine ⟨hSpB, hMemB, hExD, idx, trivial, hkIdx, fun r => ?_⟩
+        by_cases hMemD : ∃ v, (r, v) ∈ dstEnv.entries
+        · rcases hMemD with ⟨v, hv⟩
+          have hSpec := hAll (r, v) hv
+          have hBR := hBRegs r
+          change ((bindSpillParams srcEnv params args).get r).ModelsWalk ws k sp frameLo _ at hBR
+          cases hD : dstEnv.get r
+          all_goals rw [hD] at hSpec
+          case accWalk next kind =>
+            cases next
+            · cases kind
+              all_goals try exact Bool.noConfusion hSpec
+              exact ⟨hkIdx, (walkAt r hSpec).2⟩
+            · exact Bool.noConfusion hSpec
+          case accIdx d next inB =>
+            cases next
+            · cases inB
+              · cases d
+                · exact Bool.noConfusion hSpec
+                · exact ⟨⟨hkIdx, fun h => Bool.noConfusion h⟩, (remAt r (beq_iff_eq.mp hSpec)).2⟩
+              · exact absurd hSpec (by simp [SpillVal.isWalkStep])
+            · exact absurd hSpec (by simp [SpillVal.isWalkStep])
+          all_goals
+            simp only [Bool.and_eq_true, Bool.not_eq_true', SpillVal.isWalkStep] at hSpec
+            first
+            | exact False.elim (Bool.noConfusion hSpec.1)
+            | exact modelsWalk_of_not_walkStep (by simp [SpillVal.isWalkStep])
+                (spillVal_le_sound_walk ws k sp frameLo _ _ _ hSpec.2 hBR)
+        · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMemD ⟨v, hv⟩),
+            SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
+
 /-- Jumping across a CFG edge with block parameters preserves `SpillEnvModels`. -/
 theorem spillBlockEntry_sound (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
     (params args : Array VReg) (st : IRState) (hSrc : SpillEnvModels sp frameLo srcEnv st)

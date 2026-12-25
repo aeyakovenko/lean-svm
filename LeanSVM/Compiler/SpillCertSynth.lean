@@ -413,7 +413,16 @@ private def promoteWalkEdge (params : Array VReg) (prev? : Option SpillEnv) (bou
   let hasInitIdx := params.any fun p => bound.get p == .const 0 || bound.get p == .accCount
   let hasStepWalk := params.any fun p =>
     match bound.get p with | .accWalk true .any | .accIdx _ true false => true | _ => false
-  if hasInitWalk && hasInitIdx then
+  let remIdx? := params.findSome? fun p => match bound.get p with | .accRem idx => some idx | _ => none
+  let startsAt (idx : Nat) := fun p => match bound.get p with
+    | .accWalk false (.fixed i _ _) => i == idx
+    | _ => false
+  if let some idx := remIdx?.filter fun idx => params.any (startsAt idx) then
+    some <| normEnv <| params.foldl (fun acc p =>
+      if startsAt idx p then acc.set p (.accWalk false .any)
+      else if bound.get p == .accRem idx then acc.set p (.accIdx true false false)
+      else acc) (stripWalkStep bound)
+  else if hasInitWalk && hasInitIdx then
     some <| normEnv <| params.foldl (fun acc p =>
       match bound.get p with
       | .inputPtr 8 8 => acc.set p (.accWalk false .any)

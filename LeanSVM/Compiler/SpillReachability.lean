@@ -4041,7 +4041,7 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
         cases hSl
       · rw [hEB] at hBs
         cases hBs
-    rcases hW with hW0 | hWS
+    rcases hW with (hW0 | hWS) | hWR
     · simp only [checkWalkEdge0, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at hW0
       apply hCheckWalk hW0.1.1.1.2 hW0.1.1.2
       intro p hp clean n ba hG
@@ -4052,6 +4052,19 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
       apply hCheckWalk hWS.1.1.1.2 hWS.1.1.2
       intro p hp clean n ba hG
       have hP := hWS.2 p hp
+      rw [hG] at hP
+      exact (Bool.and_eq_true _ _ |>.mp hP).2
+    · simp only [checkWalkEdgeRem, List.any_eq_true] at hWR
+      obtain ⟨q, _, hq⟩ := hWR
+      obtain ⟨idx, hWR⟩ : ∃ idx, checkWalkEdgeAt idx (bindSpillParams srcEnv params args) dstEnv = true := by
+        cases hQ : (bindSpillParams srcEnv params args).get q.1
+        all_goals rw [hQ] at hq
+        all_goals try exact Bool.noConfusion hq
+        exact ⟨_, hq⟩
+      simp only [checkWalkEdgeAt, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at hWR
+      apply hCheckWalk hWR.1.1.1.2 hWR.1.1.2
+      intro p hp clean n ba hG
+      have hP := hWR.2 p hp
       rw [hG] at hP
       exact (Bool.and_eq_true _ _ |>.mp hP).2
 private theorem upgradeFixedNonDup_callerBox {saved D idx v w}
