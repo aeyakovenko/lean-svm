@@ -3295,7 +3295,7 @@ def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean).le postEnv
 def checkSpillStmt (sp frameLo : Int) (stackAllocBytes : Nat) (preEnv postEnv : SpillEnv) (s : Stmt) : Bool :=
   checkSpillStmtRange sp sp frameLo stackAllocBytes preEnv postEnv s
-private theorem spillEnvModels_set (sp frameLo : Int) (env : SpillEnv) (st : IRState)
+theorem spillEnvModels_set (sp frameLo : Int) (env : SpillEnv) (st : IRState)
     (d : VReg) (av : SpillVal) (cv : UInt64)
     (hMod : SpillEnvModels sp frameLo env st) (hVal : av.Models sp frameLo cv) :
     SpillEnvModels sp frameLo (env.set d av) (st.setVReg d cv) := by
@@ -3337,7 +3337,7 @@ private theorem spillEnvExtra_setVReg {sp frameLo : Int} {env : SpillEnv} {st : 
   · simp only [SpillEnv.set, List.mem_filter, bne_iff_ne] at hBs
     have h0 := hExtra.2.2 bs hBs.1
     simpa [BoxSlotModels, IRState.setVReg_ne st d bs.1 cv hBs.2] using h0
-private theorem spillEnvModels_set_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
+theorem spillEnvModels_set_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (env : SpillEnv) (st : IRState) (d : VReg) (av : SpillVal) (cv : UInt64) (accClean : Bool)
     {k? : Option Nat} (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st.stackPtr.toNat : Int) = sp)
@@ -9402,6 +9402,65 @@ theorem spillCall_entry_callerBox_le (callerSp calleeSpInt frameLo : Int) (calle
               getList_none r summary.calleeEntry.entries (fun v hv => hMem ⟨v, hv⟩)
             rw [hU] at hGet
             exact SpillVal.noConfusion hGet
+/-- `rebaseReturnVal` of what models a callee's value models it in the caller. -/
+private theorem rebaseReturnVal_models {callerSp calleeSpInt calleeFrameLo frameLo : Int} {v : SpillVal} {b : UInt64}
+    (hFrame : frameLo ≤ calleeFrameLo) (h : v.Models calleeSpInt calleeFrameLo b) :
+    (rebaseReturnVal (calleeSpInt - callerSp) v).Models callerSp frameLo b := by
+  cases v
+  all_goals simp only [SpillVal.Models, spillAddr] at h
+  case regionPtr bl bh l h' =>
+    simp [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+    omega
+  case stackPtr bl bh l h' =>
+    simp only [rebaseReturnVal]
+    split
+    · simp only [SpillVal.Models, spillAddr]
+      omega
+    · simp only [SpillVal.Models, spillAddr]
+  all_goals simp only [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+  all_goals try exact trivial
+  all_goals try exact h
+
+/-- The second result of a call, without the account walk. -/
+theorem callSiteWordVal_sound {callerSp calleeSpInt calleeFrameLo frameLo : Int} {v : SpillVal} {b : UInt64}
+    (hFrame : frameLo ≤ calleeFrameLo) (h : v.Models calleeSpInt calleeFrameLo b) :
+    (callSiteWordVal false v (calleeSpInt - callerSp)).Models callerSp frameLo b := by
+  unfold callSiteWordVal callRetVal
+  split
+  · simpa using rebaseReturnVal_models hFrame h
+  · exact trivial
+
+/-- The second result of a call, with the account walk: whatever the walk index of the caller. -/
+theorem callSiteWordVal_sound_walk {ws : SpillWalkSpec} {k kr : Nat}
+    {callerSp calleeSpInt calleeFrameLo frameLo : Int} {v : SpillVal} {b : UInt64}
+    (hFrame : frameLo ≤ calleeFrameLo) (h : v.ModelsWalk ws kr calleeSpInt calleeFrameLo b) :
+    (callSiteWordVal true v (calleeSpInt - callerSp)).ModelsWalk ws k callerSp frameLo b := by
+  unfold callSiteWordVal callRetVal
+  split
+  · rename_i hFree
+    by_cases hIsW : (true && v.isWalk && !v.isCallerBox) = true
+    · simp only [hIsW, ↓reduceIte]
+      simp only [Bool.true_and, Bool.and_eq_true, Bool.not_eq_true'] at hIsW
+      exact modelsWalk_sp_indep hIsW.1 hIsW.2 (modelsWalk_k_indep hFree h)
+    · simp only [hIsW]
+      have hSan : (rebaseReturnVal (calleeSpInt - callerSp) v).Models callerSp frameLo b := by
+        cases v
+        all_goals simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at h
+        case regionPtr bl bh l h' =>
+          simp [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+          omega
+        case stackPtr bl bh l h' =>
+          simp only [rebaseReturnVal]
+          split
+          · simp only [SpillVal.Models, spillAddr]
+            omega
+          · simp only [SpillVal.Models, spillAddr]
+        all_goals simp only [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+        all_goals try exact trivial
+        all_goals try exact h
+      exact modelsWalk_of_models (rebaseReturnVal_isWalk _ _) hSan
+  · exact trivial
+
 theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int)
     (callerEnv postEnv : SpillEnv) (dst? : Option VReg) (args : Array VReg) (summary : SpillCallSummary)
     (callerSt : IRState) (retVal : UInt64) (retMem : UInt64 → UInt8)
