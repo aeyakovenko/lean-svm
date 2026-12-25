@@ -84,11 +84,14 @@ def systemTransferIxData (amt : UInt64) : ByteArray :=
     ((amt >>> 16) &&& 0xFF).toUInt8, ((amt >>> 24) &&& 0xFF).toUInt8,
     ((amt >>> 32) &&& 0xFF).toUInt8, ((amt >>> 40) &&& 0xFF).toUInt8,
     ((amt >>> 48) &&& 0xFF).toUInt8, ((amt >>> 56) &&& 0xFF).toUInt8]
+open Classical in
 /-- Generic System Program `Transfer` semantics matching `LeanSVM/Runtime.lean:1233-1255`: checks
     `pid = systemProgId`, 12-byte LE payload with opcode `2`, `metas = mSrc :: mDst :: _`,
-    `mSrc` signer + writable + system-owned + 0-byte data, `mDst` writable, balance/overflow bounds. -/
-def systemTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
+    `mSrc` signer + writable + system-owned + 0-byte data, `mDst` writable, balance/overflow bounds.
+    Only on chains whose token accounts are plain, so that it is a `PlainExternalIxStep`. -/
+noncomputable def systemTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
   fun pid c metas signers ixData =>
+    if ¬ TokensPlain c then none else
     if pid == systemProgId && decide (12 ≤ ixData.size) && (byteArrayReadU32 ixData 0 == 2) then
       match metas with
       | mSrc :: mDst :: _ =>
@@ -124,8 +127,12 @@ private theorem u64_no_wrap {a b : UInt64} (h : !(decide (a + b < a)) = true) : 
 theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : List TxAccMeta}
     {signers : List Pubkey} {ixData : ByteArray}
     (hRun : systemTransferExtExec extPid c1 metas signers ixData = some c2) :
-    AgaveExternalIxStep extPid testOffCurve testOffCurve (fun k => k = aliceKey) c1 c2 := by
+    PlainExternalIxStep extPid testOffCurve testOffCurve (fun k => k = aliceKey) c1 c2 := by
   unfold systemTransferExtExec at hRun
+  split at hRun
+  · cases hRun
+  rename_i plain
+  replace plain : TokensPlain c1 := Classical.not_not.mp plain
   split at hRun
   · rename_i hHdr
     have hPid : extPid = Pubkey.zero := beq_iff_eq.mp (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hHdr).1).1
@@ -145,12 +152,14 @@ theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : L
             u64_no_wrap (Bool.and_eq_true .. |>.mp hCond).2
           split at hRun
           · cases hRun
-            exact ⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
+            refine ⟨⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
               fun _ _ _ _ hW hP hO => False.elim (not_fresh_same hP hO hW),
-              fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩
+              fun _ own no => absurd own no,
+              fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
           · cases hRun
-            refine ⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
-              fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩
+            refine ⟨⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
+              fun k own changed => absurd ?_ changed,
+              fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
             · by_cases hks : k = mSrc.key
               · subst hks
                 have hA : c1.acctOrEmpty mSrc.key = a := by simp [Chain.acctOrEmpty, hGet]
@@ -184,6 +193,13 @@ theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : L
                     exact False.elim (not_fresh_same hOld (hEq ▸ hOwn') hWas)
                 · simp only [beq_false_of_ne hks, beq_false_of_ne hkd, Bool.false_eq_true, ↓reduceIte] at hPost
                   exact False.elim (not_fresh_same hPost hOwn' hWas)
+            · by_cases hks : k = mSrc.key
+              · subst hks
+                simpa [Chain.acctOrEmpty] using own
+              by_cases hkd : k = mDst.key
+              · subst hkd
+                simpa [Chain.acctOrEmpty, beq_false_of_ne hks] using own
+              simpa [Chain.acctOrEmpty, beq_false_of_ne hks, beq_false_of_ne hkd] using own
         · cases hRun
   · cases hRun
 def verifySigTest : Ed25519Verifier := fun pk _ sig => pk = aliceKey ∧ sig = ByteArray.mk #[1]
@@ -273,6 +289,17 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     dsimp only [commitIx, midChain, mkTwoChain]
     congr 1
     exact funext accts
+private theorem midChain_plain : TokensPlain midChain := fun k a get token => by
+  change (if k == receiptKey then some midReceiptAcct else
+    if k == aliceKey then some midAliceAcct else none) = some a at get
+  split at get
+  · cases get
+    exact absurd token.1 (by decide)
+  split at get
+  · cases get
+    exact absurd token.1 (by decide)
+  cases get
+
 private theorem transfer_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) midChain ixTransfer = some revivedChain := by
   have hPid : ixProgramId (mkTestMsg ixs) ixTransfer = Pubkey.zero := rfl
@@ -285,6 +312,7 @@ private theorem transfer_exec_step (ixs : List CompiledIx) :
   dsimp only
   rw [show (Pubkey.zero == closePid) = false by decide, ite_eq_right Bool.false_ne_true]
   unfold systemTransferExtExec
+  rw [ite_eq_right (not_not_intro midChain_plain)]
   have hHdr : (Pubkey.zero == systemProgId && decide (12 ≤ (systemTransferIxData 1100000).size) &&
       (byteArrayReadU32 (systemTransferIxData 1100000) 0 == 2)) = true := by decide
   have hAmt : byteArrayReadU64 (systemTransferIxData 1100000) 4 = 1100000 := by decide

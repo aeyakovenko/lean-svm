@@ -3,6 +3,7 @@ import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.HandlerCpiWriteback
+import LeanSVM.Verify.DslLedgerExt
 
 /-!
 # A called program moves no tokens that nobody signed for (`lean-svm#217`)
@@ -24,7 +25,7 @@ open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCo
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.CallRecord LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit LeanSVM.Verify.DslLedgerExt
 
 /-- The account that `info` stands for, as memory holds it. -/
 def cpiChainAcct (mem : UInt64 → UInt8) (info : CpiAccountInfo) : ChainAcct :=
@@ -37,37 +38,53 @@ def cpiChainAcct (mem : UInt64 → UInt8) (info : CpiAccountInfo) : ChainAcct :=
 def CallSigns (mem : UInt64 → UInt8) (inv : CpiInvocation) (s : Pubkey) : Prop :=
   ∃ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat, m.isSigner = true ∧ memReadPubkey mem m.pubkeyPtr = s
 
-/-- A called program that nobody has described, with all that it calls, obeys the token program's signature rule: on a
-classic SPL token account that it may write, it takes no tokens out and changes neither the authority, the delegate
-nor the close authority, unless the authority (or a delegate or close authority that is set) signs: one the call
-passes as a signer, or one that a program other than ours can sign for. -/
-def CalleeKeepsTokenRule (d : Deployment) (cpi : VerifyCpiHandler) : Prop :=
+/-- The account at `k` as the call shows it: that of the first info with this key. -/
+def cpiLook (mem : UInt64 → UInt8) (infos : List CpiAccountInfo) (k : Pubkey) : ChainAcct :=
+  match infos.find? fun info => memReadPubkey mem info.keyPtr == k with
+  | some info => cpiChainAcct mem info
+  | none => { key := k, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty, executable := false }
+
+private theorem cpiLook_cases (mem : UInt64 → UInt8) (infos : List CpiAccountInfo) (k : Pubkey) :
+    (∃ info ∈ infos, memReadPubkey mem info.keyPtr = k ∧ cpiLook mem infos k = cpiChainAcct mem info) ∨
+      (cpiLook mem infos k).data.size = 0 := by
+  unfold cpiLook
+  split
+  next info found =>
+    have keyed := List.find?_some found
+    exact .inl ⟨info, List.mem_of_find?_eq_some found, eq_of_beq keyed, rfl⟩
+  · exact .inr rfl
+
+/-- The call passes `k` as writable. -/
+def CallWrites (mem : UInt64 → UInt8) (inv : CpiInvocation) (k : Pubkey) : Prop :=
+  ∃ info ∈ inv.infos, memReadPubkey mem info.keyPtr = k ∧ cpiMetaAllowsWrite mem inv info = true
+
+/-- A called program that nobody has described, with all that it calls, obeys the token program's rule
+(`TokenProgramRule`) on every account that it may write: without the signature of an authority it takes no tokens out
+of a token account and changes neither its authorities nor its mint. A signature counts if the call passes it, or if a
+program other than ours can give it. A called program can also make a multisig and use it at once, without any
+signature of that address: an address that it may write, that is one of no PDA of ours and that it leaves as a
+multisig, counts as signed. `rent` is the rent of the chain, for `SyncNative`. -/
+def CalleeKeepsTokenRule (d : Deployment) (rent : RentSysvar) (cpi : VerifyCpiHandler) : Prop :=
   ∀ mem mem' inv, ¬ IsModelledCall mem inv → cpi mem inv = (0, mem') →
     ∃ signers : List Pubkey,
-      (∀ s ∈ signers, CallSigns mem inv s ∨ ¬ ExternalCannotSign d.isOffCurve d.isProgPda d.userSigns s) ∧
-      ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → (cpiChainAcct mem info).isInitSplTokenV1 →
-        SplTokenV1AcctRuleFull signers (cpiChainAcct mem info) (some (cpiChainAcct mem' info))
+      (∀ s ∈ signers, CallSigns mem inv s ∨ ¬ ExternalCannotSign d.isOffCurve d.isProgPda d.userSigns s ∨
+        CallWrites mem inv s ∧ MultisigShaped (cpiLook mem' inv.infos s) ∧ ¬ (d.isOffCurve s ∧ d.isProgPda s)) ∧
+      ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true →
+        TokenProgramRule (cpiLook mem inv.infos) (rentExemptMinBalance rent 165) signers (cpiChainAcct mem info)
+          (some (cpiChainAcct mem' info))
 
 /-- The same of the record of a call and of the chain around it: what was not signed for is kept, and what the call
-does not pass as writable is not changed at all. -/
+does not pass as writable is not changed at all. A signer may also be an address that the call passes as writable and
+that is no PDA of ours, for a multisig that was made during the call. That it is a multisig is not said of `c'`: the
+model may not copy the new owner back to the chain. -/
 def TokensRuled (d : Deployment) (made : CpiCall) (c c' : Chain) : Prop :=
   (∃ signers : List Pubkey,
     (∀ s ∈ signers, (∃ w, (pubkeyToBytes s, w, true) ∈ made.accounts) ∨
-      ¬ ExternalCannotSign d.isOffCurve d.isProgPda d.userSigns s) ∧
-    ∀ k, (c.acctOrEmpty k).isInitSplTokenV1 →
-      SplTokenV1AcctRuleFull signers (c.acctOrEmpty k) (some (c'.acctOrEmpty k))) ∧
+      ¬ ExternalCannotSign d.isOffCurve d.isProgPda d.userSigns s ∨
+      (∃ q, (pubkeyToBytes s, true, q) ∈ made.accounts) ∧ ¬ (d.isOffCurve s ∧ d.isProgPda s)) ∧
+    ∀ k, TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers (c.acctOrEmpty k)
+      (some (c'.acctOrEmpty k))) ∧
   ∀ k, (∀ s, (pubkeyToBytes k, true, s) ∉ made.accounts) → c'.acctOrEmpty k = c.acctOrEmpty k
-
-/-- A token account stays as it is, or with more lamports. -/
-theorem SplTokenV1AcctRuleFull.same_data {signers : List Pubkey} {a b : ChainAcct} (token : a.isInitSplTokenV1)
-    (owner : b.owner = a.owner) (more : a.lamports.toNat ≤ b.lamports.toNat) (data : b.data = a.data) :
-    SplTokenV1AcctRuleFull signers a (some b) := by
-  refine .inl ⟨b, rfl, ?_⟩
-  unfold ChainAcct.isInitSplTokenV1 ChainAcct.splMint ChainAcct.splOwner ChainAcct.splDelegateOpt
-    ChainAcct.splDelegate ChainAcct.splCloseAuthOpt ChainAcct.splCloseAuth ChainAcct.splAmount ChainAcct.splState
-    ChainAcct.splIsNative at *
-  rw [owner, data]
-  exact ⟨token, rfl, rfl, rfl, rfl, rfl, rfl, Nat.le_refl _, more, rfl⟩
 
 private theorem byte_of_readBytes (mem : UInt64 → UInt8) (p : UInt64) {n k : Nat} (small : k < n) :
     (memReadBytes mem p n)[k]? = some (mem (p + UInt64.ofNat k)) := by
@@ -80,11 +97,12 @@ private theorem byte_of_readBytes (mem : UInt64 → UInt8) (p : UInt64) {n k : N
       rw [memReadBytes, List.getElem?_cons_succ, ih _ (by omega), UInt64.add_assoc, UInt64.add_comm 1,
         ← show UInt64.ofNat (k + 1) = UInt64.ofNat k + 1 from UInt64.ofNat_add k 1]
 
-private theorem length_covered {orig new : UInt64} {k : Nat} (is : orig.toNat = 165) (small : k < 165) :
+private theorem length_covered {orig new : UInt64} {n k : Nat} (is : orig.toNat = n) (bounded : n ≤ 165)
+    (small : k < n) :
     k < (cpiWritebackDataLen orig new).toNat := by
   have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := by decide
   have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := by decide
-  have capped : 165 ≤ (cpiCappedDataLen orig new).toNat := by
+  have capped : n ≤ (cpiCappedDataLen orig new).toNat := by
     unfold cpiCappedDataLen
     split
     case isFalse => omega
@@ -181,17 +199,68 @@ private theorem record_same {b : TxSlotBundle c ms sg ix pid ms.length} {before 
   dsimp only
   rw [ownerKept, lamportsKept, lengthKept, size, dataKept]
 
+/-- The bytes of a slot that no handler wrote to are still the account's. -/
+private theorem data_unwritten {b : TxSlotBundle c ms sg ix pid ms.length} {dirty : List (Fin ms.length)}
+    {before : SvmState} (memory : MemStackOr b.sPre before (dirtyData b dirty)) {I : Fin ms.length}
+    (full : b.nonDup I = true) (clean : I ∉ dirty) (fits : (b.slotPtr I.val).toNat + 88 + (b.acct I).data.size +
+      10240 < 2 ^ 64) (high : STACK_MEM_HI.toNat ≤ (b.slotPtr I.val).toNat) :
+    readByteArray before (AccountView.dataPtr (b.slotPtr I.val)) (b.acct I).data.size = (b.acct I).data := by
+  have at88 := dataPtr_toNat_of_lt (a := b.slotPtr I.val) (by omega)
+  refine ByteArray.ext (Array.ext (Array.size_ofFn ..) fun m _ small => ?_)
+  change m < (b.acct I).data.size at small
+  have here : (AccountView.dataPtr (b.slotPtr I.val) + UInt64.ofNat m).toNat = (b.slotPtr I.val).toNat + 88 + m := by
+    rw [u64_add_ofNat_toNat_noWrap (by omega), at88]
+  have kept : before.mem (AccountView.dataPtr (b.slotPtr I.val) + UInt64.ofNat m) =
+      b.sPre.mem (AccountView.dataPtr (b.slotPtr I.val) + UInt64.ofNat m) := by
+    refine memory _ fun written => ?_
+    rcases written with stack | ⟨j, listed, nd, inside⟩
+    · omega
+    obtain ⟨J, member, same⟩ := List.mem_map.mp listed
+    obtain rfl : J = j := Fin.ext same
+    have two : SlotDisjoint b I J := slotDisjoint (fun same => clean (same ▸ member)) full nd
+    have other := b.slot_info nd
+    have otherFits : (b.slotPtr J.val).toNat + 88 + (b.acct J).data.size + 10240 < 2 ^ 64 := other.2.1
+    have otherData := dataPtr_toNat_of_lt (a := b.slotPtr J.val) (by omega)
+    have grow : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    change inSpanNat (AccountView.dataPtr (b.slotPtr J.val)) _ _ at inside
+    unfold inSpanNat at inside
+    unfold SlotDisjoint at two
+    rw [otherData] at inside
+    omega
+  have byte := serializeTx_data_byte c ms sg ix pid b.hB.2.1 b.hB.2.2 (k := I.val)
+    (Nat.lt_of_lt_of_le I.isLt b.hLen) (b.hNonDup I full) (i := m) small
+  simp only [readByteArray, Array.getElem_ofFn]
+  refine kept.trans (byte.trans ?_)
+  unfold byteArrayRead
+  exact dite_eq_left small
+
+/-- The handler wrote only to accounts that the instruction gives as writable. -/
+private theorem writes_writable {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate (Fin n)}
+    (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {dupErr : UInt64}
+    {owned : check.seeds.prog = .program} (safe : ∀ signer, (h signer c.slot).toUpdateN.Safe)
+    (bound : ∀ signer, (h signer c.slot).toUpdateN.Bounded) {st post : SvmState} (bounds : AgaveTxBounds c ms sg ix)
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (run : entryPda check h dupErr owned ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64) (count : n ≤ ms.length) :
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    ∀ i, x.writable ((h (check.signer x) c.slot).targets i) = true := by
+  obtain ⟨count', b, w, _, _, full, _, _, _, fresh, _, _, _, _, _, run⟩ :=
+    entryPda_checked h bounds same stack now run fits
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, writable, _⟩ :=
+    ran_parsed _ (safe _) (bound _) b count' full fresh run
+  exact writable
+
 /-- `TokensRuled` for the call that the tables of `views` describe. -/
 private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix pid ms.length)
     (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
       false → b.nonDup j = true) {dirty : List (Fin ms.length)} {before w u done : SvmState}
+    (writes : ∀ j ∈ dirty, metaIsWritable ms (b.key j) = true)
     (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
     (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
-    (signed : SignedCpiCallSpec call u done) (good : CalleeKeepsTokenRule d u.cpiHandler)
+    (signed : SignedCpiCallSpec call u done) (good : CalleeKeepsTokenRule d c.rent u.cpiHandler)
     (other : ¬ IsModelledCall u.mem (call.inv u)) :
     TokensRuled d (cpiCallOf u.mem done.mem (call.inv u)) (commitIx c ms sg before) (commitIx c ms sg done) := by
   have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
@@ -207,11 +276,116 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
   have h32 : (32 : UInt64).toNat = 32 := rfl
   have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
   have inc' : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  -- what an info shows of the multisigs and mints is so on the chain
+  have committed (j : Fin ms.length) (nd : b.nonDup j = true) :
+      let a := (commitIx c ms sg before).acctOrEmpty (b.key j)
+      a.owner = (b.acct j).owner ∧ a.data.size = (b.acct j).data.size ∧
+        a.data = readByteArray before (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size := by
+    have S := at_ j nd
+    have W := was j nd
+    cases writable : metaIsWritable ms (b.key j) with
+    | false =>
+      have same : (commitIx c ms sg before).acctOrEmpty (b.key j) = b.acct j := by
+        unfold TxSlotBundle.acct Chain.acctOrEmpty
+        rw [commitIx_untouched _ _ writable]
+      have clean : j ∉ dirty := fun member => by
+        have := writes j member
+        rw [writable] at this
+        cases this
+      dsimp only
+      rw [same]
+      exact ⟨rfl, rfl, (data_unwritten memory nd clean W.fits W.high).symm⟩
+    | true =>
+    have get := commitIx_slot (c := c) (ms := ms) (sg := sg) before (b.key j) writable
+      (readChainAcctFromSlot before (b.key j) (b.slotPtr j.val) (c.acctOrEmpty (b.key j)).executable)
+      fun m hm mkey mnodup => by
+        have one : m = j.val := Classical.byContradiction fun ne =>
+          absurd (mkey : (ms[m]'hm).key = b.key j)
+            (txAccSpecs_nonDup_key_ne c ms sg hm (Nat.lt_of_lt_of_le j.isLt b.hLen) ne mnodup (b.hNonDup j nd))
+        subst one
+        rfl
+    have record : (commitIx c ms sg before).acctOrEmpty (b.key j) =
+        readChainAcctFromSlot before (b.key j) (b.slotPtr j.val) (c.acctOrEmpty (b.key j)).executable := by
+      unfold Chain.acctOrEmpty at get ⊢
+      rw [get]
+    dsimp only
+    rw [record]
+    have size := W.size
+    refine ⟨W.owner, ?_, ?_⟩
+    · rw [readChainAcctFromSlot_size]
+      exact size
+    · change readByteArray before _ (before.readU64 _).toNat = _
+      rw [size]
+  have shown (k : Pubkey) :
+      (MultisigShaped (cpiLook u.mem (call.inv u).infos k) →
+        MultisigShaped ((commitIx c ms sg before).acctOrEmpty k)) ∧
+      (IsLiveSplMint (cpiLook u.mem (call.inv u).infos k) →
+        IsLiveSplMint ((commitIx c ms sg before).acctOrEmpty k) ∧
+          ((commitIx c ms sg before).acctOrEmpty k).data = (cpiLook u.mem (call.inv u).infos k).data) := by
+    rcases cpiLook_cases u.mem (call.inv u).infos k with ⟨info, listed, keyed, is_⟩ | none_
+    case inr =>
+      refine ⟨fun shaped => ?_, fun mint => ?_⟩
+      · exact absurd shaped.2 (by rw [none_]; decide)
+      · exact absurd mint.2.1 (by rw [none_]; decide)
+    rw [is_]
+    obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack, hKey⟩ := sent info listed
+    have S := at_ j nd
+    have W := was j nd
+    have s1 := S.fits
+    have s7 := S.high
+    change (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 < 2 ^ 64 at s1
+    change STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat at s7
+    have is : b.key j = k := by
+      rw [← keyed, hKey]
+      exact ((b.slot_hdr_info_of_unchanged nd (s := u) fun y hit =>
+        (b.hdr_unchanged_of_inDirtyDataSlots memory nd y hit).trans
+          (keepU y (Nat.le_trans s7 hit.1)).symm).1).symm
+    have owner : (cpiChainAcct u.mem info).owner = (b.acct j).owner := by
+      change memReadPubkey u.mem info.ownerPtr = _
+      rw [hOwner]
+      exact S.owner
+    have length : memReadU64 u.mem (info.lamportsPtr + 8) = u.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) := by
+      rw [hLam, UInt64.toNat_inj.mp (S.lengthAt.trans S.lengthAt'.symm)]
+      rfl
+    have size : (cpiChainAcct u.mem info).data.size = (b.acct j).data.size := by
+      change (Array.ofFn _).size = _
+      rw [Array.size_ofFn, length]
+      exact S.size
+    obtain ⟨cOwner, cSize, cData⟩ := committed j nd
+    rw [← is]
+    refine ⟨fun shaped => ?_, fun mint => ?_⟩
+    · unfold MultisigShaped at shaped ⊢
+      rw [owner, size] at shaped
+      rw [cOwner, cSize]
+      exact shaped
+    · have tokenOwner : (b.acct j).owner = splTokenProgId := owner.symm.trans mint.1
+      have same : (cpiChainAcct u.mem info).data =
+          readByteArray before (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size := by
+        have s1 := W.fits
+        have s7 := W.high
+        change (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 < 2 ^ 64 at s1
+        change STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat at s7
+        change (⟨Array.ofFn _⟩ : ByteArray) = ⟨Array.ofFn _⟩
+        have count : (memReadU64 u.mem (info.lamportsPtr + 8)).toNat = (b.acct j).data.size :=
+          (congrArg UInt64.toNat length).trans S.size
+        refine congrArg _ (Array.ext (by simp [count]) fun m h1 h2 => ?_)
+        simp only [Array.getElem_ofFn]
+        rw [hData]
+        refine keepU _ ?_
+        rw [Array.size_ofFn] at h2
+        have at88 := dataPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
+        rw [u64_add_ofNat_toNat_noWrap (by omega), at88]
+        omega
+      have both := cData.trans same.symm
+      refine ⟨⟨cOwner.trans tokenOwner, ?_, ?_⟩, both⟩
+      · rw [cSize, ← size]
+        exact mint.2.1
+      · rw [both]
+        exact mint.2.2
   -- what one account is after the call
   have each (k : Pubkey) :
-      (((commitIx c ms sg before).acctOrEmpty k).isInitSplTokenV1 →
-        SplTokenV1AcctRuleFull signers ((commitIx c ms sg before).acctOrEmpty k)
-          (some ((commitIx c ms sg done).acctOrEmpty k))) ∧
+      TokenProgramRule (commitIx c ms sg before).acctOrEmpty (rentExemptMinBalance c.rent 165) signers
+        ((commitIx c ms sg before).acctOrEmpty k) (some ((commitIx c ms sg done).acctOrEmpty k)) ∧
       ((∀ s, (pubkeyToBytes k, true, s) ∉ (cpiCallOf u.mem done.mem (call.inv u)).accounts) →
         (commitIx c ms sg done).acctOrEmpty k = (commitIx c ms sg before).acctOrEmpty k) := by
     cases writable : metaIsWritable ms k with
@@ -219,9 +393,9 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
       have same : (commitIx c ms sg done).acctOrEmpty k = (commitIx c ms sg before).acctOrEmpty k := by
         unfold Chain.acctOrEmpty
         rw [commitIx_untouched _ _ writable, commitIx_untouched _ _ writable]
-      exact ⟨fun token => by
+      exact ⟨by
         rw [same]
-        exact .same_data token rfl (Nat.le_refl _) rfl, fun _ => same⟩
+        exact .same_data rfl (Nat.le_refl _) rfl, fun _ => same⟩
     | true =>
     obtain ⟨i, hi, key, nodup, -⟩ := commitTx_writable_slot c ms sg before writable
     have record (t : SvmState) : (commitIx c ms sg t).acctOrEmpty k =
@@ -310,7 +484,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
         unfold inSpan
         omega
       exact absurd (ownerBytes_of_window wrap cells) no.2.1
-    refine ⟨fun token => ?_, fun unnamed => ?_⟩
+    refine ⟨?_, fun unnamed => ?_⟩
     case refine_2 =>
       refine record_same (I := I) (was I full) (fun x inside => ?_) _ _
       have far : (b.slotPtr i).toNat ≤ x.toNat := Nat.le_trans (Nat.le_add_right _ 40) inside.1
@@ -346,11 +520,22 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
       rw [memReadBytes_32_eq_pubkeyToBytes_mem, same, is.1]
     have sizeWas : (before.readU64 (b.slotPtr i + ABI.accDataLenOffset)).toNat = (b.acct I).data.size :=
       (was I full).size
-    have large : (b.acct I).data.size = 165 := by
-      refine sizeWas.symm.trans (Eq.trans ?_ token.2.1)
-      change _ = (readByteArray before _ _).size
-      simp [readByteArray, ByteArray.size]
-    have inData (m : Nat) (small : m < 165) : Bytes b I (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) := by
+    by_cases live : IsLiveSplAccount (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable) ∨
+        IsLiveSplMint (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable)
+    case neg =>
+      exact ⟨fun token => absurd (.inl token) live, fun mint => absurd (.inr mint) live⟩
+    have sizeA : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).data.size =
+        (b.acct I).data.size := by
+      rw [readChainAcctFromSlot_size]
+      exact sizeWas
+    have large : (b.acct I).data.size ≤ 165 := by
+      rcases live with token | mint
+      · have := token.2.1
+        omega
+      · have := mint.2.1
+        omega
+    generalize width : (b.acct I).data.size = n at sizeWas sizeA large
+    have inData (m : Nat) (small : m < n) : Bytes b I (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) := by
       have := at_addr (AccountView.dataPtr (b.slotPtr i)) m (by omega)
       change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + (b.acct I).data.size
       omega
@@ -385,15 +570,15 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
             have := hit.2
             change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + (b.acct I).data.size
             omega)
-        have dataKept : readByteArray done (AccountView.dataPtr (b.slotPtr i)) 165 =
-            readByteArray before (AccountView.dataPtr (b.slotPtr i)) 165 := by
+        have dataKept : readByteArray done (AccountView.dataPtr (b.slotPtr i)) n =
+            readByteArray before (AccountView.dataPtr (b.slotPtr i)) n := by
           unfold readByteArray
           exact congrArg _ (congrArg _ (funext fun m => kept _ (inData m.val m.isLt)))
         unfold readChainAcctFromSlot
         dsimp only
-        rw [ownerKept, lamportsKept, lengthKept, sizeWas, large, dataKept]
+        rw [ownerKept, lamportsKept, lengthKept, sizeWas, dataKept]
       rw [equal]
-      exact .same_data token rfl (Nat.le_refl _) rfl
+      exact .same_data rfl (Nat.le_refl _) rfl
     case pos =>
     obtain ⟨info, listed, allows, hOwner, hLam, hData⟩ := touched
     have here := (mine listed).resolve_right fun away => by
@@ -431,267 +616,265 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
       unfold readByteArray
       rw [lengthWas, hData]
       exact congrArg _ (congrArg _ (funext fun m => beforeAt _ (by
-        have small : m.val < 165 := by
+        have small : m.val < n := by
           have := m.isLt
           omega
         have := at_addr (AccountView.dataPtr (b.slotPtr i)) m.val (by omega)
         omega)))
-    have tokenU : (cpiChainAcct u.mem info).isInitSplTokenV1 := by
-      rw [old]
-      exact token
-    have ruled := rule info listed allows tokenU
-    rcases ruled with ⟨a', isA, rest⟩ | signer
-    case inr =>
-      refine .inr ?_
-      rw [old] at signer
-      exact signer
-    case inl =>
-    cases isA
-    obtain ⟨init, mint, holder, dopt, delegate, copt, close, amount, more, native⟩ := rest
-    have lengthNew : (memReadU64 (proposal call u) (info.lamportsPtr + 8)).toNat = 165 := by
-      refine Eq.trans ?_ init.2.1
-      simp [cpiChainAcct, ByteArray.size]
-    -- the owner and the length are the same before and as proposed, so any mix of the two is
-    have ownerSame : ∀ m, m < 32 → proposal call u (info.ownerPtr + UInt64.ofNat m) =
-        u.mem (info.ownerPtr + UInt64.ofNat m) := by
-      intro m small
-      have equal : memReadPubkey (proposal call u) info.ownerPtr = memReadPubkey u.mem info.ownerPtr :=
-        init.1.trans tokenU.1.symm
-      have bytes : memReadBytes (proposal call u) info.ownerPtr 32 = memReadBytes u.mem info.ownerPtr 32 := by
-        rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, equal]
-      have at_ := congrArg (fun l : List UInt8 => l[m]?) bytes
-      simp only [byte_of_readBytes _ _ small] at at_
-      exact Option.some.inj at_
-    have ownerDone : readPubkey done (AccountView.ownerPtr (b.slotPtr i)) =
-        readPubkey before (AccountView.ownerPtr (b.slotPtr i)) :=
-      readPubkey_eq_of_memEqRange (by omega) fun x hit => by
-        have h1 := hit.1
-        have h2 := hit.2
-        have far : (b.slotPtr i).toNat ≤ x.toNat := by omega
-        rw [← beforeAt x far]
-        rcases either x with new | kept
-        · obtain ⟨m, rfl, small⟩ : ∃ m, x = info.ownerPtr + UInt64.ofNat m ∧ m < 32 := by
-            refine ⟨x.toNat - info.ownerPtr.toNat, ?_, by rw [hOwner]; omega⟩
-            apply UInt64.toNat_inj.mp
-            rw [at_addr _ _ (by rw [hOwner]; omega), hOwner]
+    have ruled := (rule info listed allows).look (fun q => (shown q).1) fun q => (shown q).2
+    -- what is so when the called program kept the owner and the length
+    have mixed (stays : (cpiChainAcct (proposal call u) info).owner = (cpiChainAcct u.mem info).owner)
+        (lengthNew : (memReadU64 (proposal call u) (info.lamportsPtr + 8)).toNat = n) :
+        let A := readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable
+        let B := readChainAcctFromSlot done k (b.slotPtr i) (c.acctOrEmpty k).executable
+        let P := cpiChainAcct (proposal call u) info
+        B.owner = A.owner ∧ P.owner = A.owner ∧
+          ((B.data = P.data ∧ B.lamports = P.lamports) ∨
+            (B.data = A.data ∧ (B.lamports = A.lamports ∨ B.lamports = P.lamports))) := by
+      have ownerSame : ∀ m, m < 32 → proposal call u (info.ownerPtr + UInt64.ofNat m) =
+          u.mem (info.ownerPtr + UInt64.ofNat m) := by
+        intro m small
+        have equal : memReadPubkey (proposal call u) info.ownerPtr = memReadPubkey u.mem info.ownerPtr := stays
+        have bytes : memReadBytes (proposal call u) info.ownerPtr 32 = memReadBytes u.mem info.ownerPtr 32 := by
+          rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, equal]
+        have at_ := congrArg (fun l : List UInt8 => l[m]?) bytes
+        simp only [byte_of_readBytes _ _ small] at at_
+        exact Option.some.inj at_
+      have ownerDone : readPubkey done (AccountView.ownerPtr (b.slotPtr i)) =
+          readPubkey before (AccountView.ownerPtr (b.slotPtr i)) :=
+        readPubkey_eq_of_memEqRange (by omega) fun x hit => by
+          have h1 := hit.1
+          have h2 := hit.2
+          have far : (b.slotPtr i).toNat ≤ x.toNat := by omega
+          rw [← beforeAt x far]
+          rcases either x with new | kept
+          · obtain ⟨m, rfl, small⟩ : ∃ m, x = info.ownerPtr + UInt64.ofNat m ∧ m < 32 := by
+              refine ⟨x.toNat - info.ownerPtr.toNat, ?_, by rw [hOwner]; omega⟩
+              apply UInt64.toNat_inj.mp
+              rw [at_addr _ _ (by rw [hOwner]; omega), hOwner]
+              omega
+            exact new.trans (ownerSame m small)
+          · exact kept
+      have lengthSame : ∀ m, m < 8 → proposal call u (info.lamportsPtr + 8 + UInt64.ofNat m) =
+          u.mem (info.lamportsPtr + 8 + UInt64.ofNat m) := by
+        refine fun m small => HandlerCpiWriteback.byte_eq_of_memReadU64_eq (UInt64.toNat_inj.mp ?_) small
+        rw [lengthNew, lengthWas, sizeWas]
+      have lengthDone : done.readU64 (b.slotPtr i + ABI.accDataLenOffset) =
+          before.readU64 (b.slotPtr i + ABI.accDataLenOffset) :=
+        readU64_eq_of_memEqRange (by omega) fun x hit => by
+          have h1 := hit.1
+          have h2 := hit.2
+          have far : (b.slotPtr i).toNat ≤ x.toNat := by omega
+          rw [← beforeAt x far]
+          rcases either x with new | kept
+          · have address : (info.lamportsPtr + 8).toNat = (b.slotPtr i).toNat + 80 := by
+              rw [hLam]
+              exact s4
+            obtain ⟨m, rfl, small⟩ : ∃ m, x = info.lamportsPtr + 8 + UInt64.ofNat m ∧ m < 8 := by
+              refine ⟨x.toNat - (info.lamportsPtr + 8).toNat, ?_, by omega⟩
+              apply UInt64.toNat_inj.mp
+              rw [at_addr _ _ (by omega)]
+              omega
+            exact new.trans (lengthSame m small)
+          · exact kept
+      -- the lamports are those before or the proposed ones
+      have lamportsDone : done.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
+            before.readU64 (b.slotPtr i + ABI.accLamportsOffset) ∨
+          done.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
+            memReadU64 (proposal call u) info.lamportsPtr := by
+        have atLam (m : Nat) (small : m < 8) := at_addr (b.slotPtr i + ABI.accLamportsOffset) m (by omega)
+        have uniform : (∀ m, m < 8 → done.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) =
+              proposal call u (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m)) ∨
+            (∀ m, m < 8 → done.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) =
+              u.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m)) := by
+          by_cases credit : ∀ m, m < 8 → cpiAddrWritable u.mem (proposal call u) (call.inv u)
+              (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) (cpiModeOf u (call.inv u)) = true
+          · refine .inl fun m small => ?_
+            rw [effect, credit m small]
+            rfl
+          refine .inr fun m small => ?_
+          rw [effect]
+          split
+          case isFalse => rfl
+          case isTrue written =>
+          refine absurd (fun j (jsmall : j < 8) => ?_) credit
+          obtain ⟨o, active, access⟩ := List.any_eq_true.mp written
+          have member := cpiActiveInfos_mem active
+          refine List.any_eq_true.mpr ⟨o, active, ?_⟩
+          unfold cpiAccountWritable cpiWriteWindowOf at access ⊢
+          have allowed : cpiMetaAllowsWrite u.mem (call.inv u) o = true := by
+            refine Classical.byContradiction fun no => ?_
+            rw [Bool.not_eq_true] at no
+            simp only [no, Bool.not_false, ↓reduceIte] at access
+            cases access
+          have inside : Bytes b I (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) := by
+            have := atLam m small
+            change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + (b.acct I).data.size
             omega
-          exact new.trans (ownerSame m small)
-        · exact kept
-    have lengthSame : ∀ m, m < 8 → proposal call u (info.lamportsPtr + 8 + UInt64.ofNat m) =
-        u.mem (info.lamportsPtr + 8 + UInt64.ofNat m) := by
-      refine fun m small => HandlerCpiWriteback.byte_eq_of_memReadU64_eq (UInt64.toNat_inj.mp ?_) small
-      rw [lengthNew, lengthWas, sizeWas, large]
-    have lengthDone : done.readU64 (b.slotPtr i + ABI.accDataLenOffset) =
-        before.readU64 (b.slotPtr i + ABI.accDataLenOffset) :=
-      readU64_eq_of_memEqRange (by omega) fun x hit => by
-        have h1 := hit.1
-        have h2 := hit.2
-        have far : (b.slotPtr i).toNat ≤ x.toNat := by omega
-        rw [← beforeAt x far]
-        rcases either x with new | kept
-        · have address : (info.lamportsPtr + 8).toNat = (b.slotPtr i).toNat + 80 := by
-            rw [hLam]
-            exact s4
-          obtain ⟨m, rfl, small⟩ : ∃ m, x = info.lamportsPtr + 8 + UInt64.ofNat m ∧ m < 8 := by
-            refine ⟨x.toNat - (info.lamportsPtr + 8).toNat, ?_, by omega⟩
-            apply UInt64.toNat_inj.mp
-            rw [at_addr _ _ (by omega)]
-            omega
-          exact new.trans (lengthSame m small)
-        · exact kept
-    -- the lamports are those before or the proposed ones, which are not fewer
-    have lamportsDone : (before.readU64 (b.slotPtr i + ABI.accLamportsOffset)).toNat ≤
-        (done.readU64 (b.slotPtr i + ABI.accLamportsOffset)).toNat := by
-      have atLam (m : Nat) (small : m < 8) := at_addr (b.slotPtr i + ABI.accLamportsOffset) m (by omega)
-      have uniform : (∀ m, m < 8 → done.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) =
-            proposal call u (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m)) ∨
-          (∀ m, m < 8 → done.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) =
-            u.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m)) := by
-        by_cases credit : ∀ m, m < 8 → cpiAddrWritable u.mem (proposal call u) (call.inv u)
-            (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) (cpiModeOf u (call.inv u)) = true
-        · refine .inl fun m small => ?_
-          rw [effect, credit m small]
-          rfl
-        refine .inr fun m small => ?_
-        rw [effect]
-        split
-        case isFalse => rfl
-        case isTrue written =>
-        refine absurd (fun j (jsmall : j < 8) => ?_) credit
-        obtain ⟨o, active, access⟩ := List.any_eq_true.mp written
-        have member := cpiActiveInfos_mem active
-        refine List.any_eq_true.mpr ⟨o, active, ?_⟩
-        unfold cpiAccountWritable cpiWriteWindowOf at access ⊢
-        have allowed : cpiMetaAllowsWrite u.mem (call.inv u) o = true := by
-          refine Classical.byContradiction fun no => ?_
-          rw [Bool.not_eq_true] at no
-          simp only [no, Bool.not_false, ↓reduceIte] at access
-          cases access
-        have inside : Bytes b I (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) := by
-          have := atLam m small
-          change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + (b.acct I).data.size
-          omega
-        have wrap := flat o member
-        have lam := wrap.lamports
-        simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
-          Bool.and_eq_true, decide_eq_true_eq] at access ⊢
-        rcases mine member with mineO | away
-        case inr =>
-          have no := away _ inside
-          rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
-          · refine absurd ?_ no.1
-            rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub] at lamports
-            have := o.lamportsPtr.toNat_lt
-            have := (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m).toNat_lt
-            unfold inSpan
-            omega
-          · refine absurd (ownerBytes_of_window wrap (new := memReadU64 (proposal call u) (o.infoPtr + 16)) ?_) no.2.1
+          have wrap := flat o member
+          have lam := wrap.lamports
+          simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
+            Bool.and_eq_true, decide_eq_true_eq] at access ⊢
+          rcases mine member with mineO | away
+          case inr =>
+            have no := away _ inside
+            rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+            · refine absurd ?_ no.1
+              rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub] at lamports
+              have := o.lamportsPtr.toNat_lt
+              have := (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m).toNat_lt
+              unfold inSpan
+              omega
+            · refine absurd (ownerBytes_of_window wrap (new := memReadU64 (proposal call u) (o.infoPtr + 16)) ?_) no.2.1
+              have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
+                  memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
+              simp only [either_, ↓reduceIte] at cells
+              rcases cells with ((c | c) | c) | c
+              · exact .inl c
+              · exact .inr (.inl c)
+              · exact .inr (.inr (.inl c))
+              · exact .inr (.inr (.inr c))
+          case inl =>
+            have offset : (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat j) - o.lamportsPtr < 8 := by
+              rw [mineO.2.1, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
+                UInt64.toNat_ofNat_of_lt' (by omega : j < 2 ^ 64)]
+              exact jsmall
+            rcases access with ⟨lamAllowed, _⟩ | ⟨own, cells⟩
+            · exact .inl ⟨lamAllowed, offset⟩
+            -- the owner's windows of this account do not reach its lamports
+            refine absurd cells fun cells => ?_
             have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
                 memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
             simp only [either_, ↓reduceIte] at cells
+            have at72 := atLam m small
+            have infoAt : (o.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat := mineO.2.2.2.2.2
+            have far : ∀ (p x n : UInt64), p.toNat + n.toNat ≤ 2 ^ 64 → x - p < n →
+                p.toNat ≤ x.toNat ∧ x.toNat < p.toNat + n.toNat := fun p x n fits h => span_of_sub_lt fits h
+            have room : (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16))).toNat ≤
+                n + 10240 := by
+              have sum : (o.dataLen + MAX_PERMITTED_DATA_INCREASE).toNat = n + 10240 := by
+                rw [UInt64.toNat_add, mineO.2.2.2.1.trans width, inc, Nat.mod_eq_of_lt (by omega)]
+              have := cpiWritebackDataLen_le (origLen := o.dataLen)
+                (newLen := memReadU64 (proposal call u) (o.infoPtr + 16)) (by
+                  rw [UInt64.le_iff_toNat_le, sum, mineO.2.2.2.1.trans width]
+                  omega)
+              rw [UInt64.le_iff_toNat_le, sum] at this
+              exact this
             rcases cells with ((c | c) | c) | c
-            · exact .inl c
-            · exact .inr (.inl c)
-            · exact .inr (.inr (.inl c))
-            · exact .inr (.inr (.inr c))
-        case inl =>
-          have offset : (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat j) - o.lamportsPtr < 8 := by
-            rw [mineO.2.1, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
-              UInt64.toNat_ofNat_of_lt' (by omega : j < 2 ^ 64)]
-            exact jsmall
-          rcases access with ⟨lamAllowed, _⟩ | ⟨own, cells⟩
-          · exact .inl ⟨lamAllowed, offset⟩
-          -- the owner's windows of this account do not reach its lamports
-          refine absurd cells fun cells => ?_
-          have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
-              memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
-          simp only [either_, ↓reduceIte] at cells
-          have at72 := atLam m small
-          have infoAt : (o.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat := mineO.2.2.2.2.2
-          have far : ∀ (p x n : UInt64), p.toNat + n.toNat ≤ 2 ^ 64 → x - p < n →
-              p.toNat ≤ x.toNat ∧ x.toNat < p.toNat + n.toNat := fun p x n fits h => span_of_sub_lt fits h
-          have room : (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16))).toNat ≤
-              165 + 10240 := by
-            have sum : (o.dataLen + MAX_PERMITTED_DATA_INCREASE).toNat = 165 + 10240 := by
-              rw [UInt64.toNat_add, mineO.2.2.2.1.trans large, inc]
-            have := cpiWritebackDataLen_le (origLen := o.dataLen)
-              (newLen := memReadU64 (proposal call u) (o.infoPtr + 16)) (by
-                rw [UInt64.le_iff_toNat_le, sum, mineO.2.2.2.1.trans large]
-                omega)
-            rw [UInt64.le_iff_toNat_le, sum] at this
-            exact this
-          rcases cells with ((c | c) | c) | c
-          · have := far _ _ 32 (by rw [mineO.1, s2, h32]; omega) c
-            rw [mineO.1, s2, at72, s3, h32] at this
-            omega
-          · have := far _ _ 8 (by rw [h8]; exact Nat.le_trans infoAt (by decide)) c
-            rw [at72, s3, h8] at this
-            have : STACK_MEM_HI.toNat ≤ (b.slotPtr i).toNat := s7
-            omega
-          · have := far _ _ 8 (by rw [mineO.2.1, s4, h8]; omega) c
-            rw [mineO.2.1, s4, at72, s3, h8] at this
-            omega
-          · have := far o.dataPtr _ (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16)))
-              (by rw [mineO.2.2.1, s5]; omega) c
-            rw [mineO.2.2.1, s5, at72, s3] at this
-            omega
-      have was_ : u.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
-          before.readU64 (b.slotPtr i + ABI.accLamportsOffset) := readU64_eq_of_mem_eq fun m small => by
-        refine beforeAt _ ?_
-        have := atLam m small
-        omega
-      rw [← was_]
-      rcases uniform with new | kept
-      · have read : done.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
-            memReadU64 (proposal call u) info.lamportsPtr := by
+            · have := far _ _ 32 (by rw [mineO.1, s2, h32]; omega) c
+              rw [mineO.1, s2, at72, s3, h32] at this
+              omega
+            · have := far _ _ 8 (by rw [h8]; exact Nat.le_trans infoAt (by decide)) c
+              rw [at72, s3, h8] at this
+              have : STACK_MEM_HI.toNat ≤ (b.slotPtr i).toNat := s7
+              omega
+            · have := far _ _ 8 (by rw [mineO.2.1, s4, h8]; omega) c
+              rw [mineO.2.1, s4, at72, s3, h8] at this
+              omega
+            · have := far o.dataPtr _ (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16)))
+                (by rw [mineO.2.2.1, s5]; omega) c
+              rw [mineO.2.2.1, s5, at72, s3] at this
+              omega
+        have was_ : u.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
+            before.readU64 (b.slotPtr i + ABI.accLamportsOffset) := readU64_eq_of_mem_eq fun m small => by
+          refine beforeAt _ ?_
+          have := atLam m small
+          omega
+        rcases uniform with new | kept
+        · refine .inr ?_
           rw [hLam]
           exact CpiCommitted.word_eq new
-        rw [read]
-        have := more
-        change (memReadU64 u.mem info.lamportsPtr).toNat ≤ (memReadU64 (proposal call u) info.lamportsPtr).toNat at this
-        rw [hLam] at this ⊢
-        exact this
-      · exact Nat.le_of_eq (congrArg UInt64.toNat (readU64_eq_of_mem_eq kept).symm)
-    -- the data is all the old or all the proposed
-    have dataDone : (∀ m, m < 165 → done.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) =
-          proposal call u (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m)) ∨
-        (∀ m, m < 165 → done.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) =
-          u.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m)) := by
-      -- an active writable info of this account whose owner's fields are copied back
-      by_cases copied : ∃ o ∈ cpiActiveInfos u.mem (call.inv u), cpiMetaAllowsWrite u.mem (call.inv u) o = true ∧
-          o.ownerPtr = AccountView.ownerPtr (b.slotPtr i) ∧ o.dataPtr = AccountView.dataPtr (b.slotPtr i) ∧
-          o.dataLen.toNat = 165 ∧ (cpiModeOf u (call.inv u) == .committed ∨
-            memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true)
-      · obtain ⟨o, active, allowed, -, oData, oLen, mode⟩ := copied
-        refine .inl fun m small => ?_
-        have written : cpiAddrWritable u.mem (proposal call u) (call.inv u)
-            (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) (cpiModeOf u (call.inv u)) = true := by
-          refine List.any_eq_true.mpr ⟨o, active, ?_⟩
-          unfold cpiAccountWritable cpiWriteWindowOf
-          simp only [allowed, mode, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains,
-            Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-          refine .inr ⟨mode.symm, .inr ?_⟩
-          rw [oData, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
-            UInt64.toNat_ofNat_of_lt' (by omega : m < 2 ^ 64)]
-          exact length_covered oLen small
-        rw [effect, written]
-        rfl
-      · refine .inr fun m small => ?_
-        rw [effect]
-        split
-        case isFalse => rfl
-        case isTrue written =>
-        obtain ⟨o, active, access⟩ := List.any_eq_true.mp written
-        have member := cpiActiveInfos_mem active
-        unfold cpiAccountWritable cpiWriteWindowOf at access
-        have allowed : cpiMetaAllowsWrite u.mem (call.inv u) o = true := by
-          refine Classical.byContradiction fun no => ?_
-          rw [Bool.not_eq_true] at no
-          simp only [no, Bool.not_false, ↓reduceIte] at access
-          cases access
-        have inside := inData m small
-        have wrap := flat o member
-        have lam := wrap.lamports
-        have at88 := at_addr (AccountView.dataPtr (b.slotPtr i)) m (by omega)
-        simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
-          Bool.and_eq_true, decide_eq_true_eq] at access
-        rcases mine member with mineO | away
-        case inr =>
-          have no := away _ inside
-          rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
-          · refine absurd ?_ no.1
-            have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
-            exact this
-          · refine absurd (ownerBytes_of_window wrap (new := memReadU64 (proposal call u) (o.infoPtr + 16)) ?_) no.2.1
-            have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
-                memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
-            simp only [either_, ↓reduceIte] at cells
-            rcases cells with ((c | c) | c) | c
-            · exact .inl c
-            · exact .inr (.inl c)
-            · exact .inr (.inr (.inl c))
-            · exact .inr (.inr (.inr c))
-        case inl =>
-          rcases access with ⟨_, lamports⟩ | ⟨own, _⟩
-          · have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
-            rw [mineO.2.1, s3, h8, at88, s5] at this
-            omega
-          · exact absurd ⟨o, active, allowed, mineO.1, mineO.2.2.1, mineO.2.2.2.1.trans large, own.symm⟩ copied
-    have ownerNew : readPubkey done (AccountView.ownerPtr (b.slotPtr i)) =
-        (cpiChainAcct u.mem info).owner := by
-      rw [ownerDone, old]
-      rfl
-    have oldData : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
-        (cpiChainAcct u.mem info).data := by
-      rw [old]
-    have doneData : (readChainAcctFromSlot done k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
-        readByteArray done (AccountView.dataPtr (b.slotPtr i)) 165 := by
-      unfold readChainAcctFromSlot
-      dsimp only
-      rw [lengthDone, sizeWas, large]
-    rcases dataDone with new | kept
-    · have data : (readChainAcctFromSlot done k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
-          (cpiChainAcct (proposal call u) info).data := by
+        · exact .inl ((readU64_eq_of_mem_eq kept).trans was_)
+      -- the data is all the old or all the proposed
+      have dataDone : ((∀ m, m < n → done.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) =
+              proposal call u (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m)) ∧
+            done.readU64 (b.slotPtr i + ABI.accLamportsOffset) = memReadU64 (proposal call u) info.lamportsPtr) ∨
+          (∀ m, m < n → done.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) =
+            u.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m)) := by
+        -- an active writable info of this account whose owner's fields are copied back
+        by_cases copied : ∃ o ∈ cpiActiveInfos u.mem (call.inv u), cpiMetaAllowsWrite u.mem (call.inv u) o = true ∧
+            o.ownerPtr = AccountView.ownerPtr (b.slotPtr i) ∧ o.dataPtr = AccountView.dataPtr (b.slotPtr i) ∧
+            o.lamportsPtr = b.slotPtr i + ABI.accLamportsOffset ∧ o.dataLen.toNat = n ∧ (cpiModeOf u (call.inv u) == .committed ∨
+              memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true)
+        · obtain ⟨o, active, allowed, -, oData, oLam, oLen, mode⟩ := copied
+          have lamNew : ∀ m, m < 8 → done.mem (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) =
+              proposal call u (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) := by
+            intro m small
+            have written : cpiAddrWritable u.mem (proposal call u) (call.inv u)
+                (b.slotPtr i + ABI.accLamportsOffset + UInt64.ofNat m) (cpiModeOf u (call.inv u)) = true := by
+              refine List.any_eq_true.mpr ⟨o, active, ?_⟩
+              unfold cpiAccountWritable cpiWriteWindowOf
+              simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains,
+                Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+              refine .inl ⟨.inl mode, ?_⟩
+              rw [oLam, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
+                UInt64.toNat_ofNat_of_lt' (by omega : m < 2 ^ 64)]
+              exact small
+            rw [effect, written]
+            rfl
+          refine .inl ⟨fun m small => ?_, by rw [hLam]; exact CpiCommitted.word_eq lamNew⟩
+          have written : cpiAddrWritable u.mem (proposal call u) (call.inv u)
+              (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat m) (cpiModeOf u (call.inv u)) = true := by
+            refine List.any_eq_true.mpr ⟨o, active, ?_⟩
+            unfold cpiAccountWritable cpiWriteWindowOf
+            simp only [allowed, mode, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains,
+              Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
+            refine .inr ⟨mode.symm, .inr ?_⟩
+            rw [oData, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
+              UInt64.toNat_ofNat_of_lt' (by omega : m < 2 ^ 64)]
+            exact length_covered oLen large small
+          rw [effect, written]
+          rfl
+        · refine .inr fun m small => ?_
+          rw [effect]
+          split
+          case isFalse => rfl
+          case isTrue written =>
+          obtain ⟨o, active, access⟩ := List.any_eq_true.mp written
+          have member := cpiActiveInfos_mem active
+          unfold cpiAccountWritable cpiWriteWindowOf at access
+          have allowed : cpiMetaAllowsWrite u.mem (call.inv u) o = true := by
+            refine Classical.byContradiction fun no => ?_
+            rw [Bool.not_eq_true] at no
+            simp only [no, Bool.not_false, ↓reduceIte] at access
+            cases access
+          have inside := inData m small
+          have wrap := flat o member
+          have lam := wrap.lamports
+          have at88 := at_addr (AccountView.dataPtr (b.slotPtr i)) m (by omega)
+          simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
+            Bool.and_eq_true, decide_eq_true_eq] at access
+          rcases mine member with mineO | away
+          case inr =>
+            have no := away _ inside
+            rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+            · refine absurd ?_ no.1
+              have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
+              exact this
+            · refine absurd (ownerBytes_of_window wrap (new := memReadU64 (proposal call u) (o.infoPtr + 16)) ?_) no.2.1
+              have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
+                  memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
+              simp only [either_, ↓reduceIte] at cells
+              rcases cells with ((c | c) | c) | c
+              · exact .inl c
+              · exact .inr (.inl c)
+              · exact .inr (.inr (.inl c))
+              · exact .inr (.inr (.inr c))
+          case inl =>
+            rcases access with ⟨_, lamports⟩ | ⟨own, _⟩
+            · have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
+              rw [mineO.2.1, s3, h8, at88, s5] at this
+              omega
+            · exact absurd ⟨o, active, allowed, mineO.1, mineO.2.2.1, mineO.2.1, mineO.2.2.2.1.trans width,
+                own.symm⟩ copied
+      have doneData : (readChainAcctFromSlot done k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
+          readByteArray done (AccountView.dataPtr (b.slotPtr i)) n := by
+        unfold readChainAcctFromSlot
+        dsimp only
+        rw [lengthDone, sizeWas]
+      refine ⟨ownerDone, stays.trans (by rw [old]), ?_⟩
+      rcases dataDone with ⟨new, lam⟩ | same
+      · refine .inl ⟨?_, lam⟩
         rw [doneData]
         unfold cpiChainAcct readByteArray
         dsimp only
@@ -700,33 +883,101 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
         simp only [Array.getElem_ofFn]
         rw [hData]
         exact new m (by simpa using h1)
-      refine .inl ⟨_, rfl, ?_⟩
-      unfold ChainAcct.isInitSplTokenV1 ChainAcct.splMint ChainAcct.splOwner ChainAcct.splDelegateOpt
-        ChainAcct.splDelegate ChainAcct.splCloseAuthOpt ChainAcct.splCloseAuth ChainAcct.splAmount ChainAcct.splState
-        ChainAcct.splIsNative at *
-      rw [data]
-      refine ⟨⟨?_, init.2⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, lamportsDone, ?_⟩
-      · exact ownerNew.trans tokenU.1
-      all_goals rw [oldData]
-      all_goals assumption
-    · have data : (readChainAcctFromSlot done k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
-          (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).data := by
+      · refine .inr ⟨?_, lamportsDone⟩
         rw [doneData]
         unfold readChainAcctFromSlot
         dsimp only
-        rw [sizeWas, large]
+        rw [sizeWas]
         unfold readByteArray
         refine congrArg _ (congrArg _ (funext fun m => ?_))
-        refine (kept m.val m.isLt).trans (beforeAt _ ?_)
+        refine (same m.val m.isLt).trans (beforeAt _ ?_)
         have := at_addr (AccountView.dataPtr (b.slotPtr i)) m.val (by omega)
         omega
-      exact .same_data token ownerDone lamportsDone data
+    have aOwner : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).owner =
+        (cpiChainAcct u.mem info).owner := by rw [old]
+    have aData : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).data =
+        (cpiChainAcct u.mem info).data := by rw [old]
+    have aLamports : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).lamports =
+        (cpiChainAcct u.mem info).lamports := by rw [old]
+    have lengthOf (size : (cpiChainAcct (proposal call u) info).data.size = n) :
+        (memReadU64 (proposal call u) (info.lamportsPtr + 8)).toNat = n := by
+      refine Eq.trans ?_ size
+      simp [cpiChainAcct, ByteArray.size]
+    refine ⟨fun token => ?_, fun mint => ?_⟩
+    · have width165 : n = 165 := sizeA.symm.trans token.2.1
+      have tokenU : IsLiveSplAccount (cpiChainAcct u.mem info) := by
+        rw [old]
+        exact token
+      rcases ruled.account tokenU with ⟨P, isP, keeps⟩ | signed_ | ⟨set, signed_⟩ | ⟨set, signed_⟩ | burnt
+      case inr.inr.inr.inr =>
+        rw [old] at burnt
+        exact .inr (.inr (.inr (.inr burnt)))
+      case inr.inr.inr.inl =>
+        rw [old] at set signed_
+        exact .inr (.inr (.inr (.inl ⟨set, signed_⟩)))
+      case inr.inr.inl =>
+        rw [old] at set signed_
+        exact .inr (.inr (.inl ⟨set, signed_⟩))
+      case inr.inl =>
+        rw [old] at signed_
+        exact .inr (.inl signed_)
+      cases isP
+      obtain ⟨bOwner, pOwner, either⟩ := mixed (keeps.still.1.trans tokenU.1.symm)
+        (lengthOf (keeps.still.2.1.trans width165.symm))
+      have keepsA := keeps.congr aOwner aData aLamports rfl rfl rfl
+      refine .inl ⟨_, rfl, ?_⟩
+      rcases either with ⟨data, lam⟩ | ⟨data, lam | lam⟩
+      · exact keepsA.congr rfl rfl rfl (bOwner.trans pOwner.symm) data lam
+      · exact .same_data token bOwner (Nat.le_of_eq (congrArg UInt64.toNat lam).symm) data
+      · exact .same_data token bOwner (by rw [lam]; exact keepsA.lamports) data
+    · have width82 : n = 82 := sizeA.symm.trans mint.2.1
+      have mintU : IsLiveSplMint (cpiChainAcct u.mem info) := by
+        rw [old]
+        exact mint
+      obtain ⟨P, isP, keeps⟩ := ruled.mint mintU
+      cases isP
+      obtain ⟨bOwner, -, either⟩ := mixed (keeps.still.1.trans mintU.1.symm)
+        (lengthOf (keeps.still.2.1.trans width82.symm))
+      have free (zero : byteArrayReadU32
+          (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).data 46 = 0) :
+          byteArrayReadU32 (cpiChainAcct u.mem info).data 46 = 0 := aData ▸ zero
+      have live (some_ : (readChainAcctFromSlot before k (b.slotPtr i) (c.acctOrEmpty k).executable).lamports ≠ 0) :
+          (cpiChainAcct u.mem info).lamports ≠ 0 := aLamports ▸ some_
+      refine ⟨_, rfl, ?_⟩
+      rcases either with ⟨data, lam⟩ | ⟨data, lam⟩
+      · refine ⟨⟨bOwner.trans mint.1, ?_, ?_⟩, fun some_ => ?_, fun zero => ?_⟩
+        · rw [data]; exact keeps.still.2.1
+        · rw [data]; exact keeps.still.2.2
+        · rw [lam]; exact keeps.live (live some_)
+        · rw [data]; exact keeps.noFreeze (free zero)
+      · refine ⟨⟨bOwner.trans mint.1, ?_, ?_⟩, fun some_ => ?_, fun zero => ?_⟩
+        · rw [data]; exact mint.2.1
+        · rw [data]; exact mint.2.2
+        · rcases lam with lam | lam
+          · rw [lam]; exact some_
+          · rw [lam]; exact keeps.live (live some_)
+        · rw [data]; exact zero
   refine ⟨⟨signers, fun s listed => ?_, fun k => (each k).1⟩, fun k => (each k).2⟩
-  refine (signs s listed).imp_left fun ⟨m, member, signer, is⟩ => ?_
-  refine ⟨m.isWritable, ?_⟩
-  rw [accounts]
-  refine List.mem_map.mpr ⟨m, member, ?_⟩
-  rw [memReadBytes_32_eq_pubkeyToBytes_mem, is, signer]
+  rcases signs s listed with ⟨m, member, signer, is⟩ | cannot | ⟨⟨info, listed_, keyed, allows⟩, -, noPda⟩
+  · refine .inl ⟨m.isWritable, ?_⟩
+    rw [accounts]
+    refine List.mem_map.mpr ⟨m, member, ?_⟩
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, is, signer]
+  · exact .inr (.inl cannot)
+  · refine .inr (.inr ⟨?_, noPda⟩)
+    unfold cpiMetaAllowsWrite at allows
+    split at allows
+    · cases allows
+    obtain ⟨m, member, is⟩ := List.any_eq_true.mp allows
+    rw [Bool.and_eq_true] at is
+    obtain ⟨j, nd, -, -, -, -, -, hKey⟩ := sent info listed_
+    have same : memReadPubkey u.mem m.pubkeyPtr = s := by
+      rw [← keyed]
+      exact ((memEq32_iff_readPubkey u _ _).mp is.2).symm
+    refine ⟨m.isSigner, ?_⟩
+    rw [accounts]
+    refine List.mem_map.mpr ⟨m, member, ?_⟩
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, same, is.1]
 
 /-- **A signed call takes no tokens that nobody signed for**: after the writes of the handler (`c₁`), the called
 program, which keeps the token program's rule, left token accounts as that rule says, and what it was not given as
@@ -739,7 +990,7 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
     (bounds : AgaveTxBounds c ms sg ix) {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
     (success : RanLinked linked cpi (signedEntryWith authority h call when_ dupErr owned unsigned) c ms sg ix pid
       c' calls)
-    (good : CalleeKeepsTokenRule d cpi)
+    (good : CalleeKeepsTokenRule d c.rent cpi)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
     (fits : n < 2 ^ 64 := by decide) :
     ∃ count : n ≤ ms.length,
@@ -756,9 +1007,17 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
   obtain ⟨st, post, isLinked, handled, same, stack, now, -, none, caller, privileges, lens, rent, policy, unlinked,
     run, after, recorded⟩ := success
   unfold signedEntryWith at run
-  obtain ⟨count, v, new, b, before, done, -, -, -, -, read, computed, -, at_, memory, low, -, -, silent, handler,
+  obtain ⟨count, v, new, b, before, done, -, saw, -, -, read, computed, -, at_, memory, low, -, -, silent, handler,
     linkedKept, -, -, -, slots, wrote, stepped, agree, made⟩ :=
     ran_pda_from _ (fun signer => safe signer) (fun signer => bound signer) bounds same stack now none run fits
+  have writable := writes_writable _ (fun signer => safe signer) (fun signer => bound signer) bounds same stack now
+    run fits count
+  have written : ∀ j ∈ slotsListN k fun i => prefixIndex n count
+      ((h (authority.signer (trailingInputs c ms sg ix pid (prefixIndex n count) n)) c.slot).targets i),
+      metaIsWritable ms (b.key j) = true := fun j member => by
+    obtain ⟨i, rfl⟩ := (mem_slotsListN_iff _ _).mp member
+    rw [(at_ _).2, ← saw.writable]
+    exact writable i
   have chain (q : Pubkey) : c'.acctOrEmpty q = (commitIx c ms sg done).acctOrEmpty q := by
     unfold Chain.acctOrEmpty
     rw [after, agree]
@@ -791,7 +1050,7 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
     change STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ _ ∧ _
     exact ⟨by omega, by omega⟩
   have callee := is.trans (at_ call.progSlot).2
-  have ruled := tokens_of_tables (d := d) b (fun j nodup => (slots j nodup).1) memory keep low_ wire named signed
+  have ruled := tokens_of_tables (d := d) b (fun j nodup => (slots j nodup).1) written memory keep low_ wire named signed
     (by rwa [handler_, handler, handled]) ?other
   case other =>
     have named_ : readPubkey u (made_.inv u).progKeyPtr = _ := wire.programPtr ▸ callee
@@ -811,9 +1070,9 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
   have empty := (List.append_inj' (show [] ++ [sent_] = _ ++ [_] from record) rfl).2
   rw [← (List.cons.inj empty).1] at ruled
   obtain ⟨⟨signers, signs, rules⟩, frame⟩ := ruled
-  refine ⟨⟨signers, signs, fun q is_ => ?_⟩, fun q unnamed => ?_⟩
+  refine ⟨⟨signers, signs, fun q => ?_⟩, fun q unnamed => ?_⟩
   · rw [chain]
-    exact rules q is_
+    exact rules q
   · rw [chain]
     exact frame q unnamed
 

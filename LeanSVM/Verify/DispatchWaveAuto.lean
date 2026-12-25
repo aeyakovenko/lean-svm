@@ -86,7 +86,7 @@ theorem TxPreserves.exec (h : TxPreserves progId (prog ACC_MEM_LO) G P) (hRefl :
 theorem dispatch_inv_trace {Inv : Chain → Prop} (h : TxPreserves progId (prog ACC_MEM_LO) (fun _ => True)
       (fun sg c c' => ExtendedSignerOk isOffCurve allowedSigners allowedInboundPdas sg → Inv c → Inv c'))
     (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
-    (hExt : ∀ e c1 c2, Inv c1 → e ≠ progId → AgaveExternalIxStep e isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
+    (hExt : ∀ e c1 c2, Inv c1 → e ≠ progId → PlainExternalIxStep e isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
     (hInit : Inv c0) (hTr : ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas
       guard c0 cN) : Inv cN := trace_preserves_inv_of_step hTick hExt
   (fun _ _ _ _ _ hInv hB hPol _ hSg => h.exec (fun _ _ _ => id) trivial hB hPol hSg hInv) hInit hTr
@@ -122,7 +122,7 @@ theorem FieldFrameAcrossOps.trace (h : FieldFrameAcrossOps progId prog k f write
     (hGate : TxPreserves progId (prog ACC_MEM_LO) (ixOpcode · ∈ writers) fun _ c c' => Inv c → FieldUnchanged k f c c')
     (hInv : TxPreserves progId (prog ACC_MEM_LO) (fun _ => True) (fun _ c c' => Inv c → Inv c'))
     (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
-    (hExt : ∀ e c1 c2, Inv c1 → e ≠ progId → AgaveExternalIxStep e isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
+    (hExt : ∀ e c1 c2, Inv c1 → e ≠ progId → PlainExternalIxStep e isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
     (hInit : Inv c0) {a0 : ChainAcct} (hA : c0.accts k = some a0) (hOwn : a0.owner = progId)
     (hLam0 : a0.lamports ≠ 0)
     (hTr : ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas guard c0 cN) :
@@ -134,7 +134,7 @@ theorem FieldFrameAcrossOps.trace (h : FieldFrameAcrossOps progId prog k f write
     (fun c1 c2 hI hSlot hAcc => ⟨hTick c1 c2 hI.1 hSlot hAcc, hI.2.trans (.of_accts_eq hAcc)⟩)
     (fun e c1 c2 hI hNe hE => ⟨hExt e c1 c2 hI.1 hNe hE, hI.2.trans fun _ hA1 _ =>
       have ⟨a1', hA1', hL1', hO1, _⟩ := hI.2 a0 hA hLam0
-      have ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE hA1' (hO1.trans hOwn)
+      have ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE.toAgaveExternalIxStep hA1' (hO1.trans hOwn)
       Option.some.inj (hA1'.symm.trans hA1) ▸
         ⟨{ a1' with lamports := lam' }, hPost,
           fun h0 => hL1' (UInt64.toBitVec_inj.mp (BitVec.eq_of_toNat_eq (by
@@ -502,7 +502,7 @@ private theorem mock_trace (hInit : Solvent progId k c0) (hTr : ProgramAgaveTrac
     (hAcc : c2.accts = c1.accts) => hS.frame (.of_accts_eq hAcc)
   have hFu := (mock_fieldFrame progId k).trace
     (fun c metas sg ix hCpi sPost _ => mock_gated progId k c metas sg ix hCpi sPost trivial)
-    hTx hTick (fun _ _ _ hS => solvent_ext hS) hInit hA hOwn hLam0 hTr
+    hTx hTick (fun _ _ _ hS ne hE => solvent_ext hS ne hE.toAgaveExternalIxStep) hInit hA hOwn hLam0 hTr
   ⟨hInit.frame hFu, hFu⟩
 /-- **Real same-account store, both readbacks**: after opcode 1 on slot 0 the commit reads `7` at offset 8
     (`commit_readback_updated_u64`) and the SAME account's balance word is unchanged (`FieldUnchanged.readU64`). -/

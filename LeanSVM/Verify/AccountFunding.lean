@@ -117,28 +117,36 @@ theorem AgaveExternalIxStep.native_of_ne {ext : Pubkey} {off : IsOffCurvePda} {p
   rw [zero 109 (by omega), zero (109 + 1) (by omega), zero (109 + 2) (by omega), zero (109 + 3) (by omega)]
   rfl
 
-/-- Reaping preserves the external frame. A protected SPL record needs a positive balance
-if it remains initialized. A closed account need not survive. -/
+/-- Reaping preserves the external frame. The token program's rule keeps a protected account's lamports, so reaping
+does not take it away. -/
 theorem AgaveExternalIxStep.reap {ext : Pubkey} {off : IsOffCurvePda} {pda allowed : Pubkey → Prop}
-    (step : AgaveExternalIxStep ext off pda allowed c raw) (h : LedgerFunds c)
-    (spl : ext = splTokenProgId → ∀ k a, raw.accts k = some a → a.isInitSplTokenV1 → a.lamports ≠ 0) :
+    (step : AgaveExternalIxStep ext off pda allowed c raw) (h : LedgerFunds c) :
     AgaveExternalIxStep ext off pda allowed c (reapLedger raw) := by
-  refine ⟨step.slotMono, ?_, ?_, ?_⟩
+  have stays {a b : ChainAcct} {k : Pubkey} (ha : c.accts k = some a) (more : a.lamports.toNat ≤ b.lamports.toNat) :
+      b.lamports ≠ 0 := fun zero => by
+    rw [zero] at more
+    exact h.live k a ha (UInt64.toNat_inj.mp (Nat.le_zero.mp more))
+  refine ⟨step.slotMono, ?_, ?_, ?_, ?_⟩
   · intro k a ha ne
     obtain ⟨lam, le, write⟩ := step.ownerRule k a ha ne
-    refine ⟨lam, le, reapLedger_some.mpr ⟨write, ?_⟩⟩
-    have := UInt64.lt_iff_toNat_lt.mp (UInt64.pos_iff_ne_zero.mpr (h.live k a ha))
-    change lam ≠ 0
-    apply UInt64.pos_iff_ne_zero.mp
-    apply UInt64.lt_iff_toNat_lt.mpr
-    omega
+    exact ⟨lam, le, reapLedger_some.mpr ⟨write, stays (b := { a with lamports := lam }) ha le⟩⟩
   · exact fun pid k a ne old ha => step.assignZeroInit pid k a ne old (reapLedger_some.mp ha).1
+  · intro k own other
+    refine step.assignSigned k own fun still => other ?_
+    unfold Chain.acctOrEmpty at still ⊢
+    cases get : (reapLedger raw).accts k with
+    | none => rfl
+    | some a =>
+      rw [(reapLedger_some.mp get).1] at still
+      exact still
   · intro eq
     obtain ⟨who, signed, rule⟩ := step.splTokenRule eq
-    refine ⟨who, signed, fun k a ha init => ?_⟩
-    rcases rule k a ha init with ⟨b, hb, ib, keep⟩ | auth
-    · exact .inl ⟨b, reapLedger_some.mpr ⟨hb, spl eq k b hb ib⟩, ib, keep⟩
-    exact .inr auth
+    refine ⟨who, signed, fun k a ha => ⟨fun token => ?_, fun mint => ?_⟩⟩
+    · rcases (rule k a ha).account token with ⟨b, hb, keep⟩ | auth
+      · exact .inl ⟨b, reapLedger_some.mpr ⟨hb, stays ha keep.lamports⟩, keep⟩
+      exact .inr auth
+    · obtain ⟨b, hb, keep⟩ := (rule k a ha).mint mint
+      exact ⟨b, reapLedger_some.mpr ⟨hb, keep.live (h.live k a ha)⟩, keep⟩
 
 /-- Native transfers move the same number of tokens and lamports. The equality is in
 natural numbers so neither an underflow nor an overflow can preserve it accidentally. -/

@@ -391,11 +391,11 @@ theorem codec_readBytes_eq_of_accts_eq {α : Type} (codec : TypedStructCodec α)
 theorem externalTx_lamportCreditOnly {progId extProgId : Pubkey} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners : Pubkey → Prop} {c c' : Chain} {k : Pubkey} {before : ChainAcct}
     (hNe : extProgId ≠ progId)
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
     (hLk : c.accts k = some before) (hOwn : before.owner = progId) :
     ∃ after, c'.accts k = some after ∧ LamportCreditOnly before after ∧
       after = { before with lamports := after.lamports } := by
-  obtain ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt hLk hOwn
+  obtain ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hExt.toAgaveExternalIxStep hLk hOwn
   exact ⟨{ before with lamports := lam' }, hPost,
     ⟨rfl, rfl, rfl, rfl, UInt64.le_iff_toNat_le.mpr hMono⟩, rfl⟩
 
@@ -407,7 +407,7 @@ theorem externalTx_preserves_acctAt {progId extProgId : Pubkey} {isOffCurve : Is
     (hData : ∀ {a b}, DataOwnerEq a b → P a → P b)
     {c c' : Chain} {k : Pubkey}
     (hNe : extProgId ≠ progId)
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
     (hAt : AcctAt P c k) : AcctAt P c' k := by
   obtain ⟨before, hLk, hP⟩ := hAt
   obtain ⟨after, hPost, hCred, _⟩ := externalTx_lamportCreditOnly hNe hExt hLk (hOwn before hP)
@@ -441,7 +441,7 @@ inductive OwnerScopedAgaveStep (cfg : AgaveWorldCfg) (ownerKey targetKey : Pubke
       OwnerScopedAgaveStep cfg ownerKey targetKey c c' []
   | externalTx {c c' : Chain} (extProgId : Pubkey)
       (hNe : extProgId ≠ cfg.progId)
-      (hExt : AgaveExternalIxStep extProgId cfg.isOffCurve cfg.isProgPda cfg.allowedSigners c c') :
+      (hExt : PlainExternalIxStep extProgId cfg.isOffCurve cfg.isProgPda cfg.allowedSigners c c') :
       OwnerScopedAgaveStep cfg ownerKey targetKey c c' []
   | targetTx {c c' : Chain} (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
       (hB : AgaveTxBounds c metas signers ix)

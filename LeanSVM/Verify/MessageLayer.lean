@@ -6,6 +6,7 @@
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.ChainExt
+import LeanSVM.Verify.TokenRule
 
 namespace LeanSVM.Verify
 
@@ -313,31 +314,10 @@ def SplTokenV1AcctRule (signers : List Pubkey) (a : ChainAcct) (post : Option Ch
   (a.splOwner ∈ signers) ∨
   (a.splDelegateOpt ≠ 0 ∧ a.splDelegate ∈ signers)
 
-/-- **Full SPL Token v1 Per-Account Authority Rule Including `close_authority` (`SplTokenV1AcctRuleFull`)**:
-    Refines `SplTokenV1AcctRule` by also modeling SPL Token v1's `CloseAccount` / `SetAuthority(CloseAccount)`
-    close authority (`a.splCloseAuthOpt ≠ 0 ∧ a.splCloseAuth ∈ signers`) on closeable accounts
-    (either zero balance `a.splAmount = 0`, wrapped-SOL native `a.splIsNative ≠ 0`, or close-authority
-    reassignment), while preserving `splCloseAuthOpt` / `splCloseAuth` on non-authorized transitions.
-
-    The first case also says two things that the token program ensures for an account that nobody signed for:
-    - Its lamports do not fall. The program takes lamports out of an account only when it closes it or when it moves
-      wrapped SOL, and both need one of the three signatures. They can grow: anybody can send lamports.
-    - Its wrapped SOL mark (`splIsNative`, 0 or not) stays. The program sets it once, when the account is
-      initialized. Nothing is said about the rent reserve that is stored behind the mark.
-
-    Compared with the source of spl-token 4.0.0 and of p-token (`solana-program/token`, commit a33cf713, also release
-    p-token@v1.0.0), which has more instructions: `WithdrawExcessLamports` needs the owner and refuses wrapped SOL,
-    `UnwrapLamports` needs the owner or the delegate, and `Batch` runs other instructions with their own checks.
-
-    NOT COVERED. For these three the first case says more than the token program ensures:
-    - The balance of wrapped SOL. In p-token anybody can call `SyncNative`, which sets the balance to the lamports minus
-      the rent minimum of that moment. If the rent minimum rose, the balance falls by the difference. The lamports
-      stay.
-    - Freezing. The freeze authority of the mint, if it has one, can freeze an account (state 2) without any of the
-      three signatures. The rule says that the account stays in state 1, which is right only for a mint without a freeze
-      authority.
-    - An account whose token owner is the System program or the incinerator. Anybody can burn its tokens and close
-      it. -/
+/-- **The plain form of the token program's rule**: what `TokenAccountRule` says of a token account that nobody can
+freeze, with no multisig as authority, not owned by the System program or the incinerator, and whose wrapped SOL, if it
+is that, is covered by its lamports (`splTokenV1AcctRuleFull_of_tokenRule`). Either one of the authorities signed, or
+the account is initialized, keeps its mint, authorities and wrapped SOL mark, and loses neither tokens nor lamports. -/
 def SplTokenV1AcctRuleFull (signers : List Pubkey) (a : ChainAcct) (post : Option ChainAcct) : Prop :=
   (∃ a', post = some a' ∧
     a'.isInitSplTokenV1 ∧
@@ -368,13 +348,56 @@ theorem splTokenV1AcctRuleFull_implies_acctRule
     · exact absurd hClsZero hClsNz
     · exact absurd hClsCannot (hSigsValid a.splCloseAuth hClsIn)
 
+/-- The plain rule from the whole one, for an account where the difference cannot arise. -/
+theorem splTokenV1AcctRuleFull_of_tokenRule {look : Pubkey → ChainAcct} {rentMin : Nat} {signers : List Pubkey}
+    {a : ChainAcct} {post : Option ChainAcct} (token : a.isInitSplTokenV1)
+    (ordinary : a.splOwner ≠ systemProgId ∧ a.splOwner ≠ incineratorId)
+    (single : ∀ k, k = a.splOwner ∨ k = a.splDelegate ∨ k = a.splCloseAuth → ¬ MultisigShaped (look k))
+    (noFreeze : byteArrayReadU32 (look a.splMint).data 46 = 0)
+    (backed : a.splIsNative ≠ 0 → a.splAmount.toNat + rentMin ≤ a.lamports.toNat)
+    (rule : TokenAccountRule look rentMin signers a post) : SplTokenV1AcctRuleFull signers a post := by
+  have signed (k : Pubkey) (is : k = a.splOwner ∨ k = a.splDelegate ∨ k = a.splCloseAuth)
+      (ok : Authorizes look signers k) : k ∈ signers := ok.resolve_right (single k is)
+  rcases rule with ⟨b, after, kept⟩ | owner | ⟨set, delegate⟩ | ⟨set, close⟩ | system | burnt
+  · refine .inl ⟨b, after, ?_⟩
+    have state : b.splState = 1 := by
+      rcases kept.state with same | ⟨-, -, frozen, -⟩
+      · exact same.trans token.2.2
+      · exact absurd noFreeze frozen
+    have amount : a.splAmount.toNat ≤ b.splAmount.toNat := by
+      rcases kept.amount with more | ⟨native, least⟩
+      · exact more
+      · have := backed native
+        omega
+    exact ⟨⟨kept.still.1, kept.still.2.1, state⟩, kept.mint, kept.owner, kept.delegateOpt, kept.delegate,
+      kept.closeOpt, kept.close, amount, kept.lamports, kept.native⟩
+  · exact .inr (.inl (signed _ (.inl rfl) owner))
+  · exact .inr (.inr (.inl ⟨set, signed _ (.inr (.inl rfl)) delegate⟩))
+  · exact .inr (.inr (.inr ⟨set, signed _ (.inr (.inr rfl)) close⟩))
+  · exact absurd system ordinary.1
+  · exact absurd burnt ordinary.2
+
+/-- No token account of the chain is one where the token program's rule says less than the plain form: see
+`splTokenV1AcctRuleFull_of_tokenRule`. The older relations `ChainStep` and `ExtendedChainStep` have the plain form
+built in, so they describe only such chains. -/
+def TokensPlain (c : Chain) : Prop := ∀ k a, c.accts k = some a → a.isInitSplTokenV1 →
+  (a.splOwner ≠ systemProgId ∧ a.splOwner ≠ incineratorId) ∧
+  (∀ q, q = a.splOwner ∨ q = a.splDelegate ∨ q = a.splCloseAuth → ¬ MultisigShaped (c.acctOrEmpty q)) ∧
+  byteArrayReadU32 (c.acctOrEmpty a.splMint).data 46 = 0 ∧
+  (a.splIsNative ≠ 0 → a.splAmount.toNat + rentExemptMinBalance c.rent 165 ≤ a.lamports.toNat)
+
 /-- **Agave Post-Instruction Runtime Rules for ANY External Program (`AgaveExternalIxStep`, W3)**:
     1. `slotMono`: non-decreasing slot (`c.slot ≤ c'.slot`).
     2. `ownerRule`: accounts with `a.owner ≠ extProgId` keep `owner`/`data`/`executable` and
        cannot lose lamports (`a.lamports ≤ lam'`).
     3. `assignZeroInit`: accounts newly assigned to any `targetProg ≠ extProgId` have all-zero data
        (`SystemProgram::Assign` only assigns zeroed accounts).
-    4. `splTokenRule`: when `extProgId = splTokenProgId`, governed by `SplTokenV1AcctRule` under
+    4. `assignSigned`: a program's own PDA that is the System program's, or not there, does not come to another
+       program. Only the System program could give it away, and only with the signature of the address, which its
+       program alone can give. Its `...WithSeed` instructions ask for the base key instead; no such address is a PDA:
+       that would be a SHA-256 collision, and they refuse an owner that ends in the PDA marker, which is how the seed
+       bytes could be made to spell a PDA. Nothing is said of other addresses: a seed address may lie on the curve.
+    5. `splTokenRule`: when `extProgId = splTokenProgId`, governed by `TokenProgramRule` under
        a valid external signer list `ExternalSignersValid`. -/
 structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners : Pubkey → Prop) (c c' : Chain) : Prop where
@@ -385,16 +408,38 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
     (c.accts k = none ∨ ∃ a, c.accts k = some a ∧ a.owner ≠ targetProg) →
     c'.accts k = some a' → a'.owner = targetProg →
     ∀ i, i < a'.data.size → byteArrayRead a'.data i = 0
+  assignSigned : ∀ k, (c.acctOrEmpty k).owner = systemProgId → (c'.acctOrEmpty k).owner ≠ systemProgId →
+    ¬ (isOffCurve k ∧ isProgPda k)
   splTokenRule : extProgId = splTokenProgId →
     ∃ signers : List Pubkey,
       ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧
-      (∀ k a, c.accts k = some a → a.isInitSplTokenV1 →
-        SplTokenV1AcctRuleFull signers a (c'.accts k))
+      (∀ k a, c.accts k = some a →
+        TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers a (c'.accts k))
+
+/-- A step of another program on a chain where the token program's rule comes to the plain one (`TokensPlain`): what
+the older relations `ChainStep`, `ExtendedChainStep` and `ProgramAgaveStep` can describe. -/
+structure PlainExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
+    (isProgPda allowedSigners : Pubkey → Prop) (c c' : Chain) : Prop
+    extends AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c' where
+  plain : TokensPlain c
+
+/-- The rule of the token program in its plain form, on a chain that is `TokensPlain`. -/
+theorem PlainExternalIxStep.plainTokenRule {extProgId : Pubkey} {isOffCurve : IsOffCurvePda}
+    {isProgPda allowedSigners : Pubkey → Prop} {c c' : Chain}
+    (step : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
+    (token : extProgId = splTokenProgId) :
+    ∃ signers : List Pubkey, ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧
+      ∀ k a, c.accts k = some a → a.isInitSplTokenV1 → SplTokenV1AcctRuleFull signers a (c'.accts k) := by
+  obtain ⟨signers, valid, rule⟩ := step.splTokenRule token
+  refine ⟨signers, valid, fun k a get init => ?_⟩
+  obtain ⟨ordinary, single, noFreeze, backed⟩ := step.plain k a get init
+  exact splTokenV1AcctRuleFull_of_tokenRule init ordinary single noFreeze backed
+    ((rule k a get).account ⟨init.1, init.2.1, .inl init.2.2⟩)
 
 private theorem agaveExternalIxStep_derives_splAuth
     {extProgId : Pubkey} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners : Pubkey → Prop} {c c' : Chain}
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
     ∀ k a, c.accts k = some a → a.isInitSplTokenV1 →
       ExternalCannotSign isOffCurve isProgPda allowedSigners a.splOwner →
       (a.splDelegateOpt = 0 ∨ ExternalCannotSign isOffCurve isProgPda allowedSigners a.splDelegate) →
@@ -406,7 +451,7 @@ private theorem agaveExternalIxStep_derives_splAuth
         a.splAmount.toNat ≤ a'.splAmount.toNat := by
   intro k a hGet hInit hOwnNoSign hDelNoSign hCloseNoSign
   by_cases hSplProg : extProgId = splTokenProgId
-  · obtain ⟨signers, hSigsValid, hRule⟩ := hExt.splTokenRule hSplProg
+  · obtain ⟨signers, hSigsValid, hRule⟩ := hExt.plainTokenRule hSplProg
     rcases hRule k a hGet hInit with
       ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt, _, _⟩ | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
     · exact ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt⟩
@@ -426,7 +471,7 @@ theorem agaveExternalIxStep_implies_extendedChainStep
     {progId extProgId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
     {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
     {c c' : Chain} (hNe : extProgId ≠ progId)
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
     ExtendedChainStep progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c c' :=
   ExtendedChainStep.externalTx
     (fun k a hGet hOwn => hExt.ownerRule k a hGet (by rw [hOwn]; exact hNe.symm))
@@ -439,7 +484,7 @@ theorem agaveExternalIxStep_implies_chainStep
     {progId extProgId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
     {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
     {c c' : Chain} (hNe : extProgId ≠ progId)
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
     ChainStep progId entrypoint isOffCurve isProgPda allowedSigners c c' :=
   ChainStep.externalTx
     (fun k a hGet hOwn => hExt.ownerRule k a hGet (by rw [hOwn]; exact hNe.symm))
@@ -530,7 +575,7 @@ inductive InTxStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
         c (executeChainIxWithCpi c progId entrypoint metas signers ix hCpi)
   | externalIx {c c' : Chain} (extProgId : Pubkey)
       (hNe : extProgId ≠ progId)
-      (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+      (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
       InTxStep progId entrypoint isOffCurve isProgPda allowedSigners c c'
 
 /-- Reflexive-transitive closure of `InTxStep` (in-transaction instruction trace before
@@ -574,7 +619,7 @@ theorem execCompiledIxs_refines_inTxTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
       execCompiledIxs progId entrypoint hCpi extExec msg c ixs = some cFinal →
       InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c cFinal := by
@@ -638,7 +683,7 @@ theorem multiIxTx_refines_inTxTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
     execMultiIxTx progId entrypoint hCpi extExec msg c = c ∨
     ∃ cFinal, InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c cFinal ∧
       execMultiIxTx progId entrypoint hCpi extExec msg c = reapZeroLamportAccounts cFinal := by
@@ -663,7 +708,7 @@ theorem execCompiledIxs_refines_extendedChainTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
@@ -732,7 +777,7 @@ theorem execCompiledIxs_refines_extendedChainTrace_of_cpiPolicy
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
@@ -802,7 +847,7 @@ theorem multiIxTx_refines_extendedChainTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLive : LiveChain c)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
@@ -834,7 +879,7 @@ theorem multiIxTx_refines_extendedChainTrace_of_cpiPolicy
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLive : LiveChain c)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
@@ -895,7 +940,7 @@ theorem multiIxTx_preserves_of_trace_inv
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLive : LiveChain c)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2)
@@ -921,7 +966,7 @@ theorem multiIxTx_preserves_of_trace_inv_of_cpiPolicy
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hLive : LiveChain c)
     (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
       execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2)
@@ -968,10 +1013,11 @@ private theorem byteArrayRead_mkDemoSplVaultData (amtByte : UInt8) (i : Nat) (hi
   simp only [hsz, hi, ↓reduceDIte]
   exact Array.getElem_ofFn (h := by simp [hi])
 
-private def creditLamportsExtExec (target : Pubkey) (delta : UInt64) :
+open Classical in
+private noncomputable def creditLamportsExtExec (target : Pubkey) (delta : UInt64) :
     Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
   fun pid c _ _ _ =>
-    if pid == Pubkey.zero then
+    if pid == Pubkey.zero ∧ TokensPlain c then
       match c.accts target with
       | some a =>
         if a.lamports.toNat + delta.toNat < 2 ^ 64 then
@@ -991,18 +1037,19 @@ private theorem creditLamportsExtExec_sound (target : Pubkey) (delta : UInt64)
     {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
     {extPid : Pubkey} {c1 c2 : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ixData : ByteArray}
     (hRun : creditLamportsExtExec target delta extPid c1 metas signers ixData = some c2) :
-    AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2 := by
+    PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2 := by
   unfold creditLamportsExtExec at hRun
-  by_cases hZero : (extPid == Pubkey.zero) = true
-  · have hPidZero : extPid = Pubkey.zero := beq_iff_eq.mp hZero
-    subst hPidZero; simp only [beq_self_eq_true, ↓reduceIte] at hRun
+  by_cases hZero : (extPid == Pubkey.zero) = true ∧ TokensPlain c1
+  · have hPidZero : extPid = Pubkey.zero := beq_iff_eq.mp hZero.1
+    have plain := hZero.2
+    subst hPidZero; rw [ite_eq_left ⟨beq_self_eq_true _, plain⟩] at hRun
     cases hGet : c1.accts target with
     | none => rw [hGet] at hRun; cases hRun
     | some a0 =>
       rw [hGet] at hRun
       by_cases hOv : a0.lamports.toNat + delta.toNat < 2 ^ 64
       · simp only [hOv, ↓reduceIte, Option.some.injEq] at hRun; subst hRun
-        refine ⟨Nat.le_refl _, ?_, ?_, fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩
+        refine ⟨⟨Nat.le_refl _, ?_, ?_, ?_, fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
         · intro k a hGetK _
           by_cases hk : (k == target) = true
           · have hkEq : k = target := beq_iff_eq.mp hk
@@ -1023,8 +1070,16 @@ private theorem creditLamportsExtExec_sound (target : Pubkey) (delta : UInt64)
             rcases hWas with hNone | ⟨_, hGetOld, hOwnNe⟩
             · rw [hNone] at hPost; cases hPost
             · rw [hGetOld] at hPost; cases hPost; exact absurd hOwn' hOwnNe
+        · intro k own other
+          refine absurd (Eq.trans ?_ own) other
+          unfold Chain.acctOrEmpty
+          by_cases hk : (k == target) = true
+          · have hkEq : k = target := beq_iff_eq.mp hk
+            subst k
+            simp only [beq_self_eq_true, ↓reduceIte, hGet]
+          · simp only [hk, Bool.false_eq_true, ↓reduceIte]
       · simp only [hOv, ↓reduceIte] at hRun; cases hRun
-  · simp only [hZero, Bool.false_eq_true, ↓reduceIte] at hRun; cases hRun
+  · rw [ite_eq_right hZero] at hRun; cases hRun
 
 /-- **0-Hypothesis W3 Witness 1 (`agaveExternalIxStep_solTransfer_witness`)**:
     System Program (`Pubkey.zero`) SOL transfer (`1,000,000 → 999,750` 0-byte sender above
@@ -1042,12 +1097,12 @@ theorem agaveExternalIxStep_solTransfer_witness :
     let c1 := mkTwoAcctChain senderPost progPost 1
     RentStateTransitionValid c0.rent senderPre senderPost ∧
     RentStateTransitionValid c0.rent progPre progPost ∧
-    AgaveExternalIxStep Pubkey.zero demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c0 c1 ∧
+    PlainExternalIxStep Pubkey.zero demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c0 c1 ∧
     ExtendedChainStep demoProgId (fun _ => return ()) demoOffCurve demoOffCurve
       (fun k => k = demoSenderKey) (fun _ => False) c0 c1 := by
   intro senderPre progPre senderPost progPost c0 c1
-  have hStep : AgaveExternalIxStep Pubkey.zero demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c0 c1 := by
-    refine ⟨by decide, ?_, ?_, fun hEq => absurd hEq (by decide)⟩
+  have hStep : PlainExternalIxStep Pubkey.zero demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c0 c1 := by
+    refine ⟨⟨by decide, ?_, ?_, ?_, fun hEq => absurd hEq (by decide)⟩, ?_⟩
     · intro k a hGet hNotZero
       dsimp only [c0, mkTwoAcctChain, senderPre, progPre] at hGet
       simp only [beq_iff_eq] at hGet
@@ -1082,6 +1137,26 @@ theorem agaveExternalIxStep_solTransfer_witness :
             exact absurd hOwn' hOwnNe
         · simp only [h2, ↓reduceIte] at hPost
           cases hPost
+    · intro k own other
+      have hNe : demoProgAcctKey ≠ demoSenderKey := by decide
+      by_cases h1 : k = demoSenderKey
+      · subst h1
+        exact absurd (by simp [Chain.acctOrEmpty, c1, mkTwoAcctChain, senderPost, senderPre, systemProgId]) other
+      · by_cases h2 : k = demoProgAcctKey
+        · subst h2
+          simp only [Chain.acctOrEmpty, c0, mkTwoAcctChain, senderPre, progPre, beq_iff_eq, ite_eq_right hNe, ↓reduceIte] at own
+          exact absurd own (by decide)
+        · refine absurd ?_ other
+          simp [Chain.acctOrEmpty, c1, mkTwoAcctChain, senderPost, progPost, senderPre, progPre, h1, h2,
+            systemProgId]
+    · intro k a hGet token
+      refine absurd token.1 ?_
+      dsimp only [c0, mkTwoAcctChain, senderPre, progPre] at hGet
+      split at hGet
+      · cases hGet; exact (by decide : Pubkey.zero ≠ splTokenProgId)
+      · split at hGet
+        · cases hGet; exact (by decide : demoProgId ≠ splTokenProgId)
+        · cases hGet
   have hSenderRent : RentStateTransitionValid c0.rent senderPre senderPost := by
     unfold RentStateTransitionValid rentStateTransitionValid rentExemptMinBalance
     dsimp only [c0, mkTwoAcctChain, senderPre, senderPost]
@@ -1102,7 +1177,7 @@ theorem agaveExternalIxStep_splDonation_witness :
     let vaultPost : ChainAcct := { key := demoVaultKey, owner := splTokenProgId, lamports := 2039280, data := mkDemoSplVaultData 150 }
     let c0 := mkOneAcctChain vaultPre 10
     let c1 := mkOneAcctChain vaultPost 11
-    AgaveExternalIxStep splTokenProgId demoOffCurve demoOffCurve (fun _ => False) c0 c1 ∧
+    PlainExternalIxStep splTokenProgId demoOffCurve demoOffCurve (fun _ => False) c0 c1 ∧
     ExtendedChainStep demoProgId (fun _ => return ()) demoOffCurve demoOffCurve (fun _ => False) (fun _ => False) c0 c1 := by
   intro vaultPre vaultPost c0 c1
   have hSameByte : ∀ i, i < 165 → i ≠ 64 →
@@ -1135,8 +1210,43 @@ theorem agaveExternalIxStep_splDonation_witness :
           byteArrayRead_mkDemoSplVaultData b 70 (by decide), byteArrayRead_mkDemoSplVaultData b 71 (by decide)]
       simp
     rw [hVal 100, hVal 150]; decide
-  have hStep : AgaveExternalIxStep splTokenProgId demoOffCurve demoOffCurve (fun _ => False) c0 c1 := by
-    refine ⟨by decide, ?_, ?_, fun _ => ?_⟩
+  have only : ∀ q, (c0.acctOrEmpty q).data = mkDemoSplVaultData 100 ∨ (c0.acctOrEmpty q).data = ByteArray.empty := by
+    intro q
+    by_cases h : q = demoVaultKey
+    · exact .inl (by simp [Chain.acctOrEmpty, c0, mkOneAcctChain, vaultPre, h])
+    · exact .inr (by simp [Chain.acctOrEmpty, c0, mkOneAcctChain, vaultPre, h])
+  have single : ∀ q, ¬ MultisigShaped (c0.acctOrEmpty q) := fun q shaped => by
+    have size := shaped.2
+    rcases only q with data | data <;> rw [data] at size <;> simp [mkDemoSplVaultData, ByteArray.size] at size
+  have noFreeze : ∀ q, byteArrayReadU32 (c0.acctOrEmpty q).data 46 = 0 := fun q => by
+    rcases only q with data | data <;> rw [data]
+    · unfold byteArrayReadU32
+      rw [byteArrayRead_mkDemoSplVaultData 100 46 (by decide), byteArrayRead_mkDemoSplVaultData 100 (46 + 1) (by decide),
+        byteArrayRead_mkDemoSplVaultData 100 (46 + 2) (by decide),
+        byteArrayRead_mkDemoSplVaultData 100 (46 + 3) (by decide)]
+      rfl
+    · rfl
+  have plain : TokensPlain c0 := by
+    intro k a hGet _
+    dsimp only [c0, mkOneAcctChain, vaultPre] at hGet
+    split at hGet
+    · cases hGet
+      refine ⟨?_, fun q _ => single q, noFreeze _, fun native => absurd ?_ native⟩
+      · have owner : byteArrayReadPubkey (mkDemoSplVaultData 100) 32 = ⟨99, 0, 0, 0⟩ := by
+          unfold byteArrayReadPubkey byteArrayReadU64 byteArrayReadU32
+          simp (disch := decide) only [byteArrayRead_mkDemoSplVaultData]
+          rfl
+        change byteArrayReadPubkey (mkDemoSplVaultData 100) 32 ≠ systemProgId ∧
+          byteArrayReadPubkey (mkDemoSplVaultData 100) 32 ≠ incineratorId
+        rw [owner]
+        decide
+      · change byteArrayReadU32 (mkDemoSplVaultData 100) 109 = 0
+        unfold byteArrayReadU32
+        simp (disch := decide) only [byteArrayRead_mkDemoSplVaultData]
+        rfl
+    · cases hGet
+  have hStep : PlainExternalIxStep splTokenProgId demoOffCurve demoOffCurve (fun _ => False) c0 c1 := by
+    refine ⟨⟨by decide, ?_, ?_, ?_, fun _ => ?_⟩, plain⟩
     · intro k a hGet hNotSpl
       dsimp only [c0, mkOneAcctChain, vaultPre] at hGet
       by_cases h1 : (k == demoVaultKey) = true
@@ -1147,19 +1257,31 @@ theorem agaveExternalIxStep_splDonation_witness :
       by_cases h1 : (k == demoVaultKey) = true
       · simp only [h1, ↓reduceIte, Option.some.injEq] at hPost; subst hPost; exact absurd hOwn'.symm hTargetNe
       · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hPost; cases hPost
-    · refine ⟨[], (fun _ h => by cases h), fun k a hGet _ => ?_⟩
+    · intro k own other
+      by_cases h : k = demoVaultKey
+      · subst h
+        simp [Chain.acctOrEmpty, c0, mkOneAcctChain, vaultPre] at own
+        exact absurd own (by decide)
+      · exact absurd (by simp [Chain.acctOrEmpty, c1, mkOneAcctChain, vaultPost, h, systemProgId]) other
+    · refine ⟨[], (fun _ h => by cases h), fun k a hGet => ?_⟩
       dsimp only [c0, mkOneAcctChain, vaultPre] at hGet; simp only [beq_iff_eq] at hGet
       by_cases h1 : k = demoVaultKey
-      · simp only [h1, ↓reduceIte, Option.some.injEq] at hGet; subst hGet; left
-        refine ⟨vaultPost, by simp [c1, mkOneAcctChain, vaultPost, h1],
-          ⟨rfl, by simp [vaultPost, mkDemoSplVaultData, ByteArray.size],
-            by change byteArrayRead (mkDemoSplVaultData 150) 108 = 1
-               rw [byteArrayRead_mkDemoSplVaultData 150 108 (by decide)]
-               rfl⟩,
+      · simp only [h1, ↓reduceIte, Option.some.injEq] at hGet; subst hGet
+        refine ⟨fun _ => .inl ⟨vaultPost, by simp [c1, mkOneAcctChain, vaultPost, h1], ?_⟩,
+          fun mint => absurd mint.2.1 (by simp [mkDemoSplVaultData, ByteArray.size])⟩
+        have state (b : UInt8) : byteArrayRead (mkDemoSplVaultData b) 108 = 1 := by
+          rw [byteArrayRead_mkDemoSplVaultData b 108 (by decide)]
+          rfl
+        have native : byteArrayReadU32 (mkDemoSplVaultData 100) 109 = 0 := by
+          unfold byteArrayReadU32
+          simp (disch := decide) only [byteArrayRead_mkDemoSplVaultData]
+          rfl
+        exact ⟨⟨rfl, by simp [vaultPost, mkDemoSplVaultData, ByteArray.size], .inl (state 150)⟩,
           hSamePk 0 (by decide) (fun j hj => by omega), hSamePk 32 (by decide) (fun j hj => by omega),
           hSameU32 72 (by decide) (fun j hj => by omega), hSamePk 76 (by decide) (fun j hj => by omega),
           hSameU32 129 (by decide) (fun j hj => by omega), hSamePk 133 (by decide) (fun j hj => by omega),
-          hAmtLe, Nat.le_refl _, hSameU32 109 (by decide) (fun j hj => by omega)⟩
+          hSameU32 109 (by decide) (fun j hj => by omega), Nat.le_refl _,
+          .inl ((state 150).trans (state 100).symm), .inl hAmtLe, fun is => absurd native is⟩
       · simp only [h1, ↓reduceIte] at hGet; cases hGet
   exact ⟨hStep, agaveExternalIxStep_implies_extendedChainStep (by decide) hStep⟩
 
@@ -1211,7 +1333,7 @@ theorem sanitizedTx_multiIx_witness :
   have hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ demoProgId → (∀ k ∈ signers, k = demoSenderKey ∧ ¬ demoOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c1 c2 :=
+      PlainExternalIxStep extPid demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c1 c2 :=
     fun _ _ _ _ _ _ _ _ hRun => creditLamportsExtExec_sound demoSenderKey 250 hRun
   have hStep0 : ∀ ep : Ptr → SolanaM Unit,
       execCompiledIx demoProgId ep defaultCpiHandler extExec msg c0 ix0 =
@@ -1223,12 +1345,20 @@ theorem sanitizedTx_multiIx_witness :
             intro k x h; split at h
             · rename_i heq; cases h; exact (beq_iff_eq.mp heq).symm
             · exact c0.keysConsistent k x h } := fun _ => by
+    have plain0 : TokensPlain c0 := by
+      intro k a hGet token
+      refine absurd token.1 ?_
+      dsimp only [c0, mkOneAcctChain, acctPre] at hGet
+      split at hGet
+      · cases hGet; exact (by decide : demoProgId ≠ splTokenProgId)
+      · cases hGet
     unfold execCompiledIx extExec creditLamportsExtExec; dsimp only
     have hPid0 : ixProgramId msg ix0 = Pubkey.zero := rfl
     have hNe : (Pubkey.zero == demoProgId) = false := by decide
     have hGet0 : c0.accts demoSenderKey = some acctPre := by simp [c0, mkOneAcctChain, acctPre]
     have hOv0 : acctPre.lamports.toNat + (250 : UInt64).toNat < 2 ^ 64 := by decide
-    rw [hPid0, hNe]; simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
+    rw [hPid0, hNe, ite_eq_left (show (Pubkey.zero == Pubkey.zero) = true ∧ TokensPlain c0 from ⟨rfl, plain0⟩)]
+    simp only [Bool.false_eq_true, ↓reduceIte]
     rw [hGet0]; simp only [hOv0, ↓reduceIte]
   have hLive0 : LiveChain c0 := by
     intro k a hGet
@@ -1242,7 +1372,9 @@ theorem sanitizedTx_multiIx_witness :
       LiveChain c2 := by
     intro c1 c2 hL1 hRun
     unfold extExec creditLamportsExtExec at hRun
-    simp only [beq_self_eq_true, ↓reduceIte] at hRun
+    by_cases plain : (Pubkey.zero == Pubkey.zero) = true ∧ TokensPlain c1
+    case neg => rw [ite_eq_right plain] at hRun; cases hRun
+    rw [ite_eq_left plain] at hRun
     cases hG : c1.accts demoSenderKey with
     | none =>
       rw [hG] at hRun

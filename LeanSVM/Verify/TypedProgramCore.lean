@@ -895,7 +895,7 @@ theorem programAgaveTrace_preserves_target {progId : Pubkey} {prog : SvmProgram}
       Inv (commitTx c metas signers sPost))
     (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
     (hExt : ∀ extProgId c1 c2, Inv c1 → extProgId ≠ progId →
-      AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
+      PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
     {c0 cN : Chain} (hInit : Inv c0)
     (hTr : ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners (fun _ => False) (fun _ => False) c0 cN) :
     Inv cN := by

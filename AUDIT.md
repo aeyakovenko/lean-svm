@@ -172,15 +172,23 @@ rather than formal proof:
      changes only accounts passed as writable, takes no lamports from an account of the calling program, and an
      account that it (or a program it calls) hands over to the calling program arrives with zeroed data. The last
      rule is `set_owner` in Agave 4.4.1; the docstring names the source lines.
-   - `CalleeKeepsTokenRule d cpi` ([`CallTokens`](LeanSVM/Verify/CallTokens.lean), a premise of
-     `Handler.ran_signed_tokens`; a handler theorem assumes it only where it names it): a called program that nobody has
-     described, with all that it calls, obeys the token program's signature rule. On a classic SPL token account that it
-     may write, it takes no tokens out and changes neither the authority, the delegate nor the close authority, unless
-     the authority (or a delegate or close authority that is set) signs: one the call passes as a signer, or one that a
-     program other than ours can sign for.
-   - Both token rules, this one and the one for instructions of other programs (`SplTokenV1AcctRuleFull`,
-     [`MessageLayer`](LeanSVM/Verify/MessageLayer.lean)), assume that nobody freezes a token account: an initialized
-     account stays at state 1. A mint with a freeze authority is not covered (`lean-svm#230`).
+   - `TokenProgramRule` ([`TokenRule`](LeanSVM/Verify/TokenRule.lean)): the one rule about classic SPL Token. A token
+     account changes only as the token program changes it: without the signature of its owner, delegate or close
+     authority no token leaves it and its authorities and mint stay. It allows what the program does without them: an
+     account can be credited, a mint with a freeze authority can freeze and thaw it (not wrapped SOL), the balance of
+     wrapped SOL falls with a higher rent minimum, a multisig signs through its members, and anybody can empty an
+     account of the System program or the incinerator. A live mint stays a mint, and one without a freeze authority
+     never gets one. Read from `p-token@v1.0.0` (commit `a94dd19`), not proved from its bytecode.
+     - `AgaveExternalIxStep.splTokenRule` assumes it of an instruction of the token program, and
+       `AgaveExternalIxStep.assignSigned` that a PDA of the program that is the System program's does not come to
+       another program (SHA-256, and the System program refuses owners that end in the PDA marker).
+     - `CalleeKeepsTokenRule d rent cpi` ([`CallTokens`](LeanSVM/Verify/CallTokens.lean), a premise of
+       `Handler.ran_signed_tokens`; a handler theorem assumes it only where it names it) assumes it of a called program
+       that nobody has described, with all that it calls, on the accounts it may write. A multisig that
+       it makes during the call counts as signed, unless it is at a PDA of ours.
+     - The older relations over chains (`PlainExternalIxStep`, used by `ChainStep`, `InTxStep` and `ProgramAgaveStep`)
+       speak only of chains whose token accounts are plain (`TokensPlain`): ordinary owner, no multisig, no freeze
+       authority, wrapped SOL covering its rent minimum.
    - `AnswersIfRuns` ([`CalleeAnswers`](LeanSVM/Verify/CalleeAnswers.lean), only where a theorem names it): if the
      deployed program, run as an instruction on the accounts as they are at the call, would succeed and obey the
      account rules, then the call succeeds. The compute budget and the depth of calls are not checked; both are assumed

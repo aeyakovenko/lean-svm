@@ -66,7 +66,7 @@ theorem Outcome.external {curve : IsOffCurvePda} {pdaKey allowed : Pubkey → Pr
     (token : s.program ≠ splTokenProgId) (slot : next.slot = c.slot)
     (live : ExitViewAuto.ExistingFunded c s.metas) :
     AgaveExternalIxStep s.program curve pdaKey allowed c next := by
-  refine ⟨Nat.le_of_eq (congrArg UInt64.toNat slot.symm), ?_, ?_, fun bad => (token bad).elim⟩
+  refine ⟨Nat.le_of_eq (congrArg UInt64.toNat slot.symm), ?_, ?_, ?_, fun bad => (token bad).elim⟩
   · intro k old found own
     exact run.keep_credit (localOnly _ own.symm) live k old found rfl
   intro target k new ne before found own j bound
@@ -77,6 +77,18 @@ theorem Outcome.external {curve : IsOffCurvePda} {pdaKey allowed : Pubkey → Pr
   rw [was] at someX
   cases someX
   exact absurd own other
+  · intro k own other
+    refine absurd ?_ other
+    rcases run.lookup k with kept | ⟨-, -, write⟩
+    · unfold Chain.acctOrEmpty at own ⊢
+      rw [kept]
+      exact own
+    unfold Chain.acctOrEmpty at own ⊢
+    rw [write]
+    by_cases empty : ((a.apply c.acctOrEmpty k).lamports == 0) = true
+    · rw [ite_eq_left empty]; rfl
+    rw [ite_eq_right empty]
+    exact (a.metadata c.acctOrEmpty k).2.1.trans own
 
 end HandlerContract.Contract
 end LeanSVM.Verify

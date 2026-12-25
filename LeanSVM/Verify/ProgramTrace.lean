@@ -74,14 +74,14 @@ theorem agaveExternalIxStep_to_agaveExternalEffects
     {progId extProgId : Pubkey} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners : Pubkey → Prop} {c c' : Chain}
     (hNe : extProgId ≠ progId)
-    (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+    (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
     AgaveExternalEffects progId isOffCurve isProgPda allowedSigners c c' := by
   refine ⟨fun k a hGet hOwn => hExt.ownerRule k a hGet (by rw [hOwn]; exact hNe.symm),
           fun k a' hNone hSome hOwn => hExt.assignZeroInit progId k a' hNe.symm (Or.inl hNone) hSome hOwn,
           fun k a hGet hInit hOwnNoSign hDelNoSign hCloseNoSign => ?_,
           hExt.slotMono⟩
   by_cases hSpl : extProgId = splTokenProgId
-  · obtain ⟨signers, hValid, hRule⟩ := hExt.splTokenRule hSpl
+  · obtain ⟨signers, hValid, hRule⟩ := hExt.plainTokenRule hSpl
     rcases hRule k a hGet hInit with
       ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt, _, _⟩ | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
     · exact ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt⟩
@@ -118,7 +118,7 @@ inductive ProgramAgaveStep (progId : Pubkey) (prog : SvmProgram)
       ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c c' []
   | externalTx {c c' : Chain} (extProgId : Pubkey)
       (hNe : extProgId ≠ progId)
-      (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+      (hExt : PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
       ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c c' []
   | targetTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
       (hB : AgaveTxBounds c metas signers ix)
@@ -313,7 +313,7 @@ theorem trace_preserves_inv_of_step
     {Inv : Chain → Prop}
     (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
     (hExt : ∀ extProgId c1 c2, Inv c1 → extProgId ≠ progId →
-      AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
+      PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
     (hProg : ∀ c metas signers ix hCpi, Inv c →
       AgaveTxBounds c metas signers ix →
       CpiPolicyAgave progId hCpi →
@@ -579,7 +579,7 @@ theorem execCompiledIxs_to_programTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hDataBoundStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
@@ -677,7 +677,7 @@ theorem multiIxTx_to_programTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hDataBoundStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
@@ -721,7 +721,7 @@ theorem singleIxTx_to_programTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 (reapZeroLamportAccounts c2)) :
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 (reapZeroLamportAccounts c2)) :
     ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard
       c (execMultiIxTx progId prog hCpi extExec msg c) := by
   unfold execMultiIxTx
@@ -789,7 +789,7 @@ theorem multiIxTx_preserves_of_programTrace_inv
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+      PlainExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
     (hDataBoundStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →

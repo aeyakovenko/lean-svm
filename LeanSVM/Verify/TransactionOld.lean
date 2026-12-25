@@ -60,6 +60,7 @@ theorem transactions_of_external {c c' : Chain} {p : Pubkey} (notOurs : p ≠ d.
     { slotMono := Nat.le_refl _
       ownerRule := rules.ownerRule
       assignZeroInit := rules.assignZeroInit
+      assignSigned := rules.assignSigned
       splTokenRule := rules.splTokenRule }
   have first := TransactionStep.transaction (d := d) (ReachChain.single (Step := EntryStep d)
     (EntryStep.other notOurs midRules rfl))
