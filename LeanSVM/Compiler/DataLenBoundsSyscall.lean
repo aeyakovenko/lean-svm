@@ -298,6 +298,7 @@ def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLe
     (tOk = true → checkEdge blocks fcert.blocks tEnv tBlk tArgs = true) ∧
     (eOk = true → checkEdge blocks fcert.blocks eEnv eBlk eArgs = true)
   | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
+  | .retTagWord .. => False -- the VC refuses it
   | .unreach => True
 
 /-- Refining under a comparison that holds at run time preserves the environment semantics. -/
@@ -469,6 +470,6 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         exact Bool.eq_false_iff.mpr hc
       exact ⟨_, hTerm.2 (hFeas.2 (Bool.eq_false_iff.mpr hc)),
         walkRefine_sound (refineKind_sound hEnv hl hInv) hInv⟩
-  | ret _ | unreach => simp [evalIRTerm] at hEval
+  | ret _ | retTagWord _ _ | unreach => simp [evalIRTerm] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

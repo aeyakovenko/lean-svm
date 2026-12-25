@@ -128,6 +128,9 @@ private theorem cursorInv_of_block_entry {cert : DataLenBoundsCert} {layout : Da
       simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
       exact ⟨fun hf => h.1.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf),
         fun hf => h.2.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf)⟩
+    | retTagWord _ _ =>
+      rw [ht] at hBlkOk
+      cases hBlkOk.2
     | unreach => trivial
 
 /-- Calls and syscalls gain no walk facts. -/
@@ -308,7 +311,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
       CursorInv cert layout prog h0 noCpi fcert a →
       CursorInv cert layout prog h0 noCpi fcert b ∧
       (noCpi = true → layout.HeadersAgree a.st.mem b.st.mem))
-    ?_ ?_ ?_ ?_ ?_ ?_ a b hSegs
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ a b hSegs
   · intro c s rest st1 hStmtsEq _ hEval noCpi fcert _ hInv
     rcases hInv with ⟨hFuncOk, hHnd, hNoCpi, blk, env, envEnd, hBlk, hSub, hStmts, hTerm,
       hEnv, hRo, hStkLo, hStkHi⟩
@@ -438,7 +441,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
           simp only [evalIRTerm, IRTermResult.ret.injEq] at hEvalRet
           subst hEvalRet
           exact ptrKindLe_sound (hEndEq ▸ hTermCe) (hEnvCe.hRegs v)
-        | jmp _ _ | unreach =>
+        | jmp _ _ | retTagWord _ _ | unreach =>
           rw [ht] at hEvalRet
           cases hEvalRet
         | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ =>
@@ -458,6 +461,11 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
         exact ⟨⟨hFuncOk, hHndPost, hNoCpi, blk, env.setReg d hc.retKind, envEnd, hBlk, hSub',
           hStmts, hTerm, dataLenEnv_setReg_sound hBase hRetKind, hRo, hStkLo, hStkHi⟩,
           fun _ => hHaMem⟩
+  · -- the VC refuses a call with two result words
+    intro c t w lbl args rest hf blk0 ce a' b' mem' env' hStmtsEq _ _ _ _ _ _ noCpi fcert _ hInv
+    rcases hInv with ⟨_, _, _, _, env, _, _, _, hStmts, _⟩
+    rw [hStmtsEq] at hStmts
+    simp [checkAndStepStmts, checkAndStepStmt, checkAndStepStmtCore] at hStmts
   · intro c blkJ tb tgt args hStmtsEq hBlkJ hEval hTb _ noCpi fcert _ hInv
     rcases hInv with ⟨hFuncOk, hHnd, hNoCpi, blk, env, envEnd, hBlk, _, hStmts, hTerm,
       hEnv, hRo, hStkLo, hStkHi⟩
@@ -546,6 +554,7 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
     have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
     have hStkHi0 : c.st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat := by omega
     cases s with
+    | callTagWord _ _ _ _ => simp [checkAndStepStmtCore] at hOne -- the VC refuses it
     | load sz d base off =>
       simp only [checkAndStepStmtCore] at hOne
       split at hOne
