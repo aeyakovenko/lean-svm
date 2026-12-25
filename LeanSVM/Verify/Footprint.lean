@@ -396,7 +396,7 @@ theorem sysKeccak256 (valsPtr valsLen resultPtr : UInt64)
     WritesWithin (inSpan resultPtr 32) (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
   intro s rc s' hok x hx
   have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   have hlen32 : (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)).length = 32 :=
     Keccak256.hash_length _
   have h32 : (32 : UInt64).toNat = 32 := rfl
@@ -416,7 +416,7 @@ theorem sysBlake3 (valsPtr valsLen resultPtr : UInt64)
     WritesWithin (inSpan resultPtr 32) (LeanSVM.sysBlake3 valsPtr valsLen resultPtr) := by
   intro s rc s' hok x hx
   have hiff := (sysBlake3_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   have hlen32 : (Blake3.hash (s.readSliceVec valsPtr valsLen.toNat)).length = 32 :=
     Blake3.hash_length _
   have h32 : (32 : UInt64).toNat = 32 := rfl
@@ -585,7 +585,7 @@ theorem sysKeccak256_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
     PreservesMeta (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
   intro s rc s' hok
   have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   exact (writeBytes_meta_stackSp s resultPtr _).2
 
 theorem keccak256_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
@@ -596,7 +596,7 @@ theorem sysKeccak256_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
     PreservesStackSp (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
   intro s rc s' hok
   have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   exact (writeBytes_meta_stackSp s resultPtr _).1
 
 theorem keccak256_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
@@ -607,7 +607,7 @@ theorem sysBlake3_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
     PreservesMeta (LeanSVM.sysBlake3 valsPtr valsLen resultPtr) := by
   intro s rc s' hok
   have hiff := (sysBlake3_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   exact (writeBytes_meta_stackSp s resultPtr _).2
 
 theorem blake3_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
@@ -618,7 +618,7 @@ theorem sysBlake3_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
     PreservesStackSp (LeanSVM.sysBlake3 valsPtr valsLen resultPtr) := by
   intro s rc s' hok
   have hiff := (sysBlake3_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
-  rw [hiff.2.2.2.2]
+  rw [hiff.2.2.2.2.2]
   exact (writeBytes_meta_stackSp s resultPtr _).1
 
 theorem blake3_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
@@ -1170,6 +1170,8 @@ theorem sysKeccak256_zero (valsPtr resultPtr : UInt64) :
     ReadsWithin (fun _ => False) (LeanSVM.sysKeccak256 valsPtr 0 resultPtr) := by
   intro s1 s2 hag
   unfold LeanSVM.sysKeccak256
+  have h0 : ∀ s : SvmState, s.hasNullSlice valsPtr (0 : UInt64).toNat = false := fun _ => rfl
+  simp only [h0, Bool.or_false]
   cases hcond : (resultPtr == 0 || ((0 : UInt64) != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
       (0 : UInt64) > 20000)
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -1208,7 +1210,8 @@ theorem readBytes_eq_of_mem_agree (s1 s2 : SvmState) (addr : UInt64) (n : Nat)
     pointwise memory agreement everywhere. -/
 theorem keccak256_of_readSliceVec_eq {R : UInt64 → Prop} (valsPtr valsLen resultPtr : UInt64)
     {s1 s2 : SvmState} (hag : StateAgreeOn R s1 s2)
-    (hSlice : s1.readSliceVec valsPtr valsLen.toNat = s2.readSliceVec valsPtr valsLen.toNat) :
+    (hSlice : s1.readSliceVec valsPtr valsLen.toNat = s2.readSliceVec valsPtr valsLen.toNat)
+    (hNull : s1.hasNullSlice valsPtr valsLen.toNat = s2.hasNullSlice valsPtr valsLen.toNat) :
     match LeanSVM.keccak256 valsPtr valsLen resultPtr s1,
           LeanSVM.keccak256 valsPtr valsLen resultPtr s2 with
     | .ok a1 s1', .ok a2 s2' =>
@@ -1217,8 +1220,9 @@ theorem keccak256_of_readSliceVec_eq {R : UInt64 → Prop} (valsPtr valsLen resu
     | .err e1 _, .err e2 _ => e1 = e2
     | _, _ => False := by
   unfold LeanSVM.keccak256 LeanSVM.sysKeccak256
+  simp only [← hNull]
   cases hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-      valsLen > 20000)
+      valsLen > 20000 || s1.hasNullSlice valsPtr valsLen.toNat)
   · simp only [Bool.false_eq_true, ↓reduceIte]
     rw [hSlice]
     exact ⟨trivial, hag.writeBytes resultPtr _, fun x hx => writeBytes_mem_eq_of_eq s1 s2 resultPtr x _ hx⟩
@@ -1252,7 +1256,8 @@ theorem keccak256_single_slice_noninterference {R : UInt64 → Prop} (valsPtr re
     readU64_eq_of_memEqRange (by omega) fun x hx =>
       hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
   have hOne : (1 : UInt64).toNat = 1 := rfl
-  apply keccak256_of_readSliceVec_eq valsPtr 1 resultPtr hag
+  refine keccak256_of_readSliceVec_eq valsPtr 1 resultPtr hag ?_
+    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq])
   simp only [hOne, SvmState.readSliceVec, List.append_nil, ← hPtrEq, ← hLenEq]
   exact readBytes_eq_of_mem_agree s1 s2 (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat
     hDataNW (fun x hx => hag.mem_eq x (hDataIn x hx))
@@ -1262,6 +1267,8 @@ theorem sysBlake3_zero (valsPtr resultPtr : UInt64) :
     ReadsWithin (fun _ => False) (LeanSVM.sysBlake3 valsPtr 0 resultPtr) := by
   intro s1 s2 hag
   unfold LeanSVM.sysBlake3
+  have h0 : ∀ s : SvmState, s.hasNullSlice valsPtr (0 : UInt64).toNat = false := fun _ => rfl
+  simp only [h0, Bool.or_false]
   cases hcond : (resultPtr == 0 || ((0 : UInt64) != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
       (0 : UInt64) > 20000)
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -1278,7 +1285,8 @@ theorem blake3_zero (valsPtr resultPtr : UInt64) :
 /-- General read-footprint non-interference for `sysBlake3` / `blake3`. -/
 theorem blake3_of_readSliceVec_eq {R : UInt64 → Prop} (valsPtr valsLen resultPtr : UInt64)
     {s1 s2 : SvmState} (hag : StateAgreeOn R s1 s2)
-    (hSlice : s1.readSliceVec valsPtr valsLen.toNat = s2.readSliceVec valsPtr valsLen.toNat) :
+    (hSlice : s1.readSliceVec valsPtr valsLen.toNat = s2.readSliceVec valsPtr valsLen.toNat)
+    (hNull : s1.hasNullSlice valsPtr valsLen.toNat = s2.hasNullSlice valsPtr valsLen.toNat) :
     match LeanSVM.blake3 valsPtr valsLen resultPtr s1,
           LeanSVM.blake3 valsPtr valsLen resultPtr s2 with
     | .ok a1 s1', .ok a2 s2' =>
@@ -1287,8 +1295,9 @@ theorem blake3_of_readSliceVec_eq {R : UInt64 → Prop} (valsPtr valsLen resultP
     | .err e1 _, .err e2 _ => e1 = e2
     | _, _ => False := by
   unfold LeanSVM.blake3 LeanSVM.sysBlake3
+  simp only [← hNull]
   cases hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-      valsLen > 20000)
+      valsLen > 20000 || s1.hasNullSlice valsPtr valsLen.toNat)
   · simp only [Bool.false_eq_true, ↓reduceIte]
     rw [hSlice]
     exact ⟨trivial, hag.writeBytes resultPtr _, fun x hx => writeBytes_mem_eq_of_eq s1 s2 resultPtr x _ hx⟩
@@ -1319,7 +1328,8 @@ theorem blake3_single_slice_noninterference {R : UInt64 → Prop} (valsPtr resul
     readU64_eq_of_memEqRange (by omega) fun x hx =>
       hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
   have hOne : (1 : UInt64).toNat = 1 := rfl
-  apply blake3_of_readSliceVec_eq valsPtr 1 resultPtr hag
+  refine blake3_of_readSliceVec_eq valsPtr 1 resultPtr hag ?_
+    (by simp only [hOne, SvmState.hasNullSlice, ← hPtrEq, ← hLenEq])
   simp only [hOne, SvmState.readSliceVec, List.append_nil, ← hPtrEq, ← hLenEq]
   exact readBytes_eq_of_mem_agree s1 s2 (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat
     hDataNW (fun x hx => hag.mem_eq x (hDataIn x hx))

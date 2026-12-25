@@ -2290,6 +2290,14 @@ def SvmState.writeBytes (s : SvmState) (addr : UInt64) : List UInt8 → SvmState
   | [] => s
   | b :: bs => (s.writeU8 addr b).writeBytes (addr + 1) bs
 
+/-- Some of the `n` slice descriptors at `valsPtr` is a null pointer with a non-zero length. Agave
+    translates every slice (`SyscallHash`, `translate_vm_slice`), so such a call aborts. Other unmapped
+    pointers are not seen: the model has no memory map. -/
+def SvmState.hasNullSlice (s : SvmState) : UInt64 → Nat → Bool
+  | _, 0 => false
+  | valsPtr, k + 1 =>
+    (s.readU64 (valsPtr + 8) != 0 && s.readU64 valsPtr == 0) || s.hasNullSlice (valsPtr + 16) k
+
 /-- Read and concatenate `n` Solana `SolBytes` slice descriptors `(ptr: u64, len: u64)` at `valsPtr`. -/
 def SvmState.readSliceVec (s : SvmState) (valsPtr : UInt64) : Nat → List UInt8
   | 0 => []
@@ -2388,10 +2396,11 @@ theorem SvmState.readBytes_writeBytes_same (s : SvmState) (addr : UInt64) (bs : 
     writing all 32 digest bytes into `resultPtr`, via `sol_sha256`.
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::rust` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
-    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, or `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`). -/
+    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
+    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
 @[noinline] def sysSha256 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
-  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 then
+  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
+      s.hasNullSlice valsPtr valsLen.toNat then
     .err Err.invalidArgument s
   else
     let msg := s.readSliceVec valsPtr valsLen.toNat
@@ -2406,10 +2415,11 @@ theorem SvmState.readBytes_writeBytes_same (s : SvmState) (addr : UInt64) (bs : 
        where `s'.readBytes resultPtr 32 = Sha256.hash (s.readSliceVec valsPtr valsLen.toNat)`
        and every byte outside `[resultPtr, resultPtr + 32)` is preserved unchanged! -/
 theorem sysSha256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
-    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000) →
+    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000 ∨
+        s.hasNullSlice valsPtr valsLen.toNat = true) →
       sysSha256 valsPtr valsLen resultPtr s = .err Err.invalidArgument s) ∧
     (resultPtr ≠ 0 → (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) → valsLen ≤ 20000 →
-      resultPtr.toNat + 32 ≤ 2 ^ 64 →
+      s.hasNullSlice valsPtr valsLen.toNat = false → resultPtr.toNat + 32 ≤ 2 ^ 64 →
       ∃ s', sysSha256 valsPtr valsLen resultPtr s = .ok 0 s' ∧
         s'.readBytes resultPtr 32 = Sha256.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
         ∀ x : UInt64, (x.toNat < resultPtr.toNat ∨ resultPtr.toNat + 32 ≤ x.toNat) →
@@ -2418,18 +2428,19 @@ theorem sysSha256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
   · intro hBad
     unfold sysSha256
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = true := by
-      rcases hBad with rfl | ⟨hv, hp⟩ | hgt
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = true := by
+      rcases hBad with rfl | ⟨hv, hp⟩ | hgt | hNull
       · simp
       · have h1 : (valsLen != 0) = true := bne_iff_ne.mpr hv
         rcases hp with rfl | hmod
         · simp [h1]
         · simp [h1, bne_iff_ne.mpr hmod]
       · simp [decide_eq_true hgt]
+      · simp [hNull]
     simp [hcond]
-  · intro hres hvp hlen hnoWrap
+  · intro hres hvp hlen hNull hnoWrap
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = false := by
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = false := by
       have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
       have h2 : (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) = false := by
         rcases hvp with hv0 | ⟨hpn, hmod⟩
@@ -2437,7 +2448,7 @@ theorem sysSha256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
         · simp [beq_false_of_ne hpn, hmod]
       have h3 : decide (valsLen > 20000) = false :=
         decide_eq_false (UInt64.not_lt.mpr hlen)
-      simp [h1, h2, h3]
+      simp [h1, h2, h3, hNull]
     unfold sysSha256
     rw [hcond]; simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨_, rfl, ?_, ?_⟩
@@ -2491,10 +2502,11 @@ theorem sysSha256_multislice_and_distinct_same_ptr :
     `resultPtr`, via `sol_keccak256`.
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::rust` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
-    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, or `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`). -/
+    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
+    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
 @[noinline] def sysKeccak256 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
-  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 then
+  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
+      s.hasNullSlice valsPtr valsLen.toNat then
     .err Err.invalidArgument s
   else
     let msg := s.readSliceVec valsPtr valsLen.toNat
@@ -2509,10 +2521,11 @@ theorem sysSha256_multislice_and_distinct_same_ptr :
        where `s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)`
        and every byte outside `[resultPtr, resultPtr + 32)` is preserved unchanged. -/
 theorem sysKeccak256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
-    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000) →
+    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000 ∨
+        s.hasNullSlice valsPtr valsLen.toNat = true) →
       sysKeccak256 valsPtr valsLen resultPtr s = .err Err.invalidArgument s) ∧
     (resultPtr ≠ 0 → (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) → valsLen ≤ 20000 →
-      resultPtr.toNat + 32 ≤ 2 ^ 64 →
+      s.hasNullSlice valsPtr valsLen.toNat = false → resultPtr.toNat + 32 ≤ 2 ^ 64 →
       ∃ s', sysKeccak256 valsPtr valsLen resultPtr s = .ok 0 s' ∧
         s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
         ∀ x : UInt64, (x.toNat < resultPtr.toNat ∨ resultPtr.toNat + 32 ≤ x.toNat) →
@@ -2521,18 +2534,19 @@ theorem sysKeccak256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
   · intro hBad
     unfold sysKeccak256
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = true := by
-      rcases hBad with rfl | ⟨hv, hp⟩ | hgt
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = true := by
+      rcases hBad with rfl | ⟨hv, hp⟩ | hgt | hNull
       · simp
       · have h1 : (valsLen != 0) = true := bne_iff_ne.mpr hv
         rcases hp with rfl | hmod
         · simp [h1]
         · simp [h1, bne_iff_ne.mpr hmod]
       · simp [decide_eq_true hgt]
+      · simp [hNull]
     simp [hcond]
-  · intro hres hvp hlen hnoWrap
+  · intro hres hvp hlen hNull hnoWrap
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = false := by
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = false := by
       have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
       have h2 : (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) = false := by
         rcases hvp with hv0 | ⟨hpn, hmod⟩
@@ -2540,7 +2554,7 @@ theorem sysKeccak256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
         · simp [beq_false_of_ne hpn, hmod]
       have h3 : decide (valsLen > 20000) = false :=
         decide_eq_false (UInt64.not_lt.mpr hlen)
-      simp [h1, h2, h3]
+      simp [h1, h2, h3, hNull]
     unfold sysKeccak256
     rw [hcond]; simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨_, rfl, ?_, ?_⟩
@@ -2592,10 +2606,11 @@ theorem sysKeccak256_multislice_and_distinct_same_ptr :
     writing all 32 digest bytes into `resultPtr`, via `sol_blake3`.
     Aborts with `.err Err.invalidArgument s` (matching Agave `SyscallHash::<Blake3Hasher>` /
     `translate_slice::<VmSlice<u8>>`) on null `resultPtr`, null or misaligned
-    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, or `valsLen > 20000`
-    (Agave `HASH_BYTES_MAX_SLICES`). -/
+    (`valsPtr.toNat % 8 != 0`) `valsPtr` with `valsLen > 0`, `valsLen > 20000`
+    (Agave `HASH_BYTES_MAX_SLICES`), or a null slice with a non-zero length. -/
 @[noinline] def sysBlake3 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
-  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 then
+  if resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) || valsLen > 20000 ||
+      s.hasNullSlice valsPtr valsLen.toNat then
     .err Err.invalidArgument s
   else
     let msg := s.readSliceVec valsPtr valsLen.toNat
@@ -2610,10 +2625,11 @@ theorem sysKeccak256_multislice_and_distinct_same_ptr :
        where `s'.readBytes resultPtr 32 = Blake3.hash (s.readSliceVec valsPtr valsLen.toNat)`
        and every byte outside `[resultPtr, resultPtr + 32)` is preserved unchanged. -/
 theorem sysBlake3_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
-    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000) →
+    ((resultPtr = 0 ∨ (valsLen ≠ 0 ∧ (valsPtr = 0 ∨ valsPtr.toNat % 8 ≠ 0)) ∨ valsLen > 20000 ∨
+        s.hasNullSlice valsPtr valsLen.toNat = true) →
       sysBlake3 valsPtr valsLen resultPtr s = .err Err.invalidArgument s) ∧
     (resultPtr ≠ 0 → (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) → valsLen ≤ 20000 →
-      resultPtr.toNat + 32 ≤ 2 ^ 64 →
+      s.hasNullSlice valsPtr valsLen.toNat = false → resultPtr.toNat + 32 ≤ 2 ^ 64 →
       ∃ s', sysBlake3 valsPtr valsLen resultPtr s = .ok 0 s' ∧
         s'.readBytes resultPtr 32 = Blake3.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
         ∀ x : UInt64, (x.toNat < resultPtr.toNat ∨ resultPtr.toNat + 32 ≤ x.toNat) →
@@ -2622,18 +2638,19 @@ theorem sysBlake3_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
   · intro hBad
     unfold sysBlake3
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = true := by
-      rcases hBad with rfl | ⟨hv, hp⟩ | hgt
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = true := by
+      rcases hBad with rfl | ⟨hv, hp⟩ | hgt | hNull
       · simp
       · have h1 : (valsLen != 0) = true := bne_iff_ne.mpr hv
         rcases hp with rfl | hmod
         · simp [h1]
         · simp [h1, bne_iff_ne.mpr hmod]
       · simp [decide_eq_true hgt]
+      · simp [hNull]
     simp [hcond]
-  · intro hres hvp hlen hnoWrap
+  · intro hres hvp hlen hNull hnoWrap
     have hcond : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-        valsLen > 20000) = false := by
+        valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = false := by
       have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
       have h2 : (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) = false := by
         rcases hvp with hv0 | ⟨hpn, hmod⟩
@@ -2641,7 +2658,7 @@ theorem sysBlake3_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
         · simp [beq_false_of_ne hpn, hmod]
       have h3 : decide (valsLen > 20000) = false :=
         decide_eq_false (UInt64.not_lt.mpr hlen)
-      simp [h1, h2, h3]
+      simp [h1, h2, h3, hNull]
     unfold sysBlake3
     rw [hcond]; simp only [Bool.false_eq_true, ↓reduceIte]
     refine ⟨_, rfl, ?_, ?_⟩

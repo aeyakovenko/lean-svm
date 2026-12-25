@@ -3599,6 +3599,7 @@ dependencies = [
  "solana-keccak-hasher",
  "solana-keypair",
  "solana-message",
+ "solana-rent",
  "solana-signer",
  "solana-transaction",
  "solana-transaction-error",

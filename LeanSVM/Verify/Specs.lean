@@ -565,14 +565,14 @@ theorem getClockSlot_succeeds (s : SvmState)
 theorem sysKeccak256_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
     sysKeccak256 valsPtr valsLen resultPtr s = .ok rc s' ↔
       resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-      valsLen ≤ 20000 ∧ rc = 0 ∧
+      valsLen ≤ 20000 ∧ s.hasNullSlice valsPtr valsLen.toNat = false ∧ rc = 0 ∧
       s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) := by
   unfold sysKeccak256
   split
   · rename_i hBad
     constructor
     · intro h; cases h
-    · rintro ⟨hres, hvp, hlen, _, _⟩
+    · rintro ⟨hres, hvp, hlen, hnull, _, _⟩
       have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
       have h2 : (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) = false := by
         rcases hvp with hv0 | ⟨hpn, hmod⟩
@@ -580,40 +580,41 @@ theorem sysKeccak256_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmS
         · simp [beq_false_of_ne hpn, hmod]
       have h3 : decide (valsLen > 20000) = false :=
         decide_eq_false (UInt64.not_lt.mpr hlen)
-      simp [h1, h2, h3] at hBad
+      simp [h1, h2, h3, hnull] at hBad
   · rename_i hNotBad
     constructor
     · intro h
       cases h
       have hF : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-          valsLen > 20000) = false := Bool.eq_false_iff.mpr hNotBad
+          valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = false := Bool.eq_false_iff.mpr hNotBad
       simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, beq_eq_false_iff_ne,
         bne_eq_false_iff_eq, decide_eq_false_iff_not] at hF
-      rcases hF with ⟨⟨hres, hvp⟩, hlen⟩
-      refine ⟨hres, ?_, UInt64.not_lt.mp hlen, rfl, rfl⟩
+      rcases hF with ⟨⟨⟨hres, hvp⟩, hlen⟩, hnull⟩
+      refine ⟨hres, ?_, UInt64.not_lt.mp hlen, hnull, rfl, rfl⟩
       rcases hvp with hv0 | ⟨hpn, hmod⟩
       · exact Or.inl hv0
       · exact Or.inr ⟨hpn, hmod⟩
-    · rintro ⟨_, _, _, rfl, rfl⟩; rfl
+    · rintro ⟨_, _, _, _, rfl, rfl⟩; rfl
 
 theorem keccak256_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
     keccak256 valsPtr valsLen resultPtr s = .ok rc s' ↔
       resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-      valsLen ≤ 20000 ∧ rc = 0 ∧
+      valsLen ≤ 20000 ∧ s.hasNullSlice valsPtr valsLen.toNat = false ∧ rc = 0 ∧
       s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) :=
   sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s'
 
 theorem keccak256_succeeds (valsPtr valsLen resultPtr : UInt64) (s : SvmState)
     (hres : resultPtr ≠ 0) (hvp : valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0))
-    (hlen : valsLen ≤ 20000) (hnoWrap : resultPtr.toNat + 32 ≤ 2 ^ 64) :
+    (hlen : valsLen ≤ 20000) (hnull : s.hasNullSlice valsPtr valsLen.toNat = false)
+    (hnoWrap : resultPtr.toNat + 32 ≤ 2 ^ 64) :
     let s' := s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat))
     keccak256 valsPtr valsLen resultPtr s = .ok 0 s' ∧
     s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
     ∀ x : UInt64, ¬ inSpan resultPtr 32 x → s'.mem x = s.mem x := by
-  rcases (sysKeccak256_spec valsPtr valsLen resultPtr s).2 hres hvp hlen hnoWrap with
+  rcases (sysKeccak256_spec valsPtr valsLen resultPtr s).2 hres hvp hlen hnull hnoWrap with
     ⟨s', hok, hrb, hfr⟩
   have hsEq : s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) :=
-    ((sysKeccak256_ok_iff valsPtr valsLen resultPtr 0 s s').mp hok).2.2.2.2
+    ((sysKeccak256_ok_iff valsPtr valsLen resultPtr 0 s s').mp hok).2.2.2.2.2
   subst hsEq
   refine ⟨hok, hrb, fun x hx => hfr x ?_⟩
   unfold inSpan at hx
@@ -623,14 +624,14 @@ theorem keccak256_succeeds (valsPtr valsLen resultPtr : UInt64) (s : SvmState)
 theorem sysBlake3_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
     sysBlake3 valsPtr valsLen resultPtr s = .ok rc s' ↔
       resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-      valsLen ≤ 20000 ∧ rc = 0 ∧
+      valsLen ≤ 20000 ∧ s.hasNullSlice valsPtr valsLen.toNat = false ∧ rc = 0 ∧
       s' = s.writeBytes resultPtr (Blake3.hash (s.readSliceVec valsPtr valsLen.toNat)) := by
   unfold sysBlake3
   split
   · rename_i hBad
     constructor
     · intro h; cases h
-    · rintro ⟨hres, hvp, hlen, _, _⟩
+    · rintro ⟨hres, hvp, hlen, hnull, _, _⟩
       have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
       have h2 : (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) = false := by
         rcases hvp with hv0 | ⟨hpn, hmod⟩
@@ -638,40 +639,41 @@ theorem sysBlake3_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmStat
         · simp [beq_false_of_ne hpn, hmod]
       have h3 : decide (valsLen > 20000) = false :=
         decide_eq_false (UInt64.not_lt.mpr hlen)
-      simp [h1, h2, h3] at hBad
+      simp [h1, h2, h3, hnull] at hBad
   · rename_i hNotBad
     constructor
     · intro h
       cases h
       have hF : (resultPtr == 0 || (valsLen != 0 && (valsPtr == 0 || valsPtr.toNat % 8 != 0)) ||
-          valsLen > 20000) = false := Bool.eq_false_iff.mpr hNotBad
+          valsLen > 20000 || s.hasNullSlice valsPtr valsLen.toNat) = false := Bool.eq_false_iff.mpr hNotBad
       simp only [Bool.or_eq_false_iff, Bool.and_eq_false_iff, beq_eq_false_iff_ne,
         bne_eq_false_iff_eq, decide_eq_false_iff_not] at hF
-      rcases hF with ⟨⟨hres, hvp⟩, hlen⟩
-      refine ⟨hres, ?_, UInt64.not_lt.mp hlen, rfl, rfl⟩
+      rcases hF with ⟨⟨⟨hres, hvp⟩, hlen⟩, hnull⟩
+      refine ⟨hres, ?_, UInt64.not_lt.mp hlen, hnull, rfl, rfl⟩
       rcases hvp with hv0 | ⟨hpn, hmod⟩
       · exact Or.inl hv0
       · exact Or.inr ⟨hpn, hmod⟩
-    · rintro ⟨_, _, _, rfl, rfl⟩; rfl
+    · rintro ⟨_, _, _, _, rfl, rfl⟩; rfl
 
 theorem blake3_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
     blake3 valsPtr valsLen resultPtr s = .ok rc s' ↔
       resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-      valsLen ≤ 20000 ∧ rc = 0 ∧
+      valsLen ≤ 20000 ∧ s.hasNullSlice valsPtr valsLen.toNat = false ∧ rc = 0 ∧
       s' = s.writeBytes resultPtr (Blake3.hash (s.readSliceVec valsPtr valsLen.toNat)) :=
   sysBlake3_ok_iff valsPtr valsLen resultPtr rc s s'
 
 theorem blake3_succeeds (valsPtr valsLen resultPtr : UInt64) (s : SvmState)
     (hres : resultPtr ≠ 0) (hvp : valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0))
-    (hlen : valsLen ≤ 20000) (hnoWrap : resultPtr.toNat + 32 ≤ 2 ^ 64) :
+    (hlen : valsLen ≤ 20000) (hnull : s.hasNullSlice valsPtr valsLen.toNat = false)
+    (hnoWrap : resultPtr.toNat + 32 ≤ 2 ^ 64) :
     let s' := s.writeBytes resultPtr (Blake3.hash (s.readSliceVec valsPtr valsLen.toNat))
     blake3 valsPtr valsLen resultPtr s = .ok 0 s' ∧
     s'.readBytes resultPtr 32 = Blake3.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
     ∀ x : UInt64, ¬ inSpan resultPtr 32 x → s'.mem x = s.mem x := by
-  rcases (sysBlake3_spec valsPtr valsLen resultPtr s).2 hres hvp hlen hnoWrap with
+  rcases (sysBlake3_spec valsPtr valsLen resultPtr s).2 hres hvp hlen hnull hnoWrap with
     ⟨s', hok, hrb, hfr⟩
   have hsEq : s' = s.writeBytes resultPtr (Blake3.hash (s.readSliceVec valsPtr valsLen.toNat)) :=
-    ((sysBlake3_ok_iff valsPtr valsLen resultPtr 0 s s').mp hok).2.2.2.2
+    ((sysBlake3_ok_iff valsPtr valsLen resultPtr 0 s s').mp hok).2.2.2.2.2
   subst hsEq
   refine ⟨hok, hrb, fun x hx => hfr x ?_⟩
   unfold inSpan at hx
@@ -1201,32 +1203,34 @@ theorem getClockSlot_spec (s0 : SvmState) :
 @[spec]
 theorem keccak256_spec (valsPtr valsLen resultPtr : UInt64) (s0 : SvmState) :
     ⦃fun s => ⌜s = s0 ∧ resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-               valsLen ≤ 20000 ∧ resultPtr.toNat + 32 ≤ 2 ^ 64⌝⦄
+               valsLen ≤ 20000 ∧ s0.hasNullSlice valsPtr valsLen.toNat = false ∧
+               resultPtr.toNat + 32 ≤ 2 ^ 64⌝⦄
       keccak256 valsPtr valsLen resultPtr
     ⦃post⟨fun rc s => ⌜rc = 0 ∧
                        s = s0.writeBytes resultPtr (Keccak256.hash (s0.readSliceVec valsPtr valsLen.toNat)) ∧
                        s.readBytes resultPtr 32 = Keccak256.hash (s0.readSliceVec valsPtr valsLen.toNat) ∧
                        ∀ x, ¬ inSpan resultPtr 32 x → s.mem x = s0.mem x⌝,
           fun _ _ => ⌜False⌝⟩⦄ :=
-  (triple_iff ..).mpr fun s ⟨hs, hres, hvp, hlen, hnoWrap⟩ => by
+  (triple_iff ..).mpr fun s ⟨hs, hres, hvp, hlen, hnull, hnoWrap⟩ => by
     subst hs
-    rcases keccak256_succeeds valsPtr valsLen resultPtr s hres hvp hlen hnoWrap with
+    rcases keccak256_succeeds valsPtr valsLen resultPtr s hres hvp hlen hnull hnoWrap with
       ⟨hok, hrb, hfr⟩
     rw [hok]; exact ⟨rfl, rfl, hrb, hfr⟩
 
 @[spec]
 theorem blake3_spec (valsPtr valsLen resultPtr : UInt64) (s0 : SvmState) :
     ⦃fun s => ⌜s = s0 ∧ resultPtr ≠ 0 ∧ (valsLen = 0 ∨ (valsPtr ≠ 0 ∧ valsPtr.toNat % 8 = 0)) ∧
-               valsLen ≤ 20000 ∧ resultPtr.toNat + 32 ≤ 2 ^ 64⌝⦄
+               valsLen ≤ 20000 ∧ s0.hasNullSlice valsPtr valsLen.toNat = false ∧
+               resultPtr.toNat + 32 ≤ 2 ^ 64⌝⦄
       blake3 valsPtr valsLen resultPtr
     ⦃post⟨fun rc s => ⌜rc = 0 ∧
                        s = s0.writeBytes resultPtr (Blake3.hash (s0.readSliceVec valsPtr valsLen.toNat)) ∧
                        s.readBytes resultPtr 32 = Blake3.hash (s0.readSliceVec valsPtr valsLen.toNat) ∧
                        ∀ x, ¬ inSpan resultPtr 32 x → s.mem x = s0.mem x⌝,
           fun _ _ => ⌜False⌝⟩⦄ :=
-  (triple_iff ..).mpr fun s ⟨hs, hres, hvp, hlen, hnoWrap⟩ => by
+  (triple_iff ..).mpr fun s ⟨hs, hres, hvp, hlen, hnull, hnoWrap⟩ => by
     subst hs
-    rcases blake3_succeeds valsPtr valsLen resultPtr s hres hvp hlen hnoWrap with
+    rcases blake3_succeeds valsPtr valsLen resultPtr s hres hvp hlen hnull hnoWrap with
       ⟨hok, hrb, hfr⟩
     rw [hok]; exact ⟨rfl, rfl, hrb, hfr⟩
 

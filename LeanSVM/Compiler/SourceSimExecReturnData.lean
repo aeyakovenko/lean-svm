@@ -61,12 +61,26 @@ theorem exec_setReturnData {W : MonoState → Ptr → Nat → Prop} {m : MonoPro
     cases hSys
     exact hAcc
 
+/-- Slices that lie in account memory have no null pointer. -/
+theorem hasNullSlice_of_slicesAccount (s : SvmState) (p : UInt64) (n : Nat) (h : SlicesAccount s p n) :
+    s.hasNullSlice p n = false := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ n ih =>
+    have hne : (s.readU64 p == 0) = false := by
+      refine beq_false_of_ne fun e => ?_
+      have hlo := h.2.2.1.1
+      rw [e] at hlo
+      exact absurd hlo (by decide)
+    simp only [SvmState.hasNullSlice, hne, Bool.and_false, Bool.false_or, ih (p + 16) h.2.2.2]
+
 /-- A `sha256` call with valid arguments succeeds. -/
 theorem sha256_ok {p n out : UInt64} (s : SvmState)
-    (hv : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false) :
+    (hv : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false)
+    (hn : s.hasNullSlice p n.toNat = false) :
     sysSha256 p n out s = .ok 0 (s.writeBytes out (Sha256.hash (s.readSliceVec p n.toNat))) := by
   unfold sysSha256
-  simp only [hv, Bool.false_eq_true, ↓reduceIte]
+  simp only [hv, hn, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
 
 theorem slicesAccount_mem (s : SvmState) (p : UInt64) (n : Nat) :
     SlicesAccount { mem := s.mem } p n = SlicesAccount s p n := by
@@ -84,7 +98,7 @@ theorem exec_sha256 {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {
     (next : SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
       (machOf (s.writeBytes out (Sha256.hash (s.readSliceVec p n.toNat))))) t) :
     SafePathW W m ro (.running (.letBind v (.externCall "sol_sha256" args) body) e k (machOf s)) t := by
-  have hOk := sha256_ok s hv
+  have hOk := sha256_ok s hv (hasNullSlice_of_slicesAccount s p n.toNat hSl)
   generalize Sha256.hash (s.readSliceVec p n.toNat) = dg at next hOk
   have hMeta : (s.writeBytes out dg).toMeta = s.toMeta := writeBytes_meta _ _ _
   have hSp : (s.writeBytes out dg).stackSp = s.stackSp := congrArg SvmMeta.stackSp hMeta

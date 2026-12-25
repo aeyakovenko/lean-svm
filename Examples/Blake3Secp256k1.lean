@@ -87,7 +87,7 @@ set_option linter.deprecated.syntax false in
     outside `sliceDesc[0..16)` and `dataPtr[0..40)`. -/
 theorem blake3SingleCore_spec (sliceDesc ixPtr ixLen dataPtr : UInt64) (s0 : SvmState) :
     ⦃fun s => ⌜s = s0 ∧ sliceDesc ≠ 0 ∧ sliceDesc.toNat % 8 = 0 ∧
-               sliceDesc.toNat + 16 ≤ 2 ^ 64 ∧
+               sliceDesc.toNat + 16 ≤ 2 ^ 64 ∧ ixPtr + 1 ≠ 0 ∧
                dataPtr ≠ 0 ∧ dataPtr.toNat + 40 ≤ 2 ^ 64 ∧
                (dataPtr.toNat + 32 ≤ sliceDesc.toNat ∨ sliceDesc.toNat + 16 ≤ dataPtr.toNat)⌝⦄
       blake3SingleCore sliceDesc ixPtr ixLen dataPtr
@@ -101,7 +101,17 @@ theorem blake3SingleCore_spec (sliceDesc ixPtr ixLen dataPtr : UInt64) (s0 : Svm
   unfold blake3SingleCore
   mvcgen
   all_goals simp_all
-  · omega
+  · refine ⟨?_, by omega⟩
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hAt8 : (sliceDesc + 8).toNat = sliceDesc.toNat + 8 := by
+      rw [u64_add_toNat_noWrap (by omega), h8]
+    have hPtr : ((s0.writeU64 sliceDesc (ixPtr + 1)).writeU64 (sliceDesc + 8) (ixLen - 1)).readU64 sliceDesc =
+        ixPtr + 1 := by
+      rw [readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega)
+        (by unfold spansDisjoint; rw [h8, hAt8]; exact Or.inr (Nat.le_refl _))]
+      exact readU64_writeU64_same' ..
+    have nz : (ixPtr + 1 == 0) = false := beq_false_of_ne (by simp_all)
+    simp only [SvmState.hasNullSlice, hPtr, nz, Bool.and_false, Bool.or_false]
   · rename_i r1 s1 u2 s2 hPre hs1 hs2 hBlake hs3
     rcases hBlake with ⟨rfl, rfl, hrbBlake, hfrBlake⟩
     intro hs4

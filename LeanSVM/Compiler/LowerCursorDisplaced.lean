@@ -207,7 +207,10 @@ theorem sha256_respects_of_slices {region : UInt64 → Prop} {p n out a4 a5 : UI
     ∃ m₂', solanaSyscallSem.call "sol_sha256" (p, n, out, a4, a5) m₂ h = some (rv, m₂', h') ∧
       MemAgreeOutside region m₁' m₂' := by
   simp only [solanaSyscallSem, sysSha256] at hc ⊢
-  by_cases hg : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = true
+  rw [← LowerSyscallFraming.nullSlices_agree region (SvmState.ofMemMeta m₁ h)
+    (SvmState.ofMemMeta m₂ h) p n.toNat hm hs]
+  by_cases hg : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
+      (SvmState.ofMemMeta m₁ h).hasNullSlice p n.toNat) = true
   · simp [hg] at hc
   · simp only [hg, Bool.false_eq_true, ite_false] at hc ⊢
     cases hc
@@ -820,8 +823,22 @@ private theorem sha256_call_rebase (sp : Ptr)
     solanaSyscallSem.call "sol_sha256" args mem { host with stackSp := sp } =
       some (rv, mem', { host' with stackSp := sp }) := by
   simp only [solanaSyscallSem, sysSha256] at h ⊢
+  have hnull : (SvmState.ofMemMeta mem { host with stackSp := sp }).hasNullSlice args.1 args.2.1.toNat =
+      (SvmState.ofMemMeta mem host).hasNullSlice args.1 args.2.1.toNat := by
+    have hrec : ∀ n p, (SvmState.ofMemMeta mem { host with stackSp := sp }).hasNullSlice p n =
+        (SvmState.ofMemMeta mem host).hasNullSlice p n := by
+      intro n
+      induction n with
+      | zero => intro _; rfl
+      | succ n ih =>
+        intro p
+        simp only [SvmState.hasNullSlice, ih]
+        rfl
+    exact hrec _ _
+  rw [hnull]
   by_cases hg : (args.2.2.1 == 0 ||
-      (args.2.1 != 0 && (args.1 == 0 || args.1.toNat % 8 != 0)) || args.2.1 > 20000) = true
+      (args.2.1 != 0 && (args.1 == 0 || args.1.toNat % 8 != 0)) || args.2.1 > 20000 ||
+      (SvmState.ofMemMeta mem host).hasNullSlice args.1 args.2.1.toNat) = true
   · simp [hg] at h
   · simp only [hg, Bool.false_eq_true, ite_false] at h ⊢
     cases h

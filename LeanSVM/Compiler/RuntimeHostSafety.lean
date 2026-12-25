@@ -103,9 +103,10 @@ theorem sha256_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irMem 
   have hC := hCall
   simp only [solanaSyscallSem] at hC
   unfold sysSha256 at hC
-  obtain ⟨hVis, hWrap, hSep⟩ := hSafe (step_ite hC).1
+  obtain ⟨hValid, hNull⟩ := Bool.or_eq_false_iff.mp (step_ite hC).1
+  obtain ⟨hVis, hWrap, hSep⟩ := hSafe hValid
   have ⟨h1, h2, hObs⟩ := sha256_calls_agree (fun _ => S) (dummyIn S irMem md) irMem machMem md a.1 a.2.1 a.2.2.1
-    (step_ite hC).1 hAgree hVis
+    hValid hAgree hVis hNull
   dsimp only at h1 h2 hObs
   rw [h1] at hCall
   cases hCall
@@ -426,7 +427,8 @@ private theorem hash32_spillFrame (S F : Ptr → Prop) (h : List UInt8 → List 
     (hSafe : ShaValid a.1 a.2.1 a.2.2.1 → SlicesVisible S (SvmState.ofMemMeta irMem md) a.1 a.2.1.toNat ∧
       a.2.2.1.toNat + 32 ≤ 2 ^ 64 ∧ BufferSeparated a.2.2.1 32 F) :
     SpillFrame S F (fun m =>
-      match if a.2.2.1 == 0 || (a.2.1 != 0 && (a.1 == 0 || a.1.toNat % 8 != 0)) || a.2.1 > 20000 then
+      match if a.2.2.1 == 0 || (a.2.1 != 0 && (a.1 == 0 || a.1.toNat % 8 != 0)) || a.2.1 > 20000 ||
+          (SvmState.ofMemMeta m md).hasNullSlice a.1 a.2.1.toNat then
           SvmStep.err Err.invalidArgument (SvmState.ofMemMeta m md)
         else
           let st := SvmState.ofMemMeta m md
@@ -435,12 +437,16 @@ private theorem hash32_spillFrame (S F : Ptr → Prop) (h : List UInt8 → List 
       | SvmStep.err _ _ => none) irMem machMem rv mem' env' :=
   sfOf fun hCall => by
   dsimp only at hCall ⊢
-  obtain ⟨hValid, hOk⟩ := step_ite hCall
+  obtain ⟨hCond, hOk⟩ := step_ite hCall
+  obtain ⟨hValid, hNull⟩ := Bool.or_eq_false_iff.mp hCond
   obtain ⟨hVis, hWrap, hSep⟩ := hSafe hValid
   cases hOk
+  have hNullM := (nullSlices_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
+    a.1 a.2.1.toNat hAgree hVis).symm.trans hNull
   have hRd := readSlices_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
     a.1 a.2.1.toNat hAgree hVis
-  simp only [hValid, Bool.false_eq_true, ↓reduceIte, writeBytes_meta, SvmState.toMeta_ofMemMeta]
+  simp only [hValid, hNullM, Bool.or_false, Bool.false_eq_true, ↓reduceIte, writeBytes_meta,
+    SvmState.toMeta_ofMemMeta]
   refine ⟨((SvmState.ofMemMeta machMem md).writeBytes a.2.2.1
       (h ((SvmState.ofMemMeta irMem md).readSliceVec a.1 a.2.1.toNat))).mem,
     ?_, writeBytes_agree S (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md) _ _ hAgree,
@@ -956,7 +962,7 @@ private theorem hash32_clear_spillFrame (D F : Ptr → Prop) (h : List UInt8 →
     SpillFrame (fun addr => D addr ∧ ¬ (ShaValid a.1 a.2.1 a.2.2.1 ∧ a.2.2.1.toNat ≤ addr.toNat ∧
         addr.toNat < a.2.2.1.toNat + 32)) F
       (fun m => match if a.2.2.1 == 0 || (a.2.1 != 0 && (a.1 == 0 || a.1.toNat % 8 != 0)) ||
-            a.2.1 > 20000 then SvmStep.err Err.invalidArgument (SvmState.ofMemMeta m md)
+            a.2.1 > 20000 || (SvmState.ofMemMeta m md).hasNullSlice a.1 a.2.1.toNat then SvmStep.err Err.invalidArgument (SvmState.ofMemMeta m md)
           else let st := SvmState.ofMemMeta m md
                SvmStep.ok 0 (st.writeBytes a.2.2.1 (h (st.readSliceVec a.1 a.2.1.toNat))) with
         | SvmStep.ok rc s => some (rc, s.mem, s.toMeta) | SvmStep.err _ _ => none)
@@ -967,7 +973,14 @@ private theorem hash32_clear_spillFrame (D F : Ptr → Prop) (h : List UInt8 →
           a.2.1 > 20000) = false := hV
       have hRd := readSlices_agree D (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
         a.1 a.2.1.toNat hAgree (hSafe hV).1
-      simp only [hV', Bool.false_eq_true, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at hIR hMach
+      have hAg := nullSlices_agree D (SvmState.ofMemMeta irMem md) (SvmState.ofMemMeta machMem md)
+        a.1 a.2.1.toNat hAgree (hSafe hV).1
+      cases hN : (SvmState.ofMemMeta irMem md).hasNullSlice a.1 a.2.1.toNat with
+      | true => simp [hV', hN] at hIR
+      | false =>
+      have hNM := hAg.symm.trans hN
+      simp only [hV', hN, hNM, Bool.or_false, Bool.false_eq_true, ↓reduceIte, Option.some.injEq,
+        Prod.mk.injEq] at hIR hMach
       rw [← hIR.2.1, ← hMach.2.1, hRd]
       exact writeBytes_eq_inside _ _ a.2.2.1 _ (by
         rw [hLen]

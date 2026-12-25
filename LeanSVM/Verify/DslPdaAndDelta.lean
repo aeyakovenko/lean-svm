@@ -486,8 +486,33 @@ private theorem requirePdaEq_exec (spec : PdaSpec) (pdaAcc : AccountView) (err :
       show (4 : UInt64).toNat = 4 from rfl, show (32 : UInt64).toNat = 32 from rfl,
       show (1 : UInt64).toNat = 1 from rfl, show (21 : UInt64).toNat = 21 from rfl,
       hTag, hSeed, hBump, hProg, hMarkBytes, List.append_nil, List.append_assoc]
+  have hNull : sPre.hasNullSlice buf (UInt64.toNat 5) = false := by
+    have ne0 (x : Ptr) (h : 0 < x.toNat) : (x == 0) = false :=
+      beq_false_of_ne fun e => by
+        rw [e] at h
+        exact absurd h (by decide)
+    have hBufPos : 0 < buf.toNat := Nat.pos_of_ne_zero fun e =>
+      hBufNe0 (UInt64.toNat_inj.mp e)
+    have hSpPos : 0 < s.stackSp.toNat := by omega
+    have n112 := ne0 (buf + 112) (by omega)
+    have n116 := ne0 (buf + 116) (by omega)
+    have n120 := ne0 (buf + 120) (by omega)
+    have nSeed := ne0 spec.seed (Nat.lt_of_lt_of_le hSpPos hSeedHi.1)
+    have nProg := ne0 spec.progId (Nat.lt_of_lt_of_le hSpPos hProgHi.1)
+    rw [show (5 : UInt64).toNat = 5 from rfl]
+    simp only [SvmState.hasNullSlice, u64_add_assoc,
+      show (16 : UInt64) + 8 = 24 from rfl, show (16 : UInt64) + 16 = 32 from rfl,
+      show (32 : UInt64) + 8 = 40 from rfl, show (32 : UInt64) + 16 = 48 from rfl,
+      show (48 : UInt64) + 8 = 56 from rfl, show (48 : UInt64) + 16 = 64 from rfl,
+      show (64 : UInt64) + 8 = 72 from rfl,
+      hD0,
+      show sPre.readU64 (buf + 16) = spec.seed from hPreDesc 2 (by decide),
+      show sPre.readU64 (buf + 32) = buf + 116 from hPreDesc 4 (by decide),
+      show sPre.readU64 (buf + 48) = spec.progId from hPreDesc 6 (by decide),
+      show sPre.readU64 (buf + 64) = buf + 120 from hPreDesc 8 (by decide),
+      n112, n116, n120, nSeed, nProg, Bool.and_false, Bool.or_false]
   obtain ⟨sSha, hShaRun, hShaDig, hShaFrame⟩ := (sysSha256_spec buf 5 (buf + 80) sPre).2
-    h80Ne0 (Or.inr ⟨hBufNe0, hBufAlign⟩) (by decide) hNW80
+    h80Ne0 (Or.inr ⟨hBufNe0, hBufAlign⟩) (by decide) hNull hNW80
   have hShaMeta : sSha.slot = sPre.slot ∧ sSha.cpiTrace = sPre.cpiTrace ∧ sSha.stackSp = sPre.stackSp := by
     unfold sysSha256 at hShaRun
     split at hShaRun

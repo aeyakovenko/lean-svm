@@ -108,16 +108,28 @@ theorem readSlices_agree (R : UInt64 → Prop) (s t : SvmState) (p : UInt64) (n 
     simp only [SvmState.readSliceVec, ← hp, ← hl]
     rw [readBytes_agree R s t _ _ hm hr.2.2.1, ih (p + 16) hr.2.2.2]
 
+theorem nullSlices_agree (R : UInt64 → Prop) (s t : SvmState) (p : UInt64) (n : Nat)
+    (hm : MemAgreeOutside R s.mem t.mem) (hr : SlicesVisible R s p n) :
+    s.hasNullSlice p n = t.hasNullSlice p n := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ n ih =>
+    have hp := readWord_agree R s t p hm hr.1
+    have hl := readWord_agree R s t (p + 8) hm hr.2.1
+    simp only [SvmState.hasNullSlice, ← hp, ← hl]
+    rw [ih (p + 16) hr.2.2.2]
+
 /-- Scalar argument validation is independent of memory. -/
 def ShaValid (p n out : UInt64) : Prop :=
   (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false
 
-theorem sha256_exact (m : Memory) (h : SvmMeta) (p n out : UInt64) (hv : ShaValid p n out) :
+theorem sha256_exact (m : Memory) (h : SvmMeta) (p n out : UInt64) (hv : ShaValid p n out)
+    (hn : (SvmState.ofMemMeta m h).hasNullSlice p n.toNat = false) :
     solanaSyscallSem.call "sol_sha256" (p, n, out, 0, 0) m h =
       some (0, ((SvmState.ofMemMeta m h).writeBytes out
         (Sha256.hash ((SvmState.ofMemMeta m h).readSliceVec p n.toNat))).mem, h) := by
   unfold ShaValid at hv
-  simp only [solanaSyscallSem, sysSha256, hv, Bool.false_eq_true, ite_false]
+  simp only [solanaSyscallSem, sysSha256, hv, hn, Bool.or_false, Bool.false_eq_true, ite_false]
   rw [writeBytes_meta, SvmState.toMeta_ofMemMeta]
 
 theorem sha256_buffer_frame (s : SvmState) (p n out : UInt64)
@@ -419,12 +431,13 @@ theorem log64_halts (x : Input) (a b c d e : UInt64) :
   syscall_halts _ _ _ _ _ _ (log64_exact _ _ _ _ _ _ _)
 
 /-- Positive witness: arbitrary slice descriptors and arbitrary input memory. -/
-theorem sha256_halts (x : Input) (p n out : UInt64) (hv : ShaValid p n out) :
+theorem sha256_halts (x : Input) (p n out : UInt64) (hv : ShaValid p n out)
+    (hn : (SvmState.ofMemMeta x.initMem x.hostState).hasNullSlice p n.toNat = false) :
     let m := ((SvmState.ofMemMeta x.initMem x.hostState).writeBytes out
       (Sha256.hash ((SvmState.ofMemMeta x.initMem x.hostState).readSliceVec p n.toNat))).mem
     MonoHalts (syscallSource "sol_sha256" (p, n, out, 0, 0)) [] x ⟨0, m, x.hostState⟩ ∧
       IRHalts (syscallIR "sol_sha256" (p, n, out, 0, 0)) x ⟨0, m, x.hostState⟩ :=
-  syscall_halts _ _ _ _ _ _ (sha256_exact _ _ _ _ _ hv)
+  syscall_halts _ _ _ _ _ _ (sha256_exact _ _ _ _ _ hv hn)
 
 /-- Positive witness for every selected canonical PDA and bump, without evaluating crypto in tactics. -/
 theorem pda_halts (x : Input) (p n pid out bp : UInt64) (seeds digest : List UInt8) (bump : UInt8)
@@ -488,13 +501,14 @@ theorem empty_sha256_halts (x : Input) :
     let y : Output := ⟨0, (s.writeBytes 16 (Sha256.hash [])).mem, x.hostState⟩
     MonoHalts (syscallSource "sol_sha256" (0, 0, 16, 0, 0)) [] x y ∧
       IRHalts (syscallIR "sol_sha256" (0, 0, 16, 0, 0)) x y :=
-  sha256_halts x 0 0 16 rfl
+  sha256_halts x 0 0 16 rfl rfl
 
 /-- Combined actual-call and observation theorem for SHA buffer writes. -/
 theorem sha256_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
     (m₁ m₂ : Memory) (h : SvmMeta) (p n out : UInt64) (hv : ShaValid p n out)
     (hm : MemAgreeOutside (priv x) m₁ m₂)
-    (hr : SlicesVisible (priv x) (SvmState.ofMemMeta m₁ h) p n.toNat) :
+    (hr : SlicesVisible (priv x) (SvmState.ofMemMeta m₁ h) p n.toNat)
+    (hn : (SvmState.ofMemMeta m₁ h).hasNullSlice p n.toNat = false) :
     let s := SvmState.ofMemMeta m₁ h
     let t := SvmState.ofMemMeta m₂ h
     let y : Output := ⟨0, (s.writeBytes out (Sha256.hash (s.readSliceVec p n.toNat))).mem, h⟩
@@ -503,7 +517,8 @@ theorem sha256_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
       some (y.retCode, y.finalMem, y.finalHost) ∧
     solanaSyscallSem.call "sol_sha256" (p, n, out, 0, 0) m₂ h =
       some (z.retCode, z.finalMem, z.finalHost) ∧ ObsEqOutside priv x y z :=
-  ⟨sha256_exact _ _ _ _ _ hv, sha256_exact _ _ _ _ _ hv,
+  ⟨sha256_exact _ _ _ _ _ hv hn, sha256_exact _ _ _ _ _ hv
+      ((nullSlices_agree (priv x) (SvmState.ofMemMeta m₁ h) (SvmState.ofMemMeta m₂ h) p n.toNat hm hr) ▸ hn),
     sha256_observation priv x m₁ m₂ h p n out hm hr⟩
 
 /-- Selected canonical PDA/bump bytes agree, and both actual calls have equal observations. -/
