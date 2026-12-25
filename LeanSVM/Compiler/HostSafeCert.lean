@@ -162,6 +162,11 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
         exact hok src off hSrc
       · simp only [beq_false_of_ne hrd] at hlk
         exact stackAddrsOk_setVReg_kill hok r off' hlk
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    exact stackAddrsOk_setVReg_kill (ir := ir.setMem (storeBytes ir.mem stackCell .b8
+      (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size))) (fun r off hlk => hok r off hlk)
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | rodataLoad _ _ _ _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he

@@ -161,6 +161,11 @@ private theorem offsOk_evalIRStmt {ptr : UInt64} {m : Offs} {s : Stmt} {ir ir' :
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact offsOk_kill hok
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    exact offsOk_kill (ir := ir.setMem (storeBytes ir.mem stackCell .b8
+      (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size))) (fun r k hlk => hok r k hlk)
   | binOp _ _ _ _ =>
     simp only [evalIRStmt] at he
     split at he
@@ -186,7 +191,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [IRState.setVReg, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
   cases s with
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _ | mov _ _
-  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ =>
+  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ | alloc _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact key _ _ hq
