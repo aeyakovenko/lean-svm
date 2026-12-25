@@ -381,6 +381,7 @@ def syscallModel? (fn : Name) : Option (String × Nat × Bool) :=
   else if fn == `LeanSVM.sysSha256 then some ("sol_sha256", 3, true)
   else if fn == `LeanSVM.sysKeccak256 then some ("sol_keccak256", 3, true)
   else if fn == `LeanSVM.sysBlake3 then some ("sol_blake3", 3, true)
+  else if fn == `LeanSVM.sysSecp256k1Recover then some ("sol_secp256k1_recover", 4, true)
   else if fn == `LeanSVM.sysGetClock then some ("sol_get_clock_sysvar", 1, true)
   else if fn == `LeanSVM.sysGetRent then some ("sol_get_rent_sysvar", 1, true)
   else if fn == `LeanSVM.sysSetReturnData then some ("sol_set_return_data", 2, false)

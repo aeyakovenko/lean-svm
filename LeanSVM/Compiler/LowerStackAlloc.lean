@@ -1916,7 +1916,7 @@ def SafeSyscall (sym : String) : Prop :=
     sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
     sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data" ∨ sym = "sol_memset_" ∨
     sym = "sol_get_return_data" ∨ sym = "sol_sha256" ∨ sym = "sol_keccak256" ∨
-    sym = "sol_blake3"
+    sym = "sol_blake3" ∨ sym = "sol_secp256k1_recover"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
 
@@ -2062,6 +2062,15 @@ private theorem sliceHash_step_stackSp (hash : List UInt8 → List UInt8)
   · simp only [hg, ↓reduceIte, stepRebase]
   · simp only [hg, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
 
+private theorem secp256k1_step_stackSp (hashPtr recoveryId sigPtr resultPtr sp : UInt64)
+    (s : SvmState) :
+    sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr { s with stackSp := sp } =
+      stepRebase sp (sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr s) := by
+  unfold sysSecp256k1Recover
+  simp only [readBytes_stackSp]
+  repeat' split
+  all_goals simp only [stepRebase, writeBytes_stackSp]
+
 private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
     sysCreateProgramAddress a b c d { s with stackSp := sp } =
       stepRebase sp (sysCreateProgramAddress a b c d s) := by
@@ -2165,7 +2174,7 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
     (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
       rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
     rfl
   · rw [clock_call, clock_call]
@@ -2204,6 +2213,8 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
       (sliceHash_step_stackSp Keccak256.hash _ _ _ sp _)
   · exact call_rebase_of_step (sysBlake3 args.1 args.2.1 args.2.2.1) mem host sp
       (sliceHash_step_stackSp Blake3.hash _ _ _ sp _)
+  · exact call_rebase_of_step (sysSecp256k1Recover args.1 args.2.1 args.2.2.1 args.2.2.2.1)
+      mem host sp (secp256k1_step_stackSp _ _ _ _ sp _)
 
 def SafeRhs : MonoRhs → Prop
   | .app fn _ => fn ≠ `LeanSVM.rawStackAlloc
