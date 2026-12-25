@@ -204,7 +204,7 @@ theorem indexFirst_getElem? (key : α → Nat) (l : List α) (k : Nat) :
 /-- Collect every `VReg` defined in `params` and `blocks` (params + block params + stmt defs). -/
 def collectAllDefVRegs (params : Array VReg) (blocks : List Block) : List VReg :=
   params.toList ++ blocks.flatMap fun blk =>
-    blk.params.toList ++ blk.stmts.toList.filterMap Stmt.defReg?
+    blk.params.toList ++ blk.stmts.toList.flatMap Stmt.defRegs
 
 /-- Check strict SSA unique-definition property: no `VReg` is defined more than once in `f`. -/
 def checkFuncSSA (params : Array VReg) (blocks : List Block) : Bool :=
@@ -340,9 +340,7 @@ def vregLocValid (baseStackAligned totalStackBytes : Nat) (alloc : AllocResult) 
     - non-`constImm` statements NEVER write to `.imm _`
     - `constImm d val` rematerialized as `.imm v` satisfies `v == val`. -/
 def stmtDstValid (baseStackAligned totalStackBytes : Nat) (alloc : AllocResult) (s : Stmt) : Bool :=
-  match s.defReg? with
-  | none => true
-  | some d =>
+  s.defRegs.all fun d =>
     match alloc.locs.get? d with
     | none => false
     | some loc =>
@@ -377,11 +375,11 @@ def stmtRegSafety (alloc : AllocResult) (s : Stmt) (liveAfter : List VReg) : Boo
         | .cmp _ d l _   => getLoc alloc l != .reg Reg.r5 && getLoc alloc d != .reg Reg.r5
         | .store _ b _ _ => getLoc alloc b != .reg Reg.r5
         | _              => true
-      operandsOk && liveAfter.all (fun u => some u == s.defReg? || getLoc alloc u != .reg Reg.r5)
+      operandsOk && liveAfter.all (fun u => s.defRegs.contains u || getLoc alloc u != .reg Reg.r5)
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => some u == s.defReg? || locPreservedAcrossCall (getLoc alloc u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall (getLoc alloc u))
     else true
   r5Ok && callOk
 
@@ -406,14 +404,12 @@ def checkStmtsBackward (baseStackAligned totalStackBytes : Nat) (alloc : AllocRe
     let usesOk := s.usedRegs.toList.all (vregLocValid baseStackAligned totalStackBytes alloc)
     let regOk := stmtRegSafety alloc s liveAfter
     let interfOk :=
-      match s.defReg? with
-      | none => true
-      | some d =>
+      s.defRegs.all fun d =>
         liveAfter.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
     if dstOk && usesOk && regOk && interfOk then
       let liveBefore :=
-        (liveAfter.filter (fun u => some u != s.defReg?)) ++
-        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || some u == s.defReg?))
+        (liveAfter.filter (fun u => !s.defRegs.contains u)) ++
+        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || s.defRegs.contains u))
       checkStmtsBackward baseStackAligned totalStackBytes alloc rest liveBefore
     else none
 
@@ -555,7 +551,7 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
     for s in blk.stmts do
       for u in s.usedRegs do
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then defs := defs.insert d
+      for d in s.defRegs do defs := defs.insert d
     for u in blk.term.usedRegs do
       if !defs.contains u then uses := uses.insert u
     blkParams := blkParams.insert blk.id ps

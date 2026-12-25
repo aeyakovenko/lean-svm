@@ -1549,7 +1549,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
     exact ⟨hL.2.2.1, hL.2.1 Reg.r10 hne.symm⟩
   -- For any `d` defined by `s` allocated to `.stack off`, extract `locWellFormed` bounds
   have hStackBounds : ∀ (d : VReg) (off : Int16),
-      s.defReg? = some d → getLoc alloc d = .stack off →
+      d ∈ s.defRegs → getLoc alloc d = .stack off →
       -(total : Int) ≤ off.toInt ∧ off.toInt ≤ -(base : Int) - 8 := by
     intro d off hDef hLoc
     have hP := stmtDstValid_sound base total alloc s d hDstV hDef
@@ -1566,7 +1566,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       intro a _
       simp [emitConst64_sound]
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       cases fitsInt32 val with
       | some i32 =>
         exact hPreThenSpill #[] off st (.stImm .b8 Reg.r10 off i32) rfl rfl hLo hHi (Or.inr ⟨i32, rfl⟩)
@@ -1581,14 +1581,14 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
     | imm _ => intro a _; rfl
     | reg dr => intro a _; simp [execInsn]
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       exact hPreThenSpill #[.lddwRodata Reg.r0 roOff] off st (.stx .b8 Reg.r10 Reg.r0 off)
         (by simp [execInsn]) (by simp [execInsn, setReg_ne st Reg.r0 Reg.r10 _ (by decide)])
         hLo hHi (Or.inl rfl)
   | mov d src =>
     unfold emitStmt emitStmtWith
     dsimp only
-    have hdstP := stmtDstValid_sound base total alloc (.mov d src) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.mov d src) d hDstV (List.mem_singleton.mpr rfl)
     cases hloc : getLoc alloc d with
     | imm _ =>
       have hNI := hdstP.2.2.2.1 (fun _ _ h => by cases h)
@@ -1600,7 +1600,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       · intro a _; rw [hM]
       · intro a _; rw [Array.toList_push, execStraight_append, execStraight_cons, execStraight_nil]; simp [execInsn, hM]
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       have hL := loadVReg_sound alloc src Reg.r0 st
       rcases hlv : loadVReg alloc src Reg.r0 #[] with ⟨sr, o1⟩
       rw [hlv] at hL; dsimp only at hL
@@ -1611,7 +1611,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | neg64 d src =>
     unfold emitStmt emitStmtWith
     dsimp only
-    have hdstP := stmtDstValid_sound base total alloc (.neg64 d src) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.neg64 d src) d hDstV (List.mem_singleton.mpr rfl)
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg dr =>
@@ -1621,7 +1621,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       · intro a _; rw [Array.toList_push, execStraight_append, execStraight_cons, execStraight_nil]; simp [execInsn, hM]
       · intro a _; simp [Array.toList_push, execStraight_append, execInsn, hM]
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       have ⟨hM, hR10⟩ := hLoadPres src Reg.r0 st (by decide)
       dsimp only
       apply hPreThenSpill _ off st (.stx .b8 Reg.r10 Reg.r0 off) _ _ hLo hHi (Or.inl rfl)
@@ -1632,7 +1632,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | binImm op d l imm =>
     unfold emitStmt emitStmtWith
     dsimp only
-    have hdstP := stmtDstValid_sound base total alloc (.binImm op d l imm) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.binImm op d l imm) d hDstV (List.mem_singleton.mpr rfl)
     have hEmitAlu : ∀ (dr : Reg) (eo : BinOp) (ei : Int32) (acc : Array Insn) (st0 : MachState),
         dr ≠ Reg.r10 → (execStraight acc.toList st0).mem = st0.mem →
         (execStraight acc.toList st0).regs Reg.r10 = st0.regs Reg.r10 →
@@ -1684,7 +1684,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       intro a _
       exact congrFun (hEmitAlu dr effPair.1 effPair.2 _ st hdr10 h2M h2R).1 a
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       have ⟨hM, hR⟩ := hLoadPres l Reg.r0 st (by decide)
       dsimp only
       have h2M : (execStraight (if (loadVReg alloc l Reg.r0 #[]).1 == Reg.r0 then (loadVReg alloc l Reg.r0 #[]).2
@@ -1700,7 +1700,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | binOp op d l r =>
     unfold emitStmt emitStmtWith
     dsimp only
-    have hdstP := stmtDstValid_sound base total alloc (.binOp op d l r) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.binOp op d l r) d hDstV (List.mem_singleton.mpr rfl)
     have hEmitAlu : ∀ (dr sr : Reg) (acc : Array Insn) (st0 : MachState),
         dr ≠ Reg.r10 → (execStraight acc.toList st0).mem = st0.mem →
         (execStraight acc.toList st0).regs Reg.r10 = st0.regs Reg.r10 →
@@ -1811,7 +1811,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
         simpa only [apply_ite Prod.fst] using hEq
       exact congrFun hMain a
     | stack off =>
-      have ⟨hLo, hHi⟩ := hStackBounds d off rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d off (List.mem_singleton.mpr rfl) hloc
       have ⟨hM2, hR2⟩ := hLoad2 Reg.r0 (by decide)
       dsimp only
       have h3M : (execStraight (if (loadVReg alloc l Reg.r0 #[]).1 == Reg.r0 then
@@ -1833,7 +1833,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | load sz d b off =>
     unfold emitStmt emitStmtWith
     dsimp only
-    have hdstP := stmtDstValid_sound base total alloc (.load sz d b off) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.load sz d b off) d hDstV (List.mem_singleton.mpr rfl)
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg dr =>
@@ -1841,7 +1841,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       have ⟨hM, _⟩ := hLoadPres b dr st hdr10
       intro a _; simp [Array.toList_push, execStraight_append, execInsn, hM]
     | stack soff =>
-      have ⟨hLo, hHi⟩ := hStackBounds d soff rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d soff (List.mem_singleton.mpr rfl) hloc
       have ⟨hM, hR⟩ := hLoadPres b Reg.r0 st (by decide)
       apply hPreThenSpill _ soff st (.stx .b8 Reg.r10 Reg.r0 soff) _ _ hLo hHi (Or.inl rfl)
       · simp [Array.toList_push, execStraight_append, execInsn, hM]
@@ -1853,7 +1853,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
     | imm _ => intro a _; rfl
     | reg _ => intro a _; simp [execInsn]
     | stack soff =>
-      have ⟨hLo, hHi⟩ := hStackBounds d soff rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d soff (List.mem_singleton.mpr rfl) hloc
       exact hPreThenSpill #[.ldx sz Reg.r0 Reg.r10 off] soff st (.stx .b8 Reg.r10 Reg.r0 soff)
         (by simp [execInsn]) (by simp [execInsn, setReg_ne st Reg.r0 Reg.r10 _ (by decide)])
         hLo hHi (Or.inl rfl)
@@ -1864,7 +1864,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
     | imm _ => intro a _; rfl
     | reg _ => intro a _; simp [execInsn]
     | stack soff =>
-      have ⟨hLo, hHi⟩ := hStackBounds d soff rfl hloc
+      have ⟨hLo, hHi⟩ := hStackBounds d soff (List.mem_singleton.mpr rfl) hloc
       exact hPreThenSpill #[.alu64Reg .mov Reg.r0 Reg.r10, .alu64Imm .add Reg.r0 (Int32.ofInt off.toInt)]
         soff st (.stx .b8 Reg.r10 Reg.r0 soff)
         (by simp [execInsn])
@@ -2233,7 +2233,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     (hDstV : stmtDstValid base total alloc s = true)
     (hUsesV : ∀ u ∈ s.usedRegs.toList, vregLocValid base total alloc u = true)
     (hRegS : stmtRegSafety alloc s liveAfter = true)
-    (hInterf : ∀ d, s.defReg? = some d → ∀ u ∈ liveAfter, u ≠ d →
+    (hInterf : ∀ d, d ∈ s.defRegs → ∀ u ∈ liveAfter, u ≠ d →
       locsConflict (getLoc alloc d) (getLoc alloc u) = false)
     (hLiveAfterValid : ∀ u ∈ liveAfter, vregLocValid base total alloc u = true)
     (irst irst' : IRState) (mst : MachState) (cnt : Nat)
@@ -2248,17 +2248,17 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     intro u hu
     apply hRef.live_eq u
     unfold liveBeforeStmt
-    by_cases hDef : some u = s.defReg?
+    by_cases hDef : u ∈ s.defRegs
     · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by simp [hDef]⟩)
     · by_cases hIn : liveAfter.contains u
-      · exact List.mem_append_left _ (List.mem_filter.mpr ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+      · exact List.mem_append_left _ (List.mem_filter.mpr ⟨List.contains_iff_mem.mp hIn, by simp [hDef]⟩)
       · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by
           simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]; exact Or.inl hIn⟩)
-  have hLivePre : ∀ u ∈ liveAfter, some u ≠ s.defReg? → irst.vregs u = readLoc mst (getLoc alloc u) := by
+  have hLivePre : ∀ u ∈ liveAfter, u ∉ s.defRegs → irst.vregs u = readLoc mst (getLoc alloc u) := by
     intro u hu hne
     apply hRef.live_eq u
     unfold liveBeforeStmt
-    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, beq_false_of_ne hne]⟩)
+    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [hne]⟩)
   have hMemLoadEq : ∀ (addr : UInt64) (sz : MemSize),
       (∀ k < memSizeNat sz, ¬ S (addr + UInt64.ofNat k)) →
       loadBytes irst.mem addr sz = loadBytes mst.mem addr sz := by
@@ -2266,7 +2266,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     exact loadBytes_eq_of_mem_agree irst.mem mst.mem addr sz (fun k hk => hRef.mem_agree _ (hns k hk))
   -- Helper for any non-memory def statement (works for BOTH register AND stack-spill destinations!)
   have finishDef : ∀ (d : VReg) (val : UInt64),
-      s.defReg? = some d →
+      s.defRegs = [d] →
       irst' = irst.setVReg d val →
       stmtIsNonMem s = true →
       let mst' := execStraight (emitStmt f alloc s cnt #[]).1.toList mst
@@ -2295,7 +2295,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     · subst hud; rw [hIrstEq, IRState.setVReg_same, hReadD]
     · rw [hIrstEq, IRState.setVReg_ne _ d u _ hud, hLivePre u hu (by simp [hDef, hud])]
       have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
-      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d hDef u hu hud)
+      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d (by simp [hDef]) u hu hud)
       cases hlocU : getLoc alloc u with
       | imm _ => rfl
       | reg ru =>
@@ -2310,7 +2310,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
         exact (hStackPres ou hGap).symm
   -- Helper for any user store statement (preserves all spill slots via `hMemDisj`!)
   have finishStore : ∀ (addr : UInt64) (sz : MemSize) (val : UInt64),
-      s.defReg? = none →
+      s.defRegs = [] →
       irst' = irst.setMem (storeBytes irst.mem addr sz val) →
       (∀ k < memSizeNat sz, ¬ S (addr + UInt64.ofNat k)) →
       let mst' := execStraight (emitStmt f alloc s cnt #[]).1.toList mst
@@ -2343,7 +2343,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
   cases s with
   | constImm d val =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.constImm d val) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.constImm d val) d hDstV (List.mem_singleton.mpr rfl)
     by_cases hImm : ∃ v, getLoc alloc d = .imm v
     · rcases hImm with ⟨v, hloc⟩
       have hv : v = val := hdstP.2.2.2.2 d val v rfl hloc; subst hv
@@ -2357,7 +2357,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
         (hE.2.1 Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)) hE.2.2
   | constRodata d off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.constRodata d off) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.constRodata d off) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_constRodata_sound f alloc d off cnt mst hNI hdstP.2.2.1
     have hStackPres : ∀ o, (∀ soff, getLoc alloc d = .stack soff → Int.natAbs (o.toInt - soff.toInt) ≥ 8) →
@@ -2380,7 +2380,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
       (fun r' hr0 hrD _ _ _ _ => hE.2.1 r' hr0 hrD) hE.2.2.1 hStackPres
   | mov d src =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.mov d src) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.mov d src) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_mov_sound f alloc d src cnt mst hNI hdstP.2.2.1
     have hSrc := hUseVal src (by simp [Stmt.usedRegs])
@@ -2389,7 +2389,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
       (hE.2.1 Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)) hE.2.2
   | neg64 d src =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.neg64 d src) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.neg64 d src) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_neg64_sound f alloc d src cnt mst hNI hdstP.2.2.1
     have hSrc := hUseVal src (by simp [Stmt.usedRegs])
@@ -2401,7 +2401,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     split at hStep; · cases hStep
     split at hStep; · cases hStep
     injection hStep with hStep
-    have hdstP := stmtDstValid_sound base total alloc (.binImm op d l imm) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.binImm op d l imm) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_binImm_sound f alloc op d l imm cnt mst hNI hdstP.2.2.1
     have hL := hUseVal l (by simp [Stmt.usedRegs])
@@ -2414,7 +2414,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     split at hStep; · cases hStep
     split at hStep; · cases hStep
     injection hStep with hStep
-    have hdstP := stmtDstValid_sound base total alloc (.binOp op d l r) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.binOp op d l r) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hrV := vregLocValid_sound base total alloc r (hUsesV r (by simp [Stmt.usedRegs]))
     have hR5 : match getLoc alloc r with
@@ -2443,13 +2443,13 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     | reg _ => trivial
     | stack _ | imm _ =>
       simp only [hrl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-        beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defReg?, Option.some.injEq] at hRegS
+        Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defRegs] at hRegS
       rcases hRegS.2 u hu with hEq | hNe5
-      · exact absurd hEq hud
+      · exact absurd (by simpa using hEq) hud
       · intro h5; exact bne_iff_ne.mp hNe5 (hlocU.trans (congrArg Loc.reg h5))
   | load sz d b off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.load sz d b off) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.load sz d b off) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_load_sound f alloc sz d b off cnt mst hNI hdstP.2.2.1
     have hB := hUseVal b (by simp [Stmt.usedRegs])
@@ -2460,7 +2460,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
       (hE.2.1 Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)) hE.2.2
   | loadStack sz d off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.loadStack sz d off) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.loadStack sz d off) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_loadStack_sound f alloc sz d off cnt mst hNI hdstP.2.2.1
     have hLoadEq := hMemLoadEq (irst.stackPtr + signExt16 off) sz hMemDisj
@@ -2470,7 +2470,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
       (hE.2.1 Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)) hE.2.2
   | alloc d size =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.alloc d size) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.alloc d size) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hCell : ∀ k < memSizeNat .b8, ¬ S (stackCell + UInt64.ofNat k) := hMemDisj
     have hIn : ∀ o : Int16, getLoc alloc d = .stack o → ∀ k < 8,
@@ -2525,9 +2525,9 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     by_cases hud : u = d
     · subst hud; rw [← hStep, IRState.setVReg_same, hVal]
     · rw [← hStep, IRState.setVReg_ne _ d u _ hud, IRState.setMem_vregs,
-        hLivePre u hu (by simp [Stmt.defReg?, hud])]
+        hLivePre u hu (by simp [Stmt.defRegs, hud])]
       have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
-      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d rfl u hu hud)
+      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d (List.mem_singleton.mpr rfl) u hu hud)
       cases hlocU : getLoc alloc u with
       | imm _ => rfl
       | reg ru =>
@@ -2553,7 +2553,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
         | reg _ => exact (hSkip _ _).symm
         | stack soff =>
           have hFar : Int.natAbs (ou.toInt - soff.toInt) ≥ 8 := by
-            have := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d rfl u hu hud)
+            have := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d (List.mem_singleton.mpr rfl) u hu hud)
             rw [hl, hlocU] at this
             have h := this.2 soff ou rfl rfl
             omega
@@ -2562,7 +2562,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
             loadBytes_storeBytes_b8_nonOverlapping_stack _ _ _ _ _ hFar]
   | stackAddr d off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
-    have hdstP := stmtDstValid_sound base total alloc (.stackAddr d off) d hDstV rfl
+    have hdstP := stmtDstValid_sound base total alloc (.stackAddr d off) d hDstV (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hE := emitStmt_stackAddr_sound f alloc d off cnt mst hNI hdstP.2.2.1
     exact finishDef d (irst.stackPtr + signExt16 off) rfl hStep.symm rfl
@@ -2596,7 +2596,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     | reg _ => trivial
     | stack _ | imm _ =>
       simp only [hvl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-        beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defReg?, reduceCtorEq, false_or] at hRegS
+        beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defRegs, List.contains_nil, Bool.false_eq_true, false_or] at hRegS
       intro h5; exact bne_iff_ne.mp (hRegS.2 u hu) (hlocU.trans (congrArg Loc.reg h5))
   | storeImm sz b off imm =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
@@ -2631,7 +2631,7 @@ theorem emitStmt_rodataLoad_preserves_mem_outside_spill (f : Func) (alloc : Allo
     MemAgreeOutside (inFrameSpill (st.regs Reg.r10) base total)
       (execStraight (emitStmt f alloc (.rodataLoad sz d idx roOff n) cnt #[]).1.toList st).mem
       st.mem := by
-  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV rfl
+  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV (List.mem_singleton.mpr rfl)
   cases hloc : getLoc alloc d with
   | imm v => exact absurd hloc (hdstP.2.2.2.1 (fun _ _ h => by cases h) v)
   | reg dr =>
@@ -2661,7 +2661,7 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
     (sz : MemSize) (d idx : VReg) (roOff : UInt32) (n : Nat) (liveAfter : List VReg)
     (hDstV : stmtDstValid base total alloc (.rodataLoad sz d idx roOff n) = true)
     (hRegS : stmtRegSafety alloc (.rodataLoad sz d idx roOff n) liveAfter = true)
-    (hInterf : ∀ d', (Stmt.rodataLoad sz d idx roOff n).defReg? = some d' → ∀ u ∈ liveAfter, u ≠ d' →
+    (hInterf : ∀ d', d' ∈ (Stmt.rodataLoad sz d idx roOff n).defRegs → ∀ u ∈ liveAfter, u ≠ d' →
       locsConflict (getLoc alloc d') (getLoc alloc u) = false)
     (hLiveAfterValid : ∀ u ∈ liveAfter, vregLocValid base total alloc u = true)
     (irst irst' : IRState) (mst : MachState) (cnt : Nat)
@@ -2674,27 +2674,27 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
     IRRefinesMachSpill alloc base total outerSpills liveAfter irst'
       (execStraight (emitStmt f alloc (.rodataLoad sz d idx roOff n) cnt #[]).1.toList mst) := by
   simp only [evalIRStmt, Option.some.injEq] at hStep
-  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV rfl
+  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV (List.mem_singleton.mpr rfl)
   have hIdx : irst.vregs idx = readLoc mst (getLoc alloc idx) := by
     apply hRef.live_eq idx
     unfold liveBeforeStmt
     have hUse : idx ∈ (Stmt.rodataLoad sz d idx roOff n).usedRegs.toList := by
       simp [Stmt.usedRegs]
-    by_cases hDef : some idx = (Stmt.rodataLoad sz d idx roOff n).defReg?
+    by_cases hDef : idx ∈ (Stmt.rodataLoad sz d idx roOff n).defRegs
     · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hUse, by simp [hDef]⟩)
     · by_cases hIn : liveAfter.contains idx
       · exact List.mem_append_left _ (List.mem_filter.mpr
-          ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+          ⟨List.contains_iff_mem.mp hIn, by simp [hDef]⟩)
       · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hUse, by
           simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
           exact Or.inl hIn⟩)
   have hLivePre : ∀ u ∈ liveAfter, u ≠ d → irst.vregs u = readLoc mst (getLoc alloc u) := by
     intro u hu hne
-    have hne' : some u ≠ (Stmt.rodataLoad sz d idx roOff n).defReg? :=
-      fun h => hne (Option.some.inj h)
+    have hne' : u ∉ (Stmt.rodataLoad sz d idx roOff n).defRegs :=
+      fun h => hne (by simpa [Stmt.defRegs] using h)
     apply hRef.live_eq u
     unfold liveBeforeStmt
-    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, beq_false_of_ne hne']⟩)
+    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [hne']⟩)
   have hVal : loadBytes mst.mem
       (rodataAddr mst.rodataBase sz roOff (readLoc mst (getLoc alloc idx))) sz =
       rodataLoadVal irst.rodataBytes sz roOff n (irst.vregs idx) := by
@@ -2724,7 +2724,7 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
       · rw [← hStep, IRState.setVReg_ne _ d u _ hud, hLivePre u hu hud]
         have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
         have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u)
-          (hInterf d rfl u hu hud)
+          (hInterf d (List.mem_singleton.mpr rfl) u hu hud)
         cases hlocU : getLoc alloc u with
         | imm _ => rfl
         | reg ru =>
@@ -2761,7 +2761,7 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
       · rw [← hStep, IRState.setVReg_ne _ d u _ hud, hLivePre u hu hud]
         have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
         have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u)
-          (hInterf d rfl u hu hud)
+          (hInterf d (List.mem_singleton.mpr rfl) u hu hud)
         cases hlocU : getLoc alloc u with
         | imm _ => rfl
         | reg ru =>
@@ -2770,9 +2770,9 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
             unfold stmtRegSafety stmtUsesScratchR5 isNonRegLoc at hRegS
             simp only [hloc, ↓reduceIte, Bool.and_eq_true, Stmt.isCallLike, Bool.false_eq_true,
               and_true, Bool.true_and, List.all_eq_true, Bool.or_eq_true, beq_iff_eq,
-              bne_iff_ne, Stmt.defReg?, Option.some.injEq] at hRegS
+              bne_iff_ne, Stmt.defRegs, Option.some.injEq] at hRegS
             rcases hRegS u hu with h | h
-            · exact absurd h hud
+            · exact absurd (by simpa using h) hud
             · exact fun hEq => h (hlocU.trans (congrArg Loc.reg hEq))
           exact (hE.2.1 ru hru0 hru5).symm
         | stack ou =>
@@ -2894,7 +2894,7 @@ theorem cmp_diamond_refines_spill (alloc : AllocResult) (base total : Nat)
     mstPre.regs rr = irst.vregs r ∧
     IRRefinesMachSpill alloc base total outerSpills liveAfter
       (irst.setVReg d (if op.evalU64 (irst.vregs l) (irst.vregs r) then 1 else 0)) mst' := by
-  have hdstP := stmtDstValid_sound base total alloc (.cmp op d l r) d hDstV rfl
+  have hdstP := stmtDstValid_sound base total alloc (.cmp op d l r) d hDstV (List.mem_singleton.mpr rfl)
   have hNI : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
   have hrV := vregLocValid_sound base total alloc r hUsesV.2
   have hR5 : match getLoc alloc r with | .reg _ => True | _ => getLoc alloc l ≠ .reg Reg.r5 ∧ getLoc alloc d ≠ .reg Reg.r5 := by
@@ -3012,9 +3012,9 @@ theorem cmp_diamond_refines_spill (alloc : AllocResult) (base total : Nat)
           | reg _ => trivial
           | stack _ | imm _ =>
             simp only [hrl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-              beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defReg?, Option.some.injEq] at hRegS
+              Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defRegs] at hRegS
             rcases hRegS.2 u hu with hEq | hNe5
-            · exact absurd hEq hud
+            · exact absurd (by simpa using hEq) hud
             · intro h5; exact bne_iff_ne.mp hNe5 (huLoc.trans (congrArg Loc.reg h5))
         simp only [readLoc, mstMid, setReg_ne _ targetReg ur _ hNotTarget]
         rw [hPreEq]

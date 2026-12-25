@@ -433,19 +433,19 @@ theorem dstOkB_sound (alloc : AllocResult) (base total : Nat) (liveAfter : List 
 theorem used_mem_liveBefore (s : Stmt) (liveAfter : List VReg) (u : VReg)
     (hu : u ∈ s.usedRegs.toList) : u ∈ liveBeforeStmt s liveAfter := by
   unfold liveBeforeStmt
-  by_cases hDef : some u = s.defReg?
+  by_cases hDef : u ∈ s.defRegs
   · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by simp [hDef]⟩)
   · by_cases hIn : liveAfter.contains u
     · exact List.mem_append_left _ (List.mem_filter.mpr
-        ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+        ⟨List.contains_iff_mem.mp hIn, by simp [hDef]⟩)
     · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by
         simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
         exact Or.inl hIn⟩)
 
 theorem liveAfter_mem_liveBefore (s : Stmt) (liveAfter : List VReg) (u : VReg)
-    (hu : u ∈ liveAfter) (hne : some u ≠ s.defReg?) : u ∈ liveBeforeStmt s liveAfter := by
+    (hu : u ∈ liveAfter) (hne : u ∉ s.defRegs) : u ∈ liveBeforeStmt s liveAfter := by
   unfold liveBeforeStmt
-  exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, beq_false_of_ne hne]⟩)
+  exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [hne]⟩)
 
 /-! ## `emitStmt` bridge -/
 
@@ -678,7 +678,7 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
     · rw [hCall]
       simp only [toMach, beq_self_eq_true, ↓reduceIte]
     · intro u hu hne
-      exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu hne)
+      exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
   · rw [hSt3.2.1, hCall]
   · rw [hSt3.2.2.1, hCall]
     exact hFr1
@@ -965,7 +965,7 @@ theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d
       · rw [hExitEq]
         simp (config := {decide := true}) [toMach, popFrame, hR0]
       · intro u hu hne
-        exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu hne)
+        exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
     · rw [hSt3.2.2.1, hExitEq]
       rfl
     · rw [hSt3.2.1, hExitEq]
@@ -1195,7 +1195,7 @@ def w1Irst : IRState :=
 theorem w1Ref : IRRefinesMachSpill w1Cert.alloc (callBase w1Cert) (callTotal w1Cert)
     (fun _ => False) (liveBeforeStmt w1Stmt [0]) w1Irst (toMach w1Ms) := by
   refine ⟨fun a _ => rfl, rfl, rfl, fun v hv => ?_⟩
-  simp only [w1Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defReg?] at hv
+  simp only [w1Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defRegs] at hv
   simp at hv
   rcases hv with rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp only [w1Cert]
@@ -1312,7 +1312,7 @@ def n2Irst : IRState :=
 theorem n2Ref : IRRefinesMachSpill n2Cert.alloc (callBase n2Cert) (callTotal n2Cert)
     (fun _ => False) (liveBeforeStmt n2Stmt [0, 1]) n2Irst (toMach n2Ms) := by
   refine ⟨fun a _ => rfl, rfl, rfl, fun v hv => ?_⟩
-  simp only [n2Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defReg?] at hv
+  simp only [n2Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defRegs] at hv
   simp at hv
   subst hv
   rw [getLoc_of_get? _ _ _ n2Get0']

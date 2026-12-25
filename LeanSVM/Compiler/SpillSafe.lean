@@ -445,7 +445,7 @@ private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Exce
       let _ ← spillRequire (blocks.get? t) "missing block"
       revAdj := revAdj.insert t ((revAdj.getD t #[]).push b.id)
     for st in b.stmts do
-      if let some d := st.defReg? then
+      for d in st.defRegs do
         if !defBase.contains d then
           defBase := defBase.insert d (match st with | .load _ _ p _ => p | _ => d)
       match st with
@@ -544,7 +544,7 @@ private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Exce
         u := u.insert p true
       for idx in [:b.stmts.size] do
         let st := b.stmts[b.stmts.size - 1 - idx]!
-        if let some d := st.defReg? then
+        for d in st.defRegs do
           u := u.erase d
           defs := defs.insert d true
         for r in st.usedRegs do u := u.insert r true
@@ -761,12 +761,12 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                                    layoutClean := out.layoutClean, top := out.top,
                                    minAccounts := out.minAccounts, spans := out.spans
                                    cpiTouched := out.cpiTouched }
-                calls := calls.push (st.defReg?.map (fun d => ns.put d (live rv)) |>.getD ns)
+                calls := calls.push (st.defRegs.foldl (fun ns d => ns.put d (live rv)) ns)
             | _ => pure ()
             if let some (p, n, v) := write then
               unless spillWritable p n do throw s!"unsafe destination: {formatStmt st}, {repr p}"
               s := spillWrite s p n v
-            if let some d := st.defReg? then s := s.put d value
+            for d in st.defRegs do s := s.put d value
             match st with | .call .. => next := next ++ calls | _ => next := next.push s
           paths := next
         let mut branches := #[]
@@ -775,7 +775,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
           if let .jmp _ args := b.term then
             for r in args do
               if s.get r != .range 0 1 then continue
-              if let some (.cmp op _ a c) := b.stmts.find? (fun st => st.defReg? == some r) then
+              if let some (.cmp op _ a c) := b.stmts.find? (fun st => st.defRegs.contains r) then
                 let relevant : Bool := match s.get a with
                   | .header .. | .numAccs .. | .numAccsSub .. => true
                   | _ => (op == .eq || op == .ne) && (spillRange (s.get c)).1 > 0
@@ -807,7 +807,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 let op := if target == t then op else op.invert
                 ns := spillRefine s l op v
                 if v == .const 0 && (op == .eq || op == .ne) then
-                  if let some (.cmp q _ a c) := b.stmts.toList.reverse.find? (fun st => st.defReg? == some l) then
+                  if let some (.cmp q _ a c) := b.stmts.toList.reverse.find? (fun st => st.defRegs.contains l) then
                     let q := if op == .eq then q.invert else q
                     match s.get a with
                     | .const x => ns := spillRefine s c q.flip (.const x)

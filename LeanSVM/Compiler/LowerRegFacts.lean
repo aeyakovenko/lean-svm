@@ -64,6 +64,13 @@ def kill (d : Option VReg) (fs : List RegFact) : List RegFact :=
     | some r, some r' => r != r'
     | _, _ => true
 
+/-- `kill` for every register a statement writes. -/
+def killDefs (ds : List VReg) (fs : List RegFact) : List RegFact :=
+  fs.filter fun f =>
+    match f.reg? with
+    | some r => !ds.contains r
+    | none => true
+
 def killMem (fs : List RegFact) : List RegFact :=
   fs.filter (!·.isMem)
 
@@ -216,7 +223,7 @@ theorem masked_xor {a b m : UInt64} (ha : a &&& m = a) (hb : b &&& m = b) :
   all_goals simp_all
 
 def transferStmt (fs : List RegFact) (s : Stmt) : List RegFact :=
-  let kept := kill s.defReg? fs
+  let kept := killDefs s.defRegs fs
   match s with
   | .constImm d w => kept ++ known d w
   | .mov d r => kept ++ copyFacts fs d r
@@ -313,6 +320,32 @@ theorem killHost_sound {fs : List RegFact} {a b : IRState} {d : Option VReg}
       intro heq
       exact hd (Option.some.inj heq)
   exact (he r hne).symm
+
+theorem killDefs_sound {fs : List RegFact} {a b : IRState} {ds : List VReg}
+    (h : FactsHold fs a) (he : ∀ r, r ∉ ds → b.vregs r = a.vregs r)
+    (hmem : b.mem = a.mem) (hsp : b.stackPtr = a.stackPtr) :
+    FactsHold (killDefs ds fs) b := by
+  intro f hf
+  obtain ⟨hf, hd⟩ := List.mem_filter.mp hf
+  refine (holds_congr ?_ (fun _ => hmem.symm) hsp.symm).mp (h f hf)
+  intro r hr
+  rw [hr] at hd
+  exact (he r (by simpa using hd)).symm
+
+theorem killMem_killDefs_sound {fs : List RegFact} {a b : IRState} {ds : List VReg}
+    (h : FactsHold fs a) (he : ∀ r, r ∉ ds → b.vregs r = a.vregs r)
+    (hsp : b.stackPtr = a.stackPtr) :
+    FactsHold (killMem (killDefs ds fs)) b := by
+  intro f hf
+  obtain ⟨hfk, hnm⟩ := List.mem_filter.mp hf
+  obtain ⟨hfm, hd⟩ := List.mem_filter.mp hfk
+  have hnm' : f.isMem = false := by simpa using hnm
+  refine (holds_congr ?_ (fun hm => by
+    rw [hnm'] at hm
+    cases hm) hsp.symm).mp (h f hfm)
+  intro r hr
+  rw [hr] at hd
+  exact (he r (by simpa using hd)).symm
 
 theorem known_sound {r w st} (h : st.vregs r = w) : FactsHold (known r w) st := by
   intro f hf
@@ -418,18 +451,18 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
     (h : FactsHold fs st) (he : evalIRStmt s st = some st') :
     FactsHold (transferStmt fs s) st' := by
   have hsp : st'.stackPtr = st.stackPtr := evalIRStmt_stackPtr he
-  have hvreg : ∀ r, s.defReg? ≠ some r → st'.vregs r = st.vregs r :=
+  have hvreg : ∀ r, r ∉ s.defRegs → st'.vregs r = st.vregs r :=
     fun r hn => evalIRStmt_vreg_of_defReg_ne s st st' r hn he
   cases s with
   | constImm d w =>
     cases he
-    exact append_sound (kill_sound h hvreg rfl rfl) (known_sound (IRState.setVReg_same ..))
+    exact append_sound (killDefs_sound h hvreg rfl rfl) (known_sound (IRState.setVReg_same ..))
   | mov d r =>
     cases he
-    exact append_sound (kill_sound h hvreg rfl rfl) (copy_sound h (IRState.setVReg_same ..) rfl rfl)
+    exact append_sound (killDefs_sound h hvreg rfl rfl) (copy_sound h (IRState.setVReg_same ..) rfl rfl)
   | cmp op d l r =>
     cases he
-    apply append_sound (kill_sound h hvreg rfl rfl)
+    apply append_sound (killDefs_sound h hvreg rfl rfl)
     intro f hf
     have hf : f = .isBit d := List.mem_singleton.mp hf
     subst f
@@ -439,7 +472,7 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
     · exact Or.inl rfl
   | stackAddr d off =>
     cases he
-    apply append_sound (kill_sound h hvreg rfl rfl)
+    apply append_sound (killDefs_sound h hvreg rfl rfl)
     intro f hf
     have hf : f = .stackPtrOff d off := List.mem_singleton.mp hf
     subst f
@@ -448,7 +481,7 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
     cases he
     cases sz with
     | b8 =>
-      apply append_sound (kill_sound h hvreg rfl rfl)
+      apply append_sound (killDefs_sound h hvreg rfl rfl)
       intro f hf
       obtain ⟨g, hg, hfg⟩ := List.mem_filterMap.mp hf
       cases g with
@@ -462,14 +495,14 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
         · cases hfg
       | _ => simp at hfg
     | b1 | b2 | b4 =>
-      apply append_sound (kill_sound h hvreg rfl rfl)
+      apply append_sound (killDefs_sound h hvreg rfl rfl)
       intro f hf
       obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hf
       simpa only [RegFact.Holds, IRState.setVReg_same] using
         load_mask (Option.mem_toList.mp hm) _ _
   | loadStack sz d off =>
     cases he
-    apply append_sound (kill_sound h hvreg rfl rfl)
+    apply append_sound (killDefs_sound h hvreg rfl rfl)
     intro f hf
     obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hf
     simpa only [RegFact.Holds, IRState.setVReg_same] using
@@ -497,14 +530,14 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
         have hld := loadBytes_storeBytes_b8_same st.mem (st.stackPtr + signExt16 off) (st.vregs src)
         simpa [RegFact.Holds, IRState.setMem, hld] using hasMask_sound h hms
     | b1 | b2 | b4 =>
-      exact killHost_sound h hvreg rfl
+      exact killMem_killDefs_sound h hvreg rfl
   | store _ _ _ _ | storeImm _ _ _ _ | storeStackImm _ _ _ =>
     cases he
-    exact killHost_sound h hvreg rfl
+    exact killMem_killDefs_sound h hvreg rfl
   | call _ _ _ | syscall _ _ _ => simp [evalIRStmt] at he
   | binImm op d a imm =>
     have hmem := evalIRStmt_mem_nonstore he trivial
-    have hk := kill_sound h hvreg hmem hsp
+    have hk := killDefs_sound h hvreg hmem hsp
     cases op
     all_goals first
       | (cases he
@@ -536,7 +569,7 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
       | exact hk
   | binOp op d l r =>
     have hmem := evalIRStmt_mem_nonstore he trivial
-    have hk := kill_sound h hvreg hmem hsp
+    have hk := killDefs_sound h hvreg hmem hsp
     cases op
     all_goals first
       | (cases he
@@ -584,9 +617,9 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
              simpa only [RegFact.Holds, IRState.setVReg_same, evalBinOp, BinOp.is32, ↓reduceIte] using
                evalAlu32_masked _ _ _)
       | exact hk
-  | alloc _ _ => exact killHost_sound h hvreg hsp
+  | alloc _ _ => exact killMem_killDefs_sound h hvreg hsp
   | neg64 _ _ | constRodata _ _ | rodataLoad _ _ _ =>
-    exact kill_sound h hvreg (evalIRStmt_mem_nonstore he trivial) hsp
+    exact killDefs_sound h hvreg (evalIRStmt_mem_nonstore he trivial) hsp
 
 theorem host_sound {fs : List RegFact} {st : IRState} {d rv mem}
     (h : FactsHold fs st) : FactsHold (killHost d fs) (hostResult st d rv mem) := by
@@ -1087,7 +1120,7 @@ private def crossBlockKeepRegs (f : Func) : Option (Array Bool) :=
     let maxReg := f.blocks.toList.foldl (fun mx b =>
       let mx1 := b.params.toList.foldl max mx
       let mx2 := b.stmts.toList.foldl (fun m s =>
-        let m' := match s.defReg? with | some d => max m d | none => m
+        let m' := s.defRegs.foldl max m
         (stmtUseRegs s).foldl max m') mx1
       (termUseRegs b.term).foldl max mx2) (f.params.toList.foldl max 0)
     let init := Array.replicate (maxReg + 1) false
@@ -1105,7 +1138,7 @@ private def crossBlockKeepRegs (f : Func) : Option (Array Bool) :=
           | _ => kp
         let kp' := (stmtUseRegs s).foldl (fun a u =>
           if defs.contains u then a else a.set! u true) kp0
-        let defs' := match s.defReg? with | some d => d :: defs | none => defs
+        let defs' := s.defRegs ++ defs
         (kp', defs')) (keep1, b.params.toList)
       (termUseRegs b.term).foldl (fun a u =>
         if defs.contains u then a else a.set! u true) keep2) withFParams)

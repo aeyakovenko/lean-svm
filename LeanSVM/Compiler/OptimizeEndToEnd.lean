@@ -410,8 +410,8 @@ def checkMemsetChunks (facts : List SymFact) (dst : VReg) :
 /-- Sound symbolic + memory fact update after executing equivalent statement pair `(s, s')`. -/
 def updateFactsPair (facts : List SymFact) (mFacts : List MemFact) (s s' : Stmt) :
     List SymFact × List MemFact :=
-  let facts1 := match s'.defReg? with | some d => killSymReg d facts | none => facts
-  let mFacts1 := match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts
+  let facts1 := s'.defRegs.foldl (fun fs d => killSymReg d fs) facts
+  let mFacts1 := s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts
   -- Extract sound facts implied by `s'` (using pre-state `facts` before killing `d`!)
   let addFrom (st : Stmt) : List SymFact :=
     match st with
@@ -1678,7 +1678,7 @@ private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List
     (s s' : Stmt) (hE1 : evalIRStmt s st = some st') (hE2 : evalIRStmt s' st = some st') :
     let (f1, m1) := updateFactsPair facts mFacts s s'
     StSatisfiesSym f1 st' ∧ StSatisfiesMem m1 st' := by
-  have hBaseSym : StSatisfiesSym (match s'.defReg? with | some d => killSymReg d facts | none => facts) st' := by
+  have hBaseSym : StSatisfiesSym (s'.defRegs.foldl (fun fs d => killSymReg d fs) facts) st' := by
     cases s' with
     | constImm d _ | constRodata d _ | mov d _ | neg64 d _ | cmp _ d _ _ | load _ d _ _ | loadStack _ d _ | stackAddr d _ =>
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
@@ -1781,7 +1781,7 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
     (st : IRState) (hSat : StSatisfiesSym facts st)
     (dst? : Option VReg) (s s' : Stmt) (rv : UInt64) (mem1 : UInt64 → UInt8)
     (st' : IRState) (hSt' : st' = match dst? with | some d => (st.setMem mem1).setVReg d rv | none => st.setMem mem1)
-    (hDef' : s'.defReg? = dst?)
+    (hDef' : s'.defRegs = dst?.toList)
     (hNonPure : (∃ sym a, s = .syscall dst? sym a) ∨ (∃ lbl a, s = .call dst? lbl a))
     (hNonPure' : (∃ sym a, s' = .syscall dst? sym a) ∨ (∃ lbl a, s' = .call dst? lbl a)) :
     StSatisfiesSym (updateFactsPair facts mFacts s s').1 st' ∧
@@ -1790,15 +1790,15 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
       addSymFrom facts u = [] := by
     intro u hu; rcases hu with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
   have hMFNil : (match s' with
-      | .load sz d base off => if d != base then MemFact.loadEq d sz base off :: (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts) else (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts)
-      | .loadStack sz d off => .stackLoadEq d sz off :: (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts)
+      | .load sz d base off => if d != base then MemFact.loadEq d sz base off :: (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts) else (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts)
+      | .loadStack sz d off => .stackLoadEq d sz off :: (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts)
       | .store .b8 base off val => [.loadEq val .b8 base off]
       | .storeStack .b8 off val => [.stackLoadEq val .b8 off]
       | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .alloc .. => []
-      | _ => (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts)) = [] := by
+      | _ => (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts)) = [] := by
     rcases hNonPure' with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
   have hSym1 : (updateFactsPair facts mFacts s s').1 =
-      addSymFrom facts s' ++ addSymFrom facts s ++ (match s'.defReg? with | some d => killSymReg d facts | none => facts) := rfl
+      addSymFrom facts s' ++ addSymFrom facts s ++ (s'.defRegs.foldl (fun fs d => killSymReg d fs) facts) := rfl
   have hMem1 : (updateFactsPair facts mFacts s s').2 = [] := by
     unfold updateFactsPair; dsimp only; exact hMFNil
   rw [hSym1, hMem1, hAddNil s hNonPure, hAddNil s' hNonPure', hDef', hSt']
@@ -2646,7 +2646,7 @@ def computeForwardFactCert (f f' : Func) :
     let n := b.stmts.size
     for i in [0:n] do
       let s := b.stmts[n - 1 - i]!
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         uses := uses.erase d
         defs := defs.insert d
       for u in s.usedRegs do

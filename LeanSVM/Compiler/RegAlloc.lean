@@ -212,7 +212,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       for u in s.usedRegs do
         useCounts := bumpUse useCounts u w
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defs := defs.insert d
         -- Coalescing hint: 2-address ALU `dst = op lhs, ...` prefers `lhs`'s register!
         match s with
@@ -310,7 +310,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
         lastUse := recEnd lastUse u pos
       if s.isCallLike then
         callPositions := callPositions.push pos
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         firstDef := recStart firstDef d pos
         lastUse  := recEnd lastUse d pos
       pos := pos + 1
@@ -496,7 +496,7 @@ private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
       match s with
       | .constImm d v => constVals := constVals.insert d v
@@ -548,7 +548,7 @@ private def computeValidatorLiveOut (f : Func) (blocks : Array Block) :
     for s in blk.stmts do
       for u in s.usedRegs do
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then defs := defs.insert d
+      for d in s.defRegs do defs := defs.insert d
     for u in blk.term.usedRegs do
       if !defs.contains u then uses := uses.insert u
     blkParams := blkParams.insert blk.id ps
@@ -643,10 +643,10 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
 
 /-- Set-version of the `liveBefore` recursion inside `Validate.checkStmtsBackward`. -/
 private def r5LiveBefore (live : Std.HashSet VReg) (s : Stmt) : Std.HashSet VReg :=
-  let defReg? := s.defReg?
-  let kept := live.filter (fun u => some u != defReg?)
+  let defs := s.defRegs
+  let kept := live.filter (fun u => !defs.contains u)
   let added := s.usedRegs.toList.foldl
-    (fun acc u => if !live.contains u || some u == defReg? then acc.insert u else acc)
+    (fun acc u => if !live.contains u || defs.contains u then acc.insert u else acc)
     ({ } : Std.HashSet VReg)
   kept.union added
 
@@ -662,13 +662,9 @@ private def r5BlockForbid (blk : Block) (vLiveOut : Std.HashMap BlockId (Std.Has
   let mut forbRev : Array (Std.HashSet VReg) := #[]
   for si in (List.range blk.stmts.size).reverse do
     let s := blk.stmts[si]!
-    let defReg? := s.defReg?
     let forb : Std.HashSet VReg :=
       match s with
-      | .binOp _ _ l _ | .cmp _ _ l _ =>
-        match defReg? with
-        | some d => ((live.filter (fun u => u != d)).insert l).insert d
-        | none => live.insert l
+      | .binOp _ d l _ | .cmp _ d l _ => ((live.filter (fun u => u != d)).insert l).insert d
       | .store _ b _ _ => live.insert b
       | .rodataLoad _ d _ _ _ => live.filter (fun u => u != d)
       | _ => {}

@@ -496,9 +496,7 @@ def VRegsAgreeOutside (dead : List VReg) (st1 st2 : IRState) : Prop :=
 /-- List-based DCE keep predicate matching `Optimize.dceKeepStmt`. -/
 def dceKeepStmtList (live : List VReg) (s : Stmt) : Bool :=
   if s.hasSideEffect then true
-  else match s.defReg? with
-    | some d => live.contains d
-    | none => true
+  else s.defRegs.isEmpty || s.defRegs.any live.contains
 
 /-- Filter edge arguments according to target block parameters that are in `live`. -/
 def filterArgsByLive (live : List VReg) : List VReg → List VReg → List VReg
@@ -537,15 +535,15 @@ def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
 
 private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEffect = false)
     (st : IRState) :
-    ∃ v, (match s.defReg? with | some d => evalIRStmt s st = some (st.setVReg d v) | none => False) := by
+    ∃ d v, s.defRegs = [d] ∧ evalIRStmt s st = some (st.setVReg d v) := by
   cases s with
-  | constImm d val => exact ⟨val, rfl⟩
-  | constRodata d off => exact ⟨st.rodataBase + off.toUInt64, rfl⟩
-  | mov d src => exact ⟨st.vregs src, rfl⟩
+  | constImm d val => exact ⟨d, val, rfl, rfl⟩
+  | constRodata d off => exact ⟨d, st.rodataBase + off.toUInt64, rfl, rfl⟩
+  | mov d src => exact ⟨d, st.vregs src, rfl, rfl⟩
   | binOp op d l r =>
     simp only [Stmt.hasSideEffect] at hNoSE
-    refine ⟨evalBinOp op (st.vregs l) (st.vregs r), ?_⟩
-    unfold evalIRStmt Stmt.defReg?
+    refine ⟨d, evalBinOp op (st.vregs l) (st.vregs r), rfl, ?_⟩
+    unfold evalIRStmt
     have h1 : (op == .div64 || op == .mod64) = false := by
       cases op <;> simp [BinOp.mayTrap] at hNoSE <;> rfl
     have h2 : (op == .div32 || op == .mod32) = false := by
@@ -553,8 +551,8 @@ private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEff
     simp [h1, h2]
   | binImm op d l imm =>
     simp only [Stmt.hasSideEffect, Bool.and_eq_false_iff] at hNoSE
-    refine ⟨evalBinImm op (st.vregs l) imm, ?_⟩
-    unfold evalIRStmt Stmt.defReg?
+    refine ⟨d, evalBinImm op (st.vregs l) imm, rfl, ?_⟩
+    unfold evalIRStmt
     rcases hNoSE with hNotTrap | hNe0
     · have h1 : (op == .div64 || op == .mod64) = false := by
         cases op <;> simp [BinOp.mayTrap] at hNotTrap <;> rfl
@@ -578,13 +576,13 @@ private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEff
         have hbv : imm.toBitVec = 0 := congrArg UInt32.toBitVec hz
         exact Int32.toBitVec_inj.mp hbv)
       simp [beq_false_of_ne hseNe, beq_false_of_ne hu32Ne]
-  | neg64 d src => exact ⟨0 - st.vregs src, rfl⟩
-  | cmp op d l r => exact ⟨if op.evalU64 (st.vregs l) (st.vregs r) then 1 else 0, rfl⟩
-  | stackAddr d off => exact ⟨st.stackPtr + signExt16 off, rfl⟩
+  | neg64 d src => exact ⟨d, 0 - st.vregs src, rfl, rfl⟩
+  | cmp op d l r => exact ⟨d, if op.evalU64 (st.vregs l) (st.vregs r) then 1 else 0, rfl, rfl⟩
+  | stackAddr d off => exact ⟨d, st.stackPtr + signExt16 off, rfl, rfl⟩
   | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _
   | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
     simp [Stmt.hasSideEffect] at hNoSE
-  | loadStack sz d off => exact ⟨loadBytes st.mem (st.stackPtr + signExt16 off) sz, rfl⟩
+  | loadStack sz d off => exact ⟨d, loadBytes st.mem (st.stackPtr + signExt16 off) sz, rfl, rfl⟩
 
 private theorem evalIRStmt_agreeOn (live : List VReg) (s : Stmt) (st1 st2 : IRState)
     (hAgree : VRegsAgreeOn live st1 st2)
@@ -861,26 +859,21 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
       | true => rw [hSE] at hKeep; simp at hKeep
       | false =>
         rw [hSE] at hKeep; simp only [Bool.false_eq_true, ↓reduceIte] at hKeep
-        have ⟨v, hv⟩ := evalIRStmt_pure_of_noSideEffect s hSE st1
-        cases hDef : s.defReg? with
-        | none => rw [hDef] at hKeep; cases hKeep
-        | some d =>
-          rw [hDef] at hKeep hv
-          dsimp only at hKeep hv
-          have hdNotLive : d ∉ live := fun hmem => by
-            have := List.contains_iff_mem.mpr hmem; rw [hKeep] at this; cases this
-          have hAgree1 : VRegsAgreeOn live (st1.setVReg d v) st2 :=
-            ⟨hAgree.1, hAgree.2.1, hAgree.2.2.1, fun u hu => by
-              have hne : u ≠ d := fun heq => hdNotLive (heq ▸ hu)
-              rw [IRState.setVReg_ne _ _ _ _ hne]; exact hAgree.2.2.2 u hu⟩
-          have hStep : runIRBlocks.runIRStmts P sys k (s :: rest) st1 env =
-              runIRBlocks.runIRStmts P sys k rest (st1.setVReg d v) env := by
-            cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
-              (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
-          have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
-            simp only [List.filter_cons, dceKeepStmtList, hSE, hDef, hKeep, Bool.false_eq_true, ↓reduceIte]
-          rw [hStep, hFilt]
-          exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
+        have ⟨d, v, hDef, hv⟩ := evalIRStmt_pure_of_noSideEffect s hSE st1
+        rw [hDef] at hKeep
+        have hdNotLive : d ∉ live := fun hmem => by simp [hmem] at hKeep
+        have hAgree1 : VRegsAgreeOn live (st1.setVReg d v) st2 :=
+          ⟨hAgree.1, hAgree.2.1, hAgree.2.2.1, fun u hu => by
+            have hne : u ≠ d := fun heq => hdNotLive (heq ▸ hu)
+            rw [IRState.setVReg_ne _ _ _ _ hne]; exact hAgree.2.2.2 u hu⟩
+        have hStep : runIRBlocks.runIRStmts P sys k (s :: rest) st1 env =
+            runIRBlocks.runIRStmts P sys k rest (st1.setVReg d v) env := by
+          cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
+            (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
+        have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
+          simp [List.filter_cons, dceKeepStmtList, hSE, hDef, hdNotLive]
+        rw [hStep, hFilt]
+        exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
     | true =>
       have hFilt : (s :: rest).filter (dceKeepStmtList live) = s :: rest.filter (dceKeepStmtList live) := by
         simp [hKeep]
@@ -1166,7 +1159,7 @@ def computeDceLive (f : Func) : List VReg := Id.run do
     let mut progress := false
     for blk in f.blocks do
       for s in blk.stmts do
-        if let some d := s.defReg? then
+        for d in s.defRegs do
           if used.contains d then
             for r in s.usedRegs do
               if !used.contains r then
@@ -2230,9 +2223,9 @@ def stepConstsStmt (cs : List (VReg × UInt64)) (s : Stmt) : List (VReg × UInt6
   match s with
   | .constImm d v => (d, v) :: cs.filter (fun p => p.1 != d)
   | _ =>
-    match s.defReg? with
-    | some d => cs.filter (fun p => p.1 != d)
-    | none => cs
+    match s.defRegs with
+    | [] => cs
+    | ds => cs.filter (fun p => !ds.contains p.1)
 
 /-- Abstract transfer of constant facts through a statement list. -/
 def stepConstsStmts (cs : List (VReg × UInt64)) (ss : List Stmt) : List (VReg × UInt64) :=
@@ -2353,10 +2346,10 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     (hSat : StSatisfiesConsts cs st) (hStep : evalIRStmt s st = some st') :
     StSatisfiesConsts (stepConstsStmt cs s) st' := by
   have hFilter : ∀ (d : VReg) (val : UInt64),
-      StSatisfiesConsts (cs.filter (fun p => p.1 != d)) (st.setVReg d val) := by
+      StSatisfiesConsts (cs.filter (fun p => ![d].contains p.1)) (st.setVReg d val) := by
     intro d val p hp
     have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-    have hne : p.1 ≠ d := bne_iff_ne.mp hpNe
+    have hne : p.1 ≠ d := by simpa using hpNe
     rw [IRState.setVReg_ne _ _ _ _ hne]
     exact hSat p hpMem
   cases s with
@@ -2365,7 +2358,7 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     intro p hp
     rcases List.mem_cons.mp hp with rfl | hpRest
     · simp
-    · exact hFilter d val p hpRest
+    · exact hFilter d val p (by simpa using hpRest)
   | constRodata d off =>
     unfold evalIRStmt at hStep; cases hStep; exact hFilter d _
   | mov d src =>
@@ -2437,7 +2430,7 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
           have hSat1 : StSatisfiesConsts (stepConstsStmt cs (.syscall (some d) sym args)) ((st.setMem mem1).setVReg d rv) := by
             intro p hp
             have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-            rw [IRState.setVReg_ne _ _ _ _ (bne_iff_ne.mp hpNe)]
+            rw [IRState.setVReg_ne _ _ _ _ (by simpa [Stmt.defRegs] using hpNe)]
             exact hSat p hpMem
           exact ih _ _ env1 hSat1 hRun
     | call dst? lbl args =>
@@ -2462,7 +2455,7 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
               have hSat1 : StSatisfiesConsts (stepConstsStmt cs (.call (some d) lbl args)) ((st.setMem mem1).setVReg d rv) := by
                 intro p hp
                 have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-                rw [IRState.setVReg_ne _ _ _ _ (bne_iff_ne.mp hpNe)]
+                rw [IRState.setVReg_ne _ _ _ _ (by simpa [Stmt.defRegs] using hpNe)]
                 exact hSat p hpMem
               exact ih _ _ env1 hSat1 hRun
         · cases hRun
@@ -3638,7 +3631,7 @@ def computeJumpThreadCert (f : Func) :
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
   let mut singleDefConsts : List (VReg × UInt64) := []
   for blk in f.blocks do

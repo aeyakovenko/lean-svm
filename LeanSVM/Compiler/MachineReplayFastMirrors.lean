@@ -275,9 +275,7 @@ theorem vregLocValid_fn_eq_L (base total : Nat) (alloc : AllocResult) (ls : List
   funext (vregLocValid_eq_L base total alloc ls h)
 
 def stmtDstValidL (base total : Nat) (ls : List (VReg × Loc)) (s : Stmt) : Bool :=
-  match s.defReg? with
-  | none => true
-  | some d =>
+  s.defRegs.all fun d =>
     match ls.lookup d with
     | none => false
     | some loc =>
@@ -291,10 +289,8 @@ theorem stmtDstValid_eq_L (base total : Nat) (alloc : AllocResult) (ls : List (V
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (s : Stmt) :
     stmtDstValid base total alloc s = stmtDstValidL base total ls s := by
   unfold stmtDstValid stmtDstValidL
-  cases s.defReg?
-  · rfl
-  · simp only [h]
-    rfl
+  simp only [h]
+  rfl
 
 def isNonRegLocL (ls : List (VReg × Loc)) (v : VReg) : Bool :=
   match getLocL ls v with
@@ -330,11 +326,11 @@ def stmtRegSafetyL (ls : List (VReg × Loc)) (s : Stmt) (liveAfter : List VReg) 
         | .cmp _ d l _ => getLocL ls l != .reg Reg.r5 && getLocL ls d != .reg Reg.r5
         | .store _ b _ _ => getLocL ls b != .reg Reg.r5
         | _ => true
-      operandsOk && liveAfter.all (fun u => some u == s.defReg? || getLocL ls u != .reg Reg.r5)
+      operandsOk && liveAfter.all (fun u => s.defRegs.contains u || getLocL ls u != .reg Reg.r5)
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => some u == s.defReg? || locPreservedAcrossCall (getLocL ls u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall (getLocL ls u))
     else true
   r5Ok && callOk
 
@@ -368,14 +364,12 @@ def checkStmtsBackwardL (base total : Nat) (ls : List (VReg × Loc))
     let usesOk := s.usedRegs.toList.all (vregLocValidL base total ls)
     let regOk := stmtRegSafetyL ls s liveAfter
     let interfOk :=
-      match s.defReg? with
-      | none => true
-      | some d =>
+      s.defRegs.all fun d =>
         liveAfter.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u))
     if dstOk && usesOk && regOk && interfOk then
       let liveBefore :=
-        (liveAfter.filter (fun u => some u != s.defReg?)) ++
-        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || some u == s.defReg?))
+        (liveAfter.filter (fun u => !s.defRegs.contains u)) ++
+        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || s.defRegs.contains u))
       checkStmtsBackwardL base total ls rest liveBefore
     else none
 
@@ -388,7 +382,6 @@ theorem checkStmtsBackward_eq_L (base total : Nat) (alloc : AllocResult) (ls : L
     unfold checkStmtsBackward checkStmtsBackwardL
     simp only [stmtDstValid_eq_L base total alloc ls h, vregLocValid_fn_eq_L base total alloc ls h,
       stmtRegSafety_eq_L alloc ls h, getLoc_eq_L alloc ls h, ih]
-    rfl
 
 def checkAllocCertL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat)
     (ls : List (VReg × Loc)) (inCert outCert : List (BlockId × List VReg)) : Bool :=
@@ -525,9 +518,7 @@ def stmtGenL (base total : Nat) (ls : List (VReg × Loc)) (s : Stmt) (la : List 
   s.usedRegs.toList.all (vregLocValidL base total ls) &&
   stmtRegSafetyL ls s la &&
   la.all (vregLocValidL base total ls) &&
-  (match s.defReg? with
-   | none => true
-   | some d => la.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u)))
+  s.defRegs.all (fun d => la.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u)))
 
 theorem stmtGen_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (s : Stmt) (la : List VReg) :
@@ -535,7 +526,6 @@ theorem stmtGen_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
   unfold stmtGen stmtGenL
   simp only [stmtDstValid_eq_L _ _ fc.alloc ls h, vregLocValid_fn_eq_L _ _ fc.alloc ls h,
     stmtRegSafety_eq_L fc.alloc ls h, getLoc_eq_L fc.alloc ls h]
-  rfl
 
 def stmtKindL (f : Func) (ls : List (VReg × Loc)) (s : Stmt) (la : List VReg) : Bool :=
   match s with

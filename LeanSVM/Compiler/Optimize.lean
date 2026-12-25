@@ -276,7 +276,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
       defBlockId := defBlockId.insert bp blk.id
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
         defBlockId := defBlockId.insert d blk.id
   let isUniqueDef (v : VReg) : Bool := defCount.getD v 0 == 1
@@ -946,9 +946,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
 def dceKeepStmt (used : Std.HashSet VReg) (s : Stmt) : Bool :=
   if s.hasSideEffect then true
   else
-    match s.defReg? with
-    | some d => used.contains d
-    | none => true
+    s.defRegs.isEmpty || s.defRegs.any used.contains
 
 /-- Pure DCE block statement filter used by `dcePass`. -/
 def dceFilterStmts (used : Std.HashSet VReg) (stmts : Array Stmt) : Array Stmt :=
@@ -969,7 +967,7 @@ private def dcePass (f : Func) : Func × Bool := Id.run do
     progress := false
     for blk in f.blocks do
       for s in blk.stmts do
-        if let some d := s.defReg? then
+        for d in s.defRegs do
           if used.contains d then
             for r in s.usedRegs do
               if !used.contains r then
@@ -1271,7 +1269,7 @@ private def jumpThreadPass (f : Func) : Func × Bool := Id.run do
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
       for u in s.usedRegs do
         useBlocks := useBlocks.insert u ((useBlocks.getD u {}).insert blk.id)

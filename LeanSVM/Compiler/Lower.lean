@@ -620,7 +620,7 @@ private def constVRegs (blocks : Array Block) : Std.HashMap VReg (Option UInt64)
       match s with
       | .constImm d c => defs := defs.push (d, .inr (some c))
       | .mov d src => defs := defs.push (d, .inl src)
-      | _ => if let some d := s.defReg? then defs := defs.push (d, .inr none)
+      | _ => for d in s.defRegs do defs := defs.push (d, .inr none)
     for (t, args) in termEdges blk.term do
       entered := entered.insert t
       if let some target := blocks[t]? then
@@ -1707,7 +1707,7 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
               if blk.params.contains vr then
                 info := info ++ s!" paramOf(bb{blk.id},params={blk.params})"
               for s in blk.stmts do
-                if s.defReg? == some vr then
+                if s.defRegs.contains vr then
                   info := info ++ s!" stmt({reprStr s})"
             throw s!"LeanSVM.stackAlloc requires a compile-time constant byte size (got reg {vr}{info} in blocks={st.blocks.size})"
         | other => throw s!"LeanSVM.stackAlloc requires a compile-time constant byte size (got {repr other})"
@@ -2502,7 +2502,7 @@ private def escOffsets (f : Func) (valRegs : Array VReg) :
   for blk in f.blocks do
     for p in blk.params do defs := defs.insert p (defs.getD p 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then defs := defs.insert d (defs.getD d 0 + 1)
+      for d in s.defRegs do defs := defs.insert d (defs.getD d 0 + 1)
   let single (v : VReg) : Bool := defs.getD v 0 ≤ 1
   let mut cst : Std.HashMap VReg UInt64 := {}
   let mut soff : Std.HashMap VReg Int := {}
@@ -2532,8 +2532,7 @@ private def escOffsets (f : Func) (valRegs : Array VReg) :
             | o :: os => if os.length + 1 == es.size && os.all (· == o) then poff := poff.insert pv o
             | [] => pure ()
       for s in blk.stmts do
-        match s.defReg? with
-        | some d =>
+        for d in s.defRegs do
           if single d then
             match s with
             | .constImm _ c => cst := cst.insert d c
@@ -2563,7 +2562,6 @@ private def escOffsets (f : Func) (valRegs : Array VReg) :
                 if let (some (k, o), some c) := (poff.get? a, cst.get? b) then
                   poff := poff.insert d (k, o - u64ToSigned c)
             | _ => pure ()
-        | none => pure ()
     if soff.size == prevS && poff.size == prevP && cst.size == prevC then break
   return (soff, poff, cst)
 
@@ -3354,7 +3352,7 @@ private def computeDirectFrame (f : Func) (valRegs : Array VReg) (packReg? : Opt
     let prev := ns.size
     for blk in f.blocks do
       for s in blk.stmts do
-        if let some d := s.defReg? then
+        for d in s.defRegs do
           let bad := match s with
             | .stackAddr _ _ => !allocExt.contains d
             | .mov _ src | .neg64 _ src | .binImm _ _ src _ => ns.contains src
@@ -3537,7 +3535,7 @@ private def computeDirectFrame (f : Func) (valRegs : Array VReg) (packReg? : Opt
     for blk in f.blocks do
       for p in blk.params do st := st.joinPt p #[.any]
       for s in blk.stmts do
-        if let some d := s.defReg? then st := st.joinPt d #[.any]
+        for d in s.defRegs do st := st.joinPt d #[.any]
   return st
 
 /-- Interval, symbolic, scaled-pointer, and flow-sensitive memory facts for `EscAbs` (Grok R52
@@ -3554,7 +3552,7 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
   for blk in f.blocks do
     for p in blk.params do defs := defs.insert p (defs.getD p 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then defs := defs.insert d (defs.getD d 0 + 1)
+      for d in s.defRegs do defs := defs.insert d (defs.getD d 0 + 1)
   let single (v : VReg) : Bool := defs.getD v 0 ≤ 1
   let mut inEdges : Std.HashMap BlockId (Array (BlockId × Array VReg)) := {}
   let mut callOf : Std.HashMap VReg (String × Array VReg) := {}
@@ -3708,9 +3706,7 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
               if let some sp := j then blkScaled := blkScaled.insert pv sp
       for s in blk.stmts do
         if let .storeStack .b8 off v := s then lastStack := lastStack.insert off.toInt v
-        match s.defReg? with
-        | none => pure ()
-        | some d =>
+        for d in s.defRegs do
           if seeds.contains d then pure ()
           else if !single d || forceTop.contains d then
             updF := updF.push (d, none)
@@ -4927,9 +4923,7 @@ private def stackEscapeAnalysisFrame (f : Func) (valRegs : Array VReg) (packReg?
     let defCnt : Std.HashMap VReg Nat := f.blocks.foldl (init := {}) fun m b =>
       let m := b.params.foldl (fun m p => m.insert p (m.getD p 0 + 1)) m
       b.stmts.foldl (init := m) fun m s =>
-        match s.defReg? with
-        | some d => m.insert d (m.getD d 0 + 1)
-        | none => m
+        s.defRegs.foldl (fun m d => m.insert d (m.getD d 0 + 1)) m
     let inEdges : Std.HashMap BlockId (Array (Array VReg)) := f.blocks.foldl (init := {}) fun m b =>
       (termEdges b.term).foldl (fun m (t, args) => m.insert t ((m.getD t #[]).push args)) m
     -- `some z`: `r` is a known constant in `blk`, zero iff `z` (a constant register, or a block
@@ -5183,7 +5177,7 @@ private def stackEscapeAnalysisFrame (f : Func) (valRegs : Array VReg) (packReg?
     for blk in f.blocks do
       for p in blk.params do cnt := cnt.insert p (cnt.getD p 0 + 1)
       for s in blk.stmts do
-        if let some d := s.defReg? then cnt := cnt.insert d (cnt.getD d 0 + 1)
+        for d in s.defRegs do cnt := cnt.insert d (cnt.getD d 0 + 1)
         match s with
         | .binImm .rsh64 d l imm => if 0 ≤ imm.toInt then defs := defs.insert d (l, imm.toInt.toNat % 64)
         | .binOp .rsh64 d l r =>
@@ -7764,7 +7758,7 @@ private def incomingParamZero? (f : Func) (b : Block) (r : VReg) : Option Bool :
       if target == b.id then some (pred, args) else none
   let values ← incoming.mapM fun (pred, args) => do
     let arg ← args[i]?
-    match pred.stmts.toList.reverse.find? (fun stmt => stmt.defReg? == some arg) with
+    match pred.stmts.toList.reverse.find? (fun stmt => stmt.defRegs.contains arg) with
     | some (.constImm _ value) => some (value == 0)
     | _ => none
   let first ← values.head?
@@ -7788,7 +7782,7 @@ def foldDecidedZeroTests (f : Func) : Func :=
     let b := match b.term with
       | .brCmpImm op r imm t ta e ea =>
         if imm == 0 && (op == .eq || op == .ne) &&
-            !b.stmts.any (fun stmt => stmt.defReg? == some r) then
+            !b.stmts.any (fun stmt => stmt.defRegs.contains r) then
           match incomingParamZero? f b r with
           | some isZero =>
             { b with term := if (op == .eq) == isZero then .jmp t ta else .jmp e ea }
@@ -7808,7 +7802,7 @@ def foldDecidedZeroTests (f : Func) : Func :=
               if pImm == 0 && bImm == 0 &&
                  (pop == .eq || pop == .ne) && pt != pe && (b.id == pt || b.id == pe) &&
                  r' == r && (op == .eq || op == .ne) &&
-                 !b.params.contains r && !b.stmts.any (fun s => s.defReg? == some r) then
+                 !b.params.contains r && !b.stmts.any (fun s => s.defRegs.contains r) then
                 let nonZero := (pop == .ne) == (b.id == pt)
                 let takeTrue := (op == .ne) == nonZero
                 { b with term := if takeTrue then .jmp t tArgs else .jmp e eArgs }

@@ -278,25 +278,26 @@ structure Program where
 
 /-! ### Statement / Terminator Queries -/
 
-def Stmt.defReg? : Stmt → Option VReg
-  | .constImm d _          => some d
-  | .constRodata d _       => some d
-  | .mov d _               => some d
-  | .binOp _ d _ _         => some d
-  | .binImm _ d _ _        => some d
-  | .neg64 d _             => some d
-  | .cmp _ d _ _           => some d
-  | .load _ d _ _          => some d
-  | .loadStack _ d _       => some d
-  | .store ..              => none
-  | .storeImm ..           => none
-  | .storeStack ..         => none
-  | .storeStackImm ..      => none
-  | .stackAddr d _         => some d
-  | .syscall d? _ _        => d?
-  | .call d? _ _           => d?
-  | .rodataLoad _ d _ _ _  => some d
-  | .alloc d _             => some d
+/-- The registers a statement writes. -/
+def Stmt.defRegs : Stmt → List VReg
+  | .constImm d _          => [d]
+  | .constRodata d _       => [d]
+  | .mov d _               => [d]
+  | .binOp _ d _ _         => [d]
+  | .binImm _ d _ _        => [d]
+  | .neg64 d _             => [d]
+  | .cmp _ d _ _           => [d]
+  | .load _ d _ _          => [d]
+  | .loadStack _ d _       => [d]
+  | .store ..              => []
+  | .storeImm ..           => []
+  | .storeStack ..         => []
+  | .storeStackImm ..      => []
+  | .stackAddr d _         => [d]
+  | .syscall d? _ _        => d?.toList
+  | .call d? _ _           => d?.toList
+  | .rodataLoad _ d _ _ _  => [d]
+  | .alloc d _             => [d]
 
 def Stmt.hasSideEffect : Stmt → Bool
   | .binOp op _ _ _   => op.mayTrap

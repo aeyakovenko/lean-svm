@@ -908,9 +908,7 @@ theorem backward_transfer (base total : Nat) (alloc : AllocResult)
     let guard := stmtDstValid base total alloc s &&
       s.usedRegs.toList.all (vregLocValid base total alloc) &&
       stmtRegSafety alloc s out &&
-      match s.defReg? with
-      | none => true
-      | some d => out.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
+      s.defRegs.all fun d => out.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
     change (if guard then checkStmtsBackward base total alloc rest (liveBeforeStmt s out)
       else none) = some before at h
     cases hg : guard with
@@ -2347,7 +2345,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
       · rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, beq_self_eq_true, ↓reduceIte]
       · intro u hu hne
-        exact hr.2.2.2.1 u (liveAfter_mem_liveBefore _ _ u hu hne)
+        exact hr.2.2.2.1 u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
     · cases d
       all_goals exact hFSub
   refine ⟨z, hrun, ?_, hRef, hSt3.2.2.1.trans (hcallSt ▸ hphase.2.2.2.2.2.1),

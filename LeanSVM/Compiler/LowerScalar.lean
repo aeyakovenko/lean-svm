@@ -317,26 +317,26 @@ theorem safe_binOp (op : BinOp) (h : isSafe op = true) (d l r : VReg) (st : IRSt
 
 /-- Registers written by a slice in order, the final one is the destination. -/
 def Shape.writes (sh : Shape) (w1 w2 w3 w4 rd : VReg) : List VReg :=
-  (sh.stmts 0 0 w1 w2 w3 w4 rd).filterMap Stmt.defReg?
+  (sh.stmts 0 0 w1 w2 w3 w4 rd).flatMap Stmt.defRegs
 
-theorem Mk.def (m : Mk) (d s : VReg) : (m.stmt d s).defReg? = some d := by
+theorem Mk.def (m : Mk) (d s : VReg) : (m.stmt d s).defRegs = [d] := by
   cases m
   all_goals rfl
 
-theorem def_binOp (op : BinOp) (d l r : VReg) : (Stmt.binOp op d l r).defReg? = some d := rfl
+theorem def_binOp (op : BinOp) (d l r : VReg) : (Stmt.binOp op d l r).defRegs = [d] := rfl
 
 theorem def_binImm (op : BinOp) (d l : VReg) (i : Int32) :
-    (Stmt.binImm op d l i).defReg? = some d := rfl
+    (Stmt.binImm op d l i).defRegs = [d] := rfl
 
-theorem def_const (d : VReg) (v : UInt64) : (Stmt.constImm d v).defReg? = some d := rfl
+theorem def_const (d : VReg) (v : UInt64) : (Stmt.constImm d v).defRegs = [d] := rfl
 
-theorem def_cmp (op : CmpOp) (d l r : VReg) : (Stmt.cmp op d l r).defReg? = some d := rfl
+theorem def_cmp (op : CmpOp) (d l r : VReg) : (Stmt.cmp op d l r).defRegs = [d] := rfl
 
 theorem Shape.writes_eq (sh : Shape) (a b w1 w2 w3 w4 rd : VReg) :
-    (sh.stmts a b w1 w2 w3 w4 rd).filterMap Stmt.defReg? = sh.writes w1 w2 w3 w4 rd := by
+    (sh.stmts a b w1 w2 w3 w4 rd).flatMap Stmt.defRegs = sh.writes w1 w2 w3 w4 rd := by
   cases sh
-  all_goals simp only [Shape.writes, Shape.stmts, List.filterMap_cons, Mk.def, def_binOp, def_binImm,
-    def_cmp, def_const, List.filterMap_nil]
+  all_goals simp only [Shape.writes, Shape.stmts, List.flatMap_cons, Mk.def, def_binOp, def_binImm,
+    def_cmp, def_const, List.flatMap_nil]
 
 def isAlu : Stmt → Bool
   | .binOp op _ _ _ | .binImm op _ _ _ => isSafe op
@@ -369,13 +369,13 @@ inductive Chain : List VReg → IRState → IRState → Prop
       Chain ws (st.setVReg w v) st' → Chain (w :: ws) st st'
 
 theorem eval_alu (s : Stmt) (h : isAlu s = true) (st : IRState) :
-    ∃ d v, s.defReg? = some d ∧ evalIRStmt s st = some (st.setVReg d v) := by
+    ∃ d v, s.defRegs = [d] ∧ evalIRStmt s st = some (st.setVReg d v) := by
   cases s
-  all_goals simp_all [isAlu, Stmt.defReg?, evalIRStmt, isSafe]
+  all_goals simp_all [isAlu, Stmt.defRegs, evalIRStmt, isSafe]
   all_goals exact ⟨_, rfl⟩
 
 theorem chain_of_eval : ∀ (l : List Stmt) (st st' : IRState), (∀ s ∈ l, isAlu s = true) →
-    evalIRStmts l st = some st' → Chain (l.filterMap Stmt.defReg?) st st'
+    evalIRStmts l st = some st' → Chain (l.flatMap Stmt.defRegs) st st'
   | [], st, st', _, h => by
     simp only [evalIRStmts, Option.some.injEq] at h
     subst h
@@ -383,7 +383,7 @@ theorem chain_of_eval : ∀ (l : List Stmt) (st st' : IRState), (∀ s ∈ l, is
   | s :: rest, st, st', hl, h => by
     obtain ⟨d, v, hd, he⟩ := eval_alu s (hl s (by simp)) st
     simp only [evalIRStmts, he] at h
-    simp only [List.filterMap_cons, hd]
+    simp only [List.flatMap_cons, hd, List.singleton_append]
     exact .cons v (chain_of_eval rest _ st' (fun x hx => hl x (by simp [hx])) h)
 
 theorem safe_binImm (op : BinOp) (h : isSafe op = true) (d l : VReg) (i : Int32) (st : IRState) :
@@ -611,7 +611,7 @@ def plan (production : Bool) (m : VarMap) (fn : Lean.Name) : List MonoAtom → O
     | _, _, _ => none
   | _ => none
 
-def slot (l : List Stmt) (i : Nat) : VReg := ((l[i]?).bind Stmt.defReg?).getD 0
+def slot (l : List Stmt) (i : Nat) : VReg := ((l[i]?).bind (·.defRegs.head?)).getD 0
 
 def Shape.len (sh : Shape) : Nat := (sh.stmts 0 0 0 0 0 0 0).length
 

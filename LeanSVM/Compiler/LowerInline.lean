@@ -34,7 +34,7 @@ def targeted (f : Func) (bid : BlockId) : Bool :=
 The current block's already executed prefix is excluded unless an edge can reenter it. -/
 def preserved (f : Func) (r : VReg) : Bool :=
   f.blocks.toList.all (fun b => !targeted f b.id ||
-    (decide (r ∉ b.params.toList) && b.stmts.toList.all (fun s => decide (s.defReg? ≠ some r))))
+    (decide (r ∉ b.params.toList) && b.stmts.toList.all (fun s => decide (r ∉ s.defRegs))))
 
 mutual
 /-- Every register read by a saved representation must pass the same frame check. -/
@@ -100,7 +100,7 @@ def savedReg (ctx : LowerCtx) (n : LowerNode) (r : VReg) : Bool :=
   match n.irLoc.func? ctx.target with
   | some f => match findBlock? f.blocks.toList n.irLoc.blockId with
     | some b => preserved f r &&
-      (b.stmts.toList.drop n.irLoc.stmtIdx).all (fun s => decide (s.defReg? ≠ some r))
+      (b.stmts.toList.drop n.irLoc.stmtIdx).all (fun s => decide (r ∉ s.defRegs))
     | none => false
   | none => false
 
@@ -141,7 +141,7 @@ theorem hostResult_preserves {st : IRState} {dst : Option VReg} {r rv mem}
 
 private theorem preserved_block {f : Func} {r : VReg} (h : preserved f r = true)
     {bid : BlockId} {b : Block} (hb : findBlock? f.blocks.toList bid = some b) (ht : targeted f bid = true) :
-    r ∉ b.params.toList ∧ ∀ s ∈ b.stmts.toList, s.defReg? ≠ some r := by
+    r ∉ b.params.toList ∧ ∀ s ∈ b.stmts.toList, r ∉ s.defRegs := by
   have hm := List.mem_of_find?_eq_some hb
   have hh := List.all_eq_true.mp h b hm
   have hid : b.id = bid := by simpa [findBlock?] using List.find?_some hb
@@ -150,13 +150,13 @@ private theorem preserved_block {f : Func} {r : VReg} (h : preserved f r = true)
 
 private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
     (h : InlineFuture p a b) (hf : preserved a.func r = true)
-    (hs : ∀ s ∈ a.stmts, s.defReg? ≠ some r) : b.st.vregs r = a.st.vregs r ∧
-      preserved b.func r = true ∧ (∀ s ∈ b.stmts, s.defReg? ≠ some r) := by
+    (hs : ∀ s ∈ a.stmts, r ∉ s.defRegs) : b.st.vregs r = a.st.vregs r ∧
+      preserved b.func r = true ∧ (∀ s ∈ b.stmts, r ∉ s.defRegs) := by
   induction h with
   | refl => exact ⟨rfl, hf, hs⟩
   | @step a mid b hstep htail ih =>
     have hone : mid.st.vregs r = a.st.vregs r ∧ preserved mid.func r = true ∧
-        (∀ s ∈ mid.stmts, s.defReg? ≠ some r) := by
+        (∀ s ∈ mid.stmts, r ∉ s.defRegs) := by
       cases hstep with
       | plain he _ hex =>
         rw [he] at hs
@@ -164,11 +164,11 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | syscall he _ =>
         rw [he] at hs
-        exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+        exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | call he _ _ _ _ _ =>
         rw [he] at hs
-        exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+        exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | @jump c blk tb tgt args _ hb he ht _ =>
         have htarget : targeted a.func tgt = true := by
@@ -184,7 +184,7 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
     exact ⟨hv.trans hone.1, hf', hs'⟩
   | call he =>
     rw [he] at hs
-    exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
       hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
   | trans _ _ ih1 ih2 =>
     obtain ⟨hv1, hf1, hs1⟩ := ih1 hf hs
@@ -248,7 +248,7 @@ def checkBlockStmtsReg (b : Block) (lo : Nat) (hi? : Option Nat) (r : VReg) : Bo
   let slice := match hi? with
     | none => b.stmts.toList.drop lo
     | some hi => (b.stmts.toList.drop lo).take (hi - lo)
-  slice.all fun s => decide (s.defReg? ≠ some r)
+  slice.all fun s => decide (r ∉ s.defRegs)
 
 /-- Independent per-register write-freedom check over the closed block scope. -/
 def checkScopeReg (f : Func) (startBid : BlockId) (startIdx : Nat)
@@ -316,7 +316,7 @@ private theorem scope_cons_step {f : Func} {startBid stopBid : BlockId}
     (hreg : checkScopeReg f startBid startIdx stopBid stopIdx blocks r = true)
     (hin : InScope f startBid startIdx stopBid stopIdx blocks bid (s :: rest))
     (hne : (bid, s :: rest) ≠ (stopBid, rb.stmts.toList.drop stopIdx)) :
-    s.defReg? ≠ some r ∧ InScope f startBid startIdx stopBid stopIdx blocks bid rest := by
+    r ∉ s.defRegs ∧ InScope f startBid startIdx stopBid stopIdx blocks bid rest := by
   obtain ⟨b, hb, i, hile, hdrop, hcase⟩ := hin
   obtain ⟨hilt, _, hnext⟩ := drop_cons_facts hdrop.symm
   have hltSize : i < b.stmts.size := by simpa using hilt
@@ -388,11 +388,11 @@ private theorem scope_step {p : Program} {f : Func} {startBid stopBid : BlockId}
   | syscall he _ =>
     rw [he] at hm hn
     obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
   | call he _ _ _ _ _ =>
     rw [he] at hm hn
     obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
   | @jump c blk tb tgt args he hb hj ht _ =>
     rw [he] at hm hn
     obtain ⟨blk', hblk', i, hile, hdrop, hcase⟩ := hm
@@ -478,7 +478,7 @@ theorem future_preservesTo {ctx : LowerCtx} {resume : IRLoc} {f : Func} {rb : Bl
       exact hn ⟨hf ▸ hfun, hb, rb, by simpa [hf, hb] using hblock, ht⟩
     rw [hs] at hm hne
     obtain ⟨hd, hin⟩ := scope_cons_step hblock hstopLe hreg hm hne
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
   | trans _ _ ih ih' =>
     obtain ⟨he, hf', hm'⟩ := ih hf hm
     obtain ⟨he', hf'', hm''⟩ := ih' hf' hm'
@@ -714,7 +714,7 @@ private def sliceDefRegs (b : Block) (lo : Nat) (hi? : Option Nat) : List VReg :
   let slice := match hi? with
     | none => b.stmts.toList.drop lo
     | some hi => (b.stmts.toList.drop lo).take (hi - lo)
-  slice.filterMap Stmt.defReg?
+  slice.flatMap Stmt.defRegs
 
 private def scopeDefRegsRec (f : Func) (stopBid : BlockId) (stopIdx : Nat) :
     List BlockId → Option (List VReg)
@@ -738,7 +738,7 @@ private theorem sliceDefRegs_check {b : Block} {lo : Nat} {hi? : Option Nat} {r 
   simp only [List.all_eq_true, decide_eq_true_eq]
   intro s hs heq
   apply h
-  exact List.mem_filterMap.mpr ⟨s, hs, heq⟩
+  exact List.mem_flatMap.mpr ⟨s, hs, heq⟩
 
 private theorem scopeDefRegsRec_check {f : Func} (hd : blocksDense f = true)
     {stopBid : BlockId} {stopIdx : Nat} {blocks : List BlockId} {regs : List VReg}
@@ -1020,7 +1020,7 @@ theorem saved_sound {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor}
   intro r hr
   obtain ⟨blk, hblk, hs⟩ := hl
   have hchk : preserved ic.func r = true ∧
-      ∀ s ∈ ic.stmts, s.defReg? ≠ some r := by
+      ∀ s ∈ ic.stmts, r ∉ s.defRegs := by
     simpa only [savedReg, hf, ← hb, hblk, Bool.and_eq_true, List.all_eq_true,
       decide_eq_true_eq, ← hs] using hr
   exact (future_preserves hc hchk.1 hchk.2).1

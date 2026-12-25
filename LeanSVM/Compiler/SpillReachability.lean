@@ -228,7 +228,7 @@ abbrev CondNonDup := Option (VReg × List VReg × Bool)
 def funcPreservesVReg (f : Func) (r : VReg) : Bool :=
   f.blocks.toList.all fun b =>
     b.params.toList.all (fun p => p != r) &&
-    b.stmts.toList.all (fun s => s.defReg? != some r)
+    b.stmts.toList.all (fun s => decide (r ∉ s.defRegs))
 def listNodup {α : Type} [BEq α] : List α → Bool
   | [] => true
   | x :: xs => !(xs.any (· == x)) && listNodup xs
@@ -946,7 +946,7 @@ private theorem bindParallelVals_vregs_getElem {st : IRState} {ps : List VReg} {
 private theorem evalIRProgStmts_vreg_ne {σ : Type} {p : Program} {sys : IRSyscallSem σ}
     {fuel : Nat} {ss : List Stmt} {ir ir' : IRState} {env env' : σ} {r : VReg}
     (hEv : evalIRProgBlocks.evalIRProgStmts p sys fuel ss ir env = some (ir', env'))
-    (hNe : ∀ s ∈ ss, s.defReg? ≠ some r) : ir'.vregs r = ir.vregs r := by
+    (hNe : ∀ s ∈ ss, r ∉ s.defRegs) : ir'.vregs r = ir.vregs r := by
   induction ss generalizing ir env with
   | nil =>
     rw [evalIRProgStmts_nil] at hEv
@@ -954,8 +954,8 @@ private theorem evalIRProgStmts_vreg_ne {σ : Type} {p : Program} {sys : IRSysca
     rfl
   | cons s rest ih =>
     rw [evalIRProgStmts_cons_eq] at hEv
-    have hHead : s.defReg? ≠ some r := hNe s (List.mem_cons_self ..)
-    have hTail : ∀ t ∈ rest, t.defReg? ≠ some r := fun t ht => hNe t (List.mem_cons_of_mem _ ht)
+    have hHead : r ∉ s.defRegs := hNe s (List.mem_cons_self ..)
+    have hTail : ∀ t ∈ rest, r ∉ t.defRegs := fun t ht => hNe t (List.mem_cons_of_mem _ ht)
     cases s with
     | syscall dst? sym args =>
       dsimp only at hEv
@@ -965,7 +965,7 @@ private theorem evalIRProgStmts_vreg_ne {σ : Type} {p : Program} {sys : IRSysca
       have hMid : (retState ir dst? rv1 mem1).vregs r = ir.vregs r := by
         cases dst? with
         | none => rfl
-        | some d => exact IRState.setVReg_ne _ _ _ _ (fun h => hHead (by simp [Stmt.defReg?, h]))
+        | some d => exact IRState.setVReg_ne _ _ _ _ (fun h => hHead (by simp [Stmt.defRegs, h]))
       exact (ih hEv hTail).trans hMid
     | call dst? fnLabel args =>
       dsimp only at hEv
@@ -979,7 +979,7 @@ private theorem evalIRProgStmts_vreg_ne {σ : Type} {p : Program} {sys : IRSysca
       have hMid : (retState ir dst? rv1 mem1).vregs r = ir.vregs r := by
         cases dst? with
         | none => rfl
-        | some d => exact IRState.setVReg_ne _ _ _ _ (fun h => hHead (by simp [Stmt.defReg?, h]))
+        | some d => exact IRState.setVReg_ne _ _ _ _ (fun h => hHead (by simp [Stmt.defRegs, h]))
       exact (ih hEv hTail).trans hMid
     | _ =>
       dsimp only at hEv
@@ -1960,7 +1960,7 @@ private theorem evalIRProgBlocks_spill_sound_with {acc fcert cert p} {x : Input}
             have hPresP := hPresParam i hiMem p hP hUW
             simp only [funcPreservesVReg, List.all_eq_true, Bool.and_eq_true, bne_iff_ne] at hPresP
             have hBlkPres := (hPresP blk (List.mem_of_find?_eq_some hFind)).2
-            have hVeq := evalIRProgStmts_vreg_ne hStmts hBlkPres
+            have hVeq := evalIRProgStmts_vreg_ne hStmts (fun s hs => of_decide_eq_true (hBlkPres s hs))
             exact hVeq ▸ hNd1
           · exact exitSt.1.hasAcc0NonDup_sound hRegs (hBoth.2.resolve_left (by simp [hA0]))
     · cases hEval
@@ -2030,7 +2030,7 @@ private theorem evalIRProgBlocks_spill_sound_with {acc fcert cert p} {x : Input}
           have hVBind : (LowerProofs.bindBlockParams tb.params args ir1).vregs p = ir1.vregs p :=
             bindParallelVals_vregs_ne hTbNe
           have hVStmts : ir1.vregs p = ir.vregs p :=
-            evalIRProgStmts_vreg_ne hStmts (hPresP blk (List.mem_of_find?_eq_some hFind)).2
+            evalIRProgStmts_vreg_ne hStmts (fun s hs => of_decide_eq_true ((hPresP blk (List.mem_of_find?_eq_some hFind)).2 s hs))
           exact (hVBind.trans hVStmts) ▸ hNdB
 /-! ### 3. Universal `ReachD` Soundness & `RuntimeAdmissibility.access` Discharge -/
 theorem inFrameSpill_bounds_gen {sp : UInt64} {base total : Nat} {a : Ptr}
@@ -2732,10 +2732,10 @@ private theorem evalIRProgStmts_boxWritten_step {p hs x fuel d} {f : Func} {b : 
     exact ⟨hBW, fun _ _ => rfl⟩
   | cons s rest ih =>
     have hTail : ∀ t ∈ rest, t ∈ b.stmts.toList := fun t ht => hSub t (List.mem_cons_of_mem _ ht)
-    have hDefNe : ∀ r, funcPreservesVReg f r = true → s.defReg? ≠ some r := by
+    have hDefNe : ∀ r, funcPreservesVReg f r = true → r ∉ s.defRegs := by
       intro r hr
       simp only [funcPreservesVReg, List.all_eq_true, Bool.and_eq_true, bne_iff_ne] at hr
-      exact (hr b hb).2 s (hSub s (List.mem_cons_self ..))
+      exact of_decide_eq_true ((hr b hb).2 s (hSub s (List.mem_cons_self ..)))
     cases s with
     | syscall dst sym args =>
       dsimp only [evalIRStmtsDirtyWith] at hEvD
@@ -2747,7 +2747,7 @@ private theorem evalIRProgStmts_boxWritten_step {p hs x fuel d} {f : Func} {b : 
         cases dst with
         | none => rfl
         | some d0 =>
-          have hNe : d0 ≠ r := fun hEq => hDefNe r hr (by simp [Stmt.defReg?, hEq])
+          have hNe : d0 ≠ r := fun hEq => hDefNe r hr (by simp [Stmt.defRegs, hEq])
           simp [retState, IRState.setVReg, hNe.symm]
       have hSp1 := (retState_fields ir dst rv1 mem1).1
       have ⟨hRes, hV2⟩ := ih hTail (bw := []) (fun _ h => nomatch h) (fun _ h => nomatch h)
@@ -2769,7 +2769,7 @@ private theorem evalIRProgStmts_boxWritten_step {p hs x fuel d} {f : Func} {b : 
         cases dst with
         | none => rfl
         | some d0 =>
-          have hNe : d0 ≠ r := fun hEq => hDefNe r hr (by simp [Stmt.defReg?, hEq])
+          have hNe : d0 ≠ r := fun hEq => hDefNe r hr (by simp [Stmt.defRegs, hEq])
           simp [retState, IRState.setVReg, hNe.symm]
       have hSp1 := (retState_fields ir dst rv1 mem1).1
       have ⟨hRes, hV2⟩ := ih hTail (bw := []) (fun _ h => nomatch h) (fun _ h => nomatch h)

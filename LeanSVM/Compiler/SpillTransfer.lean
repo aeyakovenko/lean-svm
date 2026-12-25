@@ -7682,7 +7682,7 @@ theorem findParamIdx_sound {params : Array VReg} {r : VReg} {idx : Nat}
   simpa only [beq_iff_eq] using hP
 theorem boxWrittenAfterStmt_sound (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg → Bool)
     (D : UInt64 → Prop) (sp frameLo : Int) (bw : List BoxWrite) (s : Stmt) (ir ir' : IRState)
-    (hPres : ∀ r, pres r = true → s.defReg? ≠ some r ∧
+    (hPres : ∀ r, pres r = true → r ∉ s.defRegs ∧
       ∀ cl n ba, entryEnv.get r = .callerBox cl n ba →
         (SpillVal.callerBox cl n ba).Models sp frameLo (ir.vregs r))
     (hBW : SpillBoxWrittenModels params D ir.vregs bw)
