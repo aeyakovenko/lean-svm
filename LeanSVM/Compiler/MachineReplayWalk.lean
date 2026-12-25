@@ -10,6 +10,8 @@ import LeanSVM.Compiler.MachineReplayFast
 
 set_option autoImplicit false
 
+deriving instance DecidableEq for LeanSVM.Compiler.Func
+
 namespace LeanSVM.Compiler.MachineReplayWalk
 
 open LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.Proofs LeanSVM.Compiler.MachineReplayFast
@@ -484,13 +486,13 @@ def blockOk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (
 
 def walk (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
-    (bEquiv noDup : Bool) (offset : Nat) : List Block → St → Bool
+    (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) : List Block → St → Bool
   | [], _ => true
   | b :: rest, st =>
     let h := headL f ls b st
     blockOk prog whole code f ob total inCert outCert ls bEquiv noDup offset b st.2 h.1.size &&
-    walk prog whole code f ob total inCert outCert ls bEquiv noDup offset rest
-      (termL f ls (findIn ob.toList) b.term (rest.head?.map (·.id)) h)
+    walk prog whole code f ob total inCert outCert ls bEquiv noDup offset after rest
+      (termL f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) h)
 
 theorem ids_apart (ob pre post : List Block) (b : Block) (h : ob = pre ++ b :: post)
     (hn : listNoDup (ob.map (·.id)) = true) :
@@ -547,7 +549,7 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
     (hsplit : ob.toList = pre ++ rest) (st : St)
     (hst : st = walkTo f ls (findIn ob.toList) (rest.head?.map (·.id)) pre (#[], 0))
     (hw : walk prog (.ofArray whole) (.ofArray (generateFuncCodeL f ob ls)) f ob total inCert outCert
-      ls bEquiv (listNoDup (ob.toList.map (·.id))) offset rest st = true) :
+      ls bEquiv (listNoDup (ob.toList.map (·.id))) offset none rest st = true) :
     ∀ b ∈ rest, checkBlockReplayFast prog whole f ob total inCert outCert ls
       (generateFuncCodeL f ob ls) bEquiv (listNoDup (ob.toList.map (·.id))) offset b = true := by
   induction rest generalizing pre st with
@@ -582,7 +584,7 @@ theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Ar
         rw [hsplit]
         simp
       refine ih (pre ++ [b]) hs _ ?_ hw'.2 x hx
-      rw [walkTo_snoc, hst]
+      rw [walkTo_snoc, hst, Option.or_none]
       rfl
 
 /-- `checkFunctionReplayFast` with the blocks checked by one walk. -/
@@ -607,7 +609,7 @@ def checkFunctionWalk (prog : Program) (whole : Array Insn)
   checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset &&
   fcFunc.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
   noDup &&
-  walk prog (.fast whole) (.fast code) fcFunc ob total inCert outCert ls bEquiv noDup offset
+  walk prog (.fast whole) (.fast code) fcFunc ob total inCert outCert ls bEquiv noDup offset none
     ob.toList (#[], 0)
 
 theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
@@ -632,6 +634,117 @@ theorem checkFast_of_walk (s : FuncCertSpec) (prog : Program) (whole : Array Ins
       s.outCert s.locs.reverse offset = true) :
     s.checkFast prog whole func offset = true :=
   checkFunctionReplayFast_of_walk _ _ _ _ _ _ _ _ _ _ h
+
+/-! ### The walk in pieces
+
+Each piece of a function's blocks is a theorem of its own, so that no declaration grows with the
+function. A piece starts from the state the pieces before it reach. -/
+
+theorem walk_append (prog : Program) (whole code : View) (f : Func) (ob : Array Block)
+    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (bEquiv noDup : Bool) (offset : Nat) (pre post : List Block) (st : St)
+    (hpre : walk prog whole code f ob total inCert outCert ls bEquiv noDup offset
+      (post.head?.map (·.id)) pre st = true)
+    (hpost : walk prog whole code f ob total inCert outCert ls bEquiv noDup offset none post
+      (walkTo f ls (findIn ob.toList) (post.head?.map (·.id)) pre st) = true) :
+    walk prog whole code f ob total inCert outCert ls bEquiv noDup offset none (pre ++ post) st =
+      true := by
+  induction pre generalizing st with
+  | nil => exact hpost
+  | cons b rest ih =>
+    have hn : (((rest ++ post).head?.map (·.id)).or none) =
+        (rest.head?.map (·.id)).or (post.head?.map (·.id)) := by
+      cases rest
+      all_goals simp
+    have hsplit := Bool.and_eq_true_iff.mp hpre
+    rw [List.cons_append, walk, hn]
+    exact Bool.and_eq_true_iff.mpr ⟨hsplit.1, ih _ hsplit.2 hpost⟩
+
+/-- The code of one function, cut out of the whole program. -/
+def codeAt (whole : Array Insn) (offset size : Nat) : Array Insn :=
+  ((whole.toList.drop offset).take size).toArray
+
+/-- What `checkFunctionWalk` checks apart from the blocks, with the function's code read from the
+    whole program. -/
+def checkFrame (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (func : Func)
+    (offset size : Nat) : Bool :=
+  let code := codeAt whole offset size
+  let ob := s.orderedBlocks
+  let ls := s.locs.reverse
+  let total := s.totalStackBytes
+  decide (generateFuncCodeL s.func ob ls = code) &&
+  blocksLookupEquiv s.func.blocks.toList ob.toList &&
+  decide (s.func = func) &&
+  blocksLookupEquiv s.func.blocks.toList func.blocks.toList &&
+  validateFuncRefinementFullL prog.helpers.toList func ob total ls s.inCert s.outCert &&
+  (if func.isEntry then checkEntryPrologueL s.func code ls
+   else checkHelperPrologueL s.func total code ls) &&
+  checkParametersL s.func total ls &&
+  checkPlacedWith (View.fast whole).get (View.fast code).get (View.fast code).size offset &&
+  checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset &&
+  s.func.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
+  listNoDup (ob.toList.map (·.id))
+
+/-- The blocks from number `first` on, walked from `st`. -/
+def blocksFrom (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (offset size first : Nat)
+    (st : St) : Bool :=
+  walk prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
+    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset none
+    (s.orderedBlocks.toList.drop first) st
+
+/-- The `count` blocks from number `first` on pass, and take the walk from `st` to `st'`. -/
+def pieceOk (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
+    (offset size first count : Nat) (st st' : St) : Bool :=
+  let blocks := (s.orderedBlocks.toList.drop first).take count
+  let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
+  walk prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
+      s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after blocks st &&
+    decide (walkTo s.func s.locs.reverse (findIn s.orderedBlocks.toList) after blocks st = st')
+
+theorem blocksFrom_piece {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
+    {offset size first count : Nat} {st st' : St}
+    (h : pieceOk s prog whole offset size first count st st' = true)
+    (hrest : blocksFrom s prog whole offset size (first + count) st' = true) :
+    blocksFrom s prog whole offset size first st = true := by
+  unfold pieceOk at h
+  unfold blocksFrom at hrest ⊢
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  have hsplit : s.orderedBlocks.toList.drop first =
+      (s.orderedBlocks.toList.drop first).take count ++
+        s.orderedBlocks.toList.drop (first + count) := by
+    rw [← List.drop_drop, List.take_append_drop]
+  rw [hsplit]
+  refine walk_append _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h.1 ?_
+  rw [h.2]
+  exact hrest
+
+theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
+    (offset size first : Nat) (st : St) (h : s.orderedBlocks.size ≤ first) :
+    blocksFrom s prog whole offset size first st = true := by
+  unfold blocksFrom
+  rw [List.drop_of_length_le (by rw [Array.length_toList]; exact h)]
+  rfl
+
+theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
+    (func : Func) (offset size : Nat)
+    (hframe : checkFrame s prog whole func offset size = true)
+    (hblocks : blocksFrom s prog whole offset size 0 (#[], 0) = true) :
+    s.checkFast prog whole func offset = true := by
+  apply checkFast_of_walk
+  unfold checkFrame at hframe
+  unfold blocksFrom at hblocks
+  simp only [Bool.and_eq_true] at hframe
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hcode, hequiv⟩, hfunc⟩, hsame⟩, hrefine⟩, hpro⟩, hparams⟩, hplaced⟩,
+    hlabels⟩, hall⟩, hnodup⟩ := hframe
+  have hcode' := of_decide_eq_true hcode
+  have hfunc' := of_decide_eq_true hfunc
+  subst hfunc'
+  unfold checkFunctionWalk
+  simp only [hcode', hequiv, hnodup, decide_true, Bool.and_eq_true]
+  repeat' apply And.intro
+  all_goals first
+    | trivial
+    | assumption
 
 end LeanSVM.Compiler.MachineReplayWalk
 

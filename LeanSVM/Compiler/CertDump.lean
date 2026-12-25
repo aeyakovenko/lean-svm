@@ -369,6 +369,61 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
 
+/-- About how many instructions one piece of the machine walk covers. -/
+private def pieceInsns : Nat := 128
+
+/-- The pieces of a function's blocks, as `(first, count)`, each of about `pieceInsns`
+    instructions. `sizes` are the code positions reached after each block. -/
+private def walkPieces (sizes : List Nat) : List (Nat × Nat) :=
+  let step := fun (acc : List (Nat × Nat) × Nat × Nat × Nat) (size : Nat) =>
+    let (done, first, count, start) := acc
+    if size - start < pieceInsns then (done, first, count + 1, start)
+    else ((first, count + 1) :: done, first + count + 1, 0, size)
+  let (done, first, count, _) := sizes.foldl step ([], 0, 0, 0)
+  (if count == 0 then done else (first, count) :: done).reverse
+
+/-- The machine replay of one function: the theorems about its pieces, which may be compiled apart,
+    and the text that joins them into `name : spec.checkFast optProg wholeInsns func offset`. -/
+private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (offset : Nat) :
+    List String × String :=
+  let w := "_root_.LeanSVM.Compiler.MachineReplayWalk."
+  let ls := s.locs.reverse
+  let ob := s.orderedBlocks.toList
+  let find := MachineReplayWalk.findIn ob
+  let size := (MachineReplayFast.generateFuncCodeL s.func s.orderedBlocks ls).size
+  let state (first count : Nat) (st : MachineReplayWalk.St) : MachineReplayWalk.St :=
+    MachineReplayWalk.walkTo s.func ls find ((ob.drop (first + count)).head?.map (·.id))
+      ((ob.drop first).take count) st
+  let reached := (List.range ob.length).foldl (init := (((#[], 0) : MachineReplayWalk.St), []))
+    fun (st, sizes) i =>
+      let next := state i 1 st
+      (next, next.1.size :: sizes)
+  let pieces := walkPieces reached.2.reverse
+  let text (st : MachineReplayWalk.St) :=
+    s!"({w}codeAt wholeInsns {offset} {st.1.size}, {st.2})"
+  let states := pieces.foldl (init := [((#[], 0) : MachineReplayWalk.St)]) fun acc (first, count) =>
+    state first count acc.head! :: acc
+  let states := states.reverse.toArray
+  let args := s!"{spec} optProg wholeInsns {offset} {size}"
+  let indexed := pieces.zipIdx
+  let thms := indexed.map fun ((first, count), k) =>
+    s!"theorem {name}Piece_{k} : {w}pieceOk {args}\n" ++
+    s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
+  let last := pieces.length
+  let join :=
+    s!"theorem {name}From_{last} : {w}blocksFrom {args}\n" ++
+    s!"    {ob.length} {text states[last]!} = true :=\n" ++
+    s!"  {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
+    "".intercalate (indexed.reverse.map fun ((first, _), k) =>
+      s!"theorem {name}From_{k} : {w}blocksFrom {args}\n" ++
+      s!"    {first} {text states[k]!} = true :=\n" ++
+      s!"  {w}blocksFrom_piece {name}Piece_{k} {name}From_{k + 1}\n") ++
+    s!"theorem {name}Frame : {w}checkFrame {spec} optProg wholeInsns\n" ++
+    s!"    {func} {offset} {size} = true := by decide +kernel\n" ++
+    s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
+    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Frame {name}From_0\n"
+  (thms, join)
+
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
     lowering chunk theorems need, `chunks` are those theorems, `rest` uses them. -/
 structure CertParts where
@@ -488,10 +543,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           s!"          decide +kernel,\n" ++
           s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
+  let entryMach := renderMachineChecks "machEntryFast" "entryCertSpec" "optProg.entry" entrySpec 0
+  let helperMach := (List.range helperSpecs.length).map fun i =>
+    renderMachineChecks s!"machHelperFast_{i}" s!"helperCertSpec_{i}" s!"optProg.helpers[{i}]!"
+      helperSpecs[i]! hOffs[i]!
+  let machThms := entryMach.1 ++ helperMach.flatMap (·.1)
   let helperMachList := (List.range helperSpecs.length).map fun i =>
-    s!"theorem machHelperFast_{i} :\n" ++
-    s!"    helperCertSpec_{i}.checkFast optProg wholeInsns optProg.helpers[{i}]! {hOffs[i]!} = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
+    ((helperMach[i]?.map (·.2)).getD "") ++
     s!"def machHelper_{i} : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
     s!"    {hOffs[i]!} machHelperFast_{i}\n\n"
@@ -590,8 +648,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
     "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "theorem machEntryFast : entryCertSpec.checkFast optProg wholeInsns optProg.entry 0 = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
+    entryMach.2 ++
     "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
     "".intercalate helperMachList ++
@@ -732,7 +789,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms, rest := replayDefs }
+  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms ++ machThms, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
