@@ -341,8 +341,8 @@ theorem join5 (W : World) (p x3 x6 x7 x8 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -357,8 +357,8 @@ theorem join11 (W : World) (p x3 x12 x13 x14 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join5]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -373,8 +373,8 @@ theorem join16 (W : World) (p x3 x17 x18 x19 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join11, join5]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -389,8 +389,8 @@ theorem join21 (W : World) (p x3 x22 x23 x24 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join16, join11, join5]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -405,8 +405,8 @@ theorem join26 (W : World) (p x3 x27 x28 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join21, join16, join11, join5]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -421,8 +421,8 @@ theorem join30 (W : World) (p x3 x31 : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join26, join21, join16, join11, join5]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
@@ -435,8 +435,8 @@ theorem entryBlock (W : World) (p : UInt64) :
     | refine W.bind_store _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_sum _ _ _ _ _ _ (fun _ => ?_)
     | refine W.bind_bump _ _ _ _ (fun _ => ?_) (fun _ => ?_)
-    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,
-      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,
+    | simp only [gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,
+      W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,
       W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, join5, join11, join16, join21, join26, join30]
     | simp only [galts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
     | split))
