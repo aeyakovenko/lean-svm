@@ -37,14 +37,14 @@ def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (sp
       | some hfc =>
           let preserveRet := cert.useAccWalk && hfc.summary.preservesAccClean
           let bCtx? := acc.boxCtx u spLo spHi
-          let postEnv := callPostEnv cert.useAccWalk st.1 dst? hfc.summary args
-            (spillValLeCall bCtx? st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))
+          let postEnv := outSlots st.1 args (callPostEnv cert.useAccWalk st.1 dst? hfc.summary args
+            (spillValLeCall bCtx? st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup)))
           let postClean := if cert.useAccWalk && !preserveRet then false else st.2.2
           let calW := callCallerWrites spLo spHi st.1 args dst?
             (hfc.summary.calleeWrites ++ hfc.calleeWritesEq0 ++ hfc.calleeWritesNe0)
             (hfc.calleeBoxWrites ++ hfc.calleeBoxWritesEq0 ++ hfc.calleeBoxWritesNe0)
           if (!cert.useAccWalk || !hfc.summary.entryClean || st.2.2) &&
-              checkSpillCallSummary 0 4096 st.1 postEnv dst? args hfc.summary st.2.1 cert.useAccWalk bCtx? &&
+              checkSpillCallSummary 0 4096 st.1 (callPostEnv cert.useAccWalk st.1 dst? hfc.summary args (spillValLeCall bCtx? st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))) dst? args hfc.summary st.2.1 cert.useAccWalk bCtx? &&
               acc.acc u spLo spHi stackAllocBytes st.1 calW (.call dst? fnLabel args) then
             some (postEnv,
               writtenInsertList (instBoxWrites spLo spHi st.1 args dst? hfc.calleeBoxWrites)
@@ -278,9 +278,9 @@ def callWhy (cert : SpillProgCert) (ops : SpillCheckOps) (u : Nat) (lo hi : Int)
       let a := st.1.get args[i]!
       let w := h.summary.calleeEntry.get (h.summary.calleeParams.getD i 0)
       if SpillVal.le a w then none else some s!"arg{i} got={sv a} want={sv w}"
-    let post := callPostEnv cert.useAccWalk st.1 dst? h.summary args
-      (spillValLeCall (ops.boxCtx u lo hi) st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))
-    let sum := checkSpillCallSummary 0 4096 st.1 post dst? args h.summary st.2.1 cert.useAccWalk (ops.boxCtx u lo hi)
+    let post := outSlots st.1 args (callPostEnv cert.useAccWalk st.1 dst? h.summary args
+      (spillValLeCall (ops.boxCtx u lo hi) st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup)))
+    let sum := checkSpillCallSummary 0 4096 st.1 (callPostEnv cert.useAccWalk st.1 dst? h.summary args (spillValLeCall (ops.boxCtx u lo hi) st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))) dst? args h.summary st.2.1 cert.useAccWalk (ops.boxCtx u lo hi)
     let init := h.summary.calleeInit.all fun iv => decide (iv.2 ≤ -4096) && ivCoveredBy (iv.1 + 4096, iv.2 + 4096) st.2.1
     s!"clean={cl} summary={sum} init={init} {bad}"
 
@@ -388,11 +388,16 @@ def addrOfBuffer (f : Func) : Func := Id.run do
   return { f with blocks }
 
 def check (tag : String) (n : Program) : IO Unit := do
+    let t0 ← IO.monoMsNow
     let q : Program := { n with entry := allocAsStack n.entry, helpers := n.helpers.map allocAsStack }
     let q : Program := if (← IO.getEnv "BUFADD").isSome then { q with entry := addrOfBuffer q.entry, helpers := q.helpers.map addrOfBuffer } else q
     let sp : Int := (LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : Int)
     let layout := ReplayLayout.inferFrame q
-    let cert := SpillCertSynth.synthSpillProgCert q sp layout.maxDepth true
+    let t1 ← IO.monoMsNow
+    let cert ← IO.lazyPure fun _ => SpillCertSynth.synthSpillProgCert q sp layout.maxDepth true
+    let t2 ← IO.monoMsNow
+    IO.println s!"TIME {tag} prepare={t1 - t0}ms synth={t2 - t1}ms helpers={cert.helpers.length}"
+    (← IO.getStdout).flush
     let ec := noSpill q.entry
     let hs := q.helpers.toList.map noSpill
     if let some w := (← IO.getEnv "DUMP") then dumpF (tag.take 1).toString q cert w
@@ -413,6 +418,10 @@ def check (tag : String) (n : Program) : IO Unit := do
         | none => r := { r with funcs := r.funcs.push "helper without cert" }
       i := i + 1
     IO.println s!"{tag}: layout={LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout layout n} frames={LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames layout ec hs} stmts={r.nStmts} refusedStmts={r.stmts.size} refusedTerms={r.terms.size} funcConj={r.funcs.size}"
+    let t3 ← IO.monoMsNow
+    let prog ← IO.lazyPure fun _ => checkSpillProgWith ops layout.maxDepth sp cert q
+    let t4 ← IO.monoMsNow
+    IO.println s!"TIME {tag} diag={t3 - t2}ms check={t4 - t3}ms checkSpillProg={prog}"
     IO.println s!"  stmts: {tally r.stmts}"
     IO.println s!"  terms: {tally r.terms}"
     IO.println s!"  funcs: {tally r.funcs}"

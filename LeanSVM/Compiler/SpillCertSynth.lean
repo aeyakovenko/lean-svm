@@ -555,8 +555,8 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
             | some hs =>
                 let sum := hs.summary
                 let pres := useWalk && sum.preservesAccClean
-                let postE := normEnv (callPostEnv useWalk st.1 dst? sum args
-                  (synthValLeCall (if useWalk then st.1.maxAccCountGe else 0) (useWalk && st.1.hasAcc0NonDup)))
+                let postE := normEnv (outSlots st.1 args (callPostEnv useWalk st.1 dst? sum args
+                  (synthValLeCall (if useWalk then st.1.maxAccCountGe else 0) (useWalk && st.1.hasAcc0NonDup))))
                 let postW := writtenInsertList (instBoxWrites spLo spHi st.1 args dst? hs.boxWrites)
                   (writtenAfterCall sum.calleeWrites st.2.1)
                 stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls optimistic
@@ -761,8 +761,8 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
           | some hm => match hm.summary? with
               | some hs =>
                   hs.summary.preservesAccClean &&
-                  goC (normEnv (callPostEnv useWalk e dst? hs.summary args
-                    (synthValLeCall (if useWalk then e.maxAccCountGe else 0) (useWalk && e.hasAcc0NonDup)))) rest
+                  goC (normEnv (outSlots e args (callPostEnv useWalk e dst? hs.summary args
+                    (synthValLeCall (if useWalk then e.maxAccCountGe else 0) (useWalk && e.hasAcc0NonDup))))) rest
               | none => false
           | none => false
       | s :: rest =>
