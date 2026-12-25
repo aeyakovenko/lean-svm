@@ -1041,7 +1041,7 @@ theorem stmt_sim_cmp (fc : FuncCert) (op : CmpOp) (d l r : VReg) (la : List VReg
   have hLiveSub : ∀ u ∈ la, u ≠ d → u ∈ liveBeforeStmt (.cmp op d l r) la := by
     intro u hu hne
     unfold liveBeforeStmt
-    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, Stmt.defRegs, hne]⟩)
+    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [Stmt.defRegs, hne]⟩)
   have hUsesV : vregLocValid (fcBase fc) (fcTotal fc) fc.alloc l = true ∧
       vregLocValid (fcBase fc) (fcTotal fc) fc.alloc r = true :=
     ⟨hU l (by simp [Stmt.usedRegs]), hU r (by simp [Stmt.usedRegs])⟩

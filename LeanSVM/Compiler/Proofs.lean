@@ -2878,7 +2878,7 @@ theorem emitStmt_alloc_sound (f : Func) (alloc : AllocResult) (dst : VReg) (size
     (st : MachState)
     (hDstNotImm : ∀ v, getLoc alloc dst ≠ .imm v)
     (hDstNotR0 : getLoc alloc dst ≠ .reg Reg.r0)
-    (hDstNotR10 : getLoc alloc dst ≠ .reg Reg.r10)
+    (_hDstNotR10 : getLoc alloc dst ≠ .reg Reg.r10)
     (hSlot : ∀ soff, getLoc alloc dst = .stack soff →
       (∀ m v, loadBytes (storeBytes m (st.regs Reg.r10 + signExt16 soff) .b8 v) stackCell .b8 =
         loadBytes m stackCell .b8) ∧
@@ -2910,7 +2910,7 @@ theorem emitStmt_alloc_sound (f : Func) (alloc : AllocResult) (dst : VReg) (size
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
     have hd0 : dr ≠ Reg.r0 := fun h => hDstNotR0 (hdst.trans (congrArg Loc.reg h))
-    simp only [Array.toList_push, Array.toList_append, execStraight_append,
+    simp only [Array.toList_push, execStraight_append,
       emitConst64_sound, List.cons_append, List.nil_append, List.append_assoc, execStraight_cons,
       execStraight_nil, execInsn, evalAlu64, evalBinImm, BinOp.is32, BinOp.toAluOp, Bool.false_eq_true,
       ↓reduceIte, readLoc, setReg_same, setReg_mem, setMem_regs, setMem_mem, h0,

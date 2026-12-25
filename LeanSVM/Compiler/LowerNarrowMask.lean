@@ -791,7 +791,7 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
       simp only [NarrowFact.Holds, IRState.setMem, Proofs.loadBytes_storeBytes_b8_same]
       exact hv
     | b1 | b2 | b4 =>
-      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) rfl
+      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs])) rfl
   | storeStackImm sz off imm =>
     cases he
     cases sz with
@@ -804,12 +804,12 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
       simp only [NarrowFact.Holds, IRState.setMem, Proofs.loadBytes_storeBytes_b8_same]
       exact hmask
     | b1 | b2 | b4 =>
-      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) rfl
+      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs])) rfl
   | store sz ptr off src =>
     cases he
     cases sz with
     | b8 =>
-      apply appendNarrow_sound (killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) rfl)
+      apply appendNarrow_sound (killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs])) rfl)
       split
       next hoff =>
         have hoff0 : off = 0 := by simpa using hoff
@@ -825,10 +825,10 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
         intro f hf
         cases hf
     | b1 | b2 | b4 =>
-      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) rfl
+      exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs])) rfl
   | storeImm _ _ _ _ =>
     cases he
-    exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) rfl
+    exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs])) rfl
   | alloc d _ => exact killMemNarrow_sound h (fun r hn => hvr r (by simp_all [Stmt.defRegs, eq_comm])) hsp
   | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp [evalIRStmt] at he

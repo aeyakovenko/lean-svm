@@ -955,7 +955,7 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
           cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
             (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
         have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
-          simp [List.filter_cons, dceKeepStmtList, hSE, hDef, hdNotLive]
+          simp [dceKeepStmtList, hSE, hDef, hdNotLive]
         rw [hStep, hFilt]
         exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
     | true =>

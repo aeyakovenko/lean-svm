@@ -3753,8 +3753,8 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
           | reg _ => trivial
           | stack _ | imm _ =>
             simp only [hrl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-              beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true,
-              Stmt.defRegs, Option.some.injEq] at hRegS
+              Stmt.isCallLike, Bool.false_eq_true, and_true,
+              Stmt.defRegs] at hRegS
             rcases hRegS.2 u hu with hEq | hNe5
             · exact absurd (by simpa using hEq) hud
             · intro h5; exact bne_iff_ne.mp hNe5 (hlocU.trans (congrArg Loc.reg h5))
@@ -3847,7 +3847,7 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
     | reg _ => trivial
     | stack _ | imm _ =>
       simp only [hvl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-        beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true,
+        Stmt.isCallLike, Bool.false_eq_true, and_true,
         Stmt.defRegs, List.contains_nil, Bool.false_eq_true, false_or] at hRegS
       intro h5; exact bne_iff_ne.mp (hRegS.2 u hu) (hlocU.trans (congrArg Loc.reg h5))
   | storeImm sz b off imm =>

@@ -1186,7 +1186,7 @@ def w7Cert (keep : Reg) : FuncCert :=
 theorem w7Live (keep : Reg) : callLiveAfters (w7Cert keep) w7Stmt = [[0]] := by
   have h : callLiveAfters (w7Cert keep) w7Stmt = callLiveAfters (w7Cert Reg.r8) w7Stmt := rfl
   rw [h]
-  simp [callLiveAfters, wCertOf, liveAftersIn, lookupLive, Term.directUses, w7Stmt]
+  simp [callLiveAfters, lookupLive, Term.directUses, w7Stmt]
   decide
 
 theorem w7Get (keep : Reg) (v : Nat) (hv : v ≤ 5) :

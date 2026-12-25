@@ -2628,7 +2628,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     | reg _ => trivial
     | stack _ | imm _ =>
       simp only [hvl, ↓reduceIte, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
-        beq_iff_eq, Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defRegs, List.contains_nil, Bool.false_eq_true, false_or] at hRegS
+        Stmt.isCallLike, Bool.false_eq_true, and_true, Stmt.defRegs, List.contains_nil, Bool.false_eq_true, false_or] at hRegS
       intro h5; exact bne_iff_ne.mp (hRegS.2 u hu) (hlocU.trans (congrArg Loc.reg h5))
   | storeImm sz b off imm =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
@@ -2802,8 +2802,8 @@ theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocRe
           have hru5 : ru ≠ Reg.r5 := by
             unfold stmtRegSafety stmtUsesScratchR5 isNonRegLoc at hRegS
             simp only [hloc, ↓reduceIte, Bool.and_eq_true, Stmt.isCallLike, Bool.false_eq_true,
-              and_true, Bool.true_and, List.all_eq_true, Bool.or_eq_true, beq_iff_eq,
-              bne_iff_ne, Stmt.defRegs, Option.some.injEq] at hRegS
+              and_true, Bool.true_and, List.all_eq_true, Bool.or_eq_true, 
+              bne_iff_ne, Stmt.defRegs] at hRegS
             rcases hRegS u hu with h | h
             · exact absurd (by simpa using h) hud
             · exact fun hEq => h (hlocU.trans (congrArg Loc.reg hEq))
@@ -3077,7 +3077,7 @@ def callArgMoveArray (alloc : AllocResult) (args : List VReg) : Array (Loc × Lo
 
 private theorem argRegs_nodup_getElem (i j : Nat) (hi : i < argRegList.length)
     (hj : j < argRegList.length) (hne : i ≠ j) : argRegList[i] ≠ argRegList[j] :=
-  fun h => hne ((List.getElem_inj (by decide : argRegList.Nodup)).mp h)
+  fun h => hne ((List.Nodup.getElem_inj (by decide : argRegList.Nodup)).mp h)
 
 private theorem r0_not_mem_argRegs : Reg.r0 ∉ argRegList := by decide
 private theorem r10_not_mem_argRegs : Reg.r10 ∉ argRegList := by decide
