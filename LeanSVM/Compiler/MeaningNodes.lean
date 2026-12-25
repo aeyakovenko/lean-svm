@@ -1,0 +1,305 @@
+import LeanSVM.Compiler.Meaning
+
+/-!
+What a generated module proves its equations with: one lemma per shape of lowered node
+(lean-svm#173).
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Compiler.Meaning
+
+open LeanSVM.Compiler.LowerSource
+open LeanSVM.Compiler.LowerSemantics
+open LeanSVM.Compiler.ExecutionContract
+open LeanSVM.Compiler.EntrypointSemantics
+open LeanSVM.Compiler.LowerObservation
+
+/-- A block of a declaration, by the way down to it: `0` is the body of a `let`, `k + 1` the `k`th
+    arm of a `cases`. Generated modules name their blocks with it instead of repeating the code. -/
+def subCode : List Nat → MonoCode → MonoCode
+  | [], c => c
+  | 0 :: p, .letBind _ _ b => subCode p b
+  | (k + 1) :: p, .cases _ alts _ => subCode p ((alts.drop k).headD (0, [], .unreach)).2.2
+  | _, _ => .unreach
+
+section Nodes
+
+variable {m : MonoProgram} {ro : MonoRodata} {call : Calls} {α β : Type} {enc : α → MonoVal}
+variable {l : Vars} {J : Jps} {mc : MonoMach} {B B0 B1 : MonoCode}
+
+theorem atoms_nil (l : Vars) : atoms l [] = some [] := rfl
+
+theorem atoms_cons {a : MonoVar} {as : List MonoAtom} {x : MonoVal} {xs : List MonoVal}
+    (h : look l a = some x) (hs : atoms l as = some xs) : atoms l (.var a :: as) = some (x :: xs) := by
+  simp only [atoms, atom, h, hs]
+
+theorem node_lit {v : MonoVar} {c : MonoLit} {g : M}
+    (h : denote m ro call B ((v, litVal c) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.atom (.lit c)) B) l J mc = g mc := by
+  simp only [denote, rhs_lit, M.bind]
+  exact h
+
+theorem node_erased {v : MonoVar} {g : M} (h : denote m ro call B ((v, .erased) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.atom .erased) B) l J mc = g mc := by
+  simp only [denote, rhs_erased, M.bind]
+  exact h
+
+theorem node_ctor {v : MonoVar} {tag : Nat} {args : List MonoAtom} {xs : List MonoVal} {g : M}
+    (ha : atoms l args = some xs) (h : denote m ro call B ((v, .ctor tag xs) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.ctor tag args) B) l J mc = g mc := by
+  simp only [denote, rhs_ctor, ha, M.bind]
+  exact h
+
+theorem node_add (hd : findDecl m `UInt64.add = none) {v a b : MonoVar} {x y : UInt64} {g : M}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h : denote m ro call B ((v, .scalar (x + y)) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.app `UInt64.add [.var a, .var b]) B) l J mc = g mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.add [.var a, .var b])
+      = fun mc => some (.scalar (x + y), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_add m ro call hd
+  simp only [denote, hr, M.bind]
+  exact h
+
+/-- A load and the match on its result, whose error arm the compiler dropped. -/
+theorem node_load64 (hd : findDecl m ``rawLoadU64 = none) {v a st x y : MonoVar} {p : UInt64}
+    {f : UInt64 → SolanaM α} (ha : look l a = some (.scalar p)) (hs : look l st = some .erased)
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, .scalar w) :: (v, .ctor 0 [.scalar w, .erased]) :: l) J mc'
+        = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.app ``rawLoadU64 [.var a, .var st])
+        (.cases v [(0, [x, y], B), (1, [x, y], .unreach)] none)) l J mc
+      = liftStep enc (SolanaM.bind (rawLoadU64 p) f) mc := by
+  have hr : denoteRhs m ro call l (.app ``rawLoadU64 [.var a, .var st])
+      = liftStep .scalar (rawLoadU64 p) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hs]
+    exact apply_loadU64 m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_total (fun s => ⟨_, _, rfl⟩) (fun w mc' => ?_)
+  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  exact h w mc'
+
+/-- A word comparison and the match on it. -/
+theorem node_ifEq (hd : findDecl m `UInt64.decEq = none) {v a b : MonoVar} {x y : UInt64}
+    {g1 g0 : SolanaM α} (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h1 : x = y → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftStep enc g1 mc)
+    (h0 : ¬x = y → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftStep enc g0 mc) :
+    denote m ro call (.letBind v (.app `UInt64.decEq [.var a, .var b])
+        (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
+      = liftStep enc (if x = y then g1 else g0) mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.decEq [.var a, .var b])
+      = fun mc => some (.scalar (boolW (decide (x = y))), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_decEq m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr, M.bind, hk, scrutinee, alts_bool]
+  by_cases e : x = y
+  · simp only [e, decide_true, ↓reduceIte]
+    subst e
+    exact h1 rfl
+  · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
+    exact h0 e
+
+theorem node_sub (hd : findDecl m `UInt64.sub = none) {v a b : MonoVar} {x y : UInt64} {g : M}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h : denote m ro call B ((v, .scalar (x - y)) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.app `UInt64.sub [.var a, .var b]) B) l J mc = g mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.sub [.var a, .var b])
+      = fun mc => some (.scalar (x - y), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_sub m ro call hd
+  simp only [denote, hr, M.bind]
+  exact h
+
+theorem node_land (hd : findDecl m `UInt64.land = none) {v a b : MonoVar} {x y : UInt64} {g : M}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h : denote m ro call B ((v, .scalar (x &&& y)) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.app `UInt64.land [.var a, .var b]) B) l J mc = g mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.land [.var a, .var b])
+      = fun mc => some (.scalar (x &&& y), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_land m ro call hd
+  simp only [denote, hr, M.bind]
+  exact h
+
+/-- A match on a `Bool` computed into `v`. -/
+theorem node_ifBool {v a b : MonoVar} {fn : Lean.Name} {c : Prop} [Decidable c] {g1 g0 : SolanaM α}
+    (hr : denoteRhs m ro call l (.app fn [.var a, .var b]) = fun mc => some (.scalar (boolW (decide c)), mc))
+    (h1 : c → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftStep enc g1 mc)
+    (h0 : ¬c → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftStep enc g0 mc) :
+    denote m ro call (.letBind v (.app fn [.var a, .var b]) (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
+      = liftStep enc (if c then g1 else g0) mc := by
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr, M.bind, hk, scrutinee, alts_bool]
+  by_cases e : c
+  · simp only [e, decide_true, ↓reduceIte]
+    exact h1 e
+  · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
+    exact h0 e
+
+theorem node_ifLe (hd : findDecl m `UInt64.decLe = none) {v a b : MonoVar} {x y : UInt64}
+    {g1 g0 : SolanaM α} (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (h1 : x ≤ y → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftStep enc g1 mc)
+    (h0 : ¬x ≤ y → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftStep enc g0 mc) :
+    denote m ro call (.letBind v (.app `UInt64.decLe [.var a, .var b])
+        (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
+      = liftStep enc (if x ≤ y then g1 else g0) mc := by
+  refine node_ifBool ?_ h1 h0
+  rw [rhs_app]
+  simp only [atoms, atom, ha, hb]
+  exact apply_decLe m ro call hd
+
+theorem node_ifEq8 (hd : findDecl m `UInt8.decEq = none) {v a b : MonoVar} {x y : UInt8}
+    {g1 g0 : SolanaM α} (ha : look l a = some (.scalar x.toUInt64))
+    (hb : look l b = some (.scalar y.toUInt64))
+    (h1 : x = y → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftStep enc g1 mc)
+    (h0 : ¬x = y → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftStep enc g0 mc) :
+    denote m ro call (.letBind v (.app `UInt8.decEq [.var a, .var b])
+        (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
+      = liftStep enc (if x = y then g1 else g0) mc := by
+  refine node_ifBool ?_ h1 h0
+  rw [rhs_app]
+  simp only [atoms, atom, ha, hb]
+  exact apply_decEq8 m ro call hd
+
+theorem node_load8 (hd : findDecl m ``rawLoadU8 = none) {v a st x y : MonoVar} {p : UInt64}
+    {f : UInt8 → SolanaM α} {R : List (Nat × List MonoVar × MonoCode)}
+    (ha : look l a = some (.scalar p)) (hs : look l st = some .erased)
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, .scalar w.toUInt64) :: (v, .ctor 0 [.scalar w.toUInt64, .erased]) :: l) J mc'
+        = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.app ``rawLoadU8 [.var a, .var st]) (.cases v ((0, [x, y], B) :: R) none)) l J mc
+      = liftStep enc (SolanaM.bind (rawLoadU8 p) f) mc := by
+  have hr : denoteRhs m ro call l (.app ``rawLoadU8 [.var a, .var st])
+      = liftStep (fun w : UInt8 => .scalar w.toUInt64) (rawLoadU8 p) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hs]
+    exact apply_loadU8 m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_total (fun s => ⟨_, _, rfl⟩) (fun w mc' => ?_)
+  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  exact h w mc'
+
+theorem node_store64 (hd : findDecl m ``rawStoreU64 = none) {v a b st x y : MonoVar} {p w : UInt64}
+    {f : Unit → SolanaM α} {R : List (Nat × List MonoVar × MonoCode)}
+    (ha : look l a = some (.scalar p)) (hb : look l b = some (.scalar w)) (hs : look l st = some .erased)
+    (h : ∀ mc', denote m ro call B
+      ((y, .erased) :: (x, .erased) :: (v, .ctor 0 [.erased, .erased]) :: l) J mc' = liftStep enc (f ()) mc') :
+    denote m ro call (.letBind v (.app ``rawStoreU64 [.var a, .var b, .var st])
+        (.cases v ((0, [x, y], B) :: R) none)) l J mc
+      = liftStep enc (SolanaM.bind (rawStoreU64 p w) f) mc := by
+  have hr : denoteRhs m ro call l (.app ``rawStoreU64 [.var a, .var b, .var st])
+      = liftStep (fun _ => .erased) (rawStoreU64 p w) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb, hs]
+    exact apply_storeU64 m ro call hd
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_total (fun s => ⟨_, _, rfl⟩) (fun _ mc' => ?_)
+  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  exact h mc'
+
+/-- A call of a function that does not fail: the error arm is not looked at. -/
+theorem node_call {v x y : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal}
+    {β : Type} {enc' : β → MonoVal} {act : SolanaM β} {f : β → SolanaM α}
+    {R : List (Nat × List MonoVar × MonoCode)} (hc : applyFn m ro call fn xs = liftStep enc' act)
+    (ha : atoms l args = some xs) (ht : ∀ s, ∃ a s', act s = .ok a s')
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, enc' w) :: (v, .ctor 0 [enc' w, .erased]) :: l) J mc' = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.app fn args) (.cases v ((0, [x, y], B) :: R) none)) l J mc
+      = liftStep enc (SolanaM.bind act f) mc := by
+  have hr : denoteRhs m ro call l (.app fn args) = liftStep enc' act := by
+    rw [rhs_app]
+    simp only [ha]
+    exact hc
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_total ht (fun w mc' => ?_)
+  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  exact h w mc'
+
+theorem node_tail {v : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal}
+    {act : SolanaM α} (hc : applyFn m ro call fn xs = liftStep enc act) (ha : atoms l args = some xs) :
+    denote m ro call (.letBind v (.app fn args) (.ret v)) l J mc = liftStep enc act mc := by
+  have hr : denoteRhs m ro call l (.app fn args) = liftStep enc act := by
+    rw [rhs_app]
+    simp only [ha]
+    exact hc
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr, M.bind, hk]
+  cases liftStep enc act mc <;> rfl
+
+theorem node_ret {v : MonoVar} {x : α} (h : look l v = some (.ctor 0 [enc x, .erased])) :
+    denote m ro call (.ret v) l J mc = liftStep enc (SolanaM.pure x) mc := by
+  simp only [denote, h, liftStep, SolanaM.pure, SvmState.toMeta_ofMemMeta]
+  rfl
+
+/-- `sol_log_64_` followed by the success that the compiler builds after it. -/
+theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
+    (ha : atoms l args = some [.scalar a, .scalar b, .scalar c, .scalar d, .scalar e]) :
+    denote m ro call (.letBind v (.externCall "sol_log_64_" args)
+        (.letBind v (.ctor 0 [.erased, .erased]) (.ret v))) l J mc
+      = liftStep (fun _ : Unit => .erased) (sysLog64 a b c d e) mc := by
+  have h : evalAtoms ⟨look l, []⟩ args = atoms l args := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl args
+  have hx : externOk "sol_log_64_" = true := by decide
+  have hr : denoteRhs m ro call l (.externCall "sol_log_64_" args) mc
+      = some (.scalar 0, ⟨(sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) |> fun
+          | .ok _ s => s.mem
+          | .err _ s => s.mem),
+          (sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) |> fun
+          | .ok _ s => s.toMeta
+          | .err _ s => s.toMeta), mc.sp⟩) := by
+    simp only [denoteRhs, hx, Bool.true_eq_false, ite_false, evalRhs, h, ha]
+    rfl
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  simp only [denote, M.bind, hr, rhs_ctor, atoms, atom, hk, liftStep]
+  rfl
+
+/-- A failure with a given code as the function's result. -/
+theorem node_fail {w a st : MonoVar} {c : UInt64} (ha : look l a = some (.scalar c))
+    (hs : look l st = some .erased) :
+    denote m ro call (.letBind w (.ctor 1 [.var a, .var st]) (.ret w)) l J mc
+      = liftStep enc (SolanaM.fail c) mc := by
+  have hk : ∀ z : MonoVal, look ((w, z) :: l) w = some z := fun z => by simp [look]
+  simp only [denote, M.bind, rhs_ctor, atoms, atom, ha, hs, hk, liftStep, SolanaM.fail,
+    SvmState.toMeta_ofMemMeta]
+  rfl
+
+/-- A success as the function's result. -/
+theorem node_ok {w a st : MonoVar} {x : α} (ha : look l a = some (enc x))
+    (hs : look l st = some .erased) :
+    denote m ro call (.letBind w (.ctor 0 [.var a, .var st]) (.ret w)) l J mc
+      = liftStep enc (SolanaM.pure x) mc := by
+  have hk : ∀ z : MonoVal, look ((w, z) :: l) w = some z := fun z => by simp [look]
+  simp only [denote, M.bind, rhs_ctor, atoms, atom, ha, hs, hk, liftStep, SolanaM.pure,
+    SvmState.toMeta_ofMemMeta]
+  rfl
+
+/-- A comparison as the function's `Bool` result. -/
+theorem node_retEq (hd : findDecl m `UInt64.decEq = none) {v w a b st : MonoVar} {x y : UInt64}
+    (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
+    (hs : look ((v, .scalar (boolW (decide (x = y)))) :: l) st = some .erased)
+    (hv : look ((v, .scalar (boolW (decide (x = y)))) :: l) v
+      = some (.scalar (boolW (decide (x = y))))) :
+    denote m ro call (.letBind v (.app `UInt64.decEq [.var a, .var b])
+        (.letBind w (.ctor 0 [.var v, .var st]) (.ret w))) l J mc
+      = liftStep id (SolanaM.pure (.scalar (boolW (decide (x = y))))) mc := by
+  have hr : denoteRhs m ro call l (.app `UInt64.decEq [.var a, .var b])
+      = fun mc => some (.scalar (boolW (decide (x = y))), mc) := by
+    rw [rhs_app]
+    simp only [atoms, atom, ha, hb]
+    exact apply_decEq m ro call hd
+  rw [denote, hr]
+  exact node_ok (enc := id) (J := J) hv hs
+
+end Nodes
+
+end LeanSVM.Compiler.Meaning

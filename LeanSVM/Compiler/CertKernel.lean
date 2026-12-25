@@ -26,6 +26,7 @@
   - entry-frame buffers filled by `sol_get_clock_sysvar` (`ClockDischarge.checkClockTracked`):
     no other syscall, no helper call and no join point.
 -/
+import LeanSVM.Compiler.MeaningGen
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.ClockDischarge
@@ -106,23 +107,34 @@ def statesCertifiedElf (res : CertifiedCompileResult) : Bool :=
 
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
-    (so : ByteArray) (clock certified : Bool) : String :=
+    (so : ByteArray) (clock certified : Bool) (meaning : Option String) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
-  (if clock then clockSafety entry ds param else accountSafety entry ds param) ++
-  s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
-  s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
-  s!"  svm_never_err0 [{ds}]\n\n" ++
-  (if clock then "" else
+  -- With the read-back of the lowered code there is no symbolic run of the source.
+  (match meaning with
+  | some text => text ++
     s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
     s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
-    s!"  {c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
-    "    (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro)\n\n") ++
+    "  meaningCorrespondence _ (fun _ _ h => h.ptrEq)\n\n"
+  | none =>
+    (if clock then clockSafety entry ds param else accountSafety entry ds param) ++
+    s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
+    s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
+    s!"  svm_never_err0 [{ds}]\n\n" ++
+    (if clock then "" else
+      s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
+      s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
+      s!"  {c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
+      "    (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro)\n\n")) ++
   s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
   s!"    _root_.{entry} :=\n" ++
-  (if clock then
+  (if meaning.isSome then
+    s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
+    "    (meaningCorrespondence _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
+    "    (by decide +kernel) (by decide +kernel) neverErr0\n\n"
+  else if clock then
     s!"  {c}ClockDischarge.namedFrontendTcb_of_clockEntry (c := fullCert)\n" ++
     "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) neverErr0\n\n"
   else
@@ -196,9 +208,14 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   unless src.endsWith footer do
     throw "unexpected generated module footer"
   let body := (src.take (src.length - footer.length)).toString
-  return "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
+  let defs := userDefs env entry
+  -- Read the lowered code back where that is supported; the rest keeps the symbolic run.
+  let meaning := if clock || !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then none else
+    (MeaningGen.render ev.monoProg entryStr (defs.map toString)).toOption
+  let imports := if meaning.isSome then "import LeanSVM.Compiler.MeaningTcb\n" else ""
+  return imports ++ "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
     "import LeanSVM.Svm.ElfStepNoAlloc\n" ++ body ++
-    dischargeSection entryStr (userDefs env entry) param so clock (statesCertifiedElf res) ++ footer
+    dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=

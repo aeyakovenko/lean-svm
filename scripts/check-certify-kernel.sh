@@ -7,6 +7,7 @@
 #      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
 #      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
+#      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
 #      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
 #      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
@@ -20,7 +21,8 @@
 #      offsets 0 and 32 from the entry frame and from a helper frame.
 set -euo pipefail
 
-lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
+lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
+  LeanSVM.Verify.DslStoresTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro
 
@@ -79,6 +81,9 @@ passes "$sys" "$sys.log64Entry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
 scale=LeanSVM.Svm.CertScaleProg
 passes "$scale" "$scale.branches16Entry" certifiedElf_so
+# DSL layers, the SDK's account walk and key comparison, stores: the lowered code read back as a function.
+dsl=LeanSVM.Verify.DslStoresTest
+passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
