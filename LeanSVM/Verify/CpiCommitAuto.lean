@@ -943,7 +943,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
     · obtain ⟨-, r2, r3, -, r5, r6⟩ := hInfoPt info hMem hW
       have kept : cpiGrowthOk inv info info.dataLen = true := by simp [cpiGrowthOk]
       cases memEq32 origMem info.ownerPtr inv.progKeyPtr
-      · simp [r2, kept, ← r5]
+      · simp [r2, r3, kept, ← r5]
       · simp [r2, r3, kept, ← r5, decide_eq_true r6]
   · unfold cpiCommittedWritebackOk
     simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true]
@@ -1064,10 +1064,10 @@ theorem agave_commit_checks_ok_general {s : SvmState}
             cs'.mem (accPtr ACC_MEM_LO (cpiCalleeAccSpecs s.mem inv) i +
               ABI.accOwnerOffset + UInt64.ofNat k) =
             s.mem (info.ownerPtr + UInt64.ofNat k)))) ∨
-      ((memEq32 s.mem info.ownerPtr inv.progKeyPtr = true →
+      (memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) ∧
+        (memEq32 s.mem info.ownerPtr inv.progKeyPtr = true →
           info.dataLen = memReadU64 s.mem (info.lamportsPtr + 8) ∧
           info.dataLen ≤ MAX_ACCOUNT_DATA_LEN ∧
-          memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) ∧
           (memReadU64 prop (info.infoPtr + 16)).toNat ≤
             info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∧
           (memReadU64 prop (info.infoPtr + 16)).toNat ≤ info.dataLen.toNat + growthCap info ∧
@@ -1101,7 +1101,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
       memReadU64 (commitCpiCalleeWritable s.mem inv cs') (info.infoPtr + 16) ≤
         MAX_ACCOUNT_DATA_LEN := by
     intro info hMem hW hOwn
-    rcases hSlot info hMem hW with ⟨i, hi, rfl, hLenInfo, -⟩ | ⟨hExt, -⟩
+    rcases hSlot info hMem hW with ⟨i, hi, rfl, hLenInfo, -⟩ | ⟨same, own, -⟩
     · obtain ⟨-, rb2, rb3, -, -⟩ := commitCpiCalleeWritable_slot_readback hRes hNd geom hi hW
       obtain ⟨e1, e2, e3, e4, e5⟩ := hLenInfo hOwn
       refine ⟨e1, e2, rb2.trans rb3.symm, ?_, ?_, ?_⟩
@@ -1111,7 +1111,8 @@ theorem agave_commit_checks_ok_general {s : SvmState}
         exact e4
       · rw [rb2]
         exact e5
-    · exact hExt hOwn
+    · obtain ⟨e1, e2, e4, e5, e6⟩ := own hOwn
+      exact ⟨e1, e2, same, e4, e5, e6⟩
   refine ⟨?_, ?_, ?_⟩
   · unfold cpiDataLensValid
     rw [List.all_eq_true]
@@ -1120,7 +1121,14 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     · simp
     · have grows := hGrow info hMem hW
       cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
-      · simp [grows, ← hLen info hMem hW]
+      · have cells : memReadU64 (commitCpiCalleeWritable s.mem inv cs') (info.infoPtr + 16) =
+            memReadU64 (commitCpiCalleeWritable s.mem inv cs') (info.lamportsPtr + 8) := by
+          rcases hSlot info hMem hW with ⟨i, hi, rfl, -, -⟩ | ⟨same, -⟩
+          · obtain ⟨-, rb2, rb3, -, -⟩ := commitCpiCalleeWritable_slot_readback hRes hNd geom hi hW
+            exact rb2.trans rb3.symm
+          · exact same
+        rw [cells] at grows ⊢
+        simp [grows, ← hLen info hMem hW]
       · obtain ⟨e1, e2, e3, e4, -, e6⟩ := hCapBound info hMem hW hO
         simp only [grows, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
@@ -1132,7 +1140,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     cases hW : cpiMetaAllowsWrite s.mem inv info
     · simp
     · simp only [Bool.not_true, Bool.false_or]
-      rcases hSlot info (cpiActiveInfos_mem hMem) hW with ⟨i, hi, rfl, -, hOwnOk⟩ | ⟨-, hExtOwn⟩
+      rcases hSlot info (cpiActiveInfos_mem hMem) hW with ⟨i, hi, rfl, -, hOwnOk⟩ | ⟨-, -, hExtOwn⟩
       · rcases hOwnOk with hRest | hBytes
         · simp [hRest]
         · obtain ⟨-, -, -, rb4, -⟩ := commitCpiCalleeWritable_slot_readback hRes hNd geom hi hW

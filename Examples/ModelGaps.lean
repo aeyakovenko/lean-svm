@@ -264,6 +264,17 @@ private def second : CpiAccountInfo :=
 #guard cpiGrowthOk grown second 10248
 #guard !cpiGrowthOk grown second 20488
 
+-- #259: a proposal with two different data lengths, for an account that the called program does not own: the byte at
+-- 1008 marks the one meta writable, the one at 2000 makes the program's key differ from the owner.
+private def lengthCells : CpiInvocation :=
+  { grown with metasPtr := 1000, metasLen := 1, progKeyPtr := 2000, callerSlotPrivileges := fun _ => some (false, true) }
+private def other : CpiAccountInfo :=
+  { second with infoPtr := 5000, keyPtr := 0, lamportsPtr := 4000, ownerPtr := 3000, dataLen := 0 }
+private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then 1 else 0
+
+#guard cpiDataLensValid before (fun _ => 0) lengthCells [other]
+#guard !cpiDataLensValid before (fun a => if a == 4008 then 1 else 0) lengthCells [other]
+
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall
 #guard !(calleeTx 2 disown [0x12, 0x34]).succeeds disownByCall

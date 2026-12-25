@@ -989,7 +989,8 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr 鈫
       (if !cpiMetaAllowsWrite pre.mem inv info then true
        else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
-         info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)
+         (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
+         (memReadU64 proposed (info.infoPtr + 16) == memReadU64 proposed (info.lamportsPtr + 8))
        else
          let newInfoLen := memReadU64 proposed (info.infoPtr + 16)
          let newSlotLen := memReadU64 proposed (info.lamportsPtr + 8)
@@ -1004,7 +1005,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr 鈫
     split
     路 rfl
     路 split
-      路 rw [hL, hS0]; exact beq_self_eq_true _
+      路 simp only [hL, hS0, hI1, hS1, beq_self_eq_true, Bool.and_self]
       路 simp only [hL, hS0, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
           decide_eq_true_eq.mpr h165.2, Bool.and_self]
   unfold cpiDataLensValid

@@ -169,7 +169,7 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [entry info member]; exact UInt64.le_refl _))
     simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · simp [← at_.lengths info member]
+    · simp [← at_.lengths info member, entry info member, length info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
     simp [← at_.lengths info member, small info member writable, entry info member, length info member]
   · unfold cpiCommittedWritebackOk

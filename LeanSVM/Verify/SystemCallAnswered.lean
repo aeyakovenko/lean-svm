@@ -109,7 +109,8 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
   · rfl
   · simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · exact beq_iff_eq.mpr now
+    · simp only [Bool.and_eq_true, beq_iff_eq]
+      exact ⟨now, both⟩
     · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
       exact ⟨⟨⟨⟨now, size⟩, both⟩, grows⟩, max⟩
 
