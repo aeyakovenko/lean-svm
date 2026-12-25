@@ -56,6 +56,26 @@ def main (args : List String) : IO Unit := do
   for (n, _) in decls.toList do reaches := reaches.insert n (reach n)
   let recs := decls.toList.map (·.1) |>.filter fun n => (reaches.getD n {}).contains n
   IO.println s!"declarations={decls.size} allocating={alloc.size - 2} recursive={recs.length}"
+  -- every recursion that is a SolanaM program, with what it takes as code
+  let rec strip : Expr → List Expr → List Expr × Expr
+    | .forallE _ d b _, acc => strip b (acc ++ [d])
+    | e, acc => (acc, e)
+  let isM (e : Expr) : Bool := (strip e []).2.getAppFn.constName? == some `LeanSVM.SolanaM
+  for n in recs do
+    let some info := env.find? n | continue
+    let (ps, res) := strip info.type []
+    if res.getAppFn.constName? == some `LeanSVM.SolanaM then
+      let code := ps.filter fun p => p.isForall && isM p
+      let other := ps.filter fun p => p.isForall && !isM p
+      IO.println s!"SLOOP {modOf.getD n .anonymous} {n} takesProgram={code.length} takesPureFn={other.length}"
+  -- who hands code to a loop that was not specialised for it
+  let loops : List Name := [`LeanSVM.Verify.findFirstSlotEarly, `LeanSVM.Verify.findAccountInTrail,
+    `LeanSVM.Verify.arrayFindFirstFrom, `LeanSVM.Verify.StepLoop.steps, `LeanSVM.Verify.StepLoop.scan]
+  for (n, us) in decls.toList do
+    let called := us.toList.filter loops.contains
+    if !called.isEmpty && !loops.contains n then
+      let others := (us.toList.filter fun c => alloc.contains c).eraseDups
+      IO.println s!"USER {modOf.getD n .anonymous} {n} loop={called.eraseDups} allocatingRefs={others}"
   for n in recs do
     let cyc := recs.filter fun m => (reaches.getD n {}).contains m && (reaches.getD m {}).contains n
     let callees := cyc.flatMap fun m => (decls.getD m #[]).toList

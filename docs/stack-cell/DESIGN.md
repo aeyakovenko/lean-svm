@@ -13,6 +13,9 @@ are compiled out of line.
 The sites `checkStackAllocNodeCert` does not accept are all displaced Clock sites (`displacedClockOff?` is some;
 propamm 4/4, limit_book 6/6, governance 7/7). They have their own step and are not part of this failure.
 
+"Row N" below is a row of the blocker table in the first measurement comment on lean-svm#173
+(issuecomment-8056611552), and "item 3" an item of the list in that issue.
+
 ## The ways out
 
 **a. Relate buffers one by one** (source address -> machine address, per live buffer).
@@ -189,9 +192,18 @@ Not checked: the Clock lowering as allocation plus syscall; the x86_64 JIT; that
 
 `probe/Env.lean` over all 820 modules under `LeanSVM` and `Examples`: the only recursions that reach `stackAlloc` are
 two in the differential-test harness (`Verify/DiffOracleVectors`), which runs the model in Lean and is never compiled
-to sBPF. **No example and no SDK primitive allocates on a loop.** `Query` only reads; passed-account walks and
-offer calls do pure arithmetic per account and make at most one call; the loops of a passed-account call write into
-slots allocated before them.
+to sBPF. **No compiled loop of an example or of the SDK allocates.**
+
+The scan follows references between compiled declarations, so it does not see a closure handed to a loop that was not
+specialised for it. Therefore, by the types:
+
+* Passed-account walks and offer calls take only `AccountSpec` (declared checks; there is no PDA check in it), `Query`
+  (read once) and `Scalar` (pure) from the author. No author code runs a `SolanaM` program per account, so they cannot
+  allocate per turn.
+* The SDK loops that do take a program are `StepLoop.steps` (body), `StepLoop.scan` (step; step handlers pass the
+  author's `Loop.body` to these), and the searches `findFirstSlotEarly`, `findAccountInTrail`, `arrayFindFirstFrom`
+  (a `SolanaM Bool` predicate). Their only users in the tree are in `StepHandler`, which refers to nothing that allocates.
+  So a user can put an allocation in any of these today, through an out-of-line helper.
 
 ### What a user loses
 
@@ -204,15 +216,18 @@ The SDK's `Verify.StepLoop.steps` takes any `SolanaM` body, and hand-written rec
 | the transfer written in the loop body | refused at lowering ("hoist stackAlloc outside the loop or outline the helper") | refused |
 
 So "pay each of several accounts in one instruction" through a helper stops certifying. (The kernel proof cannot
-accept these today either: the model's pointer moves each turn and the machine's frame does not.) The advice in the
+accept these today either, from reading and not run: the model's pointer moves each turn and the machine's frame
+does not.) The advice in the
 message above, to outline the helper, becomes wrong.
 
 A user cannot hoist the buffer of an SDK call: `tokenTransferChecked` allocates 32 bytes and its helper 344 inside.
 Ways out, to choose before the spike:
 
 1. **Release at the end of each turn, in the SDK loop only.** `steps` restores `stackSp` after the body, in the model
-   and in the compiled code. This is expressible where "helper return" is not. Buffers are then reused, so
-   allocation must zero them. User code stays as written; hand-written recursion stays refused.
+   and in the compiled code. This is expressible where "helper return" is not. It reopens reuse, so item 3's "a fresh
+   buffer reads zero" no longer holds: both sides read the same old bytes, so the ELF relation is unaffected, but proofs
+   can no longer assume a fresh buffer is zero and a pointer kept from an earlier turn aliases a later one. User code
+   stays as written; hand-written recursion stays refused.
 2. Scratch-taking variants of the SDK calls, the buffer allocated once before the loop.
 3. Count the turns in the certificate. There is room: 376 bytes per transfer, 255 accounts, under 96 KB. The
    certificate has no notion of a turn count today.
@@ -226,7 +241,7 @@ buffer in, or write a fixed number of turns without a loop."
 
 `RuntimeFrameSafety.reach_depth_bound` already says: with `checkFrameLayout`, every state the certified program reaches
 is at depth <= `maxDepth`; `reach_stackPtr` says its pointer is `r10_entry + 4096 * depth`. `probe/Depth.lean` joins
-them (checked, standard axioms). This is on the IR side. On the machine side there is no theorem that every reachable
+them (checked, standard axioms). `ReplaySpills.check_sound` uses `reach_depth_bound` and weakens it to `< 64` in `FrameSafe`. This is on the IR side. On the machine side there is no theorem that every reachable
 state has `frames.length <= maxDepth` (only <= 64, `step_depth`); the simulation (`BlocksSim`, `mixed_sim`) carries
 `frames.length = depth` along the IR run. That is enough for c, whose buffer/frame disjointness is used inside that
 simulation: `FrameAdmissible` (which now says `depth < 64`) would also carry `depth <= maxDepth`.
