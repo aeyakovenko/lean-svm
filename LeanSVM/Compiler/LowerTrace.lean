@@ -235,7 +235,13 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           if let some r := (LowerScalar.regsWithFacts fs vars x).find? (LowerRegFacts.hasMask fs · m) then
             return (.scalar, .reg r, loc)
     let some (sh, _, _) := matched
-      | throw s!"unsupported replay application: {fn} @@app {fn} {markAtoms args}"
+      | do
+        let nat := (natBinOps.lookup fn).isSome || (natUnOps.lookup fn).isSome ||
+          (scalarToNatOps.lookup fn).isSome
+        let why := if nat then
+            s!"Nat arithmetic in compiled code is not supported; use UInt64 ({fn})"
+          else s!"unsupported replay application: {fn}"
+        throw s!"{why} @@app {fn} {markAtoms args}"
     let rd := LowerScalar.slot ss (sh.len - 1)
     return (.scalar, .reg rd, advance loc sh.len)
   | .externCall sym _ =>

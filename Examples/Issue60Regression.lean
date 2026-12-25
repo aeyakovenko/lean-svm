@@ -688,6 +688,16 @@ where
         unless (irOutcome prog (txOne 18446744073709551615)).isNone do
           throwError "Nat overflow returned through a helper boundary"
 
+/-- Strict certification (`lean-svm build --certify`) must refuse the entrypoint because it uses
+    `Nat` arithmetic, and say so. -/
+private def expectNatRefused (env : Environment) (nm : Name) : CommandElabM Unit := do
+  let frag := "Nat arithmetic in compiled code is not supported; use UInt64"
+  match compileEntrypointCertifiedStrict env nm with
+  | .ok _ => throwError s!"lean-svm#255: `{nm}` passed strict certification despite using Nat"
+  | .error e =>
+    unless mentions e frag do
+      throwError s!"lean-svm#255: `{nm}` refused without naming Nat arithmetic: {e}"
+
 /-- The entrypoint must be rejected, certified or not, mentioning `frag`. -/
 private def expectReject (env : Environment) (nm : Name) (frag : String) :
     CommandElabM Unit := do
@@ -757,6 +767,8 @@ run_cmd do
   expectReject env ``entrySpoofIdPropCtorIdx "implemented_by"
   expectReject env ``entryCsimpImplBy "implemented_by"
   expectNatOverflowFault env
+  for nm in [``entryFin, ``entryFinOdd, ``entryNatOverflow, ``entryNatMulOverflow] do
+    expectNatRefused env nm
 
 /-! Lean compiles what has the name `f._unsafe_rec` for `f`, and with `@[csimp]` the other side of an equation. Neither
 may be something else than `f` (`lean-svm#251`). -/
