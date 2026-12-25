@@ -78,14 +78,17 @@ def viewEntry (input : Ptr) : SolanaM Unit := do
   let key ← lastKey input
   note (mix key (dataOf key))
 
-/-- Pure functions whose value is a structure, one of them without arguments. -/
+/-- Pure functions whose value is a structure or a narrow integer, one of them without arguments. -/
 @[noinline] def fixedPair : Pair := ⟨3, 5⟩
 
 @[noinline] def spread (x y : UInt64) : Pair := ⟨x + y, x ^^^ y⟩
 
+@[noinline] def lowByte (x : UInt64) : UInt8 := if x < 256 then x.toUInt8 else 255
+
 def valueEntry (input : Ptr) : SolanaM Unit := do
   let a ← loadU64 input
   let p := spread a 9
+  storeU8 input 96 (lowByte a)
   note (both p fixedPair + p.high)
 
 /-- A `Bool` as an argument, from a comparison and from another function's result. -/

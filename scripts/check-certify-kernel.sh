@@ -91,7 +91,8 @@ passes "$own" "$own.joinEntry" certifiedElf_so
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
-# Types of arguments and results, arithmetic, then loads, stores and `Bool` operations. The older path must not be what passed.
+# Types of arguments and results, arithmetic, then loads, stores and `Bool` operations.
+# The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
 mem=LeanSVM.Verify.MeaningMemTest
 for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
