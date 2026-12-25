@@ -261,9 +261,9 @@ first, then the writes, then `after`, then the log, so a call sees the new value
   the handler at `c.unixTimestamp` (`Handler.untimed_linked` for `Handler.accepted_all`).
 
 An instruction that creates an account of the program declares it as a `CreateCall` (address, payer, size, first
-contents) and its entry as `Handler.createEntry`, which also checks the address. It uses the lamports that somebody
-sent there first, and the payer adds what is missing. `Attempt.created` gives `New` and `Paid`, `Attempt.create_ok`
-says when it succeeds. `LeanSVM/Svm/CheckerCreateFixtures` is a full example.
+contents) and its entry as `Handler.createEntry create handler`. The entry checks the address, and creates the account
+after the writes of the handler and before its `after`, if it has one. It uses the lamports that somebody sent there first,
+and the payer adds what is missing. `Attempt.created` gives `New` and `Paid`, `Attempt.create_ok` says when it succeeds. `LeanSVM/Svm/CheckerCreateFixtures` is a full example.
 A number that the same instruction changes cannot be a seed of the address: the address is checked with the old
 number, the creation signs with the new one, and every creation fails.
 
@@ -342,7 +342,7 @@ once:
 | `Verify/HandlerForm.lean` | 67 | what a program written with `Handler` runs |
 | `Verify/HandlerClosesForm.lean` | 35 | what `Handler.closes` adds: closing a record |
 | `Verify/SignedClosesForm.lean` | 31 | `signedEntry`, then the close of a record |
-| `Verify/CreateHandlerForm.lean` | 25 | what `Handler.createEntry` adds: creating a record |
+| `Verify/CreateHandlerForm.lean` | 48 | what `Handler.createEntry` adds: creating a record |
 | `Verify/DslCreateStep.lean` | 76 | the declaration of the record it creates |
 
 ## Formal Proofs, Axiom Footprint & Trust Boundaries

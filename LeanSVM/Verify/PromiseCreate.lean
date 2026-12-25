@@ -59,7 +59,7 @@ theorem created (d : Attempt entry op n) (ok : d.ok) {payer record : Fin n} {siz
 /-- The call succeeds when the handler accepts it and the account can be created. `runs` says that the program runs this
 entry point on this call (`d.row_start` with a dispatch table). -/
 theorem create_ok (d : Attempt entry op n) {k : Nat} {len : UInt64} {α β : Type}
-    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {create : CreateCall (Fin n) α β} {dupErr : UInt64}
+    (h : UInt64 → Handler k (Fin n) len α β) {create : CreateCall (Fin n) α β} {dupErr : UInt64}
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (runs : entry ACC_MEM_LO d.start = Handler.createEntry create h dupErr ACC_MEM_LO d.start)
     (unique : ((d.metas.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ d.ix.size) {v : α} {new : β}
@@ -72,9 +72,11 @@ theorem create_ok (d : Attempt entry op n) {k : Nat} {len : UInt64} {α β : Typ
     (computed : ((h d.c.slot).compute v d.c.slot).eval = .ok new)
     (can : create.CanCreate (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n) d.sg d.c.rent)
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h d.c.slot).targets i)
-      (((h d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart) : d.ok := by
+      (((h d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) : d.ok := by
   obtain ⟨post, run⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
     (returns := d.returns) d.policy d.unlinked d.fits d.enough unique long sat apart read computed can seedsApart
+    nothing
   exact ⟨post, runs.trans run⟩
 
 end Attempt

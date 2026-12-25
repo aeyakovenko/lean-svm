@@ -36,14 +36,4 @@ of its address, as an account that signs later must. -/
   size := GuestEntry.size
   contents := fun _ slot number bump => GuestEntry.init { bump, none1 := 0, none2 := 0, number, slot }
 
-/-- Count the guest. -/
-@[inline] def sign (_now : UInt64) : VerifiedHandlerN 1 (Fin Sign.count) 1 UInt64 UInt64 where
-  targets := fun _ => Sign.book
-  specs := [(Sign.book, Book.account { writable := true })]
-  errAlias := Err.invalidAccountData
-  read := Book.q.guests Sign.book
-  compute := fun guests _ => .add guests 1
-  fields := fun _ _ _ number => Book.set [.guests number]
-  event := fun _ slot number => ⟨1, slot, number, 0, 0⟩
-
 end LeanSVM.Svm.CheckerCreateFixtures.Impl

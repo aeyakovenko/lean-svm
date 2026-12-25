@@ -28,14 +28,14 @@ namespace Handler
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 
 /-- An entry that creates an account runs to the end when its address check passes, its handler runs and the step of
-the creation succeeds from the state after the handler (`step`). `createEntry_runs` and `createTokenEntry_runs` prove
-the step from what the chain holds.
+the creation succeeds from the state after the writes (`step`). `createEntry_runs` and `createTokenEntry_runs` prove
+the step from what the chain holds. `nothing`: the handler has no `after`.
 
 `seedsApart`: the handler does not write over a seed of the new address. The creation signs with the seeds as they are
 after the writes. So a number that the handler counts up cannot be a seed: the check would read the old number and the
 signature the new one, and every creation would fail. -/
 theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new : NewAccount (Fin n) α β)
-    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {dupErr : UInt64} {pid : Pubkey}
+    (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {dupErr : UInt64} {pid : Pubkey}
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested pid cpi) (unlinked : PinnedUnlinked linked) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
@@ -64,7 +64,8 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
       new.address.toPdaSeeds.flatBytes (midInputs (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count)
         before) = new.address.toPdaSeeds.flatBytes x →
       ∃ done, new.run (new.address.gate.signer x) v c.slot computed
-        (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () done) :
+        (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () done)
+    (nothing : (h (new.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ post, createAccountEntry new h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post := by
   let S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -110,7 +111,7 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
   have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
     (clock.mem a ha).trans ((frame1 a ha).trans (clean a ha))
   -- The handler and the creation.
-  let handler : Handler k (Fin n) len α β := { h (gate.signer x) c.slot with after := new.run (gate.signer x) }
+  let handler : Handler k (Fin n) len α β := (h (gate.signer x) c.slot).withStep (new.run (gate.signer x))
   obtain ⟨before, only, memory, writes, fit, -, rest⟩ :=
     run_from handler safe bound bounds count full long sat apart read computes fresh
   have low : before.stackSp = STACK_MEM_HI - 184 := by
@@ -144,7 +145,10 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
       rw [writes, new.address.toPdaSeeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full
         seedsInside k _ _ w fit fun i => seedsApart i v c.slot computed, midInputs_clean b idx full fresh]
       rfl)
-  obtain ⟨last, handled, -, -⟩ := rest done stepped
+  obtain ⟨last, handled, -, -⟩ := rest done (by
+    change (new.run _ v c.slot computed _ >>= fun _ => (h (gate.signer x) c.slot).after v c.slot computed _) before = _
+    rw [show (h (gate.signer x) c.slot).after = _ from nothing]
+    exact then_nothing.mpr stepped)
   refine ⟨last, ?_⟩
   unfold createAccountEntry
   rw [withPrefixTrailing_run n dupErr _ b valid count full]
@@ -153,7 +157,7 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
 
 /-- `createEntry` runs to the end when its handler does and the account can be created (`CanCreate`). `seedsApart`
 (see `createAccountEntry_runs`) is found automatically for constant offsets. -/
-theorem createEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+theorem createEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) {pid : Pubkey}
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
@@ -167,20 +171,22 @@ theorem createEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
     (computed : ((h c.slot).compute v c.slot).eval = .ok new)
     (can : create.CanCreate (trailingInputs c ms sg ix pid (prefixIndex n count) n) sg c.rent)
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h c.slot).targets i)
-      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart) :
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ post, createEntry create h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post := by
   have run := createAccountEntry_runs (.record create) (fun _ => h) (dupErr := dupErr) (returns := returns) policy
     unlinked bounds count unique long rfl safe bound sat apart read computed can.atItsAddress can.seedsInside
-    seedsApart fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds =>
+    seedsApart (fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds =>
       create.works (canonical bounds pid) (prefixIndex n count) (fun j => by
         exact (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ j.isLt) memory caller privileges lens
-        unlinked' baseline allocated policy' rent room aligned seeds can v c.slot new
+        unlinked' baseline allocated policy' rent room aligned seeds can v c.slot new)
+    nothing
   exact run
 
 /-- An instruction of `createEntry` succeeds when its handler does and the account can be created: it is a step of the
 transaction model. What it did follows from `ran_create`, applied to the returned `RanCalling`. The premises are those
 of `works` and `createEntry_runs`. -/
-theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) (d : Deployment)
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
@@ -197,11 +203,12 @@ theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → V
     (computed : ((h c.slot).compute v c.slot).eval = .ok new)
     (can : create.CanCreate (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg c.rent)
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h c.slot).targets i)
-      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart) :
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       RanCalling (createEntry create h dupErr) c ms sg ix d.progId c' calls := by
   obtain ⟨last, run⟩ := createEntry_runs h (create := create) (dupErr := dupErr) safe bound (returns := returns) policy
-    unlinked bounds count unique long sat apart read computed can seedsApart
+    unlinked bounds count unique long sat apart read computed can seedsApart nothing
   exact ⟨last.cpiCalls, commitIx c ms sg last,
     .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
     start c ms sg ix d.progId cpi linked returns, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
@@ -212,7 +219,7 @@ theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → V
 (`CreateTokenCall.CanCreate`). `foreign`: this program is not the token program, so the handler cannot have written to
 the mint. `seedsApart`: see `createAccountEntry_runs`. -/
 theorem createTokenEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (create : CreateTokenCall (Fin n))
-    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {dupErr : UInt64} {pid : Pubkey}
+    (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {dupErr : UInt64} {pid : Pubkey}
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested pid cpi) (unlinked : PinnedUnlinked linked) (foreign : pid ≠ splTokenProgId)
     (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
@@ -227,12 +234,14 @@ theorem createTokenEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (create 
     (can : create.CanCreate x sg c.rent)
     (seedsApart : ∀ i a slot b', create.address.toPdaSeeds.apartFrom
       ((h (create.address.gate.signer x) c.slot).targets i)
-      ((((h (create.address.gate.signer x) c.slot).fields i a slot b').words.map Prod.fst)) = true) :
+      ((((h (create.address.gate.signer x) c.slot).fields i a slot b').words.map Prod.fst)) = true)
+    (nothing : (h (create.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ post, createAccountEntry (.token create) h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
       .ok () post := by
   refine createAccountEntry_runs (.token create) h (dupErr := dupErr) (returns := returns) policy unlinked bounds count
     unique long inputs safe bound sat apart read computed can.atItsAddress can.seedsInside seedsApart
-    fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds => ?_
+    (fun before memory caller privileges lens unlinked' baseline allocated policy' rent room aligned seeds => ?_)
+    nothing
   subst inputs
   have evaluated : (h (create.address.gate.signer (trailingInputs c ms sg ix pid (prefixIndex n count) n))
         c.slot).toUpdateN.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) c.slot =
@@ -254,7 +263,7 @@ theorem createTokenEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (create 
 /-- An instruction that creates a token account succeeds when its handler does and the account can be created: it is a
 step of the transaction model. What it did follows from `ran_create_token`, applied to the returned `RanCalling`. -/
 theorem works_create_token {k n : Nat} {len : UInt64} {α β : Type} (create : CreateTokenCall (Fin n))
-    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {dupErr : UInt64} (d : Deployment)
+    (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {dupErr : UInt64} (d : Deployment)
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked) (foreign : d.progId ≠ splTokenProgId)
     (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
@@ -271,11 +280,12 @@ theorem works_create_token {k n : Nat} {len : UInt64} {α β : Type} (create : C
     (can : create.CanCreate x sg c.rent)
     (seedsApart : ∀ i a slot b', create.address.toPdaSeeds.apartFrom
       ((h (create.address.gate.signer x) c.slot).targets i)
-      ((((h (create.address.gate.signer x) c.slot).fields i a slot b').words.map Prod.fst)) = true) :
+      ((((h (create.address.gate.signer x) c.slot).fields i a slot b').words.map Prod.fst)) = true)
+    (nothing : (h (create.address.gate.signer x) c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       RanCalling (createAccountEntry (.token create) h dupErr) c ms sg ix d.progId c' calls := by
   obtain ⟨last, run⟩ := createTokenEntry_runs create h (dupErr := dupErr) (returns := returns) policy unlinked foreign
-    bounds count unique long inputs safe bound sat apart read computed can seedsApart
+    bounds count unique long inputs safe bound sat apart read computed can seedsApart nothing
   exact ⟨last.cpiCalls, commitIx c ms sg last,
     .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
     start c ms sg ix d.progId cpi linked returns, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,

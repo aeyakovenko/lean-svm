@@ -94,7 +94,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
 - **`Handler`** (`LeanSVM/Verify/HandlerForm.lean`): the accounts and their checks (`AccountSpec` — writable, signer, owner, lamports unless the owner is `.any`, size, magic/tag), which accounts must differ, what it reads (`Query`), what it computes (`Scalar`), what it writes to each of its `k` targets (`Writes`), the log line, and one step `after` the writes. It is a function of the slot, or of the clock (`Handler.ClockNow`).
 - **A call** is that last step: `SplTransferCall` for a token transfer, `BoundCpiSpecExt` for any other program.
 - **`Handler … .closes target dest`:** a `Handler` whose last step closes a record: all lamports to `dest`, data length 0, owner back to the System program. Nothing of the record is left within the transaction either (no same-tx revival, no marker needed). The address is free again, so never close a record that must be unique for good.
-- **An address check in front:** `Handler.entryPda`. A call signed for the checked address: `Handler.signedEntry`. A new account at the checked address: `Handler.createEntry`.
+- **An address check in front:** `Handler.entryPda`. A call signed for the checked address: `Handler.signedEntry`. A new account at the checked address: `Handler.createEntry`, which names the account and creates it after the writes of the handler.
 - **Where it lives:** the last step is `SolanaM` code, so a `Handler` belongs in a module of the deployed program, one that `#audit_check` gets in its list. In `Impl/` the checker refuses it. `Impl/` holds **`VerifiedHandlerN`**, a `Handler` without the last step.
 
 ### 2.2 Compiling `handler = model` Directly to Certified sBPF (`dsl_entry`)

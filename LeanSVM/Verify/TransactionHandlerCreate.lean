@@ -25,6 +25,13 @@ private theorem create_trailing {ι α β : Type} (create : CreateCall ι α β)
     (slot : UInt64) (new : β) (p : Query.Cursor ι) (rest : Query.Trailing) :
     create.run signer v slot new { p with rest := rest } = create.run signer v slot new p := rfl
 
+theorem then_nothing {step : SolanaM Unit} {s t : SvmState} :
+    (step >>= fun _ => Pure.pure ()) s = .ok () t ↔ step s = .ok () t := by
+  change SolanaM.bind step _ s = _ ↔ _
+  unfold SolanaM.bind
+  cases step s
+  all_goals exact Iff.rfl
+
 /-- What a successful instruction of `createEntry` did.
 - The new account is at the canonical address of its seeds (`PdaCheck.matchesPda_iff`), and the payer signed.
 - The declared accounts are different accounts. The checks, reads and writes are those of `h`.
@@ -33,13 +40,14 @@ private theorem create_trailing {ι α β : Type} (create : CreateCall ι α β)
 - The instruction data has at least the `len` bytes that `h` declares.
 - Every call was to the System program. No other account changed, except by the writes of `h`.
 
-`apart`: the handler writes neither the payer nor the new account itself. -/
-theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+`apart`: the handler writes neither the payer nor the new account itself. `nothing`: it has no `after`. -/
+theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
     (success : RanCalling (createEntry create h dupErr) c ms sg ix pid c' calls)
     (apart : ∀ i, (h c.slot).targets i ≠ create.payer ∧ (h c.slot).targets i ≠ create.address.account)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide)
+    (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ∃ (v : α) (new : β), len.toNat ≤ ix.size ∧ Saw x c ms sg ix pid ∧ (∀ i j, i ≠ j → x.key i ≠ x.key j) ∧
@@ -101,8 +109,8 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
   have record := gate.quiet _ _ _ _ checked
   obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made,
     -⟩ :=
-    ran_parsed _ safe bound b count full fresh run
-  dsimp only at stepped wrote
+    ran_parsed ((h c.slot).withStep (create.run (gate.signer x))) safe bound b count full fresh run
+  dsimp only [withStep] at stepped wrote sat read computed ne
   have inj : ∀ i j, idx i = idx j → i = j := fun _ _ => prefixIndex_injective
   have differ (i j : Fin n) (ne : i ≠ j) : x.key i ≠ x.key j :=
     txAccSpecs_nonDup_key_ne c ms sg (idx i).isLt (idx j).isLt (fun same => ne (inj _ _ (Fin.ext same)))
@@ -120,7 +128,11 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
   have low : before.stackSp = STACK_MEM_HI - 184 := by
     rw [only]
     exact sp
-  have plain : create.run (gate.signer x) v c.slot new (Query.slotCursor b idx) before = .ok () done := stepped
+  have plain : create.run (gate.signer x) v c.slot new (Query.slotCursor b idx) before = .ok () done := by
+    have both : (create.run (gate.signer x) v c.slot new (Query.slotCursor b idx) >>= fun _ =>
+        (h c.slot).after v c.slot new (trailingCursor b idx n)) before = .ok () done := stepped
+    rw [nothing] at both
+    exact then_nothing.mp both
   obtain ⟨signs, system, created, rest, sent⟩ := create.ran (gate.signer x) b idx full memory (by
       rw [only, shape]
       change CpiPolicyNested pid s1.cpiHandler

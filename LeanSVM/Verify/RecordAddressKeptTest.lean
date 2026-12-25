@@ -12,20 +12,20 @@ variable {c c' : Chain} {pid : Pubkey}
 
 /-- What is left for the author: the first contents name the seeds of the address, and the writes keep the names. -/
 theorem keeps_of_create {k n : Nat} {len : UInt64} {α β : Type} (kind : RecordKind)
-    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+    (h : UInt64 → Handler k (Fin n) len α β)
     {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
     (success : RanCalling (createEntry create h dupErr) c ms sg ix pid c' calls) (notSystem : pid ≠ systemProgId)
     (apart : ∀ i, (h c.slot).targets i ≠ create.payer ∧ (h c.slot).targets i ≠ create.address.account)
-    (fits : n < 2 ^ 64)
+    (fits : n < 2 ^ 64) (nothing : (h c.slot).after = fun _ _ _ _ => Pure.pure ())
     (new : ∀ (x : Query.Inputs (Fin n)) v b bump, (h c.slot).read.eval x = .ok v →
       kind.seeds (applyWordsBytes (zeroData create.size) (create.contents v c.slot b bump).words) =
         create.address.flatBytes x)
     (names : ∀ i v b a, kind.SameNames a.data (afterWrites a ((h c.slot).fields i v c.slot b).words)) :
     kind.KeepsAddresses pid c c' := by
   obtain ⟨count, v, b, _, saw, _, address, _, _, _, read, _, _, created, _, wrote⟩ :=
-    ran_create h safe bound bounds success apart fits
+    ran_create h safe bound bounds success apart fits nothing
   refine created.keepsAddresses wrote notSystem ?_ (fun _ => new _ v b _ read) fun p listed a _ => ?_
   · have at_ := create.address.atCanonical address create.owned
     rwa [saw.program] at at_

@@ -18,16 +18,20 @@ variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray
 
 /-- What a successful instruction did that creates a token account: as `ran_create`, with `CreatedToken` for the new
 account. The handler is the one that got the signer of the new address. Every call was to the System program or to the
-classic SPL Token program. The instruction data has at least the `len` bytes that `h` declares. -/
+classic SPL Token program. The instruction data has at least the `len` bytes that `h` declares.
+`nothing`: the handler has no `after`. -/
 theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
-    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {create : CreateTokenCall (Fin n)}
+    (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {create : CreateTokenCall (Fin n)}
     {dupErr : UInt64} (safe : ∀ signer, (h signer c.slot).toUpdateN.Safe)
     (bound : ∀ signer, (h signer c.slot).toUpdateN.Bounded) {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
     (success : RanCalling (createAccountEntry (NewAccount.token create : NewAccount (Fin n) α β) h dupErr) c ms sg ix
       pid c' calls)
     (apart : ∀ signer i, (h signer c.slot).targets i ≠ create.payer ∧
       (h signer c.slot).targets i ≠ create.address.account)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide)
+    (nothing : ∀ signer, (h signer c.slot).after = fun _ _ _ _ => Pure.pure () := by
+      intro _
+      rfl) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       let g := h (create.address.gate.signer x) c.slot
@@ -91,8 +95,9 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
   have record := gate.quiet _ _ _ _ checked
   obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made,
       -⟩ :=
-    ran_parsed _ (safe _) (bound _) b count full fresh run
-  dsimp only at stepped wrote
+    ran_parsed ((h (gate.signer x) c.slot).withStep fun _ _ _ => create.run (gate.signer x)) (safe _) (bound _) b
+      count full fresh run
+  dsimp only [withStep] at stepped wrote sat read computed ne
   have inj : ∀ i j, idx i = idx j → i = j := fun _ _ => prefixIndex_injective
   have differ (i j : Fin n) (ne : i ≠ j) : x.key i ≠ x.key j :=
     txAccSpecs_nonDup_key_ne c ms sg (idx i).isLt (idx j).isLt (fun same => ne (inj _ _ (Fin.ext same)))
@@ -110,7 +115,11 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
   have low : before.stackSp = STACK_MEM_HI - 184 := by
     rw [only]
     exact sp
-  have plain : create.run (gate.signer x) (Query.slotCursor b idx) before = .ok () done := stepped
+  have plain : create.run (gate.signer x) (Query.slotCursor b idx) before = .ok () done := by
+    have both : (create.run (gate.signer x) (Query.slotCursor b idx) >>= fun _ =>
+        (h (gate.signer x) c.slot).after v c.slot new (trailingCursor b idx n)) before = .ok () done := stepped
+    rw [nothing] at both
+    exact then_nothing.mp both
   obtain ⟨signs, system, token, native, created, rest, sent⟩ := create.ran (gate.signer x) b idx full memory (by
       rw [only, shape]
       change CpiPolicyNested pid s1.cpiHandler

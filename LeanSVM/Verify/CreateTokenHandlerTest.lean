@@ -52,7 +52,7 @@ svm_record_theorems Pool
 
 /-- The admin signs, and vault, pool and mint are three accounts. -/
 @[inline] def initPool (signer : PdaSigner (Fin Init.count)) (_now : UInt64) :
-    VerifiedHandlerN 1 (Fin Init.count) 1 (Pubkey × Pubkey) Unit where
+    Handler 1 (Fin Init.count) 1 (Pubkey × Pubkey) Unit where
   targets := fun _ => Init.pool
   specs := [(Init.pool, blankPool), (Init.admin, { signer := true })]
   distinct := [(Init.pool, Init.vault), (Init.pool, Init.mint), (Init.vault, Init.mint)]

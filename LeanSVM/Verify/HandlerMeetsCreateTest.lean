@@ -12,7 +12,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.HandlerMeetsCreateTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CheckedDispatch LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.DslMultiWrite LeanSVM.Svm.CheckerCreateFixtures.Impl
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program
 
 def rows : OpcodeRows :=
   [(0, exactly Sign.count (Handler.createEntry guestEntry sign Err.invalidAccountData) 77)]
@@ -61,7 +61,7 @@ private theorem computed_iff (guests slot new : UInt64) : ((sign slot).compute g
   · next full => exact ⟨nofun, fun both => absurd both.1 full⟩
 
 theorem meets_iff (d : Call) :
-    d.Meets { sign d.c.slot with after := fun _ _ _ _ => Pure.pure () } ↔ Allowed d := by
+    d.Meets (sign d.c.slot) ↔ Allowed d := by
   have spec : (∀ p ∈ (sign d.c.slot).specs, p.2.Sat d.inputs p.1) ↔
       d.book.writable ∧ IsRecord d.book.old d.pid Book.size Book.marker := by
     refine Iff.trans ⟨fun all => all _ (List.Mem.head _), fun one p member => ?_⟩

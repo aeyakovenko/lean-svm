@@ -73,9 +73,9 @@ inductive ChecksInside : (Ptr → SolanaM Unit) → Prop
 Both are `Handler.entryPda` with a handler that checks and writes as the declared one. -/
 
 theorem ChecksInside.create {k n : Nat} {len : UInt64} {α β : Type} (new : CreateCall (Fin n) α β)
-    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (dupErr : UInt64)
+    (h : UInt64 → Handler k (Fin n) len α β) (dupErr : UInt64)
     (bounded : ∀ slot, (h slot).toUpdateN.Bounded) : ChecksInside (Handler.createEntry new h dupErr) :=
-  .signed new.address.gate (fun signer now => { h now with after := new.run signer }) dupErr new.owned
+  .signed new.address.gate (fun signer now => (h now).withStep (new.run signer)) dupErr new.owned
     fun _ now => bounded now
 
 theorem ChecksInside.signedCall {k n : Nat} {len : UInt64} {α β : Type} (authority : PdaGate (Fin n))

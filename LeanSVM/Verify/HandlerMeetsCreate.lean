@@ -55,7 +55,7 @@ theorem address_iff {check : PdaCheck (Fin n)} (own : check.prog = .program) : c
 variable {k : Nat} {len : UInt64} {α β : Type}
 
 /-- What a successful instruction with this creation did, besides the checks of the handler `H`. -/
-structure AccountMade (H : VerifiedHandlerN k (Fin n) len α β) (create : CreateCall (Fin n) α β) (v : α) (new : β) :
+structure AccountMade (H : Handler k (Fin n) len α β) (create : CreateCall (Fin n) α β) (v : α) (new : β) :
     Prop where
   /-- The instruction data has at least the bytes that the handler declares. -/
   long : len.toNat ≤ d.ix.size
@@ -95,22 +95,23 @@ theorem can_create {create : CreateCall (Fin n) α β} {P R S : Type} {readPayer
     exact ⟨need.1.1, need.1.2, plainPayer, Nat.sub_le_iff_le_add'.mp need.2⟩
   rent := rent
 
-variable (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {rows : CheckedDispatch.OpcodeRows}
+variable (h : UInt64 → Handler k (Fin n) len α β) {rows : CheckedDispatch.OpcodeRows}
   {bad dupErr tooMany : UInt64}
 
-/-- **A successful call of a handler that creates an account met the handler, and made the account.** `after` of the
-handler does not run: the entry replaces it with the creation. -/
+/-- **A successful call of a handler that creates an account met the handler, and made the account.** `nothing`: the
+handler has no `after`. -/
 theorem met_create_routed {create : CreateCall (Fin n) α β} (routed : Routes entryPoint op
       (CheckedDispatch.exactly n (Handler.createEntry create h dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (apart : ∀ i, (h d.c.slot).targets i ≠ create.payer ∧ (h d.c.slot).targets i ≠ create.address.account)
-    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) :
-    d.Meets { h d.c.slot with after := fun _ _ _ _ => Pure.pure () } ∧
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide)
+    (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
+    d.Meets (h d.c.slot) ∧
       ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v → ((h d.c.slot).compute v d.c.slot).eval = .ok new →
         d.AccountMade (h d.c.slot) create v new := by
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits (d.ran_routed routed ok) fits
   obtain ⟨_, v, new, long, _, differ, address, signed, system, sat, read, computed, _, created, calls, wrote⟩ :=
-    Handler.ran_create h safe bound d.fits ran apart fits
+    Handler.ran_create h safe bound d.fits ran apart fits nothing
   refine ⟨⟨count, d.distinct_of_apart count differ, sat, v, new, read, computed⟩, fun v' new' read' computed' => ?_⟩
   obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
@@ -121,22 +122,24 @@ theorem met_create {create : CreateCall (Fin n) α β} (table : entryPoint = Che
     (member : (op, CheckedDispatch.exactly n (Handler.createEntry create h dupErr) tooMany) ∈ rows)
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (apart : ∀ i, (h d.c.slot).targets i ≠ create.payer ∧ (h d.c.slot).targets i ≠ create.address.account)
-    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
-    d.Meets { h d.c.slot with after := fun _ _ _ _ => Pure.pure () } ∧
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) :
+    d.Meets (h d.c.slot) ∧
       ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v → ((h d.c.slot).compute v d.c.slot).eval = .ok new →
         d.AccountMade (h d.c.slot) create v new :=
-  d.met_create_routed h (Routes.of_rows table member unique) safe bound apart ok fits
+  d.met_create_routed h (Routes.of_rows table member unique) safe bound apart ok fits nothing
 
 /-- **A call that meets the handler succeeds, if the account can be created** (`can_create`). -/
 theorem meets_create_routed {create : CreateCall (Fin n) α β} (routed : Routes entryPoint op
       (CheckedDispatch.exactly n (Handler.createEntry create h dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
-    (met : d.Meets { h d.c.slot with after := fun _ _ _ _ => Pure.pure () })
+    (met : d.Meets (h d.c.slot))
     (can : create.CanCreate d.inputs d.sg d.c.rent)
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) : d.ok := by
+    (fits : n < 2 ^ 64 := by decide)
+    (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
@@ -144,6 +147,7 @@ theorem meets_create_routed {create : CreateCall (Fin n) α β} (routed : Routes
   obtain ⟨post, run⟩ := Handler.createEntry_runs h (create := create) (dupErr := dupErr) safe bound
     (returns := d.returns) d.policy d.unlinked d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed can seedsApart
+    nothing
   refine ⟨post, ?_⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
@@ -154,12 +158,14 @@ theorem meets_create {create : CreateCall (Fin n) α β} (table : entryPoint = C
     (member : (op, CheckedDispatch.exactly n (Handler.createEntry create h dupErr) tooMany) ∈ rows)
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
-    (met : d.Meets { h d.c.slot with after := fun _ _ _ _ => Pure.pure () })
+    (met : d.Meets (h d.c.slot))
     (can : create.CanCreate d.inputs d.sg d.c.rent)
     (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok :=
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (nothing : (h d.c.slot).after = fun _ _ _ _ => Pure.pure () := by rfl) : d.ok :=
   d.meets_create_routed h (Routes.of_rows table member unique) safe bound apart long met can seedsApart fits
+    nothing
 
 end Attempt
 end LeanSVM.Verify
