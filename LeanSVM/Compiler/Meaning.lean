@@ -736,10 +736,11 @@ theorem sound (T : Calls) (μ : Lean.Name → List MonoVal → Nat)
 theorem safeEntry (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc : CallsOk m ro T)
     (entry : Ptr → SolanaM Unit) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩) (hl : loadOps.lookup m.entry = none)
-    (hT : ∀ s, T m.entry [.scalar ACC_MEM_LO] (machOf s)
+    (Adm : SvmState → Prop)
+    (hT : ∀ s, Adm s → T m.entry [.scalar ACC_MEM_LO] (machOf s)
       = liftStep (fun _ => .erased) (entry ACC_MEM_LO) (machOf s)) :
-    SafeEntry m ro param body (fun _ => True) entry := by
-  intro s _
+    SafeEntry m ro param body Adm entry := by
+  intro s hAdm
   have hbind : bindAll MonoEnv.empty [param] [.scalar ACC_MEM_LO]
       = some (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) := rfl
   have finish : ∀ v mc' y, liftStep (fun _ => .erased) (entry ACC_MEM_LO) (machOf s) = some (v, mc') →
@@ -747,7 +748,7 @@ theorem safeEntry (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc : CallsOk 
       SafePath m ro (.running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s))
         (.halted y) := by
     intro v mc' y h hv hm hh
-    obtain ⟨r, e', hrun, hr⟩ := hc m.entry [.scalar ACC_MEM_LO] (machOf s) v mc' ((hT s).trans h)
+    obtain ⟨r, e', hrun, hr⟩ := hc m.entry [.scalar ACC_MEM_LO] (machOf s) v mc' ((hT s hAdm).trans h)
       _ hd _ hbind []
     refine hrun.trans (.cons (safe_not_load rfl) ?_ (.refl _))
     obtain ⟨code, mem, host⟩ := y

@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.MeaningLib
 import Fix
 import Prog
 import Abs
@@ -73,13 +74,6 @@ theorem sub_lt (k : UInt64) (h : ¬ k = 0) : (k - 1).toNat + 1 < k.toNat + 1 := 
     rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega)
   omega
 
-def NoErr {α : Type} (g : Guarded α) : Prop := ∀ s c s', g s ≠ some (.err c s')
-
-theorem noErr_load (a : UInt64) : NoErr (gload a) := by
-  intro s c s' h
-  unfold gload at h
-  split at h <;> cases h
-
 theorem noErr_store (a v : UInt64) : NoErr (gstore a v) := fun _ _ _ h => by cases h
 
 /-- The loop never fails: the compiler knows it, and drops the error arm at its caller. -/
@@ -101,40 +95,6 @@ theorem sum_total (p k a : UInt64) : NoErr (gsum p k a) := by
       · rename_i heq
         split at heq <;> cases heq
       · intro h; cases h
-
-theorem bind_liftG {α β : Type} {enc : α → MonoVal} {enc' : β → MonoVal} {g : Guarded α}
-    {f : α → Guarded β} {K : MonoVal → M} {mc : MonoMach}
-    (hok : ∀ a mc', K (.ctor 0 [enc a, .erased]) mc' = liftG enc' (f a) mc')
-    (herr : ∀ c mc', K (.ctor 1 [.scalar c, .erased]) mc'
-      = some (.ctor 1 [.scalar c, .erased], mc')) :
-    M.bind (liftG enc g) K mc = liftG enc' (Guarded.bind g f) mc := by
-  unfold M.bind liftG Guarded.bind
-  cases h : g (SvmState.ofMemMeta mc.mem mc.host) with
-  | none => rfl
-  | some r =>
-    cases r with
-    | ok a s =>
-      simp only [hok, liftG]
-      rw [SvmState.ofMemMeta_toMeta]
-    | err c s => simp only [herr]
-
-theorem bind_liftG_total {α β : Type} {enc : α → MonoVal} {enc' : β → MonoVal} {g : Guarded α}
-    {f : α → Guarded β} {K : MonoVal → M} {mc : MonoMach} (h : NoErr g)
-    (hok : ∀ a mc', K (.ctor 0 [enc a, .erased]) mc' = liftG enc' (f a) mc') :
-    M.bind (liftG enc g) K mc = liftG enc' (Guarded.bind g f) mc := by
-  unfold M.bind liftG Guarded.bind
-  cases e : g (SvmState.ofMemMeta mc.mem mc.host) with
-  | none => rfl
-  | some r =>
-    cases r with
-    | ok a s =>
-      simp only [hok, liftG]
-      rw [SvmState.ofMemMeta_toMeta]
-    | err c s => exact absurd e (h _ _ _)
-
-theorem liftG_pure {α : Type} (enc : α → MonoVal) (a : α) (mc : MonoMach) :
-    liftG enc (fun s => some (.ok a s)) mc = some (.ctor 0 [enc a, .erased], mc) :=
-  (congrFun (liftG_some enc (pure a)) mc).trans (liftStep_pure enc a mc)
 
 def μ (n : Lean.Name) (args : List MonoVal) : Nat :=
   if n = `Spike.sum then
@@ -376,7 +336,7 @@ theorem table_ok : CallsOk prog [] T := sound prog [] T μ hT
 /-- `svm_safe_exec`'s statement, which the certificate takes as `frontendSafe`. -/
 theorem source_safe (hs : Safe (KEntry gops ACC_MEM_LO) (KEntry realOps ACC_MEM_LO)) :
     SafeEntry prog [] 0 d0.body (fun _ => True) entry :=
-  safeEntry prog [] T table_ok entry 0 d0.body rfl rfl (fun s => by
+  safeEntry prog [] T table_ok entry 0 d0.body rfl rfl (fun _ => True) (fun s _ => by
     have h : liftG (fun _ => .erased) (KEntry gops ACC_MEM_LO) (machOf s)
         = liftStep (fun _ => .erased) (entry ACC_MEM_LO) (machOf s) := by
       rw [typed_eq]

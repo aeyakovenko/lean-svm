@@ -1,0 +1,320 @@
+import LeanSVM.Compiler.Meaning
+import LeanSVM.Verify.Layout
+
+set_option autoImplicit false
+
+/-!
+The account walk, once for all programs (lean-svm#173, spike): what the lowered `skipAccounts` and
+`nextCursor` compute, and that under the input layout all their loads are in account memory.
+-/
+
+namespace LeanSVM.Compiler.Meaning
+
+open LeanSVM.Compiler.LowerSource
+open LeanSVM.Compiler.LowerSemantics
+open LeanSVM.Compiler.LowerReachEndToEnd
+open LeanSVM.Verify
+
+/-! ## The lowered declarations
+
+A program's table is checked against these by `rfl`. -/
+
+def skipDecl : MonoDecl :=
+  { name := `LeanSVM.Input.skipAccounts, params := [0, 1, 2], body := MonoCode.letBind 3 (MonoRhs.atom (MonoAtom.lit
+  (MonoLit.uint64 0))) (MonoCode.letBind 4 (MonoRhs.app `UInt64.decEq [MonoAtom.var 1, MonoAtom.var 3])
+  (MonoCode.cases 4 [(0, [], MonoCode.letBind 5 (MonoRhs.app `LeanSVM.AccountView.nextCursor [MonoAtom.var 0,
+  MonoAtom.var 2]) (MonoCode.cases 5 [(0, [6, 7], MonoCode.letBind 8 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 1)))
+  (MonoCode.letBind 9 (MonoRhs.app `UInt64.sub [MonoAtom.var 1, MonoAtom.var 8]) (MonoCode.letBind 10 (MonoRhs.app
+  `LeanSVM.Input.skipAccounts [MonoAtom.var 6, MonoAtom.var 9, MonoAtom.var 7]) (MonoCode.ret 10)))), (1, [6, 7],
+  MonoCode.ret 5)] none)), (1, [], MonoCode.letBind 5 (MonoRhs.ctor 0 [MonoAtom.var 0, MonoAtom.var 2]) (MonoCode.ret
+  5))] none)) }
+
+def nextDecl : MonoDecl :=
+  { name := `LeanSVM.AccountView.nextCursor, params := [0, 1], body := MonoCode.letBind 2 (MonoRhs.app
+  `LeanSVM.rawLoadU8 [MonoAtom.var 0, MonoAtom.var 1]) (MonoCode.cases 2 [(0, [3, 4], MonoCode.letBind 5 (MonoRhs.atom
+  (MonoAtom.lit (MonoLit.uint8 255))) (MonoCode.letBind 6 (MonoRhs.app `UInt8.decEq [MonoAtom.var 3, MonoAtom.var 5])
+  (MonoCode.cases 6 [(0, [], MonoCode.letBind 7 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 8))) (MonoCode.letBind 8
+  (MonoRhs.app `UInt64.add [MonoAtom.var 0, MonoAtom.var 7]) (MonoCode.letBind 9 (MonoRhs.ctor 0 [MonoAtom.var 8,
+  MonoAtom.var 4]) (MonoCode.ret 9)))), (1, [], MonoCode.letBind 7 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 80)))
+  (MonoCode.letBind 8 (MonoRhs.app `UInt64.add [MonoAtom.var 0, MonoAtom.var 7]) (MonoCode.letBind 9 (MonoRhs.app
+  `LeanSVM.rawLoadU64 [MonoAtom.var 8, MonoAtom.var 4]) (MonoCode.cases 9 [(0, [10, 11], MonoCode.letBind 12
+  (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 10343))) (MonoCode.letBind 13 (MonoRhs.app `UInt64.add [MonoAtom.var 10,
+  MonoAtom.var 12]) (MonoCode.letBind 14 (MonoRhs.atom (MonoAtom.lit (MonoLit.uint64 18446744073709551608)))
+  (MonoCode.letBind 15 (MonoRhs.app `UInt64.land [MonoAtom.var 13, MonoAtom.var 14]) (MonoCode.letBind 16 (MonoRhs.app
+  `UInt64.add [MonoAtom.var 0, MonoAtom.var 15]) (MonoCode.letBind 17 (MonoRhs.ctor 0 [MonoAtom.var 16, MonoAtom.var
+  11]) (MonoCode.ret 17))))))), (1, [10, 11], MonoCode.unreach)] none))))] none))), (1, [3, 4], MonoCode.unreach)]
+  none) }
+
+/-! ## The guarded source -/
+
+def gpure {α : Type} (a : α) : Guarded α := fun s => some (.ok a s)
+
+def gload8 (a : Ptr) : Guarded UInt8 := fun s =>
+  if BytesInAccountMem a 1 then some (rawLoadU8 a s) else none
+
+def gnext (acc : Ptr) : Guarded Ptr :=
+  Guarded.bind (gload8 acc) fun dup =>
+    if dup = ABI.nonDupMarker then
+      Guarded.bind (gload (acc + ABI.accDataLenOffset)) fun dlen =>
+        gpure (acc + ((dlen + ABI.accStrideRoundAdd) &&& ABI.align8Mask))
+    else gpure (acc + 8)
+
+def gskip (cursor : Ptr) (remaining : UInt64) : Guarded Ptr :=
+  if h : remaining = 0 then gpure cursor
+  else Guarded.bind (gnext cursor) fun next => gskip next (remaining - 1)
+termination_by remaining.toNat
+decreasing_by
+  have : remaining.toNat ≠ 0 := fun e => h (UInt64.toNat_inj.mp e)
+  have : (remaining - 1).toNat = remaining.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
+    rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega)
+  omega
+
+/-! ## Errors -/
+
+def NoErr {α : Type} (g : Guarded α) : Prop := ∀ s c s', g s ≠ some (.err c s')
+
+theorem noErr_load (a : UInt64) : NoErr (gload a) := by
+  intro s c s' h
+  unfold gload at h
+  split at h <;> cases h
+
+theorem noErr_load8 (a : UInt64) : NoErr (gload8 a) := by
+  intro s c s' h
+  unfold gload8 at h
+  split at h <;> cases h
+
+/-! ## Binding in the lowered code -/
+
+theorem bind_liftG {α β : Type} {enc : α → MonoVal} {enc' : β → MonoVal} {g : Guarded α}
+    {f : α → Guarded β} {K : MonoVal → M} {mc : MonoMach}
+    (hok : ∀ a mc', K (.ctor 0 [enc a, .erased]) mc' = liftG enc' (f a) mc')
+    (herr : ∀ c mc', K (.ctor 1 [.scalar c, .erased]) mc'
+      = some (.ctor 1 [.scalar c, .erased], mc')) :
+    M.bind (liftG enc g) K mc = liftG enc' (Guarded.bind g f) mc := by
+  unfold M.bind liftG Guarded.bind
+  cases h : g (SvmState.ofMemMeta mc.mem mc.host) with
+  | none => rfl
+  | some r =>
+    cases r with
+    | ok a s =>
+      simp only [hok, liftG]
+      rw [SvmState.ofMemMeta_toMeta]
+    | err c s => simp only [herr]
+
+/-- A load or a store: the compiler knows it never fails, and drops the error arm. -/
+theorem bind_liftG_total {α β : Type} {enc : α → MonoVal} {enc' : β → MonoVal} {g : Guarded α}
+    {f : α → Guarded β} {K : MonoVal → M} {mc : MonoMach} (h : NoErr g)
+    (hok : ∀ a mc', K (.ctor 0 [enc a, .erased]) mc' = liftG enc' (f a) mc') :
+    M.bind (liftG enc g) K mc = liftG enc' (Guarded.bind g f) mc := by
+  unfold M.bind liftG Guarded.bind
+  cases e : g (SvmState.ofMemMeta mc.mem mc.host) with
+  | none => rfl
+  | some r =>
+    cases r with
+    | ok a s =>
+      simp only [hok, liftG]
+      rw [SvmState.ofMemMeta_toMeta]
+    | err c s => exact absurd e (h _ _ _)
+
+theorem liftG_pure {α : Type} (enc : α → MonoVal) (a : α) (mc : MonoMach) :
+    liftG enc (gpure a) mc = some (.ctor 0 [enc a, .erased], mc) :=
+  (congrFun (liftG_some enc (pure a)) mc).trans (liftStep_pure enc a mc)
+
+/-! ## The equations -/
+
+section
+
+variable (m : MonoProgram) (ro : MonoRodata)
+
+theorem apply_loadU8 (call : Calls) {a : UInt64} (hd : findDecl m ``rawLoadU8 = none) :
+    applyFn m ro call ``rawLoadU8 [.scalar a, .erased]
+      = liftG (fun x : UInt8 => .scalar x.toUInt64) (gload8 a) := by
+  funext mc
+  have h : evalPrim ro ``rawLoadU8 [.scalar a, .erased] mc =
+      .val (okVal (.scalar (LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b1))) mc := rfl
+  have hr : ((SvmState.ofMemMeta mc.mem mc.host).readU8 a).toUInt64 =
+      LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b1 :=
+    CompileProofs.svmState_readU8_eq_loadBytes _ _
+  have hl : loadOk ``rawLoadU8 [.scalar a, .erased] = decide (BytesInAccountMem a 1) := rfl
+  by_cases hg : BytesInAccountMem a 1
+  · simp only [applyFn, hl, hg, decide_true, Bool.true_eq_false, ite_false, hd, h, liftG, gload8,
+      ite_true, rawLoadU8, hr]
+    cases mc
+    rfl
+  · simp only [applyFn, hl, hg, decide_false, ite_true, liftG, gload8, ite_false]
+
+theorem apply_decEq8 (call : Calls) {a b : UInt8} (hd : findDecl m `UInt8.decEq = none) :
+    applyFn m ro call `UInt8.decEq [.scalar a.toUInt64, .scalar b.toUInt64]
+      = fun mc => some (.scalar (boolW (decide (a = b))), mc) := by
+  rw [apply_binop m ro call
+    (f := fun x y => boolW ((x &&& 0xFF) == (y &&& 0xFF))) hd rfl rfl]
+  have h : ∀ c : UInt8, c.toUInt64 &&& 0xFF = c.toUInt64 := by
+    intro c
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_and, show (0xFF : UInt64).toNat = 2 ^ 8 - 1 from rfl,
+      Nat.and_two_pow_sub_one_eq_mod, UInt8.toNat_toUInt64]
+    exact Nat.mod_eq_of_lt c.toNat_lt
+  have e : (a.toUInt64 == b.toUInt64) = decide (a = b) := by
+    rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_eq]
+    exact ⟨fun p => UInt8.toNat_inj.mp (by simpa using congrArg UInt64.toNat p), fun p => p ▸ rfl⟩
+  simp only [h, e]
+
+/-- Names that must not be declarations of the program. Generated, by `rfl`. -/
+structure Prims : Prop where
+  load8 : findDecl m ``rawLoadU8 = none
+  load64 : findDecl m ``rawLoadU64 = none
+  decEq8 : findDecl m `UInt8.decEq = none
+  decEq64 : findDecl m `UInt64.decEq = none
+  add : findDecl m `UInt64.add = none
+  sub : findDecl m `UInt64.sub = none
+  land : findDecl m `UInt64.land = none
+
+theorem next_eq (hp : Prims m) (call : Calls) (acc : UInt64) (mc : MonoMach) :
+    denote m ro call nextDecl.body [(1, .erased), (0, .scalar acc)] [] mc
+      = liftG .scalar (gnext acc) mc := by
+  have h255 : (UInt64.ofNat 255) = (ABI.nonDupMarker).toUInt64 := rfl
+  unfold gnext
+  dsimp only [nextDecl]
+  repeat (any_goals (first
+    | (with_reducible_and_instances refine bind_liftG_total ?total (fun _ _ => ?_)
+       case total => first | exact noErr_load _ | exact noErr_load8 _)
+    | simp only [denote, denoteDflt, scrutinee, bindL, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms,
+        atom, look, apply_loadU8 m ro call hp.load8, apply_loadU64 m ro call hp.load64, apply_decEq8 m ro call hp.decEq8,
+        apply_add m ro call hp.add, apply_land m ro call hp.land, litVal, ↓reduceIte,
+        Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, rhs_ctor, liftG_pure, bind_some,
+        decide_eq_true_eq]
+    | simp only [alts_bool]
+    | simp only [denoteAlts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
+    | split))
+
+/-- One round of the loop. The recursive call is over variables, and asked for only when the count
+    is not zero. -/
+theorem skip_eq (hp : Prims m) (call : Calls) (cursor rem : UInt64) (mc : MonoMach)
+    (hnext : ∀ c, applyFn m ro call ``LeanSVM.AccountView.nextCursor [.scalar c, .erased]
+      = liftG .scalar (gnext c))
+    (hrec : rem ≠ 0 → ∀ c,
+      applyFn m ro call ``LeanSVM.Input.skipAccounts [.scalar c, .scalar (rem - 1), .erased]
+        = liftG .scalar (gskip c (rem - 1))) :
+    denote m ro call skipDecl.body [(2, .erased), (1, .scalar rem), (0, .scalar cursor)] [] mc
+      = liftG .scalar (gskip cursor rem) mc := by
+  rw [gskip]
+  dsimp only [skipDecl]
+  repeat (any_goals (first
+    | with_reducible_and_instances refine bind_liftG (fun _ _ => ?_) (fun _ _ => ?_)
+    | simp (disch := assumption) only [denote, denoteDflt, scrutinee, bindL, lookupJ, rhs_app,
+        rhs_lit, rhs_erased, atoms, atom, look, apply_decEq m ro call hp.decEq64,
+        apply_sub m ro call hp.sub, hnext, hrec, litVal, ↓reduceIte, ↓reduceDIte,
+        Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, rhs_ctor, liftG_pure, bind_some,
+        bind_ret, decide_eq_true_eq, dite_eq_left, dite_eq_right]
+    | simp only [alts_bool]
+    | simp only [denoteAlts, bindL, ↓reduceIte, Nat.reduceBEq, Bool.false_eq_true]
+    | split))
+
+end
+
+/-! ## The load facts, once -/
+
+theorem gnext_eq (c : Ptr) (s : SvmState) (h1 : BytesInAccountMem c 1)
+    (h2 : s.readU8 c = ABI.nonDupMarker → BytesInAccountMem (c + ABI.accDataLenOffset) 8) :
+    gnext c s = some (AccountView.nextCursor c s) := by
+  unfold gnext Guarded.bind gload8 AccountView.nextCursor
+  simp only [h1, ite_true, rawLoadU8, Bind.bind, SolanaM.bind]
+  by_cases hm : s.readU8 c = ABI.nonDupMarker
+  · simp only [hm, ite_true, beq_self_eq_true, gload, h2 hm, rawLoadU64, SolanaM.bind]
+    rfl
+  · have : (s.readU8 c == ABI.nonDupMarker) = false := beq_false_of_ne hm
+    simp only [hm, ite_false, this, Bool.false_eq_true]
+    rfl
+
+private theorem mask_split (y : BitVec 64) :
+    (y &&& 0xFFFFFFFFFFFFFFF8#64) + (y &&& 7#64) = y := by
+  have hm : (0xFFFFFFFFFFFFFFF8#64 &&& 7#64 : BitVec 64) = 0#64 := by decide
+  have h : (y &&& 0xFFFFFFFFFFFFFFF8#64) &&& (y &&& 7#64) = 0#64 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i _
+    have hb := congrArg (fun v => v.getLsbD i) hm
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_zero] at hb ⊢
+    revert hb
+    cases (0xFFFFFFFFFFFFFFF8#64).getLsbD i <;> cases (7#64).getLsbD i <;> cases y.getLsbD i <;> simp
+  rw [BitVec.add_eq_or_of_and_eq_zero _ _ h, ← BitVec.and_or_distrib_left]
+  have ho : (0xFFFFFFFFFFFFFFF8#64 ||| 7#64 : BitVec 64) = BitVec.allOnes 64 := by decide
+  rw [ho, BitVec.and_allOnes]
+
+theorem gskip_eq {s : SvmState} {input : Ptr} {accs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input accs ixLen) :
+    ∀ rem k, k + rem = accs.length →
+      gskip (accPtr input accs k) (UInt64.ofNat rem) s = some (.ok (afterAccsPtr input accs) s) := by
+  intro rem
+  induction rem with
+  | zero =>
+    intro k hk
+    have hkl : k = accs.length := by omega
+    subst hkl
+    rw [gskip]
+    rfl
+  | succ r ih =>
+    intro k hk
+    have hlt : k < accs.length := by omega
+    have hlt64 : r + 1 < 2 ^ 64 := by have := hv.lenLt64; omega
+    have hne : UInt64.ofNat (r + 1) ≠ 0 := fun h0 => by
+      have ht := congrArg UInt64.toNat h0
+      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64] at ht
+      simp at ht
+    have hsub : UInt64.ofNat (r + 1) - 1 = UInt64.ofNat r := by
+      apply UInt64.toNat_inj.mp
+      have h1 : (1 : UInt64).toNat = 1 := rfl
+      rw [u64_sub_toNat_noWrap, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64,
+          UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), h1]
+      · omega
+      · rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt64, h1]; omega
+    have hp := hv.accPtr_toNat (Nat.le_of_lt hlt)
+    have hlo := hv.aboveAccLo
+    have hno := hv.noWrap
+    have htot := accOffsetNat_add_stride_le_total hlt
+    have hslot := hv.slotsValid k hlt
+    have h1 : BytesInAccountMem (accPtr input accs k) 1 := ⟨by omega, by omega⟩
+    have h2 : s.readU8 (accPtr input accs k) = ABI.nonDupMarker →
+        BytesInAccountMem (accPtr input accs k + ABI.accDataLenOffset) 8 := by
+      intro hm
+      unfold ValidAccSlot at hslot
+      cases hdup : (accs[k]'hlt).isDup with
+      | true =>
+        simp only [hdup, ↓reduceIte] at hslot
+        exact absurd (hslot.1.symm.trans hm) hslot.2
+      | false =>
+        simp only [hdup, Bool.false_eq_true, ↓reduceIte] at hslot
+        have hb := hslot.2.2.2.2.2.2.2.2
+        have hst : 88 ≤ (accs[k]'hlt).stride.toNat := by
+          have : (accs[k]'hlt).stride = ((accs[k]'hlt).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+            simp [SerializedAccSpec.stride, hdup]
+          rw [this]
+          have hr : ABI.accStrideRoundAdd.toNat = 10343 := rfl
+          have ha : ((accs[k]'hlt).dataLen + ABI.accStrideRoundAdd).toNat
+              = (accs[k]'hlt).dataLen.toNat + 10343 := by
+            rw [u64_add_toNat_noWrap hb, hr]
+          have hmask : ∀ x : UInt64, x.toNat - 7 ≤ (x &&& ABI.align8Mask).toNat := by
+            intro x
+            have e : (x &&& ABI.align8Mask) + (x &&& 7) = x := by
+              unfold ABI.align8Mask
+              apply UInt64.toBitVec_inj.mp
+              simp only [UInt64.toBitVec_add, UInt64.toBitVec_and]
+              change (x.toBitVec &&& 0xFFFFFFFFFFFFFFF8#64) + (x.toBitVec &&& 7#64) = x.toBitVec
+              exact mask_split _
+            have h7 : (x &&& 7).toNat ≤ 7 := by
+              rw [UInt64.toNat_and]; exact Nat.and_le_right
+            have := congrArg UInt64.toNat e
+            rw [UInt64.toNat_add] at this
+            have := Nat.mod_le ((x &&& ABI.align8Mask).toNat + (x &&& 7).toNat) (2 ^ 64)
+            omega
+          have := hmask ((accs[k]'hlt).dataLen + ABI.accStrideRoundAdd)
+          omega
+        have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
+        have : (accPtr input accs k + ABI.accDataLenOffset).toNat
+            = (accPtr input accs k).toNat + 80 := by
+          rw [u64_add_toNat_noWrap (by omega), h80]
+        exact ⟨by omega, by omega⟩
+    rw [gskip]
+    simp only [hne, ↓reduceDIte, Guarded.bind, gnext_eq _ _ h1 h2, hv.nextCursor_at hlt, hsub]
+    exact ih (k + 1) (by omega)
+
+end LeanSVM.Compiler.Meaning
