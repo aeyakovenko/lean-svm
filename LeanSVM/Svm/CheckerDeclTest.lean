@@ -285,6 +285,15 @@ def sendsTokens : Handler 0 (Fin 4) 0 UInt64 Unit :=
   { quiet with after := fun a _ b p => do
       if a != 0 then tokens.run a b p }
 
+/-- Clears two words, then writes the larger of two numbers and a key. -/
+def writes : Handler 1 (Fin 4) 0 UInt64 UInt64 where
+  targets := fun _ => 0
+  specs := [(0, { writable := true, owner := .program, minSize := 64 })]
+  read := Query.word 0 0
+  compute := fun n _ => Query.Scalar.pure (maxU64 n 7)
+  fields := fun _ _ _ n => Writes.putZeroWords 0 2 (Writes.put 16 n (Writes.putPubkey 24 nativeMintPubkey Writes.nil))
+  event := fun _ _ n => ⟨2, n, 0, 0, 0⟩
+
 end StepProg.Impl
 
 namespace BadStepProg.Impl
@@ -373,7 +382,7 @@ open Lean Elab Command in
     throwError s!"BadForbiddenConstProg expected REACH RULE on TOKEN_2022_W0, got: {badErrs}"
   -- (b2) The last step of a handler in `Impl`: declared calls pass, everything else is refused by its name
   let steps := `LeanSVM.Svm.CheckerDeclTest.StepProg
-  for n in [`quiet, `sends, `sendsTwice, `sendsTokens] do
+  for n in [`quiet, `sends, `sendsTwice, `sendsTokens, `writes] do
     let (_, bad) := LeanSVM.Svm.Checker.walkReach env steps [steps ++ `Impl ++ n] false
     unless bad.isEmpty do throwError s!"StepProg {n} should pass, got {bad}"
   let badSteps := `LeanSVM.Svm.CheckerDeclTest.BadStepProg

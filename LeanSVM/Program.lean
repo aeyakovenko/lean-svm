@@ -12,6 +12,8 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.DslWritesExt
+import LeanSVM.Verify.QueryShared
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslBoundCpiExt

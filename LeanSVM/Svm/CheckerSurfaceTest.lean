@@ -41,8 +41,7 @@ def internal : List String :=
 
 /-- Not decided yet, with what has to happen first. The audit refuses these too, until they are on the surface. -/
 def undecided : List (String × String) :=
-  [ ("DslWritesExt", "shorter `Writes`, used by Percolator's Insurance: needs an audit fixture, then surface"),
-    -- From before `Handler`: delete once no program uses them (lean-svm#210).
+  [ -- From before `Handler`: delete once no program uses them (lean-svm#210).
     ("DslPdaQuery", "replaced by `PdaCheck`"),
     ("DslPdaQueryCore", "goes with `DslPdaQuery`"),
     ("DslCreateRecordCore", "replaced by `Handler.createEntry`") ]

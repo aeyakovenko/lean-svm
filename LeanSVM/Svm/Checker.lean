@@ -109,6 +109,8 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslSplForwardCall,
     `LeanSVM.Verify.DslSubWordAndSize,
     `LeanSVM.Verify.DslPubkeyQuery,
+    `LeanSVM.Verify.DslWritesExt,
+    `LeanSVM.Verify.TypedMath,
     `LeanSVM.Verify.DslFeeds,
     `LeanSVM.Verify.DslFeedsChainlink,
     `LeanSVM.Verify.DslCpiBind,
@@ -126,6 +128,7 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.Simd0460Bridge,
     `LeanSVM.Verify.Query,
     `LeanSVM.Verify.QueryUpdate,
+    `LeanSVM.Verify.QueryShared,
     `LeanSVM.Verify.HandlerContract,
     `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
@@ -411,6 +414,10 @@ private def isHiddenStep (env : Environment) (d : Name) : Bool :=
 private def isHandlerPart (d : Name) : Bool :=
   d == `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN
 
+/-- What no program may name, wherever it stands: not in `Impl`, and not in a deployed module. -/
+private def neverInProgram (d : Name) : Bool :=
+  uncheckedCalls.contains d || buildsSigner d || isHandlerPart d
+
 /-- Walk all constants reachable from `roots`. For non-theorems (`defnInfo`, `opaqueInfo`,
     `inductInfo`, etc.) this walks BOTH type and value (catching proofs hidden inside
     definitions). For theorems it walks `t.type` unless `thmValues = true`. -/
@@ -446,8 +453,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
-          else if uncheckedCalls.contains d || buildsSigner d then bad := (n, d) :: bad
-          else if isHandlerPart d && !fromSdk then bad := (n, d) :: bad
+          else if neverInProgram d && !(isHandlerPart d && fromSdk) then bad := (n, d) :: bad
           else if fromImpl && stepNames.contains d then named := d :: named
           else if fromImpl && isSvmAuditedMod m && isHiddenStep env d then bad := (n, d) :: bad
           else if fromAudit && m == `LeanSVM.Runtime && callRecord.contains d then named := d :: named
@@ -1107,6 +1113,100 @@ private def dedupNames (ns : List Name) : List Name :=
   (ns.foldl (init := ((#[] : Array Name), ({} : Std.HashSet Name))) fun (out, seen) n =>
     if seen.contains n then (out, seen) else (out.push n, seen.insert n)).1.toList
 
+/-- The SDK: everything under `LeanSVM` that is not the program itself (the fixtures of the checker are under it). -/
+private def isSdkMod (pfx m : Name) : Bool :=
+  isUnder `LeanSVM m && !isUnder pfx m
+
+/-- Whether a command that declares a structure made `n` as well, like the accessors of `svm_struct`: `n` stands under
+    the name of the structure and at the same place in the file. Nobody wrote these. If a handler uses one, the walk
+    from the handler finds it. -/
+private def madeByStructure (env : Environment) (n : Name) : CommandElabM Bool := do
+  let place (n : Name) := return (← findDeclarationRanges? n).map (·.range)
+  let rec go (p : Name) (own : Option DeclarationRange) : CommandElabM Bool := do
+    match p with
+    | .str q _ | .num q _ =>
+      let here ← place q
+      if isStructure env q && here.isSome then return own.isNone || own == here
+      go q own
+    | .anonymous => return false
+  go n (← place n)
+
+/-- The rules for the code of the program `pfx`: its `Impl` modules and its deployed modules (`extraAllowed`).
+    1. `Impl` imports only what it may, and a deployed module only the SDK, `Impl` and other deployed modules. The entry
+       of a program is unrolled, and then the names of its handlers are gone. The import still shows their module.
+    2. No declaration of `Impl` reaches a forbidden constant (`walkReach`), `Audit` or `Proofs`, whatever its name is.
+       Only what `madeByStructure` is left out. The same for `entries`.
+    3. No declaration of a deployed module names what no program may name (`neverInProgram`).
+    `#impl_check` and `#audit_check` both use this. -/
+private def implErrors (env : Environment) (pfx : Name) (entries extraAllowed : List Name) :
+    CommandElabM (List String) := do
+  let mut errs : Array String := #[]
+  for m in extraAllowed do
+    if !isSafeExtraMod pfx m then
+      errs := errs.push s!"IMPORT RULE [{pfx}]: extra allowed module {m} is forbidden (Proofs/Verify/Checker)"
+    else
+      for e in checkExtraAllowedTransitive env pfx m do errs := errs.push e
+      for imp in directImportsOf env m do
+        let i := imp.module
+        unless isCoreMod i || isSdkMod pfx i || subDirOf pfx i == some "Impl" ||
+            isDeployedExtraMod pfx extraAllowed i do
+          errs := errs.push s!"IMPORT RULE [{pfx}]: deployed module {m} imports {i}, which is not on the list"
+  for m in env.mainModule :: env.header.moduleNames.toList do
+    if subDirOf pfx m == some "Impl" then
+      for e in checkModImports pfx m "Impl" (directImportsOf env m) extraAllowed do errs := errs.push e
+  let (impl, named) := env.constants.fold (init := ([], [])) fun (roots, named) n ci =>
+    if ci matches .thmInfo _ then (roots, named)
+    else if declSubDir env pfx n == some "Impl" then (n :: roots, named)
+    else if (modOf env n).any (isDeployedExtraMod pfx extraAllowed) then
+      (roots, (ci.getUsedConstantsAsSet.toList.filter neverInProgram).map ((n, ·)) ++ named)
+    else (roots, named)
+  let roots ← impl.filterM fun n => return !(← madeByStructure env n)
+  let (reach, reached) := walkReach env pfx (entries ++ roots) false extraAllowed
+  let bad := (reached ++ named).eraseDups
+  for (a, b) in bad do
+    errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
+  for n in reach.toList do
+    if declSubDir env pfx n == some "Audit" then
+      errs := errs.push s!"REACH RULE [{pfx}]: the program reaches {n}, which is in Audit"
+  return errs.toList
+
+/-- What `#impl_check` asks in addition, so that no code of the program is overlooked: there is something in `Impl`, the
+    entry is in a deployed module, and every module of the program is in `Impl`, `Audit`, `Proofs` or `Abi`, or is
+    listed as deployed. -/
+private def coverErrors (env : Environment) (pfx entry : Name) (extraAllowed : List Name) (allowInMemory : Bool) :
+    List String := Id.run do
+  let mut errs : Array String := #[]
+  let some_ := env.constants.fold (init := false) fun found n _ => found || declSubDir env pfx n == some "Impl"
+  unless some_ do errs := errs.push s!"COVER RULE [{pfx}]: no declaration under {pfx}.Impl"
+  match env.find? entry, modOf env entry with
+  | none, _ => errs := errs.push s!"COVER RULE [{pfx}]: there is no {entry}"
+  | some _, some m =>
+    unless isDeployedExtraMod pfx extraAllowed m do
+      errs := errs.push s!"COVER RULE [{pfx}]: the entry {entry} is in {m}, which is not listed as deployed"
+  | some _, none =>
+    unless allowInMemory do errs := errs.push s!"COVER RULE [{pfx}]: the entry {entry} is not in an imported module"
+  for m in extraAllowed do
+    unless env.header.moduleNames.contains m do
+      errs := errs.push s!"COVER RULE [{pfx}]: the deployed module {m} is not imported"
+  for m in env.header.moduleNames do
+    if isUnder pfx m && !isDeployedExtraMod pfx extraAllowed m then
+      unless (subDirOf pfx m).any ["Impl", "Audit", "Proofs", "Abi"].contains do
+        errs := errs.push s!"COVER RULE [{pfx}]: {m} is neither in Impl, Audit, Proofs or Abi nor listed as deployed"
+  return errs.toList
+
+/-- All errors of `#impl_check`. -/
+def collectImplErrors (pfx entry : Name) (extraAllowed : List Name) (allowInMemory : Bool := false) :
+    CommandElabM (List String) := do
+  let env ← getEnv
+  -- An entry outside of the listed modules is an error of its own.
+  let entries := if (modOf env entry).any (isDeployedExtraMod pfx extraAllowed) then [entry] else []
+  return (coverErrors env pfx entry extraAllowed allowInMemory ++ (← implErrors env pfx entries extraAllowed)).eraseDups
+
+/-- Lines of code of a module, without comments and blank lines. -/
+private def codeLines (m : Name) : IO (Option Nat) := do
+  let some path ← findSrcPath m | return none
+  return some (countCode (codeMask (← IO.FS.readFile path)))
+
 private def filterDeadDecls (decls : Array Name) (reached : NameSet)
     (exclude : NameSet := {}) : Array Name :=
   let dead := decls.foldl (init := #[]) fun acc n =>
@@ -1401,31 +1501,11 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let mut errs : Array String := #[]
   let mods := env.header.moduleNames
   -- (1) Directory import rules (all imported modules AND the current module)
-  for m in extraAllowed do
-    if !isSafeExtraMod pfx m then
-      errs := errs.push
-        s!"IMPORT RULE [{pfx}]: extra allowed module {m} is forbidden (Proofs/Verify/Checker)"
-    else
-      for e in checkExtraAllowedTransitive env pfx m do
+  errs := errs ++ (← implErrors env pfx [] extraAllowed).toArray
+  for m in env.mainModule :: mods.toList do
+    if subDirOf pfx m == some "Audit" then
+      for e in checkModImports pfx m "Audit" (directImportsOf env m) extraAllowed do
         errs := errs.push e
-  for i in [0:mods.size] do
-    let m := mods[i]!
-    match subDirOf pfx m with
-    | some "Impl" =>
-      for e in checkModImports pfx m "Impl" env.header.moduleData[i]!.imports extraAllowed do
-        errs := errs.push e
-    | some "Audit" =>
-      for e in checkModImports pfx m "Audit" env.header.moduleData[i]!.imports extraAllowed do
-        errs := errs.push e
-    | _ => pure ()
-  match subDirOf pfx env.mainModule with
-  | some "Impl" =>
-    for e in checkModImports pfx env.mainModule "Impl" env.header.imports extraAllowed do
-      errs := errs.push e
-  | some "Audit" =>
-    for e in checkModImports pfx env.mainModule "Audit" env.header.imports extraAllowed do
-      errs := errs.push e
-  | _ => pure ()
   -- (2) Reach walk from `<pfx>.Audit.*`, explicitly rooted at `<pfx>.Audit.AllPromises`
   --     (`thmValues = false` for surface counting + strict def-body/Verify/Proofs leak check)
   --     Collect `Audit`, `Impl`, and `Proofs` declarations in a single `env.constants.fold` pass.
@@ -1461,7 +1541,8 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     errs := errs.push s!"REACH RULE [{pfx}]: no declarations found under {pfx}.Audit.*"
   let (reach, badReach) := walkReach env pfx reachRoots false extraAllowed
   for (a, b) in badReach do
-    errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
+    let err := s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
+    unless errs.contains err do errs := errs.push err
   -- Non-handler `Impl/` vocabulary transitively referenced by `Audit/` (`lean-svm#128` `#32`)
   let implInAuditSet := walkImplInAudit env pfx instNames reachRoots extraAllowed
   let implInAuditDecls :=
@@ -1762,5 +1843,25 @@ elab "#audit_report " pfx:ident : command =>
 
 elab "#audit_report " pfx:ident " [" mods:ident,* "]" : command =>
   runAudit pfx.getId false (mods.getElems.toList.map (·.getId)) false
+
+/-- Check the code of the program `pfx`, without its promises. -/
+def runImplCheck (pfx entry : Name) (extraAllowed : List Name) : CommandElabM Unit := do
+  for err in ← collectImplErrors pfx entry extraAllowed do logError err
+  let mut total := 0
+  let mut lines := ""
+  for m in extraAllowed do
+    match ← codeLines m with
+    | some n =>
+      total := total + n
+      lines := lines ++ s!"\n  {m}: {n}"
+    | none => logError s!"SURFACE RULE [{pfx}]: source file not found for module {m}"
+  logInfo s!"IMPL_CHECK[{pfx}]: lines of code in the deployed modules, which can hold any step: {total}{lines}"
+
+/-- `#impl_check Prog Prog.Program.entry [Prog.Program, ..]`: no declaration of `Prog.Impl` hides a step. In `Impl` a
+handler may only make the calls that it declares. The deployed modules, in brackets, may hold any code. The command
+prints their size, because a reader has to read them by hand: keep them to the entries and the shared compiled copies.
+It says nothing about the promises of the program. That is `#audit_check`, which includes this check of the code. -/
+elab "#impl_check " pfx:ident entry:ident " [" mods:ident,* "]" : command =>
+  runImplCheck pfx.getId entry.getId (mods.getElems.toList.map (·.getId))
 
 end LeanSVM.Svm.Checker
