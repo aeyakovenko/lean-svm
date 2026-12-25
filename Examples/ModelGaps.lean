@@ -363,6 +363,31 @@ private def given : CpiInvocation := { lengthCells with infos := [{ other with d
 #guard !cpiLamportsBalanced before (fun a => if a == 4000 then 1 else before a) given
 #guard cpiAddrWritable (fun a => if a == 4000 then 5 else before a) before given 4000
 
+-- #220, through the call itself, in `.direct` mode: a handler that credits the target from nowhere is refused, one that
+-- also debits the source is applied, though the source is not the callee's.
+private def give (debit : Bool) : VerifyCpiHandler := fun mem inv =>
+  match inv.infos with
+  | source :: target :: _ =>
+    let mem := if debit then
+      memWriteU64 mem source.lamportsPtr (memReadU64 mem source.lamportsPtr - 1000000) else mem
+    (0, memWriteU64 mem target.lamportsPtr (memReadU64 mem target.lamportsPtr + 1000000))
+  | _ => (1, mem)
+
+private def giveTx (debit : Bool) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, lamports := 1000000000, isSigner := true, isWritable := true },
+        { key := testPubkey 2, lamports := 1000000000, isWritable := true },
+        { key := systemProgId, executable := true },
+        { key := calleeId, executable := true } ]
+    cpiHandler := give debit }
+
+#guard !(giveTx false).succeeds payByCall
+#guard (match (giveTx true).run payByCall with
+  | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
+      readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
+  | .err _ _ => false)
+
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall
 #guard !(calleeTx 2 disown [0x12, 0x34]).succeeds disownByCall
