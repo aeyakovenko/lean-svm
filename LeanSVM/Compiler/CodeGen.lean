@@ -398,6 +398,142 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
   emitStmtWith f (getLoc alloc) (loadVReg alloc) (storeVReg alloc) (callArgMoves alloc)
     stmt cmpCounter out
 
+/-- The code of one block, appended to `out`; `nextBlkId?` is the block emitted after it, and
+    `auxCounter` numbers the local labels. -/
+def emitBlockWith (f : Func) (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (storeV : VReg → Reg → Array Insn → Array Insn)
+    (callArgs : Array VReg → Array (Loc × Loc))
+    (findBlk : BlockId → Option Block) (blk : Block) (nextBlkId? : Option BlockId)
+    (state : Array Insn × Nat) : Array Insn × Nat := Id.run do
+  let mut out : Array Insn := state.1
+  let mut auxCounter : Nat := state.2
+
+  out := out.push (.label (blkLabel f blk.id))
+
+  -- Entry block: move incoming `r1..r5` into allocated parameter locations in parallel!
+  if blk.id == 0 && !f.params.isEmpty then
+    let argRegs := #[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
+    let n := min f.params.size 5
+    let mut pMoves : Array (Loc × Loc) := Array.emptyWithCapacity n
+    for i in [0:n] do
+      pMoves := pMoves.push (getL f.params[i]!, .reg argRegs[i]!)
+    out := emitParallelLocMoves pMoves Reg.r0 Reg.r5 out
+
+  for stmt in blk.stmts do
+    let (o', c') := emitStmtWith f getL loadV storeV callArgs stmt auxCounter out
+    out := o'
+    auxCounter := c'
+
+  match blk.term with
+  | .ret v =>
+    let (vr, o1) := loadV v Reg.r0 out
+    let o2 := if vr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 vr)
+    out := o2.push .exit
+  | .unreach =>
+    out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
+  | .jmp tgt args =>
+    out := emitEdgeMovesWith getL findBlk tgt args out
+    if nextBlkId? != some tgt then
+      out := out.push (.ja (blkLabel f tgt))
+  | .br cond tBlk tArgs eBlk eArgs =>
+    let (cr, o1) := loadV cond Reg.r0 out
+    let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+    let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
+    if tNoop && eNoop then
+      if nextBlkId? == some tBlk then
+        out := o1.push (.jccImm .eq cr 0 (blkLabel f eBlk))
+      else if nextBlkId? == some eBlk then
+        out := o1.push (.jccImm .ne cr 0 (blkLabel f tBlk))
+      else
+        out := o1.push (.jccImm .ne cr 0 (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
+    else
+      let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
+      auxCounter := auxCounter + 1
+      out := o1.push (.jccImm .eq cr 0 elseEdge)
+      out := emitEdgeMovesWith getL findBlk tBlk tArgs out
+      out := out.push (.ja (blkLabel f tBlk))
+      out := out.push (.label elseEdge)
+      out := emitEdgeMovesWith getL findBlk eBlk eArgs out
+      if nextBlkId? != some eBlk then
+        out := out.push (.ja (blkLabel f eBlk))
+  | .brCmp op l r tBlk tArgs eBlk eArgs =>
+    let (lr, o1) := loadV l Reg.r0 out
+    let (rr, o2) := loadV r Reg.r5 o1
+    let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+    let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
+    if tNoop && eNoop then
+      if nextBlkId? == some tBlk then
+        out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
+      else if nextBlkId? == some eBlk then
+        out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk))
+      else
+        out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
+    else if tNoop && nextBlkId? != some tBlk then
+      out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk))
+      out := emitEdgeMovesWith getL findBlk eBlk eArgs out
+      if nextBlkId? != some eBlk then
+        out := out.push (.ja (blkLabel f eBlk))
+    else if eNoop && nextBlkId? != some eBlk then
+      out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
+      out := emitEdgeMovesWith getL findBlk tBlk tArgs out
+      if nextBlkId? != some tBlk then
+        out := out.push (.ja (blkLabel f tBlk))
+    else
+      let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
+      auxCounter := auxCounter + 1
+      out := o2.push (.jccReg op.invert.toJmpCond lr rr elseEdge)
+      out := emitEdgeMovesWith getL findBlk tBlk tArgs out
+      out := out.push (.ja (blkLabel f tBlk))
+      out := out.push (.label elseEdge)
+      out := emitEdgeMovesWith getL findBlk eBlk eArgs out
+      if nextBlkId? != some eBlk then
+        out := out.push (.ja (blkLabel f eBlk))
+  | .brCmpImm op l imm tBlk tArgs eBlk eArgs =>
+    let (lr, o1) := loadV l Reg.r0 out
+    let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+    let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
+    if tNoop && eNoop then
+      if nextBlkId? == some tBlk then
+        out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
+      else if nextBlkId? == some eBlk then
+        out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk))
+      else
+        out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
+    else if tNoop && nextBlkId? != some tBlk then
+      out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk))
+      out := emitEdgeMovesWith getL findBlk eBlk eArgs out
+      if nextBlkId? != some eBlk then
+        out := out.push (.ja (blkLabel f eBlk))
+    else if eNoop && nextBlkId? != some eBlk then
+      out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
+      out := emitEdgeMovesWith getL findBlk tBlk tArgs out
+      if nextBlkId? != some tBlk then
+        out := out.push (.ja (blkLabel f tBlk))
+    else
+      let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
+      auxCounter := auxCounter + 1
+      out := o1.push (.jccImm op.invert.toJmpCond lr imm elseEdge)
+      out := emitEdgeMovesWith getL findBlk tBlk tArgs out
+      out := out.push (.ja (blkLabel f tBlk))
+      out := out.push (.label elseEdge)
+      out := emitEdgeMovesWith getL findBlk eBlk eArgs out
+      if nextBlkId? != some eBlk then
+        out := out.push (.ja (blkLabel f eBlk))
+
+  return (out, auxCounter)
+
+/-- The blocks in order, each told which one follows it. -/
+def emitBlocksWith (f : Func) (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (storeV : VReg → Reg → Array Insn → Array Insn)
+    (callArgs : Array VReg → Array (Loc × Loc))
+    (findBlk : BlockId → Option Block) : List Block → Array Insn × Nat → Array Insn × Nat
+  | [], state => state
+  | blk :: rest, state =>
+    emitBlocksWith f getL loadV storeV callArgs findBlk rest
+      (emitBlockWith f getL loadV storeV callArgs findBlk blk (rest.head?.map (·.id)) state)
+
 /-- Parameterized sBPF instruction generator for a single SSA `Func`, shared by
     `generateFuncCodeWithAlloc` and `MachineReplayFast.generateFuncCodeL`. -/
 def generateFuncCodeWith (f : Func) (blocks : Array Block)
@@ -405,128 +541,8 @@ def generateFuncCodeWith (f : Func) (blocks : Array Block)
     (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
     (storeV : VReg → Reg → Array Insn → Array Insn)
     (callArgs : Array VReg → Array (Loc × Loc))
-    (findBlk : BlockId → Option Block) : Array Insn := Id.run do
-  let mut out : Array Insn := #[]
-  let mut auxCounter : Nat := 0
-
-  for bi in [0:blocks.size] do
-    let blk := blocks[bi]!
-    let nextBlkId? : Option BlockId :=
-      if bi + 1 < blocks.size then some blocks[bi + 1]!.id else none
-
-    out := out.push (.label (blkLabel f blk.id))
-
-    -- Entry block: move incoming `r1..r5` into allocated parameter locations in parallel!
-    if blk.id == 0 && !f.params.isEmpty then
-      let argRegs := #[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
-      let n := min f.params.size 5
-      let mut pMoves : Array (Loc × Loc) := Array.emptyWithCapacity n
-      for i in [0:n] do
-        pMoves := pMoves.push (getL f.params[i]!, .reg argRegs[i]!)
-      out := emitParallelLocMoves pMoves Reg.r0 Reg.r5 out
-
-    for stmt in blk.stmts do
-      let (o', c') := emitStmtWith f getL loadV storeV callArgs stmt auxCounter out
-      out := o'
-      auxCounter := c'
-
-    match blk.term with
-    | .ret v =>
-      let (vr, o1) := loadV v Reg.r0 out
-      let o2 := if vr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 vr)
-      out := o2.push .exit
-    | .unreach =>
-      out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
-    | .jmp tgt args =>
-      out := emitEdgeMovesWith getL findBlk tgt args out
-      if nextBlkId? != some tgt then
-        out := out.push (.ja (blkLabel f tgt))
-    | .br cond tBlk tArgs eBlk eArgs =>
-      let (cr, o1) := loadV cond Reg.r0 out
-      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
-      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
-      if tNoop && eNoop then
-        if nextBlkId? == some tBlk then
-          out := o1.push (.jccImm .eq cr 0 (blkLabel f eBlk))
-        else if nextBlkId? == some eBlk then
-          out := o1.push (.jccImm .ne cr 0 (blkLabel f tBlk))
-        else
-          out := o1.push (.jccImm .ne cr 0 (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
-      else
-        let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
-        auxCounter := auxCounter + 1
-        out := o1.push (.jccImm .eq cr 0 elseEdge)
-        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
-        out := out.push (.ja (blkLabel f tBlk))
-        out := out.push (.label elseEdge)
-        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
-        if nextBlkId? != some eBlk then
-          out := out.push (.ja (blkLabel f eBlk))
-    | .brCmp op l r tBlk tArgs eBlk eArgs =>
-      let (lr, o1) := loadV l Reg.r0 out
-      let (rr, o2) := loadV r Reg.r5 o1
-      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
-      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
-      if tNoop && eNoop then
-        if nextBlkId? == some tBlk then
-          out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
-        else if nextBlkId? == some eBlk then
-          out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk))
-        else
-          out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
-      else if tNoop && nextBlkId? != some tBlk then
-        out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk))
-        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
-        if nextBlkId? != some eBlk then
-          out := out.push (.ja (blkLabel f eBlk))
-      else if eNoop && nextBlkId? != some eBlk then
-        out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
-        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
-        if nextBlkId? != some tBlk then
-          out := out.push (.ja (blkLabel f tBlk))
-      else
-        let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
-        auxCounter := auxCounter + 1
-        out := o2.push (.jccReg op.invert.toJmpCond lr rr elseEdge)
-        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
-        out := out.push (.ja (blkLabel f tBlk))
-        out := out.push (.label elseEdge)
-        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
-        if nextBlkId? != some eBlk then
-          out := out.push (.ja (blkLabel f eBlk))
-    | .brCmpImm op l imm tBlk tArgs eBlk eArgs =>
-      let (lr, o1) := loadV l Reg.r0 out
-      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
-      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
-      if tNoop && eNoop then
-        if nextBlkId? == some tBlk then
-          out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
-        else if nextBlkId? == some eBlk then
-          out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk))
-        else
-          out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
-      else if tNoop && nextBlkId? != some tBlk then
-        out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk))
-        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
-        if nextBlkId? != some eBlk then
-          out := out.push (.ja (blkLabel f eBlk))
-      else if eNoop && nextBlkId? != some eBlk then
-        out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
-        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
-        if nextBlkId? != some tBlk then
-          out := out.push (.ja (blkLabel f tBlk))
-      else
-        let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
-        auxCounter := auxCounter + 1
-        out := o1.push (.jccImm op.invert.toJmpCond lr imm elseEdge)
-        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
-        out := out.push (.ja (blkLabel f tBlk))
-        out := out.push (.label elseEdge)
-        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
-        if nextBlkId? != some eBlk then
-          out := out.push (.ja (blkLabel f eBlk))
-
-  return out
+    (findBlk : BlockId → Option Block) : Array Insn :=
+  (emitBlocksWith f getL loadV storeV callArgs findBlk blocks.toList (#[], 0)).1
 
 /-- Generate sBPF machine instructions for a single SSA `Func` given a pre-computed `AllocResult`. -/
 def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := Id.run do
