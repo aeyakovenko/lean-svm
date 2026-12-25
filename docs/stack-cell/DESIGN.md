@@ -378,3 +378,18 @@ folded into the loaded count).
 
 in `RuntimeInputContract`. `serializeMem` satisfies it (zero below `ACC_MEM_LO`); the VM was probed (also a second
 instruction and a self-CPI).
+
+## Step 3a: `alloc` as its own statement
+
+`Stmt.alloc dst size` is the lowering of `stackAlloc`, and nothing else produces it. Meaning (`evalIRStmt`):
+`total = mem[cell] + size; mem[cell] = total; dst = cell - total`. The emitted instructions are the five of step 2. A
+spilled destination borrows `r1` through its own slot (`r5` may hold a value). `Validate` requires `0 <= size`, a
+multiple of 8.
+
+* The simulation is proved (`emitStmt_alloc_sound`, and the cases in `LowerProofs` and `ProgramRefinement`).
+* It is not one of the stores (`stmtIsStore`): it also reads the cell, so the cell must be outside the dirty bytes, not
+  only outside the live spills.
+* The trace check has one rule: `top := top - size`, the frames are not reached, no allocation on a loop, `dst` points
+  into `[top, old top)`. Any other store to the cell's address is refused like a store to any constant address.
+* The kernel-path spill analysis refuses `alloc` until the cell is among its private addresses (3b).
+* A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.
