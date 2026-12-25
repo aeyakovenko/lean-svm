@@ -18,4 +18,14 @@ def helpersEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   note (mix n 7)
 
+@[noinline] def checked (x : UInt64) : SolanaM UInt64 := do
+  if x = 0 then SolanaM.fail 7
+  return x + 1
+
+/-- A function that may fail, whose word the caller uses. -/
+def fallibleEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let m ← checked n
+  note m
+
 end LeanSVM.Verify.MeaningHelperTest

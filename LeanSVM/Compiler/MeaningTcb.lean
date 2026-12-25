@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.MeaningSame
+import LeanSVM.Compiler.MeaningArith
 
 /-!
 The certificate's front-end record from a source correspondence alone, for a program whose compiler

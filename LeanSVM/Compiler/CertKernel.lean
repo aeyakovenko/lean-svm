@@ -178,8 +178,10 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
   let rec go : Expr → Nat → Option MeaningGen.Sig
     | .forallE _ t b _, k => if isWord t then go b (k + 1) else none
     | e, k =>
-      if isWord e then some ⟨k, false⟩
-      else if e.isAppOfArity ``SolanaM 1 && e.appArg!.isConstOf ``Unit then some ⟨k, true⟩
+      if isWord e then some ⟨k, false, true⟩
+      else if !e.isAppOfArity ``SolanaM 1 then none
+      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, false⟩
+      else if isWord e.appArg! then some ⟨k, true, true⟩
       else none
   go info.type 0
 
