@@ -292,7 +292,8 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
     ran_from h safe bound bounds same stack now none run fits
   exact ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, slot, silent,
     handler ▸ policy, linked ▸ unlinked, by_.trans caller, passed.trans privileges, slots, wrote, stepped, agree, rfl,
-    recorded.symm.trans made, handler.trans own, writes_, held.trans (is ▸ lens), is, unique, sys.trans (by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent])⟩
+    recorded.symm.trans made, handler.trans own, writes_, held.trans (is ▸ lens), is, unique,
+      sys.trans (by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent])⟩
 
 /-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
 memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving

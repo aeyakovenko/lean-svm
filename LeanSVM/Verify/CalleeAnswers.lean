@@ -38,7 +38,8 @@ itself is an `OwnChange` of each account (`OwnChanges`), the lamports add up to 
 its length, and it does not itself call `caller`. That is enough: a failed call ends the run, and the run has to
 succeed for every `inner` within the rules, also for one that fails every call that the rules do not describe. So a
 successful run makes only the described calls, to the System program and SPL Token, and those call nobody. The keys
-are distinct, and signers and writable accounts are exactly those that `accounts` flags. -/
+are distinct, and signers and writable accounts are exactly those that `accounts` flags. The run is on `c` itself, so
+it reads the slot, unix time and rent of `c`, and success is asked for no other clock. -/
 def Runs (caller program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UInt8)
     (accounts : List (Pubkey × Bool × Bool)) (c : Chain) : Prop :=
   ∃ signers ix, ix.data.toList = data ∧ (∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ accounts) ∧

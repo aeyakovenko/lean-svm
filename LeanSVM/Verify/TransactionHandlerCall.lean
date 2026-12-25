@@ -1601,7 +1601,8 @@ theorem call_step_seeds {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n)
           exact ⟨by omega, by omega⟩
       have invoked := invoke_step sized bounds count unique writable slotKey distinct
         (fun e inside => (privileges e inside).1) (passed_tail passed) accepts at_.memory at_.wrote at_.lens (w := u)
-        (uSys.trans (sys.trans at_.clock)) (uHandler.trans (handler.trans at_.handler)) (uAlloc.trans (alloc.trans at_.allocated))
+        (uSys.trans (sys.trans at_.clock)) (uHandler.trans (handler.trans at_.handler))
+        (uAlloc.trans (alloc.trans at_.allocated))
         (uBase.trans (base.trans at_.baseline)) (uPrivs.trans (privs.trans at_.privileges))
         (uLens.trans (lens.trans at_.lens))
         (fun a far => (uAbove a (by omega)).trans (keep a far)) (by omega) (by omega)

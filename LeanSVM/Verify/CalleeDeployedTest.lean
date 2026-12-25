@@ -413,7 +413,8 @@ theorem deployed : Deployed program entry cpi [pubkeyToBytes program] := by
     have each := congrArg (fun l => l[j]?) both
     simp only [List.getElem?_map, at_, Option.map_some] at each
     exact Option.some.inj each
-  refine ⟨chain, left, same, presents.sysvars.trans shown.sysvars.symm, ⟨defaultCpiHandler, [], fun _ _ => none, [source],
+  refine ⟨chain, left, same, presents.sysvars.trans shown.sysvars.symm,
+    ⟨defaultCpiHandler, [], fun _ _ => none, [source],
     ByteArray.mk data.toArray, final, defaultCpiHandler_satisfies_cpiPolicyNested program, unlinked_nil, rfl,
     ?_, ?_, ran, rfl⟩, holds, fun j a x h h' wants => ?_⟩
   · intro k

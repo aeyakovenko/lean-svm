@@ -127,7 +127,8 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     rfl
   obtain ⟨mem', shown, accepted, answered, -⟩ := Handler.answered_of_tables (program := x.key program) bounds idx
     (fun _ _ => DslPdaExt.prefixIndex_injective) n full (es := flags accounts) (prog := program) (dirty := [])
-    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens ready.clock wire signed
+    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens
+    ready.clock wire signed
     sent
   rw [accounts_] at shown answered
   rw [wire.handler] at accepted
@@ -395,7 +396,8 @@ theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (fun c₁ wrote => by
       rw [accounts_, raw_bytes]
       exact accepts.of_same (fun key => wrote.others key fun none_ => nomatch none_) wrote.sysvars.symm)
-    memory ready.chain ready.lens ready.clock rfl allocated base ready.rights ready.lens (fun _ _ => rfl) space (by omega)
+    memory ready.chain ready.lens ready.clock rfl allocated base ready.rights ready.lens (fun _ _ => rfl)
+      space (by omega)
     (buf := data) low (by omega) (by rw [length, raw_bytes]) (groups := 0) (count := 0) (fun u wire => rfl)
     (fun u _ _ e member yes => by
       obtain ⟨a, -, rfl⟩ := List.mem_map.mp member

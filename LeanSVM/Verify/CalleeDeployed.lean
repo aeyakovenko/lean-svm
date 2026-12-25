@@ -39,7 +39,7 @@ def CalleeRan (program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UIn
 do there. `linked` is the list of programs whose changes to accounts of other owners come back to the caller (a token
 account that the called program moved), and `program` is in it. A call that `cpi` answers with success is a successful
 instruction of `entry` on a chain that holds in these accounts what the chain at the call holds, with the same slot,
-unix time and rent, and the caller gets its result. -/
+unix time and rent, and the caller gets its result. Nothing is said about the epoch fields of the clock. -/
 def Deployed (program : Pubkey) (entry : Ptr → SolanaM Unit) (cpi : VerifyCpiHandler)
     (linked : List (List UInt8)) : Prop :=
   pubkeyToBytes program ∈ linked ∧

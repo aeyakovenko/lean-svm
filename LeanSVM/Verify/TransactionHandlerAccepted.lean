@@ -690,7 +690,8 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     keyPtr_toNat_of_lt (by omega)
   have keyFar : before.stackSp.toNat ≤ (AccountView.keyPtr (p.slot spec.progSlot)).toNat := by omega
   have keyFits : (AccountView.keyPtr (p.slot spec.progSlot)).toNat + 32 ≤ 2 ^ 64 := by omega
-  obtain ⟨groups, count, sPre, u, trace, sent, length, -, -, -, handler, linkedU, -, -, -, privU, lensU, low, kept, sys⟩ :=
+  obtain ⟨groups, count, sPre, u, trace, sent, length, -, -, -, handler, linkedU, -, -, -, privU, lensU, low, kept,
+    sys⟩ :=
     invokeBoundExt_spec_signer (signer := signer) sized.ixAligned (sized.ixFits v slot new) sized.aligned
       (sized.sized v slot new) room (fun e _ => above e.1) keyFar keyFits run
   have wire := trace.wire
@@ -961,7 +962,8 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     AcceptedAll cpi (x.key spec.progSlot) (spec.data v c.slot new).toBytes (calledWith x spec v c.slot new) pid
       (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run,
+    rfl, -⟩ := success
   have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, before, done, -, -, -, read', computed', -, at_, memory, low, -, -, handler, linkedIs, -,
     privileges, -, wrote, stepped, agree, -, writes_, lens, is, unique, -, sys⟩ :=
@@ -1004,7 +1006,8 @@ theorem accepted_signed_all {k n : Nat} {len : UInt64} {α β : Type} {authority
     AcceptedAll cpi (x.key call.progSlot) (call.data v c.slot new).toBytes (calledWith x call v c.slot new) pid
       (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run,
+    rfl, -⟩ := success
   have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
     handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
@@ -1054,7 +1057,8 @@ theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
         (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
       ForeignKept (x.key call.progSlot) (calledWith x call v c.slot new) c₁ c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run,
+    rfl, -⟩ := success
   have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
     handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
