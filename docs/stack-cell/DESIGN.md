@@ -184,3 +184,54 @@ separated. The cell is memory the model reads as 0 and the chain does not: the c
 off it.
 
 Not checked: the Clock lowering as allocation plus syscall; the x86_64 JIT; that the lowering passes address the new scheme without other static-slot assumptions.
+
+## lean-svm's own library and examples
+
+`probe/Env.lean` over all 820 modules under `LeanSVM` and `Examples`: the only recursions that reach `stackAlloc` are
+two in the differential-test harness (`Verify/DiffOracleVectors`), which runs the model in Lean and is never compiled
+to sBPF. **No example and no SDK primitive allocates on a loop.** `Query` only reads; passed-account walks and
+offer calls do pure arithmetic per account and make at most one call; the loops of a passed-account call write into
+slots allocated before them.
+
+### What a user loses
+
+The SDK's `Verify.StepLoop.steps` takes any `SolanaM` body, and hand-written recursion is allowed. Measured on main:
+
+| shape | `--certify` today | under c |
+|---|---|---|
+| loop calling a `@[noinline]` helper that does `stackAlloc` | passes | refused |
+| `steps` calling a `@[noinline]` helper that pays with `tokenTransferChecked` | passes | refused |
+| the transfer written in the loop body | refused at lowering ("hoist stackAlloc outside the loop or outline the helper") | refused |
+
+So "pay each of several accounts in one instruction" through a helper stops certifying. (The kernel proof cannot
+accept these today either: the model's pointer moves each turn and the machine's frame does not.) The advice in the
+message above, to outline the helper, becomes wrong.
+
+A user cannot hoist the buffer of an SDK call: `tokenTransferChecked` allocates 32 bytes and its helper 344 inside.
+Ways out, to choose before the spike:
+
+1. **Release at the end of each turn, in the SDK loop only.** `steps` restores `stackSp` after the body, in the model
+   and in the compiled code. This is expressible where "helper return" is not. Buffers are then reused, so
+   allocation must zero them. User code stays as written; hand-written recursion stays refused.
+2. Scratch-taking variants of the SDK calls, the buffer allocated once before the loop.
+3. Count the turns in the certificate. There is room: 376 bytes per transfer, 255 accounts, under 96 KB. The
+   certificate has no notion of a turn count today.
+4. Unroll a small fixed number of turns; no new feature, but no variable count.
+
+A message for the refusal: "`<f>` takes stack bytes (through `<chain>`) on every turn of the loop in `<g>`. The bytes
+are not given back before the instruction ends, so certify cannot bound them. Allocate before the loop and pass the
+buffer in, or write a fixed number of turns without a loop."
+
+## The frame bound
+
+`RuntimeFrameSafety.reach_depth_bound` already says: with `checkFrameLayout`, every state the certified program reaches
+is at depth <= `maxDepth`; `reach_stackPtr` says its pointer is `r10_entry + 4096 * depth`. `probe/Depth.lean` joins
+them (checked, standard axioms). This is on the IR side. On the machine side there is no theorem that every reachable
+state has `frames.length <= maxDepth` (only <= 64, `step_depth`); the simulation (`BlocksSim`, `mixed_sim`) carries
+`frames.length = depth` along the IR run. That is enough for c, whose buffer/frame disjointness is used inside that
+simulation: `FrameAdmissible` (which now says `depth < 64`) would also carry `depth <= maxDepth`.
+
+## `LeanSVM/Svm/Spec.lean`
+
+Nothing needed. It imports nothing and has its own account-database model; it does not mention memory, the stack or
+`serializeTx`.
