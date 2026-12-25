@@ -123,10 +123,19 @@ private def slotExpected (n i : Nat) : Bool × UInt8 × UInt8 × UInt8 :=
     (false, 0xFF, if i < n / 4 then 1 else 0, if i % 3 == 0 || (i + n / 2) % 3 == 0 then 1 else 0)
   else (true, UInt8.ofNat (i - n / 2), 0, 0)
 
+/-- Milliseconds that this thread has run on a CPU, so that other work on the machine does not count. Linux only: the
+    first number of `schedstat` is in nanoseconds. Elsewhere it is the time that has passed. -/
+private def cpuMsNow : IO Nat := do
+  try
+    let stat ← IO.FS.readFile "/proc/thread-self/schedstat"
+    let some ns := (stat.splitOn " ").head?.bind String.toNat? | IO.monoMsNow
+    return ns / 1000000
+  catch _ => IO.monoMsNow
+
 private def timed {α : Type} (f : Unit → α) : IO (α × Nat) := do
-  let t0 ← IO.monoMsNow
+  let t0 ← cpuMsNow
   let a := f ()
-  let t1 ← IO.monoMsNow
+  let t1 ← cpuMsNow
   return (a, t1 - t0)
 
 /-- Early-stop budget for the 1B-fuel halted run, and the absolute / relative linear-scaling budgets. -/
