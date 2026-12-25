@@ -1914,7 +1914,8 @@ def rebaseCall (sp : UInt64) (r : Option (UInt64 × (UInt64 → UInt8) × SvmMet
 def SafeSyscall (sym : String) : Prop :=
   sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
     sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
-    sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data"
+    sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data" ∨ sym = "sol_memset_" ∨
+    sym = "sol_get_return_data"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
 
@@ -2007,6 +2008,23 @@ private theorem rent_step_stackSp (p sp : UInt64) (s : SvmState) :
     · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase]
       have hrent : ({ s with stackSp := sp } : SvmState).rent = s.rent := rfl
       rw [hrent, writeBytes_stackSp]
+
+private theorem getReturnData_step_stackSp (a b c sp : UInt64) (s : SvmState) :
+    sysGetReturnData a b c { s with stackSp := sp } =
+      stepRebase sp (sysGetReturnData a b c s) := by
+  have hrd : ({ s with stackSp := sp } : SvmState).returnData = s.returnData := rfl
+  have hid : ({ s with stackSp := sp } : SvmState).returnDataProgramId =
+      s.returnDataProgramId := rfl
+  unfold sysGetReturnData
+  dsimp only
+  rw [hrd, hid]
+  by_cases h1 : (min b.toNat s.returnData.length == 0) = true
+  · simp only [h1, ↓reduceIte, stepRebase]
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h2 : (a == 0 || c == 0 ||
+        !(a.toNat + min b.toNat s.returnData.length ≤ c.toNat || c.toNat + 32 ≤ a.toNat)) = true
+    · simp only [h2, ↓reduceIte, stepRebase]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
 
 private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
     sysCreateProgramAddress a b c d { s with stackSp := sp } =
@@ -2111,7 +2129,7 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
     (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
       rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
     rfl
   · rw [clock_call, clock_call]
@@ -2136,6 +2154,14 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
           { SvmState.ofMemMeta mem host with stackSp := sp } := rfl
       rw [hS, readBytes_stackSp]
       rfl
+  · simp only [solanaSyscallSem, sysMemset]
+    by_cases hg : (args.1 == 0 && args.2.2.1 != 0) = true
+    · simp only [hg, ite_true]
+      rfl
+    · simp only [hg, Bool.false_eq_true, ite_false]
+      rfl
+  · exact call_rebase_of_step (sysGetReturnData args.1 args.2.1 args.2.2.1) mem host sp
+      (getReturnData_step_stackSp _ _ _ sp _)
 
 def SafeRhs : MonoRhs → Prop
   | .app fn _ => fn ≠ `LeanSVM.rawStackAlloc
