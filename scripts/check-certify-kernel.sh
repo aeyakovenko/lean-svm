@@ -76,7 +76,8 @@ passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
-refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"
+# Past the spill check since the walk rule; the certificate is still too large for Lean.
+refused Examples.Counter Examples.Counter.entrypoint "Lean rejected"
 
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
