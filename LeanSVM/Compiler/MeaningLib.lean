@@ -179,7 +179,8 @@ theorem next_eq (hp : Prims m) (call : Calls) (acc : UInt64) (mc : MonoMach) :
     | (with_reducible_and_instances refine bind_liftG_total ?total (fun _ _ => ?_)
        case total => first | exact noErr_load _ | exact noErr_load8 _)
     | simp only [denote, denoteDflt, scrutinee, bindL, lookupJ, rhs_app, rhs_lit, rhs_erased, atoms,
-        atom, look, apply_loadU8 m ro call hp.load8, apply_loadU64 m ro call hp.load64, apply_decEq8 m ro call hp.decEq8,
+        atom, look, apply_loadU8 m ro call hp.load8, apply_loadU64 m ro call hp.load64, apply_decEq8 m ro call
+      hp.decEq8,
         apply_add m ro call hp.add, apply_land m ro call hp.land, litVal, ↓reduceIte,
         Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true, rhs_ctor, liftG_pure, bind_some,
         decide_eq_true_eq]

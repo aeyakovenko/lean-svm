@@ -20,7 +20,7 @@ def gstore (a v : UInt64) : Guarded Unit := fun s => some (rawStoreU64 a v s)
 def gbump (p : Ptr) : Guarded Unit := Guarded.bind (gload p) fun x => gstore p (x + 1)
 
 def gsum (p : Ptr) (n acc : UInt64) : Guarded UInt64 :=
-  if h : n = 0 then fun s => some (.ok acc s)
+  if h : n = 0 then gpure acc
   else Guarded.bind (gload p) fun x => gsum (p + 8) (n - 1) (acc + x)
 termination_by n.toNat
 decreasing_by
