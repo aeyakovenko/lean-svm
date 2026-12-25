@@ -47,7 +47,7 @@ theorem syscall_trap (p : Program) (fc : FuncCert) (S : Saved)
     (Bool.and_eq_true_iff.mp hcheck).2
   simp only [checkCallRefinementAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef (by omega)
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
   let a := runInsns W s (argMoves fc.alloc args)
   have hcall : solanaSyscallSem.call sym (a.regs .r1, a.regs .r2, a.regs .r3,
@@ -135,7 +135,8 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
   change c.mem = s.mem at hcm
   change c.host = s.host at hch
   change c.rodataBase = s.rodataBase at hcro
-  change c.frames = pushedFrame s (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
+  change c.frames = pushedFrame (runInsns W s (argMoves fc.alloc args))
+    (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
   have harglen := hsim.2.1
   have hpro : checkHelperPrologue hc = true := by
     simpa only [helper_not_entry p ec hs hv name hf hh, Bool.false_eq_true, ↓reduceIte] using ready.prologue

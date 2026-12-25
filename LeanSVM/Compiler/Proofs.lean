@@ -5276,7 +5276,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
        v3-safe `sub` immediates (`≠ -2147483648`). -/
 theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true) :
     (∀ f, (f = prog.entry ∨ f ∈ prog.helpers.toList) →
-      f.params.size ≤ 5 ∧
+      f.params.size ≤ 7 ∧
       (findBlock? f.blocks.toList 0).isSome = true ∧
       (∀ blk ∈ f.blocks.toList,
         (∀ s ∈ blk.stmts.toList, stmtImmWellFormed s = true) ∧
@@ -5289,7 +5289,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
   rcases h with ⟨⟨h, _⟩, _⟩
   rcases h with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hentryCFG⟩, _⟩, hentryCalls⟩, hhelpers⟩
   have hBlocksExtract : ∀ (f : Func), checkBlocksCFG f.params f.blocks.toList = true →
-      f.params.size ≤ 5 ∧
+      f.params.size ≤ 7 ∧
       (findBlock? f.blocks.toList 0).isSome = true ∧
       (∀ blk ∈ f.blocks.toList,
         (∀ s ∈ blk.stmts.toList, stmtImmWellFormed s = true) ∧

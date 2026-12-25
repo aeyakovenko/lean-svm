@@ -1447,7 +1447,7 @@ theorem blocksLookupEquiv_findBlock {bs1 bs2 : List Block}
     (helpers : List Func) (f : Func) (alloc : AllocResult) : Bool :=
   let baseAligned := alignedBaseStack f.stackAllocBytes
   let totalStack := alloc.totalStackBytes
-  (f.params.size ≤ 5) &&
+  (f.params.size ≤ 7) &&
   allocOk f alloc &&
   (alloc.orderedBlocks[0]?.map (·.id) == some 0) &&
   equivOk f.blocks.toList alloc.orderedBlocks.toList &&
@@ -1464,7 +1464,7 @@ theorem blocksLookupEquiv_findBlock {bs1 bs2 : List Block}
       match s with
       | .syscall _ _ args => args.size ≤ 5
       | .call _ lbl args =>
-        args.size ≤ 5 &&
+        args.size ≤ 7 &&
         match findHelper? helpers lbl with
         | some hf => args.size == hf.params.size
         | none => false
@@ -1474,7 +1474,7 @@ theorem blocksLookupEquiv_findBlock {bs1 bs2 : List Block}
     - Stack spills (`.stack off`),
     - `.cmp` statements,
     - `.syscall` statements (`args.size ≤ 5`),
-    - `.call` statements (`args.size ≤ 5`, exact callee arity match in `helpers`),
+    - `.call` statements (`args.size ≤ 7`, exact callee arity match in `helpers`),
     - Non-coalesced parallel edge moves (`emitParallelLocMoves`),
     - Entry block parameter prologues (`f.params` in `r1..r5`),
     - RPO block reordering (`blocksLookupEquiv`)! -/
@@ -3067,29 +3067,29 @@ def edgeMoveArray (alloc : AllocResult) (params args : List VReg) : Array (Loc �
 
 /-- Helper: pure parallel move array for function entry prologue (`f.params ← r1..r5`). -/
 def entryPrologueMoveArray (alloc : AllocResult) (params : List VReg) : Array (Loc × Loc) :=
-  (List.zip params [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]).toArray.map
+  (List.zip params argRegList).toArray.map
     (fun (p, r) => (getLoc alloc p, .reg r))
 
 /-- Helper: pure parallel move array for call/syscall argument marshaling (`r1..r5 ← args`). -/
 def callArgMoveArray (alloc : AllocResult) (args : List VReg) : Array (Loc × Loc) :=
-  (List.zip [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] args).toArray.map
+  (List.zip argRegList args).toArray.map
     (fun (r, a) => (.reg r, getLoc alloc a))
 
-private theorem argRegs_nodup_getElem (i j : Nat) (hi : i < 5) (hj : j < 5) (hne : i ≠ j) :
-    ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5][i]'(by simp; exact hi)) ≠
-    ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5][j]'(by simp; exact hj)) := by
-  have hi5 : i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 := by omega
-  have hj5 : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
-  rcases hi5 with rfl | rfl | rfl | rfl | rfl <;>
-  rcases hj5 with rfl | rfl | rfl | rfl | rfl <;>
-    first | exact absurd rfl hne | (intro h; cases h)
+private theorem argRegs_nodup_getElem (i j : Nat) (hi : i < argRegList.length)
+    (hj : j < argRegList.length) (hne : i ≠ j) : argRegList[i] ≠ argRegList[j] :=
+  fun h => hne ((List.getElem_inj (by decide : argRegList.Nodup)).mp h)
 
-private theorem r0_not_mem_argRegs : Reg.r0 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
-private theorem r6_not_mem_argRegs : Reg.r6 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
-private theorem r7_not_mem_argRegs : Reg.r7 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
-private theorem r8_not_mem_argRegs : Reg.r8 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
-private theorem r9_not_mem_argRegs : Reg.r9 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
-private theorem r10_not_mem_argRegs : Reg.r10 ∉ ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : List Reg) := by decide
+private theorem r0_not_mem_argRegs : Reg.r0 ∉ argRegList := by decide
+private theorem r10_not_mem_argRegs : Reg.r10 ∉ argRegList := by decide
+
+/-- A register that takes an argument is among the first `args.length` argument registers. -/
+private theorem fst_mem_take_of_mem_zip {r : Reg} {a : VReg} {args : List VReg}
+    (h : (r, a) ∈ List.zip argRegList args) : r ∈ argRegList.take args.length := by
+  obtain ⟨i, hi, hget⟩ := List.mem_iff_getElem.mp h
+  rw [List.length_zip] at hi
+  rw [List.getElem_zip] at hget
+  rw [List.mem_take_iff_getElem]
+  exact ⟨i, by omega, congrArg Prod.fst hget⟩
 
 /-- Helper: `LowerProofs.bindBlockParams` binds every `p ∈ params` (at index `i`) to
     `irst.vregs args[i]` when `params` has no duplicates and `params.size = args.size`,
@@ -3332,7 +3332,7 @@ theorem emitParallelLocMoves_refines_bindBlockParams (alloc : AllocResult) (base
 theorem emitParallelLocMoves_refines_entryPrologue (alloc : AllocResult) (base total : Nat)
     (outerSpills : UInt64 → Prop) (params b0In : List VReg)
     (irst : IRState) (mst : MachState)
-    (hLen : params.length ≤ 5)
+    (hLen : params.length ≤ 7)
     (hNoDup : listNoDup params = true)
     (hParamsValid : ∀ p ∈ params, vregLocValid base total alloc p = true ∧ ∀ v, getLoc alloc p ≠ .imm v)
     (hParamsDisj : pairwiseDisjointLocs alloc params = true)
@@ -3341,11 +3341,11 @@ theorem emitParallelLocMoves_refines_entryPrologue (alloc : AllocResult) (base t
     (hSpEq : irst.stackPtr = mst.regs Reg.r10)
     (hRoEq : irst.rodataBase = mst.rodataBase)
     (hArgVals : ∀ (i : Nat) (hi : i < params.length),
-      irst.vregs params[i] = mst.regs ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5][i]'(by simp; omega))) :
+      irst.vregs params[i] = mst.regs (argRegList[i]'(by simp [argRegList]; omega))) :
     let moves := entryPrologueMoveArray alloc params
     let mst' := execStraight (emitParallelLocMoves moves Reg.r0 Reg.r5 #[]).toList mst
     IRRefinesMachSpill alloc base total outerSpills b0In irst mst' := by
-  let argRegs : List Reg := [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
+  let argRegs : List Reg := argRegList
   let moves := entryPrologueMoveArray alloc params
   have hMovesList : moves.toList = (List.zip params argRegs).map (fun (p, r) => (getLoc alloc p, Loc.reg r)) := by
     simp [moves, entryPrologueMoveArray, argRegs]
@@ -3397,15 +3397,15 @@ theorem emitParallelLocMoves_refines_entryPrologue (alloc : AllocResult) (base t
       have hiL : i < params.length := by
         have : i < moves.toList.length := by simpa using hi
         rw [hMovesList, List.length_map, List.length_zip] at this
-        have : argRegs.length = 5 := rfl; omega
+        have : argRegs.length = 7 := rfl; omega
       have hjL : j < params.length := by
         have : j < moves.toList.length := by simpa using hj
         rw [hMovesList, List.length_map, List.length_zip] at this
-        have : argRegs.length = 5 := rfl; omega
+        have : argRegs.length = 7 := rfl; omega
       have hGet : ∀ (t : Nat) (ht : t < moves.size) (htL : t < params.length),
           moves[t].1 = getLoc alloc params[t] := by
         intro t ht htL
-        have hEq : moves[t] = (getLoc alloc params[t], Loc.reg (argRegs[t]'(by simp [argRegs]; omega))) := by
+        have hEq : moves[t] = (getLoc alloc params[t], Loc.reg (argRegs[t]'(by simp [argRegs, argRegList]; omega))) := by
           simp [moves, entryPrologueMoveArray, argRegs, List.getElem_zip]
         exact congrArg Prod.fst hEq
       rw [hGet i hi hiL, hGet j hj hjL]
@@ -3440,10 +3440,10 @@ theorem emitParallelLocMoves_refines_entryPrologue (alloc : AllocResult) (base t
     exact (hMemAgree addr hOut).trans hPres.symm
   · intro v hv
     rcases List.mem_iff_getElem.mp (hInSub v hv) with ⟨i, hi, rfl⟩
-    have hMemZip : (params[i], argRegs[i]'(by simp [argRegs]; omega)) ∈ List.zip params argRegs := by
+    have hMemZip : (params[i], argRegs[i]'(by simp [argRegs, argRegList]; omega)) ∈ List.zip params argRegs := by
       rw [List.mem_iff_getElem]
-      exact ⟨i, by rw [List.length_zip]; simp [argRegs]; omega, by simp [List.getElem_zip]⟩
-    have hMemM : (getLoc alloc params[i], Loc.reg (argRegs[i]'(by simp [argRegs]; omega))) ∈ moves.toList := by
+      exact ⟨i, by rw [List.length_zip]; simp [argRegs, argRegList]; omega, by simp [List.getElem_zip]⟩
+    have hMemM : (getLoc alloc params[i], Loc.reg (argRegs[i]'(by simp [argRegs, argRegList]; omega))) ∈ moves.toList := by
       rw [hMovesList]; exact List.mem_map.mpr ⟨_, hMemZip, rfl⟩
     exact (hArgVals i hi).trans (hPar.1 _ hMemM).symm
 
@@ -3454,17 +3454,17 @@ theorem emitParallelLocMoves_refines_callArgs (alloc : AllocResult) (base total 
     (outerSpills : UInt64 → Prop) (liveBefore : List VReg) (args : List VReg)
     (irst : IRState) (mst : MachState)
     (hRef : IRRefinesMachSpill alloc base total outerSpills liveBefore irst mst)
-    (hLen : args.length ≤ 5)
+    (hLen : args.length ≤ 7)
     (hArgsIn : ∀ a ∈ args, a ∈ liveBefore ∧ vregLocValid base total alloc a = true) :
     let moves := callArgMoveArray alloc args
     let mst' := execStraight (emitParallelLocMoves moves Reg.r0 Reg.r5 #[]).toList mst
     (∀ (i : Nat) (hi : i < args.length),
-      mst'.regs ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5][i]'(by simp; omega)) = irst.vregs args[i]) ∧
+      mst'.regs (argRegList[i]'(by simp [argRegList]; omega)) = irst.vregs args[i]) ∧
     mst'.mem = mst.mem ∧
     mst'.rodataBase = mst.rodataBase ∧
     (∀ r', r' = Reg.r6 ∨ r' = Reg.r7 ∨ r' = Reg.r8 ∨ r' = Reg.r9 ∨ r' = Reg.r10 →
-      mst'.regs r' = mst.regs r') := by
-  let argRegs : List Reg := [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
+      r' ∉ argRegList.take args.length → mst'.regs r' = mst.regs r') := by
+  let argRegs : List Reg := argRegList
   let moves := callArgMoveArray alloc args
   have hMovesList : moves.toList = (List.zip argRegs args).map (fun (r, a) => (Loc.reg r, getLoc alloc a)) := by
     simp [moves, callArgMoveArray, argRegs]
@@ -3481,18 +3481,18 @@ theorem emitParallelLocMoves_refines_callArgs (alloc : AllocResult) (base total 
         rw [this] at hrMem; exact r0_not_mem_argRegs hrMem)
     (by
       intro i j hi hj hne
-      have hiL : i < 5 := by
+      have hiL : i < argRegs.length := by
         have : i < moves.toList.length := by simpa using hi
         rw [hMovesList, List.length_map, List.length_zip] at this
-        have : argRegs.length = 5 := rfl; omega
-      have hjL : j < 5 := by
+        have : argRegs.length = 7 := rfl; omega
+      have hjL : j < argRegs.length := by
         have : j < moves.toList.length := by simpa using hj
         rw [hMovesList, List.length_map, List.length_zip] at this
-        have : argRegs.length = 5 := rfl; omega
-      have hGet : ∀ (t : Nat) (ht : t < moves.size) (htL : t < 5),
-          moves[t].1 = Loc.reg (argRegs[t]'(by simp [argRegs]; exact htL)) := by
+        have : argRegs.length = 7 := rfl; omega
+      have hGet : ∀ (t : Nat) (ht : t < moves.size) (htL : t < argRegs.length),
+          moves[t].1 = Loc.reg (argRegs[t]'(by simp [argRegs, argRegList]; exact htL)) := by
         intro t ht htL
-        have hEq : moves[t] = (Loc.reg (argRegs[t]'(by simp [argRegs]; exact htL)), getLoc alloc (args[t]'(by
+        have hEq : moves[t] = (Loc.reg (argRegs[t]'(by simp [argRegs, argRegList]; exact htL)), getLoc alloc (args[t]'(by
           have : t < moves.toList.length := by simpa using ht
           rw [hMovesList, List.length_map, List.length_zip] at this; omega))) := by
           simp [moves, callArgMoveArray, argRegs, List.getElem_zip]
@@ -3514,10 +3514,10 @@ theorem emitParallelLocMoves_refines_callArgs (alloc : AllocResult) (base total 
       simp [moveUsesMemTmpR5] at hu)
   refine ⟨?_, ?_, hPar.2.2.1, ?_⟩
   · intro i hi
-    have hMemZip : (argRegs[i]'(by simp [argRegs]; omega), args[i]) ∈ List.zip argRegs args := by
+    have hMemZip : (argRegs[i]'(by simp [argRegs, argRegList]; omega), args[i]) ∈ List.zip argRegs args := by
       rw [List.mem_iff_getElem]
-      exact ⟨i, by rw [List.length_zip]; simp [argRegs]; omega, by simp [List.getElem_zip]⟩
-    have hMemM : (Loc.reg (argRegs[i]'(by simp [argRegs]; omega)), getLoc alloc args[i]) ∈ moves.toList := by
+      exact ⟨i, by rw [List.length_zip]; simp [argRegs, argRegList]; omega, by simp [List.getElem_zip]⟩
+    have hMemM : (Loc.reg (argRegs[i]'(by simp [argRegs, argRegList]; omega)), getLoc alloc args[i]) ∈ moves.toList := by
       rw [hMovesList]; exact List.mem_map.mpr ⟨_, hMemZip, rfl⟩
     exact (hPar.1 _ hMemM).trans (hRef.live_eq args[i] (hArgsIn args[i] (List.getElem_mem hi)).1).symm
   · funext a
@@ -3526,21 +3526,16 @@ theorem emitParallelLocMoves_refines_callArgs (alloc : AllocResult) (base total 
     rw [hMovesList] at hm
     rcases List.mem_map.mp hm with ⟨⟨r, _⟩, _, rfl⟩
     cases hoff
-  · intro r' hr'
+  · intro r' hr' hNotArg
     apply hPar.2.2.2.1 r'
     · rcases hr' with rfl | rfl | rfl | rfl | rfl <;> exact (by decide)
     · intro ha; cases ha
     · intro m hm hEq
       rw [hMovesList] at hm
       rcases List.mem_map.mp hm with ⟨⟨r, _⟩, hra, rfl⟩
-      have hrMem : r ∈ argRegs := (List.of_mem_zip hra).1
+      have hrMem := fst_mem_take_of_mem_zip hra
       have : r = r' := by cases hEq; rfl
       rw [this] at hrMem
-      rcases hr' with rfl | rfl | rfl | rfl | rfl
-      · exact r6_not_mem_argRegs hrMem
-      · exact r7_not_mem_argRegs hrMem
-      · exact r8_not_mem_argRegs hrMem
-      · exact r9_not_mem_argRegs hrMem
-      · exact r10_not_mem_argRegs hrMem
+      exact hNotArg hrMem
 
 end LeanSVM.Compiler.ProgramRefinement

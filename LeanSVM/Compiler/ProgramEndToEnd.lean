@@ -144,7 +144,7 @@ theorem checkBlockWithCalls_checked (p : Program) (fc : FuncCert) (b : Block)
 
 /-- ABI parameter validity shared by entry and helper functions. -/
 def checkParameters (fc : FuncCert) : Bool :=
-  decide (fc.func.params.size ≤ 5) && listNoDup fc.func.params.toList &&
+  decide (fc.func.params.size ≤ 7) && listNoDup fc.func.params.toList &&
   pairwiseDisjointLocs fc.alloc fc.func.params.toList &&
   fc.func.params.toList.all (fun v =>
     vregLocValid (fcBase fc) (fcTotal fc) fc.alloc v &&
@@ -154,7 +154,7 @@ def checkParameters (fc : FuncCert) : Bool :=
 
 /-- Parameter checks provide the hypotheses of the parallel ABI move theorem. -/
 theorem checkParameters_sound (fc : FuncCert) (h : checkParameters fc = true) :
-    fc.func.params.toList.length ≤ 5 ∧ listNoDup fc.func.params.toList = true ∧
+    fc.func.params.toList.length ≤ 7 ∧ listNoDup fc.func.params.toList = true ∧
     pairwiseDisjointLocs fc.alloc fc.func.params.toList = true ∧
     ∀ p ∈ fc.func.params.toList,
       vregLocValid (fcBase fc) (fcTotal fc) fc.alloc p = true ∧
@@ -200,9 +200,9 @@ theorem helperPrologue_refines (fc : FuncCert) (h : checkHelperPrologue fc = tru
       inFrameSpill irst.stackPtr (fcBase fc) (fcTotal fc) a) irst.mem s.mem)
     (hSp : irst.stackPtr = s.regs .r10) (hRo : irst.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < fc.func.params.toList.length),
-      irst.vregs fc.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
+      irst.vregs fc.func.params.toList[i] = s.regs (argRegList[i]'(by
         have hLen := (checkParameters_sound fc (checkHelperPrologue_parameters fc h)).1
-        simp only [List.length_cons, List.length_nil] at *
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ n z, runEdge fc n s = z ∧ z.pc = 1 + (prologueCode fc).length ∧
       z.status = .running ∧ z.frames = s.frames ∧ z.host = s.host ∧
@@ -867,12 +867,12 @@ theorem entryPrologue_refines_whole (p : Program) (ec : FuncCert) (hs : List Fun
       inFrameSpill ir.stackPtr (fcBase ec) (fcTotal ec) a) ir.mem s.mem)
     (hSp : ir.stackPtr = s.regs .r10) (hRo : ir.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < ec.func.params.toList.length),
-      ir.vregs ec.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
+      ir.vregs ec.func.params.toList[i] = s.regs (argRegList[i]'(by
         have hh := h
         simp only [validateMachineProgram, Bool.and_eq_true] at hh
         have hl := (checkParameters_sound ec
           (Bool.and_eq_true_iff.mp hh.1.1.1.2).1).1
-        simp only [List.length_cons, List.length_nil] at *
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ n z, machineRun (certifiedInsns p ec hs) p.rodata n s = z ∧
       z.pc = 1 + (prologueCode ec).length ∧ z.status = .running ∧
@@ -2361,7 +2361,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
     (Bool.and_eq_true_iff.mp hcheck).2
   simp only [checkCallRefinementAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef (by omega)
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
   have hframe := hs.2.2.1 s.mem rv mem' env' hr.2.2.2.2.1
   let a := runInsns W s (argMoves fc.alloc args)
@@ -2395,7 +2395,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
   have hrun : RunsTo W ro s z := hrun1.trans (hrun2.trans hrun3)
   have hSt3 := runInsns_safe W (retStore fc.alloc d) (retStore_safe fc.alloc d)
     (stepAt W a (.callSyscall sym)) (by simpa only [hcallSt] using hphase.2.2.2.2.2.2.1)
-  have ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ hat.1.2
+  have ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ _ hat.1.2
   have hDst' := dstOkB_sound _ _ _ _ _ hat.2
   obtain ⟨hAgree, hKeepAct⟩ := hframe.2 he mem2 hmem2
   have hFSub : ∀ addr, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) addr → D' addr :=
@@ -2407,7 +2407,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
       rw [hSt3.1]
       refine retStore_refines fc.alloc (fcBase fc) (fcTotal fc) D' live d ir (ProgramCallRefinement.toMach s)
         (ProgramCallRefinement.toMach (stepAt W a (.callSyscall sym))) rv mem' ?_ ?_ (hr.1.trans hr.2.1.symm)
-        ?_ ?_ ?_ ?_ ?_ hLiveV hLiveC hDst'
+        ?_ ?_ args.size ?_ ?_ ?_ hLiveV hLiveC hDst'
       · rw [hcallSt]
         exact hAgree.mono (fun _ hD => Or.inl hD)
       · intro addr hF
@@ -2417,12 +2417,13 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
         simp only [ProgramCallRefinement.toMach, show (Reg.r10 == Reg.r0) = false from by decide,
           Bool.false_eq_true, ↓reduceIte]
         exact hphase.2.2.2.1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+          (fun h => absurd (List.mem_of_mem_take h) (by decide))
       · rw [hcallSt]
         exact hr.2.2.2.2.2.1.symm.trans hphase.2.2.1.symm
-      · intro r hrCS
+      · intro r hrCS hNotArg
         rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, callee_ne_r0 r hrCS, Bool.false_eq_true, ↓reduceIte]
-        exact hphase.2.2.2.1 r (callee_to_r6_r10 r hrCS)
+        exact hphase.2.2.2.1 r (callee_to_r6_r10 r hrCS) hNotArg
       · rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, beq_self_eq_true, ↓reduceIte]
       · intro u hu hne
@@ -2437,7 +2438,8 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
   · have hmstore := retStore_frame W fc live d (stepAt W a (.callSyscall sym)) hat.2
     have hcs : (stepAt W a (.callSyscall sym)).regs .r10 = ir.stackPtr := by
       rw [hcallSt]
-      exact (hphase.2.2.2.1 .r10 (by simp)).trans hr.2.1
+      exact (hphase.2.2.2.1 .r10 (by simp)
+        (fun h => absurd (List.mem_of_mem_take h) (by decide))).trans hr.2.1
     rw [hcs] at hmstore
     intro fr hf addr _ hsaved
     have hn := fun hc => ha.2.2.2.2.2 fr hf addr hc hsaved
@@ -2604,7 +2606,8 @@ theorem local_sim_keeps (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc :
   change c.mem = s.mem at hcm
   change c.host = s.host at hch
   change c.rodataBase = s.rodataBase at hcro
-  change c.frames = pushedFrame s (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
+  change c.frames = pushedFrame (runInsns W s (argMoves fc.alloc args))
+    (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
   have harglen := hsim.2.1
   have hpro : checkHelperPrologue hc = true := by
     simpa only [helper_not_entry p ec hs hv name hf hh, Bool.false_eq_true, ↓reduceIte] using ready.prologue
@@ -2689,7 +2692,9 @@ theorem local_sim_keeps (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc :
   have hexitpc : (stepAt W pre .exit).pc = s.pc + (argMoves fc.alloc args).length + 1 := by
     simp only [stepAt, hpref, hcf, popFrame, pushedFrame]
   have hexitsp : (stepAt W pre .exit).regs .r10 = ir.stackPtr := by
-    simpa (config := {decide := true}) [stepAt, hpref, hcf, popFrame, pushedFrame] using hr.2.1
+    have h10 := (hphase.2.2.2.1 .r10 (by simp)
+      (fun h => absurd (List.mem_of_mem_take h) (by decide))).trans hr.2.1
+    simpa (config := {decide := true}) [stepAt, hpref, hcf, popFrame, pushedFrame] using h10
   have hexitst : (stepAt W pre .exit).status = .running := by
     simpa only [stepAt, hpref, hcf, popFrame] using hprest
   have hrun3 := runsTo_runInsns W p.rodata _ (stepAt W pre .exit)
@@ -2979,7 +2984,7 @@ theorem blocks_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input
 
 
 /-- Initial ABI registers contain the input pointer followed by four zeroes. -/
-theorem init_argReg (x : Input) (i : Nat) (hi : i < 5) :
+theorem init_argReg (x : Input) (i : Nat) (hi : i < 7) :
     (initState x).regs (argRegList[i]'(by simpa only [argRegList, List.length_cons,
       List.length_nil] using hi)) = if i = 0 then x.ptr else 0 := by
   match i with
@@ -2988,7 +2993,9 @@ theorem init_argReg (x : Input) (i : Nat) (hi : i < 5) :
   | 2 => rfl
   | 3 => rfl
   | 4 => rfl
-  | n + 5 => omega
+  | 5 => rfl
+  | 6 => rfl
+  | n + 7 => omega
 
 /-- Truncated entry argument binding leaves later, distinct parameters zero. -/
 theorem entry_param (f : Func) (x : Input) (ro : ByteArray)
@@ -3020,7 +3027,7 @@ theorem entry_param (f : Func) (x : Input) (ro : ByteArray)
 
 /-- Entry parameter agreement covers every accepted arity from zero to five. -/
 theorem entry_args (f : Func) (x : Input) (ro : ByteArray)
-    (hlen : f.params.toList.length ≤ 5) (hnd : listNoDup f.params.toList = true)
+    (hlen : f.params.toList.length ≤ 7) (hnd : listNoDup f.params.toList = true)
     (i : Nat) (hi : i < f.params.toList.length) :
     (initFuncIRState f [x.ptr] x.initMem x.initStackSp x.rodataBase ro).vregs f.params.toList[i] =
       (initState x).regs (argRegList[i]'(by

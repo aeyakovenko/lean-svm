@@ -2858,7 +2858,7 @@ def validateCfgRefinement (f : Func) (alloc : AllocResult)
     unique-def, exact block-parameter arity on every CFG edge, verifier-legal immediates, and
     intra-procedural statements across all blocks! -/
 theorem validateIrFunc_sound (f : Func) (h : validateIrFunc f = true) :
-    f.params.size ≤ 5 ∧
+    f.params.size ≤ 7 ∧
     listNoDup (f.blocks.toList.map (·.id)) = true ∧
     checkFuncSSA f.params f.blocks.toList = true ∧
     (findBlock? f.blocks.toList 0).isSome = true ∧

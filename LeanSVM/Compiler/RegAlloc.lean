@@ -148,12 +148,20 @@ def orderBlocksRPO (f : Func) : Array Block := Id.run do
       rpo := rpo.push blk
   return rpo
 
+/-- The registers that carry the arguments of a call, in order. A syscall reads the first five; a
+    local call may fill `r6` and `r7` too. The VM saves those two after the argument moves, so a
+    call with six or seven arguments overwrites the caller's own `r6` and `r7`. -/
+def argRegList : List SBPF.Reg :=
+  [SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5, SBPF.Reg.r6, SBPF.Reg.r7]
+
 private structure LiveInterval where
   vreg         : VReg
   startPos     : Nat
   endPos       : Nat
   useCount     : Nat
   crossesCall  : Bool
+  /-- The largest argument count above five among the calls crossed, else `0`. -/
+  argClobber   : Nat := 0
   preferReg?   : Option SBPF.Reg := none
   coalesceSrc? : Option VReg := none
   forbidR5     : Bool := false
@@ -280,6 +288,8 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
   let mut firstDef : Std.HashMap VReg Nat := {}
   let mut lastUse  : Std.HashMap VReg Nat := {}
   let mut callPositions : Array Nat := #[]
+  -- Calls with more than five arguments: position and argument count.
+  let mut wideCalls : Array (Nat × Nat) := #[]
   let mut pos : Nat := 1
 
   let recStart (m : Std.HashMap VReg Nat) (v : VReg) (p : Nat) : Std.HashMap VReg Nat :=
@@ -310,6 +320,10 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
         lastUse := recEnd lastUse u pos
       if s.isCallLike then
         callPositions := callPositions.push pos
+        match s with
+        | .call _ _ args | .callTagWord _ _ _ args =>
+          if args.size > 5 then wideCalls := wideCalls.push (pos, args.size)
+        | _ => pure ()
       for d in s.defRegs do
         firstDef := recStart firstDef d pos
         lastUse  := recEnd lastUse d pos
@@ -321,9 +335,9 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       lastUse := recEnd lastUse v bEnd
     pos := pos + 1
 
-  let argRegs := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
+  let argRegs := argRegList.toArray
   let mut paramPref : Std.HashMap VReg SBPF.Reg := {}
-  for idx in [0:min f.params.size 5] do
+  for idx in [0:min f.params.size 7] do
     paramPref := paramPref.insert f.params[idx]! argRegs[idx]!
   -- Caller-side call/syscall argument register preferences (`args[i] → argRegs[i]`):
   -- eliminates argument-shuffling `mov` chains before local calls and syscalls!
@@ -331,7 +345,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
     for s in blk.stmts do
       match s with
       | .call _ _ args | .syscall _ _ args =>
-        for idx in [0:min args.size 5] do
+        for idx in [0:min args.size 7] do
           let av := args[idx]!
           if !paramPref.contains av then
             paramPref := paramPref.insert av argRegs[idx]!
@@ -370,6 +384,8 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       endPos := uPos
       useCount := useCounts.getD v 1
       crossesCall := crosses
+      argClobber := wideCalls.foldl (init := 0) fun n (p, k) =>
+        if dPos < p && p < uPos then max n k else n
       preferReg? := pref?
       coalesceSrc? := coalesceHints.get? v
     }
@@ -404,7 +420,7 @@ private def runLinearScan (intervals : Array LiveInterval)
     activeSpills := stillSpilled
 
     let basePool : Array SBPF.Reg :=
-      if iv.crossesCall then calleeRegs
+      if iv.crossesCall then calleeRegs.filter (fun r => !(argRegList.take iv.argClobber).contains r)
       else if iv.forbidR5 then callerRegs.filter (fun r => r != SBPF.Reg.r5) ++ calleeRegs
       else callerRegs ++ calleeRegs
 

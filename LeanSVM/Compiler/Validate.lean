@@ -105,8 +105,8 @@ def locsConflict : Loc → Loc → Bool
   | _,         _         => false
 
 /-- True iff a `Loc` is preserved across sBPF `call` / `syscall` instructions. -/
-def locPreservedAcrossCall : Loc → Bool
-  | .reg r   => isCalleeSavedReg r
+def locPreservedAcrossCall (nargs : Nat) : Loc → Bool
+  | .reg r   => isCalleeSavedReg r && !(argRegList.take nargs).contains r
   | .stack _ => true
   | .imm _   => true
 
@@ -222,7 +222,7 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 /-- `checkBlocksCFG` over an arbitrary duplicate check `noDup` and block lookup `getBlock`. -/
 @[specialize] def checkBlocksCFGWith (noDup : List Nat → Bool) (getBlock : BlockId → Option Block)
     (params : Array VReg) (blocks : List Block) : Bool :=
-  params.size ≤ 5 &&
+  params.size ≤ 7 &&
   noDup (blocks.map (·.id)) &&
   checkFuncSSA params blocks &&
   (getBlock 0).isSome &&
@@ -385,7 +385,7 @@ def stmtRegSafety (alloc : AllocResult) (s : Stmt) (liveAfter : List VReg) : Boo
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall (getLoc alloc u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall s.callArgCount (getLoc alloc u))
     else true
   r5Ok && callOk
 

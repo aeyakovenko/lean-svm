@@ -183,9 +183,9 @@ theorem storeVReg_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
   rfl
 
 def callArgMovesL (ls : List (VReg × Loc)) (args : Array VReg) : Array (Loc × Loc) := Id.run do
-  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 5)
-  for i in [0:min args.size 5] do
-    ms := ms.push (.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!, getLocL ls args[i]!)
+  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 7)
+  for i in [0:min args.size 7] do
+    ms := ms.push (.reg argRegList.toArray[i]!, getLocL ls args[i]!)
   return ms
 
 theorem callArgMoves_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
@@ -334,7 +334,7 @@ def stmtRegSafetyL (ls : List (VReg × Loc)) (s : Stmt) (liveAfter : List VReg) 
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall (getLocL ls u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall s.callArgCount (getLocL ls u))
     else true
   r5Ok && callOk
 
@@ -457,7 +457,7 @@ def validateFuncRefinementFullL (helpers : List Func) (f : Func)
     (orderedBlocks : Array Block) (totalStack : Nat) (ls : List (VReg × Loc))
     (inCert outCert : List (BlockId × List VReg)) : Bool :=
   let baseAligned := alignedBaseStack f.stackAllocBytes
-  (f.params.size ≤ 5) &&
+  (f.params.size ≤ 7) &&
   checkAllocCertL f orderedBlocks totalStack ls inCert outCert &&
   (orderedBlocks[0]?.map (·.id) == some 0) &&
   blocksLookupEquiv f.blocks.toList orderedBlocks.toList &&
@@ -474,7 +474,7 @@ def validateFuncRefinementFullL (helpers : List Func) (f : Func)
       match s with
       | .syscall _ _ args => args.size ≤ 5
       | .call _ lbl args =>
-        args.size ≤ 5 &&
+        args.size ≤ 7 &&
         match findHelper? helpers lbl with
         | some hf => args.size == hf.params.size
         | none => false
@@ -556,14 +556,14 @@ theorem stmtOk_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     stmtOk fc s la = stmtOkL fc.func fc.alloc.totalStackBytes ls s la := by
   simp only [stmtOk, stmtOkL, stmtGen_eq_L fc ls h, stmtKind_eq_L fc ls h, fcBase, fcTotal]
 
-def liveOkBL (ls : List (VReg × Loc)) (base total : Nat) (liveAfter : List VReg)
+def liveOkBL (nargs : Nat) (ls : List (VReg × Loc)) (base total : Nat) (liveAfter : List VReg)
     (d? : Option VReg) : Bool :=
   liveAfter.all fun u =>
-    vregLocValidL base total ls u && (some u == d? || locPreservedAcrossCall (getLocL ls u))
+    vregLocValidL base total ls u && (some u == d? || locPreservedAcrossCall nargs (getLocL ls u))
 
-theorem liveOkB_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
+theorem liveOkB_eq_L (nargs : Nat) (alloc : AllocResult) (ls : List (VReg × Loc))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (base total : Nat) (la : List VReg) (d? : Option VReg) :
-    liveOkB alloc base total la d? = liveOkBL ls base total la d? := by
+    liveOkB nargs alloc base total la d? = liveOkBL nargs ls base total la d? := by
   unfold liveOkB liveOkBL
   simp only [vregLocValid_eq_L base total alloc ls h, getLoc_eq_L alloc ls h]
 
@@ -593,15 +593,15 @@ def checkCallRefinementAtL (p : Program) (base total : Nat) (ls : List (VReg × 
   | .syscall d? sym args =>
     emittedSyscallArity? sym == some args.size && decide (args.size ≤ 5) &&
     args.toList.all (vregLocValidL base total ls) &&
-    liveOkBL ls base total liveAfter d? &&
+    liveOkBL args.size ls base total liveAfter d? &&
     dstOkBL ls base total liveAfter d?
   | .call d? tgt args =>
-    decide (args.size ≤ 5) &&
+    decide (args.size ≤ 7) &&
     (match findHelper? p.helpers.toList tgt with
      | some hf => args.size == hf.params.size
      | none => false) &&
     args.toList.all (vregLocValidL base total ls) &&
-    liveOkBL ls base total liveAfter d? &&
+    liveOkBL args.size ls base total liveAfter d? &&
     dstOkBL ls base total liveAfter d?
   | _ => false
 
@@ -611,7 +611,7 @@ theorem checkCallRefinementAt_eq_L (p : Program) (fc : FuncCert) (ls : List (VRe
       checkCallRefinementAtL p (callBase fc) (callTotal fc) ls la s := by
   cases s
   all_goals simp only [checkCallRefinementAt, checkCallRefinementAtL,
-    vregLocValid_fn_eq_L _ _ fc.alloc ls h, liveOkB_eq_L fc.alloc ls h, dstOkB_eq_L fc.alloc ls h]
+    vregLocValid_fn_eq_L _ _ fc.alloc ls h, liveOkB_eq_L _ fc.alloc ls h, dstOkB_eq_L fc.alloc ls h]
   all_goals try rfl
 
 def callLiveAftersL (orderedBlocks : Array Block) (outCert : List (BlockId × List VReg))

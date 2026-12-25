@@ -41,7 +41,7 @@ open LeanSVM.Compiler.ProgramRefinement
 /-- Decidable check that a single lowered `Func` satisfies all structural, SSA, ABI, and
     stack-frame invariants required before optimization and code generation. -/
 def checkLoweredFunc (helpers : List Func) (isEntry : Bool) (f : Func) : Bool :=
-  (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 5) &&
+  (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 7) &&
   f.stackAllocBytes ≤ 4096 &&
   checkBlocksCFG f.params f.blocks.toList &&
   (match findBlock? f.blocks.toList 0 with
@@ -53,7 +53,7 @@ def checkLoweredFunc (helpers : List Func) (isEntry : Bool) (f : Func) : Bool :=
       match s with
       | .syscall _ _ args => args.size ≤ 5
       | .call _ lbl args =>
-        args.size ≤ 5 &&
+        args.size ≤ 7 &&
         match findHelper? helpers lbl with
         | some hf => args.size == hf.params.size
         | none => false
@@ -70,7 +70,7 @@ def certifyLoweredProg (prog : Program) : Bool :=
     Whenever `certifyLoweredProg prog = true`:
     1. `prog` passes `checkProgramCFG` (unique block IDs, strict SSA unique-def, exact edge arities,
        legal shift & non-zero div/mod immediates, unique helper labels, all calls resolve).
-    2. Entry takes `≤ 1` parameter (`input : Ptr`), every helper takes `≤ 5` parameters, every
+    2. Entry takes `≤ 1` parameter (`input : Ptr`), every helper takes `≤ 7` parameters, every
        function's user stack allocation is `≤ 4096` bytes, block `0` exists with empty block
        parameters and has no incoming back-edges.
     3. Every `.syscall` passes `≤ 5` arguments and every `.call` matches its helper's exact arity. -/
@@ -80,7 +80,7 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
     prog.entry.stackAllocBytes ≤ 4096 ∧
     (∃ b0, findBlock? prog.entry.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true) ∧
     (∀ hf ∈ prog.helpers.toList,
-      hf.params.size ≤ 5 ∧
+      hf.params.size ≤ 7 ∧
       hf.stackAllocBytes ≤ 4096 ∧
       checkBlocksCFG hf.params hf.blocks.toList = true ∧
       (∃ b0, findBlock? hf.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true)) ∧
@@ -89,12 +89,12 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
       (∀ s ∈ blk.stmts.toList,
         (∀ d? sym args, s = .syscall d? sym args → args.size ≤ 5) ∧
         (∀ d? lbl args, s = .call d? lbl args →
-          args.size ≤ 5 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
+          args.size ≤ 7 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
   unfold certifyLoweredProg at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
   rcases h with ⟨⟨hCfg, hEntry⟩, hHelpers⟩
   have extractFunc : ∀ isEntry (f : Func), checkLoweredFunc prog.helpers.toList isEntry f = true →
-      (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 5) ∧
+      (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 7) ∧
       f.stackAllocBytes ≤ 4096 ∧
       checkBlocksCFG f.params f.blocks.toList = true ∧
       (∃ b0, findBlock? f.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true) ∧
@@ -103,7 +103,7 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
         (∀ s ∈ blk.stmts.toList,
           (∀ d? sym args, s = .syscall d? sym args → args.size ≤ 5) ∧
           (∀ d? lbl args, s = .call d? lbl args →
-            args.size ≤ 5 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
+            args.size ≤ 7 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
     intro isEntry f hf
     unfold checkLoweredFunc at hf
     simp only [Bool.and_eq_true, List.all_eq_true] at hf

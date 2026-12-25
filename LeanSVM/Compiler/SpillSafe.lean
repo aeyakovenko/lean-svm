@@ -433,7 +433,7 @@ private def spillMayWrite (helpers : Std.HashMap String Func) : Nat → Array St
       | none => true
     | _ => false
 private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Except String FuncCache := do
-  unless f.stackAllocBytes ≤ 4096 && f.params.size ≤ 5 do throw "invalid function frame or arity"
+  unless f.stackAllocBytes ≤ 4096 && f.params.size ≤ 7 do throw "invalid function frame or arity"
   let blocks := f.blocks.foldr (fun b m => m.insert b.id b) ({} : Std.HashMap BlockId Block)
   let mut constants : Std.HashMap VReg UInt64 := {}
   let mut loadB8Defs : Std.HashMap VReg Bool := {}

@@ -184,11 +184,11 @@ def emitRodataScale (sz : MemSize) (d : Reg) (acc : Array Insn) : Array Insn :=
   | .b1 => acc
   | _ => acc.push (.alu64Imm .lsh d (Int32.ofNat (rodataShift sz)))
 
-/-- Parallel-move list marshaling the first five `args` of a call/syscall into `r1..r5`. -/
+/-- Parallel-move list marshaling the `args` of a call or syscall into `argRegList`. -/
 def callArgMoves (alloc : AllocResult) (args : Array VReg) : Array (Loc × Loc) := Id.run do
-  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 5)
-  for i in [0:min args.size 5] do
-    ms := ms.push (.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!, getLoc alloc args[i]!)
+  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 7)
+  for i in [0:min args.size 7] do
+    ms := ms.push (.reg argRegList.toArray[i]!, getLoc alloc args[i]!)
   return ms
 
 /-- Parameterized sBPF instruction emitter for a single IR statement, shared by `emitStmt`
@@ -434,10 +434,10 @@ def generateFuncCodeWith (f : Func) (blocks : Array Block)
 
     out := out.push (.label (blkLabel f blk.id))
 
-    -- Entry block: move incoming `r1..r5` into allocated parameter locations in parallel!
+    -- Entry block: move incoming `r1..r7` into allocated parameter locations in parallel!
     if blk.id == 0 && !f.params.isEmpty then
-      let argRegs := #[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
-      let n := min f.params.size 5
+      let argRegs := argRegList.toArray
+      let n := min f.params.size 7
       let mut pMoves : Array (Loc × Loc) := Array.emptyWithCapacity n
       for i in [0:n] do
         pMoves := pMoves.push (getL f.params[i]!, .reg argRegs[i]!)

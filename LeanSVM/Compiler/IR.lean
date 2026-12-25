@@ -324,6 +324,11 @@ def Stmt.isCallLike : Stmt → Bool
   | .syscall .. | .call .. | .callTagWord .. => true
   | _ => false
 
+/-- The number of argument words a call passes, `0` for every other statement. -/
+def Stmt.callArgCount : Stmt → Nat
+  | .syscall _ _ args | .call _ _ args | .callTagWord _ _ _ args => args.size
+  | _ => 0
+
 def Stmt.usedRegs : Stmt → Array VReg
   | .constImm _ _          => #[]
   | .constRodata _ _       => #[]

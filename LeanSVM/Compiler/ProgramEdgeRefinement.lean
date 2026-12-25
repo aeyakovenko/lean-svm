@@ -921,7 +921,7 @@ def checkEntryPrologue (fc : FuncCert) : Bool :=
 theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
     (live : List VReg) (irst : IRState) (s : MachineState)
     (hCheck : checkEntryPrologue fc = true) (hp : s.pc = 0) (hs : s.status = .running)
-    (hLen : fc.func.params.toList.length ≤ 5) (hND : listNoDup fc.func.params.toList = true)
+    (hLen : fc.func.params.toList.length ≤ 7) (hND : listNoDup fc.func.params.toList = true)
     (hValid : ∀ p ∈ fc.func.params.toList,
       vregLocValid (alignedBaseStack fc.func.stackAllocBytes) fc.alloc.totalStackBytes fc.alloc p = true ∧
       ∀ v, getLoc fc.alloc p ≠ .imm v)
@@ -932,8 +932,8 @@ theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
       irst.mem s.mem)
     (hSp : irst.stackPtr = s.regs .r10) (hRo : irst.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < fc.func.params.toList.length),
-      irst.vregs fc.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
-        simp only [List.length_cons, List.length_nil] at *
+      irst.vregs fc.func.params.toList[i] = s.regs (argRegList[i]'(by
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ fuel z, runEdge fc fuel s = z ∧ z.pc = 1 + (prologueCode fc).length ∧
       z.status = .running ∧ z.frames = s.frames ∧ z.host = s.host ∧
