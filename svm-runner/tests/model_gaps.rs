@@ -26,6 +26,10 @@ fn compile(entry: &str) -> Vec<u8> {
     build(entry, &["--certify"])
 }
 
+fn compile_unchecked(entry: &str) -> Vec<u8> {
+    build(entry, &[])
+}
+
 fn build(entry: &str, flags: &[&str]) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let out = std::env::temp_dir().join(format!("model_gaps_{}_{entry}.so", std::process::id()));
@@ -185,4 +189,57 @@ fn a_callee_reads_the_callers_clock() {
     };
     let expected = [300u64.to_le_bytes(), 1_700_000_000u64.to_le_bytes()].concat();
     assert_eq!(send(&mut svm, &payer, ix), Ok(expected));
+}
+
+/// Runs `entry` on one account of `owner` holding `data`, with the second program at `[8; 32]`.
+fn on_account(entry: &str, callee_entry: &str, owner: [u8; 32], data: Vec<u8>) -> Result<usize, InstructionError> {
+    let program = Address::new_from_array([9; 32]);
+    let callee = Address::new_from_array([8; 32]);
+    let account = Address::new_from_array([1; 32]);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked(entry)).unwrap();
+    svm.add_program(callee, &compile_unchecked(callee_entry)).unwrap();
+    put(&mut svm, account, Address::new_from_array(owner), 1_000_000_000, data);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(account, false),
+            AccountMeta::new_readonly(callee, false),
+        ],
+    };
+    match send(&mut svm, &payer, ix) {
+        Ok(_) => Ok(svm.get_account(&account).unwrap().data.len()),
+        Err(TransactionError::InstructionError(0, err)) => Err(err),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+const PROGRAM: [u8; 32] = [9; 32];
+const CALLEE: [u8; 32] = [8; 32];
+
+#[test]
+fn growth_counts_from_the_start_of_the_instruction() {
+    assert_eq!(on_account("growTwice", "growBy5000", CALLEE, vec![0; 8]), Ok(10008));
+    assert_eq!(
+        on_account("growTwice", "growBy10240", CALLEE, vec![0; 8]),
+        Err(InstructionError::InvalidRealloc)
+    );
+    assert_eq!(
+        on_account("growAroundCall", "idle", PROGRAM, vec![0; 8]),
+        Err(InstructionError::InvalidRealloc)
+    );
+}
+
+#[test]
+fn an_owner_change_needs_all_data_zero() {
+    assert_eq!(
+        on_account("disown", "idle", PROGRAM, vec![0x12, 0x34]),
+        Err(InstructionError::ModifiedProgramId)
+    );
+    assert_eq!(on_account("disown", "idle", PROGRAM, vec![0, 0]), Ok(2));
+    assert_eq!(
+        on_account("disownByCall", "disown", CALLEE, vec![0x12, 0x34]),
+        Err(InstructionError::ModifiedProgramId)
+    );
 }

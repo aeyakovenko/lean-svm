@@ -93,6 +93,73 @@ def clockCaller (input : Ptr) : SolanaM Unit := do
   SolanaM.require (time == (← loadU64 clock 32)) Err.invalidArgument
   setReturnData (AccountView.dataPtr account) 16
 
+/-! ### #209: the growth limit counts from the length at the start of the instruction -/
+
+/-- The callee: grows its account by `more` bytes. -/
+@[always_inline, inline] private def growBy (more : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  let len ← AccountView.dataLen account
+  rawStoreU64 (account + ABI.accDataLenOffset) (len + more)
+
+def growBy10240 (input : Ptr) : SolanaM Unit := growBy 10240 input
+def growBy5000 (input : Ptr) : SolanaM Unit := growBy 5000 input
+
+/-- Calls the callee on its account twice. Accounts: the callee's account, the callee. -/
+def growTwice (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- A callee that does nothing. -/
+def idle (_ : Ptr) : SolanaM Unit := pure ()
+
+/-- Grows its own account by 6000 bytes, calls the callee without accounts, grows it by 6000 bytes again.
+    Accounts: the program's account, the callee. -/
+def growAroundCall (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let len ← AccountView.dataLen account
+  rawStoreU64 (account + ABI.accDataLenOffset) (len + 6000)
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 112
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 0 out 0
+  let rc ← sysInvokeSignedC buf infos 0 0 0
+  SolanaM.require (rc == 0) rc
+  rawStoreU64 (account + ABI.accDataLenOffset) (len + 12000)
+
+/-! ### #180: an account changes owner only with all data zero -/
+
+/-- Gives its account to the System program, whatever is in it. -/
+def disown (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  rawStoreU64 (account + ABI.accOwnerOffset) 0
+  rawStoreU64 (account + ABI.accOwnerOffset + 8) 0
+  rawStoreU64 (account + ABI.accOwnerOffset + 16) 0
+  rawStoreU64 (account + ABI.accOwnerOffset + 24) 0
+
+/-- Calls `disown` on its account. Accounts: the callee's account, the callee. -/
+def disownByCall (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -151,5 +218,27 @@ private def clockTx : HarnessTx :=
 #guard (match clockTx.run clockCaller with
   | .ok () s => s.returnData == u64LeBytes 300 ++ u64LeBytes 1700000000
   | .err _ _ => false)
+
+private def calleeTx (size : Nat) (callee : Ptr → SolanaM Unit) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := calleeId, lamports := 1000000000,
+          data := bytesOfList (List.replicate size 0), isWritable := true },
+        { key := calleeId, executable := true } ]
+    cpiHandler := calleeLinkedCpiHandler calleeId (do callee ACC_MEM_LO; pure 0) defaultCpiHandler }
+
+private def ownTx (data : List UInt8) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := program, lamports := 1000000000, data := bytesOfList data,
+          isWritable := true },
+        { key := calleeId, executable := true } ]
+    cpiHandler := calleeLinkedCpiHandler calleeId (do idle ACC_MEM_LO; pure 0) defaultCpiHandler }
+
+-- Before the fix the model accepts all three; Solana refuses them (#180, #209).
+-- #209: `growTwice` is too slow to run here (10 KiB through a linked callee); LiteSVM shows it.
+#guard (ownTx [0, 0, 0, 0, 0, 0, 0, 0]).succeeds growAroundCall
+#guard (ownTx [0x12, 0x34]).succeeds disown
+#guard (calleeTx 2 disown).succeeds disownByCall
 
 end Examples.ModelGaps
