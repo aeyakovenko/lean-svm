@@ -426,7 +426,9 @@ private def checkSpillProgWith (acc : SpillCheckOps) (unproved : Bool) (maxDepth
   -- The soundness proofs below do not have the bound on the bytes taken yet, so they refuse `alloc`. A program
   -- without it has no stack cell to keep away from (`cellOf`).
   (unproved || (!p.allocates && cert.allocLo.isNone)) &&
-  (cert.allocLo.all fun lo => decide ((AllocBound.frameTop maxDepth : Int) ≤ 0x200001000 + lo)) &&
+  -- The floor is the top of the deepest frame: the room `checkAllocBound` bounds the count by.
+  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop maxDepth : Int) ∧
+    cert.frameLo ≤ 0x200001000 + lo)) &&
   decide (cert.frameLo ≤ 0x300000000) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
