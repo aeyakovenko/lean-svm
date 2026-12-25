@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.SpillSafe
+import LeanSVM.Compiler.SpillCertSynth
 
 /-!
 # A helper that allocates (lean-svm#173), called from two places
@@ -140,5 +141,17 @@ private def spoils : Func :=
 #guard_msgs (whitespace := lax) in
 #eval checkSpillSafety (use 1 2 { pick with blocks := #[
   { id := 0, stmts := #[.callTagWord 1 2 "fn_3_" #[0]], term := .retTagWord 1 2 }] })
+
+/-! The same three answers from the kernel-path check, over the certificate synthesized for each program. -/
+
+private def kernelCheck (p : Program) : Bool :=
+  SpillReachability.checkSpillProg (SpillCertSynth.synthSpillProgCert p) p
+
+/-- info: true -/
+#guard_msgs in #eval kernelCheck (use 1 2)
+/-- info: false -/
+#guard_msgs in #eval kernelCheck (use 2 1)
+/-- info: false -/
+#guard_msgs in #eval kernelCheck (use 1 2 spoils)
 
 end LeanSVM.Compiler.SpillSafeRegionTest

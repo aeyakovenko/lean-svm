@@ -530,6 +530,15 @@ theorem selfTagWordCall_rejected :
       = false := by
   decide
 
+/-- The same certificate passes where the helper calls nothing, so the self-call is what is refused. -/
+theorem noSelfCall_accepted :
+    checkFrameLayout
+      { maxDepth := 4, maxFrameBytes := 64, entryRank := 3, helperRanks := [("cycA", 2)] }
+      { cyclicProg with helpers := #[{ cyclicHelperA with
+          blocks := #[{ id := 0, stmts := #[], term := .retTagWord 0 1 }] }] }
+      = true := by
+  decide
+
 /-- Universal rejection: no `FrameLayoutCert` can pass `checkFrameLayout` on `cyclicProg`. -/
 theorem cyclicProg_rejected_all (cert : FrameLayoutCert) :
     checkFrameLayout cert cyclicProg = false := by
