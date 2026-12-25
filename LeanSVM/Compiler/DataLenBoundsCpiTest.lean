@@ -376,7 +376,7 @@ private theorem cpiWindow_contains_slot0Len_eq_isOwned {origMem propMem : UInt64
       simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
       show _ < 8
       omega
-    simp only [CpiWriteWindow.contains, hNotLamp, Bool.and_false, Bool.false_or, hYesLen,
+    simp only [CpiWriteWindow.contains, hNotLamp, Bool.false_or, hYesLen,
       Bool.or_true, Bool.true_or, Bool.and_true]
 
 private theorem sysInvokeSignedC_resize_bounded
