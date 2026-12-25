@@ -243,7 +243,7 @@ private theorem writes_writable {k n : Nat} {len : UInt64} {α β : Type} {check
     (run : entryPda check h dupErr owned ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64) (count : n ≤ ms.length) :
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     ∀ i, x.writable ((h (check.signer x) c.slot).targets i) = true := by
-  obtain ⟨count', b, w, _, _, full, _, _, _, fresh, _, _, _, _, _, run⟩ :=
+  obtain ⟨count', b, w, _, _, full, _, _, _, fresh, _, _, _, _, _, run, -⟩ :=
     entryPda_checked h bounds same stack now run fits
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, writable, _⟩ :=
     ran_parsed _ (safe _) (bound _) b count' full fresh run
