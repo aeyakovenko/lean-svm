@@ -14,7 +14,6 @@ import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.InputCpiSpecs
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.Transaction
-import LeanSVM.Verify.TransactionOld
 import LeanSVM.Verify.TransactionDsl
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.CallRecord
@@ -223,7 +222,6 @@ import LeanSVM.Verify.DslCreateStepWorks
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLedgerExt
-import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplSelfAuthCall
 import LeanSVM.Verify.DslSubWordAndSize

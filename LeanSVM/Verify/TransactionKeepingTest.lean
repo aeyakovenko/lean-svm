@@ -11,7 +11,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.TransactionKeepingTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness
+open LeanSVM LeanSVM.Verify
 
 private def governance : Pubkey := ⟨2, 0, 0, 0⟩
 private def proposal : Pubkey := ⟨3, 0, 0, 0⟩

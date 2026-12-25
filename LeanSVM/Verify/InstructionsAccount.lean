@@ -74,7 +74,7 @@ theorem Reached.withData {entry : Ptr → SolanaM Unit} (reached : Reached entry
 /-- The same inside one whole transaction: before the entries `rest`, the account gets other data. -/
 theorem TransactionStep.rewritten {mid : Chain} {rest : List TxEntry} (get : c.accts k = some a)
     (notOurs : a.owner ≠ d.progId) (notToken : a.owner ≠ splTokenProgId) (data : ByteArray)
-    (run : DslLiveness.ReachChain (EntryStep d) (Verify.withData c k data) mid rest) :
+    (run : ReachChain (EntryStep d) (Verify.withData c k data) mid rest) :
     TransactionStep d c (.other a.owner :: rest) (reapZeroLamportAccounts mid) :=
   .transaction (.cons (.owner_rewrites get notOurs notToken data) run)
 

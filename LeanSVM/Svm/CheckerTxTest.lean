@@ -16,7 +16,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerTxTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness LeanSVM.Svm
+open LeanSVM LeanSVM.Verify LeanSVM.Svm
 open LeanSVM.Svm.CheckerPosFixtures.DeployedCounter
 
 namespace CounterProg

@@ -99,7 +99,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslGenericEntry,
     `LeanSVM.Verify.DslLedger,
     `LeanSVM.Verify.DslLedgerExt,
-    `LeanSVM.Verify.DslLiveness,
     `LeanSVM.Verify.DslPdaAndDelta,
     `LeanSVM.Verify.DslPdaSeeds,
     `LeanSVM.Verify.DslPdaGate,
@@ -1383,8 +1382,7 @@ private def stripAppMData (e : Expr) : Expr × Array Expr :=
   go e []
 
 private def isReachStepHead (n : Name) : Bool :=
-  n == `LeanSVM.Svm.Reach || n == `LeanSVM.Svm.Step ||
-    n == `LeanSVM.Verify.DslLiveness.SvmStep
+  n == `LeanSVM.Svm.Reach || n == `LeanSVM.Svm.Step
 
 private partial def scanReachPrgExpr (e : Expr) (inPrg outsidePrg : NameSet) :
     NameSet × NameSet :=

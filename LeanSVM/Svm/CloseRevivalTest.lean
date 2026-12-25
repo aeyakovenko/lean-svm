@@ -410,7 +410,7 @@ theorem close_then_transfer_leaves_plain_account :
     rw [hIxs]
   obtain ⟨_, closed⟩ := close_step
   obtain ⟨_, sent⟩ := transfer_step
-  have step := TransactionStep.transaction (d := testDeployment) (LeanSVM.Verify.DslLiveness.ReachChain.cons closed (.single sent))
+  have step := TransactionStep.transaction (d := testDeployment) (ReachChain.cons closed (.single sent))
   rw [← hFinalEq] at step
   exact ⟨hSan, revivedReceipt_rentValid, revivedAlice_rentValid, ⟨_, step⟩,
     ⟨revivedReceiptAcct, hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_fst _ _, by decide⟩,
@@ -433,7 +433,7 @@ theorem close_single_ix_reaped_at_tx_end :
     rw [runIxs_some (receiptClose_exec_step _)]
     rfl
   obtain ⟨_, closed⟩ := close_step
-  have step := TransactionStep.transaction (d := testDeployment) (LeanSVM.Verify.DslLiveness.ReachChain.single closed)
+  have step := TransactionStep.transaction (d := testDeployment) (ReachChain.single closed)
   rw [← hFinalEq] at step
   exact ⟨hSan, ⟨_, step⟩,
     hFinalEq ▸ reapZeroLamportAccounts_accts_none_of_zero (a := midReceiptAcct) (two_fst _ _) rfl,

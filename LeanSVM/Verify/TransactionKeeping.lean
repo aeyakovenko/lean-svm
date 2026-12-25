@@ -13,7 +13,7 @@ promise.
 set_option autoImplicit false
 
 namespace LeanSVM.Verify
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness
+open LeanSVM LeanSVM.Verify
 
 /-- One entry, where an instruction of the program `other` also satisfies `keeps`. -/
 def EntryStepKeeping (d : Deployment) (other : Pubkey) (keeps : Chain → Chain → Prop) (c : Chain) (e : TxEntry)

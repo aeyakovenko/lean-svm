@@ -1,6 +1,5 @@
 import LeanSVM.Verify.CpiPolicyNested
 import LeanSVM.Verify.MessageLayer
-import LeanSVM.Verify.DslLiveness
 
 /-!
 # Sequences of whole transactions (`lean-svm#185`)
@@ -13,7 +12,35 @@ removes accounts with 0 lamports only at its end.
 set_option autoImplicit false
 
 namespace LeanSVM.Verify
-open LeanSVM.Verify.DslLiveness
+
+/-- `Step` taken any number of times, with the event of each step in order. -/
+inductive ReachChain {S E : Type} (Step : S → E → S → Prop) : S → S → List E → Prop where
+  | nil (s : S) : ReachChain Step s s []
+  | cons {s0 s1 s2 : S} {ev : E} {rest : List E}
+      (hStep : Step s0 ev s1) (hRest : ReachChain Step s1 s2 rest) :
+      ReachChain Step s0 s2 (ev :: rest)
+
+namespace ReachChain
+variable {S E : Type} {Step : S → E → S → Prop}
+
+theorem single {s0 s1 : S} {ev : E} (h : Step s0 ev s1) : ReachChain Step s0 s1 [ev] :=
+  .cons h (.nil s1)
+
+theorem trans {s0 s1 s2 : S} {tr1 tr2 : List E}
+    (h1 : ReachChain Step s0 s1 tr1) (h2 : ReachChain Step s1 s2 tr2) :
+    ReachChain Step s0 s2 (tr1 ++ tr2) := by
+  induction h1 with
+  | nil => exact h2
+  | cons hs _ ih => exact .cons hs (ih h2)
+
+/-- What every step keeps, the whole chain keeps. -/
+theorem preserves {Inv : S → Prop} (hInv : ∀ s0 ev s1, Inv s0 → Step s0 ev s1 → Inv s1)
+    {s0 sN : S} {tr : List E} (hR : ReachChain Step s0 sN tr) (h0 : Inv s0) : Inv sN := by
+  induction hR with
+  | nil => exact h0
+  | cons hs _ ih => exact ih (hInv _ _ _ h0 hs)
+
+end ReachChain
 
 /-- The program a promise is about, and who can sign. CHECK the last four fields: the fewer keys can sign,
     the less a promise says, and an `isOffCurve` that holds of wallet keys stops every wallet from signing. -/

@@ -281,7 +281,6 @@ passed twice counts twice.
 State them with `Transactions gov c c' history` (`LeanSVM/Verify/Transaction.lean`, with
 `import LeanSVM.Program`), where `gov` is a `Deployment`: the program, and who can sign. A transaction holds several
 instructions, succeeds or fails as a whole, and removes accounts with 0 lamports only at its end.
-`DslChainReach` (`Verify/DslLiveness.lean`) takes one instruction per transaction: do not use it for new promises.
 
 A promise that relies on a record of one other program (a governance proposal, a price) assumes so in
 `TransactionsKeeping d other keeps` (`LeanSVM/Verify/TransactionKeeping.lean`): you trust that program and whoever
@@ -303,10 +302,6 @@ Also not covered (`lean-svm#197`): programs that make the same call twice with i
 same answer twice), SPL Token multisig transfers, programs that read the Instructions sysvar, calls that pass a
 writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
 bytes.
-
-The theorems that carry older histories into `Transactions`
-(`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a real transaction can have,
-and, for other programs, the Solana runtime rules.
 
 For a call made with `invokeBoundExt`, `call_recorded` (`LeanSVM/Verify/CallRecord.lean`) gives the recorded call: its
 program, its accounts with their flags, and its data. `call_keeps` says which memory the call left alone, and

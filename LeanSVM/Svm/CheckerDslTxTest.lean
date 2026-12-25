@@ -15,7 +15,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerDslTxTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness LeanSVM.Svm
+open LeanSVM LeanSVM.Verify LeanSVM.Svm
 open LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.Query
 
 namespace DeadlineProg

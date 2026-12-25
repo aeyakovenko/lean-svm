@@ -14,7 +14,7 @@ use what is already kept, and `Kept.until` for a record that only has to hold be
 set_option autoImplicit false
 
 namespace LeanSVM.Verify
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness
+open LeanSVM LeanSVM.Verify
 
 variable {d : Deployment} {c c' : Chain} {key : Pubkey} {size : Nat} {P : Nat → ByteArray → Prop}
   {allowed : List TxAccMeta → List Pubkey → ByteArray → Prop} {Inv Given : Chain → Prop}

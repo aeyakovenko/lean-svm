@@ -7,7 +7,7 @@ import LeanSVM.Svm.Checker
 Focused regression test for `lean-svm#133` and `lean-svm#130`:
 1. Positive `DeclProg`: an `Impl`/`Audit`/`Proofs` program written purely through
    `import LeanSVM.Program` using `AccountSpec` (with default `Err.*` fields from
-   `LeanSVM.Types`), `Handler`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
+   `LeanSVM.Types`), `Handler`, `Query`, `DslArith`, `Transaction`, and `Witnessed`
    passes `collectAuditReport` Rule 1-5 with 0 errors and counts `LeanSVM.Types` / `LeanSVM.Program`
    surface honestly in `SvmAud`.
 2. Negative `BadForbiddenConstProg`: an `Impl` reaching a forbidden constant
@@ -20,7 +20,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerDeclTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Svm LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
-open LeanSVM.Verify.DslArith LeanSVM.Verify.DslIxSysvar LeanSVM.Verify.DslLiveness
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslIxSysvar
 
 /-! ### 1. Positive `DeclProg` written purely through `LeanSVM.Program` -/
 
@@ -394,11 +394,11 @@ open Lean Elab Command in
     let (_, bad) := LeanSVM.Svm.Checker.walkReach env badSteps [badSteps ++ `Impl ++ n] false
     unless bad.any (·.2 == what) do throwError s!"BadStepProg {n} should name {what}, got {bad}"
   -- (c) Import allowlist accepts `LeanSVM.Program` + `LeanSVM.Types` +
-  --     `DslLiveness` + the other DSL modules, while rejecting `LeanSVM.CPI`,
+  --     `Transaction` + the other DSL modules, while rejecting `LeanSVM.CPI`,
   --     `LeanSVM.Runtime`, `LeanSVM.Verify.Hygiene`
   let pfx := `LeanSVM.Svm.CheckerDeclTest.DeclProg
   for okMod in [`LeanSVM.Program, `LeanSVM.Types,
-                `LeanSVM.Verify.DslLiveness,
+                `LeanSVM.Verify.Transaction,
                 `LeanSVM.Verify.DslFeeds, `LeanSVM.Verify.DslFeedsChainlink,
                 `LeanSVM.Verify.DslCpiBind,
                 `LeanSVM.Verify.DslIxSysvar, `LeanSVM.Verify.DslIxOpt,
