@@ -71,9 +71,11 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
       ∀ args mem md, solanaSyscallSem.call sym args mem md = none
   cpiBaselineNone : x.hostState.cpiBaselineMem = none
   /-- The count of bytes `stackAlloc` has taken (lean-svm#173) is zero when the program starts. A fact about Solana,
-  trusted: every invocation, nested ones too, gets a zeroed stack. `solana-program-runtime` 4.3.2: `create_vm`
-  takes the stack from a pool (`src/vm.rs:123`), and the pool fills a stack with zeros when it is put back
-  (`src/mem_pool.rs:44-60`) or makes a zeroed one (`:125-129`). -/
+  trusted: every invocation, nested ones too, gets a zeroed stack. In `solana-program-runtime` 4.3.2 every invocation
+  of a loaded program (`solana-bpf-loader-program` 4.3.2, `src/lib.rs:142`) runs `execute`, which builds its VM with
+  `create_vm!` (`src/vm.rs:292`) on a stack from a pool (`:123`) and puts it back after the run (`:320`). The pool's
+  stacks are zero-filled at the start (`src/mem_pool.rs:105-108`), again when put back (`:44-60`), and a new one is
+  zero-filled when the pool is empty (`:125-129`). -/
   stackZero : Proofs.loadBytes x.initMem stackCell .b8 = 0
   callerOrigLensValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
