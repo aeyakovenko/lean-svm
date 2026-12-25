@@ -33,6 +33,8 @@ namespace LeanSVM.Verify.CpiCommitAuto
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.ConstructiveAuto LeanSVM.Verify.CpiCommitted
 open LeanSVM.Verify.WireAuto.CpiBufAuto
 
+export LeanSVM.Verify.ConstructiveAuto (cpiLamportsSumDedup_eq_of_pointwise)
+
 /-! ### 1. `InfoSlotShape` & `CpiSlotsGeom` Geometry -/
 
 private theorem add_ofNat_eq {b : UInt64} {k n : Nat} (hb : b.toNat + n ≤ 2 ^ 64) (hk : k < n) :
@@ -760,26 +762,6 @@ theorem cpiDirectDiffValid_refl (m : UInt64 → UInt8) (progId : List UInt8)
   cases sl.2
   · simp [memEqRangeBool_refl]
   · simp [memEqRangeBool_refl, decide_eq_true hLe]
-
-/-- Pointwise lamports preservation on writable CPI infos preserves `cpiLamportsSumDedup`. -/
-theorem cpiLamportsSumDedup_eq_of_pointwise {origMem prop : UInt64 → UInt8}
-    {inv : CpiInvocation} (l : List CpiAccountInfo)
-    (hLam : ∀ info ∈ l, cpiMetaAllowsWrite origMem inv info = true →
-      memReadU64 prop info.lamportsPtr = memReadU64 origMem info.lamportsPtr) :
-    cpiLamportsSumDedup origMem prop inv prop l =
-      cpiLamportsSumDedup origMem prop inv origMem l := by
-  induction l with
-  | nil => rfl
-  | cons info rest ih =>
-    unfold cpiLamportsSumDedup
-    cases hW : cpiMetaAllowsWrite origMem inv info
-    · simp only [Bool.not_false, ↓reduceIte]
-      exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      split
-      · exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
-      · rw [hLam info List.mem_cons_self hW,
-          ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)]
 
 /-- Balanced lamport transfer pair conservation for `cpiLamportsSumDedup`:
     if writable slot pointer `srcPtr` is debited by `delta`, distinct writable slot pointer
