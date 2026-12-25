@@ -292,9 +292,14 @@ private def shareNode (names : CodeNames) (decls : List MonoDecl) (i : Nat) (n :
 
 private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) / chunkSize
 
-/-- `chunk_0 ++ (chunk_1 ++ ..)` folded by `f`, starting from `nil`. -/
-private def chunkFold (k : Nat) (f : Nat → String → String) (nil : String) : String :=
-  (List.range k).foldr f nil
+/-- Joins `leaf 0 .. leaf (k - 1)` as a balanced tree: a chain as long as the number of chunks
+    is too deep to elaborate. -/
+private partial def chunkTree (join : String → String → String) (leaf : Nat → String)
+    (nil : String) (k : Nat) : String :=
+  let rec go (lo n : Nat) : String :=
+    if n ≤ 1 then leaf lo
+    else join (go lo (n / 2)) (go (lo + n / 2) (n - n / 2))
+  if k == 0 then nil else go 0 k
 
 private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : LowerCert) : String :=
   let st := ((List.range c.nodes.size).forM fun i => do
@@ -309,7 +314,7 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
     else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
   "\n".intercalate st.defs.toList ++ "\n\n" ++ "\n".intercalate chunks ++ "\n\n" ++
   "def nodeList : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  " ++
-    chunkFold (chunkCount c) (fun k acc => s!"chunk_{k} ++ ({acc})") "[]" ++ "\n\n" ++
+    chunkTree (fun a b => s!"({a} ++ {b})") (fun k => s!"chunk_{k}") "[]" (chunkCount c) ++ "\n\n" ++
   "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
     s!"⟨nodeList.toArray, {c.entry}, {hsStr}⟩"
 
@@ -340,8 +345,8 @@ private def renderLowerChecks (ctx : LowerCtx)
   "\n".intercalate ((List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel") ++ "\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true :=\n  " ++
-    chunkFold (chunkCount ctx.cert)
-      (fun k acc => s!"{c}CertChunk.all_append_true chunkOk_{k}\n  ({acc})") "(by kernel_rfl)" ++ "\n\n" ++
+    chunkTree (fun a b => s!"({c}CertChunk.all_append_true {a}\n  {b})")
+      (fun k => s!"chunkOk_{k}") "(by kernel_rfl)" (chunkCount ctx.cert) ++ "\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
   s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
       s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
