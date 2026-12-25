@@ -2,13 +2,15 @@ import LeanSVM.Compiler.LowerSemantics
 import LeanSVM.Compiler.SyscallSemantics
 import LeanSVM.Compiler.CompileProofs
 import LeanSVM.Compiler.EntrypointSemantics
+import LeanSVM.Compiler.SourceSimExec
 
 set_option autoImplicit false
 
 /-!
 The lowered mono code read as a function of the machine state (lean-svm#173, spike).
 
-`denote` runs one declaration body. Join points become let-bound functions, and calls go to an
+`denote` runs one declaration body. A load outside account memory has no meaning (`none`), so a
+run with a meaning is also a `SafePath`. Join points become let-bound functions, and calls go to an
 oracle `call`, so a function stays a function. `sound` says, once for all programs, that a table of
 function meanings satisfying each body's equation, with a decreasing measure, is what the source
 machine computes.
@@ -18,6 +20,11 @@ namespace LeanSVM.Compiler.Meaning
 
 open LeanSVM.Compiler.LowerSource
 open LeanSVM.Compiler.LowerSemantics
+open LeanSVM.Compiler.LowerReachEndToEnd
+open LeanSVM.Compiler.ProgramRefinement (memSizeNat)
+open LeanSVM.Compiler.LowerObservation
+open LeanSVM.Compiler.SourceSimKit
+open LeanSVM.Compiler.SourceSimExec
 
 /-- A partial state transformer. `none` is the flag: nothing is claimed about this run. -/
 abbrev M := MonoMach → Option (MonoVal × MonoMach)
@@ -62,7 +69,20 @@ def bindL (l : Vars) : List MonoVar → List MonoVal → Option Vars
   | _, _ => none
 
 /-- Apply a name to values: a declaration of the program goes to the oracle. -/
+instance (p : Ptr) (n : Nat) : Decidable (BytesInAccountMem p n) :=
+  inferInstanceAs (Decidable (_ ∧ _))
+
+/-- A load reads account memory. Anything else passes. -/
+def loadOk (fn : Lean.Name) (xs : List MonoVal) : Bool :=
+  match loadOps.lookup fn, xs with
+  | some w, .scalar a :: _ => decide (BytesInAccountMem a (memSizeNat w))
+  | _, _ => true
+
+/-- The two syscalls that read memory have no meaning yet. -/
+def externOk (sym : String) : Bool := !(sym == "sol_set_return_data" || sym == "sol_sha256")
+
 def applyFn (call : Calls) (fn : Lean.Name) (xs : List MonoVal) : M := fun mc =>
+  if loadOk fn xs = false then none else
   match findDecl m fn with
   | some d =>
     match bindAll MonoEnv.empty d.params xs with
@@ -78,6 +98,11 @@ def denoteRhs (call : Calls) (l : Vars) : MonoRhs → M
     match atoms l args with
     | some xs => applyFn m ro call fn xs mc
     | none => none
+  | .externCall sym args => fun mc =>
+    if externOk sym = false then none else
+    match evalRhs m ro ⟨look l, []⟩ mc (.externCall sym args) with
+    | .val x mc' => some (x, mc')
+    | _ => none
   | rhs => fun mc =>
     match evalRhs m ro ⟨look l, []⟩ mc rhs with
     | .val x mc' => some (x, mc')
@@ -140,6 +165,31 @@ def liftStep {α : Type} (enc : α → MonoVal) (act : SolanaM α) : M := fun mc
   | .ok a s => some (.ctor 0 [enc a, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
   | .err c s => some (.ctor 1 [.scalar c, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
 
+/-- A source action that may have no meaning: the source side of a guarded load. -/
+abbrev Guarded (α : Type) := SvmState → Option (SvmStep α)
+
+def Guarded.bind {α β : Type} (g : Guarded α) (f : α → Guarded β) : Guarded β := fun s =>
+  match g s with
+  | some (.ok a s') => f a s'
+  | some (.err c s') => some (.err c s')
+  | none => none
+
+def liftG {α : Type} (enc : α → MonoVal) (g : Guarded α) : M := fun mc =>
+  match g (SvmState.ofMemMeta mc.mem mc.host) with
+  | some (.ok a s) => some (.ctor 0 [enc a, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
+  | some (.err c s) => some (.ctor 1 [.scalar c, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
+  | none => none
+
+theorem liftG_some {α : Type} (enc : α → MonoVal) (act : SolanaM α) :
+    liftG enc (fun s => some (act s)) = liftStep enc act := by
+  funext mc
+  unfold liftG liftStep
+  dsimp only
+  cases act (SvmState.ofMemMeta mc.mem mc.host) <;> rfl
+
+def gload (a : Ptr) : Guarded UInt64 := fun s =>
+  if BytesInAccountMem a 8 then some (rawLoadU64 a s) else none
+
 /-! ### Primitives, as source actions -/
 
 section Prims
@@ -147,16 +197,20 @@ section Prims
 variable (m : MonoProgram) (ro : MonoRodata) (call : Calls) (e : Vars)
 
 theorem apply_loadU64 {a : UInt64} (hd : findDecl m ``rawLoadU64 = none) :
-    applyFn m ro call ``rawLoadU64 [.scalar a, .erased] = liftStep .scalar (rawLoadU64 a) := by
+    applyFn m ro call ``rawLoadU64 [.scalar a, .erased] = liftG .scalar (gload a) := by
   funext mc
   have h : evalPrim ro ``rawLoadU64 [.scalar a, .erased] mc =
       .val (okVal (.scalar (LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b8))) mc := rfl
   have hr : (SvmState.ofMemMeta mc.mem mc.host).readU64 a =
       LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b8 :=
     CompileProofs.svmState_readU64_eq_loadBytes _ _
-  simp only [applyFn, hd, h, liftStep, rawLoadU64, hr]
-  cases mc
-  rfl
+  have hl : loadOk ``rawLoadU64 [.scalar a, .erased] = decide (BytesInAccountMem a 8) := rfl
+  by_cases hg : BytesInAccountMem a 8
+  · simp only [applyFn, hl, hg, decide_true, Bool.true_eq_false, ite_false, hd, h, liftG, gload,
+      ite_true, rawLoadU64, hr]
+    cases mc
+    rfl
+  · simp only [applyFn, hl, hg, decide_false, ite_true, liftG, gload, ite_false]
 
 theorem apply_storeU64 {a v : UInt64} (hd : findDecl m ``rawStoreU64 = none) :
     applyFn m ro call ``rawStoreU64 [.scalar a, .scalar v, .erased]
@@ -169,14 +223,16 @@ theorem apply_storeU64 {a v : UInt64} (hd : findDecl m ``rawStoreU64 = none) :
     CompileProofs.svmState_writeU64_eq_storeBytes _ _ _
   have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU64 a v).toMeta = mc.host := by
     cases mc with | mk mem host sp => cases host; rfl
-  simp only [applyFn, hd, h, liftStep, rawStoreU64, hw, hm]
+  have hl : loadOk ``rawStoreU64 [.scalar a, .scalar v, .erased] = true := rfl
+  simp only [applyFn, hl, Bool.true_eq_false, ite_false, hd, h, liftStep, rawStoreU64, hw, hm]
   rfl
 
 theorem apply_binop {fn : Lean.Name} {a b : UInt64} {f : UInt64 → UInt64 → UInt64}
-    (hd : findDecl m fn = none) (hf : scalarBinOps.lookup fn = some f) :
+    (hd : findDecl m fn = none) (hl : loadOps.lookup fn = none)
+    (hf : scalarBinOps.lookup fn = some f) :
     applyFn m ro call fn [.scalar a, .scalar b] = fun mc => some (.scalar (f a b), mc) := by
   funext mc
-  simp only [applyFn, hd, evalPrim, hf]
+  simp only [applyFn, loadOk, hl, Bool.true_eq_false, ite_false, hd, evalPrim, hf]
 
 theorem and_all_ones (x : UInt64) : x &&& 0xFFFFFFFFFFFFFFFF = x := by
   apply UInt64.toBitVec_inj.mp
@@ -184,35 +240,36 @@ theorem and_all_ones (x : UInt64) : x &&& 0xFFFFFFFFFFFFFFFF = x := by
 
 theorem apply_add {a b : UInt64} (hd : findDecl m `UInt64.add = none) :
     applyFn m ro call `UInt64.add [.scalar a, .scalar b] = fun mc => some (.scalar (a + b), mc) := by
-  rw [apply_binop m ro call (f := fun x y => (x + y) &&& 0xFFFFFFFFFFFFFFFF) hd rfl]
+  rw [apply_binop m ro call (f := fun x y => (x + y) &&& 0xFFFFFFFFFFFFFFFF) hd rfl rfl]
   simp only [and_all_ones]
 
 theorem apply_sub {a b : UInt64} (hd : findDecl m `UInt64.sub = none) :
     applyFn m ro call `UInt64.sub [.scalar a, .scalar b] = fun mc => some (.scalar (a - b), mc) := by
-  rw [apply_binop m ro call (f := fun x y => (x - y) &&& 0xFFFFFFFFFFFFFFFF) hd rfl]
+  rw [apply_binop m ro call (f := fun x y => (x - y) &&& 0xFFFFFFFFFFFFFFFF) hd rfl rfl]
   simp only [and_all_ones]
 
 theorem apply_land {a b : UInt64} (hd : findDecl m `UInt64.land = none) :
     applyFn m ro call `UInt64.land [.scalar a, .scalar b] = fun mc => some (.scalar (a &&& b), mc) := by
-  rw [apply_binop m ro call (f := fun x y => x &&& y &&& 0xFFFFFFFFFFFFFFFF) hd rfl]
+  rw [apply_binop m ro call (f := fun x y => x &&& y &&& 0xFFFFFFFFFFFFFFFF) hd rfl rfl]
   simp only [and_all_ones]
 
 theorem apply_decEq {a b : UInt64} (hd : findDecl m `UInt64.decEq = none) :
     applyFn m ro call `UInt64.decEq [.scalar a, .scalar b] = fun mc => some (.scalar (boolW (decide (a = b))), mc) := by
-  rw [apply_binop m ro call (f := fun x y => boolW ((x &&& 0xFFFFFFFFFFFFFFFF) == (y &&& 0xFFFFFFFFFFFFFFFF))) hd rfl]
+  rw [apply_binop m ro call (f := fun x y => boolW ((x &&& 0xFFFFFFFFFFFFFFFF) == (y &&& 0xFFFFFFFFFFFFFFFF))) hd rfl rfl]
   simp only [and_all_ones]
   rfl
 
 theorem apply_decLt {a b : UInt64} (hd : findDecl m `UInt64.decLt = none) :
     applyFn m ro call `UInt64.decLt [.scalar a, .scalar b] = fun mc => some (.scalar (boolW (decide (a < b))), mc) := by
-  rw [apply_binop m ro call (f := fun x y => boolW (decide ((x &&& 0xFFFFFFFFFFFFFFFF) < (y &&& 0xFFFFFFFFFFFFFFFF)))) hd rfl]
+  rw [apply_binop m ro call (f := fun x y => boolW (decide ((x &&& 0xFFFFFFFFFFFFFFFF) < (y &&& 0xFFFFFFFFFFFFFFFF)))) hd rfl rfl]
   simp only [and_all_ones]
 
 theorem apply_call {fn : Lean.Name} {xs : List MonoVal} {d : MonoDecl}
-    {e' : MonoEnv} (hd : findDecl m fn = some d) (hb : bindAll MonoEnv.empty d.params xs = some e') :
+    {e' : MonoEnv} (hl : loadOps.lookup fn = none) (hd : findDecl m fn = some d)
+    (hb : bindAll MonoEnv.empty d.params xs = some e') :
     applyFn m ro call fn xs = call fn xs := by
   funext mc
-  simp only [applyFn, hd, hb]
+  simp only [applyFn, loadOk, hl, Bool.true_eq_false, ite_false, hd, hb]
 
 theorem rhs_app (fn : Lean.Name) (args : List MonoAtom) :
     denoteRhs m ro call e (.app fn args) = fun mc =>
@@ -290,15 +347,9 @@ theorem alts_bool (m : MonoProgram) (ro : MonoRodata) (call : Calls) (b : Bool) 
 
 /-! ## Proved once: the meaning is what the source machine computes -/
 
-theorem stepStar_trans {a b c : MonoState} (h : MonoStepStar m ro a b)
-    (h' : MonoStepStar m ro b c) : MonoStepStar m ro a c := by
-  induction h with
-  | refl => exact h'
-  | step hs _ ih => exact .step hs (ih h')
-
 /-- From `code` the machine reaches a `ret` of `v`, under any continuation. -/
 def Reaches (code : MonoCode) (e : MonoEnv) (mc : MonoMach) (v : MonoVal) (mc' : MonoMach) : Prop :=
-  ∀ k, ∃ r e', MonoStepStar m ro (.running code e k mc) (.running (.ret r) e' k mc') ∧
+  ∀ k, ∃ r e', SafePath m ro (.running code e k mc) (.running (.ret r) e' k mc') ∧
     e'.vars r = some v
 
 /-- The machine's environment holds exactly these variables. -/
@@ -349,11 +400,12 @@ theorem JpOk.congr {e e' : MonoEnv} {J : Jps} (h : e'.jps = e.jps) (hJ : JpOk m 
   exact hjp
 
 theorem Reaches.step {c c' : MonoCode} {e e' : MonoEnv} {mc mc₁ mc' : MonoMach} {v : MonoVal}
+    (ha : ∀ k, SafeMonoState (.running c e k mc))
     (hs : ∀ k, MonoStep m ro (.running c e k mc) (.running c' e' k mc₁))
     (h : Reaches m ro c' e' mc₁ v mc') : Reaches m ro c e mc v mc' := by
   intro k
   obtain ⟨r, e₂, hr, hv⟩ := h k
-  exact ⟨r, e₂, .step (hs k) hr, hv⟩
+  exact ⟨r, e₂, .cons (ha k) (hs k) hr, hv⟩
 
 /-- The oracle is right: what it answers for a declaration, the declaration's body reaches. -/
 def CallsOk (call : Calls) : Prop :=
@@ -361,14 +413,57 @@ def CallsOk (call : Calls) : Prop :=
     ∀ d, findDecl m n = some d → ∀ e, bindAll MonoEnv.empty d.params args = some e →
       Reaches m ro d.body e mc v mc'
 
+/-- A right-hand side with a meaning reads account memory only. -/
+theorem safe_rhs (call : Calls) (x : MonoVar) (rhs : MonoRhs) (body : MonoCode) (e : MonoEnv)
+    (l : Vars) (hA : Agrees e l) (k : List MonoFrame) (mc : MonoMach) (p : MonoVal × MonoMach)
+    (h : denoteRhs m ro call l rhs mc = some p) :
+    SafeMonoState (.running (.letBind x rhs body) e k mc) := by
+  cases rhs with
+  | atom a => exact safe_not_load rfl
+  | ctor tag args => exact safe_not_load rfl
+  | proj i src => exact safe_not_load rfl
+  | externCall sym args =>
+    have hx : externOk sym = true := by
+      cases hx : externOk sym with
+      | true => rfl
+      | false => simp [denoteRhs, hx] at h
+    refine ⟨fun _ _ _ _ _ _ _ _ _ hm _ _ => ?_, fun _ _ _ _ _ _ _ _ hm _ _ _ _ => ?_,
+      fun _ _ _ _ _ _ _ _ _ hm _ => ?_⟩
+    · cases (MonoState.running.inj hm).1
+    · cases (MonoState.running.inj hm).1
+      exact absurd hx (by decide)
+    · cases (MonoState.running.inj hm).1
+      exact absurd hx (by decide)
+  | app fn args =>
+    refine ⟨?_, (fun _ _ _ _ _ _ _ _ hm _ _ _ _ => by cases (MonoState.running.inj hm).1),
+      (fun _ _ _ _ _ _ _ _ _ hm _ => by cases (MonoState.running.inj hm).1)⟩
+    intro dst fn' args' body' env k' mc' w addr hm hLk hArg
+    obtain ⟨hC, rfl, _, _⟩ := MonoState.running.inj hm
+    cases hC
+    refine .inl ?_
+    cases args with
+    | nil => cases hArg
+    | cons a as =>
+      simp only [List.head?_cons, Option.bind_some, atom_eq hA] at hArg
+      simp only [denoteRhs, atoms, hArg] at h
+      cases has : atoms l as with
+      | none => simp [has] at h
+      | some xs =>
+        simp only [has, applyFn, loadOk, hLk] at h
+        cases hd : decide (BytesInAccountMem addr (memSizeNat w)) with
+        | true => exact of_decide_eq_true hd
+        | false => simp [hd] at h
+
 /-- One `letBind`: the machine gets to the body with the value the meaning gives. -/
 theorem rhs_reaches (call : Calls) (hc : CallsOk m ro call) (x : MonoVar) (rhs : MonoRhs)
     (body : MonoCode) (e : MonoEnv) (l : Vars) (hA : Agrees e l) (y : MonoVal) (mc mc₁ : MonoMach)
     (v : MonoVal) (mc' : MonoMach) (h : denoteRhs m ro call l rhs mc = some (y, mc₁))
     (hrest : Reaches m ro body (e.bind x y) mc₁ v mc') :
     Reaches m ro (.letBind x rhs body) e mc v mc' := by
+  have hs : ∀ k, SafeMonoState (.running (.letBind x rhs body) e k mc) :=
+    fun k => safe_rhs m ro call x rhs body e l hA k mc _ h
   have hval : evalRhs m ro e mc rhs = .val y mc₁ → Reaches m ro (.letBind x rhs body) e mc v mc' :=
-    fun hr => Reaches.step m ro (fun _ => .letVal hr) hrest
+    fun hr => Reaches.step m ro hs (fun _ => .letVal hr) hrest
   have hE : ∀ r : MonoRhs, evalRhs m ro ⟨look l, []⟩ mc r = evalRhs m ro e mc r := by
     intro r
     have h1 : Agrees ⟨look l, []⟩ l := rfl
@@ -391,7 +486,12 @@ theorem rhs_reaches (call : Calls) (hc : CallsOk m ro call) (x : MonoVar) (rhs :
   | atom a => simp only [denoteRhs, hE] at h; exact plain h
   | ctor tag args => simp only [denoteRhs, hE] at h; exact plain h
   | proj i src => simp only [denoteRhs, hE] at h; exact plain h
-  | externCall sym args => simp only [denoteRhs, hE] at h; exact plain h
+  | externCall sym args =>
+    cases hx : externOk sym with
+    | false => simp [denoteRhs, hx] at h
+    | true =>
+      simp only [denoteRhs, hx, Bool.true_eq_false, ite_false, hE] at h
+      exact plain h
   | app fn args =>
     simp only [denoteRhs] at h
     cases ha' : atoms l args with
@@ -399,6 +499,8 @@ theorem rhs_reaches (call : Calls) (hc : CallsOk m ro call) (x : MonoVar) (rhs :
     | some xs =>
       have ha : evalAtoms e args = some xs := (atoms_eq hA args).trans ha'
       simp only [ha', applyFn] at h
+      split at h
+      · cases h
       cases hf : findDecl m fn with
       | none =>
         simp only [hf] at h
@@ -421,7 +523,8 @@ theorem rhs_reaches (call : Calls) (hc : CallsOk m ro call) (x : MonoVar) (rhs :
           intro k
           obtain ⟨r, e₂, hrun, hv⟩ := hcallee (.call x body e :: k)
           obtain ⟨r', e₃, hrun', hv'⟩ := hrest k
-          exact ⟨r', e₃, .step (.letCall hr) (stepStar_trans m ro hrun (.step (.retFrame hv) hrun')), hv'⟩
+          exact ⟨r', e₃, .cons (hs k) (.letCall hr)
+            (hrun.trans (.cons (safe_not_load rfl) (.retFrame hv) hrun')), hv'⟩
 
 mutual
 theorem denote_reaches (call : Calls) (hc : CallsOk m ro call) :
@@ -439,7 +542,7 @@ theorem denote_reaches (call : Calls) (hc : CallsOk m ro call) :
       exact rhs_reaches m ro call hc x rhs body e l hA y mc mc₁ v mc' hr hrest
   | .jp j ps jb body, e, l, J, hA, hJ, mc, v, mc', h => by
     simp only [denote] at h
-    refine Reaches.step m ro (fun _ => .jpDef) ?_
+    refine Reaches.step m ro (fun _ => safe_not_load rfl) (fun _ => .jpDef) ?_
     refine denote_reaches call hc body (e.bindJp j ps jb) l _ hA ?_ mc v mc' h
     intro j' f hf
     simp only [lookupJ] at hf
@@ -474,7 +577,8 @@ theorem denote_reaches (call : Calls) (hc : CallsOk m ro call) :
         simp only [hf, ha] at h
         obtain ⟨jp, hjp, hs⟩ := hJ j f hf
         obtain ⟨e', hb, hr⟩ := hs xs mc v mc' h
-        refine Reaches.step m ro (fun _ => .jmp (e' := e') (b := jp.body) ?_) hr
+        refine Reaches.step m ro (fun _ => safe_not_load rfl)
+          (fun _ => .jmp (e' := e') (b := jp.body) ?_) hr
         simp [jmpTarget, hjp, (atoms_eq hA args).trans ha, hb]
   | .cases sc alts dflt, e, l, J, hA, hJ, mc, v, mc', h => by
     simp only [denote] at h
@@ -485,7 +589,8 @@ theorem denote_reaches (call : Calls) (hc : CallsOk m ro call) :
       obtain ⟨e', b, hsel, hr⟩ := denoteAlts_reaches call hc x dflt
         (denoteDflt m ro call dflt l J) alts e l J hA hJ
         (fun mc v mc' hd => denoteDflt_reaches call hc dflt e l J hA hJ mc v mc' hd) mc v mc' h
-      refine Reaches.step m ro (fun _ => .casesTake (e' := e') (b := b) ?_) hr
+      refine Reaches.step m ro (fun _ => safe_not_load rfl)
+        (fun _ => .casesTake (e' := e') (b := b) ?_) hr
       simp [casesTarget, show e.vars sc = some x from (congrFun hA sc).trans hx, hsel]
   | .ret x, e, l, J, hA, _, mc, v, mc', h => by
     simp only [denote] at h
@@ -625,42 +730,36 @@ theorem sound (T : Calls) (μ : Lean.Name → List MonoVal → Nat)
     · intro j f hf
       cases hf
 
-/-- From the table to the statement the lowering theorems start from. -/
-theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc : CallsOk m ro T)
-    (entry : Ptr → SolanaM Unit) (d : MonoDecl) (p : MonoVar) (hd : findDecl m m.entry = some d)
-    (hp : d.params = [p])
-    (hT : ∀ ptr, T m.entry [.scalar ptr] = liftStep (fun _ => .erased) (entry ptr)) :
-    LeanSVM.Compiler.EntrypointSemantics.SourceCorrespondence entry m ro := by
-  intro x s hRep code s' hrun
-  obtain ⟨hmem, _, hhost⟩ := hRep
-  have hs : SvmState.ofMemMeta x.initMem x.hostState = s := by
-    rw [hmem, hhost]
-    exact SvmState.ofMemMeta_toMeta s
-  have hbind : bindAll MonoEnv.empty d.params [.scalar x.ptr]
-      = some (MonoEnv.empty.bind p (.scalar x.ptr)) := by rw [hp]; rfl
-  have hinit : MonoState.init m x = .running d.body (MonoEnv.empty.bind p (.scalar x.ptr)) []
-      ⟨x.initMem, x.hostState, x.initStackSp⟩ := by simp only [MonoState.init, hd, hbind]
-  have finish : ∀ v, entryCode v = some code →
-      liftStep (fun _ => .erased) (entry x.ptr) ⟨x.initMem, x.hostState, x.initStackSp⟩
-        = some (v, ⟨s'.mem, s'.toMeta, x.initStackSp⟩) →
-      ∃ y, MonoHalts m ro x y ∧ LeanSVM.Compiler.EntrypointSemantics.OutputRep x y code s' := by
-    intro v hv hl
-    have hcall := hc m.entry [.scalar x.ptr] ⟨x.initMem, x.hostState, x.initStackSp⟩ v
-      ⟨s'.mem, s'.toMeta, x.initStackSp⟩ (by rw [hT]; exact hl) d hd _ hbind
-    obtain ⟨r, e', hrun', hr⟩ := hcall []
-    refine ⟨⟨code, s'.mem, s'.toMeta⟩, ?_, rfl, rfl, fun _ _ => rfl⟩
-    unfold MonoHalts
-    rw [hinit]
-    exact stepStar_trans m ro hrun' (.step (.retTop (by rw [hr]; exact hv)) (.refl _))
-  unfold SolanaM.runEntry at hrun
-  cases h : entry x.ptr s with
+/-- From the table to what the certificate asks of the source: `svm_safe_exec`'s statement. -/
+theorem safeEntry (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc : CallsOk m ro T)
+    (entry : Ptr → SolanaM Unit) (param : MonoVar) (body : MonoCode)
+    (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩) (hl : loadOps.lookup m.entry = none)
+    (hT : ∀ s, T m.entry [.scalar ACC_MEM_LO] (machOf s)
+      = liftStep (fun _ => .erased) (entry ACC_MEM_LO) (machOf s)) :
+    SafeEntry m ro param body (fun _ => True) entry := by
+  intro s _
+  have hbind : bindAll MonoEnv.empty [param] [.scalar ACC_MEM_LO]
+      = some (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) := rfl
+  have finish : ∀ v mc' y, liftStep (fun _ => .erased) (entry ACC_MEM_LO) (machOf s) = some (v, mc') →
+      entryCode v = some y.retCode → y.finalMem = mc'.mem → y.finalHost = mc'.host →
+      SafePath m ro (.running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s))
+        (.halted y) := by
+    intro v mc' y h hv hm hh
+    obtain ⟨r, e', hrun, hr⟩ := hc m.entry [.scalar ACC_MEM_LO] (machOf s) v mc' ((hT s).trans h)
+      _ hd _ hbind []
+    refine hrun.trans (.cons (safe_not_load rfl) ?_ (.refl _))
+    obtain ⟨code, mem, host⟩ := y
+    obtain ⟨mcm, mch, mcsp⟩ := mc'
+    cases hm
+    cases hh
+    exact .retTop (by rw [hr]; exact hv)
+  have hmach : SvmState.ofMemMeta (machOf s).mem (machOf s).host = s := SvmState.ofMemMeta_toMeta s
+  cases h : entry ACC_MEM_LO s with
   | ok u s₁ =>
-    rw [h] at hrun
-    cases hrun
-    exact finish (.ctor 0 [.erased, .erased]) rfl (by simp only [liftStep, hs, h])
+    exact finish (.ctor 0 [.erased, .erased]) ⟨s₁.mem, s₁.toMeta, s.stackSp⟩ _
+      (by simp only [liftStep, hmach, h]; rfl) rfl rfl rfl
   | err c s₁ =>
-    rw [h] at hrun
-    cases hrun
-    exact finish (.ctor 1 [.scalar c, .erased]) rfl (by simp only [liftStep, hs, h])
+    exact finish (.ctor 1 [.scalar c, .erased]) ⟨s₁.mem, s₁.toMeta, s.stackSp⟩ _
+      (by simp only [liftStep, hmach, h]; rfl) rfl rfl rfl
 
 end LeanSVM.Compiler.Meaning
