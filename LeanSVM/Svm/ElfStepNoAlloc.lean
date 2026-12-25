@@ -49,6 +49,7 @@ theorem startIndependent_of_noAlloc (c : FullCursorReplayCertificate) (entry : P
         cleanReturnData := ⟨rfl, rfl, rfl⟩
         supportedHostOps := solanaSyscallSem_unsupported_none
         cpiBaselineNone := rfl
+        stackZero := Compiler.ExecutionContract.loadBytes_serializeMem_stackCell _ _ _ _ _
         callerOrigLensValid := ⟨_, _, valid', fun k hk hNd => by
           have lens : x.hostState.callerSlotOrigDataLens =
               origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c₀ metas signers) := rfl
