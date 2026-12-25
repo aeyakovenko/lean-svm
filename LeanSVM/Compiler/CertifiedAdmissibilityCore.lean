@@ -225,7 +225,7 @@ theorem StmtStepsD.toEval {p hs x fc d saved D ss ir env D' ir' env'}
     obtain ⟨f, hf⟩ := ih
     have hp : LowerIRBridge.isPlainStmt s = true := by
       cases s with
-      | syscall _ _ _ | call _ _ _ => simp [evalIRStmt] at he
+      | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at he
       | _ => rfl
     exact ⟨f, by rw [LowerIRBridge.stmts_plain_eq p f s ss ir env hp, he]
                  exact hf⟩
@@ -476,7 +476,7 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
           evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf fuel d')
             p hs x fuel d b.stmts.toList ir env D0 = some (D1, st1, md1) →
           ∀ a, (match evalIRTerm b.term st1 with
-            | .ret _ | .trap => D1 a
+            | .ret _ | .retTagWord _ _ | .trap => D1 a
             | .jump tgt args =>
               match findBlock? f.blocks.toList tgt with
               | none => D1 a
@@ -490,7 +490,7 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
         dsimp only [evalIRBlocksDirty]
         simp only [hb, hStmts]
         cases hT : evalIRTerm b.term st1 with
-        | ret _ | trap =>
+        | ret _ | retTagWord _ _ | trap =>
           simp only [hT] at ha ⊢
           exact ha
         | jump tgt args =>
@@ -514,7 +514,7 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
             evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf fuel d')
               p hs x fuel d ss st md D = some (D1, st1, md1) →
             ∀ a, (match evalIRTerm b.term st1 with
-              | .ret _ | .trap => D1 a
+              | .ret _ | .retTagWord _ _ | .trap => D1 a
               | .jump tgt args =>
                 match findBlock? f.blocks.toList tgt with
                 | none => D1 a
@@ -690,6 +690,13 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
                     simp only [hTerm]
                     exact hIn)
                 · exact hExtraBound a hE
+              | retTagWord _ _ =>
+                simp only [hTerm] at hEnd
+                rcases hSubOr a hEnd with hIn | hE
+                · exact hRet D2 st1 md1 hStFull a (by
+                    simp only [hTerm]
+                    exact hIn)
+                · exact hExtraBound a hE
               | trap =>
                 simp only [hTerm] at hEnd
                 rcases hSubOr a hEnd with hIn | hE
@@ -722,6 +729,10 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
                         simp only [hTerm, hTgt, hSz, beq_iff_eq, ↓reduceIte]
                         exact hIn)
                     · exact hExtraBound a hE
+          | callTagWord t w name args =>
+            -- no simulation yet: the block check refuses this statement
+            have hSafe := h.access _ _ _ _ _ _ _ _ _ hsuf
+            exact ⟨hSafe, fun st' he => by simp [evalIRStmt] at he⟩
           | _ =>
             have hSafe := h.access _ _ _ _ _ _ _ _ _ hsuf
             refine ⟨hSafe, fun st' he => ?_⟩

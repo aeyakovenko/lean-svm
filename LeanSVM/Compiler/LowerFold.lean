@@ -329,6 +329,7 @@ private theorem jmp_run {ctx : LowerCtx} {n s : LowerNode} {ic : IRCursor}
       | brCmpImm _ _ _ _ _ _ _ => simp [hterm] at hrest
       | ret _ => simp [hterm] at hrest
       | unreach => simp [hterm] at hrest
+      | retTagWord _ _ => simp [hterm] at hrest
 
 /-- An accepted zero-fold node steps the source `cases` and the IR `jmp` together. -/
 theorem checkZeroFold_sound : RuleSound checkZeroFold := by

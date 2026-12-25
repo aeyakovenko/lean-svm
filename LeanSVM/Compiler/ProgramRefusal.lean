@@ -303,6 +303,8 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           simp only [hcall, evalIRProgStmts_nil]
           cases d
           all_goals rfl
+      case callTagWord t w name args =>
+        simp [checkStatement, callLike, checkCallRefinement, checkCallRefinementAt] at head
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -318,6 +320,8 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           exact local_trap p ec hs fc x fuel depth S D D' d name args mid cnt ir s hf hv ih
             head hp.1 (hr.1.symm ▸ hr) (hr.1.symm ▸ hAct) hPriv hd
             hh harity (by simpa only [hr.1] using hsafe.1) hcall
+        | haltedTagWord a b mem env => simp only [hcall] at he
+                                       cases he
         | halted rv mem env =>
           simp only [hcall] at he
           have hhalt := (runIRBlocks_halted_iff p solanaSyscallSem hf fuel 0 _ s.host rv mem env).mpr hcall
@@ -369,6 +373,8 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
                 cases he
       | ret rv => simp only [ht] at he
                   cases he
+      | retTagWord a b => simp only [ht] at he
+                          cases he
       | jump tgt args =>
         simp only [ht] at he
         cases htarget : findBlock? f.blocks.toList tgt with

@@ -239,6 +239,7 @@ private def substStmt (am : Std.HashMap VReg VReg) : Stmt → Stmt
   | .storeStack sz off v   => .storeStack sz off (resolveAlias am v)
   | .syscall d? s args     => .syscall d? s (args.map (resolveAlias am))
   | .call d? s args        => .call d? s (args.map (resolveAlias am))
+  | .callTagWord t w s args => .callTagWord t w s (args.map (resolveAlias am))
   | s                      => s
 
 /-- Substitute register aliases in a terminator. -/
@@ -249,6 +250,7 @@ private def substTerm (am : Std.HashMap VReg VReg) : Term → Term
   | .brCmpImm op l imm t ta e ea => .brCmpImm op (resolveAlias am l) imm t (ta.map (resolveAlias am)) e (ea.map (resolveAlias am))
   | .ret v                       => .ret (resolveAlias am v)
   | .unreach                     => .unreach
+  | .retTagWord t w              => .retTagWord (resolveAlias am t) (resolveAlias am w)
 
 /-- Forward pass: copy propagation, constant folding, strength reduction, address-offset &
     direct `r10` stack folding, `storeImm` folding, local CSE, and compare-branch fusion. -/
@@ -841,7 +843,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
                   else .storeImm msz dst moff mimm
                 outStmts := outStmts.push stStmt
           | _, _ => pure ()
-      | .call _ _ _ | .syscall _ _ _ =>
+      | .call _ _ _ | .callTagWord _ _ _ _ | .syscall _ _ _ =>
         localLoads := {}
         localStackLoads := {}
       | _ => pure ()
@@ -1399,13 +1401,15 @@ def optimizeFunc (f : Func) : Func :=
 
 /-! ### Interprocedural Dead Helper Elimination (`removeDeadHelpers`) -/
 
-/-- All helper labels directly called by `Stmt.call` inside `f`. -/
+/-- The helper a statement calls. -/
+def Stmt.calledLabel : Stmt → Option String
+  | .call _ lbl _ | .callTagWord _ _ lbl _ => some lbl
+  | _ => none
+
+/-- All helper labels directly called inside `f`. -/
 def Func.calledLabels (f : Func) : List String :=
   f.blocks.toList.flatMap fun blk =>
-    blk.stmts.toList.filterMap fun s =>
-      match s with
-      | .call _ lbl _ => some lbl
-      | _ => none
+    blk.stmts.toList.filterMap Stmt.calledLabel
 
 /-- Deduplicated append of `xs` into `acc`. -/
 def addUniqueLabels (acc : List String) (xs : List String) : List String :=

@@ -43,7 +43,7 @@ def Term.edges : Term → List (BlockId × Array VReg)
   | .br _ t ta e ea                => [(t, ta), (e, ea)]
   | .brCmp _ _ _ t ta e ea         => [(t, ta), (e, ea)]
   | .brCmpImm _ _ _ t ta e ea      => [(t, ta), (e, ea)]
-  | .ret _ | .unreach              => []
+  | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- Direct operand uses of a terminator (excluding edge arguments). -/
 def Term.directUses : Term → List VReg
@@ -53,6 +53,7 @@ def Term.directUses : Term → List VReg
   | .brCmpImm _ l _ _ _ _ _ => [l]
   | .ret v                  => [v]
   | .unreach                => []
+  | .retTagWord t w         => [t, w]
 
 /-- True iff `r` is a callee-saved sBPF register (`r6..r9`). -/
 def isCalleeSavedReg (r : Reg) : Bool :=
@@ -314,7 +315,12 @@ def checkProgramCFG (prog : Program) : Bool :=
       blk.stmts.toList.all fun s =>
         match s with
         | .call _ lbl _ => validCallLabel lbl
+        | .callTagWord .. => false
         | _             => true
+      && match blk.term with
+        -- not certified yet: there is no simulation for two result words
+        | .retTagWord .. => false
+        | _              => true
   prog.entry.isEntry &&
   prog.helpers.toList.all (!·.isEntry) &&
   listNoDup helperLabels &&

@@ -68,6 +68,7 @@ def runCursor (p : Program) (fuel : Nat) (c : IRCursor) : IREnd SvmMeta :=
     | some blk =>
       match evalIRTerm blk.term irst1 with
       | .ret v => .halted v irst1.mem env1
+      | .retTagWord t w => .haltedTagWord t w irst1.mem env1
       | .trap => .stuck
       | .jump tgt args =>
         match findBlock? c.func.blocks.toList tgt with
@@ -94,6 +95,7 @@ theorem runBlocks_succ (p : Program) (f : Func) (n : Nat) (bid : BlockId) (st : 
   | ok irst1 env1 =>
     cases evalIRTerm blk.term irst1 with
     | ret v => rfl
+    | retTagWord a b => rfl
     | trap => rfl
     | jump tgt args =>
       cases findBlock? f.blocks.toList tgt with
@@ -146,6 +148,9 @@ private theorem runCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IR
       | ret v =>
         simp only [hT] at h
         cases h
+      | retTagWord a b =>
+        simp only [hT] at h
+        cases h
       | jump tgt args =>
         simp only [hT] at h ⊢
         cases hF : findBlock? c.func.blocks.toList tgt with
@@ -190,6 +195,19 @@ theorem step_refuses {p : Program} {c c' : IRCursor} (h : IRStep p c c') (hc : R
     simp only [runIRBlocks.runIRStmts, hH, hSz, ite_true, hk2]
     cases d
     all_goals rfl
+  | @callTagWord _ t w l a r hf blk0 ce ra rb mem2 env2 hs hH hSz hB hSeg hRet =>
+    obtain ⟨k, hk⟩ := segs_halts_any hSeg (o := .haltedTagWord ra rb mem2 env2) (by simp)
+      ⟨0, cursor_ends_halts p hRet⟩
+    have hBlk := evalBlocks_succ p hf k 0
+      (initFuncIRState hf (a.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
+        c.st.rodataBase c.st.rodataBytes) c.env blk0 hB
+    rw [← hBlk, runIRBlocks_haltedTagWord_iff] at hk
+    have hk2 := (runIRBlocks_fuel_mono p solanaSyscallSem (k + 1) (max (k + 1) n)
+      (Nat.le_max_left _ _)).1 hf 0 _ c.env (.haltedTagWord ra rb mem2 env2) (by simp) hk
+    refine ⟨max (k + 1) n, Eq.trans ?_ (runCursor_mono p (Nat.le_max_right (k + 1) n) hn)⟩
+    refine runCursor_congr p (max (k + 1) n) c _ rfl rfl ?_
+    rw [hs]
+    simp only [runIRBlocks.runIRStmts, hH, hSz, ite_true, hk2]
   | jump hs hB hT hF hSz =>
     refine ⟨n + 1, ?_⟩
     unfold runCursor

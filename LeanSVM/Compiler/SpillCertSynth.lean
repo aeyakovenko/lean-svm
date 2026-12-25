@@ -208,7 +208,7 @@ private def paramNeedsClean (f : Func) (p : VReg) : Bool :=
   paramTaint f p true fun ts dirty s =>
     match s with
     | .load _ _ base _ => (ts, dirty || base ∈ ts)
-    | .syscall _ _ args | .call _ _ args => (ts, dirty || args.any (· ∈ ts))
+    | .syscall _ _ args | .call _ _ args | .callTagWord _ _ _ args => (ts, dirty || args.any (· ∈ ts))
     | _ => (stepAddrTaint ts s, dirty)
 
 private def paramReadsDupByte (f : Func) (p : VReg) : Bool :=
@@ -692,7 +692,7 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
                     let wF := applyCondWrites exitSt.2.1 condW b.term false
                     let acc1 := updateEdge loopHeaders blks useWalk widen acc eT wT exitSt.2.2 tB tA
                     updateEdge loopHeaders blks useWalk widen acc1 eF wF exitSt.2.2 eB eA
-                | .ret _ | .unreach => acc) (stMap, false)
+                | .ret _ | .retTagWord _ _ | .unreach => acc) (stMap, false)
         if !changed then nextMap else go n' nextMap
   let finalMap := go total initMap
   let normEntry := normEnv entryEnv

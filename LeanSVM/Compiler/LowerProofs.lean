@@ -221,7 +221,7 @@ def evalIRStmt (s : Stmt) (st : IRState) : Option IRState :=
     some (st.setMem (storeBytes st.mem (st.stackPtr + signExt16 off) sz (signExt32 imm)))
   | .stackAddr d off =>
     some (st.setVReg d (st.stackPtr + signExt16 off))
-  | .syscall .. | .call .. => none
+  | .syscall .. | .call .. | .callTagWord .. => none
   | .rodataLoad sz d idx roOff n =>
     some (st.setVReg d (rodataLoadVal st.rodataBytes sz roOff n (st.vregs idx)))
 
@@ -259,6 +259,7 @@ inductive IRTermResult where
   | jump (target : BlockId) (args : Array VReg)
   | ret (val : UInt64)
   | trap
+  | retTagWord (tag word : UInt64)
   deriving Repr, BEq, DecidableEq
 
 /-- Operational semantics of a block terminator `Term`. -/
@@ -273,6 +274,7 @@ def evalIRTerm (t : Term) (st : IRState) : IRTermResult :=
     if op.evalU64 (st.vregs l) (signExt32 imm) then .jump tBlk tArgs else .jump eBlk eArgs
   | .ret v => .ret (st.vregs v)
   | .unreach => .trap
+  | .retTagWord t w => .retTagWord (st.vregs t) (st.vregs w)
 
 /-- Evaluate one complete basic block (statements followed by terminator). -/
 def evalIRBlock (blk : Block) (st : IRState) : Option (IRTermResult × IRState) :=
@@ -294,7 +296,7 @@ def evalIRStep (f : Func) (bid : BlockId) (st : IRState) : IRStepResult :=
     match evalIRBlock blk st with
     | none => .stuck
     | some (.ret v, st') => .halted v st'
-    | some (.trap, _) => .stuck
+    | some (.trap, _) | some (.retTagWord .., _) => .stuck
     | some (.jump tgt args, st') =>
       match findBlock? f.blocks.toList tgt with
       | none => .stuck
@@ -2764,13 +2766,13 @@ def isStraightIRStmt : Stmt → Bool
   | .constImm _ _ | .constRodata _ _ | .mov _ _ | .binOp _ _ _ _ | .binImm _ _ _ _
   | .neg64 _ _ | .load _ _ _ _ | .store _ _ _ _ | .storeImm _ _ _ _
   | .loadStack _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ | .stackAddr _ _ | .alloc _ _ => true
-  | .cmp .. | .syscall .. | .call .. => false
+  | .cmp .. | .syscall .. | .call .. | .callTagWord .. => false
   | .rodataLoad .. => false -- needs the `.rodata` mirror side condition: handled on its own path
 
 /-- True iff `s` is any intra-procedural `SbfIR` statement (including `.cmp`, excluding external
     `.syscall`/`.call`). -/
 def isIntraIRStmt : Stmt → Bool
-  | .syscall .. | .call .. => false
+  | .syscall .. | .call .. | .callTagWord .. => false
   | _ => true
 
 /-- True iff a `VReg` is allocated to a register or rematerialized immediate (not a stack spill). -/
@@ -3175,6 +3177,7 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hStraight
   | call _ _ _ => simp [isStraightIRStmt] at hStraight
+  | callTagWord _ _ _ _ => simp [isStraightIRStmt] at hStraight
   | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hStraight
 
 private theorem array_push_append (a b : Array α) (x : α) :
@@ -3475,6 +3478,7 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hs
   | syscall _ _ _ => simp [isStraightIRStmt] at hs
   | call _ _ _ => simp [isStraightIRStmt] at hs
+  | callTagWord _ _ _ _ => simp [isStraightIRStmt] at hs
   | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hs
 
 theorem emitStmtList_cons_straight (f : Func) (alloc : AllocResult) (s : Stmt) (rest : List Stmt)
@@ -3530,7 +3534,7 @@ def execMachTerm (alloc : AllocResult) (t : Term) (mst : MachState) : MachStepRe
     let o2 := if vr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 vr)
     let mst' := execStraight o2.toList mst
     .halted (mst'.regs Reg.r0) mst'
-  | .unreach => .stuck
+  | .unreach | .retTagWord _ _ => .stuck
 
 /-- Execute one basic block of compiled sBPF instructions (`emitStmtList` + `execMachTerm`). -/
 def execMachBlock (f : Func) (alloc : AllocResult) (blk : Block) (mst : MachState) : MachStepResult :=
@@ -3866,6 +3870,7 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | callTagWord _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
 
 private theorem checkStmtsBackward_cons_some (base total : Nat) (alloc : AllocResult)
@@ -4048,6 +4053,9 @@ theorem validateBlockCodegen_sound (f : Func) (alloc : AllocResult)
       cases hT : blk.term with
       | jmp _ _ => simp [hT, Term.directUses] at hu
       | br c _ _ _ _ => simp [hT, Term.directUses] at hu; simp [Term.usedRegs, hu]
+      | retTagWord t w =>
+        simp [hT, Term.directUses] at hu
+        rcases hu with rfl | rfl <;> simp [Term.usedRegs]
       | brCmp _ l r _ _ _ _ =>
         simp [hT, Term.directUses] at hu
         rcases hu with rfl | rfl <;> simp [Term.usedRegs]
@@ -4140,6 +4148,8 @@ theorem validateBlockCodegen_sound (f : Func) (alloc : AllocResult)
       -- Case-split on the block terminator `blk.term`
       cases hTerm : blk.term with
       | unreach =>
+        simp [evalIRTerm]
+      | retTagWord _ _ =>
         simp [evalIRTerm]
       | ret v =>
         simp only [evalIRTerm]
@@ -4585,7 +4595,7 @@ theorem evalIRStmt_vreg_of_defReg_ne (s : Stmt) (st st' : IRState) (r : VReg)
   | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at hExec
     rw [← hExec]; rfl
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at hExec; cases hExec
   | constImm d _ | constRodata d _ | mov d _ | neg64 d _ | cmp _ d _ _ | load _ d _ _
   | loadStack _ d _ | stackAddr d _ | rodataLoad _ d _ _ _ =>

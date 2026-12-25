@@ -117,7 +117,11 @@ def checkProgramCFGFast (prog : Program) : Bool :=
       blk.stmts.toList.all fun s =>
         match s with
         | .call _ lbl _ => validCallLabel lbl
+        | .callTagWord .. => false
         | _             => true
+      && match blk.term with
+        | .retTagWord .. => false
+        | _              => true
   let noUnreach (f : Func) : Bool :=
     f.blocks.toList.all fun blk => match blk.term with | .unreach => false | _ => true
   prog.entry.isEntry &&
@@ -532,6 +536,7 @@ def stmtKindL (f : Func) (ls : List (VReg × Loc)) (s : Stmt) (la : List VReg) :
   | .cmp _ _ l r => (liveBeforeStmt s la).contains l && (liveBeforeStmt s la).contains r
   | .syscall .. => false
   | .call .. => false
+  | .callTagWord .. => false
   | .rodataLoad .. => (stmtCodeL f ls s 0).all insnTF
   | .binOp op _ _ _ =>
     isStraightIRStmt s && stmtImmWellFormed s && (op.mayTrap || (stmtCodeL f ls s 0).all insnTF)

@@ -37,6 +37,7 @@ open LeanSVM.Compiler.LowerObservation
 def callLike : Stmt → Bool
   | .call .. => true
   | .syscall .. => true
+  | .callTagWord .. => true
   | _ => false
 
 /-- Check the live-after set at this occurrence as well as certificate-wide occurrences. -/
@@ -1197,9 +1198,24 @@ def evalIRStmtsDirtyWith
             (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
           match evalIRProgBlocks p solanaSyscallSem hf fuel 0 ci env with
           | .stuck => none
+          | .haltedTagWord .. => none
           | .halted rv mem' env' =>
             let Dcal := evalBlock p hs x hf (depth + 1) 0 ci env (fun a => D a ∨ LaterSpills x hs depth a)
             evalIRStmtsDirtyWith evalBlock p hs x fuel depth rest (retState irst dst rv mem') env' Dcal
+        else none
+    | .callTagWord t w name args =>
+      match findHelper? p.helpers.toList name with
+      | none => none
+      | some hf =>
+        if args.size == hf.params.size then
+          let ci := initFuncIRState hf (args.toList.map irst.vregs) irst.mem
+            (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+          match evalIRProgBlocks p solanaSyscallSem hf fuel 0 ci env with
+          | .stuck => none
+          | .halted .. => none
+          | .haltedTagWord a b mem' env' =>
+            let Dcal := evalBlock p hs x hf (depth + 1) 0 ci env (fun a => D a ∨ LaterSpills x hs depth a)
+            evalIRStmtsDirtyWith evalBlock p hs x fuel depth rest (((irst.setMem mem').setVReg t a).setVReg w b) env' Dcal
         else none
     | _ =>
       match evalIRStmt s irst with
@@ -1221,7 +1237,7 @@ def evalIRBlocksDirty (p : Program) (hs : List FuncCert) (x : Input) (f : Func) 
       | none => D
       | some (D1, irst1, env1) =>
         match evalIRTerm blk.term irst1 with
-        | .ret _ | .trap => D1
+        | .ret _ | .retTagWord _ _ | .trap => D1
         | .jump tgt args =>
           match findBlock? f.blocks.toList tgt with
           | none => D1
@@ -1264,7 +1280,29 @@ private theorem evalIRStmtsDirtyWith_sub {evalBlock : Program → List FuncCert 
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => simp [hCall] at h
+          | haltedTagWord a' b' mem' env' => simp [hCall] at h
           | halted rv mem' env' =>
+            simp only [hCall] at h
+            rcases ih h ha with hDcal | hLat
+            · rcases hB _ _ _ _ _ _ hDcal with hIn | hLat'
+              · exact hIn
+              · exact Or.inr (LaterSpills_mono (Nat.le_succ depth) hLat')
+            · exact Or.inr hLat
+        · simp [hSz] at h
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith] at h
+      cases hFind : findHelper? p.helpers.toList name with
+      | none => simp [hFind] at h
+      | some hf =>
+        simp only [hFind] at h
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h
+          cases hCall : evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => simp [hCall] at h
+          | halted rv mem' env' => simp [hCall] at h
+          | haltedTagWord a' b' mem' env' =>
             simp only [hCall] at h
             rcases ih h ha with hDcal | hLat
             · rcases hB _ _ _ _ _ _ hDcal with hIn | hLat'
@@ -1305,6 +1343,9 @@ theorem evalIRBlocksDirty_sub {p hs x f fuel depth bid irst env D a}
           simp only [hT] at h
           exact hSub1 a h
         | trap =>
+          simp only [hT] at h
+          exact hSub1 a h
+        | retTagWord _ _ =>
           simp only [hT] at h
           exact hSub1 a h
         | jump tgt args =>
@@ -1353,9 +1394,24 @@ theorem evalIRStmtsDirtyWith_eq_prog
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => rfl
+          | haltedTagWord a' b' mem' env' => rfl
           | halted rv mem' env' =>
             cases dst
             all_goals exact ih
+        · simp [hSz]
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith]
+      cases findHelper? p.helpers.toList name with
+      | none => rfl
+      | some hf =>
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte]
+          cases evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => rfl
+          | halted rv mem' env' => rfl
+          | haltedTagWord a' b' mem' env' => exact ih
         · simp [hSz]
     | _ =>
       dsimp only [evalIRStmtsDirtyWith]
@@ -1427,7 +1483,29 @@ theorem evalIRStmtsDirtyWith_or
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => simp [hCall] at h1
+          | haltedTagWord a' b' mem' env' => simp [hCall] at h1
           | halted rv mem' env' =>
+            simp only [hCall] at h1 h2
+            exact ih (fun a ha => hB hf (depth + 1) 0 _ env _ _
+              (fun b hb => by
+                rcases hb with hb | hL
+                · exact (hSub b hb).imp Or.inl id
+                · exact Or.inl (Or.inr hL)) a ha) h1 h2
+        · simp [hSz] at h1
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith] at h1 h2
+      cases hFind : findHelper? p.helpers.toList name with
+      | none => simp [hFind] at h1
+      | some hf =>
+        simp only [hFind] at h1 h2
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h1 h2
+          cases hCall : evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => simp [hCall] at h1
+          | halted rv mem' env' => simp [hCall] at h1
+          | haltedTagWord a' b' mem' env' =>
             simp only [hCall] at h1 h2
             exact ih (fun a ha => hB hf (depth + 1) 0 _ env _ _
               (fun b hb => by
@@ -1501,6 +1579,9 @@ private theorem evalIRBlocksDirty_or_gen {p hs x fuel} {E : UInt64 → Prop} :
           simp only [hT] at hb ⊢
           exact hSub' b hb
         | trap =>
+          simp only [hT] at hb ⊢
+          exact hSub' b hb
+        | retTagWord _ _ =>
           simp only [hT] at hb ⊢
           exact hSub' b hb
         | jump tgt args =>
@@ -2770,6 +2851,8 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
           exact finish _ env D' z hz hpc (hsp ▸ hrel) hframes hhost hkeep
             (hr.1 ▸ hSyscAdm.2.1) (fun a ha => hPriv a (hSyscAdm.1 a ha))
             (fun a ha => Or.inl (hSyscAdm.1 a ha)) (hTail rv mem env hcall) he
+      case callTagWord t w name args =>
+        simp [checkStatement, callLike, checkCallRefinement, checkCallRefinementAt] at head
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -2779,6 +2862,8 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
               ir.rodataBase ir.rodataBytes) s.host with
         | stuck => simp only [hcall] at he
                    contradiction
+        | haltedTagWord a b mem env => simp only [hcall] at he
+                                       contradiction
         | halted rv mem env =>
           simp only [hcall] at he
           obtain ⟨D', hAct', hPriv', hSub', hCallAdm⟩ := had
@@ -2850,6 +2935,8 @@ theorem blocks_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input
       cases ht : evalIRTerm b.term ir' with
       | trap => simp only [ht] at he
                 contradiction
+      | retTagWord a b => simp only [ht] at he
+                          cases he
       | ret rv =>
         simp only [ht, IRProgOutcome.halted.injEq] at he
         obtain ⟨v, hvterm, hvval⟩ := term_ret_operand b.term ir' rv ht

@@ -603,7 +603,7 @@ private def valToConstNat? : Val → Option Nat
 private def termEdges : Term → List (BlockId × Array VReg)
   | .jmp t a => [(t, a)]
   | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
-  | .ret _ | .unreach => []
+  | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- The registers of one function that hold the same constant however they are reached: `some (some c)`.
     A register's value is the join of all its definitions: `constImm`, `mov`, and for a block parameter the

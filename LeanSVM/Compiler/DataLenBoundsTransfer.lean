@@ -677,7 +677,7 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
         exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
     exact ⟨trivial, dataLenEnv_setReg_sound (dataLenEnv_setMem_of_headersAgree hEnv hHa) trivial,
       rfl, rfl, hHa⟩
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp [evalIRStmt] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

@@ -243,6 +243,7 @@ def transferStmt (fs : List RegFact) (s : Stmt) : List RegFact :=
       (.stackSlotMask off)
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => killMem kept
   | .call d _ _ | .syscall d _ _ => killHost d fs
+  | .callTagWord .. => killMem kept
   | .binImm .and64 d _ imm => kept ++ andFacts d (fun m => signExt32 imm == m)
   | .binImm op d _ _ => if op.is32 then kept ++ [.masked d 0xffffffff] else kept
   | .binOp .and64 d l r => kept ++ andFacts d (fun m => hasMask fs l m || hasMask fs r m)
@@ -416,7 +417,7 @@ private theorem evalIRStmt_stackPtr {s : Stmt} {st st' : IRState}
         · cases he
         · cases he
           rfl)
-  | call _ _ _ | syscall _ _ _ => simp [evalIRStmt] at he
+  | call _ _ _ | syscall _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at he
   | _ =>
     cases he
     rfl
@@ -442,7 +443,7 @@ private theorem evalIRStmt_mem_nonstore {s : Stmt} {st st' : IRState}
           rfl)
   | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | alloc _ _ =>
     exact False.elim hns
-  | call _ _ _ | syscall _ _ _ => simp [evalIRStmt] at he
+  | call _ _ _ | syscall _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at he
   | _ =>
     cases he
     rfl
@@ -534,7 +535,7 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
   | store _ _ _ _ | storeImm _ _ _ _ | storeStackImm _ _ _ =>
     cases he
     exact killMem_killDefs_sound h hvreg rfl
-  | call _ _ _ | syscall _ _ _ => simp [evalIRStmt] at he
+  | call _ _ _ | syscall _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at he
   | binImm op d a imm =>
     have hmem := evalIRStmt_mem_nonstore he trivial
     have hk := killDefs_sound h hvreg hmem hsp
@@ -620,6 +621,14 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
   | alloc _ _ => exact killMem_killDefs_sound h hvreg hsp
   | neg64 _ _ | constRodata _ _ | rodataLoad _ _ _ =>
     exact killDefs_sound h hvreg (evalIRStmt_mem_nonstore he trivial) hsp
+
+theorem callTagWord_sound {fs : List RegFact} {st : IRState} {t w mem a b}
+    (h : FactsHold fs st) :
+    FactsHold (killMem (killDefs [t, w] fs)) (((st.setMem mem).setVReg t a).setVReg w b) := by
+  refine killMem_killDefs_sound h (fun r hr => ?_) rfl
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+  rw [IRState.setVReg_ne _ _ _ _ hr.2, IRState.setVReg_ne _ _ _ _ hr.1]
+  rfl
 
 theorem host_sound {fs : List RegFact} {st : IRState} {d rv mem}
     (h : FactsHold fs st) : FactsHold (killHost d fs) (hostResult st d rv mem) := by
@@ -715,6 +724,7 @@ theorem edge_sound {t : Term} {st : IRState} {b args}
     ∃ edge ∈ edges t, edge.target = b ∧ edge.args = args ∧ FactsHold edge.extra st := by
   have hn : FactsHold [] st := by simp [FactsHold]
   cases t with
+  | retTagWord _ _ => simp [evalIRTerm] at h
   | jmp b a =>
     cases h
     exact ⟨⟨b, args, []⟩, by simp [edges], rfl, rfl, hn⟩
@@ -1068,7 +1078,7 @@ private def stmtUseRegs : Stmt → List VReg
   | .mov _ s | .binImm _ _ s _ | .neg64 _ s | .load _ _ s _
   | .storeImm _ s _ _ | .storeStack _ _ s | .rodataLoad _ _ s _ _ => [s]
   | .binOp _ _ l r | .cmp _ _ l r | .store _ l _ r => [l, r]
-  | .syscall _ _ args | .call _ _ args => args.toList
+  | .syscall _ _ args | .call _ _ args | .callTagWord _ _ _ args => args.toList
 
 private def termUseRegs : Term → List VReg
   | .jmp _ args => args.toList
@@ -1077,6 +1087,7 @@ private def termUseRegs : Term → List VReg
   | .brCmpImm _ l _ _ tArgs _ eArgs => l :: (tArgs.toList ++ eArgs.toList)
   | .ret v => [v]
   | .unreach => []
+  | .retTagWord t w => [t, w]
 
 private def candidateAllocSizes (f : Func) : List Nat :=
   if f.stackAllocBytes == 0 then []
@@ -1614,6 +1625,8 @@ theorem IRStep_preserves_facts {p cert c c'} (step : IRStep p c c')
     exact cursor_stmt h hs (fun _ hh => host_sound hh)
   | call hs _ _ _ _ _ =>
     exact cursor_stmt h hs (fun _ hh => host_sound hh)
+  | callTagWord hs _ _ _ _ _ =>
+    exact cursor_stmt h hs (fun _ hh => callTagWord_sound hh)
   | jump hs hb he ht _ => exact cursor_jump h hs hb he ht
 
 theorem checkHelperEntry_sound {p C c d l a rest f} (b : Block)

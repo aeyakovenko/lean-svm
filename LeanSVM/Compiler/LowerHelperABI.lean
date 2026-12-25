@@ -2611,7 +2611,7 @@ private theorem tagged_return_run_resolved (p : Program) (ic : IRCursor) (blk : 
                   (ic1.st.vregs source)) ic1.env)
           next => simp at hres
       next => simp at hres
-    | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ | ret _ | unreach =>
+    | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ | ret _ | retTagWord _ _ | unreach =>
       simp [hterm] at hres
   | cons s rest =>
     simp only [hdrop, Option.some.injEq, Prod.mk.injEq] at hres

@@ -143,10 +143,20 @@ theorem evalIRProgStmts_sp {σ : Type} (p : Program) (sys : IRSyscallSem σ) (fu
       · cases h
       · split at h
         · split at h
-          · cases h
-          · have hStep := ih _ _ h
-            cases dst?
-            all_goals exact hStep
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          cases dst?
+          all_goals exact hStep
+        · cases h
+    | callTagWord t w _ _ =>
+      dsimp only at h
+      split at h
+      · cases h
+      · split at h
+        · split at h
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          exact hStep
         · cases h
     | _ =>
       dsimp only at h

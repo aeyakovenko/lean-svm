@@ -285,6 +285,7 @@ def normBinImm (facts : List SymFact) (op0 : BinOp) (l : VReg) (imm0 : Int32) : 
 /-- Check that a single statement `s` is soundly rewritten to `s'` under `(facts, mFacts)`. -/
 def checkForwardStmtPair (facts : List SymFact) (mFacts : List MemFact) (s s' : Stmt) : Bool :=
   match s with
+  | .callTagWord .. => false
   | .constImm d v => decide (s' = .constImm d v)
   | .constRodata d off => decide (s' = .constRodata d off)
   | .stackAddr d off => decide (s' = .stackAddr d off)
@@ -437,7 +438,7 @@ def updateFactsPair (facts : List SymFact) (mFacts : List MemFact) (s s' : Stmt)
     | .loadStack sz d off => .stackLoadEq d sz off :: mFacts1
     | .store .b8 base off val => [.loadEq val .b8 base off]
     | .storeStack .b8 off val => [.stackLoadEq val .b8 off]
-    | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .alloc .. => []
+    | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .callTagWord .. | .alloc .. => []
     | _ => mFacts1
   (newFacts, newMFacts)
 
@@ -512,6 +513,7 @@ def checkForwardCmpBranch (facts : List SymFact) (op : CmpOp) (l r : VReg)
 /-- Check that terminator `t1` is soundly rewritten to `t2` under `facts`. -/
 def checkForwardTerm (facts : List SymFact) (t1 t2 : Term) : Bool :=
   match t1 with
+  | .retTagWord .. => false
   | .ret v1 =>
     match t2 with | .ret v2 => factsEq facts v1 v2 | _ => false
   | .unreach => decide (t2 = .unreach)
@@ -1286,6 +1288,7 @@ private theorem checkForwardStmtPair_evalIRStmt (facts : List SymFact) (mFacts :
     unfold evalCallArgs; simp only [Prod.mk.injEq]
     exact ⟨hElem 0, hElem 1, hElem 2, hElem 3, hElem 4⟩
   cases s with
+  | callTagWord t w lbl args => unfold checkForwardStmtPair at h; cases h
   | rodataLoad sz d idx roOff n =>
     unfold checkForwardStmtPair at h
     cases s' with
@@ -1609,6 +1612,7 @@ private theorem addFrom_sound (facts : List SymFact) (st st' : IRState)
   | stackAddr d sOff =>
     unfold evalIRStmt at hEval; dsimp only at hEval; cases hEval
     intro f hf; simp only [List.mem_singleton] at hf; subst hf; simp [SymFact.holds]
+  | callTagWord _ _ _ _ => unfold evalIRStmt at hEval; dsimp only at hEval; cases hEval
   | mov d src =>
     unfold evalIRStmt at hEval; dsimp only at hEval; cases hEval
     by_cases hne : (d != src) = true
@@ -1700,7 +1704,8 @@ private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List
     | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ =>
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
       intro f hf; have hH := hSat f hf; cases f <;> exact hH
-    | syscall _ _ _ | call _ _ _ => unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
+    | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
+      unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
     | alloc d _ =>
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
       exact killSymReg_sound facts (st.setMem _) d _ (by intro f hf; have hH := hSat f hf; cases f <;> exact hH)
@@ -1752,7 +1757,7 @@ private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List
         intro m hm; simp only [List.mem_singleton] at hm; subst hm
         simp [MemFact.holds, Proofs.loadBytes_storeBytes_b8_same]
       | b1 | b2 | b4 => intro m hm; cases hm
-    | storeImm _ _ _ _ | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ | alloc _ _ =>
+    | storeImm _ _ _ _ | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ | alloc _ _ =>
       intro m hm; cases hm
     | constImm d _ | constRodata d _ | mov d _ | neg64 d _ | cmp _ d _ _ | stackAddr d _ =>
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
@@ -1794,7 +1799,7 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
       | .loadStack sz d off => .stackLoadEq d sz off :: (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts)
       | .store .b8 base off val => [.loadEq val .b8 base off]
       | .storeStack .b8 off val => [.stackLoadEq val .b8 off]
-      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .alloc .. => []
+      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .callTagWord .. | .alloc .. => []
       | _ => (s'.defRegs.foldl (fun fs d => killMemReg d fs) mFacts)) = [] := by
     rcases hNonPure' with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
   have hSym1 : (updateFactsPair facts mFacts s s').1 =
@@ -1810,9 +1815,17 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
   | none => exact hSatMem
   | some d => exact killSymReg_sound facts (st.setMem mem1) d rv hSatMem
 
+private theorem checkForwardStmtPair_not_tagWord (facts : List SymFact) (mFacts : List MemFact)
+    (s s' : Stmt) (h : checkForwardStmtPair facts mFacts s s' = true) :
+    ∀ t w lbl a, s' ≠ .callTagWord t w lbl a := by
+  intro t w lbl a he
+  subst he
+  cases s <;> simp [checkForwardStmtPair, checkForwardBinOp, checkForwardBinImmNorm] at h
+
 private theorem runIRStmts_cons_nonCall {σ : Type} (P : Program) (sys : IRSyscallSem σ)
     (k : Nat) (s : Stmt) (rest : List Stmt) (st : IRState) (env : σ)
-    (hNotS : ∀ d? sym a, s ≠ .syscall d? sym a) (hNotC : ∀ d? lbl a, s ≠ .call d? lbl a) :
+    (hNotS : ∀ d? sym a, s ≠ .syscall d? sym a) (hNotC : ∀ d? lbl a, s ≠ .call d? lbl a)
+    (hNotT : ∀ t w lbl a, s ≠ .callTagWord t w lbl a) :
     runIRBlocks.runIRStmts P sys k (s :: rest) st env =
       match evalIRStmt s st with
       | none => .stuck
@@ -1820,6 +1833,7 @@ private theorem runIRStmts_cons_nonCall {σ : Type} (P : Program) (sys : IRSysca
   cases s with
   | syscall d? sym a => exact absurd rfl (hNotS d? sym a)
   | call d? lbl a => exact absurd rfl (hNotC d? lbl a)
+  | callTagWord t w lbl a => exact absurd rfl (hNotT t w lbl a)
   | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
   | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _
   | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
@@ -1848,17 +1862,18 @@ private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSysca
       rcases c with ⟨msz, moff, mimm⟩
       unfold checkMemsetChunkStmt at hOne
       have hStepSt : evalIRStmt s' st = some (st.setMem (storeBytes st.mem (st.vregs dst + signExt16 moff) msz (signExt32 mimm))) ∧
-                     (∀ d? sym a, s' ≠ .syscall d? sym a) ∧ (∀ d? lbl a, s' ≠ .call d? lbl a) := by
+                     (∀ d? sym a, s' ≠ .syscall d? sym a) ∧ (∀ d? lbl a, s' ≠ .call d? lbl a) ∧
+                     (∀ t w lbl a, s' ≠ .callTagWord t w lbl a) := by
         cases s' with
         | storeImm sz' base' off' imm' =>
           simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hOne
           rcases hOne with ⟨⟨rfl, rfl⟩, hAddr⟩
-          refine ⟨?_, fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he)⟩
+          refine ⟨?_, fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), fun _ _ _ _ he => (nomatch he)⟩
           unfold evalIRStmt; dsimp only; rw [factsAddrEq_sound facts st hSat dst moff base' off' hAddr]
         | storeStackImm sz' sOff imm' =>
           simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hOne
           rcases hOne with ⟨⟨rfl, rfl⟩, hAddr⟩
-          refine ⟨?_, fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he)⟩
+          refine ⟨?_, fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), fun _ _ _ _ he => (nomatch he)⟩
           unfold evalIRStmt; dsimp only; rw [factsStackAddrEq_sound facts st hSat dst moff sOff hAddr]
         | _ => cases hOne
       have hSatMem : StSatisfiesSym facts (st.setMem (storeBytes st.mem (st.vregs dst + signExt16 moff) msz (signExt32 mimm))) :=
@@ -1866,7 +1881,7 @@ private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSysca
       have hCons : runIRBlocks.runIRStmts P sys k ((s' :: ss') ++ rest) st env =
           runIRBlocks.runIRStmts P sys k (ss' ++ rest)
             (st.setMem (storeBytes st.mem (st.vregs dst + signExt16 moff) msz (signExt32 mimm))) env := by
-        rw [List.cons_append, runIRStmts_cons_nonCall P sys k s' (ss' ++ rest) st env hStepSt.2.1 hStepSt.2.2, hStepSt.1]
+        rw [List.cons_append, runIRStmts_cons_nonCall P sys k s' (ss' ++ rest) st env hStepSt.2.1 hStepSt.2.2.1 hStepSt.2.2.2, hStepSt.1]
       rw [hCons, ih ss' _ hSatMem hRest]
       rfl
 
@@ -2065,8 +2080,11 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
               (∀ st' env', runIRBlocks.runIRStmts P sys k (s :: rest) st env = .ok st' env' →
                 StSatisfiesSym endFacts st') := fun hNotS hNotC => by
             have ⟨hNotS', hNotC', hEvEq⟩ := hStep.2.2 hNotS hNotC
-            rw [runIRStmts_cons_nonCall P sys k s rest st env hNotS hNotC,
-                runIRStmts_cons_nonCall P sys k s' rest' st env hNotS' hNotC', ← hEvEq]
+            have hNotT : ∀ t w lbl a, s ≠ .callTagWord t w lbl a := fun t w lbl a he => by
+              subst he; simp [checkForwardStmtPair] at hPair
+            have hNotT' := checkForwardStmtPair_not_tagWord facts mFacts s s' hPair
+            rw [runIRStmts_cons_nonCall P sys k s rest st env hNotS hNotC hNotT,
+                runIRStmts_cons_nonCall P sys k s' rest' st env hNotS' hNotC' hNotT', ← hEvEq]
             cases hE1 : evalIRStmt s st with
             | none => exact ⟨rfl, fun _ _ h => by cases h⟩
             | some st1 =>
@@ -2113,6 +2131,7 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
                           st.rodataBase st.rodataBytes) env with
                   | stuck => exact ⟨rfl, fun _ _ h => by cases h⟩
                   | refused => exact ⟨rfl, fun _ _ h => by cases h⟩
+                  | haltedTagWord a b mem1 env1 => exact ⟨rfl, fun _ _ h => by cases h⟩
                   | halted rv mem1 env1 =>
                     dsimp only
                     have ⟨hSat1, hMem1⟩ := updateFactsPair_memEffect facts mFacts st hSat dst?
@@ -2122,6 +2141,7 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
                       (updateFactsPair facts mFacts (.call dst? lbl args) (.call dst? lbl args')).2 endFacts _ env1 hSat1 hMem1 hChk
                 · exact ⟨rfl, fun _ _ h => by cases h⟩
             exact hEqCall
+          | callTagWord t w lbl args => simp [checkForwardStmtPair] at hPair
           | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
           | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
           | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
@@ -2234,6 +2254,7 @@ private theorem checkForwardTerm_sound (facts : List SymFact) (st : IRState)
     | _ => cases h
   | unreach =>
     unfold checkForwardTerm at h; rw [decide_eq_true_eq.mp h]; trivial
+  | retTagWord a b => unfold checkForwardTerm at h; cases h
   | jmp tgt1 a1 =>
     unfold checkForwardTerm at h
     cases t2 with
@@ -2531,16 +2552,19 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
               rw [hT1] at hTmSim
               cases hT2 : evalIRTerm b2.term st1 with
               | ret v2 => rw [hT2] at hTmSim; rw [hTmSim]
-              | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+              | retTagWord _ _ | trap | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+            | retTagWord _ _ =>
+              rw [hT1] at hTmSim
+              cases hT2 : evalIRTerm b2.term st1 <;> rw [hT2] at hTmSim <;> cases hTmSim
             | trap =>
               rw [hT1] at hTmSim
               cases hT2 : evalIRTerm b2.term st1 with
               | trap => rfl
-              | ret _ | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
+              | ret _ | retTagWord _ _ | jump _ _ => rw [hT2] at hTmSim; cases hTmSim
             | jump tgt1 a1 =>
               rw [hT1] at hTmSim
               cases hT2 : evalIRTerm b2.term st1 with
-              | ret _ | trap => rw [hT2] at hTmSim; cases hTmSim
+              | ret _ | retTagWord _ _ | trap => rw [hT2] at hTmSim; cases hTmSim
               | jump tgt2 a2 =>
                 rw [hT2] at hTmSim
                 rcases hTmSim with ⟨rfl, hASz, hAMap, hEdge2⟩
@@ -2936,7 +2960,7 @@ private theorem funcSameProgEquiv_of_same_params_blocks {σ : Type} (sys : IRSys
         | ok st1 env1 =>
           dsimp only
           cases evalIRTerm blk.term st1 with
-          | ret _ | trap => rfl
+          | ret _ | retTagWord _ _ | trap => rfl
           | jump tgt args =>
             dsimp only
             cases findBlock? f2.blocks.toList tgt with

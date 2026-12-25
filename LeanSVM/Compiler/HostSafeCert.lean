@@ -41,10 +41,12 @@ def stmtWriteVReg? : Stmt → Option VReg
   | .rodataLoad _ d _ _ _ | .alloc d _ => some d
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => none
   | .syscall dst _ _ | .call dst _ _ => dst
+  | .callTagWord .. => none -- writes two registers; callers handle it on its own
 def killVReg (m : List (VReg × Int16)) (d : VReg) : List (VReg × Int16) := m.filter (fun kv => kv.1 != d)
 def stepStackAddrs (m : List (VReg × Int16)) (s : Stmt) : List (VReg × Int16) :=
   match s with
   | .stackAddr d off => (d, off) :: killVReg m d
+  | .callTagWord t w _ _ => killVReg (killVReg m t) w
   | .mov d src => match m.lookup src with | some off => (d, off) :: killVReg m d | none => killVReg m d
   | _ => match stmtWriteVReg? s with | some d => killVReg m d | none => m
 def foldStackAddrs (ss : List Stmt) (m : List (VReg × Int16)) : List (VReg × Int16) := ss.foldl stepStackAddrs m
@@ -185,7 +187,7 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact fun r off hlk => hok r off hlk
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 private theorem checkStmtsClockRent_append {f : Func} :

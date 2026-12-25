@@ -308,13 +308,12 @@ theorem solanaStore_eq_storeBytes (sz : MemSize) (addr val : UInt64) (s : SvmSta
       SvmState.ofMemMeta, SvmState.toMeta, SvmState.mk.injEq, and_true] at hMem ⊢
     exact hMem
 
-/-- Monotonicity of `evalIRProgBlocks` (and `evalIRProgStmts`) in fuel: once a program halts in
-    `fuel1` steps, it halts with the exact same `(retVal, mem, env)` for EVERY `fuel2 ≥ fuel1`! -/
-theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem σ) :
+/-- A run that does not end in `stuck` ends the same way with any larger fuel. -/
+theorem evalIRProgBlocks_fuel_mono_any {σ : Type} (prog : Program) (sys : IRSyscallSem σ) :
     ∀ (fuel1 fuel2 : Nat), fuel1 ≤ fuel2 →
-      (∀ f bid irst env rv m' e',
-        evalIRProgBlocks prog sys f fuel1 bid irst env = .halted rv m' e' →
-        evalIRProgBlocks prog sys f fuel2 bid irst env = .halted rv m' e') ∧
+      (∀ f bid irst env r, r ≠ .stuck →
+        evalIRProgBlocks prog sys f fuel1 bid irst env = r →
+        evalIRProgBlocks prog sys f fuel2 bid irst env = r) ∧
       (∀ ss irst env irst' env',
         evalIRProgBlocks.evalIRProgStmts prog sys fuel1 ss irst env = some (irst', env') →
         evalIRProgBlocks.evalIRProgStmts prog sys fuel2 ss irst env = some (irst', env')) := by
@@ -323,7 +322,7 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
   | zero =>
     intro fuel2 _
     constructor
-    · intro f bid irst env rv m' e' h; simp [evalIRProgBlocks] at h
+    · intro f bid irst env r hr h; simp only [evalIRProgBlocks] at h; exact absurd h.symm hr
     · intro ss
       induction ss with
       | nil => intro irst env irst' env' h; simpa [evalIRProgBlocks.evalIRProgStmts] using h
@@ -346,6 +345,16 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
             · simp only [hEq, ↓reduceIte, evalIRProgBlocks] at h; cases h
             · have hF : (args.size == hf.params.size) = false := Bool.eq_false_iff.mpr hEq
               simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; cases h
+        | callTagWord t w fnLabel args =>
+          dsimp only at h ⊢
+          cases hH : findHelper? prog.helpers.toList fnLabel with
+          | none => rw [hH] at h; cases h
+          | some hf =>
+            rw [hH] at h
+            by_cases hEq : (args.size == hf.params.size) = true
+            · simp only [hEq, ↓reduceIte, evalIRProgBlocks] at h; cases h
+            · have hF : (args.size == hf.params.size) = false := Bool.eq_false_iff.mpr hEq
+              simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; cases h
         | _ =>
           dsimp only at h ⊢
           cases hE : evalIRStmt _ irst with
@@ -358,35 +367,36 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
     | succ m =>
       have hkm : k ≤ m := Nat.le_of_succ_le_succ hLe
       have hIH := ih m hkm
-      have hBlocks : ∀ f bid irst env rv m' e',
-          evalIRProgBlocks prog sys f (k + 1) bid irst env = .halted rv m' e' →
-          evalIRProgBlocks prog sys f (m + 1) bid irst env = .halted rv m' e' := by
-        intro f bid irst env rv m' e' h
+      have hBlocks : ∀ f bid irst env r, r ≠ .stuck →
+          evalIRProgBlocks prog sys f (k + 1) bid irst env = r →
+          evalIRProgBlocks prog sys f (m + 1) bid irst env = r := by
+        intro f bid irst env r hr h
         unfold evalIRProgBlocks at h ⊢
         cases hB : findBlock? f.blocks.toList bid with
-        | none => rw [hB] at h; cases h
+        | none => rw [hB] at h; exact absurd h.symm hr
         | some blk =>
           rw [hB] at h; dsimp only at h ⊢
           cases hS : evalIRProgBlocks.evalIRProgStmts prog sys k blk.stmts.toList irst env with
-          | none => rw [hS] at h; cases h
+          | none => rw [hS] at h; exact absurd h.symm hr
           | some res =>
             rw [hS] at h; rcases res with ⟨irst1, env1⟩
             rw [hIH.2 blk.stmts.toList irst env irst1 env1 hS]
             dsimp only at h ⊢
             cases hT : evalIRTerm blk.term irst1 with
             | ret v => rw [hT] at h; exact h
-            | trap => rw [hT] at h; cases h
+            | trap => rw [hT] at h; exact absurd h.symm hr
+            | retTagWord t w => rw [hT] at h; exact h
             | jump tgt args =>
               rw [hT] at h; dsimp only at h ⊢
               cases hTB : findBlock? f.blocks.toList tgt with
-              | none => rw [hTB] at h; cases h
+              | none => rw [hTB] at h; exact absurd h.symm hr
               | some tb =>
                 rw [hTB] at h; dsimp only at h ⊢
                 by_cases hSz : (args.size == tb.params.size) = true
                 · simp only [hSz, ↓reduceIte] at h ⊢
-                  exact hIH.1 f tgt (bindBlockParams tb.params args irst1) env1 rv m' e' h
+                  exact hIH.1 f tgt (bindBlockParams tb.params args irst1) env1 r hr h
                 · have hF : (args.size == tb.params.size) = false := Bool.eq_false_iff.mpr hSz
-                  simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; cases h
+                  simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; exact absurd h.symm hr
       refine ⟨hBlocks, ?_⟩
       intro ss
       induction ss with
@@ -414,7 +424,27 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
               | stuck => rw [hCall] at h; cases h
               | halted rv mc ec =>
                 rw [hCall] at h
-                rw [hBlocks hf 0 _ env rv mc ec hCall]
+                rw [hBlocks hf 0 _ env (.halted rv mc ec) (by simp) hCall]
+                exact ihS _ _ _ _ h
+              | haltedTagWord a b mc ec => rw [hCall] at h; cases h
+            · have hF : (args.size == hf.params.size) = false := Bool.eq_false_iff.mpr hEq
+              simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; cases h
+        | callTagWord t w fnLabel args =>
+          dsimp only at h ⊢
+          cases hH : findHelper? prog.helpers.toList fnLabel with
+          | none => rw [hH] at h; cases h
+          | some hf =>
+            rw [hH] at h
+            by_cases hEq : (args.size == hf.params.size) = true
+            · simp only [hEq, ↓reduceIte] at h ⊢
+              cases hCall : evalIRProgBlocks prog sys hf (k + 1) 0
+                  (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                    irst.rodataBase irst.rodataBytes) env with
+              | stuck => rw [hCall] at h; cases h
+              | halted rv mc ec => rw [hCall] at h; cases h
+              | haltedTagWord a b mc ec =>
+                rw [hCall] at h
+                rw [hBlocks hf 0 _ env (.haltedTagWord a b mc ec) (by simp) hCall]
                 exact ihS _ _ _ _ h
             · have hF : (args.size == hf.params.size) = false := Bool.eq_false_iff.mpr hEq
               simp only [hF, Bool.false_eq_true, ↓reduceIte] at h; cases h
@@ -424,5 +454,20 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
           | none => rw [hE] at h; cases h
           | some irst1 => rw [hE] at h; exact ihS irst1 env irst' env' h
 
+
+
+/-- Monotonicity of `evalIRProgBlocks` (and `evalIRProgStmts`) in fuel: once a program halts in
+    `fuel1` steps, it halts with the exact same `(retVal, mem, env)` for EVERY `fuel2 ≥ fuel1`! -/
+theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem σ) :
+    ∀ (fuel1 fuel2 : Nat), fuel1 ≤ fuel2 →
+      (∀ f bid irst env rv m' e',
+        evalIRProgBlocks prog sys f fuel1 bid irst env = .halted rv m' e' →
+        evalIRProgBlocks prog sys f fuel2 bid irst env = .halted rv m' e') ∧
+      (∀ ss irst env irst' env',
+        evalIRProgBlocks.evalIRProgStmts prog sys fuel1 ss irst env = some (irst', env') →
+        evalIRProgBlocks.evalIRProgStmts prog sys fuel2 ss irst env = some (irst', env')) := by
+  intro fuel1 fuel2 hLe
+  have h := evalIRProgBlocks_fuel_mono_any prog sys fuel1 fuel2 hLe
+  exact ⟨fun f bid irst env rv m' e' hr => h.1 f bid irst env _ (by simp) hr, h.2⟩
 
 end LeanSVM.Compiler.CompileProofs

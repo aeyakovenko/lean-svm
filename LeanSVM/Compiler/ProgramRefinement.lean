@@ -1203,6 +1203,7 @@ def findHelper? (helpers : List Func) (lbl : String) : Option Func :=
 inductive IRProgOutcome (σ : Type) where
   | halted (retVal : UInt64) (mem : UInt64 → UInt8) (env : σ)
   | stuck
+  | haltedTagWord (tag word : UInt64) (mem : UInt64 → UInt8) (env : σ)
 
 /-- Extract up to 5 argument values from `args : Array VReg` (missing args default to `0`). -/
 def evalCallArgs (irst : IRState) (args : Array VReg) :
@@ -1236,6 +1237,7 @@ def evalIRProgBlocks {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (f : F
       | some (irst1, env1) =>
         match evalIRTerm blk.term irst1 with
         | .ret v => .halted v irst1.mem env1
+        | .retTagWord t w => .haltedTagWord t w irst1.mem env1
         | .trap => .stuck
         | .jump tgt args =>
           match findBlock? f.blocks.toList tgt with
@@ -1266,10 +1268,24 @@ where
               irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
             | .stuck => none
+            | .haltedTagWord .. => none
             | .halted rv mem' env' =>
               let irst1 := irst.setMem mem'
               let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
               evalIRProgStmts prog sys fuel rest irst2 env'
+          else none
+      | .callTagWord t w fnLabel args =>
+        match findHelper? prog.helpers.toList fnLabel with
+        | none => none
+        | some hf =>
+          if args.size == hf.params.size then
+            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+            match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
+            | .stuck => none
+            | .halted .. => none
+            | .haltedTagWord a b mem' env' =>
+              evalIRProgStmts prog sys fuel rest (((irst.setMem mem').setVReg t a).setVReg w b) env'
           else none
       | _ =>
         match evalIRStmt s irst with
@@ -1304,10 +1320,25 @@ theorem evalIRProgStmts_cons_eq {σ : Type} (prog : Program) (sys : IRSyscallSem
               irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
             | .stuck => none
+            | .haltedTagWord .. => none
             | .halted rv mem' env' =>
               let irst1 := irst.setMem mem'
               let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
               evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst2 env'
+          else none
+      | .callTagWord t w fnLabel args =>
+        match findHelper? prog.helpers.toList fnLabel with
+        | none => none
+        | some hf =>
+          if args.size == hf.params.size then
+            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+            match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
+            | .stuck => none
+            | .halted .. => none
+            | .haltedTagWord a b mem' env' =>
+              evalIRProgBlocks.evalIRProgStmts prog sys fuel rest
+                (((irst.setMem mem').setVReg t a).setVReg w b) env'
           else none
       | _ =>
         match evalIRStmt s irst with
@@ -1878,6 +1909,7 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | callTagWord _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
 
 /-! ### `.rodataLoad` codegen soundness (lean-svm#47) -/
@@ -2618,6 +2650,7 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | callTagWord _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
 
 /-! ## 6. Compositional Bridges: `.cmp`, `storeVReg`, Edge Moves, Entry Prologue, Call Args -/

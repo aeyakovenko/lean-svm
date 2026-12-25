@@ -192,7 +192,7 @@ def observeTerm (alloc : AllocResult) (t : Term) (s : MachineState) : IRTermResu
     if branchTaken s1 (.jccImm op.toJmpCond (loadVReg alloc l .r0 #[]).1 imm "$edge")
     then .jump tb ta else .jump eb ea
   | .ret _ => .ret ((stepAt #[] s1 .exit).regs .r0)
-  | .unreach => .trap
+  | .unreach | .retTagWord _ _ => .trap
 
 /-- Checks operands, successor arities, destinations, scratch safety, and symbolic labels. -/
 def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
@@ -204,6 +204,7 @@ def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLoc fc.alloc r then live.all (fun v => getLoc fc.alloc v != .reg .r5) else true
+   | .retTagWord _ _ => false
    | _ => true)
 
 private theorem selected_mem (t : Term) (irst : IRState) (tgt : BlockId) (args : Array VReg)
@@ -291,6 +292,7 @@ private theorem checked_control (fc : FuncCert) (b : Block)
   cases ht : b.term with
   | jmp tgt args => rfl
   | unreach => rfl
+  | retTagWord t w => simp [ht] at h
   | ret v =>
     have hv := hVal v (by simp [ht, Term.usedRegs])
     simp only [observeTerm, exit_r0, evalIRTerm]
@@ -397,6 +399,7 @@ private theorem checked_prefix (fc : FuncCert) (b : Block)
   | jmp _ _ => exact hRef
   | ret v => simp [ht, evalIRTerm] at hTerm
   | unreach => simp [ht, evalIRTerm] at hTerm
+  | retTagWord t w => simp [ht, evalIRTerm] at hTerm
   | br c _ _ _ _ => exact hLoad c
   | brCmpImm _ l _ _ _ _ _ => exact hLoad l
   | brCmp _ l r _ _ _ _ =>
@@ -763,6 +766,7 @@ private theorem selected_choice (alloc : AllocResult) (t : Term) (s : MachineSta
     exact ⟨true, by simp [termArms], by simp [termTest]⟩
   case ret v => contradiction
   case unreach => contradiction
+  case retTagWord => contradiction
   all_goals
     split at ho
     · rename_i he

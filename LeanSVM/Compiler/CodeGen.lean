@@ -388,6 +388,11 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
       | some d => storeV d Reg.r0 o2
       | none => o2
     (o3, cmpCounter)
+  | .callTagWord t w fnLabel args =>
+    let o1 := emitParallelLocMoves (callArgs args) Reg.r0 Reg.r5 out
+    let o2 := o1.push (.callLocal fnLabel)
+    -- `r0` and `r1` are both sources; no location is `r0`, so the moves have no cycle
+    (emitParallelLocMoves #[(getL t, .reg Reg.r0), (getL w, .reg Reg.r1)] Reg.r2 Reg.r5 o2, cmpCounter)
   | .rodataLoad sz dst idx roOff _ =>
     -- lean-svm#47: `addr = (idx <<< log2 stride) + (rodataBase + roOff)`, then one unguarded `ldx`.
     -- `Lower` dominates this statement by the `idx < nElems` branch.
@@ -450,6 +455,8 @@ def generateFuncCodeWith (f : Func) (blocks : Array Block)
       out := o2.push .exit
     | .unreach =>
       out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
+    | .retTagWord t w =>
+      out := (emitParallelLocMoves #[(.reg Reg.r0, getL t), (.reg Reg.r1, getL w)] Reg.r2 Reg.r5 out).push .exit
     | .jmp tgt args =>
       out := emitEdgeMovesWith getL findBlk tgt args out
       if nextBlkId? != some tgt then

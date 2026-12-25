@@ -41,6 +41,7 @@ structure IRCursor where
 def isPlainStmt : Stmt → Bool
   | .syscall .. => false
   | .call .. => false
+  | .callTagWord .. => false
   | _ => true
 
 /-- State after a host/call result `rv` with memory `mem'` is written back into `st`. -/
@@ -50,10 +51,29 @@ def hostResult (st : IRState) (dst? : Option VReg) (rv : UInt64) (mem' : UInt64 
   | some d => (st.setMem mem').setVReg d rv
   | none => st.setMem mem'
 
+/-- The two words of a `callTagWord` leave every other register alone. -/
+theorem tagWordResult_vreg_ne (st : IRState) (t w : VReg) (a b : UInt64) (mem : UInt64 → UInt8)
+    (r : VReg) (hr : r ∉ [t, w]) :
+    (((st.setMem mem).setVReg t a).setVReg w b).vregs r = st.vregs r := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+  rw [IRState.setVReg_ne _ _ _ _ hr.2, IRState.setVReg_ne _ _ _ _ hr.1]
+  rfl
+
 /-- A cursor is at a `ret` of its block with value `v`, memory `m` and host state `e`. -/
 def IRCursor.Ret (c : IRCursor) (v : UInt64) (m : UInt64 → UInt8) (e : SvmMeta) : Prop :=
   c.stmts = [] ∧ ∃ blk, findBlock? c.func.blocks.toList c.bid = some blk ∧
     evalIRTerm blk.term c.st = .ret v ∧ c.st.mem = m ∧ c.env = e
+
+/-- A cursor is at a `retTagWord` of its block with words `a`, `b`. -/
+def IRCursor.RetTagWord (c : IRCursor) (a b : UInt64) (m : UInt64 → UInt8) (e : SvmMeta) : Prop :=
+  c.stmts = [] ∧ ∃ blk, findBlock? c.func.blocks.toList c.bid = some blk ∧
+    evalIRTerm blk.term c.st = .retTagWord a b ∧ c.st.mem = m ∧ c.env = e
+
+/-- A cursor is where a run that ends in `o` ends. -/
+def IRCursor.Ends (c : IRCursor) : IRProgOutcome SvmMeta → Prop
+  | .halted v m e => c.Ret v m e
+  | .haltedTagWord a b m e => c.RetTagWord a b m e
+  | .stuck => False
 
 mutual
 /-- One segment between cursors. -/
@@ -79,6 +99,19 @@ inductive IRStep (p : Program) : IRCursor → IRCursor → Prop
           env := c.env } ce →
       ce.Ret rv mem' env' →
       IRStep p c { c with stmts := rest, st := hostResult c.st dst? rv mem', env := env' }
+  | callTagWord {c : IRCursor} {t w : VReg} {lbl : String} {args : Array VReg}
+      {rest : List Stmt} {hf : Func} {blk0 : Block} {ce : IRCursor} {a b : UInt64}
+      {mem' : UInt64 → UInt8} {env' : SvmMeta} :
+      c.stmts = .callTagWord t w lbl args :: rest →
+      findHelper? p.helpers.toList lbl = some hf → (args.size == hf.params.size) = true →
+      findBlock? hf.blocks.toList 0 = some blk0 →
+      IRSegs p
+        { func := hf, bid := 0, stmts := blk0.stmts.toList
+          st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
+            c.st.rodataBase c.st.rodataBytes
+          env := c.env } ce →
+      ce.RetTagWord a b mem' env' →
+      IRStep p c { c with stmts := rest, st := ((c.st.setMem mem').setVReg t a).setVReg w b, env := env' }
   | jump {c : IRCursor} {blk tb : Block} {tgt : BlockId} {args : Array VReg} :
       c.stmts = [] → findBlock? c.func.blocks.toList c.bid = some blk →
       evalIRTerm blk.term c.st = .jump tgt args → findBlock? c.func.blocks.toList tgt = some tb →
@@ -127,6 +160,7 @@ def evalCursor (p : Program) (fuel : Nat) (c : IRCursor) : IRProgOutcome SvmMeta
     | some (irst1, env1) =>
       match evalIRTerm blk.term irst1 with
       | .ret v => .halted v irst1.mem env1
+      | .retTagWord t w => .haltedTagWord t w irst1.mem env1
       | .trap => .stuck
       | .jump tgt args =>
         match findBlock? c.func.blocks.toList tgt with
@@ -150,6 +184,7 @@ theorem evalBlocks_succ (p : Program) (f : Func) (n : Nat) (bid : BlockId) (st :
     rcases r with ⟨irst1, env1⟩
     cases evalIRTerm blk.term irst1 with
     | ret v => rfl
+    | retTagWord t w => rfl
     | trap => rfl
     | jump tgt args =>
       cases findBlock? f.blocks.toList tgt with
@@ -164,21 +199,21 @@ theorem evalCursor_congr (p : Program) (n : Nat) (c c' : IRCursor) (hf : c'.func
   unfold evalCursor
   rw [hf, hb, h]
 
-theorem evalCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IRCursor} {v : UInt64}
-    {m : UInt64 → UInt8} {e : SvmMeta} (h : evalCursor p n c = .halted v m e) :
-    evalCursor p N c = .halted v m e := by
-  have hMono := evalIRProgBlocks_fuel_mono p solanaSyscallSem n N hle
+theorem evalCursor_mono_any (p : Program) {n N : Nat} (hle : n ≤ N) {c : IRCursor}
+    {o : IRProgOutcome SvmMeta} (ho : o ≠ .stuck) (h : evalCursor p n c = o) :
+    evalCursor p N c = o := by
+  have hMono := evalIRProgBlocks_fuel_mono_any p solanaSyscallSem n N hle
   unfold evalCursor at h ⊢
   cases hB : findBlock? c.func.blocks.toList c.bid with
   | none =>
     rw [hB] at h
-    cases h
+    exact absurd h.symm ho
   | some blk =>
     rw [hB] at h
     cases hS : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n c.stmts c.st c.env with
     | none =>
       rw [hS] at h
-      cases h
+      exact absurd h.symm ho
     | some r =>
       rw [hS] at h
       rw [hMono.2 _ _ _ _ _ hS]
@@ -186,21 +221,27 @@ theorem evalCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IRCursor}
       cases hT : evalIRTerm blk.term irst1 with
       | trap =>
         simp only [hT] at h
-        cases h
+        exact absurd h.symm ho
       | ret v' => simpa only [hT] using h
+      | retTagWord a b => simpa only [hT] using h
       | jump tgt args =>
         simp only [hT] at h ⊢
         cases hF : findBlock? c.func.blocks.toList tgt with
         | none =>
           rw [hF] at h
-          cases h
+          exact absurd h.symm ho
         | some tb =>
           rw [hF] at h
           by_cases hSz : (args.size == tb.params.size) = true
           · simp only [hSz, ite_true] at h ⊢
-            exact hMono.1 _ _ _ _ _ _ _ h
+            exact hMono.1 _ _ _ _ _ ho h
           · simp only [hSz] at h
-            cases h
+            exact absurd h.symm ho
+
+theorem evalCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IRCursor} {v : UInt64}
+    {m : UInt64 → UInt8} {e : SvmMeta} (h : evalCursor p n c = .halted v m e) :
+    evalCursor p N c = .halted v m e :=
+  evalCursor_mono_any p hle (by simp) h
 
 theorem stmts_plain_eq (p : Program) (n : Nat) (s : Stmt) (rest : List Stmt) (st : IRState)
     (env : SvmMeta) (hp : isPlainStmt s = true) :
@@ -222,11 +263,13 @@ theorem stmts_plain (p : Program) (n : Nat) (s : Stmt) (rest : List Stmt) (st st
   rw [stmts_plain_eq p n s rest st env hp, hE]
 
 theorem not_plain {s : Stmt} (hp : isPlainStmt s = false) :
-    (∃ d y a, s = .syscall d y a) ∨ (∃ d l a, s = .call d l a) := by
+    (∃ d y a, s = .syscall d y a) ∨ (∃ d l a, s = .call d l a) ∨
+      (∃ t w l a, s = .callTagWord t w l a) := by
   cases s
   all_goals first
     | exact Or.inl ⟨_, _, _, rfl⟩
-    | exact Or.inr ⟨_, _, _, rfl⟩
+    | exact Or.inr (Or.inl ⟨_, _, _, rfl⟩)
+    | exact Or.inr (Or.inr ⟨_, _, _, _, rfl⟩)
     | simp [isPlainStmt] at hp
 
 theorem stmts_syscall (p : Program) (n : Nat) (dst? : Option VReg) (sym : String)
@@ -258,6 +301,34 @@ theorem stmts_call (p : Program) (n : Nat) (dst? : Option VReg) (lbl : String)
   | none => rfl
   | some d => rfl
 
+theorem stmts_callTagWord (p : Program) (n : Nat) (t w : VReg) (lbl : String)
+    (args : Array VReg) (rest : List Stmt) (st : IRState) (env env' : SvmMeta) (a b : UInt64)
+    (mem' : UInt64 → UInt8) (hf : Func) (hH : findHelper? p.helpers.toList lbl = some hf)
+    (hSz : (args.size == hf.params.size) = true)
+    (hB : evalIRProgBlocks p solanaSyscallSem hf n 0
+      (initFuncIRState hf (args.toList.map st.vregs) st.mem (st.stackPtr + 4096)
+        st.rodataBase st.rodataBytes) env = .haltedTagWord a b mem' env') :
+    evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n (.callTagWord t w lbl args :: rest) st env =
+      evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n rest
+        (((st.setMem mem').setVReg t a).setVReg w b) env' := by
+  rw [evalIRProgStmts_cons_eq]
+  simp only [hH, hSz, ite_true, hB]
+
+theorem cursor_ends_halts (p : Program) {c : IRCursor} {o : IRProgOutcome SvmMeta}
+    (h : c.Ends o) : evalCursor p 0 c = o := by
+  cases o with
+  | stuck => exact h.elim
+  | halted v m e =>
+    rcases h with ⟨hs, blk, hB, hT, hM, hE⟩
+    unfold evalCursor
+    rw [hB, hs, evalIRProgStmts_nil]
+    simp only [hT, hM, hE]
+  | haltedTagWord a b m e =>
+    rcases h with ⟨hs, blk, hB, hT, hM, hE⟩
+    unfold evalCursor
+    rw [hB, hs, evalIRProgStmts_nil]
+    simp only [hT, hM, hE]
+
 theorem cursor_ret_halts (p : Program) {c : IRCursor} {v : UInt64} {m : UInt64 → UInt8}
     {e : SvmMeta} (h : c.Ret v m e) : evalCursor p 0 c = .halted v m e := by
   rcases h with ⟨hs, blk, hB, hT, hM, hE⟩
@@ -268,9 +339,9 @@ theorem cursor_ret_halts (p : Program) {c : IRCursor} {v : UInt64} {m : UInt64 �
 /-! ## 3. `IRRun` implies fuel-indexed halting -/
 
 mutual
-theorem step_halts {p : Program} {c c' : IRCursor} (h : IRStep p c c') {v : UInt64}
-    {m : UInt64 → UInt8} {e : SvmMeta} (hc : ∃ n, evalCursor p n c' = .halted v m e) :
-    ∃ n, evalCursor p n c = .halted v m e :=
+theorem step_halts_any {p : Program} {c c' : IRCursor} (h : IRStep p c c')
+    {o : IRProgOutcome SvmMeta} (ho : o ≠ .stuck) (hc : ∃ n, evalCursor p n c' = o) :
+    ∃ n, evalCursor p n c = o :=
   match h with
   | .plain hs hp hE => by
     rcases hc with ⟨n, hn⟩
@@ -285,7 +356,7 @@ theorem step_halts {p : Program} {c c' : IRCursor} (h : IRStep p c c') {v : UInt
   | .call (dst? := d) (lbl := l) (args := a) (rest := r) (hf := hf) (blk0 := blk0) (rv := rv)
       (mem' := mem2) (env' := env2) hs hH hSz hB hSeg hRet => by
     rcases hc with ⟨n, hn⟩
-    rcases segs_halts hSeg ⟨0, cursor_ret_halts p hRet⟩ with ⟨k, hk⟩
+    rcases segs_halts_any hSeg (by simp) ⟨0, cursor_ret_halts p hRet⟩ with ⟨k, hk⟩
     have hBlk := evalBlocks_succ p hf k 0
       (initFuncIRState hf (a.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
         c.st.rodataBase c.st.rodataBytes) c.env blk0 hB
@@ -293,9 +364,24 @@ theorem step_halts {p : Program} {c c' : IRCursor} (h : IRStep p c c') {v : UInt
     have hk2 := (evalIRProgBlocks_fuel_mono p solanaSyscallSem (k + 1) (max (k + 1) n)
       (Nat.le_max_left _ _)).1 hf 0 _ c.env rv mem2 env2 hk
     refine ⟨max (k + 1) n, ?_⟩
-    refine Eq.trans ?_ (evalCursor_mono p (Nat.le_max_right (k + 1) n) hn)
+    refine Eq.trans ?_ (evalCursor_mono_any p (Nat.le_max_right (k + 1) n) ho hn)
     refine evalCursor_congr p (max (k + 1) n) c _ rfl rfl ?_
     rw [hs, stmts_call p _ d l a r _ c.env env2 rv mem2 hf hH hSz hk2]
+  | .callTagWord (t := t) (w := w) (lbl := l) (args := g) (rest := r) (hf := hf) (blk0 := blk0)
+      (a := a) (b := b) (mem' := mem2) (env' := env2) hs hH hSz hB hSeg hRet => by
+    rcases hc with ⟨n, hn⟩
+    rcases segs_halts_any hSeg (o := .haltedTagWord a b mem2 env2) (by simp)
+      ⟨0, cursor_ends_halts p hRet⟩ with ⟨k, hk⟩
+    have hBlk := evalBlocks_succ p hf k 0
+      (initFuncIRState hf (g.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
+        c.st.rodataBase c.st.rodataBytes) c.env blk0 hB
+    rw [← hBlk] at hk
+    have hk2 := (evalIRProgBlocks_fuel_mono_any p solanaSyscallSem (k + 1) (max (k + 1) n)
+      (Nat.le_max_left _ _)).1 hf 0 _ c.env (.haltedTagWord a b mem2 env2) (by simp) hk
+    refine ⟨max (k + 1) n, ?_⟩
+    refine Eq.trans ?_ (evalCursor_mono_any p (Nat.le_max_right (k + 1) n) ho hn)
+    refine evalCursor_congr p (max (k + 1) n) c _ rfl rfl ?_
+    rw [hs, stmts_callTagWord p _ t w l g r _ c.env env2 a b mem2 hf hH hSz hk2]
   | .jump hs hB hT hF hSz => by
     rcases hc with ⟨n, hn⟩
     refine ⟨n + 1, ?_⟩
@@ -304,13 +390,23 @@ theorem step_halts {p : Program} {c c' : IRCursor} (h : IRStep p c c') {v : UInt
     simp only [hT, hF, hSz, ite_true]
     exact (evalBlocks_succ p _ n _ _ _ _ hF).trans hn
 
+theorem segs_halts_any {p : Program} {c c' : IRCursor} (h : IRSegs p c c')
+    {o : IRProgOutcome SvmMeta} (ho : o ≠ .stuck) (hc : ∃ n, evalCursor p n c' = o) :
+    ∃ n, evalCursor p n c = o :=
+  match h with
+  | .refl _ => hc
+  | .step s r => step_halts_any s ho (segs_halts_any r ho hc)
+end
+
+theorem step_halts {p : Program} {c c' : IRCursor} (h : IRStep p c c') {v : UInt64}
+    {m : UInt64 → UInt8} {e : SvmMeta} (hc : ∃ n, evalCursor p n c' = .halted v m e) :
+    ∃ n, evalCursor p n c = .halted v m e :=
+  step_halts_any h (by simp) hc
+
 theorem segs_halts {p : Program} {c c' : IRCursor} (h : IRSegs p c c') {v : UInt64}
     {m : UInt64 → UInt8} {e : SvmMeta} (hc : ∃ n, evalCursor p n c' = .halted v m e) :
     ∃ n, evalCursor p n c = .halted v m e :=
-  match h with
-  | .refl _ => hc
-  | .step s r => step_halts s (segs_halts r hc)
-end
+  segs_halts_any h (by simp) hc
 
 theorem irRun_to_halts {p : Program} {x : Input} {y : Output} (h : IRRun p x y) :
     IRHalts p x y := by
@@ -323,10 +419,11 @@ theorem irRun_to_halts {p : Program} {x : Input} {y : Output} (h : IRRun p x y) 
 
 /-! ## 4. Fuel-indexed halting implies `IRRun` -/
 
-/-- Every fuel-`n` halting cursor evaluation is realised by a segment chain ending in a `ret`. -/
+/-- Every fuel-`n` cursor evaluation that does not end in `stuck` is realised by a segment chain
+    ending in the matching return. -/
 def CursorSound (p : Program) (n : Nat) : Prop :=
-  ∀ (c : IRCursor) (v : UInt64) (m : UInt64 → UInt8) (e : SvmMeta),
-    evalCursor p n c = .halted v m e → ∃ c', IRSegs p c c' ∧ c'.Ret v m e
+  ∀ (c : IRCursor) (o : IRProgOutcome SvmMeta), o ≠ .stuck →
+    evalCursor p n c = o → ∃ c', IRSegs p c c' ∧ c'.Ends o
 
 theorem stmts_sound (p : Program) (n : Nat) (hA : ∀ k, k < n → CursorSound p k)
     (ss : List Stmt) :
@@ -352,7 +449,7 @@ theorem stmts_sound (p : Program) (n : Nat) (hA : ∀ k, k < n → CursorSound p
         rw [hE] at h
         exact .step (IRStep.plain (c := ⟨f, b, s :: rest, st, env⟩) rfl hp hE) (ih _ _ _ _ f b h)
     · have hp' : isPlainStmt s = false := by simpa using hp
-      rcases not_plain hp' with ⟨d, y, a, rfl⟩ | ⟨d, l, a, rfl⟩
+      rcases not_plain hp' with ⟨d, y, a, rfl⟩ | ⟨d, l, a, rfl⟩ | ⟨t, w, l, a, rfl⟩
       · rw [evalIRProgStmts_cons_eq] at h
         dsimp only at h
         cases hC : solanaSyscallSem.call y (evalCallArgs st a) st.mem env with
@@ -392,27 +489,67 @@ theorem stmts_sound (p : Program) (n : Nat) (hA : ∀ k, k < n → CursorSound p
                   cases hB
                 | some blk0 =>
                   rw [evalBlocks_succ p hf k 0 _ env blk0 hF] at hB
-                  rcases hA k (Nat.lt_succ_self k) _ _ _ _ hB with ⟨ce, hSeg, hRet⟩
+                  rcases hA k (Nat.lt_succ_self k) _ _ (by simp) hB with ⟨ce, hSeg, hRet⟩
                   exact .step (IRStep.call (c := ⟨f, b, .call d l a :: rest, st, env⟩) rfl hH hSz hF hSeg hRet)
                     (ih _ _ _ _ f b h)
+            | haltedTagWord a' b' mem' env' =>
+              rw [hB] at h
+              cases h
+          · simp only [hSz] at h
+            cases h
+      · rw [evalIRProgStmts_cons_eq] at h
+        dsimp only at h
+        cases hH : findHelper? p.helpers.toList l with
+        | none =>
+          rw [hH] at h
+          cases h
+        | some hf =>
+          rw [hH] at h
+          by_cases hSz : (a.size == hf.params.size) = true
+          · simp only [hSz, ite_true] at h
+            cases hB : evalIRProgBlocks p solanaSyscallSem hf n 0
+                (initFuncIRState hf (a.toList.map st.vregs) st.mem (st.stackPtr + 4096)
+                  st.rodataBase st.rodataBytes) env with
+            | stuck =>
+              rw [hB] at h
+              cases h
+            | halted rv mem' env' =>
+              rw [hB] at h
+              cases h
+            | haltedTagWord a' b' mem' env' =>
+              rw [hB] at h
+              cases n with
+              | zero =>
+                simp only [evalIRProgBlocks] at hB
+                cases hB
+              | succ k =>
+                cases hF : findBlock? hf.blocks.toList 0 with
+                | none =>
+                  simp only [evalIRProgBlocks, hF] at hB
+                  cases hB
+                | some blk0 =>
+                  rw [evalBlocks_succ p hf k 0 _ env blk0 hF] at hB
+                  rcases hA k (Nat.lt_succ_self k) _ _ (by simp) hB with ⟨ce, hSeg, hRet⟩
+                  exact .step (IRStep.callTagWord (c := ⟨f, b, .callTagWord t w l a :: rest, st, env⟩)
+                    rfl hH hSz hF hSeg hRet) (ih _ _ _ _ f b h)
           · simp only [hSz] at h
             cases h
 
 theorem cursor_sound (p : Program) (n : Nat) : CursorSound p n := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
-    intro c v m e h
+    intro c o ho h
     unfold evalCursor at h
     cases hB : findBlock? c.func.blocks.toList c.bid with
     | none =>
       rw [hB] at h
-      cases h
+      exact absurd h.symm ho
     | some blk =>
       rw [hB] at h
       cases hS : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n c.stmts c.st c.env with
       | none =>
         rw [hS] at h
-        cases h
+        exact absurd h.symm ho
       | some r =>
         rcases r with ⟨irst1, env1⟩
         rw [hS] at h
@@ -420,17 +557,21 @@ theorem cursor_sound (p : Program) (n : Nat) : CursorSound p n := by
         cases hT : evalIRTerm blk.term irst1 with
         | trap =>
           simp only [hT] at h
-          cases h
+          exact absurd h.symm ho
         | ret v' =>
           simp only [hT] at h
-          cases h
+          subst h
+          exact ⟨_, hseg, rfl, blk, hB, hT, rfl, rfl⟩
+        | retTagWord a b =>
+          simp only [hT] at h
+          subst h
           exact ⟨_, hseg, rfl, blk, hB, hT, rfl, rfl⟩
         | jump tgt args =>
           simp only [hT] at h
           cases hF : findBlock? c.func.blocks.toList tgt with
           | none =>
             rw [hF] at h
-            cases h
+            exact absurd h.symm ho
           | some tb =>
             rw [hF] at h
             by_cases hSz : (args.size == tb.params.size) = true
@@ -438,15 +579,15 @@ theorem cursor_sound (p : Program) (n : Nat) : CursorSound p n := by
               cases n with
               | zero =>
                 simp only [evalIRProgBlocks] at h
-                cases h
+                exact absurd h.symm ho
               | succ k =>
                 have hF' : findBlock? c.func.blocks.toList tgt = some tb := hF
                 rw [evalBlocks_succ p c.func k tgt _ env1 tb hF'] at h
-                rcases ih k (Nat.lt_succ_self k) _ _ _ _ h with ⟨c2, hSeg2, hRet2⟩
+                rcases ih k (Nat.lt_succ_self k) _ _ ho h with ⟨c2, hSeg2, hRet2⟩
                 refine ⟨c2, hseg.trans (.step ?_ hSeg2), hRet2⟩
                 exact IRStep.jump (c := ⟨c.func, c.bid, [], irst1, env1⟩) rfl hB hT hF hSz
             · simp only [hSz] at h
-              cases h
+              exact absurd h.symm ho
 
 theorem halts_to_irRun {p : Program} {x : Input} {y : Output} (h : IRHalts p x y) :
     IRRun p x y := by
@@ -463,7 +604,7 @@ theorem halts_to_irRun {p : Program} {x : Input} {y : Output} (h : IRHalts p x y
       cases hf
     | some blk =>
       rw [evalBlocks_succ p p.entry n 0 _ _ blk hB] at hf
-      rcases cursor_sound p n _ _ _ _ hf with ⟨c', hSeg, hRet⟩
+      rcases cursor_sound p n _ _ (by simp) hf with ⟨c', hSeg, hRet⟩
       exact ⟨blk, hB, c', hSeg, hRet⟩
 
 /-- Fuel-free cursor execution coincides with fuel-indexed `evalIRProg` halting. -/

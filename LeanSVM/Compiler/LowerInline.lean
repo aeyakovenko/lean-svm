@@ -131,6 +131,7 @@ private theorem jump_target {t : Term} {st : IRState} {bid args}
     all_goals simp [Term.succs]
   | ret r => contradiction
   | unreach => contradiction
+  | retTagWord _ _ => contradiction
 
 theorem hostResult_preserves {st : IRState} {dst : Option VReg} {r rv mem}
     (h : dst ≠ some r) : (hostResult st dst rv mem).vregs r = st.vregs r := by
@@ -169,6 +170,10 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
       | call he _ _ _ _ _ =>
         rw [he] at hs
         exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
+          hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
+      | callTagWord he _ _ _ _ _ =>
+        rw [he] at hs
+        exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ (hs _ List.mem_cons_self),
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | @jump c blk tb tgt args _ hb he ht _ =>
         have htarget : targeted a.func tgt = true := by
@@ -393,6 +398,10 @@ private theorem scope_step {p : Program} {f : Func} {startBid stopBid : BlockId}
     rw [he] at hm hn
     obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
     exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
+  | callTagWord he _ _ _ _ _ =>
+    rw [he] at hm hn
+    obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
+    exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ hd, hf, hin⟩
   | @jump c blk tb tgt args he hb hj ht _ =>
     rw [he] at hm hn
     obtain ⟨blk', hblk', i, hile, hdrop, hcase⟩ := hm

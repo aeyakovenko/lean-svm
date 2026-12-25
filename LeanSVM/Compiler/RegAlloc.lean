@@ -515,7 +515,7 @@ private def termEdges (t : Term) : List (BlockId × Array VReg) :=
   | .br _ t ta e ea => [(t, ta), (e, ea)]
   | .brCmp _ _ _ t ta e ea => [(t, ta), (e, ea)]
   | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
-  | .ret _ | .unreach => []
+  | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- Direct operand uses of a terminator (excluding edge arguments). Exact local mirror of
     `Validate.Term.directUses`. -/
@@ -527,6 +527,7 @@ private def termDirectUses (t : Term) : Array VReg :=
   | .brCmpImm _ l _ _ _ _ _ => #[l]
   | .ret v => #[v]
   | .unreach => #[]
+  | .retTagWord t w => #[t, w]
 
 /-- Exact replica of the `liveOut` half of `Validate.computeLivenessCert`: the validator seeds every
     block liveOut with its outgoing edge args (the interval liveness above does not), so the

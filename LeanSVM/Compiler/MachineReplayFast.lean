@@ -262,6 +262,7 @@ def checkDataRefinementL (f : Func) (code : Array Insn) (total : Nat)
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLocL ls r then live.all (fun v => getLocL ls v != .reg .r5) else true
+   | .retTagWord _ _ => false
    | _ => true)
 
 theorem checkDataRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))

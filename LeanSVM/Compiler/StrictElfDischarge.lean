@@ -1003,12 +1003,14 @@ theorem cpiHostWitness_hostSafe :
 private theorem irStmts_plain {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {s : Stmt} {rest : List Stmt} {ir ir' : IRState} {env : σ}
     (h1 : ∀ d sym a, s ≠ .syscall d sym a) (h2 : ∀ d l a, s ≠ .call d l a)
+    (h3 : ∀ t w l a, s ≠ .callTagWord t w l a)
     (he : evalIRStmt s ir = some ir') :
     evalIRProgBlocks.evalIRProgStmts p sys fuel (s :: rest) ir env =
       evalIRProgBlocks.evalIRProgStmts p sys fuel rest ir' env := by
   cases s
   all_goals try exact absurd rfl (h1 _ _ _)
   all_goals try exact absurd rfl (h2 _ _ _)
+  all_goals try exact absurd rfl (h3 _ _ _ _)
   all_goals simp only [evalIRProgBlocks.evalIRProgStmts, he]
 
 private theorem irStmts_nil {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
@@ -1048,8 +1050,10 @@ private theorem cpi_tail_run {p : Program} {sys : IRSyscallSem Host}
       [.stackAddr 3 (-40), .constImm 1 0,
        .syscall (some 2) "sol_invoke_signed_c" #[3, 1, 1, 1, 1]] st5 env =
       some ((st7.setMem mOut).setVReg 2 0, env2) := by
-  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h1,
-      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h2,
+  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h1,
+      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h2,
       irStmts_sys_some h3, irStmts_nil]
 
 private theorem solanaSyscallSem_invoke_signed_c (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
@@ -1137,7 +1141,8 @@ private theorem irStmts_storeZero8 {σ : Type} {p : Program} {sys : IRSyscallSem
       some (st.setMem (Proofs.storeBytes st.mem (sbpfInitStackSp + Proofs.signExt16 off16) .b8 0)) := by
     simp only [evalIRStmt, hSp, hSig0]
   have hInv := storeZero8_step hk hAcc hZ hOff
-  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
+  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
 
 private theorem irStmts_storeZero5 {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {rest : List Stmt} {st : IRState} {env : σ}

@@ -256,7 +256,7 @@ theorem constant_compile_refines (env : Lean.Environment) (opts : CompileOptions
 open ProgramBlockRefinement LowerProofs
 
 private def ordinary : Stmt → Bool
-  | .call .. | .syscall .. | .rodataLoad .. => false
+  | .call .. | .callTagWord .. | .syscall .. | .rodataLoad .. => false
   | _ => true
 
 private theorem ordinary_call (s : Stmt) (h : ordinary s = true) : callLike s = false := by

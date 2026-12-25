@@ -5262,7 +5262,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
       | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
       | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _
       | loadStack _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | alloc _ _
-      | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
+      | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
     · intro d' val v hs himm; subst hs; subst himm
       exact eq_of_beq h.2
 
@@ -5829,7 +5829,7 @@ def evalTermStep (env : VReg → UInt64) : Term → Option (BlockId × List UInt
     if op.evalU64 (env l) (env r) then some (t, ta.toList.map env) else some (e, ea.toList.map env)
   | .brCmpImm op l imm t ta e ea =>
     if op.evalU64 (env l) (signExt32 imm) then some (t, ta.toList.map env) else some (e, ea.toList.map env)
-  | .ret _ | .unreach => none
+  | .ret _ | .unreach | .retTagWord _ _ => none
 
 /-- Bind block parameters `ps` to incoming argument values `vs` in `env`. -/
 def bindBlockParams (env : VReg → UInt64) (ps : List VReg) (vs : List UInt64) : VReg → UInt64 :=

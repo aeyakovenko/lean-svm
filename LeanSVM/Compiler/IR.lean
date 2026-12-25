@@ -171,6 +171,9 @@ inductive Stmt where
   /-- `stackAlloc` (lean-svm#173): add `size` to the count of bytes taken, kept in `stackCell`, and set `dst` to the
       address that far below the cell. Nothing gives the bytes back. -/
   | alloc (dst : VReg) (size : Int32)
+  /-- A call to a helper that ends in `retTagWord` (lean-svm#173): `tag` gets the callee's `r0`, then `word`
+      its `r1`. -/
+  | callTagWord (tag word : VReg) (fnLabel : String) (args : Array VReg)
   deriving Repr, BEq, Inhabited
 
 /-- SSA basic block terminator (supports block parameters for zero-overhead SSA). -/
@@ -181,6 +184,8 @@ inductive Term where
   | brCmpImm (op : CmpOp) (lhs : VReg) (imm : Int32) (tBlk : BlockId) (tArgs : Array VReg) (eBlk : BlockId) (eArgs : Array VReg)
   | ret (val : VReg)
   | unreach
+  /-- A helper returning two words: `tag` in `r0`, `word` in `r1`. Both are read before either is written. -/
+  | retTagWord (tag word : VReg)
   deriving Repr, BEq, Inhabited
 
 structure Block where
@@ -297,6 +302,7 @@ def Stmt.defRegs : Stmt → List VReg
   | .syscall d? _ _        => d?.toList
   | .call d? _ _           => d?.toList
   | .rodataLoad _ d _ _ _  => [d]
+  | .callTagWord t w _ _   => [t, w]
   | .alloc d _             => [d]
 
 def Stmt.hasSideEffect : Stmt → Bool
@@ -309,12 +315,13 @@ def Stmt.hasSideEffect : Stmt → Bool
   | .storeStackImm .. => true
   | .syscall ..       => true
   | .call ..          => true
+  | .callTagWord ..   => true
   | .rodataLoad ..    => true -- unguarded `ldx` in `CodeGen`: never dropped or speculated
   | .alloc ..         => true
   | _                 => false
 
 def Stmt.isCallLike : Stmt → Bool
-  | .syscall .. | .call .. => true
+  | .syscall .. | .call .. | .callTagWord .. => true
   | _ => false
 
 def Stmt.usedRegs : Stmt → Array VReg
@@ -336,6 +343,7 @@ def Stmt.usedRegs : Stmt → Array VReg
   | .call _ _ args         => args
   | .rodataLoad _ _ i _ _  => #[i]
   | .alloc _ _             => #[]
+  | .callTagWord _ _ _ args => args
 
 def Term.usedRegs : Term → Array VReg
   | .jmp _ args                     => args
@@ -344,6 +352,7 @@ def Term.usedRegs : Term → Array VReg
   | .brCmpImm _ l _ _ ta _ ea       => #[l] ++ ta ++ ea
   | .ret v                          => #[v]
   | .unreach                        => #[]
+  | .retTagWord t w                 => #[t, w]
 
 def Term.succs : Term → Array BlockId
   | .jmp t _               => #[t]
@@ -352,6 +361,7 @@ def Term.succs : Term → Array BlockId
   | .brCmpImm _ _ _ t _ e _=> #[t, e]
   | .ret _                 => #[]
   | .unreach               => #[]
+  | .retTagWord _ _        => #[]
 
 /-! ### IR Pretty Printer (`--dump-ir`) -/
 
@@ -378,6 +388,7 @@ def formatStmt : Stmt → String
   | .syscall (some d) s a  => s!"  v{d} = syscall {s}({fmtVRegs a})"
   | .call none s a         => s!"  call {s}({fmtVRegs a})"
   | .call (some d) s a     => s!"  v{d} = call {s}({fmtVRegs a})"
+  | .callTagWord t w s a   => s!"  v{t}, v{w} = call {s}({fmtVRegs a})"
   | .rodataLoad sz d i off n => s!"  v{d} = rodata.{repr sz} [.rodata+{off} + v{i}*{rodataStride sz}] (n={n})"
 
 def formatTerm : Term → String
@@ -388,6 +399,7 @@ def formatTerm : Term → String
   | .brCmpImm op l imm t ta e ea =>
     s!"  br.{repr op} v{l}, {imm}, bb{t}({fmtVRegs ta}), bb{e}({fmtVRegs ea})"
   | .ret v                => s!"  ret v{v}"
+  | .retTagWord t w       => s!"  ret v{t}, v{w}"
   | .unreach              => "  unreachable"
 
 def formatFunc (f : Func) : String :=

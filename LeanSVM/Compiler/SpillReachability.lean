@@ -317,6 +317,7 @@ def checkSpillTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Arra
           | none => false) &&
          (!fc.acc0NonDupEq0 || exitSt.1.hasAcc0NonDup)))
   | .unreach => true
+  | .retTagWord .. => false -- not yet: no spill summary for two result words
 def checkSpillBoxTerm (fc : SpillFuncCert) (exitEnv : SpillEnv) (exitBW : List BoxWrite) : Term → Bool
   | .jmp tgt _ => boxWrittenLe exitBW (blockBoxWritten fc tgt)
   | .br _ tB _ eB _ | .brCmp _ _ _ tB _ eB _ | .brCmpImm _ _ _ tB _ eB _ =>
@@ -327,6 +328,7 @@ def checkSpillBoxTerm (fc : SpillFuncCert) (exitEnv : SpillEnv) (exitBW : List B
         boxWrittenLe exitBW fc.calleeBoxWritesEq0) &&
       (exitEnv.get v == .const 0 || boxWrittenLe exitBW fc.calleeBoxWritesNe0)
   | .unreach => true
+  | .retTagWord .. => false
 def boxWritesValid (f : Func) (fc : SpillFuncCert) : Bool :=
   let allBws := fc.calleeBoxWrites ++ fc.calleeBoxWritesEq0 ++ fc.calleeBoxWritesNe0 ++
     fc.boxWrittenBlocks.flatMap Prod.snd
@@ -849,6 +851,11 @@ private theorem checkSpillCallSummary_shift (callerSp : Int) (callerEnv postEnv 
   simp only [checkSpillCallSummary, show callerSp + 4096 - callerSp = 4096 from by omega,
     show callerSp - (callerSp + 4096) = -4096 from by omega]
   rfl
+/-- Not yet accepted: there is no spill summary for a call with two result words. -/
+private theorem stepSpillStmtWith_callTagWord (acc cert u spLo spHi stackAllocBytes st t w l a) :
+    stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.callTagWord t w l a) = none := by
+  simp [stepSpillStmtWith, checkSpillStmtRange]
+
 /-- Not yet accepted: the cell is not one of the private addresses of this analysis (lean-svm#173). -/
 private theorem stepSpillStmtWith_alloc (acc cert u spLo spHi stackAllocBytes st d size) :
     stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.alloc d size) = none := by
@@ -980,6 +987,21 @@ private theorem evalIRProgStmts_vreg_ne {σ : Type} {p : Program} {sys : IRSysca
         cases dst? with
         | none => rfl
         | some d => exact IRState.setVReg_ne _ _ _ _ (fun h => hHead (by simp [Stmt.defRegs, h]))
+      exact (ih hEv hTail).trans hMid
+    | callTagWord t w fnLabel args =>
+      dsimp only at hEv
+      split at hEv
+      all_goals try contradiction
+      split at hEv
+      all_goals try contradiction
+      split at hEv
+      all_goals try contradiction
+      rename_i a b mem1 env1 _
+      have hMid : (((ir.setMem mem1).setVReg t a).setVReg w b).vregs r = ir.vregs r := by
+        have ht : r ≠ t := fun h => hHead (by simp [Stmt.defRegs, h])
+        have hw : r ≠ w := fun h => hHead (by simp [Stmt.defRegs, h])
+        rw [IRState.setVReg_ne _ _ _ _ hw, IRState.setVReg_ne _ _ _ _ ht]
+        rfl
       exact (ih hEv hTail).trans hMid
     | _ =>
       dsimp only at hEv
@@ -1404,7 +1426,7 @@ private theorem applyCondNonDup_sound {sp frameLo : Int} {env : SpillEnv} {ir : 
           dsimp only at hCond
           exact hApply (bne_eq_false_iff_eq.mp hCond)
         · exact hMod
-      | jmp _ _ | brCmp _ _ _ _ _ _ _ | ret _ | unreach => exact hMod
+      | jmp _ _ | brCmp _ _ _ _ _ _ _ | ret _ | retTagWord _ _ | unreach => exact hMod
 private theorem checkSpillTerm_jump {sp frameLo : Int} {cleanSet : List BlockId}
     {fc : SpillFuncCert} {blocks : Array Block}
     {exitSt : SpillEnv × List (Int × Int) × Bool} {t : Term} {ir : IRState}
@@ -1662,6 +1684,10 @@ private theorem evalIRProgStmts_spill_step_with {acc : SpillCheckOps} {fcert cer
       dsimp only at hEval
       rw [stepSpillStmtWith_alloc] at hStep
       cases hStep
+    | callTagWord _ _ _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_callTagWord] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -1705,6 +1731,7 @@ private theorem evalIRStmt_preserve_accMem {ws : SpillWalkSpec} {spLo spHi frame
     exact hMT.2.1 rfl
   | alloc _ _ => simp [checkSpillStmtRange] at hChk
   | syscall _ _ _ | call _ _ _ => cases hS
+  | callTagWord _ _ _ _ => cases hS
   | binOp _ _ _ _ | binImm _ _ _ _ =>
     simp only [evalIRStmt] at hS
     split at hS
@@ -1835,6 +1862,10 @@ private theorem evalIRProgStmts_preserve_accMem {acc : SpillCheckOps} {fcert cer
       dsimp only at hEval
       rw [stepSpillStmtWith_alloc] at hStep
       cases hStep
+    | callTagWord _ _ _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_callTagWord] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -1963,6 +1994,7 @@ private theorem evalIRProgBlocks_spill_sound_with {acc fcert cert p} {x : Input}
             have hVeq := evalIRProgStmts_vreg_ne hStmts (fun s hs => of_decide_eq_true (hBlkPres s hs))
             exact hVeq ▸ hNd1
           · exact exitSt.1.hasAcc0NonDup_sound hRegs (hBoth.2.resolve_left (by simp [hA0]))
+    · cases hEval
     · cases hEval
     · rename_i tgt args hTerm
       split at hEval
@@ -2388,7 +2420,8 @@ private abbrev BlocksWrittenWith (acc : SpillCheckOps) (fcert : FrameLayoutCert)
     (rv ≠ 0 → SpillBoxWrittenModels hf.params (evalIRBlocksDirty p hs x hf fuel d bid ir env D) ir.vregs
       hfc.calleeBoxWritesNe0)
 private theorem evalIRStmtsDirtyWith_plain {eb p hs x fuel d s rest ir env D}
-    (hNS : ∀ d0 sym0 a0, s ≠ .syscall d0 sym0 a0) (hNC : ∀ d0 l0 a0, s ≠ .call d0 l0 a0) :
+    (hNS : ∀ d0 sym0 a0, s ≠ .syscall d0 sym0 a0) (hNC : ∀ d0 l0 a0, s ≠ .call d0 l0 a0)
+    (hNT : ∀ t0 w0 l0 a0, s ≠ .callTagWord t0 w0 l0 a0) :
     ProgramEndToEnd.evalIRStmtsDirtyWith eb p hs x fuel d (s :: rest) ir env D =
       match evalIRStmt s ir with
       | none => none
@@ -2398,14 +2431,16 @@ private theorem evalIRStmtsDirtyWith_plain {eb p hs x fuel d s rest ir env D}
   cases s
   all_goals try exact absurd rfl (hNS _ _ _)
   all_goals try exact absurd rfl (hNC _ _ _)
+  all_goals try exact absurd rfl (hNT _ _ _ _)
   all_goals rfl
 theorem evalIRStmtsDirtyWith_plain_some {eb p hs x fuel d s rest ir env D D' ir' env'}
     (hNS : ∀ d0 sym0 a0, s ≠ .syscall d0 sym0 a0) (hNC : ∀ d0 l0 a0, s ≠ .call d0 l0 a0)
+    (hNT : ∀ t0 w0 l0 a0, s ≠ .callTagWord t0 w0 l0 a0)
     (hEv : ProgramEndToEnd.evalIRStmtsDirtyWith eb p hs x fuel d (s :: rest) ir env D = some (D', ir', env')) :
     ∃ ir1, evalIRStmt s ir = some ir1 ∧
       ProgramEndToEnd.evalIRStmtsDirtyWith eb p hs x fuel d rest ir1 env
         (ProgramRefinement.stmtNextDirty D ir s) = some (D', ir', env') := by
-  rw [evalIRStmtsDirtyWith_plain hNS hNC] at hEv
+  rw [evalIRStmtsDirtyWith_plain hNS hNC hNT] at hEv
   cases hS : evalIRStmt s ir with
   | none =>
     rw [hS] at hEv
@@ -2653,9 +2688,13 @@ private theorem evalIRProgStmts_written_step {acc : SpillCheckOps} {fcert ec hs 
       | cons _ _ =>
         exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hRetEnv
           (spillWrittenModels_mono (fun _ => Or.inl) hWMid) hEvD
+    | callTagWord t w fnLabel args =>
+      rw [stepSpillStmtWith_callTagWord] at hStep
+      cases hStep
     | _ =>
       obtain ⟨ir1, hS, hEvRest⟩ :=
-        evalIRStmtsDirtyWith_plain_some (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hEvD
+        evalIRStmtsDirtyWith_plain_some (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+          (fun _ _ _ _ h => by cases h) hEvD
       obtain ⟨hSp1, hM1, hW1⟩ :=
         stepSpillStmtWith_plain_sound walk? hWalk (fun _ _ _ h => by cases h)
           (fun _ _ _ h => by cases h) hLo hHi hStep hPre hW hS
@@ -2709,7 +2748,7 @@ private theorem boxWrittenAfterStmt_pres {params : Array VReg} {entryEnv : Spill
         · exact hBWPres e he
       · exact hBWPres e he
     · exact hBWPres e he
-  | call _ _ _ | syscall _ _ _ => cases he
+  | call _ _ _ | callTagWord _ _ _ _ | syscall _ _ _ => cases he
   | _ => exact hBWPres e he
 private theorem evalIRProgStmts_boxWritten_step {p hs x fuel d} {f : Func} {b : Block}
     {fc : SpillFuncCert} {frameLo : Int} {ss : List Stmt}
@@ -2777,9 +2816,31 @@ private theorem evalIRProgStmts_boxWritten_step {p hs x fuel d} {f : Func} {b : 
           rw [hSp1, hV1 r hr]
           exact hEntMod r cl n ba hr hCB) hEvD
       exact ⟨hRes, fun r hr => (hV2 r hr).trans (hV1 r hr)⟩
+    | callTagWord t w fnLabel args =>
+      dsimp only [evalIRStmtsDirtyWith] at hEvD
+      split at hEvD
+      all_goals try contradiction
+      split at hEvD
+      all_goals try contradiction
+      split at hEvD
+      all_goals try contradiction
+      rename_i a b1 mem1 env1 hCall
+      have hV1 : ∀ r, funcPreservesVReg f r = true →
+          (((ir.setMem mem1).setVReg t a).setVReg w b1).vregs r = ir.vregs r := fun r hr => by
+        have ht : r ≠ t := fun hEq => hDefNe r hr (by simp [Stmt.defRegs, hEq])
+        have hw : r ≠ w := fun hEq => hDefNe r hr (by simp [Stmt.defRegs, hEq])
+        rw [IRState.setVReg_ne _ _ _ _ hw, IRState.setVReg_ne _ _ _ _ ht]
+        rfl
+      have hSp1 : (((ir.setMem mem1).setVReg t a).setVReg w b1).stackPtr = ir.stackPtr := rfl
+      have ⟨hRes, hV2⟩ := ih hTail (bw := []) (fun _ h => nomatch h) (fun _ h => nomatch h)
+        (fun r cl n ba hr hCB => by
+          rw [hSp1, hV1 r hr]
+          exact hEntMod r cl n ba hr hCB) hEvD
+      exact ⟨hRes, fun r hr => (hV2 r hr).trans (hV1 r hr)⟩
     | _ =>
       obtain ⟨ir1, hS, hEvRest⟩ :=
-        evalIRStmtsDirtyWith_plain_some (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hEvD
+        evalIRStmtsDirtyWith_plain_some (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+          (fun _ _ _ _ h => by cases h) hEvD
       have hSp1 := ProgramBlockRefinement.evalIRStmt_sp _ ir ir1 hS
       have hV1 : ∀ r, funcPreservesVReg f r = true → ir1.vregs r = ir.vregs r := fun r hr =>
         evalIRStmt_vreg_of_defReg_ne _ ir ir1 r (hDefNe r hr) hS
@@ -2917,6 +2978,7 @@ private theorem evalIRProgBlocks_written_sound {acc : SpillCheckOps} {fcert ec h
         fun hRv1 => hVregBW _ hPr1 (boxWrittenLe_sound
           (hBoxTermChk.2.resolve_left (hRvNe0C hRv1))
           (fun e he => (hPr1 e he).imp fun _ h => h.1) hExitBW)⟩
+    · cases hEval
     · cases hEval
     · rename_i tgt args hTerm
       split at hEval
@@ -3481,6 +3543,7 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
     · exact hSafe.2.2 bs hBs
     · cases hBs
   cases s with
+  | callTagWord _ _ _ _ => simp [evalIRStmt] at he
   | alloc d n =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
@@ -4255,7 +4318,7 @@ private theorem applyCondNonDup_callerBox {saved D env ir condND t taken useWalk
         split
         · exact hStep
         · exact hSafe
-      | jmp _ _ | brCmp _ _ _ _ _ _ _ | ret _ | unreach => exact hSafe
+      | jmp _ _ | brCmp _ _ _ _ _ _ _ | ret _ | retTagWord _ _ | unreach => exact hSafe
 private theorem checkSpillTerm_jump_callerBox {sp frameLo : Int} {cleanSet : List BlockId}
     {fc : SpillFuncCert} {blocks : Array Block} {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
     {exitSt : SpillEnv × List (Int × Int) × Bool} {t : Term} {ir : IRState}
@@ -4985,6 +5048,9 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
   | alloc _ _ =>
     rw [stepSpillStmtWith_alloc] at hStep
     cases hStep
+  | callTagWord _ _ _ _ =>
+    rw [stepSpillStmtWith_callTagWord] at hStep
+    cases hStep
   | load sz _ b o =>
     exact handleAccess D hDPriv _ _ sz (spillShiftAddrRange_sound _ _ _ _ _ _ o hLo hHi (hMod.2 b))
       (stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hStep).2.1
@@ -5449,6 +5515,7 @@ private theorem evalIRStmt_rodata_pres {spLo spHi frameLo : Int}
     all_goals decide
   cases s with
   | alloc _ _ => simp [checkSpillAccessFrame] at hAcc
+  | callTagWord _ _ _ _ => simp [evalIRStmt] at hEval
   | store sz b o _ | storeImm sz b o _ =>
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
@@ -5616,6 +5683,10 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
       dsimp only at hEval
       rw [stepSpillStmtWith_alloc] at hStep
       cases hStep
+    | callTagWord _ _ _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_callTagWord] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -5669,6 +5740,7 @@ private theorem evalIRProgBlocks_rodata_sound {fcert ec hs scert p} {x : Input}
     split at hEval
     · cases hEval
       exact hM1
+    · cases hEval
     · cases hEval
     · rename_i tgt args hTerm
       split at hEval
@@ -5838,6 +5910,9 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
     cases s with
     | alloc _ _ =>
       rw [stepSpillStmtWith_alloc] at hStep
+      cases hStep
+    | callTagWord _ _ _ _ =>
+      rw [stepSpillStmtWith_callTagWord] at hStep
       cases hStep
     | load sz _ b o =>
       exact with_envModels_reg_val hMod b fun _ hReg =>

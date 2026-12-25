@@ -120,6 +120,7 @@ private def audit (p : Program) (hs : List FuncCert) :
     let (ir', env') ← evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n b.stmts.toList ir env
     match evalIRTerm b.term ir' with
     | .ret _ => some w'
+    | .retTagWord .. => none
     | .trap => none
     | .jump tgt args =>
       let tb ← findBlock? f.blocks.toList tgt
@@ -218,6 +219,7 @@ private theorem block_parts {p hs n d v w f bid ir env z b}
       evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n b.stmts.toList ir env = some (ir', e) ∧
       (match evalIRTerm b.term ir' with
        | .ret _ => some wc
+       | .retTagWord .. => none
        | .trap => none
        | .jump tgt args => (findBlock? f.blocks.toList tgt).bind fun tb =>
           audit p hs n d v wc f (.block tgt) (bindBlockParams tb.params args ir') e) = some z := by
@@ -273,6 +275,7 @@ private theorem post {x hs p n d v w f loc ir env z D} (geom : Below x hs)
           cases term
           exact cleared
         · contradiction
+        · contradiction
         · rename_i tgt args ht
           split at run
           · contradiction
@@ -307,15 +310,19 @@ private theorem post {x hs p n d v w f loc ir env z D} (geom : Below x hs)
           case isFalse => contradiction
           split at run
           · contradiction
+          · contradiction
           rename_i rv mem e' exec
           obtain ⟨wc, _, _, _, checked, ev, tail⟩ := call_parts hfnd ok
           obtain ⟨rfl, rfl, rfl⟩ := same_call ev exec
           have cleared := ih (carry_clear geom c _ _) checked m _ _ _ exec
           apply ih _ tail m D' ir' e run
           exact fun a ha => cleared a (carry_mem geom ha).1
+        | callTagWord t w name args =>
+          simp [audit, evalIRStmt] at ok
         | _ =>
           obtain ⟨_, step, rest⟩ := evalIRStmtsDirtyWith_plain_some
-            (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) run
+            (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+            (fun _ _ _ _ h => by cases h) run
           exact ih (mark_clear c _ _) (plain_parts step ok) m D' ir' e rest
 
 private theorem resume {p hs x fc d saved D ir env f v w n dst name args ss hf fuel rv mem e z}

@@ -3201,6 +3201,7 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
           boxSlotsAfterStoreStack spLo spHi env.boxSlots o sz⟩
       else env
   | .call .. => env
+  | .callTagWord t w _ _ => (env.set t .unknown).set w .unknown
 def spillStmtEnv (sp frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv) : Stmt → SpillEnv :=
   spillStmtEnvRange sp sp frameLo stackAllocBytes env
 /-- Exact `(pointer, byteLen)` output buffers unconditionally overwritten on success by syscall `sym`. -/
@@ -3288,6 +3289,7 @@ def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
         spillWritable (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
     | .syscall _ sym args => checkSpillSyscallWrites preEnv sym args
     | .alloc .. => false -- not yet: the cell is not one of the private addresses of this analysis (lean-svm#173)
+    | .callTagWord .. => false -- not yet: no spill summary for a call with two result words
     | _ => true
   writeOk && (!useWalk || stmtWalkMemSafe spLo spHi frameLo stackAllocBytes preEnv s) &&
     (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean).le postEnv
@@ -5998,7 +6000,7 @@ theorem spillRefineBranch_sound_walk (sp frameLo : Int) (env : SpillEnv) (t : Te
         · simp [evalU64_invert, hCond]
         · simpa using hCond
       exact spillRefineVar_sound sp frameLo env st _ l (.const (signExt32 imm)) (signExt32 imm) hMod rfl hOp
-    | jmp _ _ | ret _ | unreach => exact hMod
+    | jmp _ _ | ret _ | retTagWord _ _ | unreach => exact hMod
   | some ws =>
     obtain ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩ := hMod
     have hE1 : SpillEnvModels sp frameLo (spillRefineBase env t taken) st (some ws) accClean k? := by
@@ -6040,7 +6042,7 @@ theorem spillRefineBranch_sound_walk (sp frameLo : Int) (env : SpillEnv) (t : Te
         exact spillEnvModels_update_walk ws k sp frameLo env st l _ accClean hKEq hSp hMem hExtra hk hRegs
           (spillRefineVal_sound_walk ws k sp frameLo _ (.const (signExt32 imm)) _ _ (signExt32 imm)
             (hRegs l) rfl hOp)
-      | jmp _ _ | ret _ | unreach => exact ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩
+      | jmp _ _ | ret _ | retTagWord _ _ | unreach => exact ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩
     have hUW : useWalk = true := hWalk.symm
     subst hUW
     simp only [spillRefineBranch, eq_self, ↓reduceIte]
@@ -6137,7 +6139,7 @@ theorem spillRefineBranch_sound_walk (sp frameLo : Int) (env : SpillEnv) (t : Te
             all_goals exact hR
           · exact hR⟩
     cases t with
-    | br _ _ _ _ _ | jmp _ _ | ret _ | unreach => exact ⟨hSp, hMem, hExtra1, k1, hK1Eq, hk1, hRegs1⟩
+    | br _ _ _ _ _ | jmp _ _ | ret _ | retTagWord _ _ | unreach => exact ⟨hSp, hMem, hExtra1, k1, hK1Eq, hk1, hRegs1⟩
     | brCmp op l r _ _ _ _ =>
       dsimp only at hCond
       dsimp only [spillRefineWalkBranch]
@@ -7290,7 +7292,7 @@ def boxWrittenAfterStmt (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg
         if 0 ≤ oI && oI + szI ≤ (n : Int) then boxWrittenInsert (idx, oI, oI + szI) bw else bw
       | _, _ => bw
     else bw
-  | .call .. | .syscall .. => []
+  | .call .. | .callTagWord .. | .syscall .. => []
   | _ => bw
 def boxWrittenAfterStmts (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg → Bool) :
     List BoxWrite → List Stmt → List BoxWrite
@@ -7620,7 +7622,7 @@ theorem writtenAfterStmt_sound (D : UInt64 → Prop) (sp spLo spHi frameLo : Int
   | storeStack sz o _ | storeStackImm sz o _ =>
     exact storeSpan_writtenInsert hLo hHi hEnv.1
       (spillFrameSlotRange_sound sp spLo spHi frameLo sa o ir hLo hHi hEnv.1) hW
-  | syscall _ _ _ | call _ _ _ => simp [evalIRStmt] at hEval
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at hEval
   | _ => exact hW
 theorem spillBoxWrittenModels_mono {params : Array VReg} {D D' : UInt64 → Prop} {vregs : VReg → UInt64}
     {bw : List BoxWrite} (hSub : ∀ a, D' a → D a) (hMod : SpillBoxWrittenModels params D vregs bw) :
@@ -7740,7 +7742,7 @@ theorem boxWrittenAfterStmt_sound (params : Array VReg) (entryEnv : SpillEnv) (p
     · exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
   | storeStack _ _ _ | storeStackImm _ _ _ =>
     exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
-  | syscall _ _ _ | call _ _ _ => simp [evalIRStmt] at hEval
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ => simp [evalIRStmt] at hEval
   | _ => exact hBW'
 theorem writtenInsertList_sound {D : UInt64 → Prop} {sp : UInt64} {ivs w : List (Int × Int)}
     (hW : SpillWrittenModels D sp w) :

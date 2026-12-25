@@ -584,6 +584,7 @@ def stmtKind (fc : FuncCert) (s : Stmt) (la : List VReg) : Bool :=
   | .cmp _ _ l r => (liveBeforeStmt s la).contains l && (liveBeforeStmt s la).contains r
   | .syscall .. => false
   | .call .. => false
+  | .callTagWord .. => false
   | .rodataLoad .. => (stmtCode fc s 0).all insnTF
   | .binOp op _ _ _ =>
     isStraightIRStmt s && stmtImmWellFormed s && (op.mayTrap || (stmtCode fc s 0).all insnTF)
@@ -1085,6 +1086,7 @@ theorem stmt_sim (fc : FuncCert) (s : Stmt) (la : List VReg) (hOk : stmtOk fc s 
       ms hPl hpc hRel hStep hMem
   | syscall _ _ _ => simp [stmtKind] at hK
   | call _ _ _ => simp [stmtKind] at hK
+  | callTagWord _ _ _ _ => simp [stmtKind] at hK
   | binOp op d l r =>
     exact stmt_sim_binOp fc op d l r la hG hK cnt insns ro basePc sp priv irst irst' ms hPl hpc
       hRel hStep hMem
