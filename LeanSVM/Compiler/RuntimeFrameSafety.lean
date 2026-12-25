@@ -33,10 +33,10 @@ structure FrameLayoutCert where
 /-- Lookup a helper's static call-graph rank by assembly label prefix. -/
 def lookupRank (ranks : List (String × Nat)) (lbl : String) : Option Nat :=
   (ranks.find? (fun p => p.1 == lbl)).map Prod.snd
-/-- Check that every `.call` statement in `ss` targets a ranked helper of strictly lower rank. -/
+/-- Check that every local call in `ss` targets a ranked helper of strictly lower rank. -/
 def checkStmtsCalls (ranks : List (String × Nat)) (callerRank : Nat) (ss : List Stmt) : Bool :=
   ss.all fun s => match s with
-    | .call _ fnLabel _ => match lookupRank ranks fnLabel with
+    | .call _ fnLabel _ | .callTagWord _ _ fnLabel _ => match lookupRank ranks fnLabel with
       | some calleeRank => decide (calleeRank < callerRank)
       | none => false
     | _ => true
@@ -143,10 +143,20 @@ theorem evalIRProgStmts_sp {σ : Type} (p : Program) (sys : IRSyscallSem σ) (fu
       · cases h
       · split at h
         · split at h
-          · cases h
-          · have hStep := ih _ _ h
-            cases dst?
-            all_goals exact hStep
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          cases dst?
+          all_goals exact hStep
+        · cases h
+    | callTagWord t w _ _ =>
+      dsimp only at h
+      split at h
+      · cases h
+      · split at h
+        · split at h
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          exact hStep
         · cases h
     | _ =>
       dsimp only at h
@@ -187,6 +197,10 @@ theorem reach_stackPtr {p ec hs x f fc d saved loc ir env}
     simp only [initFuncIRState, bindParallelVals_stackPtr, ih]
     exact stackPtr_step x.initStackSp _
   | resume _ _ _ _ ih => exact (retState_stackPtr _ _ _ _).trans ih
+  | calleeTagWord _ _ _ _ _ ih =>
+    simp only [initFuncIRState, bindParallelVals_stackPtr, ih]
+    exact stackPtr_step x.initStackSp _
+  | resumeTagWord _ _ _ _ ih => exact ih
   | jump _ _ he _ _ _ ih =>
     simp only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr]
     exact (evalIRProgStmts_sp _ _ _ _ _ _ _ _ he).trans ih
@@ -233,6 +247,25 @@ theorem checkFuncLayout_call {cert r f b dst fnLabel args}
     rw [hLook, decide_eq_true_eq] at hStmt
     exact ⟨r', rfl, hStmt⟩
 
+theorem checkFuncLayout_callTagWord {cert r f b t w fnLabel args}
+    (hFunc : checkFuncLayout cert r f = true) (hb : b ∈ f.blocks.toList)
+    (hs : Stmt.callTagWord t w fnLabel args ∈ b.stmts.toList) :
+    ∃ r', lookupRank cert.helperRanks fnLabel = some r' ∧ r' < r := by
+  unfold checkFuncLayout at hFunc
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hFunc
+  have hBlock := hFunc.2 b hb
+  unfold checkStmtsCalls at hBlock
+  rw [List.all_eq_true] at hBlock
+  have hStmt := hBlock (.callTagWord t w fnLabel args) hs
+  dsimp only at hStmt
+  cases hLook : lookupRank cert.helperRanks fnLabel with
+  | none =>
+    rw [hLook] at hStmt
+    cases hStmt
+  | some r' =>
+    rw [hLook, decide_eq_true_eq] at hStmt
+    exact ⟨r', rfl, hStmt⟩
+
 private theorem reach_rank_inv {cert p ec hs x f fc d saved loc ir env}
     (hLay : checkFrameLayout cert p = true)
     (hr : Reach p ec hs x f fc d saved loc ir env) :
@@ -259,7 +292,19 @@ private theorem reach_rank_inv {cert p ec hs x f fc d saved loc ir env}
     rw [hLblEq, hLook] at hLookH
     cases hLookH
     exact ⟨⟨r', by omega, hFuncH⟩, trivial⟩
-  | resume _ _ _ _ ih => exact ⟨ih.1, fun s hs => ih.2 s (List.mem_cons_of_mem _ hs)⟩
+  | calleeTagWord _ hFind _ _ _ ih =>
+    obtain ⟨⟨r, hDepth, hFunc⟩, hLoc⟩ := ih
+    obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
+    obtain ⟨r', hLook, hLt⟩ := checkFuncLayout_callTagWord hFunc hbMem hsMem
+    unfold findHelper? at hFind
+    have hHfMem := List.mem_of_find?_eq_some hFind
+    have hBeq := List.find?_some hFind
+    have hLblEq := beq_iff_eq.mp hBeq
+    obtain ⟨rH, hLookH, hFuncH⟩ := hHelpers _ hHfMem
+    rw [hLblEq, hLook] at hLookH
+    cases hLookH
+    exact ⟨⟨r', by omega, hFuncH⟩, trivial⟩
+  | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih => exact ⟨ih.1, fun s hs => ih.2 s (List.mem_cons_of_mem _ hs)⟩
   | jump _ _ _ _ _ _ ih => exact ⟨ih.1, trivial⟩
 
 /-- Static call-graph rank certificate bounds every reachable call depth `d ≤ cert.maxDepth`. -/
@@ -291,7 +336,15 @@ private theorem reach_saved_inv {cert p ec hs x f fc d saved loc ir env}
     | tail _ hTail =>
       obtain ⟨d', hd', hSp, hTot⟩ := ih.2 fr hTail
       exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
-  | resume _ _ _ _ ih => exact ih
+  | calleeTagWord hrCaller _ _ hcMem _ ih =>
+    refine ⟨hCert.2 _ hcMem, ?_⟩
+    intro fr hMem
+    cases hMem with
+    | head => exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hrCaller, ih.1⟩
+    | tail _ hTail =>
+      obtain ⟨d', hd', hSp, hTot⟩ := ih.2 fr hTail
+      exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
+  | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih => exact ih
   | jump _ _ _ _ _ _ ih => exact ih
 
 /-- Nonwrapping addresses, per-function frame size bounds, backend-private containment,
@@ -466,6 +519,15 @@ theorem cyclicProg_rejected_concrete :
     checkFrameLayout
       { maxDepth := 4, maxFrameBytes := 64, entryRank := 3,
         helperRanks := [("cycA", 2), ("cycB", 1)] } cyclicProg = false := by
+  decide
+
+/-- A helper that calls itself by `callTagWord` is refused too: no rank fits. -/
+theorem selfTagWordCall_rejected :
+    checkFrameLayout
+      { maxDepth := 4, maxFrameBytes := 64, entryRank := 3, helperRanks := [("cycA", 2)] }
+      { cyclicProg with helpers := #[{ cyclicHelperA with
+          blocks := #[{ id := 0, stmts := #[.callTagWord 0 1 "cycA" #[]], term := .retTagWord 0 1 }] }] }
+      = false := by
   decide
 
 /-- Universal rejection: no `FrameLayoutCert` can pass `checkFrameLayout` on `cyclicProg`. -/

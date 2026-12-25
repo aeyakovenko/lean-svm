@@ -81,6 +81,7 @@ private def stmt : Stmt → Bytes
   | .call d s a => tagged 15 [option nat d, string s, array nat a]
   | .rodataLoad sz d i o n => tagged 16 [mem sz, nat d, nat i, u32 o, nat n]
   | .alloc d n => tagged 17 [nat d, i32 n]
+  | .callTagWord t w s a => tagged 18 [nat t, nat w, string s, array nat a]
 
 private def term : Term → Bytes
   | .jmp t a => tagged 0 [nat t, array nat a]
@@ -90,6 +91,7 @@ private def term : Term → Bytes
     tagged 3 [cmp op, nat l, i32 v, nat t, array nat ta, nat e, array nat ea]
   | .ret v => tagged 4 [nat v]
   | .unreach => [5]
+  | .retTagWord t w => tagged 6 [nat t, nat w]
 
 private def block (b : Block) : Bytes :=
   nat b.id ++ array nat b.params ++ array stmt b.stmts ++ term b.term

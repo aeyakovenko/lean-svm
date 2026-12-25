@@ -192,7 +192,7 @@ def observeTerm (alloc : AllocResult) (t : Term) (s : MachineState) : IRTermResu
     if branchTaken s1 (.jccImm op.toJmpCond (loadVReg alloc l .r0 #[]).1 imm "$edge")
     then .jump tb ta else .jump eb ea
   | .ret _ => .ret ((stepAt #[] s1 .exit).regs .r0)
-  | .unreach => .trap
+  | .unreach | .retTagWord _ _ => .trap
 
 /-- Checks operands, successor arities, destinations, scratch safety, and symbolic labels. -/
 def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
@@ -204,6 +204,7 @@ def checkDataRefinement (fc : FuncCert) (b : Block) : Bool :=
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLoc fc.alloc r then live.all (fun v => getLoc fc.alloc v != .reg .r5) else true
+   | .retTagWord _ _ => false
    | _ => true)
 
 private theorem selected_mem (t : Term) (irst : IRState) (tgt : BlockId) (args : Array VReg)
@@ -291,6 +292,7 @@ private theorem checked_control (fc : FuncCert) (b : Block)
   cases ht : b.term with
   | jmp tgt args => rfl
   | unreach => rfl
+  | retTagWord t w => simp [ht] at h
   | ret v =>
     have hv := hVal v (by simp [ht, Term.usedRegs])
     simp only [observeTerm, exit_r0, evalIRTerm]
@@ -397,6 +399,7 @@ private theorem checked_prefix (fc : FuncCert) (b : Block)
   | jmp _ _ => exact hRef
   | ret v => simp [ht, evalIRTerm] at hTerm
   | unreach => simp [ht, evalIRTerm] at hTerm
+  | retTagWord t w => simp [ht, evalIRTerm] at hTerm
   | br c _ _ _ _ => exact hLoad c
   | brCmpImm _ l _ _ _ _ _ => exact hLoad l
   | brCmp _ l r _ _ _ _ =>
@@ -763,6 +766,7 @@ private theorem selected_choice (alloc : AllocResult) (t : Term) (s : MachineSta
     exact ⟨true, by simp [termArms], by simp [termTest]⟩
   case ret v => contradiction
   case unreach => contradiction
+  case retTagWord => contradiction
   all_goals
     split at ho
     · rename_i he
@@ -917,7 +921,7 @@ def checkEntryPrologue (fc : FuncCert) : Bool :=
 theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
     (live : List VReg) (irst : IRState) (s : MachineState)
     (hCheck : checkEntryPrologue fc = true) (hp : s.pc = 0) (hs : s.status = .running)
-    (hLen : fc.func.params.toList.length ≤ 5) (hND : listNoDup fc.func.params.toList = true)
+    (hLen : fc.func.params.toList.length ≤ 7) (hND : listNoDup fc.func.params.toList = true)
     (hValid : ∀ p ∈ fc.func.params.toList,
       vregLocValid (alignedBaseStack fc.func.stackAllocBytes) fc.alloc.totalStackBytes fc.alloc p = true ∧
       ∀ v, getLoc fc.alloc p ≠ .imm v)
@@ -928,8 +932,8 @@ theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
       irst.mem s.mem)
     (hSp : irst.stackPtr = s.regs .r10) (hRo : irst.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < fc.func.params.toList.length),
-      irst.vregs fc.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
-        simp only [List.length_cons, List.length_nil] at *
+      irst.vregs fc.func.params.toList[i] = s.regs (argRegList[i]'(by
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ fuel z, runEdge fc fuel s = z ∧ z.pc = 1 + (prologueCode fc).length ∧
       z.status = .running ∧ z.frames = s.frames ∧ z.host = s.host ∧

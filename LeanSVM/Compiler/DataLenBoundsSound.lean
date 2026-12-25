@@ -64,6 +64,18 @@ inductive IRReachWithCalls (p : Program) : IRCursor → IRCursor → Prop
           st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
             (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
           env := c.env }
+  | enterCallTagWord {a c : IRCursor} {t w : VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {hf : Func} {blk0 : Block} :
+      IRReachWithCalls p a c →
+      c.stmts = .callTagWord t w lbl args :: rest →
+      findHelper? p.helpers.toList lbl = some hf →
+      args.size = hf.params.size →
+      findBlock? hf.blocks.toList 0 = some blk0 →
+      IRReachWithCalls p a
+        { func := hf, bid := 0, stmts := blk0.stmts.toList
+          st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
+            (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
+          env := c.env }
 
 theorem irReachWithCalls_of_irSegs {p : Program} {a b : IRCursor} (h : IRSegs p a b) :
     IRReachWithCalls p a b :=
@@ -128,6 +140,9 @@ private theorem cursorInv_of_block_entry {cert : DataLenBoundsCert} {layout : Da
       simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
       exact ⟨fun hf => h.1.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf),
         fun hf => h.2.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf)⟩
+    | retTagWord _ _ =>
+      rw [ht] at hBlkOk
+      cases hBlkOk.2
     | unreach => trivial
 
 /-- Calls and syscalls gain no walk facts. -/
@@ -308,7 +323,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
       CursorInv cert layout prog h0 noCpi fcert a →
       CursorInv cert layout prog h0 noCpi fcert b ∧
       (noCpi = true → layout.HeadersAgree a.st.mem b.st.mem))
-    ?_ ?_ ?_ ?_ ?_ ?_ a b hSegs
+    ?_ ?_ ?_ ?_ ?_ ?_ ?_ a b hSegs
   · intro c s rest st1 hStmtsEq _ hEval noCpi fcert _ hInv
     rcases hInv with ⟨hFuncOk, hHnd, hNoCpi, blk, env, envEnd, hBlk, hSub, hStmts, hTerm,
       hEnv, hRo, hStkLo, hStkHi⟩
@@ -438,7 +453,7 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
           simp only [evalIRTerm, IRTermResult.ret.injEq] at hEvalRet
           subst hEvalRet
           exact ptrKindLe_sound (hEndEq ▸ hTermCe) (hEnvCe.hRegs v)
-        | jmp _ _ | unreach =>
+        | jmp _ _ | retTagWord _ _ | unreach =>
           rw [ht] at hEvalRet
           cases hEvalRet
         | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ =>
@@ -458,6 +473,11 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
         exact ⟨⟨hFuncOk, hHndPost, hNoCpi, blk, env.setReg d hc.retKind, envEnd, hBlk, hSub',
           hStmts, hTerm, dataLenEnv_setReg_sound hBase hRetKind, hRo, hStkLo, hStkHi⟩,
           fun _ => hHaMem⟩
+  · -- the VC refuses a call with two result words
+    intro c t w lbl args rest hf blk0 ce a' b' mem' env' hStmtsEq _ _ _ _ _ _ noCpi fcert _ hInv
+    rcases hInv with ⟨_, _, _, _, env, _, _, _, hStmts, _⟩
+    rw [hStmtsEq] at hStmts
+    simp [checkAndStepStmts, checkAndStepStmt, checkAndStepStmtCore] at hStmts
   · intro c blkJ tb tgt args hStmtsEq hBlkJ hEval hTb _ noCpi fcert _ hInv
     rcases hInv with ⟨hFuncOk, hHnd, hNoCpi, blk, env, envEnd, hBlk, _, hStmts, hTerm,
       hEnv, hRo, hStkLo, hStkHi⟩
@@ -489,6 +509,15 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
     have ⟨hInv1, hHa1⟩ := ih1 hCpiOrNo hInv
     have ⟨hInv2, hHa2⟩ := ihRest hCpiOrNo hInv1
     exact ⟨hInv2, fun hNo => headersAgree_trans (hHa1 hNo) (hHa2 hNo)⟩
+
+private theorem no_callTagWord_next {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert}
+    {c : IRCursor} {t w : VReg} {lbl : String} {args : Array VReg} {rest : List Stmt}
+    (hInv : CursorInv cert layout prog h0 noCpi fcert c) (hStmtsEq : c.stmts = .callTagWord t w lbl args :: rest) :
+    False := by
+  obtain ⟨_, _, _, _, env, _, _, _, hStmts, _⟩ := hInv
+  rw [hStmtsEq] at hStmts
+  simp [checkAndStepStmts, checkAndStepStmt, checkAndStepStmtCore] at hStmts
 
 /-- Nested reachability `IRReachWithCalls` (entry + all called helpers) preserves `CursorInv`. -/
 theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayout}
@@ -524,6 +553,11 @@ theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : 
       exact ⟨hc, Or.inl hCalleeInv⟩
     · obtain ⟨hc, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
       exact ⟨hc, Or.inl hCalleeInv⟩
+  | enterCallTagWord _ hStmtsEq _ _ _ ih =>
+    -- the VC refuses this statement, so no checked cursor stands before it
+    intro noCpi fcert hCpiOrNo hInv
+    obtain ⟨fcert1, h1 | ⟨_, h1⟩⟩ := ih hCpiOrNo hInv
+    all_goals exact (no_callTagWord_next h1 hStmtsEq).elim
 
 /-- Any cursor satisfying `CursorInv` whose next statement is `s` obeys `StmtAccessInBounds`
     against the dynamic live account regions `layout.liveRegions c.st.mem`. -/
@@ -546,6 +580,7 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
     have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
     have hStkHi0 : c.st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat := by omega
     cases s with
+    | callTagWord _ _ _ _ => simp [checkAndStepStmtCore] at hOne -- the VC refuses it
     | load sz d base off =>
       simp only [checkAndStepStmtCore] at hOne
       split at hOne

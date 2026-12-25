@@ -17,6 +17,7 @@ inductive IREnd (σ : Type) where
   | halted (retVal : UInt64) (mem : UInt64 → UInt8) (env : σ)
   | refused
   | stuck
+  | haltedTagWord (tag word : UInt64) (mem : UInt64 → UInt8) (env : σ)
 
 /-- How a statement list ends. -/
 inductive IRStmtsEnd (σ : Type) where
@@ -37,6 +38,7 @@ def runIRBlocks {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (f : Func) 
       | .ok irst1 env1 =>
         match evalIRTerm blk.term irst1 with
         | .ret v => .halted v irst1.mem env1
+        | .retTagWord t w => .haltedTagWord t w irst1.mem env1
         | .trap => .stuck
         | .jump tgt args =>
           match findBlock? f.blocks.toList tgt with
@@ -68,10 +70,25 @@ where
             match runIRBlocks prog sys hf fuel 0 calleeSt env with
             | .refused => .refused
             | .stuck => .stuck
+            | .haltedTagWord .. => .stuck
             | .halted rv mem' env' =>
               let irst1 := irst.setMem mem'
               let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
               runIRStmts prog sys fuel rest irst2 env'
+          else .stuck
+      | .callTagWord t w fnLabel args =>
+        match findHelper? prog.helpers.toList fnLabel with
+        | none => .stuck
+        | some hf =>
+          if args.size == hf.params.size then
+            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+            match runIRBlocks prog sys hf fuel 0 calleeSt env with
+            | .refused => .refused
+            | .stuck => .stuck
+            | .halted .. => .stuck
+            | .haltedTagWord a b mem' env' =>
+              runIRStmts prog sys fuel rest (((irst.setMem mem').setVReg t a).setVReg w b) env'
           else .stuck
       | _ =>
         match evalIRStmt s irst with
@@ -87,6 +104,7 @@ def runIRProg {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
 
 def IREnd.outcome {σ : Type} : IREnd σ → IRProgOutcome σ
   | .halted rv mem env => .halted rv mem env
+  | .haltedTagWord t w mem env => .haltedTagWord t w mem env
   | .refused => .stuck
   | .stuck => .stuck
 
@@ -134,6 +152,21 @@ private theorem runIRStmts_outcome_of {σ : Type} (prog : Program) (sys : IRSysc
           | refused => rfl
           | stuck => rfl
           | halted rv mem' env' => exact ihs _ _
+          | haltedTagWord => rfl
+        · rfl
+    | callTagWord t w fnLabel args =>
+      simp only [runIRBlocks.runIRStmts]
+      cases findHelper? prog.helpers.toList fnLabel with
+      | none => rfl
+      | some hf =>
+        dsimp only
+        split
+        · rw [← ih]
+          cases runIRBlocks prog sys hf fuel 0 _ env with
+          | refused => rfl
+          | stuck => rfl
+          | halted => rfl
+          | haltedTagWord a b mem' env' => exact ihs _ _
         · rfl
     | _ =>
       simp only [runIRBlocks.runIRStmts]
@@ -163,6 +196,7 @@ theorem runIRBlocks_outcome {σ : Type} (prog : Program) (sys : IRSyscallSem σ)
         dsimp only [IRStmtsEnd.toOption]
         cases evalIRTerm blk.term irst1 with
         | ret v => rfl
+        | retTagWord t w => rfl
         | trap => rfl
         | jump tgt args =>
           dsimp only
@@ -186,6 +220,14 @@ theorem runIRBlocks_halted_iff {σ : Type} (prog : Program) (sys : IRSyscallSem 
     (rv : UInt64) (mem : UInt64 → UInt8) (env' : σ) :
     evalIRProgBlocks prog sys f fuel bid irst env = .halted rv mem env' ↔
       runIRBlocks prog sys f fuel bid irst env = .halted rv mem env' := by
+  rw [← runIRBlocks_outcome]
+  cases runIRBlocks prog sys f fuel bid irst env <;> simp [IREnd.outcome]
+
+theorem runIRBlocks_haltedTagWord_iff {σ : Type} (prog : Program) (sys : IRSyscallSem σ)
+    (f : Func) (fuel : Nat) (bid : BlockId) (irst : IRState) (env : σ)
+    (t w : UInt64) (mem : UInt64 → UInt8) (env' : σ) :
+    evalIRProgBlocks prog sys f fuel bid irst env = .haltedTagWord t w mem env' ↔
+      runIRBlocks prog sys f fuel bid irst env = .haltedTagWord t w mem env' := by
   rw [← runIRBlocks_outcome]
   cases runIRBlocks prog sys f fuel bid irst env <;> simp [IREnd.outcome]
 
@@ -240,6 +282,19 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
             exact absurd h.symm ho
           · rename_i hAr
             rw [ite_eq_right hAr]; exact h
+      | callTagWord t w lbl args =>
+        dsimp only at h ⊢
+        cases hF : findHelper? prog.helpers.toList lbl with
+        | none => rw [hF] at h; exact h
+        | some hf =>
+          rw [hF] at h; dsimp only at h ⊢
+          split at h
+          · rename_i hAr
+            rw [ite_eq_left hAr]
+            unfold runIRBlocks at h
+            exact absurd h.symm ho
+          · rename_i hAr
+            rw [ite_eq_right hAr]; exact h
       | _ =>
         dsimp only at h ⊢
         cases hS : evalIRStmt _ irst with
@@ -269,6 +324,7 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
           dsimp only at h ⊢
           cases hT : evalIRTerm blk.term irst1 with
           | ret v => rw [hT] at h; exact h
+          | retTagWord t w => rw [hT] at h; exact h
           | trap => rw [hT] at h; exact h
           | jump tgt args =>
             rw [hT] at h; dsimp only at h ⊢
@@ -313,6 +369,34 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
             | halted rv mem' env' =>
               rw [hRun] at h
               rw [hBlocks _ _ _ _ (.halted rv mem' env') (by simp) hRun]
+              exact ihs _ _ o ho h
+            | haltedTagWord a b mem' env' =>
+              rw [hRun] at h
+              rw [hBlocks _ _ _ _ (.haltedTagWord a b mem' env') (by simp) hRun]; exact h
+          · rename_i hAr
+            rw [ite_eq_right hAr]; exact h
+      | callTagWord t w lbl args =>
+        dsimp only at h ⊢
+        cases hF : findHelper? prog.helpers.toList lbl with
+        | none => rw [hF] at h; exact h
+        | some hf =>
+          rw [hF] at h; dsimp only at h ⊢
+          split at h
+          · rename_i hAr
+            rw [ite_eq_left hAr]
+            cases hRun : runIRBlocks prog sys hf (n + 1) 0
+                (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                  irst.rodataBase irst.rodataBytes) env with
+            | stuck => rw [hRun] at h; exact absurd h.symm ho
+            | refused =>
+              rw [hRun] at h
+              rw [hBlocks _ _ _ _ .refused (by simp) hRun]; exact h
+            | halted rv mem' env' =>
+              rw [hRun] at h
+              rw [hBlocks _ _ _ _ (.halted rv mem' env') (by simp) hRun]; exact h
+            | haltedTagWord a b mem' env' =>
+              rw [hRun] at h
+              rw [hBlocks _ _ _ _ (.haltedTagWord a b mem' env') (by simp) hRun]
               exact ihs _ _ o ho h
           · rename_i hAr
             rw [ite_eq_right hAr]; exact h

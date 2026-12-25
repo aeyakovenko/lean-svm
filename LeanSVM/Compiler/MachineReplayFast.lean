@@ -28,7 +28,7 @@ theorem edgeMoveArray_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
   simp only [getLoc_eq_L alloc ls h]
 
 def entryPrologueMoveArrayL (ls : List (VReg × Loc)) (params : List VReg) : Array (Loc × Loc) :=
-  (List.zip params [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]).toArray.map
+  (List.zip params argRegList).toArray.map
     (fun (p, r) => (getLocL ls p, .reg r))
 
 theorem entryPrologueMoveArray_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
@@ -47,7 +47,7 @@ theorem prologueCode_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
 
 def checkParametersL (f : Func) (total : Nat) (ls : List (VReg × Loc)) : Bool :=
   let base := alignedBaseStack f.stackAllocBytes
-  decide (f.params.size ≤ 5) && listNoDup f.params.toList &&
+  decide (f.params.size ≤ 7) && listNoDup f.params.toList &&
   pairwiseDisjointLocsL ls f.params.toList &&
   f.params.toList.all (fun v =>
     vregLocValidL base total ls v &&
@@ -262,6 +262,7 @@ def checkDataRefinementL (f : Func) (code : Array Insn) (total : Nat)
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLocL ls r then live.all (fun v => getLocL ls v != .reg .r5) else true
+   | .retTagWord _ _ => false
    | _ => true)
 
 theorem checkDataRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))

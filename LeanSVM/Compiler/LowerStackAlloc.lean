@@ -347,7 +347,7 @@ def helperPtrUsesBounded (hf : Func) (ptr : VReg) (bound : Int) : Bool :=
     !b.term.directUses.contains ptr &&
     b.term.edges.all (fun e => !e.2.toList.contains ptr) &&
     b.stmts.toList.all fun stmt =>
-      stmt.defReg? != some ptr &&
+      !stmt.defRegs.contains ptr &&
       if !stmt.usedRegs.toList.contains ptr then true
       else match stmt with
         | .load w dst base off =>
@@ -361,7 +361,7 @@ def vregSinglePackDefUse (f : Func) (d : VReg) : Bool :=
   !f.params.toList.contains d &&
   let bs := f.blocks.toList
   let allStmts := bs.flatMap (fun b => b.stmts.toList)
-  let defs := (allStmts.filter (fun st => st.defReg? == some d)).length
+  let defs := (allStmts.filter (fun st => st.defRegs.contains d)).length
   let uses := (allStmts.filter (fun st => st.usedRegs.toList.contains d)).length
   let noTerm := bs.all fun b =>
     !b.params.toList.contains d &&
@@ -1208,7 +1208,7 @@ def CertifiedReg (f : Func) (alloc : AllocResult) (v : VReg) : Prop :=
   v ∈ f.params.toList ∨ ∃ b ∈ alloc.orderedBlocks.toList,
     v ∈ b.params.toList ∨ v ∈ b.term.directUses ∨
     (∃ edge ∈ b.term.edges, v ∈ edge.2.toList) ∨
-    ∃ stmt ∈ b.stmts.toList, stmt.defReg? = some v ∨ v ∈ stmt.usedRegs.toList
+    ∃ stmt ∈ b.stmts.toList, v ∈ stmt.defRegs ∨ v ∈ stmt.usedRegs.toList
 
 private theorem certified_spill_bound {f : Func} {alloc : AllocResult}
     {inCert outCert : List (BlockId × List VReg)}

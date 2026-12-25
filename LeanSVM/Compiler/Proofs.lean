@@ -5233,20 +5233,19 @@ theorem vregLocValid_sound (base total : Nat) (alloc : AllocResult) (v : VReg)
     · intro h10; subst h10; exact ((locWellFormed_sound base total).1 Reg.r10 h).2.1 rfl
 
 /-- **THEOREM (`stmtDstValid` Soundness)**:
-    Whenever `stmtDstValid base total alloc s = true` and `s.defReg? = some d`:
+    Whenever `stmtDstValid base total alloc s = true` and `d ∈ s.defRegs`:
     1. `getLoc alloc d` is well-formed (never `r0`, never `r10`).
     2. If `s` is NOT `.constImm`, `getLoc alloc d ≠ .imm v` for all `v`.
     3. If `s = .constImm d val` and `getLoc alloc d = .imm v`, then `v = val`. -/
 theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (d : VReg)
-    (h : stmtDstValid base total alloc s = true) (hdef : s.defReg? = some d) :
+    (h : stmtDstValid base total alloc s = true) (hdef : d ∈ s.defRegs) :
     locWellFormed base total (getLoc alloc d) = true ∧
     getLoc alloc d ≠ .reg Reg.r0 ∧
     getLoc alloc d ≠ .reg Reg.r10 ∧
     ((∀ d' val, s ≠ .constImm d' val) → ∀ val, getLoc alloc d ≠ .imm val) ∧
     (∀ d' val v, s = .constImm d' val → getLoc alloc d = .imm v → v = val) := by
   unfold stmtDstValid at h
-  rw [hdef] at h
-  dsimp only at h
+  replace h := List.all_eq_true.mp h d hdef
   cases hget : alloc.locs.get? d with
   | none => rw [hget] at h; cases h
   | some loc =>
@@ -5263,7 +5262,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
       | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
       | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _
       | loadStack _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | alloc _ _
-      | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
+      | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
     · intro d' val v hs himm; subst hs; subst himm
       exact eq_of_beq h.2
 
@@ -5277,7 +5276,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
        v3-safe `sub` immediates (`≠ -2147483648`). -/
 theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true) :
     (∀ f, (f = prog.entry ∨ f ∈ prog.helpers.toList) →
-      f.params.size ≤ 5 ∧
+      f.params.size ≤ 7 ∧
       (findBlock? f.blocks.toList 0).isSome = true ∧
       (∀ blk ∈ f.blocks.toList,
         (∀ s ∈ blk.stmts.toList, stmtImmWellFormed s = true) ∧
@@ -5290,7 +5289,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
   rcases h with ⟨⟨h, _⟩, _⟩
   rcases h with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hentryCFG⟩, _⟩, hentryCalls⟩, hhelpers⟩
   have hBlocksExtract : ∀ (f : Func), checkBlocksCFG f.params f.blocks.toList = true →
-      f.params.size ≤ 5 ∧
+      f.params.size ≤ 7 ∧
       (findBlock? f.blocks.toList 0).isSome = true ∧
       (∀ blk ∈ f.blocks.toList,
         (∀ s ∈ blk.stmts.toList, stmtImmWellFormed s = true) ∧
@@ -5332,7 +5331,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
     1. `stmtDstValid base total alloc s = true`,
     2. every used operand `u ∈ s.usedRegs` satisfies `vregLocValid base total alloc u = true`,
     3. `stmtRegSafety alloc s liveAfter = true` (`r5` scratch safety + callee-saved across calls),
-    4. every live-after `u ∈ liveAfter` with `some u ≠ s.defReg?` does NOT conflict with `s.defReg?`! -/
+    4. every live-after `u ∈ liveAfter` with `u ∉ s.defRegs` does NOT conflict with a register of `s.defRegs`! -/
 theorem checkStmtsBackward_sound (base total : Nat) (alloc : AllocResult)
     (revStmts : List Stmt) (liveAtTerm liveBefore : List VReg)
     (h : checkStmtsBackward base total alloc revStmts liveAtTerm = some liveBefore) :
@@ -5340,7 +5339,7 @@ theorem checkStmtsBackward_sound (base total : Nat) (alloc : AllocResult)
       stmtDstValid base total alloc s = true ∧
       (∀ u ∈ s.usedRegs.toList, vregLocValid base total alloc u = true) ∧
       stmtRegSafety alloc s liveAfter = true ∧
-      (∀ d, s.defReg? = some d → ∀ u ∈ liveAfter, u ≠ d →
+      (∀ d, d ∈ s.defRegs → ∀ u ∈ liveAfter, u ≠ d →
         locsConflict (getLoc alloc d) (getLoc alloc u) = false) := by
   induction revStmts generalizing liveAtTerm with
   | nil => intro _ hm; exact nomatch hm
@@ -5351,13 +5350,11 @@ theorem checkStmtsBackward_sound (base total : Nat) (alloc : AllocResult)
       stmtDstValid base total alloc hd &&
       hd.usedRegs.toList.all (vregLocValid base total alloc) &&
       stmtRegSafety alloc hd liveAtTerm &&
-      match hd.defReg? with
-      | none => true
-      | some d => liveAtTerm.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
+      hd.defRegs.all fun d => liveAtTerm.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
     change (if cond = true then
       checkStmtsBackward base total alloc tl
-        ((liveAtTerm.filter (fun u => some u != hd.defReg?)) ++
-         (hd.usedRegs.toList.filter (fun u => !liveAtTerm.contains u || some u == hd.defReg?)))
+        ((liveAtTerm.filter (fun u => !hd.defRegs.contains u)) ++
+         (hd.usedRegs.toList.filter (fun u => !liveAtTerm.contains u || hd.defRegs.contains u)))
       else none) = some liveBefore at h
     by_cases hok : cond = true
     · simp only [hok, ↓reduceIte] at h
@@ -5369,10 +5366,7 @@ theorem checkStmtsBackward_sound (base total : Nat) (alloc : AllocResult)
       | head =>
         refine ⟨liveAtTerm, hdst, huses, hreg, ?_⟩
         intro d hdef u hu hne
-        rw [hdef] at hinterf
-        dsimp only at hinterf
-        simp only [List.all_eq_true] at hinterf
-        have hu' := hinterf u hu
+        have hu' := hinterf d hdef u hu
         simp only [Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hu'
         rcases hu' with heq | hnc
         · exact absurd heq hne
@@ -5418,7 +5412,7 @@ theorem checkAllocCert_bridges_emitStmt_binOp (f : Func) (alloc : AllocResult)
     have hmemRev : Stmt.binOp op dst lhs rhs ∈ blk.stmts.toList.reverse := List.mem_reverse.mpr hmem
     obtain ⟨liveAfter, hdstV, husesV, hregV, hinterfV⟩ :=
       checkStmtsBackward_sound _ _ _ _ _ _ hbw _ hmemRev
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hDstNotImm : ∀ val, getLoc alloc dst ≠ .imm val :=
       hdstProps.2.2.2.1 (fun _ _ h => by cases h)
     have hDstNotR0 : getLoc alloc dst ≠ .reg Reg.r0 := hdstProps.2.1
@@ -5442,10 +5436,10 @@ theorem checkAllocCert_bridges_emitStmt_binOp (f : Func) (alloc : AllocResult)
       | reg _ => trivial
       | stack _ | imm _ =>
         simp only [hr, ↓reduceIte, Bool.and_eq_true, List.all_eq_true,
-          Bool.or_eq_true, beq_iff_eq, Stmt.defReg?] at hregV
+          Bool.or_eq_true, Stmt.defRegs] at hregV
         refine ⟨hLocNe hregV.1.1.1, hLocNe hregV.1.1.2, fun u hu hne => ?_⟩
         rcases hregV.1.2 u hu with heq | hne5
-        · exact absurd (Option.some.inj heq) hne
+        · exact absurd (by simpa using heq) hne
         · exact hLocNe hne5
     have hR5Safe :
         match getLoc alloc rhs with
@@ -5458,7 +5452,7 @@ theorem checkAllocCert_bridges_emitStmt_binOp (f : Func) (alloc : AllocResult)
       hDstNotImm hDstNotR0 hDstNotR10 hRhsNotR0 hR5Safe
     refine ⟨liveAfter, hEmit.1, ?_⟩
     intro u hu hne huValid
-    have hnc := hinterfV dst rfl u hu hne
+    have hnc := hinterfV dst (List.mem_singleton.mpr rfl) u hu hne
     have hncProps := locsConflict_false_sound (getLoc alloc dst) (getLoc alloc u) hnc
     have huProps := vregLocValid_sound _ _ _ u huValid
     cases hlocU : getLoc alloc u with
@@ -5494,7 +5488,7 @@ theorem checkAllocCert_stack_frame_sound (f : Func) (alloc : AllocResult)
     alignedBaseStack f.stackAllocBytes ≤ alloc.totalStackBytes ∧
     alloc.totalStackBytes ≤ 4096 ∧
     (∀ blk ∈ alloc.orderedBlocks.toList, ∀ s ∈ blk.stmts.toList,
-      ∀ v, (s.defReg? = some v ∨ v ∈ s.usedRegs.toList) →
+      ∀ v, (v ∈ s.defRegs ∨ v ∈ s.usedRegs.toList) →
         ∀ off, getLoc alloc v = .stack off →
           off.toInt ≤ -(alignedBaseStack f.stackAllocBytes : Int) - 8 ∧
           -(alloc.totalStackBytes : Int) ≤ off.toInt ∧
@@ -5593,7 +5587,7 @@ theorem sub32_binOp_to_add32_imm_sound (a cr : UInt64) (i32 : Int32)
 
 /-- **THEOREM (`Validate.checkFuncSSA` Strict SSA Unique-Definition Soundness)**:
     Whenever `checkFuncSSA params blocks = true`, the list of all defined `VReg`s
-    (`params ++ all blk.params ++ all stmt.defReg?`) has `listNoDup = true` — no `VReg`
+    (`params ++ all blk.params ++ all stmt.defRegs`) has `listNoDup = true` — no `VReg`
     is ever defined twice anywhere in the function! -/
 theorem checkFuncSSA_sound (params : Array VReg) (blocks : List Block)
     (h : checkFuncSSA params blocks = true) :
@@ -5835,7 +5829,7 @@ def evalTermStep (env : VReg → UInt64) : Term → Option (BlockId × List UInt
     if op.evalU64 (env l) (env r) then some (t, ta.toList.map env) else some (e, ea.toList.map env)
   | .brCmpImm op l imm t ta e ea =>
     if op.evalU64 (env l) (signExt32 imm) then some (t, ta.toList.map env) else some (e, ea.toList.map env)
-  | .ret _ | .unreach => none
+  | .ret _ | .unreach | .retTagWord _ _ => none
 
 /-- Bind block parameters `ps` to incoming argument values `vs` in `env`. -/
 def bindBlockParams (env : VReg → UInt64) (ps : List VReg) (vs : List UInt64) : VReg → UInt64 :=
@@ -6184,7 +6178,7 @@ private theorem checkAllocCert_extract_stmt (f : Func) (alloc : AllocResult)
       stmtDstValid (alignedBaseStack f.stackAllocBytes) alloc.totalStackBytes alloc stmt = true ∧
       (∀ u ∈ stmt.usedRegs.toList,
         vregLocValid (alignedBaseStack f.stackAllocBytes) alloc.totalStackBytes alloc u = true) ∧
-      (∀ d, stmt.defReg? = some d → ∀ u ∈ liveAfter, u ≠ d →
+      (∀ d, d ∈ stmt.defRegs → ∀ u ∈ liveAfter, u ≠ d →
         locsConflict (getLoc alloc d) (getLoc alloc u) = false) := by
   unfold checkAllocCert checkAllocCertWith at hcert; dsimp only at hcert
   simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hcert
@@ -6242,13 +6236,13 @@ theorem checkAllocCert_bridges_emitStmt_binImm (f : Func) (alloc : AllocResult)
         vregLocValid (alignedBaseStack f.stackAllocBytes) alloc.totalStackBytes alloc u = true →
         readLoc st' (getLoc alloc u) = readLoc st (getLoc alloc u)) := by
   obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-  have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+  have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
   have hDstNotImm : ∀ val, getLoc alloc dst ≠ .imm val := hdstProps.2.2.2.1 (fun _ _ h => by cases h)
   have hDstNotR10 : getLoc alloc dst ≠ .reg Reg.r10 := hdstProps.2.2.1
   have _ := hImmWf
   have hEmit := emitStmt_binImm_sound f alloc op dst lhs imm cnt st hDstNotImm hDstNotR10
   exact ⟨liveAfter, hEmit.1,
-    checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+    checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
 
 /-- **THEOREM (`checkAllocCert` → `CodeGen.emitStmt` Unified Bridge for `.mov`, `.neg64`, and `.constImm`)**:
     Certifies exact value semantics and full live-after preservation across all 3 unary/constant statements! -/
@@ -6278,19 +6272,19 @@ theorem checkAllocCert_bridges_emitStmt_mov_neg64_constImm (f : Func) (alloc : A
   refine ⟨?_, ?_, ?_⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hEmit := emitStmt_mov_sound f alloc dst src cnt st (hdstProps.2.2.2.1 (fun _ _ h => by cases h)) hdstProps.2.2.1
     exact ⟨liveAfter, hEmit.1,
-      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hEmit := emitStmt_neg64_sound f alloc dst src cnt st (hdstProps.2.2.2.1 (fun _ _ h => by cases h)) hdstProps.2.2.1
     exact ⟨liveAfter, hEmit.1,
-      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     by_cases hImm : ∃ v, getLoc alloc dst = .imm v
     · obtain ⟨v, hloc⟩ := hImm
       have hv : v = val := hdstProps.2.2.2.2 dst val v rfl hloc
@@ -6301,7 +6295,7 @@ theorem checkAllocCert_bridges_emitStmt_mov_neg64_constImm (f : Func) (alloc : A
     · have hNotImm : ∀ v, getLoc alloc dst ≠ .imm v := fun v hv => hImm ⟨v, hv⟩
       have hEmit := emitStmt_constImm_sound f alloc dst val cnt st hNotImm hdstProps.2.2.1
       exact ⟨liveAfter, hEmit.1,
-        checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+        checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
 
 /-- **THEOREM (`checkAllocCert` → `CodeGen.emitStmt` Unified Bridge for `.load`, `.loadStack`, and `.stackAddr`)**:
     Certifies exact memory/stack load & address calculation semantics plus live-after preservation! -/
@@ -6331,22 +6325,22 @@ theorem checkAllocCert_bridges_emitStmt_load_and_stack (f : Func) (alloc : Alloc
   refine ⟨?_, ?_, ?_⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hEmit := emitStmt_load_sound f alloc sz dst ptr off cnt st (hdstProps.2.2.2.1 (fun _ _ h => by cases h)) hdstProps.2.2.1
     exact ⟨liveAfter, hEmit.1,
-      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hEmit := emitStmt_loadStack_sound f alloc sz dst off cnt st (hdstProps.2.2.2.1 (fun _ _ h => by cases h)) hdstProps.2.2.1
     exact ⟨liveAfter, hEmit.1,
-      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
   · intro hmem
     obtain ⟨liveAfter, hdstV, _, hinterfV⟩ := checkAllocCert_extract_stmt f alloc inCert outCert hcert blk hblk _ hmem
-    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV rfl
+    have hdstProps := stmtDstValid_sound _ _ _ _ dst hdstV (List.mem_singleton.mpr rfl)
     have hEmit := emitStmt_stackAddr_sound f alloc dst off cnt st (hdstProps.2.2.2.1 (fun _ _ h => by cases h)) hdstProps.2.2.1
     exact ⟨liveAfter, hEmit.1,
-      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst rfl) hEmit.2.1 hEmit.2.2⟩
+      checkAllocCert_preserves_live_noR5 f alloc dst liveAfter st _ (hinterfV dst (List.mem_singleton.mpr rfl)) hEmit.2.1 hEmit.2.2⟩
 
 /-- Pure parent-walk model of `Optimize.forwardOptPass.strictlyDominates` over Cooper–Harvey–Kennedy
     RPO immediate dominators `idom : Nat → Nat` satisfying `∀ i > 0, idom i < i`. -/

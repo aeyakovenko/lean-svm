@@ -934,7 +934,7 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
    CertificateSHA256.toHex dig, rfl, rfl, cursorWitnessBundle, by decide +kernel, by decide, by decide,
    ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
+      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false, .unknown, .unknown⟩ },
     [], false, none⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide),

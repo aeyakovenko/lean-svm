@@ -91,6 +91,7 @@ inductive IROutcome (σ : Type) where
   | halted (retVal : UInt64) (mem : UInt64 → UInt8) (env : σ)
   | trap
   | outOfFuel
+  | haltedTagWord (tag word : UInt64) (mem : UInt64 → UInt8) (env : σ)
 
 /-- Statement-list outcome distinguishing completion, genuine trap, and callee fuel exhaustion. -/
 inductive IRStmtsOutcome (σ : Type) where
@@ -113,6 +114,7 @@ def evalIRProgWithFuel {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (f :
       | .ok irst1 env1 =>
         match LowerProofs.evalIRTerm blk.term irst1 with
         | .ret v => .halted v irst1.mem env1
+        | .retTagWord t w => .haltedTagWord t w irst1.mem env1
         | .trap => .trap
         | .jump tgt args =>
           match findBlock? f.blocks.toList tgt with
@@ -145,10 +147,25 @@ where
             match evalIRProgWithFuel prog sys hf fuel 0 calleeSt env with
             | .trap => .trap
             | .outOfFuel => .outOfFuel
+            | .haltedTagWord .. => .trap
             | .halted rv mem' env' =>
               let irst1 := irst.setMem mem'
               let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
               evalIRStmtsWithFuel prog sys fuel rest irst2 env'
+          else .trap
+      | .callTagWord t w fnLabel args =>
+        match findHelper? prog.helpers.toList fnLabel with
+        | none => .trap
+        | some hf =>
+          if args.size == hf.params.size then
+            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+            match evalIRProgWithFuel prog sys hf fuel 0 calleeSt env with
+            | .trap => .trap
+            | .outOfFuel => .outOfFuel
+            | .halted .. => .trap
+            | .haltedTagWord a b mem' env' =>
+              evalIRStmtsWithFuel prog sys fuel rest (((irst.setMem mem').setVReg t a).setVReg w b) env'
           else .trap
       | _ =>
         match LowerProofs.evalIRStmt s irst with
@@ -161,6 +178,7 @@ def IROutcome.toIRProgOutcome {σ : Type} : IROutcome σ → IRProgOutcome σ
   | .halted rv mem env => .halted rv mem env
   | .trap => .stuck
   | .outOfFuel => .stuck
+  | .haltedTagWord t w mem env => .haltedTagWord t w mem env
 
 /-- Classify a fuel-aware `IROutcome SvmMeta` into `Option ExecutionOutcome`:
     `.halted` maps to `some (.ok _)` or `some (.programError _ _)`, `.trap` maps to
@@ -171,6 +189,8 @@ def outcomeOfIR : IROutcome SvmMeta → Option ExecutionOutcome
     some (if rv == 0 then .ok post else .programError rv post)
   | .trap => some .runtimeAbort
   | .outOfFuel => none
+  -- only a helper ends this way: `checkProgramCFG` refuses it in every function
+  | .haltedTagWord .. => none
 
 /-- Fuel exhaustion always classifies to `none` and can never masquerade as `.runtimeAbort`. -/
 theorem outcomeOfIR_outOfFuel_none : outcomeOfIR .outOfFuel = none := rfl
@@ -249,6 +269,42 @@ theorem evalIRProgWithFuel_to_IRProgOutcome {σ : Type} (prog : Program) (sys : 
                 dsimp only [IROutcome.toIRProgOutcome] at hCallee
                 rw [← hCallee]
                 exact ihs _ _
+              | haltedTagWord a b mem' env' =>
+                rw [hRes] at hCallee
+                dsimp only [IROutcome.toIRProgOutcome] at hCallee
+                rw [← hCallee]
+            · simp only [hAr, Bool.false_eq_true, ↓reduceIte]
+        | callTagWord t w fnLabel args =>
+          simp only [evalIRProgWithFuel.evalIRStmtsWithFuel]
+          cases findHelper? prog.helpers.toList fnLabel with
+          | none => rfl
+          | some hf =>
+            dsimp only
+            by_cases hAr : (args.size == hf.params.size) = true
+            · simp only [hAr, ↓reduceIte]
+              have hCallee := ih hf 0
+                (initFuncIRState hf (args.toList.map irst.vregs)
+                  irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes) env
+              cases hRes : evalIRProgWithFuel prog sys hf fuel 0
+                  (initFuncIRState hf (args.toList.map irst.vregs)
+                    irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes) env with
+              | trap =>
+                rw [hRes] at hCallee
+                dsimp only [IROutcome.toIRProgOutcome] at hCallee
+                rw [← hCallee]
+              | outOfFuel =>
+                rw [hRes] at hCallee
+                dsimp only [IROutcome.toIRProgOutcome] at hCallee
+                rw [← hCallee]
+              | halted rv mem' env' =>
+                rw [hRes] at hCallee
+                dsimp only [IROutcome.toIRProgOutcome] at hCallee
+                rw [← hCallee]
+              | haltedTagWord a b mem' env' =>
+                rw [hRes] at hCallee
+                dsimp only [IROutcome.toIRProgOutcome] at hCallee
+                rw [← hCallee]
+                exact ihs _ _
             · simp only [hAr, Bool.false_eq_true, ↓reduceIte]
         | _ =>
           simp only [evalIRProgWithFuel.evalIRStmtsWithFuel]
@@ -280,6 +336,7 @@ theorem evalIRProgWithFuel_to_IRProgOutcome {σ : Type} (prog : Program) (sys : 
         dsimp only
         cases LowerProofs.evalIRTerm blk.term irst1 with
         | ret v => rfl
+        | retTagWord t w => rfl
         | trap => rfl
         | jump tgt args =>
           dsimp only

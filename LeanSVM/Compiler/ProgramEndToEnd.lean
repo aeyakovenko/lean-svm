@@ -37,6 +37,7 @@ open LeanSVM.Compiler.LowerObservation
 def callLike : Stmt → Bool
   | .call .. => true
   | .syscall .. => true
+  | .callTagWord .. => true
   | _ => false
 
 /-- Check the live-after set at this occurrence as well as certificate-wide occurrences. -/
@@ -143,7 +144,7 @@ theorem checkBlockWithCalls_checked (p : Program) (fc : FuncCert) (b : Block)
 
 /-- ABI parameter validity shared by entry and helper functions. -/
 def checkParameters (fc : FuncCert) : Bool :=
-  decide (fc.func.params.size ≤ 5) && listNoDup fc.func.params.toList &&
+  decide (fc.func.params.size ≤ 7) && listNoDup fc.func.params.toList &&
   pairwiseDisjointLocs fc.alloc fc.func.params.toList &&
   fc.func.params.toList.all (fun v =>
     vregLocValid (fcBase fc) (fcTotal fc) fc.alloc v &&
@@ -153,7 +154,7 @@ def checkParameters (fc : FuncCert) : Bool :=
 
 /-- Parameter checks provide the hypotheses of the parallel ABI move theorem. -/
 theorem checkParameters_sound (fc : FuncCert) (h : checkParameters fc = true) :
-    fc.func.params.toList.length ≤ 5 ∧ listNoDup fc.func.params.toList = true ∧
+    fc.func.params.toList.length ≤ 7 ∧ listNoDup fc.func.params.toList = true ∧
     pairwiseDisjointLocs fc.alloc fc.func.params.toList = true ∧
     ∀ p ∈ fc.func.params.toList,
       vregLocValid (fcBase fc) (fcTotal fc) fc.alloc p = true ∧
@@ -199,9 +200,9 @@ theorem helperPrologue_refines (fc : FuncCert) (h : checkHelperPrologue fc = tru
       inFrameSpill irst.stackPtr (fcBase fc) (fcTotal fc) a) irst.mem s.mem)
     (hSp : irst.stackPtr = s.regs .r10) (hRo : irst.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < fc.func.params.toList.length),
-      irst.vregs fc.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
+      irst.vregs fc.func.params.toList[i] = s.regs (argRegList[i]'(by
         have hLen := (checkParameters_sound fc (checkHelperPrologue_parameters fc h)).1
-        simp only [List.length_cons, List.length_nil] at *
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ n z, runEdge fc n s = z ∧ z.pc = 1 + (prologueCode fc).length ∧
       z.status = .running ∧ z.frames = s.frames ∧ z.host = s.host ∧
@@ -866,12 +867,12 @@ theorem entryPrologue_refines_whole (p : Program) (ec : FuncCert) (hs : List Fun
       inFrameSpill ir.stackPtr (fcBase ec) (fcTotal ec) a) ir.mem s.mem)
     (hSp : ir.stackPtr = s.regs .r10) (hRo : ir.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < ec.func.params.toList.length),
-      ir.vregs ec.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
+      ir.vregs ec.func.params.toList[i] = s.regs (argRegList[i]'(by
         have hh := h
         simp only [validateMachineProgram, Bool.and_eq_true] at hh
         have hl := (checkParameters_sound ec
           (Bool.and_eq_true_iff.mp hh.1.1.1.2).1).1
-        simp only [List.length_cons, List.length_nil] at *
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ n z, machineRun (certifiedInsns p ec hs) p.rodata n s = z ∧
       z.pc = 1 + (prologueCode ec).length ∧ z.status = .running ∧
@@ -908,9 +909,7 @@ theorem backward_transfer (base total : Nat) (alloc : AllocResult)
     let guard := stmtDstValid base total alloc s &&
       s.usedRegs.toList.all (vregLocValid base total alloc) &&
       stmtRegSafety alloc s out &&
-      match s.defReg? with
-      | none => true
-      | some d => out.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
+      s.defRegs.all fun d => out.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
     change (if guard then checkStmtsBackward base total alloc rest (liveBeforeStmt s out)
       else none) = some before at h
     cases hg : guard with
@@ -1199,9 +1198,24 @@ def evalIRStmtsDirtyWith
             (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
           match evalIRProgBlocks p solanaSyscallSem hf fuel 0 ci env with
           | .stuck => none
+          | .haltedTagWord .. => none
           | .halted rv mem' env' =>
             let Dcal := evalBlock p hs x hf (depth + 1) 0 ci env (fun a => D a ∨ LaterSpills x hs depth a)
             evalIRStmtsDirtyWith evalBlock p hs x fuel depth rest (retState irst dst rv mem') env' Dcal
+        else none
+    | .callTagWord t w name args =>
+      match findHelper? p.helpers.toList name with
+      | none => none
+      | some hf =>
+        if args.size == hf.params.size then
+          let ci := initFuncIRState hf (args.toList.map irst.vregs) irst.mem
+            (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+          match evalIRProgBlocks p solanaSyscallSem hf fuel 0 ci env with
+          | .stuck => none
+          | .halted .. => none
+          | .haltedTagWord a b mem' env' =>
+            let Dcal := evalBlock p hs x hf (depth + 1) 0 ci env (fun a => D a ∨ LaterSpills x hs depth a)
+            evalIRStmtsDirtyWith evalBlock p hs x fuel depth rest (((irst.setMem mem').setVReg t a).setVReg w b) env' Dcal
         else none
     | _ =>
       match evalIRStmt s irst with
@@ -1223,7 +1237,7 @@ def evalIRBlocksDirty (p : Program) (hs : List FuncCert) (x : Input) (f : Func) 
       | none => D
       | some (D1, irst1, env1) =>
         match evalIRTerm blk.term irst1 with
-        | .ret _ | .trap => D1
+        | .ret _ | .retTagWord _ _ | .trap => D1
         | .jump tgt args =>
           match findBlock? f.blocks.toList tgt with
           | none => D1
@@ -1266,7 +1280,29 @@ private theorem evalIRStmtsDirtyWith_sub {evalBlock : Program → List FuncCert 
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => simp [hCall] at h
+          | haltedTagWord a' b' mem' env' => simp [hCall] at h
           | halted rv mem' env' =>
+            simp only [hCall] at h
+            rcases ih h ha with hDcal | hLat
+            · rcases hB _ _ _ _ _ _ hDcal with hIn | hLat'
+              · exact hIn
+              · exact Or.inr (LaterSpills_mono (Nat.le_succ depth) hLat')
+            · exact Or.inr hLat
+        · simp [hSz] at h
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith] at h
+      cases hFind : findHelper? p.helpers.toList name with
+      | none => simp [hFind] at h
+      | some hf =>
+        simp only [hFind] at h
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h
+          cases hCall : evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => simp [hCall] at h
+          | halted rv mem' env' => simp [hCall] at h
+          | haltedTagWord a' b' mem' env' =>
             simp only [hCall] at h
             rcases ih h ha with hDcal | hLat
             · rcases hB _ _ _ _ _ _ hDcal with hIn | hLat'
@@ -1307,6 +1343,9 @@ theorem evalIRBlocksDirty_sub {p hs x f fuel depth bid irst env D a}
           simp only [hT] at h
           exact hSub1 a h
         | trap =>
+          simp only [hT] at h
+          exact hSub1 a h
+        | retTagWord _ _ =>
           simp only [hT] at h
           exact hSub1 a h
         | jump tgt args =>
@@ -1355,9 +1394,24 @@ theorem evalIRStmtsDirtyWith_eq_prog
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => rfl
+          | haltedTagWord a' b' mem' env' => rfl
           | halted rv mem' env' =>
             cases dst
             all_goals exact ih
+        · simp [hSz]
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith]
+      cases findHelper? p.helpers.toList name with
+      | none => rfl
+      | some hf =>
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte]
+          cases evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => rfl
+          | halted rv mem' env' => rfl
+          | haltedTagWord a' b' mem' env' => exact ih
         · simp [hSz]
     | _ =>
       dsimp only [evalIRStmtsDirtyWith]
@@ -1429,7 +1483,29 @@ theorem evalIRStmtsDirtyWith_or
               (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                 irst.rodataBase irst.rodataBytes) env with
           | stuck => simp [hCall] at h1
+          | haltedTagWord a' b' mem' env' => simp [hCall] at h1
           | halted rv mem' env' =>
+            simp only [hCall] at h1 h2
+            exact ih (fun a ha => hB hf (depth + 1) 0 _ env _ _
+              (fun b hb => by
+                rcases hb with hb | hL
+                · exact (hSub b hb).imp Or.inl id
+                · exact Or.inl (Or.inr hL)) a ha) h1 h2
+        · simp [hSz] at h1
+    | callTagWord t w name args =>
+      dsimp only [evalIRStmtsDirtyWith] at h1 h2
+      cases hFind : findHelper? p.helpers.toList name with
+      | none => simp [hFind] at h1
+      | some hf =>
+        simp only [hFind] at h1 h2
+        by_cases hSz : args.size = hf.params.size
+        · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h1 h2
+          cases hCall : evalIRProgBlocks p solanaSyscallSem hf fuel 0
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
+          | stuck => simp [hCall] at h1
+          | halted rv mem' env' => simp [hCall] at h1
+          | haltedTagWord a' b' mem' env' =>
             simp only [hCall] at h1 h2
             exact ih (fun a ha => hB hf (depth + 1) 0 _ env _ _
               (fun b hb => by
@@ -1503,6 +1579,9 @@ private theorem evalIRBlocksDirty_or_gen {p hs x fuel} {E : UInt64 → Prop} :
           simp only [hT] at hb ⊢
           exact hSub' b hb
         | trap =>
+          simp only [hT] at hb ⊢
+          exact hSub' b hb
+        | retTagWord _ _ =>
           simp only [hT] at hb ⊢
           exact hSub' b hb
         | jump tgt args =>
@@ -1671,6 +1750,22 @@ def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
               ir.rodataBase ir.rodataBytes) env = .halted rv mem' env' →
             StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
               (retState ir d rv mem') env')
+    | .callTagWord t w name args =>
+      ∃ D' : UInt64 → Prop,
+        (∀ a, ActiveAndSaved fc ir.stackPtr S a → D' a) ∧
+        (∀ a, D' a → x.privateRegion a) ∧
+        (∀ a, D' a → D a ∨ LaterSpills x hs depth a) ∧
+        ∀ hf, findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+          (∀ hc ∈ hs, hc.func.name = hf.name →
+            calleeSafe hf hc D'
+              (fun a => D a ∨ inFrameSpill (ir.stackPtr + 4096) (fcBase hc) (fcTotal hc) a)
+              (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+                ir.rodataBase ir.rodataBytes) env) ∧
+          (∀ a b mem' env', evalIRProgBlocks p solanaSyscallSem hf fuel 0
+            (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+              ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+            StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
+              (((ir.setMem mem').setVReg t a).setVReg w b) env')
     | _ =>
       stmtAccessSafe (cellOf p) (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
       ∀ ir', evalIRStmt s ir = some ir' →
@@ -2370,7 +2465,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
     (Bool.and_eq_true_iff.mp hcheck).2
   simp only [checkCallRefinementAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef (by omega)
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
   have hframe := hs.2.2.1 s.mem rv mem' env' hr.2.2.2.2.1
   let a := runInsns W s (argMoves fc.alloc args)
@@ -2404,7 +2499,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
   have hrun : RunsTo W ro s z := hrun1.trans (hrun2.trans hrun3)
   have hSt3 := runInsns_safe W (retStore fc.alloc d) (retStore_safe fc.alloc d)
     (stepAt W a (.callSyscall sym)) (by simpa only [hcallSt] using hphase.2.2.2.2.2.2.1)
-  have ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ hat.1.2
+  have ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ _ hat.1.2
   have hDst' := dstOkB_sound _ _ _ _ _ hat.2
   obtain ⟨hAgree, hKeepAct⟩ := hframe.2 he mem2 hmem2
   have hFSub : ∀ addr, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) addr → D' addr :=
@@ -2416,7 +2511,7 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
       rw [hSt3.1]
       refine retStore_refines fc.alloc (fcBase fc) (fcTotal fc) D' live d ir (ProgramCallRefinement.toMach s)
         (ProgramCallRefinement.toMach (stepAt W a (.callSyscall sym))) rv mem' ?_ ?_ (hr.1.trans hr.2.1.symm)
-        ?_ ?_ ?_ ?_ ?_ hLiveV hLiveC hDst'
+        ?_ ?_ args.size ?_ ?_ ?_ hLiveV hLiveC hDst'
       · rw [hcallSt]
         exact hAgree.mono (fun _ hD => Or.inl hD)
       · intro addr hF
@@ -2426,16 +2521,17 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
         simp only [ProgramCallRefinement.toMach, show (Reg.r10 == Reg.r0) = false from by decide,
           Bool.false_eq_true, ↓reduceIte]
         exact hphase.2.2.2.1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+          (fun h => absurd (List.mem_of_mem_take h) (by decide))
       · rw [hcallSt]
         exact hr.2.2.2.2.2.1.symm.trans hphase.2.2.1.symm
-      · intro r hrCS
+      · intro r hrCS hNotArg
         rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, callee_ne_r0 r hrCS, Bool.false_eq_true, ↓reduceIte]
-        exact hphase.2.2.2.1 r (callee_to_r6_r10 r hrCS)
+        exact hphase.2.2.2.1 r (callee_to_r6_r10 r hrCS) hNotArg
       · rw [hcallSt]
         simp only [ProgramCallRefinement.toMach, beq_self_eq_true, ↓reduceIte]
       · intro u hu hne
-        exact hr.2.2.2.1 u (liveAfter_mem_liveBefore _ _ u hu hne)
+        exact hr.2.2.2.1 u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
     · cases d
       all_goals exact hFSub
   refine ⟨z, hrun, ?_, hRef, hSt3.2.2.1.trans (hcallSt ▸ hphase.2.2.2.2.2.1),
@@ -2446,7 +2542,8 @@ theorem syscall_sim_keeps (p : Program) (fc : FuncCert) (x : Input) (depth : Nat
   · have hmstore := retStore_frame W fc live d (stepAt W a (.callSyscall sym)) hat.2
     have hcs : (stepAt W a (.callSyscall sym)).regs .r10 = ir.stackPtr := by
       rw [hcallSt]
-      exact (hphase.2.2.2.1 .r10 (by simp)).trans hr.2.1
+      exact (hphase.2.2.2.1 .r10 (by simp)
+        (fun h => absurd (List.mem_of_mem_take h) (by decide))).trans hr.2.1
     rw [hcs] at hmstore
     intro fr hf addr _ hsaved
     have hn := fun hc => ha.2.2.2.2.2 fr hf addr hc hsaved
@@ -2613,7 +2710,8 @@ theorem local_sim_keeps (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc :
   change c.mem = s.mem at hcm
   change c.host = s.host at hch
   change c.rodataBase = s.rodataBase at hcro
-  change c.frames = pushedFrame s (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
+  change c.frames = pushedFrame (runInsns W s (argMoves fc.alloc args))
+    (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
   have harglen := hsim.2.1
   have hpro : checkHelperPrologue hc = true := by
     simpa only [helper_not_entry p ec hs hv name hf hh, Bool.false_eq_true, ↓reduceIte] using ready.prologue
@@ -2698,7 +2796,9 @@ theorem local_sim_keeps (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc :
   have hexitpc : (stepAt W pre .exit).pc = s.pc + (argMoves fc.alloc args).length + 1 := by
     simp only [stepAt, hpref, hcf, popFrame, pushedFrame]
   have hexitsp : (stepAt W pre .exit).regs .r10 = ir.stackPtr := by
-    simpa (config := {decide := true}) [stepAt, hpref, hcf, popFrame, pushedFrame] using hr.2.1
+    have h10 := (hphase.2.2.2.1 .r10 (by simp)
+      (fun h => absurd (List.mem_of_mem_take h) (by decide))).trans hr.2.1
+    simpa (config := {decide := true}) [stepAt, hpref, hcf, popFrame, pushedFrame] using h10
   have hexitst : (stepAt W pre .exit).status = .running := by
     simpa only [stepAt, hpref, hcf, popFrame] using hprest
   have hrun3 := runsTo_runInsns W p.rodata _ (stepAt W pre .exit)
@@ -2860,6 +2960,8 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
           exact finish _ env D' z hz hpc (hsp ▸ hrel) hframes hhost hkeep
             (hr.1 ▸ hSyscAdm.2.1) (fun a ha => hPriv a (hSyscAdm.1 a ha))
             (fun a ha => Or.inl (hSyscAdm.1 a ha)) (hTail rv mem env hcall) he
+      case callTagWord t w name args =>
+        simp [checkStatement, callLike, checkCallRefinement, checkCallRefinementAt] at head
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -2869,6 +2971,8 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
               ir.rodataBase ir.rodataBytes) s.host with
         | stuck => simp only [hcall] at he
                    contradiction
+        | haltedTagWord a b mem env => simp only [hcall] at he
+                                       contradiction
         | halted rv mem env =>
           simp only [hcall] at he
           obtain ⟨D', hAct', hPriv', hSub', hCallAdm⟩ := had
@@ -2940,6 +3044,8 @@ theorem blocks_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input
       cases ht : evalIRTerm b.term ir' with
       | trap => simp only [ht] at he
                 contradiction
+      | retTagWord a b => simp only [ht] at he
+                          cases he
       | ret rv =>
         simp only [ht, IRProgOutcome.halted.injEq] at he
         obtain ⟨v, hvterm, hvval⟩ := term_ret_operand b.term ir' rv ht
@@ -2982,7 +3088,7 @@ theorem blocks_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input
 
 
 /-- Initial ABI registers contain the input pointer followed by four zeroes. -/
-theorem init_argReg (x : Input) (i : Nat) (hi : i < 5) :
+theorem init_argReg (x : Input) (i : Nat) (hi : i < 7) :
     (initState x).regs (argRegList[i]'(by simpa only [argRegList, List.length_cons,
       List.length_nil] using hi)) = if i = 0 then x.ptr else 0 := by
   match i with
@@ -2991,7 +3097,9 @@ theorem init_argReg (x : Input) (i : Nat) (hi : i < 5) :
   | 2 => rfl
   | 3 => rfl
   | 4 => rfl
-  | n + 5 => omega
+  | 5 => rfl
+  | 6 => rfl
+  | n + 7 => omega
 
 /-- Truncated entry argument binding leaves later, distinct parameters zero. -/
 theorem entry_param (f : Func) (x : Input) (ro : ByteArray)
@@ -3023,7 +3131,7 @@ theorem entry_param (f : Func) (x : Input) (ro : ByteArray)
 
 /-- Entry parameter agreement covers every accepted arity from zero to five. -/
 theorem entry_args (f : Func) (x : Input) (ro : ByteArray)
-    (hlen : f.params.toList.length ≤ 5) (hnd : listNoDup f.params.toList = true)
+    (hlen : f.params.toList.length ≤ 7) (hnd : listNoDup f.params.toList = true)
     (i : Nat) (hi : i < f.params.toList.length) :
     (initFuncIRState f [x.ptr] x.initMem x.initStackSp x.rodataBase ro).vregs f.params.toList[i] =
       (initState x).regs (argRegList[i]'(by

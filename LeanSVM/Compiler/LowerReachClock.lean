@@ -182,8 +182,16 @@ private theorem reach_saved_bounds {fcert : FrameLayoutCert} {p : Program} {ec :
   simp only [checkCertFrames, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hCert
   induction hr with
   | entry => exact ⟨hCert.1, fun _ hM => nomatch hM⟩
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih
+  | resumeTagWord _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
   | callee hrC _ _ hcM _ ih =>
+    refine ⟨hCert.2 _ hcM, fun fr hM => ?_⟩
+    cases hM with
+    | head => exact ⟨_, Nat.lt_succ_self _, by rw [reach_stackPtr hrC, mul_4096_eq], ih.1⟩
+    | tail _ hT =>
+      obtain ⟨d', hd', hS, hTot⟩ := ih.2 fr hT
+      exact ⟨d', Nat.lt_succ_of_lt hd', hS, hTot⟩
+  | calleeTagWord hrC _ _ hcM _ ih =>
     refine ⟨hCert.2 _ hcM, fun fr hM => ?_⟩
     cases hM with
     | head => exact ⟨_, Nat.lt_succ_self _, by rw [reach_stackPtr hrC, mul_4096_eq], ih.1⟩

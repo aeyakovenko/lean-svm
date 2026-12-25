@@ -464,7 +464,7 @@ def witnessFullCert : FullReplayCertificate :=
     hFrameLayout := by decide, hCertFrames := by decide,
     spillCert := ⟨0x200000000,
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false, .unknown, .unknown⟩ },
       [], false, none⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
@@ -703,7 +703,7 @@ private theorem cpiHostWitness_reach {x : Input} (hSp : x.initStackSp = sbpfInit
     f = cpiHostWitnessFunc ∧ CpiWitnessInv x ir env loc := by
   induction hr with
   | entry => exact ⟨rfl, hSp, rfl, fun _ _ => rfl⟩
-  | callee _ hh _ _ _ ih | resume _ hh _ _ ih =>
+  | callee _ hh _ _ _ ih | resume _ hh _ _ ih | calleeTagWord _ hh _ _ _ ih | resumeTagWord _ hh _ _ ih =>
     rcases ih with ⟨rfl, _⟩
     simp [cpiHostWitnessProg, findHelper?] at hh
   | body _ hb ih =>
@@ -1004,12 +1004,14 @@ theorem cpiHostWitness_hostSafe :
 private theorem irStmts_plain {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {s : Stmt} {rest : List Stmt} {ir ir' : IRState} {env : σ}
     (h1 : ∀ d sym a, s ≠ .syscall d sym a) (h2 : ∀ d l a, s ≠ .call d l a)
+    (h3 : ∀ t w l a, s ≠ .callTagWord t w l a)
     (he : evalIRStmt s ir = some ir') :
     evalIRProgBlocks.evalIRProgStmts p sys fuel (s :: rest) ir env =
       evalIRProgBlocks.evalIRProgStmts p sys fuel rest ir' env := by
   cases s
   all_goals try exact absurd rfl (h1 _ _ _)
   all_goals try exact absurd rfl (h2 _ _ _)
+  all_goals try exact absurd rfl (h3 _ _ _ _)
   all_goals simp only [evalIRProgBlocks.evalIRProgStmts, he]
 
 private theorem irStmts_nil {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
@@ -1049,8 +1051,10 @@ private theorem cpi_tail_run {p : Program} {sys : IRSyscallSem Host}
       [.stackAddr 3 (-40), .constImm 1 0,
        .syscall (some 2) "sol_invoke_signed_c" #[3, 1, 1, 1, 1]] st5 env =
       some ((st7.setMem mOut).setVReg 2 0, env2) := by
-  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h1,
-      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h2,
+  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h1,
+      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h2,
       irStmts_sys_some h3, irStmts_nil]
 
 private theorem solanaSyscallSem_invoke_signed_c (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
@@ -1138,7 +1142,8 @@ private theorem irStmts_storeZero8 {σ : Type} {p : Program} {sys : IRSyscallSem
       some (st.setMem (Proofs.storeBytes st.mem (sbpfInitStackSp + Proofs.signExt16 off16) .b8 0)) := by
     simp only [evalIRStmt, hSp, hSig0]
   have hInv := storeZero8_step hk hAcc hZ hOff
-  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
+  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
 
 private theorem irStmts_storeZero5 {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {rest : List Stmt} {st : IRState} {env : σ}
@@ -1305,7 +1310,7 @@ def evilMatcherFuncCert : FuncCert :=
 def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
     [], false, none⟩
 
 theorem evilMatcher_rejected_legacy :
@@ -1402,7 +1407,16 @@ private theorem syscallInit_reach_inv {x : Input} {f fc d saved loc ir env}
     (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) := by
   induction hr with
   | entry => exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih
+  | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord hPre _ _ _ _ ih =>
+    have hB := reach_head hPre
+    rcases ih with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩
+    all_goals
+      obtain ⟨b, hb, hs⟩ := hB
+      simp only [syscallInitEntry, siblingSpillB, syscallInitHelperA, List.mem_singleton] at hb
+      subst hb
+      simp at hs
   | callee hPre hFind _ hMem hName ih =>
     have hB := reach_head hPre
     rcases ih with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩
@@ -1529,7 +1543,7 @@ def evilWalkSpillCert : SpillProgCert :=
             (5, .accIdx true false true), (1, .accCount)] }),
           (10, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .atEnd),
             (5, .accIdx true false false), (1, .accCount)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ } }
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ } }
 private def evilWalkBadEntry : Func :=
   { evilWalkEntry with
     blocks := evilWalkEntry.blocks.set! 4
@@ -1561,6 +1575,8 @@ private theorem evilWalk_reach_inv {f fc d saved loc ir env x}
   | entry => exact ⟨rfl, rfl, rfl, rfl, trivial⟩
   | callee _ hFind _ _ _ _ => cases hFind
   | resume _ hFind _ _ _ => cases hFind
+  | calleeTagWord _ hFind _ _ _ _ => cases hFind
+  | resumeTagWord _ hFind _ _ _ => cases hFind
   | jump _ _ _ _ _ _ ih =>
     rcases ih with ⟨rfl, rfl, rfl, rfl, _⟩
     exact ⟨rfl, rfl, rfl, rfl, trivial⟩
@@ -1692,10 +1708,10 @@ def helperLoopSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
     entry :=
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
     helpers := [("fn_0_",
       { blocks := evilWalkSpillCert.entry.blocks,
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ })] }
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false, .unknown, .unknown⟩ })] }
 theorem helperLoop_check :
     checkSpillProgFrame helperLoopFrameCert helperLoopEntryCert helperLoopHelperCerts
       (sbpfInitStackSp.toNat : Int) helperLoopSpillCert helperLoopProg = true := by
@@ -1743,20 +1759,20 @@ def stepHelperSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
     entry :=
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
     helpers := [
       ("fn_1_",
         { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
             (5, { entries := [(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)] }),
             (6, { entries := [(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)] }),
             (10, { entries := [(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)] })],
-          summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ }),
+          summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false, .unknown, .unknown⟩ }),
       ("fn_2_",
         { blocks := [(0, { entries := [(20, .accWalk false .inBounds)] }),
             (1, { entries := [(20, .accWalk false .nonDup)] }),
             (2, { entries := [(20, .accWalk false .dup)] })],
           summary := ⟨#[20], { entries := [(20, .accWalk false .inBounds)] },
-            .accWalk true .any, [], [], true, true⟩ })] }
+            .accWalk true .any, [], [], true, true, .unknown, .unknown⟩ })] }
 theorem stepHelperLoop_check :
     checkSpillProgFrame stepHelperFrameCert stepHelperEntryCert stepHelperHelperCerts
       (sbpfInitStackSp.toNat : Int) stepHelperSpillCert stepHelperProg = true ∧

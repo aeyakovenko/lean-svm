@@ -43,7 +43,7 @@ def Term.edges : Term → List (BlockId × Array VReg)
   | .br _ t ta e ea                => [(t, ta), (e, ea)]
   | .brCmp _ _ _ t ta e ea         => [(t, ta), (e, ea)]
   | .brCmpImm _ _ _ t ta e ea      => [(t, ta), (e, ea)]
-  | .ret _ | .unreach              => []
+  | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- Direct operand uses of a terminator (excluding edge arguments). -/
 def Term.directUses : Term → List VReg
@@ -53,6 +53,7 @@ def Term.directUses : Term → List VReg
   | .brCmpImm _ l _ _ _ _ _ => [l]
   | .ret v                  => [v]
   | .unreach                => []
+  | .retTagWord t w         => [t, w]
 
 /-- True iff `r` is a callee-saved sBPF register (`r6..r9`). -/
 def isCalleeSavedReg (r : Reg) : Bool :=
@@ -104,8 +105,8 @@ def locsConflict : Loc → Loc → Bool
   | _,         _         => false
 
 /-- True iff a `Loc` is preserved across sBPF `call` / `syscall` instructions. -/
-def locPreservedAcrossCall : Loc → Bool
-  | .reg r   => isCalleeSavedReg r
+def locPreservedAcrossCall (nargs : Nat) : Loc → Bool
+  | .reg r   => isCalleeSavedReg r && !(argRegList.take nargs).contains r
   | .stack _ => true
   | .imm _   => true
 
@@ -204,7 +205,7 @@ theorem indexFirst_getElem? (key : α → Nat) (l : List α) (k : Nat) :
 /-- Collect every `VReg` defined in `params` and `blocks` (params + block params + stmt defs). -/
 def collectAllDefVRegs (params : Array VReg) (blocks : List Block) : List VReg :=
   params.toList ++ blocks.flatMap fun blk =>
-    blk.params.toList ++ blk.stmts.toList.filterMap Stmt.defReg?
+    blk.params.toList ++ blk.stmts.toList.flatMap Stmt.defRegs
 
 /-- Check strict SSA unique-definition property: no `VReg` is defined more than once in `f`. -/
 def checkFuncSSA (params : Array VReg) (blocks : List Block) : Bool :=
@@ -221,7 +222,7 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 /-- `checkBlocksCFG` over an arbitrary duplicate check `noDup` and block lookup `getBlock`. -/
 @[specialize] def checkBlocksCFGWith (noDup : List Nat → Bool) (getBlock : BlockId → Option Block)
     (params : Array VReg) (blocks : List Block) : Bool :=
-  params.size ≤ 5 &&
+  params.size ≤ 7 &&
   noDup (blocks.map (·.id)) &&
   checkFuncSSA params blocks &&
   (getBlock 0).isSome &&
@@ -317,7 +318,12 @@ def checkProgramCFG (prog : Program) : Bool :=
       blk.stmts.toList.all fun s =>
         match s with
         | .call _ lbl _ => validCallLabel lbl
+        | .callTagWord .. => false
         | _             => true
+      && match blk.term with
+        -- not certified yet: there is no simulation for two result words
+        | .retTagWord .. => false
+        | _              => true
   prog.entry.isEntry &&
   prog.helpers.toList.all (!·.isEntry) &&
   listNoDup helperLabels &&
@@ -343,9 +349,7 @@ def vregLocValid (baseStackAligned totalStackBytes : Nat) (alloc : AllocResult) 
     - non-`constImm` statements NEVER write to `.imm _`
     - `constImm d val` rematerialized as `.imm v` satisfies `v == val`. -/
 def stmtDstValid (baseStackAligned totalStackBytes : Nat) (alloc : AllocResult) (s : Stmt) : Bool :=
-  match s.defReg? with
-  | none => true
-  | some d =>
+  s.defRegs.all fun d =>
     match alloc.locs.get? d with
     | none => false
     | some loc =>
@@ -380,11 +384,11 @@ def stmtRegSafety (alloc : AllocResult) (s : Stmt) (liveAfter : List VReg) : Boo
         | .cmp _ d l _   => getLoc alloc l != .reg Reg.r5 && getLoc alloc d != .reg Reg.r5
         | .store _ b _ _ => getLoc alloc b != .reg Reg.r5
         | _              => true
-      operandsOk && liveAfter.all (fun u => some u == s.defReg? || getLoc alloc u != .reg Reg.r5)
+      operandsOk && liveAfter.all (fun u => s.defRegs.contains u || getLoc alloc u != .reg Reg.r5)
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => some u == s.defReg? || locPreservedAcrossCall (getLoc alloc u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall s.callArgCount (getLoc alloc u))
     else true
   r5Ok && callOk
 
@@ -409,14 +413,12 @@ def checkStmtsBackward (baseStackAligned totalStackBytes : Nat) (alloc : AllocRe
     let usesOk := s.usedRegs.toList.all (vregLocValid baseStackAligned totalStackBytes alloc)
     let regOk := stmtRegSafety alloc s liveAfter
     let interfOk :=
-      match s.defReg? with
-      | none => true
-      | some d =>
+      s.defRegs.all fun d =>
         liveAfter.all (fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u))
     if dstOk && usesOk && regOk && interfOk then
       let liveBefore :=
-        (liveAfter.filter (fun u => some u != s.defReg?)) ++
-        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || some u == s.defReg?))
+        (liveAfter.filter (fun u => !s.defRegs.contains u)) ++
+        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || s.defRegs.contains u))
       checkStmtsBackward baseStackAligned totalStackBytes alloc rest liveBefore
     else none
 
@@ -558,7 +560,7 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
     for s in blk.stmts do
       for u in s.usedRegs do
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then defs := defs.insert d
+      for d in s.defRegs do defs := defs.insert d
     for u in blk.term.usedRegs do
       if !defs.contains u then uses := uses.insert u
     blkParams := blkParams.insert blk.id ps
@@ -820,5 +822,29 @@ def validateRodataCert (entryName : String) (prog : Program) (tables : Array Rod
   else
     .error s!"[lean-svm] .rodata table certificate validation failed for '{entryName}'"
 
+
+/-! `Reach`, `IRReach`, `IRReachWithCalls` and `StmtStepsD` have no step into the callee of a
+`callTagWord`, so what they say about all reachable states leaves that callee out. Do not let
+`checkProgramCFG` accept the statement before all four have the step. -/
+namespace TagWordRefused
+
+def helper (term : Term) : Func :=
+  { name := "h", labelPrefix := "h", isEntry := false, params := #[]
+    blocks := #[⟨0, #[], #[.constImm 0 0, .constImm 1 0], term⟩] }
+
+def program (call : Stmt) (helperTerm : Term) : Program :=
+  { entry := { name := "entry", params := #[], blocks := #[⟨0, #[], #[call], .ret 0⟩] }
+    helpers := #[helper helperTerm], rodata := ByteArray.empty }
+
+theorem plain_call_accepted :
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.ret 0)) = true := by decide
+
+theorem callTagWord_refused :
+    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.ret 0)) = false := by decide
+
+theorem retTagWord_refused :
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.retTagWord 0 1)) = false := by decide
+
+end TagWordRefused
 
 end LeanSVM.Compiler

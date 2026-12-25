@@ -53,7 +53,7 @@ def totalPassSlots (words : Nat) (fallible : Bool) : Nat :=
   words + if fallible then 1 else 0
 
 def usesPack (words : Nat) (fallible : Bool) : Bool :=
-  totalPassSlots words fallible > 5
+  totalPassSlots words fallible > 7
 
 /-- Integer offsets are checked before conversion to the machine's signed displacement. -/
 def exactOffset (i : Int) : Bool :=
@@ -1232,7 +1232,7 @@ def packedArgs? (ctx : LowerCtx) (n : LowerNode) : Option PackedArgs := do
   let full := call.args.toList.take 4 ++ pack.stores.map Prod.snd
   let _reps ← argumentReps n.varMap args full
   let slots := totalPassSlots full.length m.isSome
-  if n.rule ≠ .argPack ∨ slots ≤ 5 ∨ call.args.size ≠ 5 ∨
+  if n.rule ≠ .argPack ∨ slots ≤ 7 ∨ call.args.size ≠ 5 ∨
       call.args.toList.getLast? ≠ some pack.ptr ∨ hf.params.size ≠ 5 ∨
       hf.isEntry ≠ false ∨ decl.params.length ≠ args.length ∨
       c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, zeros.length + pack.stores.length⟩ ∨
@@ -1430,7 +1430,7 @@ def callArgs? (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax) (pack : Pack)
     | .helperCall, some sg =>
       if pack.stores = [] ∧ call.args.toList.getLast? = some pack.ptr ∧
           f.params.toList.getLast? = some sg.out ∧ sg.extra = 0 ∧
-          call.args.size = f.params.size ∧ call.args.size ≤ 5 then
+          call.args.size = f.params.size ∧ call.args.size ≤ 7 then
         some ⟨call, mode, call.args.toList.dropLast, f.params.toList.dropLast⟩
       else none
     | _, _ => none
@@ -2611,7 +2611,7 @@ private theorem tagged_return_run_resolved (p : Program) (ic : IRCursor) (blk : 
                   (ic1.st.vregs source)) ic1.env)
           next => simp at hres
       next => simp at hres
-    | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ | ret _ | unreach =>
+    | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ | ret _ | retTagWord _ _ | unreach =>
       simp [hterm] at hres
   | cons s rest =>
     simp only [hdrop, Option.some.injEq, Prod.mk.injEq] at hres
@@ -3323,92 +3323,113 @@ theorem checkFallibleReturnWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) 
 
 namespace Examples
 
-def sixTail : MonoCode := .letBind 6 (.app `six
-  [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5]) (.ret 6)
+def eightTail : MonoCode := .letBind 8 (.app `eight
+  [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7]) (.ret 8)
 
-def sixBody : MonoCode :=
+def eightBody : MonoCode :=
   .letBind 1 (.atom (.lit (.uint64 1)))
-    (.letBind 2 (.atom (.lit (.uint64 2)))
+      (.letBind 2 (.atom (.lit (.uint64 2)))
       (.letBind 3 (.atom (.lit (.uint64 3)))
-        (.letBind 4 (.atom (.lit (.uint64 4)))
-          (.letBind 5 (.atom (.lit (.uint64 42))) sixTail))))
+      (.letBind 4 (.atom (.lit (.uint64 4)))
+      (.letBind 5 (.atom (.lit (.uint64 5)))
+      (.letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail)))))))
 
-def sixSrc : MonoProgram :=
-  ⟨`entry, [⟨`entry, [0], sixBody⟩, ⟨`six, [10, 11, 12, 13, 14, 15], .ret 15⟩]⟩
+def eightSrc : MonoProgram :=
+  ⟨`entry, [⟨`entry, [0], eightBody⟩, ⟨`eight, [10, 11, 12, 13, 14, 15, 16, 17], .ret 17⟩]⟩
 
-def sixHelper : Func :=
-  { name := "six", labelPrefix := "six", isEntry := false, params := #[0, 1, 2, 3, 4]
-    blocks := #[⟨0, #[], #[.load .b8 5 4 0, .load .b8 6 4 8], .ret 6⟩] }
+def eightHelper : Func :=
+  { name := "eight", labelPrefix := "eight", isEntry := false, params := #[0, 1, 2, 3, 4]
+    blocks := #[⟨0, #[], #[.load .b8 5 4 0, .load .b8 6 4 8, .load .b8 7 4 16, .load .b8 8 4 24],
+      .ret 8⟩] }
 
-def sixIR (second : Int16) : Program :=
+def eightIR (second : Int16) : Program :=
   { entry :=
-      { name := "entry", params := #[0], stackAllocBytes := 16
+      { name := "entry", params := #[0], stackAllocBytes := 32
         blocks := #[⟨0, #[], #[.constImm 1 1, .constImm 2 2, .constImm 3 3,
-        .constImm 4 4, .constImm 5 42, .stackAddr 6 (-16), .storeStack .b8 (-16) 4,
-        .storeStack .b8 second 5, .call (some 7) "six" #[0, 1, 2, 3, 6]], .ret 7⟩] }
-    helpers := #[sixHelper], rodata := ByteArray.empty }
+        .constImm 4 4, .constImm 5 5, .constImm 6 6, .constImm 7 42, .stackAddr 8 (-32),
+        .storeStack .b8 (-32) 4, .storeStack .b8 second 5, .storeStack .b8 (-16) 6,
+        .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], .ret 9⟩] }
+    helpers := #[eightHelper], rodata := ByteArray.empty }
 
-def sixCall : LowerNode :=
-  ⟨5, sixTail, ⟨none, 0, 5⟩,
-    [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5)],
-    [], some 0, .argPack, [6, 7], .direct none⟩
+def eightCall : LowerNode :=
+  ⟨7, eightTail, ⟨none, 0, 7⟩,
+    [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5), (6, .reg 6), (7, .reg 7)],
+    [], some 0, .argPack, [8, 9], .direct none⟩
 
-def sixCallee : LowerNode :=
-  ⟨6, .ret 15, ⟨some "six", 0, 2⟩,
-    [(10, .reg 0), (11, .reg 1), (12, .reg 2), (13, .reg 3), (14, .reg 5), (15, .reg 6)],
-    [], some 1, .helperRet, List.range 8, .direct none⟩
+def eightCallee : LowerNode :=
+  ⟨8, .ret 17, ⟨some "eight", 0, 4⟩,
+    [(10, .reg 0), (11, .reg 1), (12, .reg 2), (13, .reg 3), (14, .reg 5), (15, .reg 6),
+      (16, .reg 7), (17, .reg 8)],
+    [], some 1, .helperRet, List.range 10, .direct none⟩
 
-def sixResume : LowerNode :=
-  ⟨7, .ret 6, ⟨none, 0, 9⟩, [(6, .reg 7)], [], some 0, .ret, [], .direct none⟩
+def eightResume : LowerNode :=
+  ⟨9, .ret 8, ⟨none, 0, 13⟩, [(8, .reg 9)], [], some 0, .ret, [], .direct none⟩
 
-def sixValues : List LowerNode :=
-  [⟨0, sixBody, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct none⟩,
+def eightValues : List LowerNode :=
+  [⟨0, eightBody,
+      ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct none⟩,
    ⟨1, .letBind 2 (.atom (.lit (.uint64 2)))
       (.letBind 3 (.atom (.lit (.uint64 3)))
-        (.letBind 4 (.atom (.lit (.uint64 4)))
-          (.letBind 5 (.atom (.lit (.uint64 42))) sixTail))),
+      (.letBind 4 (.atom (.lit (.uint64 4)))
+      (.letBind 5 (.atom (.lit (.uint64 5)))
+      (.letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail)))))),
       ⟨none, 0, 1⟩, [(0, .reg 0), (1, .reg 1)], [], some 0, .val, [2], .direct none⟩,
    ⟨2, .letBind 3 (.atom (.lit (.uint64 3)))
       (.letBind 4 (.atom (.lit (.uint64 4)))
-        (.letBind 5 (.atom (.lit (.uint64 42))) sixTail)),
+      (.letBind 5 (.atom (.lit (.uint64 5)))
+      (.letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail))))),
       ⟨none, 0, 2⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2)], [], some 0, .val, [3], .direct none⟩,
    ⟨3, .letBind 4 (.atom (.lit (.uint64 4)))
-      (.letBind 5 (.atom (.lit (.uint64 42))) sixTail),
+      (.letBind 5 (.atom (.lit (.uint64 5)))
+      (.letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail)))),
       ⟨none, 0, 3⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3)], [], some 0, .val, [4], .direct none⟩,
-   ⟨4, .letBind 5 (.atom (.lit (.uint64 42))) sixTail,
-      ⟨none, 0, 4⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4)], [], some 0, .val, [5],
-      .direct none⟩]
+   ⟨4, .letBind 5 (.atom (.lit (.uint64 5)))
+      (.letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail))),
+      ⟨none, 0, 4⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4)], [], some 0, .val, [5], .direct none⟩,
+   ⟨5, .letBind 6 (.atom (.lit (.uint64 6)))
+      (.letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail)),
+      ⟨none, 0, 5⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5)], [], some 0, .val, [6], .direct none⟩,
+   ⟨6, .letBind 7 (.atom (.lit (.uint64 42)))
+      (eightTail),
+      ⟨none, 0, 6⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5), (6, .reg 6)], [], some 0, .val, [7], .direct none⟩]
 
-def sixCtx (second : Int16) : LowerCtx :=
-  ⟨sixSrc, [], sixIR second,
-    ⟨(sixValues ++ [sixCall, sixCallee, sixResume]).toArray, 0, #[⟨`six, "six", 6⟩]⟩⟩
+def eightCtx (second : Int16) : LowerCtx :=
+  ⟨eightSrc, [], eightIR second,
+    ⟨(eightValues ++ [eightCall, eightCallee, eightResume]).toArray, 0, #[⟨`eight, "eight", 8⟩]⟩⟩
 
-theorem six_values_checked :
-    sixValues.all (LowerValue.checkValue (sixCtx (-8))) = true := by decide
+theorem eight_values_checked :
+    eightValues.all (LowerValue.checkValue (eightCtx (-24))) = true := by decide
 
-theorem six_existing_returns_checked :
-    checkHelperReturn (sixCtx (-8)) sixCallee = true ∧
-      LowerReturn.checkReturn (sixCtx (-8)) sixResume = true := by decide
+theorem eight_existing_returns_checked :
+    checkHelperReturn (eightCtx (-24)) eightCallee = true ∧
+      LowerReturn.checkReturn (eightCtx (-24)) eightResume = true := by decide
 
-theorem six_prefix_checked : (packedArgs? (sixCtx (-8)) sixCall).isSome = true := by decide
+theorem eight_prefix_checked : (packedArgs? (eightCtx (-24)) eightCall).isSome = true := by decide
 
-theorem six_links_checked :
-    checkNodeLinksABI (sixCtx (-8)) = true ∧ checkNodeLinks (sixCtx (-8)) = false := by decide
+theorem eight_links_checked :
+    checkNodeLinksABI (eightCtx (-24)) = true ∧ checkNodeLinks (eightCtx (-24)) = false := by decide
 
-theorem six_cfg_checked : checkProgramCFG (sixIR (-8)) = true := by decide
+theorem eight_cfg_checked : checkProgramCFG (eightIR (-24)) = true := by decide
 
-theorem six_source_checked : checkMonoProgram sixSrc = true := by decide
+theorem eight_source_checked : checkMonoProgram eightSrc = true := by decide
 
 theorem overlapping_pack_prefix_rejected :
-    checkProgramCFG (sixIR (-12)) = true ∧ (packedArgs? (sixCtx (-12)) sixCall).isNone = true := by
+    checkProgramCFG (eightIR (-28)) = true ∧ (packedArgs? (eightCtx (-28)) eightCall).isNone = true := by
   decide
 
-theorem six_source_halts (x : Input) : MonoHalts sixSrc [] x ⟨42, x.initMem, x.hostState⟩ := by
-  refine .step (.letVal rfl) ?_
-  refine .step (.letVal rfl) ?_
-  refine .step (.letVal rfl) ?_
-  refine .step (.letVal rfl) ?_
-  refine .step (.letVal rfl) ?_
+theorem eight_source_halts (x : Input) : MonoHalts eightSrc [] x ⟨42, x.initMem, x.hostState⟩ := by
+  iterate 7 refine .step (.letVal rfl) ?_
   refine .step (.letCall rfl) ?_
   refine .step (.retFrame rfl) ?_
   exact .step (.retTop rfl) (.refl _)
@@ -3491,94 +3512,131 @@ theorem fallible_error_halts (x : Input) :
   refine .step (.retFrame rfl) ?_
   exact .step (.retTop rfl) (.refl _)
 
-theorem six_checked : checkArgPack (sixCtx (-8)) sixCall = true := by decide
+theorem eight_checked : checkArgPack (eightCtx (-24)) eightCall = true := by decide
 
-/-- The concrete caller after materializing its two packed argument words. -/
-def sixPackedCaller (ic : IRCursor) : IRCursor :=
+/-- The concrete caller after materializing its four packed argument words. -/
+def eightPackedCaller (ic : IRCursor) : IRCursor :=
   { ic with
-    stmts := [.call (some 7) "six" #[0, 1, 2, 3, 6]]
-    st := (ic.st.setVReg 6 (ic.st.stackPtr + signExt16 (-16))).setMem
-      (packMemory ic.st.mem ic.st.stackPtr [(-16, ic.st.vregs 4), (-8, ic.st.vregs 5)]) }
+    stmts := [.call (some 9) "eight" #[0, 1, 2, 3, 8]]
+    st := (ic.st.setVReg 8 (ic.st.stackPtr + signExt16 (-32))).setMem
+      (packMemory ic.st.mem ic.st.stackPtr
+        [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)]) }
 
-/-- The concrete callee after its two loads, at the certified source-body location. -/
-def sixPackedEntry (ic : IRCursor) : IRCursor :=
-  { calleeInit (sixPackedCaller ic) sixHelper sixHelper.blocks[0] #[0, 1, 2, 3, 6] with
+/-- The concrete callee after its four loads, at the certified source-body location. -/
+def eightPackedEntry (ic : IRCursor) : IRCursor :=
+  { calleeInit (eightPackedCaller ic) eightHelper eightHelper.blocks[0] #[0, 1, 2, 3, 8] with
     stmts := []
-    st := ((calleeInit (sixPackedCaller ic) sixHelper sixHelper.blocks[0]
-      #[0, 1, 2, 3, 6]).st.setVReg 5 (ic.st.vregs 4)).setVReg 6 (ic.st.vregs 5) }
+    st := ((((calleeInit (eightPackedCaller ic) eightHelper eightHelper.blocks[0]
+      #[0, 1, 2, 3, 8]).st.setVReg 5 (ic.st.vregs 4)).setVReg 6 (ic.st.vregs 5)).setVReg 7
+        (ic.st.vregs 6)).setVReg 8 (ic.st.vregs 7) }
 
-/-- The real packed prefix pushes the helper and loads the two full-width argument words. -/
-theorem six_pack_runs (ic : IRCursor)
-    (hstart : ic.stmts = [.stackAddr 6 (-16), .storeStack .b8 (-16) 4,
-      .storeStack .b8 (-8) 5, .call (some 7) "six" #[0, 1, 2, 3, 6]]) :
-    ∃ caller ce, IRSegs (sixIR (-8)) ic caller ∧
-      StackSegs (sixIR (-8)) [caller] [ce, caller] ∧
-      ce.st.vregs 6 = ic.st.vregs 5 ∧
-      ce.st.mem = packMemory ic.st.mem ic.st.stackPtr [(-16, ic.st.vregs 4), (-8, ic.st.vregs 5)] ∧
-      caller = sixPackedCaller ic ∧ ce = sixPackedEntry ic := by
-  let mem1 := storeBytes ic.st.mem (ic.st.stackPtr + signExt16 (-16)) .b8 (ic.st.vregs 4)
-  let mem2 := storeBytes mem1 (ic.st.stackPtr + signExt16 (-8)) .b8 (ic.st.vregs 5)
+/-- The real packed prefix pushes the helper and loads the four full-width argument words. -/
+theorem eight_pack_runs (ic : IRCursor)
+    (hstart : ic.stmts = [.stackAddr 8 (-32), .storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]) :
+    ∃ caller ce, IRSegs (eightIR (-24)) ic caller ∧
+      StackSegs (eightIR (-24)) [caller] [ce, caller] ∧
+      ce.st.vregs 8 = ic.st.vregs 7 ∧
+      ce.st.mem = packMemory ic.st.mem ic.st.stackPtr
+        [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)] ∧
+      caller = eightPackedCaller ic ∧ ce = eightPackedEntry ic := by
+  let mem1 := storeBytes ic.st.mem (ic.st.stackPtr + signExt16 (-32)) .b8 (ic.st.vregs 4)
+  let mem2 := storeBytes mem1 (ic.st.stackPtr + signExt16 (-24)) .b8 (ic.st.vregs 5)
+  let mem3 := storeBytes mem2 (ic.st.stackPtr + signExt16 (-16)) .b8 (ic.st.vregs 6)
+  let mem4 := storeBytes mem3 (ic.st.stackPtr + signExt16 (-8)) .b8 (ic.st.vregs 7)
   let c1 : IRCursor :=
-    { ic with stmts := [.storeStack .b8 (-16) 4, .storeStack .b8 (-8) 5,
-        .call (some 7) "six" #[0, 1, 2, 3, 6]]
-              st := ic.st.setVReg 6 (ic.st.stackPtr + signExt16 (-16)) }
+    { ic with stmts := [.storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]
+              st := ic.st.setVReg 8 (ic.st.stackPtr + signExt16 (-32)) }
   let c2 : IRCursor :=
-    { c1 with stmts := [.storeStack .b8 (-8) 5, .call (some 7) "six" #[0, 1, 2, 3, 6]]
+    { c1 with stmts := [.storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]
               st := c1.st.setMem mem1 }
-  let caller : IRCursor :=
-    { c2 with stmts := [.call (some 7) "six" #[0, 1, 2, 3, 6]], st := c2.st.setMem mem2 }
-  let cb : Block := sixHelper.blocks[0]
-  let ci := calleeInit caller sixHelper cb #[0, 1, 2, 3, 6]
-  let cl : IRCursor := { ci with stmts := [.load .b8 6 4 8], st := ci.st.setVReg 5 (ic.st.vregs 4) }
-  let ce : IRCursor := { cl with stmts := [], st := cl.st.setVReg 6 (ic.st.vregs 5) }
-  have hprefix : IRSegs (sixIR (-8)) ic caller := by
+  let c3 : IRCursor := { c2 with stmts := [.storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c2.st.setMem mem2 }
+  let c4 : IRCursor := { c3 with stmts := [.storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c3.st.setMem mem3 }
+  let caller : IRCursor := { c4 with stmts := [.call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c4.st.setMem mem4 }
+  let cb : Block := eightHelper.blocks[0]
+  let ci := calleeInit caller eightHelper cb #[0, 1, 2, 3, 8]
+  let l1 : IRCursor :=
+    { ci with stmts := [.load .b8 6 4 8, .load .b8 7 4 16, .load .b8 8 4 24]
+              st := ci.st.setVReg 5 (ic.st.vregs 4) }
+  let l2 : IRCursor :=
+    { l1 with stmts := [.load .b8 7 4 16, .load .b8 8 4 24], st := l1.st.setVReg 6 (ic.st.vregs 5) }
+  let l3 : IRCursor := { l2 with stmts := [.load .b8 8 4 24], st := l2.st.setVReg 7 (ic.st.vregs 6) }
+  let ce : IRCursor := { l3 with stmts := [], st := l3.st.setVReg 8 (ic.st.vregs 7) }
+  have hprefix : IRSegs (eightIR (-24)) ic caller := by
     refine .step (.plain hstart rfl rfl) ?_
     refine .step (.plain (c := c1) (st1 := c2.st) rfl rfl ?_) ?_
     · simp [evalIRStmt, c2, c1, mem1, IRState.setVReg, IRState.setMem]
-    refine .step (.plain (c := c2) (st1 := caller.st) rfl rfl ?_) (.refl _)
-    simp [evalIRStmt, caller, c1, c2, mem2, IRState.setVReg, IRState.setMem]
-  have hload1 : loadBytes mem2 (ic.st.stackPtr + signExt16 (-16)) .b8 = ic.st.vregs 4 := by
+    refine .step (.plain (c := c2) (st1 := c3.st) rfl rfl ?_) ?_
+    · simp [evalIRStmt, c3, c1, c2, mem2, IRState.setVReg, IRState.setMem]
+    refine .step (.plain (c := c3) (st1 := c4.st) rfl rfl ?_) ?_
+    · simp [evalIRStmt, c4, c3, c1, c2, mem3, IRState.setVReg, IRState.setMem]
+    refine .step (.plain (c := c4) (st1 := caller.st) rfl rfl ?_) (.refl _)
+    simp [evalIRStmt, caller, c4, c3, c1, c2, mem4, IRState.setVReg, IRState.setMem]
+  have hload1 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-32)) .b8 = ic.st.vregs 4 := by
+    rw [pack_store_preserves _ _ (-32) (-8) _ (by decide),
+      pack_store_preserves _ _ (-32) (-16) _ (by decide),
+      pack_store_preserves _ _ (-32) (-24) _ (by decide)]
+    exact pack_roundtrip _ _ _ _
+  have hload2 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-24)) .b8 = ic.st.vregs 5 := by
+    rw [pack_store_preserves _ _ (-24) (-8) _ (by decide),
+      pack_store_preserves _ _ (-24) (-16) _ (by decide)]
+    exact pack_roundtrip _ _ _ _
+  have hload3 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-16)) .b8 = ic.st.vregs 6 := by
     rw [pack_store_preserves _ _ (-16) (-8) _ (by decide)]
     exact pack_roundtrip _ _ _ _
-  have hload2 : loadBytes mem2 (ic.st.stackPtr + signExt16 (-8)) .b8 = ic.st.vregs 5 :=
+  have hload4 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-8)) .b8 = ic.st.vregs 7 :=
     pack_roundtrip _ _ _ _
-  have hadd : ic.st.stackPtr + signExt16 (-16) + signExt16 (8 : Int16) =
+  have hadd2 : ic.st.stackPtr + signExt16 (-32) + signExt16 (8 : Int16) =
+      ic.st.stackPtr + signExt16 (-24) := offset_add _ _ _ _ (by decide)
+  have hadd3 : ic.st.stackPtr + signExt16 (-32) + signExt16 (16 : Int16) =
+      ic.st.stackPtr + signExt16 (-16) := offset_add _ _ _ _ (by decide)
+  have hadd4 : ic.st.stackPtr + signExt16 (-32) + signExt16 (24 : Int16) =
       ic.st.stackPtr + signExt16 (-8) := offset_add _ _ _ _ (by decide)
-  have hloads : IRSegs (sixIR (-8)) ci ce := by
-    refine .step (.plain (c := ci) (st1 := cl.st) rfl rfl ?_) ?_
-    · simp [cl, ci, caller, c2, c1, cb, sixHelper, calleeInit, initFuncIRState,
+  have hloads : IRSegs (eightIR (-24)) ci ce := by
+    refine .step (.plain (c := ci) (st1 := l1.st) rfl rfl ?_) ?_
+    · simp [l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
         bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem,
         show signExt16 (0 : Int16) = 0 from rfl, hload1]
-    refine .step (.plain (c := cl) (st1 := ce.st) rfl rfl ?_) (.refl _)
-    simp [ce, cl, ci, caller, c2, c1, cb, sixHelper, calleeInit, initFuncIRState,
-      bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd, hload2]
+    refine .step (.plain (c := l1) (st1 := l2.st) rfl rfl ?_) ?_
+    · simp [l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
+        bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd2, hload2]
+    refine .step (.plain (c := l2) (st1 := l3.st) rfl rfl ?_) ?_
+    · simp [l3, l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
+        bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd3, hload3]
+    refine .step (.plain (c := l3) (st1 := ce.st) rfl rfl ?_) (.refl _)
+    simp [ce, l3, l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit,
+      initFuncIRState, bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd4, hload4]
   exact ⟨caller, ce, hprefix,
     .step (.push (c := caller) rfl rfl rfl rfl) (StackSegs.of_segs hloads _), rfl, rfl, rfl, rfl⟩
 
-private def sixSourceEnv (st : IRState) : MonoEnv :=
+private def eightSourceEnv (st : IRState) : MonoEnv :=
   let e0 := MonoEnv.empty.bind 10 (.scalar (st.vregs 0))
   let e1 := e0.bind 11 (.scalar (st.vregs 1))
   let e2 := e1.bind 12 (.scalar (st.vregs 2))
   let e3 := e2.bind 13 (.scalar (st.vregs 3))
   let e4 := e3.bind 14 (.scalar (st.vregs 4))
-  e4.bind 15 (.scalar (st.vregs 5))
+  let e5 := e4.bind 15 (.scalar (st.vregs 5))
+  let e6 := e5.bind 16 (.scalar (st.vregs 6))
+  e6.bind 17 (.scalar (st.vregs 7))
 
-private theorem six_scratch (x : Input) (env : MonoEnv) (k : MonoKont) (mc : MonoMach)
-    (h : ABIScratch (sixCtx (-8)) x (.running sixTail env k mc))
+private theorem eight_scratch (x : Input) (env : MonoEnv) (k : MonoKont) (mc : MonoMach)
+    (h : ABIScratch (eightCtx (-24)) x (.running eightTail env k mc))
     (hk : k.length = 0) :
-    PrivateWord x x.initStackSp (-16) ∧ PrivateWord x x.initStackSp (-8) := by
-  have hp := h sixTail env k mc rfl sixCall (by simp [sixCtx, sixValues]) rfl
+    PrivateWord x x.initStackSp (-32) ∧ PrivateWord x x.initStackSp (-24) ∧
+      PrivateWord x x.initStackSp (-16) ∧ PrivateWord x x.initStackSp (-8) := by
+  have hp := h eightTail env k mc rfl eightCall (by simp [eightCtx, eightValues]) rfl
     0 (by intro d hd
           exact Option.some.inj hd)
     (by omega)
-    ⟨some 7, "six", #[0, 1, 2, 3, 6], some ⟨6, -16, [(-16, 4), (-8, 5)]⟩, []⟩
+    ⟨some 9, "eight", #[0, 1, 2, 3, 8], some ⟨8, -32, [(-32, 4), (-24, 5), (-16, 6), (-8, 7)]⟩, []⟩
     none (by rfl) (by rfl) (by decide)
-  constructor
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · simpa using hp (-32) (by decide)
+  · simpa using hp (-24) (by decide)
   · simpa using hp (-16) (by decide)
   · simpa using hp (-8) (by decide)
 
-/-- The accepted six-word call establishes the ABI-aware callee and waiting scalar frame. -/
-theorem six_simulates : ABISim (sixCtx (-8)) sixCall := by
+/-- The accepted eight-word call establishes the ABI-aware callee and waiting scalar frame. -/
+theorem eight_simulates : ABISim (eightCtx (-24)) eightCall := by
   intro ks x ms ic cs hrel hs
   obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb,
     ⟨blk, hblk, htail⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
@@ -3594,34 +3652,35 @@ theorem six_simulates : ABISim (sixCtx (-8)) sixCall := by
     cases hk
     rfl
   subst cs
-  have hfunc : ic.func = (sixIR (-8)).entry := (Option.some.inj hf).symm
+  have hfunc : ic.func = (eightIR (-24)).entry := (Option.some.inj hf).symm
   have hbid : ic.bid = 0 := hb
-  have hb0 : blk = (sixIR (-8)).entry.blocks[0] := by
-    simpa [hfunc, hbid, sixIR, findBlock?] using hblk.symm
-  have hstart : ic.stmts = [.stackAddr 6 (-16), .storeStack .b8 (-16) 4,
-      .storeStack .b8 (-8) 5, .call (some 7) "six" #[0, 1, 2, 3, 6]] := by
-    simpa [hb0, sixIR, sixCall] using htail
-  obtain ⟨caller, ce, hprefix, hpush, _, hmem, hcaller, hce⟩ := six_pack_runs ic hstart
+  have hb0 : blk = (eightIR (-24)).entry.blocks[0] := by
+    simpa [hfunc, hbid, eightIR, findBlock?] using hblk.symm
+  have hstart : ic.stmts = [.stackAddr 8 (-32), .storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]] := by
+    simpa [hb0, eightIR, eightCall] using htail
+  obtain ⟨caller, ce, hprefix, hpush, _, hmem, hcaller, hce⟩ := eight_pack_runs ic hstart
   subst caller ce
   obtain ⟨vs, hev, hvs⟩ := arguments_sound_ex hv
-    (show argumentReps sixCall.varMap
-      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5] [0, 1, 2, 3, 4, 5] =
-      some [.reg 0, .reg 1, .reg 2, .reg 3, .reg 4, .reg 5] by decide)
-  rcases vs with _ | ⟨v0, _ | ⟨v1, _ | ⟨v2, _ | ⟨v3, _ | ⟨v4, _ | ⟨v5, _ | _⟩⟩⟩⟩⟩⟩
+    (show argumentReps eightCall.varMap
+      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7] [0, 1, 2, 3, 4, 5, 6, 7] =
+      some [.reg 0, .reg 1, .reg 2, .reg 3, .reg 4, .reg 5, .reg 6, .reg 7] by decide)
+  rcases vs with _ | ⟨v0, _ | ⟨v1, _ | ⟨v2, _ | ⟨v3, _ | ⟨v4, _ | ⟨v5, _ | ⟨v6, _ | ⟨v7, _ | _⟩⟩⟩⟩⟩⟩⟩⟩
   all_goals try simp [VarRep.MatchesList] at hvs
-  obtain ⟨h0, h1, h2, h3, h4, h5⟩ := hvs
+  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩ := hvs
   cases v0 with | scalar w0 => _ | _ => simp [VarRep.Matches] at h0
   cases v1 with | scalar w1 => _ | _ => simp [VarRep.Matches] at h1
   cases v2 with | scalar w2 => _ | _ => simp [VarRep.Matches] at h2
   cases v3 with | scalar w3 => _ | _ => simp [VarRep.Matches] at h3
   cases v4 with | scalar w4 => _ | _ => simp [VarRep.Matches] at h4
   cases v5 with | scalar w5 => _ | _ => simp [VarRep.Matches] at h5
-  simp only [VarRep.Matches] at h0 h1 h2 h3 h4 h5
-  subst h0 h1 h2 h3 h4 h5
-  have happ : evalRhs sixSrc [] env mc (.app `six
-      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5]) =
-      .call (.ret 15) (sixSourceEnv ic.st) := by
-    simp [evalRhs, hev, sixSrc, findDecl, bindAll, sixSourceEnv]
+  cases v6 with | scalar w6 => _ | _ => simp [VarRep.Matches] at h6
+  cases v7 with | scalar w7 => _ | _ => simp [VarRep.Matches] at h7
+  simp only [VarRep.Matches] at h0 h1 h2 h3 h4 h5 h6 h7
+  subst h0 h1 h2 h3 h4 h5 h6 h7
+  have happ : evalRhs eightSrc [] env mc (.app `eight
+      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7]) =
+      .call (.ret 17) (eightSourceEnv ic.st) := by
+    simp [evalRhs, hev, eightSrc, findDecl, bindAll, eightSourceEnv]
   have hstack : ic.st.stackPtr = x.initStackSp := by simpa using hsp
   subst ms
   rw [hc]
@@ -3629,45 +3688,45 @@ theorem six_simulates : ABISim (sixCtx (-8)) sixCall := by
   · intro y hstep
     cases hstep
   · intro code' env' k' mc' hstep
-    change MonoStep sixSrc [] (.running sixTail env [] mc) _ at hstep
+    change MonoStep eightSrc [] (.running eightTail env [] mc) _ at hstep
     cases hstep with
     | letVal he => cases happ.symm.trans he
     | letCall he =>
       cases happ.symm.trans he
-      refine ⟨6, by decide, sixCallee, [⟨7, some 7⟩], sixPackedEntry ic,
-        [sixPackedCaller ic], rfl,
+      refine ⟨8, by decide, eightCallee, [⟨9, some 9⟩], eightPackedEntry ic,
+        [eightPackedCaller ic], rfl,
         (StackSegs.of_segs hprefix []).trans hpush, ?_⟩
       refine ⟨_, _, _, _, rfl, rfl, ?_, ?_, ?_, rfl, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
       · apply Frames.cons (parent := none)
         · refine ⟨?_, ?_, ?_⟩
-          · refine ⟨"six", #[0, 1, 2, 3, 6], [], sixResume, rfl, rfl,
+          · refine ⟨"eight", #[0, 1, 2, 3, 8], [], eightResume, rfl, rfl,
               rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-            · simp [sixResume, sixPackedCaller, hfunc, IRLoc.func?, sixCtx, sixIR]
+            · simp [eightResume, eightPackedCaller, hfunc, IRLoc.func?, eightCtx, eightIR]
             · exact hbid.symm
-            · exact ⟨(sixIR (-8)).entry.blocks[0], by
-                simp [sixPackedCaller, hfunc, hbid, sixIR, findBlock?], rfl⟩
-            · simpa [sixPackedCaller] using hstack
-            · simpa [sixPackedCaller] using hro
+            · exact ⟨(eightIR (-24)).entry.blocks[0], by
+                simp [eightPackedCaller, hfunc, hbid, eightIR, findBlock?], rfl⟩
+            · simpa [eightPackedCaller] using hstack
+            · simpa [eightPackedCaller] using hro
             · intro p hp heq
-              simp only [sixResume, List.mem_cons, List.not_mem_nil, or_false] at hp
+              simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
               subst p
               exact False.elim (heq rfl)
             · exact JpEnvRel.nil _ _ _
             · intro d hd'
-              simpa [sixResume] using Option.some.inj hd'
+              simpa [eightResume] using Option.some.inj hd'
             · intro p hp _
-              simp only [sixResume, List.mem_cons, List.not_mem_nil, or_false] at hp
+              simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
               subst p
-              exact ⟨7, rfl, rfl⟩
+              exact ⟨9, rfl, rfl⟩
             · intro r hr
               cases Option.some.inj hr
               constructor
               · intro p hp heq
-                simp only [sixResume, List.mem_cons, List.not_mem_nil, or_false] at hp
+                simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
                 subst p
                 exact False.elim (heq rfl)
               · decide
-          · simpa [sixPackedCaller, IRLoc.func?, sixCtx, sixIR] using hfunc.symm
+          · simpa [eightPackedCaller, IRLoc.func?, eightCtx, eightIR] using hfunc.symm
           · intro sg r hmode
             contradiction
         · intro sg hmode
@@ -3676,28 +3735,30 @@ theorem six_simulates : ABISim (sixCtx (-8)) sixCall := by
       · intro d hd'
         exact Option.some.inj hd'
       · rfl
-      · exact ⟨sixHelper.blocks[0], rfl, rfl⟩
-      · obtain ⟨hp, hq⟩ := six_scratch x env [] mc (by simpa only [hc, sixCall] using hs) rfl
+      · exact ⟨eightHelper.blocks[0], rfl, rfl⟩
+      · obtain ⟨hp, hq, hr, ht⟩ := eight_scratch x env [] mc (by simpa only [hc, eightCall] using hs) rfl
         have hm' := packMemory_private (x := x) (sm := mc.mem) hm
-          [(-16, ic.st.vregs 4), (-8, ic.st.vregs 5)] (by
+          [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)] (by
           intro w hw
           simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
-          rcases hw with rfl | rfl
+          rcases hw with rfl | rfl | rfl | rfl
           · simpa [hstack] using hp
-          · simpa [hstack] using hq)
+          · simpa [hstack] using hq
+          · simpa [hstack] using hr
+          · simpa [hstack] using ht)
         rw [hmem, hstack]
         exact hm'
-      · simp [sixPackedEntry, sixPackedCaller, calleeInit, initFuncIRState,
-          sixHelper, bindParallelVals, IRState.setVReg, IRState.setMem, hstack]
-      · simpa [sixPackedEntry, sixPackedCaller, calleeInit, initFuncIRState,
-          sixHelper, bindParallelVals, IRState.setVReg, IRState.setMem] using hro
+      · simp [eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
+          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem, hstack]
+      · simpa [eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
+          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem] using hro
       · intro p hp
-        simp only [sixCallee, List.mem_cons, List.not_mem_nil, or_false] at hp
+        simp only [eightCallee, List.mem_cons, List.not_mem_nil, or_false] at hp
         refine ⟨.scalar (ic.st.vregs (p.1 - 10)), ?_, ?_⟩
-        all_goals rcases hp with rfl | rfl | rfl | rfl | rfl | rfl
-        all_goals simp [sixSourceEnv, MonoEnv.bind, MonoEnv.empty, VarRep.Matches,
-          sixPackedEntry, sixPackedCaller, calleeInit, initFuncIRState,
-          sixHelper, bindParallelVals, IRState.setVReg, IRState.setMem]
+        all_goals rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        all_goals simp [eightSourceEnv, MonoEnv.bind, MonoEnv.empty, VarRep.Matches,
+          eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
+          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem]
       · exact JpEnvRel.nil _ _ _
 
 theorem fallible_checked :
@@ -3715,8 +3776,8 @@ theorem fallible_success_simulates : ABISim (fallCtx 0 (-8)) (retN 0) :=
   checkFallibleReturn_sound _ _ fallible_success_checked.2
 
 theorem overlapping_pack_rejected :
-    checkProgramCFG (sixIR (-12)) = true ∧
-      checkArgPack (sixCtx (-12)) sixCall = false := by decide
+    checkProgramCFG (eightIR (-28)) = true ∧
+      checkArgPack (eightCtx (-28)) eightCall = false := by decide
 
 theorem overlapping_return_rejected :
     checkProgramCFG (fallIR 1 (-16)) = true ∧
@@ -3763,8 +3824,8 @@ theorem unpinned_fallible_return_rejected :
 theorem entry_fallible_return_rejected :
     checkFallibleReturn (fallCtx 1 (-8)) { retN 1 with irLoc := ⟨none, 0, 0⟩ } = false := by decide
 
-/-- The output pointer consumes the fifth ABI position even with only five source words. -/
-theorem five_fallible_requires_pack : usesPack 5 true = true ∧ usesPack 5 false = false := by decide
+/-- The output pointer consumes the eighth ABI position even with only seven source words. -/
+theorem seven_fallible_requires_pack : usesPack 7 true = true ∧ usesPack 7 false = false := by decide
 
 /-- Conflicting scalar and fallible call classifications for a label are rejected. -/
 def inconsistentCtx : LowerCtx :=

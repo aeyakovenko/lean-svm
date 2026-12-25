@@ -55,6 +55,7 @@ def checkStmts (q : VReg) : Offs → List Stmt → Bool
           | some r => (m.lookup r).isSome
           | none => false)
       | .call .. => false
+      | .callTagWord .. => false
       | _ => true
     ok && (stmtWriteVReg? s != some q) && checkStmts q (stepOffs m s) rest
 
@@ -179,7 +180,7 @@ private theorem offsOk_evalIRStmt {ptr : UInt64} {m : Offs} {s : Stmt} {ir ir' :
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact fun r k hlk => hok r k hlk
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -208,7 +209,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     rfl
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -285,6 +286,10 @@ private theorem progStmts_keeps {p : Program} {fuel : Nat} {q : VReg} (hH : p.he
       dsimp only at h
       rw [hH] at h
       cases h
+    | callTagWord t w name args =>
+      dsimp only at h
+      rw [hH] at h
+      cases h
     | _ =>
       dsimp only at h
       cases hStmt : evalIRStmt _ ir with
@@ -348,6 +353,12 @@ private theorem irReach_inv {p : Program} {x : Input} {f : Func} {loc : Location
     rw [hH] at hFind
     cases hFind
   | resume _ hFind _ _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | calleeTagWord _ hFind _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | resumeTagWord _ hFind _ _ _ =>
     rw [hH] at hFind
     cases hFind
   | jump _ hFind hStmts _ hTb _ ih =>

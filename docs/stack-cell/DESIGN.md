@@ -426,3 +426,19 @@ buffer, each refused.
 * With 3c: `--certify` also runs `checkFrameLayout` (frames at most 4096 bytes). The gate does not run it yet.
 * The loop refusal is one check on the IR, `AllocBound.checkAllocBound`, run by every compile before the trace check.
 * A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.
+
+## Calls without frame slots (after the cell)
+
+A fallible helper's result and error go back in r0 (tag) and r1 (word); arguments six and seven of a call go in r6
+and r7. Both rest on two facts about the VM, tested by `svm-runner/tests/call_registers.rs` at call depth 1 and 3:
+a caller reads r1 after the callee's `exit`, and a callee reads its caller's r6 and r7 at entry. In solana-sbpf
+0.23.0, the version inside the runner's LiteSVM:
+
+- `interpreter.rs:138-145`: `push_frame` copies r6..r9 into the frame and changes none;
+- `interpreter.rs:588-603`: `exit` puts back r10 and r6..r9 only;
+- `jit.rs:1565-1600`: the call prologue stores r6..r9 and moves r10;
+- `jit.rs:851-865`: `exit` counts the depth down and returns;
+- `jit.rs:1164-1168`: the caller pops r10 and r6..r9.
+
+LiteSVM runs the compiled code only on x86-64. The compiled cases were run once (2026-12-25) in an x86-64 build under
+qemu-user 6.2, not on x86-64 hardware; a validator may run another solana-sbpf version.

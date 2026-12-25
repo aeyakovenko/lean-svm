@@ -100,6 +100,7 @@ def checkStmts (q : VReg) : Facts → List Stmt → Bool
     let ok := match s with
       | .syscall _ sym args => sym == "sol_sha256" && checkCall F args
       | .call .. => false
+      | .callTagWord .. => false
       | _ => true
     ok && (stmtWriteVReg? s != some q) && checkStmts q (step F s) rest
 
@@ -307,7 +308,7 @@ private theorem ok_step {input : UInt64} {F : Facts} {s : Stmt} {ir ir' : IRStat
     simp only [Option.some.injEq] at he
     subst he
     exact ok_setReg h
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -358,7 +359,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     rfl
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -402,6 +403,10 @@ private theorem progStmts_keeps {p : Program} {fuel : Nat} {q : VReg} (hH : p.he
         | none => rfl
         | some d => exact retState_keeps (ir := ir) (dst := some d) hs
     | call dst name args =>
+      dsimp only at h
+      rw [hH] at h
+      cases h
+    | callTagWord t w name args =>
       dsimp only at h
       rw [hH] at h
       cases h
@@ -472,6 +477,12 @@ private theorem irReach_inv {p : Program} {x : Input} {f : Func} {loc : Location
     rw [hH] at hFind
     cases hFind
   | resume _ hFind _ _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | calleeTagWord _ hFind _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | resumeTagWord _ hFind _ _ _ =>
     rw [hH] at hFind
     cases hFind
   | jump _ hFind hStmts _ hTb _ ih =>

@@ -31,6 +31,7 @@ def AllocCert.whole (cert : AllocCert) (lbl : String) : Nat :=
 def stmtBytes (cert : AllocCert) : Stmt → Nat
   | .alloc _ size => size.toInt.toNat
   | .call _ lbl _ => cert.whole lbl
+  | .callTagWord _ _ lbl _ => cert.whole lbl
   | _ => 0
 
 def stmtsBytes (cert : AllocCert) : List Stmt → Nat
@@ -43,6 +44,7 @@ def targets : Term → List BlockId
   | .brCmp _ _ _ t _ e _ => [t, e]
   | .brCmpImm _ _ _ t _ e _ => [t, e]
   | .ret _ => []
+  | .retTagWord _ _ => []
   | .unreach => []
 
 /-- The largest need among the successors of a block. -/
@@ -56,6 +58,7 @@ def blockNeed (cert : AllocCert) (need : Array Nat) (b : Block) : Nat :=
 def stmtOk (p : Program) : Stmt → Bool
   | .alloc _ size => decide (0 ≤ size.toInt)
   | .call _ lbl _ => (findHelper? p.helpers.toList lbl).isSome
+  | .callTagWord _ _ lbl _ => (findHelper? p.helpers.toList lbl).isSome
   | _ => true
 
 def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : Bool :=
@@ -122,6 +125,7 @@ def callDepth (p : Program) : Nat :=
   let step := fun (depth : Std.HashMap String Nat) (f : Func) => f.blocks.foldl (init := 0) fun d b =>
     b.stmts.foldl (init := d) fun d s => match s with
       | .call _ lbl _ => max d (depth.getD lbl 0 + 1)
+      | .callTagWord _ _ lbl _ => max d (depth.getD lbl 0 + 1)
       | _ => d
   let rounds := (List.range funcs.size).foldl (init := ({} : Std.HashMap String Nat)) fun depth _ =>
     p.helpers.foldl (init := depth) fun depth h => depth.insert h.labelPrefix (step depth h)

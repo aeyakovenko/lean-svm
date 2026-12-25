@@ -47,7 +47,7 @@ theorem syscall_trap (p : Program) (fc : FuncCert) (S : Saved)
     (Bool.and_eq_true_iff.mp hcheck).2
   simp only [checkCallRefinementAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef (by omega)
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
   let a := runInsns W s (argMoves fc.alloc args)
   have hcall : solanaSyscallSem.call sym (a.regs .r1, a.regs .r2, a.regs .r3,
@@ -135,7 +135,8 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
   change c.mem = s.mem at hcm
   change c.host = s.host at hch
   change c.rodataBase = s.rodataBase at hcro
-  change c.frames = pushedFrame s (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
+  change c.frames = pushedFrame (runInsns W s (argMoves fc.alloc args))
+    (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
   have harglen := hsim.2.1
   have hpro : checkHelperPrologue hc = true := by
     simpa only [helper_not_entry p ec hs hv name hf hh, Bool.false_eq_true, ↓reduceIte] using ready.prologue
@@ -303,6 +304,8 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           simp only [hcall, evalIRProgStmts_nil]
           cases d
           all_goals rfl
+      case callTagWord t w name args =>
+        simp [checkStatement, callLike, checkCallRefinement, checkCallRefinementAt] at head
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -318,6 +321,8 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           exact local_trap p ec hs fc x fuel depth S D D' d name args mid cnt ir s hf hv ih
             head hp.1 (hr.1.symm ▸ hr) (hr.1.symm ▸ hAct) hPriv hd
             hh harity (by simpa only [hr.1] using hsafe.1) hcall
+        | haltedTagWord a b mem env => simp only [hcall] at he
+                                       cases he
         | halted rv mem env =>
           simp only [hcall] at he
           have hhalt := (runIRBlocks_halted_iff p solanaSyscallSem hf fuel 0 _ s.host rv mem env).mpr hcall
@@ -369,6 +374,8 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
                 cases he
       | ret rv => simp only [ht] at he
                   cases he
+      | retTagWord a b => simp only [ht] at he
+                          cases he
       | jump tgt args =>
         simp only [ht] at he
         cases htarget : findBlock? f.blocks.toList tgt with

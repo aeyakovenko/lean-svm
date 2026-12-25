@@ -117,7 +117,11 @@ def checkProgramCFGFast (prog : Program) : Bool :=
       blk.stmts.toList.all fun s =>
         match s with
         | .call _ lbl _ => validCallLabel lbl
+        | .callTagWord .. => false
         | _             => true
+      && match blk.term with
+        | .retTagWord .. => false
+        | _              => true
   let noUnreach (f : Func) : Bool :=
     f.blocks.toList.all fun blk => match blk.term with | .unreach => false | _ => true
   prog.entry.isEntry &&
@@ -179,9 +183,9 @@ theorem storeVReg_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
   rfl
 
 def callArgMovesL (ls : List (VReg × Loc)) (args : Array VReg) : Array (Loc × Loc) := Id.run do
-  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 5)
-  for i in [0:min args.size 5] do
-    ms := ms.push (.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!, getLocL ls args[i]!)
+  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 7)
+  for i in [0:min args.size 7] do
+    ms := ms.push (.reg argRegList.toArray[i]!, getLocL ls args[i]!)
   return ms
 
 theorem callArgMoves_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
@@ -275,9 +279,7 @@ theorem vregLocValid_fn_eq_L (base total : Nat) (alloc : AllocResult) (ls : List
   funext (vregLocValid_eq_L base total alloc ls h)
 
 def stmtDstValidL (base total : Nat) (ls : List (VReg × Loc)) (s : Stmt) : Bool :=
-  match s.defReg? with
-  | none => true
-  | some d =>
+  s.defRegs.all fun d =>
     match ls.lookup d with
     | none => false
     | some loc =>
@@ -291,10 +293,8 @@ theorem stmtDstValid_eq_L (base total : Nat) (alloc : AllocResult) (ls : List (V
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (s : Stmt) :
     stmtDstValid base total alloc s = stmtDstValidL base total ls s := by
   unfold stmtDstValid stmtDstValidL
-  cases s.defReg?
-  · rfl
-  · simp only [h]
-    rfl
+  simp only [h]
+  rfl
 
 def isNonRegLocL (ls : List (VReg × Loc)) (v : VReg) : Bool :=
   match getLocL ls v with
@@ -330,11 +330,11 @@ def stmtRegSafetyL (ls : List (VReg × Loc)) (s : Stmt) (liveAfter : List VReg) 
         | .cmp _ d l _ => getLocL ls l != .reg Reg.r5 && getLocL ls d != .reg Reg.r5
         | .store _ b _ _ => getLocL ls b != .reg Reg.r5
         | _ => true
-      operandsOk && liveAfter.all (fun u => some u == s.defReg? || getLocL ls u != .reg Reg.r5)
+      operandsOk && liveAfter.all (fun u => s.defRegs.contains u || getLocL ls u != .reg Reg.r5)
     else true
   let callOk : Bool :=
     if s.isCallLike then
-      liveAfter.all (fun u => some u == s.defReg? || locPreservedAcrossCall (getLocL ls u))
+      liveAfter.all (fun u => s.defRegs.contains u || locPreservedAcrossCall s.callArgCount (getLocL ls u))
     else true
   r5Ok && callOk
 
@@ -368,14 +368,12 @@ def checkStmtsBackwardL (base total : Nat) (ls : List (VReg × Loc))
     let usesOk := s.usedRegs.toList.all (vregLocValidL base total ls)
     let regOk := stmtRegSafetyL ls s liveAfter
     let interfOk :=
-      match s.defReg? with
-      | none => true
-      | some d =>
+      s.defRegs.all fun d =>
         liveAfter.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u))
     if dstOk && usesOk && regOk && interfOk then
       let liveBefore :=
-        (liveAfter.filter (fun u => some u != s.defReg?)) ++
-        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || some u == s.defReg?))
+        (liveAfter.filter (fun u => !s.defRegs.contains u)) ++
+        (s.usedRegs.toList.filter (fun u => !liveAfter.contains u || s.defRegs.contains u))
       checkStmtsBackwardL base total ls rest liveBefore
     else none
 
@@ -388,7 +386,6 @@ theorem checkStmtsBackward_eq_L (base total : Nat) (alloc : AllocResult) (ls : L
     unfold checkStmtsBackward checkStmtsBackwardL
     simp only [stmtDstValid_eq_L base total alloc ls h, vregLocValid_fn_eq_L base total alloc ls h,
       stmtRegSafety_eq_L alloc ls h, getLoc_eq_L alloc ls h, ih]
-    rfl
 
 def checkAllocCertL (f : Func) (orderedBlocks : Array Block) (totalStack : Nat)
     (ls : List (VReg × Loc)) (inCert outCert : List (BlockId × List VReg)) : Bool :=
@@ -460,7 +457,7 @@ def validateFuncRefinementFullL (helpers : List Func) (f : Func)
     (orderedBlocks : Array Block) (totalStack : Nat) (ls : List (VReg × Loc))
     (inCert outCert : List (BlockId × List VReg)) : Bool :=
   let baseAligned := alignedBaseStack f.stackAllocBytes
-  (f.params.size ≤ 5) &&
+  (f.params.size ≤ 7) &&
   checkAllocCertL f orderedBlocks totalStack ls inCert outCert &&
   (orderedBlocks[0]?.map (·.id) == some 0) &&
   blocksLookupEquiv f.blocks.toList orderedBlocks.toList &&
@@ -477,7 +474,7 @@ def validateFuncRefinementFullL (helpers : List Func) (f : Func)
       match s with
       | .syscall _ _ args => args.size ≤ 5
       | .call _ lbl args =>
-        args.size ≤ 5 &&
+        args.size ≤ 7 &&
         match findHelper? helpers lbl with
         | some hf => args.size == hf.params.size
         | none => false
@@ -525,9 +522,7 @@ def stmtGenL (base total : Nat) (ls : List (VReg × Loc)) (s : Stmt) (la : List 
   s.usedRegs.toList.all (vregLocValidL base total ls) &&
   stmtRegSafetyL ls s la &&
   la.all (vregLocValidL base total ls) &&
-  (match s.defReg? with
-   | none => true
-   | some d => la.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u)))
+  s.defRegs.all (fun d => la.all (fun u => u == d || !locsConflict (getLocL ls d) (getLocL ls u)))
 
 theorem stmtGen_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (s : Stmt) (la : List VReg) :
@@ -535,13 +530,13 @@ theorem stmtGen_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
   unfold stmtGen stmtGenL
   simp only [stmtDstValid_eq_L _ _ fc.alloc ls h, vregLocValid_fn_eq_L _ _ fc.alloc ls h,
     stmtRegSafety_eq_L fc.alloc ls h, getLoc_eq_L fc.alloc ls h]
-  rfl
 
 def stmtKindL (f : Func) (ls : List (VReg × Loc)) (s : Stmt) (la : List VReg) : Bool :=
   match s with
   | .cmp _ _ l r => (liveBeforeStmt s la).contains l && (liveBeforeStmt s la).contains r
   | .syscall .. => false
   | .call .. => false
+  | .callTagWord .. => false
   | .rodataLoad .. => (stmtCodeL f ls s 0).all insnTF
   | .binOp op _ _ _ =>
     isStraightIRStmt s && stmtImmWellFormed s && (op.mayTrap || (stmtCodeL f ls s 0).all insnTF)
@@ -561,14 +556,14 @@ theorem stmtOk_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     stmtOk fc s la = stmtOkL fc.func fc.alloc.totalStackBytes ls s la := by
   simp only [stmtOk, stmtOkL, stmtGen_eq_L fc ls h, stmtKind_eq_L fc ls h, fcBase, fcTotal]
 
-def liveOkBL (ls : List (VReg × Loc)) (base total : Nat) (liveAfter : List VReg)
+def liveOkBL (nargs : Nat) (ls : List (VReg × Loc)) (base total : Nat) (liveAfter : List VReg)
     (d? : Option VReg) : Bool :=
   liveAfter.all fun u =>
-    vregLocValidL base total ls u && (some u == d? || locPreservedAcrossCall (getLocL ls u))
+    vregLocValidL base total ls u && (some u == d? || locPreservedAcrossCall nargs (getLocL ls u))
 
-theorem liveOkB_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
+theorem liveOkB_eq_L (nargs : Nat) (alloc : AllocResult) (ls : List (VReg × Loc))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (base total : Nat) (la : List VReg) (d? : Option VReg) :
-    liveOkB alloc base total la d? = liveOkBL ls base total la d? := by
+    liveOkB nargs alloc base total la d? = liveOkBL nargs ls base total la d? := by
   unfold liveOkB liveOkBL
   simp only [vregLocValid_eq_L base total alloc ls h, getLoc_eq_L alloc ls h]
 
@@ -598,15 +593,15 @@ def checkCallRefinementAtL (p : Program) (base total : Nat) (ls : List (VReg × 
   | .syscall d? sym args =>
     emittedSyscallArity? sym == some args.size && decide (args.size ≤ 5) &&
     args.toList.all (vregLocValidL base total ls) &&
-    liveOkBL ls base total liveAfter d? &&
+    liveOkBL args.size ls base total liveAfter d? &&
     dstOkBL ls base total liveAfter d?
   | .call d? tgt args =>
-    decide (args.size ≤ 5) &&
+    decide (args.size ≤ 7) &&
     (match findHelper? p.helpers.toList tgt with
      | some hf => args.size == hf.params.size
      | none => false) &&
     args.toList.all (vregLocValidL base total ls) &&
-    liveOkBL ls base total liveAfter d? &&
+    liveOkBL args.size ls base total liveAfter d? &&
     dstOkBL ls base total liveAfter d?
   | _ => false
 
@@ -616,7 +611,7 @@ theorem checkCallRefinementAt_eq_L (p : Program) (fc : FuncCert) (ls : List (VRe
       checkCallRefinementAtL p (callBase fc) (callTotal fc) ls la s := by
   cases s
   all_goals simp only [checkCallRefinementAt, checkCallRefinementAtL,
-    vregLocValid_fn_eq_L _ _ fc.alloc ls h, liveOkB_eq_L fc.alloc ls h, dstOkB_eq_L fc.alloc ls h]
+    vregLocValid_fn_eq_L _ _ fc.alloc ls h, liveOkB_eq_L _ fc.alloc ls h, dstOkB_eq_L fc.alloc ls h]
   all_goals try rfl
 
 def callLiveAftersL (orderedBlocks : Array Block) (outCert : List (BlockId × List VReg))

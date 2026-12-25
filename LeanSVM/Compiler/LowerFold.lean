@@ -193,7 +193,7 @@ def edgeLits (f : Func) (b : Block) (i : Nat) : Option (List Bool) :=
     match pair.2[i]? with
     | none => none
     | some arg =>
-      match pair.1.stmts.toList.reverse.find? (fun s => s.defReg? == some arg) with
+      match pair.1.stmts.toList.reverse.find? (fun s => s.defRegs.contains arg) with
       | some (.constImm _ v) => some (v == 0)
       | _ => none
 
@@ -329,6 +329,7 @@ private theorem jmp_run {ctx : LowerCtx} {n s : LowerNode} {ic : IRCursor}
       | brCmpImm _ _ _ _ _ _ _ => simp [hterm] at hrest
       | ret _ => simp [hterm] at hrest
       | unreach => simp [hterm] at hrest
+      | retTagWord _ _ => simp [hterm] at hrest
 
 /-- An accepted zero-fold node steps the source `cases` and the IR `jmp` together. -/
 theorem checkZeroFold_sound : RuleSound checkZeroFold := by
