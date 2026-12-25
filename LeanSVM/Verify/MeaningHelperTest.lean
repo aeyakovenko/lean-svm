@@ -121,4 +121,48 @@ def doneEntry (input : Ptr) : SolanaM Unit := do
   (if b = 1 then SolanaM.fail 1 else done ()) >>= done
   note 5
 
+/-- A `Bool` that a join point takes, as a literal from some jumps and computed by others, and that the
+join point passes on to the next one. -/
+def flagEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  let check : Bool → SolanaM Unit := fun ok => if ok then note a else SolanaM.fail 3
+  check (a != 7)
+  check ((a < 100 && b != 3) || b == 9)
+  note 5
+
+/-- Actions that end with a log on one path and with nothing on another: the compiled code holds `()` in
+two ways. The second one passes on what the first one returns. -/
+@[noinline] def tell (a : UInt64) : SolanaM Unit := do
+  if a < 7 then note a
+
+@[noinline] def tellBoth (a b : UInt64) : SolanaM Unit := do
+  note (a + b)
+  if a ≠ b then tell b
+
+def tellEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  tell a
+  tellBoth a b
+  note 5
+
+/-- A function whose compiled code returns the whole result of the call before it. -/
+@[noinline] def rounded (p : Ptr) (b : UInt64) : SolanaM UInt64 := do
+  let q ← lastKey p
+  if q * b == p then return q else return q + 1
+
+/-- The result of a key comparison, passed through a join point. -/
+def keyEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let same ← pubkeyEq input (input + 32)
+  let c := same || a < 5
+  note a
+  SolanaM.require (c && a != 7) 4
+  note 5
+
+def roundedEntry (input : Ptr) : SolanaM Unit := do
+  let q ← rounded input 3
+  note q
+
 end LeanSVM.Verify.MeaningHelperTest

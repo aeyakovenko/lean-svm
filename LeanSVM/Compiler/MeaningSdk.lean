@@ -203,36 +203,26 @@ theorem skip_eq (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (call : Calls
     refine node_sub hp.sub rfl rfl ?_
     exact node_tail (hrec h c) rfl
 
-/-- A call of `pubkeyEq` and the match on its `Bool`. -/
+/-- A call of `pubkeyEq`: what follows gets a value that stands for its `Bool`. -/
 theorem node_callEq {m : MonoProgram} {ro : MonoRodata} {call : Calls} {α : Type} {enc : α → MonoVal}
-    {l : Vars} {J : Jps} {mc : MonoMach} {B0 B1 : MonoCode} {v x y : MonoVar} {args : List MonoAtom}
-    {p q : UInt64} {g1 g0 : SolanaM α} {R : List (Nat × List MonoVar × MonoCode)}
+    {l : Vars} {J : Jps} {mc : MonoMach} {B : MonoCode} {v x y : MonoVar} {args : List MonoAtom}
+    {p q : UInt64} {f : Bool → SolanaM α} {R : List (Nat × List MonoVar × MonoCode)}
     (hc : EqCall m ro call) (ha : atoms l args = some [.scalar p, .scalar q, .erased])
-    (h1 : ∀ k mc', denote m ro call B1 ((y, .erased) :: (x, k) :: (v, .ctor 0 [k, .erased]) :: l) J mc'
-      = liftStep enc g1 mc')
-    (h0 : ∀ k mc', denote m ro call B0 ((y, .erased) :: (x, k) :: (v, .ctor 0 [k, .erased]) :: l) J mc'
-      = liftStep enc g0 mc') (hxy : x ≠ y) :
-    denote m ro call (.letBind v (.app ``LeanSVM.pubkeyEq args)
-        (.cases v ((0, [x, y], .cases x [(0, [], B0), (1, [], B1)] none) :: R) none)) l J mc
-      = liftStep enc (SolanaM.bind (pubkeyEq p q) fun k => if k = true then g1 else g0) mc := by
-  obtain ⟨k, b, h, hb, hs⟩ := hc p q mc
+    (h : ∀ k b, flag (some k) = some b → ∀ mc',
+      denote m ro call B ((y, .erased) :: (x, k) :: (v, .ctor 0 [k, .erased]) :: l) J mc' = liftStep enc (f b) mc') :
+    denote m ro call (.letBind v (.app ``LeanSVM.pubkeyEq args) (.cases v ((0, [x, y], B) :: R) none)) l J mc
+      = liftStep enc (SolanaM.bind (pubkeyEq p q) f) mc := by
+  obtain ⟨k, b, he, hb, hs⟩ := hc p q mc
   have hr : denoteRhs m ro call l (.app ``LeanSVM.pubkeyEq args) mc = some (.ctor 0 [k, .erased], mc) := by
     rw [rhs_app]
     simp only [ha]
-    exact h
+    exact he
   have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
-  have hx : look ((y, .erased) :: (x, k) :: (v, .ctor 0 [k, .erased]) :: l) x = some k := by
-    simp [look, hxy]
-  have hctor : scrutinee (.ctor 0 [k, .erased]) = some (0, [k, .erased]) := rfl
   rw [denote_let_at hr (fun c e => by cases e)]
-  simp only [denote, denoteR, Meaning.R.out, hk, hctor, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, hx, hs]
+  simp only [denote, denoteR, Meaning.R.out, hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+  refine (h k b (flag_of hs) mc).trans ?_
   unfold liftStep SolanaM.bind
   simp only [hb]
-  cases b
-  · simp only [Bool.toNat_false, BEq.rfl, ite_true, Bool.false_eq_true, ite_false]
-    exact h0 k mc
-  · simp only [Bool.toNat_true, Nat.reduceBEq, Bool.false_eq_true, ite_false, BEq.rfl, ite_true]
-    exact h1 k mc
 
 /-! ## The table of a program's functions
 

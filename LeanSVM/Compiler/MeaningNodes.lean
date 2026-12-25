@@ -241,6 +241,15 @@ theorem node_tail {v : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : Li
   | none => rfl
   | some p => exact ret _ _
 
+/-- An action that returns `()`, with the lowered value for it as its result. -/
+theorem lift_unit {β : Type} (u : MonoVal) (act : SolanaM β) (mc : MonoMach) :
+    liftStep (fun _ => u) act mc = liftStep (fun r => r) (act >>= fun _ => SolanaM.pure u) mc := by
+  show _ = liftStep (fun r => r) (SolanaM.bind act fun _ => SolanaM.pure u) mc
+  simp only [liftStep, SolanaM.bind]
+  cases act (SvmState.ofMemMeta mc.mem mc.host)
+  · rfl
+  · rfl
+
 theorem node_ret {v : MonoVar} {x : α} (h : look l v = some (.ctor 0 [enc x, .erased])) :
     denote m ro call (.ret v) l J mc = liftStep enc (SolanaM.pure x) mc := by
   simp only [denote, denoteR, R.out, h, liftStep, SolanaM.pure, SvmState.toMeta_ofMemMeta]
@@ -342,6 +351,78 @@ theorem boolW_ne_zero (b : Bool) : (boolW b != 0) = b := by
   cases b
   · rfl
   · rfl
+
+/-- The `Bool` that a lowered value stands for: a literal is a constructor, what the program computed
+is a scalar. -/
+def flag (o : Option MonoVal) : Option Bool :=
+  match o.bind scrutinee with
+  | some (0, []) => some false
+  | some (1, []) => some true
+  | _ => none
+
+theorem flag_of {x : MonoVal} {b : Bool} (h : scrutinee x = some (b.toNat, [])) : flag (some x) = some b := by
+  simp only [flag, Option.bind_some, h]
+  cases b
+  · rfl
+  · rfl
+
+theorem flag_bool (b : Bool) : flag (some (.scalar (boolW b))) = some b := by
+  cases b
+  · rfl
+  · rfl
+
+theorem flag_look {o : Option MonoVal} {b : Bool} (h : flag o = some b) :
+    ∃ x, o = some x ∧ flag (some x) = some b := by
+  cases o with
+  | none => cases h
+  | some x => exact ⟨x, rfl, h⟩
+
+/-- The `Bool` that a function of the table takes from its argument. -/
+def isTrue (x : MonoVal) : Bool := flag (some x) == some true
+
+theorem isTrue_of {x : MonoVal} {b : Bool} (h : flag (some x) = some b) : isTrue x = b := by
+  rw [isTrue, h]
+  cases b
+  · rfl
+  · rfl
+
+/-- The case that a match on such a value takes. -/
+theorem flag_alts {o : Option MonoVal} {b : Bool} (h : flag o = some b) :
+    ∃ x, o = some x ∧ scrutinee x = some ((boolW b).toNat, []) := by
+  obtain ⟨x, rfl, hx⟩ := flag_look h
+  refine ⟨x, rfl, ?_⟩
+  simp only [flag, Option.bind_some] at hx
+  split at hx
+  · rename_i e
+    cases hx
+    exact e
+  · rename_i e
+    cases hx
+    exact e
+  · cases hx
+
+theorem node_ifFlag {v : MonoVar} {b : Bool} {g1 g0 : SolanaM α} (hv : flag (look l v) = some b)
+    (h1 : b = true → denote m ro call B1 l J mc = liftStep enc g1 mc)
+    (h0 : ¬b = true → denote m ro call B0 l J mc = liftStep enc g0 mc) :
+    denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc
+      = liftStep enc (if b = true then g1 else g0) mc := by
+  obtain ⟨x, hx, hs⟩ := flag_alts hv
+  simp only [denote, denoteR, R.out, hx, hs, alts_bool]
+  cases b
+  · exact h0 Bool.false_ne_true
+  · exact h1 rfl
+
+theorem node_ifFlagPure {β : Type} {f : β → MonoVal} {v : MonoVar} {b : Bool} {g1 g0 : β}
+    (hv : flag (look l v) = some b)
+    (h1 : b = true → denote m ro call B1 l J mc = pureStep f g1 mc)
+    (h0 : ¬b = true → denote m ro call B0 l J mc = pureStep f g0 mc) :
+    denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc
+      = pureStep f (if b = true then g1 else g0) mc := by
+  obtain ⟨x, hx, hs⟩ := flag_alts hv
+  simp only [denote, denoteR, R.out, hx, hs, alts_bool]
+  cases b
+  · exact h0 Bool.false_ne_true
+  · exact h1 rfl
 
 /-! ### Join points -/
 
