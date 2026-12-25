@@ -83,13 +83,13 @@ def BoxZone.preservesHdr : BoxZone → Bool
 
 /-! ## The allocation region (lean-svm#173)
 
-`stackAlloc` lowered to a pointer kept in one word, the cell. Offsets, like those of `stackPtr`, are addresses
+`stackAlloc` lowered to a count of bytes taken, kept in one word, the cell. Offsets, like those of `stackPtr`, are addresses
 relative to the entry frame's `r10` (0x200001000): the region lies above the frames, so they are positive. -/
 
 /-- The cell's address: the last word of the VM's stack region. -/
 def regionCell : UInt64 := 0x20003FFF8
 
-/-- The cell's offset: the end of the region and the value the cell starts with. -/
+/-- The cell's offset: the end of the region. -/
 def regionTop : Int := 0x3EFF8
 
 inductive SpillVal where
@@ -100,8 +100,10 @@ inductive SpillVal where
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
   | stackPtr (boxLo boxHi lo hi : Int)
-  /-- A pointer into the allocation `[boxLo, boxHi)`. With an empty box it is the cell's value `lo`. -/
+  /-- A pointer into the allocation `[boxLo, boxHi)`. -/
   | regionPtr (boxLo boxHi lo hi : Int)
+  /-- The bytes taken when the free region ends at `top`: the cell's value, `old` when it was read. -/
+  | cellUsed (top old : Int)
   | accCount | accCountGe (minAccs : Nat) | accRem (idx : Nat) | accIxLen | acc0 (v : Acc0Val)
   | ixBound (base stride : Nat) (lo hi : Int)
   | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
@@ -233,8 +235,7 @@ private structure SpillState where
   cpiTouched : Array Nat := #[] -- Prior writable CPI exposure, also invalidating the original stride.
   minAccounts : Nat := 0
   spans : Std.HashMap Nat Nat := {}
-  top : Int := regionTop   -- the cell
-  cellReady : Bool := false -- the cell has been given its start value
+  top : Int := regionTop   -- the end of the free region, `regionTop` minus the cell's value
   floor : Int := regionTop -- the end of the deepest frame; nothing is allocated below it
   deriving Inhabited
 private def SpillState.get (s : SpillState) (r : VReg) : SpillVal := s.regs.getD r .unknown
@@ -286,10 +287,9 @@ private def spillJoin (a b : SpillState) (widen : Bool := false) : SpillState ×
   let s := { a with regs := regs, mem := mem, spans := spans,
                     minAccounts := min a.minAccounts b.minAccounts
                     layoutClean := a.layoutClean && b.layoutClean,
-                    cpiTouched := a.cpiTouched ++ b.cpiTouched.filter (fun k => !a.cpiTouched.contains k)
-                    cellReady := a.cellReady && b.cellReady }
-  (s, rc || mc || sc || (s.layoutClean, s.cpiTouched, s.minAccounts, s.cellReady) !=
-    (a.layoutClean, a.cpiTouched, a.minAccounts, a.cellReady))
+                    cpiTouched := a.cpiTouched ++ b.cpiTouched.filter (fun k => !a.cpiTouched.contains k) }
+  (s, rc || mc || sc || (s.layoutClean, s.cpiTouched, s.minAccounts) !=
+    (a.layoutClean, a.cpiTouched, a.minAccounts))
 def spillWritable (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .inputPtr l h => spillInput l (h + n)
@@ -330,11 +330,10 @@ private def spillWrite (s : SpillState) (p : SpillVal) (n : Nat) (v : SpillVal) 
 private def spillEval (s : SpillState) (op : BinOp) (a b : SpillVal) : SpillVal :=
   let valid (k : Nat) := s.layoutClean && k < s.minAccounts
   match a, b with
-  | .regionPtr bl bh l _, .const c =>
-    -- Only the cell's present value allocates, not one read before a call that moved it.
-    if bl == bh && l == s.top && op == .sub64 then
-      if s.floor ≤ l - c.toNat then .regionPtr (l - c.toNat) l (l - c.toNat) (l - c.toNat) else .unknown
-    else spillBin op a b
+  | .cellUsed top old, .const c =>
+    if op == .add64 && s.floor ≤ top - c.toNat then .cellUsed (top - c.toNat) old else .unknown
+  | .const c, .cellUsed top old =>
+    if op == .sub64 && c == regionCell then .regionPtr top old top top else .unknown
   | .header k true l h, .const c =>
     if op == .add64 && c.toNat ≤ 10343 && valid k then
       .stride k c.toNat false (l + c.toNat) (h + c.toNat) else spillBin op a b
@@ -415,7 +414,7 @@ private def spillEdges : Term → Array (BlockId × Array VReg)
   | .jmp t a => #[(t, a)] | _ => #[]
 private abbrev SpillMemo := Std.HashMap
   (Nat × String × Int × Array (VReg × SpillVal) × Array (Int × SpillVal) ×
-    (Bool × Array Nat × Int × Bool) × Nat × Array (Nat × Nat)) (Array (SpillState × SpillVal))
+    (Bool × Array Nat × Int) × Nat × Array (Nat × Nat)) (Array (SpillState × SpillVal))
 private structure FuncCache where
   blocks : Std.HashMap BlockId Block
   first : Block
@@ -606,7 +605,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
   | fuel + 1, f, sp, initial => do
     let ck := (fuel, f.labelPrefix, sp, initial.regs.toArray.qsort (·.1 < ·.1),
       initial.mem.toArray.qsort (·.1 < ·.1),
-      (initial.layoutClean, initial.cpiTouched, initial.top, initial.cellReady), initial.minAccounts,
+      (initial.layoutClean, initial.cpiTouched, initial.top), initial.minAccounts,
       initial.spans.toArray.qsort (·.1 < ·.1))
     if let some out := (← get).memo.get? ck then return out
     let fc ← match (← get).funcs.get? f.labelPrefix with
@@ -680,24 +679,18 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
             | .binImm op _ a im => value := spillEval s op (get a) (.const im.toInt64.toUInt64)
             | .stackAddr _ off => value := spillBox f sp off.toInt
             | .load sz _ r off =>
-              value := if sz == .b8 && off == 0 && get r == .const regionCell && s.cellReady then
-                  .regionPtr s.top s.top s.top s.top
+              value := if sz == .b8 && off == 0 && get r == .const regionCell then .cellUsed s.top s.top
                 else spillRead s ((get r).shift off.toInt) (rodataStride sz)
             | .loadStack sz _ off => value := spillRead s (frame off) (rodataStride sz)
             | .store sz r off v =>
               if sz == .b8 && off == 0 && get r == .const regionCell then
-                -- Only the cell's own value, or what was just allocated from it, goes into the cell.
+                -- Only the count just read, or more, goes back: nothing is released.
                 match get v with
-                | .const c =>
-                  -- The start value, written before anything is allocated.
-                  unless c == regionCell && s.top == regionTop do
+                | .cellUsed top old =>
+                  unless old == s.top && top ≤ old do
                     throw s!"unsafe cell write: {formatStmt st}, {repr (get v)}"
-                  s := { s with cellReady := true }
-                | .regionPtr bl bh l h =>
-                  unless bl == l && h == l && (bh == s.top || (bl == bh && l == s.top)) do
-                    throw s!"unsafe cell write: {formatStmt st}, {repr (get v)}"
-                  if l < s.top && fc.looped.contains b.id then throw s!"allocation on a loop: {formatStmt st}"
-                  s := { s with top := l }
+                  if top < s.top && fc.looped.contains b.id then throw s!"allocation on a loop: {formatStmt st}"
+                  s := { s with top := top }
                 | x => throw s!"unsafe cell write: {formatStmt st}, {repr x}"
               else write := some ((get r).shift off.toInt, rodataStride sz, get v)
             | .storeImm sz r off _ => write := some ((get r).shift off.toInt, rodataStride sz, .unknown)
@@ -738,7 +731,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
               let mut cs : SpillState :=
                 { mem := if hasStackArg then s.mem else {}, layoutClean := s.layoutClean
                   minAccounts := s.minAccounts, spans := s.spans, cpiTouched := s.cpiTouched,
-                  top := s.top, floor := s.floor, cellReady := s.cellReady }
+                  top := s.top, floor := s.floor }
               for i in [:callee.params.size] do
                 cs := cs.put callee.params[i]! (args[i]?.map get |>.getD .unknown)
               let run (c : SpillState) : StateT SpillCache (Except String) (Array (SpillState × SpillVal)) :=
@@ -781,7 +774,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 let ns := { s with regs := s.regs.map (fun _ v => match v with
                                    | .header k true .. => if out.cpiTouched.contains k then spillScalar v else v
                                    | _ => v), mem := mem'
-                                   layoutClean := out.layoutClean, top := out.top, cellReady := out.cellReady,
+                                   layoutClean := out.layoutClean, top := out.top,
                                    minAccounts := out.minAccounts, spans := out.spans
                                    cpiTouched := out.cpiTouched }
                 calls := calls.push (st.defReg?.map (fun d => ns.put d (live rv)) |>.getD ns)
