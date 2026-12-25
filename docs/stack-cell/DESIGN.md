@@ -88,7 +88,8 @@ Each step is one change of at most about 600 lines, on its own branch.
    two places, built with the lowering's intended code written by hand. Unknown until done: that the value survives
    being stored in a buffer and read back (CPI and PDA descriptor tables).
 2. **The lowering with the cell.** `rawStackAlloc` becomes load, subtract, store; the entry writes the start value;
-   no static slot, no `uninitZeroWords` for these buffers, the displaced Clock code gone. Run under LiteSVM: the nine
+   no static slot, no `uninitZeroWords` for these buffers, no displaced Clock form (its proofs are
+   deleted in a change of their own). Run under LiteSVM: the nine
    programs' tests. Source start moves to 0x20003FFF8 (`STACK_MEM_HI`).
 3. **The byte bound as a `certify` gate, with the proof that the region is never left.** B(node) and H(helper) as in
    "Running out", the floor from `checkFrameLayout`, refusal of allocation on a loop with its message; theorem: in
