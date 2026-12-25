@@ -32,7 +32,7 @@ Every verified program splits cleanly into four namespaces checked by `#audit_ch
 
 | Directory | Human-Audited? | Role & Allowed Imports |
 |---|---|---|
-| `<Prog>/Impl/` | **Yes (per program)** | Declarative `handler = model` definitions (`Handler`, see §2.1) wired **directly** into deployed `dispatch`. Imports `LeanSVM.Program`, layout/constants. |
+| `<Prog>/Impl/` | **Yes (per program)** | Declarative `Handler` definitions (§2.1), and nothing else: no entry, no step written by hand. The deployed module next to it (`<Prog>.lean` or `<Prog>/Program.lean`) holds the entries that compile them and `dispatch`. Imports `LeanSVM.Program`, layout/constants. |
 | `<Prog>/Audit/` | **Yes (per program)** | Protocol promise statements (`AllPromises`, marked `@[irreducible]`) + `*NV` witness signatures. **FORBIDDEN imports:** `<Prog>.Proofs.*`, `<Prog>.Verify.*`, `LeanSVM.CPI`, `LeanSVM.Verify.QueryByte`. |
 | `<Prog>/Proofs/` | **No (kernel-checked)** | Proofs of every promise & `*NV` witness (`Proofs/<Op>.lean` + `Proofs/<Op>NV.lean`). Do NOT cosmetically line-golf once clean and fast! |
 | `<Prog>/Abi/` | **Tests / `#guard`** | Concrete fixtures (`Fixtures.lean`) and `#guard` tests executing real `<Prog>.entrypoint` (never mock dispatchers). |
