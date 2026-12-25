@@ -493,131 +493,6 @@ theorem allocation_correspondence_prog {p : Program} {f : Func} {s : Site} {stmt
     rw [hp]
   · rw [source_allocation, hp]
 
-/-- Program-aware block reservation scan that also bounds other certified `rawStackAlloc` sites
-    in the same function to their exact aligned byte ranges `[off, off + sz)`. -/
-def blockReservationsSites (p : Program) (f : Func) (s : Site)
-    (extraSites : List (VReg × Int16 × Nat)) : Nat → List Stmt → List Int16
-  | 0, stmts => stmts.flatMap (stmtReservations s)
-  | _ + 1, [] => []
-  | fuel + 1, .stackAddr d off :: rest =>
-    if d = s.dst ∧ off = s.off then
-      blockReservationsSites p f s extraSites fuel rest
-    else
-      match extraSites.find? (fun e => e.1 == d && e.2.1 == off) with
-      | some (_, _, sz) =>
-        (List.range (sz / 8)).map (fun (i : Nat) => Int16.ofInt (off.toInt + (8 * i : Int))) ++
-          blockReservationsSites p f s extraSites fuel rest
-      | none =>
-        match matchConsecutiveStores off 0 rest with
-        | (k, .call _ lbl args :: tail) =>
-          let packedOk :=
-            args.toList.getLast? == some d &&
-            args.toList.count d == 1 &&
-            vregSinglePackDefUse f d &&
-            decide (off.toInt + (8 * (k + 2) : Int) ≤ 0) &&
-            match findHelper? p.helpers.toList lbl with
-            | some hf =>
-              args.size == hf.params.size &&
-              match hf.params.back? with
-              | some ptr => helperPtrUsesBounded hf ptr (8 * (k + 2) : Int)
-              | none => false
-            | none => false
-          if packedOk then
-            (List.range (k + 2)).map (fun (i : Nat) => Int16.ofInt (off.toInt + (8 * i : Int))) ++
-              blockReservationsSites p f s extraSites fuel tail
-          else
-            stmtReservations s (.stackAddr d off) ++
-              blockReservationsSites p f s extraSites fuel rest
-        | _ =>
-          stmtReservations s (.stackAddr d off) ++
-            blockReservationsSites p f s extraSites fuel rest
-  | fuel + 1, stmt :: rest =>
-    stmtReservations s stmt ++ blockReservationsSites p f s extraSites fuel rest
-
-/-- Program-aware IR reservation scan bounding other certified `rawStackAlloc` sites in `f`. -/
-def irReservationsSites (p : Program) (f : Func) (s : Site)
-    (extraSites : List (VReg × Int16 × Nat)) : List Int16 :=
-  let stmts := f.blocks.toList.flatMap (fun b => b.stmts.toList)
-  let selected := stmts.filter (fun stmt => match stmt with
-    | .stackAddr d off => d == s.dst && off == s.off
-    | _ => false)
-  let entryNoLoop := f.blocks.toList.all fun b => !b.term.succs.toList.contains 0
-  f.blocks.toList.flatMap (fun b =>
-    let body := if b.id == 0 && entryNoLoop then dropEntryZeroPrefix f b.stmts.toList
-      else b.stmts.toList
-    blockReservationsSites p f s extraSites body.length body) ++
-    if selected.length ≤ 1 then [] else [s.off]
-
-def reservationsSites (p : Program) (f : Func) (s : Site)
-    (extraSites : List (VReg × Int16 × Nat)) : List Int16 :=
-  s.spills ++ s.abi ++ irReservationsSites p f s extraSites
-
-/-- Multi-site frame layout predicate bounding other certified `rawStackAlloc` sites in `f`. -/
-def LayoutSites (p : Program) (f : Func) (s : Site)
-    (extraSites : List (VReg × Int16 × Nat)) : Prop :=
-  0 < s.bytes ∧ s.bytes ≤ align8 s.bytes ∧
-  slotInFrame f s.off ∧ s.off.toInt + (align8 s.bytes : Int) ≤ 0 ∧
-  ∀ r ∈ reservationsSites p f s extraSites,
-    s.off.toInt + (align8 s.bytes : Int) ≤ r.toInt ∨ r.toInt + 8 ≤ s.off.toInt
-
-instance (p : Program) (f : Func) (s : Site) (extraSites : List (VReg × Int16 × Nat)) :
-    Decidable (LayoutSites p f s extraSites) := by
-  unfold LayoutSites
-  letI : Decidable (∀ r ∈ reservationsSites p f s extraSites,
-      s.off.toInt + (align8 s.bytes : Int) ≤ r.toInt ∨ r.toInt + 8 ≤ s.off.toInt) :=
-    List.decidableBAll _ _
-  infer_instance
-
-def checkStackAllocSites (p : Program) (f : Func) (s : Site)
-    (extraSites : List (VReg × Int16 × Nat)) (stmt : Stmt) : Bool :=
-  decide (LayoutSites p f s extraSites) && match stmt with
-  | .stackAddr d off => d == s.dst && off == s.off
-  | _ => false
-
-theorem checkStackAllocSites_sound {p : Program} {f : Func} {s : Site}
-    {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
-    (h : checkStackAllocSites p f s extraSites stmt = true) :
-    LayoutSites p f s extraSites ∧ stmt = .stackAddr s.dst s.off := by
-  simp only [checkStackAllocSites, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨hl, hi⟩ := h
-  cases stmt
-  all_goals try contradiction
-  next d off =>
-    simp only [Bool.and_eq_true, beq_iff_eq] at hi
-    rcases hi with ⟨rfl, rfl⟩
-    exact ⟨hl, rfl⟩
-
-theorem LayoutSites.size_bound {p : Program} {f : Func} {s : Site}
-    {extraSites : List (VReg × Int16 × Nat)} (h : LayoutSites p f s extraSites) :
-    s.bytes ≤ 4096 := by
-  have hlo := h.2.2.1.2.2.1
-  have hhi := h.2.2.2.1
-  have hn := h.2.1
-  omega
-
-theorem frontier_result_sites {p : Program} {f : Func} {s : Site}
-    {extraSites : List (VReg × Int16 × Nat)} {mc : MonoMach} {st : IRState}
-    (hl : LayoutSites p f s extraSites) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
-  rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
-
-theorem allocation_correspondence_sites {p : Program} {f : Func} {s : Site}
-    {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
-    (h : checkStackAllocSites p f s extraSites stmt = true) (ro : MonoRodata)
-    (mc : MonoMach) (st : IRState) (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
-    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
-      .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
-        { mc with
-          sp := st.stackPtr + signExt16 s.off
-          host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
-  rw [(checkStackAllocSites_sound h).2]
-  have hp := frontier_result_sites (checkStackAllocSites_sound h).1 hf
-  constructor
-  · change some (st.setVReg s.dst _) = _
-    rw [hp]
-  · rw [source_allocation, hp]
-
 /-- Directed CFG reachability between blocks in `f` (one or more terminator edges).
     Deduplicates successors and only enqueues blocks present in `f.blocks` so fuel
     `f.blocks.size + 1` is never exhausted by duplicate successors or phantom IDs. -/
@@ -901,6 +776,13 @@ private theorem blockReaches_eq_fast (f : Func) (src dst : BlockId) :
   (blockReachesFast_eq f dst _ [src] [] _ fun _ => by
     rw [Std.HashSet.contains_ofList, List.contains_nil, Bool.false_or]).symm
 
+/-- `blockReaches` over the successor table. -/
+def blockReachesByTable (f : Func) (src dst : BlockId) : Bool :=
+  blockReachesFast (succTable f) dst (f.blocks.size + 1) [src] (.ofList [src])
+
+@[csimp] theorem blockReaches_eq_byTable : @blockReaches = @blockReachesByTable :=
+  funext fun f => funext fun src => funext fun dst => blockReaches_eq_fast f src dst
+
 private theorem blockDominates_eq_fast (f : Func) (dom target : BlockId) :
     blockDominates f dom target = ((succTable f).contains 0 &&
       !blockReachesAvoidingFast (succTable f) target dom (f.blocks.size + 1) [0] (.ofList [0])) := by
@@ -929,6 +811,142 @@ private theorem blockDominates_eq_fast (f : Func) (dom target : BlockId) :
       exact (memo_lookup (blockBeforeFast (succTable f) (f.blocks.size + 1) n.irLoc.blockId) _ _ _
         (fun _ _ h => nomatch Std.HashMap.getElem?_empty ▸ h) _).symm
   · simp only [nodeSiteWithFacts?_eq_none ((Bool.not_eq_true _).mp hs), ite_self]
+
+/-- No path through `f` runs both blocks: they differ and neither reaches the other. A loop
+    around two branches makes each reach the other. -/
+def blockApart (f : Func) (a b : BlockId) : Bool :=
+  a != b && !blockReaches f a b && !blockReaches f b a
+
+/-- Program-aware block reservation scan that also bounds other certified `rawStackAlloc` sites
+    in the same function to their exact aligned byte ranges `[off, off + sz)`. In a block that is
+    `apart` from the site (`blockApart`) they reserve nothing: no path allocates both. -/
+def blockReservationsSites (p : Program) (f : Func) (s : Site)
+    (extraSites : List (VReg × Int16 × Nat)) (apart : Bool) : Nat → List Stmt → List Int16
+  | 0, stmts => stmts.flatMap (stmtReservations s)
+  | _ + 1, [] => []
+  | fuel + 1, .stackAddr d off :: rest =>
+    if d = s.dst ∧ off = s.off then
+      blockReservationsSites p f s extraSites apart fuel rest
+    else
+      match extraSites.find? (fun e => e.1 == d && e.2.1 == off) with
+      | some (_, _, sz) =>
+        (if apart then [] else
+          (List.range (sz / 8)).map (fun (i : Nat) => Int16.ofInt (off.toInt + (8 * i : Int)))) ++
+          blockReservationsSites p f s extraSites apart fuel rest
+      | none =>
+        match matchConsecutiveStores off 0 rest with
+        | (k, .call _ lbl args :: tail) =>
+          let packedOk :=
+            args.toList.getLast? == some d &&
+            args.toList.count d == 1 &&
+            vregSinglePackDefUse f d &&
+            decide (off.toInt + (8 * (k + 2) : Int) ≤ 0) &&
+            match findHelper? p.helpers.toList lbl with
+            | some hf =>
+              args.size == hf.params.size &&
+              match hf.params.back? with
+              | some ptr => helperPtrUsesBounded hf ptr (8 * (k + 2) : Int)
+              | none => false
+            | none => false
+          if packedOk then
+            (List.range (k + 2)).map (fun (i : Nat) => Int16.ofInt (off.toInt + (8 * i : Int))) ++
+              blockReservationsSites p f s extraSites apart fuel tail
+          else
+            stmtReservations s (.stackAddr d off) ++
+              blockReservationsSites p f s extraSites apart fuel rest
+        | _ =>
+          stmtReservations s (.stackAddr d off) ++
+            blockReservationsSites p f s extraSites apart fuel rest
+  | fuel + 1, stmt :: rest =>
+    stmtReservations s stmt ++ blockReservationsSites p f s extraSites apart fuel rest
+
+/-- Program-aware IR reservation scan bounding other certified `rawStackAlloc` sites in `f`. -/
+def irReservationsSites (p : Program) (f : Func) (s : Site)
+    (extraSites : List (VReg × Int16 × Nat)) : List Int16 :=
+  let stmts := f.blocks.toList.flatMap (fun b => b.stmts.toList)
+  let selected := stmts.filter (fun stmt => match stmt with
+    | .stackAddr d off => d == s.dst && off == s.off
+    | _ => false)
+  let entryNoLoop := f.blocks.toList.all fun b => !b.term.succs.toList.contains 0
+  let siteBlocks := f.blocks.toList.filter fun b => b.stmts.toList.any fun
+    | .stackAddr d off => d == s.dst && off == s.off
+    | _ => false
+  f.blocks.toList.flatMap (fun b =>
+    let body := if b.id == 0 && entryNoLoop then dropEntryZeroPrefix f b.stmts.toList
+      else b.stmts.toList
+    let apart := !siteBlocks.isEmpty && siteBlocks.all fun a => blockApart f a.id b.id
+    blockReservationsSites p f s extraSites apart body.length body) ++
+    if selected.length ≤ 1 then [] else [s.off]
+
+def reservationsSites (p : Program) (f : Func) (s : Site)
+    (extraSites : List (VReg × Int16 × Nat)) : List Int16 :=
+  s.spills ++ s.abi ++ irReservationsSites p f s extraSites
+
+/-- Multi-site frame layout predicate bounding other certified `rawStackAlloc` sites in `f`. -/
+def LayoutSites (p : Program) (f : Func) (s : Site)
+    (extraSites : List (VReg × Int16 × Nat)) : Prop :=
+  0 < s.bytes ∧ s.bytes ≤ align8 s.bytes ∧
+  slotInFrame f s.off ∧ s.off.toInt + (align8 s.bytes : Int) ≤ 0 ∧
+  ∀ r ∈ reservationsSites p f s extraSites,
+    s.off.toInt + (align8 s.bytes : Int) ≤ r.toInt ∨ r.toInt + 8 ≤ s.off.toInt
+
+instance (p : Program) (f : Func) (s : Site) (extraSites : List (VReg × Int16 × Nat)) :
+    Decidable (LayoutSites p f s extraSites) := by
+  unfold LayoutSites
+  letI : Decidable (∀ r ∈ reservationsSites p f s extraSites,
+      s.off.toInt + (align8 s.bytes : Int) ≤ r.toInt ∨ r.toInt + 8 ≤ s.off.toInt) :=
+    List.decidableBAll _ _
+  infer_instance
+
+def checkStackAllocSites (p : Program) (f : Func) (s : Site)
+    (extraSites : List (VReg × Int16 × Nat)) (stmt : Stmt) : Bool :=
+  decide (LayoutSites p f s extraSites) && match stmt with
+  | .stackAddr d off => d == s.dst && off == s.off
+  | _ => false
+
+theorem checkStackAllocSites_sound {p : Program} {f : Func} {s : Site}
+    {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
+    (h : checkStackAllocSites p f s extraSites stmt = true) :
+    LayoutSites p f s extraSites ∧ stmt = .stackAddr s.dst s.off := by
+  simp only [checkStackAllocSites, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨hl, hi⟩ := h
+  cases stmt
+  all_goals try contradiction
+  next d off =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hi
+    rcases hi with ⟨rfl, rfl⟩
+    exact ⟨hl, rfl⟩
+
+theorem LayoutSites.size_bound {p : Program} {f : Func} {s : Site}
+    {extraSites : List (VReg × Int16 × Nat)} (h : LayoutSites p f s extraSites) :
+    s.bytes ≤ 4096 := by
+  have hlo := h.2.2.1.2.2.1
+  have hhi := h.2.2.2.1
+  have hn := h.2.1
+  omega
+
+theorem frontier_result_sites {p : Program} {f : Func} {s : Site}
+    {extraSites : List (VReg × Int16 × Nat)} {mc : MonoMach} {st : IRState}
+    (hl : LayoutSites p f s extraSites) (hf : Frontier s mc st) :
+    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+  rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
+
+theorem allocation_correspondence_sites {p : Program} {f : Func} {s : Site}
+    {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
+    (h : checkStackAllocSites p f s extraSites stmt = true) (ro : MonoRodata)
+    (mc : MonoMach) (st : IRState) (hf : Frontier s mc st) :
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
+      .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
+        { mc with
+          sp := st.stackPtr + signExt16 s.off
+          host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
+  rw [(checkStackAllocSites_sound h).2]
+  have hp := frontier_result_sites (checkStackAllocSites_sound h).1 hf
+  constructor
+  · change some (st.setVReg s.dst _) = _
+    rw [hp]
+  · rw [source_allocation, hp]
 
 /-- An allocation site either starts at frame top (`off = -align8 bytes`) or stacks immediately
     below a strictly earlier `rawStackAlloc` site in the same function
@@ -2217,6 +2235,57 @@ theorem step_rebase {m : MonoProgram} {ro : MonoRodata} {code : MonoCode}
   | unreach => exact .unreach
 
 end Cursor
+
+/-! ### Two buffers at one frame offset (lean-svm#255)
+
+Allocations on branches that exclude each other share `r10 - 32`; two that one path can both
+reach must not. -/
+
+private def twoSites (blocks : Array Block) : Func :=
+  { name := "f", params := #[0], blocks, stackAllocBytes := 64, nextVReg := 8 }
+
+/-- `checkStackAllocSites` on the site `%1`, with the sibling `%2` of `n` bytes at `off`. -/
+private def firstSite (blocks : Array Block) (off : Int16 := -32) (n : Nat := 32) : Bool :=
+  checkStackAllocSites { entry := twoSites blocks, rodata := .empty } (twoSites blocks)
+    ⟨32, -32, 1, [], []⟩ [(1, -32, 32), (2, off, n)] (.stackAddr 1 (-32))
+
+/-- Two arms of a branch: accepted, with the sizes of `PdaReturnData` (32 and 32 bytes) and of
+    `Blake3Secp256k1` (32 and 16 bytes). -/
+example : firstSite #[
+    { id := 0, term := .br 0 1 #[] 2 #[] },
+    { id := 1, stmts := #[.stackAddr 1 (-32)], term := .ret 0 },
+    { id := 2, stmts := #[.stackAddr 2 (-32)], term := .ret 0 }] = true := by decide
+
+example : firstSite (off := -16) (n := 16) #[
+    { id := 0, term := .br 0 1 #[] 2 #[] },
+    { id := 1, stmts := #[.stackAddr 1 (-32)], term := .ret 0 },
+    { id := 2, stmts := #[.stackAddr 2 (-16)], term := .ret 0 }] = true := by decide
+
+/-- Both in one block: refused. -/
+example : firstSite #[
+    { id := 0, stmts := #[.stackAddr 1 (-32), .stackAddr 2 (-32)], term := .ret 0 }] =
+    false := by decide
+
+/-- One block runs after the other: refused, whichever comes first. -/
+example : firstSite #[
+    { id := 0, stmts := #[.stackAddr 1 (-32)], term := .jmp 1 #[] },
+    { id := 1, stmts := #[.stackAddr 2 (-32)], term := .ret 0 }] = false := by decide
+
+example : firstSite #[
+    { id := 0, stmts := #[.stackAddr 2 (-32)], term := .jmp 1 #[] },
+    { id := 1, stmts := #[.stackAddr 1 (-32)], term := .ret 0 }] = false := by decide
+
+/-- Two arms of a branch inside a loop: a later turn takes the other arm. Refused. -/
+example : firstSite #[
+    { id := 0, term := .br 0 1 #[] 2 #[] },
+    { id := 1, stmts := #[.stackAddr 1 (-32)], term := .jmp 0 #[] },
+    { id := 2, stmts := #[.stackAddr 2 (-32)], term := .jmp 0 #[] }] = false := by decide +kernel
+
+/-- A store to the shared words stays reserved, on whatever branch it is. -/
+example : firstSite #[
+    { id := 0, term := .br 0 1 #[] 2 #[] },
+    { id := 1, stmts := #[.stackAddr 1 (-32)], term := .ret 0 },
+    { id := 2, stmts := #[.storeStack .b8 (-32) 0], term := .ret 0 }] = false := by decide
 
 #print axioms checkStackAllocNode_sound
 #print axioms stackAlloc_preserves_live_values
