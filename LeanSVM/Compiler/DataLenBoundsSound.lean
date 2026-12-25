@@ -64,6 +64,18 @@ inductive IRReachWithCalls (p : Program) : IRCursor → IRCursor → Prop
           st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
             (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
           env := c.env }
+  | enterCallTagWord {a c : IRCursor} {t w : VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {hf : Func} {blk0 : Block} :
+      IRReachWithCalls p a c →
+      c.stmts = .callTagWord t w lbl args :: rest →
+      findHelper? p.helpers.toList lbl = some hf →
+      args.size = hf.params.size →
+      findBlock? hf.blocks.toList 0 = some blk0 →
+      IRReachWithCalls p a
+        { func := hf, bid := 0, stmts := blk0.stmts.toList
+          st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
+            (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
+          env := c.env }
 
 theorem irReachWithCalls_of_irSegs {p : Program} {a b : IRCursor} (h : IRSegs p a b) :
     IRReachWithCalls p a b :=

@@ -1662,6 +1662,22 @@ def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
               ir.rodataBase ir.rodataBytes) env = .halted rv mem' env' →
             StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
               (retState ir d rv mem') env')
+    | .callTagWord t w name args =>
+      ∃ D' : UInt64 → Prop,
+        (∀ a, ActiveAndSaved fc ir.stackPtr S a → D' a) ∧
+        (∀ a, D' a → x.privateRegion a) ∧
+        (∀ a, D' a → D a ∨ LaterSpills x hs depth a) ∧
+        ∀ hf, findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+          (∀ hc ∈ hs, hc.func.name = hf.name →
+            calleeSafe hf hc D'
+              (fun a => D a ∨ inFrameSpill (ir.stackPtr + 4096) (fcBase hc) (fcTotal hc) a)
+              (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+                ir.rodataBase ir.rodataBytes) env) ∧
+          (∀ a b mem' env', evalIRProgBlocks p solanaSyscallSem hf fuel 0
+            (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+              ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+            StatementsAdmissible p hs x fuel fc depth S calleeSafe cont D' rest
+              (((ir.setMem mem').setVReg t a).setVReg w b) env')
     | _ =>
       stmtAccessSafe (ActiveAndSaved fc ir.stackPtr S) D ir s ∧
       ∀ ir', evalIRStmt s ir = some ir' →

@@ -56,7 +56,9 @@ private def dedupNat (xs : List Nat) : List Nat := xs.foldr insertNat []
 def directCalleesOfFunc (p : Program) (f : Func) : List Nat :=
   dedupNat <| f.blocks.toList.flatMap fun b =>
     b.stmts.toList.filterMap fun s =>
-      match s with | .call _ fnLabel _ => (findHelperIdx? p.helpers.toList fnLabel).map (· + 1) | _ => none
+      match s with
+      | .call _ fnLabel _ | .callTagWord _ _ fnLabel _ => (findHelperIdx? p.helpers.toList fnLabel).map (· + 1)
+      | _ => none
 def directCalleesNode (p : Program) (u : Nat) : List Nat :=
   match funcOfNode p u with | some f => directCalleesOfFunc p f | none => []
 def reachNodesAtDepth (p : Program) : Nat → List Nat
@@ -152,7 +154,7 @@ def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize 
   | .rodataLoad sz _ idx roOff n =>
       decide (0 < n ∧ (spillRange (env.get idx)).2 < (n : Int) ∧
         roOff.toNat + n * rodataStride sz ≤ rodataSize)
-  | .call _ _ _ =>
+  | .call _ _ _ | .callTagWord _ _ _ _ =>
       written.all fun iv => ancSpills.all fun anc => decide (iv.2 ≤ anc.1 ∨ anc.2 ≤ iv.1)
   | .alloc .. => false
   | _ => true
@@ -167,6 +169,30 @@ private def SpillCheckOps.boxCtx (ops : SpillCheckOps) (u : Nat) (spLo spHi : In
   (ops.boxSpills u).map fun ivs => (spLo, spHi, ivs.1, ivs.2)
 private def callMaxAcc (useWalk : Bool) (env : SpillEnv) : Nat :=
   if useWalk then env.maxAccCountGe else 0
+/-- A local call that leaves its result in `dst?`. -/
+private def stepSpillCallWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
+    (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int) × Bool) (dst? : Option VReg)
+    (fnLabel : String) (args : Array VReg) : Option (SpillEnv × List (Int × Int) × Bool) :=
+  match lookupKey cert.helpers fnLabel with
+    | none => none
+    | some hfc =>
+        let preserveRet := cert.useAccWalk && hfc.summary.preservesAccClean
+        let bCtx? := acc.boxCtx u spLo spHi
+        let postEnv := callPostEnv cert.useAccWalk st.1 dst? hfc.summary args
+          (spillValLeCall bCtx? st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))
+        let postClean := if cert.useAccWalk && !preserveRet then false else st.2.2
+        let calW := callCallerWrites spLo spHi st.1 args dst?
+          (hfc.summary.calleeWrites ++ hfc.calleeWritesEq0 ++ hfc.calleeWritesNe0)
+          (hfc.calleeBoxWrites ++ hfc.calleeBoxWritesEq0 ++ hfc.calleeBoxWritesNe0)
+        if (!cert.useAccWalk || !hfc.summary.entryClean || st.2.2) &&
+            checkSpillCallSummary 0 4096 st.1 postEnv dst? args hfc.summary st.2.1 cert.useAccWalk bCtx? &&
+            acc.acc u spLo spHi stackAllocBytes st.1 calW (.call dst? fnLabel args) then
+          some (postEnv,
+            writtenInsertList (instBoxWrites spLo spHi st.1 args dst? hfc.calleeBoxWrites)
+              (writtenAfterCall hfc.summary.calleeWrites st.2.1),
+            postClean)
+        else none
+
 private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int) × Bool) :
     Stmt → Option (SpillEnv × List (Int × Int) × Bool)
@@ -174,25 +200,12 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
       some (syscallPostEnv cert.useAccWalk st.1 dst?,
         writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
         if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
-  | .call dst? fnLabel args => match lookupKey cert.helpers fnLabel with
-      | none => none
-      | some hfc =>
-          let preserveRet := cert.useAccWalk && hfc.summary.preservesAccClean
-          let bCtx? := acc.boxCtx u spLo spHi
-          let postEnv := callPostEnv cert.useAccWalk st.1 dst? hfc.summary args
-            (spillValLeCall bCtx? st.2.1 (callMaxAcc cert.useAccWalk st.1) (cert.useAccWalk && st.1.hasAcc0NonDup))
-          let postClean := if cert.useAccWalk && !preserveRet then false else st.2.2
-          let calW := callCallerWrites spLo spHi st.1 args dst?
-            (hfc.summary.calleeWrites ++ hfc.calleeWritesEq0 ++ hfc.calleeWritesNe0)
-            (hfc.calleeBoxWrites ++ hfc.calleeBoxWritesEq0 ++ hfc.calleeBoxWritesNe0)
-          if (!cert.useAccWalk || !hfc.summary.entryClean || st.2.2) &&
-              checkSpillCallSummary 0 4096 st.1 postEnv dst? args hfc.summary st.2.1 cert.useAccWalk bCtx? &&
-              acc.acc u spLo spHi stackAllocBytes st.1 calW (.call dst? fnLabel args) then
-            some (postEnv,
-              writtenInsertList (instBoxWrites spLo spHi st.1 args dst? hfc.calleeBoxWrites)
-                (writtenAfterCall hfc.summary.calleeWrites st.2.1),
-              postClean)
-          else none
+  | .call dst? fnLabel args => stepSpillCallWith acc cert u spLo spHi stackAllocBytes st dst? fnLabel args
+  | .callTagWord t w fnLabel args =>
+      -- the first result as in `.call`, then the second register
+      (stepSpillCallWith acc cert u spLo spHi stackAllocBytes st (some t) fnLabel args).bind fun post =>
+        (lookupKey cert.helpers fnLabel).map fun hfc =>
+          (post.1.set w (callSiteWordVal cert.useAccWalk hfc.summary 4096), post.2.1, post.2.2)
   | s => let postEnv := spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2
       let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
@@ -292,6 +305,21 @@ private def checkBranchTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (bloc
   checkEdgeTo cleanSet fc blocks
     (applyCondNonDup (spillRefineBranch exitSt.1 t false useWalk) condND t false useWalk)
     (applyCondWrites exitSt.2.1 condW t false) exitSt.2.2 eB eA useWalk allowWalkStep
+/-- What a helper's exit that returns register `v` must show of its summary. -/
+def checkSpillRet (fc : SpillFuncCert) (exitSt : SpillEnv × List (Int × Int) × Bool) (useWalk : Bool)
+    (v : VReg) : Bool :=
+  SpillVal.le (exitSt.1.get v) fc.summary.calleeRetVal &&
+  writtenLe exitSt.2.1 fc.summary.calleeWrites &&
+  (!(decide ((spillRange (exitSt.1.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitSt.1.get v)).2)) ||
+    writtenLe exitSt.2.1 fc.calleeWritesEq0) &&
+  (exitSt.1.get v == .const 0 || writtenLe exitSt.2.1 fc.calleeWritesNe0) &&
+  (!useWalk || !fc.summary.preservesAccClean || !fc.summary.entryClean || exitSt.2.2) &&
+  (!useWalk || !(decide ((spillRange (exitSt.1.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitSt.1.get v)).2)) ||
+    (fc.nonDupParamsEq0.all (fun i => match fc.summary.calleeParams[i]? with
+      | some p => (exitSt.1.get p).isNonDupAcc
+      | none => false) &&
+     (!fc.acc0NonDupEq0 || exitSt.1.hasAcc0NonDup)))
+
 def checkSpillTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
     (exitSt : SpillEnv × List (Int × Int) × Bool) (t : Term) (useWalk : Bool := false)
     (allowWalkStep : Bool := true) (condW : CondWrites := none) (condND : CondNonDup := none) : Bool :=
@@ -305,30 +333,24 @@ def checkSpillTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Arra
   | .brCmpImm op l imm tB tA eB eA =>
       checkBranchTerm cleanSet fc blocks exitSt (.brCmpImm op l imm tB tA eB eA)
         tB tA eB eA useWalk allowWalkStep condW condND
-  | .ret v => SpillVal.le (exitSt.1.get v) fc.summary.calleeRetVal &&
-      writtenLe exitSt.2.1 fc.summary.calleeWrites &&
-      (!(decide ((spillRange (exitSt.1.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitSt.1.get v)).2)) ||
-        writtenLe exitSt.2.1 fc.calleeWritesEq0) &&
-      (exitSt.1.get v == .const 0 || writtenLe exitSt.2.1 fc.calleeWritesNe0) &&
-      (!useWalk || !fc.summary.preservesAccClean || !fc.summary.entryClean || exitSt.2.2) &&
-      (!useWalk || !(decide ((spillRange (exitSt.1.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitSt.1.get v)).2)) ||
-        (fc.nonDupParamsEq0.all (fun i => match fc.summary.calleeParams[i]? with
-          | some p => (exitSt.1.get p).isNonDupAcc
-          | none => false) &&
-         (!fc.acc0NonDupEq0 || exitSt.1.hasAcc0NonDup)))
+  | .ret v => checkSpillRet fc exitSt useWalk v
   | .unreach => true
-  | .retTagWord .. => false -- not yet: no spill summary for two result words
+  | .retTagWord t w => checkSpillRet fc exitSt useWalk t &&
+      SpillVal.le (exitSt.1.get w) fc.summary.calleeRetWord
+private def checkSpillBoxRet (fc : SpillFuncCert) (exitEnv : SpillEnv) (exitBW : List BoxWrite)
+    (v : VReg) : Bool :=
+  boxWrittenLe exitBW fc.calleeBoxWrites &&
+  (!(decide ((spillRange (exitEnv.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitEnv.get v)).2)) ||
+    boxWrittenLe exitBW fc.calleeBoxWritesEq0) &&
+  (exitEnv.get v == .const 0 || boxWrittenLe exitBW fc.calleeBoxWritesNe0)
+
 def checkSpillBoxTerm (fc : SpillFuncCert) (exitEnv : SpillEnv) (exitBW : List BoxWrite) : Term → Bool
   | .jmp tgt _ => boxWrittenLe exitBW (blockBoxWritten fc tgt)
   | .br _ tB _ eB _ | .brCmp _ _ _ tB _ eB _ | .brCmpImm _ _ _ tB _ eB _ =>
       boxWrittenLe exitBW (blockBoxWritten fc tB) && boxWrittenLe exitBW (blockBoxWritten fc eB)
-  | .ret v =>
-      boxWrittenLe exitBW fc.calleeBoxWrites &&
-      (!(decide ((spillRange (exitEnv.get v)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitEnv.get v)).2)) ||
-        boxWrittenLe exitBW fc.calleeBoxWritesEq0) &&
-      (exitEnv.get v == .const 0 || boxWrittenLe exitBW fc.calleeBoxWritesNe0)
+  | .ret v => checkSpillBoxRet fc exitEnv exitBW v
   | .unreach => true
-  | .retTagWord .. => false
+  | .retTagWord t _ => checkSpillBoxRet fc exitEnv exitBW t
 def boxWritesValid (f : Func) (fc : SpillFuncCert) : Bool :=
   let allBws := fc.calleeBoxWrites ++ fc.calleeBoxWritesEq0 ++ fc.calleeBoxWritesNe0 ++
     fc.boxWrittenBlocks.flatMap Prod.snd
@@ -367,6 +389,11 @@ private def stmtsPreserveClean (acc : SpillCheckOps) (cert : SpillProgCert) (u :
     (spLo spHi : Int) (sa : Nat) : SpillEnv × List (Int × Int) → List Stmt → Bool
   | _, [] => true
   | (e, w), s@(.call _ fnLabel _) :: rest =>
+      match lookupKey cert.helpers fnLabel, stepSpillStmtWith acc cert u spLo spHi sa (e, w, false) s with
+      | some hfc, some (e', w', _) =>
+          hfc.summary.preservesAccClean && stmtsPreserveClean acc cert u spLo spHi sa (e', w') rest
+      | _, _ => false
+  | (e, w), s@(.callTagWord _ _ fnLabel _) :: rest =>
       match lookupKey cert.helpers fnLabel, stepSpillStmtWith acc cert u spLo spHi sa (e, w, false) s with
       | some hfc, some (e', w', _) =>
           hfc.summary.preservesAccClean && stmtsPreserveClean acc cert u spLo spHi sa (e', w') rest
@@ -439,7 +466,9 @@ private def checkSpillProgWith (acc : SpillCheckOps) (maxDepth : Nat) (initStack
 def checkSpillProg (cert : SpillProgCert) (p : Program)
     (initStackSp : Int := 0x200001000) (maxDepth : Nat := 1) : Bool :=
   checkSpillProgWith { acc := fun _ lo hi sa e w s =>
-    match s with | .call _ _ _ => w.isEmpty | _ => checkSpillAccess lo hi cert.frameLo sa e s 0 }
+    match s with
+    | .call _ _ _ | .callTagWord _ _ _ _ => w.isEmpty
+    | _ => checkSpillAccess lo hi cert.frameLo sa e s 0 }
     maxDepth initStackSp cert p
 private def frameOps (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (cert : SpillProgCert) (p : Program) : SpillCheckOps :=
@@ -3216,6 +3245,19 @@ inductive IRReach (p : Program) (x : Input) :
         (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
           ir.rodataBase ir.rodataBytes) env = .halted rv mem' env' →
       IRReach p x f (.stmts ss) (retState ir dst rv mem') env'
+  | calleeTagWord {f t w name args ss ir env hf} :
+      IRReach p x f (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      IRReach p x hf (.block 0)
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env
+  | resumeTagWord {f t w name args ss ir env hf fuel a b mem' env'} :
+      IRReach p x f (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel 0
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+      IRReach p x f (.stmts ss) (((ir.setMem mem').setVReg t a).setVReg w b) env'
   | jump {f bid ir env b fuel ir' env' tgt args tb} :
       IRReach p x f (.block bid) ir env →
       findBlock? f.blocks.toList bid = some b →
@@ -5006,7 +5048,9 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
   intro f fc d saved D s ss ir env hr
   have hFrame : scert.frameLo ≤ 0x300000000 := (checkSpillProgWith_parts hProg).1
   have hBoxV : BoxOpsValid { acc := fun _ lo hi sa e w s =>
-      match s with | .call _ _ _ => w.isEmpty | _ => checkSpillAccess lo hi scert.frameLo sa e s 0 }
+      match s with
+      | .call _ _ _ | .callTagWord _ _ _ _ => w.isEmpty
+      | _ => checkSpillAccess lo hi scert.frameLo sa e s 0 }
       fcert ec hs p x :=
     ⟨fun a ha => (hPriv a ha).1, hFSub, fun _ _ h => nomatch h⟩
   obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=

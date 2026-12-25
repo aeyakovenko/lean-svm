@@ -33,10 +33,10 @@ structure FrameLayoutCert where
 /-- Lookup a helper's static call-graph rank by assembly label prefix. -/
 def lookupRank (ranks : List (String × Nat)) (lbl : String) : Option Nat :=
   (ranks.find? (fun p => p.1 == lbl)).map Prod.snd
-/-- Check that every `.call` statement in `ss` targets a ranked helper of strictly lower rank. -/
+/-- Check that every local call in `ss` targets a ranked helper of strictly lower rank. -/
 def checkStmtsCalls (ranks : List (String × Nat)) (callerRank : Nat) (ss : List Stmt) : Bool :=
   ss.all fun s => match s with
-    | .call _ fnLabel _ => match lookupRank ranks fnLabel with
+    | .call _ fnLabel _ | .callTagWord _ _ fnLabel _ => match lookupRank ranks fnLabel with
       | some calleeRank => decide (calleeRank < callerRank)
       | none => false
     | _ => true

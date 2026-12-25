@@ -7212,6 +7212,8 @@ structure SpillCallSummary where
   calleeWrites      : List (Int × Int) := []
   entryClean        : Bool := false
   preservesAccClean : Bool := false
+  /-- The second result of a helper that ends in `retTagWord`; `calleeRetVal` is its first. -/
+  calleeRetWord     : SpillVal := .unknown
   deriving Repr, BEq, Inhabited
 def SpillCallSummary.fixesWalkIdx (s : SpillCallSummary) : Bool :=
   !s.calleeRetVal.isWalkIdxFree
@@ -7499,6 +7501,11 @@ def callSiteRetVal (useWalk : Bool) (callerEnv : SpillEnv) (summary : SpillCallS
       | none => callRetVal true retDelta summary.calleeRetVal
     else callRetVal true retDelta summary.calleeRetVal
   else callRetVal false retDelta summary.calleeRetVal
+
+/-- What the caller knows about the second result of a `callTagWord`. -/
+def callSiteWordVal (useWalk : Bool) (summary : SpillCallSummary) (retDelta : Int) : SpillVal :=
+  if summary.calleeRetWord.isWalkIdxFree then callRetVal useWalk retDelta summary.calleeRetWord
+  else .unknown
 def checkSpillCallSummary (callerSp calleeSp : Int) (callerEnv postEnv : SpillEnv)
     (dst? : Option VReg) (args : Array VReg) (summary : SpillCallSummary)
     (callerWritten : List (Int × Int) := []) (useWalk : Bool := false)
@@ -9837,7 +9844,7 @@ private def wE0 : SpillEnv := { entries := [(0, .inputPtr 0 0)] }
 private def wJ : SpillEnv := { entries := [(4, .inputPtr 0 16), (1, .const 16)] }
 private def wP : SpillEnv := { entries := [(5, .range 0 100), (4, .inputPtr 0 16), (1, .const 16)] }
 private def wSum : SpillCallSummary :=
-  ⟨#[10], { entries := [(10, .inputPtr 0 16)] }, .range 0 100, [], [], false, false⟩
+  ⟨#[10], { entries := [(10, .inputPtr 0 16)] }, .range 0 100, [], [], false, false, .unknown⟩
 /-- Multi-block witness: pointer arithmetic + 2-way branch join + spill-disjoint store + call/return,
     with non-tautological `frameLo = STACK_MEM_HI = 0x300000000`. -/
 theorem witness_multiblock_sound (st0 st1 st2 st3 : IRState) (takeLeft : Bool)
@@ -9876,7 +9883,7 @@ theorem negative_unsound_rejected :
     checkSpillStmt 0x200001000 0x300000000 64 { entries := [] } { entries := [] }
       (.syscall none "sol_invoke_signed_c" #[]) = false ∧
     checkSpillCallSummary 0x200001000 0x200002000 { entries := [] } { entries := [(5, .range 0 10)] } (some 5) #[]
-      ⟨#[], { entries := [] }, .unknown, [], [], false, false⟩ = false := by decide
+      ⟨#[], { entries := [] }, .unknown, [], [], false, false, .unknown⟩ = false := by decide
 open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.")

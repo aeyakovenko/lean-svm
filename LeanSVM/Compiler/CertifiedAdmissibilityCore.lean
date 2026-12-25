@@ -147,6 +147,20 @@ inductive Reach (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) :
         (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
           ir.rodataBase ir.rodataBytes) env = .halted rv mem' env' →
       Reach p ec hs x f fc d saved (.stmts ss) (retState ir dst rv mem') env'
+  | calleeTagWord {f fc d saved t w name args ss ir env hf hc} :
+      Reach p ec hs x f fc d saved (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      hc ∈ hs → hc.func.name = hf.name →
+      Reach p ec hs x hf hc (d + 1) ((ir.stackPtr, fcBase fc, fcTotal fc) :: saved) (.block 0)
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env
+  | resumeTagWord {f fc d saved t w name args ss ir env hf fuel a b mem' env'} :
+      Reach p ec hs x f fc d saved (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      evalIRProgBlocks p solanaSyscallSem hf fuel 0
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+      Reach p ec hs x f fc d saved (.stmts ss) (((ir.setMem mem').setVReg t a).setVReg w b) env'
   | jump {f fc d saved bid ir env b fuel ir' env' tgt args tb} :
       Reach p ec hs x f fc d saved (.block bid) ir env →
       findBlock? f.blocks.toList bid = some b →
@@ -210,6 +224,14 @@ inductive StmtStepsD (p : Program) (hs : List FuncCert) (x : Input)
       StmtStepsD p hs x fc d saved (callNextDirty p hs x fc d saved D ir env hf args fuel) ss
         (retState ir dst rv mem') env' D'' ir'' env'' →
       StmtStepsD p hs x fc d saved D (.call dst name args :: ss) ir env D'' ir'' env''
+  | resumeTagWord {D t w name args ss ir env hf fuel a b mem' env' D'' ir'' env''} :
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      evalIRProgBlocks p solanaSyscallSem hf fuel 0
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+      StmtStepsD p hs x fc d saved (callNextDirty p hs x fc d saved D ir env hf args fuel) ss
+        (((ir.setMem mem').setVReg t a).setVReg w b) env' D'' ir'' env'' →
+      StmtStepsD p hs x fc d saved D (.callTagWord t w name args :: ss) ir env D'' ir'' env''
 
 private theorem retState_stackPtr (ir : IRState) (d : Option VReg) (rv : UInt64) (m : Mem) :
     (retState ir d rv m).stackPtr = ir.stackPtr := by
@@ -290,6 +312,23 @@ inductive ReachD (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) 
           ir.rodataBase ir.rodataBytes) env = .halted rv mem' env' →
       ReachD p ec hs x f fc d saved (callNextDirty p hs x fc d saved D ir env hf args fuel)
         (.stmts ss) (retState ir dst rv mem') env'
+  | calleeTagWord {f fc d saved D t w name args ss ir env hf hc} :
+      ReachD p ec hs x f fc d saved D (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      hc ∈ hs → hc.func.name = hf.name →
+      ReachD p ec hs x hf hc (d + 1) ((ir.stackPtr, fcBase fc, fcTotal fc) :: saved)
+        (fun a => D a ∨ inFrameSpill (ir.stackPtr + 4096) (fcBase hc) (fcTotal hc) a)
+        (.block 0)
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env
+  | resumeTagWord {f fc d saved D t w name args ss ir env hf fuel a b mem' env'} :
+      ReachD p ec hs x f fc d saved D (.stmts (.callTagWord t w name args :: ss)) ir env →
+      findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
+      evalIRProgBlocks p solanaSyscallSem hf fuel 0
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env = .haltedTagWord a b mem' env' →
+      ReachD p ec hs x f fc d saved (callNextDirty p hs x fc d saved D ir env hf args fuel)
+        (.stmts ss) (((ir.setMem mem').setVReg t a).setVReg w b) env'
   | jump {f fc d saved D0 bid ir env b D' ir' env' tgt args tb} :
       ReachD p ec hs x f fc d saved D0 (.block bid) ir env →
       findBlock? f.blocks.toList bid = some b →
