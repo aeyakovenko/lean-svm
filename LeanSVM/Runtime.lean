@@ -1192,8 +1192,10 @@ def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
 refuses an instruction whose lamports do not balance, and one that takes lamports from an account that its program does
 not own. The model checks the first and not the second, in both writeback modes: a debit by the called program itself
 cannot be told from one by a program that it calls, which Solana allows (lean-svm#220). So the model has outcomes that
-Solana does not. For the lamports of the calling program's accounts, `CpiPolicyNested` rules these out for a callee
-that is not modelled, and `defaultCpiHandler_keeps_lamports` for System and SPL Token. Nothing is asked of owners:
+Solana does not. Two facts rule out debits. For a System or SPL Token instruction,
+`defaultCpiHandler_keeps_lamports`: no account that the called program does not own loses lamports. For another called
+program, `CpiPolicyNested`: the accounts of the calling program lose none; of a third account the model does not say
+it. Nothing is asked of owners:
 what the linked callee does itself is checked by `cpiDirectDiffValid` (lean-svm#180), and what it has another program
 do is checked in that nested call, so it may come back with any owner (lean-svm#193). -/
 def cpiLamportsBalanced (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=

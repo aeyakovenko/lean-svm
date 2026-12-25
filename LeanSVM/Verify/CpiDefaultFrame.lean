@@ -414,8 +414,13 @@ private theorem debited (c : CpiClearOf mem inv p o) (owned : memEq32 mem o.owne
 
 end CpiClearOf
 
-/-- A System or SPL Token instruction that succeeds does not lower the lamports of an account that the called program
-does not own, when the fields of the accounts it can be given do not overlap them. -/
+/-- An instruction that `defaultCpiHandler` answers with success does not lower the lamports of an account that the
+called program does not own, when the fields of the accounts it can be given do not overlap the word at `p`. The
+instructions it answers: of the System Program `Transfer`, `Allocate` and `Assign`; of classic SPL Token `Transfer`,
+`TransferChecked`, `MintTo`, `Burn`, `SetAuthority`, `InitializeAccount3` and `UnwrapLamports`. All others fail
+(`defaultCpiHandler_unmodelled_fails`), `CloseAccount` among them. `UnwrapLamports` takes lamports out of a token
+account, which the token program owns, so the word at `p` is not one of those. The proof goes over every branch of the
+handler. -/
 theorem defaultCpiHandler_keeps_lamports {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {p : UInt64}
     (run : defaultCpiHandler mem inv = (0, mem')) (low : 16 ≤ p.toNat) (fits : p.toNat + 8 ≤ 2 ^ 64)
     (clear : ∀ o, o ∈ inv.infos ∨ (∃ cs ∈ inv.callerSlots, cs.isExecutable = true ∧ o = cs.info) →

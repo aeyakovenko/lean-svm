@@ -549,9 +549,13 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
     (other : memEq32 u.mem (AccountView.ownerPtr ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr J.val))
       (call.inv u).progKeyPtr = false) :
     let k := (canonical (ix := ix) (sg := sg) bounds pid).key J
-    ∃ l : UInt64,
-      (commitIx c ms sg done).acctOrEmpty k = { (commitIx c ms sg before).acctOrEmpty k with lamports := l } := by
-  intro k
+    let cell := (canonical (ix := ix) (sg := sg) bounds pid).slotPtr J.val + ABI.accLamportsOffset
+    (∃ l : UInt64,
+      (commitIx c ms sg done).acctOrEmpty k = { (commitIx c ms sg before).acctOrEmpty k with lamports := l }) ∧
+    (memReadU64 u.mem cell ≤ memReadU64 (CpiInvokeAuto.proposal call u) cell →
+      ((commitIx c ms sg before).acctOrEmpty k).lamports.toNat ≤
+        ((commitIx c ms sg done).acctOrEmpty k).lamports.toNat) := by
+  intro k cell
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let prop := CpiInvokeAuto.proposal call u
   let inv := call.inv u
@@ -640,11 +644,25 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
     unfold Chain.acctOrEmpty
     rw [committed, at_]
     rfl
-  refine ⟨done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset), ?_⟩
+  refine ⟨⟨done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset), ?_⟩, fun grows => ?_⟩
+  · rw [slot done, slot before]
+    unfold readChainAcctFromSlot
+    dsimp only
+    rw [owners, lenBefore, datas _ size]
+  have lamBefore : before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) =
+      u.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) :=
+    readU64_eq_of_memEqRange (by omega) fun x inside => by
+      have := inside.1
+      exact (same x (by omega)).symm
   rw [slot done, slot before]
-  unfold readChainAcctFromSlot
-  dsimp only
-  rw [owners, lenBefore, datas _ size]
+  change (before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat ≤
+    (done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat
+  rw [lamBefore, lamports_after b memory keep stackHigh wire named signed J nd]
+  split
+  · have le := UInt64.le_iff_toNat_le.mp grows
+    rw [memReadU64_eq_readU64 u] at le
+    exact le
+  · exact Nat.le_refl _
 
 end Handler
 end LeanSVM.Verify

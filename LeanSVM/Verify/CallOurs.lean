@@ -195,7 +195,8 @@ private theorem slots_named (b : TxSlotBundle c ms sg ix pid ms.length)
   refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
   exact length.trans (J.lengthAt').symm
 
-/-- The lamports of a slot that `pid` owns are no field of any account that the runtime can name. -/
+/-- The lamports of a slot that the called program does not own are no field of any account that the runtime can
+name. -/
 private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
     (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
       false → b.nonDup j = true) {dirty : List (Fin ms.length)} {before w u : SvmState}
@@ -206,12 +207,12 @@ private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
     (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
-    (I : Fin ms.length) (full : b.nonDup I = true) (notSelf : ¬ isProgInv pid u.mem (call.inv u))
-    (owned : ∀ o : CpiAccountInfo, o.ownerPtr = AccountView.ownerPtr (b.slotPtr I.val) → OwnedByProg pid u.mem o)
-    {info : CpiAccountInfo} (hLam : info.lamportsPtr = b.slotPtr I.val + ABI.accLamportsOffset) :
+    (I : Fin ms.length) (full : b.nonDup I = true)
+    (unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr I.val)) (call.inv u).progKeyPtr = false)
+    {p : Ptr} (hLam : p = b.slotPtr I.val + ABI.accLamportsOffset) :
     ∀ o, (o ∈ (call.inv u).infos ∨
       ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
-      CpiClearOf u.mem (call.inv u) info.lamportsPtr o := by
+      CpiClearOf u.mem (call.inv u) p o := by
   have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
     (wire.above a (Nat.le_trans low far)).trans (keep a far)
   have at_ := slot_at b memory keepU
@@ -220,7 +221,7 @@ private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
   have h8 : (8 : UInt64).toNat = 8 := rfl
   have h32 : (32 : UInt64).toNat = 32 := rfl
   have S := at_ I full
-  have at72 : info.lamportsPtr.toNat = (b.slotPtr I.val).toNat + 72 := by
+  have at72 : p.toNat = (b.slotPtr I.val).toNat + 72 := by
     rw [hLam]
     exact S.lamportsAt
   intro o given
@@ -236,7 +237,7 @@ private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
   change (b.slotPtr I.val).toNat + 88 + (b.acct I).data.size + 10240 < 2 ^ 64 at a6
   have two (ne : j ≠ I) : SlotDisjoint b I j := slotDisjoint (Ne.symm ne) full nd
   have here (m : Nat) (small : m < 8) :
-      (info.lamportsPtr + UInt64.ofNat m).toNat = (b.slotPtr I.val).toNat + 72 + m := by
+      (p + UInt64.ofNat m).toNat = (b.slotPtr I.val).toNat + 72 + m := by
     rw [u64_add_ofNat_toNat_noWrap (by omega), at72]
   have h16 : (16 : UInt64).toNat = 16 := rfl
   have hStackHi : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
@@ -291,7 +292,34 @@ private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
       rw [oLam, a3, at72] at this
       omega
     subst j
-    exact progOwned_not_calleeOwned notSelf (owned o oOwner)
+    exact oOwner ▸ unowned
+
+/-- A System or SPL Token instruction that succeeds does not lower the lamports in a slot that the called program does
+not own. -/
+theorem foreign_cell_grows (b : TxSlotBundle c ms sg ix pid ms.length)
+    (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
+      false → b.nonDup j = true) {dirty : List (Fin ms.length)} {before w u : SvmState}
+    (memory : MemStackOr b.sPre before (dirtyData b dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
+    (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
+    {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
+    (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
+    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (I : Fin ms.length) (full : b.nonDup I = true)
+    (unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr I.val)) (call.inv u).progKeyPtr = false)
+    {mem' : UInt64 → UInt8} (run : defaultCpiHandler u.mem (call.inv u) = (0, mem')) :
+    memReadU64 u.mem (b.slotPtr I.val + ABI.accLamportsOffset) ≤
+      memReadU64 mem' (b.slotPtr I.val + ABI.accLamportsOffset) := by
+  have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
+    (wire.above a (Nat.le_trans low far)).trans (keep a far)
+  have S := slot_at b memory keepU I full
+  have at72 := S.lamportsAt
+  have a1 := S.fits
+  have high : STACK_MEM_HI.toNat ≤ (b.slotPtr I.val).toNat := S.high
+  have hStackHi : 16 ≤ STACK_MEM_HI.toNat := by decide
+  exact defaultCpiHandler_keeps_lamports run (by omega) (by omega)
+    (lamports_clear b every memory keep low wire named lens I full unowned rfl)
 
 /-- `OursKept` for the call that the tables of `views` describe, each view the slot of a first occurrence. -/
 private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
@@ -403,8 +431,8 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     by_cases passed : ∃ info ∈ (call.inv u).infos, cpiMetaAllowsWrite u.mem (call.inv u) info = true ∧
         info.lamportsPtr = b.slotPtr i + ABI.accLamportsOffset ∧ info.ownerPtr = AccountView.ownerPtr (b.slotPtr i)
     · obtain ⟨info, listed, allows, hLam, hOwn⟩ := passed
-      have layout := lamports_clear b every memory keep low wire named lens I full notSelf
-        (fun o is => owned (info := o) is) hLam
+      have layout := lamports_clear b every memory keep low wire named lens I full
+        (hOwn ▸ progOwned_not_calleeOwned notSelf (owned hOwn)) hLam
       have at72 : info.lamportsPtr.toNat = (b.slotPtr i).toNat + 72 := by
         rw [hLam]
         exact (at_ I full).lamportsAt
