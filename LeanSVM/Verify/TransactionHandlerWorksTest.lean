@@ -214,13 +214,7 @@ private theorem call_step (s : SvmState)
           change u.stackSp.toNat ≤ (s.stackSp - 8).toNat
           rw [uStack]
           exact Nat.le_refl _, infos⟩
-      · intro _ linked committed
-        have direct : cpiModeOf w ((CpiInvokeAuto.callArgs (u.stackSp - 40) [] [] 0 0).inv w) = .direct := by
-          unfold cpiModeOf
-          rw [linked, unchanged.1]
-          rfl
-        rw [direct] at committed
-        exact absurd committed (by decide)
+      · exact beq_self_eq_true _
       · rw [active]
         change u.txDataAllocated ≤ u.txDataAllocated + 0 ∧ u.txDataAllocated + 0 ≤ MAX_TX_DATA_ALLOC
         rw [unchanged.2.2]

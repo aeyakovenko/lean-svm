@@ -278,7 +278,7 @@ private theorem tail_eq (system a : AccountView) (buf len group : Ptr) :
   simp only [writeMetasList, writeInfosList, bind_assoc, pure_bind]
 
 /-- A call to the System program that passes one writable account and signs for it succeeds when the program accepts it
-(`answer`). `s` is the state after the instruction data was written, at 112 bytes above the stack pointer. -/
+and leaves the account its lamports (`answer`). `s` is the state after the instruction data was written, at 112 bytes above the stack pointer. -/
 theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
     (system : accKey s (b.slotPtr j.val) = systemProgId) (G : Granted b i true false) {group len : Ptr}
     (low : 0 < s.stackSp.toNat) (fit : s.stackSp.toNat + 112 ≤ STACK_MEM_HI.toNat)
@@ -288,7 +288,9 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
     (short : (s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat ≤ 10240)
     (answer : ∀ mem inv p, Asked s (b.slotPtr i.val) ⟨s.stackSp + 112, len⟩ mem inv p →
       ∃ (prop : Ptr → UInt8) (new : UInt64), s.cpiHandler mem inv = (0, prop) ∧ new.toNat ≤ 10240 ∧
-        memReadU64 prop (p + 16) = new ∧ memReadU64 prop (b.slotPtr i.val + ABI.accDataLenOffset) = new) :
+        memReadU64 prop (p + 16) = new ∧ memReadU64 prop (b.slotPtr i.val + ABI.accDataLenOffset) = new ∧
+        memReadU64 prop (b.slotPtr i.val + ABI.accLamportsOffset) =
+          memReadU64 mem (b.slotPtr i.val + ABI.accLamportsOffset)) :
     ∃ t, DslCreateRecord.groupTail (b.slotPtr j.val) (b.slotPtr i.val) s.stackSp len group s = .ok () t ∧
       (STACK_MEM_LO.toNat ≤ s.stackSp.toNat → ∀ x : Ptr, s.stackSp.toNat + 112 ≤ x.toNat →
         x.toNat < STACK_MEM_HI.toNat → t.mem x = s.mem x) := by
@@ -319,8 +321,14 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
       exact .inr signed)
     (fun u scratch wire valid _ => by
       obtain ⟨infos, asked⟩ := asked_one R full system G fit scratch (signed u scratch) wire valid
-      obtain ⟨prop, new, answered, small, one, two⟩ := answer u.mem _ _ asked
-      refine ⟨prop, lens_valid fun i' h => ?_, answered⟩
+      obtain ⟨prop, new, answered, small, one, two, lamports⟩ := answer u.mem _ _ asked
+      have balanced : cpiLamportsBalanced u.mem prop ((layoutOf b s es group 1).call.inv u) = true := by
+        refine beq_iff_eq.mpr (ConstructiveAuto.cpiLamportsSumDedup_eq_of_pointwise _ fun i' active _ => ?_).symm
+        have h := cpiActiveInfos_mem active
+        rw [infos] at h
+        obtain rfl := List.mem_singleton.mp h
+        exact lamports
+      refine ⟨prop, lens_valid fun i' h => ?_, answered, balanced⟩
       rw [infos] at h
       obtain rfl := List.mem_singleton.mp h
       have h80 := ptr_add (b := b.slotPtr i.val) ABI.accDataLenOffset 80 (by omega)

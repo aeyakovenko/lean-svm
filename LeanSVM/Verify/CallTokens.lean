@@ -578,7 +578,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
           rcases mine member with mineO | away
           case inr =>
             have no := away _ inside
-            rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+            rcases access with lamports | ⟨own, cells⟩
             · refine absurd ?_ no.1
               exact span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
             · refine absurd (ownerBytes_of_window wrap (new := memReadU64 (proposal call u) (o.infoPtr + 16)) ?_) no.2.1
@@ -591,7 +591,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               · exact .inr (.inr (.inl c))
               · exact .inr (.inr (.inr c))
           case inl =>
-            rcases access with ⟨_, lamports⟩ | ⟨own, _⟩
+            rcases access with lamports | ⟨own, _⟩
             · have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
               rw [mineO.2.1, s3, h8] at this
               omega
@@ -642,7 +642,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
                 memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := mode
             simp only [either_, ↓reduceIte]
             rcases cells with c | c | c | c
-            · exact .inl ⟨.inl trivial, c⟩
+            · exact .inl c
             · exact .inr ⟨either_.symm, .inl (.inl (.inl c))⟩
             · exact .inr ⟨either_.symm, .inl (.inr c)⟩
             · exact .inr ⟨either_.symm, .inr c⟩
@@ -956,7 +956,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
           rcases mine member with mineO | away
           case inr =>
             have no := away _ inside
-            rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+            rcases access with lamports | ⟨own, cells⟩
             · refine absurd ?_ no.1
               rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub] at lamports
               have := o.lamportsPtr.toNat_lt
@@ -977,8 +977,8 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               rw [mineO.2.1, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
                 UInt64.toNat_ofNat_of_lt' (by omega : j < 2 ^ 64)]
               exact jsmall
-            rcases access with ⟨lamAllowed, _⟩ | ⟨own, cells⟩
-            · exact .inl ⟨lamAllowed, offset⟩
+            rcases access with _ | ⟨own, cells⟩
+            · exact .inl offset
             -- the owner's windows of this account do not reach its lamports
             refine absurd cells fun cells => ?_
             have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
@@ -1044,7 +1044,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               unfold cpiAccountWritable cpiWriteWindowOf
               simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains,
                 Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-              refine .inl ⟨.inl mode, ?_⟩
+              refine .inl ?_
               rw [oLam, UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
                 UInt64.toNat_ofNat_of_lt' (by omega : m < 2 ^ 64)]
               exact small
@@ -1085,7 +1085,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
           rcases mine member with mineO | away
           case inr =>
             have no := away _ inside
-            rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+            rcases access with lamports | ⟨own, cells⟩
             · refine absurd ?_ no.1
               have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
               exact this
@@ -1099,7 +1099,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               · exact .inr (.inr (.inl c))
               · exact .inr (.inr (.inr c))
           case inl =>
-            rcases access with ⟨_, lamports⟩ | ⟨own, _⟩
+            rcases access with lamports | ⟨own, _⟩
             · have := span_of_sub_lt (p := o.lamportsPtr) (k := 8) (by rw [h8]; omega) lamports
               rw [mineO.2.1, s3, h8, at88, s5] at this
               omega
