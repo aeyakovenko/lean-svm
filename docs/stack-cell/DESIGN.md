@@ -346,3 +346,35 @@ Riskiest first. Line counts for new or changed proofs are guesses.
 
 The out-slots of struct returns cannot live in the region: a source call allocates nothing. Proposed instead: tag
 in `r0`, the one word in `r1`.
+
+## The cell as one more private address (checked on paper, from the statements; nothing compiled)
+
+With `STACK_MEM_HI = TOP` the cell is outside `backendPrivate`, so it is added to the region explicitly. The set
+that protects it is not `lowerPrivate` but `Active` (what stores and syscalls leave alone), together with `D` (what
+loads avoid): take `Active` and the cell, always.
+
+Holds, for every statement other than the allocation's own:
+
+- Stores, syscall writes and loads are discharged from the spill check through `spillWritable_disjoint_spills`.
+  Add `a ∉ [TOP, TOP + 8)` to `spillRegionDisjointFromSpills` and the same theorem covers the cell. `inputPtr`,
+  `callerBox`, `const`, the walk values and `regionPtr` (bound `bh ≤ regionTop` in `spillAccessOk`) are away from it
+  already; `stackPtr` is once `spHi ≤ TOP`. `purePtrBox` is not: its `Models` clause only says `frameLo ≤ w` and
+  `w + n ≤ 2^64`, and needs `w + n ≤ TOP`.
+- `spillAccessOk_disjoint` asks for a set below `frameLo`; it takes the cell as a second case.
+
+Fails at the allocation itself: `stmtAccessSafe` (`ProgramEndToEnd.lean:1534`) is asked of every IR statement, and
+the allocation loads the cell (in `D`) and stores it (in `Active`). An exception by the shape of the statement would
+also admit a user's store of that shape. So the allocation should be one IR statement, `alloc dst size`, which only
+`stackAlloc` produces; the access condition is about spills only for it. The price is a case in the matches on
+`Stmt` (85 lines that name `stackAddr`, in 35 files).
+
+The optimizer leaves the "bytes used" form alone (fixture: the buffer is addressed as `[cell - used + k]`, nothing
+folded into the loaded count).
+
+### The premise
+
+    /-- The loader gives each instruction a stack region of zeros. -/
+    stackZero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → s.mem a = 0
+
+in `RuntimeInputContract`. `serializeMem` satisfies it (zero below `ACC_MEM_LO`); the VM was probed (also a second
+instruction and a self-CPI).
