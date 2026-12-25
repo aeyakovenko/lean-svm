@@ -842,7 +842,10 @@ theorem memPatchRange_inside (baseMem srcMem : UInt64 → UInt8) (dst src : UInt
 
 /-- How many data bytes of one account the writeback copies: the length before the call, or the length
     the callee left if that is longer, up to `MAX_PERMITTED_DATA_INCREASE` more (Agave
-    `update_caller_account` copies up to the length after the call). -/
+    `update_caller_account` copies up to the length after the call).
+
+    Not modelled (lean-svm#237): when the callee shrinks the account, Agave fills the caller's memory from
+    the new length to the old one with zeros. This copies the callee's bytes there. -/
 def commitCopyLen (cs' : SvmState) (slotPtr : Ptr) (info : CpiAccountInfo) : Nat :=
   max info.dataLen.toNat (min (cs'.readU64 (slotPtr + ABI.accDataLenOffset)).toNat
     (info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat))

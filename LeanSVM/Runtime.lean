@@ -1519,6 +1519,9 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
         -- native mint also `amount := lamports - reserve` and `is_native := Some(reserve)`) and leaves
         -- the other bytes as they were. The model refuses an account whose bytes `+64..165` are not
         -- zero, where the two agree; an account that was just allocated is zero.
+        -- The refusal hides no run of the chain: an uninitialized account of the token program is always
+        -- zero there. The runtime changes an owner only over zero data (`set_owner`), the token program
+        -- writes these bytes only when it sets `state`, and `CloseAccount` empties what it closes.
         if inv.dataLen < 33 then (1, mem)
         else match resolved with
           | acc :: mint :: _ =>
