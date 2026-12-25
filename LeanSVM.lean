@@ -50,6 +50,7 @@ import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerProgramReplay
 import LeanSVM.Compiler.LowerFactsChunks
+import LeanSVM.Compiler.AllocBound
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
 import LeanSVM.Compiler.MachineReplay
