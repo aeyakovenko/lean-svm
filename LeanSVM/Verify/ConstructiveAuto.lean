@@ -987,6 +987,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
       (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
       (if !cpiMetaAllowsWrite pre.mem inv info then true
+       else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
          info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)
        else
@@ -997,6 +998,9 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
          (newInfoLen == newSlotLen) &&
          (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
          (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
+    have hGrow : cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) = true := by
+      simp [cpiGrowthOk, hI1, hL]
+    simp only [hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split
@@ -1054,6 +1058,20 @@ private theorem memEqRangeBool_congr_right (m0 m1 m2 : UInt64 → UInt8) (base :
     have hRec := ih (base + 1) (by omega) (fun x hlo hhi => hEq x (by omega) (by omega))
     rw [h0, hRec]
 
+private theorem memZeroBool_congr (m1 m2 : UInt64 → UInt8) (base : UInt64) (n : Nat)
+    (hBound : base.toNat + n < 2 ^ 64)
+    (hEq : ∀ x : UInt64, base.toNat ≤ x.toNat → x.toNat < base.toNat + n → m1 x = m2 x) :
+    memZeroBool m1 base n = memZeroBool m2 base n := by
+  induction n generalizing base with
+  | zero => rfl
+  | succ k ih =>
+    unfold memZeroBool
+    have h0 : m1 base = m2 base := hEq base (Nat.le_refl _) (by omega)
+    have h1 : (base + 1).toNat = base.toNat + 1 := u64_add_toNat_noWrap (b := 1) (by
+      have hOne : (1 : UInt64).toNat = 1 := rfl
+      omega)
+    rw [h0, ih (base + 1) (by omega) (fun x hlo hhi => hEq x (by omega) (by omega))]
+
 private theorem cpiDirectDiffValid_congr_curMem (baseMem m1 m2 : UInt64 → UInt8)
     (progId : List UInt8) (slots : List (UInt64 × Bool))
     (hAbove : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → m1 x = m2 x)
@@ -1097,7 +1115,13 @@ private theorem cpiDirectDiffValid_congr_curMem (baseMem m1 m2 : UInt64 → UInt
         memEqRangeBool baseMem m2 (slot.1 + 88) (memReadU64 baseMem (slot.1 + 80)).toNat :=
       memEqRangeBool_congr_right baseMem m1 m2 (slot.1 + 88)
         (memReadU64 baseMem (slot.1 + 80)).toNat (by omega) (fun x hlo _ => hAbove x (by omega))
-    rw [hLam, hLen, hOwn, hData, ih (fun s hs => hSlots s (List.mem_cons_of_mem _ hs))]
+    have hZero (n : Nat) :
+        (decide ((slot.1 + 88).toNat + n < 2 ^ 64) && memZeroBool m1 (slot.1 + 88) n) =
+          (decide ((slot.1 + 88).toNat + n < 2 ^ 64) && memZeroBool m2 (slot.1 + 88) n) := by
+      by_cases fits : (slot.1 + 88).toNat + n < 2 ^ 64
+      · rw [memZeroBool_congr m1 m2 (slot.1 + 88) n fits (fun x hlo _ => hAbove x (by omega))]
+      · simp only [fits, decide_false, Bool.false_and]
+    rw [hLam, hLen, hOwn, hData, hZero, ih (fun s hs => hSlots s (List.mem_cons_of_mem _ hs))]
 
 private theorem transfer_priv_ok {s pre : SvmState} {inv : CpiInvocation}
     {src mint dst auth : AccountView} {si mi di ai ai' : CpiAccountInfo}

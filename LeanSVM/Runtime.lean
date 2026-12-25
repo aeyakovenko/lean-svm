@@ -546,6 +546,8 @@ structure CpiInvocation where
   txDataAllocated     : UInt64 := 0
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
   callerSlots         : List CpiCallerSlot := []
+  /-- The data length each caller slot was serialized with (`slotPtr ↦ length`), if known. -/
+  callerSlotOrigDataLens : UInt64 → Option UInt64 := fun _ => none
   slot                : UInt64 := 0
   epochStartTimestamp : UInt64 := 0
   epoch               : UInt64 := 0
@@ -704,6 +706,7 @@ def decodeCpiInvocation (mem : UInt64 → UInt8)
     txDataAllocated     := txDataAllocated
     callerSlotPrivileges := callerSlotPrivileges
     callerSlots         := decodeCpiCallerSlots mem callerSlotOrigDataLens
+    callerSlotOrigDataLens := callerSlotOrigDataLens
     slot                := slot
     epochStartTimestamp := epochStartTimestamp
     epoch               := epoch
@@ -1060,6 +1063,28 @@ def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall 
     sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
     returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
 
+/-- A called program may grow an account to at most `MAX_PERMITTED_DATA_INCREASE` over the length the
+instruction was SERIALIZED with, however many calls it takes (Agave `InvalidRealloc`, lean-svm#209).
+Keeping or shrinking is always allowed, and a slot without a recorded length is not limited here. -/
+def cpiGrowthOk (inv : CpiInvocation) (info : CpiAccountInfo) (newLen : UInt64) : Bool :=
+  decide (newLen ≤ info.dataLen) ||
+    match inv.callerSlotOrigDataLens (info.lamportsPtr - ABI.accLamportsOffset) with
+    | some original => decide (newLen.toNat ≤ original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+    | none => true
+
+/-- A call that does not grow an account, or leaves it within 10 KiB, is within the limit whatever it started with. -/
+theorem cpiGrowthOk_of_small (inv : CpiInvocation) (info : CpiAccountInfo) (newLen : UInt64)
+    (small : newLen ≤ info.dataLen ∨ newLen.toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat) :
+    cpiGrowthOk inv info newLen = true := by
+  unfold cpiGrowthOk
+  rcases small with kept | tiny
+  · simp [kept]
+  · cases inv.callerSlotOrigDataLens (info.lamportsPtr - ABI.accLamportsOffset) with
+    | none => simp
+    | some original =>
+      have : newLen.toNat ≤ original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by omega
+      simp [this]
+
 /-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
     account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
     so a stale one is what the callee sees, and the model's writeback would then set the caller's length
@@ -1071,6 +1096,7 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
     if !cpiMetaAllowsWrite origMem inv info then true
+    else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
       info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)
     else
@@ -1119,6 +1145,20 @@ def memEqRangeBool (m1 m2 : UInt64 → UInt8) (base : UInt64) : Nat → Bool
   | 0 => true
   | k + 1 => m1 base == m2 base && memEqRangeBool m1 m2 (base + 1) k
 
+/-- The `n` bytes at `base` are all zero. -/
+def memZeroBool (m : UInt64 → UInt8) (base : UInt64) : Nat → Bool
+  | 0 => true
+  | k + 1 => m base == 0 && memZeroBool m (base + 1) k
+
+/-- No account is longer than 10 KiB over the length the instruction was serialized with, also if a call between two
+writes refreshed the baseline of `cpiDirectDiffValid` (lean-svm#180). -/
+def cpiGrowthFinal (origLens : UInt64 → Option UInt64) (mem : UInt64 → UInt8) (slots : List (UInt64 × Bool)) : Bool :=
+  slots.all fun slot =>
+    match origLens slot.1 with
+    | some original => decide ((memReadU64 mem (slot.1 + 80)).toNat ≤
+        original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+    | none => true
+
 /-- Agave-faithful direct-diff guard for a linked callee executing directly (without a
     nested CPI to the account owner): for every non-dup callee slot `(slotPtr, isWritable)`
     (slot layout: owner @ `+40`, lamports @ `+72`, data_len @ `+80`, data @ `+88`),
@@ -1126,7 +1166,7 @@ def memEqRangeBool (m1 m2 : UInt64 → UInt8) (base : UInt64) : Nat → Bool
     - writable slots NOT owned by `progId` may only be credited (`newLam ≥ oldLam`) with
       owner and data unchanged (non-owner cannot debit, change owner, resize, or mutate data),
     - writable slots owned by `progId` may only grow data by at most
-      `MAX_PERMITTED_DATA_INCREASE`. -/
+      `MAX_PERMITTED_DATA_INCREASE`, and may change owner only with all data zero (lean-svm#180). -/
 def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
     (slots : List (UInt64 × Bool)) : Bool :=
   slots.all fun slot =>
@@ -1142,10 +1182,14 @@ def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
       memEqRangeBool baseMem curMem (slotPtr + 88) oldLen.toNat
     if !isW then newLam == oldLam && ownSame && dataSame
     else if !oldOwnEq then newLam ≥ oldLam && ownSame && dataSame
-    else newLen ≤ oldLen + MAX_PERMITTED_DATA_INCREASE
+    else newLen ≤ oldLen + MAX_PERMITTED_DATA_INCREASE && (ownSame ||
+      (decide ((slotPtr + 88).toNat + newLen.toNat < 2 ^ 64) && memZeroBool curMem (slotPtr + 88) newLen.toNat))
 
 /-- Committed-writeback guards: lamport conservation (deduped by slot) and no owner change
-    on non-zero-data accounts, evaluated strictly over `cpiActiveInfos origMem inv`. -/
+    on non-zero-data accounts, evaluated strictly over `cpiActiveInfos origMem inv`.
+    There is no rule that the data is zero when the called program gives its own account away: without the calls that
+    it made itself this would refuse a legitimate close and re-creation inside it. A linked callee is checked by
+    `cpiDirectDiffValid` (lean-svm#180). -/
 def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
   let active := cpiActiveInfos origMem inv
   cpiLamportsSumDedup origMem proposedMem inv origMem active ==

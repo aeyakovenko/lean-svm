@@ -144,7 +144,7 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
     obtain ⟨h1, h2, h3⟩ := hAll info (cpiActiveInfos_mem h)
     split
     · rfl
-    · simp [← h1, h2, h3]
+    · simp [cpiGrowthOk, ← h1, h2, h3]
   · exact accepts
   · dsimp only
     intro hLink hMode

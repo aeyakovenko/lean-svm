@@ -468,7 +468,10 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       exact ownedBytes
     have checked := List.all_eq_true.mp signed.dataLens other active
     dsimp only at checked
-    rw [ite_eq_right (negated _ allowsOther), ite_eq_right (negated _ ownedOther)] at checked
+    rw [ite_eq_right (negated _ allowsOther)] at checked
+    split at checked
+    · cases checked
+    rw [ite_eq_right (negated _ ownedOther)] at checked
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
     obtain ⟨⟨⟨⟨-, limit'⟩, both⟩, -⟩, -⟩ := checked
     refine ⟨sameLen ▸ limit', by rw [ownedOther, Bool.or_true], ?_⟩

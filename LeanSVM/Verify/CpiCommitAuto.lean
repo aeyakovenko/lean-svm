@@ -940,11 +940,11 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
     intro info hMem
     cases hW : cpiMetaAllowsWrite origMem inv info
     · simp
-    · cases memEq32 origMem info.ownerPtr inv.progKeyPtr
-      · obtain ⟨-, -, -, -, r5, -⟩ := hInfoPt info hMem hW
-        simp [← r5]
-      · obtain ⟨-, r2, r3, -, r5, r6⟩ := hInfoPt info hMem hW
-        simp [r2, r3, ← r5, decide_eq_true r6]
+    · obtain ⟨-, r2, r3, -, r5, r6⟩ := hInfoPt info hMem hW
+      have kept : cpiGrowthOk inv info info.dataLen = true := by simp [cpiGrowthOk]
+      cases memEq32 origMem info.ownerPtr inv.progKeyPtr
+      · simp [r2, kept, ← r5]
+      · simp [r2, r3, kept, ← r5, decide_eq_true r6]
   · unfold cpiCommittedWritebackOk
     simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true]
     refine ⟨(cpiLamportsSumDedup_eq_of_pointwise (cpiActiveInfos origMem inv)
@@ -1077,7 +1077,10 @@ theorem agave_commit_checks_ok_general {s : SvmState}
           memEq32 s.mem info.ownerPtr inv.progKeyPtr ||
           memEq32Across prop s.mem info.ownerPtr info.ownerPtr) = true))
     (hBudget : s.txDataAllocated.toNat + (inv.infos.map growthCap).sum ≤
-      MAX_TX_DATA_ALLOC.toNat) :
+      MAX_TX_DATA_ALLOC.toNat)
+    (hGrow : ∀ info ∈ inv.infos, cpiMetaAllowsWrite s.mem inv info = true →
+      cpiGrowthOk inv info
+        (memReadU64 (commitCpiCalleeWritable s.mem inv cs') (info.infoPtr + 16)) = true) :
     let prop := commitCpiCalleeWritable s.mem inv cs'
     let newTxAlloc := s.txDataAllocated + cpiTotalDataIncrease s.mem prop inv inv.infos
     cpiDataLensValid s.mem prop inv inv.infos = true ∧
@@ -1115,10 +1118,11 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     intro info hMem
     cases hW : cpiMetaAllowsWrite s.mem inv info
     · simp
-    · cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
-      · simp [← hLen info hMem hW]
+    · have grows := hGrow info hMem hW
+      cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
+      · simp [grows, ← hLen info hMem hW]
       · obtain ⟨e1, e2, e3, e4, -, e6⟩ := hCapBound info hMem hW hO
-        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+        simp only [grows, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
         exact ⟨⟨⟨⟨e1, e2⟩, e3⟩, e4⟩, e6⟩
   · unfold cpiCommittedWritebackOk

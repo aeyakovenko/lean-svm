@@ -1410,7 +1410,8 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       infos := [], seedsPtr := 0, seedsLen := 0,
       callerProgramId := env.callerProgramId, txDataAllocated := env.txDataAllocated,
       callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := decodeCpiCallerSlots irMem env.callerSlotOrigDataLens, slot := env.slot,
+      callerSlots := decodeCpiCallerSlots irMem env.callerSlotOrigDataLens,
+      callerSlotOrigDataLens := env.callerSlotOrigDataLens, slot := env.slot,
       epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
       leaderScheduleEpoch := env.leaderScheduleEpoch, unixTimestamp := env.unixTimestamp, rent := env.rent }
   have hInv0 : invocation irMem env (ixPtr, 0, 0, 0, 0) = inv0 := by

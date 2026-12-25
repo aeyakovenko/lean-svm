@@ -282,7 +282,9 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
           size = memReadU64 u.mem (b.slotPtr l.val + ABI.accLamportsOffset + 8) ∧ size ≤ MAX_ACCOUNT_DATA_LEN ∧
             memReadU64 prop (info + 16) = memReadU64 prop (b.slotPtr l.val + ABI.accLamportsOffset + 8) ∧
             (memReadU64 prop (info + 16)).toNat ≤ size.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∧
-            memReadU64 prop (info + 16) ≤ MAX_ACCOUNT_DATA_LEN := by
+            memReadU64 prop (info + 16) ≤ MAX_ACCOUNT_DATA_LEN ∧
+            (memReadU64 prop (info + 16) ≤ size ∨
+              (memReadU64 prop (info + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat) := by
         intro prop
         have bounds := DslCreateRecord.slot_bounds b l_full
         have h80 := ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
@@ -292,7 +294,7 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
           (kept _ (by omega) lenOff key amount).trans ((lenNow l l_full).symm.trans len)
         rw [at80, one, two]
         exact ⟨len.symm.trans (lenNow l l_full), UInt64.le_iff_toNat_le.mpr (by omega), rfl, by omega,
-          UInt64.le_iff_toNat_le.mpr (by omega)⟩
+          UInt64.le_iff_toNat_le.mpr (by omega), .inr (by omega)⟩
       rcases List.mem_cons.mp h with rfl | h
       · have now : memReadU64 u.mem (s.stackSp + 72 + 16) = 165 := (lens_at _ _ (by
           rw [infos]

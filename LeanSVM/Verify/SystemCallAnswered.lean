@@ -98,16 +98,19 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
       info.dataLen ≤ MAX_ACCOUNT_DATA_LEN ∧
       memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) ∧
       (memReadU64 prop (info.infoPtr + 16)).toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∧
-      memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN) :
+      memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN ∧
+      (memReadU64 prop (info.infoPtr + 16) ≤ info.dataLen ∨
+        (memReadU64 prop (info.infoPtr + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)) :
     cpiDataLensValid mem prop inv (cpiActiveInfos mem inv) = true := by
   refine List.all_eq_true.mpr fun info listed => ?_
-  obtain ⟨now, size, both, grows, max⟩ := same info (cpiActiveInfos_mem listed)
+  obtain ⟨now, size, both, grows, max, small⟩ := same info (cpiActiveInfos_mem listed)
+  have kept := cpiGrowthOk_of_small inv info _ small
   split
   · rfl
-  · split
+  · simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
     · exact beq_iff_eq.mpr now
-    · dsimp only
-      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+    · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
       exact ⟨⟨⟨⟨now, size⟩, both⟩, grows⟩, max⟩
 
 /-- A group that signs for a key is a valid group. -/
@@ -329,9 +332,12 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
       change s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = memReadU64 u.mem (b.slotPtr i.val +
         ABI.accLamportsOffset + 8) ∧ _ ∧ memReadU64 prop (s.stackSp + 56 + 16) = memReadU64 prop (b.slotPtr i.val +
         ABI.accLamportsOffset + 8) ∧ (memReadU64 prop (s.stackSp + 56 + 16)).toNat ≤ (s.readU64 (b.slotPtr i.val +
-        ABI.accDataLenOffset)).toNat + _ ∧ memReadU64 prop (s.stackSp + 56 + 16) ≤ _
+        ABI.accDataLenOffset)).toNat + _ ∧ memReadU64 prop (s.stackSp + 56 + 16) ≤ _ ∧
+        (memReadU64 prop (s.stackSp + 56 + 16) ≤ s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) ∨
+          (memReadU64 prop (s.stackSp + 56 + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)
       rw [at80, one, two]
-      refine ⟨?_, UInt64.le_iff_toNat_le.mpr ?_, rfl, by omega, UInt64.le_iff_toNat_le.mpr (by omega)⟩
+      refine ⟨?_, UInt64.le_iff_toNat_le.mpr ?_, rfl, by omega, UInt64.le_iff_toNat_le.mpr (by omega),
+        .inr (by omega)⟩
       · refine (readU64_eq_of_memEqRange (s1 := u) (s2 := s) (by omega) fun x hx => kept (es := es) (groups := group)
           (count := 1) fit' wire x ?_).symm
         have := hx.1

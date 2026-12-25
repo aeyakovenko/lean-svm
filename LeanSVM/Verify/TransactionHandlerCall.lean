@@ -165,6 +165,9 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
     split
     · rfl
     rename_i allows
+    have kept : cpiGrowthOk inv info (memReadU64 mem' (info.infoPtr + 16)) = true :=
+      cpiGrowthOk_of_small _ _ _ (.inl (by rw [entry info member]; exact UInt64.le_refl _))
+    simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · simp [← at_.lengths info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows

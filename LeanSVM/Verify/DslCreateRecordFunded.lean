@@ -221,11 +221,18 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
         (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
         (s.stackSp + 72 + 16)).toNat ≤ _ ∧ memReadU64 (memWriteU64 (memWriteU64 u.mem
         (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
-        (s.stackSp + 72 + 16) ≤ _
+        (s.stackSp + 72 + 16) ≤ _ ∧
+      (memReadU64 (memWriteU64 (memWriteU64 u.mem
+        (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
+        (s.stackSp + 72 + 16) ≤
+          s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) ∨
+        (memReadU64 (memWriteU64 (memWriteU64 u.mem
+        (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
+        (s.stackSp + 72 + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)
     have now : memReadU64 u.mem (s.stackSp + 72 + 16) = 0 := len1.trans wallet
     rw [step, outside _ _ _ (by omega) (by omega) (by omega), outside _ _ _ (by omega) (by omega) (by omega), now,
       read _ (by omega) (by omega), wallet]
-    exact ⟨rfl, by decide, rfl, Nat.zero_le _, by decide⟩
+    exact ⟨rfl, by decide, rfl, Nat.zero_le _, by decide, .inr (Nat.zero_le _)⟩
   · obtain rfl := List.mem_singleton.mp h
     change s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = memReadU64 u.mem (b.slotPtr k.val +
       ABI.accLamportsOffset + 8) ∧ s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) ≤ _ ∧
@@ -236,11 +243,18 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
         (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
         (s.stackSp + 72 + 56 + 16)).toNat ≤ _ ∧ memReadU64 (memWriteU64 (memWriteU64 u.mem
         (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
-        (s.stackSp + 72 + 56 + 16) ≤ _
+        (s.stackSp + 72 + 56 + 16) ≤ _ ∧
+      (memReadU64 (memWriteU64 (memWriteU64 u.mem
+        (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
+        (s.stackSp + 72 + 56 + 16) ≤
+          s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) ∨
+        (memReadU64 (memWriteU64 (memWriteU64 u.mem
+        (b.slotPtr i.val + ABI.accLamportsOffset) _) (b.slotPtr k.val + ABI.accLamportsOffset) _)
+        (s.stackSp + 72 + 56 + 16)).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat)
     have now : memReadU64 u.mem (s.stackSp + 72 + 56 + 16) = 0 := len2.trans empty
     rw [step, outside _ _ _ (by omega) (by omega) (by omega), outside _ _ _ (by omega) (by omega) (by omega), now,
       read _ (by omega) (by omega), empty]
-    exact ⟨rfl, by decide, rfl, Nat.zero_le _, by decide⟩
+    exact ⟨rfl, by decide, rfl, Nat.zero_le _, by decide, .inr (Nat.zero_le _)⟩
 
 /-- The call itself, from the state `s` after the instruction data was written at 184 bytes above the stack pointer. -/
 private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)

@@ -278,12 +278,16 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
       memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8) &&
       decide ((memReadU64 prop (info.infoPtr + 16)).toNat ≤
         info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
-      decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true by
+      decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true ∧
+      memReadU64 prop (info.infoPtr + 16) = info.dataLen by
+    obtain ⟨full, unchanged⟩ := full
+    have kept : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true :=
+      cpiGrowthOk_of_small _ _ _ (.inl (by rw [unchanged]; exact UInt64.le_refl _))
     have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8)) = true := by
       simp only [Bool.and_eq_true] at full
       exact full.1.1.1.1
     cases cpiMetaAllowsWrite u.mem inv info <;> cases memEq32 u.mem info.ownerPtr inv.progKeyPtr <;>
-      simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+      simp only [kept, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
     all_goals first | exact len | exact full
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst] : List AccountView) →
       AccPtrOk a → ip.toNat + 56 ≤ STACK_MEM_HI.toNat →
@@ -294,7 +298,8 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
         memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8) &&
         decide ((memReadU64 prop (info.infoPtr + 16)).toNat ≤
           info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
-        decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
+        decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true ∧
+        memReadU64 prop (info.infoPtr + 16) = info.dataLen := by
     intro a ip ha ma hIpHi hUInfo rfl
     have hLamp8 : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
       rw [u64_add_assoc]
@@ -318,6 +323,7 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
       have hNW1 := u64_add_toNat_noWrap (a := ip) (b := 16) (by omega)
       have hNW2 := u64_add_toNat_noWrap (a := ip + 16) (b := k) (by omega)
       exact hStackPres _ (by omega)
+    refine ⟨?_, by simp only [expectedCpiInfo, hInfoLen]⟩
     simp only [expectedCpiInfo, hOrig, hSlot, hInfoLen, beq_self_eq_true,
       decide_eq_true (Nat.le_add_right _ _), Bool.and_true, Bool.true_and]
     exact (Bool.and_eq_true _ _).mpr ⟨decide_eq_true (hLensMax a ha), decide_eq_true (hLensMax a ha)⟩

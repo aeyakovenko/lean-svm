@@ -1091,8 +1091,9 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
     { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0,
       infos := [], seedsPtr := 0, seedsLen := 0, callerProgramId := env.callerProgramId,
       txDataAllocated := 0, callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := [], slot := env.slot, epochStartTimestamp := env.epochStartTimestamp,
-      epoch := env.epoch, leaderScheduleEpoch := env.leaderScheduleEpoch,
+      callerSlots := [], callerSlotOrigDataLens := env.callerSlotOrigDataLens, slot := env.slot,
+      epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
+      leaderScheduleEpoch := env.leaderScheduleEpoch,
       unixTimestamp := env.unixTimestamp, rent := env.rent }
   have hInv : decodeCpiInvocation mem ixPtr 0 0 0 0 env.callerProgramId
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch

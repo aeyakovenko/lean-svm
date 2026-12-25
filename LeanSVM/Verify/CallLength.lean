@@ -73,9 +73,13 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
       rfl
     have checked := List.all_eq_true.mp signed.dataLens info member
     change (if !cpiMetaAllowsWrite u.mem inv info then true
+      else if !cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) then false
       else if !memEq32 u.mem info.ownerPtr inv.progKeyPtr then _ else _) = true at checked
     rw [allows, owned] at checked
-    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq,
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at checked
+    split at checked
+    · cases checked
+    simp only [Bool.and_eq_true, beq_iff_eq,
       decide_eq_true_eq] at checked
     obtain ⟨⟨⟨⟨oldLen, -⟩, equal⟩, grown⟩, -⟩ := checked
     rw [ptr, next] at oldLen equal

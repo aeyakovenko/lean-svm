@@ -1351,7 +1351,21 @@ theorem cpiDirectDiffValid_writeU8_slot0 {pid : Pubkey} {mem : UInt64 → UInt8}
   dsimp only
   rw [hPtr, show ((s.writeU8 (ACC_MEM_LO + 8 + ABI.accDataOffset) v).cpiBaselineMem.getD s.mem) =
     s.cpiBaselineMem.getD s.mem from rfl, hBase, hSlots]
-  simp [cpiDirectDiffValid, hOwnBytes, hLenOld, hLenNew, hMax]
+  have hOwnSame : memEqRangeBool s.mem (s.writeU8 (ACC_MEM_LO + 8 + ABI.accDataOffset) v).mem
+      (ACC_MEM_LO + 8 + 40) 32 = true := by
+    refine (memEqRangeBool_eq_true_iff _ _ _ _).mpr fun k hk => ?_
+    have h40 : (40 : UInt64).toNat = 40 := rfl
+    have hA := u64_add_toNat_noWrap (a := ACC_MEM_LO + 8) (b := 40) (by omega)
+    have hK : (UInt64.ofNat k).toNat = k := UInt64.toNat_ofNat_of_lt (h264.symm ▸ (by omega : k < 2 ^ 64))
+    have hSum : ACC_MEM_LO + 8 + 40 + UInt64.ofNat k = ACC_MEM_LO + 8 + UInt64.ofNat (40 + k) := by
+      have h40K : (UInt64.ofNat (40 + k)).toNat = 40 + k :=
+        UInt64.toNat_ofNat_of_lt (h264.symm ▸ (by omega : 40 + k < 2 ^ 64))
+      have hB1 := u64_add_toNat_noWrap (a := ACC_MEM_LO + 8 + 40) (b := UInt64.ofNat k) (by omega)
+      have hB2 := u64_add_toNat_noWrap (a := ACC_MEM_LO + 8) (b := UInt64.ofNat (40 + k)) (by omega)
+      exact UInt64.toNat_inj.mp (by omega)
+    rw [hSum]
+    exact (hUnch (40 + k) (by omega)).symm
+  simp [cpiDirectDiffValid, hOwnBytes, hLenOld, hLenNew, hMax, hOwnSame]
 
 /-- Specialized single-slot writeback equivalence at data byte 0. -/
 theorem calleeView_writeback_slot0_byte {mem : UInt64 → UInt8} {inv : CpiInvocation}
