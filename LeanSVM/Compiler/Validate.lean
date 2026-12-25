@@ -305,23 +305,31 @@ def checkNoReachableUnreach (f : Func) : Bool :=
     | .unreach => !reached.contains blk.id
     | _ => true
 
+/-- Whether a function ends with `ret`. -/
+private def hasRet (f : Func) : Bool :=
+  f.blocks.toList.any fun blk => match blk.term with | .ret _ => true | _ => false
+
+/-- Whether a function ends with `retTagWord`. -/
+private def hasRetTagWord (f : Func) : Bool :=
+  f.blocks.toList.any fun blk => match blk.term with | .retTagWord _ _ => true | _ => false
+
 /-- Check interprocedural `Program` CFG, entrypoint/helper role discipline, static IR stack bounds,
-    and call-target integrity. -/
+    and call-target integrity: a `call` reaches a helper with no `retTagWord`, a `callTagWord` one
+    with no `ret`, and the entry has no `retTagWord`. -/
 def checkProgramCFG (prog : Program) : Bool :=
   let helperLabels := prog.helpers.toList.map (·.labelPrefix)
   let validCallLabel (lbl : String) : Bool := helperLabels.contains lbl
+  let calleeHas (lbl : String) (exit : Func → Bool) : Bool :=
+    prog.helpers.toList.any fun h => h.labelPrefix == lbl && exit h
   let checkCalls (f : Func) : Bool :=
     f.blocks.toList.all fun blk =>
       blk.stmts.toList.all fun s =>
         match s with
-        | .call _ lbl _ => validCallLabel lbl
-        | .callTagWord .. => false
+        | .call _ lbl _ => validCallLabel lbl && !calleeHas lbl hasRetTagWord
+        | .callTagWord _ _ lbl _ => validCallLabel lbl && !calleeHas lbl hasRet
         | _             => true
-      && match blk.term with
-        -- not certified yet: there is no simulation for two result words
-        | .retTagWord .. => false
-        | _              => true
   prog.entry.isEntry &&
+  !hasRetTagWord prog.entry &&
   prog.helpers.toList.all (!·.isEntry) &&
   listNoDup helperLabels &&
   !helperLabels.contains prog.entry.labelPrefix &&
@@ -820,28 +828,32 @@ def validateRodataCert (entryName : String) (prog : Program) (tables : Array Rod
     .error s!"[lean-svm] .rodata table certificate validation failed for '{entryName}'"
 
 
-/-! `Reach`, `IRReach`, `IRReachWithCalls` and `StmtStepsD` have no step into the callee of a
-`callTagWord`, so what they say about all reachable states leaves that callee out. Do not let
-`checkProgramCFG` accept the statement before all four have the step. -/
-namespace TagWordRefused
+/-! A call and the helper's exits have to be of one kind, and only a helper ends with `retTagWord`. -/
+namespace TagWordExits
 
 def helper (term : Term) : Func :=
   { name := "h", labelPrefix := "h", isEntry := false, params := #[]
     blocks := #[⟨0, #[], #[.constImm 0 0, .constImm 1 0], term⟩] }
 
-def program (call : Stmt) (helperTerm : Term) : Program :=
-  { entry := { name := "entry", params := #[], blocks := #[⟨0, #[], #[call], .ret 0⟩] }
+def program (call : Stmt) (helperTerm entryTerm : Term) : Program :=
+  { entry := { name := "entry", params := #[], blocks := #[⟨0, #[], #[call], entryTerm⟩] }
     helpers := #[helper helperTerm], rodata := ByteArray.empty }
 
 theorem plain_call_accepted :
-    checkProgramCFG (program (.call (some 0) "h" #[]) (.ret 0)) = true := by decide
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.ret 0) (.ret 0)) = true := by decide
 
-theorem callTagWord_refused :
-    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.ret 0)) = false := by decide
+theorem tagWord_call_accepted :
+    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.retTagWord 0 1) (.ret 0)) = true := by decide
 
-theorem retTagWord_refused :
-    checkProgramCFG (program (.call (some 0) "h" #[]) (.retTagWord 0 1)) = false := by decide
+theorem callTagWord_of_ret_refused :
+    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.ret 0) (.ret 0)) = false := by decide
 
-end TagWordRefused
+theorem call_of_retTagWord_refused :
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.retTagWord 0 1) (.ret 0)) = false := by decide
+
+theorem entry_retTagWord_refused :
+    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.retTagWord 0 1) (.retTagWord 0 1)) = false := by decide
+
+end TagWordExits
 
 end LeanSVM.Compiler
