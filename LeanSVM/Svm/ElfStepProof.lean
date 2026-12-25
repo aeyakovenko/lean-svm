@@ -87,7 +87,9 @@ private theorem commitIxAcctsGo_congr {s1 s2 : SvmState} (all : List TxAccMeta) 
       commitIxAcctsGo all specs s1 idx ms ss acc = commitIxAcctsGo all specs s2 idx ms ss acc := by
   intro ms
   induction ms with
-  | nil => intros; rfl
+  | nil =>
+    intros
+    rfl
   | cons m ms ih =>
     intro idx ss acc same
     cases ss with

@@ -7,7 +7,7 @@ import LeanSVM.Verify.PromiseHistory
 # What it means that a deployed ELF does what its Lean program does (`lean-svm#173`)
 
 Statements only. `ElfStep` is one step of the chain in which the program's part is run by the raw machine on the ELF's
-text; it mentions no Lean program. `ElfMatches` ties the two for one instruction, and the `…Statement` definitions
+text. It mentions no Lean program. `ElfMatches` ties the two for one instruction, and the `…Statement` definitions
 are the general theorems that carry every promise over `EntryStep`, `Reached`, `Attempt` and `CalleeRan` to the ELF.
 `ElfStepBridge` gets `ElfMatches` from a compiler certificate.
 -/
@@ -95,7 +95,7 @@ inductive ElfStep (text rodata : ByteArray) (rodataBase : UInt64) (d : Deploymen
 /-! ## The tie, for one instruction -/
 
 /-- On every instruction, and whatever the called programs do: what the program does with success the ELF does,
-with the same account memory and the same calls; and when the program refuses, the ELF does not succeed (it may
+with the same account memory and the same calls. When the program refuses, the ELF does not succeed (it may
 return a code, trap or run on). -/
 structure ElfMatches (text rodata : ByteArray) (rodataBase : UInt64) (entry : Ptr → SolanaM Unit) : Prop where
   ok : ∀ c metas signers data progId cpi linked returns post,
@@ -111,7 +111,7 @@ structure ElfMatches (text rodata : ByteArray) (rodataBase : UInt64) (entry : Pt
       (elfInput rodataBase rodata (instrStart c metas signers data progId cpi linked returns)) z →
     z.retCode ≠ 0
 
-/-! ## What `ElfMatches` gives, for every program (no premise on the program; proofs in `ElfStepProof`) -/
+/-! ## What `ElfMatches` gives, for every program (no premise on the program, proofs in `ElfStepProof`) -/
 
 /-- The ELF does nothing that the program does not do. `Reached`, `Later` and `InRow` follow by induction. -/
 def ElfStepSoundStatement : Prop :=

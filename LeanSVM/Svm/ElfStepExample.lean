@@ -53,9 +53,11 @@ theorem addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntr
       subst none
       exact full valid.numAccsEq
     obtain ⟨m, rest, rfl⟩ := List.exists_cons_of_ne_nil count
-    have first : ((txAccSpecs c (m :: rest) signers)[0]'(by rw [txAccSpecs_length]; simp)).isDup = false := rfl
+    have first : ((txAccSpecs c (m :: rest) signers)[0]'(by simp [txAccSpecs_length])).isDup = false := rfl
     have slot : accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) signers) 0 = ACC_MEM_LO + 8 := by
-      have zero : ∀ l, accOffsetNat l 0 = 0 := fun l => by cases l <;> rfl
+      have zero : ∀ l, accOffsetNat l 0 = 0 := fun l => by
+        cases l
+        all_goals rfl
       unfold accPtr
       rw [zero]
       decide
@@ -149,7 +151,9 @@ private def chain : Chain :=
   { accts := fun k => if k = Pubkey.zero then some account else none
     keysConsistent := fun k a found => by
       split at found
-      · next same => cases found; exact same.symm
+      · next same =>
+          cases found
+          exact same.symm
       · cases found }
 
 private def metas : List TxAccMeta := [{ key := Pubkey.zero, isWritable := true }]
@@ -158,7 +162,9 @@ theorem elf_runs : ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [
     defaultCpiHandler [] (fun _ _ => none) z := by
   have solana : SolanaFacts Pubkey.zero defaultCpiHandler [] (fun _ _ => none) chain metas [] ByteArray.empty :=
     ⟨defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, defaultCpiHandler_sees_only_the_call,
-      by unfold AgaveTxBounds; decide +kernel⟩
+      by
+        unfold AgaveTxBounds
+        decide +kernel⟩
   have succeeds : (match helperCertFixtureEntry ACC_MEM_LO (instrStart chain metas [] ByteArray.empty Pubkey.zero
       defaultCpiHandler [] (fun _ _ => none)) with | .ok _ _ => true | .err _ _ => false) = true := by
     decide +kernel
