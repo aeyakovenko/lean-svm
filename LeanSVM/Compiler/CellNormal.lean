@@ -42,10 +42,10 @@ def Facts.addBase (g : Facts) (d l : VReg) (k : UInt64) : Facts :=
 
 /-- Facts after a statement. -/
 def Facts.step (f : Facts) (s : Stmt) : Facts :=
-  match s.defReg? with
-  | none => f
-  | some d =>
-    let g := f.kill d
+  match s.defRegs with
+  | [] => f
+  | d :: more =>
+    let g := more.foldl Facts.kill (f.kill d)
     match s with
     | .constImm _ k => { g with consts := (d, k) :: g.consts }
     | .binOp .add64 _ l r =>
@@ -143,7 +143,7 @@ def checkTerm (f : Facts) (t u : Term) : Bool :=
 def succs : Term → List BlockId
   | .jmp t _ => [t]
   | .br _ t _ e _ | .brCmp _ _ _ t _ e _ | .brCmpImm _ _ _ t _ e _ => [t, e]
-  | .ret _ | .unreach => []
+  | .ret _ | .retTagWord .. | .unreach => []
 
 /-- What a jump keeps: the facts that do not mention a parameter of the target. -/
 def Facts.enter (f : Facts) (ps : Array VReg) : Facts := ps.foldl Facts.kill f
