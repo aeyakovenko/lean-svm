@@ -282,24 +282,27 @@ fn a_nested_call_takes_lamports_from_an_account_the_callee_does_not_own() {
     let source = Keypair::new();
     let target = Address::new_from_array([2; 32]);
     let system = Address::new_from_array([0; 32]);
-    let (mut svm, payer) = svm();
-    svm.add_program(program, &compile_unchecked("payByCall")).unwrap();
-    svm.add_program(callee, &compile_unchecked("payAway")).unwrap();
-    put(&mut svm, source.pubkey(), system, 1_000_000_000, vec![]);
-    put(&mut svm, target, system, 1_000_000_000, vec![]);
-    let ix = Instruction {
-        program_id: program,
-        data: vec![],
-        accounts: vec![
-            AccountMeta::new(source.pubkey(), true),
-            AccountMeta::new(target, false),
-            AccountMeta::new_readonly(system, false),
-            AccountMeta::new_readonly(callee, false),
-        ],
-    };
-    let message = Message::new(&[ix], Some(&payer.pubkey()));
-    let tx = Transaction::new(&[&payer, &source], message, svm.latest_blockhash());
-    svm.send_transaction(tx).map_err(|e| e.err).unwrap();
-    assert_eq!(svm.get_account(&source.pubkey()).unwrap().lamports, 999_000_000);
-    assert_eq!(svm.get_account(&target).unwrap().lamports, 1_001_000_000);
+    // The second caller lists the receiver twice in the call.
+    for caller in ["payByCall", "payByCallListedTwice"] {
+        let (mut svm, payer) = svm();
+        svm.add_program(program, &compile_unchecked(caller)).unwrap();
+        svm.add_program(callee, &compile_unchecked("payAway")).unwrap();
+        put(&mut svm, source.pubkey(), system, 1_000_000_000, vec![]);
+        put(&mut svm, target, system, 1_000_000_000, vec![]);
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![
+                AccountMeta::new(source.pubkey(), true),
+                AccountMeta::new(target, false),
+                AccountMeta::new_readonly(system, false),
+                AccountMeta::new_readonly(callee, false),
+            ],
+        };
+        let message = Message::new(&[ix], Some(&payer.pubkey()));
+        let tx = Transaction::new(&[&payer, &source], message, svm.latest_blockhash());
+        svm.send_transaction(tx).map_err(|e| e.err).unwrap();
+        assert_eq!(svm.get_account(&source.pubkey()).unwrap().lamports, 999_000_000);
+        assert_eq!(svm.get_account(&target).unwrap().lamports, 1_001_000_000);
+    }
 }

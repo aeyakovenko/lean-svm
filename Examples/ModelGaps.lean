@@ -248,6 +248,25 @@ def payByCall (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 3 0 0
   SolanaM.require (rc == 0) rc
 
+/-- `payByCall`, but the call lists the receiver twice. -/
+def payByCallListedTwice (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, callee, _, _) ← Input.parse4 input
+  let buf ← stackAlloc 344
+  let metas := buf + 40
+  let infos := buf + 104
+  let out := buf + 328
+  CPI.writeMeta metas source 1 1
+  CPI.writeMeta (metas + 16) target 1 0
+  CPI.writeMeta (metas + 32) system 0 0
+  CPI.writeMeta (metas + 48) target 1 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) target
+  CPI.writeAccountInfo (infos + 112) system
+  CPI.writeAccountInfo (infos + 168) target
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 4 out 0
+  let rc ← sysInvokeSignedC buf infos 4 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -384,6 +403,12 @@ private def giveTx (debit : Bool) : HarnessTx :=
 
 #guard !(giveTx false).succeeds payByCall
 #guard (match (giveTx true).run payByCall with
+  | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
+      readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
+  | .err _ _ => false)
+
+-- An account that the call lists twice is counted once in the balance.
+#guard (match (giveTx true).run payByCallListedTwice with
   | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
       readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
   | .err _ _ => false)
