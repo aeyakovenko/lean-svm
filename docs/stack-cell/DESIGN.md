@@ -63,6 +63,8 @@ Prerequisites and limits:
    read check rejects loads and stores through an unknown pointer. A buffer pointer loaded from the cell is
    unknown to it. `SpillSafe.lean` (and `SpillReachability` for the kernel path) needs a new value, "pointer into
    the allocation region, offset bounded". Must land with the lowering, not after.
+   The same holds for the load and syscall facts of the replay path: they say "account memory" only
+   (`BoundaryAddrsInAccountMem`) and need an "allocation region" class.
 2. **A bound.** The machine must not run down into live frames: proved statically, see "Answers" 2.
 3. Rows 1, 2, 5, 6, 8, 9 are untouched (helper-frame Clock stays refused).
 
