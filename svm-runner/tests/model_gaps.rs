@@ -14,8 +14,15 @@ use {
     std::{path::PathBuf, process::Command},
 };
 
-/// Mainnet's rent sysvar, read 2026-12-25.
+/// `spl_token`'s address.
+const TOKEN: Address = Address::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+/// Mainnet's rent sysvar, read 2026-12-25: 754475 lamports for 165 bytes.
 const LAMPORTS_PER_BYTE: u64 = 2575;
+const TOKEN_ACCOUNT_MINIMUM: u64 = 754_475;
+
+fn compile(entry: &str) -> Vec<u8> {
+    build(entry, &["--certify"])
+}
 
 fn build(entry: &str, flags: &[&str]) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -88,6 +95,42 @@ fn a_hash_over_a_null_slice_aborts() {
         assert!(
             result == Err(TransactionError::InstructionError(0, InstructionError::ProgramFailedToComplete)),
             "{entry}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn initialize_account3_asks_for_the_rent_minimum_of_the_sysvar() {
+    let program = Address::new_from_array([9; 32]);
+    let account = Address::new_from_array([1; 32]);
+    let mint = Address::new_from_array([2; 32]);
+    let authority = Address::new_from_array([3; 32]);
+    let elf = compile("initToken");
+    let run = |lamports: u64| {
+        let (mut svm, payer) = svm();
+        svm.add_program(program, &elf).unwrap();
+        let mut mint_data = vec![0u8; 82];
+        mint_data[45] = 1;
+        put(&mut svm, account, TOKEN, lamports, vec![0; 165]);
+        put(&mut svm, mint, TOKEN, 1_000_000_000, mint_data);
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![
+                AccountMeta::new(account, false),
+                AccountMeta::new_readonly(mint, false),
+                AccountMeta::new_readonly(TOKEN, false),
+                AccountMeta::new_readonly(authority, false),
+            ],
+        };
+        send(&mut svm, &payer, ix).map(|_| ())
+    };
+    assert_eq!(run(TOKEN_ACCOUNT_MINIMUM), Ok(()));
+    for lamports in [TOKEN_ACCOUNT_MINIMUM - 1, 1000] {
+        // `TokenError::NotRentExempt`
+        assert_eq!(
+            run(lamports),
+            Err(TransactionError::InstructionError(0, InstructionError::Custom(0)))
         );
     }
 }

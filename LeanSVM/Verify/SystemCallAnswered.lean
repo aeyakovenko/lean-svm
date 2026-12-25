@@ -313,7 +313,7 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
     (fun e h _ => by
       obtain rfl := List.mem_singleton.mp h
       exact .inr signed)
-    (fun u scratch wire valid => by
+    (fun u scratch wire valid _ => by
       obtain ⟨infos, asked⟩ := asked_one R full system G fit scratch (signed u scratch) wire valid
       obtain ⟨prop, new, answered, small, one, two⟩ := answer u.mem _ _ asked
       refine ⟨prop, lens_valid fun i' h => ?_, answered⟩

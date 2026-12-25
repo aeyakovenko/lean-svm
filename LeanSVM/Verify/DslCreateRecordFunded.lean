@@ -279,7 +279,7 @@ private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)
       · exact .inl (P.sign rfl)
       · obtain rfl := List.mem_singleton.mp h
         exact absurd rfl signs)
-    (fun u _ wire valid => transfer_answered R full system P T differ fit policy opcode value wallet empty owner enough
+    (fun u _ wire valid _ => transfer_answered R full system P T differ fit policy opcode value wallet empty owner enough
       fits wire valid)
 
 /-- **The transfer succeeds** when the payer signed, is a wallet (an account of the System program without data) and

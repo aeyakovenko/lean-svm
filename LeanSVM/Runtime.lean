@@ -1232,7 +1232,7 @@ def resolveDefaultCpiInfos (mem : UInt64 → UInt8) (inv : CpiInvocation) :
         required, clears delegate option `@72..76` & `@121..129` and native close-auth tag
         `@129..133` while leaving key slots untouched per `pack_coption_key`),
         `CloseAccount` on 165B account (close-auth if set else owner must sign)
-      - `InitializeAccount3`: zeroes ALL remaining bytes `+72..165` before setting `state := 1`,
+      - `InitializeAccount3`: asks for rent exemption and zero bytes `+64..165` before setting `state := 1`,
         and for the native wSOL mint (`So11111...2`) enforces `acc.lamports ≥ rentExemptMinBalance`,
         sets `amount := acc.lamports - reserve`, and sets `is_native := Some(reserve)` at `+109..121`
       **Explicit model abstractions**: SPL Token-2022 extensions (`TransferFee`, `TransferHook`,
@@ -1511,11 +1511,11 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
           | _ => (1, mem)
       else if op == 18 then
         -- SPL Token v1 InitializeAccount3(owner: Pubkey): [acc(W), mint]
-        -- Zeroes ALL remaining bytes `+72..165` (`delegate_option`, `delegate`, `is_native`,
-        -- `delegated_amount`, `close_authority`) before setting `state := 1` so dirty buffers
-        -- can NEVER leak stale authority/delegate/native flags! For the native wSOL mint,
-        -- enforces `acc.lamports ≥ rentExemptMinBalance inv.rent 165`, sets
-        -- `amount := acc.lamports - reserve`, and sets `is_native := Some(reserve)`.
+        -- `acc.lamports` must cover the rent minimum of 165 bytes, for every mint (p-token@v1.0.0
+        -- `shared/initialize_account.rs`). p-token writes the mint, the owner and `state := 1` (for the
+        -- native mint also `amount := lamports - reserve` and `is_native := Some(reserve)`) and leaves
+        -- the other bytes as they were. The model refuses an account whose bytes `+64..165` are not
+        -- zero, where the two agree; an account that was just allocated is zero.
         if inv.dataLen < 33 then (1, mem)
         else match resolved with
           | acc :: mint :: _ =>
@@ -1530,7 +1530,8 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
                  (!memEq32 mem mint.ownerPtr inv.progKeyPtr ||
                   !validMintSize mint.dataLen ||
                   mem (mint.dataPtr + 45) != 1)) ||
-               (isNativeMint && accLam.toNat < reserveNat) then (1, mem)
+               accLam.toNat < reserveNat ||
+               !memAllZero mem (acc.dataPtr + 64) 101 then (1, mem)
             else
               let reserveU64 := UInt64.ofNat reserveNat
               let initAmt := if isNativeMint then accLam - reserveU64 else 0

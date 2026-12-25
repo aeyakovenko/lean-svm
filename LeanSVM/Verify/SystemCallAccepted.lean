@@ -370,7 +370,7 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
     (accepts : ∀ u : SvmState, CpiScratchFrame s.stackSp (aboveTables s es.length).stackSp (aboveTables s es.length) u →
       CpiInvokeSpec (aboveTables s es.length) u (layoutOf b s es groups count).call (b.slotPtr j.val) ix (metasOf b es)
         (viewsOf b es) →
-      cpiPrivilegesValid u.mem ((layoutOf b s es groups count).call.inv u) = true →
+      cpiPrivilegesValid u.mem ((layoutOf b s es groups count).call.inv u) = true → u.rent = s.rent →
       ∃ prop, cpiDataLensValid u.mem prop ((layoutOf b s es groups count).call.inv u)
           (cpiActiveInfos u.mem ((layoutOf b s es groups count).call.inv u)) = true ∧
         s.cpiHandler u.mem ((layoutOf b s es groups count).call.inv u) = (0, prop)) :
@@ -484,7 +484,7 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
       rw [caller.baseline R.baseline] at some_
       cases some_)
     (fun privileges => by
-      obtain ⟨prop, lens, answer⟩ := accepts u scratch wire privileges
+      obtain ⟨prop, lens, answer⟩ := accepts u scratch wire privileges caller.rent
       refine ⟨prop, lens, answer, fun mode => absurd mode (Bool.eq_false_iff.mp direct), ?_⟩
       have active := active_length u.mem (L.call.inv u)
       have infos : (L.call.inv u).infos.length = es.length := by

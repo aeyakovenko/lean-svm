@@ -1294,14 +1294,14 @@ theorem defaultCpiHandler_splInitializeAccount3_ok
         (!memEq32 mem mint.ownerPtr inv.progKeyPtr ||
          !(mint.dataLen == 82) ||
          mem (mint.dataPtr + 45) != 1)) ||
-      (isNativeMintKey mem mint.keyPtr &&
-        decide ((memReadU64 mem acc.lamportsPtr).toNat < rentExemptMinBalance inv.rent 165))) = true
+      decide ((memReadU64 mem acc.lamportsPtr).toNat < rentExemptMinBalance inv.rent 165) ||
+      !memAllZero mem (acc.dataPtr + 64) 101) = true
   · simp only [hBad, ↓reduceIte] at hOk; cases hOk
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at hOk
     cases hOk
     simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true, bne_iff_ne, decide_eq_true_eq,
       not_or, not_and] at hBad
-    rcases hBad with ⟨⟨⟨⟨⟨hW0, hAccOwn⟩, hAccSz⟩, hAccSt⟩, hMintOk⟩, hRentOk⟩
+    rcases hBad with ⟨⟨⟨⟨⟨⟨hW0, hAccOwn⟩, hAccSz⟩, hAccSt⟩, hMintOk⟩, hRentOk⟩, _⟩
     have hBoolT : ∀ b : Bool, ¬ b = false → b = true := fun b hb => by
       cases b with | false => exact absurd rfl hb | true => rfl
     have hW0T : cpiCalleeIsWritable mem inv 0 acc = true := hBoolT _ hW0
@@ -1318,7 +1318,7 @@ theorem defaultCpiHandler_splInitializeAccount3_ok
       exact ⟨hBoolT _ hMO, beq_iff_eq.mp (hBoolT _ hMSz), Classical.byContradiction hMI⟩
     have hRentGe : isNativeMintKey mem mint.keyPtr = true →
         rentExemptMinBalance inv.rent 165 ≤ (memReadU64 mem acc.lamportsPtr).toNat :=
-      fun hNat => Nat.le_of_not_lt (hRentOk hNat)
+      fun _ => Nat.le_of_not_lt hRentOk
     refine ⟨hW0T, hAccOwnT, hAccSzEq, hAccStEq, hNonNatChecks, ?_, hRentGe, ?_⟩
     · unfold memWriteU8; simp
     · intro hNW
@@ -1556,8 +1556,8 @@ theorem defaultCpiHandler_splInitializeAccount3_succeeds
       memEq32 mem mint.ownerPtr inv.progKeyPtr = true ∧
       mint.dataLen = 82 ∧
       mem (mint.dataPtr + 45) = 1)
-    (hNativeRent : isNativeMintKey mem mint.keyPtr = true →
-      rentExemptMinBalance inv.rent 165 ≤ (memReadU64 mem acc.lamportsPtr).toNat) :
+    (hRent : rentExemptMinBalance inv.rent 165 ≤ (memReadU64 mem acc.lamportsPtr).toNat)
+    (hZero : memAllZero mem (acc.dataPtr + 64) 101 = true) :
     let isNativeMint := isNativeMintKey mem mint.keyPtr
     let reserveU64 := UInt64.ofNat (rentExemptMinBalance inv.rent 165)
     let accLam := memReadU64 mem acc.lamportsPtr
@@ -1593,14 +1593,12 @@ theorem defaultCpiHandler_splInitializeAccount3_succeeds
     · obtain ⟨hMO, hMS, hMI⟩ := hNonNativeMint hNat
       simp [hMO, hMS, hMI]
     · simp
-  have hNotRentLt : (isNativeMintKey mem mint.keyPtr &&
-      decide ((memReadU64 mem acc.lamportsPtr).toNat < rentExemptMinBalance inv.rent 165)) = false := by
-    cases hNat : isNativeMintKey mem mint.keyPtr
-    · rfl
-    · simp [Nat.not_lt.mpr (hNativeRent hNat)]
+  have hNotRentLt :
+      decide ((memReadU64 mem acc.lamportsPtr).toNat < rentExemptMinBalance inv.rent 165) = false :=
+    decide_eq_false (Nat.not_lt.mpr hRent)
   unfold defaultCpiHandler
   simp only [hNotSys, hIsTok, hLen1, hLen33, hOp, hResolved, hW0, hAccOwn,
-    hAccSz, hAccSt, hNonNatCond, hNotRentLt,
+    hAccSz, hAccSt, hNonNatCond, hNotRentLt, hZero,
     Bool.not_true, Bool.or_false, Bool.false_eq_true, bne_self_eq_false,
     beq_self_eq_true, ↓reduceIte,
     show ((18 : UInt8) == 3) = false by decide,

@@ -97,7 +97,10 @@ theorem transfer_checked :
       (holding 0 1 3 ++ minting 1 3 ++ holding 2 1 3) := by
   decide +kernel
 
-theorem initialize_account3 : Succeeds token (18 :: zeros 32) [held 0, mint 1] (minting 1 1) := by decide +kernel
+/-- The new account holds the rent minimum (lean-svm#181). -/
+theorem initialize_account3 :
+    Succeeds token (18 :: zeros 32) [held 0, mint 1] ((base 0 + 0x100, le64 1000000000) :: minting 1 1) := by
+  decide +kernel
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiModelledTest."
 

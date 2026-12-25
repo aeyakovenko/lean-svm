@@ -342,7 +342,7 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
           SameCaller 40960 r t') ∧
       Ready b r ∧ MemStackOr b.sPre r (dirtyData b dirty) ∧ r.cpiHandler = s.cpiHandler ∧
       r.txDataAllocated.toNat = 0 ∧ STACK_MEM_LO.toNat + 480 < r.stackSp.toNat ∧
-      r.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+      r.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ lamports.toNat = rentExemptMinBalance r.rent size.toNat := by
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have low : STACK_MEM_LO.toNat = 8589934592 := rfl
@@ -443,7 +443,7 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
     fun h => different (congrArg b.key h)).ownerSafe
   obtain ⟨t, create_, -⟩ := run _ safe
   exact ⟨w, lamports, r, t, write, read, create_, run, ready, memory', handler.trans (by rw [shape]),
-    by omega, roomR, by omega⟩
+    by omega, roomR, by omega, keeps.rent ▸ amount⟩
 
 /-- **The step succeeds.** `s` is the state after the writes of the handler to the data of its own accounts, `x` what
 the instruction was given. `seeds`: the writes left the seeds of the new address as they were. -/
@@ -550,7 +550,7 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
     have system : (b.acct (idx create.address.account)).owner = systemProgId := can.unused.1
     rw [← same, mintOwned] at system
     exact absurd system (by decide)
-  obtain ⟨flag, w, lamports, r, t, write, read, -, run, ready, memoryR, handler, allocatedR, roomR, topR⟩ :=
+  obtain ⟨flag, w, lamports, r, t, write, read, -, run, ready, memoryR, handler, allocatedR, roomR, topR, priced⟩ :=
     CreateCall.allocated_works create.address create.owned create.payer create.system 165 (by decide) b idx full memory
       caller privileges lens unlinked baseline allocated policy rent room aligned (x := x) rfl rfl seeds
       can.seedsInside can.atItsAddress can.system can.signs can.different can.writable can.unused can.pays can.rent
@@ -653,6 +653,25 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
       rw [SplTokenSpecs.ptr_add 45 45 (by omega), dataAt]
     refine (untouched _ (by omega) (by omega) (by omega) (dataClean _ (by omega) (by omega))).trans
       ((info.2.2.2.2.2.2.2.2.2 45 (by omega)).trans can.mintReady)
+  have blank (n : Nat) (hn : n < 165) :
+      t'.mem (AccountView.dataPtr (b.slotPtr (idx create.address.account).val) + UInt64.ofNat n) = 0 :=
+    R.zeroed _ (by
+      have kData := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
+      have e165 : (165 : UInt64).toNat = 165 := rfl
+      have at_ : (AccountView.dataPtr (b.slotPtr (idx create.address.account).val) + UInt64.ofNat n).toNat =
+          (AccountView.dataPtr (b.slotPtr (idx create.address.account).val)).toNat + n :=
+        u64_add_ofNat_toNat_noWrap (by omega)
+      unfold inSpanNat
+      omega)
+  have funded : rentExemptMinBalance t'.rent 165 ≤
+      (t'.readU64 (b.slotPtr (idx create.address.account).val + ABI.accLamportsOffset)).toNat := by
+    have rentT : t'.rent = r.rent := same.rent
+    have e165 : (165 : UInt64).toNat = 165 := rfl
+    rw [e165] at priced
+    rw [rentT, ← priced, R.targetLamports, UInt64.toNat_add, topUp_toNat, Nat.mod_eq_of_lt]
+    · exact Nat.le_max_right ..
+    · rw [← topUp_toNat]
+      exact R.noOverflow
   have ready_ : Initializable t' (b.slotPtr (idx create.address.account).val) (b.slotPtr (idx create.mint).val) :=
     ⟨R.owner.trans (ready.slot K).1 |>.trans can.tokenProgram, R.length,
       R.zeroed _ (by
@@ -662,7 +681,11 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
           (b.slotPtr (idx create.address.account).val)) 108 108 (by omega)
         unfold inSpanNat
         omega),
-      mintOwner, mintLen, mintByte, fun native => can.plain ((readyT.slot M).1.symm.trans native)⟩
+      mintOwner, mintLen, mintByte, fun native => can.plain ((readyT.slot M).1.symm.trans native),
+      fun n hn => by
+        rw [show (64 : UInt64) = UInt64.ofNat 64 from rfl, u64_add_assoc, ← UInt64.ofNat_add]
+        exact blank _ (by omega),
+      funded⟩
   have growth := same.grown
   obtain ⟨done, init⟩ := initialize_works (owner := AccountView.keyPtr (b.slotPtr (idx create.authority).val))
     readyT K ((readyT.slot K).1.trans can.tokenProgram)

@@ -30,6 +30,13 @@ def sha256Null (input : Ptr) : SolanaM Unit := hashSliceAtNull sha256 input
 def keccak256Null (input : Ptr) : SolanaM Unit := hashSliceAtNull keccak256 input
 def blake3Null (input : Ptr) : SolanaM Unit := hashSliceAtNull blake3 input
 
+/-! ### #181: `InitializeAccount3` on an account below the rent minimum -/
+
+/-- Accounts: new token account, mint, token program, authority. -/
+def initToken (input : Ptr) : SolanaM Unit := do
+  let (account, mint, token, authority, _, _) ← Input.parse4 input
+  CPI.tokenInitializeAccount3 token account mint (AccountView.keyPtr authority)
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -46,4 +53,16 @@ private def hashTx : HarnessTx :=
 #guard !hashTx.succeeds keccak256Null
 #guard !hashTx.succeeds blake3Null
 
+private def initTx (lamports : UInt64) : HarnessTx :=
+  let mintData := (List.replicate 45 (0 : UInt8)) ++ [1] ++ List.replicate 36 0
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := splTokenProgId, lamports := lamports,
+          data := bytesOfList (List.replicate 165 0), isWritable := true },
+        { key := testPubkey 2, owner := splTokenProgId, lamports := 1000000000, data := bytesOfList mintData },
+        { key := splTokenProgId, executable := true },
+        { key := testPubkey 3 } ] }
+
+#guard (initTx 1000000000).succeeds initToken
+#guard !(initTx 1000).succeeds initToken
 end Examples.ModelGaps

@@ -26,6 +26,17 @@ structure Initializable (s : SvmState) (account mint : AccountView) : Prop where
   mintSize : s.readU64 (mint + ABI.accDataLenOffset) = 82
   mintReady : s.mem (AccountView.dataPtr mint + 45) = 1
   plain : accKey s mint ≠ nativeMintPubkey
+  zero : ∀ n, n < 101 → s.mem (AccountView.dataPtr account + 64 + UInt64.ofNat n) = 0
+  funded : rentExemptMinBalance s.rent 165 ≤ (s.readU64 (account + ABI.accLamportsOffset)).toNat
+
+private theorem memAllZero_of (mem : Ptr → UInt8) : ∀ (n : Nat) (p : Ptr),
+    (∀ i, i < n → mem (p + UInt64.ofNat i) = 0) → memAllZero mem p n = true
+  | 0, _, _ => rfl
+  | n + 1, p, h => by
+    have first : mem p = 0 := by simpa only [show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] using h 0 (by omega)
+    refine Bool.and_eq_true_iff.mpr ⟨beq_iff_eq.mpr first, memAllZero_of mem n (p + 1) fun i hi => ?_⟩
+    rw [u64_add_assoc, show (1 : UInt64) = UInt64.ofNat 1 from rfl, ← UInt64.ofNat_add, Nat.add_comm]
+    exact h (i + 1) (by omega)
 
 private theorem init_eq (token account mint : AccountView) (owner : Ptr) :
     CPI.tokenInitializeAccount3 token account mint owner = (do
@@ -70,7 +81,7 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
       · exact absurd rfl signs
       · obtain rfl := List.mem_singleton.mp h
         exact absurd rfl signs)
-    (fun u _ wire valid => by
+    (fun u _ wire valid rentU => by
       have wide : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
       have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
       have at_ : (aboveTables s es.length).stackSp.toNat = s.stackSp.toNat + 184 :=
@@ -170,11 +181,31 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
       have notNative : isNativeMintKey u.mem y.keyPtr = false := by
         refine Bool.eq_false_iff.mpr fun yes => ready.plain ?_
         exact (keyNow m M.full).symm.trans ((isNativeMintKey_iff_readPubkey u _).mp yes)
+      have lamNow : memReadU64 u.mem x.lamportsPtr = s.readU64 (b.slotPtr k.val + ABI.accLamportsOffset) := by
+        have h72 := ptr_add (b := b.slotPtr k.val) ABI.accLamportsOffset 72 (by omega)
+        rw [memReadU64_eq_readU64]
+        exact readU64_eq_of_memEqRange (by
+          change (b.slotPtr k.val + ABI.accLamportsOffset).toNat + 8 ≤ _
+          omega) fun z hz => above z (by
+          have := hz.1
+          change (b.slotPtr k.val + ABI.accLamportsOffset).toNat ≤ z.toNat at this
+          omega)
+      have zeros : memAllZero u.mem (x.dataPtr + 64) 101 = true := by
+        refine memAllZero_of _ _ _ fun n hn => ?_
+        have split : AccountView.dataPtr (b.slotPtr k.val) + 64 + UInt64.ofNat n =
+            AccountView.dataPtr (b.slotPtr k.val) + UInt64.ofNat (64 + n) := by
+          rw [show (64 : UInt64) = UInt64.ofNat 64 from rfl, u64_add_assoc, ← UInt64.ofNat_add]
+        change u.mem (AccountView.dataPtr (b.slotPtr k.val) + 64 + UInt64.ofNat n) = 0
+        rw [split, dataByte k T.full (64 + n) (by omega), ← split]
+        exact ready.zero n hn
       have answer := defaultCpiHandler_splInitializeAccount3_succeeds u.mem inv x y [] token (by
           rw [dataLen]
           decide) op resolved writable (ownerNow k T.full ready.owned) ready.size blank
         (fun _ => ⟨ownerNow m M.full ready.mintOwned, ready.mintSize, mintReady⟩)
-        (fun native => absurd (notNative.symm.trans native) (by decide))
+        (by
+          change rentExemptMinBalance u.rent 165 ≤ (memReadU64 u.mem x.lamportsPtr).toNat
+          rw [rentU, lamNow]
+          exact ready.funded) zeros
       have modelled : s.cpiHandler u.mem inv = defaultCpiHandler u.mem inv :=
         policy.1 _ _ (.inr ⟨token, by
               rw [op]
@@ -358,7 +389,20 @@ theorem initialize_works (R : Ready b s) (full : b.nonDup j = true)
     ⟨(key _ (by omega) (by omega)).trans ready.owned, (word _ (by omega) (by omega)).trans ready.size,
       (above _ (by omega)).trans ready.blank, (key _ (by omega) (by omega)).trans ready.mintOwned,
       (word _ (by omega) (by omega)).trans ready.mintSize, (above _ (by omega)).trans ready.mintReady,
-      fun h => ready.plain ((key _ (by omega) (by omega)).symm.trans h)⟩
+      fun h => ready.plain ((key _ (by omega) (by omega)).symm.trans h),
+      fun n hn => by
+        have e64 : (64 : UInt64).toNat = 64 := rfl
+        have en : (UInt64.ofNat n).toNat = n := Nat.mod_eq_of_lt (by omega)
+        have at_ : (AccountView.dataPtr (b.slotPtr k.val) + 64 + UInt64.ofNat n).toNat =
+            (AccountView.dataPtr (b.slotPtr k.val)).toNat + 64 + n := by
+          rw [UInt64.toNat_add, UInt64.toNat_add, e64, en, Nat.mod_eq_of_lt (by omega),
+            Nat.mod_eq_of_lt (by omega)]
+        exact (above _ (by omega)).trans (ready.zero n hn),
+      by
+        have h72 := ptr_add (b := b.slotPtr k.val) ABI.accLamportsOffset 72 (by omega)
+        have ls : (ABI.accLamportsOffset : UInt64).toNat = 72 := rfl
+        rw [same.rent, word _ (by omega) (by omega)]
+        exact ready.funded⟩
   obtain ⟨t, run⟩ := init_called (k := k) (m := m) now full ((key _ (by omega) (by omega)).trans classic) T M differ
     (by
       rw [sp]
