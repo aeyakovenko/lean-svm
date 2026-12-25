@@ -441,24 +441,14 @@ def isRodataTableConst (env : Environment) (declName : Name) : Bool :=
     | _ => false
   | none => false
 
-/-- The last word of the VM's stack region: how many bytes below it are taken (lean-svm#173). The VM zeroes the
-region, so it starts at 0. -/
-private def stackCell : UInt64 := 0x20003FFF8
-
-/-- Take `size` bytes (8-byte aligned): add them to `stackCell` and return the address that far below it. Nothing
-gives them back before the instruction ends, so each buffer is fresh: zero, like `rawStackAlloc`'s. -/
+/-- Take `size` bytes (8-byte aligned). Nothing gives them back before the instruction ends, so each buffer is
+fresh: zero, like `rawStackAlloc`'s. -/
 private def allocStack (size : Nat) : LowerM VReg := do
   let aligned := ((size + 7) / 8) * 8
   if aligned > 0x40000 then
     throw s!"stack allocation exceeds the VM's 256KB stack region ({aligned} bytes)"
-  let cell ← emitConst stackCell
-  let used ← freshVReg
-  emit (.load .b8 used cell 0)
-  let total ← freshVReg
-  emit (.binImm .add64 total used (Int32.ofNat aligned))
-  emit (.store .b8 cell 0 total)
   let r ← freshVReg
-  emit (.binOp .sub64 r cell total)
+  emit (.alloc r (Int32.ofNat aligned))
   return r
 
 /-- Record that `stackAddr` result `r` is the base of a `bytes`-byte stack buffer. -/

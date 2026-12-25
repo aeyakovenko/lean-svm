@@ -38,7 +38,7 @@ theorem programUsesSyscall_of_reach {p : Program} {x : Input} {f dst sym args ss
 def stmtWriteVReg? : Stmt → Option VReg
   | .constImm d _ | .constRodata d _ | .mov d _ | .binOp _ d _ _ | .binImm _ d _ _
   | .neg64 d _ | .cmp _ d _ _ | .load _ d _ _ | .loadStack _ d _ | .stackAddr d _
-  | .rodataLoad _ d _ _ _ => some d
+  | .rodataLoad _ d _ _ _ | .alloc d _ => some d
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => none
   | .syscall dst _ _ | .call dst _ _ => dst
 def killVReg (m : List (VReg × Int16)) (d : VReg) : List (VReg × Int16) := m.filter (fun kv => kv.1 != d)

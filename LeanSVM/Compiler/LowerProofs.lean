@@ -210,6 +210,9 @@ def evalIRStmt (s : Stmt) (st : IRState) : Option IRState :=
     some (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz (st.vregs val)))
   | .storeImm sz base off imm =>
     some (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz (signExt32 imm)))
+  | .alloc d size =>
+    let total := evalBinImm .add64 (loadBytes st.mem stackCell .b8) size
+    some ((st.setMem (storeBytes st.mem stackCell .b8 total)).setVReg d (stackCell - total))
   | .loadStack sz d off =>
     some (st.setVReg d (loadBytes st.mem (st.stackPtr + signExt16 off) sz))
   | .storeStack sz off val =>
@@ -2760,7 +2763,7 @@ theorem lowerDivModScalar_32_sound (isDiv : Bool) (ra rb : VReg)
 def isStraightIRStmt : Stmt → Bool
   | .constImm _ _ | .constRodata _ _ | .mov _ _ | .binOp _ _ _ _ | .binImm _ _ _ _
   | .neg64 _ _ | .load _ _ _ _ | .store _ _ _ _ | .storeImm _ _ _ _
-  | .loadStack _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ | .stackAddr _ _ => true
+  | .loadStack _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ | .stackAddr _ _ | .alloc _ _ => true
   | .cmp .. | .syscall .. | .call .. => false
   | .rodataLoad .. => false -- needs the `.rodata` mirror side condition: handled on its own path
 
@@ -2993,7 +2996,7 @@ private theorem loadVReg_noStore (alloc : AllocResult) (v : VReg) (sc : Reg) (ac
 
 /-- Non-memory-writing `SbfIR` statement predicate. -/
 def stmtIsNonMem : Stmt → Bool
-  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => false
+  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => false
   | _ => true
 
 private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s : Stmt) (cnt : Nat)
@@ -3168,6 +3171,7 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
   | storeImm _ _ _ _ => simp [stmtIsNonMem] at hNotMem
   | storeStack _ _ _ => simp [stmtIsNonMem] at hNotMem
   | storeStackImm _ _ _ => simp [stmtIsNonMem] at hNotMem
+  | alloc _ _ => simp [stmtIsNonMem] at hNotMem
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hStraight
   | call _ _ _ => simp [isStraightIRStmt] at hStraight
@@ -3216,6 +3220,26 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
     | stack _ => exact hPushSingle a _
     | imm _ => exact Array.append_empty.symm
   cases s with
+  | alloc d size =>
+    unfold emitStmt emitStmtWith
+    dsimp only
+    have hBump : ∀ (pr : Reg) (a : Array Insn),
+        ((((emitConst64 pr stackCell a).push (.ldx .b8 Reg.r0 pr 0)).push (.alu64Imm .add Reg.r0 size)).push
+          (.stx .b8 pr Reg.r0 0)).push (.alu64Reg .sub pr Reg.r0) =
+        a ++ ((((emitConst64 pr stackCell #[]).push (.ldx .b8 Reg.r0 pr 0)).push (.alu64Imm .add Reg.r0 size)).push
+          (.stx .b8 pr Reg.r0 0)).push (.alu64Reg .sub pr Reg.r0) := by
+      intro pr a
+      rw [hConstApp pr stackCell a]
+      simp only [array_push_append]
+    cases getLoc alloc d with
+    | reg dr => exact ⟨hBump dr acc, rfl⟩
+    | stack soff =>
+      refine ⟨?_, rfl⟩
+      dsimp only
+      rw [hBump Reg.r1 (acc.push _), hBump Reg.r1 (#[].push _), hPushSingle acc _]
+      simp only [array_push_append, Array.append_assoc]
+      rfl
+    | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | constImm d val =>
     unfold emitStmt emitStmtWith
     dsimp only
@@ -3747,6 +3771,43 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
     have hE := emitStmt_loadStack_sound f alloc sz d off cnt mst hNotImm hdstProps.2.2.1
     exact finishDefNoR5 d (loadBytes irst.mem (irst.stackPtr + signExt16 off) sz) rfl hStep.symm rfl
       (by rw [hRef.mem_eq, hRef.sp_eq]; exact hE.1) hE.2.1
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at hStep
+    have hdstP := stmtDstValid_sound base total alloc (.alloc d size) d hDstV rfl
+    have hNotImm : ∀ v, getLoc alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
+    have hns := hDstNoStack d rfl
+    have hNotStack : ∀ o, getLoc alloc d ≠ .stack o := fun o h => by simp [isRegOrImmLoc, h] at hns
+    have hE := emitStmt_alloc_sound f alloc d size cnt mst hNotImm hdstP.2.1 hdstP.2.2.1
+      (fun o h => absurd h (hNotStack o))
+    dsimp only at hE
+    obtain ⟨hVal, hRegs, hMemM⟩ := hE
+    have hMemM' : (execStraight (emitStmt f alloc (.alloc d size) cnt #[]).1.toList mst).mem =
+        storeBytes mst.mem stackCell .b8 (evalBinImm .add64 (loadBytes mst.mem stackCell .b8) size) := by
+      rw [hMemM]
+      cases hl : getLoc alloc d with
+      | stack o => exact absurd hl (hNotStack o)
+      | reg _ => rfl
+      | imm _ => rfl
+    have hR10 := hRegs Reg.r10 (by decide) (fun h => hdstP.2.2.1 h.symm)
+    change IRRefinesMach alloc liveAfter irst' (execStraight (emitStmt f alloc (.alloc d size) cnt #[]).1.toList mst)
+    refine ⟨by rw [← hStep, IRState.setVReg_mem, IRState.setMem_mem, hMemM', hRef.mem_eq],
+            by rw [← hStep, IRState.setVReg_stackPtr, IRState.setMem_stackPtr, hR10, hRef.sp_eq],
+            by rw [← hStep, IRState.setVReg_rodata, IRState.setMem_rodata, execStraight_rodata, hRef.rodata_eq], ?_⟩
+    intro u hu
+    by_cases hud : u = d
+    · subst hud; rw [← hStep, IRState.setVReg_same, hVal, hRef.mem_eq]
+    · rw [← hStep, IRState.setVReg_ne _ d u _ hud, IRState.setMem_vregs,
+        hLivePre u hu (by simp [Stmt.defReg?, hud])]
+      have ⟨huV, huNS⟩ := hLiveAfterValid u hu
+      have huProps := vregLocValid_sound base total alloc u huV
+      have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u) (hInterf d rfl u hu hud)
+      cases hlocU : getLoc alloc u with
+      | imm _ => rfl
+      | stack _ => simp [isRegOrImmLoc, hlocU] at huNS
+      | reg ru =>
+        have hruR0 : ru ≠ Reg.r0 := fun h => huProps.2.1 (hlocU.trans (congrArg Loc.reg h))
+        have hruD : Loc.reg ru ≠ getLoc alloc d := fun h => hnc.1 ru ru h.symm hlocU rfl
+        simp only [readLoc, hRegs ru hruR0 hruD]
   | stackAddr d off =>
     simp only [evalIRStmt, Option.some.injEq] at hStep
     have hdstProps := stmtDstValid_sound base total alloc (.stackAddr d off) d hDstV rfl
@@ -4551,6 +4612,11 @@ theorem evalIRStmt_vreg_of_defReg_ne (s : Stmt) (st st' : IRState) (r : VReg)
     simp only [Stmt.defReg?, ne_eq, Option.some.injEq] at hNe
     simp only [evalIRStmt, Option.some.injEq] at hExec
     rw [← hExec, IRState.setVReg_ne _ d r _ (Ne.symm hNe)]
+  | alloc d _ =>
+    simp only [Stmt.defReg?, ne_eq, Option.some.injEq] at hNe
+    simp only [evalIRStmt, Option.some.injEq] at hExec
+    rw [← hExec, IRState.setVReg_ne _ d r _ (Ne.symm hNe)]
+    rfl
   | binOp _ d _ _ | binImm _ d _ _ =>
     simp only [Stmt.defReg?, ne_eq, Option.some.injEq] at hNe
     simp only [evalIRStmt] at hExec

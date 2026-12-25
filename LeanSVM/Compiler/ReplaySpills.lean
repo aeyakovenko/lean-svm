@@ -20,6 +20,7 @@ private def touched (ir : IRState) (s : Stmt) : List Ptr :=
   | .loadStack w _ off | .storeStack w off _ | .storeStackImm w off _ =>
     span (ir.stackPtr + signExt16 off) w
   | .rodataLoad w _ r off _ => span (rodataAddr ir.rodataBase w off (ir.vregs r)) w
+  | .alloc _ _ => span stackCell .b8
   | _ => []
 
 private def mark (w : Written) (ir : IRState) (s : Stmt) : Written :=

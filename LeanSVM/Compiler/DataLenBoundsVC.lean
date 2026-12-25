@@ -539,6 +539,7 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
   | .storeStackImm _ _ _ => some env
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
+  | .alloc d _ => some (env.setReg d .unknown)
   | .syscall dst? sym args =>
     if isPureSyscall sym then
       some (match dst? with | some d => env.setReg d .unknown | none => env)

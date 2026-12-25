@@ -102,8 +102,6 @@ inductive SpillVal where
   | stackPtr (boxLo boxHi lo hi : Int)
   /-- A pointer into the allocation `[boxLo, boxHi)`. -/
   | regionPtr (boxLo boxHi lo hi : Int)
-  /-- The bytes taken when the free region ends at `top`: the cell's value, `old` when it was read. -/
-  | cellUsed (top old : Int)
   | accCount | accCountGe (minAccs : Nat) | accRem (idx : Nat) | accIxLen | acc0 (v : Acc0Val)
   | ixBound (base stride : Nat) (lo hi : Int)
   | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
@@ -305,11 +303,6 @@ private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   | .stackPtr _ _ l h | .regionPtr _ _ l h =>
     if l == h && n == 8 && spillWritable p n then s.mem.getD l .unknown else .unknown
   | _ => if n < 8 then .range 0 (2^(8*n) - 1) else .unknown
-/-- A buffer is written only once the cell holds its start, or a callee would be given the same bytes. So every
-entry in the region is at or above `top`. -/
-private def SpillState.published (s : SpillState) : SpillVal → Bool
-  | .regionPtr bl .. => s.top ≤ bl
-  | _ => true
 private def spillWrite (s : SpillState) (p : SpillVal) (n : Nat) (v : SpillVal) : SpillState := Id.run do
   let clean := match p with
     | .stackPtr .. | .regionPtr .. => true
@@ -330,10 +323,6 @@ private def spillWrite (s : SpillState) (p : SpillVal) (n : Nat) (v : SpillVal) 
 private def spillEval (s : SpillState) (op : BinOp) (a b : SpillVal) : SpillVal :=
   let valid (k : Nat) := s.layoutClean && k < s.minAccounts
   match a, b with
-  | .cellUsed top old, .const c =>
-    if op == .add64 && s.floor ≤ top - c.toNat then .cellUsed (top - c.toNat) old else .unknown
-  | .const c, .cellUsed top old =>
-    if op == .sub64 && c == regionCell then .regionPtr top old top top else .unknown
   | .header k true l h, .const c =>
     if op == .add64 && c.toNat ≤ 10343 && valid k then
       .stride k c.toNat false (l + c.toNat) (h + c.toNat) else spillBin op a b
@@ -678,21 +667,16 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
             | .binOp op _ a c => value := spillEval s op (get a) (get c)
             | .binImm op _ a im => value := spillEval s op (get a) (.const im.toInt64.toUInt64)
             | .stackAddr _ off => value := spillBox f sp off.toInt
-            | .load sz _ r off =>
-              value := if sz == .b8 && off == 0 && get r == .const regionCell then .cellUsed s.top s.top
-                else spillRead s ((get r).shift off.toInt) (rodataStride sz)
+            | .load sz _ r off => value := spillRead s ((get r).shift off.toInt) (rodataStride sz)
             | .loadStack sz _ off => value := spillRead s (frame off) (rodataStride sz)
-            | .store sz r off v =>
-              if sz == .b8 && off == 0 && get r == .const regionCell then
-                -- Only the count just read, or more, goes back: nothing is released.
-                match get v with
-                | .cellUsed top old =>
-                  unless old == s.top && top ≤ old do
-                    throw s!"unsafe cell write: {formatStmt st}, {repr (get v)}"
-                  if top < s.top && fc.looped.contains b.id then throw s!"allocation on a loop: {formatStmt st}"
-                  s := { s with top := top }
-                | x => throw s!"unsafe cell write: {formatStmt st}, {repr x}"
-              else write := some ((get r).shift off.toInt, rodataStride sz, get v)
+            | .store sz r off v => write := some ((get r).shift off.toInt, rodataStride sz, get v)
+            | .alloc _ size =>
+              -- Nothing is given back, so the new buffer lies below every earlier one.
+              let top := s.top - size.toInt
+              unless 0 ≤ size.toInt && s.floor ≤ top do throw s!"allocation region exhausted: {formatStmt st}"
+              if 0 < size.toInt && fc.looped.contains b.id then throw s!"allocation on a loop: {formatStmt st}"
+              value := .regionPtr top s.top top top
+              s := { s with top := top }
             | .storeImm sz r off _ => write := some ((get r).shift off.toInt, rodataStride sz, .unknown)
             | .storeStack sz off v => write := some (frame off, rodataStride sz, get v)
             | .storeStackImm sz off _ => write := some (frame off, rodataStride sz, .unknown)
@@ -711,7 +695,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 s := { s with layoutClean := false,
                               cpiTouched := s.cpiTouched ++ touched.filter (fun k => !s.cpiTouched.contains k) }
               for (p, n) in writes do
-                unless spillWritable p n && s.published p do throw s!"unsafe syscall {sym}: {repr p}, {n} bytes"
+                unless spillWritable p n do throw s!"unsafe syscall {sym}: {repr p}, {n} bytes"
                 s := spillWrite s p n .unknown
                 if sym == "sol_memset_" then
                   if let .stackPtr .. := p then
@@ -780,7 +764,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 calls := calls.push (st.defReg?.map (fun d => ns.put d (live rv)) |>.getD ns)
             | _ => pure ()
             if let some (p, n, v) := write then
-              unless spillWritable p n && s.published p do throw s!"unsafe destination: {formatStmt st}, {repr p}"
+              unless spillWritable p n do throw s!"unsafe destination: {formatStmt st}, {repr p}"
               s := spillWrite s p n v
             if let some d := st.defReg? then s := s.put d value
             match st with | .call .. => next := next ++ calls | _ => next := next.push s

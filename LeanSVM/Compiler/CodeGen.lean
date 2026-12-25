@@ -350,6 +350,19 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
     (o1.push (.stx sz Reg.r10 vr off), cmpCounter)
   | .storeStackImm sz off imm =>
     (out.push (.stImm sz Reg.r10 off imm), cmpCounter)
+  | .alloc dst size =>
+    -- Only `r0` is free here (`r5` may hold a vreg). The new count goes in `r0`, the cell's address in `pr`.
+    let bump (pr : Reg) (acc : Array Insn) : Array Insn :=
+      (emitConst64 pr stackCell acc).push (.ldx .b8 Reg.r0 pr 0) |>.push (.alu64Imm .add Reg.r0 size)
+        |>.push (.stx .b8 pr Reg.r0 0) |>.push (.alu64Reg .sub pr Reg.r0)
+    match getL dst with
+    | .reg dr => (bump dr out, cmpCounter)
+    | .stack soff =>
+      -- borrow `r1`, keeping its value in the result's own slot
+      let o1 := bump Reg.r1 (out.push (.stx .b8 Reg.r10 Reg.r1 soff))
+      (o1.push (.alu64Reg .mov Reg.r0 Reg.r1) |>.push (.ldx .b8 Reg.r1 Reg.r10 soff)
+        |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
+    | .imm _ => (out, cmpCounter)
   | .stackAddr dst stackOff =>
     match getL dst with
     | .reg dr =>
