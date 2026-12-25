@@ -1020,7 +1020,7 @@ theorem stackAlloc_preserves_live_values {f : Func} {site : Site} {stmt : Stmt}
   exact ⟨st.setVReg site.dst (st.stackPtr + signExt16 site.off), rfl,
     matches_write _ _ _ _ v ha hv⟩
 
-/-- Unlike `StateRelWith`, this relation records both host cursors without identifying them.
+/-- Unlike `StateRelWith`, this relation records both cursors without identifying them.
 A consumer must prove a cursor-aware syscall rule before using it for composition. -/
 def StateRelABI (site : Site) (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor) : Prop :=
   cursor.Rel mc ic ∧ Frontier site mc ic.st
@@ -1037,13 +1037,13 @@ theorem stackAlloc_simulationABI {f : Func} {site : Site} {stmt : Stmt}
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence h ro mc ic.st hr.2
   have hf := frontier_result (checkStackAlloc_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 theorem stackAlloc_simulationABI_prog {p : Program} {f : Func} {site : Site} {stmt : Stmt}
     (h : checkStackAllocProg p f site stmt = true) (ro : MonoRodata)
@@ -1055,13 +1055,13 @@ theorem stackAlloc_simulationABI_prog {p : Program} {f : Func} {site : Site} {st
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence_prog h ro mc ic.st hr.2
   have hf := frontier_result_prog (checkStackAllocProg_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 theorem stackAlloc_simulationABI_sites {p : Program} {f : Func} {site : Site}
     {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
@@ -1074,13 +1074,13 @@ theorem stackAlloc_simulationABI_sites {p : Program} {f : Func} {site : Site}
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
       .val (okVal (.scalar ptr)) mc' ∧
-    (AllocationCursor.mk ptr ptr cursor.hostCursor).Rel mc' ic' := by
+    (AllocationCursor.mk ptr cursor.hostCursor).Rel mc' ic' := by
   dsimp only
   have hc := allocation_correspondence_sites h ro mc ic.st hr.2
   have hf := frontier_result_sites (checkStackAllocSites_sound h).1 hr.2
   rw [hf] at hc
-  refine ⟨hc.1, hc.2, rfl, rfl, hr.1.2.2.1, ?_⟩
-  simpa only using hr.1.2.2.2
+  refine ⟨hc.1, hc.2, rfl, hr.1.2.1, ?_⟩
+  simpa only using hr.1.2.2
 
 /-- An exact-host intermediate relation cannot simulate allocation when the cursors differ.
 This obstruction is independent of frame geometry and memory privacy. -/

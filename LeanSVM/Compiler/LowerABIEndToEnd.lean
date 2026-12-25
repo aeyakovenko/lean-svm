@@ -357,7 +357,7 @@ theorem allocation {ctx n} (hn : n ∈ ctx.cert.nodes.toList)
   have hfront : Frontier site mc ic.st := by
     unfold Frontier
     rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck, hsp, hd d hd']
-  let cursor := AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp
+  let cursor := AllocationCursor.mk mc.host.stackSp ic.env.stackSp
   have hop := stackAlloc_simulationABI_sites hinst ctx.rodata cursor mc ic ⟨hcursor, hfront⟩
   dsimp only at hop
   let ptr := ic.st.stackPtr + signExt16 site.off
@@ -1322,7 +1322,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
     have depth := ABIFramesScoped.length_le hk.1
     rw [hd d hd'] at depth
     rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck depth, hsp, hd d hd']
-  let cursor := AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp
+  let cursor := AllocationCursor.mk mc.host.stackSp ic.env.stackSp
   have hop := LowerStackAlloc.stackAlloc_simulationABI_sites hinst ctx.rodata cursor mc ic
     ⟨hcursor, hfront⟩
   dsimp only at hop

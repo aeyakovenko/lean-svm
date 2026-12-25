@@ -14,7 +14,7 @@ open LowerStackAlloc LowerStackAlloc.Cursor
 def RelWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
     (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧
-    (AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
+    (AllocationCursor.mk mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
     StateRelWith K ctx n ks { x with privateRegion := fun _ => False }
       (.running code env k (rebaseMach ic.env.stackSp mc)) ic cs
 
@@ -50,7 +50,7 @@ theorem rel_of_rebased {K : KontSpec} {ctx n ks x code env k mc ic cs}
   refine ⟨code, env, k, mc, rfl, ?_, hr⟩
   obtain ⟨c, e, kont, mach, he, _, _, _, _, _, _, _, hh, _⟩ := hr
   cases he
-  exact ⟨rfl, rfl, rfl, hh.symm⟩
+  exact ⟨rfl, rfl, hh.symm⟩
 
 def ReachableFrontierAt (ctx : LowerCtx) (x : Input) : Prop :=
   ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → AllocationReady ctx x s

@@ -616,7 +616,7 @@ def ScratchRel (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
     (ks : List CallFrameRel) (x : Input) (ms : MonoState)
     (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧
-    (AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
+    (AllocationCursor.mk mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
     StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n ks { x with privateRegion := priv x }
       (.running code env k (rebaseMach ic.env.stackSp mc)) ic cs
 
@@ -627,7 +627,7 @@ theorem scratchRel_of_rebased {priv : Input → Ptr → Prop} {ctx n ks x code e
   refine ⟨code, env, k, mc, rfl, ?_, hr⟩
   obtain ⟨c, e, kont, mach, he, _, _, _, _, _, _, _, hh, _⟩ := hr
   cases he
-  exact ⟨rfl, rfl, rfl, hh.symm⟩
+  exact ⟨rfl, rfl, hh.symm⟩
 
 theorem scratchRel_of_exact {priv : Input → Ptr → Prop} {ctx n ks x ms ic cs}
     (hr : StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n ks { x with privateRegion := priv x } ms ic cs) :
@@ -644,7 +644,8 @@ theorem scratchRel_of_exact {priv : Input → Ptr → Prop} {ctx n ks x ms ic cs
   rw [he]
   exact hr'
 
-/-- Operational readiness at displaced clock sites: both the source bump buffer `[mc.host.stackSp - 40, mc.host.stackSp)`
+/-- Operational readiness at displaced clock sites: both the source bump buffer
+`[mc.host.stackSp - 40, mc.host.stackSp)`
     and the displaced IR buffer `[r10 + off, r10 + off + 40)` are valid aligned clock buffers
     contained inside `priv x`. -/
 def DisplacedClockReady (priv : Input → Ptr → Prop) (ctx : LowerCtx) (x : Input)
