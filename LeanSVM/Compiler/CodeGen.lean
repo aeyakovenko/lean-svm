@@ -391,8 +391,11 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
   | .callTagWord t w fnLabel args =>
     let o1 := emitParallelLocMoves (callArgs args) Reg.r0 Reg.r5 out
     let o2 := o1.push (.callLocal fnLabel)
-    -- `r0` and `r1` are both sources; no location is `r0`, so the moves have no cycle
-    (emitParallelLocMoves #[(getL t, .reg Reg.r0), (getL w, .reg Reg.r1)] Reg.r2 Reg.r5 o2, cmpCounter)
+    -- `r0` holds the tag and `r1` the word. If the tag goes to `r1`, the word is stored first.
+    let o3 :=
+      if getL t == .reg Reg.r1 then storeV t Reg.r0 (storeV w Reg.r1 o2)
+      else storeV w Reg.r1 (storeV t Reg.r0 o2)
+    (o3, cmpCounter)
   | .rodataLoad sz dst idx roOff _ =>
     -- lean-svm#47: `addr = (idx <<< log2 stride) + (rodataBase + roOff)`, then one unguarded `ldx`.
     -- `Lower` dominates this statement by the `idx < nElems` branch.
@@ -456,7 +459,9 @@ def generateFuncCodeWith (f : Func) (blocks : Array Block)
     | .unreach =>
       out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
     | .retTagWord t w =>
-      out := (emitParallelLocMoves #[(.reg Reg.r0, getL t), (.reg Reg.r1, getL w)] Reg.r2 Reg.r5 out).push .exit
+      -- no vreg lives in `r0`, so writing it first cannot lose the word
+      out := (emitSingleLocMove (.reg Reg.r1) (getL w) Reg.r5
+        (emitSingleLocMove (.reg Reg.r0) (getL t) Reg.r5 out)).push .exit
     | .jmp tgt args =>
       out := emitEdgeMovesWith getL findBlk tgt args out
       if nextBlkId? != some tgt then
