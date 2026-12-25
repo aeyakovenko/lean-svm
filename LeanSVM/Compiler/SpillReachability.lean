@@ -205,7 +205,7 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
       -- the first result as in `.call`, then the second register
       (stepSpillCallWith acc cert u spLo spHi stackAllocBytes st (some t) fnLabel args).bind fun post =>
         (lookupKey cert.helpers fnLabel).map fun hfc =>
-          (post.1.set w (callSiteWordVal cert.useAccWalk hfc.summary 4096), post.2.1, post.2.2)
+          (post.1.set w (callSiteWordVal cert.useAccWalk hfc.summary.calleeRetWord 4096), post.2.1, post.2.2)
   | s => let postEnv := spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2
       let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
@@ -294,16 +294,37 @@ def applyCondNonDup (env : SpillEnv) (condND : CondNonDup) (t : Term) (taken : B
       if cond == d && !taken then refineCondNonDup env d rs acc0Nd
       else env
   | _, _ => env
+/-- After `callTagWord t w`, what `w` is where `t` is 0. -/
+abbrev CondWord := Option (VReg × VReg × SpillVal)
+def lastCallCondWord (cert : SpillProgCert) (ss : List Stmt) : CondWord :=
+  match ss.getLast? with
+  | some (.callTagWord t w fnLabel _) =>
+      match lookupKey cert.helpers fnLabel with
+      | some hfc =>
+          let v := callSiteWordVal cert.useAccWalk hfc.summary.calleeRetWordEq0 4096
+          -- with `t = w` the branch would test the second result
+          if t == w || v == .unknown then none else some (t, w, v)
+      | none => none
+  | _ => none
+def applyCondWord (env : SpillEnv) (condWord : CondWord) (t : Term) (taken : Bool) : SpillEnv :=
+  match condWord, t with
+  | some (tag, w, v), .brCmpImm op l imm _ _ _ _ =>
+      if l == tag && signExt32 imm == 0 && ((op == .eq && taken) || (op == .ne && !taken)) then env.set w v
+      else env
+  | some (tag, w, v), .br cond _ _ _ _ => if cond == tag && !taken then env.set w v else env
+  | _, _ => env
 private def checkBranchTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
     (exitSt : SpillEnv × List (Int × Int) × Bool) (t : Term)
     (tB : BlockId) (tA : Array VReg) (eB : BlockId) (eA : Array VReg)
     (useWalk : Bool := false) (allowWalkStep : Bool := true)
-    (condW : CondWrites := none) (condND : CondNonDup := none) : Bool :=
+    (condW : CondWrites := none) (condND : CondNonDup := none) (condWord : CondWord := none) : Bool :=
   checkEdgeTo cleanSet fc blocks
-    (applyCondNonDup (spillRefineBranch exitSt.1 t true useWalk) condND t true useWalk)
+    (applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 t true useWalk) condND t true useWalk)
+      condWord t true)
     (applyCondWrites exitSt.2.1 condW t true) exitSt.2.2 tB tA useWalk allowWalkStep &&
   checkEdgeTo cleanSet fc blocks
-    (applyCondNonDup (spillRefineBranch exitSt.1 t false useWalk) condND t false useWalk)
+    (applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 t false useWalk) condND t false useWalk)
+      condWord t false)
     (applyCondWrites exitSt.2.1 condW t false) exitSt.2.2 eB eA useWalk allowWalkStep
 /-- What a helper's exit that returns register `v` must show of its summary. -/
 def checkSpillRet (fc : SpillFuncCert) (exitSt : SpillEnv × List (Int × Int) × Bool) (useWalk : Bool)
@@ -322,21 +343,25 @@ def checkSpillRet (fc : SpillFuncCert) (exitSt : SpillEnv × List (Int × Int) �
 
 def checkSpillTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
     (exitSt : SpillEnv × List (Int × Int) × Bool) (t : Term) (useWalk : Bool := false)
-    (allowWalkStep : Bool := true) (condW : CondWrites := none) (condND : CondNonDup := none) : Bool :=
+    (allowWalkStep : Bool := true) (condW : CondWrites := none) (condND : CondNonDup := none)
+    (condWord : CondWord := none) : Bool :=
   match t with
   | .jmp tgt args => checkEdgeTo cleanSet fc blocks exitSt.1 exitSt.2.1 exitSt.2.2 tgt args useWalk allowWalkStep
   | .br cond tB tA eB eA =>
-      checkBranchTerm cleanSet fc blocks exitSt (.br cond tB tA eB eA) tB tA eB eA useWalk allowWalkStep condW condND
+      checkBranchTerm cleanSet fc blocks exitSt (.br cond tB tA eB eA) tB tA eB eA useWalk allowWalkStep
+        condW condND condWord
   | .brCmp op l r tB tA eB eA =>
       checkBranchTerm cleanSet fc blocks exitSt (.brCmp op l r tB tA eB eA) tB tA eB eA useWalk allowWalkStep
-        condW condND
+        condW condND condWord
   | .brCmpImm op l imm tB tA eB eA =>
       checkBranchTerm cleanSet fc blocks exitSt (.brCmpImm op l imm tB tA eB eA)
-        tB tA eB eA useWalk allowWalkStep condW condND
+        tB tA eB eA useWalk allowWalkStep condW condND condWord
   | .ret v => checkSpillRet fc exitSt useWalk v
   | .unreach => true
   | .retTagWord t w => checkSpillRet fc exitSt useWalk t &&
-      SpillVal.le (exitSt.1.get w) fc.summary.calleeRetWord
+      SpillVal.le (exitSt.1.get w) fc.summary.calleeRetWord &&
+      (!(decide ((spillRange (exitSt.1.get t)).1 ≤ 0 ∧ 0 ≤ (spillRange (exitSt.1.get t)).2)) ||
+        SpillVal.le (exitSt.1.get w) fc.summary.calleeRetWordEq0)
 private def checkSpillBoxRet (fc : SpillFuncCert) (exitEnv : SpillEnv) (exitBW : List BoxWrite)
     (v : VReg) : Bool :=
   boxWrittenLe exitBW fc.calleeBoxWrites &&
@@ -423,7 +448,7 @@ private def checkSpillBlockWith (acc : SpillCheckOps) (cert : SpillProgCert) (u 
             (blockBoxWritten fc b.id) b.stmts.toList
           checkSpillTerm cleanSet fc f.blocks exitSt b.term cert.useAccWalk (!fc.summary.fixesWalkIdx)
             (lastCallCondWrites cert spLo spHi exitSt.1 b.stmts.toList)
-            (lastCallCondNonDup cert b.stmts.toList) &&
+            (lastCallCondNonDup cert b.stmts.toList) (lastCallCondWord cert b.stmts.toList) &&
           checkSpillBoxTerm fc exitSt.1 exitBW b.term
 private def checkSpillFuncWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (fc : SpillFuncCert) (f : Func) : Bool :=
