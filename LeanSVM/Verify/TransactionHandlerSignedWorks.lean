@@ -50,6 +50,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     (caller : before.callerProgramId = pubkeyToBytes pid)
     (privileges : before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (lens : before.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (clock : before.sysvars = c.sysvars)
     (targetOk : requireProgTarget
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
       spec.target (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) spec.err
@@ -79,7 +80,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
   have bufNat : (before.stackSp - spec.ixReserve).toNat = before.stackSp.toNat - spec.ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   have len : data.byteLen ≤ spec.ixReserve.toNat := sized.ixFits v slot new
-  obtain ⟨w, emitted, bytes, kept, sp, handler', caller', -, privs, base, -, alloc, lens'⟩ :=
+  obtain ⟨w, emitted, bytes, kept, sp, handler', caller', -, privs, base, -, alloc, lens', sys⟩ :=
     IxBytes.write_spec (before.stackSp - spec.ixReserve) 0 data
       (CallSigner.withOpt (some (.checked signer)) p fun groups count_ =>
         callBody spec q v slot new (before.stackSp - spec.ixReserve) groups count_) s1 (by
@@ -114,6 +115,10 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     rw [same]
     exact ⟨handler'.trans handler, alloc.trans allocated, base.trans baseline, caller'.trans caller,
       privs.trans privileges, lens'.trans lens⟩
+  have tClock : t.sysvars = c.sysvars := by
+    generalize t.mem = m at same
+    rw [same]
+    exact sys.trans clock
   have tKeep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t.mem a = before.mem a := fun a far =>
     (above a (by omega)).trans (keep a far)
   -- The state in which the signer seeds are written decodes like the state after the writes.
@@ -145,7 +150,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
   have writesKept : ∀ e : Fin n, ACC_MEM_LO.toNat ≤ (p.slot e).toNat := fun e => (b.slot_info (full e)).1
   obtain ⟨u, run⟩ := invoke_step sized bounds count unique writable can.program can.different can.writable
     (passed_tail passed) accepts memory wrote lens
-    (w := t) tField.1 tField.2.1 tField.2.2.1 tField.2.2.2.2.1 tField.2.2.2.2.2 tKeep
+    (w := t) (clock := tClock) tField.1 tField.2.1 tField.2.2.1 tField.2.2.2.2.1 tField.2.2.2.2.2 tKeep
     (by omega) (by omega) (buf := before.stackSp - spec.ixReserve) (by omega) (by
       have : data.byteLen ≤ spec.ixReserve.toNat := len
       change _ + data.byteLen ≤ _
@@ -343,7 +348,7 @@ theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority :
           (b.hdr_unchanged_of_inDirtyDataSlots memory (full call.progSlot))).1.trans
             ((can yes).program.trans target.symm)⟩
       refine signed_call_step sized bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
-        (passed yes) (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
+        (passed yes) (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
       · obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1
       · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
@@ -364,6 +369,10 @@ theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority :
         exact record.privileges
       · rw [only, shape]
         exact record.dataLens
+      · rw [only, shape]
+        change (_, _, _) = c.sysvars
+        rw [meta1.1, meta1.2.1, record.rent]
+        rfl
   obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
   have run : signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
     unfold signedEntryWith entryPda

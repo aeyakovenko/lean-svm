@@ -40,7 +40,7 @@ theorem storeU8 {s₀ : SvmState} {buf ptr off : Ptr} {v : UInt8}
   cases r
   have ht := (storeU8_ok_iff ptr off v () s t).mp h
   refine sc.stepSpan hB (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl)
-    (ht ▸ rfl) (orig := ht ▸ rfl) fun x hx => ?_
+    (ht ▸ rfl) (orig := ht ▸ rfl) (sys := ht ▸ rfl) fun x hx => ?_
   have hne : x ≠ ptr + off := fun heq => hx (heq ▸ ⟨Nat.le_refl _, Nat.lt_succ_self _⟩)
   exact ht ▸ by simp [SvmState.writeU8, hne]
 theorem storeU32 {s₀ : SvmState} {buf ptr off : Ptr} {v : UInt32}
@@ -50,7 +50,7 @@ theorem storeU32 {s₀ : SvmState} {buf ptr off : Ptr} {v : UInt32}
   have ht := (storeU32_ok_iff ptr off v () s t).mp h
   exact sc.stepSpan hB (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl)
     (fun x hx => ht ▸ mem_writeU32_outside s (ptr + off) x v (Nat.le_trans hB.2 (Nat.le_of_lt s₀.stackSp.toNat_lt)) hx)
-    (orig := ht ▸ rfl)
+    (orig := ht ▸ rfl) (sys := ht ▸ rfl)
 theorem storeU64 {s₀ : SvmState} {buf ptr off v : Ptr}
     (hB : buf.toNat ≤ (ptr + off).toNat ∧ (ptr + off).toNat + 8 ≤ s₀.stackSp.toNat) :
     ScratchConfined s₀ buf (LeanSVM.storeU64 ptr off v) := fun s r t sc h => by
@@ -59,7 +59,7 @@ theorem storeU64 {s₀ : SvmState} {buf ptr off v : Ptr}
   exact sc.stepSpan hB (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl) (ht ▸ rfl)
     (fun x hx => ht ▸ mem_writeU64_outside_span s (ptr + off) x v
       (Nat.le_trans hB.2 (Nat.le_of_lt s₀.stackSp.toNat_lt)) hx)
-    (orig := ht ▸ rfl)
+    (orig := ht ▸ rfl) (sys := ht ▸ rfl)
 private theorem sub_span {s₀ : SvmState} {buf sbuf off : Ptr} {tot w : Nat}
     (hTot : buf.toNat ≤ sbuf.toNat ∧ sbuf.toNat + tot ≤ s₀.stackSp.toNat) (hFit : off.toNat + w ≤ tot) :
     buf.toNat ≤ (sbuf + off).toNat ∧ (sbuf + off).toNat + w ≤ s₀.stackSp.toNat := by
@@ -231,7 +231,7 @@ theorem CpiStagePlan.stage_spec {P : CpiStagePlan} {s u : SvmState} {buf groups 
   obtain ⟨hPair, rfl⟩ := (pure_ok_iff ..).mp hRet
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj hPair
   have sc0 : CpiScratchFrame (s.stackSp - P.reserve) s.stackSp s
-      { s with stackSp := s.stackSp - P.reserve } := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+      { s with stackSp := s.stackSp - P.reserve } := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have hFit := fit groups
   have hE := hEntries groups
   have hV := hViews groups

@@ -38,14 +38,14 @@ def CalleeRan (program : Pubkey) (entry : Ptr → SolanaM Unit) (data : List UIn
 /-- ASSUMED about Solana and about what is deployed: `program` runs `entry`, and the calls of `cpi` go to it as calls
 do there. `linked` is the list of programs whose changes to accounts of other owners come back to the caller (a token
 account that the called program moved), and `program` is in it. A call that `cpi` answers with success is a successful
-instruction of `entry` on a chain that holds in these accounts what the chain at the call holds, and the caller gets
-its result. -/
+instruction of `entry` on a chain that holds in these accounts what the chain at the call holds, with the same slot,
+unix time and rent, and the caller gets its result. -/
 def Deployed (program : Pubkey) (entry : Ptr → SolanaM Unit) (cpi : VerifyCpiHandler)
     (linked : List (List UInt8)) : Prop :=
   pubkeyToBytes program ∈ linked ∧
   ∀ mem inv mem' data accounts c₁, Presents mem inv program data accounts c₁ → cpi mem inv = (0, mem') →
-    ∃ c₀ c', SameContents accounts c₀ c₁ ∧ CalleeRan program entry data accounts c₀ c' ∧
-      WrittenBack mem' inv accounts c' ∧
+    ∃ c₀ c', SameContents accounts c₀ c₁ ∧ c₀.sysvars = c₁.sysvars ∧
+      CalleeRan program entry data accounts c₀ c' ∧ WrittenBack mem' inv accounts c' ∧
       -- the lengths that the caller gets back are the length that the account has
       ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
         (memReadU64 mem' (info.lamportsPtr + 8)).toNat = (c'.acctOrEmpty a.1).data.size ∧
@@ -54,19 +54,19 @@ def Deployed (program : Pubkey) (entry : Ptr → SolanaM Unit) (cpi : VerifyCpiH
 
 /-- A call to a deployed program ran one instruction of it, and the chain `c'` of the caller holds what that
 instruction left in every writable account that it did not resize, whoever owns the account. `c₁` is the chain at the
-call, after the caller's own writes. -/
+call, after the caller's own writes. The callee's chain `c₀` has the slot, unix time and rent of the caller's `c`. -/
 theorem AcceptedAll.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi : VerifyCpiHandler}
     {linked : List (List UInt8)} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {pid : Pubkey}
     {writes : List (Pubkey × HandlerContract.Contract.Words)} {c c' : Chain}
     (deployed : Deployed program entry cpi linked) (call : AcceptedAll cpi program data accounts pid writes c c') :
-    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧
+    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧ c₀.sysvars = c.sysvars ∧
       CalleeRan program entry data accounts c₀ after ∧
       ∀ k signer, (k, true, signer) ∈ accounts → (after.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size →
         (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat →
           CpiAccountSnapshot.of (c'.acctOrEmpty k) = CpiAccountSnapshot.of (after.acctOrEmpty k) := by
   obtain ⟨c₁, mem, inv, mem', wrote, shown, answered, holds⟩ := call
-  obtain ⟨c₀, after, same, run, held, lengths⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
-  refine ⟨c₁, c₀, after, wrote, same, run, fun k signer declared unresized small => ?_⟩
+  obtain ⟨c₀, after, same, clock, run, held, lengths⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
+  refine ⟨c₁, c₀, after, wrote, same, clock.trans wrote.sysvars, run, fun k signer declared unresized small => ?_⟩
   obtain ⟨i, at_⟩ := List.getElem?_of_mem declared
   have each := congrArg (fun l => l[i]?) shown.infos
   simp only [List.getElem?_map, at_, Option.map_some, Option.map_eq_some_iff] at each

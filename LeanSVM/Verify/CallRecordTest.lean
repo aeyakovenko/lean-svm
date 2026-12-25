@@ -239,7 +239,7 @@ theorem byHand_records : ∃ post call, byHand reserved = .ok 0 post ∧ post.cp
     constructor
     all_goals decide
   have scratch : CpiScratchFrame lo STACK_MEM_HI before reserved :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have windows : ∀ a ∈ layout.views, AccWindow a := List.forall_mem_cons.mpr
     ⟨window 0 (by decide), List.forall_mem_cons.mpr ⟨window 1 (by decide), fun _ none => by cases none⟩⟩
   have liveProgram : STACK_MEM_HI.toNat ≤ (AccountView.keyPtr (slots.slotPtr 1)).toNat ∧

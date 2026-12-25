@@ -1,6 +1,7 @@
 /-
   Examples.ModelGaps
-  Programs on which the runtime model and Solana disagreed (lean-svm#181, #182, #194, #234).
+  Programs on which the runtime model and Solana disagreed (lean-svm#181, #182, #194, #234),
+  and the clock that a callee reads (#256).
   `svm-runner/tests/model_gaps.rs` runs them on LiteSVM; the `#guard`s below run the same programs in
   the model.
 -/
@@ -62,6 +63,36 @@ def growCaller (input : Ptr) : SolanaM Unit := do
   storeU8 out 0 byte
   setReturnData out 1
 
+/-! ### #256: a callee reads its caller's clock -/
+
+/-- The callee: writes the slot and the unix time that it reads into its account. -/
+def clockCallee (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  let clock ← stackAlloc 40
+  let _ ← getClock clock
+  storeU64 (AccountView.dataPtr account) 0 (← loadU64 clock 0)
+  storeU64 (AccountView.dataPtr account) 8 (← loadU64 clock 32)
+
+/-- The caller: calls the callee on its account and returns the 16 bytes written there, if they are the slot and the
+    unix time that it reads itself. Accounts: the callee's account (16 bytes), the callee. -/
+def clockCaller (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 160
+  let metas := buf + 40
+  let infos := buf + 56
+  let clock := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 clock 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+  let _ ← getClock clock
+  let slot ← loadU64 (AccountView.dataPtr account) 0
+  let time ← loadU64 (AccountView.dataPtr account) 8
+  SolanaM.require (slot == (← loadU64 clock 0)) Err.invalidArgument
+  SolanaM.require (time == (← loadU64 clock 32)) Err.invalidArgument
+  setReturnData (AccountView.dataPtr account) 16
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -105,6 +136,20 @@ private def growTx : HarnessTx :=
 
 #guard (match growTx.run growCaller with
   | .ok () s => s.returnData == [0xAA]
+  | .err _ _ => false)
+
+private def clockTx : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := calleeId, lamports := 1000000000,
+          data := bytesOfList (List.replicate 16 0), isWritable := true },
+        { key := calleeId, executable := true } ]
+    slot := 300
+    unixTimestamp := 1700000000
+    cpiHandler := calleeLinkedCpiHandler calleeId (do clockCallee ACC_MEM_LO; pure 0) defaultCpiHandler }
+
+#guard (match clockTx.run clockCaller with
+  | .ok () s => s.returnData == u64LeBytes 300 ++ u64LeBytes 1700000000
   | .err _ _ => false)
 
 end Examples.ModelGaps

@@ -172,6 +172,17 @@ structure Chain where
   rent                : RentSysvar := {}
   keysConsistent      : ∀ k a, accts k = some a → a.key = k := by intro _ _ h; cases h
 
+/-- The sysvars that a called program reads as its caller does: slot, unix time, rent (lean-svm#256). The epoch
+fields of the model are not in the list. -/
+def Chain.sysvars (c : Chain) : UInt64 × UInt64 × RentSysvar := (c.slot, c.unixTimestamp, c.rent)
+
+/-- `Chain.sysvars`, in the state of a running program. -/
+def _root_.LeanSVM.SvmState.sysvars (s : SvmState) : UInt64 × UInt64 × RentSysvar := (s.slot, s.unixTimestamp, s.rent)
+
+/-- `Chain.sysvars`, as a call hands them to the called program. -/
+def _root_.LeanSVM.CpiInvocation.sysvars (inv : CpiInvocation) : UInt64 × UInt64 × RentSysvar :=
+  (inv.slot, inv.unixTimestamp, inv.rent)
+
 /-- Look up account `k` in `c`, defaulting to an empty System-owned account if absent
     (exact Agave behavior for uninitialized accounts passed into a transaction). -/
 def Chain.acctOrEmpty (c : Chain) (k : Pubkey) : ChainAcct :=

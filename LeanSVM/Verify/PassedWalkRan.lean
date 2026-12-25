@@ -450,7 +450,7 @@ theorem ran (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix)
           rw [program] at owner
           exact ⟨writable, owner⟩
       have wrote : Wrote c (commitIx c ms sg (Contract.writeWords (b.dataPtr h) s16 last)) pid out :=
-        outIs ▸ Wrote.of_many keysApart (fun i => (writableOf i).1) (fun i => (writableOf i).2) accts rfl
+        outIs ▸ Wrote.of_many keysApart (fun i => (writableOf i).1) (fun i => (writableOf i).2) accts rfl rfl
       refine ⟨count, out, saw, sat, fun e me => ?_, ?_, fun e me i eq => ?_, evaluated, wrote, wrote.others⟩
       · obtain ⟨k, lt, rfl⟩ := List.mem_iff_getElem.mp (show e ∈ es from me)
         have inMs := nLe k lt

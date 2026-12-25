@@ -143,7 +143,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         new.data.length = old.data.length ∧ new.lamports = old.lamports) ∧
       ∀ call ∈ post.cpiCalls, call.program ≠ pubkeyToBytes caller := by
   obtain ⟨count, v, new, b, before, done, -, saw, -, -, -, -, at_, memory, low, -, silent, handlerIs, -, -, -, -,
-    wrote, stepped, -, made_, writes_, -, is, unique, sameMem⟩ :=
+    wrote, stepped, -, made_, writes_, -, is, unique, sameMem, -⟩ :=
     Handler.ran_from h safe bound bounds same stack now none_ run fits
   subst is
   let b := canonical (ix := ix) (sg := sg) bounds pid
@@ -671,7 +671,7 @@ theorem runs_of_quiet {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   obtain ⟨post, run⟩ := succeeds inner linked returns policy unlinked
   refine ⟨post, run, ?_⟩
   obtain ⟨count, v, new, b, before, done, -, saw, -, -, -, -, at_, memory, -, -, silent, -, -, -, -, -, wrote,
-    stepped, -, made_, writes_, -, is, -, sameMem⟩ :=
+    stepped, -, made_, writes_, -, is, -, sameMem, -⟩ :=
     Handler.ran_from h safe bound (st := { serializeTxWithCpi c (metasOf accounts) sg ix pid inner with
       linkedCalleeProgs := linked, cpiReturnDataHandler := returns }) bounds rfl rfl rfl rfl run fits
   subst is

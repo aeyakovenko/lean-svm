@@ -40,6 +40,8 @@ structure Ready (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve data
   room : STACK_MEM_LO.toNat + reserve.toNat ≤ s.stackSp.toNat
   above : s.stackSp.toNat ≤ data.toNat
   top : data.toNat + len.toNat ≤ STACK_MEM_HI.toNat
+  /-- Slot, unix time and rent are the chain's. -/
+  clock : s.sysvars = c.sysvars
 
 variable {pid : Pubkey} {reserve data len : UInt64} {program : Fin n} {accounts : List (Fin n × Bool)}
 
@@ -54,7 +56,7 @@ theorem Ready.chain {bounds : AgaveTxBounds c ms sg ix} {s : SvmState} (ready : 
     (fun i => (none_ i).elim) (fun i => (none_ i).elim) (fun i => (none_ i).elim) frame rfl
   exact Wrote.of_many (k := 0) (ks := fun i => (none_ i).elim) (fs := fun i => (none_ i).elim)
     (fun i => (none_ i).elim) (fun i => (none_ i).elim) (fun i => (none_ i).elim)
-    (fun q => commitIx_of_encodes bytes q) rfl
+    (fun q => commitIx_of_encodes bytes q) rfl rfl
 
 private def raw : List UInt8 → IxBytes
   | [] => .nil
@@ -125,7 +127,7 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     rfl
   obtain ⟨mem', shown, accepted, answered, -⟩ := Handler.answered_of_tables (program := x.key program) bounds idx
     (fun _ _ => DslPdaExt.prefixIndex_injective) n full (es := flags accounts) (prog := program) (dirty := [])
-    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens wire signed
+    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens ready.clock wire signed
     sent
   rw [accounts_] at shown answered
   rw [wire.handler] at accepted
@@ -197,7 +199,7 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     · exact (len_after_writes b memory hj nodup).trans (by rw [keyJ])
   refine ⟨?_, fun key a get free => (untouched key free).trans (ready.chain.kept key a get fun none_ => nomatch none_),
     ⟨made, recorded.trans (congrArg (· ++ [made]) calls), ?_⟩, plain, ?_, same, frame.stack.1, frame.stack.2⟩
-  · exact AfterCall.of_same (fun key => ready.chain.others key (fun none_ => nomatch none_))
+  · exact AfterCall.of_same (fun key => ready.chain.others key (fun none_ => nomatch none_)) ready.chain.sysvars.symm
       ⟨u.mem, _, mem', shown, accepted, fun key free => congrArg (fun a => match a with
         | some a => a
         | none => { key, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty }) (untouched key free), answered⟩
@@ -392,8 +394,8 @@ theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       exact allowed a inList yes)
     (fun c₁ wrote => by
       rw [accounts_, raw_bytes]
-      exact accepts.of_same fun key => wrote.others key fun none_ => nomatch none_)
-    memory ready.chain ready.lens rfl allocated base ready.rights ready.lens (fun _ _ => rfl) space (by omega)
+      exact accepts.of_same (fun key => wrote.others key fun none_ => nomatch none_) wrote.sysvars.symm)
+    memory ready.chain ready.lens ready.clock rfl allocated base ready.rights ready.lens (fun _ _ => rfl) space (by omega)
     (buf := data) low (by omega) (by rw [length, raw_bytes]) (groups := 0) (count := 0) (fun u wire => rfl)
     (fun u _ _ e member yes => by
       obtain ⟨a, -, rfl⟩ := List.mem_map.mp member

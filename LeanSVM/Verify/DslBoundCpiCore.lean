@@ -442,9 +442,9 @@ theorem writeIxAtoms_spec (buf off : UInt64) (xs : List IxAtom) (done : SolanaM 
       t.callerSlotPrivileges = s.callerSlotPrivileges ∧
       t.cpiBaselineMem = s.cpiBaselineMem ∧ t.linkedCalleeProgs = s.linkedCalleeProgs ∧
       t.txDataAllocated = s.txDataAllocated ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.sysvars = s.sysvars := by
   induction xs generalizing off s with
-  | nil => exact ⟨s, rfl, rfl, fun _ _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | nil => exact ⟨s, rfl, rfl, fun _ _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | cons a rest ih =>
     have hLenDef : ixAtomsByteLen (a :: rest) = a.byteLen + ixAtomsByteLen rest := rfl
     have hAtom : ∃ s1, a.write buf off s = .ok () s1 ∧
@@ -456,30 +456,30 @@ theorem writeIxAtoms_spec (buf off : UInt64) (xs : List IxAtom) (done : SolanaM 
         s1.callerSlotPrivileges = s.callerSlotPrivileges ∧
         s1.cpiBaselineMem = s.cpiBaselineMem ∧ s1.linkedCalleeProgs = s.linkedCalleeProgs ∧
         s1.txDataAllocated = s.txDataAllocated ∧
-        s1.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+        s1.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ s1.sysvars = s.sysvars := by
       cases a with
       | u8 v =>
         refine ⟨s.writeU8 (buf + off) v, rfl, ?_, fun p hp => writeU8_frame_ext s _ v p
           (ne_of_toNat_ne_ext (by
             dsimp [IxAtom.byteLen] at hp
-            omega)), rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+            omega)), rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
         simp [IxAtom.byteLen, memReadBytes, IxAtom.toBytes, SvmState.writeU8]
       | u16 v =>
         have hW := writeU16_mem_ext s (buf + off) v (by
           dsimp [IxAtom.byteLen] at hLenDef ⊢
           omega)
-        exact ⟨s.writeU16 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        exact ⟨s.writeU16 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       | u32 v =>
         have hW := writeU32_mem_ext s (buf + off) v (by
           dsimp [IxAtom.byteLen] at hLenDef ⊢
           omega)
-        exact ⟨s.writeU32 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        exact ⟨s.writeU32 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
       | u64 v =>
         have hW := writeU64_mem_ext s (buf + off) v (by
           dsimp [IxAtom.byteLen] at hLenDef ⊢
           omega)
-        exact ⟨s.writeU64 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    obtain ⟨s1, hA, hABytes, hAFrame, hSp1, hH1, hP1, hT1, hPr1, hB1, hL1, hTx1, hO1⟩ := hAtom
+        exact ⟨s.writeU64 (buf + off) v, rfl, hW.1, hW.2, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨s1, hA, hABytes, hAFrame, hSp1, hH1, hP1, hT1, hPr1, hB1, hL1, hTx1, hO1, hY1⟩ := hAtom
     have hNextOff : (off + UInt64.ofNat a.byteLen).toNat = off.toNat + a.byteLen :=
       add_ofNat_toNat_ext (by omega)
     have hNextPtr : buf + (off + UInt64.ofNat a.byteLen) =
@@ -487,10 +487,10 @@ theorem writeIxAtoms_spec (buf off : UInt64) (xs : List IxAtom) (done : SolanaM 
     have hNextPtrNat : (buf + (off + UInt64.ofNat a.byteLen)).toNat =
         (buf + off).toNat + a.byteLen := by
       rw [hNextPtr, add_ofNat_toNat_ext (by omega)]
-    obtain ⟨t, hR, hRBytes, hRFrame, hSp2, hH2, hP2, hT2, hPr2, hB2, hL2, hTx2, hO2⟩ :=
+    obtain ⟨t, hR, hRBytes, hRFrame, hSp2, hH2, hP2, hT2, hPr2, hB2, hL2, hTx2, hO2, hY2⟩ :=
       ih (off + UInt64.ofNat a.byteLen) s1 (by omega) (by omega)
     refine ⟨t, ?_, ?_, ?_, hSp2.trans hSp1, hH2.trans hH1, hP2.trans hP1, hT2.trans hT1,
-      hPr2.trans hPr1, hB2.trans hB1, hL2.trans hL1, hTx2.trans hTx1, hO2.trans hO1⟩
+      hPr2.trans hPr1, hB2.trans hB1, hL2.trans hL1, hTx2.trans hTx1, hO2.trans hO1, hY2.trans hY1⟩
     · simp only [writeIxAtoms, Bind.bind, SolanaM.bind, hA, hR]
     · rw [hLenDef, memReadBytes_append_ext t.mem (buf + off) a.byteLen (ixAtomsByteLen rest)
         (by omega)]
@@ -519,7 +519,7 @@ theorem IxBytes.write_spec (buf off : UInt64) (xs : IxBytes) (done : SolanaM Uni
       t.callerSlotPrivileges = s.callerSlotPrivileges ∧
       t.cpiBaselineMem = s.cpiBaselineMem ∧ t.linkedCalleeProgs = s.linkedCalleeProgs ∧
       t.txDataAllocated = s.txDataAllocated ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.sysvars = s.sysvars := by
   rw [xs.valid buf off done]
   exact writeIxAtoms_spec buf off xs.atoms done s hNW hOffNW
 

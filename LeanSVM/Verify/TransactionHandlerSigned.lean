@@ -88,9 +88,10 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
         (if when_ v c.slot new then
             call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b (prefixIndex n count) n)
           else Pure.pure ()) before = .ok () done ∧
-        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
+        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
+        before.sysvars = st.sysvars := by
   unfold signedEntryWith at run
-  obtain ⟨count, b, w, is, unique, full, _, bounded, accepted, fresh, sp, _, caller, handler, record, run⟩ :=
+  obtain ⟨count, b, w, is, unique, full, _, bounded, accepted, fresh, sp, slot, caller, handler, record, run, unix⟩ :=
     entryPda_checked (fun signer now => { h signer now with
       after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () })
       bounds same stack now run fits
@@ -101,7 +102,9 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
     rw [only]
     exact record.calls.trans none
   refine ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed,
-    ne, fit, stores, fresh, memory, ?_, silent, ?_, ?_, ?_, ?_, ?_, writes_, wrote, stepped, agree, made⟩
+    ne, fit, stores, fresh, memory, ?_, silent, ?_, ?_, ?_, ?_, ?_, writes_, wrote, stepped, agree, made, by
+      rw [only]
+      simp only [SvmState.sysvars, slot, ← now, unix, record.rent]⟩
   · rw [only]
     exact sp
   · rw [only]
@@ -150,7 +153,8 @@ theorem signed_from {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
         (if when_ v c.slot new then
             call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b (prefixIndex n count) n)
           else Pure.pure ()) before = .ok () done ∧
-        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls :=
+        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
+        before.sysvars = st.sysvars :=
   signed_from_with (fun _ => h) (dupErr := dupErr) (owned := owned) (unsigned := unsigned) (fun _ => safe)
     (fun _ => bound) bounds same stack now none run fits
 
@@ -187,7 +191,7 @@ theorem ran_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority : P
         (when_ v c.slot new = true → PassedFits x call) := by
   obtain ⟨st, post, same, stack, now, -, none, callerIs, privilegesAre, lensAre, -, -, -, run, rfl, recorded⟩ := success
   obtain ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed, ne,
-    fit, stores, fresh, memory, low, silent, -, -, caller, privileges, lens, -, wrote, stepped, agree, made⟩ :=
+    fit, stores, fresh, memory, low, silent, -, -, caller, privileges, lens, -, wrote, stepped, agree, made, -⟩ :=
     signed_from_with h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   refine ⟨count, v, new, saw, accepted, sat, read, computed, ne, ?_⟩
@@ -250,7 +254,7 @@ theorem ran_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority : P
       have lenOk : ms.length < 2 ^ 64 := by
         have := bounds.1
         omega
-      obtain ⟨-, dups, sent, w', u, low', kept, wire, signed, -, -, -, bytes, -, checked⟩ :=
+      obtain ⟨-, dups, sent, w', u, low', kept, wire, signed, -, -, -, bytes, -, checked, -⟩ :=
         PassedCall.invokeBoundPassed_tables (dirty := slotsListN k fun i => idx ((h
           (authority.signer x) c.slot).targets i))
           (signer := some (.checked (authority.signer x))) full lenOk

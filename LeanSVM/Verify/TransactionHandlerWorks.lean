@@ -167,6 +167,8 @@ structure AtCall {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
   linked : s.linkedCalleeProgs = linked
   returned : s.cpiReturnDataHandler = returns
   rent : s.rent = c.rent
+  /-- Slot, unix time and rent are the chain's: what a call hands to the called program. -/
+  clock : s.sysvars = c.sysvars
 
 /-- `run` of a handler, from a state `w` in which the accounts are as the transaction passed them: it stores the
 declared words, runs `after` from that state `before`, and emits the event. So it succeeds when `after` does. -/
@@ -222,7 +224,7 @@ theorem run_from {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n
   have written : Wrote c (commitIx c ms sg before) pid
       (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) :=
     Wrote.of_many keys (fun i => saw.writable _ ▸ (each i).1)
-      (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) (fun q => commitIx_of_encodes bytes q) rfl
+      (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) (fun q => commitIx_of_encodes bytes q) rfl rfl
   have begun : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
   refine ⟨before, only, DslPostStage.memStackOr_dirty_append begun wrote, rfl, fit, written, fun done stepped => ?_⟩
   have logged := Contract.logged (h.event v c.slot new).id (h.event v c.slot new).a
@@ -311,7 +313,7 @@ theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
       (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId idx n).key ((h c.slot).targets i),
         ((h c.slot).fields i v c.slot new).words))
       cpi linked returns before := by
-    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     all_goals rw [only, shape]
     all_goals rfl
   obtain ⟨done, stepped⟩ : ∃ done, (h c.slot).after v c.slot new (trailingCursor b idx n) before = .ok () done := by
@@ -409,7 +411,7 @@ theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
     fun q a found free => (agree _).trans (at_.wrote.kept q a found free),
     fun q free => (show c'.acctOrEmpty q = (commitIx c ms sg before).acctOrEmpty q by
       unfold Chain.acctOrEmpty
-      rw [agree q]).trans (at_.wrote.others q free), now⟩, last, run, sameCalls.trans at_.calls, commit⟩
+      rw [agree q]).trans (at_.wrote.others q free), now, commit ▸ rfl⟩, last, run, sameCalls.trans at_.calls, commit⟩
 
 /-- What the declared transfer needs, on the accounts as the instruction was given them: SPL Token in the token slot,
 `SplTransferFacts`, the authority signed or is the program's address for these seeds, source and destination passed

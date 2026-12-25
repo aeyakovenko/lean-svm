@@ -58,23 +58,24 @@ def ForeignKept (program : Pubkey) (accounts : List (Pubkey × Bool × Bool)) (c
 
 section SameAccounts
 variable {cpi : VerifyCpiHandler} {program : Pubkey} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)}
-  {c₀ c₁ c₂ : Chain} (same : ∀ key, c₁.acctOrEmpty key = c₀.acctOrEmpty key)
-include same
+  {c₀ c₁ c₂ : Chain} (same : ∀ key, c₁.acctOrEmpty key = c₀.acctOrEmpty key) (clock : c₀.sysvars = c₁.sysvars)
+include same clock
 
-/-- What a called program is shown depends only on the accounts of the chain. -/
+/-- What a called program is shown depends only on the accounts and the sysvars of the chain. -/
 theorem Presents.of_same {mem : UInt64 → UInt8} {inv : CpiInvocation}
     (shown : Presents mem inv program data accounts c₁) : Presents mem inv program data accounts c₀ :=
   { shown with
+    sysvars := clock.trans shown.sysvars
     infos := by simpa only [same] using shown.infos
     executable := by simpa only [same] using shown.executable }
 
 theorem Accepts.of_same (accepts : Accepts cpi program data accounts c₀) : Accepts cpi program data accounts c₁ :=
-  fun mem inv shown => accepts mem inv (shown.of_same same)
+  fun mem inv shown => accepts mem inv (shown.of_same same clock)
 
 theorem AfterCall.of_same (left : AfterCall cpi program data accounts c₁ c₂) :
     AfterCall cpi program data accounts c₀ c₂ := by
   obtain ⟨mem, inv, mem', shown, answered, others, passed⟩ := left
-  refine ⟨mem, inv, mem', shown.of_same same, answered, fun key free => (others key free).trans (same key), ?_⟩
+  refine ⟨mem, inv, mem', shown.of_same same clock, answered, fun key free => (others key free).trans (same key), ?_⟩
   unfold Answered at passed ⊢
   simpa only [same] using passed
 
@@ -152,6 +153,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (clock : w.sysvars = c.sysvars)
     {call : CpiCallArgs} {ixSlice : ByteSlice}
     (wire : CpiInvokeAuto.CpiInvokeSpec w u call
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot prog) ixSlice
@@ -286,7 +288,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
         found mem fun a far => (same a far).trans (keep a far)⟩
   have presents := presents_of_tables (pid := pid) (bounds := bounds) (idx := idx) (n := n) (full := full)
     (nonExec := nonExec) (writable := writable) (memory := memory) (keep := keep) (stackHigh := stackHigh)
-    (wPriv := wPriv) (wire := wire) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
+    (wPriv := wPriv) (wire := wire) (clock := clock) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
     (rights := rights)
   have funds : FundsKept u.mem (CpiInvokeAuto.proposal call u) (call.inv u) (ms.map (·.key)) c
       (commitIx c ms sg done) :=
@@ -648,6 +650,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (lens : before.callerSlotOrigDataLens =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (clock : before.sysvars = c.sysvars)
     (run : invokeBoundExt spec.target spec.reserve spec.ixReserve
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
       (spec.data v slot new) (spec.entries v slot new) signer
@@ -687,7 +690,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     keyPtr_toNat_of_lt (by omega)
   have keyFar : before.stackSp.toNat ≤ (AccountView.keyPtr (p.slot spec.progSlot)).toNat := by omega
   have keyFits : (AccountView.keyPtr (p.slot spec.progSlot)).toNat + 32 ≤ 2 ^ 64 := by omega
-  obtain ⟨groups, count, sPre, u, trace, sent, length, -, -, -, handler, linkedU, -, -, -, privU, lensU, low, kept⟩ :=
+  obtain ⟨groups, count, sPre, u, trace, sent, length, -, -, -, handler, linkedU, -, -, -, privU, lensU, low, kept, sys⟩ :=
     invokeBoundExt_spec_signer (signer := signer) sized.ixAligned (sized.ixFits v slot new) sized.aligned
       (sized.sized v slot new) room (fun e _ => above e.1) keyFar keyFits run
   have wire := trace.wire
@@ -713,7 +716,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     (program := x.key spec.progSlot) bounds idx (fun _ _ => prefixIndex_injective) n full writable rfl memory lens
     (fun a far => kept a (by omega)) (Nat.le_trans low room.2)
     (wire.privileges.symm.trans (privU.trans privileges)) (wire.origDataLens.symm.trans (lensU.trans lens))
-    wire signed bytes
+    (sys.trans clock) wire signed bytes
   exact ⟨u.mem, _, _, presents, handler ▸ accepted, answered, funds.1,
     fun listed => funds.2.1 (committed_of_linked presents (linkedU ▸ listed)),
     fun unlisted => funds.2.2 (direct_of_unlinked presents (linkedU ▸ unlisted))⟩
@@ -746,6 +749,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (lens : before.callerSlotOrigDataLens =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (clock : before.sysvars = c.sysvars)
     (run : (match spec.passed with
       | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
           ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
@@ -775,7 +779,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     simp only [passing] at run
     simp only [calledWith, passing]
     obtain ⟨mem, inv, mem', presents, accepted, answered, funds, holds, foreign⟩ :=
-      answered_of_invoke sized bounds count_ unique writable memory room privileges lens run
+      answered_of_invoke sized bounds count_ unique writable memory room privileges lens clock run
     exact ⟨mem, inv, mem', presents, accepted, answered, funds, fun _ => holds, fun _ => foreign⟩
   | some max =>
     simp only [passing] at run
@@ -786,7 +790,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     have lenOk : ms.length < 2 ^ 64 := by
       have := bounds.1
       omega
-    obtain ⟨-, dups, call, w, u, low, kept, wire, signed, -, -, -, bytes, ⟨handlerW, plainW⟩, checkedW⟩ :=
+    obtain ⟨-, dups, call, w, u, low, kept, wire, signed, -, -, -, bytes, ⟨handlerW, plainW⟩, checkedW, sysW⟩ :=
       PassedCall.invokeBoundPassed_tables (dirty := dirty) (signer := signer) full lenOk sized.ixAligned
         (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room memory run
     have rightsW : w.callerSlotPrivileges = before.callerSlotPrivileges ∧
@@ -821,7 +825,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
       (program := x.key spec.progSlot) bounds Subtype.val (fun _ _ h => Subtype.ext h) n (fun i => i.2) (es := es)
       (prog := prog) writable rfl memory lens
       (fun a far => kept a (by omega)) (Nat.le_trans low room.2) (rightsW.1.trans privileges)
-      (rightsW.2.trans lens) wire signed bytes
+      (rightsW.2.trans lens) (sysW.trans clock) wire signed bytes
     have accounts : (es.map fun e => ((trailingInputs c ms sg ix pid Subtype.val n).key e.1, e.2)) =
         calledWith x spec v slot new := by
       have same : (es.map fun e => ((trailingInputs c ms sg ix pid Subtype.val n).key e.1, e.2)) =
@@ -886,7 +890,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
     ran_call h safe bound sized declared bounds success.ranCalling fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, called, but_, target, fun yes => ?_⟩
   obtain ⟨_, v', new', b, before, done, -, -, read', computed', -, at_, memory, low, -, -, -, -, -, privileges, -,
-    wrote, stepped, agree, -, -, handler, writes_, lens, is, unique⟩ := ran_with h safe bound bounds success fits
+    wrote, stepped, agree, -, -, handler, writes_, lens, is, unique, sys⟩ := ran_with h safe bound bounds success fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst is
@@ -901,7 +905,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized
       bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2) (fun _ => Or.inl none_) memory room
-      privileges lens stepped
+      privileges lens sys stepped
   exact ⟨_, mem, inv, mem', wrote, presents, handler ▸ accepted, answered_congr agree answered⟩
 
 private theorem foreignKept_congr {program : Pubkey} {accounts : List (Pubkey × Bool × Bool)} {c₁ d c' : Chain}
@@ -957,9 +961,10 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     AcceptedAll cpi (x.key spec.progSlot) (spec.data v c.slot new).toBytes (calledWith x spec v c.slot new) pid
       (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, before, done, -, -, -, read', computed', -, at_, memory, low, -, -, handler, linkedIs, -,
-    privileges, -, wrote, stepped, agree, -, writes_, lens, is, unique, -⟩ :=
+    privileges, -, wrote, stepped, agree, -, writes_, lens, is, unique, -, sys⟩ :=
     ran_from h safe bound bounds same stack now none run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
@@ -975,7 +980,7 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized
       bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2)
       (fun passing => absurd direct passing)
-      memory room (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+      memory room (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted,
     holds_congr agree (holds direct ((linkedIs.trans links).symm ▸ listed))⟩
 
@@ -999,9 +1004,10 @@ theorem accepted_signed_all {k n : Nat} {len : UInt64} {α β : Type} {authority
     AcceptedAll cpi (x.key call.progSlot) (call.data v c.slot new).toBytes (calledWith x call v c.slot new) pid
       (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
-    handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
+    handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
@@ -1023,7 +1029,7 @@ theorem accepted_signed_all {k n : Nat} {len : UInt64} {α β : Type} {authority
   obtain ⟨mem, inv, mem', presents, accepted, -, -, holds, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
       count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
-      (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+      (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted,
     holds_congr agree (holds direct ((linkedIs.trans links).symm ▸ listed))⟩
 
@@ -1048,9 +1054,10 @@ theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
         (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
       ForeignKept (x.key call.progSlot) (calledWith x call v c.slot new) c₁ c' := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
-    handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
+    handler, linkedIs, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
@@ -1072,7 +1079,7 @@ theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
   obtain ⟨-, -, -, -, -, -, -, -, foreign⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
       count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
-      (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+      (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
   exact ⟨_, wrote, foreignKept_congr agree (foreign direct ((linkedIs.trans links).symm ▸ unlisted))⟩
 
 /-- `ran_signed`, saying also what the success of the call says about the called program: it accepted
@@ -1109,9 +1116,10 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
     ran_signed h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized bounds success.ranCalling
       apart room fits
   refine ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target, fun yes => ?_⟩
-  obtain ⟨st, post, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run, rfl, -⟩ := success
+  have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
-    handler, -, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
+    handler, -, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
@@ -1133,7 +1141,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
       count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
-      (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+      (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted, answered_congr agree answered⟩
 
 /-- How many lamports two accounts of a signed instruction can hold when it has made its call: less than twice what
@@ -1147,6 +1155,7 @@ theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (none : st.cpiCalls = [])
     (privilegesAre : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
     (lensAre : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens)
+    (clock : st.sysvars = c.sysvars)
     (run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () post)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat)
     (count : n ≤ ms.length) {v : α} {new : β}
@@ -1167,7 +1176,7 @@ theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
           ((commitIx c ms sg post).acctOrEmpty a').lamports.toNat < 2 * limit := by
   intro limit held a aIn a' a'In ne
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
-    handler, -, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
+    handler, -, -, privileges, lens, writes_, wrote, stepped, agree, -, sys⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
@@ -1209,7 +1218,7 @@ theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     obtain ⟨mem, inv, mem', presents, accepted, -, funds⟩ :=
       answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
         count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
-        (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+        (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
     obtain ⟨program, takes⟩ := accepts made
     obtain ⟨answer, again, -, writeback, -⟩ := takes _ wrote mem inv (program ▸ presents)
     obtain rfl : answer = mem' := (Prod.mk.inj (again.symm.trans ((handler ▸ accepted)))).2

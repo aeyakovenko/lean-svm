@@ -461,7 +461,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
         sg.write (trailingCursor b idx n) s1 = .ok call.seedsPtr s2 ∧ call.seedsLen = 1 ∧ w.stackSp = s2.stackSp ∧
         (∀ x, w.stackSp.toNat ≤ x.toNat → w.mem x = s2.mem x) ∧ w.callerProgramId = mid.callerProgramId ∧
         w.callerSlotPrivileges = mid.callerSlotPrivileges ∧
-        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens) := by
+        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens) ∧ w.sysvars = mid.sysvars := by
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   unfold invokeBoundPassed at run
   obtain ⟨⟨⟩, _, pin, run1⟩ := (bind_ok_iff ..).mp run
@@ -483,7 +483,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
   have sp : (mid.stackSp - ixReserve).toNat = mid.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   simp only [Bind.bind, SolanaM.bind, stackAlloc_ok_ext _ ixReserve ixAligned] at run2
-  obtain ⟨s1, wrote, sent, kept, vsp, handler1, pid1, _, priv1, _, _, _, lens1⟩ :=
+  obtain ⟨s1, wrote, sent, kept, vsp, handler1, pid1, _, priv1, _, _, _, lens1, sys1⟩ :=
     IxBytes.write_spec (mid.stackSp - ixReserve) 0 data _
     { mid with stackSp := mid.stackSp - ixReserve } (by
       rw [u64_add_0]
@@ -515,9 +515,10 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       (s2.cpiHandler = s1.cpiHandler ∧ (signer = none → s2 = s1)) ∧
       (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) →
         sg.write (trailingCursor b idx n) s1 = .ok groups s2 ∧ cnt = 1 ∧ s2.callerProgramId = s1.callerProgramId ∧
-        s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlotOrigDataLens = s1.callerSlotOrigDataLens) := by
+        s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlotOrigDataLens = s1.callerSlotOrigDataLens) ∧
+      s2.sysvars = s1.sysvars := by
     cases signer with
-    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, ⟨rfl, fun _ => rfl⟩, fun _ no => nomatch no⟩
+    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, ⟨rfl, fun _ => rfl⟩, (fun _ no => nomatch no), rfl⟩
     | some pda =>
       simp only [CallSigner.optReserve] at room ⊢
       obtain ⟨groups, s2, wrotePda, wsp, keptPda, handlerPda, -⟩ := pda.write_spec (trailingCursor b idx n) s1
@@ -525,7 +526,8 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       dsimp only [CallSigner.withOpt] at body
       simp only [Bind.bind, SolanaM.bind, wrotePda] at body
       refine ⟨groups, 1, s2, body, ?_, fun x live => keptPda x (by omega), ⟨handlerPda, fun no => nomatch no⟩,
-        fun sg checked => ?_⟩
+        fun sg checked => ?_,
+        CallSigner.write_sysvars pda (trailingCursor b idx n) s1 s2 groups ⟨by omega, by omega⟩ wrotePda⟩
       · rw [wsp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), s1sp]
       · cases checked
         obtain ⟨t, ran, shape, -⟩ := sg.write_frame (trailingCursor b idx n) s1 ⟨by
@@ -535,7 +537,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
         refine ⟨wrotePda, rfl, ?_⟩
         rw [same, shape]
         exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨groups, cnt, s2, body2, s2sp, above2, ⟨handler2, unsigned2⟩, checkedFacts⟩ := signed
+  obtain ⟨groups, cnt, s2, body2, s2sp, above2, ⟨handler2, unsigned2⟩, checkedFacts, sys2⟩ := signed
   obtain ⟨buf, s3, alloc, body3⟩ := (bind_ok_iff ..).mp body2
   have base : (s2.stackSp - reserve).toNat = s2.stackSp.toNat - reserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -729,7 +731,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
     rw [s4only]
     exact ⟨rfl, rfl, rfl⟩
   refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, below, s4above, ?_, signedCall_of_run step, step,
-    ?_, ?_, ?_, ⟨?_, fun no => ?_⟩, fun sg checked => ?_⟩
+    ?_, ?_, ?_, ⟨?_, fun no => ?_⟩, fun sg checked => ?_, ?_⟩
   · rw [metasAll, viewsAll]
     exact wire
   · change (_ : Ptr).toNat + _ ≤ _
@@ -770,6 +772,9 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
     · exact s4kept x (Or.inr (by
         change s2.stackSp.toNat ≤ x.toNat at live
         omega))
+  · change s4.sysvars = _
+    rw [s4only]
+    exact sys2.trans sys1
 
 /-! ### One call -/
 

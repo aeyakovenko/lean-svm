@@ -1,9 +1,11 @@
-// What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #194, #234).
+// What Solana does with the programs of `Examples.ModelGaps` (lean-svm#181, #182, #194, #234,
+// #256).
 // The `#guard`s of that module state the same outcomes for the runtime model.
 use {
     litesvm::LiteSVM,
     solana_account::Account,
     solana_address::Address,
+    solana_clock::Clock,
     solana_instruction::{account_meta::AccountMeta, error::InstructionError, Instruction},
     solana_keypair::Keypair,
     solana_message::Message,
@@ -157,4 +159,30 @@ fn the_caller_sees_what_the_callee_grew() {
     assert_eq!(send(&mut svm, &payer, ix), Ok(vec![0xAA]));
     let after = svm.get_account(&account).unwrap().data;
     assert_eq!((after.len(), after[12]), (16, 0xAA));
+}
+
+#[test]
+fn a_callee_reads_the_callers_clock() {
+    let program = Address::new_from_array([9; 32]);
+    let callee = Address::new_from_array([8; 32]);
+    let account = Address::new_from_array([1; 32]);
+    let (mut svm, payer) = svm();
+    svm.set_sysvar(&Clock {
+        slot: 300,
+        unix_timestamp: 1_700_000_000,
+        ..Clock::default()
+    });
+    svm.add_program(program, &compile("clockCaller")).unwrap();
+    svm.add_program(callee, &compile("clockCallee")).unwrap();
+    put(&mut svm, account, callee, 1_000_000_000, vec![0; 16]);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(account, false),
+            AccountMeta::new_readonly(callee, false),
+        ],
+    };
+    let expected = [300u64.to_le_bytes(), 1_700_000_000u64.to_le_bytes()].concat();
+    assert_eq!(send(&mut svm, &payer, ix), Ok(expected));
 }

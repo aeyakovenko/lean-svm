@@ -140,7 +140,7 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
   let data := IxBytes.u8 12 (IxBytes.u64 amount (IxBytes.u8 decimals IxBytes.nil))
   have len : data.byteLen = 10 := rfl
   let start : SvmState := { s with stackSp := buf }
-  obtain ⟨u, same, bytes, kept, sp, handler, caller, trace, privileges, -, -, alloc', lens⟩ :=
+  obtain ⟨u, same, bytes, kept, sp, handler, caller, trace, privileges, -, -, alloc', lens, -⟩ :=
     IxBytes.write_spec (buf + 328) 0 data (Pure.pure ()) start (by
       rw [u64_add_0, o328, len]
       omega) (by
@@ -207,7 +207,7 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
   have uAbove (x : Ptr) (hx : STACK_MEM_HI.toNat ≤ x.toNat) : u.mem x = s.mem x :=
     kept x (Or.inr (by omega))
   have scratch : CpiScratchFrame buf (buf + 328) { u with stackSp := buf + 328 } u :=
-    ⟨sp, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+    ⟨sp, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have window (a : AccountView) (member : a ∈ [tokProg, source, mint, dest, authority]) := windows a member
   have live (a : AccountView) (member : a ∈ [tokProg, source, mint, dest, authority]) :
       (buf + 328).toNat ≤ a.toNat ∧ a.toNat + 40 ≤ 2 ^ 64 := by

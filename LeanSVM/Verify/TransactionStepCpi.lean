@@ -31,6 +31,12 @@ def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) 
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
+/-- An instruction changes no sysvar. -/
+theorem RanCalling.sysvars {entry : Ptr → SolanaM Unit} {calls : List CpiCall}
+    (ran : RanCalling entry c ms sg ix pid c' calls) : c'.sysvars = c.sysvars := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, _⟩ := ran
+  rfl
+
 /-- `RanCalling` with the handler of the calls known, such as `defaultCpiHandler` for `executeChainTxn`. -/
 def RanWith (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey)
     (ix : ByteArray) (pid : Pubkey) (c' : Chain) (calls : List CpiCall) : Prop :=

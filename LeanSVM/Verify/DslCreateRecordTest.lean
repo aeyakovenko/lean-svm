@@ -194,7 +194,7 @@ private theorem seeds_ok {k1 k2 : Ptr} {bump : UInt8} {s t : SvmState} {buf sig 
     rfl
   rw [hP] at h
   have start : CpiInvokeAuto.CpiScratchFrame buf s.stackSp s { s with stackSp := buf } :=
-    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have hB : buf.toNat ≤ buf.toNat ∧ buf.toNat + 88 ≤ s.stackSp.toNat := by
     rw [hSp, hBuf]
     decide

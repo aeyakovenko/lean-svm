@@ -105,6 +105,7 @@ structure Wrote (c c' : Chain) (pid : Pubkey) (writes : List (Pubkey × Contract
   kept : ∀ k a, c.accts k = some a → k ∉ writes.map Prod.fst → c'.accts k = some a
   others : ∀ k, k ∉ writes.map Prod.fst → c'.acctOrEmpty k = c.acctOrEmpty k
   slot : c'.slot = c.slot
+  sysvars : c'.sysvars = c.sysvars
 
 /-- An account of another program is as before. -/
 theorem Wrote.foreign {writes : List (Pubkey × Contract.Words)} (wrote : Wrote c c' pid writes) {k : Pubkey}
@@ -122,7 +123,7 @@ private theorem of_accts {writes : List (Pubkey × Contract.Words)} {contract : 
     (at_ : ∀ p ∈ writes, contract.apply c.acctOrEmpty p.1 =
       { c.acctOrEmpty p.1 with data := afterWrites (c.acctOrEmpty p.1) p.2 })
     (accts : ∀ k, c'.accts k = if metaIsWritable ms k then some (contract.apply c.acctOrEmpty k) else c.accts k)
-    (slot : c'.slot = c.slot) : Wrote c c' pid writes := by
+    (slot : c'.slot = c.slot) (sys : c'.sysvars = c.sysvars) : Wrote c c' pid writes := by
   have old : ∀ k a, c.accts k = some a → c.acctOrEmpty k = a := fun k a get => by simp [Chain.acctOrEmpty, get]
   have kept : ∀ k a, c.accts k = some a → k ∉ writes.map Prod.fst → c'.accts k = some a := by
     intro k a get out
@@ -130,7 +131,7 @@ private theorem of_accts {writes : List (Pubkey × Contract.Words)} {contract : 
     split
     · rfl
     · exact get
-  refine ⟨owned, fun p listed a get => ?_, kept, fun k out => ?_, slot⟩
+  refine ⟨owned, fun p listed a get => ?_, kept, fun k out => ?_, slot, sys⟩
   · rw [accts, writable p listed, at_ p listed, old _ a get]
     rfl
   · have new : c'.accts k = if metaIsWritable ms k then some (c.acctOrEmpty k) else c.accts k := by
@@ -149,12 +150,12 @@ theorem Wrote.of_many {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract
     (owned : ∀ i, (c.acctOrEmpty (ks i)).owner = pid)
     (accts : ∀ x, c'.accts x = if metaIsWritable ms x then
       some ((DslMultiWrite.contractN k ks fs).apply c.acctOrEmpty x) else c.accts x)
-    (slot : c'.slot = c.slot) : Wrote c c' pid (List.ofFn fun i => (ks i, fs i)) := by
+    (slot : c'.slot = c.slot) (sys : c'.sysvars = c.sysvars) : Wrote c c' pid (List.ofFn fun i => (ks i, fs i)) := by
   have listed : ∀ p ∈ List.ofFn (fun i => (ks i, fs i)), ∃ i, p = (ks i, fs i) := fun p member => by
     obtain ⟨i, same⟩ := List.mem_ofFn.mp member
     exact ⟨i, same.symm⟩
   refine of_accts (contract := DslMultiWrite.contractN k ks fs) (fun p member => ?_) (fun p member => ?_)
-    (fun x out => ?_) (fun p member => ?_) accts slot
+    (fun x out => ?_) (fun p member => ?_) accts slot sys
   · obtain ⟨i, rfl⟩ := listed p member
     exact writable i
   · obtain ⟨i, rfl⟩ := listed p member

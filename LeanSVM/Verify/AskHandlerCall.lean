@@ -368,7 +368,7 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     have progAbove := (above spec.progSlot).1
     have keyAt : (AccountView.keyPtr ((trailingCursor b idx n).slot spec.progSlot)).toNat =
         ((trailingCursor b idx n).slot spec.progSlot).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-    obtain ⟨_, _, sPre, u, trace, -, -, -, -, -, -, -, -, -, -, privU, lensU, lowS, kept⟩ :=
+    obtain ⟨_, _, sPre, u, trace, -, -, -, -, -, -, -, -, -, -, privU, lensU, lowS, kept, -⟩ :=
       invokeBoundExt_spec_signer (signer := none) sized.ixAligned (sized.ixFits v slot new) sized.aligned
         (sized.sized v slot new) room (fun e _ => above e.1)
         (by
@@ -411,7 +411,7 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     have lenOk : ms.length < 2 ^ 64 := by
       have := bounds.1
       omega
-    obtain ⟨-, dups, call, w, u, lowW, kept, wire, signed, -, -, -, -, ⟨-, plainW⟩, -⟩ :=
+    obtain ⟨-, dups, call, w, u, lowW, kept, wire, signed, -, -, -, -, ⟨-, plainW⟩, -, -⟩ :=
       PassedCall.invokeBoundPassed_tables (b := b) (idx := idx) (dirty := dirty) (signer := none) full lenOk
         sized.ixAligned (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room
         memory run
@@ -483,6 +483,7 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     (rights : before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (held : before.callerSlotOrigDataLens =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (clock : before.sysvars = c.sysvars)
     (called : spec.toAfter v slot new
       (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () after) :
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
@@ -514,7 +515,7 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     exact this
   obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ := Handler.answered_of_spec
     (dirty := dirty) sized bounds count unique writesMeta (fun _ => Or.inl none_')
-    memory room rights held run_
+    memory room rights held clock run_
   have hi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have untouched : ∀ key, key ∉ Handler.passedTo x (some spec) v slot new →
       (commitIx c ms sg after).accts key = (commitIx c ms sg before).accts key := by

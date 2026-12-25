@@ -669,7 +669,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have program := at_ spec.progSlot
     have keyAt : (AccountView.keyPtr (b.slotPtr (prefixIndex n count spec.progSlot).val)).toNat =
         (b.slotPtr (prefixIndex n count spec.progSlot).val).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-    obtain ⟨groups, _, w, u, trace, -, -, -, -, -, handler, -, -, -, -, -, -, low, kept⟩ :=
+    obtain ⟨groups, _, w, u, trace, -, -, -, -, -, handler, -, -, -, -, -, -, low, kept, -⟩ :=
       invokeBoundExt_spec_signer (signer := signer) sized.ixAligned (sized.ixFits v slot new) sized.aligned
         (sized.sized v slot new) room (fun e _ => ⟨(at_ e.1).1, Nat.le_of_lt (at_ e.1).2⟩)
         (by
@@ -693,7 +693,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have lenOk : ms.length < 2 ^ 64 := by
       have := b.hB.1
       omega
-    obtain ⟨-, dups, call, w, u, low, kept, wire, signed, -, -, -, -, ⟨handler, -⟩, -⟩ :=
+    obtain ⟨-, dups, call, w, u, low, kept, wire, signed, -, -, -, -, ⟨handler, -⟩, -, -⟩ :=
       PassedCall.invokeBoundPassed_tables (dirty := dirty) (signer := signer) full lenOk sized.ixAligned
         (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room memory run
     have linked : u.linkedCalleeProgs = before.linkedCalleeProgs :=

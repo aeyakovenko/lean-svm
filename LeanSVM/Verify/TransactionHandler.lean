@@ -194,7 +194,7 @@ theorem ran_parsed {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin
       · have start : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
         exact DslPostStage.memStackOr_dirty_append start wrote
       · exact Wrote.of_many apart (fun i => saw.writable _ ▸ (each i).1)
-          (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl
+          (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl rfl
 
 /-- `ran` for a run from any state `st` that holds the serialized instruction, whatever its call handler does: `after`
 starts with the call handler, the linked programs, the caller and its privileges of `st`. -/
@@ -222,7 +222,7 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
         (∀ i, x.writable ((h c.slot).targets i) = true) ∧
         before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
-        ((ms.take n).map TxAccMeta.key).Nodup ∧ post.mem = done.mem := by
+        ((ms.take n).map TxAccMeta.key).Nodup ∧ post.mem = done.mem ∧ before.sysvars = st.sysvars := by
   obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -258,7 +258,7 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   · exact writes_
   · rw [only, shape]
   · rfl
-  · exact ⟨distinct.unique, sameMem⟩
+  · exact ⟨distinct.unique, sameMem, by rw [only, shape]; rfl⟩
 
 /-- `ran`, saying also that `after` runs with the handler of the calls that the instruction started with. -/
 theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
@@ -284,15 +284,15 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧
         before.cpiHandler = cpi ∧ (∀ i, x.writable ((h c.slot).targets i) = true) ∧
         before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
-        ((ms.take n).map TxAccMeta.key).Nodup := by
-  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, lens, -, policy, unlinked, run, rfl,
+        ((ms.take n).map TxAccMeta.key).Nodup ∧ before.sysvars = c.sysvars := by
+  obtain ⟨st, post, own, same, stack, now, unix, none, caller, privileges, lens, rent, policy, unlinked, run, rfl,
     recorded⟩ := ran
   obtain ⟨count, v, new, b, before, done, -, saw, sat, read, computed, apart, at_, memory, low, slot, silent, handler,
-    linked, by_, passed, slots, wrote, stepped, agree, made, writes_, held, is, unique, -⟩ :=
+    linked, by_, passed, slots, wrote, stepped, agree, made, writes_, held, is, unique, -, sys⟩ :=
     ran_from h safe bound bounds same stack now none run fits
   exact ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, slot, silent,
     handler ▸ policy, linked ▸ unlinked, by_.trans caller, passed.trans privileges, slots, wrote, stepped, agree, rfl,
-    recorded.symm.trans made, handler.trans own, writes_, held.trans (is ▸ lens), is, unique⟩
+    recorded.symm.trans made, handler.trans own, writes_, held.trans (is ▸ lens), is, unique, sys.trans (by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent])⟩
 
 /-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
 memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving
@@ -344,7 +344,7 @@ theorem ran_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ha
   cases stepped
   refine ⟨count, v, new, long, saw, sat, read, computed, made.trans silent, wrote.owned,
     fun p listed a get => (agree _).trans (wrote.written p listed a get),
-    fun q a get out => (agree _).trans (wrote.kept q a get out), fun q out => ?_, rfl⟩
+    fun q a get out => (agree _).trans (wrote.kept q a get out), fun q out => ?_, rfl, rfl⟩
   refine Eq.trans ?_ (wrote.others q out)
   unfold Chain.acctOrEmpty
   rw [agree q]

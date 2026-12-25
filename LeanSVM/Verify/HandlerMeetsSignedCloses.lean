@@ -145,7 +145,7 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
       have listed (i : Fin n) : d.key i ∈ d.metas.map (·.key) :=
         List.mem_map.mpr ⟨_, List.getElem_mem (Nat.lt_of_lt_of_le i.isLt d.enough), rfl⟩
       exact Handler.signed_funds g (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized
-        (st := d.start) d.fits rfl rfl rfl rfl rfl rfl run room d.enough read computed
+        (st := d.start) d.fits rfl rfl rfl rfl rfl rfl rfl run room d.enough read computed
         (fun yes => ⟨(calls v new read computed yes).1.program, (calls v new read computed yes).2.2⟩) small
         (2 ^ 63) funds _ (listed dest) _ (listed _) (d.apart_of_first distinct (Ne.symm separate))) small
   refine ⟨post', ?_⟩

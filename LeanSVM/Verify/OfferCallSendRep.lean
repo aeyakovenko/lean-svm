@@ -42,6 +42,8 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
   lens : base.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens
   room : STACK_MEM_LO.toNat + reserve.toNat ≤ base.stackSp.toNat
   below : base.stackSp.toNat ≤ run.toNat
+  /-- Slot, unix time and rent are the chain's. -/
+  clock : base.sysvars = c.sysvars
 
 /-- What the first pass leaves for the call, besides `AskRep`. -/
 structure Asking (C : Ctx n c ms sg ix pid) (s : SvmState) (a : Ask α σ) : Prop where
@@ -259,7 +261,7 @@ theorem ready {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length} {run
   have low := start.room
   have below := start.below
   have sp : (headed h run slot a s).stackSp = base.stackSp := by rw [same]
-  refine ⟨fun y high => ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun y high => ?_, ?_, ?_, ?_, ?_, ?_, by rw [same]; exact start.clock⟩
   · refine (headed_mem h fits asked slot y (Or.inr ?_)).trans (unwritten h start asked asking y high)
     change run.toNat + 384 + h.asks.headSize ≤ y.toNat
     omega

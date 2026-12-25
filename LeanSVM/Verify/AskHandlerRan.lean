@@ -415,7 +415,7 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
   have safe : (whole (h c.slot)).toUpdateN.Safe := checked.safe
   have bound : (whole (h c.slot)).toUpdateN.Bounded := checked.bounded
   obtain ⟨_, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, clockSlot, silent, nested,
-    pinned, by_, rights, slots, wrote, stepped, agree, slotKept, made, handler, writes_, held, is, unique⟩ :=
+    pinned, by_, rights, slots, wrote, stepped, agree, slotKept, made, handler, writes_, held, is, unique, sys⟩ :=
     Handler.ran_with (fun t => whole (h t)) safe bound bounds rerun fits
   obtain ⟨_, v', _, _, _, _, _, -, read', -⟩ :=
     Handler.ran_with (fun t => inside (h t)) (show (inside (h c.slot)).toUpdateN.Safe from checked.safe)
@@ -473,7 +473,7 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
     rw [this] at checkSelf
     exact absurd checkSelf (by decide)
   obtain ⟨afterKept, left, passable⟩ := after_call (dirty := slotsListN k fun j => idx (H.targets j)) sized bounds
-    count unique dirtyOk (checked.unsigned v c.slot new) memory low rights held called
+    count unique dirtyOk (checked.unsigned v c.slot new) memory low rights held sys called
   let c₂ := commitIx c ms sg after
   let y := trailingInputs c₂ ms sg ix pid idx n
   have decodes := decode_after_call (l := len.toNat) bounds afterKept idx full long count

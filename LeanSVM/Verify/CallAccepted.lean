@@ -185,7 +185,7 @@ theorem call_accepted {target : TargetKey ι} {reserve ixReserve : UInt64} {j : 
             (s.stackSp - ixReserve) ix.len >>= fun _ =>
           sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))
-  obtain ⟨s1, hIxW, _, hFrame, hSp1, hH1, _, _, hPr1, hBase1, hLink1, hTx1, hLens1⟩ :=
+  obtain ⟨s1, hIxW, _, hFrame, hSp1, hH1, _, _, hPr1, hBase1, hLink1, hTx1, hLens1, -⟩ :=
     IxBytes.write_spec (s.stackSp - ixReserve) 0 ix tail { s with stackSp := s.stackSp - ixReserve }
       (by
         rw [u64_add_0]

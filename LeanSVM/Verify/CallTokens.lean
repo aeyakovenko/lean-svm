@@ -1008,7 +1008,7 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
     run, after, recorded⟩ := success
   unfold signedEntryWith at run
   obtain ⟨count, v, new, b, before, done, -, saw, -, -, read, computed, -, at_, memory, low, -, -, silent, handler,
-    linkedKept, -, -, -, slots, wrote, stepped, agree, made⟩ :=
+    linkedKept, -, -, -, slots, wrote, stepped, agree, made, -⟩ :=
     ran_pda_from _ (fun signer => safe signer) (fun signer => bound signer) bounds same stack now none run fits
   have writable := writes_writable _ (fun signer => safe signer) (fun signer => bound signer) bounds same stack now
     run fits count

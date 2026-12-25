@@ -40,7 +40,8 @@ theorem entryPda_checked {k n : Nat} {len : UInt64} {α β : Type} {check : PdaG
         check.bounded x ∧ check.matchesPda x = true ∧ MemStackOr b.sPre w (fun _ => False) ∧
         w.stackSp = STACK_MEM_HI - 184 ∧ w.slot = c.slot ∧ w.callerProgramId = st.callerProgramId ∧
         w.cpiHandler = st.cpiHandler ∧ SameRecord st w ∧
-        (h (check.signer x) c.slot).run (pure c.slot) (trailingCursor b (prefixIndex n count) n) w = .ok () post := by
+        (h (check.signer x) c.slot).run (pure c.slot) (trailingCursor b (prefixIndex n count) n) w = .ok () post ∧
+        w.unixTimestamp = st.unixTimestamp := by
   obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   let b := distinct.slots
   have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
@@ -80,7 +81,7 @@ theorem entryPda_checked {k n : Nat} {len : UInt64} {α β : Type} {check : PdaG
   refine ⟨count, b, w, rfl, distinct.unique, full,
     fun j nodup => ⟨by simp only [b, canonical, nodup, Bool.not_false], rfl⟩, bounded, accepted,
     fun a ha => (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha)), ?_, ?_, ?_, ?_,
-    record.trans ?_, run⟩
+    record.trans ?_, run, ?_⟩
   · rw [shape]
     change s1.stackSp - 40 = _
     rw [sp1]
@@ -93,6 +94,8 @@ theorem entryPda_checked {k n : Nat} {len : UInt64} {α β : Type} {check : PdaG
     exact meta1.2.2.2.2.2
   · rw [shape]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [shape]
+    exact meta1.2.1
 
 /-- A successful `entryPda` got at least the `len` bytes of instruction data that `h` declares. This also covers
 `signedEntry` and `signedEntryWith`, which are `entryPda` by `rfl`. -/
@@ -102,7 +105,7 @@ theorem entryPda_long {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate
     (success : RanCalling (entryPda check h dupErr owned) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
     len.toNat ≤ ix.size := by
   obtain ⟨_, _, same, stack, now, _, _, _, _, _, _, _, _, run, _, _⟩ := success
-  obtain ⟨_, b, _, _, _, _, _, _, _, _, _, _, _, _, _, run⟩ := entryPda_checked h bounds same stack now run fits
+  obtain ⟨_, b, _, _, _, _, _, _, _, _, _, _, _, _, _, run, _⟩ := entryPda_checked h bounds same stack now run fits
   unfold Handler.run at run
   obtain ⟨_, _, enough, _⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
   have le := of_decide_eq_true ((require_ok_iff ..).mp enough).1
@@ -135,14 +138,17 @@ theorem ran_pda_from {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate 
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧
         g.after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
-        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
-  obtain ⟨count, b, w, _, _, full, slots, _, accepted, fresh, sp, slot, caller, handler, record, run⟩ :=
+        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
+        before.sysvars = st.sysvars := by
+  obtain ⟨count, b, w, _, _, full, slots, _, accepted, fresh, sp, slot, caller, handler, record, run, unix⟩ :=
     entryPda_checked h bounds same stack now run fits
   obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, _, _, only, memory, wrote, stepped, agree, made,
     _⟩ :=
     ran_parsed _ (safe _) (bound _) b count full fresh run
   refine ⟨count, v, new, b, before, done, long, saw, accepted, sat, read, computed, ne, fun i => ⟨full i, rfl⟩, memory,
-    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, slots, wrote, stepped, agree, made⟩
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, slots, wrote, stepped, agree, made, by
+      rw [only]
+      simp only [SvmState.sysvars, slot, ← now, unix, record.rent]⟩
   · rw [only]
     exact sp
   · rw [only]
@@ -187,15 +193,17 @@ theorem ran_pda {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate (Fin 
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧
         g.after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
-        (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls := by
-  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, lens, rent, policy, unlinked, run, rfl,
+        (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧
+        before.sysvars = c.sysvars := by
+  obtain ⟨st, post, same, stack, now, unix, none, caller, privileges, lens, rent, policy, unlinked, run, rfl,
     recorded⟩ := success
   obtain ⟨count, v, new, b, before, done, -, saw, accepted, sat, read, computed, ne, at_, memory, low, slot, rent',
-    silent, handler, linked, by_, passed, lens', slots, wrote, stepped, agree, made⟩ :=
+    silent, handler, linked, by_, passed, lens', slots, wrote, stepped, agree, made, sys⟩ :=
     ran_pda_from h safe bound bounds same stack now none run fits
   exact ⟨count, v, new, b, before, done, saw, accepted, sat, read, computed, ne, at_, memory, low, slot,
     rent'.trans rent, silent, handler ▸ policy, linked ▸ unlinked, by_.trans caller, passed.trans privileges,
-    lens'.trans lens, slots, wrote, stepped, agree, rfl, recorded.symm.trans made⟩
+    lens'.trans lens, slots, wrote, stepped, agree, rfl, recorded.symm.trans made,
+    sys.trans (by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent])⟩
 
 /-- What a successful instruction behind an address check did, for a handler that makes no call: the account of `check`
 is at the address of its seeds, and `h` with the found bump read and wrote what it declares. -/
@@ -215,12 +223,12 @@ theorem ran_pda_no_call {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGa
         (∀ i j, i ≠ j → x.key (g.targets i) ≠ x.key (g.targets j)) ∧ calls = [] ∧
         Wrote c c' pid (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) := by
   obtain ⟨count, v, new, b, before, done, saw, accepted, sat, read, computed, ne, _, _, _, _, _, silent, _, _, _, _, _,
-    _, wrote, stepped, agree, slotKept, made⟩ := ran_pda h safe bound bounds success fits
+    _, wrote, stepped, agree, slotKept, made, -⟩ := ran_pda h safe bound bounds success fits
   rw [quiet] at stepped
   cases stepped
   refine ⟨count, v, new, saw, accepted, sat, read, computed, ne, made.trans silent, wrote.owned,
     fun p listed a get => (agree _).trans (wrote.written p listed a get),
-    fun q a get out => (agree _).trans (wrote.kept q a get out), fun q out => ?_, slotKept⟩
+    fun q a get out => (agree _).trans (wrote.kept q a get out), fun q out => ?_, slotKept, success.sysvars⟩
   refine Eq.trans ?_ (wrote.others q out)
   unfold Chain.acctOrEmpty
   rw [agree q]
@@ -258,7 +266,7 @@ theorem ran_pda_call {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate 
           (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
         (when_ v c.slot new = true → ∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
   obtain ⟨count, v, new, b, before, done, saw, accepted, sat, read, computed, ne, at_, memory, low, _, _, silent, _, _,
-    _, _, _, _, wrote, stepped, agree, slotKept, made⟩ := ran_pda h safe bound bounds success fits
+    _, _, _, _, wrote, stepped, agree, slotKept, made, -⟩ := ran_pda h safe bound bounds success fits
   refine ⟨count, v, new, saw, accepted, sat, read, computed, ne, ?_⟩
   rw [declared] at stepped
   split at stepped

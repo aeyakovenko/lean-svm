@@ -270,7 +270,7 @@ theorem to_call (k : Compiled h ask step top call room reserve askWork work) (bo
     (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     (long : len.toNat ≤ ix.size) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
-    (stack : st.stackSp = STACK_MEM_HI)
+    (stack : st.stackSp = STACK_MEM_HI) (clock : st.sysvars = c.sysvars)
     (rights : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
     (lens : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens) {a : α}
     (pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a) :
@@ -302,7 +302,7 @@ theorem to_call (k : Compiled h ask step top call room reserve askWork work) (bo
     have small := k.fits.stack
     have low := k.reserveSmall
     refine ⟨base, s₁, ?_, shape, ⟨fun y high => frame y (fun which => which.elim (Nat.not_lt.mpr high) id),
-      ?_, ?_, ?_, ?_⟩, rep₁, asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
+      ?_, ?_, ?_, ?_, by rw [shape]; exact clock⟩, rep₁, asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
     · refine ran.trans (congrFun ?_ s₁)
       exact (bind_assoc (send h call st.slot asked.asked.read
         (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) (frameAt h room))
@@ -376,7 +376,7 @@ theorem from_call (k : Compiled h ask step top call room reserve askWork work) (
 theorem ran (k : Compiled h ask step top call room reserve askWork work) :
     h.Ran (main h ask step top call room getClockSlot) := by
   intro c c' ms sg ix pid calls cpi bounds nFit did
-  obtain ⟨st, post, rfl, same, stack, now, -, none, -, rights, lens, -, -, -, run, rfl, rfl⟩ := did
+  obtain ⟨st, post, rfl, same, stack, now, unix, none, -, rights, lens, rent, -, -, run, rfl, rfl⟩ := did
   have unfolded := run
   unfold main mainWith at unfolded
   obtain ⟨count, S⟩ := StrictInput.Prefix.of_ok h.reads.err bounds same nFit unfolded
@@ -395,7 +395,8 @@ theorem ran (k : Compiled h ask step top call room reserve askWork work) :
     obtain ⟨code, s', no⟩ := setup
     cases run.symm.trans no
   | ok a =>
-    have start := to_call h k bounds count full long same stack rights lens pre
+    have start := to_call h k bounds count full long same stack
+      (by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]) rights lens pre
     dsimp only at start
     cases all : askAll h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) a st.slot with
     | error e =>
@@ -449,7 +450,7 @@ theorem works (k : Compiled h ask step top call room reserve askWork work) :
   let st : SvmState := Handler.start c ms sg ix d.progId cpi linked returns
   obtain ⟨a, asked, pre, all, rfl⟩ :=
     (before_ok_iff h (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) _ _).mp before
-  have start := to_call h k bounds count full long (st := st) rfl rfl rfl rfl pre
+  have start := to_call h k bounds count full long (st := st) rfl rfl rfl rfl rfl pre
   dsimp only at start
   rw [show askAll h (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) a st.slot = _ from all]
     at start

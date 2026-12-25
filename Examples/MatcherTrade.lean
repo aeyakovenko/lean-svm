@@ -348,7 +348,7 @@ theorem tradesOnlyAsAnswered : TradesOnlyAsAnswered := by
     rfl
   -- what the call left
   have good := (takes_iff d _ _ c₂ (small Trade.quote)).mp ⟨answerSat, g, e, answered, settled⟩
-  obtain ⟨_, _, _, -, -, untouched, -⟩ := left.of_same same
+  obtain ⟨_, _, _, -, -, untouched, -⟩ := left.of_same same wrote.sysvars.symm
   have kept : ∀ key, key ≠ d.quote.key → c₂.acctOrEmpty key = d.c.acctOrEmpty key := fun key ne =>
     untouched key fun signer listed => by
       rcases List.mem_cons.mp listed with quote | book

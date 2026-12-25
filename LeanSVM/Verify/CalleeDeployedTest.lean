@@ -38,6 +38,8 @@ def held (key : Pubkey) : Option ChainAcct :=
 
 def chain : Chain :=
   { accts := held
+    slot := 300
+    unixTimestamp := 1700000000
     keysConsistent := fun k a h => by
       unfold held at h
       split at h
@@ -134,6 +136,7 @@ theorem moved : memReadU64 mem (slot 0 + 72) = 100 ∧ memReadU64 answer (slot 0
 theorem presents : Presents mem inv program data accounts chain := by
   constructor
   case program => decide +kernel
+  case sysvars => rfl
   case data => decide +kernel
   case metas => decide +kernel
   case infos =>
@@ -410,7 +413,7 @@ theorem deployed : Deployed program entry cpi [pubkeyToBytes program] := by
     have each := congrArg (fun l => l[j]?) both
     simp only [List.getElem?_map, at_, Option.map_some] at each
     exact Option.some.inj each
-  refine ⟨chain, left, same, ⟨defaultCpiHandler, [], fun _ _ => none, [source],
+  refine ⟨chain, left, same, presents.sysvars.trans shown.sysvars.symm, ⟨defaultCpiHandler, [], fun _ _ => none, [source],
     ByteArray.mk data.toArray, final, defaultCpiHandler_satisfies_cpiPolicyNested program, unlinked_nil, rfl,
     ?_, ?_, ran, rfl⟩, holds, fun j a x h h' wants => ?_⟩
   · intro k
@@ -445,7 +448,7 @@ theorem together : CpiPolicyNested caller cpi ∧ Deployed program entry cpi [pu
     (left.acctOrEmpty source).lamports = 95 ∧ (left.acctOrEmpty destination).lamports = 55 := by
   refine ⟨policy, deployed, by unfold PinnedUnlinked; decide +kernel,
     ⟨chain, mem, inv, answer, ?_, presents, answered, holds⟩, by decide +kernel, by decide +kernel⟩
-  exact ⟨fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ get _ => get, fun _ _ => rfl, rfl⟩
+  exact ⟨fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ get _ => get, fun _ _ => rfl, rfl, rfl⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CalleeDeployedTest."
 

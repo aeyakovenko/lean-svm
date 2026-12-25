@@ -98,6 +98,26 @@ theorem write_dataLens (signer : CallSigner ι) (p : Query.Cursor ι) (s t : Svm
     generalize mem : t.mem = m at same
     rw [same]
 
+/-- `write` leaves the sysvars. -/
+theorem write_sysvars (signer : CallSigner ι) (p : Query.Cursor ι) (s t : SvmState) (group : Ptr)
+    (hRoom : STACK_MEM_LO.toNat + signer.reserve.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (run : signer.write p s = .ok group t) : t.sysvars = s.sysvars := by
+  cases signer with
+  | seeds pda =>
+    change pda.write p s = .ok group t at run
+    unfold PdaSpecN.write at run
+    cases h1 : pda.seed1 <;> cases h2 : pda.seed2 <;> simp only [h1, h2] at run <;>
+      (obtain ⟨buf, mid, alloc, rest⟩ := (bind_ok_iff ..).mp run
+       cases alloc
+       cases rest
+       rfl)
+  | checked signer =>
+    obtain ⟨u, ran, same, -⟩ := signer.write_frame p s hRoom
+    obtain ⟨-, rfl⟩ := SvmStep.ok.inj (run.symm.trans ran)
+    generalize mem : t.mem = m at same
+    rw [same]
+    rfl
+
 end CallSigner
 
 end LeanSVM.Verify.DslBoundCpiExt

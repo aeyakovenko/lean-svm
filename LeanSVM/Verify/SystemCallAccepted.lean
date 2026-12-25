@@ -399,7 +399,7 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
     apply UInt64.toNat_inj.mp
     rw [u64_sub_toNat_noWrap (by omega)]
     omega
-  have start : CpiScratchFrame s.stackSp s₀.stackSp s₀ s := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+  have start : CpiScratchFrame s.stackSp s₀.stackSp s₀ s := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have room : 40 + 16 * (metasOf b es).length + 56 * (viewsOf b es).length ≤ reserve.toNat := by
     rw [metasLen, viewsLen]
     omega

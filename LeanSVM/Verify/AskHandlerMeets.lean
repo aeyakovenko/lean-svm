@@ -141,7 +141,7 @@ theorem answersWell_of_start {H : AskHandler k m (Fin n) len α β γ δ} {v : �
   intro c₁ wrote
   rw [none_] at wrote
   have same : ∀ key, c₁.acctOrEmpty key = d.c.acctOrEmpty key := fun key => wrote.others key List.not_mem_nil
-  exact ⟨accepts.of_same same, fun c₂ left => takes c₂ (left.of_same same)⟩
+  exact ⟨accepts.of_same same wrote.sysvars.symm, fun c₂ left => takes c₂ (left.of_same same wrote.sysvars.symm)⟩
 
 /-- **An instruction that meets the handler succeeds, if it may make the call and the called program answers well.**
 A call to this program itself is refused, so the target must be another one. -/
@@ -208,7 +208,7 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
         targetOk at_
       -- and the answer is taken
       obtain ⟨afterKept, left, -⟩ := AskHandler.after_call checked.sized d.fits d.enough unique dirtyOk
-        (checked.unsigned v d.c.slot new) at_.memory at_.stack at_.privileges at_.lens called
+        (checked.unsigned v d.c.slot new) at_.memory at_.stack at_.privileges at_.lens at_.clock called
       rw [at_.handler] at left
       rw [show (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n).key (h d.c.slot).call.progSlot =
         (h d.c.slot).call.target.eval d.inputs from can.program] at left

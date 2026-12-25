@@ -105,7 +105,7 @@ theorem works_pda_no_call {k n : Nat} {len : UInt64} {α β : Type} {check : Pda
   refine ⟨commitIx c ms sg last, .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds
     unlinked (entryIs.trans run) none,
     ⟨wrote.owned, fun p member a found => (agree _).trans (wrote.written p member a found),
-      fun q a found free => (agree _).trans (wrote.kept q a found free), fun q free => ?_, rfl⟩,
+      fun q a found free => (agree _).trans (wrote.kept q a found free), fun q free => ?_, rfl, rfl⟩,
     last, run, none, rfl⟩
   refine Eq.trans ?_ (wrote.others q free)
   unfold Chain.acctOrEmpty
