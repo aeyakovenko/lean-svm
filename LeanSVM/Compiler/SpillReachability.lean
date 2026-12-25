@@ -2,7 +2,7 @@
    certificate `SpillProgCert` and computable checkers `checkSpillProg` / `checkSpillProgFrame`,
    discharging `RuntimeAdmissibility.access` universally by induction on `CertifiedAdmissibility.Reach`. -/
 import LeanSVM.Compiler.AllocCheck
-import LeanSVM.Compiler.SpillTransfer
+import LeanSVM.Compiler.SpillCell
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
@@ -101,11 +101,6 @@ def frameSpillPrivate (p : Program) (fcert : FrameLayoutCert) (ec : FuncCert) (h
     (initStackSp : UInt64) (a : Ptr) : Prop :=
   ∃ d hc u, reachableFrame p fcert ec hs d hc u ∧
     inFrameSpill (initStackSp + 4096 * UInt64.ofNat d) (fcBase hc) (fcTotal hc) a
-def spillAccessOk (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
-  spillWritable p n && match spillAddr p with
-  | .stackPtr _ bh _ _ => decide (spHi + bh ≤ 2 ^ 64)
-  | .regionPtr _ bh _ _ => decide (0x200001000 + bh ≤ (2 : Int) ^ 64)
-  | _ => true
 def checkSpillAccess (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv)
     (s : Stmt) (rodataSize : Nat := 0) : Bool :=
   match s with
@@ -176,7 +171,7 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
   -- Where a host call writes is the `host` field's business. With `alloc` it is checked here too, because the count
   -- must not be overwritten, and only this analysis knows where a buffer is.
   | .syscall dst? sym args =>
-      if cert.allocLo.isNone || checkSpillSyscallWrites st.1 sym args then
+      if cert.allocLo.isNone || syscallKeepsCell spHi st.1 sym args then
         some (syscallPostEnv cert.useAccWalk st.1 dst?,
           writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
           if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
@@ -4971,32 +4966,6 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
       hSpB.trans hSteps.stackPtr_eq
     exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSpJ ▸ hLo, hSpJ ▸ hHi, tgtEnv, hTgtEnv,
       hSpB ▸ spillEnvModels_dropK hTgtM, hTgtW, hTgtSafe⟩
-/-- A frame or buffer pointer ends below the cell. `purePtrBox` only says "above the frames", so it is refused; the
-other pointers `spillWritable` takes are not at the cell. -/
-def spillBelowCell (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
-  match spillAddr p with
-  | .stackPtr _ _ _ h => decide (spHi + h + n ≤ 0x20003FFF8)
-  | .regionPtr _ _ _ h => decide (h + n ≤ 0x3EFF8)
-  | .purePtrBox _ => n == 0
-  | _ => true
-theorem spillAccessOk_keeps_cell {sp spHi frameLo : Int} {p : SpillVal} {w : UInt64} {n : Nat}
-    (hHi : sp ≤ spHi) (_hTop : sp ≤ 0x200040000) (_hFrame : frameLo ≤ 0x300000000) (hMod : p.Models sp frameLo w)
-    (hOk : spillAccessOk spHi p n = true) (hBelow : spillBelowCell spHi p n = true) :
-    ∀ k < n, ¬ (stackCell.toNat ≤ (w + UInt64.ofNat k).toNat ∧
-      (w + UInt64.ofNat k).toNat < stackCell.toNat + 8) := by
-  obtain ⟨hWr, hNW⟩ := Bool.and_eq_true _ _ |>.mp hOk
-  have cell : stackCell.toNat = 8590196728 := by decide
-  have hNoWrap : w.toNat + n ≤ 2 ^ 64 ∧ (w.toNat + n ≤ 8590196728 ∨ 8590196736 ≤ w.toNat ∨ n = 0) := by
-    simp only [SpillVal.Models, spillWritable, spillBelowCell] at hMod hWr hBelow
-    cases hv : spillAddr p
-    all_goals rw [hv] at hMod hWr hNW hBelow
-    all_goals simp only [spillInput, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hWr hNW hBelow
-    all_goals have _ := w.toNat_lt
-    all_goals omega
-  intro k hk
-  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega),
-    Nat.mod_eq_of_lt (by omega), cell]
-  omega
 private theorem spillAccessOk_disjoint {sp spHi frameLo : Int} {p : SpillVal} {w : UInt64} {n : Nat}
     {S : Ptr → Prop} (hHi : sp ≤ spHi) (hFrame : frameLo ≤ 0x300000000)
     (hS : ∀ a, S a → STACK_MEM_LO.toNat ≤ a.toNat ∧ (a.toNat : Int) < frameLo)
