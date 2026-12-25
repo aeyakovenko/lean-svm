@@ -2741,7 +2741,7 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
           | some r => avoids r p.2)
   | _, _, _ => false)
 
-private theorem arguments_eval {m env st}
+theorem arguments_eval {m env st}
     (hv : ∀ p ∈ m, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
     {args rs} (ha : arguments m args rs = true) :
     evalAtoms env args = some (rs.map (fun r => MonoVal.scalar (st.vregs r))) ∧
@@ -2761,7 +2761,7 @@ private theorem arguments_eval {m env st}
       all_goals try contradiction
       obtain ⟨hx, hl⟩ := ih ha.2
       simp [evalAtoms, he, ← hm, hx, hl]
-private theorem packed (st : IRState) (rs : List VReg) (hl : rs.length ≤ 5) :
+theorem packed (st : IRState) (rs : List VReg) (hl : rs.length ≤ 5) :
     sysArgs (rs.map (fun r => MonoVal.scalar (st.vregs r))) = some (evalCallArgs st rs.toArray) := by
   rcases rs with _ | ⟨a, rs⟩
   · rfl
