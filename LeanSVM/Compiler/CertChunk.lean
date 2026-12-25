@@ -41,3 +41,7 @@ elab "kernel_rfl" : tactic => do
   goal.assign (← Lean.Meta.mkEqRefl lhs)
 
 end LeanSVM.Compiler.CertChunk
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from liftTermElabM do
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.CertChunk."

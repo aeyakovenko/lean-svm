@@ -48,6 +48,7 @@ import LeanSVM.Compiler.SourceSimExecTest
 import LeanSVM.Svm.SourceSimExecChainTest
 import LeanSVM.Svm.FrontendDischargeTest
 import LeanSVM.Svm.ElfStepExample
+import LeanSVM.Svm.CertScaleProg
 import LeanSVM.Svm.CertSyscallProg
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest

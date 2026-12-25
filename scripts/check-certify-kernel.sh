@@ -6,6 +6,7 @@
 #      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
 #      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
 #      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
+#      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
 #      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
 #      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
@@ -18,7 +19,7 @@
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Svm.CertSyscallProg Examples.Counter Examples.ShadowCert Examples.ShadowCertMacro
+  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg Examples.Counter Examples.ShadowCert Examples.ShadowCertMacro
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -73,6 +74,8 @@ passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
+scale=LeanSVM.Svm.CertScaleProg
+passes "$scale" "$scale.branches16Entry" certifiedElf_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
