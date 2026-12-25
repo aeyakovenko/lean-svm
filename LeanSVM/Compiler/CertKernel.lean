@@ -250,7 +250,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let tail := rest ++
     dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer
   let count := min jobs parts.chunks.length
-  if jobs < 2 || parts.chunks.length < 32 then
+  if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail }
     return ({ base := none, chunks := [], final := imports ++ whole.whole }, whyNot)
   -- Round robin: the later chunks are the dearer ones.
