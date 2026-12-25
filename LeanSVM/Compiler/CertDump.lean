@@ -647,6 +647,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     spillCert) ++ "\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx nf
+  let lowerChecks : List (String × String) :=
+    [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
+     ("lowerCFG", "checkProgramCFG rawProg"),
+     ("lowerCertProg", "OptimizeProofs.certifyLoweredProg rawProg"),
+     ("lowerRodata", "checkRodataCert rawProg rawProg.rodataTables"),
+     ("lowerKinds", "LowerABIEndToEnd.checkFunctionKinds rawProg"),
+     ("lowerRoot", "LowerABIEndToEnd.checkRootBindingABI monoProg monoRodata rawProg lowerCert"),
+     ("lowerLinks", "LowerHelperABI.checkNodeLinksABI ⟨monoProg, monoRodata, rawProg, lowerCert⟩"),
+     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n    (_root_.Option.none :: [" ++
+       ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+         s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
   let factsDefs :=
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
@@ -659,20 +670,29 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     lowerPre
   let replayDefs :=
     lowerPost ++
+    "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
+    "".intercalate (lowerChecks.map fun (name, stmt) =>
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
-    "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
-    "   by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
+    "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
-    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), by decide +kernel⟩\n\n" ++
-    "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
-    "  ⟨rawProg, optProg, optCert,\n" ++
-    "   _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.entry optProg.entry " ++
+    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), lowerCoverage⟩\n\n" ++
+    "def optEntry : _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay :=\n" ++
+    "  _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.entry optProg.entry " ++
     "optCert.entryTrace\n" ++
-    "     (by decide +kernel) (by decide +kernel),\n" ++
-    "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
+    "    (by decide +kernel) (by decide +kernel)\n" ++
+    "".intercalate (helperOptDefs.zipIdx.map fun (d, i) =>
+      s!"def optHelper_{i} : _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay :=\n{d}\n") ++
+    "theorem optPruned : _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers optProg.helpers\n" ++
+    "    (_root_.LeanSVM.Compiler.removeDeadHelpers\n" ++
+    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true := by\n" ++
+    "  decide +kernel\n" ++
+    "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
+    "  ⟨rawProg, optProg, optCert, optEntry,\n" ++
+    "   [" ++ ", ".intercalate ((List.range helperOptDefs.length).map (s!"optHelper_{·}")) ++ "],\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), optPruned, (by kernel_rfl)⟩\n\n" ++
     "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
     entryMach.2 ++
     "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
