@@ -1528,7 +1528,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       "sourceCorrespondenceOrRefuses" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.
     (if LeanSVM.Compiler.Meaning.noRefusal m then
-      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " _root_.rfl"
+      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " (by decide +kernel)"
     else "")
 
 end LeanSVM.Compiler.MeaningGen
