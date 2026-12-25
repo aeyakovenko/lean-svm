@@ -659,6 +659,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     | `LeanSVM.rawStoreU16, [.var a, .var w, .var st] => store 16 a w st
     | `LeanSVM.rawStoreU32, [.var a, .var w, .var st] => store 32 a w st
     | `LeanSVM.rawStoreU64, [.var a, .var w, .var st] => store 64 a w st
+    | `LeanSVM.rawStackAlloc, [.var n, .var st] =>
+      let (tn, pn) ← word env n
+      access (.word s!"x{x}") s!"x{x}" s!"{svm}rawStackAlloc {tn}" "apply_stackAlloc"
+        [pn, (← bound env st).proof]
     | `LeanSVM.AccountView.nextCursor, [.var a, .var st] =>
       let (ta, pa) ← word env a
       let pst := (← bound env st).proof

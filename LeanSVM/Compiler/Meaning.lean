@@ -248,6 +248,18 @@ theorem apply_loadU8 {a : UInt64} (hd : findDecl m ``rawLoadU8 = none) :
   cases mc
   rfl
 
+/-- A stack buffer: the cursor moves down, and the buffer starts where it now is. -/
+theorem apply_stackAlloc {n : UInt64} (hd : findDecl m ``rawStackAlloc = none) :
+    applyFn m ro call ``rawStackAlloc [.scalar n, .erased] = liftStep .scalar (rawStackAlloc n) := by
+  funext mc
+  have h : evalPrim ro ``rawStackAlloc [.scalar n, .erased] mc =
+      .val (okVal (.scalar (mc.host.stackSp - ((n + 7) &&& 0xFFFFFFFFFFFFFFF8))))
+        { mc with host := { mc.host with stackSp := mc.host.stackSp - ((n + 7) &&& 0xFFFFFFFFFFFFFFF8) } } := by
+    rfl
+  simp only [applyFn_prim m ro call hd, h, liftStep, rawStackAlloc]
+  cases mc
+  rfl
+
 theorem apply_storeU64 {a v : UInt64} (hd : findDecl m ``rawStoreU64 = none) :
     applyFn m ro call ``rawStoreU64 [.scalar a, .scalar v, .erased]
       = liftStep (fun _ => .erased) (rawStoreU64 a v) := by
