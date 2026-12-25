@@ -96,8 +96,8 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"error: failed to import Lean module '{modStr}': {e}"
       IO.eprintln "hint: run `lake build` first so the module .olean is up to date"
       return 1
-    let strict := checkElf?.isSome || dumpCert?.isSome || kernelSo?.isSome
-    let result := if strict then compileEntrypointCertifiedStrict env declName
+    let useStrict := checkElf?.isSome || dumpCert?.isSome || kernelSo?.isSome
+    let result := if useStrict then compileEntrypointCertifiedStrict env declName
                   else (diagnoseStrict env declName {}).mapError reprStr
     match result with
     | .error err =>

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
+#      Programs without stack buffers and `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
 #      `returnDataEntry` (`sol_set_return_data`), `sha256Entry` and `clockSlotAndTsEntry`
 #      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
@@ -27,7 +28,16 @@ mkdir -p "$work"
 mod=LeanSVM.Svm.RealBytesChainProg
 entry=$mod.helperCertFixtureEntry
 lake env "$bin" build "$mod" "$entry" -o "$work/good.so" --certify >/dev/null
-lake env "$bin" certify "$mod" "$entry" --so "$work/good.so" --kernel-proof
+# The third argument is the theorem that must have been checked.
+passes() {
+  local log="$work/$2.log"
+  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof | tee "$log"
+  grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
+    echo "FAIL: $2 did not get $3 (see $log)"
+    exit 1
+  }
+}
+passes "$mod" "$entry" certifiedElf_so --so "$work/good.so"
 
 python3 -I - "$work/good.so" "$work/bad.so" <<'PY'
 import sys
@@ -59,9 +69,9 @@ refused() {
   }
   echo "$decl refused: OK"
 }
-lake env "$bin" certify "$sys" "$sys.returnDataEntry" --kernel-proof
-lake env "$bin" certify "$sys" "$sys.sha256Entry" --kernel-proof
-lake env "$bin" certify "$sys" "$sys.clockSlotAndTsEntry" --kernel-proof
+passes "$sys" "$sys.returnDataEntry" certifiedElf_so
+passes "$sys" "$sys.sha256Entry" certifiedElf_so
+passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
@@ -104,13 +114,13 @@ open Lean LeanSVM.Compiler.CertKernel
   let env ← importModules #[{ module := \`$mod_name }] {}
   for (file, want) in [("shadow-good.so", true), ("shadow-bad.so", false)] do
     let so ← IO.FS.readBinFile ("$work/" ++ file)
-    let res := checkStatement env \`$mod_name.chainRefines_so so \`$shadow.entry
+    let res := checkStatement env \`$mod_name.certifiedElf_so so \`$shadow.entry
     unless res.toOption.isSome == want do
       throw (IO.userError s!"checkStatement gave the wrong verdict for {file}")
 EOF
 lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
-refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "does not state ChainRefines"
+refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
 
 for name in returnDataEntry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null

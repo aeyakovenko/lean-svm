@@ -5,10 +5,13 @@
   directory `.lake/build/cert-cache/<sha256 of the .so>/<entry>_<pid>/` and compiles it with
   `lake env lean`.
 
+  The statement is `Svm.CertifiedElf <.so bytes> <entry>` for a program without stack buffers and
+  `.rodata`, and `Svm.ChainRefines` for the other supported programs.
+
   The generated file imports the module under certification, so its names, macros and elaborators
   can change what that file says (`lean-svm#175`). It is therefore not trusted to judge itself:
-  this driver loads the compiled `.olean`, builds `ChainRefines <.so bytes> .. <entry>` as a kernel
-  term, has the kernel check `chainRefines_so` against it, and collects its axioms. As a second
+  this driver loads the compiled `.olean`, builds the statement about the `.so` bytes and `<entry>` as a
+  kernel term, has the kernel check the theorem of the module against it, and collects its axioms. As a second
   layer the generated file has no `open`, writes trusted names with `_root_.` and declares into a
   namespace with a random suffix.
 
@@ -26,6 +29,7 @@
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.ClockDischarge
+import LeanSVM.Svm.ElfStepNoAlloc
 
 set_option autoImplicit false
 
@@ -88,9 +92,21 @@ private def clockSafety (entry ds : String) (param : Nat) : String :=
   "    fullCert.lowerReplay.ctx fullCert.cursorBundle.loads) monoProg monoRodata _ _\n" ++
   s!"  svm_safe_exec [{ds}]\n\n"
 
+/-- The theorem that `certify` states about the `.so`. -/
+def targetName (certified : Bool) : String :=
+  if certified then "certifiedElf_so" else "chainRefines_so"
+
+/-- Whether `certify` states `CertifiedElf`: no stack buffer and no `.rodata`, so that the program's
+result does not depend on where the stack starts. -/
+def statesCertifiedElf (res : CertifiedCompileResult) : Bool :=
+  match res.lowerEvidence? with
+  | some ev => StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg &&
+      res.optProg.rodata.size == 0 && LeanSVM.Compiler.StartShiftNoAlloc.checkStartFree ev.monoProg
+  | none => false
+
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
-    (so : ByteArray) (clock : Bool) : String :=
+    (so : ByteArray) (clock certified : Bool) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
@@ -111,18 +127,27 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
+  (if certified then
+    "theorem certifiedElf_so :\n" ++
+    s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
+    "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noAlloc fullCert\n" ++
+    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
+    s!"    ({c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
+    "      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro))\n" ++
+    "    (by decide +kernel) neverErr0\n\n"
+  else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
   "      fullCert.optReplay.optProg.rodata\n" ++
   "      (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
   "      (fun cpi => cpi = _root_.LeanSVM.defaultCpiHandler)\n" ++
   s!"      _root_.{entry} :=\n" ++
-  "  supplied_eq ▸ chainRefines_of_tcb frontendTcb\n\n" ++
-  "/-- Ties the printed hash to the bytes `chainRefines_so` speaks about. -/\n" ++
+  "  supplied_eq ▸ chainRefines_of_tcb frontendTcb\n\n") ++
+  "/-- Ties the printed hash to the bytes of the statement above. -/\n" ++
   s!"theorem so_sha256 : {c}CertificateSHA256Chunks.sha256Hex suppliedElf = \"{sha}\" :=\n" ++
   s!"  supplied_eq ▸ {c}CertificateSHA256Chunks.sha256Hex_eq_of_trace fullCert.shaTrace\n" ++
   "    fullCert.hHex\n\n" ++
-  "#check @chainRefines_so\n" ++
+  s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
 /-- Full source of the certificate module, or why the program is outside the supported class. -/
@@ -159,8 +184,9 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   unless src.endsWith footer do
     throw "unexpected generated module footer"
   let body := (src.take (src.length - footer.length)).toString
-  return "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++ body ++
-    dischargeSection entryStr (userDefs env entry) param so clock ++ footer
+  return "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
+    "import LeanSVM.Svm.ElfStepNoAlloc\n" ++ body ++
+    dischargeSection entryStr (userDefs env entry) param so clock (statesCertifiedElf res) ++ footer
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -212,13 +238,21 @@ def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Na
     Except String (List Name) := do
   let some (.thmInfo info) := env.find? thm | .error s!"{thm} is not a theorem"
   let args := info.type.getAppArgs
-  unless info.type.getAppFn.isConstOf ``LeanSVM.Svm.ChainRefines && args.size == 6 &&
-      info.levelParams.isEmpty do
-    .error s!"{thm} does not state ChainRefines"
+  let certified := match thm with
+    | .str _ s => s == targetName true
+    | _ => false
+  let type ← if certified then
+    unless info.levelParams.isEmpty do .error s!"{thm} is universe polymorphic"
+    pure (mkApp2 (mkConst ``LeanSVM.Svm.CertifiedElf) (bytesExpr so) (mkConst entry))
+  else
+    unless info.type.getAppFn.isConstOf ``LeanSVM.Svm.ChainRefines && args.size == 6 &&
+        info.levelParams.isEmpty do
+      .error s!"{thm} does not state ChainRefines"
+    pure (expectedType so args[1]! args[2]! entry)
   let checkedName := thm ++ `checkedByDriver
   let decl := Declaration.thmDecl
     { name := checkedName, levelParams := [],
-      type := expectedType so args[1]! args[2]! entry, value := mkConst thm }
+      type, value := mkConst thm }
   let env' ← match env.addDeclCore 0 100000 decl none with
     | .ok env' => pure env'
     | .error e =>
@@ -271,7 +305,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     return ← fail ((out.stdout ++ out.stderr).take 4000).toString
   searchPathRef.modify (dir :: ·)
   let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
-  let thm := Name.str (Name.mkSimple modName) "chainRefines_so"
+  let thm := Name.str (Name.mkSimple modName) (targetName (statesCertifiedElf res))
   let shaThm := Name.str (Name.mkSimple modName) "so_sha256"
   let checkAll : Except String (List Name) := do
     let axs ← checkStatement certEnv thm so entry
