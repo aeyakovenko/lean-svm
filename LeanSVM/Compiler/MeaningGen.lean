@@ -213,7 +213,15 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let ⟨.unit, p⟩ ← bound env a | fail "the program returns something else than `()`"
     setUnit "(.ctor 0 [])"
     pure (s!"{svm}SolanaM.pure ()", [s!"exact {lib}node_ok {p} {(← bound env st).proof}"])
-  | code => fail s!"no rule for this lowered code yet: {(reprStr code).take 200}"
+  | .letBind _ (.ctor tag as) _ => fail s!"a constructor {tag} with {as.length} fields"
+  | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
+  | .letBind _ (.app fn _) _ => fail s!"a call of {fn}"
+  | .letBind .. => fail "a literal or projection"
+  | .jp .. => fail "a join point"
+  | .jmp .. => fail "a jump to a join point"
+  | .cases .. => fail "a match"
+  | .ret .. => fail "a return"
+  | .unreach => fail "unreachable code"
 
 private partial def step (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
     (rule : String) (b : MonoCode) : ReadM (String × List String) := do

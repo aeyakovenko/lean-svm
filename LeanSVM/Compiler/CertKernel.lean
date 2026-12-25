@@ -171,9 +171,10 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
-/-- Full source of the certificate module, or why the program is outside the supported class. -/
+/-- Full source of the certificate module and, if the module does not read the lowered code back, why
+not; or why the program is outside the supported class. -/
 def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so : ByteArray) : Except String String := do
+    (res : CertifiedCompileResult) (so : ByteArray) : Except String (String × Option String) := do
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
@@ -210,12 +211,18 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   let body := (src.take (src.length - footer.length)).toString
   let defs := userDefs env entry
   -- Read the lowered code back where that is supported; the rest keeps the symbolic run.
-  let meaning := if clock || !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then none else
-    (MeaningGen.render ev.monoProg entryStr (defs.map toString)).toOption
+  let readBack : Except String String :=
+    if clock then .error "a stack allocation"
+    else if !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then .error "compiler-made stack slots"
+    else MeaningGen.render ev.monoProg entryStr (defs.map toString)
+  let meaning := readBack.toOption
   let imports := if meaning.isSome then "import LeanSVM.Compiler.MeaningTcb\n" else ""
-  return imports ++ "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
+  let whyNot := match readBack with
+    | .ok _ => none
+    | .error why => some why
+  return (imports ++ "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
     "import LeanSVM.Svm.ElfStepNoAlloc\n" ++ body ++
-    dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer
+    dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer, whyNot)
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -308,7 +315,10 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   let nonce ← IO.getRandomBytes 8
   let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
   let src ← match renderKernelModule env modName targetMod entry res so with
-    | .ok s => pure s
+    | .ok (s, whyNot) =>
+      if let some why := whyNot then
+        IO.println s!"read-back not available: {why}, falling back"
+      pure s
     | .error e =>
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
