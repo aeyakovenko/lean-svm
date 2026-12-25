@@ -88,7 +88,7 @@ theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr
     exact ⟨z, raw, code, mem, congrArg (fun h => h.cpiCalls) host⟩
   constructor
   · intro c₀ metas signers data progId cpi linked returns post solana source
-    have same := independent c₀ metas signers data progId cpi linked returns solana.bounds
+    have same := independent c₀ metas signers data progId cpi linked returns solana
     rw [source] at same
     cases there : entry ACC_MEM_LO (elfStart (certRodataBase c) c.optReplay.optProg.rodata
         (instrStart c₀ metas signers data progId cpi linked returns)) with
@@ -102,7 +102,7 @@ theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr
         rw [there])
       exact ⟨z, halts, rc, mem.trans same.1.symm, calls.trans same.2.symm⟩
   · intro c₀ metas signers data progId cpi linked returns code post z solana source halts
-    have same := independent c₀ metas signers data progId cpi linked returns solana.bounds
+    have same := independent c₀ metas signers data progId cpi linked returns solana
     rw [source] at same
     cases there : entry ACC_MEM_LO (elfStart (certRodataBase c) c.optReplay.optProg.rodata
         (instrStart c₀ metas signers data progId cpi linked returns)) with

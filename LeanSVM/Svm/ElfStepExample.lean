@@ -178,6 +178,19 @@ theorem elf_runs : ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [
       rw [done]
       decide +kernel
 
+/-! ## All of it, about the bytes -/
+
+/-- For the ELF `cert.elfBytes`, whose SHA-256 is the one in the certificate: its `.text` and `.rodata` are `text`
+and `rodata`, the promise holds of every step they make, and they do make a successful one. -/
+theorem bytes_addsTen :
+    CertificateSHA256Chunks.sha256Hex cert.elfBytes = cert.expectedSha256Hex ∧
+      verifyCertifiedElfBytes cert.elfBytes text rodata = .ok () ∧
+      (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry →
+        AddsTen (ElfStep text rodata (certRodataBase cert) d)) ∧
+      ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [] ByteArray.empty Pubkey.zero
+        defaultCpiHandler [] (fun _ _ => none) z :=
+  ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, elf_matches.1, elf_addsTen, elf_runs⟩
+
 end LeanSVM.Svm.ElfStepExample
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.ElfStepExample."

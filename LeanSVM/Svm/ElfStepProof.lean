@@ -205,6 +205,24 @@ theorem elf_attempt : ElfAttemptStatement := by
       rw [run]
       exact commit lengths
 
+/-- A history of the ELF is a history of the program, so what holds after every history of the program holds after
+every history of the ELF. -/
+theorem elf_history {d : Deployment} (same : ElfMatches text rodata base d.entrypoint) {c c' : Chain}
+    {entries : List TxEntry} (run : HistoryPath (ElfStep text rodata base d) c entries c') :
+    HistoryPath (EntryStep d) c entries c' := by
+  induction run with
+  | nil c => exact .nil c
+  | entry step _ ih => exact .entry (elfStep_sound _ _ _ d same _ _ _ step) ih
+  | reap _ ih => exact .reap ih
+  | time slot accts _ ih => exact .time slot accts ih
+
+/-- A chain that the ELF can be in is `Reached` by the program. -/
+theorem elf_reached {d : Deployment} (same : ElfMatches text rodata base d.entrypoint)
+    (notSystem : d.progId ≠ systemProgId) {c₀ c : Chain} (new : ∀ k, (c₀.acctOrEmpty k).owner ≠ d.progId)
+    {history : List TxEntry} (run : HistoryPath (ElfStep text rodata base d) c₀ history c) :
+    Reached d.entrypoint d c :=
+  ⟨rfl, notSystem, c₀, history, new, elf_history same run⟩
+
 theorem elf_callee : ElfCalleeStatement := by
   intro text rodata base entry same program data accounts c c' ran
   obtain ⟨inner, linked, returns, signers, ix, z, bytes, signs, ran, rfl⟩ := ran
@@ -220,3 +238,5 @@ end LeanSVM.Svm
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elfStep_complete"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_attempt"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_callee"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_history"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elf_reached"
