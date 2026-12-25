@@ -80,6 +80,7 @@ private def stmt : Stmt → Bytes
   | .syscall d s a => tagged 14 [option nat d, string s, array nat a]
   | .call d s a => tagged 15 [option nat d, string s, array nat a]
   | .rodataLoad sz d i o n => tagged 16 [mem sz, nat d, nat i, u32 o, nat n]
+  | .alloc d n => tagged 17 [nat d, i32 n]
 
 private def term : Term → Bytes
   | .jmp t a => tagged 0 [nat t, array nat a]

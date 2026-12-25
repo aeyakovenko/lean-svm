@@ -849,6 +849,11 @@ private theorem checkSpillCallSummary_shift (callerSp : Int) (callerEnv postEnv 
   simp only [checkSpillCallSummary, show callerSp + 4096 - callerSp = 4096 from by omega,
     show callerSp - (callerSp + 4096) = -4096 from by omega]
   rfl
+/-- Not yet accepted: the cell is not one of the private addresses of this analysis (lean-svm#173). -/
+private theorem stepSpillStmtWith_alloc (acc cert u spLo spHi stackAllocBytes st d size) :
+    stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.alloc d size) = none := by
+  simp [stepSpillStmtWith, checkSpillStmtRange]
+
 private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBytes st s st'}
     (hNS : ∀ d sym a, s ≠ .syscall d sym a) (hNC : ∀ d l a, s ≠ .call d l a)
     (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st s = some st') :
@@ -1653,6 +1658,10 @@ private theorem evalIRProgStmts_spill_step_with {acc : SpillCheckOps} {fcert cer
         cases hEval
         exact hCND1
       | cons _ _ => exact hIH.2.2
+    | alloc _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_alloc] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -1694,6 +1703,7 @@ private theorem evalIRStmt_preserve_accMem {ws : SpillWalkSpec} {spLo spHi frame
       preEnv postEnv _ ir ir1 (some ws) true true none rfl hLo hHi hPreT hS
       (by simpa [checkSpillStmtRange, spillStmtEnvRange] using hChk)
     exact hMT.2.1 rfl
+  | alloc _ _ => simp [checkSpillStmtRange] at hChk
   | syscall _ _ _ | call _ _ _ => cases hS
   | binOp _ _ _ _ | binImm _ _ _ _ =>
     simp only [evalIRStmt] at hS
@@ -1821,6 +1831,10 @@ private theorem evalIRProgStmts_preserve_accMem {acc : SpillCheckOps} {fcert cer
           all_goals exact hRetMem
         exact ih hTail hMidC (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hPres.2
           (hMidC ▸ hMidMod) hMemRet hEval
+    | alloc _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_alloc] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -3467,6 +3481,10 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
     · exact hSafe.2.2 bs hBs
     · cases hBs
   cases s with
+  | alloc d n =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | constImm d imm =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
@@ -4967,6 +4985,9 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
     fun P hP pVal w sz hPMod hOk k hk =>
       spillAccessOk_disjoint hHi hFrame (fun a ha => hPriv a (hP a ha)) hPMod hOk k (hSz sz ▸ hk)
   cases s with
+  | alloc _ _ =>
+    rw [stepSpillStmtWith_alloc] at hStep
+    cases hStep
   | load sz _ b o =>
     exact handleAccess D hDPriv _ _ sz (spillShiftAddrRange_sound _ _ _ _ _ _ o hLo hHi (hMod.2 b))
       (stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hStep).2.1
@@ -5430,6 +5451,7 @@ private theorem evalIRStmt_rodata_pres {spLo spHi frameLo : Int}
     cases sz
     all_goals decide
   cases s with
+  | alloc _ _ => simp [checkSpillAccessFrame] at hAcc
   | store sz b o _ | storeImm sz b o _ =>
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
@@ -5593,6 +5615,10 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
         hu hFu hb (hSub _ (List.mem_cons_self ..)) hSpD hLo hHi hPre hStep hFind hLen hr hBase hBytes hMir hCall
       exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD)
         (.resume hr hFind hLen hCall) hRest hRetMod hB1 hBy1 hM1 hEval
+    | alloc _ _ =>
+      dsimp only at hEval
+      rw [stepSpillStmtWith_alloc] at hStep
+      cases hStep
     | _ =>
       dsimp only at hEval
       split at hEval
@@ -5813,6 +5839,9 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
       split
       all_goals rfl
     cases s with
+    | alloc _ _ =>
+      rw [stepSpillStmtWith_alloc] at hStep
+      cases hStep
     | load sz _ b o =>
       exact with_envModels_reg_val hMod b fun _ hReg =>
         let hD := spillAccessOkFrameRel_disjoint_dirty hMaxF hCert hSpLo hSpHi hd hu hSp hDSub hW
