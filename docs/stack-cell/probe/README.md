@@ -13,3 +13,6 @@
 * `Depth.lean` is the frame bound lemma: `lake env lean Depth.lean`.
 * `stack_cell_spike_tests.rs` runs the ELF of `Examples/StackCellSpike.lean` under LiteSVM, the same way, with
   `SPIKE_SO=/path/to/spike.so`.
+* `Ret2.lean` and `ret2_tests.rs` (`RET2_SO=...`): a caller reads what its callee left in `r0..r5`. It does, on
+  LiteSVM 0.18.2 (solana-sbpf 0.23.0, interpreter, aarch64). The x86_64 JIT was not run; its source restores only
+  `r6..r9` and `r10` after a call (`jit.rs`, `emit_internal_call`).
