@@ -160,6 +160,21 @@ def disownByCall (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 1 0 0
   SolanaM.require (rc == 0) rc
 
+/-- Gives its account to the System program and then passes it to a callee. Accounts: the program's account, the
+callee. -/
+def disownThenCall (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  disown input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -219,11 +234,12 @@ private def clockTx : HarnessTx :=
   | .ok () s => s.returnData == u64LeBytes 300 ++ u64LeBytes 1700000000
   | .err _ _ => false)
 
-private def calleeTx (size : Nat) (callee : Ptr → SolanaM Unit) : HarnessTx :=
+private def calleeTx (size : Nat) (callee : Ptr → SolanaM Unit) (data : List UInt8 := List.replicate size 0) :
+    HarnessTx :=
   { programId := program
     accounts :=
       [ { key := testPubkey 1, owner := calleeId, lamports := 1000000000,
-          data := bytesOfList (List.replicate size 0), isWritable := true },
+          data := bytesOfList data, isWritable := true },
         { key := calleeId, executable := true } ]
     cpiHandler := calleeLinkedCpiHandler calleeId (do callee ACC_MEM_LO; pure 0) defaultCpiHandler }
 
@@ -235,10 +251,27 @@ private def ownTx (data : List UInt8) : HarnessTx :=
         { key := calleeId, executable := true } ]
     cpiHandler := calleeLinkedCpiHandler calleeId (do idle ACC_MEM_LO; pure 0) defaultCpiHandler }
 
--- Before the fix the model accepts all three; Solana refuses them (#180, #209).
--- #209: `growTwice` is too slow to run here (10 KiB through a linked callee); LiteSVM shows it.
+-- #209: a call may not leave an account more than 10 KiB over the length at the start of the instruction. Here the
+-- account started with 8 bytes and an earlier call has grown it to 10248. (`growTwice` is too slow to run here: 10 KiB
+-- through a linked callee. LiteSVM runs it.)
+private def grown : CpiInvocation :=
+  { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0, infos := [], seedsPtr := 0,
+    seedsLen := 0, callerSlotOrigDataLens := fun _ => some 8 }
+private def second : CpiAccountInfo :=
+  { infoPtr := 0, keyPtr := 0, lamportsPtr := 72, dataLen := 10248, dataPtr := 0, ownerPtr := 0, isSigner := false,
+    isWritable := true }
+
+#guard cpiGrowthOk grown second 10248
+#guard !cpiGrowthOk grown second 20488
+
+-- #180: a called program gives its account away with data in it.
+#guard (calleeTx 2 disown).succeeds disownByCall
+#guard !(calleeTx 2 disown [0x12, 0x34]).succeeds disownByCall
+
+-- OPEN (#180, #209): what a program writes itself is not checked at the end of its instruction, nor before its next
+-- call. The model accepts these; Solana refuses them.
 #guard (ownTx [0, 0, 0, 0, 0, 0, 0, 0]).succeeds growAroundCall
 #guard (ownTx [0x12, 0x34]).succeeds disown
-#guard (calleeTx 2 disown).succeeds disownByCall
+#guard (ownTx [0x12, 0x34]).succeeds disownThenCall
 
 end Examples.ModelGaps

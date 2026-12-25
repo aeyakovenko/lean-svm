@@ -239,6 +239,10 @@ fn an_owner_change_needs_all_data_zero() {
     );
     assert_eq!(on_account("disown", "idle", PROGRAM, vec![0, 0]), Ok(2));
     assert_eq!(
+        on_account("disownThenCall", "idle", PROGRAM, vec![0x12, 0x34]),
+        Err(InstructionError::ModifiedProgramId)
+    );
+    assert_eq!(
         on_account("disownByCall", "disown", CALLEE, vec![0x12, 0x34]),
         Err(InstructionError::ModifiedProgramId)
     );
