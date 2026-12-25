@@ -1,8 +1,9 @@
 import LeanSVM.Svm.ElfStepProof
+import LeanSVM.Svm.ElfStepReadback
 import LeanSVM.Compiler.StrictElfDischargeCursor
 
 /-!
-# `ElfMatches` for the bytes of a certified ELF (`lean-svm#173`)
+# `CertifiedElf` from a compiler certificate (`lean-svm#173`)
 
 From a compiler certificate and its front-end record, with `StartIndependent` (proved for programs without stack
 buffers in `ElfStepNoAlloc`).
@@ -18,24 +19,106 @@ open LeanSVM LeanSVM.SBPF LeanSVM.SBPF.AssembleSound LeanSVM.Compiler LeanSVM.Co
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Verify
 open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.Compiler.LowerReachEndToEnd
 
+/-- The model's start as the ELF has it: the sBPF v3 entry stack pointer, and `.rodata` in memory. -/
+def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
+  { s with mem := overlayRodata rodataBase rodata s.mem, stackSp := sbpfInitStackSp }
+
+/-- Two runs end alike: the same error code, or success with the same account memory and calls. -/
+def SameResult : SvmStep Unit → SvmStep Unit → Prop
+  | .ok _ a, .ok _ b => AccMemEq a b ∧ a.cpiCalls = b.cpiCalls
+  | .err code _, .err code' _ => code = code'
+  | _, _ => False
+
+/-- The program's result does not depend on where its stack starts or on `.rodata` being in memory. The one fact
+about the program that the certificate does not give yet, and `ElfStepNoAlloc` proves it without stack buffers. -/
+def StartIndependent (rodataBase : UInt64) (rodata : ByteArray) (entry : Ptr → SolanaM Unit) : Prop :=
+  ∀ c metas signers data progId cpi linked returns, SolanaFacts progId cpi linked returns c metas signers data →
+    SameResult (entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns))
+      (entry ACC_MEM_LO (elfStart rodataBase rodata (instrStart c metas signers data progId cpi linked returns)))
+
+/-! ## The padding of the read-only segment -/
+
+private theorem rodataByte_padded {r p : ByteArray} {n : Nat} (h : p.data = r.data ++ Array.replicate n 0) (i : Nat) :
+    LowerProofs.rodataByte p i = LowerProofs.rodataByte r i := by
+  unfold LowerProofs.rodataByte
+  rw [h]
+  simp only [Array.getD_eq_getD_getElem?, Array.getElem?_append, Array.getElem?_replicate]
+  split
+  · rfl
+  · next above =>
+    rw [Array.getElem?_eq_none (by omega)]
+    split <;> rfl
+
+/-- Where memory is zero, mapping the zeros after `.rodata` changes nothing. -/
+private theorem overlayRodata_padded {r p : ByteArray} {n : Nat} (h : p.data = r.data ++ Array.replicate n 0)
+    (base : UInt64) (mem : UInt64 → UInt8) (zero : ∀ a : UInt64, a.toNat < base.toNat + p.size → mem a = 0) :
+    overlayRodata base p mem = overlayRodata base r mem := by
+  have size : p.size = r.size + n := by
+    change p.data.size = r.data.size + n
+    rw [h]
+    simp
+  funext a
+  unfold overlayRodata
+  by_cases here : base.toNat ≤ a.toNat ∧ a.toNat < base.toNat + r.size
+  · rw [ite_eq_left here, ite_eq_left ⟨here.1, by omega⟩, rodataByte_padded h]
+  · rw [ite_eq_right here]
+    split
+    · next padded =>
+      rw [rodataByte_padded h, zero a padded.2]
+      unfold LowerProofs.rodataByte
+      have past : r.data.size ≤ a.toNat - base.toNat := by
+        change r.size ≤ _
+        omega
+      rw [Array.getD_eq_getD_getElem?, Array.getElem?_eq_none past]
+      rfl
+    · rfl
+
+private theorem rawMachineRun_rodata (text r r' : ByteArray) (n : Nat) (s : MachineState) :
+    rawMachineRun text r n s = rawMachineRun text r' n s := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    unfold rawMachineRun
+    rw [ih]
+    rfl
+
+private theorem rawMachineHalts_rodata {text r r' : ByteArray} {x : Input} {y : Output}
+    (mirror : RodataMirror x.initMem x.rodataBase r') (h : RawMachineHalts text r x y) :
+    RawMachineHalts text r' x y := by
+  obtain ⟨s0, sN, hIn, ⟨fuel, run⟩, out⟩ := h
+  exact ⟨s0, sN, ⟨hIn.1, mirror⟩, ⟨fuel, (rawMachineRun_rodata _ _ _ _ _).trans run⟩, out⟩
+
+private theorem instrStart_below (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (data : ByteArray)
+    (progId : Pubkey) (cpi : VerifyCpiHandler) (linked : List (List UInt8))
+    (returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)) (a : UInt64)
+    (below : a.toNat < ACC_MEM_LO.toNat) : (instrStart c metas signers data progId cpi linked returns).mem a = 0 := by
+  change serializeMem c metas signers data progId a = 0
+  unfold serializeMem
+  exact ite_eq_left below
+
 /-- Where the certificate puts `.rodata`. -/
 def certRodataBase (c : FullCursorReplayCertificate) : UInt64 :=
   if c.optReplay.optProg.rodata.size > 0 then 8 else 0
 
-theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
+/-- `elfInput` as the certificate has it, without the zeros that pad `.rodata`. -/
+private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :=
+  { ptr := ACC_MEM_LO
+    initMem := overlayRodata (certRodataBase c) c.optReplay.optProg.rodata s.mem
+    initStackSp := sbpfInitStackSp
+    rodataBase := certRodataBase c
+    hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
+
+theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (tcb : NamedFrontendTcb c entry)
     (independent : StartIndependent (certRodataBase c) c.optReplay.optProg.rodata entry) :
-    verifyCertifiedElfBytes c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata = .ok () ∧
-      ElfMatches c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata (certRodataBase c) entry := by
-  refine ⟨c.hReadback, ?_⟩
+    CertifiedElf c.elfBytes entry := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
   have roBound : (certRodataBase c).toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat := hAsm.2
   have run : ∀ c₀ metas signers data progId cpi linked returns,
       SolanaFacts progId cpi linked returns c₀ metas signers data → ∀ (rc : UInt64) (post : SvmState),
       let s := elfStart (certRodataBase c) c.optReplay.optProg.rodata
         (instrStart c₀ metas signers data progId cpi linked returns)
-      let x := elfInput (certRodataBase c) c.optReplay.optProg.rodata
-        (instrStart c₀ metas signers data progId cpi linked returns)
+      let x := certInput c (instrStart c₀ metas signers data progId cpi linked returns)
       RuntimeInputContract x s ∧ (SolanaM.runEntry (entry ACC_MEM_LO) s = (rc, post) →
         ∃ z, RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata x z ∧ z.retCode = rc ∧
           AccMemEq (machineSvmState z) post ∧ z.finalHost.cpiCalls = post.cpiCalls) := by
@@ -87,7 +170,57 @@ theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr
         (ElfReplay.assemble_of_replay c.elfReplay) hAsm.1.1.1.1 hAsm.1.1.1.2 hAsm.1.1.2 hAsm.1.2
         _ x z rfl).mp halts'
     exact ⟨z, raw, code, mem, congrArg (fun h => h.cpiCalls) host⟩
-  constructor
+  -- The file maps the zeros that pad `.rodata` too, which changes nothing.
+  have loads := elfLoads c.elfBytes _ _ c.hReadback
+  obtain ⟨pad, padded⟩ := loads.padded
+  have baseEq : elfRodataBase c.elfBytes = certRodataBase c := by
+    have size : (elfRodata c.elfBytes).size = c.optReplay.optProg.rodata.size + pad := by
+      change (elfRodata c.elfBytes).data.size = c.optReplay.optProg.rodata.data.size + pad
+      rw [padded]
+      simp
+    unfold elfRodataBase certRodataBase
+    by_cases none : c.optReplay.optProg.rodata.size = 0
+    · rw [loads.empty none, none]
+      rfl
+    · rw [ite_eq_left (by omega), ite_eq_left (by omega)]
+  have sameRuns : ∀ c₀ metas signers data progId cpi linked returns z,
+      let s := instrStart c₀ metas signers data progId cpi linked returns
+      (RawMachineHalts (elfText c.elfBytes) (elfRodata c.elfBytes) (elfInput c.elfBytes s) z ↔
+        RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata (certInput c s) z) := by
+    intro c₀ metas signers data progId cpi linked returns z s
+    have zero : ∀ a : UInt64,
+        a.toNat < (certRodataBase c).toNat + (elfRodata c.elfBytes).size → s.mem a = 0 := by
+      intro a low
+      refine instrStart_below _ _ _ _ _ _ _ _ a ?_
+      have size : (elfRodata c.elfBytes).size = c.optReplay.optProg.rodata.size + pad := by
+        change (elfRodata c.elfBytes).data.size = c.optReplay.optProg.rodata.data.size + pad
+        rw [padded]
+        simp
+      have small := loads.short
+      have : STACK_MEM_LO.toNat + 16 ≤ ACC_MEM_LO.toNat := by decide
+      omega
+    have same : elfInput c.elfBytes s = certInput c s := by
+      unfold elfInput certInput
+      rw [baseEq, overlayRodata_padded padded _ _ zero]
+    have mirrorElf : RodataMirror (certInput c s).initMem (certRodataBase c) (elfRodata c.elfBytes) := by
+      have h : (certInput c s).initMem = overlayRodata (certRodataBase c) (elfRodata c.elfBytes) s.mem :=
+        (overlayRodata_padded padded _ _ zero).symm
+      rw [h]
+      refine overlayRodata_mirror _ _ _ ?_
+      have : (certRodataBase c).toNat ≤ 8 := by
+        unfold certRodataBase
+        split <;> decide
+      have short := loads.short
+      have : STACK_MEM_LO.toNat + 16 ≤ 2 ^ 63 := by decide
+      omega
+    have mirrorCert : RodataMirror (certInput c s).initMem (certRodataBase c) c.optReplay.optProg.rodata := by
+      refine overlayRodata_mirror _ _ _ ?_
+      have : STACK_MEM_LO.toNat ≤ 2 ^ 64 := by decide
+      omega
+    rw [same, loads.text]
+    exact ⟨rawMachineHalts_rodata mirrorCert, rawMachineHalts_rodata mirrorElf⟩
+  refine ⟨(congrArg (verifyCertifiedElfBytes c.elfBytes · (elfRodata c.elfBytes)) loads.text).trans loads.accepted,
+    ?_, ?_⟩
   · intro c₀ metas signers data progId cpi linked returns post solana source
     have same := independent c₀ metas signers data progId cpi linked returns solana
     rw [source] at same
@@ -101,8 +234,9 @@ theorem elfMatches_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr
       obtain ⟨z, halts, rc, mem, calls⟩ := (run _ _ _ _ _ _ _ _ solana 0 p).2 (by
         unfold SolanaM.runEntry
         rw [there])
-      exact ⟨z, halts, rc, mem.trans same.1.symm, calls.trans same.2.symm⟩
-  · intro c₀ metas signers data progId cpi linked returns code post z solana source halts
+      exact ⟨z, (sameRuns _ _ _ _ _ _ _ _ _).mpr halts, rc, mem.trans same.1.symm, calls.trans same.2.symm⟩
+  · intro c₀ metas signers data progId cpi linked returns code post z solana source elfHalts
+    have halts := (sameRuns _ _ _ _ _ _ _ _ _).mp elfHalts
     have same := independent c₀ metas signers data progId cpi linked returns solana
     rw [source] at same
     cases there : entry ACC_MEM_LO (elfStart (certRodataBase c) c.optReplay.optProg.rodata
@@ -124,5 +258,5 @@ theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler
 
 end LeanSVM.Svm
 
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.elfMatches_of_certificate"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.certifiedElf_of_certificate"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.defaultCpiHandler_sees_only_the_call"

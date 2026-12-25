@@ -110,33 +110,17 @@ private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertF
     (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     FrontendDischargeTest.helperFixture_neverErr0
 
-private theorem no_rodata : cert.optReplay.optProg.rodata = ByteArray.empty := by
-  have size : cert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel
-  exact ByteArray.ext (Array.eq_empty_of_size_eq_zero size)
-
-abbrev text : ByteArray := cert.elfReplay.textChunk.bytes
-abbrev rodata : ByteArray := cert.optReplay.optProg.rodata
-
-/-- `text` and `rodata` are what is in the bytes `cert.elfBytes`, and they do what the Lean program does. -/
-theorem elf_matches :
-    verifyCertifiedElfBytes cert.elfBytes text rodata = .ok () ∧
-      ElfMatches text rodata (certRodataBase cert) helperCertFixtureEntry := by
-  refine elfMatches_of_certificate cert helperCertFixtureEntry (by decide +kernel) tcb ?_
-  have base : certRodataBase cert = 0 := by
-    unfold certRodataBase
-    rw [no_rodata]
-    rfl
-  rw [base, no_rodata]
-  exact startIndependent_of_noAlloc cert helperCertFixtureEntry tcb
+theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
+  certifiedElf_of_noAlloc cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel) tcb
     (SourceSimExec.SafeEntry.sourceCorrespondence SourceSimExecChainTest.helperFixture_safe rfl
       (fun _ _ h => h.ptrEq) (fun _ _ _ _ => trivial))
     (by decide +kernel) FrontendDischargeTest.helperFixture_neverErr0
 
 /-- **The promise for the bytes of the ELF.** -/
 theorem elf_addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :
-    AddsTen (ElfStep text rodata (certRodataBase cert) d) :=
+    AddsTen (ElfStep cert.elfBytes d) :=
   fun c metas signers data calls c' step =>
-    addsTen d program c metas signers data calls c' (elfStep_sound _ _ _ d (program ▸ elf_matches.2) _ _ _ step)
+    addsTen d program c metas signers data calls c' (elfStep_sound _ d (program ▸ certified) _ _ _ step)
 
 /-! ## The promise is not empty: the ELF does succeed -/
 
@@ -155,7 +139,7 @@ private def chain : Chain :=
 
 private def metas : List TxAccMeta := [{ key := Pubkey.zero, isWritable := true }]
 
-theorem elf_runs : ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [] ByteArray.empty Pubkey.zero
+theorem elf_runs : ∃ z, ElfRan cert.elfBytes chain metas [] ByteArray.empty Pubkey.zero
     defaultCpiHandler [] (fun _ _ => none) z := by
   have solana : SolanaFacts Pubkey.zero defaultCpiHandler [] (fun _ _ => none) chain metas [] ByteArray.empty :=
     ⟨defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, defaultCpiHandler_sees_only_the_call,
@@ -171,7 +155,7 @@ theorem elf_runs : ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [
     rw [run] at succeeds
     cases succeeds
   | ok u post =>
-    obtain ⟨z, halts, rc, _, _, keep⟩ := elf_matches.2.elf solana run
+    obtain ⟨z, halts, rc, _, _, keep⟩ := certified.elf solana run
     refine ⟨z, solana, halts, rc, keep fun i m spec hm hs _ _ => ?_⟩
     obtain ⟨_, _, done⟩ := run_eq run
     cases i with
@@ -183,16 +167,14 @@ theorem elf_runs : ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [
 
 /-! ## All of it, about the bytes -/
 
-/-- For the ELF `cert.elfBytes`, whose SHA-256 is the one in the certificate: its `.text` and `.rodata` are `text`
-and `rodata`, the promise holds of every step they make, and they do make a successful one. -/
+/-- For the ELF `cert.elfBytes`, whose SHA-256 is the one in the certificate: it is certified for the program, the
+promise holds of every step it makes, and it does make a successful one. -/
 theorem bytes_addsTen :
     CertificateSHA256Chunks.sha256Hex cert.elfBytes = cert.expectedSha256Hex ∧
-      verifyCertifiedElfBytes cert.elfBytes text rodata = .ok () ∧
-      (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry →
-        AddsTen (ElfStep text rodata (certRodataBase cert) d)) ∧
-      ∃ z, ElfRan text rodata (certRodataBase cert) chain metas [] ByteArray.empty Pubkey.zero
-        defaultCpiHandler [] (fun _ _ => none) z :=
-  ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, elf_matches.1, elf_addsTen, elf_runs⟩
+      CertifiedElf cert.elfBytes helperCertFixtureEntry ∧
+      (∀ d : Deployment, d.entrypoint = helperCertFixtureEntry → AddsTen (ElfStep cert.elfBytes d)) ∧
+      ∃ z, ElfRan cert.elfBytes chain metas [] ByteArray.empty Pubkey.zero defaultCpiHandler [] (fun _ _ => none) z :=
+  ⟨CertificateSHA256Chunks.sha256Hex_eq_of_trace cert.shaTrace cert.hHex, certified, elf_addsTen, elf_runs⟩
 
 end LeanSVM.Svm.ElfStepExample
 

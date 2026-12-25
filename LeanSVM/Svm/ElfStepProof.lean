@@ -2,7 +2,7 @@ import LeanSVM.Svm.ElfStep
 import LeanSVM.Verify.Hygiene
 
 /-!
-# Every program: `ElfMatches` carries steps, attempts and calls over to the ELF (`lean-svm#173`)
+# Every program: `CertifiedElf` carries steps, attempts and calls over to the ELF (`lean-svm#173`)
 -/
 
 set_option autoImplicit false
@@ -135,11 +135,11 @@ theorem commitIx_congr {c : Chain} {metas : List TxAccMeta} {signers : List Pubk
 
 /-! ## 2. One instruction, both ways -/
 
-variable {text rodata : ByteArray} {base : UInt64} {entry : Ptr → SolanaM Unit}
+variable {so : ByteArray} {entry : Ptr → SolanaM Unit}
 
 /-- A successful run of the ELF is a successful run of the program, with the same calls and the same chain. -/
-theorem ElfMatches.source (same : ElfMatches text rodata base entry) {c metas signers data progId cpi linked returns z}
-    (ran : ElfRan text rodata base c metas signers data progId cpi linked returns z) :
+theorem CertifiedElf.source (same : CertifiedElf so entry) {c metas signers data progId cpi linked returns z}
+    (ran : ElfRan so c metas signers data progId cpi linked returns z) :
     ∃ post, entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns) = .ok () post ∧
       post.cpiCalls = z.finalHost.cpiCalls ∧ LengthsOk c metas signers post ∧
       commitIx c metas signers post = commitIx c metas signers (machineSvmState z) := by
@@ -153,11 +153,11 @@ theorem ElfMatches.source (same : ElfMatches text rodata base entry) {c metas si
       (commitIx_congr ran.solana.bounds mem ran.lengths).symm⟩
 
 /-- A successful run of the program is a successful run of the ELF. -/
-theorem ElfMatches.elf (same : ElfMatches text rodata base entry) {c metas signers data progId cpi linked returns post}
+theorem CertifiedElf.elf (same : CertifiedElf so entry) {c metas signers data progId cpi linked returns post}
     (solana : SolanaFacts progId cpi linked returns c metas signers data)
     (run : entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns) = .ok () post) :
-    ∃ z, RawMachineHalts text rodata
-        (elfInput base rodata (instrStart c metas signers data progId cpi linked returns)) z ∧
+    ∃ z, RawMachineHalts (elfText so) (elfRodata so)
+        (elfInput so (instrStart c metas signers data progId cpi linked returns)) z ∧
       z.retCode = 0 ∧ z.finalHost.cpiCalls = post.cpiCalls ∧
       (LengthsOk c metas signers (machineSvmState z) →
         commitIx c metas signers post = commitIx c metas signers (machineSvmState z)) ∧
@@ -169,7 +169,7 @@ theorem ElfMatches.elf (same : ElfMatches text rodata base entry) {c metas signe
 /-! ## 3. The four theorems -/
 
 theorem elfStep_sound : ElfStepSoundStatement := by
-  intro text rodata base d same c e c' step
+  intro so d same c e c' step
   cases step with
   | @ours metas signers data cpi linked returns z signed ran =>
     obtain ⟨post, run, calls, _, commit⟩ := same.source ran
@@ -178,14 +178,14 @@ theorem elfStep_sound : ElfStepSoundStatement := by
   | other notOurs rules sameClock => exact EntryStep.other notOurs rules sameClock
 
 theorem elfStep_complete : ElfStepCompleteStatement := by
-  intro text rodata base d same c metas signers data cpi linked returns post solana signed run lengths
+  intro so d same c metas signers data cpi linked returns post solana signed run lengths
   obtain ⟨z, halts, rc, calls, commit, keep⟩ := same.elf solana run
   have ok := keep lengths
   rw [commit ok, ← calls]
   exact ElfStep.ours signed ⟨solana, halts, rc, ok⟩
 
 theorem elf_attempt : ElfAttemptStatement := by
-  intro text rodata base entry op n same d
+  intro so entry op n same d
   have start : d.start = instrStart d.c d.metas d.sg d.ix d.pid d.cpi d.linked d.returns := rfl
   refine ⟨fun z ran => ?_, fun ok sees => ?_⟩
   · obtain ⟨post, run, calls, _, commit⟩ := same.source ran
@@ -209,24 +209,24 @@ theorem elf_attempt : ElfAttemptStatement := by
 
 /-- A history of the ELF is a history of the program, so what holds after every history of the program holds after
 every history of the ELF. -/
-theorem elf_history {d : Deployment} (same : ElfMatches text rodata base d.entrypoint) {c c' : Chain}
-    {entries : List TxEntry} (run : HistoryPath (ElfStep text rodata base d) c entries c') :
+theorem elf_history {d : Deployment} (same : CertifiedElf so d.entrypoint) {c c' : Chain}
+    {entries : List TxEntry} (run : HistoryPath (ElfStep so d) c entries c') :
     HistoryPath (EntryStep d) c entries c' := by
   induction run with
   | nil c => exact .nil c
-  | entry step _ ih => exact .entry (elfStep_sound _ _ _ d same _ _ _ step) ih
+  | entry step _ ih => exact .entry (elfStep_sound _ d same _ _ _ step) ih
   | reap _ ih => exact .reap ih
   | time slot accts _ ih => exact .time slot accts ih
 
 /-- A chain that the ELF can be in is `Reached` by the program. -/
-theorem elf_reached {d : Deployment} (same : ElfMatches text rodata base d.entrypoint)
+theorem elf_reached {d : Deployment} (same : CertifiedElf so d.entrypoint)
     (notSystem : d.progId ≠ systemProgId) {c₀ c : Chain} (new : StartsNew d.progId c₀)
-    {history : List TxEntry} (run : HistoryPath (ElfStep text rodata base d) c₀ history c) :
+    {history : List TxEntry} (run : HistoryPath (ElfStep so d) c₀ history c) :
     Reached d.entrypoint d c :=
   ⟨rfl, notSystem, c₀, history, new, elf_history same run⟩
 
 theorem elf_callee : ElfCalleeStatement := by
-  intro text rodata base entry same program data accounts c c' ran
+  intro so entry same program data accounts c c' ran
   obtain ⟨inner, linked, returns, signers, ix, z, bytes, signs, ran, rfl⟩ := ran
   obtain ⟨post, run, _, _, commit⟩ := same.source ran
   exact ⟨inner, linked, returns, signers, ix, post, ran.solana.policy, ran.solana.unlinked, bytes, signs,

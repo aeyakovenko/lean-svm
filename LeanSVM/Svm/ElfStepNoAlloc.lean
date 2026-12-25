@@ -116,8 +116,29 @@ theorem startIndependent_of_noAlloc (c : FullCursorReplayCertificate) (entry : P
           cases runLo
           exact code
 
+/-- What `certify --kernel-proof` states for a program without stack buffers and without `.rodata`. -/
+theorem certifiedElf_of_noAlloc (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
+    (hAsm : c.checkAsmBridge = true) (hNoRo : c.optReplay.optProg.rodata.data.size = 0)
+    (tcb : NamedFrontendTcb c entry)
+    (corr : SourceCorrespondenceOn RuntimeInputContract entry c.lowerReplay.monoProg c.lowerReplay.rodata)
+    (check : checkStartFree c.lowerReplay.monoProg = true) (never : NeverErr0 (entry ACC_MEM_LO)) :
+    CertifiedElf c.elfBytes entry := by
+  have empty : ∀ b : ByteArray, b.data.size = 0 → b = ByteArray.empty := fun _ h =>
+    ByteArray.ext (Array.eq_empty_of_size_eq_zero h)
+  refine certifiedElf_of_certificate c entry hAsm tcb ?_
+  have base : certRodataBase c = 0 := by
+    unfold certRodataBase
+    rw [empty _ hNoRo]
+    rfl
+  rw [base, empty _ hNoRo]
+  exact startIndependent_of_noAlloc c entry tcb corr check never
+
 end LeanSVM.Svm
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.startIndependent_of_noAlloc"
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from liftTermElabM do
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.certifiedElf_of_noAlloc"
