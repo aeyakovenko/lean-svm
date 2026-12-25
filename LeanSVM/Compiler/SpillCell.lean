@@ -3,6 +3,7 @@
   in the cell at the top of the stack region, is overwritten by nothing else.
 -/
 import LeanSVM.Compiler.SpillTransfer
+import LeanSVM.Compiler.AllocBound
 
 set_option autoImplicit false
 
@@ -470,5 +471,20 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
       rw [writeBytes_away _ _ _ _ (Nat.le_of_eq len) address, writeU8_away _ _ _ _ bumpAt]
       rfl
   · cases hOk
+
+/-- The bound of `checkAllocBound` at a reached `alloc`, with the floor the gate asks for, is what the transfer of the
+`alloc` assumes. -/
+theorem allocRoom_of_taken {p : Program} {cert : AllocBound.AllocCert} {maxDepth : Nat} {frameLo lo : Int}
+    {s : Stmt} {ss : List Stmt} {mem : UInt64 → UInt8}
+    (floor : 0x200001000 + lo = (AllocBound.frameTop maxDepth : Int)) (above : frameLo ≤ 0x200001000 + lo)
+    (top : AllocBound.frameTop maxDepth ≤ 0x20003FFF8) (ok : AllocBound.stmtOk p s = true)
+    (fits : AllocBound.taken mem + AllocBound.stmtsBytes cert (s :: ss) ≤ AllocBound.room maxDepth) :
+    AllocRoom frameLo (some lo) s mem := by
+  intro d size l alloc eq
+  cases eq
+  subst alloc
+  have nonneg : 0 ≤ size.toInt := by simpa [AllocBound.stmtOk] using ok
+  simp only [AllocBound.taken, AllocBound.stmtsBytes, AllocBound.stmtBytes, AllocBound.room] at fits
+  omega
 
 end LeanSVM.Compiler.SpillReachability

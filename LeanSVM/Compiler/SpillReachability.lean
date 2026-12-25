@@ -427,8 +427,9 @@ private def checkSpillProgWith (acc : SpillCheckOps) (unproved : Bool) (maxDepth
   -- without it has no stack cell to keep away from (`cellOf`).
   (unproved || (!p.allocates && cert.allocLo.isNone)) &&
   -- The floor is the top of the deepest frame: the room `checkAllocBound` bounds the count by.
+  -- The frames of the deepest call end below the floor, wherever the entry frame is.
   (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop maxDepth : Int) ∧
-    cert.frameLo ≤ 0x200001000 + lo)) &&
+    cert.frameLo ≤ 0x200001000 + lo ∧ initStackSp + 4096 * maxDepth ≤ (AllocBound.frameTop maxDepth : Int))) &&
   decide (cert.frameLo ≤ 0x300000000) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
