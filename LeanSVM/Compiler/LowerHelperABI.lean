@@ -1296,11 +1296,11 @@ def checkLayoutABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
       decide (s.srcCode = body ∧ s.irLoc = n.irLoc ∧
         (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) ∧
         (∀ q ∈ s.jpMap, q ∈ n.jpMap) ∧ ∃ p ∈ s.varMap, p.1 = dst) &&
-      s.varMap.all (fun p =>
+      VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 = dst then match p.2 with
           | .ctorTag t fs => tag == t && checkFields n.varMap args fs
           | _ => false
-        else decide (p ∈ n.varMap))
+        else kept)
   | _, _ => false
 
 /-- This direct lift uses unchanged IR state, rather than assuming arbitrary rules preserve ABI state. -/
@@ -1313,7 +1313,7 @@ theorem checkLayoutABI_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
       obtain ⟨⟨hbody, hloc, hdepth, hjps, _⟩, hvars⟩ := h
       intro ks x ms ic cs hrel _
       obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, hblk,

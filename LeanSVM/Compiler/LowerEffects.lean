@@ -38,11 +38,11 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
       (match d with
       | none => true
       | some r => decide (jpProtected ctx r s.jpMap)) &&
-      s.varMap.all (fun p => if p.1 = dst then
+      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
         match d with
         | none => false
         | some r => decide (p.2 = .reg r)
-        else decide (p ∈ n.varMap) && match d with
+        else kept && match d with
           | none => true
           | some r => avoids r p.2)
   | _, _, _ => false
@@ -171,7 +171,7 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
     split at hc
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, beq_iff_eq] at hc
+      simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true, beq_iff_eq] at hc
       obtain ⟨⟨⟨⟨⟨⟨⟨⟨hbody, hloc⟩, hdepth⟩, hjps⟩, hsym⟩, hlen⟩, hargs⟩, hwrite⟩, hvars⟩ := hc
       subst irSym
       intro ks ms ic cs hrel

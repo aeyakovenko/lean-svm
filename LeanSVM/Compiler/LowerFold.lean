@@ -243,7 +243,7 @@ def succOk (n s : LowerNode) (body : MonoCode) : Bool :=
   decide (s.srcCode = body) &&
     decide (Flow n s) &&
     decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
-    s.varMap.all (fun p => decide (p ∈ n.varMap))
+    VarMap.allMem n.varMap s.varMap (fun _ kept => kept)
 
 /-- Zero-test fold validator. Rule tag is `LowerRule.zeroFold`. -/
 def checkZeroFold (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -389,7 +389,8 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         have hpair := Option.some.inj (hgood.symm.trans ht)
                         obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
                         unfold succOk at hsuccOk
-                        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hsuccOk
+                        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
+                          List.all_eq_true] at hsuccOk
                         obtain ⟨⟨⟨hsrc, hdepth⟩, hjps⟩, hvars⟩ := hsuccOk
                         have hbb : blk = b := by
                           unfold locBlock? at hblock

@@ -638,9 +638,9 @@ def sliceOk (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (fn : Lean.Name) 
   decide (Flow n s) &&
   decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
   decide (∀ w ∈ ws, jpProtected ctx w s.jpMap) &&
-  s.varMap.all (fun p =>
+  VarMap.allMem n.varMap s.varMap (fun p kept =>
     if p.1 = dst then decide (p.2 = .reg rd)
-    else decide (p ∈ n.varMap) && ws.all (fun w => avK w p.2))
+    else kept && ws.all (fun w => avK w p.2))
 
 /-- Validate the exact emitted IR slice of a scalar primitive binding. -/
 def checkScalarWith (production : Bool) (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -988,7 +988,7 @@ theorem checkScalarWith_sound (production : Bool) : RuleSound (checkScalarWith p
     next s f sh a b hn hfc hplan =>
       split at h
       next blk hblkc =>
-        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hdecl, hsafe⟩, hslice⟩, hloc⟩, hnd⟩, ha⟩, hb⟩, hbody⟩, hdepth⟩, hjps⟩,
           hjp⟩, hvars⟩ := h
         intro ks x ms ic cs hrel
@@ -1240,7 +1240,7 @@ theorem checkScalarWithFactList_step {K : KontSpec} {facts production ctx n ks x
       split at h
       next blk hblkc =>
         obtain ⟨⟨sh, a, b⟩, hplan, h⟩ := List.any_eq_true.mp h
-        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [sliceOk, Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hdecl, hsafe⟩, hslice⟩, hloc⟩, hnd⟩, ha⟩, hb⟩, hbody⟩, hdepth⟩, hjps⟩,
           hjp⟩, hvars⟩ := h
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb', ⟨blk', hblk', hstmts⟩,

@@ -91,7 +91,7 @@ private def checkClockPost (n s : LowerNode) (shape : BranchedClockShape)
         | some zv => zv != shape.cmpVar && zv != shape.loadRes &&
             zv != slotVar && zv != s3Var) &&
       varMapAvoids shape.loadRes s.varMap &&
-      s.varMap.all (fun p =>
+      VarMap.allMem n.varMap s.varMap (fun p kept =>
         if let some rep := tsRep? shape.use.ts? ir.ts? p.1 then decide (p.2 = rep)
         else if p.1 = slotVar then decide (p.2 = .reg ir.rSlot)
         else if p.1 = s3Var then decide (p.2 = .erased)
@@ -102,7 +102,7 @@ private def checkClockPost (n s : LowerNode) (shape : BranchedClockShape)
              | none => false)
         else if p.1 = shape.cmpVar then
           decide (p.2 = .constScalar 1) && (shape.cmpVar != shape.loadRes)
-        else decide (p ∈ n.varMap) &&
+        else kept &&
           avoids ir.rPtr p.2 && avoids ir.rRc p.2 && optAvoids ir.rZeroImm? p.2 &&
           avoids ir.rCmp p.2 && avoids ir.rSlot p.2 && tsAvoids ir.ts? p.2)
 
@@ -1326,7 +1326,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 simp [e9, hu, afterLoad, e8, MonoEnv.bind]
               · simp [VarRep.Matches, VarRep.MatchesList, okVal, icEnd, st6, hrn, tsState, st5, IRState.setVReg]
             rename_i slotVar s3Var ts? body
-            simp only [hu, checkClockPost, Bool.and_eq_true, bne_iff_ne, ne_eq, List.all_eq_true] at hpost
+            simp only [hu, checkClockPost, Bool.and_eq_true, bne_iff_ne, ne_eq, VarMap.allMem_eq,
+              List.all_eq_true] at hpost
             obtain ⟨hL, hsVars⟩ := hpost
             obtain ⟨hL, havLoad⟩ := hL
             obtain ⟨hL, havZero⟩ := hL

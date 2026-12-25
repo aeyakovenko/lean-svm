@@ -603,9 +603,9 @@ def checkDisplacedClockCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode)
       varMapAvoids shape.rcVar s.varMap &&
       (match shape.rcPair? with | none => true | some v => varMapAvoids v s.varMap) &&
       varMapAvoids shape.loadRes s.varMap &&
-      s.varMap.all (fun p =>
+      VarMap.allMem n.varMap s.varMap (fun p kept =>
         if p.1 = shape.slotVar then decide (p.2 = .reg rSlot)
-        else decide (p ∈ n.varMap) && avoids rPtr p.2 && avoids rSlot p.2 && optAvoids dRc p.2)
+        else kept && avoids rPtr p.2 && avoids rSlot p.2 && optAvoids dRc p.2)
   | _, _ => false
 
 def checkDisplacedClock (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -1075,7 +1075,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
         | none => simp [hnode] at hbody
         | some s =>
           simp only [hnode, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne,
-            List.all_eq_true] at hbody
+            VarMap.allMem_eq, List.all_eq_true] at hbody
           obtain ⟨hleft, hsVars⟩ := hbody
           obtain ⟨hleft, havLoad⟩ := hleft
           obtain ⟨hleft, havRcPair⟩ := hleft

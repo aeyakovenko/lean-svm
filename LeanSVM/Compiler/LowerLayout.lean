@@ -48,13 +48,13 @@ def checkLayout (ctx : LowerCtx) (n : LowerNode) : Bool :=
         (match act.write with
         | none => true
         | some r => decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun p =>
+        VarMap.allMem n.varMap s.varMap (fun p kept =>
           if p.1 = dst then
             match act.write with
             | none => checkResult n.varMap rhs p.2
             | some r => (decide (p.2 = .reg r) && checkResult n.varMap rhs act.input) ||
                 (checkResult n.varMap rhs p.2 && avoids r p.2)
-          else decide (p ∈ n.varMap) &&
+          else kept &&
             match act.write with
             | none => true
             | some r => avoids r p.2)
@@ -158,7 +158,7 @@ theorem checkLayout_sound : RuleSound checkLayout := by
       split at h
       next => contradiction
       next act ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨_, hbody⟩, hdepth⟩, hjps⟩, hwrite⟩, hvars⟩ := h
         intro ks x ms ic cs hrel
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,

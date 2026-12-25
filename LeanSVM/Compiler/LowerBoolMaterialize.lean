@@ -95,9 +95,9 @@ def checkBoolCtorMaterialize (ctx : LowerCtx) (n : LowerNode) : Bool :=
       | some (.imm r w) =>
         decide (w = UInt64.ofNat tag ∧ s.srcCode = body ∧ Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && decide (jpProtected ctx r s.jpMap) &&
-        decide (∃ p ∈ s.varMap, p.1 = dst) && s.varMap.all (fun p =>
+        decide (∃ p ∈ s.varMap, p.1 = dst) && VarMap.allMem n.varMap s.varMap (fun p kept =>
           if p.1 = dst then decide (p.2 = .boolReg r)
-          else decide (p ∈ n.varMap) && avoids r p.2)
+          else kept && avoids r p.2)
       | _ => false
     | none => false
   | _, _ => false
@@ -114,7 +114,7 @@ theorem checkBoolCtorMaterialize_sound : RuleSound checkBoolCtorMaterialize := b
     next s hn =>
       split at h
       next r w ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨rfl, hbody, hflow⟩, hjps⟩, hwrite⟩, _⟩, hvars⟩ := h
         intro ks x ms ic cs hrel
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,

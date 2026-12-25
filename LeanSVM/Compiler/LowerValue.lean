@@ -167,12 +167,12 @@ def checkValue (ctx : LowerCtx) (n : LowerNode) : Bool :=
         (match act.write with
         | none => true
         | some r => decide (ValueRel n.varMap atom act.input) && decide (jpProtected ctx r s.jpMap)) &&
-        s.varMap.all (fun p =>
+        VarMap.allMem n.varMap s.varMap (fun p kept =>
           if p.1 = dst then
             match act.write with
             | none => decide (ValueRel n.varMap atom p.2)
             | some r => decide (p.2 = .reg r)
-          else decide (p ∈ n.varMap) &&
+          else kept &&
             match act.write with
             | none => true
             | some r => avoids r p.2)
@@ -340,7 +340,7 @@ theorem checkValue_sound : RuleSound checkValue := by
       split at h
       next => contradiction
       next act ha =>
-        simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+        simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
         obtain ⟨⟨⟨⟨⟨_, hbody⟩, hdepth⟩, hjps⟩, hwrite⟩, hvars⟩ := h
         intro ks x ms ic cs hrel
         obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -844,9 +844,9 @@ def checkReuseWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : B
       decide (∃ p ∈ s.varMap, p.1 = dst) && decide (s.srcCode = body) &&
       decide (s.irLoc = n.irLoc) && decide (Flow n s) &&
       decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
-      s.varMap.all (fun p => if p.1 = dst then
+      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
           reuseAtom fs n.varMap atom p.2
-        else decide (p ∈ n.varMap))
+        else kept)
   | _, _ => false
 
 def checkReuseCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -864,7 +864,7 @@ theorem checkReuseWithFacts_sound {fs ctx n dst atom body j s st env val}
     (he : evalAtom env atom = some val) :
     ∀ p ∈ s.varMap, ∃ v, (env.bind dst val).vars p.1 = some v ∧ p.2.Matches st v := by
   simp only [checkReuseWithFacts, hcode, hsucc, hn, Bool.and_eq_true, decide_eq_true_eq,
-    List.all_eq_true] at hc
+    VarMap.allMem_eq, List.all_eq_true] at hc
   intro p hp
   have hh := hc.2.2 p hp
   by_cases hd : p.1 = dst
@@ -908,7 +908,7 @@ theorem reuseWithFacts_step {K : KontSpec} {fs ctx n ks x ms ic cs}
     split at h
     next => contradiction
     next s hn =>
-      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
       obtain ⟨⟨⟨⟨⟨_, hbody⟩, hloc⟩, hflow⟩, hjps⟩, _⟩ := h
       obtain ⟨code, env, k, mc, hms, hcode', hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
         hm, hh, hsp, hro, hv, hj⟩ := hr
