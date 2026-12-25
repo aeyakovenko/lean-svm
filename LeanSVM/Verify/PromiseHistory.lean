@@ -26,15 +26,6 @@ inductive HistoryPath (R : Chain → TxEntry → Chain → Prop) : Chain → Lis
 
 variable {entry : Ptr → SolanaM Unit} {op op₁ op₂ : UInt8} {n n₁ n₂ : Nat}
 
-/-- For a page about an address `k` of its program: no instruction of another program gives away the account at `k`
-while it is the System program's. Only the System program could give it away, and only with the signature of `k`, which
-the program of the address alone can give. Its `...WithSeed` instructions ask for the base key instead; no such address
-is a PDA: that would be a SHA-256 collision, and they refuse an owner that ends in the PDA marker, which is how the
-seed bytes could be made to spell a PDA. `EntryStep` does not say this of its own: it is said of one address, not of
-all, because no proof can show for a given address that it is no PDA of the other program. -/
-def NobodyElseAssigns (k : Pubkey) (c : Chain) (e : TxEntry) (c' : Chain) : Prop :=
-  ∀ p, e = .other p → (c.acctOrEmpty k).owner = systemProgId → (c'.acctOrEmpty k).owner = systemProgId
-
 /-- The chain where a history of the program `pid` starts: the program owns no account yet, and, as between any two
 transactions on Solana, there is no account without lamports. -/
 structure StartsNew (pid : Pubkey) (c₀ : Chain) : Prop where
