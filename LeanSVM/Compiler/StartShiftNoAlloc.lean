@@ -21,7 +21,7 @@ open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerSemantics LeanSVM.Compil
 
 def rhsOk : MonoRhs → Bool
   | .app fn _ => fn != `LeanSVM.rawStackAlloc
-  | .externCall sym _ => sym == "sol_set_return_data" || sym == "sol_sha256"
+  | .externCall sym _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_"
   | _ => true
 
 def codeOk : MonoCode → Bool
@@ -54,19 +54,20 @@ def moveRhs (sp h : UInt64) : RhsOut → RhsOut
   | .call b e => .call b e
   | .trap => .trap
 
-theorem call_move (sym : String) (hSym : sym = "sol_set_return_data" ∨ sym = "sol_sha256")
+theorem call_move (sym : String) (hSym : sym = "sol_set_return_data" ∨ sym = "sol_sha256" ∨ sym = "sol_log_64_")
     (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (mem : UInt64 → UInt8) (md : SvmMeta) (h : UInt64) :
     solanaSyscallSem.call sym args mem { md with stackSp := h } =
       (solanaSyscallSem.call sym args mem md).map (fun r => (r.1, r.2.1, { r.2.2 with stackSp := h })) := by
   have state : SvmState.ofMemMeta mem { md with stackSp := h } =
       { SvmState.ofMemMeta mem md with stackSp := h } := rfl
-  rcases hSym with rfl | rfl
+  rcases hSym with rfl | rfl | rfl
   · simp only [solanaSyscallSem, state, setReturn]
     cases sysSetReturnData args.1 args.2.1 (SvmState.ofMemMeta mem md)
     all_goals rfl
   · simp only [solanaSyscallSem, state, StackHostFree.sha256]
     cases sysSha256 args.1 args.2.1 args.2.2.1 (SvmState.ofMemMeta mem md)
     all_goals rfl
+  · rfl
 
 theorem memPrim_move (ro : MonoRodata) (fn : Lean.Name) (xs : List MonoVal) (mc : MonoMach) (sp h : UInt64)
     (ok : fn ≠ `LeanSVM.rawStackAlloc) :
@@ -107,7 +108,8 @@ theorem rhs_move (m : MonoProgram) (ro : MonoRodata) (e : MonoEnv) (mc : MonoMac
     repeat' split
     all_goals rfl
   | externCall sym args =>
-    have known : sym = "sol_set_return_data" ∨ sym = "sol_sha256" := by simpa [rhsOk] using ok
+    have known : sym = "sol_set_return_data" ∨ sym = "sol_sha256" ∨ sym = "sol_log_64_" := by
+      simpa [rhsOk, or_assoc] using ok
     simp only [evalRhs]
     cases evalAtoms e args with
     | none => rfl

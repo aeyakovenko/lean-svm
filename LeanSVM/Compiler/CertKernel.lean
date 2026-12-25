@@ -22,7 +22,7 @@
   `svm_never_err0` close without loop lemmas, and one of
   - no stack allocation, with syscalls limited to what `checkReturnDataArgs` (only
     `sol_set_return_data`) or `checkSha256Args` (only `sol_sha256`) accepts, so one program
-    cannot use both, or
+    cannot use both, nor either with `sol_log_64_`, which is accepted alone, or
   - entry-frame buffers filled by `sol_get_clock_sysvar` (`ClockDischarge.checkClockTracked`):
     no other syscall, no helper call and no join point.
 -/
@@ -170,8 +170,11 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   else
     unless ReturnDataDischarge.checkExternSupported ctx do
       throw ("unsupported syscall: without a stack allocation the front-end discharge covers " ++
-        "set_return_data and sha256 only")
-    if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => s matches .syscall ..) then
+        "set_return_data, sha256 and log_64 only")
+    -- `sol_log_64_` takes no pointer.
+    if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
+        | .syscall _ sym _ => sym != "sol_log_64_"
+        | _ => false) then
       unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
           Sha256Witness.checkSha256Args res.optProg do
         throw "syscall pointer arguments are not ones the witness scans can prove"

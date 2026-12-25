@@ -3,7 +3,7 @@
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without stack buffers and `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`), `sha256Entry` and `clockSlotAndTsEntry`
+#      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
 #      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
 #      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
@@ -71,6 +71,7 @@ refused() {
 }
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
+passes "$sys" "$sys.log64Entry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
@@ -122,7 +123,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
 
-for name in returnDataEntry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
+for name in returnDataEntry log64Entry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"

@@ -110,7 +110,7 @@ private def closeLeaf (cfg : Cfg) (g : MVarId) : TacticM Unit := do
   let gs ← run g (← `(tactic| (
     simp +decide -failIfUnchanged only [$defs,*, SolanaM.bind, Bind.bind, SolanaM.pure, Pure.pure,
       SolanaM.fail, require_apply, ite_app, setReturnData,
-      sysSetReturnData, sha256, sha256_ok, stackAlloc, rawStackAlloc_eq, sysGetClock_ok, setSp_stackSp,
+      sysSetReturnData, sha256, sha256_ok, log64, sysLog64, stackAlloc, rawStackAlloc_eq, sysGetClock_ok, setSp_stackSp,
       rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
       rawStoreU8, rawStoreU16, rawStoreU32, rawStoreU64, loadU8, loadU16, loadU32, loadU64,
       storeU8, storeU16, storeU32, storeU64, AccountView.isSigner, AccountView.isWritable,
@@ -206,6 +206,11 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
           if ← sg.isAssigned then continue
           closeStack sg
         return ← exec cfg last (fuel - 1)
+      if ← isDefEq sym (mkStrLit "sol_log_64_") then
+        let gs ← applyWith g ``exec_log64
+        let [gArgs, gNext] := gs | throwError "svm_safe_exec: unexpected `exec_log64` goals"
+        closeRfl gArgs
+        return ← exec cfg gNext (fuel - 1)
       let rule ← if ← isDefEq sym (mkStrLit "sol_set_return_data") then pure (some ``exec_setReturnData)
         else if ← isDefEq sym (mkStrLit "sol_sha256") then pure (some ``exec_sha256)
         else pure none

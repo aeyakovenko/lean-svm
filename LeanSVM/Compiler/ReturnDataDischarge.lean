@@ -17,11 +17,11 @@ open EntrypointSemantics LowerCertificate LowerReachEndToEnd ExecutionContract P
 open StrictElfDischargeCursor SourceSimKit SourceSimExec FrontendDischarge LowerReachSafety
 open RuntimeFrameSafety LowerHelperABI LowerCursorDisplaced SpillReachability
 
-/-- Every syscall node of the lowered program is `sol_set_return_data` or `sol_sha256`. -/
+/-- Every syscall node of the lowered program is `sol_set_return_data`, `sol_sha256` or `sol_log_64_`. -/
 def checkExternSupported (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match n.srcCode with
-    | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256"
+    | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_"
     | _ => true
 
 private theorem slicesInBoundary {ctx : LowerCtx} {x : Input} {ms : MonoState} {allow : Bool}

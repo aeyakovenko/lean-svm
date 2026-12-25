@@ -2,7 +2,7 @@
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
   syscall, plus two that read `Clock` offsets 0 and 32.
   `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
-  `sha256Entry` and `clockSlotAndTsEntry` also pass `--kernel-proof` with no premise. The dumped
+  `log64Entry`, `sha256Entry` and `clockSlotAndTsEntry` also pass `--kernel-proof` with no premise. The dumped
   `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped
   clock theorems keep `NamedFrontendTcb`.
 
@@ -22,6 +22,14 @@ def returnDataEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   SolanaM.require (n != 0) 1
   setReturnData (input + 96) 8
+
+/-- A store, an event log and a store, the shape of the log at the end of a `dsl_entry` handler. -/
+def log64Entry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) n
+  log64 1 n 0 0 0
+  rawStoreU64 (input + 104) n
 
 /-- Hashes one 8-byte slice. The descriptor `(input + 96, 8)` is written into account memory
     first, so both it and the bytes it names are in account memory for every input. -/

@@ -74,6 +74,21 @@ theorem hasNullSlice_of_slicesAccount (s : SvmState) (p : UInt64) (n : Nat) (h :
       exact absurd hlo (by decide)
     simp only [SvmState.hasNullSlice, hne, Bool.and_false, Bool.false_or, ih (p + 16) h.2.2.2]
 
+/-- `sol_log_64_` adds a log line and touches nothing else. -/
+theorem exec_log64 {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv}
+    {k : MonoKont} {t : MonoState} {v : MonoVar} {args : List MonoAtom} {body : MonoCode} {s : SvmState}
+    {a b c d f : UInt64}
+    (hArgs : evalAtoms e args = some [.scalar a, .scalar b, .scalar c, .scalar d, .scalar f])
+    (next : SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
+      (machOf { s with logs := s.logs ++ [s!"{a} {b} {c} {d} {f}"] })) t) :
+    SafePathW W m ro (.running (.letBind v (.externCall "sol_log_64_" args) body) e k (machOf s)) t := by
+  have hRhs : evalRhs m ro e (machOf s) (.externCall "sol_log_64_" args) =
+      .val (.scalar 0) (machOf { s with logs := s.logs ++ [s!"{a} {b} {c} {d} {f}"] }) := by
+    simp only [evalRhs, hArgs, sysArgs]
+    rfl
+  refine .cons (safe_not_load ?_) (.letVal hRhs) next
+  rfl
+
 /-- A `sha256` call with valid arguments succeeds. -/
 theorem sha256_ok {p n out : UInt64} (s : SvmState)
     (hv : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false)
