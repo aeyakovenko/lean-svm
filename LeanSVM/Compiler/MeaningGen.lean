@@ -307,9 +307,9 @@ private inductive Kind where
 
 /-- A join point, as a jump to it sees it. -/
 private structure Join where
-  /-- The body calls the function itself and the guard does not hold where the join is declared: each
-  jump proves it. -/
-  needsGuard : Bool := false
+  /-- What each jump proves for the call of itself in the body: that the guard holds (`some none`),
+  or that the counter in the parameter at this place is below that of the function. -/
+  needs : Option (Option Nat) := none
   /-- The block of its body. -/
   name : String
   params : List MonoVar
@@ -339,8 +339,9 @@ private structure State where
   /-- The variables of the parameters of the function at hand, and its measure. -/
   params : List MonoVar := []
   measure : Option Measure := none
-  /-- Whether `hg` says here that the guard of the measure holds. -/
-  guarded : Bool := false
+  /-- What `hg` says here: that the guard of the measure holds (`some none`), or that the counter in
+  this variable is below that of the function. -/
+  premise : Option (Option MonoVar) := none
 
 private abbrev ReadM := StateT State (Except String)
 
@@ -391,22 +392,27 @@ private def callProof (o : Own) (terms : List String) : ReadM String := do
   let holes := String.join (terms.map (s!" ({·})"))
   match o.self, o.measure with
   | true, some m =>
-    unless (← get).guarded do fail s!"a call of {o.name} where its counter is not checked"
-    pure s!"(hself{holes} ({lib}{m.lemma} hg))"
+    match (← get).premise with
+    | none => fail s!"a call of {o.name} where its counter is not checked"
+    | some none => pure s!"(hself{holes} ({lib}{m.lemma} hg))"
+    | some (some _) => pure s!"(hself{holes} hg)"
   | _, _ => pure s!"(hc{o.index}{holes})"
 
 /-- The variables of the parameters that the measure reads. -/
 private def measureVars : ReadM (List MonoVar) := do
   let st ← get
-  pure ((st.measure.map (·.places)).getD [] |>.filterMap (st.params[·]?))
+  pure <| ((st.measure.map (·.places)).getD [] |>.filterMap (st.params[·]?)) ++
+    (st.premise.bind id).toList
 
-/-- The guard of the measure, on the terms that `env` gives the parameters. -/
-private def guardText (env : Env) : ReadM String := do
-  let st ← get
-  let some m := st.measure | fail "no counter"
-  pure <| m.guard fun i => match (st.params[i]?).bind (fun v => env.lookup v) with
-    | some ⟨.word t, _⟩ => t
-    | _ => "_"
+/-- What `hg` says, given the term of each parameter and, if it is about a counter that was passed
+on, the term of that counter. -/
+private def premiseText (param : Nat → String) (counter : Option String) : ReadM String := do
+  let some m := (← get).measure | fail "no counter"
+  match counter with
+  | none => pure (m.guard param)
+  | some c =>
+    let place := match m with | .down i _ | .up i _ => i
+    pure s!"({m.term fun i => if i == place then c else param i}).toNat < ({m.term param}).toNat"
 
 /-- The statement that `J` holds the join `j`, with the variables of `env` for what it captures.
 The second value is the function applied to them. -/
@@ -430,9 +436,33 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
   let app := " ".intercalate (i.name :: args)
   let value := if st.pureResult then s!"{lib}pureStep ({app}) mc" else s!"{lib}liftStep _enc_ ({app}) mc"
   let all := if binders.isEmpty then "∀ mc" else s!"∀ {" ".intercalate binders} mc"
-  let all ← if i.needsGuard then pure s!"{all}, {← guardText env} →\n        " else pure s!"{all}, "
+  let all ← match i.needs with
+    | none => pure s!"{all}, "
+    | some counter =>
+      let st ← get
+      let param := fun k => match (st.params[k]?).bind (fun v => env.lookup v) with
+        | some ⟨.word t, _⟩ => t
+        | _ => "_"
+      pure s!"{all}, {← premiseText param (counter.map (s!"b{·}"))} →\n        "
   let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
   pure s!"∃ f, {found} ∧ {all}f [{", ".intercalate xs}] mc\n        = {value}"
+
+/-- How variables are computed. Branches use the same numbers again, so this is kept for each place. -/
+private abbrev Defs := List (MonoVar × MonoRhs)
+
+/-- The definitions in the body of the join point `j`: its parameters are marked as such. -/
+private def inJoin (j : MonoVar) (ps : List MonoVar) (above : Defs) : Defs :=
+  ps.zipIdx.map (fun (p, k) => (p, .externCall "parameter" [.var j, .lit (.uint64 k.toUInt64)])) ++ above
+
+/-- The calls of `self`, each with the definitions above it. -/
+private partial def selfCallsAt (self : Lean.Name) (above : Defs) : MonoCode → List (Defs × List MonoAtom)
+  | .letBind v r b =>
+    (match r with | .app f xs => if f == self then [(above, xs)] else [] | _ => []) ++
+      selfCallsAt self ((v, r) :: above) b
+  | .jp j ps jb b => selfCallsAt self (inJoin j ps above) jb ++ selfCallsAt self above b
+  | .cases _ alts d =>
+    alts.flatMap (fun (_, _, b) => selfCallsAt self above b) ++ (d.map (selfCallsAt self above)).getD []
+  | _ => []
 
 mutual
 
@@ -558,11 +588,27 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let st ← get
     let n := st.next
     let name := s!"meaningBlk{n}"
-    let reads := (freeVars (← captures) jb ++ ps ++ (← measureVars)).eraseDups
     let mark := st.decls.size
-    let needsGuard := !st.guarded && st.measure.isSome &&
-      (calls (known st.own) jb).any (fun f => st.own.any fun o => o.name == f && o.self)
-    set { st with next := n + 1, joins := (j, { name, params := ps, reads, needsGuard }) :: st.joins }
+    let needs : Option (Option Nat) := do
+      let m ← st.measure
+      let self ← st.own.find? (·.self)
+      let place : Nat := match m with | .down i _ | .up i _ => i
+      let passed := (selfCallsAt self.name [] jb).findSome? fun (_, xs) =>
+        match (xs[place]? : Option MonoAtom) with
+        | some (.var x) => ps.idxOf? x
+        | _ => none
+      match passed with
+      | some k => some (some k)
+      | none =>
+        if st.premise.isNone && (calls (known st.own) jb).contains self.name then some none else none
+    let premise := match needs with
+      | some counter => some (counter.bind (ps[·]?))
+      | none => st.premise
+    -- The body is read below with this premise, which decides what it takes.
+    modify fun s => { s with premise }
+    let reads := (freeVars (← captures) jb ++ ps ++ (← measureVars)).eraseDups
+    modify fun s => { s with premise := st.premise }
+    set { st with next := n + 1, joins := (j, { name, params := ps, reads, needs }) :: st.joins }
     -- What follows the join first: its jumps say what the parameters are.
     let jname := s!"(({j}, g{j}) :: {st.jps})"
     modify fun s => { s with jps := jname }
@@ -575,23 +621,23 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | .erased => .erased))) ++ env
     let later := (← get).decls.extract mark (← get).decls.size
     modify fun s => { s with decls := s.decls.extract 0 mark }
-    modify fun s => { s with guarded := st.guarded || needsGuard }
+    modify fun s => { s with premise }
     let (_, _) ← blockAt n parent (path ++ [1]) inner jb
-    modify fun s => { s with guarded := st.guarded }
+    modify fun s => { s with premise := st.premise }
     modify fun s => { s with decls := s.decls ++ later }
     let fact ← joinFact env jname j
     -- A condition comes with its `Decidable` instance.
     let named := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) => if k == .cond then s!"b{n} _" else s!"b{n}"
-    let intro := " ".intercalate (named ++ ["mc"] ++ (if needsGuard then ["hg"] else []))
+    let intro := " ".intercalate (named ++ ["mc"] ++ (if needs.isSome then ["hg"] else []))
     let values := i.reads.flatMap fun v =>
       match ps.idxOf? v with
       | some k => if kinds[k]? == some .erased then [] else [s!"b{k}"]
       | none => ((env.lookup v).map (·.value.leaves)).getD []
     let inside := calls (known (← get).own) jb
     let known' := (← get).own
-    let jumpsGuarded ← (jumps jb).anyM fun k => return (← joinOf' k).needsGuard
+    let jumpsGuarded ← (jumps jb).anyM fun k => return (← joinOf' k).needs.isSome
     let selfInside := inside.any fun f => known'.any fun o => o.name == f && o.self
-    let guardArg := if (st.guarded || needsGuard) && (jumpsGuarded || selfInside) then " hg" else ""
+    let guardArg := if premise.isSome && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
     let outer := (jumps jb).map fun k => s!" hj{k}"
     let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
@@ -630,12 +676,23 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | none => pure (← bound env v).value.leaves
     let list := values.foldr (fun x rest => s!"({x.2.2} {rest})") s!"({lib}atoms_nil _)"
     let xs := " ".intercalate (values.filterMap (·.2.1))
-    let xs ← if i.needsGuard then do
-        unless (← get).guarded do fail s!"a jump to the join point {j} where the counter is not checked"
-        pure (xs, " hg")
-      else pure (xs, "")
+    let premise ← match i.needs with
+      | none => pure ""
+      | some none =>
+        unless (← get).premise == some none do
+          fail s!"a jump to the join point {j} where the counter is not checked"
+        pure " hg"
+      | some (some k) =>
+        let st ← get
+        let passed := match args[k]? with | some (.var x) => some x | _ => none
+        match st.premise, st.measure with
+        | some none, some m => pure s!" ({lib}{m.lemma} hg)"
+        | some (some c), _ =>
+          unless passed == some c do fail s!"the counter that the join point {j} gets"
+          pure " hg"
+        | _, _ => fail s!"a jump to the join point {j} where the counter is not checked"
     pure (" ".intercalate (i.name :: args'),
-      [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs.1} mc{xs.2})"])
+      [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs} mc{premise})"])
   | .ret v => do
     unless (← get).pureResult do fail "a return"
     let (t, p) ← word env v
@@ -675,9 +732,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       match decided with
       | some (at', line) =>
         if at' == first then
-          modify fun s => { s with guarded := true }
+          modify fun s => { s with premise := st.premise <|> some none }
           let (t, p) ← read parent path env b
-          modify fun s => { s with guarded := st.guarded }
+          modify fun s => { s with premise := st.premise }
           pure (t, line :: p)
         else read parent path env b
       | none => read parent path env b
@@ -773,11 +830,13 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
   let used := calls (known own) code
   for n in used do
     hyps := hyps ++ s!"\n    ({hypName own n} : {fact own (fun i => s!"v{st.params[i]?.getD 0}") n})"
-  let jumpsGuarded ← (jumps code).anyM fun k => return (← joinOf' k).needsGuard
-  let guardHere := st.guarded && (jumpsGuarded || used.any (fun f => own.any fun o => o.name == f && o.self))
-  if let some m := st.measure then
+  let jumpsGuarded ← (jumps code).anyM fun k => return (← joinOf' k).needs.isSome
+  let guardHere := st.premise.isSome &&
+    (jumpsGuarded || used.any (fun f => own.any fun o => o.name == f && o.self))
+  if let some counter := st.premise then
     if guardHere then
-      hyps := hyps ++ s!"\n    (hg : {m.guard fun i => s!"v{st.params[i]?.getD 0}"})"
+      let text ← premiseText (fun i => s!"v{st.params[i]?.getD 0}") (counter.map (s!"v{·}"))
+      hyps := hyps ++ s!"\n    (hg : {text})"
   let free := (freeVars (← captures) code ++ (← measureVars)).eraseDups
   -- A join's body is declared with all that it reads, the parameters that it does not use included.
   let taken : List MonoVar := match (← get).joins.find? (·.2.name == name) with
@@ -857,61 +916,65 @@ private partial def fails : MonoCode → Bool
   | .cases _ alts d => alts.any (fun (_, _, b) => fails b) || (d.map fails).getD false
   | _ => false
 
-/-- How a variable is computed, for the variables that a counter may be. -/
-private partial def definitions : MonoCode → List (MonoVar × MonoRhs)
-  | .letBind v r b => (v, r) :: definitions b
-  | .jp _ _ jb b => definitions jb ++ definitions b
-  | .cases _ alts d => alts.flatMap (fun (_, _, b) => definitions b) ++ (d.map definitions).getD []
-  | _ => []
-
-/-- The arguments of the calls of `self`. -/
-private partial def selfCalls (self : Lean.Name) : MonoCode → List (List MonoAtom)
-  | .letBind _ r b => (match r with | .app f as => if f == self then [as] else [] | _ => []) ++ selfCalls self b
-  | .jp _ _ jb b => selfCalls self jb ++ selfCalls self b
-  | .cases _ alts d => alts.flatMap (fun (_, _, b) => selfCalls self b) ++ (d.map (selfCalls self)).getD []
+/-- The jumps to join points, each with the definitions above it. -/
+private partial def jumpsAt (above : Defs) : MonoCode → List (MonoVar × Defs × List MonoAtom)
+  | .letBind v r b => jumpsAt ((v, r) :: above) b
+  | .jp j ps jb b => jumpsAt (inJoin j ps above) jb ++ jumpsAt above b
+  | .jmp j xs => [(j, above, xs)]
+  | .cases _ alts d => alts.flatMap (fun (_, _, b) => jumpsAt above b) ++ (d.map (jumpsAt above)).getD []
   | _ => []
 
 /-- The counter of a function that calls itself. -/
 private def measureOf (d : MonoDecl) (shapes : List Shape) : Option Measure := do
   let words := shapes.length
   let isWord (i : Nat) := match shapes[i]? with | some (.word 64) => true | _ => false
-  let calls := selfCalls d.name d.body
-  let defs := definitions d.body
+  let calls := selfCallsAt d.name [] d.body
   let params := d.params.take words
   let place (v : MonoVar) : Option Nat := params.idxOf? v
-  let lit (v : MonoVar) : Option UInt64 := match defs.lookup v with
+  let lit (defs : Defs) (v : MonoVar) : Option UInt64 := match defs.lookup v with
     | some (.atom (.lit (.uint64 n))) => some n
     | _ => none
-  -- The step that a call makes with parameter `i`.
-  let step (i : Nat) (a : MonoAtom) : Option Nat := do
-    let .var x := a | none
+  -- The step that a variable makes from parameter `i`.
+  let direct (i : Nat) (defs : Defs) (x : MonoVar) : Option Nat := do
     let .app f [.var y, .var z] ← defs.lookup x | none
     unless params[i]? == some y do none
-    if f == `UInt64.add && lit z == some 1 then some 0
-    else if f == `UInt64.sub && lit z == some 1 then some 1
-    else if f == `UInt64.shiftRight && lit z == some 1 then some 2
+    if f == `UInt64.add && lit defs z == some 1 then some 0
+    else if f == `UInt64.sub && lit defs z == some 1 then some 1
+    else if f == `UInt64.shiftRight && lit defs z == some 1 then some 2
     else none
-  let unchanged (j : Nat) := calls.all fun as => match as[j]? with
+  -- The same for an argument of a call: a parameter of a join point is what every jump to it passes.
+  let jumps := jumpsAt [] d.body
+  let step (i : Nat) (defs : Defs) (a : MonoAtom) : Option Nat := do
+    let .var x := a | none
+    match defs.lookup x with
+    | some (.externCall "parameter" [.var j, .lit (.uint64 k)]) =>
+      let kinds := (jumps.filter (·.1 == j)).map fun (_, above, xs) =>
+        match (xs[k.toNat]? : Option MonoAtom) with
+        | some (.var y) => direct i above y
+        | _ => none
+      let first ← kinds.head?
+      if kinds.all (· == first) then first else none
+    | _ => direct i defs x
+  let unchanged (j : Nat) := calls.all fun (_, xs) => match (xs[j]? : Option MonoAtom) with
     | some (.var x) => params[j]? == some x
     | _ => false
   (List.range words).findSome? fun i => do
     unless isWord i do none
-    let kind ← match calls.head? with
-      | some as => as[i]?.bind (step i)
-      | none => none
-    unless calls.all (fun as => as[i]?.bind (step i) == some kind) do none
+    let (above, xs) ← calls.head?
+    let kind ← (xs[i]? : Option MonoAtom).bind (step i above)
+    unless calls.all (fun (above, xs) => (xs[i]? : Option MonoAtom).bind (step i above) == some kind) do none
     if kind == 1 then some (.down i false)
     else if kind == 2 then some (.down i true)
     else
       -- The bound that the parameter is compared with.
-      let bound ← defs.findSome? fun (_, r) => do
+      let bound ← above.reverse.findSome? fun (_, r) => do
         let .app f [.var y, .var z] := r | none
         let other ← if f == `UInt64.decLt && params[i]? == some y then some z
           else if f == `UInt64.decLe && params[i]? == some z then some y
           else none
         match place other with
         | some j => if unchanged j && isWord j then some (Sum.inl j) else none
-        | none => (lit other).map Sum.inr
+        | none => (lit above other).map Sum.inr
       some (.up i bound)
 
 /-- The proof of what a block assumes about `n`. -/
@@ -971,7 +1034,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let states := if s.monadic && !isEntry then 1 else 0
     unless f.params.length == s.words + states do .error s!"the parameters of {f.name}"
     let ws := words s.words
-    let calledBySelf := !(selfCalls f.name f.body).isEmpty
+    let calledBySelf := !(selfCallsAt f.name [] f.body).isEmpty
     let measure := if calledBySelf && !isEntry then measureOf f s.params else none
     if calledBySelf && measure.isNone then .error s!"the recursive function {f.name}: no counter found"
     let self : List Own := match measure with
@@ -985,7 +1048,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let body := s!"meaningBody{index}"
     st := { st with pureResult := !s.monadic, result := if s.monadic then s.result else none, unit := none,
                     decls := #[], codes := #[], funs := #[], own := st.own ++ self,
-                    params := f.params.take s.words, measure := measure, guarded := false }
+                    params := f.params.take s.words, measure := measure, premise := none }
     let root := s!"meaningBlk{st.next}"
     let (_, st') ← (block body [] env f.body).run st
     st := st'

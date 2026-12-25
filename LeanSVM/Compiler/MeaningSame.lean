@@ -87,6 +87,7 @@ macro_rules
                  | (refine ite_same ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
                  | split
                  | rfl
+                 | simp only [UInt64.add_zero, UInt64.zero_add]
                  -- A branch that the conditions already matched rule out.
                  | (exfalso; (try simp only [decide_eq_true_eq, beq_iff_eq] at *); first | contradiction | (simp_all; done))))))
 

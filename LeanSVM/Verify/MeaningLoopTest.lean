@@ -70,13 +70,36 @@ decreasing_by
   rw [UInt64.toNat_div]
   exact Nat.div_lt_self h0 (by decide)
 
-/-- All three shapes: below a bound read from the input, halving, and down to zero. -/
+/-- The counter reaches the call of itself as a parameter of a join point. -/
+@[noinline] def tally (input : Ptr) (i count acc : UInt64) : SolanaM UInt64 := do
+  if _h : i < count then
+    let x ← loadU64 input
+    if x == 7 then
+      let s := acc + x
+      let c := if s < acc then (1 : UInt64) else 0
+      tally input (i + 1) count (s + c)
+    else
+      let s := acc + (x ^^^ 5)
+      let c := if s < acc then (3 : UInt64) else 0
+      tally input (i + 1) count (s + c)
+  else return acc
+termination_by (count.toNat - i.toNat)
+decreasing_by
+  all_goals
+    have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp _h
+    have h1 : (i + 1).toNat = i.toNat + 1 := by
+      rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
+    omega
+
+/-- Every shape: a bound read from the input, halving, down to zero, and a recursive call inside a join. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   mark input 0 n
   bits input 64
   storeU64 input 8 (total 0 n)
   storeU64 input 24 (capped 0 n 4096)
+  let sum ← tally input 0 n 0
+  storeU64 input 32 sum
   clear input 8 2
 
 end LeanSVM.Verify.MeaningLoopTest
