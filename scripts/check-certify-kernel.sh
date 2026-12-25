@@ -86,7 +86,7 @@ dsl=LeanSVM.Verify.DslStoresTest
 passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 # Functions of the program's own that stay calls in compiled code.
 own=LeanSVM.Verify.MeaningHelperTest
-passes "$own" "$own.helpersEntry" certifiedElf_so
+passes "$own" "$own.joinEntry" certifiedElf_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
