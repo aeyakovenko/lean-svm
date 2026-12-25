@@ -59,6 +59,15 @@ theorem ext_moves {o x : Array Insn} (m : Array (Loc × Loc)) (c t : Reg) (h : E
   rw [Array.toList_append]
   exact h.trans (List.prefix_append _ _)
 
+theorem ext_single {o x : Array Insn} (d src : Loc) (t : Reg) (h : Extends o x) :
+    Extends o (emitSingleLocMove d src t x) := by
+  unfold emitSingleLocMove
+  repeat' first
+    | assumption
+    | apply ext_push
+    | apply ext_const
+    | split
+
 theorem ext_scale {o x : Array Insn} (sz : MemSize) (r : Reg) (h : Extends o x) :
     Extends o (emitRodataScale sz r x) := by
   unfold emitRodataScale
@@ -183,6 +192,7 @@ theorem ext_term {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
     | apply ext_push
     | apply ext_load
     | apply ext_edge
+    | apply ext_single
     | split
     | dsimp only
 

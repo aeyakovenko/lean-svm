@@ -255,31 +255,57 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_try_find_program_address" => cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1
   | _ => false
 
+/-- A value `syscallKeepsCell` can accept nothing about. The values of the account walk are of this kind, so a register
+that holds one needs no model here. -/
+def Opaque (v : SpillVal) : Prop :=
+  (∀ spHi n, cellSpan spHi v n = true → n = 0) ∧ (∀ n, v ≠ .const n) ∧ (∀ l h, v ≠ .range l h) ∧
+  (∀ l h m c, v ≠ .bits l h m c)
+
+/-- In a run with an account walk, a value either has its plain model or is one nothing is accepted about. -/
+theorem walk_models_or_opaque {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal} {w : UInt64}
+    (h : v.ModelsWalk ws k sp frameLo w) : v.Models sp frameLo w ∨ Opaque v := by
+  cases v
+  case callerBox cl n z =>
+    cases z
+    all_goals first
+      | exact Or.inl h
+      | exact Or.inl h.1
+  all_goals first
+    | exact Or.inl h
+    | exact Or.inr ⟨fun _ _ => (by simp only [cellSpan, spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, beq_iff_eq]; exact fun ok => ok.1.1), (by intro _ e; cases e), (by intro _ _ e; cases e), (by intro _ _ _ _ e; cases e)⟩
+
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
 theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
-    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r))
+    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
     (hOk : syscallKeepsCell spHi env sym args = true)
     (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
     ∀ a : UInt64, stackCell.toNat ≤ a.toNat → a.toNat < stackCell.toNat + 8 → mem' a = ir.mem a := by
   intro a ha ha'
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
   let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
-  have models : ∀ i, (v i).Models sp frameLo (w i) := fun i => by
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
     by_cases h : i < args.size
     · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
       exact hRegs _
     · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
         ↓reduceDIte]
-      trivial
+      exact Or.inl trivial
   have away : ∀ i n, cellSpan spHi (v i) n = true → Away (w i) n a := fun i n ok =>
-    cellSpan_away hHi (models i) ok ha ha'
+    if empty : n = 0 then Or.inl empty else
+    cellSpan_away hHi ((models i).resolve_right fun op => empty (op.1 _ _ ok)) ok ha ha'
   have bounded : ∀ i (check : Nat → Bool), (match v i with
       | .const n => check n.toNat
       | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
       | _ => false) = true → ∃ n, (w i).toNat ≤ n ∧ check n = true := by
     intro i check ok
-    have inside := (spillRange_models sp frameLo (v i) (w i) (models i)).2
+    have plain : (v i).Models sp frameLo (w i) := (models i).resolve_right fun op => by
+      split at ok
+      · exact op.2.1 _ ‹_›
+      · exact op.2.2.1 _ _ ‹_›
+      · exact op.2.2.2 _ _ _ _ ‹_›
+      · cases ok
+    have inside := (spillRange_models sp frameLo (v i) (w i) plain).2
     split at ok
     case h_4 => cases ok
     case h_1 n eq =>
@@ -486,5 +512,130 @@ theorem allocRoom_of_taken {p : Program} {cert : AllocBound.AllocCert} {maxDepth
   have nonneg : 0 ≤ size.toInt := by simpa [AllocBound.stmtOk] using ok
   simp only [AllocBound.taken, AllocBound.stmtsBytes, AllocBound.stmtBytes, AllocBound.room] at fits
   omega
+
+/-! ## The count along a run
+
+`lo` is the floor of the spill certificate: `none` in a program without `alloc`, where nothing here says anything. -/
+
+/-- What a program with `alloc` has passed besides the spill check. -/
+def AllocFacts (p : Program) (maxDepth : Nat) (frameLo : Int) (lo : Option Int) : Prop :=
+  ∀ l, lo = some l → AllocBound.checkAllocBound p maxDepth = true ∧
+    0x200001000 + l = (AllocBound.frameTop maxDepth : Int) ∧ frameLo ≤ 0x200001000 + l
+
+/-- The bytes each block of the function of node `u` may still take. -/
+def needOf (p : Program) (maxDepth u : Nat) (f : Func) : Array Nat :=
+  if u = 0 then (AllocBound.computeAllocCert p maxDepth).entry
+  else (AllocBound.computeAllocCert p maxDepth).helper f.labelPrefix
+
+def bytesOf (p : Program) (maxDepth : Nat) (ss : List Stmt) : Nat :=
+  AllocBound.stmtsBytes (AllocBound.computeAllocCert p maxDepth) ss
+
+/-- The count leaves room for `n` more bytes. -/
+def Room (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8) (n : Nat) : Prop :=
+  lo.isSome = true → AllocBound.taken mem + n ≤ AllocBound.room maxDepth
+
+/-- The count has grown by at most `n`. -/
+def Grew (lo : Option Int) (mem mem' : UInt64 → UInt8) (n : Nat) : Prop :=
+  lo.isSome = true → AllocBound.taken mem' ≤ AllocBound.taken mem + n
+
+/-- Room for the statements still to run, which are all well formed. -/
+def Fits (p : Program) (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8) (ss : List Stmt) : Prop :=
+  lo.isSome = true → ss.all (AllocBound.stmtOk p) = true ∧
+    AllocBound.taken mem + bytesOf p maxDepth ss ≤ AllocBound.room maxDepth
+
+/-- The bytes of the cell are the same. -/
+def SameCell (mem mem' : UInt64 → UInt8) : Prop :=
+  ∀ a : UInt64, stackCell.toNat ≤ a.toNat → a.toNat < stackCell.toNat + 8 → mem' a = mem a
+
+theorem loadBytes_stackCell_congr {mem mem' : UInt64 → UInt8} (h : SameCell mem mem') :
+    loadBytes mem' stackCell .b8 = loadBytes mem stackCell .b8 := by
+  refine loadBytes_congr_bytes _ _ _ _ _ fun k hk => h _ ?_ ?_
+  all_goals
+    have cell : stackCell.toNat = 8590196728 := by decide
+    have : k < 8 := hk
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    omega
+
+theorem SameCell.taken {mem mem' : UInt64 → UInt8} (h : SameCell mem mem') :
+    AllocBound.taken mem' = AllocBound.taken mem :=
+  congrArg UInt64.toNat (loadBytes_stackCell_congr h)
+
+theorem room_lt (maxDepth : Nat) : AllocBound.room maxDepth < 2 ^ 64 := by
+  unfold AllocBound.room
+  omega
+
+theorem allocCert_verified {p maxDepth} (h : AllocBound.checkAllocBound p maxDepth = true) :
+    AllocBound.verifyAllocCert p maxDepth (AllocBound.computeAllocCert p maxDepth) = true := h
+
+theorem table_of {p : Program} {maxDepth u : Nat} {f : Func}
+    (h : AllocBound.checkAllocBound p maxDepth = true)
+    (hf : u = 0 ∧ f = p.entry ∨ u ≠ 0 ∧ f ∈ p.helpers.toList) :
+    AllocBound.Table p (AllocBound.computeAllocCert p maxDepth) f (needOf p maxDepth u f) := by
+  obtain ⟨_, entry, _, helpers⟩ := AllocBound.verify_parts (allocCert_verified h)
+  unfold needOf
+  rcases hf with ⟨rfl, rfl⟩ | ⟨ne, mem⟩
+  · exact entry
+  · rw [ite_eq_right ne]
+    exact helpers f mem
+
+theorem Fits.room {p maxDepth frameLo lo mem s ss} (facts : AllocFacts p maxDepth frameLo lo)
+    (fits : Fits p maxDepth lo mem (s :: ss)) : AllocRoom frameLo lo s mem := by
+  intro d size l alloc eq
+  obtain ⟨checked, floor, above⟩ := facts l eq
+  obtain ⟨ok, fit⟩ := fits (by rw [eq]; rfl)
+  rw [List.all_cons, Bool.and_eq_true] at ok
+  have top := (AllocBound.verify_parts (allocCert_verified checked)).1
+  exact allocRoom_of_taken floor above top ok.1 fit d size l alloc rfl
+
+/-- One statement that is neither a call nor a syscall. -/
+theorem Fits.plain {p maxDepth lo s ss} {ir ir1 : IRState} (fits : Fits p maxDepth lo ir.mem (s :: ss))
+    (keeps : lo.isSome = true → s.isAlloc = false → SameCell ir.mem ir1.mem)
+    (run : evalIRStmt s ir = some ir1) :
+    Fits p maxDepth lo ir1.mem ss ∧
+      (lo.isSome = true → AllocBound.taken ir1.mem + bytesOf p maxDepth ss ≤
+        AllocBound.taken ir.mem + bytesOf p maxDepth (s :: ss)) := by
+  have step : lo.isSome = true → ss.all (AllocBound.stmtOk p) = true ∧
+      AllocBound.taken ir1.mem ≤ AllocBound.taken ir.mem +
+        AllocBound.stmtBytes (AllocBound.computeAllocCert p maxDepth) s := by
+    intro some
+    obtain ⟨ok, fit⟩ := fits some
+    rw [List.all_cons, Bool.and_eq_true] at ok
+    refine ⟨ok.2, AllocBound.plain_taken (bound := AllocBound.room maxDepth) ?_ ok.1 run ?_ (room_lt _)⟩
+    · intro notAlloc _
+      refine loadBytes_stackCell_congr (keeps some ?_)
+      cases s
+      case alloc => exact absurd rfl (notAlloc _ _)
+      all_goals rfl
+    · simp only [bytesOf, AllocBound.stmtsBytes] at fit
+      omega
+  constructor
+  · intro some
+    obtain ⟨ok, le⟩ := step some
+    have fit := (fits some).2
+    simp only [bytesOf, AllocBound.stmtsBytes] at fit ⊢
+    exact ⟨ok, by omega⟩
+  · intro some
+    have le := (step some).2
+    simp only [bytesOf, AllocBound.stmtsBytes]
+    omega
+
+/-- A host call takes nothing. -/
+theorem Fits.host {p maxDepth lo dst sym args ss mem mem'}
+    (fits : Fits p maxDepth lo mem (.syscall dst sym args :: ss))
+    (keeps : lo.isSome = true → SameCell mem mem') :
+    Fits p maxDepth lo mem' ss ∧ (lo.isSome = true → AllocBound.taken mem' + bytesOf p maxDepth ss ≤
+      AllocBound.taken mem + bytesOf p maxDepth (.syscall dst sym args :: ss)) := by
+  have same : lo.isSome = true → AllocBound.taken mem' = AllocBound.taken mem := fun h => (keeps h).taken
+  constructor
+  · intro some
+    obtain ⟨ok, fit⟩ := fits some
+    rw [List.all_cons, Bool.and_eq_true] at ok
+    simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes] at fit ⊢
+    exact ⟨ok.2, by rw [same some]; omega⟩
+  · intro some
+    rw [same some]
+    simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes]
+    omega
 
 end LeanSVM.Compiler.SpillReachability
