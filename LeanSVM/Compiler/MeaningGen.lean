@@ -25,16 +25,20 @@ private inductive Value where
   | bool (term : String)
   /-- What a call of `pubkeyEq` wrote: only a `cases` reads it. -/
   | opaque
+  /-- An argument that is not read. -/
+  | ignored (term : String)
   | unit
   | erased
   /-- A structure with known fields. `whole` is a term of the structure itself, if the source has one. -/
   | record (tag : Nat) (fields : List Value) (whole : Option String)
   deriving Inhabited
 
-/-- The type of an argument in the source: an integer, a `Bool`, or a structure of such types. -/
+/-- The type of an argument in the source: an integer, a `Bool`, or a structure of such types. An
+argument that a function made by the compiler ignores stays the lowered value that it is. -/
 inductive Shape where
   | word (bits : Nat)
   | bool
+  | ignored
   | record (type ctor : String) (tag : Nat) (fields : List (String × Shape))
   deriving Inhabited
 
@@ -44,6 +48,9 @@ structure Sig where
   params : List Shape
   monadic : Bool
   result : Option Shape
+  /-- Whether the compiler made the function, so that the source has no definition of it. What is
+  read back is then the definition, and the proof about its caller unfolds it. -/
+  lifted : Bool
 
 def Sig.words (s : Sig) : Nat := s.params.length
 
@@ -54,12 +61,14 @@ private def valueOf (bits : Nat) (term : String) : Value :=
 private partial def Shape.value (term : String) : Shape → Value
   | .word bits => valueOf bits term
   | .bool => .bool term
+  | .ignored => .ignored term
   | .record _ _ tag fields =>
     .record tag (fields.map fun (f, s) => s.value s!"({term}).{f}") (some term)
 
 def Shape.type : Shape → String
   | .word bits => s!"_root_.UInt{bits}"
   | .bool => "_root_.Bool"
+  | .ignored => "_root_.LeanSVM.Compiler.LowerSemantics.MonoVal"
   | .record type .. => type
 
 private def boolWord (term : String) : String := s!"(_root_.LeanSVM.Compiler.LowerSemantics.boolW {term})"
@@ -69,13 +78,14 @@ private partial def Value.held : Value → String
   | .word t => s!".scalar {t}"
   | .narrow _ t => s!".scalar ({t}).toUInt64"
   | .bool t => s!".scalar {boolWord t}"
+  | .ignored t => t
   | .record tag fields _ => s!".ctor {tag} [{", ".intercalate (fields.map Value.held)}]"
   | .erased => ".erased"
   | _ => ".ctor 0 []"
 
 /-- The integers in a value, as terms. -/
 private partial def Value.leaves : Value → List String
-  | .word t | .narrow _ t | .bool t => [t]
+  | .word t | .narrow _ t | .bool t | .ignored t => [t]
   | .cond t => [s!"({t})"]
   | .record _ fields _ => fields.flatMap Value.leaves
   | _ => []
@@ -86,6 +96,7 @@ private partial def Value.abstract (name : String) : Value → Option (List (Str
   | .word _ => some ([(name, "_root_.UInt64")], .word name)
   | .narrow bits _ => some ([(name, s!"_root_.UInt{bits}")], .narrow bits name)
   | .bool _ => some ([(name, "_root_.Bool")], .bool name)
+  | .ignored _ => some ([(name, Shape.ignored.type)], .ignored name)
   | .erased => some ([], .erased)
   | .record tag fields _ => do
     let parts ← fields.zipIdx.mapM fun (f, i) => f.abstract s!"{name}_{i}"
@@ -98,6 +109,8 @@ private partial def Shape.term : Shape → Value → Option String
   | .word b, .narrow n t => if b = n then some t else none
   | .bool, .bool t => some t
   | .bool, .cond c => some s!"(_root_.Decidable.decide ({c}))"
+  | .ignored, .opaque => none
+  | .ignored, v => some s!"({v.held} : {Shape.ignored.type})"
   | .record _ ctor tag fields, .record tag' values whole => do
     unless tag == tag' && fields.length == values.length do none
     match whole with
@@ -113,6 +126,7 @@ private partial def Shape.pattern (name : String) : Shape → String × String �
   | .word bits =>
     if bits = 64 then (s!".scalar {name}", name, [])
     else (s!".scalar {name}", s!"{name}.toUInt{bits}", [(name, s!"{name}.toUInt{bits}.toUInt64")])
+  | .ignored => (name, name, [])
   | .bool => (s!".scalar {name}", s!"({name} != 0)", [(name, boolWord s!"({name} != 0)")])
   | .record _ ctor tag fields =>
     let parts := fields.zipIdx.map fun ((_, s), i) => s.pattern s!"{name}_{i}"
@@ -587,7 +601,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let xs ← ((vars.take o.sig.words).zip o.sig.params).mapM fun (x, s) => arg s env x
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
       let proof ← callProof o (xs.map (·.1))
-      let value : Value := (o.sig.result.map (·.value s!"x{x}")).getD .opaque
+      let value : Value := match o.sig.result with
+        | some shape => shape.value s!"x{x}"
+        | none => if o.unit == ".erased" then .erased else .unit
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
       let binder := if o.sig.result.isSome then s!"x{x}" else s!"_u{x}"
@@ -1041,7 +1057,7 @@ private def stepsCopy (own : List Own) (d : MonoDecl) : Option (Sig × String ×
     if i == j then s!"(a{j} + 1)" else s!"a{i}"
   let unfolded := s!"(if _h : a{j} < a{j + 1} then do\n      {call s!"a{j}"}\n      _src_ {next}\n" ++
     "    else return ())"
-  some (⟨params, true, none⟩, source, unfolded)
+  some (⟨params, true, none, false⟩, source, unfolded)
 
 /-- The proof of what a block assumes about `n`. -/
 private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
@@ -1091,12 +1107,12 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut allFuns : List String := []
   let mut recursive : List String := []
   let mut totals : List String := []
-  -- The sources that this text defines itself.
+  -- The sources that this text defines itself, and what it reads back of functions without a source.
   let mut copies : List String := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
     let copy := stepsCopy st.own f
-    let some s := (if isEntry then some ⟨[.word 64], true, none⟩ else (copy.map (·.1)) <|> sig f.name)
+    let some s := (if isEntry then some ⟨[.word 64], true, none, false⟩ else (copy.map (·.1)) <|> sig f.name)
       | .error s!"the signature of {f.name}"
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
@@ -1106,7 +1122,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let ws := words s.words
     let calledBySelf := !(selfCallsAt f.name [] f.body).isEmpty
     let measure := if calledBySelf && !isEntry then measureOf f s.params else none
-    if calledBySelf && measure.isNone then .error s!"the recursive function {f.name}: no counter found"
+    if calledBySelf && (measure.isNone || s.lifted) then .error s!"the recursive function {f.name}: no counter found"
     let src := if copy.isSome then s!"meaningSrc{index}" else s!"_root_.{f.name}"
     let self : List Own := match measure with
       | some _ => [⟨f.name, index, s, height, "_enc_", "", src, measure, true, false⟩]
@@ -1198,13 +1214,13 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"      | {pattern} => {runValue}\n" ++
       s!"      | _ => fun _ => _root_.Option.none,\n" ++
       s!"    {meas}⟩\n\n" ++
-      source ++ rewrite ++
-      s!"  svm_same [{", ".intercalate same}]\n\n"
+      (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]\n\n")
+    if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
     let total := s.monadic && !isEntry && !fails f.body &&
       (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
         o.total || !o.sig.monadic
     let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, total⟩
-    sources := if isEntry then sources else sources ++ [s!"{fn}_source"]
+    sources := if isEntry || s.lifted then sources else sources ++ [s!"{fn}_source"]
     if let some m := measure.filter (fun _ => s.monadic) then
       -- That a recursive function never fails with `0` is by induction on its counter.
       let all := " ".intercalate ws

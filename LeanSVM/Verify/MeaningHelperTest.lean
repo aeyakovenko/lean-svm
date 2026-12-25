@@ -101,4 +101,15 @@ def boolEntry (input : Ptr) : SolanaM Unit := do
   let k := choose (a < 7) a 3
   note (choose (samePair ⟨a, k⟩ ⟨k, 3⟩) k a)
 
+/-- Two local functions that the compiler makes functions of the program: they have no definition in the
+source. The second one ignores its last argument. -/
+def lambdaEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let check : Bool → SolanaM Unit := fun ok => if ok then pure () else SolanaM.fail 3
+  let rest : Unit → SolanaM Unit := fun _ => SolanaM.require (a != 7) 4
+  check (a < 100)
+  if a = 1 then note a >>= rest else if a = 2 then note 3 >>= rest else rest ()
+  check (3 < a)
+  note 5
+
 end LeanSVM.Verify.MeaningHelperTest

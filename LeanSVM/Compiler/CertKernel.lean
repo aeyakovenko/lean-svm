@@ -208,18 +208,30 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
       | _ => some []
     return .record s!"_root_.{type}" ctor.toString (ordinaryCtorTag c.cidx) (← fields c.type)
 
+/-- What a function that the compiler made is: its types are those of its compiled code. -/
+private def liftedSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
+  let decl ← LowerExtract.lookupMonoDecl? env n
+  let result := decl.params.foldl (fun t _ => t.bindingBody!) decl.type
+  let params := decl.params.toList.map fun p => (meaningShape env 4 p.type).getD .ignored
+  if result.isAppOfArity ``SvmStep 1 then
+    let value := result.appArg!
+    let shape ← if value.isConstOf ``PUnit then some none else (meaningShape env 4 value).map some
+    -- The last parameter is the state.
+    return ⟨params.dropLast, true, shape, true⟩
+  return ⟨params, false, some (← meaningShape env 4 result), true⟩
+
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
-  let info ← env.find? n
+  let some info := env.find? n | liftedSig env n
   let rec go : Expr → List MeaningGen.Shape → Option MeaningGen.Sig
     | .forallE _ t b _, k => match meaningShape env 4 t with
       | some s => go b (k ++ [s])
       | none => none
     | e, k =>
-      if let some s := meaningShape env 4 e then some ⟨k, false, some s⟩
+      if let some s := meaningShape env 4 e then some ⟨k, false, some s, false⟩
       else if !e.isAppOfArity ``SolanaM 1 then none
-      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, none⟩
-      else (meaningShape env 4 e.appArg!).map fun s => ⟨k, true, some s⟩
+      else if e.appArg!.isConstOf ``Unit then some ⟨k, true, none, false⟩
+      else (meaningShape env 4 e.appArg!).map fun s => ⟨k, true, some s, false⟩
   go info.type []
 
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
