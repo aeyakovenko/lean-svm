@@ -262,7 +262,7 @@ theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
           | .ok _ s => s.toMeta
           | .err _ s => s.toMeta)⟩) := by
     simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, evalRhs, h, ha,
-      refusal_other (show "sol_log_64_" ≠ "sol_set_return_data" by decide)]
+      refusal_other (show refusalSyms.contains "sol_log_64_" = false by decide)]
     rfl
   have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
   simp only [denote, denoteR, R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep,
@@ -283,7 +283,8 @@ theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
   | err c s =>
     have hr : denoteRhsR m ro call l (.externCall "sol_set_return_data" args) mc
         = some (.refused c ⟨s.mem, s.toMeta⟩) := by
-      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hs]
+      have hl : refusalSyms.contains "sol_set_return_data" = true := by decide
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hl, hs]
     simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, hs, Option.map_some, Out.erase]
   | ok u s =>
     have hr : denoteRhsR m ro call l (.externCall "sol_set_return_data" args) mc
@@ -291,7 +292,8 @@ theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
       have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_set_return_data" (p, len, 0, 0, 0)
           mc.mem mc.host = some (0, s.mem, s.toMeta) := by
         simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
-      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hs, evalRhs, h, sysArgs, hsem]
+      have hl : refusalSyms.contains "sol_set_return_data" = true := by decide
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hl, hs, evalRhs, h, sysArgs, hsem]
     simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep, hs,
       Option.map_some, Out.erase]
 

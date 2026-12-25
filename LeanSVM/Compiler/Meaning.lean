@@ -98,9 +98,13 @@ def bindL (l : Vars) : List MonoVar → List MonoVal → Option Vars
 /-- The two syscalls that read memory have no meaning yet. -/
 def externOk (sym : String) : Bool := !(sym == "sol_sha256")
 
-/-- The syscalls that answer an error, and when: exactly when the source action does. The only way
-    to `Out.refused`. -/
+/-- The syscalls that can be refused. -/
+def refusalSyms : List String := ["sol_set_return_data"]
+
+/-- When a syscall of `refusalSyms` answers an error: exactly when the source action does. The only
+    way to `Out.refused`. -/
 def refusal (sym : String) (args : List MonoVal) (mc : MonoMach) : Option (UInt64 × MonoMach) :=
+  if refusalSyms.contains sym = false then none else
   match sym, args with
   | "sol_set_return_data", [.scalar p, .scalar len] =>
     match sysSetReturnData p len (SvmState.ofMemMeta mc.mem mc.host) with
@@ -581,7 +585,9 @@ theorem refusal_trap {e : MonoEnv} {l : Vars} (hA : Agrees e l) {sym : String} {
   have he : evalAtoms e args = some xs := (atoms_eq hA args).trans ha
   unfold refusal at hr
   split at hr
-  · rename_i q len
+  · cases hr
+  split at hr
+  · rename_i q len _
     split at hr
     · rename_i c s hs
       have hn : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_set_return_data" (q, len, 0, 0, 0)
@@ -967,11 +973,11 @@ end Let
 /-! ## Programs without a refusing syscall -/
 
 mutual
-/-- No syscall of `refusal`'s list. -/
+/-- No syscall of `refusalSyms`. -/
 def noRefusalCode : MonoCode → Bool
   | .letBind _ rhs body =>
     (match rhs with
-      | .externCall sym _ => sym != "sol_set_return_data"
+      | .externCall sym _ => !refusalSyms.contains sym
       | _ => true) && noRefusalCode body
   | .jp _ _ jb body => noRefusalCode jb && noRefusalCode body
   | .cases _ alts dflt => noRefusalAlts alts && noRefusalDflt dflt
@@ -990,17 +996,14 @@ def noRefusal (m : MonoProgram) : Bool := m.decls.all fun d => noRefusalCode d.b
 
 def NeverRefused (x : R) : Prop := ∀ mc c mc', x mc ≠ some (.refused c mc')
 
-theorem refusal_other {sym : String} {xs : List MonoVal} {mc : MonoMach} (h : sym ≠ "sol_set_return_data") :
-    refusal sym xs mc = none := by
-  unfold refusal
-  split
-  · exact absurd rfl h
-  · rfl
+theorem refusal_other {sym : String} {xs : List MonoVal} {mc : MonoMach} (h : refusalSyms.contains sym = false) :
+    refusal sym xs mc = none :=
+  ite_eq_left h
 
 theorem never_rhs (m : MonoProgram) (ro : MonoRodata) (call : Calls) (hc : ∀ n args, NeverRefused (call n args))
     (l : Vars) (rhs : MonoRhs)
     (h : (match rhs with
-      | .externCall sym _ => sym != "sol_set_return_data"
+      | .externCall sym _ => !refusalSyms.contains sym
       | _ => true) = true) : NeverRefused (denoteRhsR m ro call l rhs) := by
   have plain : ∀ (r : MonoRhs) (mc : MonoMach) (c : UInt64) (mc' : MonoMach),
       (match evalRhs m ro ⟨look l, []⟩ mc r with
@@ -1014,7 +1017,7 @@ theorem never_rhs (m : MonoProgram) (ro : MonoRodata) (call : Calls) (hc : ∀ n
   | ctor tag args => exact plain _ mc c mc' h'
   | proj i src => exact plain _ mc c mc' h'
   | externCall sym args =>
-    have hs : sym ≠ "sol_set_return_data" := by simpa using h
+    have hs : refusalSyms.contains sym = false := by simpa using h
     simp only [denoteRhsR] at h'
     split at h'
     · cases h'

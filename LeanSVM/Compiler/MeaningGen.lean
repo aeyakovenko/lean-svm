@@ -731,6 +731,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       setUnit "(.ctor 0 [])"
       pure (s!"{svm}SolanaM.pure ()", [s!"exact {lib}node_ok {p} {(← bound env st).proof}"])
   | .letBind v (.ctor tag args) b => build parent path env v tag args b
+  | .letBind _ (.externCall "sol_set_return_data" _) _ =>
+    fail "return data set before the end (the syscall witness, not the read-back, refuses such a program first)"
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
   | .cases s [(0, [], b0), (1, [], b1)] none => do
