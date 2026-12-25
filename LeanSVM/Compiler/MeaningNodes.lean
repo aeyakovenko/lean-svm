@@ -51,6 +51,26 @@ theorem node_ctor {v : MonoVar} {tag : Nat} {args : List MonoAtom} {xs : List Mo
   simp only [denote, rhs_ctor, ha, M.bind]
   exact h
 
+/-- What a pure function's code computes: the word, and the memory as it was. -/
+def pureStep (x : UInt64) : M := fun mc => some (.scalar x, mc)
+
+/-- A call of a pure function. -/
+theorem node_app {v : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal} {w : UInt64}
+    {g : M} (hc : applyFn m ro call fn xs = pureStep w) (ha : atoms l args = some xs)
+    (h : denote m ro call B ((v, .scalar w) :: l) J mc = g mc) :
+    denote m ro call (.letBind v (.app fn args) B) l J mc = g mc := by
+  have hr : denoteRhs m ro call l (.app fn args) = pureStep w := by
+    rw [rhs_app]
+    simp only [ha]
+    exact hc
+  simp only [denote, hr, M.bind, pureStep]
+  exact h
+
+/-- A pure function returns. -/
+theorem node_word {v : MonoVar} {x : UInt64} (h : look l v = some (.scalar x)) :
+    denote m ro call (.ret v) l J mc = pureStep x mc := by
+  simp only [denote, h, pureStep]
+
 theorem node_add (hd : findDecl m `UInt64.add = none) {v a b : MonoVar} {x y : UInt64} {g : M}
     (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
     (h : denote m ro call B ((v, .scalar (x + y)) :: l) J mc = g mc) :

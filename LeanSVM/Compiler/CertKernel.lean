@@ -171,6 +171,18 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
+/-- What a function that stays a call is in the source, if the read-back covers its type. -/
+private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
+  let info ← env.find? n
+  let isWord (e : Expr) := e.isConstOf ``UInt64 || e.isConstOf ``Ptr
+  let rec go : Expr → Nat → Option MeaningGen.Sig
+    | .forallE _ t b _, k => if isWord t then go b (k + 1) else none
+    | e, k =>
+      if isWord e then some ⟨k, false⟩
+      else if e.isAppOfArity ``SolanaM 1 && e.appArg!.isConstOf ``Unit then some ⟨k, true⟩
+      else none
+  go info.type 0
+
 /-- Full source of the certificate module and, if the module does not read the lowered code back, why
 not; or why the program is outside the supported class. -/
 def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)
@@ -214,7 +226,7 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   let readBack : Except String String :=
     if clock then .error "a stack allocation"
     else if !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then .error "compiler-made stack slots"
-    else MeaningGen.render ev.monoProg entryStr (defs.map toString)
+    else MeaningGen.render ev.monoProg entryStr (defs.map toString) (meaningSig env)
   let meaning := readBack.toOption
   let imports := if meaning.isSome then "import LeanSVM.Compiler.MeaningTcb\n" else ""
   let whyNot := match readBack with

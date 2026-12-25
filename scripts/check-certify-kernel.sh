@@ -22,7 +22,7 @@
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
-  LeanSVM.Verify.DslStoresTest LeanSVM.Svm.RealBytesChainProg \
+  LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro
 
@@ -84,6 +84,9 @@ passes "$scale" "$scale.branches16Entry" certifiedElf_so
 # DSL layers, the SDK's account walk and key comparison, stores: the lowered code read back as a function.
 dsl=LeanSVM.Verify.DslStoresTest
 passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
+# Functions of the program's own that stay calls in compiled code.
+own=LeanSVM.Verify.MeaningHelperTest
+passes "$own" "$own.helpersEntry" certifiedElf_so
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"

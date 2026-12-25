@@ -233,152 +233,150 @@ theorem node_callEq {m : MonoProgram} {ro : MonoRodata} {call : Calls} {α : Typ
   · simp only [Bool.toNat_true, Nat.reduceBEq, Bool.false_eq_true, ite_false, BEq.rfl, ite_true]
     exact h1 k mc
 
-/-! ## A program of one declaration and calls to the above -/
+/-! ## The table of a program's functions
 
-theorem sourceCorrespondence_sdk (m : MonoProgram) (ro : MonoRodata) (hp : Prims m)
-    (f K : Entrypoint) (param : MonoVar) (body : MonoCode) (enc : Unit → MonoVal)
-    (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
-    (hne : m.entry ≠ ``LeanSVM.AccountView.nextCursor ∧ m.entry ≠ ``LeanSVM.Input.skipAccounts ∧
-      m.entry ≠ ``LeanSVM.pubkeyEq)
-    (hsn : findDecl m ``LeanSVM.Input.skipAccounts = some skipDecl →
-      findDecl m ``LeanSVM.AccountView.nextCursor = some nextDecl)
-    (hk : ∀ call, (findDecl m ``LeanSVM.AccountView.nextCursor = some nextDecl → NextCall m ro call) →
-      (findDecl m ``LeanSVM.Input.skipAccounts = some skipDecl → SkipCall m ro call) →
-      (findDecl m ``LeanSVM.pubkeyEq = some pubkeyEqDecl → EqCall m ro call) →
-      ∀ p mc, denote m ro call body [(param, .scalar p)] [] mc = liftStep enc (K p) mc)
-    (hsame : K ACC_MEM_LO = f ACC_MEM_LO)
-    (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO) :
-    SourceCorrespondenceOn P f m ro := by
-  classical
-  obtain ⟨hne1, hne2, hne3⟩ := hne
-  let T : Calls := fun n args mc =>
-    if n = m.entry then
-      match args with
-      | [.scalar p] => liftStep enc (K p) mc
-      | _ => none
-    else if n = ``LeanSVM.AccountView.nextCursor ∧ findDecl m n = some nextDecl then
-      match args with
-      | [.scalar c, .erased] => liftStep .scalar (AccountView.nextCursor c) mc
-      | _ => none
-    else if n = ``LeanSVM.Input.skipAccounts ∧ findDecl m n = some skipDecl then
-      match args with
-      | [.scalar c, .scalar r, .erased] => liftStep .scalar (Input.skipAccounts c r) mc
-      | _ => none
-    else if n = ``LeanSVM.pubkeyEq ∧ findDecl m n = some pubkeyEqDecl then
-      match args with
-      | [.scalar p, .scalar q, .erased] =>
-        denote m ro (fun _ _ _ => none) pubkeyEqDecl.body [(2, .erased), (1, .scalar q), (0, .scalar p)] [] mc
-      | _ => none
-    else none
-  let μ : Lean.Name → List MonoVal → Nat := fun n args =>
-    if n = m.entry then 2 ^ 65
-    else if n = ``LeanSVM.Input.skipAccounts then
-      match args with
-      | [_, .scalar r, _] => r.toNat + 1
-      | _ => 0
-    else 0
-  have skipMeas : ∀ c r : UInt64,
-      μ ``LeanSVM.Input.skipAccounts [.scalar c, .scalar r, .erased] = r.toNat + 1 := fun c r => by
-    simp only [μ, ite_eq_right (Ne.symm hne2), ite_eq_left]
-  have nextT : ∀ bound, 0 < bound → findDecl m ``LeanSVM.AccountView.nextCursor = some nextDecl →
-      NextCall m ro (below T μ bound) := by
-    intro bound hb hf c
-    rw [apply_call m ro (below T μ bound) (d := nextDecl) hf rfl]
-    funext mc
-    have h0 : μ ``LeanSVM.AccountView.nextCursor [.scalar c, .erased] = 0 := by
-      simp only [μ, ite_eq_right (Ne.symm hne1)]
-      rfl
-    simp only [below, h0, ite_eq_left hb, T, ite_eq_right (Ne.symm hne1), hf, and_self, ite_true]
-  have skipT : ∀ bound, findDecl m ``LeanSVM.Input.skipAccounts = some skipDecl →
-      ∀ c r : UInt64, r.toNat + 1 < bound →
-      applyFn m ro (below T μ bound) ``LeanSVM.Input.skipAccounts [.scalar c, .scalar r, .erased]
-        = liftStep .scalar (Input.skipAccounts c r) := by
-    intro bound hf c r hb
-    rw [apply_call m ro (below T μ bound) (d := skipDecl) hf rfl]
-    funext mc
-    have h1 : ``LeanSVM.Input.skipAccounts ≠ ``LeanSVM.AccountView.nextCursor := by decide
-    simp only [below, skipMeas, ite_eq_left hb, T, ite_eq_right (Ne.symm hne2), h1, false_and, ite_false, hf,
-      and_self, ite_true]
-  have eqT : ∀ bound, 0 < bound → findDecl m ``LeanSVM.pubkeyEq = some pubkeyEqDecl →
-      EqCall m ro (below T μ bound) := by
-    intro bound hb hf p q mc
-    obtain ⟨v, b, h1, h2, h3⟩ := pubkeyEq_body m ro hp p q mc
-    refine ⟨v, b, ?_, h2, h3⟩
-    rw [apply_call m ro (below T μ bound) (d := pubkeyEqDecl) hf rfl]
-    have h4 : ``LeanSVM.pubkeyEq ≠ ``LeanSVM.AccountView.nextCursor := by decide
-    have h5 : ``LeanSVM.pubkeyEq ≠ ``LeanSVM.Input.skipAccounts := by decide
-    have h0 : μ ``LeanSVM.pubkeyEq [.scalar p, .scalar q, .erased] = 0 := by
-      simp only [μ, ite_eq_right (Ne.symm hne3), ite_eq_right h5]
-    simp only [below, h0, ite_eq_left hb, T, ite_eq_right (Ne.symm hne3), h4, h5, false_and, ite_false, hf,
-      and_self, ite_true, h1 (fun _ _ _ => none)]
-  have hc : CallsOk m ro T := by
-    refine sound m ro T μ (fun n d args l mc r hfd hl h => ?_)
-    simp only [T] at h
-    split at h
-    · rename_i hn
-      subst hn
-      rw [hd] at hfd
-      cases hfd
-      split at h
-      · rename_i p
-        cases hl
-        have hm : μ m.entry [.scalar p] = 2 ^ 65 := by simp only [μ, ite_eq_left]
-        rw [hm]
-        rw [hk (below T μ (2 ^ 65)) (nextT _ (by decide))
-          (fun hf c r => skipT _ hf c r (by have := r.toNat_lt; omega)) (eqT _ (by decide))]
-        exact h
-      · cases h
-    · split at h
-      · rename_i hn
-        obtain ⟨rfl, hf⟩ := hn
-        rw [hf] at hfd
-        cases hfd
-        split at h
-        · rename_i c
-          cases hl
-          rw [show nextDecl.body = nextDecl.body from rfl, next_eq m ro hp]
-          exact h
-        · cases h
-      · split at h
-        · rename_i hn
-          obtain ⟨rfl, hf⟩ := hn
-          rw [hf] at hfd
-          cases hfd
-          split at h
-          · rename_i c rem
-            cases hl
-            rw [skipMeas c rem]
-            have hnx : findDecl m ``LeanSVM.AccountView.nextCursor = some nextDecl →
-                NextCall m ro (below T μ (rem.toNat + 1)) := nextT _ (by omega)
-            have hfn := hsn hf
-            have hrec : rem ≠ 0 → ∀ c' : UInt64,
-                applyFn m ro (below T μ (rem.toNat + 1)) ``LeanSVM.Input.skipAccounts
-                    [.scalar c', .scalar (rem - 1), .erased]
-                  = liftStep .scalar (Input.skipAccounts c' (rem - 1)) := fun hr c' => by
-              have : rem.toNat ≠ 0 := fun e => hr (UInt64.toNat_inj.mp e)
-              have : (rem - 1).toNat = rem.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
-                rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega)
-              exact skipT _ hf c' (rem - 1) (by omega)
-            exact (skip_eq m ro hp _ c rem mc (hnx hfn) hrec).trans h
-          · cases h
-        · split at h
-          · rename_i hn
-            obtain ⟨rfl, hf⟩ := hn
-            rw [hf] at hfd
-            cases hfd
-            split at h
-            · rename_i p q
-              cases hl
-              obtain ⟨v, b, h1, _, _⟩ := pubkeyEq_body m ro hp p q mc
-              rw [h1]
-              rw [h1] at h
-              exact h
-            · cases h
-          · cases h
-  refine sourceCorrespondence m ro T hc f param body hd P hPtr enc (fun mc => ?_)
-  show T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc
-  simp only [T, ite_eq_left]
-  unfold liftStep
-  rw [hsame]
+One entry per declaration: what it computes, and a measure that goes down at every call. The entry
+function is one of them. -/
+
+structure Fn where
+  name : Lean.Name
+  decl : MonoDecl
+  run : List MonoVal → M
+  meas : List MonoVal → Nat
+
+def table (fs : List Fn) : Calls := fun n args mc =>
+  match fs.find? (fun f => f.name == n) with
+  | some f => f.run args mc
+  | none => none
+
+def measure (fs : List Fn) : Lean.Name → List MonoVal → Nat := fun n args =>
+  match fs.find? (fun f => f.name == n) with
+  | some f => f.meas args
+  | none => 0
+
+/-- What a call from a function of measure `k` may use. -/
+def calling (fs : List Fn) (k : Nat) : Calls := below (table fs) (measure fs) k
+
+/-- One declaration computes what the table says, given the calls that go down. -/
+def Fn.Sound (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (f : Fn) : Prop :=
+  findDecl m f.name = some f.decl ∧
+    ∀ args l mc r, bindL [] f.decl.params args = some l → f.run args mc = some r →
+      denote m ro (calling fs (f.meas args)) f.decl.body l [] mc = some r
+
+theorem table_ok (m : MonoProgram) (ro : MonoRodata) (fs : List Fn)
+    (h : ∀ f ∈ fs, Fn.Sound m ro fs f) : CallsOk m ro (table fs) := by
+  refine sound m ro (table fs) (measure fs) (fun n d args l mc r hfd hl hr => ?_)
+  unfold table at hr
+  split at hr
+  · rename_i f hf
+    have hn : f.name = n := eq_of_beq (List.find?_some hf :)
+    obtain ⟨h1, h2⟩ := h f (List.mem_of_find?_eq_some hf)
+    rw [hn, hfd] at h1
+    cases h1
+    have hm : measure fs n args = f.meas args := by simp only [measure, hf]
+    rw [hm]
+    exact h2 args l mc r hl hr
+  · cases hr
+
+theorem apply_table (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (f : Fn) (k : Nat)
+    (args : List MonoVal) (hf : fs.find? (fun g => g.name == f.name) = some f)
+    (hd : findDecl m f.name = some f.decl) (hb : (bindAll MonoEnv.empty f.decl.params args).isSome = true)
+    (hk : f.meas args < k) :
+    applyFn m ro (calling fs k) f.name args = f.run args := by
+  obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp hb
+  rw [apply_call m ro (calling fs k) hd he]
+  funext mc
+  have hm : measure fs f.name args = f.meas args := by simp only [measure, hf]
+  simp only [calling, below, hm, ite_eq_left hk, table, hf]
+
+/-! ### The entries of the SDK functions -/
+
+def nextFn : Fn where
+  name := ``LeanSVM.AccountView.nextCursor
+  decl := nextDecl
+  run args := match args with
+    | [.scalar c, .erased] => liftStep .scalar (AccountView.nextCursor c)
+    | _ => fun _ => none
+  meas _ := 0
+
+def skipFn : Fn where
+  name := ``LeanSVM.Input.skipAccounts
+  decl := skipDecl
+  run args := match args with
+    | [.scalar c, .scalar r, .erased] => liftStep .scalar (Input.skipAccounts c r)
+    | _ => fun _ => none
+  meas args := match args with
+    | [_, .scalar r, _] => r.toNat + 1
+    | _ => 0
+
+def pubkeyEqFn (m : MonoProgram) (ro : MonoRodata) : Fn where
+  name := ``LeanSVM.pubkeyEq
+  decl := pubkeyEqDecl
+  run args := match args with
+    | [.scalar p, .scalar q, .erased] =>
+      denote m ro (fun _ _ _ => none) pubkeyEqDecl.body [(2, .erased), (1, .scalar q), (0, .scalar p)] []
+    | _ => fun _ => none
+  meas _ := 0
+
+theorem next_call (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (k : Nat) (hk : 0 < k)
+    (hf : fs.find? (fun g => g.name == nextFn.name) = some nextFn)
+    (hd : findDecl m nextFn.name = some nextFn.decl) : NextCall m ro (calling fs k) := fun _ =>
+  apply_table m ro fs nextFn k _ hf hd rfl hk
+
+theorem skip_call (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (k : Nat) (c r : UInt64)
+    (hk : r.toNat + 1 < k) (hf : fs.find? (fun g => g.name == skipFn.name) = some skipFn)
+    (hd : findDecl m skipFn.name = some skipFn.decl) :
+    applyFn m ro (calling fs k) ``LeanSVM.Input.skipAccounts [.scalar c, .scalar r, .erased]
+      = liftStep .scalar (Input.skipAccounts c r) :=
+  apply_table m ro fs skipFn k _ hf hd rfl hk
+
+theorem eq_call (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn) (k : Nat)
+    (hk : 0 < k) (hf : fs.find? (fun g => g.name == (pubkeyEqFn m ro).name) = some (pubkeyEqFn m ro))
+    (hd : findDecl m (pubkeyEqFn m ro).name = some (pubkeyEqFn m ro).decl) :
+    EqCall m ro (calling fs k) := by
+  intro p q mc
+  obtain ⟨v, b, h1, h2, h3⟩ := pubkeyEq_body m ro hp p q mc
+  refine ⟨v, b, ?_, h2, h3⟩
+  refine (congrFun (apply_table m ro fs (pubkeyEqFn m ro) k _ hf hd rfl hk) mc).trans ?_
+  exact h1 _
+
+theorem next_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn)
+    (hd : findDecl m nextFn.name = some nextFn.decl) : Fn.Sound m ro fs nextFn := by
+  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  match args, h with
+  | [.scalar c, .erased], h =>
+    cases hl
+    exact (next_eq m ro hp _ c mc).trans h
+
+theorem eq_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn)
+    (hd : findDecl m (pubkeyEqFn m ro).name = some (pubkeyEqFn m ro).decl) :
+    Fn.Sound m ro fs (pubkeyEqFn m ro) := by
+  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  match args, h with
+  | [.scalar p, .scalar q, .erased], h =>
+    cases hl
+    change denote m ro (fun _ _ _ => none) pubkeyEqDecl.body _ [] mc = some r at h
+    obtain ⟨v, b, h1, _, _⟩ := pubkeyEq_body m ro hp p q mc
+    rw [h1] at h
+    exact (h1 _).trans h
+
+theorem skip_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn)
+    (hf : fs.find? (fun g => g.name == skipFn.name) = some skipFn)
+    (hd : findDecl m skipFn.name = some skipFn.decl)
+    (hnf : fs.find? (fun g => g.name == nextFn.name) = some nextFn)
+    (hnd : findDecl m nextFn.name = some nextFn.decl) : Fn.Sound m ro fs skipFn := by
+  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  match args, h with
+  | [.scalar c, .scalar rem, .erased], h =>
+    cases hl
+    have hrec : rem ≠ 0 → ∀ c' : UInt64,
+        applyFn m ro (calling fs (rem.toNat + 1)) ``LeanSVM.Input.skipAccounts
+            [.scalar c', .scalar (rem - 1), .erased]
+          = liftStep .scalar (Input.skipAccounts c' (rem - 1)) := fun hr c' => by
+      have : rem.toNat ≠ 0 := fun e => hr (UInt64.toNat_inj.mp e)
+      have : (rem - 1).toNat = rem.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
+        rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega)
+      exact skip_call m ro fs _ c' (rem - 1) (by omega) hf hd
+    exact (skip_eq m ro hp _ c rem mc (next_call m ro fs _ (by omega) hnf hnd) hrec).trans h
 
 end LeanSVM.Compiler.Meaning
