@@ -274,6 +274,33 @@ theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
   simp only [denote, M.bind, hr, rhs_ctor, atoms, atom, hk, liftStep]
   rfl
 
+/-! ### What goes down at a recursive call -/
+
+theorem down_lt {n : UInt64} (h : ¬n = 0) : (n - 1).toNat < n.toNat := by
+  have h0 : n.toNat ≠ 0 := fun e => h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega),
+    UInt64.toNat_one]
+  omega
+
+theorem up_lt {i n : UInt64} (h : i < n) : (n - (i + 1)).toNat < (n - i).toNat := by
+  rw [UInt64.lt_iff_toNat_lt] at h
+  have hn := n.toNat_lt
+  have h1 : (i + 1).toNat = i.toNat + 1 := by
+    rw [UInt64.toNat_add, UInt64.toNat_one]; omega
+  rw [UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega),
+    UInt64.toNat_sub_of_le _ _ (by rw [UInt64.le_iff_toNat_le]; omega), h1]
+  omega
+
+theorem ne_zero_of_pos {b : UInt64} (h : 0 < b) : ¬b = 0 := fun e => by
+  subst e
+  exact absurd h (by decide)
+
+theorem half_lt {b : UInt64} (h : ¬b = 0) : (b >>> 1).toNat < b.toNat := by
+  have h0 : b.toNat ≠ 0 := fun e => h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
+  omega
+
 /-! ### Join points -/
 
 /-- What `denote` makes of a join point. -/

@@ -85,6 +85,52 @@ private def sdk : List (Lean.Name × String × String) :=
   [(`LeanSVM.AccountView.nextCursor, "hnext", "NextCall"), (`LeanSVM.Input.skipAccounts, "hskip", "SkipCall"),
    (`LeanSVM.pubkeyEq, "heq", "EqCall")]
 
+/-- The counter of a function that calls itself. Parameters are given by their place. -/
+private inductive Measure where
+  /-- Goes down by one, or halves, and the function calls itself only while it is not `0`. -/
+  | down (i : Nat) (halves : Bool)
+  /-- Goes up by one, and the function calls itself only below the bound. -/
+  | up (i : Nat) (bound : Sum Nat UInt64)
+
+/-- The parameters that the measure reads. -/
+private def Measure.places : Measure → List Nat
+  | .down i _ => [i]
+  | .up i (.inl j) => [i, j]
+  | .up i (.inr _) => [i]
+
+/-- The measure of the arguments `t`, as a `UInt64` term. -/
+private def Measure.term (t : Nat → String) : Measure → String
+  | .down i _ => t i
+  | .up i (.inl j) => s!"({t j} - {t i})"
+  | .up i (.inr n) => s!"(({n} : _root_.UInt64) - {t i})"
+
+/-- What holds where the function calls itself. -/
+private def Measure.guard (t : Nat → String) : Measure → String
+  | .down i _ => s!"¬{t i} = (0 : _root_.UInt64)"
+  | .up i (.inl j) => s!"{t i} < {t j}"
+  | .up i (.inr n) => s!"{t i} < ({n} : _root_.UInt64)"
+
+private def Measure.lemma : Measure → String
+  | .down _ false => "down_lt"
+  | .down _ true => "half_lt"
+  | .up .. => "up_lt"
+
+/-- If the condition `c` decides the guard: the arm on which it holds, and the proof from that arm's `g`. -/
+private def Measure.decides (t : Nat → String) (m : Measure) (c : String) : Option (Bool × String) :=
+  match m with
+  | .down i _ =>
+    let zero := "(0 : _root_.UInt64)"
+    if c == s!"{t i} = {zero}" then some (false, "g")
+    else if c == s!"{zero} < {t i}" then some (true, "_root_.LeanSVM.Compiler.Meaning.ne_zero_of_pos g")
+    else none
+  | .up i b =>
+    let n := match b with
+      | .inl j => t j
+      | .inr n => s!"({n} : _root_.UInt64)"
+    if c == s!"{t i} < {n}" then some (true, "g")
+    else if c == s!"{n} ≤ {t i}" then some (false, "_root_.UInt64.not_le.mp g")
+    else none
+
 /-- A function of the program, as its callers see it. -/
 private structure Own where
   name : Lean.Name
@@ -97,13 +143,17 @@ private structure Own where
   enc : String
   /-- How they encode `()`, if that is their value. -/
   unit : String
+  /-- What its calls are written as in the generated code. -/
+  fnName : String
+  /-- What goes down at its calls of itself. -/
+  measure : Option Measure := none
+  /-- Whether it is the function that is being read. -/
+  self : Bool := false
 
 /-- The encoding of a word result. -/
 private def scalarEnc : String := "_root_.LeanSVM.Compiler.LowerSemantics.MonoVal.scalar"
 
 private def unitEnc (unit : Option String) : String := s!"(fun _ => {unit.getD "(.ctor 0 [])"})"
-
-private def Own.fnName (o : Own) : String := s!"meaningFn{o.index}"
 
 /-- The names that the calls of a block and of the blocks after it use. -/
 private partial def calls (known : List Lean.Name) : MonoCode → List Lean.Name
@@ -119,24 +169,28 @@ private def known (own : List Own) : List Lean.Name := sdk.map (·.1) ++ own.map
 private def hypName (own : List Own) (n : Lean.Name) : String :=
   match sdk.find? (·.1 == n), own.find? (·.name == n) with
   | some (_, h, _), _ => h
-  | _, some o => s!"hc{o.index}"
+  | _, some o => if o.self then "hself" else s!"hc{o.index}"
   | _, _ => "_"
 
 private def words (n : Nat) : List String := (List.range n).map (s!"a{·}")
 
 /-- What a block assumes about a function that it calls. -/
-private def fact (own : List Own) (n : Lean.Name) : String :=
+private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : String :=
   match sdk.find? (·.1 == n), own.find? (·.name == n) with
   | some (_, _, f), _ => s!"{lib}{f} monoProg monoRodata call"
   | _, some o =>
-    let ws := words o.sig.words
+    -- The arguments of a recursive call must not hide those of the function.
+    let ws := if o.self then (List.range o.sig.words).map (s!"b{·}") else words o.sig.words
     let binder := if ws.isEmpty then "" else s!"∀ {" ".intercalate ws} : _root_.UInt64, "
     let app := " ".intercalate (o.fnName :: ws)
     let xs := ws.map (s!".scalar {·}")
     let (xs, value) := if o.sig.monadic then
         (xs ++ [".erased"], s!"{lib}liftStep {o.enc} ({app})")
       else (xs, s!"{lib}pureStep ({app})")
-    s!"{binder}{lib}applyFn monoProg monoRodata call {reprStr o.name} [{", ".intercalate xs}]\n" ++
+    let below := match o.self, o.measure with
+      | true, some m => s!"({m.term fun i => s!"b{i}"}).toNat < ({m.term now}).toNat →\n      "
+      | _, _ => ""
+    s!"{binder}{below}{lib}applyFn monoProg monoRodata call {reprStr o.name} [{", ".intercalate xs}]\n" ++
     s!"        = {value}"
   | _, _ => "_root_.False"
 
@@ -173,6 +227,11 @@ private structure State where
   pureResult : Bool := false
   /-- Whether it returns a word in `SolanaM`. -/
   wordResult : Bool := false
+  /-- The variables of the parameters of the function at hand, and its measure. -/
+  params : List MonoVar := []
+  measure : Option Measure := none
+  /-- Whether `hg` says here that the guard of the measure holds. -/
+  guarded : Bool := false
 
 private abbrev ReadM := StateT State (Except String)
 
@@ -213,6 +272,20 @@ private def joinOf' (j : MonoVar) : ReadM Join := do
   match (← get).joins.lookup j with
   | some i => pure i
   | none => fail s!"the join point {j}"
+
+/-- The proof of a call of `o` from the facts of the block. -/
+private def callProof (o : Own) : ReadM String := do
+  let holes := String.join (List.replicate o.sig.words " _")
+  match o.self, o.measure with
+  | true, some m =>
+    unless (← get).guarded do fail s!"a call of {o.name} where its counter is not checked"
+    pure s!"(hself{holes} ({lib}{m.lemma} hg))"
+  | _, _ => pure s!"(hc{o.index}{holes})"
+
+/-- The variables of the parameters that the measure reads. -/
+private def measureVars : ReadM (List MonoVar) := do
+  let st ← get
+  pure ((st.measure.map (·.places)).getD [] |>.filterMap (st.params[·]?))
 
 /-- The statement that `J` holds the join `j`, with the variables of `env` for what it captures.
 The second value is the function applied to them. -/
@@ -321,7 +394,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let bs ← vars.mapM (bound env)
       let xs ← (vars.take o.sig.words).mapM (word env)
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
-      let proof := s!"(hc{o.index}{String.join (List.replicate o.sig.words " _")})"
+      let proof ← callProof o
       let value : Value := if o.sig.word then .word s!"x{x}" else .opaque
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
@@ -337,7 +410,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let bs ← vars.mapM (bound env)
       let xs ← (vars.take o.sig.words).mapM (word env)
       let app := " ".intercalate (o.fnName :: xs.map (·.1))
-      let proof := s!"(hc{o.index}{String.join (List.replicate o.sig.words " _")})"
+      let proof ← callProof o
       if o.sig.monadic then
         let .ret r := b | fail s!"the result of {fn} is used"
         unless r == v do fail s!"the result of {fn} is used"
@@ -346,7 +419,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
           unless st.wordResult do fail s!"the word that {fn} returns ends a `Unit` function"
         else
           if st.wordResult then fail s!"{fn} ends a function that returns a word"
-          setUnit o.unit
+          unless o.self do setUnit o.unit
         pure (app, [s!"exact {lib}node_tail {proof} {argList (bs.map (·.proof))}"])
       else
         step parent path env v (.word s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
@@ -375,7 +448,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let st ← get
     let n := st.next
     let name := s!"meaningBlk{n}"
-    let reads := (freeVars (← captures) jb ++ ps).eraseDups
+    let reads := (freeVars (← captures) jb ++ ps ++ (← measureVars)).eraseDups
     let mark := st.decls.size
     set { st with next := n + 1, joins := (j, { name, params := ps, reads }) :: st.joins }
     -- What follows the join first: its jumps say what the parameters are.
@@ -401,7 +474,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
         | _ => none
     let inside := calls (known (← get).own) jb
     let known' := (← get).own
-    let facts := String.join (inside.map fun f => s!" {hypName known' f}")
+    let guardArg := if st.guarded && inside.any (fun f => known'.any fun o => o.name == f && o.self)
+      then " hg" else ""
+    let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
     let outer := (jumps jb).map fun k => s!" hj{k}"
     let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
     let looks := String.join <| i.reads.map fun _ => look
@@ -411,7 +486,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     pure (t, [s!"refine {lib}node_jp (fun g hg => ?_)"] ++ shift ++
       [s!"have hj{j} : {fact} :=\n    ⟨g, by simp [{lib}lookupJ], fun {intro} => by\n" ++
         s!"      rw [hg]\n" ++
-        s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{String.join outer}{looks}⟩"]
+        s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}⟩"]
       ++ p)
   | .jmp j args => do
     let i ← joinOf' j
@@ -459,10 +534,30 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind .. => fail "a literal or projection"
   | .cases s [(0, [], b0), (1, [], b1)] none => do
     let ⟨.cond c, p⟩ ← bound env s | fail "a match on something else than a comparison"
-    let (t1, p1) ← read parent (path ++ [2]) env b1
-    let (t0, p0) ← read parent (path ++ [1]) env b0
+    let st ← get
+    let decided ← match st.measure with
+      | some m =>
+        let terms ← st.params.mapM fun v => do
+          match env.lookup v with
+          | some ⟨.word t, _⟩ => pure t
+          | _ => pure "_"
+        let now := fun i => terms[i]?.getD "_"
+        pure ((m.decides now c).map fun (arm, proof) => (arm, s!"have hg : {m.guard now} := {proof}"))
+      | none => pure none
+    let arm (first : Bool) (path : List Nat) (b : MonoCode) : ReadM (String × List String) := do
+      match decided with
+      | some (at', line) =>
+        if at' == first then
+          modify fun s => { s with guarded := true }
+          let (t, p) ← read parent path env b
+          modify fun s => { s with guarded := st.guarded }
+          pure (t, line :: p)
+        else read parent path env b
+      | none => read parent path env b
+    let (t1, p1) ← arm true (path ++ [2]) b1
+    let (t0, p0) ← arm false (path ++ [1]) b0
     pure (s!"if {c} then\n  {indent t1}\nelse\n  {indent t0}",
-      s!"refine {lib}node_if {p} (fun _ => ?_) (fun _ => ?_)" :: p1 ++ p0)
+      s!"refine {lib}node_if {p} (fun g => ?_) (fun g => ?_)" :: p1 ++ p0)
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
@@ -499,10 +594,15 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
   let mut inner : Env := []
   let own := (← get).own
   let pureResult := (← get).pureResult
+  let st ← get
   let used := calls (known own) code
   for n in used do
-    hyps := hyps ++ s!"\n    ({hypName own n} : {fact own n})"
-  let free := freeVars (← captures) code
+    hyps := hyps ++ s!"\n    ({hypName own n} : {fact own (fun i => s!"v{st.params[i]?.getD 0}") n})"
+  let guardHere := st.guarded && used.any (fun f => own.any fun o => o.name == f && o.self)
+  if let some m := st.measure then
+    if guardHere then
+      hyps := hyps ++ s!"\n    (hg : {m.guard fun i => s!"v{st.params[i]?.getD 0}"})"
+  let free := (freeVars (← captures) code ++ (← measureVars)).eraseDups
   -- A join's body is declared with all that it reads, the parameters that it does not use included.
   let taken : List MonoVar := match (← get).joins.find? (·.2.name == name) with
     | some (_, i) => i.reads
@@ -548,8 +648,8 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     s!"      = {value} := by\n" ++
     s!"  unfold {name}\n" ++ String.join (proof.map (s!"  {·}\n")) ++ "\n"
   modify fun s => { s with decls := s.decls.push decl, funs := s.funs.push name }
-  let facts := String.join (used.map fun n => s!" {hypName own n}")
-  pure (s!"{name}{args}", s!"exact {name}_lowered call{args} _ _ _{facts}{joinProofs}{proofs}")
+  let facts := String.join (used.map fun n => s!" {hypName own n}") ++ (if guardHere then " hg" else "")
+  pure (s!"{name}{args}", s!"exact {name}_lowered call{args} _ _ _{facts}{proofs}{joinProofs}")
 
 end
 
@@ -562,7 +662,7 @@ private partial def order (decls : List MonoDecl) (seen : List Lean.Name) (d : M
     List (MonoDecl × Nat) → Except String (List (MonoDecl × Nat)) := fun done => do
   if done.any (·.1.name == d.name) then return done
   if seen.contains d.name then .error s!"the recursive function {d.name}"
-  let callees := calls (decls.map (·.name)) d.body
+  let callees := (calls (decls.map (·.name)) d.body).filter (· != d.name)
   let mut done := done
   let mut height := 1
   for n in callees do
@@ -572,8 +672,62 @@ private partial def order (decls : List MonoDecl) (seen : List Lean.Name) (d : M
       height := max height ((done.find? (·.1.name == n)).map (·.2 + 1) |>.getD 1)
   return done ++ [(d, height)]
 
+/-- How a variable is computed, for the variables that a counter may be. -/
+private partial def definitions : MonoCode → List (MonoVar × MonoRhs)
+  | .letBind v r b => (v, r) :: definitions b
+  | .jp _ _ jb b => definitions jb ++ definitions b
+  | .cases _ alts d => alts.flatMap (fun (_, _, b) => definitions b) ++ (d.map definitions).getD []
+  | _ => []
+
+/-- The arguments of the calls of `self`. -/
+private partial def selfCalls (self : Lean.Name) : MonoCode → List (List MonoAtom)
+  | .letBind _ r b => (match r with | .app f as => if f == self then [as] else [] | _ => []) ++ selfCalls self b
+  | .jp _ _ jb b => selfCalls self jb ++ selfCalls self b
+  | .cases _ alts d => alts.flatMap (fun (_, _, b) => selfCalls self b) ++ (d.map (selfCalls self)).getD []
+  | _ => []
+
+/-- The counter of a function that calls itself. -/
+private def measureOf (d : MonoDecl) (words : Nat) : Option Measure := do
+  let calls := selfCalls d.name d.body
+  let defs := definitions d.body
+  let params := d.params.take words
+  let place (v : MonoVar) : Option Nat := params.idxOf? v
+  let lit (v : MonoVar) : Option UInt64 := match defs.lookup v with
+    | some (.atom (.lit (.uint64 n))) => some n
+    | _ => none
+  -- The step that a call makes with parameter `i`.
+  let step (i : Nat) (a : MonoAtom) : Option Nat := do
+    let .var x := a | none
+    let .app f [.var y, .var z] ← defs.lookup x | none
+    unless params[i]? == some y do none
+    if f == `UInt64.add && lit z == some 1 then some 0
+    else if f == `UInt64.sub && lit z == some 1 then some 1
+    else if f == `UInt64.shiftRight && lit z == some 1 then some 2
+    else none
+  let unchanged (j : Nat) := calls.all fun as => match as[j]? with
+    | some (.var x) => params[j]? == some x
+    | _ => false
+  (List.range words).findSome? fun i => do
+    let kind ← match calls.head? with
+      | some as => as[i]?.bind (step i)
+      | none => none
+    unless calls.all (fun as => as[i]?.bind (step i) == some kind) do none
+    if kind == 1 then some (.down i false)
+    else if kind == 2 then some (.down i true)
+    else
+      -- The bound that the parameter is compared with.
+      let bound ← defs.findSome? fun (_, r) => do
+        let .app f [.var y, .var z] := r | none
+        let other ← if f == `UInt64.decLt && params[i]? == some y then some z
+          else if f == `UInt64.decLe && params[i]? == some z then some y
+          else none
+        match place other with
+        | some j => if unchanged j then some (Sum.inl j) else none
+        | none => (lit other).map Sum.inr
+      some (.up i bound)
+
 /-- The proof of what a block assumes about `n`. -/
-private def give (own : List Own) (n : Lean.Name) : String :=
+private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
   if n == `LeanSVM.AccountView.nextCursor then
     s!"({lib}next_call monoProg monoRodata _ _ (by omega) _root_.rfl _root_.rfl)"
   else if n == `LeanSVM.Input.skipAccounts then
@@ -583,10 +737,20 @@ private def give (own : List Own) (n : Lean.Name) : String :=
     s!"({lib}eq_call monoProg monoRodata meaningPrims _ _ (by omega) _root_.rfl _root_.rfl)"
   else match own.find? (·.name == n) with
     | some o =>
-      let ws := words o.sig.words
-      let lambda := if ws.isEmpty then "" else s!"fun {" ".intercalate ws} => "
-      s!"({lambda}{lib}apply_table monoProg monoRodata _ {o.fnName}Entry _ _ _root_.rfl _root_.rfl " ++
-        s!"_root_.rfl (by simp only [{o.fnName}Entry]; omega))"
+      let ws := if o.self then (List.range o.sig.words).map (s!"b{·}") else words o.sig.words
+      let binders := ws ++ (if o.self then ["hm"] else [])
+      let lambda := if binders.isEmpty then "" else s!"fun {" ".intercalate binders} => "
+      let entry := s!"meaningFn{o.index}Entry"
+      let bound := match o.measure with
+        | some m => s!"have := _root_.UInt64.toNat_lt {m.term fun i => ws[i]?.getD "_"}; "
+        | none => ""
+      let args := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
+        (if o.sig.monadic then [".erased"] else []))}]"
+      let call := s!"{lib}apply_table monoProg monoRodata meaningFns {entry} ({level}) {args} _root_.rfl " ++
+        s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega)"
+      -- A function's call of itself is stated with its source.
+      if o.self then s!"({lambda}by rw [← meaningFn{o.index}_source]; exact {call})"
+      else s!"({lambda}{call})"
     | none => "_"
 
 /-- The declarations that replace `svm_safe_exec`: `meaningCorrespondence` states that the lowered
@@ -604,6 +768,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let mut text := ""
   let mut sources : List String := []
   let mut allFuns : List String := []
+  let mut recursive : List String := []
   for (f, height) in todo do
     let isEntry := f.name == m.entry
     let some s := (if isEntry then some ⟨1, true, false⟩ else sig f.name)
@@ -614,19 +779,28 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let states := if s.monadic && !isEntry then 1 else 0
     unless f.params.length == s.words + states do .error s!"the parameters of {f.name}"
     let ws := words s.words
+    let calledBySelf := !(selfCalls f.name f.body).isEmpty
+    let measure := if calledBySelf && !isEntry then measureOf f s.words else none
+    if calledBySelf && measure.isNone then .error s!"the recursive function {f.name}: no counter found"
+    let self : List Own := match measure with
+      | some _ => [⟨f.name, index, s, height, "_enc_", "", s!"_root_.{f.name}", measure, true⟩]
+      | none => []
     let env : Env := (f.params.zipIdx.map fun (p, i) =>
       (p, local' (if i < s.words then .word s!"a{i}" else .erased))).reverse
     let binders := if ws.isEmpty then "" else s!" ({" ".intercalate ws} : _root_.UInt64)"
     let body := s!"meaningBody{index}"
     st := { st with pureResult := !s.monadic, wordResult := s.monadic && s.word, unit := none,
-                    decls := #[], codes := #[], funs := #[] }
+                    decls := #[], codes := #[], funs := #[], own := st.own ++ self,
+                    params := f.params.take s.words, measure := measure, guarded := false }
     let root := s!"meaningBlk{st.next}"
     let (_, st') ← (block body [] env f.body).run st
     st := st'
     let enc := if s.word then scalarEnc else unitEnc st.unit
-    let freeWords := (f.params.zipIdx.filter fun (p, i) => i < s.words && (freeVars [] f.body).contains p)
+    let freeWords := (f.params.zipIdx.filter fun (_, i) => i < s.words)
     -- The block takes the arguments that it reads, in the order in which it reads them.
-    let rootArgs := " ".intercalate <| (freeVars [] f.body).filterMap fun v =>
+    let mvars := (measure.map (·.places)).getD [] |>.filterMap (f.params[·]?)
+    let rootReads := (freeVars [] f.body ++ mvars).eraseDups
+    let rootArgs := " ".intercalate <| rootReads.filterMap fun v =>
       (freeWords.find? (·.1 == v)).map fun (_, i) => s!"a{i}"
     let type := if !s.monadic then "_root_.UInt64"
       else if s.word then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
@@ -634,33 +808,45 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"({p}, {if i < s.words then s!".scalar a{i}" else ".erased"})"
     let env' := s!"[{", ".intercalate values.reverse}]"
     let used := calls (known st.own) f.body
-    let hyps := String.join <| used.map fun n => s!"\n    ({hypName st.own n} : {fact st.own n})"
+    let now := fun i => s!"a{i}"
+    let hyps := String.join <| used.map fun n => s!"\n    ({hypName st.own n} : {fact st.own now n})"
     let facts := String.join <| used.map fun n => s!" {hypName st.own n}"
     let app := " ".intercalate (fn :: ws)
     let value := if s.monadic then s!"{lib}liftStep {enc} ({app}) mc"
       else s!"{lib}pureStep ({app}) mc"
-    let looks := String.join <| (freeVars [] f.body).map fun _ => " _root_.rfl"
+    let looks := String.join <| rootReads.map fun _ => " _root_.rfl"
     let pattern := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
     let runValue := if s.monadic then s!"{lib}liftStep {enc} ({app})"
       else s!"{lib}pureStep ({app})"
+    let blocks := " ".intercalate (fn :: st.funs.toList.reverse)
     let source := if isEntry then
         -- The entry is compared with the source at the address where the input is.
         s!"theorem meaningEntry_source : {fn} {svm}ACC_MEM_LO = _root_.{entry} {svm}ACC_MEM_LO := by\n" ++
-        s!"  try delta {" ".intercalate (fn :: st.funs.toList.reverse)}\n"
+        s!"  try delta {blocks}\n"
       else
+        -- A recursive function is compared with the unfolding of its source once.
+        let unfold := if measure.isSome then
+            s!"  refine _root_.Eq.trans ?_ (_root_.{f.name}.eq_def {" ".intercalate ws}).symm\n"
+          else ""
         s!"theorem {fn}_source : {fn} = _root_.{f.name} := by\n" ++
-        (if ws.isEmpty then "" else s!"  funext {" ".intercalate ws}\n") ++
-        s!"  try delta {" ".intercalate (fn :: st.funs.toList.reverse)}\n"
+        (if ws.isEmpty then "" else s!"  funext {" ".intercalate ws}\n") ++ unfold ++
+        s!"  try delta {blocks}\n"
     let rewrite := if sources.isEmpty then ""
       else s!"  try simp only [{", ".intercalate sources}]\n"
     let sourceName := if isEntry then entry else toString f.name
+    let same := others ++ (if measure.isSome then [] else [s!"_root_.{sourceName}"])
+    let level := s!"2 ^ 65 * {height}"
+    let meas := match measure with
+      | some m =>
+        s!"fun args => {level} + (match args with\n      | {pattern} => ({m.term now}).toNat\n      | _ => 0)"
+      | none => s!"fun _ => {level}"
     text := text ++
       s!"def {body} : _root_.LeanSVM.Compiler.LowerSource.MonoCode :=\n" ++
       s!"  (monoProg.decls[{index}]'(by decide)).body\n\n" ++
       String.join st.codes.toList ++ (String.join st.decls.toList).replace "_enc_" enc ++
       s!"def {fn}{binders} : {type} := {root} {rootArgs}\n\n" ++
-      s!"theorem {fn}_lowered (call : {lib}Calls){binders}{hyps} (mc) :\n" ++
+      (s!"theorem {fn}_lowered (call : {lib}Calls){binders}{hyps} (mc) :\n").replace "_enc_" enc ++
       s!"    {lib}denote monoProg monoRodata call (monoProg.decls[{index}]'(by decide)).body\n" ++
       s!"      {env'} [] mc\n" ++
       s!"      = {value} :=\n" ++
@@ -670,13 +856,30 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"    fun args => match args with\n" ++
       s!"      | {pattern} => {runValue}\n" ++
       s!"      | _ => fun _ => _root_.Option.none,\n" ++
-      s!"    fun _ => 2 ^ 64 + {height}⟩\n\n" ++
+      s!"    {meas}⟩\n\n" ++
       source ++ rewrite ++
-      s!"  svm_same [{", ".intercalate (others ++ [s!"_root_.{sourceName}"])}]\n\n"
-    let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])"⟩
+      s!"  svm_same [{", ".intercalate same}]\n\n"
+    let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false⟩
     sources := if isEntry then sources else sources ++ [s!"{fn}_source"]
-    allFuns := (fn :: st.funs.toList.reverse) ++ allFuns
-    st := { st with own := st.own ++ [own] }
+    if let some m := measure then
+      -- That a recursive function never fails with `0` is by induction on its counter.
+      let all := " ".intercalate ws
+      let inner := recursive.map (s!"apply {·} | ")
+      text := text ++
+        s!"theorem {fn}_codes_below : ∀ (n : _root_.Nat){binders}, ({m.term now}).toNat < n →\n" ++
+        s!"    _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0 (_root_.{f.name} {all}) := by\n" ++
+        s!"  intro n\n  induction n with\n" ++
+        s!"  | zero => intro {all} h; exact absurd h (_root_.Nat.not_lt_zero _)\n" ++
+        s!"  | succ n ih =>\n    intro {all} hk\n    rw [← {fn}_source]\n    delta {blocks}\n" ++
+        s!"    repeat' (first\n      | (apply ih; exact _root_.Nat.lt_of_lt_of_le (by svm_down) " ++
+        s!"(_root_.Nat.le_of_lt_succ hk))\n      | {String.join inner}svm_code_step)\n\n" ++
+        s!"theorem {fn}_codes{binders} :\n" ++
+        s!"    _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0 ({fn} {all}) := by\n" ++
+        s!"  rw [{fn}_source]\n  exact {fn}_codes_below _ {all} (_root_.Nat.lt_succ_self _)\n\n"
+      recursive := recursive ++ [s!"{fn}_codes"]
+    else
+      allFuns := (fn :: st.funs.toList.reverse) ++ allFuns
+    st := { st with own := st.own.filter (!·.self) ++ [own] }
   -- The table, and each entry against it.
   let sdkUsed := m.decls.filter isKnown
   let sdkEntry (n : Lean.Name) : String :=
@@ -696,11 +899,15 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let index := (m.decls.findIdx (·.name == f.name))
     let fn := s!"meaningFn{index}"
     let ws := words s.words
-    let used := calls (known done) f.body
-    let givens := String.join <| used.map (s!"\n      {give done ·}")
+    let some own := st.own.find? (·.name == f.name) | .error "function"
+    let seen := done ++ (if own.measure.isSome then [{ own with self := true }] else [])
+    let used := calls (known seen) f.body
+    let level := s!"2 ^ 65 * {height}" ++
+      (own.measure.map fun m => s!" + ({m.term fun i => s!"a{i}"}).toNat").getD ""
+    let givens := String.join <| used.map (s!"\n      {give seen level ·}")
     let pattern := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
-    let proof := s!"({fn}_lowered ({lib}calling meaningFns (2 ^ 64 + {height})){String.join (ws.map (s!" {·}"))}" ++
+    let proof := s!"({fn}_lowered ({lib}calling meaningFns ({level})){String.join (ws.map (s!" {·}"))}" ++
       s!"{givens}\n      mc)"
     text := text ++
       s!"theorem {fn}_sound : {lib}Fn.Sound monoProg monoRodata meaningFns {fn}Entry := by\n" ++
@@ -709,7 +916,6 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"  | {pattern}, h =>\n" ++
       s!"    cases hl\n" ++
       s!"    exact {proof}.trans h\n\n"
-    let some own := st.own.find? (·.name == f.name) | .error "function"
     done := done ++ [own]
   let has (n : Lean.Name) := sdkUsed.any (·.name == n)
   let cases := todo.map (fun x => s!"meaningFn{m.decls.findIdx (·.name == x.1.name)}_sound") ++
@@ -735,7 +941,8 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"theorem neverErr0 : _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0\n" ++
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
-    s!"  svm_codes [{", ".intercalate allFuns}]\n\n" ++
+    s!"  delta {" ".intercalate allFuns}\n" ++
+    s!"  repeat' (first | {String.join (recursive.map (s!"apply {·} | "))}svm_code_step)\n\n" ++
     "theorem meaningCorrespondence (P : _root_.LeanSVM.Compiler.LowerObservation.Input → " ++
       "_root_.LeanSVM.SvmState → Prop)\n" ++
     "    (hP : ∀ x s, P x s → x.ptr = _root_.LeanSVM.ACC_MEM_LO) :\n" ++

@@ -50,13 +50,13 @@ theorem ite_swap {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b'
 syntax "svm_same" "[" ident,* "]" : tactic
 macro_rules
   | `(tactic| svm_same [$ds,*]) =>
-    `(tactic| (delta $(ds.getElems)*
+    `(tactic| (try delta $(ds.getElems)*
                try simp only [LeanSVM.Verify.DslEvent.verifiedBody, SolanaM.require, Input.numAccounts,
                  Input.firstAccount, AccountView.requireNonDup, AccountView.isWritable, AccountView.ownerPtr,
                  AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64,
                  ABI.accDataOffset, ABI.accIsWritableOffset, ABI.accOwnerOffset, ABI.accLamportsOffset,
                  ABI.accDataLenOffset, UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind',
-                 src_fail_bind, src_ite_bind]
+                 src_fail_bind, src_ite_bind, dite_eq_ite]
                repeat (any_goals (first
                  | with_reducible rfl
                  | refine bind_same _ fun _ => ?_
@@ -89,17 +89,34 @@ theorem pubkeyEq_total (p q : Ptr) (s : SvmState) : ∃ a s', pubkeyEq p q s = S
     | (intro s; split <;> revert s)
     | exact fun _ => ⟨_, _, rfl⟩)
 
-syntax "svm_codes" "[" ident,* "]" : tactic
+/-- `ite` with its condition in the context of each arm, where a recursive call needs it. -/
+theorem neverErr0_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
+    (hm : c → NeverErr0 m) (hn : ¬c → NeverErr0 n) : NeverErr0 (if c then m else n) := by
+  split
+  · exact hm ‹_›
+  · exact hn ‹_›
+
+/-- One step into a generated function. -/
+syntax "svm_code_step" : tactic
 macro_rules
-  | `(tactic| svm_codes [$ds,*]) =>
-    `(tactic| (delta $(ds.getElems)*
-               repeat' (first
+  | `(tactic| svm_code_step) =>
+    `(tactic| first
                  | refine NeverErr0.bindM ?_ (fun _ => ?_)
-                 | refine NeverErr0.ite ?_ ?_
+                 | refine neverErr0_ite (fun _ => ?_) (fun _ => ?_)
                  | exact NeverErr0.fail (by decide)
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)
-                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩))))
+                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩))
+
+/-- The argument of a recursive call is below that of the function. -/
+syntax "svm_down" : tactic
+macro_rules
+  | `(tactic| svm_down) =>
+    `(tactic| first
+                 | exact down_lt (by assumption)
+                 | exact up_lt (by assumption)
+                 | exact up_lt (UInt64.not_le.mp (by assumption))
+                 | exact half_lt (by assumption))
 
 end LeanSVM.Compiler.Meaning
