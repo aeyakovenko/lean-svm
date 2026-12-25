@@ -32,8 +32,11 @@ different addresses, so item 3 of the ElfStep list stays. No change to emitted c
   `sp0 + 4096*d + off`. All printed accepted sites are at depth >= 2.
 Cost: `rawStackAlloc` 219 lines / 46 files, 157 non-test `← stackAlloc` lines, `stackSp -` 767 lines / 82 files.
 
-On generalising a shifted-buffer relation for a: `StartShiftNoAlloc` refuses any `rawStackAlloc` (`checkStartFree`)
-and leaves memory unchanged under the move, so there is no buffer relation to generalise.
+Nothing to build a on: `StartShiftNoAlloc` (check `:22-38`, invariant `StateOk :124-134`, theorem `halts_move :325`)
+refuses every `rawStackAlloc` and leaves memory unchanged; a shifted-buffer relation was only a typechecked statement,
+never proved. Per-buffer shifts would reach pointer difference, comparison and casts across buffers, syscall pointer
+arguments, hashed bytes, CPI contents and pointers spilled to memory. Under c no such relation is needed; the one
+condition is that the cell starts at the model's own start.
 
 **c. The compiled program keeps the source's pointer (recommended).**
 `rawStackAlloc` is lowered to a real bump: load a cell, subtract the aligned size, store, return. The cell and the
@@ -68,6 +71,33 @@ Prerequisites and limits:
 2. **A bound.** The machine must not run down into live frames: proved statically, see "Answers" 2.
 3. Rows 1, 2, 5, 6, 8, 9 are untouched (helper-frame Clock stays refused).
 
+## Decided (2026-12-25)
+
+* **c**, with the model's stack pointer starting at 0x20003FFF8.
+* **Allocation on a loop is refused**, with the message of "What a user loses"; the compiler's advice to outline the
+  helper is corrected at the same time. No release per turn: "nothing is reused" is what keeps the design simple.
+* **Counting the turns of a loop with a static bound** is the planned extension: lean-svm#258.
+
+## The spike, riskiest first
+
+Each step is one change of at most about 600 lines, on its own branch.
+
+1. **`SpillSafe` accepts a pointer into the allocation region.** New value: the pointer read from the cell, and what
+   is added to it, with its offset bounded. Loads, stores and syscall arguments through it pass; everything else
+   through it is refused (into the cell, past the region). Fixture: a `@[noinline]` helper that allocates, called from
+   two places, built with the lowering's intended code written by hand. Unknown until done: that the value survives
+   being stored in a buffer and read back (CPI and PDA descriptor tables).
+2. **The lowering with the cell.** `rawStackAlloc` becomes load, subtract, store; the entry writes the start value;
+   no static slot, no `uninitZeroWords` for these buffers, the displaced Clock code gone. Run under LiteSVM: the nine
+   programs' tests. Source start moves to 0x20003FFF8 (`STACK_MEM_HI`).
+3. **The byte bound as a `certify` gate, with the proof that the region is never left.** B(node) and H(helper) as in
+   "Running out", the floor from `checkFrameLayout`, refusal of allocation on a loop with its message; theorem: in
+   every state of the IR run, floor <= pointer <= start. `--certify` must run the frame-layout check.
+
+Not in the spike: the kernel-proof chain (`LowerStackAlloc`, `LowerReachAlloc`, separating `r10` from the source
+pointer), and the load and syscall facts' "allocation region" class. They follow, in the same pin as steps 1 to 3 or
+before it, never mixed into the pin that is current now.
+
 ## Paper test 1: `cpiExecTransferChecked` (`CPI.lean:56-80`), plus the PDA check
 
 Governance has no PDA check in an out-of-line helper with two call sites; the only allocating helpers with two
@@ -90,12 +120,6 @@ Caller: `accs4 := alloc 32` (or `sbuf := alloc 104` with seed tables), passes po
 Each call does `alloc 40` in the helper and reads the slot. c: the cell goes down 40 per call on both sides and Clock
 writes into that buffer. No static slot, no relation between two buffers. It remains refused by the discharge for
 being in a helper frame (row 2), which c does not change.
-
-## Recommendation
-
-c. It trades a few CU and new hashes for removing the path dependence, instead of proving a renaming about it.
-Order: separate `r10` from the source's pointer in the compiler proofs; then `SpillSafe` and the
-lowering together, in a pin of its own, never mixed into the current one.
 
 ## Answers (2026-12-25)
 
@@ -223,7 +247,7 @@ does not.) The advice in the
 message above, to outline the helper, becomes wrong.
 
 A user cannot hoist the buffer of an SDK call: `tokenTransferChecked` allocates 32 bytes and its helper 344 inside.
-Ways out, to choose before the spike:
+Ways out (chosen: refuse first, then 3):
 
 1. **Release at the end of each turn, in the SDK loop only.** `steps` restores `stackSp` after the body, in the model
    and in the compiled code. This is expressible where "helper return" is not. It reopens reuse, so item 3's "a fresh
