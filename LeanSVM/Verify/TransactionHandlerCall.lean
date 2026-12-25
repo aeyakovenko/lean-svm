@@ -162,6 +162,9 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
   refine ⟨?_, ?_, ?_⟩
   · refine List.all_eq_true.mpr fun info active => ?_
     have member := cpiActiveInfos_mem active
+    have len : (info.dataLen == memReadU64 mem (info.lamportsPtr + 8)) = true := by
+      rw [at_.lengths info member, beq_self_eq_true]
+    rw [len, Bool.true_and]
     split
     · rfl
     rename_i allows
@@ -169,9 +172,9 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [entry info member]; exact UInt64.le_refl _))
     simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · simp [← at_.lengths info member, entry info member, length info member]
+    · simp [entry info member, length info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
-    simp [← at_.lengths info member, small info member writable, entry info member, length info member]
+    simp [small info member writable, entry info member, length info member]
   · unfold cpiCommittedWritebackOk
     simp only [Bool.and_eq_true, beq_iff_eq]
     refine ⟨sum, List.all_eq_true.mpr fun info active => ?_⟩

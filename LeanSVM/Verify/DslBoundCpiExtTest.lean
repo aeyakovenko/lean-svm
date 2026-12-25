@@ -1,3 +1,4 @@
+import LeanSVM.Verify.CallRecord
 import LeanSVM.Verify.DslBoundCpiExt
 
 /-!
@@ -169,15 +170,17 @@ private theorem mkWitness_accMemLo_zero (storedPk progPk : Pubkey) :
 
 private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo)
-    (hRO : ∀ info ∈ infos, cpiMetaAllowsWrite m inv info = false) :
+    (hRO : ∀ info ∈ infos, cpiMetaAllowsWrite m inv info = false)
+    (hLen : ∀ info ∈ infos, info.dataLen = memReadU64 m (info.lamportsPtr + 8)) :
     cpiDataLensValid m m inv infos = true := by
   induction infos with
   | nil => rfl
   | cons info rest ih =>
     have h0 := hRO info List.mem_cons_self
-    have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx))
+    have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx)) fun x hx => hLen x (List.mem_cons_of_mem info hx)
     unfold cpiDataLensValid
-    simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, true_and]
+    simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, hLen info List.mem_cons_self,
+      beq_self_eq_true, true_and]
     exact hRest
 
 private theorem cpiTotalDataIncrease_same_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
@@ -316,7 +319,29 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
         rw [hWire.metas]
         simp [toMetaEntries, wEntriesRO, BoundEntries.cons, BoundEntries.nil,
           expectedCpiMetasList, expectedCpiMeta]
-      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ hRO, ?_, ?_, ?_⟩
+      have hLens : ∀ info ∈ cpiActiveInfos u.mem
+          ((callArgs (s1.stackSp - 128) (toMetaEntries wCur wEntriesRO.list)
+            (toAccountViews wCur wEntriesRO.list) 0 0).inv u),
+          info.dataLen = memReadU64 u.mem (info.lamportsPtr + 8) := by
+        intro info active
+        have member := cpiActiveInfos_mem active
+        rw [hWire.infos] at member
+        obtain ⟨a, ha, hInfo, -⟩ := LeanSVM.Verify.CallRecord.info_of_mem _ _ hWire.infosEnd member
+        simp only [toAccountViews, wEntriesRO, BoundEntries.cons, BoundEntries.nil, List.map_cons,
+          List.map_nil, List.mem_singleton] at ha
+        subst ha
+        rw [hInfo]
+        have cell : vaultAcc + ABI.accLamportsOffset + 8 = vaultAcc + ABI.accDataLenOffset := by decide
+        change s1.readU64 (vaultAcc + ABI.accDataLenOffset) = memReadU64 u.mem (vaultAcc + ABI.accLamportsOffset + 8)
+        rw [cell, memReadU64_eq_readU64 u]
+        refine (readU64_eq_of_memEqRange (s1 := u) (s2 := s1) (by decide) fun x hx => hWire.above x ?_).symm
+        have low : STACK_MEM_HI.toNat ≤ (vaultAcc + ABI.accDataLenOffset).toNat := by decide
+        have high := hx.1
+        have : s1.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+          rw [hSp1']
+          decide
+        omega
+      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ hRO hLens, ?_, ?_, ?_⟩
       · rw [hH1, hH0]
       · dsimp only
         intro hLink hMode

@@ -143,7 +143,8 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
   · refine List.all_eq_true.mpr fun info h => ?_
     obtain ⟨h1, h2, h3⟩ := hAll info (cpiActiveInfos_mem h)
     split
-    · rfl
+    · rw [← h1, beq_self_eq_true]
+      rfl
     · simp [cpiGrowthOk, ← h1, h2, h3]
   · exact accepts
   · dsimp only

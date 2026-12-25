@@ -1090,25 +1090,28 @@ theorem cpiGrowthOk_of_small (inv : CpiInvocation) (info : CpiAccountInfo) (newL
       have : newLen.toNat ≤ original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by omega
       simp [this]
 
-/-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
-    account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
-    so a stale one is what the callee sees, and the model's writeback would then set the caller's length
-    to it, which the VM does not (with a stale length the VM lets the call succeed for an account of the
-    caller and fails it for a third program's account). The VM has one data length per account, so the proposed
-    ones at `infoPtr + 16` and `lamportsPtr + 8` must agree, whoever owns it. For callee-owned accounts the length
-    must also be within `MAX_ACCOUNT_DATA_LEN` and grow by at most `MAX_PERMITTED_DATA_INCREASE`. -/
+/-- Agave CPI data-length validation, over the non-executable accounts of the call (`cpiActiveInfos`).
+
+    Every entry `dataLen` must be the length in the account-view slot at `lamportsPtr + 8`, writable or not and
+    whoever owns the account: the VM gives the callee the entry's length, so a stale one is what the callee sees,
+    and the model's writeback would then set the caller's length to it, which the VM does not. With a shorter
+    length for an account of the caller, Agave succeeds and cuts the account; the model refuses, which is a gap
+    (#197).
+
+    The VM has one data length per account, so for a writable one the proposed lengths at `infoPtr + 16` and
+    `lamportsPtr + 8` must agree. For callee-owned accounts the length must also be within `MAX_ACCOUNT_DATA_LEN`
+    and grow by at most `MAX_PERMITTED_DATA_INCREASE`. -/
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
+    (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)) &&
     if !cpiMetaAllowsWrite origMem inv info then true
     else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
-      (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)) &&
-      (memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8))
+      memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8)
     else
       let newInfoLen := memReadU64 propMem (info.infoPtr + 16)
       let newSlotLen := memReadU64 propMem (info.lamportsPtr + 8)
-      (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)) &&
       (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
       (newInfoLen == newSlotLen) &&
       (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&

@@ -105,14 +105,14 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
   refine List.all_eq_true.mpr fun info listed => ?_
   obtain ⟨now, size, both, grows, max, small⟩ := same info (cpiActiveInfos_mem listed)
   have kept := cpiGrowthOk_of_small inv info _ small
+  rw [← now, beq_self_eq_true, Bool.true_and]
   split
   · rfl
   · simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · simp only [Bool.and_eq_true, beq_iff_eq]
-      exact ⟨now, both⟩
+    · exact beq_iff_eq.mpr both
     · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-      exact ⟨⟨⟨⟨now, size⟩, both⟩, grows⟩, max⟩
+      exact ⟨⟨⟨size, both⟩, grows⟩, max⟩
 
 /-- A group that signs for a key is a valid group. -/
 theorem seeds_valid {key group : Ptr} (one : inv.seedsLen = 1) (at_ : inv.seedsPtr = group)

@@ -275,6 +275,10 @@ private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then
 #guard cpiDataLensValid before (fun _ => 0) lengthCells [other]
 #guard !cpiDataLensValid before (fun a => if a == 4008 then 1 else 0) lengthCells [other]
 
+-- #237: the entry's length must be the account's also for one passed read-only. Here the account is empty.
+#guard cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [other]
+#guard !cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [{ other with dataLen := 8 }]
+
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall
 #guard !(calleeTx 2 disown [0x12, 0x34]).succeeds disownByCall

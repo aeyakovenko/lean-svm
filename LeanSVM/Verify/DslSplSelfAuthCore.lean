@@ -291,7 +291,12 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
       exact full.1.1.2
     cases cpiMetaAllowsWrite u.mem inv info <;> cases memEq32 u.mem info.ownerPtr inv.progKeyPtr <;>
       simp only [kept, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-    all_goals first | exact (Bool.and_eq_true _ _).mpr ⟨len, cells⟩ | exact full
+    all_goals
+      simp only [Bool.and_eq_true] at full ⊢
+      first
+        | exact ⟨len, trivial⟩
+        | exact ⟨len, cells⟩
+        | exact ⟨len, ⟨⟨full.1.1.1.2, full.1.1.2⟩, full.1.2⟩, full.2⟩
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst] : List AccountView) →
       AccPtrOk a → ip.toNat + 56 ≤ STACK_MEM_HI.toNat →
       memReadU64 u.mem (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) →

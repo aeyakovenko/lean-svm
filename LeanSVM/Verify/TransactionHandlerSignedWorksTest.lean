@@ -88,8 +88,9 @@ private theorem reader_accepts (c : Chain) : Accepts reader calleeId [7] [(pda, 
     rw [shown.metas] at listed
     simp only [List.map_cons, List.map_nil, List.mem_singleton, Prod.mk.injEq] at listed
     simp [listed.2.1]
-  have lens : ∀ infos : List CpiAccountInfo, cpiDataLensValid mem mem inv infos = true := fun infos =>
-    List.all_eq_true.mpr fun info _ => by simp [readonly info]
+  have lens : cpiDataLensValid mem mem inv (cpiActiveInfos mem inv) = true :=
+    List.all_eq_true.mpr fun info active => by
+      simp [readonly info, ← shown.lengths info (cpiActiveInfos_mem active)]
   have sum : ∀ (proposed other : UInt64 → UInt8) (infos : List CpiAccountInfo),
       cpiLamportsSumDedup mem proposed inv other infos = 0 := fun proposed other infos => by
     induction infos with
@@ -99,7 +100,7 @@ private theorem reader_accepts (c : Chain) : Accepts reader calleeId [7] [(pda, 
     induction infos with
     | nil => rfl
     | cons info rest ih => simp [cpiTotalDataIncrease, readonly info, ih]
-  refine ⟨mem, ite_eq_left shown.program, lens _, ?_, ?_⟩
+  refine ⟨mem, ite_eq_left shown.program, lens, ?_, ?_⟩
   · unfold cpiCommittedWritebackOk
     simp [sum, readonly]
   · rw [increase]

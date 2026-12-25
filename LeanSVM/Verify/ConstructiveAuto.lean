@@ -963,6 +963,8 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
     (hSiLen : si.dataLen = 165) (hDiLen : di.dataLen = 165)
     (hSiSlot : memReadU64 pre.mem (si.lamportsPtr + 8) = 165)
     (hDiSlot : memReadU64 pre.mem (di.lamportsPtr + 8) = 165)
+    (hMiSlot : mi.dataLen = memReadU64 pre.mem (mi.lamportsPtr + 8))
+    (hAiSlot : ai.dataLen = memReadU64 pre.mem (ai.lamportsPtr + 8))
     (hSiInfo : memReadU64 proposed (si.infoPtr + 16) = 165)
     (hDiInfo : memReadU64 proposed (di.infoPtr + 16) = 165)
     (hSiSlotProp : memReadU64 proposed (si.lamportsPtr + 8) = 165)
@@ -986,27 +988,28 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hS0 : memReadU64 pre.mem (info.lamportsPtr + 8) = 165)
       (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
       (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
-      (if !cpiMetaAllowsWrite pre.mem inv info then true
+      ((info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
+       if !cpiMetaAllowsWrite pre.mem inv info then true
        else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
-         (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
-         (memReadU64 proposed (info.infoPtr + 16) == memReadU64 proposed (info.lamportsPtr + 8))
+         memReadU64 proposed (info.infoPtr + 16) == memReadU64 proposed (info.lamportsPtr + 8)
        else
          let newInfoLen := memReadU64 proposed (info.infoPtr + 16)
          let newSlotLen := memReadU64 proposed (info.lamportsPtr + 8)
-         (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
          (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
          (newInfoLen == newSlotLen) &&
          (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
          (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
     have hGrow : cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) = true := by
       simp [cpiGrowthOk, hI1, hL]
-    simp only [hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hLen : (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) = true := by
+      rw [hL, hS0, beq_self_eq_true]
+    simp only [hLen, Bool.true_and, hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split
-      · simp only [hL, hS0, hI1, hS1, beq_self_eq_true, Bool.and_self]
-      · simp only [hL, hS0, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
+      · simp only [hI1, hS1, beq_self_eq_true]
+      · simp only [hL, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
           decide_eq_true_eq.mpr h165.2, Bool.and_self]
   unfold cpiDataLensValid
   rw [hInfos, List.all_eq_true]
@@ -1020,7 +1023,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       · rfl
       · rw [hMetas]
         simp [hMiNeSrc, hMiNeDst]
-    simp [hNotW]
+    simp [hNotW, ← hMiSlot]
   · exact hCheck info hDiLen hDiSlot hDiInfo hDiSlotProp
   · by_cases hW : cpiMetaAllowsWrite pre.mem inv info = true
     · unfold cpiMetaAllowsWrite at hW
@@ -1035,7 +1038,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
         · obtain ⟨hL, hS0, hS1⟩ := hAiDst hEq
           exact hCheck info hL hS0 (hAiInfo.trans hL) hS1
     · have hWf : cpiMetaAllowsWrite pre.mem inv info = false := Bool.eq_false_iff.mpr hW
-      simp [hWf]
+      simp [hWf, ← hAiSlot]
 
 private theorem readBalanceOfMemory {t : SvmState} {proposed : Ptr → UInt8}
     {a : AccountView} {v : UInt64} (frame : ∀ x, t.mem x = proposed x)
@@ -1795,9 +1798,25 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       rw [eq, input.sourceSize] at sz
       contradiction
   have hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false := mintDst
+  have slotNow (a : AccountView) (h : inAccMem a 88) :
+      memReadU64 pre.mem (a + ABI.accLamportsOffset + 8) = s.readU64 (a + ABI.accDataLenOffset) := by
+    have hAddr : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
+      dsimp only [ABI.accLamportsOffset, ABI.accDataLenOffset]
+      rw [UInt64.add_assoc]
+      rfl
+    have h80 : (a + ABI.accDataLenOffset).toNat = a.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := h.2
+        have : ABI.accDataLenOffset.toNat = 80 := rfl
+        omega)
+    rw [hAddr]
+    have low := h.1
+    have high := h.2
+    have width : (8 : UInt64).toNat = 8 := rfl
+    exact read64 _ ⟨by omega, by omega⟩
   have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
     refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
-      hSrcLen.1 hDstLen.1 ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
+      hSrcLen.1 hDstLen.1 (slotNow mint (hdr _ (by simp))).symm (slotNow auth authH).symm ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
     · exact (propInfoLen si (by
         rw [actualInfos]
         exact List.mem_cons_self)).trans siSize
@@ -2428,9 +2447,25 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     · rfl
     · exact False.elim (input.srcMintDistinct ((keyEq _ _ (hdr _ (by simp)) (hdr _ (by simp))).mp h).symm)
   have hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false := mintDst
+  have slotNow (a : AccountView) (h : inAccMem a 88) :
+      memReadU64 pre.mem (a + ABI.accLamportsOffset + 8) = s.readU64 (a + ABI.accDataLenOffset) := by
+    have hAddr : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
+      dsimp only [ABI.accLamportsOffset, ABI.accDataLenOffset]
+      rw [UInt64.add_assoc]
+      rfl
+    have h80 : (a + ABI.accDataLenOffset).toNat = a.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := h.2
+        have : ABI.accDataLenOffset.toNat = 80 := rfl
+        omega)
+    rw [hAddr]
+    have low := h.1
+    have high := h.2
+    have width : (8 : UInt64).toNat = 8 := rfl
+    exact read64 _ ⟨by omega, by omega⟩
   have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
     refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
-      hSrcLen.1 hDstLen.1 ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
+      hSrcLen.1 hDstLen.1 (slotNow mint (hdr _ (by simp))).symm (slotNow auth authH).symm ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
     · exact (propInfoLen si (by
         rw [actualInfos]
         exact List.mem_cons_self)).trans siSize

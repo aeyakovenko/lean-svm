@@ -466,14 +466,14 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       rw [shape] at ownedBytes
       rw [shapeOther]
       exact ownedBytes
-    have checked := List.all_eq_true.mp signed.dataLens other active
+    have checked := ((Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens other active)).2
     dsimp only at checked
     rw [ite_eq_right (negated _ allowsOther)] at checked
     split at checked
     · cases checked
     rw [ite_eq_right (negated _ ownedOther)] at checked
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
-    obtain ⟨⟨⟨⟨-, limit'⟩, both⟩, -⟩, -⟩ := checked
+    obtain ⟨⟨⟨limit', both⟩, -⟩, -⟩ := checked
     refine ⟨sameLen ▸ limit', by rw [ownedOther, Bool.or_true], ?_⟩
     have slotPtr_ : other.lamportsPtr = info.lamportsPtr := by
       rw [shape, shapeOther]

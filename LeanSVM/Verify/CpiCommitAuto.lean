@@ -938,8 +938,12 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
   · unfold cpiDataLensValid
     rw [List.all_eq_true]
     intro info hMem
+    have len : info.dataLen = memReadU64 origMem (info.lamportsPtr + 8) := by
+      rw [hInvInfos] at hMem
+      obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hMem
+      exact (hOrigLen i hi).1
     cases hW : cpiMetaAllowsWrite origMem inv info
-    · simp
+    · simp [← len]
     · obtain ⟨-, r2, r3, -, r5, r6⟩ := hInfoPt info hMem hW
       have kept : cpiGrowthOk inv info info.dataLen = true := by simp [cpiGrowthOk]
       cases memEq32 origMem info.ownerPtr inv.progKeyPtr
@@ -1040,7 +1044,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     (hRes : resolveCpiInfos s.mem inv = some resolved)
     (hNd : (resolved.map (cpiInfoKey s.mem)).Nodup)
     (geom : CpiSlotsGeom resolved views)
-    (hLen : ∀ info ∈ inv.infos, cpiMetaAllowsWrite s.mem inv info = true →
+    (hLen : ∀ info ∈ inv.infos,
       info.dataLen = memReadU64 s.mem (info.lamportsPtr + 8))
     (hLamSum :
       let prop := commitCpiCalleeWritable s.mem inv cs'
@@ -1118,7 +1122,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     rw [List.all_eq_true]
     intro info hMem
     cases hW : cpiMetaAllowsWrite s.mem inv info
-    · simp
+    · simp [← hLen info hMem]
     · have grows := hGrow info hMem hW
       cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
       · have cells : memReadU64 (commitCpiCalleeWritable s.mem inv cs') (info.infoPtr + 16) =
@@ -1128,11 +1132,11 @@ theorem agave_commit_checks_ok_general {s : SvmState}
             exact rb2.trans rb3.symm
           · exact same
         rw [cells] at grows ⊢
-        simp [grows, ← hLen info hMem hW]
+        simp [grows, ← hLen info hMem]
       · obtain ⟨e1, e2, e3, e4, -, e6⟩ := hCapBound info hMem hW hO
         simp only [grows, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-        exact ⟨⟨⟨⟨e1, e2⟩, e3⟩, e4⟩, e6⟩
+        exact ⟨e1, ⟨⟨e2, e3⟩, e4⟩, e6⟩
   · unfold cpiCommittedWritebackOk
     simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true]
     refine ⟨hLamSum.symm, ?_⟩

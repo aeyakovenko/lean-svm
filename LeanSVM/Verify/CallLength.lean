@@ -71,7 +71,8 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
       change (if cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) then prop x else u.mem x) = prop x
       rw [yes]
       rfl
-    have checked := List.all_eq_true.mp signed.dataLens info member
+    obtain ⟨oldLen, checked⟩ := (Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens info member)
+    rw [beq_iff_eq] at oldLen
     change (if !cpiMetaAllowsWrite u.mem inv info then true
       else if !cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) then false
       else if !memEq32 u.mem info.ownerPtr inv.progKeyPtr then _ else _) = true at checked
@@ -81,7 +82,7 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
     · cases checked
     simp only [Bool.and_eq_true, beq_iff_eq,
       decide_eq_true_eq] at checked
-    obtain ⟨⟨⟨⟨oldLen, -⟩, equal⟩, grown⟩, -⟩ := checked
+    obtain ⟨⟨⟨-, equal⟩, grown⟩, -⟩ := checked
     rw [ptr, next] at oldLen equal
     have old : info.dataLen.toNat = (b.acct J).data.size := (congrArg UInt64.toNat oldLen).trans before_
     have now : done.readU64 cell = memReadU64 prop cell := new.trans (memReadU64_eq_readU64 _ _).symm

@@ -688,13 +688,13 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
           rw [← lengthNew]
           simpa [readByteArray, ByteArray.size] using mintSize
         have given : memReadU64 (proposal call u) (o.infoPtr + 16) = memReadU64 (proposal call u) (o.lamportsPtr + 8) := by
-          have valid := List.all_eq_true.mp signed.dataLens o active
+          have valid := ((Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens o active)).2
+          dsimp only at valid
           simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at valid
           split at valid
           · cases valid
           split at valid
-          · simp only [Bool.and_eq_true] at valid
-            exact eq_of_beq valid.2
+          · exact eq_of_beq valid
           · simp only [Bool.and_eq_true] at valid
             exact eq_of_beq valid.1.1.2
         have covered : 45 < (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16))).toNat :=
