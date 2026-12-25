@@ -184,7 +184,7 @@ rather than formal proof:
        `Handler.ran_signed_tokens`; a handler theorem assumes it only where it names it) assumes it of a called program
        that nobody has described, with all that it calls, on the accounts it may write. A multisig that
        it makes during the call counts as signed, unless it is at a PDA of ours.
-     - The older relations over chains (`PlainExternalIxStep`, used by `ChainStep`, `InTxStep` and `ProgramAgaveStep`)
+     - The older relations over chains (`PlainExternalIxStep`, used by `ChainStep` and `InTxStep`)
        speak only of chains whose token accounts are plain (`TokensPlain`): ordinary owner, no multisig, no freeze
        authority, wrapped SOL covering its rent minimum.
    - `AnswersIfRuns` ([`CalleeAnswers`](LeanSVM/Verify/CalleeAnswers.lean), only where a theorem names it): if the

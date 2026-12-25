@@ -385,32 +385,6 @@ def ofChainDataBounded (hData : ChainDataBounded c) (hCount : metas.length ≤ M
 variable {prog : SvmProgram} {isOffCurve : IsOffCurvePda}
   {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop} {matcherIxGuard : ByteArray → Prop}
 
-/-- A successful invocation of the actual entrypoint gives a target step to its commit. -/
-theorem target_of_ok (b : TxSlotBundle c metas signers ix progId n)
-    (hSign : ∀ key ∈ signers, allowedSigners key ∧ ¬ isOffCurve key)
-    (hRun : prog ACC_MEM_LO b.sPre = .ok () sPost) :
-    ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas
-      matcherIxGuard c (commitTx c metas signers sPost) signers := by
-  have hStep := ProgramAgaveStep.targetTx (progId := progId) (prog := prog)
-    (isOffCurve := isOffCurve) (isProgPda := isProgPda) (allowedSigners := allowedSigners)
-    (allowedInboundPdas := allowedInboundPdas) (matcherIxGuard := matcherIxGuard)
-    c metas signers ix b.hB hSign
-  rw [executeChainTxnWithCpi_default,
-    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix hRun] at hStep
-  exact hStep
-
-/-- Build the target step and obtain its dirty-slot readbacks in the same application. -/
-theorem target_of_ok_with_frame (b : TxSlotBundle c metas signers ix progId n)
-    (hSign : ∀ key ∈ signers, allowedSigners key ∧ ¬ isOffCurve key)
-    (hRun : prog ACC_MEM_LO b.sPre = .ok () sPost)
-    (hFrame : MemStackOr b.sPre sPost (dirtyData b dirty))
-    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty)
-    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
-    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
-    ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas
-      matcherIxGuard c (commitTx c metas signers sPost) signers ∧ DataFrame b dirty sPost :=
-  ⟨target_of_ok b hSign hRun, of_memStackOr rfl hFrame hw hAbsent hDirtyLive hLive⟩
-
 end AgaveConstructiveStep
 
 /-- Preserve data bounds for the next constructive step, including materialized

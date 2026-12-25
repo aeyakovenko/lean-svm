@@ -410,7 +410,7 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
         TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers a (c'.accts k))
 
 /-- A step of another program on a chain where the token program's rule comes to the plain one (`TokensPlain`): what
-the older relations `ChainStep`, `ExtendedChainStep` and `ProgramAgaveStep` can describe. -/
+the older relations `ChainStep` and `ExtendedChainStep` can describe. -/
 structure PlainExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners : Pubkey → Prop) (c c' : Chain) : Prop
     extends AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c' where

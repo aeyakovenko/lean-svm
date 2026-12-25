@@ -177,7 +177,7 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | `TxCommitFrame.{Frame,DataFrame,SlotReadback,readback_of_header,of_memStackOr,accts_unchanged_of_memStackOr}` | Account-DB frame (`Frame.acct_unchanged/slot_unchanged/metadata_unchanged`) and exact committed-slot readback. |
 | `handler_lift_cpiFree`, `handler_lift_cpiFree_withCpi` | CPI-free handler memory spec ⟹ `DataFrame`. |
 | `TransferSlots`, `TransferFrame`, `splTransfer_of_memStackOr`, `splTransferSigned_of_memStackOr`, `handler_lift_splTransfer` | Handler with one SPL `TransferChecked` ⟹ exact source/destination amounts + `authority ∈ signers`. |
-| `AgaveConstructiveStep.{ofBounds,ofChainDataBounded,target_of_ok,target_of_ok_with_frame}` | Build bundles from chain bounds; successful entrypoint ⟹ `ProgramAgaveStep` + frame. |
+| `AgaveConstructiveStep.{ofBounds,ofChainDataBounded}` | Build bundles from chain bounds. |
 | `SvmPeel.PureOp` (+ `instBind/instIte/instDite/inst<Prim>`) | Instance-resolved purity of `do`-prefixes. `svm_struct` provides an instance for each generated `get_f`. |
 | `SvmPeel.bind_pureM_ok`, `bind_require_ok`, `bind_{load,rawLoad,store,rawStore}U{8,16,32,64}_ok`, `bind_{dataLen,isSigner,isWritable,pubkeyEq}_ok`, `bind_checked{Add,Sub}64_ok`, `bind_ite_{require,pureM,unit}_ok`, `ite_jp_{require,pureM,unit}_ok` | One-step peel lemmas; `ite_jp_*` = do-notation join-point `if`. |
 | `svm_peel_step h`, `svm_peel h`, `svm_peel_all h` | Peel one linear step, one step with branching, or all linear steps, respectively. |
@@ -286,7 +286,6 @@ Standalone import (imports `ExecAuto`, `FrameAuto`, `Hygiene`); namespace `LeanS
 |---|---|
 | `mkMetas`, `mkMetas_nodup`, `agaveTxBounds_of_slot_sizes`, `mkBundle` | Constructive distinct-key `TxAccMeta` list, `AgaveTxBounds`, and `TxSlotBundle` builders. |
 | `ixSlice`, `parseIxOnly_ok`, `parse1_ok`..`parse8_ok`, `nextCursor_chain_ok`, `slotHeader`, `readStruct`, `readIxByte`, `readIxWord`, `serializeTx_stackRoom`, `stackRoom` | Exact `serializeTx` parser, header, struct, ix, and initial `StackRoom` readbacks on a `TxSlotBundle`. |
-| `agaveStep_of_execOk`, `agaveStep_of_execFramed`, `agaveTrace_snoc`, `agaveTrace_snoc_execFramed`, `agaveTrace_cons_execFramed` | Lift `ExecOk` / `ExecFramed` straight into `ProgramAgaveStep` / `ProgramAgaveTrace` with `CleanAccounts` + `SlotReadback`. |
 | `mkIx1`, `mkIxU8`, `mkIxU8U64`, `mkIxU8U64U64`, `byteArrayReadU8` | Constructive instruction-data builders with `@[simp]` byte/word readback lemmas. |
 | `mkChainAcct`, `putChainAcct`, `putChainAcct_lookup_of_ne`, `setStructBytes`, `setStructBytes_readStruct`, `mkStructChainAcct`, `mkStructChainAcct_readStruct` | Account-database `ChainAcct` & typed-struct byte-buffer builders. |
 
@@ -359,33 +358,6 @@ Standalone import (not in `import LeanSVM.Verify`); imports `TxBuilderAuto`, `Wi
 | `fwd_{of_eq,pure,bind,bind_pure,if_true,if_false,dispatch_eq,require,requireKeyEq,requireKeyNe}` | Compositional forward combinators & lawful-BEq dispatch selector. |
 | `fwd_{parseIxOnly,parse1..8,parseStrict1..8,unpack1..8,nextCursor,loadU*,rawLoadU*,readIxU*,loadPubkeyAt,storePubkeyAt,dataLen,isSigner,isWritable,isExecutable,lamports,pubkeyEq*,pubkeyIsZero*,check*,checked*64,mulDiv64,storeU*,rawStoreU*,addU64AtErr,subU64AtErr,pubkeyCopy,zeroWords,stackAlloc,log64,sysLogComputeUnits,getClock,getClockSlot}` | Complete kernel-proved primitive forward rules. |
 | `svm_fwd_step`, `svm_fwd` (`using […]`) | O(1) hash-table `Lean.Meta` forward evaluator over `m s = .ok r s'`, `∃ t, …`, `ExecOk`, `ExecFramed`, `TxExecState`, `TxExecution`. |
-| `svm_tx_step b [dirty […]] [using […]]` | End-to-end `ProgramAgaveStep` compiler via `ProgramAgaveStep.targetTx` (`AgaveTxBounds` + `CommitCoverage` + `MultiSlotPost`). |
-| `fwd_to_agaveStep`, `fwd_to_agaveTrace_{snoc,cons}`, `commitSlot_read{U8,U16,U32,U64,Pubkey,Struct,StructAt}`, `commitSlot_{dataSize,meta}` | Direct trace composition and committed-slot ByteArray readbacks (no manual `sliceBytes` unfolding). |
-
-### Framed transaction sequences
-
-- `FramedAgaveTrace pid prog isOffCurve isProgPda allowedSigners allowedInboundPdas guard keep c₀ c₁`
-  bundles a `ProgramAgaveTrace` and exact database lookup equality at each key satisfying `keep`.
-- `FramedAgaveTrace.refl` starts a sequence. Use `.trans` to join two sequences with the same
-  protected-key predicate, and `.commit` to append a step from a matching `MultiSlotPost`.
-- `fwd_to_framedAgaveTrace D prev hSign hExec clean` appends a successful `ExecFramed` handler.
-  The bundle supplies `AgaveTxBounds`. Use `D : DirtySlotSet b` to supply writable slots and
-  coverage together. The result carries the new trace, handler postcondition, and slot readbacks.
-- `commitSlot_preserved slots clean observe` transports an account observation through one
-  commit. Use `trace.lookup key hk` for a database lookup or `trace.read hk observe` for an
-  observation through the whole sequence.
-
-For each handler, prove a helper that takes a framed prefix and the handler's current preconditions.
-Use `svm_fwd` for the execution fact, then append the transaction and extract the next preconditions
-from the returned `MultiSlotPost`. A sequence can then reuse those helpers directly.
-
-```lean
-obtain ⟨_, tr₁, oracle⟩ := updateOracle (.refl genesis) hGenesis
-obtain ⟨_, tr₂, refreshed⟩ := refreshLeg tr₁ oracle
-obtain ⟨_, tr₃, traded⟩ := trade tr₂ refreshed
-obtain ⟨c', tr₄, received⟩ := withdraw tr₃ traded
-exact ⟨c', tr₄.trace, received, tr₄.read hProtected ChainAcct.lamports⟩
-```
 
 ## 25. `SymExec` (`import LeanSVM.Verify.SymExec`)
 
@@ -431,14 +403,6 @@ import LeanSVM.Verify.SymExec
 
 open LeanSVM.Verify.TxForward LeanSVM.Verify.SymExec
 
-#check @FramedAgaveTrace
-#check @FramedAgaveTrace.refl
-#check @FramedAgaveTrace.trans
-#check @FramedAgaveTrace.commit
-#check @FramedAgaveTrace.read
-#check @FramedAgaveTrace.lookup
-#check @FramedAgaveTrace.trace
-#check @fwd_to_framedAgaveTrace
 #check @commitSlot_preserved
 #check @cpiWriteback
 #check @step_sysInvokeSignedC
@@ -488,10 +452,6 @@ policy for the caller, and stack room. Build the context with `TransferContext.o
 the handler prefix has only written stack and account data. The signed rule keeps the PDA
 derivation when the authority did not sign in the caller.
 
-Use `svm_agave_step` with a real Agave step and its protected-key frame, or
-`svm_agave_step [t₁, t₂, t₃]` to compose framed trace segments in order.
-`FramedAgaveTrace.preserves` carries any predicate on protected `Chain.accts` lookups.
-
 ```lean
 import LeanSVM.Verify
 
@@ -515,8 +475,6 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.AgaveAuto
 #check @TransferContext.of_bundle
 #check @step_tokenTransferChecked
 #check @step_tokenTransferCheckedSigned
-#check @FramedAgaveTrace.commit_mem
-#check @FramedAgaveTrace.preserves
 
 example {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix pid n) :
@@ -527,13 +485,6 @@ example {p : Ptr} {a : AccountView} {s t : SvmState}
     (bound : p.toNat + 56 ≤ STACK_MEM_HI.toNat)
     (run : CPI.writeAccountInfo p a s = .ok () t) : MemStackOr s t (fun _ => False) := by
   svm_cpi_close
-
-example {pid : Pubkey} {prog : SvmProgram} {off : IsOffCurvePda}
-    {pda signers inbound keep : Pubkey → Prop} {guard : ByteArray → Prop} {a b c : Chain}
-    (t₁ : TxForward.FramedAgaveTrace pid prog off pda signers inbound guard keep a b)
-    (t₂ : TxForward.FramedAgaveTrace pid prog off pda signers inbound guard keep b c) :
-    TxForward.FramedAgaveTrace pid prog off pda signers inbound guard keep a c := by
-  svm_agave_step [t₁, t₂]
 ```
 
 ---
@@ -567,8 +518,6 @@ Open `LeanSVM.Verify.ConstructiveAuto`. Reference: [constructive-auto.md](constr
 | `TransferInputs`, `TransferPost` | SPL transfer inputs & `sourceBalance`/`destBalance`/`memory`/`unchanged`. |
 | `tokenTransferChecked{Signed,}_succeeds` | Constructive SPL transfer liveness (≥ 377B / ≥ 449B stack room). |
 | `tokenTransferChecked{Signed,}_exec_ok` | `TxExecution` / `ExecOk` certificates for classic SPL transfers. |
-| `agaveStep_of_exec`, `agaveTrace_snoc_of_exec` | Lift serialized runs into `ProgramAgaveStep` / `ProgramAgaveTrace`. |
-| `svm_constructive_tx` | Compiles `b dirty [slot, …]` or composes steps into `ProgramAgaveTrace`. |
 
 ---
 
@@ -606,7 +555,7 @@ Open `LeanSVM.Verify` and `LeanSVM.Verify.DispatchAuto`. Reference: [dispatch-au
 | `svm_peel_accounts run with …` | Peels `parseStrict3..8`, cursors, guards (`AccountCursorChain.of_valid`). |
 | `svm_peel_cpi run`, `CpiCallSpec` | Peels `sysInvokeSignedC` setup (`extract`, `metas`, `infos`, `signerSeeds`). |
 | `CpiCallSpec.{programKey_of_header,instructionData_of_header}` | Decoded CPI key/data (`frame`, `failed`). |
-| `svm_wire_handler run with env` | Compiles serialized handler runs to `ProgramAgaveStep` (`using`/`closing`). |
+| `svm_wire_handler run with env` | Peels a serialized handler run through its CPI (`using`/`closing`). |
 
 ---
 
@@ -692,7 +641,7 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 
 ## §34 `ConstructiveChainAuto` (`import LeanSVM.Verify.ConstructiveChainAuto`)
 - `ChainTxSetup`: bundles `ChainDataBounded`, account count, packet size, distinct keys (357 hb 8-acc setup).
-- `constructive_agave_step`, `ConstructiveChainTrace` (steps + `advanceSlot`, preserving `ChainDataBounded` and untouched accounts via `lookup`/`view`), `svm_chain_fwd`, `svm_agave_chain`, `svm_dirty_frame`, `svm_raw_close`.
+- `LocalTxSetup`, `SlotFacts`, `svm_chain_fwd`, `svm_slots_writable`, `svm_dirty_frame`, `svm_raw_close`.
 
 ## §35 `CpiInvokeAuto` (`import LeanSVM.Verify.CpiInvokeAuto`)
 - Key-resolved CPI account metas, `ixData` reads, PDA signer-seed extraction, `invokeSigned_spec` (831 hb), `createAccount_pda_spec` (244 hb), `allocateWithSeeds_pda_spec`.

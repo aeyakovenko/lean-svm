@@ -259,7 +259,7 @@ attribute [svm_fwd_rule] fwd_parseStrict3Trail fwd_parseStrict4Trail fwd_parseSt
 
 end Kit
 
-/-! ### 5. Self-test: trail parse, clock read, PDA-signed payout, commit -/
+/-! ### 5. Self-test: trail parse, clock read, PDA-signed payout -/
 namespace SelfTest
 
 /-- Parse five fixed accounts plus a trail, read the clock, then pay out with a PDA-signed CPI whose
@@ -273,15 +273,14 @@ private def payoutMetas (src mint dst pda : Pubkey) : List TxAccMeta :=
   [⟨splTokenProgId, false⟩, ⟨src, true⟩, ⟨mint, false⟩, ⟨dst, true⟩, ⟨pda, false⟩]
 local macro "slot!" : term => `(by simp [payoutMetas])
 
-private theorem payout_commit {P : AgavePolicy} {c : Chain} {src mint dst pda pid : Pubkey} {ix : ByteArray}
+private theorem payout_run {c : Chain} {src mint dst pda pid : Pubkey} {ix : ByteArray}
     {signers : List Pubkey} {amount : UInt64} {bump : UInt8} (self : Bool)
-    (S : LocalTxSetup c (payoutMetas src mint dst pda) signers ix pid) (signed : P.Signed signers)
+    (S : LocalTxSetup c (payoutMetas src mint dst pda) signers ix pid)
     (facts : SplTransferFacts (S.slots.acct ⟨1, slot!⟩) (S.slots.acct ⟨2, slot!⟩) (S.slots.acct ⟨3, slot!⟩) mint
       (if self then src else pda) amount 6)
-    (srcLam : (S.slots.acct ⟨1, slot!⟩).lamports ≠ 0) (dstLam : (S.slots.acct ⟨3, slot!⟩).lamports ≠ 0)
     (seed : pdaDerive (pda3SeedsBytes 7 mint bump) (pubkeyToBytes pid) = pubkeyToBytes (if self then src else pda))
     (offCurve : ConcreteIsOffCurvePda (if self then src else pda)) :
-    ∃ t, LocalStepPost P pid (payout self amount bump) S [⟨1, slot!⟩, ⟨3, slot!⟩] t ∧
+    ∃ t, payout self amount bump ACC_MEM_LO S.slots.sPre = .ok () t ∧
       splBalance t (S.slots.slotPtr 1) = (S.slots.acct ⟨1, slot!⟩).splAmount - amount ∧
       splBalance t (S.slots.slotPtr 3) = (S.slots.acct ⟨3, slot!⟩).splAmount + amount ∧
       SlotsKept S.slots.sPre t := by
@@ -298,40 +297,23 @@ private theorem payout_commit {P : AgavePolicy} {c : Chain} {src mint dst pda pi
     cases self
     · exact ⟨⟨4, slot!⟩, rfl, rfl⟩
     · exact ⟨⟨1, slot!⟩, rfl, rfl⟩
-  obtain ⟨t, run, debit, credit, frame, kept, -, -⟩ := pdaTransfer_ok S (tag := 7) (bump := bump)
+  obtain ⟨t, run, debit, credit, -, kept, -, -⟩ := pdaTransfer_ok S (tag := 7) (bump := bump)
     (pdaTransferInputs S (tok := ⟨0, slot!⟩) (mint := ⟨2, slot!⟩) (auth := auth) (by simp)
       (S.metaWritable _ rfl) (S.metaWritable _ rfl) (key ▸ facts))
     plain stack ⟨by omega, by omega⟩ fm.keySpan (key ▸ seed) (key ▸ offCurve)
-  have live : ∀ i : Fin 5, metaIsWritable (payoutMetas src mint dst pda) (S.slots.key i) = true →
-      (S.slots.acct i).lamports ≠ 0 := by
-    intro i hw
-    match i with
-    | ⟨1, _⟩ => exact srcLam
-    | ⟨3, _⟩ => exact dstLam
-    | ⟨0, _⟩ | ⟨2, _⟩ | ⟨4, _⟩ =>
-      have hK := S.keys
-      simp [TxSlotBundle.key, TxSlotBundle.accMeta, metaIsWritable, payoutMetas] at hw hK
-      rcases hw with h | h
-      · exact False.elim (by simp [h] at hK)
-      · exact False.elim (by simp [h] at hK)
-  exact ⟨t, constructive_local_step S signed
-    ((bind_ok_iff ..).mpr ⟨_, _, parse, (bind_ok_iff ..).mpr ⟨_, _, clock, view ▸ run⟩⟩)
-    (frame.weaken (S.transferWrites_dirty (src := ⟨1, slot!⟩) (dst := ⟨3, slot!⟩) (by simp) (by simp)
-      (by fits facts.srcSize) (by fits facts.dstSize))) (by svm_slots_writable) live, debit, credit, kept⟩
+  exact ⟨t, (bind_ok_iff ..).mpr ⟨_, _, parse, (bind_ok_iff ..).mpr ⟨_, _, clock, view ▸ run⟩⟩, debit, credit, kept⟩
 
 /-- Both authority shapes instantiate: the source signs for itself, or the dedicated PDA slot signs. -/
-example {P : AgavePolicy} {c : Chain} {src mint dst pda pid : Pubkey} {ix : ByteArray} {signers : List Pubkey}
-    {amount : UInt64} {bump : UInt8} (S : LocalTxSetup c (payoutMetas src mint dst pda) signers ix pid)
-    (signed : P.Signed signers)
-    (srcLam : (S.slots.acct ⟨1, slot!⟩).lamports ≠ 0) (dstLam : (S.slots.acct ⟨3, slot!⟩).lamports ≠ 0) :
+example {c : Chain} {src mint dst pda pid : Pubkey} {ix : ByteArray} {signers : List Pubkey}
+    {amount : UInt64} {bump : UInt8} (S : LocalTxSetup c (payoutMetas src mint dst pda) signers ix pid) :
     (SplTransferFacts (S.slots.acct ⟨1, slot!⟩) (S.slots.acct ⟨2, slot!⟩) (S.slots.acct ⟨3, slot!⟩) mint src amount 6 →
       pdaDerive (pda3SeedsBytes 7 mint bump) (pubkeyToBytes pid) = pubkeyToBytes src → ConcreteIsOffCurvePda src →
-      ∃ t, LocalStepPost P pid (payout true amount bump) S [⟨1, slot!⟩, ⟨3, slot!⟩] t) ∧
+      ∃ t, payout true amount bump ACC_MEM_LO S.slots.sPre = .ok () t) ∧
     (SplTransferFacts (S.slots.acct ⟨1, slot!⟩) (S.slots.acct ⟨2, slot!⟩) (S.slots.acct ⟨3, slot!⟩) mint pda amount 6 →
       pdaDerive (pda3SeedsBytes 7 mint bump) (pubkeyToBytes pid) = pubkeyToBytes pda → ConcreteIsOffCurvePda pda →
-      ∃ t, LocalStepPost P pid (payout false amount bump) S [⟨1, slot!⟩, ⟨3, slot!⟩] t) :=
-  ⟨fun facts seed offCurve => (payout_commit true S signed facts srcLam dstLam seed offCurve).imp fun _ h => h.1,
-    fun facts seed offCurve => (payout_commit false S signed facts srcLam dstLam seed offCurve).imp fun _ h => h.1⟩
+      ∃ t, payout false amount bump ACC_MEM_LO S.slots.sPre = .ok () t) :=
+  ⟨fun facts seed offCurve => (payout_run true S facts seed offCurve).imp fun _ h => h.1,
+    fun facts seed offCurve => (payout_run false S facts seed offCurve).imp fun _ h => h.1⟩
 
 end SelfTest
 

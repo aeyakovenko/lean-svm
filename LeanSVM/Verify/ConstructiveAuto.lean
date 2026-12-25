@@ -2939,32 +2939,6 @@ theorem mulDiv64Ceil_exec (a b d : UInt64) (s : SvmState)
 
 end Primitives
 
-section Transactions
-
-variable {c c₀ : Chain} {pid : Pubkey} {prog : SvmProgram} {metas : List TxAccMeta}
-  {signers : List Pubkey} {ix : ByteArray} {t : SvmState} {isOffCurve : IsOffCurvePda}
-  {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop} {guard : ByteArray → Prop}
-
-local notation "Step" => ProgramAgaveStep pid prog isOffCurve isProgPda allowedSigners allowedInboundPdas guard
-local notation "Trace" => ProgramAgaveTrace pid prog isOffCurve isProgPda allowedSigners allowedInboundPdas guard
-
-/-- Lift a successful handler execution to the Agave target transaction that commits it. -/
-theorem agaveStep_of_exec (bounds : AgaveTxBounds c metas signers ix)
-    (signed : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
-    (run : prog ACC_MEM_LO (serializeTx c metas signers ix pid) = .ok () t) :
-    Step c (commitTx c metas signers t) signers :=
-  TxCommitFrame.AgaveConstructiveStep.target_of_ok
-    (mkStrictBundle (k := 0) bounds (Nat.zero_le _) (fun i => Fin.elim0 i)) signed run
-
-/-- Append a successful handler execution to an existing Agave trace. -/
-theorem agaveTrace_snoc_of_exec (trace : Trace c₀ c) (bounds : AgaveTxBounds c metas signers ix)
-    (signed : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
-    (run : prog ACC_MEM_LO (serializeTx c metas signers ix pid) = .ok () t) :
-    Trace c₀ (commitTx c metas signers t) :=
-  trace.step (agaveStep_of_exec bounds signed run)
-
-end Transactions
-
 /-- Execute registered actions, then try the memory, Agave and typed-record closers. -/
 syntax "svm_fwd_run" (" using " "[" term,* "]")? : tactic
 
@@ -2979,37 +2953,6 @@ macro_rules
       | svm_frame_close
       | svm_agave_close
       | svm_struct_update))
-
-/-- Execute and commit a target transaction, with dirty-slot or clean-account readback. -/
-macro "svm_constructive_tx " b:term : tactic =>
-  `(tactic| svm_tx_step $b)
-
-macro "svm_constructive_tx " b:term " using " "[" rules:term,* "]" : tactic =>
-  `(tactic| svm_tx_step $b using [$rules,*])
-
-open Lean in
-private def bundleBeforeDirty := Parser.withForbidden "dirty" Parser.termParser
-
-macro (priority := high) "svm_constructive_tx " b:bundleBeforeDirty &" dirty " slots:term : tactic =>
-  `(tactic| svm_tx_step $(⟨b.raw⟩):term dirty $slots)
-
-macro (priority := high) "svm_constructive_tx " b:bundleBeforeDirty &" dirty " slots:term
-    " using " "[" rules:term,* "]" : tactic =>
-  `(tactic| svm_tx_step $(⟨b.raw⟩):term dirty $slots using [$rules,*])
-
-/-- Assemble an Agave trace from successive certified target steps. -/
-macro "svm_constructive_tx " "[" steps:term,+ "]" : tactic => do
-  let steps := steps.getElems
-  let mut trace ← `(ProgramAgaveTrace.single $(steps[0]!))
-  for step in steps.toList.drop 1 do
-    trace ← `(ProgramAgaveTrace.step $trace $step)
-  `(tactic| exact $trace)
-
-macro "svm_constructive_tx" " from " bounds:term "," signed:term "," run:term : tactic =>
-  `(tactic| first
-    | exact agaveStep_of_exec $bounds $signed $run
-    | exact ProgramAgaveTrace.single (agaveStep_of_exec $bounds $signed $run)
-    | exact agaveTrace_snoc_of_exec (by assumption) $bounds $signed $run)
 
 namespace SelfTest
 
@@ -3082,10 +3025,8 @@ private def signedTransferHandler (token src mint dst auth : AccountView)
   SolanaM.require (actual == dec) Err.invalidAccountData
   CPI.tokenTransferCheckedSigned token src mint dst auth amount dec tag seed bump
 
-private theorem signedTransferCommit {c : Chain} {metas : List TxAccMeta} {ix : ByteArray} {pid : Pubkey}
+private theorem signedTransferRun {c : Chain} {metas : List TxAccMeta} {ix : ByteArray} {pid : Pubkey}
     {token src mint dst auth : AccountView} {amount : UInt64} {dec bump : UInt8} {tag : UInt32} {seed : Ptr}
-    (bounds : AgaveTxBounds c metas [] ix)
-    (signed : ∀ key ∈ ([] : List Pubkey), (fun _ : Pubkey => True) key ∧ ¬ (fun _ : Pubkey => False) key)
     (input : TransferInputs (serializeTx c metas [] ix pid) token src mint dst auth amount dec)
     (wSrc : (serializeTx c metas [] ix pid).readU8 (src + ABI.accIsWritableOffset) ≠ 0)
     (wDst : (serializeTx c metas [] ix pid).readU8 (dst + ABI.accIsWritableOffset) ≠ 0)
@@ -3095,21 +3036,17 @@ private theorem signedTransferCommit {c : Chain} {metas : List TxAccMeta} {ix : 
       (serializeTx c metas [] ix pid).callerProgramId =
       pubkeyToBytes (accKey (serializeTx c metas [] ix pid) auth))
     (offCurve : ConcreteIsOffCurvePda (accKey (serializeTx c metas [] ix pid) auth)) :
-    ∃ t, ProgramAgaveStep pid (signedTransferHandler token src mint dst auth amount dec tag seed bump)
-      (fun _ => False) (fun _ => False) (fun _ => True) (fun _ => False) (fun _ => True)
-      c (commitTx c metas [] t) [] ∧
-      signedTransferHandler token src mint dst auth amount dec tag seed bump ACC_MEM_LO
+    ∃ t, signedTransferHandler token src mint dst auth amount dec tag seed bump ACC_MEM_LO
         (serializeTx c metas [] ix pid) = .ok () t ∧
       splBalance t dst = splBalance (serializeTx c metas [] ix pid) dst + amount := by
-  check_forward_budget "20 handler actions, signed SPL CPI and Agave commit" 20000
+  check_forward_budget "20 handler actions and a signed SPL CPI" 20000
     have mintDecimals : ((serializeTx c metas [] ix pid).readU8 (mint.dataPtr + 44) == dec) = true :=
       beq_iff_eq.mpr input.mintDecimals
     have run : ∃ t, signedTransferHandler token src mint dst auth amount dec tag seed bump ACC_MEM_LO
         (serializeTx c metas [] ix pid) = .ok () t ∧
         splBalance t dst = splBalance (serializeTx c metas [] ix pid) dst + amount := by
       svm_fwd_run
-    obtain ⟨t, exec, balance⟩ := run
-    exact ⟨t, agaveStep_of_exec bounds signed exec, exec, balance⟩
+    exact run
 
 /-- Positive regression (Grok R109 High): `auth` equal to the `src` view is a legal SPL shape,
 because the authority is not size-checked, so the general success theorem still applies and

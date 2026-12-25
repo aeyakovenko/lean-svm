@@ -203,13 +203,6 @@ theorem commit_unmodified {t : SvmState} {dirty : List (Fin metas.length)} {key 
     (commitTx c metas signers t).accts key = c.accts key :=
   commit.unchanged key clean
 
-theorem target_step (env : AgaveTxEnv c metas signers ix progId sPre k)
-    {p : SvmProgram} {curve : IsOffCurvePda} {pda allowed inbound : Pubkey → Prop} {guard : ByteArray → Prop}
-    {t : SvmState} (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
-    (run : p ACC_MEM_LO sPre = .ok () t) :
-    ProgramAgaveStep progId p curve pda allowed inbound guard c (commitTx c metas signers t) signers :=
-  AgaveConstructiveStep.target_of_ok env.slots signed (env.hSer ▸ run)
-
 end AgaveTxEnv
 
 /-- Bring bundled hypotheses into scope for the existing closers and execution engines. -/

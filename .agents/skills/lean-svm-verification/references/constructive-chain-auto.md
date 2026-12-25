@@ -1,75 +1,19 @@
 ## §34. ConstructiveChainAuto
 
-Import `LeanSVM.Verify` or `LeanSVM.Verify.ConstructiveChainAuto`. Both entry points build an Agave step
-from a successful run of the program on its serialized input. Use `LocalTxSetup` when a liveness theorem
+Import `LeanSVM.Verify` or `LeanSVM.Verify.ConstructiveChainAuto`. The module gives the facts of one
+serialized transaction, from which a handler run is proved. Use `LocalTxSetup` when a theorem
 bounds data only for the accounts in each transaction. Existing proofs with `ChainDataBounded` can use
-`ChainTxSetup` or convert it with `S.toLocal`.
+`ChainTxSetup` or convert it with `S.toLocal`. Histories over several transactions are stated with
+`HistoryPath` and `Reached` (`PromiseHistory`).
 
-### Local transactions and exact database frames
+### Local transactions
 
 - `LocalTxSetup c metas signers ix pid` takes the size bound for each `c.acctOrEmpty m.key` with
   `m ∈ metas`, the account count bound, packet size bound and distinct keys, in that order.
   `LocalTxSetup.ofLookups` accepts a size bound for each successful database lookup. An absent
   account contributes zero bytes. `S.bounds` synthesizes `AgaveTxBounds` and `S.slots` covers all metas.
   The slot facts, instruction readers, separation lemmas and SPL transfer helpers below work with either setup.
-- `constructive_local_step S signed run frame writable` and `constructive_agave_step_local` return
-  `LocalStepPost P pid prog S dirty t`. Use `constructive_local_step_of_execFramed` for an existential
-  forward certificate, or `constructive_local_step_of_txExecution` to include a CPI footprint.
-  Both return the same post-state witness for the commit and the handler's postcondition.
-  `constructive_local_step_of_stepFrame` accepts an exact run with an `AccountFrameAuto.StepFrame`.
-- `p.step` is the Agave step and `p.exec` identifies the result of `executeChainTxn`. For
-  `k ∉ metas.map TxAccMeta.key`, `p.lookup` proves exact equality of the two `accts k` entries,
-  including `none`. Within the transaction, `p.view` preserves the defaulted view outside the dirty slots.
-- `p.readback hw` works for **every writable slot**, including a clean slot and a newly created slot.
-  Its `lookup` gives presence and its `data_eq` gives the bytes from post-execution memory.
-  `p.readStruct hw key codec fit` returns the committed account and its exact decoded record.
-  `p.readArray hw key layout codec fit stride` returns one account with the element equality
-  `layout.readBytes codec a.data j = codec.read t (layout.elemPtr base j)` for every index below `layout.cap`.
-  `S.readArray` supplies the matching pre-state equation. For a `TypedStructArray`, use `(p.readback hw).readArray` to
-  read both its header and its elements.
-- `p.chain` tracks all meta keys. `ConstructiveLocalTrace.refl`, `tick`, `trans` and `snoc` compose
-  transactions and slot advances. `tr.lookup k outside` preserves the exact database entry outside
-  the accumulated lists. `tr.shape k` preserves owner, executable bit and size for every key.
-  `tr.setup next` transports a local setup for the next instruction from the start of the trace to
-  its end. The new instruction can change metas, signers, payload and program ID.
-
-This example hands a second transaction its local setup, appends its committed run, and preserves
-a foreign key even when its initial database entry is absent.
-
-```lean
-import LeanSVM.Verify
-
-open LeanSVM LeanSVM.Verify TxCommitFrame ConstructiveChainAuto
-
-example {P : AgavePolicy} {pid : Pubkey} {prog : SvmProgram} {c₀ c : Chain} {ks : List Pubkey}
-    {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {dirty : List (Fin ms.length)}
-    {key : Pubkey} (tr : ConstructiveLocalTrace P pid prog ks c₀ c) (next : LocalTxSetup c₀ ms sg ix pid)
-    (signed : P.Signed sg) {t : SvmState} (run : prog ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () t)
-    (frame : MemStackOr (tr.setup next).slots.sPre t (dirtyData (tr.setup next).slots dirty))
-    (wr : ∀ i ∈ dirty, metaIsWritable ms ((tr.setup next).slots.key i) = true)
-    (out : key ∉ ks ++ ms.map TxAccMeta.key) :
-    ∃ c', ConstructiveLocalTrace P pid prog (ks ++ ms.map TxAccMeta.key) c₀ c' ∧ c'.accts key = c₀.accts key := by
-  have p := constructive_local_step (tr.setup next) signed run frame wr
-  have both := tr.snoc p
-  exact ⟨_, both, both.lookup key out⟩
-```
-
-The same element decoder connects a writable account to its database bytes on both sides of the commit.
-Only the layout fit, element stride and writability enter the readback proof.
-
-```lean
-import LeanSVM.Verify
-
-open LeanSVM LeanSVM.Verify ConstructiveChainAuto
-
-example {c ms sg ix pid P prog dirty t} {S : LocalTxSetup c ms sg ix pid}
-    (p : LocalStepPost P pid prog S dirty t) (i : Fin ms.length)
-    (hw : ms[i.val].isWritable = true) (L : TypedArrayAuto.ArrayLayout) {α : Type} (codec : TypedStructCodec α)
-    (fit : L.totalSize ≤ (S.slots.acct i).data.size) (stride : codec.size.toNat ≤ L.stride) :
-    ∃ a, (commitTx c ms sg t).accts ms[i.val].key = some a ∧ ∀ j < L.cap,
-      L.readBytes codec a.data j = codec.read t (L.elemPtr (S.slots.dataPtr i.val) j) :=
-  p.readArray (S.metaWritable i hw) ms[i.val].key L codec fit stride
-```
+  `S.readArray` gives the pre-state elements of an array account.
 
 ### Forward dispatch combinators
 
@@ -82,7 +26,6 @@ example {c ms sg ix pid P prog dirty t} {S : LocalTxSetup c ms sg ix pid}
 | `fwd_struct_load_store get store` | Combines a generated getter and setter and carries the exact updated record. |
 | `fwd_array_scan_hit hit test` | Runs a pure first-match scan through the known hit and returns its exact index. |
 | `fwd_checked_arith op s bound next` | Runs checked add, subtract or multiply and passes the result to `next`. |
-| `fwd_commitTx_readback frame hw` | Reads any writable canonical slot from the committed database. |
 
 The parser macro supports arities 1 through 8. The header action takes a state slot and a possibly
 different signing authority. It runs `checkOwnedMagic`, `checkWritable` and `checkSigner`, in order.
@@ -152,11 +95,8 @@ example {L : TypedArrayAuto.ArrayLayout} {base : Ptr} {k : Nat} {s : SvmState}
   (fwd_array_scan_hit hit test).run
 ```
 
-### Chain-wide setup and trace API
+### Chain-wide setup
 
-- `AgavePolicy` bundles `isOffCurve`, `isProgPda`, `allowedSigners`, `allowedInboundPdas` and
-  `guard`. `P.Step`, `P.Trace` and `P.Signed signers` are the corresponding
-  `ProgramAgaveStep`, `ProgramAgaveTrace` and `targetTx` signer premise.
 - `ChainTxSetup c metas signers ix progId` holds only input facts: `ChainDataBounded c`,
   `metas.length ≤ MAX_TX_ACCOUNTS`, `ix.size ≤ PACKET_DATA_SIZE` and distinct meta keys.
   Everything else is derived:
@@ -172,35 +112,6 @@ example {L : TypedArrayAuto.ArrayLayout} {base : Ptr} {k : Nat} {s : SvmState}
 - `SlotFacts` readers: `readU8/16/32/64`, `readPubkey`, `readStruct`, `splAmount`, `splMint`,
   `splOwner` and `splState`. Also `field`, `spanValid`, `keySpan`, `signer_ne`, `writable_ne`
   and `owned`, which are the facts that `svm_fwd` checks.
-- `constructive_agave_step S signed run frame writable : StepPost P progId prog S dirty t` takes a
-  run `prog ACC_MEM_LO (serializeTx …) = .ok () t` and a frame
-  `MemStackOr (serializeTx …) t (dirtyData S.slots dirty)`. It needs no `CommitCoverage`.
-  `StepPost` holds the `ProgramAgaveStep`, the `executeChainTxn` equation, the unchanged
-  `acctOrEmpty` view of every key outside `dirtyKeys`, and a `SlotReadback` for every dirty slot.
-  It also has forms that take a `StepFrame`, an `ExecFramed` or a `TxExecution` certificate.
-  The `TxExecution` form accepts any footprint inside the dirty data, such as
-  `ConstructiveAuto.transferBalanceWrites`.
-- These are derived from `StepPost`:
-  - `bounded` gives `ChainDataBounded` of the commit.
-  - `shape` keeps owner, executable bit and data length.
-  - `lookup` and `lookup_eq` give exact preservation of present or read-only untouched keys.
-  - `present`, `data_eq`, `readStruct`, `readU8/32/64`, `readPubkey` and `splAmount` read
-    committed dirty slots, named by plain keys.
-- `ConstructiveChainTrace P progId prog touched c c'` is a `ProgramAgaveTrace` that carries:
-  - `ChainDataBounded c'`,
-  - slot monotonicity,
-  - `view`: untouched keys keep their `acctOrEmpty` view,
-  - `shape` and `present`.
-
-  It composes with `refl`, `trans`, `snoc`, `tick`, `snocTick`, `widen` and `StepPost.chain`.
-  `lookup` gives exact preservation and `lookup_some` gives presence and shape.
-  `setup` hands the next transaction its `ChainTxSetup`, so size bounds are never re-proved.
-  `advanceSlot c slot` moves the clock slot and leaves the accounts unchanged.
-
-`commitTx` creates every absent writable key, so exact `accts` preservation holds for present
-accounts or for keys the transaction does not mark writable (`StepPost.lookup_eq`). The `view` field
-compares `acctOrEmpty`, which holds for every untouched key.
-
 ```lean
 import LeanSVM.Verify
 
@@ -219,20 +130,6 @@ open LeanSVM LeanSVM.Verify ConstructiveChainAuto
 #check @SlotFacts.readStruct
 #check @SlotFacts.splAmount
 #check @SlotFacts.field
-#check @constructive_agave_step
-#check @constructive_agave_step_of_stepFrame
-#check @constructive_agave_step_of_execFramed
-#check @constructive_agave_step_of_txExecution
-#check @StepPost.bounded
-#check @StepPost.lookup
-#check @StepPost.lookup_eq
-#check @StepPost.readU64
-#check @StepPost.chain
-#check @ConstructiveChainTrace.trans
-#check @ConstructiveChainTrace.snoc
-#check @ConstructiveChainTrace.tick
-#check @ConstructiveChainTrace.lookup
-#check @ConstructiveChainTrace.setup
 
 private def twoMetas (a b : Pubkey) : List TxAccMeta := [⟨a, false⟩, ⟨b, true⟩]
 
@@ -246,39 +143,6 @@ example {c : Chain} {a b pid : Pubkey} {ix : ByteArray} (S : ChainTxSetup c (two
     (S.facts 1 (by simp [twoMetas])).writable_ne (S.metaWritable ⟨1, by simp [twoMetas]⟩ rfl),
     S.regions_disjoint (List.finRange _) (List.nodup_finRange _) _
       (fun _ _ => Nat.le_trans (Nat.mod_le _ _) (Nat.le_add_right _ _))⟩
-```
-
-### One transaction, then the next
-
-`constructive_agave_step` lifts a run. `StepPost.bounded` makes the next setup directly, and
-`StepPost.view` carries untouched accounts into it. Name committed accounts by plain keys (the
-readers' `key` argument, closed by `rfl`). Never chain an equation between bundles of two different
-chains: the kernel would compare the bundles and unfold `commitTx`.
-
-```lean
-import LeanSVM.Verify
-
-open LeanSVM LeanSVM.Verify TxCommitFrame ConstructiveChainAuto
-
-private def twoMetas (a b : Pubkey) : List TxAccMeta := [⟨a, false⟩, ⟨b, true⟩]
-
-example {P : AgavePolicy} {prog : SvmProgram} {c : Chain} {a b other pid : Pubkey} {ix₁ ix₂ : ByteArray}
-    {t₁ t₂ : SvmState} (S : ChainTxSetup c (twoMetas a b) [a] ix₁ pid) (signed : P.Signed [a])
-    (run₁ : prog ACC_MEM_LO (serializeTx c (twoMetas a b) [a] ix₁ pid) = .ok () t₁)
-    (frame₁ : MemStackOr (serializeTx c (twoMetas a b) [a] ix₁ pid) t₁ (dirtyData S.slots [⟨1, by simp [twoMetas]⟩]))
-    (packet₂ : ix₂.size ≤ PACKET_DATA_SIZE)
-    (run₂ : prog ACC_MEM_LO (serializeTx (commitTx c (twoMetas a b) [a] t₁) (twoMetas a b) [a] ix₂ pid) =
-      .ok () t₂)
-    (frame₂ : ∀ S₂ : ChainTxSetup (commitTx c (twoMetas a b) [a] t₁) (twoMetas a b) [a] ix₂ pid,
-      MemStackOr (serializeTx (commitTx c (twoMetas a b) [a] t₁) (twoMetas a b) [a] ix₂ pid) t₂
-        (dirtyData S₂.slots [⟨1, by simp [twoMetas]⟩]))
-    {acct : ChainAcct} (hOther : c.accts other = some acct) (out : other ∉ [b, b]) :
-    ∃ c₂, ConstructiveChainTrace P pid prog [b, b] c c₂ ∧ c₂.accts other = some acct := by
-  have p₁ := constructive_agave_step (P := P) S signed run₁ frame₁ (by svm_slots_writable)
-  let S₂ : ChainTxSetup _ (twoMetas a b) [a] ix₂ pid := ⟨p₁.bounded, S.count, packet₂, S.keys⟩
-  have p₂ := constructive_agave_step (P := P) S₂ signed run₂ (frame₂ S₂) (by svm_slots_writable)
-  have tr := p₁.chain.trans p₂.chain
-  exact ⟨_, tr, tr.lookup out hOther⟩
 ```
 
 ### Forward execution from a serialized pre-state
@@ -322,8 +186,7 @@ example {c : Chain} {user state pid : Pubkey} {ix : ByteArray}
 `ExecFramed` requires the stack pointer to be restored. An arm that issues a CPI produces a
 `TxExecution` with the CPI's own footprint. In the self-test SPL arm, the slot pointers are also
 made opaque (`generalize S.slots.slotPtr k = aₖ at *`) and the footprint stays exactly
-`transferBalanceWrites`. `constructive_agave_step_of_txExecution` then widens that footprint to the
-dirty slots with `S.transferWrites_dirty`.
+`transferBalanceWrites`. `S.transferWrites_dirty` widens that footprint to the dirty slots.
 
 ### SPL Token transfers from chain facts
 
@@ -346,30 +209,8 @@ open LeanSVM LeanSVM.Verify ConstructiveChainAuto
 #check @ChainTxSetup.transferWrites_dirty
 ```
 
-### Composition tactics
-
-`svm_agave_chain [p₁, …, pₙ]` accepts `ConstructiveChainTrace`s and `StepPost`s (`ChainPiece`) and
-folds them with `trans`. It closes the goal itself, its `ProgramAgaveTrace`, or a trace over a larger
-touched list (the inclusion is closed by `svm_touched_sub`). `svm_slots_writable` closes the
-`writable` premise for literal metas.
-
-```lean
-import LeanSVM.Verify
-
-open LeanSVM LeanSVM.Verify ConstructiveChainAuto
-
-example {P : AgavePolicy} {progId : Pubkey} {prog : SvmProgram} {c₀ c₁ c₂ : Chain} {a b : Pubkey}
-    {slot : UInt64} (h₁ : ConstructiveChainTrace P progId prog [a] c₀ c₁)
-    (h₂ : ConstructiveChainTrace P progId prog [b] c₁ c₂) (hs : c₂.slot.toNat ≤ slot.toNat) :
-    ConstructiveChainTrace P progId prog [b, a] c₀ (advanceSlot c₂ slot) := by
-  have tick := ConstructiveChainTrace.tick (P := P) (progId := progId) (prog := prog) h₂.bounded hs
-  svm_agave_chain [h₁, h₂, tick]
-
-example {P : AgavePolicy} {progId : Pubkey} {prog : SvmProgram} {c₀ c₁ c₂ : Chain} {a b : Pubkey}
-    (h₁ : ConstructiveChainTrace P progId prog [a] c₀ c₁)
-    (h₂ : ConstructiveChainTrace P progId prog [b] c₁ c₂) : P.Trace progId prog c₀ c₂ := by
-  svm_agave_chain [h₁, h₂]
-```
+`svm_slots_writable` closes a `∀ i ∈ [⟨k, _⟩, …], metaIsWritable metas (S.slots.key i) = true` goal
+for literal metas.
 
 ### Raw-write frames
 
@@ -421,32 +262,11 @@ example {s : SvmState} {p q : Ptr} {v : UInt64} {w : UInt8} :
 
 ### Benchmarks (module self-tests)
 
-Each new benchmark fails the build at 1,500 heartbeats.
-
-| Six-account local benchmark | Heartbeats |
-| --- | ---: |
-| Strict parse, opcode dispatch, five header checks and a typed field update | 372 |
-| Lift that execution through `commitTx` and decode the committed counter | 652 |
-| Build from per-meta lookup bounds, commit twice and prove the final counter and foreign-key lookup | 218 |
-
-The second call checks the magic from the first commit and increments the committed counter again.
-The three rows measure separate proof declarations. The composition theorem calls the two checked
-lemmas and proves a net increment of two with exact equality of the foreign database entry.
-
-The original benchmarks keep their original limits.
-
+- The six-account dispatch (strict parse, opcode dispatch, five header checks and a typed field update)
+  fails the build at 1,500 heartbeats.
 - Eight-account setup: validity, environment, all slot facts, pairwise disjointness of all data
   regions and SPL `amount`/`mint`/`owner` readbacks take about 360 heartbeats. The self-test fails
   above 2,500.
-- Three-transaction trace (init, guarded update reading the committed magic, classic SPL
-  `TransferChecked`) takes about 3,300 heartbeats. The self-test fails above 5,000. Each transaction
-  consumes the previous commit. The last step composes the three `StepPost`s with
-  `svm_agave_chain [p₁, p₂, p₃]`, keeps a foreign account and carries `ChainDataBounded`.
-- The budget covers setup, commit, readback and composition. The three per-transaction handler-run
-  lemmas are separate declarations, each under the default heartbeat limit:
-  - init: about 6,000 heartbeats,
-  - guarded update: about 17,600,
-  - SPL transfer: about 44,700.
 
 A handler-only lemma needs no dirty-slot footprint. Making the slot pointers
 opaque there as well (`generalize S.slots.slotPtr k = aₖ at *`) cut its cost from about 130,000

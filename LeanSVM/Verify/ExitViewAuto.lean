@@ -1,5 +1,5 @@
 import LeanSVM.Verify.SlotFrameAuto
-import LeanSVM.Verify.ConstructiveExitAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.MathSpecs
 import LeanSVM.Verify.MonadPres
@@ -12,7 +12,7 @@ another by adding their budgets. Clock and division rules also provide the exact
 namespace LeanSVM.Verify.ExitViewAuto
 
 open LeanSVM LeanSVM.Verify MathSpecs TxForward SymExec
-open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.ConstructiveExitAuto
+open LeanSVM.Verify.ConstructiveChainAuto
 
 private abbrev stepState {α : Type} : SvmStep α → SvmState := SvmStep.state
 
@@ -116,7 +116,7 @@ scoped macro "view_write " n:ident rd:ident sz:ident off:ident fld:ident setter:
 theorem dec_of {α : Type} {x a : α} {p : α → Prop} [DecidablePred p] (e : x = a) (h : p a) : decide (p x) = true :=
   decide_eq_true (e ▸ h)
 
-variable {P : AgavePolicy} {pid : Pubkey} {prog : SvmProgram} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+variable {pid : Pubkey} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
   {ix : ByteArray} {α : Type}
 
 /-- The serialized data length of a slot is at least any width its account data covers. -/
@@ -150,17 +150,6 @@ theorem pre_view (S : LocalTxSetup c ms sg ix pid) (i : Fin ms.length) (key : Pu
   subst hk
   exact (S.facts i.val i.isLt).readStruct codec fit
 
-/-- **Committed typed view**: after an `ExitStep`, account `key` of a writable slot `i` decodes to what the
-    post-state holds at that slot. -/
-theorem post_view {S : LocalTxSetup c ms sg ix pid} {dirty : List (Fin ms.length)} {t : SvmState}
-    (p : ExitStep P pid prog S dirty t) (i : Fin ms.length) (key : Pubkey) (codec : TypedStructCodec α)
-    (fit : codec.size.toNat ≤ (c.acctOrEmpty key).data.size) (hk : S.slots.key i = key := by rfl)
-    (hw : (ms[i.val]'i.isLt).isWritable = true := by rfl) :
-    codec.readBytes ((commitTx c ms sg t).acctOrEmpty key).data =
-      codec.read t (AccountView.dataPtr (S.slots.slotPtr i)) := by
-  subst hk
-  exact (p.readback (S.metaWritable i hw)).readStruct codec fit
-
 /-- Eliminate a checked read before any continuation, without unfolding the continuation. -/
 theorem checked {α : Type} {s : SvmState} {test : SolanaM Bool} {ok : Bool} {err : UInt64} {next : Unit → SolanaM α}
     (read : TxExecState (fun _ => False) test s ok s) (guard : ok = true) :
@@ -186,20 +175,6 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 /-- A data-only transaction needs every writable account to survive zero-lamport deletion. -/
 def Funded (chain : Chain) (metas : List TxAccMeta) : Prop :=
   ∀ i : Fin metas.length, metaIsWritable metas metas[i].key = true → (chain.acctOrEmpty metas[i].key).lamports ≠ 0
-
-/-- Data-only commits preserve lamports even for a later transaction with different metas. -/
-theorem Funded.after {P : AgavePolicy} {prog : SvmProgram} {S : LocalTxSetup c ms sg ix pid}
-    {dirty : List (Fin ms.length)} {post : SvmState} {next : List TxAccMeta}
-    (live : Funded c next) (step : LocalStepPost P pid prog S dirty post) : Funded (commitTx c ms sg post) next := by
-  intro i hw
-  have keep (key : Pubkey) :
-      ((commitTx c ms sg post).acctOrEmpty key).lamports = (c.acctOrEmpty key).lamports := by
-    by_cases h : key ∈ dirty.map S.slots.key
-    · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp h
-      exact step.lamports_eq (step.writable j hj)
-    · rw [step.view key h]
-  rw [keep]
-  exact live i hw
 
 /-- Existing writable accounts survive a data-only commit. Missing accounts may be initialized. -/
 def ExistingFunded (chain : Chain) (metas : List TxAccMeta) : Prop :=

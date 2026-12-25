@@ -18,7 +18,6 @@ open LeanSVM.Verify.FrameAuto (WithinSlot slot_spanValid slots_disjoint CommitCo
 open LeanSVM.Verify.TxCommitFrame (SlotReadback WritableSlot dirtyData dirtyKeys)
 open LeanSVM.Verify.WireAuto (DirtySlotSet MultiSlotPost SlotSpec postAcct)
 open LeanSVM.Verify.WireAuto.CpiBufAuto (Avoids)
-open LeanSVM.Verify.TxForward (FramedAgaveTrace)
 open LeanSVM.Verify.SymExec (SymFrame)
 open LeanSVM.Verify.Harness (readAccDataLen readAccDataBytes)
 
@@ -877,61 +876,6 @@ theorem CallerSlotConsistent.of_txSlotBundle {c : Chain} {metas : List TxAccMeta
       rw [hv.origDataLensOfSpecs_accPtr hj hNdJ]
       rfl)
 
-/-! ## Framed Agave trace composition -/
-
-namespace FramedAgaveTrace
-
-variable {pid : Pubkey} {prog : SvmProgram} {offCurve : IsOffCurvePda}
-  {progPda allowed inbound keep : Pubkey → Prop} {guard : ByteArray → Prop}
-  {c₀ c t : Chain} {sg : List Pubkey}
-
-local notation "Trace" => TxForward.FramedAgaveTrace pid prog offCurve progPda allowed inbound guard keep
-local notation "Step" => ProgramAgaveStep pid prog offCurve progPda allowed inbound guard
-
-/-- Append any real Agave step with a verified frame on the protected keys. -/
-theorem snoc (prev : Trace c₀ c) (step : Step c t sg)
-    (frame : ∀ k, keep k → t.accts k = c.accts k) : Trace c₀ t :=
-  ⟨prev.trace.step step, fun k hk => (frame k hk).trans (prev.lookup k hk)⟩
-
-theorem single (step : Step c t sg) (frame : ∀ k, keep k → t.accts k = c.accts k) : Trace c t :=
-  snoc (TxForward.FramedAgaveTrace.refl c) step frame
-
-/-- Append a commit with a data-only handler frame and coverage for absent writable keys. -/
-theorem commit_mem {metas : List TxAccMeta} {ix : ByteArray} {n : Nat}
-    {b : TxSlotBundle c metas sg ix pid n} {s : SvmState} (prev : Trace c₀ c)
-    (step : Step c (commitTx c metas sg s) sg) (dirty : DirtySlotSet b)
-    (frame : MemStackOr b.sPre s (dirtyData b dirty.slots))
-    (dirtyLive : ∀ i ∈ dirty.slots, (b.acct i).lamports ≠ 0)
-    (live : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
-    (clean : ∀ k, keep k → k ∉ dirtyKeys b dirty.slots) :
-    Trace c₀ (commitTx c metas sg s) :=
-  prev.commit step (dirty.commit rfl frame dirtyLive live [] (fun _ h => (List.not_mem_nil h).elim)) clean
-
-/-- Transport an arbitrary predicate on protected lookups across the entire trace. -/
-theorem preserves (trace : Trace c t) (Inv : Pubkey → Option ChainAcct → Prop)
-    (initial : ∀ k, keep k → Inv k (c.accts k)) : ∀ k, keep k → Inv k (t.accts k) :=
-  fun k hk => (trace.lookup k hk).symm ▸ initial k hk
-
-end FramedAgaveTrace
-
-/-- Close one framed trace step, given its successful Agave transition and account frame. -/
-macro "svm_agave_step" : tactic =>
-  `(tactic| first
-    | assumption
-    | solve
-      | apply FramedAgaveTrace.commit_mem <;> assumption
-      | apply FramedAgaveTrace.snoc <;> assumption
-      | apply FramedAgaveTrace.single <;> assumption
-      | apply TxForward.FramedAgaveTrace.refl)
-
-/-- Compose an ordered list of framed Agave steps or trace segments. -/
-macro "svm_agave_step" "[" segments:term,+ "]" : tactic => do
-  let segments := segments.getElems
-  let mut proof := segments[0]!
-  for next in segments.toList.drop 1 do
-    proof ← `(TxForward.FramedAgaveTrace.trans $proof $next)
-  `(tactic| exact $proof)
-
 /-! ## Standard symbolic execution rules -/
 
 attribute [svm_symexec_rule]
@@ -1224,110 +1168,6 @@ private theorem closeAccountFrame {c : Chain} {metas : List TxAccMeta} {signers 
         s.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
     AccountFrame c (commitTx c metas signers s) dirty := by
   svm_agave_close
-
-private abbrev key (v : UInt64) : Pubkey := ⟨v, 0, 0, 0⟩
-private abbrev pid := key 7
-private abbrev metas : List TxAccMeta := [⟨key 1, true⟩]
-private abbrev ix := ByteArray.empty
-
-private def handler (input : Ptr) : SolanaM Unit :=
-  rawStoreU8 (AccountView.dataPtr (Input.firstAccount input)) 7
-
-private def stateAfter (c : Chain) : SvmState :=
-  (serializeTx c metas [] ix pid).writeU8
-    (AccountView.dataPtr (Input.firstAccount ACC_MEM_LO)) 7
-
-private def next (c : Chain) : Chain := commitTx c metas [] (stateAfter c)
-
-private abbrev Trace :=
-  TxForward.FramedAgaveTrace pid handler (fun _ => False) (fun _ => False) (fun _ => False)
-    (fun _ => False) (fun _ => True) (· ≠ key 1)
-
-private def genesis : Chain where
-  accts k := if k = key 1 then some { emptyChainAcct (key 1) with lamports := 1, data := ⟨#[0]⟩ } else none
-  keysConsistent := by
-    intro k a h
-    split at h
-    · rename_i eq
-      cases h
-      exact eq.symm
-    · cases h
-
-private abbrev OneByte (c : Chain) : Prop :=
-  (c.acctOrEmpty (key 1)).data.size = 1 ∧ (c.acctOrEmpty (key 1)).lamports ≠ 0
-
-private theorem transaction {c : Chain} (size : OneByte c) : Trace c (next c) ∧ OneByte (next c) := by
-  let b : TxSlotBundle c metas [] ix pid 1 := TxBuilderAuto.mkBundle
-    (by decide) (by decide) (by decide) (by
-      intro m hm
-      obtain rfl := List.mem_singleton.mp hm
-      change (c.acctOrEmpty (key 1)).data.size ≤ MAX_PERMITTED_DATA_LENGTH
-      rw [size.1]
-      decide)
-  let d : DirtySlotSet b :=
-    ⟨List.finRange 1, fun i _ => by
-      have : i = 0 := Fin.ext (Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt))
-      subst i
-      exact ⟨rfl, rfl⟩,
-      WireAuto.commitCoverage_of_slots (by decide) (fun i => Or.inr (Or.inr (List.mem_finRange i)))⟩
-  have hFrame : MemStackOr b.sPre (stateAfter c) (dirtyData b d.slots) := by
-    intro x hx
-    apply SymExec.mem_writeU8_of_not_wspan _ _
-    intro h
-    apply hx
-    right
-    have hp : AccountView.dataPtr (Input.firstAccount ACC_MEM_LO) = b.dataPtr 0 :=
-      congrArg AccountView.dataPtr b.firstAcc_eq
-    have hsize : (b.acct 0).data.size = 1 := size.1
-    have hv := (b.slot_spanValid (i := (0 : Fin 1)) rfl).1.2
-    rw [hsize] at hv
-    have noWrap : (b.dataPtr 0).toNat + 1 ≤ 2 ^ 64 := Nat.le_of_lt hv
-    rw [hp, SymExec.WSpan.iff_inSpanNat noWrap] at h
-    refine ⟨0, List.mem_map_of_mem (List.mem_finRange 0), rfl, h.1, ?_⟩
-    change x.toNat < (b.dataPtr 0).toNat + ((b.acct 0).data.size + ABI.maxPermittedDataIncrease.toNat)
-    rw [hsize]
-    exact Nat.lt_of_lt_of_le h.2 (by omega)
-  have step := TxCommitFrame.AgaveConstructiveStep.target_of_ok (prog := handler) b
-    (isOffCurve := fun _ => False) (isProgPda := fun _ => False) (allowedSigners := fun _ => False)
-    (allowedInboundPdas := fun _ => False) (matcherIxGuard := fun _ => True) (by simp)
-    (show handler ACC_MEM_LO b.sPre = .ok () (stateAfter c) from rfl)
-  have clean (k : Pubkey) (hk : k ≠ key 1) : k ∉ dirtyKeys b d.slots := by
-    change k ∉ [key 1]
-    simpa using hk
-  have hDirtyLive : ∀ i ∈ d.slots, (b.acct i).lamports ≠ 0 := by
-    intro i _
-    have : i = 0 := Fin.ext (Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt))
-    subst i
-    exact size.2
-  have hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0 := by
-    intro k hw a ha
-    have hk : k = key 1 := by
-      simp only [metaIsWritable, metas, List.any_cons, List.any_nil, Bool.or_false,
-        Bool.and_true, beq_iff_eq] at hw
-      exact hw.symm
-    rw [hk] at ha
-    have hL := size.2
-    simpa [Chain.acctOrEmpty, ha] using hL
-  have post := d.commit rfl hFrame hDirtyLive hLive [] (by simp)
-  have slot := post.readback 0 (List.mem_finRange 0)
-  have start : Trace c c := TxForward.FramedAgaveTrace.refl c
-  exact ⟨by svm_agave_step, slot.data_size_eq.trans size.1,
-    (post.lamports_all (key 1)).symm ▸ size.2⟩
-
-private theorem tenTransactions : Trace genesis (next (next (next (next (next
-    (next (next (next (next (next genesis)))))))))) := by
-  check_agave_budget "ten Agave transactions"
-    obtain ⟨t₁, s₁⟩ := transaction (show OneByte genesis from ⟨rfl, by decide⟩)
-    obtain ⟨t₂, s₂⟩ := transaction s₁
-    obtain ⟨t₃, s₃⟩ := transaction s₂
-    obtain ⟨t₄, s₄⟩ := transaction s₃
-    obtain ⟨t₅, s₅⟩ := transaction s₄
-    obtain ⟨t₆, s₆⟩ := transaction s₅
-    obtain ⟨t₇, s₇⟩ := transaction s₆
-    obtain ⟨t₈, s₈⟩ := transaction s₇
-    obtain ⟨t₉, s₉⟩ := transaction s₈
-    obtain ⟨t₁₀, _⟩ := transaction s₉
-    svm_agave_step [t₁, t₂, t₃, t₄, t₅, t₆, t₇, t₈, t₉, t₁₀]
 
 end SelfTest
 

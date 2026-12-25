@@ -116,73 +116,9 @@ open ConstructiveAuto MathSpecs
 
 example {s : SvmState} {token src mint dst auth : AccountView} {amount : UInt64} {dec : UInt8}
     (input : TransferInputs s token src mint dst auth amount dec) (room : StackRoom s 377)
-    (signer : s.mem (auth + ABI.accIsSignerOffset) ≠ 0) :
+    (signer : SplTokenSpecs.accCallerSigner s auth = true) :
     ∃ t, CPI.tokenTransferChecked token src mint dst auth amount dec s = .ok () t ∧
       splBalance t src = splBalance s src - amount ∧ splBalance t dst = splBalance s dst + amount := by
   svm_fwd_run
 ```
 
-### Commit and trace
-
-`agaveStep_of_exec` lifts successful execution of a serialized transaction
-with valid Agave bounds and permitted signers. `agaveTrace_snoc_of_exec`
-appends the same commitment to an existing trace.
-
-When executing straight from a bundle, `svm_constructive_tx b dirty [slot, …]`
-uses the declared writable slots and coverage proof to derive `commitTx`
-readback and preservation. The tactic can infer the dirty slot list from a local
-`CommitCoverage` proof. Use `using [rule, …]` for program rules.
-`svm_constructive_tx [step₁, step₂, …]` composes already certified steps.
-
-```lean
-import LeanSVM.Verify
-
-open LeanSVM LeanSVM.Verify
-open ConstructiveAuto FrameAuto MathSpecs TxCommitFrame WireAuto
-
-#check @agaveStep_of_exec
-#check @agaveTrace_snoc_of_exec
-
-abbrev DemoStep (pid : Pubkey) (prog : SvmProgram) :=
-  ProgramAgaveStep pid prog (fun _ => False) (fun _ => False) (fun _ => True)
-    (fun _ => False) (fun _ => True)
-
-abbrev DemoTrace (pid : Pubkey) (prog : SvmProgram) :=
-  ProgramAgaveTrace pid prog (fun _ => False) (fun _ => False) (fun _ => True)
-    (fun _ => False) (fun _ => True)
-
-example {pid : Pubkey} {prog : SvmProgram} {c₀ c₁ c₂ : Chain} {sg₁ sg₂ : List Pubkey}
-    (first : DemoStep pid prog c₀ c₁ sg₁) (next : DemoStep pid prog c₁ c₂ sg₂) :
-    DemoTrace pid prog c₀ c₂ := by
-  svm_constructive_tx [first, next]
-
-example {c : Chain} {metas : List TxAccMeta} {ix : ByteArray} {pid : Pubkey} {prog : SvmProgram}
-    {signers : List Pubkey} {t : SvmState} (bounds : AgaveTxBounds c metas signers ix)
-    (signed : ∀ k ∈ signers, (fun _ : Pubkey => True) k ∧ ¬ (fun _ : Pubkey => False) k)
-    (run : prog ACC_MEM_LO (serializeTx c metas signers ix pid) = .ok () t) :
-    DemoTrace pid prog c (commitTx c metas signers t) := by
-  svm_constructive_tx from bounds, signed, run
-
-example {c : Chain} {metas : List TxAccMeta} {ix : ByteArray} {pid : Pubkey} {n : Nat}
-    (b : TxSlotBundle c metas [] ix pid n) (slot : Fin n) (other : Pubkey)
-    (cover : CommitCoverage b [slot]) (writable : ∀ i ∈ [slot], WritableSlot b i)
-    (size : 1 ≤ (b.acct slot).data.size) (clean : other ∉ dirtyKeys b [slot]) :
-    ∃ c', DemoStep pid (fun _ => rawStoreU8 (b.dataPtr slot.val) 42) c c' [] ∧
-      byteArrayRead (c'.acctOrEmpty (b.key slot)).data 0 = 42 ∧ c'.accts other = c.accts other := by
-  svm_constructive_tx b dirty [slot]
-
-example {c : Chain} {metas : List TxAccMeta} {ix : ByteArray} {pid : Pubkey} {n : Nat}
-    {token mint auth : AccountView} {amount : UInt64} {dec : UInt8}
-    (b : TxSlotBundle c metas [] ix pid n) (src dst : Fin n) (other : Pubkey)
-    (cover : CommitCoverage b [src, dst]) (wr : ∀ i ∈ [src, dst], WritableSlot b i)
-    (sSize : 72 ≤ (b.acct src).data.size) (dSize : 72 ≤ (b.acct dst).data.size)
-    (clean : other ∉ dirtyKeys b [src, dst])
-    (input : TransferInputs b.sPre token (b.slotPtr src.val) mint (b.slotPtr dst.val) auth amount dec)
-    (room : StackRoom b.sPre 377) (signer : b.sPre.mem (auth + ABI.accIsSignerOffset) ≠ 0) :
-    ∃ c', DemoStep pid (fun _ => CPI.tokenTransferChecked token (b.slotPtr src.val) mint
-          (b.slotPtr dst.val) auth amount dec) c c' [] ∧
-      byteArrayReadU64 (c'.acctOrEmpty (b.key src)).data 64 = splBalance b.sPre (b.slotPtr src.val) - amount ∧
-      byteArrayReadU64 (c'.acctOrEmpty (b.key dst)).data 64 = splBalance b.sPre (b.slotPtr dst.val) + amount ∧
-      c'.accts other = c.accts other := by
-  svm_constructive_tx b
-```

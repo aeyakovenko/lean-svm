@@ -687,20 +687,17 @@ theorem lending_initObligation_zero_inits_dirty_mem
 
 open LeanSVM.Verify in
 /-- A successful `InitMarket` has three account slots and commits the checked writable market. -/
-theorem entrypoint_initMarket_agave_step
+theorem entrypoint_initMarket_commit
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {progId : Pubkey} {s t : SvmState}
-    {curve : IsOffCurvePda} {pda allowed inbound : Pubkey → Prop} {guard : ByteArray → Prop}
     (env : AgaveTxEnv c metas signers ix progId s 40)
-    (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
     (fits : 1 ≤ ix.size) (tag : byteArrayRead ix 0 = 0)
     (hMktLam : 0 < metas.length → t.readU64 (env.slotPtr 0 + ABI.accLamportsOffset) ≠ 0)
     (run : entrypoint ACC_MEM_LO s = .ok () t) :
     let c' := commitTx c metas signers t
-    ProgramAgaveStep progId entrypoint curve pda allowed inbound guard c c' signers ∧ 3 ≤ metas.length ∧
+    3 ≤ metas.length ∧
     ∃ market : Fin metas.length, market.val = 0 ∧ c'.accts (env.key market) =
       some (readChainAcctFromSlot t (env.key market) (env.slotPtr 0) (env.acct market).executable) := by
-  have step := env.target_step (pda := pda) (inbound := inbound) (guard := guard) signed run
   have hTag : s.readU8 (env.toTxEnv.ixSlice.ptr + 0) = 0 := by
     change s.readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + 0) = 0
     rw [env.hSer, serializeTxWithCpi_default]
@@ -720,7 +717,7 @@ theorem entrypoint_initMarket_agave_step
   let market : Fin metas.length := ⟨0, by omega⟩
   have writable : env.isWritable market.val = true :=
     (SymExec.step_require (SymExec.step_isWritable initRun)).1
-  exact ⟨step, hCount, market, rfl, env.commit_writable market t (env.writable_of_check writable) (hMktLam (by omega))⟩
+  exact ⟨hCount, market, rfl, env.commit_writable market t (env.writable_of_check writable) (hMktLam (by omega))⟩
 
 section ModernVerification
 

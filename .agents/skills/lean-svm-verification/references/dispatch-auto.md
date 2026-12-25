@@ -170,13 +170,12 @@ def unsignedHandler (input : Ptr) : SolanaM Unit := do
   SolanaM.require (rc == 0) rc
 
 example {c : Chain} {m : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} {s t : SvmState} {curve : IsOffCurvePda}
-    {pda allowed inbound : Pubkey → Prop} {guard : ByteArray → Prop}
-    (env : AgaveTxEnv c m sg ix pid s 41)
-    (signed : ∀ key ∈ sg, allowed key ∧ ¬ curve key)
+    {pid : Pubkey} {s t : SvmState} (env : AgaveTxEnv c m sg ix pid s 41)
     (run : unsignedHandler ACC_MEM_LO s = .ok () t) :
-    ProgramAgaveStep pid unsignedHandler curve pda allowed inbound guard c (commitTx c m sg t) sg := by
-  svm_wire_handler run with env
+    ∃ call pre post, CpiCallSpec call pre post 0 := by
+  svm_wire_handler run with env closing
+    have rc : cpi_rc = 0 := (SymExec.step_require (SymExec.step_terminal run)).1 |> beq_iff_eq.mp
+    exact ⟨_, _, _, rc ▸ h_cpi⟩
 ```
 
 Supply custom preparation definitions or registered symbolic step theorems with `using [ … ]`.

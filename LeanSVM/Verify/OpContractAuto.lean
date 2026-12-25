@@ -1,7 +1,7 @@
 /- LeanSVM.Verify.OpContractAuto — Opcode specs, trace lifting (`TxStep`/`MultiProgTxStep`/
    `MultiProgSim`/`dispatch_inv`/`dispatch_frame`/`refines_star`/`refines_stutter`/
    `multiProg_refines_star`/`multiProg_preserves_inv`), linked CPI (`CalleeTxView`/`LinkedCpiSpec`/
-   `ComposedLinkedTxStep`/`composeLinkedStep`), exit lifts (`opContractFwd_exitTrace`..), and witnesses. -/
+   `ComposedLinkedTxStep`/`composeLinkedStep`), runs from forward contracts (`opContractFwd_run`), and witnesses. -/
 import LeanSVM.Verify.CpiChainStepAuto
 import LeanSVM.Verify.ConstructiveTokenOpsAuto
 import LeanSVM.Verify.CalleeLinkDepth
@@ -9,7 +9,7 @@ import LeanSVM.Verify.LinkedCpiAuto
 set_option autoImplicit false
 namespace LeanSVM.Verify.OpContractAuto
 open LeanSVM LeanSVM.Verify LinkedCpiAuto CpiInvokeAuto CpiChainStepAuto CalleeLinkDepth ConstructiveChainAuto
-open ConstructiveExitAuto ConstructiveTokenOpsAuto TxCommitFrame TxCommitAuto AccountFrameAuto
+open ConstructiveTokenOpsAuto TxCommitFrame TxCommitAuto AccountFrameAuto
 
 /-! ### 1. Opcode contracts -/
 def executeChainTxnWithLinkedCpi (c : Chain) (progId : Pubkey) (prog : SvmProgram) (ms : List TxAccMeta)
@@ -318,14 +318,8 @@ theorem LinkedCpiSpecFwd.handler_complete {F : OpContractFwd C.programId callee 
   ⟨_, calleeLinkedCpiHandler_callee_succeeds _ _ fallback _ _ _ _ (L.target admitted) resolve marshal
     ((calleeEntryOfProgram_ok0_iff callee s t).mpr run) diff, eff, meaning.refine _ _ _ eff.1⟩
 
-/-! ### 4. Exit steps from forward contracts -/
-variable {P : AgavePolicy} {prog : SvmProgram} {dirty : List (Fin ms.length)}
-theorem exitTrace_snoc {c₀ : Chain} {ds₀ ks₀ ds ks : List Pubkey} {R Q : SvmState → Prop}
-    (prior : ExitTrace P pid prog ds₀ ks₀ c₀ c)
-    (next : ∃ t, R t ∧ Q t ∧ ExitTrace P pid prog ds ks c (commitTx c ms sg t)) :
-    ∃ t, R t ∧ Q t ∧ ExitTrace P pid prog (ds₀ ++ ds) (ks₀ ++ ks) c₀ (commitTx c ms sg t) :=
-  let ⟨t, r, q, s⟩ := next
-  ⟨t, r, q, prior.trans s⟩
+/-! ### 4. Runs from forward contracts -/
+variable {prog : SvmProgram}
 variable (F : OpContractFwd pid prog op) (S : LocalTxSetup c ms sg ix pid) (hOp : byteArrayRead ix 0 = op)
   (enabled : F.Enabled c ms sg ix hCpi linked)
   (env : (hCpi = defaultCpiHandler ∧ linked = []) ∨ SwapCpiFree (prog ACC_MEM_LO))
@@ -338,33 +332,9 @@ theorem opContractFwd_run : ∃ t, prog ACC_MEM_LO (serializeTx c ms sg ix pid) 
     env.elim (fun ⟨hH, hL⟩ => ⟨t, hH ▸ hL ▸ run⟩) fun free =>
       ⟨_, (serializeTxWithLinkedCpi_default c ms sg ix pid).symm ▸ free.transport_linked_to_default run⟩
   exact ⟨t, serializeTxWithLinkedCpi_default c ms sg ix pid ▸ run, F.sound S.bounds hOp run, F.frame S.bounds hOp run⟩
-theorem opContractFwd_exitTrace (signed : P.Signed sg) {ds : List Pubkey} (foot : ∀ k, F.Foot ms k → k ∈ ds)
-    (live : ∀ k ∉ ds, WritableLive c ms k)
-    (shape : ∀ y, F.Spec c ms sg ix defaultCpiHandler [] y → ∀ k ∈ ds, AcctShape (c.acctOrEmpty k) (y.acctOrEmpty k)) :
-    ∃ t, prog ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () t ∧
-      F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) ∧
-      ExitTrace P pid prog ds (ms.map TxAccMeta.key) c (commitTx c ms sg t) :=
-  let ⟨t, run, spec, frame⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, run, spec, .commit (S := S) signed run (fun k => if hk : k ∈ ds then shape _ spec k hk else
-    frame k (hk ∘ foot k) (live k hk) ▸ AcctShape.refl _) (fun k out => frame k (out ∘ foot k) (live k out))⟩
-theorem opContractFwd_exitStep (signed : P.Signed sg)
-    (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
-    (live : ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
-    ∃ t, ExitStep P pid prog S dirty t ∧ F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) :=
-  let ⟨t, run, spec, _⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, ⟨constructive_local_step S signed run (frame t run) writable live, run⟩, spec⟩
-theorem opContractFwd_exitStepLamports (signed : P.Signed sg)
-    (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtySlots S dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
-    (cleanLive : ∀ i : Fin ms.length, i ∉ dirty → metaIsWritable ms (S.slots.key i) = true →
-      (S.slots.acct i).lamports ≠ 0) :
-    ∃ t, ExitStepLamports P pid prog S dirty t ∧ F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) :=
-  let ⟨t, run, spec, _⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, ⟨signed, frame t run, writable, cleanLive, run⟩, spec⟩
 omit S hOp enabled env
 
-/-! ### 5. Self-test: multi-account counter with CPI & exit witnesses -/
+/-! ### 5. Self-test: multi-account counter with CPI -/
 private def counter : SvmProgram := fun input => do
   let (acct, ix, _) ← Input.parse1 input
   SolanaM.require (ix.len ≥ 1) 2
@@ -651,36 +621,6 @@ private theorem counter_trace_witness (pid : Pubkey) : let c0 := demoChain pid
   have hL2 := counter_lifts (by decide : dK1 ≠ dK0) (.inl (.inl hD1Live))
     (((Star.refl c0).snoc (hEq1 ▸ hSt1)).snoc (.tx c1 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS1.bounds rfl))
   exact ⟨hEq2, (congrArg (count · dK0) hEq2).trans (hEq1 ▸ (hSp1 dK0 rfl).2.1), hL2.2.1, hL2.2.2⟩
-private theorem counter_exit_chain (P : AgavePolicy) (pid : Pubkey) : let c0 := demoChain pid
-    ∃ t1 t2, counter ACC_MEM_LO (serializeTx c0 dMs [] ⟨#[0]⟩ pid) = .ok () t1 ∧ let c1 := commitTx c0 dMs [] t1
-      counter ACC_MEM_LO (serializeTx c1 dMs [] ⟨#[0]⟩ pid) = .ok () t2 ∧ let c2 := commitTx c1 dMs [] t2
-      ExitTrace P pid counter [dK0, dK0] [dK0, dK1, dK0, dK1] c0 c2 ∧ count c2 dK0 = 2 := by
-  intro c0
-  let step (x : Chain) (h0 : (x.acctOrEmpty dK0).data.size = 1) (h1 : (x.acctOrEmpty dK1).data.size = 1)
-      (hl0 : (x.acctOrEmpty dK0).lamports ≠ 0) (hl1 : (x.acctOrEmpty dK1).lamports ≠ 0) :=
-    opContractFwd_exitTrace (P := P) (counterContract pid 0) (demoSetup pid x ⟨#[0]⟩ h0 h1 (by decide)) rfl
-      ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, h0 ▸ Nat.zero_lt_one, hl0⟩⟩ (.inl ⟨rfl, rfl⟩)
-      (fun _ h => nomatch h) (fun k hk => List.mem_singleton.mpr (Option.some.inj hk).symm)
-      (fun k hk _ => by
-        have hK1 : k = dK1 := by
-          have : metaIsWritable dMs k = true := by assumption
-          simp only [dMs, metaIsWritable, List.any_cons, List.any_nil, Bool.or_false,
-            Bool.and_true, Bool.or_eq_true, beq_iff_eq] at this
-          exact this.elim (fun h => absurd h.symm (fun eq => hk (List.mem_singleton.mpr eq))) Eq.symm
-        exact .inl (hK1 ▸ hl1))
-      (fun _ sp k hk => (sp k (List.mem_singleton.mp hk ▸ rfl)).1)
-  have hl1_0 : (c0.acctOrEmpty dK1).lamports ≠ 0 := by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
-  obtain ⟨t1, run1, sp1, ex1⟩ := step c0 rfl rfl
-    (by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]) hl1_0
-  have hl0_1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK0).lamports ≠ 0 := by
-    rw [(sp1 dK0 rfl).2.2]
-    simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
-  have hl1_1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK1).lamports ≠ 0 := by
-    rw [ex1.untouched dK1 (by decide)]
-    exact hl1_0
-  obtain ⟨t2, run2, sp2, ex2⟩ := exitTrace_snoc ex1
-    (step _ (sp1 dK0 rfl).1.size (ex1.toLocal.shape dK1).size hl0_1 hl1_1)
-  exact ⟨t1, t2, run1, run2, ex2, (sp2 dK0 rfl).2.1.trans (congrArg (· + 1) (sp1 dK0 rfl).2.1)⟩
 private structure CounterLayout (mem : Memory) (inv : CpiInvocation) (info : CpiAccountInfo) : Prop where
   ok : cpiMetasResolveOk mem inv = true ∧ cpiCalleeMarshalBoundsBool mem inv = true
   op : 0 < inv.dataLen.toNat ∧ mem inv.dataPtr = 0 ∧ 0 < info.dataLen.toNat ∧ memReadU64 mem info.lamportsPtr ≠ 0 ∧

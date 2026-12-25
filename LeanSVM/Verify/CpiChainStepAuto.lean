@@ -381,6 +381,9 @@ theorem compose_caller_callee_step {γ : Type} {pre : Ptr → SolanaM γ} {reque
   change callerEntry pre request post ACC_MEM_LO (serializeTxWithCpi c ms sg ix caller handler) = _ at run
   exact ⟨run, by simp only [executeChainTxnWithCpi, run], rfl, frame, reads, rel, stable _ rel reads⟩
 
+/-- The chain at a later slot. -/
+def advanceSlot (c : Chain) (slot : UInt64) : Chain := { c with slot := slot }
+
 /-- The two indexed families may describe arbitrarily many direct programs and caller/callee pairs. -/
 inductive MultiProgTrace {ι κ : Type} (direct : ι → Chain → Chain → Prop) (via : κ → Chain → Chain → Prop) :
     Chain → Chain → Prop where
@@ -390,13 +393,13 @@ inductive MultiProgTrace {ι κ : Type} (direct : ι → Chain → Chain → Pro
   | callerViaCpiStep {c x y : Chain} {i : κ} :
       MultiProgTrace direct via c x → via i x y → MultiProgTrace direct via c y
   | advanceSlot {c x : Chain} {slot : UInt64} : MultiProgTrace direct via c x → x.slot ≤ slot →
-      MultiProgTrace direct via c (ConstructiveChainAuto.advanceSlot x slot)
+      MultiProgTrace direct via c (advanceSlot x slot)
 
 theorem MultiProgTrace.preserves {ι κ : Type} {direct : ι → Chain → Chain → Prop} {via : κ → Chain → Chain → Prop}
     {JointInv : Chain → Prop} (trace : MultiProgTrace direct via c c')
     (directLaw : ∀ i x y, direct i x y → JointInv x → JointInv y)
     (viaLaw : ∀ i x y, via i x y → JointInv x → JointInv y)
-    (tick : ∀ x slot, x.slot ≤ slot → JointInv x → JointInv (ConstructiveChainAuto.advanceSlot x slot)) :
+    (tick : ∀ x slot, x.slot ≤ slot → JointInv x → JointInv (CpiChainStepAuto.advanceSlot x slot)) :
     JointInv c → JointInv c' := by
   induction trace with
   | refl => exact id
@@ -410,7 +413,7 @@ theorem MultiProgTrace.refines {ι κ σ : Type} {direct : ι → Chain → Chai
     (refl : ∀ a, R a a) (trans : ∀ {a b d}, R a b → R b d → R a d)
     (directLaw : ∀ i x y, direct i x y → Inv x → Inv y ∧ R (observe x) (observe y))
     (viaLaw : ∀ i x y, via i x y → Inv x → Inv y ∧ R (observe x) (observe y))
-    (tick : ∀ x slot, x.slot ≤ slot → Inv x → let y := ConstructiveChainAuto.advanceSlot x slot
+    (tick : ∀ x slot, x.slot ≤ slot → Inv x → let y := CpiChainStepAuto.advanceSlot x slot
       Inv y ∧ R (observe x) (observe y)) (start : Inv c) : Inv c' ∧ R (observe c) (observe c') := by
   apply trace.preserves (JointInv := fun y => Inv y ∧ R (observe c) (observe y)) _ _ _ ⟨start, refl _⟩
   · intro i x y step prev

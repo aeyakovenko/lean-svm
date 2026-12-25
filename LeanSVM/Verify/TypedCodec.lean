@@ -10,7 +10,7 @@
        `slot_read_after_other_slot_write`, `slotView_after_slot_write`, `TypedArraySlot`
        bridge, and `ByteArray` pre/post `commitTx` readback.
     3. `readIxTag`/`readIxU8`/`readIxU64`, `dispatch2..dispatch6` (`svm_dispatch`),
-       `u64CountLoop_inv`/`u64CountLoop_pure_fold`, and `ProgramAgaveTrace` lifters.
+       `u64CountLoop_inv`/`u64CountLoop_pure_fold`.
     4. Typed SPL-CPI + `svm_struct`/`svm_accounts` bridge (`lift_checkTokenProg`,
        `splTransferCheckedSigned_bundle_preserves_struct_read`,
        `splTransferCheckedSigned_bundle_preserves_structArray`,

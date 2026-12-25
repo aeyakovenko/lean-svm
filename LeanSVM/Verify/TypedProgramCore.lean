@@ -884,30 +884,4 @@ theorem u64CountLoop_pure_fold {α : Type} (count : UInt64)
     ⟨rfl, by simp⟩ hOk
   simpa [List.take_of_length_le (by simp : (List.finRange count.toNat).length ≤ count.toNat)] using hInv
 
-/-- Multi-transaction `ProgramAgaveTrace` lifter for standard top-level programs (`defaultCpiHandler`). -/
-theorem programAgaveTrace_preserves_target {progId : Pubkey} {prog : SvmProgram}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
-    {Inv : Chain → Prop}
-    (hTarget : ∀ c metas signers ix sPost, Inv c →
-      AgaveTxBounds c metas signers ix →
-      (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
-      prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost →
-      Inv (commitTx c metas signers sPost))
-    (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
-    (hExt : ∀ extProgId c1 c2, Inv c1 → extProgId ≠ progId →
-      PlainExternalIxStep extProgId isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
-    {c0 cN : Chain} (hInit : Inv c0)
-    (hTr : ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners (fun _ => False) (fun _ => False) c0 cN) :
-    Inv cN := by
-  refine trace_preserves_inv_of_step hTick hExt ?_ hInit hTr
-  intro c metas signers ix hCpi hInv hB _ hKind hSign
-  rcases hKind with rfl | hFalse
-  · have hSign' : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k := fun k hk => by
-      rcases hSign k hk with hOk | ⟨hF, _⟩
-      · exact hOk
-      · exact False.elim hF
-    exact executeChainTxn_preserves hInv (fun sPost hOk => hTarget c metas signers ix sPost hInv hB hSign' hOk)
-  · exact False.elim hFalse
-
-
 end LeanSVM.Verify

@@ -8,7 +8,7 @@
        contain none of the five transfer accounts. `SplTransport.transfer_transport_core` cannot be used after
        an account-data write: its `TailMeta` asks for `CallerSlotConsistent` at every address.
 -/
-import LeanSVM.Verify.ConstructiveExitAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.CpiCallerTransport
 
