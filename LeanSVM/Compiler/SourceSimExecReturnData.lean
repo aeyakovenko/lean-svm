@@ -95,10 +95,12 @@ theorem exec_sha256 {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {
     {p n out : UInt64} (hArgs : evalAtoms e args = some [.scalar p, .scalar n, .scalar out])
     (hSl : SlicesAccount s p n.toNat)
     (hv : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false)
-    (next : SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
+    (next : s.hasNullSlice p n.toNat = false → SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
       (machOf (s.writeBytes out (Sha256.hash (s.readSliceVec p n.toNat))))) t) :
     SafePathW W m ro (.running (.letBind v (.externCall "sol_sha256" args) body) e k (machOf s)) t := by
-  have hOk := sha256_ok s hv (hasNullSlice_of_slicesAccount s p n.toNat hSl)
+  have hNull := hasNullSlice_of_slicesAccount s p n.toNat hSl
+  have hOk := sha256_ok s hv hNull
+  replace next := next hNull
   generalize Sha256.hash (s.readSliceVec p n.toNat) = dg at next hOk
   have hMeta : (s.writeBytes out dg).toMeta = s.toMeta := writeBytes_meta _ _ _
   have hSp : (s.writeBytes out dg).stackSp = s.stackSp := congrArg SvmMeta.stackSp hMeta

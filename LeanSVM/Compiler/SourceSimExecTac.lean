@@ -229,6 +229,12 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
               try decide))))
           else
             side := side ++ (← run sg (← `(tactic| first | decide | exact Or.inr (by decide))))
+        -- The source side asks for this again at the leaf.
+        let mut last := last
+        if lem == ``exec_sha256 then
+          let gs ← run (← last.intro `hNull).2 (← `(tactic| (try simp only [Width.write] at *)))
+          let [g'] := gs | throwError "svm_safe_exec: unexpected goals after `sol_sha256`"
+          last := g'
         return side ++ (← exec cfg last (fuel - 1))
     let out ← whnf (← mkAppM ``evalRhs #[m, ro, env, mc, rhs])
     match out.getAppFnArgs with
