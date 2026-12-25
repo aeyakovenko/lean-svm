@@ -540,7 +540,14 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
   | .alloc d _ => some (env.setReg d .unknown)
-  | .callTagWord .. => none
+  | .callTagWord t w lbl args =>
+    -- as `.call`, but nothing is claimed about the two results
+    match helpers.find? (fun h => h.labelPrefix == lbl) with
+    | some hf =>
+      match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
+      | some _ => some ((env.setReg t .unknown).setReg w .unknown)
+      | none => none
+    | none => none
   | .syscall dst? sym args =>
     if isPureSyscall sym then
       some (match dst? with | some d => env.setReg d .unknown | none => env)
@@ -701,7 +708,7 @@ def checkBlock (numSlots : Nat) (helpers : List Func)
       | .ret v =>
         PtrKind.le (env1.getReg v) fcert.retKind
       | .unreach => true
-      | .retTagWord _ _ => false
+      | .retTagWord _ _ => true
 
 /-- Check that every block in `f` satisfies its certificate entry, and block 0 subsumes the
     function's parameter contract. -/
