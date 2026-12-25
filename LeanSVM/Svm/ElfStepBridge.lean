@@ -47,7 +47,8 @@ private theorem rodataByte_padded {r p : ByteArray} {n : Nat} (h : p.data = r.da
   · rfl
   · next above =>
     rw [Array.getElem?_eq_none (by omega)]
-    split <;> rfl
+    split
+    all_goals rfl
 
 /-- Where memory is zero, mapping the zeros after `.rodata` changes nothing. -/
 private theorem overlayRodata_padded {r p : ByteArray} {n : Nat} (h : p.data = r.data ++ Array.replicate n 0)
@@ -209,7 +210,8 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
       refine overlayRodata_mirror _ _ _ ?_
       have : (certRodataBase c).toNat ≤ 8 := by
         unfold certRodataBase
-        split <;> decide
+        split
+        all_goals decide
       have short := loads.short
       have : STACK_MEM_LO.toNat + 16 ≤ 2 ^ 63 := by decide
       omega

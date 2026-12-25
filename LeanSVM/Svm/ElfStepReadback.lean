@@ -53,7 +53,10 @@ theorem elfLoads (so t r : ByteArray) (h : verifyCertifiedElfBytes so t r = .ok 
       unfold elfRodata
       simp [hPh]
     have hr0 : r = ByteArray.empty := ByteArray.ext (Array.eq_empty_of_size_eq_zero hr)
-    refine ⟨?_, ⟨0, by simp [hRo, hr0]⟩, fun _ => hRo, by simp [hRo], by rw [hRo, ← hr0]; exact h0⟩
+    have again : verifyCertifiedElfBytes so t (elfRodata so) = .ok () := by
+      rw [hRo, ← hr0]
+      exact h0
+    refine ⟨?_, ⟨0, by simp [hRo, hr0]⟩, fun _ => hRo, by simp [hRo], again⟩
     have off : elfReadLE so (64 + 56 * elfReadLE so 56 2 - 56 + 8) 8 = 120 := by
       rw [hPh]
       exact seg.1.1.1.1.1.2

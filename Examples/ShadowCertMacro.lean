@@ -11,7 +11,8 @@ set_option autoImplicit false
 open Lean in
 macro_rules
   | `(theorem $n:ident : $t := $_) =>
-    if (n.getId == `certifiedElf_so || n.getId == `chainRefines_so) && !t.raw.isIdent then `(theorem $n:ident : _root_.True := _root_.True.intro)
+    if (n.getId == `certifiedElf_so || n.getId == `chainRefines_so) && !t.raw.isIdent then
+      `(theorem $n:ident : _root_.True := _root_.True.intro)
     else Macro.throwUnsupported
 
 namespace Examples.ShadowCertMacro
