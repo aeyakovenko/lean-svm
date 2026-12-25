@@ -8520,6 +8520,9 @@ theorem spillReturn_sound (callerSp calleeSpInt calleeFrameLo frameLo : Int)
     generalize summary.calleeRetVal = v at hRet ⊢
     cases v
     all_goals simp only [SpillVal.Models, spillAddr] at hRet
+    case regionPtr bl bh l h =>
+      simp [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+      omega
     case stackPtr bl bh l h =>
       simp only [rebaseReturnVal]
       split
@@ -9438,6 +9441,9 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
         have hSan : (rebaseReturnVal (calleeSpInt - callerSp) v).Models callerSp frameLo retVal := by
           cases v
           all_goals simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hV
+          case regionPtr bl bh l h =>
+            simp [rebaseReturnVal, SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.Models, spillAddr]
+            omega
           case stackPtr bl bh l h =>
             simp only [rebaseReturnVal]
             split

@@ -99,6 +99,27 @@ Not in the spike: the kernel-proof chain (`LowerStackAlloc`, `LowerReachAlloc`, 
 pointer), and the load and syscall facts' "allocation region" class. They follow, in the same pin as steps 1 to 3 or
 before it, never mixed into the pin that is current now.
 
+### Step 1, done (the trace check)
+
+`SpillVal.regionPtr boxLo boxHi lo hi`, offsets = address minus the entry frame's `r10`; an empty box is the cell's
+own value. It is a constructor of its own because the address does not depend on the call depth. Rules, all in
+`SpillSafe.lean`, fixtures in `SpillSafeRegionTest.lean`:
+
+- Only the cell's present value allocates, by a constant, and not below the deepest frame.
+- The cell takes only what was just allocated from it (or its own value).
+- A buffer is written only after the cell holds its start. Without this a callee is given the same bytes, and the
+  caller keeps a stale value for them.
+- An allocation on a loop, direct or through a call, is refused.
+
+Proved: nothing new. The kernel path got a `Models` clause for `regionPtr` and the cases that keep it compiling; none
+of its transfer rules produces one. Both write `0x200001000` for the entry `r10`, where the rest of the kernel path
+uses `x.initStackSp`. The `callerBox` clause of `Models` still excludes a region pointer passed to a helper, and the
+load and syscall facts still know account memory only. The cell has to be in the private region, no source access may
+touch it, and `sbpfInitStackSp` has to be split into the source's start and `r10`.
+
+The cell's value is part of the memo key, so a helper without pointer arguments is analysed once per distinct value.
+Step 2 measures what that costs on Core.
+
 ## Paper test 1: `cpiExecTransferChecked` (`CPI.lean:56-80`), plus the PDA check
 
 Governance has no PDA check in an out-of-line helper with two call sites; the only allocating helpers with two
