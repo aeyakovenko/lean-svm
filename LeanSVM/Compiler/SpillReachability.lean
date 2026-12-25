@@ -113,6 +113,7 @@ def checkSpillAccess (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : Sp
   | .rodataLoad sz _ idx roOff n =>
       decide (0 < n ∧ (spillRange (env.get idx)).2 < (n : Int) ∧
         roOff.toNat + n * rodataStride sz ≤ rodataSize)
+  | .alloc .. => false
   | _ => true
 def spillAccessOkNonWalk (spLo spHi : Int) (ancSpills allSpills written : List (Int × Int))
     (isWrite : Bool) (p : SpillVal) (n : Nat) : Bool :=
@@ -153,6 +154,7 @@ def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize 
         roOff.toNat + n * rodataStride sz ≤ rodataSize)
   | .call _ _ _ =>
       written.all fun iv => ancSpills.all fun anc => decide (iv.2 ≤ anc.1 ∨ anc.2 ≤ iv.1)
+  | .alloc .. => false
   | _ => true
 private def syscallPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) : SpillEnv :=
   let base := match dst? with | some d => env.set d .unknown | none => env

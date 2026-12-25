@@ -1709,6 +1709,15 @@ theorem plain_shadow (P : UInt64 → Prop) (ir ir' : IRState) (m : Mem) (s : Stm
       loadBytes ir.mem addr sz = loadBytes m addr sz :=
     loadBytes_eq_of_mem_agree _ _ _ _ (fun k hk => hm _ (haddr k hk))
   cases s
+  case alloc d size =>
+    have hCell : ∀ k < memSizeNat .b8, ¬ P (stackCell + UInt64.ofNat k) := hs
+    simp only [evalIRStmt, Option.some.injEq] at h
+    subst h
+    have hL := loads stackCell .b8 hCell
+    refine ⟨storeBytes m stackCell .b8 (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size), ?_,
+      (storeBytes_user_preserves_agree ir.mem m stackCell .b8 _ hm hCell).1,
+      fun a ha => storeBytes_eq_outside m stackCell .b8 _ a (fun k hk he => hCell k hk (he ▸ ha)), hs⟩
+    simp only [evalIRStmt, IRState.setMem, IRState.setVReg, ← hL]
   all_goals simp only [evalIRStmt] at h
   all_goals (repeat' split at h)
   all_goals (try cases h)

@@ -2160,7 +2160,7 @@ def stmtMemDisjointFromSpills (S : UInt64 → Prop) (irst : IRState) (s : Stmt) 
 
 /-- Whether `s` is an ordinary byte store whose written span clears dirty bytes. -/
 def stmtIsStore : Stmt → Bool
-  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => true
+  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => true
   | _ => false
 
 /-- Byte addresses written identically by IR and machine on an ordinary store `s`. -/
@@ -2169,7 +2169,6 @@ def stmtCleared (ir : IRState) : Stmt → UInt64 → Prop
       fun a => ∃ k < memSizeNat sz, a = ir.vregs b + signExt16 off + UInt64.ofNat k
   | .storeStack sz off _ | .storeStackImm sz off _ =>
       fun a => ∃ k < memSizeNat sz, a = ir.stackPtr + signExt16 off + UInt64.ofNat k
-  | .alloc _ _ => fun a => ∃ k < memSizeNat .b8, a = stackCell + UInt64.ofNat k
   | _ => fun _ => False
 
 /-- Output byte addresses overwritten identically by IR and machine when syscall `sym` succeeds

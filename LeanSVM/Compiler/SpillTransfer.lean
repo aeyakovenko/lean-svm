@@ -3108,6 +3108,7 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
   match s with
   | .constImm d val => env.set d (.const val)
   | .constRodata d _ => env.set d .rodataPtr
+  | .alloc d _ => env.set d .unknown
   | .mov d src => env.set d (env.get src)
   | .binOp op d l r =>
       let ptrAdd (p rIdx : VReg) : Option SpillVal :=
@@ -3286,6 +3287,7 @@ def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     | .storeStack sz o _ | .storeStackImm sz o _ =>
         spillWritable (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
     | .syscall _ sym args => checkSpillSyscallWrites preEnv sym args
+    | .alloc .. => false -- not yet: the cell is not one of the private addresses of this analysis (lean-svm#173)
     | _ => true
   writeOk && (!useWalk || stmtWalkMemSafe spLo spHi frameLo stackAllocBytes preEnv s) &&
     (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean).le postEnv
@@ -4142,6 +4144,7 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
     have hUW : useWalk = false := hWalk.symm
     subst hUW
     cases s
+    case alloc => simp at hCheck
     all_goals simp only [evalIRStmt] at hEval
     all_goals try contradiction
     all_goals try simp only [Option.some.injEq] at hEval
@@ -4187,6 +4190,7 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
     subst hUW
     obtain ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩ := hPre
     cases s
+    case alloc => simp at hCheck
     all_goals simp only [evalIRStmt] at hEval
     all_goals try contradiction
     all_goals try simp only [Option.some.injEq] at hEval
