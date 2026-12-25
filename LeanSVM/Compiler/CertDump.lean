@@ -634,6 +634,22 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64)\n" ++
     "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
     "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
+    "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
+    s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by decide +kernel\n" ++
+    "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
+    "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
+    s!"    \"{shaHex}\" := by decide +kernel\n" ++
+    "theorem certBundle : _root_.LeanSVM.Compiler.LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
+    "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.CertChunk.cursorBundle_of_fast (by decide +kernel)\n" ++
+    "theorem certFrameLayout : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout cursorBundle.frame\n" ++
+    "    optReplay.optProg = true := by decide +kernel\n" ++
+    "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames cursorBundle.frame\n" ++
+    "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
+    "theorem certSpill : _root_.LeanSVM.Compiler.SpillReachability.checkSpillProgFrame cursorBundle.frame\n" ++
+    "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc))\n" ++
+    "    (_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int) spillCert\n" ++
+    "    optReplay.optProg = true := by decide +kernel\n\n" ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
@@ -668,15 +684,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    shaTrace := ⟨shaChunk, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩,\n" ++
     s!"    expectedSize := {res.elfBytes.size},\n" ++
     s!"    expectedSha256Hex := {reprStr shaHex},\n" ++
-    "    hSize := by decide +kernel,\n" ++
-    "    hHex := by decide +kernel,\n" ++
+    "    hSize := certSize,\n" ++
+    "    hHex := certHex,\n" ++
     "    cursorBundle := cursorBundle,\n" ++
-    "    hCursorBundle :=\n" ++
-    "      _root_.LeanSVM.Compiler.CertChunk.cursorBundle_of_fast (by decide +kernel),\n" ++
-    "    hFrameLayout := by decide +kernel,\n" ++
-    "    hCertFrames := by decide +kernel,\n" ++
+    "    hCursorBundle := certBundle,\n" ++
+    "    hFrameLayout := certFrameLayout,\n" ++
+    "    hCertFrames := certFrames,\n" ++
     "    spillCert := spillCert,\n" ++
-    "    hSpillProgFrame := by decide +kernel,\n" ++
+    "    hSpillProgFrame := certSpill,\n" ++
     s!"    entryParam := {entryParam},\n" ++
     "    hSpillEntryParams := (by kernel_rfl),\n" ++
     "    hSpillEntryEnv := (by kernel_rfl),\n" ++
