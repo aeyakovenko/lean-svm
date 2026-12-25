@@ -820,4 +820,28 @@ def validateRodataCert (entryName : String) (prog : Program) (tables : Array Rod
     .error s!"[lean-svm] .rodata table certificate validation failed for '{entryName}'"
 
 
+/-! `Reach`, `IRReach`, `IRReachWithCalls` and `StmtStepsD` have no step into the callee of a
+`callTagWord`, so what they say about all reachable states leaves that callee out. Do not let
+`checkProgramCFG` accept the statement before all four have the step. -/
+namespace TagWordRefused
+
+def helper (term : Term) : Func :=
+  { name := "h", labelPrefix := "h", isEntry := false, params := #[]
+    blocks := #[⟨0, #[], #[.constImm 0 0, .constImm 1 0], term⟩] }
+
+def program (call : Stmt) (helperTerm : Term) : Program :=
+  { entry := { name := "entry", params := #[], blocks := #[⟨0, #[], #[call], .ret 0⟩] }
+    helpers := #[helper helperTerm], rodata := ByteArray.empty }
+
+theorem plain_call_accepted :
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.ret 0)) = true := by decide
+
+theorem callTagWord_refused :
+    checkProgramCFG (program (.callTagWord 0 1 "h" #[]) (.ret 0)) = false := by decide
+
+theorem retTagWord_refused :
+    checkProgramCFG (program (.call (some 0) "h" #[]) (.retTagWord 0 1)) = false := by decide
+
+end TagWordRefused
+
 end LeanSVM.Compiler
