@@ -1,0 +1,9 @@
+# Probes behind `../DESIGN.md`. Records, not part of any build.
+
+* `Gen.lean` writes a hand-assembled sBPF v3 ELF: `lake env lean --run Gen.lean stack.so`.
+* `stack_region_tests.rs` runs it under LiteSVM 0.18.2. Put it in `svm-runner/src` of a crate with the dependencies of
+  lean-svm's or percolator-lean's `svm-runner`, add `mod stack_region_tests;`, then
+  `STACK_SO=/path/to/stack.so cargo test --release stack_region -- --nocapture`.
+* `Bytes.lean` prints, for a compiled entrypoint, the bytes `stackAlloc` takes per function and every loop that
+  allocates. It imports `CertDump`, `ReturnDataDischarge`, `ClockDischarge` and `CertKernel` of lean-svm and runs from
+  a checkout with the program's module built: `Bytes <Module> <Entry>`.
