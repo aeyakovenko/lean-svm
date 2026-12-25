@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.StepLoop
 
 /-!
 Recursive functions that `Compiler.Meaning` reads back (lean-svm#173): one shape of counter each.
@@ -91,6 +92,15 @@ decreasing_by
       rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt (by have := count.toNat_lt; omega)]
     omega
 
+@[noinline] def stamp (base j off : UInt64) : SolanaM Unit := do
+  storeU64 base 40 (j + off)
+  storeU64 base 48 j
+  return ()
+
+/-- The library's loop of steps, with a body that is one call. -/
+@[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
+  StepLoop.steps (fun j => stamp base j off) 0 n
+
 /-- Every shape: a bound read from the input, halving, down to zero, and a recursive call inside a join. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
@@ -101,5 +111,6 @@ def loopsEntry (input : Ptr) : SolanaM Unit := do
   let sum ← tally input 0 n 0
   storeU64 input 32 sum
   clear input 8 2
+  stampEach input 40 n
 
 end LeanSVM.Verify.MeaningLoopTest
