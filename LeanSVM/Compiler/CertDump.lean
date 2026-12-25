@@ -646,7 +646,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    hSize := by decide +kernel,\n" ++
     "    hHex := by decide +kernel,\n" ++
     "    cursorBundle := cursorBundle,\n" ++
-    "    hCursorBundle := by decide +kernel,\n" ++
+    "    hCursorBundle :=\n" ++
+    "      _root_.LeanSVM.Compiler.CertChunk.cursorBundle_of_fast (by decide +kernel),\n" ++
     "    hFrameLayout := by decide +kernel,\n" ++
     "    hCertFrames := by decide +kernel,\n" ++
     "    spillCert := spillCert,\n" ++

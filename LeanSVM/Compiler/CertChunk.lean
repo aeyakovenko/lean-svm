@@ -2,7 +2,7 @@
   LeanSVM.Compiler.CertChunk (`lean-svm#173`): joins the per-chunk theorems of a generated
   certificate into the statements the whole-program soundness theorems ask for.
 -/
-import LeanSVM.Compiler.LowerProgramReplay
+import LeanSVM.Compiler.LowerReachEndToEnd
 import Lean.Elab.Tactic.Basic
 
 set_option autoImplicit false
@@ -31,6 +31,104 @@ theorem funcNodes_all {cert : LowerCert} {p : LowerNode → Bool} {label? : Opti
   rw [List.all_eq_true] at h ⊢
   intro n hn
   exact h n (List.mem_filter.mp hn).1
+
+/-! ### The two all-pairs checks, over allocation sites only
+
+`checkNoCodeAliasWith` and `checkSiteNodeConsistencyWith` compare every pair of nodes. Only a
+node with a checked allocation can make either fail, so the versions below filter first. -/
+
+open LowerReachAlloc LowerReachEndToEnd LowerStackAlloc LowerRegFacts Proofs
+
+/-- `n` has a call site, a call depth and a checked stack allocation. -/
+def allocSite (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  (nodeSiteWithFacts? (atLoc ctx.target rf n.irLoc) ctx n).isSome && n.callDepth?.isSome &&
+    checkStackAllocNodeCert rf ctx n
+
+def noCodeAliasFast (rf : RegFactsCert) (ctx : LowerCtx) : Bool :=
+  let sites := ctx.cert.nodes.toList.filter (allocSite rf ctx)
+  sites.all fun n1 => sites.all fun n2 =>
+    n1.srcCode != n2.srcCode || match nodeSiteWithFacts? (atLoc ctx.target rf n1.irLoc) ctx n1,
+      n1.callDepth?, nodeSiteWithFacts? (atLoc ctx.target rf n2.irLoc) ctx n2, n2.callDepth? with
+      | some s1, some d1, some s2, some d2 =>
+        !(checkStackAllocNodeCert rf ctx n1 && checkStackAllocNodeCert rf ctx n2) ||
+          ((UInt64.ofNat (4096 * d1) + signExt16 s1.off + UInt64.ofNat (align8 s1.bytes)) ==
+            (UInt64.ofNat (4096 * d2) + signExt16 s2.off + UInt64.ofNat (align8 s2.bytes)))
+      | _, _, _, _ => true
+
+theorem noCodeAlias_of_fast {rf : RegFactsCert} {ctx : LowerCtx}
+    (h : noCodeAliasFast rf ctx = true) : checkNoCodeAliasWith rf ctx = true := by
+  unfold checkNoCodeAliasWith
+  rw [List.all_eq_true]
+  intro n1 hn1
+  rw [List.all_eq_true]
+  intro n2 hn2
+  cases hne : n1.srcCode != n2.srcCode
+  case true => rfl
+  cases hs1 : nodeSiteWithFacts? (atLoc ctx.target rf n1.irLoc) ctx n1 with
+  | none => simp
+  | some s1 =>
+    cases hd1 : n1.callDepth? with
+    | none => simp
+    | some d1 =>
+      cases hs2 : nodeSiteWithFacts? (atLoc ctx.target rf n2.irLoc) ctx n2 with
+      | none => simp
+      | some s2 =>
+        cases hd2 : n2.callDepth? with
+        | none => simp
+        | some d2 =>
+          cases ha1 : checkStackAllocNodeCert rf ctx n1
+          case false => simp
+          cases ha2 : checkStackAllocNodeCert rf ctx n2
+          case false => simp
+          have m1 : n1 ∈ ctx.cert.nodes.toList.filter (allocSite rf ctx) :=
+            List.mem_filter.mpr ⟨hn1, by simp [allocSite, hs1, hd1, ha1]⟩
+          have m2 : n2 ∈ ctx.cert.nodes.toList.filter (allocSite rf ctx) :=
+            List.mem_filter.mpr ⟨hn2, by simp [allocSite, hs2, hd2, ha2]⟩
+          have := List.all_eq_true.mp (List.all_eq_true.mp h n1 m1) n2 m2
+          simpa [hne, hs1, hd1, hs2, hd2, ha1, ha2] using this
+
+def siteNodeConsistencyFast (rf : RegFactsCert) (ctx : LowerCtx) : Bool :=
+  let good := ctx.cert.nodes.toList.filter (allocSite rf ctx)
+  let bad := ctx.cert.nodes.toList.filter (fun n => !allocSite rf ctx n)
+  good.all fun n2 => bad.all fun n1 => n1.srcCode != n2.srcCode
+
+theorem siteNodeConsistency_of_fast {rf : RegFactsCert} {ctx : LowerCtx}
+    (h : siteNodeConsistencyFast rf ctx = true) : checkSiteNodeConsistencyWith rf ctx = true := by
+  unfold checkSiteNodeConsistencyWith
+  rw [List.all_eq_true]
+  intro n1 hn1
+  rw [List.all_eq_true]
+  intro n2 hn2
+  change (n1.srcCode != n2.srcCode || !allocSite rf ctx n2 || allocSite rf ctx n1) = true
+  cases h2 : allocSite rf ctx n2
+  case false => simp
+  cases h1 : allocSite rf ctx n1
+  case true => simp
+  have m2 : n2 ∈ ctx.cert.nodes.toList.filter (allocSite rf ctx) :=
+    List.mem_filter.mpr ⟨hn2, h2⟩
+  have m1 : n1 ∈ ctx.cert.nodes.toList.filter (fun n => !allocSite rf ctx n) :=
+    List.mem_filter.mpr ⟨hn1, by simp [h1]⟩
+  have := List.all_eq_true.mp (List.all_eq_true.mp h n2 m2) n1 m1
+  simp [this]
+
+/-- `checkCursorReplayBundleWith` with the two all-pairs checks in their filtered form. -/
+def cursorBundleFast (rf : RegFactsCert) (b : CursorReplayBundle) (ctx : LowerCtx) : Bool :=
+  RuntimeFrameSafety.checkFrameLayout b.frame ctx.target &&
+  LowerReachSafety.checkCertCallDepths b.frame ctx &&
+  checkAllocFrontierWith rf b.frame b.alloc ctx && noCodeAliasFast rf ctx &&
+  siteNodeConsistencyFast rf ctx && LowerReachClock.checkClockLayout b.frame b.clock ctx &&
+  checkBoundaryLoads b.frame b.loads ctx &&
+  (b.loads.allowedStackLoadNodes.isEmpty && b.loads.allowedStackShaNodes.isEmpty ||
+    checkStackAllocScratchDisjoint b.alloc b.clock ctx)
+
+theorem cursorBundle_of_fast {rf : RegFactsCert} {b : CursorReplayBundle} {ctx : LowerCtx}
+    (h : cursorBundleFast rf b ctx = true) : checkCursorReplayBundleWith rf b ctx = true := by
+  unfold cursorBundleFast at h
+  unfold checkCursorReplayBundleWith
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
+  exact ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, noCodeAlias_of_fast h4⟩, siteNodeConsistency_of_fast h5⟩, h6⟩,
+    h7⟩, h8⟩
 
 /-- Closes `a = b` by `Eq.refl a` and leaves the comparison to the kernel: the elaborator's
     own comparison of long computed values runs out of recursion depth first. -/
