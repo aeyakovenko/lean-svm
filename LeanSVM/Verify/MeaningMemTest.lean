@@ -13,6 +13,11 @@ namespace LeanSVM.Verify.MeaningMemTest
 
 open LeanSVM
 
+/-- Functions that end with a store. -/
+@[noinline] def mark (data : Ptr) (x : UInt8) : SolanaM Unit := storeU8 data 34 x
+
+@[noinline] def stamp (data : Ptr) (x : UInt64) : SolanaM Unit := storeU64 data 40 (x + 1)
+
 /-- Copy four fields of account data, then check conditions on them. So many conditions in one
 function make join points that take a `Bool`. -/
 def entry (input : Ptr) : SolanaM Unit := do
@@ -29,6 +34,8 @@ def entry (input : Ptr) : SolanaM Unit := do
   storeU32 data 20 d
   storeU64 data 24 a
   storeU16 data 32 (c >>> c)
+  mark data b
+  stamp data a
   SolanaM.require (a != 0 && d != 1) Err.invalidInstructionData
   SolanaM.require (decide (a < 9) == decide (b < 9)) Err.invalidInstructionData
   SolanaM.require small Err.invalidInstructionData

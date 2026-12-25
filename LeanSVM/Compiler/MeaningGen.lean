@@ -492,6 +492,10 @@ private partial def selfCallsAt (self : Lean.Name) (above : Defs) : MonoCode →
     alts.flatMap (fun (_, _, b) => selfCallsAt self above b) ++ (d.map (selfCallsAt self above)).getD []
   | _ => []
 
+private def storeWidth (fn : Lean.Name) : Option Nat :=
+  [(`LeanSVM.rawStoreU8, 8), (`LeanSVM.rawStoreU16, 16), (`LeanSVM.rawStoreU32, 32),
+    (`LeanSVM.rawStoreU64, 64)].lookup fn
+
 mutual
 
 /-- The function term of `code`, and the script proving that `code` computes it. `parent` is the
@@ -824,6 +828,15 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
         let some shape := o.sig.result | fail s!"the result of {fn}"
         step parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
     | none =>
+      if let ([.var a, .var w, .var st], .ret r) := (args, b) then
+        if let some bits := storeWidth fn then
+          unless r == v do fail s!"the result of {fn} is used"
+          let (ta, pa) ← word env a
+          let (tw, pw) ← int bits env w
+          setUnit ".erased"
+          let fact := s!"({lib}apply_storeU{bits} _ _ _ _root_.rfl)"
+          return (s!"{svm}rawStoreU{bits} {ta} {tw}",
+            [s!"exact {lib}node_tail {fact} {argList [pa, pw, (← bound env st).proof]}"])
       let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
       match args with
       | [.var x, .var y] =>
