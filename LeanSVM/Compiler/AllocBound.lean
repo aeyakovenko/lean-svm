@@ -32,10 +32,10 @@ def CellKept (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Pr
     loadBytes mem' stackCell .b8 = loadBytes ir.mem stackCell .b8)
 
 /-- The table of the function `f` satisfies the inequalities. -/
-private def Table (p : Program) (cert : AllocCert) (f : Func) (need : Array Nat) : Prop :=
+def Table (p : Program) (cert : AllocCert) (f : Func) (need : Array Nat) : Prop :=
   checkFunc p cert need f = true
 
-private theorem table_block {p cert f need bid b} (h : Table p cert f need)
+theorem table_block {p cert f need bid b} (h : Table p cert f need)
     (find : findBlock? f.blocks.toList bid = some b) :
     b.stmts.toList.all (stmtOk p) = true ∧ blockNeed cert need b ≤ need.getD bid 0 := by
   have mem : b ∈ f.blocks.toList := List.mem_of_find?_eq_some find
@@ -46,7 +46,7 @@ private theorem table_block {p cert f need bid b} (h : Table p cert f need)
   simp only [Bool.and_eq_true, decide_eq_true_eq] at this
   exact id ▸ this
 
-private theorem after_target {need ts t} (h : t ∈ ts) : need.getD t 0 ≤ after need ts := by
+theorem after_target {need ts t} (h : t ∈ ts) : need.getD t 0 ≤ after need ts := by
   induction ts with
   | nil => exact nomatch h
   | cons u us ih =>
@@ -54,7 +54,7 @@ private theorem after_target {need ts t} (h : t ∈ ts) : need.getD t 0 ≤ afte
     · exact Nat.le_max_left _ _
     · exact Nat.le_trans (ih h) (Nat.le_max_right _ _)
 
-private theorem jump_target {t st tgt args} (h : evalIRTerm t st = .jump tgt args) : tgt ∈ targets t := by
+theorem jump_target {t st tgt args} (h : evalIRTerm t st = .jump tgt args) : tgt ∈ targets t := by
   cases t with
   | ret v => cases h
   | unreach => cases h
@@ -70,8 +70,9 @@ private theorem jump_target {t st tgt args} (h : evalIRTerm t st = .jump tgt arg
     split at h <;> cases h <;> simp [targets]
 
 /-- One statement that is neither a call nor a syscall takes at most its bytes. -/
-private theorem plain_taken {p ec hs x f fc d saved s ss ir env ir' cert} {bound : Nat}
-    (kept : CellKept p ec hs x) (reach : Reach p ec hs x f fc d saved (.stmts (s :: ss)) ir env)
+theorem plain_taken {p s ir ir' cert} {bound : Nat}
+    (same : (∀ dst n, s ≠ .alloc dst n) → evalIRStmt s ir = some ir' →
+      loadBytes ir'.mem stackCell .b8 = loadBytes ir.mem stackCell .b8)
     (ok : stmtOk p s = true) (run : evalIRStmt s ir = some ir')
     (small : taken ir.mem + stmtBytes cert s ≤ bound) (fits : bound < 2 ^ 64) :
     taken ir'.mem ≤ taken ir.mem + stmtBytes cert s := by
@@ -88,21 +89,21 @@ private theorem plain_taken {p ec hs x f fc d saved s ss ir env ir' cert} {bound
     simp only [evalBinImm] at add ⊢
     rw [add]
     omega
-  · have same := kept.1 f fc d saved s ss ir env ir' reach (fun dst n h => alloc ⟨dst, n, h⟩) run
-    simp only [taken, same]
+  · have kept := same (fun dst n h => alloc ⟨dst, n, h⟩) run
+    simp only [taken, kept]
     omega
 
 /-- The helpers have certificates, so that the states inside a call are `Reach` states. -/
 def HelpersCovered (p : Program) (hs : List FuncCert) : Prop :=
   ∀ hf ∈ p.helpers.toList, ∃ hc ∈ hs, hc.func.name = hf.name
 
-private theorem helper_of_find {p : Program} {lbl hf} (h : findHelper? p.helpers.toList lbl = some hf) :
+theorem helper_of_find {p : Program} {lbl hf} (h : findHelper? p.helpers.toList lbl = some hf) :
     hf ∈ p.helpers.toList ∧ hf.labelPrefix = lbl := by
   refine ⟨List.mem_of_find?_eq_some h, ?_⟩
   have := List.find?_some h
   simpa using this
 
-private theorem verify_parts {p maxDepth cert} (h : verifyAllocCert p maxDepth cert = true) :
+theorem verify_parts {p maxDepth cert} (h : verifyAllocCert p maxDepth cert = true) :
     frameTop maxDepth ≤ 0x20003FFF8 ∧ Table p cert p.entry cert.entry ∧ cert.entry.getD 0 0 ≤ room maxDepth ∧
       ∀ hf ∈ p.helpers.toList, Table p cert hf (cert.helper hf.labelPrefix) := by
   simp only [verifyAllocCert, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -243,7 +244,7 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
             omega
         | _ =>
           have step : ∀ ir1, evalIRStmt _ ir = some ir1 → _ := fun ir1 h => And.intro
-            (plain_taken (cert := cert) (bound := bound) kept reach ok.1 h (by omega) fits) (Reach.plain reach h)
+            (plain_taken (cert := cert) (bound := bound) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 h (by omega) fits) (Reach.plain reach h)
           simp only [evalIRProgBlocks.evalIRProgStmts] at run
           split at run
           · cases run
@@ -255,22 +256,11 @@ private theorem run_taken (kept : CellKept p ec hs x) (covered : HelpersCovered 
 
 end
 
-private theorem taken_zero {x : Input}
-    (zero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → x.initMem a = 0) :
-    taken x.initMem = 0 := by
-  have byte : ∀ i : UInt64, i.toNat < 8 → x.initMem (stackCell + i) = 0 := fun i small => by
-    have at_ : (stackCell + i).toNat = 0x20003FFF8 + i.toNat := by
-      rw [UInt64.toNat_add, show stackCell.toNat = 0x20003FFF8 from by decide, Nat.mod_eq_of_lt (by omega)]
-    exact zero _ (by omega) (by omega)
-  have first : x.initMem stackCell = 0 := by simpa using byte 0 (by decide)
-  simp [taken, loadBytes, first, byte 1 (by decide), byte 2 (by decide), byte 3 (by decide),
-    byte 4 (by decide), byte 5 (by decide), byte 6 (by decide), byte 7 (by decide)]
-
-private theorem init_taken (g : Func) (args : List UInt64) (m : UInt64 → UInt8) (sp rb : UInt64) (rd : ByteArray) :
+theorem init_taken (g : Func) (args : List UInt64) (m : UInt64 → UInt8) (sp rb : UInt64) (rd : ByteArray) :
     taken (initFuncIRState g args m sp rb rd).mem = taken m :=
   congrArg (fun m => taken m) (bindParallelVals_mem _ _)
 
-private theorem bound_taken (ps args : Array VReg) (st : IRState) :
+theorem bound_taken (ps args : Array VReg) (st : IRState) :
     taken (LowerProofs.bindBlockParams ps args st).mem = taken st.mem :=
   congrArg (fun m => taken m) (bindParallelVals_mem _ _)
 
@@ -283,7 +273,7 @@ private def Within (p : Program) (cert : AllocCert) (bound : Nat) (f : Func) (lo
 
 private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} {cert : AllocCert}
     {maxDepth : Nat} (checked : verifyAllocCert p maxDepth cert = true)
-    (zero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → x.initMem a = 0)
+    (zero : loadBytes x.initMem stackCell .b8 = 0)
     (covered : HelpersCovered p hs) (kept : CellKept p ec hs x)
     {f fc d saved loc ir env} (reach : Reach p ec hs x f fc d saved loc ir env) :
     Within p cert (room maxDepth) f loc ir := by
@@ -295,7 +285,7 @@ private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} 
   | entry =>
     refine ⟨cert.entry, entryTable, ?_⟩
     have none : taken (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata).mem = 0 :=
-      (congrArg (fun m => taken m) (bindParallelVals_mem _ _)).trans (taken_zero zero)
+      (congrArg (fun m => taken m) (bindParallelVals_mem _ _)).trans (by rw [taken, zero]; rfl)
     simp only [none]
     omega
   | body _ find ih =>
@@ -307,7 +297,7 @@ private theorem reach_within {p : Program} {ec : FuncCert} {hs : List FuncCert} 
     obtain ⟨need, table, ok, small⟩ := ih
     rw [List.all_cons, Bool.and_eq_true] at ok
     simp only [stmtsBytes] at small
-    have := plain_taken (cert := cert) (bound := room maxDepth) kept reach ok.1 run (by omega) fits
+    have := plain_taken (cert := cert) (bound := room maxDepth) (kept.1 _ _ _ _ _ _ _ _ _ reach) ok.1 run (by omega) fits
     exact ⟨need, table, ok.2, by omega⟩
   | syscall reach call ih =>
     obtain ⟨need, table, ok, small⟩ := ih
@@ -362,7 +352,7 @@ frames of the deepest call. -/
 theorem alloc_stays_above_frames {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
     {layout : FrameLayoutCert} (frames : checkFrameLayout layout p = true)
     (checked : checkAllocBound p layout.maxDepth = true)
-    (zero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → x.initMem a = 0)
+    (zero : loadBytes x.initMem stackCell .b8 = 0)
     (covered : HelpersCovered p hs) (kept : CellKept p ec hs x)
     {f fc d saved loc ir env} (reach : Reach p ec hs x f fc d saved loc ir env) :
     d ≤ layout.maxDepth ∧ frameTop layout.maxDepth ≤ stackCell.toNat - taken ir.mem := by
@@ -393,7 +383,7 @@ theorem helpersCovered_of_validate {p : Program} {ec : FuncCert} {hs : List Func
 theorem alloc_stays_above_frames_of_validated {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
     {layout : FrameLayoutCert} (frames : checkFrameLayout layout p = true)
     (checked : checkAllocBound p layout.maxDepth = true)
-    (zero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → x.initMem a = 0)
+    (zero : loadBytes x.initMem stackCell .b8 = 0)
     (valid : validateProgramRefinement p ec hs = true) (kept : CellKept p ec hs x)
     {f fc d saved loc ir env} (reach : Reach p ec hs x f fc d saved loc ir env) :
     d ≤ layout.maxDepth ∧ frameTop layout.maxDepth ≤ stackCell.toNat - taken ir.mem :=
