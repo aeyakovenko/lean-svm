@@ -64,6 +64,8 @@ def pureOp (e : Env) (fn : Lean.Name) (args : List MonoAtom) : Option V :=
   | "UInt64.land", [a, b] => some (vword s!"(o.land {w a} {w b})")
   | "UInt64.decEq", [a, b] =>
     some { val := s!"(.scalar (boolW (o.eq {w a} {w b})))", cond := some s!"o.eq {w a} {w b}" }
+  | "UInt64.decLt", [a, b] =>
+    some { val := s!"(.scalar (boolW (decide (o.lt {w a} {w b}))))", cond := some s!"o.lt {w a} {w b}" }
   | _, _ => none
 
 partial def walk (e : Env) (scope : List MonoVar) : MonoCode → Gen String
@@ -162,8 +164,8 @@ def emit : String := Id.run do
       {envText jn.env}\n\n"
     out := out ++ s!"abbrev J{jn.id} (W : World) ({paren jn.free} : UInt64) : GJps W.I :=\n\x20\x20\
       {jpsText js jn.scope}\n\n"
-  let laws := "gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool,\n\
-    \x20\x20\x20\x20  W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_bump, W.app_sum, W.bind_val,\n\
+  let laws := "gdenote.eq_1, gdenote.eq_3, gdenote.eq_4, gdenote.eq_5, gdenote.eq_6, gdenote_jp, grhs, atoms, atom, look, litVal, scrutinee, bindL, glookup, galts_bool, decide_eq_true_eq,\n\
+    \x20\x20\x20\x20  W.app_load, W.app_store, W.app_add, W.app_land, W.app_eq, W.app_lt, W.app_bump, W.app_sum, W.bind_val,\n\
     \x20\x20\x20\x20  W.bind_ret, ↓reduceIte, Nat.reduceEqDiff, Nat.reduceBEq, Bool.false_eq_true"
   let loop (extra : String) := s!"  repeat (any_goals (first\n\
     \x20\x20\x20\x20| refine W.bind_load _ _ _ _ (fun _ => ?_)\n\

@@ -18,6 +18,10 @@ structure Ops where
   add : UInt64 → UInt64 → UInt64
   land : UInt64 → UInt64 → UInt64
   eq : UInt64 → UInt64 → Bool
+  lt : UInt64 → UInt64 → Prop
+  decLt : ∀ a b, Decidable (lt a b)
+
+attribute [instance] Ops.decLt
 
 /-- The two sides together, with the only facts the equations use. -/
 structure World where
@@ -32,9 +36,10 @@ structure World where
   app_add : ∀ a b, I.app `UInt64.add [.scalar a, .scalar b] = I.ret (.scalar (o.add a b))
   app_land : ∀ a b, I.app `UInt64.land [.scalar a, .scalar b] = I.ret (.scalar (o.land a b))
   app_eq : ∀ a b, I.app `UInt64.decEq [.scalar a, .scalar b] = I.ret (.scalar (boolW (o.eq a b)))
+  app_lt : ∀ a b, I.app `UInt64.decLt [.scalar a, .scalar b] = I.ret (.scalar (boolW (@decide (o.lt a b) (o.decLt a b))))
   app_bump : ∀ p, I.app `Spike.bump [.scalar p, .erased] = lift (fun _ => .erased) (o.bump p)
-  app_sum : ∀ p n a, I.app `Spike.sum [.scalar p, .scalar (o.land n 7), .scalar a, .erased]
-    = lift .scalar (o.sum p (o.land n 7) a)
+  app_sum : ∀ p n a, I.app `Spike.sum [.scalar p, .scalar n, .scalar a, .erased]
+    = lift .scalar (o.sum p n a)
   bind_load : ∀ {β : Type} (enc : β → MonoVal) (a : UInt64) (f : UInt64 → o.S β) K,
     (∀ v, K (.ctor 0 [.scalar v, .erased]) = lift enc (f v)) →
       I.bind (lift .scalar (o.load a)) K = lift enc (o.sbind (o.load a) f)

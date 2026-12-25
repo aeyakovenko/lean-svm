@@ -152,14 +152,14 @@ theorem eq_sum (p k a : UInt64) (mc : MonoMach) :
 
 /-! ## The operations, instantiated once -/
 
-theorem hk7 (k : UInt64) : (k &&& 7).toNat + 1 < 2 ^ 65 := by
-  have := (k &&& 7).toNat_lt
+theorem hk (k : UInt64) : k.toNat + 1 < 2 ^ 65 := by
+  have := k.toNat_lt
   omega
 
 def realOps : Ops :=
   { S := SolanaM, sbind := SolanaM.bind, load := rawLoadU64, store := rawStoreU64, bump := bump,
     sum := Spike.sum, add := fun a b => a + b, land := fun a b => a &&& b,
-    eq := fun a b => decide (a = b) }
+    eq := fun a b => decide (a = b), lt := fun a b => a < b, decLt := fun a b => inferInstance }
 
 def realW : World :=
   { I := concrete prog [] (below T μ (2 ^ 65)), o := realOps, lift := fun enc act => liftStep enc act
@@ -170,8 +170,9 @@ def realW : World :=
     app_add := fun a b => p_add (below T μ (2 ^ 65)) a b
     app_land := fun a b => p_land (below T μ (2 ^ 65)) a b
     app_eq := fun a b => p_eq (below T μ (2 ^ 65)) a b
+    app_lt := fun a b => p_lt (below T μ (2 ^ 65)) a b
     app_bump := fun p => (cb_bump _ _ _).trans (b_bump p _ (by omega))
-    app_sum := fun p n a => (cb_sum _ _ _ _ _).trans (b_sum p (n &&& 7) a _ (hk7 n))
+    app_sum := fun p n a => (cb_sum _ _ _ _ _).trans (b_sum p n a _ (hk n))
     bind_load := fun enc a f K h => by
       funext mc
       exact bind_total (fun _ => ⟨_, _, rfl⟩) (fun v mc' => congrFun (h v) mc')
