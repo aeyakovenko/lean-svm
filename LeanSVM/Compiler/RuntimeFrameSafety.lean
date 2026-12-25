@@ -521,6 +521,15 @@ theorem cyclicProg_rejected_concrete :
         helperRanks := [("cycA", 2), ("cycB", 1)] } cyclicProg = false := by
   decide
 
+/-- A helper that calls itself by `callTagWord` is refused too: no rank fits. -/
+theorem selfTagWordCall_rejected :
+    checkFrameLayout
+      { maxDepth := 4, maxFrameBytes := 64, entryRank := 3, helperRanks := [("cycA", 2)] }
+      { cyclicProg with helpers := #[{ cyclicHelperA with
+          blocks := #[{ id := 0, stmts := #[.callTagWord 0 1 "cycA" #[]], term := .retTagWord 0 1 }] }] }
+      = false := by
+  decide
+
 /-- Universal rejection: no `FrameLayoutCert` can pass `checkFrameLayout` on `cyclicProg`. -/
 theorem cyclicProg_rejected_all (cert : FrameLayoutCert) :
     checkFrameLayout cert cyclicProg = false := by
