@@ -112,4 +112,13 @@ def lambdaEntry (input : Ptr) : SolanaM Unit := do
   check (3 < a)
   note 5
 
+/-- The compiler drops the error arm of a call that cannot fail, and keeps an impossible block for it. -/
+def doneEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  let done : Unit → SolanaM Unit := fun _ => pure ()
+  (if a = 1 then SolanaM.fail 1 else done ()) >>= done
+  (if b = 1 then SolanaM.fail 1 else done ()) >>= done
+  note 5
+
 end LeanSVM.Verify.MeaningHelperTest

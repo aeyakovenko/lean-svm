@@ -295,12 +295,14 @@ def reachableUnreachBlock? (f : Func) : Option BlockId :=
       | _ => none
     else none
 
-/-- A reachable impossible branch is a compiler error, never an executable exit. -/
+/-- A reachable impossible branch is a compiler error, never an executable exit. That no block jumps to
+    it is tried first: the kernel can compute it, but not the hash sets of the traversal. -/
 def checkNoReachableUnreach (f : Func) : Bool :=
+  let targets := f.blocks.toList.flatMap (·.term.edges.map Prod.fst)
   let reached := Std.HashSet.ofList (reachableBlockIds f.blocks.toList f.blocks.size [0])
   f.blocks.toList.all fun blk =>
     match blk.term with
-    | .unreach => !reached.contains blk.id
+    | .unreach => (blk.id != 0 && !targets.contains blk.id) || !reached.contains blk.id
     | _ => true
 
 /-- Check interprocedural `Program` CFG, entrypoint/helper role discipline, static IR stack bounds,
