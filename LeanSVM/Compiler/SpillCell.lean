@@ -150,6 +150,88 @@ private theorem u64_some {st : SvmStep UInt64} {rv : UInt64} {mem' : UInt64 → 
     exact ⟨rv, s', rfl, rfl⟩
   | err _ _ => cases h
 
+/-- What a load or store of a program with `alloc` must satisfy besides: it stays off the cell. In walk mode also the
+account and caller-box accesses that `checkSpillStmtRange` allows. -/
+def stmtKeepsCell (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv) : Stmt → Bool
+  | .load sz _ b o | .store sz b o _ | .storeImm sz b o _ =>
+      let p := spillShiftAddrRange spLo spHi (env.get b) o
+      cellSpan spHi p (rodataStride sz) || match p with
+        | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
+        | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
+        | _ => false
+  | .loadStack sz _ o | .storeStack sz o _ | .storeStackImm sz o _ =>
+      cellSpan spHi (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
+  | _ => true
+
+/-- The bytes of an accepted load or store do not contain a byte of the cell. -/
+theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {sz : MemSize}
+    (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo w)
+    (hOk : (cellSpan spHi p (rodataStride sz) || match p with
+      | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
+      | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
+      | _ => false) = true)
+    (ha : stackCell.toNat ≤ a.toNat) (ha' : a.toNat < stackCell.toNat + 8) :
+    ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
+  have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
+  have cell : stackCell.toNat = 8590196728 := by decide
+  intro k hk
+  refine Away.ne (n := memSizeNat sz) ?_ hk
+  rw [← stride]
+  rw [Bool.or_eq_true] at hOk
+  rcases hOk with hOk | hOk
+  · exact cellSpan_away hHi hMod hOk ha ha'
+  have := w.toNat_lt
+  cases p
+  case accWalkOff kind off =>
+    cases kind
+    case accRead rem =>
+      simp only [SpillVal.Models, spillAddr] at hMod
+      change decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ (rem : Int)) = true at hOk
+      rw [decide_eq_true_eq] at hOk
+      exact Or.inr ⟨by omega, by omega⟩
+    all_goals exact absurd hMod (by simp [SpillVal.Models, spillAddr])
+  case callerBox =>
+    simp only [SpillVal.Models, spillAddr] at hMod
+    simp only [decide_eq_true_eq] at hOk
+    exact Or.inr ⟨by omega, by omega⟩
+  all_goals cases hOk
+
+/-- A statement that is no `alloc` and whose stores miss the cell leaves it alone. -/
+theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : s.isAlloc = false)
+    (he : evalIRStmt s ir = some ir')
+    (hStore : ∀ sz b o v, s = .store sz b o v →
+      ∀ k < memSizeNat sz, a ≠ ir.vregs b + signExt16 o + UInt64.ofNat k)
+    (hStoreImm : ∀ sz b o v, s = .storeImm sz b o v →
+      ∀ k < memSizeNat sz, a ≠ ir.vregs b + signExt16 o + UInt64.ofNat k)
+    (hStack : ∀ sz o v, s = .storeStack sz o v → ∀ k < memSizeNat sz, a ≠ ir.stackPtr + signExt16 o + UInt64.ofNat k)
+    (hStackImm : ∀ sz o v, s = .storeStackImm sz o v →
+      ∀ k < memSizeNat sz, a ≠ ir.stackPtr + signExt16 o + UInt64.ofNat k) :
+    ir'.mem a = ir.mem a := by
+  cases s
+  case alloc => cases hna
+  case store sz b o v =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    rw [← he]
+    exact storeBytes_eq_outside _ _ _ _ _ (hStore _ _ _ _ rfl)
+  case storeImm sz b o v =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    rw [← he]
+    exact storeBytes_eq_outside _ _ _ _ _ (hStoreImm _ _ _ _ rfl)
+  case storeStack sz o v =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    rw [← he]
+    exact storeBytes_eq_outside _ _ _ _ _ (hStack _ _ _ rfl)
+  case storeStackImm sz o v =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    rw [← he]
+    exact storeBytes_eq_outside _ _ _ _ _ (hStackImm _ _ _ rfl)
+  all_goals
+    simp only [evalIRStmt] at he
+    repeat' split at he
+    all_goals first
+      | cases he; rfl
+      | cases he
+
 /-- The host calls a program with `alloc` may make, each with every span it writes below the cell. A call that is not
 listed is refused; CPI is one of them. -/
 def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=

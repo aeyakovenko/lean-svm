@@ -201,6 +201,7 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
       if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2
           cert.allocLo &&
+          (cert.allocLo.isNone || stmtKeepsCell spLo spHi cert.frameLo stackAllocBytes st.1 s) &&
           acc.acc u spLo spHi stackAllocBytes st.1 st.2.1 s then some (postEnv, postW, postClean) else none
 private def runSpillStmtsWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) : SpillEnv × List (Int × Int) × Bool → List Stmt →
@@ -911,7 +912,10 @@ private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBy
   all_goals split at hStep
   all_goals try contradiction
   all_goals cases hStep
-  all_goals exact ⟨(Bool.and_eq_true _ _ |>.mp ‹_›).1, (Bool.and_eq_true _ _ |>.mp ‹_›).2, rfl, rfl⟩
+  all_goals
+    have ok := ‹_›
+    simp only [Bool.and_eq_true] at ok
+    exact ⟨ok.1.1, ok.2, rfl, rfl⟩
 private theorem stepSpillStmtWith_plain_env {acc cert u spLo spHi stackAllocBytes st s st'}
     (hNS : ∀ d sym a, s ≠ .syscall d sym a) (hNC : ∀ d l a, s ≠ .call d l a)
     (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st s = some st') :
