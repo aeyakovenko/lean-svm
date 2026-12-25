@@ -857,9 +857,9 @@ theorem sysInvokeSignedC_swap_handler
             cases h
           · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
             by_cases hCom : (!cpiLamportsBalanced s.mem proposedMem inv) = true
-            · simp only [hCom, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, ↓reduceIte] at h ⊢
               cases h
-            · simp only [hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
               by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv (cpiActiveInfos s.mem inv)) = true
               · simp only [inv, hDL, ↓reduceIte] at h ⊢
                 cases h
@@ -927,9 +927,9 @@ theorem sysInvokeSignedC_swap_returnDataHandler
             cases h
           · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
             by_cases hCom : (!cpiLamportsBalanced s.mem proposedMem inv) = true
-            · simp only [hCom, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, ↓reduceIte] at h ⊢
               cases h
-            · simp only [hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
               by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv (cpiActiveInfos s.mem inv)) = true
               · simp only [inv, hDL, ↓reduceIte] at h ⊢
                 cases h

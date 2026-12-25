@@ -4046,7 +4046,7 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
     rw [decodeCpiInvocation_infos_extra] at hInfoMem
     have ⟨hNoLamp, hOwnOrOut⟩ := hForeign info hInfoMem hmaw
     have hLampF : decide (a - info.lamportsPtr < 8) = false := decide_eq_false hNoLamp
-    simp only [hLampF, Bool.and_false, Bool.false_or]
+    simp only [hLampF, Bool.false_or]
     rcases hOwnOrOut with ⟨hNotOwn, hMode⟩ | ⟨hNoWrap, hNoOwn, hNoLen1, hNoLen2, hNoData⟩
     · rw [decodeCpiInvocation_progKeyPtr_extra, cpiModeOf_decode_extra]
       simp [hNotOwn, hMode,
