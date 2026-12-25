@@ -72,7 +72,7 @@ macro_rules
     `(tactic| (try delta $(ds.getElems)*
                try simp only [LeanSVM.Verify.DslEvent.verifiedBody, SolanaM.require, Input.numAccounts,
                  Input.firstAccount, AccountView.requireNonDup, AccountView.isWritable, AccountView.ownerPtr,
-                 AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64,
+                 AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64, setReturnData,
                  ABI.accDataOffset, ABI.accIsWritableOffset, ABI.accOwnerOffset, ABI.accLamportsOffset,
                  ABI.accDataLenOffset, UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind',
                  src_fail_bind, src_ite_bind, dite_eq_ite,
@@ -117,6 +117,14 @@ theorem pubkeyEq_total (p q : Ptr) (s : SvmState) : ∃ a s', pubkeyEq p q s = S
     | (intro s; split <;> revert s)
     | exact fun _ => ⟨_, _, rfl⟩)
 
+theorem neverErr0_sysSetReturnData (p len : UInt64) : NeverErr0 (sysSetReturnData p len) := by
+  intro s e s' h
+  unfold sysSetReturnData at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 /-- `ite` with its condition in the context of each arm, where a recursive call needs it. -/
 theorem neverErr0_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
     (hm : c → NeverErr0 m) (hn : ¬c → NeverErr0 n) : NeverErr0 (if c then m else n) := by
@@ -135,7 +143,8 @@ macro_rules
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)
-                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩))
+                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩)
+                 | exact neverErr0_sysSetReturnData _ _)
 
 /-- The argument of a recursive call is below that of the function. -/
 syntax "svm_down" : tactic

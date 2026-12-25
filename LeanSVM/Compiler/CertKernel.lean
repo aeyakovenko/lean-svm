@@ -111,13 +111,19 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
+  -- A program with a syscall that can be refused has only the weaker correspondence.
+  let refusing := match meaning with
+    | some text => (text.splitOn "theorem meaningCorrespondence (").length == 1
+    | none => false
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
   -- With the read-back of the lowered code there is no symbolic run of the source.
   (match meaning with
   | some text => text ++
-    s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
+    let (statement, proof) := if refusing then ("SourceCorrespondenceOrRefusesOn", "meaningCorrespondenceOrRefuses")
+      else ("SourceCorrespondenceOn", "meaningCorrespondence")
+    s!"theorem frontendCorr : {c}ExecutionContract.{statement}\n" ++
     s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
-    "  meaningCorrespondence _ (fun _ _ h => h.ptrEq)\n\n"
+    s!"  {proof} _ (fun _ _ h => h.ptrEq)\n\n"
   | none =>
     (if clock then clockSafety entry ds param else accountSafety entry ds param) ++
     s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
@@ -132,7 +138,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"    _root_.{entry} :=\n" ++
   (if meaning.isSome then
     s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
-    "    (meaningCorrespondence _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
+    "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
     "    (by decide +kernel) (by decide +kernel) neverErr0\n\n"
   else if clock then
     s!"  {c}ClockDischarge.namedFrontendTcb_of_clockEntry (c := fullCert)\n" ++
@@ -150,7 +156,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
     "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noAlloc fullCert\n" ++
     s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
-    "    frontendCorr.orRefuses (by decide +kernel) neverErr0\n\n"
+    s!"    {if refusing then "frontendCorr" else "frontendCorr.orRefuses"} (by decide +kernel) neverErr0\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++

@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.MeaningDecls
 import LeanSVM.Compiler.MeaningOps
+import LeanSVM.Compiler.Meaning
 
 /-!
 Prints, for a lowered program, its code read back as a function and the script that proves the
@@ -457,7 +458,8 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
         | _ => "_"
       pure s!"{all}, {← premiseText param (counter.map (s!"b{·}"))} →\n        "
   let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
-  pure s!"∃ f, {found} ∧ {all}f [{", ".intercalate xs}] mc\n        = {value}"
+  let run := s!"{lib}R.out (f [{", ".intercalate xs}])"
+  pure s!"∃ f, {found} ∧ {all}{run} mc\n        = {value}"
 
 /-- How variables are computed. Branches use the same numbers again, so this is kept for each place. -/
 private abbrev Defs := List (MonoVar × MonoRhs)
@@ -499,6 +501,13 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     setUnit ".erased"
     pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))}",
       [s!"exact {lib}node_log {argList (xs.map (·.2))}"])
+  | .letBind v (.externCall "sol_set_return_data" [.var a, .var b])
+      (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
+    unless v' == v && r == v do fail "return data set before the end"
+    let xs ← [a, b].mapM (word env)
+    setUnit ".erased"
+    pure (s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}",
+      [s!"exact {lib}node_returnData {argList (xs.map (·.2))}"])
   | .letBind v (.app fn args) rest@(.cases s alts@((0, [x, y], b) :: _) none) => do
     unless s == v do return (← appStep parent path env v fn args rest)
     let effect (value : Value) (binder act rule : String) := do
@@ -1035,12 +1044,12 @@ private def stepsCopy (own : List Own) (d : MonoDecl) : Option (Sig × String ×
 /-- The proof of what a block assumes about `n`. -/
 private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
   if n == `LeanSVM.AccountView.nextCursor then
-    s!"({lib}next_call monoProg monoRodata _ _ (by omega) _root_.rfl _root_.rfl)"
+    s!"({lib}next_call monoProg monoRodata _ _ (by omega) _root_.rfl _root_.rfl hc)"
   else if n == `LeanSVM.Input.skipAccounts then
     s!"(fun c r => {lib}skip_call monoProg monoRodata _ _ c r (by have := r.toNat_lt; omega) " ++
-      "_root_.rfl _root_.rfl)"
+      "_root_.rfl _root_.rfl hc)"
   else if n == `LeanSVM.pubkeyEq then
-    s!"({lib}eq_call monoProg monoRodata meaningPrims _ _ (by omega) _root_.rfl _root_.rfl)"
+    s!"({lib}eq_call monoProg monoRodata meaningPrims _ _ (by omega) _root_.rfl _root_.rfl hc)"
   else match own.find? (·.name == n) with
     | some o =>
       -- Not `a0`, `a1`, ...: the level names the arguments of the caller.
@@ -1054,7 +1063,7 @@ private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
       let args := s!"[{", ".intercalate (heldArgs o.sig.params ws ++
         (if o.sig.monadic then [".erased"] else []))}]"
       let call := s!"{lib}apply_table monoProg monoRodata meaningFns {entry} ({level}) {args} _root_.rfl " ++
-        s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega)"
+        s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega) hc"
       -- The table's entry checks that the words of narrow arguments are in range.
       let call := if (patterns o.sig.params ws).2.2.isEmpty then call else
         s!"({call}).trans (by simp [{entry}, {lib}boolW_ne_zero])"
@@ -1261,14 +1270,15 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let givens := String.join <| used.map (s!"\n      {give seen level ·}")
     let pattern := s!"[{", ".intercalate (pats ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
-    let proof := s!"({fn}_lowered ({lib}calling meaningFns ({level})){String.join (ints.map (s!" {·}"))}" ++
+    let proof := s!"({fn}_lowered call{String.join (ints.map (s!" {·}"))}" ++
       s!"{givens}\n      mc)"
     text := text ++
       s!"theorem {fn}_sound : {lib}Fn.Sound monoProg monoRodata meaningFns {fn}Entry := by\n" ++
-      s!"  refine ⟨_root_.rfl, fun args l mc r hl h => ?_⟩\n" ++
+      s!"  refine ⟨_root_.rfl, fun args l mc r call hc hl h => ?_⟩\n" ++
       s!"  match args, h with\n" ++
       s!"  | {pattern}, h =>\n" ++
       s!"    cases hl\n" ++
+      s!"    replace hc : {lib}Agree meaningFns call ({level}) := hc\n" ++
       (match inRange checks with
         | none => s!"    exact {proof}.trans h\n\n"
         | some _c =>
@@ -1296,6 +1306,17 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
   let some entryOwn := st.own.find? (·.name == m.entry) | .error "entry"
   let proofs := String.join (cases.map fun c => s!"    · exact {c}\n")
   let rcases := " | ".intercalate (cases.map (fun _ => "rfl") ++ ["h"])
+  let correspondence (name statement proof last : String) : String :=
+    s!"theorem {name} (P : _root_.LeanSVM.Compiler.LowerObservation.Input → " ++
+      "_root_.LeanSVM.SvmState → Prop)\n" ++
+    "    (hP : ∀ x s, P x s → x.ptr = _root_.LeanSVM.ACC_MEM_LO) :\n" ++
+    s!"    _root_.LeanSVM.Compiler.ExecutionContract.{statement} P _root_.{entry} monoProg " ++
+      "monoRodata :=\n" ++
+    s!"  {lib}{proof} monoProg monoRodata ({lib}table meaningFns) meaningFns_ok\n" ++
+    s!"    _root_.{entry} {param} (monoProg.decls[{entryIndex}]'(by decide)).body _root_.rfl P hP\n" ++
+    s!"    {entryOwn.enc} (fun mc =>\n" ++
+    s!"      _root_.congrArg (fun a => {lib}liftStep {entryOwn.enc} a mc)\n" ++
+    s!"        meaningEntry_source){last}\n\n"
   .ok <| text ++
     s!"theorem meaningFns_ok : {lib}CallsOk monoProg monoRodata ({lib}table meaningFns) :=\n" ++
     s!"  {lib}table_ok monoProg monoRodata meaningFns fun f hf => by\n" ++
@@ -1307,15 +1328,11 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"  rw [← meaningEntry_source]\n" ++
     s!"  delta {" ".intercalate allFuns}\n" ++
     s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step)\n\n" ++
-    "theorem meaningCorrespondence (P : _root_.LeanSVM.Compiler.LowerObservation.Input → " ++
-      "_root_.LeanSVM.SvmState → Prop)\n" ++
-    "    (hP : ∀ x s, P x s → x.ptr = _root_.LeanSVM.ACC_MEM_LO) :\n" ++
-    s!"    _root_.LeanSVM.Compiler.ExecutionContract.SourceCorrespondenceOn P _root_.{entry} monoProg " ++
-      "monoRodata :=\n" ++
-    s!"  {lib}sourceCorrespondence monoProg monoRodata ({lib}table meaningFns) meaningFns_ok\n" ++
-    s!"    _root_.{entry} {param} (monoProg.decls[{entryIndex}]'(by decide)).body _root_.rfl P hP\n" ++
-    s!"    {entryOwn.enc} fun mc =>\n" ++
-    s!"      _root_.congrArg (fun a => {lib}liftStep {entryOwn.enc} a mc)\n" ++
-    "        meaningEntry_source\n\n"
+    correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
+      "sourceCorrespondenceOrRefuses" "" ++
+    -- Without a syscall that can be refused, no run of the source is excused.
+    (if LeanSVM.Compiler.Meaning.noRefusal m then
+      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " _root_.rfl"
+    else "")
 
 end LeanSVM.Compiler.MeaningGen

@@ -224,7 +224,8 @@ theorem node_callEq {m : MonoProgram} {ro : MonoRodata} {call : Calls} {α : Typ
   have hx : look ((y, .erased) :: (x, k) :: (v, .ctor 0 [k, .erased]) :: l) x = some k := by
     simp [look, hxy]
   have hctor : scrutinee (.ctor 0 [k, .erased]) = some (0, [k, .erased]) := rfl
-  simp only [denote, M.bind, hr, hk, hctor, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, hx, hs]
+  rw [denote_let_at hr (fun c e => by cases e)]
+  simp only [denote, denoteR, Meaning.R.out, hk, hctor, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, hx, hs]
   unfold liftStep SolanaM.bind
   simp only [hb]
   cases b
@@ -244,7 +245,7 @@ structure Fn where
   run : List MonoVal → M
   meas : List MonoVal → Nat
 
-def table (fs : List Fn) : Calls := fun n args mc =>
+def table (fs : List Fn) : Table := fun n args mc =>
   match fs.find? (fun f => f.name == n) with
   | some f => f.run args mc
   | none => none
@@ -254,18 +255,19 @@ def measure (fs : List Fn) : Lean.Name → List MonoVal → Nat := fun n args =>
   | some f => f.meas args
   | none => 0
 
-/-- What a call from a function of measure `k` may use. -/
-def calling (fs : List Fn) (k : Nat) : Calls := below (table fs) (measure fs) k
+/-- What a function of measure `k` may assume of the calls of the lowered code. -/
+def Agree (fs : List Fn) (call : Calls) (k : Nat) : Prop :=
+  ∀ n args, (call n args).out = below (table fs) (measure fs) k n args
 
 /-- One declaration computes what the table says, given the calls that go down. -/
 def Fn.Sound (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (f : Fn) : Prop :=
   findDecl m f.name = some f.decl ∧
-    ∀ args l mc r, bindL [] f.decl.params args = some l → f.run args mc = some r →
-      denote m ro (calling fs (f.meas args)) f.decl.body l [] mc = some r
+    ∀ args l mc r call, Agree fs call (f.meas args) → bindL [] f.decl.params args = some l →
+      f.run args mc = some r → denote m ro call f.decl.body l [] mc = some r
 
 theorem table_ok (m : MonoProgram) (ro : MonoRodata) (fs : List Fn)
     (h : ∀ f ∈ fs, Fn.Sound m ro fs f) : CallsOk m ro (table fs) := by
-  refine sound m ro (table fs) (measure fs) (fun n d args l mc r hfd hl hr => ?_)
+  refine sound m ro (table fs) (measure fs) (fun n d args l mc r call hc hfd hl hr => ?_)
   unfold table at hr
   split at hr
   · rename_i f hf
@@ -274,20 +276,19 @@ theorem table_ok (m : MonoProgram) (ro : MonoRodata) (fs : List Fn)
     rw [hn, hfd] at h1
     cases h1
     have hm : measure fs n args = f.meas args := by simp only [measure, hf]
-    rw [hm]
-    exact h2 args l mc r hl hr
+    exact h2 args l mc r call (hm ▸ hc) hl hr
   · cases hr
 
 theorem apply_table (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (f : Fn) (k : Nat)
     (args : List MonoVal) (hf : fs.find? (fun g => g.name == f.name) = some f)
     (hd : findDecl m f.name = some f.decl) (hb : (bindAll MonoEnv.empty f.decl.params args).isSome = true)
-    (hk : f.meas args < k) :
-    applyFn m ro (calling fs k) f.name args = f.run args := by
+    (hk : f.meas args < k) {call : Calls} (hc : Agree fs call k) :
+    applyFn m ro call f.name args = f.run args := by
   obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp hb
-  rw [apply_call m ro (calling fs k) hd he]
+  rw [apply_call m ro call hd he, hc]
   funext mc
   have hm : measure fs f.name args = f.meas args := by simp only [measure, hf]
-  simp only [calling, below, hm, ite_eq_left hk, table, hf]
+  simp only [below, hm, ite_eq_left hk, table, hf]
 
 /-! ### The entries of the SDK functions -/
 
@@ -320,38 +321,38 @@ def pubkeyEqFn (m : MonoProgram) (ro : MonoRodata) : Fn where
 
 theorem next_call (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (k : Nat) (hk : 0 < k)
     (hf : fs.find? (fun g => g.name == nextFn.name) = some nextFn)
-    (hd : findDecl m nextFn.name = some nextFn.decl) : NextCall m ro (calling fs k) := fun _ =>
-  apply_table m ro fs nextFn k _ hf hd rfl hk
+    (hd : findDecl m nextFn.name = some nextFn.decl) {call : Calls} (hc : Agree fs call k) :
+    NextCall m ro call := fun _ => apply_table m ro fs nextFn k _ hf hd rfl hk hc
 
 theorem skip_call (m : MonoProgram) (ro : MonoRodata) (fs : List Fn) (k : Nat) (c r : UInt64)
     (hk : r.toNat + 1 < k) (hf : fs.find? (fun g => g.name == skipFn.name) = some skipFn)
-    (hd : findDecl m skipFn.name = some skipFn.decl) :
-    applyFn m ro (calling fs k) ``LeanSVM.Input.skipAccounts [.scalar c, .scalar r, .erased]
+    (hd : findDecl m skipFn.name = some skipFn.decl) {call : Calls} (hc : Agree fs call k) :
+    applyFn m ro call ``LeanSVM.Input.skipAccounts [.scalar c, .scalar r, .erased]
       = liftStep .scalar (Input.skipAccounts c r) :=
-  apply_table m ro fs skipFn k _ hf hd rfl hk
+  apply_table m ro fs skipFn k [.scalar c, .scalar r, .erased] hf hd rfl hk hc
 
 theorem eq_call (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn) (k : Nat)
     (hk : 0 < k) (hf : fs.find? (fun g => g.name == (pubkeyEqFn m ro).name) = some (pubkeyEqFn m ro))
-    (hd : findDecl m (pubkeyEqFn m ro).name = some (pubkeyEqFn m ro).decl) :
-    EqCall m ro (calling fs k) := by
+    (hd : findDecl m (pubkeyEqFn m ro).name = some (pubkeyEqFn m ro).decl) {call : Calls}
+    (hc : Agree fs call k) : EqCall m ro call := by
   intro p q mc
   obtain ⟨v, b, h1, h2, h3⟩ := pubkeyEq_body m ro hp p q mc
   refine ⟨v, b, ?_, h2, h3⟩
-  refine (congrFun (apply_table m ro fs (pubkeyEqFn m ro) k _ hf hd rfl hk) mc).trans ?_
+  refine (congrFun (apply_table m ro fs (pubkeyEqFn m ro) k _ hf hd rfl hk hc) mc).trans ?_
   exact h1 _
 
 theorem next_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn)
     (hd : findDecl m nextFn.name = some nextFn.decl) : Fn.Sound m ro fs nextFn := by
-  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  refine ⟨hd, fun args l mc r call hc hl h => ?_⟩
   match args, h with
   | [.scalar c, .erased], h =>
     cases hl
-    exact (next_eq m ro hp _ c mc).trans h
+    exact (next_eq m ro hp call c mc).trans h
 
 theorem eq_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List Fn)
     (hd : findDecl m (pubkeyEqFn m ro).name = some (pubkeyEqFn m ro).decl) :
     Fn.Sound m ro fs (pubkeyEqFn m ro) := by
-  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  refine ⟨hd, fun args l mc r call hc hl h => ?_⟩
   match args, h with
   | [.scalar p, .scalar q, .erased], h =>
     cases hl
@@ -365,18 +366,19 @@ theorem skip_sound (m : MonoProgram) (ro : MonoRodata) (hp : Prims m) (fs : List
     (hd : findDecl m skipFn.name = some skipFn.decl)
     (hnf : fs.find? (fun g => g.name == nextFn.name) = some nextFn)
     (hnd : findDecl m nextFn.name = some nextFn.decl) : Fn.Sound m ro fs skipFn := by
-  refine ⟨hd, fun args l mc r hl h => ?_⟩
+  refine ⟨hd, fun args l mc r call hc hl h => ?_⟩
   match args, h with
   | [.scalar c, .scalar rem, .erased], h =>
     cases hl
+    replace hc : Agree fs call (rem.toNat + 1) := hc
     have hrec : rem ≠ 0 → ∀ c' : UInt64,
-        applyFn m ro (calling fs (rem.toNat + 1)) ``LeanSVM.Input.skipAccounts
+        applyFn m ro call ``LeanSVM.Input.skipAccounts
             [.scalar c', .scalar (rem - 1), .erased]
           = liftStep .scalar (Input.skipAccounts c' (rem - 1)) := fun hr c' => by
       have : rem.toNat ≠ 0 := fun e => hr (UInt64.toNat_inj.mp e)
       have : (rem - 1).toNat = rem.toNat - 1 := UInt64.toNat_sub_of_le _ _ (by
         rw [UInt64.le_iff_toNat_le, UInt64.toNat_one]; omega)
-      exact skip_call m ro fs _ c' (rem - 1) (by omega) hf hd
-    exact (skip_eq m ro hp _ c rem mc (next_call m ro fs _ (by omega) hnf hnd) hrec).trans h
+      exact skip_call m ro fs _ c' (rem - 1) (by omega) hf hd hc
+    exact (skip_eq m ro hp _ c rem mc (next_call m ro fs _ (by omega) hnf hnd hc) hrec).trans h
 
 end LeanSVM.Compiler.Meaning
