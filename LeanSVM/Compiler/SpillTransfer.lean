@@ -719,8 +719,9 @@ def spillBinTransferCore (op : BinOp) (a b : SpillVal) : SpillVal :=
       if op == .add64 && c.toNat ≤ slack then
         .acc0 (.fixedDataBound idx (slack - c.toNat) (min (below + c.toNat) 18446744073709551615)) else .unknown
   | .acc0 (.fixedDataLen idx m), .const c =>
-      if (op == .add64 && 0 < 2 ^ 64 - c.toNat && 2 ^ 64 - c.toNat ≤ m) ||
-         (op == .sub64 && c.toNat ≤ m) then .acc0 (.fixedDataBound idx 0) else .unknown
+      if op == .add64 && 0 < 2 ^ 64 - c.toNat && 2 ^ 64 - c.toNat ≤ m then
+        .acc0 (.fixedDataBound idx (2 ^ 64 - c.toNat))
+      else if op == .sub64 && c.toNat ≤ m then .acc0 (.fixedDataBound idx c.toNat) else .unknown
   | .accWalkOff .atEnd 8, .accIxLen | .accWalkOff (.atEndIx _) 8, .accIxLen
   | .accIxLen, .accWalkOff .atEnd 8 | .accIxLen, .accWalkOff (.atEndIx _) 8 =>
       if op == .add64 then .accWalk false .progId else .unknown
