@@ -123,7 +123,7 @@ let c := mkChain [(mktKey, mktAcct), (payerKey, payerAcct)] slot
 ```
 
 ### 2.4 Audit Surface Checker (`LeanSVM.Svm.Checker`)
-A program without one `AllPromises` still gets its code checked: `#impl_check <Prog> <Prog>.Program.entry [<Prog>.Program, ..]` refuses a step in `Impl/` that no field shows, a module of the program that is not on the list, and an empty `Impl/`. It prints the lines of the listed modules, which a reader reads by hand: keep them to the entries and the compiled copies (`Query.shared`). `#audit_check` includes this check of the code.
+A program without one `AllPromises` still gets its code checked: `#impl_check <Prog> <Prog>.Program.entry [<Prog>.Program, ..]` refuses a step in `Impl/` that no field shows, a module of the program that is not on the list, and an empty `Impl/`. It prints the lines of the listed modules, which a reader reads by hand: keep them to the entries and the compiled copies (`Query.shared`). Modules that several programs use (records, layouts) go into a second list, `.. shared [<Lib>.Records, ..]`, and are held to the rules of `Impl/`. `#audit_check` includes this check of the code.
 
 Run `#audit_check` / `#audit_report` in `<Prog>/Check.lean`:
 - Enforces `Audit/` import isolation (zero `Proofs/`, `Verify/`, `CPI`, or `QueryByte` imports).

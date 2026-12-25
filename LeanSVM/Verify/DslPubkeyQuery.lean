@@ -115,6 +115,12 @@ variable {ι : Type} {l : Nat}
     have hk := h.key (.account i) trivial
     exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
 
+/-- The program that owns account `i`. -/
+@[inline] def readOwner (i : ι) : Query ι l Pubkey :=
+  ⟨fun p => loadPubkeyAt ((Key.owner i).ptr p) 0, fun x => .ok ((Key.owner i).get x), fun _ => True, fun h _ => by
+    have hk := h.key (.owner i) trivial
+    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
+
 /-- Read a 32-byte `Pubkey` stored at byte offset `off` inside account slot `i`'s data buffer. -/
 @[inline, dsl_unroll] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
   ⟨fun p => do
