@@ -1,5 +1,6 @@
 /- LeanSVM.Compiler.SpillCertSynth (`#110` / `#169`): untrusted fixed-point witness synthesizer for
    `SpillProgCert`, checked by the kernel-proved sound `checkSpillProgFrame` / `checkSpillProg`. -/
+import LeanSVM.Compiler.CoarseTransfer
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
@@ -554,14 +555,14 @@ private def stepSynthStmts (allocLo : Option Int) (helpers : HelperTable) (frame
             | some hs =>
                 let sum := hs.summary
                 let pres := useWalk && sum.preservesAccClean
-                let postE := normEnv (callPostEnv useWalk st.1 dst? sum args
-                  (synthValLeCall (if useWalk then st.1.maxAccCountGe else 0) (useWalk && st.1.hasAcc0NonDup)))
+                let postE := normEnv (outSlots st.1 args (callPostEnv useWalk st.1 dst? sum args
+                  (synthValLeCall (if useWalk then st.1.maxAccCountGe else 0) (useWalk && st.1.hasAcc0NonDup))))
                 let postW := writtenInsertList (instBoxWrites spLo spHi st.1 args dst? hs.boxWrites)
                   (writtenAfterCall sum.calleeWrites st.2.1)
                 stepSynthStmts allocLo helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls optimistic
                   (postE, postW, if useWalk && !pres then false else st.2.2) calls1 rest
     | _ =>
-        let postE := normEnv (spillStmtEnvRange spLo spHi frameLo stackAllocBytes st.1 s useWalk st.2.2 allocLo)
+        let postE := normEnv (spillStmtEnvRangeC spLo spHi frameLo stackAllocBytes st.1 s useWalk st.2.2 allocLo)
         let postW := writtenAfterStmt spLo spHi frameLo stackAllocBytes st.1 st.2.1 s
         stepSynthStmts allocLo helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls optimistic
           (postE, postW, spillStmtClean spLo spHi st.1 s st.2.2) calls rest
@@ -760,13 +761,13 @@ private def synthFunc (allocLo : Option Int) (helpers : HelperTable) (frameLo sp
           | some hm => match hm.summary? with
               | some hs =>
                   hs.summary.preservesAccClean &&
-                  goC (normEnv (callPostEnv useWalk e dst? hs.summary args
-                    (synthValLeCall (if useWalk then e.maxAccCountGe else 0) (useWalk && e.hasAcc0NonDup)))) rest
+                  goC (normEnv (outSlots e args (callPostEnv useWalk e dst? hs.summary args
+                    (synthValLeCall (if useWalk then e.maxAccCountGe else 0) (useWalk && e.hasAcc0NonDup))))) rest
               | none => false
           | none => false
       | s :: rest =>
           spillStmtClean spLo spHi e s true &&
-          goC (normEnv (spillStmtEnvRange spLo spHi frameLo f.stackAllocBytes e s useWalk false allocLo)) rest
+          goC (normEnv (spillStmtEnvRangeC spLo spHi frameLo f.stackAllocBytes e s useWalk false allocLo)) rest
     goC e0 b.stmts.toList
   let ndEq0 := if useWalk && !isEntry && listNodup f.params.toList then
       (retNd0?.getD []).filter fun i =>
