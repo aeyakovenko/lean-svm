@@ -1,5 +1,7 @@
 /- LeanSVM.Compiler.SpillCertSynth (`#110` / `#169`): untrusted fixed-point witness synthesizer for
    `SpillProgCert`, checked by the kernel-proved sound `checkSpillProgFrame` / `checkSpillProg`. -/
+import Std.Data.HashMap
+import Std.Data.HashSet
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
@@ -302,13 +304,20 @@ private def callSiteValJoin (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List
   | .unknown => noFrameJoin a b false
   | v => v
 
-private def normEntries : List (VReg × SpillVal) → List VReg → List (VReg × SpillVal)
-  | [], _ => []
-  | (r, v) :: rest, seen =>
-      if r ∈ seen then normEntries rest seen
-      else
-        let tail := normEntries rest (r :: seen)
-        if v == .unknown then tail else (r, v) :: tail
+-- Environments have thousands of registers in large helpers: a set, not a list, and tail calls.
+private def normEntriesGo : List (VReg × SpillVal) → Std.HashSet VReg → List (VReg × SpillVal) →
+    List (VReg × SpillVal)
+  | [], _, out => out.reverse
+  | (r, v) :: rest, seen, out =>
+      if seen.contains r then normEntriesGo rest seen out
+      else normEntriesGo rest (seen.insert r) (if v == .unknown then out else (r, v) :: out)
+
+private def normEntries (entries : List (VReg × SpillVal)) : List (VReg × SpillVal) :=
+  normEntriesGo entries ∅ []
+
+/-- `SpillEnv.get` as a table, for the joins that read every register. -/
+private def entryMap (entries : List (VReg × SpillVal)) : Std.HashMap VReg SpillVal :=
+  entries.foldl (fun m p => m.insertIfNew p.1 p.2) ∅
 
 private def dedupList {α : Type} [BEq α] : List α → List α
   | [] => []
@@ -331,7 +340,7 @@ private def normBoxSlots : List (VReg × Int × SpillVal) → List (VReg × Int)
         if off < (0 : Int) || v == .unknown || !v.isWalkIdxFree || v.isCallerBox then tail else (r, off, v) :: tail
 
 private def normEnv (e : SpillEnv) : SpillEnv :=
-  ⟨normEntries e.entries [], dedupList e.affRels, normSlots e.stackSlots [], normBoxSlots e.boxSlots []⟩
+  ⟨normEntries e.entries, dedupList e.affRels, normSlots e.stackSlots [], normBoxSlots e.boxSlots []⟩
 
 private def joinAffRels (a b : SpillEnv) : List AffRel :=
   dedupList (a.affRels ++ b.affRels) |>.filter fun rel => affRelImplied a rel && affRelImplied b rel
@@ -354,8 +363,10 @@ private def joinBoxSlots (a b : SpillEnv) (widen : Bool := false) : List (VReg �
         else some (bs.1, bs.2.1, v)) []
 
 private def joinEnv (a b : SpillEnv) (widen : Bool := false) : SpillEnv :=
+  let as := entryMap a.entries
+  let bs := entryMap b.entries
   normEnv ⟨a.entries.filterMap fun p =>
-    let v := synthValJoin (a.get p.1) (b.get p.1) widen
+    let v := synthValJoin (as.getD p.1 .unknown) (bs.getD p.1 .unknown) widen
     if v == .unknown then none else some (p.1, v),
     joinAffRels a b, joinSlots a b widen, joinBoxSlots a b widen⟩
 
@@ -365,10 +376,12 @@ private def joinOptEnv (a? : Option SpillEnv) (b : SpillEnv) (widen : Bool := fa
 private def joinCallEnv (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List (Int × Int))
     (cleanParams readParams : List VReg) (writeOffs : List (VReg × Nat)) (dupParam? : Option VReg)
     (a b : SpillEnv) : SpillEnv :=
+  let as := entryMap a.entries
+  let bs := entryMap b.entries
   normEnv ⟨a.entries.filterMap fun p =>
     let maxW := (writeOffs.find? (·.1 == p.1)).map Prod.snd |>.getD 0
     let v := callSiteValJoin maxA maxB acc0A acc0B wA wB maxW (p.1 ∈ cleanParams) (dupParam? != some p.1)
-      (p.1 ∈ readParams) (a.get p.1) (b.get p.1)
+      (p.1 ∈ readParams) (as.getD p.1 .unknown) (bs.getD p.1 .unknown)
     if v == .unknown then none else some (p.1, v),
     joinAffRels a b, joinSlots a b false, joinBoxSlots a b false⟩
 
@@ -418,7 +431,8 @@ private def computeLoopHeaders (f : Func) : List BlockId :=
     if b.id ∈ backTargets && canReach blks b.id (termSuccs b.term) then some b.id else none
 
 private def stripWalkStep (e : SpillEnv) : SpillEnv :=
-  normEnv ⟨e.entries.filter fun p => !(e.get p.1).isWalkStep, [], [], []⟩
+  let m := entryMap e.entries
+  normEnv ⟨e.entries.filter fun p => !(m.getD p.1 .unknown).isWalkStep, [], [], []⟩
 
 private def isWalkHeaderEnv (params : Array VReg) (env : SpillEnv) : Bool :=
   params.any fun p => match env.get p with | .accWalk false .any | .accIdx _ false false => true | _ => false
@@ -913,7 +927,10 @@ theorem synthSpillProgCert_entry_calleeEntry (p : Program) (p0 : VReg)
   unfold synthSpillProgCert
   dsimp only
   rw [outer_entry_calleeEntry, hParams]
-  rfl
+  have one : ∀ v : SpillVal, (v == .unknown) = false → normEnv { entries := [(p0, v)] } = { entries := [(p0, v)] } := by
+    intro v hv
+    simp [normEnv, normEntries, normEntriesGo, hv, dedupList, normSlots, normBoxSlots]
+  exact one _ rfl
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillCertSynth."
 

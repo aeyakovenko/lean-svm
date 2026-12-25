@@ -28,10 +28,14 @@ def callMaxAcc (useWalk : Bool) (env : SpillEnv) : Nat :=
 def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int) × Bool) :
     Stmt → Option (SpillEnv × List (Int × Int) × Bool)
+  -- Where a host call writes is the `host` field's business. With `alloc` it is checked here too, because the count
+  -- must not be overwritten, and only this analysis knows where a buffer is.
   | .syscall dst? sym args =>
-      some (syscallPostEnv cert.useAccWalk st.1 dst?,
-        writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
-        if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
+      if cert.allocLo.isNone || syscallKeepsCell spHi st.1 sym args then
+        some (syscallPostEnv cert.useAccWalk st.1 dst?,
+          writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
+          if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
+      else none
   | .call dst? fnLabel args => match lookupKey cert.helpers fnLabel with
       | none => none
       | some hfc =>
@@ -57,6 +61,7 @@ def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (sp
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
       if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2
           cert.allocLo &&
+          (cert.allocLo.isNone || stmtKeepsCell spLo spHi cert.frameLo stackAllocBytes st.1 s) &&
           acc.acc u spLo spHi stackAllocBytes st.1 st.2.1 s then some (postEnv, postW, postClean) else none
 def runSpillStmtsWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) : SpillEnv × List (Int × Int) × Bool → List Stmt →
@@ -163,7 +168,9 @@ def checkSpillProgWith (acc : SpillCheckOps) (unproved : Bool) (maxDepth : Nat) 
   -- The soundness proofs below do not have the bound on the bytes taken yet, so they refuse `alloc`. A program
   -- without it has no stack cell to keep away from (`cellOf`).
   (unproved || (!p.allocates && cert.allocLo.isNone)) &&
-  (cert.allocLo.all fun lo => decide ((AllocBound.frameTop maxDepth : Int) ≤ 0x200001000 + lo)) &&
+  -- The floor is the top of the deepest frame: the room `checkAllocBound` bounds the count by.
+  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop maxDepth : Int) ∧
+    cert.frameLo ≤ 0x200001000 + lo)) &&
   decide (cert.frameLo ≤ 0x300000000) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
