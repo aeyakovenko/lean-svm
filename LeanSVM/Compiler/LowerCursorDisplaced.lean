@@ -828,10 +828,10 @@ theorem checkSafeSyscallABI_scratch_sim_core {priv : Input → Ptr → Prop} {ct
     dsimp only [rebaseMach] at hcall ⊢
     rw [hreb] at hcall
     cases horig : solanaSyscallSem.call sym callArgs mc.mem mc.host with
-    | none => simp [horig, rebaseCall] at hcall
+    | none => simp [horig, StackHostFree.rebaseCall] at hcall
     | some orig =>
       rcases orig with ⟨rv0, mem0, host0⟩
-      simp only [horig, rebaseCall, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hcall
+      simp only [horig, StackHostFree.rebaseCall, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hcall
       obtain ⟨rfl, rfl, rfl⟩ := hcall
       obtain ⟨mem', hcall2, hm'⟩ := hresp0 dst sym args body env k mc xs callArgs rv0 mem0 host0 mem2
         (hce ▸ rfl) hev hsys hm horig
