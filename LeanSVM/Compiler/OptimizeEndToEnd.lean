@@ -1803,20 +1803,20 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
   | none => exact hSatMem
   | some d => exact killSymReg_sound facts (st.setMem mem1) d rv hSatMem
 
-private theorem evalIRProgStmts_cons_nonCall {σ : Type} (P : Program) (sys : IRSyscallSem σ)
+private theorem runIRStmts_cons_nonCall {σ : Type} (P : Program) (sys : IRSyscallSem σ)
     (k : Nat) (s : Stmt) (rest : List Stmt) (st : IRState) (env : σ)
     (hNotS : ∀ d? sym a, s ≠ .syscall d? sym a) (hNotC : ∀ d? lbl a, s ≠ .call d? lbl a) :
-    evalIRProgBlocks.evalIRProgStmts P sys k (s :: rest) st env =
+    runIRBlocks.runIRStmts P sys k (s :: rest) st env =
       match evalIRStmt s st with
-      | none => none
-      | some st1 => evalIRProgBlocks.evalIRProgStmts P sys k rest st1 env := by
+      | none => .stuck
+      | some st1 => runIRBlocks.runIRStmts P sys k rest st1 env := by
   cases s with
   | syscall d? sym a => exact absurd rfl (hNotS d? sym a)
   | call d? lbl a => exact absurd rfl (hNotC d? lbl a)
   | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
   | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _
   | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
-    conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts; dsimp only
+    conv => lhs; unfold runIRBlocks.runIRStmts; dsimp only
     rfl
 
 private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSyscallSem σ)
@@ -1824,8 +1824,8 @@ private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSysca
     (chunks : List (MemSize × Int16 × Int32)) (chunkStmts rest : List Stmt) (st : IRState)
     (hSat : StSatisfiesSym facts st)
     (hChk : checkMemsetChunks facts dst chunks chunkStmts = true) :
-    evalIRProgBlocks.evalIRProgStmts P sys k (chunkStmts ++ rest) st env =
-      evalIRProgBlocks.evalIRProgStmts P sys k rest (st.setMem (execMemsetPlan (st.vregs dst) st.mem chunks)) env := by
+    runIRBlocks.runIRStmts P sys k (chunkStmts ++ rest) st env =
+      runIRBlocks.runIRStmts P sys k rest (st.setMem (execMemsetPlan (st.vregs dst) st.mem chunks)) env := by
   induction chunks generalizing chunkStmts st with
   | nil =>
     cases chunkStmts with
@@ -1856,10 +1856,10 @@ private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSysca
         | _ => cases hOne
       have hSatMem : StSatisfiesSym facts (st.setMem (storeBytes st.mem (st.vregs dst + signExt16 moff) msz (signExt32 mimm))) :=
         fun f hf => by have hH := hSat f hf; cases f <;> exact hH
-      have hCons : evalIRProgBlocks.evalIRProgStmts P sys k ((s' :: ss') ++ rest) st env =
-          evalIRProgBlocks.evalIRProgStmts P sys k (ss' ++ rest)
+      have hCons : runIRBlocks.runIRStmts P sys k ((s' :: ss') ++ rest) st env =
+          runIRBlocks.runIRStmts P sys k (ss' ++ rest)
             (st.setMem (storeBytes st.mem (st.vregs dst + signExt16 moff) msz (signExt32 mimm))) env := by
-        rw [List.cons_append, evalIRProgStmts_cons_nonCall P sys k s' (ss' ++ rest) st env hStepSt.2.1 hStepSt.2.2, hStepSt.1]
+        rw [List.cons_append, runIRStmts_cons_nonCall P sys k s' (ss' ++ rest) st env hStepSt.2.1 hStepSt.2.2, hStepSt.1]
       rw [hCons, ih ss' _ hSatMem hRest]
       rfl
 
@@ -1902,9 +1902,9 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
       (st : IRState) (env : σ),
       StSatisfiesSym facts st → StSatisfiesMem mFacts st →
       checkForwardStmts facts mFacts ss ss' = some endFacts →
-      evalIRProgBlocks.evalIRProgStmts P sys k ss st env =
-        evalIRProgBlocks.evalIRProgStmts P sys k ss' st env ∧
-      (∀ st' env', evalIRProgBlocks.evalIRProgStmts P sys k ss st env = some (st', env') →
+      runIRBlocks.runIRStmts P sys k ss st env =
+        runIRBlocks.runIRStmts P sys k ss' st env ∧
+      (∀ st' env', runIRBlocks.runIRStmts P sys k ss st env = .ok st' env' →
         StSatisfiesSym endFacts st') := by
   intro ss
   induction ss with
@@ -1913,7 +1913,7 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
     cases ss' with
     | nil =>
       unfold checkForwardStmts at hChk; cases hChk
-      exact ⟨rfl, fun st' env' h => by unfold evalIRProgBlocks.evalIRProgStmts at h; cases h; exact hSat⟩
+      exact ⟨rfl, fun st' env' h => by unfold runIRBlocks.runIRStmts at h; cases h; exact hSat⟩
     | cons _ _ => unfold checkForwardStmts at hChk; cases hChk
   | cons s rest ih =>
     intro ss' facts mFacts endFacts st env hSat hMem hChk
@@ -1947,22 +1947,22 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
         have hMemId : (fun a => if (a - st.vregs args[0]!).toNat < (0 : UInt64).toNat then cv.toUInt8 else st.mem a) = st.mem := by
           funext a; simp
         rw [hMemId] at hSys
-        have hStep1 : evalIRProgBlocks.evalIRProgStmts P sys k (.syscall none "sol_memset_" args :: rest) st env =
-            evalIRProgBlocks.evalIRProgStmts P sys k rest st env := by
-          conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
+        have hStep1 : runIRBlocks.runIRStmts P sys k (.syscall none "sol_memset_" args :: rest) st env =
+            runIRBlocks.runIRStmts P sys k rest st env := by
+          conv => lhs; unfold runIRBlocks.runIRStmts
           dsimp only; rw [hEvalArgs, hSys]; rfl
         rw [hStep1]
         exact ih ss' facts [] endFacts st env hSat (fun _ hm => by cases hm) hRec
       · have ⟨hLe40, hPlanEq⟩ := execMemsetPlan_eq_spec cv.toUInt8 clen 5 stores (st.vregs args[0]!) st.mem hPlan
         have hSys := hMemset (st.vregs args[0]!) cv clen 0 0 st.mem env hLe40
         rw [← hPlanEq] at hSys
-        have hStep1 : evalIRProgBlocks.evalIRProgStmts P sys k (.syscall none "sol_memset_" args :: rest) st env =
-            evalIRProgBlocks.evalIRProgStmts P sys k rest (st.setMem (execMemsetPlan (st.vregs args[0]!) st.mem stores)) env := by
-          conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
+        have hStep1 : runIRBlocks.runIRStmts P sys k (.syscall none "sol_memset_" args :: rest) st env =
+            runIRBlocks.runIRStmts P sys k rest (st.setMem (execMemsetPlan (st.vregs args[0]!) st.mem stores)) env := by
+          conv => lhs; unfold runIRBlocks.runIRStmts
           dsimp only; rw [hEvalArgs, hSys]
         have hSplit : ss' = ss'.take stores.length ++ ss'.drop stores.length := (List.take_append_drop stores.length ss').symm
-        have hStep2 : evalIRProgBlocks.evalIRProgStmts P sys k ss' st env =
-            evalIRProgBlocks.evalIRProgStmts P sys k (ss'.drop stores.length)
+        have hStep2 : runIRBlocks.runIRStmts P sys k ss' st env =
+            runIRBlocks.runIRStmts P sys k (ss'.drop stores.length)
               (st.setMem (execMemsetPlan (st.vregs args[0]!) st.mem stores)) env := by
           conv => lhs; rw [hSplit]
           exact checkMemsetChunks_sound P sys facts args[0]! k env stores (ss'.take stores.length) (ss'.drop stores.length) st hSat hChunks
@@ -2053,13 +2053,13 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
         · rename_i hPair
           have hStep := checkForwardStmtPair_evalIRStmt facts mFacts st hSat hMem s s' hPair
           have hNonCallBranch : (∀ d? sym a, s ≠ .syscall d? sym a) → (∀ d? lbl a, s ≠ .call d? lbl a) →
-              evalIRProgBlocks.evalIRProgStmts P sys k (s :: rest) st env =
-                evalIRProgBlocks.evalIRProgStmts P sys k (s' :: rest') st env ∧
-              (∀ st' env', evalIRProgBlocks.evalIRProgStmts P sys k (s :: rest) st env = some (st', env') →
+              runIRBlocks.runIRStmts P sys k (s :: rest) st env =
+                runIRBlocks.runIRStmts P sys k (s' :: rest') st env ∧
+              (∀ st' env', runIRBlocks.runIRStmts P sys k (s :: rest) st env = .ok st' env' →
                 StSatisfiesSym endFacts st') := fun hNotS hNotC => by
             have ⟨hNotS', hNotC', hEvEq⟩ := hStep.2.2 hNotS hNotC
-            rw [evalIRProgStmts_cons_nonCall P sys k s rest st env hNotS hNotC,
-                evalIRProgStmts_cons_nonCall P sys k s' rest' st env hNotS' hNotC', ← hEvEq]
+            rw [runIRStmts_cons_nonCall P sys k s rest st env hNotS hNotC,
+                runIRStmts_cons_nonCall P sys k s' rest' st env hNotS' hNotC', ← hEvEq]
             cases hE1 : evalIRStmt s st with
             | none => exact ⟨rfl, fun _ _ h => by cases h⟩
             | some st1 =>
@@ -2069,12 +2069,12 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
           cases s with
           | syscall dst? sym args =>
             rcases hStep.1 dst? sym args rfl with ⟨args', rfl, hArgsEq⟩
-            have hEqCall : evalIRProgBlocks.evalIRProgStmts P sys k (.syscall dst? sym args :: rest) st env =
-                evalIRProgBlocks.evalIRProgStmts P sys k (.syscall dst? sym args' :: rest') st env ∧
-                (∀ st' env', evalIRProgBlocks.evalIRProgStmts P sys k (.syscall dst? sym args :: rest) st env = some (st', env') →
+            have hEqCall : runIRBlocks.runIRStmts P sys k (.syscall dst? sym args :: rest) st env =
+                runIRBlocks.runIRStmts P sys k (.syscall dst? sym args' :: rest') st env ∧
+                (∀ st' env', runIRBlocks.runIRStmts P sys k (.syscall dst? sym args :: rest) st env = .ok st' env' →
                   StSatisfiesSym endFacts st') := by
-              conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
-              conv => rhs; unfold evalIRProgBlocks.evalIRProgStmts
+              conv => lhs; unfold runIRBlocks.runIRStmts
+              conv => rhs; unfold runIRBlocks.runIRStmts
               dsimp only; rw [hArgsEq]
               cases hCall : sys.call sym (evalCallArgs st args') st.mem env with
               | none => exact ⟨rfl, fun _ _ h => by cases h⟩
@@ -2089,22 +2089,23 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
             exact hEqCall
           | call dst? lbl args =>
             rcases hStep.2.1 dst? lbl args rfl with ⟨args', rfl, hSzEq, hMapEq⟩
-            have hEqCall : evalIRProgBlocks.evalIRProgStmts P sys k (.call dst? lbl args :: rest) st env =
-                evalIRProgBlocks.evalIRProgStmts P sys k (.call dst? lbl args' :: rest') st env ∧
-                (∀ st' env', evalIRProgBlocks.evalIRProgStmts P sys k (.call dst? lbl args :: rest) st env = some (st', env') →
+            have hEqCall : runIRBlocks.runIRStmts P sys k (.call dst? lbl args :: rest) st env =
+                runIRBlocks.runIRStmts P sys k (.call dst? lbl args' :: rest') st env ∧
+                (∀ st' env', runIRBlocks.runIRStmts P sys k (.call dst? lbl args :: rest) st env = .ok st' env' →
                   StSatisfiesSym endFacts st') := by
-              conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
-              conv => rhs; unfold evalIRProgBlocks.evalIRProgStmts
+              conv => lhs; unfold runIRBlocks.runIRStmts
+              conv => rhs; unfold runIRBlocks.runIRStmts
               dsimp only; rw [hSzEq, hMapEq]
               cases hF : findHelper? P.helpers.toList lbl with
               | none => exact ⟨rfl, fun _ _ h => by cases h⟩
               | some hf =>
                 dsimp only
                 split
-                · cases hRun : evalIRProgBlocks P sys hf k 0
+                · cases hRun : runIRBlocks P sys hf k 0
                       (initFuncIRState hf (args'.toList.map st.vregs) st.mem (st.stackPtr + 4096)
                           st.rodataBase st.rodataBytes) env with
                   | stuck => exact ⟨rfl, fun _ _ h => by cases h⟩
+                  | refused => exact ⟨rfl, fun _ _ h => by cases h⟩
                   | halted rv mem1 env1 =>
                     dsimp only
                     have ⟨hSat1, hMem1⟩ := updateFactsPair_memEffect facts mFacts st hSat dst?
@@ -2486,15 +2487,15 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
   have hSim : ∀ (P : Program) (fuel : Nat) (bid : BlockId) (st : IRState) (env : σ),
       reach.contains bid = true →
       StSatisfiesSym (lookupSymFacts factMap bid) st →
-      evalIRProgBlocks P sys f fuel bid st env = evalIRProgBlocks P sys f' fuel bid st env := by
+      runIRBlocks P sys f fuel bid st env = runIRBlocks P sys f' fuel bid st env := by
     intro P fuel
     induction fuel with
-    | zero => intro _ _ _ _ _; unfold evalIRProgBlocks; rfl
+    | zero => intro _ _ _ _ _; unfold runIRBlocks; rfl
     | succ k ih =>
       intro bid st env hReach hSat
       rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds bid with
         ⟨hn1, hn2⟩ | ⟨b1, b2, hMem, hf1, hf2⟩
-      · unfold evalIRProgBlocks; rw [hn1, hn2]
+      · unfold runIRBlocks; rw [hn1, hn2]
       · have hP := hBlks (b1, b2) hMem
         have hb1Id : b1.id = bid := beq_iff_eq.mp (List.find?_some (p := fun b : Block => b.id == bid) hf1)
         rcases hP with ⟨⟨_, hBPar⟩, hBody⟩
@@ -2507,13 +2508,13 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
           rcases hBody with ⟨hTmChk, hEdges⟩
           have ⟨hStmtsEq, hEndSat⟩ := checkForwardStmts_sound P sys hMemset k b1.stmts.toList b2.stmts.toList
             (lookupSymFacts factMap bid) [] endFacts st env hSat (fun _ hm => by cases hm) hStChk
-          unfold evalIRProgBlocks; rw [hf1, hf2]; dsimp only
+          unfold runIRBlocks; rw [hf1, hf2]; dsimp only
           rw [hStmtsEq]
-          cases hRun2 : evalIRProgBlocks.evalIRProgStmts P sys k b2.stmts.toList st env with
-          | none => rfl
-          | some res =>
-            rcases res with ⟨st1, env1⟩
-            have hRun1 : evalIRProgBlocks.evalIRProgStmts P sys k b1.stmts.toList st env = some (st1, env1) := by
+          cases hRun2 : runIRBlocks.runIRStmts P sys k b2.stmts.toList st env with
+          | refused => rfl
+          | stuck => rfl
+          | ok st1 env1 =>
+            have hRun1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st env = .ok st1 env1 := by
               rw [hStmtsEq]; exact hRun2
             have hSat1 := hEndSat st1 env1 hRun1
             dsimp only
@@ -2567,14 +2568,15 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
   have hInitEq : ∀ args mem sp ro, initFuncIRState f args mem sp ro = initFuncIRState f' args mem sp ro := by
     intro args mem sp ro; unfold initFuncIRState; rw [hPar]
   constructor
-  · intro fuel args mem sp ro rb env rv mem' env' h
+  · intro fuel args mem sp ro rb env o _ h
     refine ⟨fuel, ?_⟩
     rw [← hInitEq, ← hSim P fuel 0 _ env h0Reach (hSat0 _)]
     exact h
-  · intro fuel args mem sp ro rb env rv mem' env' h
+  · intro fuel args mem sp ro rb env o _ h
     refine ⟨fuel, ?_⟩
     rw [hInitEq, hSim P fuel 0 _ env h0Reach (hSat0 _)]
     exact h
+
 
 /-- Point an alias whose chain is too long at its origin. The validator follows at most 16 alias links
     (`factsEq`), and a value gets one link at every join point it is handed through. A short chain stays as it
@@ -2910,21 +2912,22 @@ private theorem funcSameProgEquiv_of_same_params_blocks {σ : Type} (sys : IRSys
     (f1 f2 : Func) (hP : f1.params = f2.params) (hB : f1.blocks = f2.blocks) :
     FuncSameProgEquiv sys f1 f2 := by
   intro P
-  have hEv : ∀ fuel bid st env, evalIRProgBlocks P sys f1 fuel bid st env = evalIRProgBlocks P sys f2 fuel bid st env := by
+  have hEv : ∀ fuel bid st env, runIRBlocks P sys f1 fuel bid st env = runIRBlocks P sys f2 fuel bid st env := by
     intro fuel
     induction fuel with
-    | zero => intro _ _ _; unfold evalIRProgBlocks; rfl
+    | zero => intro _ _ _; unfold runIRBlocks; rfl
     | succ k ih =>
       intro bid st env
-      unfold evalIRProgBlocks; rw [hB]
+      unfold runIRBlocks; rw [hB]
       cases findBlock? f2.blocks.toList bid with
       | none => rfl
       | some blk =>
         dsimp only
-        cases evalIRProgBlocks.evalIRProgStmts P sys k blk.stmts.toList st env with
-        | none => rfl
-        | some res =>
-          rcases res with ⟨st1, env1⟩; dsimp only
+        cases runIRBlocks.runIRStmts P sys k blk.stmts.toList st env with
+        | refused => rfl
+        | stuck => rfl
+        | ok st1 env1 =>
+          dsimp only
           cases evalIRTerm blk.term st1 with
           | ret _ | trap => rfl
           | jump tgt args =>
@@ -2937,8 +2940,8 @@ private theorem funcSameProgEquiv_of_same_params_blocks {σ : Type} (sys : IRSys
               · rfl
   have hInit : ∀ args mem sp ro, initFuncIRState f1 args mem sp ro = initFuncIRState f2 args mem sp ro := by
     intro args mem sp ro; unfold initFuncIRState; rw [hP]
-  refine ⟨fun fuel args mem sp ro rb env rv mem' env' h => ⟨fuel, ?_⟩,
-         fun fuel args mem sp ro rb env rv mem' env' h => ⟨fuel, ?_⟩⟩
+  refine ⟨fun fuel args mem sp ro rb env o _ h => ⟨fuel, ?_⟩,
+         fun fuel args mem sp ro rb env o _ h => ⟨fuel, ?_⟩⟩
   · rw [← hInit, ← hEv]
     exact h
   · rw [hInit, hEv]
@@ -3042,15 +3045,15 @@ theorem validateOptProgram_entry_params_eq {σ : Type} (sys : IRSyscallSem σ) (
     semantics across arbitrary interprocedural helper calls, memory states, and host environments,
     AND identical `.rodata` (`rawProg.rodata = optProg.rodata`) and entry stack allocation
     (`rawProg.entry.stackAllocBytes = optProg.entry.stackAllocBytes`)! -/
-theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
+theorem validateOptProgram_endings {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
     (rawProg optProg : Program) (cert : OptProgramCert)
     (hValid : validateOptProgram rawProg optProg cert = true) :
-    (∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg rawProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg optProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env') ∧
-    (∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg optProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg rawProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env') ∧
+    (∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg rawProg sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg optProg sys fuel' inputPtr mem sp ro env = o) ∧
+    (∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg optProg sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg rawProg sys fuel' inputPtr mem sp ro env = o) ∧
     rawProg.rodata = optProg.rodata ∧
     rawProg.entry.stackAllocBytes = optProg.entry.stackAllocBytes := by
   unfold validateOptProgram at hValid
@@ -3092,9 +3095,9 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
   have hRawMid := hHelpPair rawProg.helpers.toList cert.optHelpers.toList cert.helperTraces
     (by simpa using hHSz) (by simpa using hTrLen) (fun p hp => (hHelpTr p hp).2)
   -- Lift `rawProg ↔ midProg` via universal interprocedural lifting!
-  have hRawToMid : ∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg rawProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg midProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env' :=
+  have hRawToMid : ∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg rawProg sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg midProg sys fuel' inputPtr mem sp ro env = o :=
     lift_sameProg_to_interproc_forward sys rawProg midProg
       (fun P => (hEntryEq P).1)
       (fun lbl h1 hf1 => by
@@ -3102,9 +3105,9 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
         · rw [hf1] at hn1; cases hn1
         · rw [hf1] at hf1'; cases hf1'; exact ⟨h2, hf2, hPar.symm, fun P => (hEq P).1⟩)
       rfl
-  have hMidToRaw : ∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg midProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg rawProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env' :=
+  have hMidToRaw : ∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg midProg sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg rawProg sys fuel' inputPtr mem sp ro env = o :=
     lift_sameProg_to_interproc_forward sys midProg rawProg
       (fun P => (hEntryEq P).2)
       (fun lbl h2 hf2 => by
@@ -3136,9 +3139,9 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
   have hOptPr := hPrOptPair optProg.helpers.toList pruned.helpers.toList (by simpa using hPrHSz)
     (fun p hp => ⟨(hPrHAll p hp).1.1.1, (hPrHAll p hp).1.1.2, (hPrHAll p hp).1.2⟩)
   have hEntryPrOpt := funcSameProgEquiv_of_same_params_blocks sys optProg.entry pruned.entry hPrEPar hPrEBlk
-  have hPrToOpt : ∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg pruned sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg optProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env' :=
+  have hPrToOpt : ∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg pruned sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg optProg sys fuel' inputPtr mem sp ro env = o :=
     lift_sameProg_to_interproc_forward sys pruned optProg
       (fun P => (hEntryPrOpt P).2)
       (fun lbl h2 hf2 => by
@@ -3146,9 +3149,9 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
         · rw [hf2] at hn2; cases hn2
         · rw [hf2] at hf2'; cases hf2'; exact ⟨h1, hf1, hPar, fun P => (hEq P).2⟩)
       (ByteArray.ext hRodata)
-  have hOptToPr : ∀ fuel inputPtr mem sp ro env rv mem' env',
-      evalIRProg optProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
-      ∃ fuel', evalIRProg pruned sys fuel' inputPtr mem sp ro env = .halted rv mem' env' :=
+  have hOptToPr : ∀ fuel inputPtr mem sp ro env (o : IREnd σ), o ≠ .stuck →
+      runIRProg optProg sys fuel inputPtr mem sp ro env = o →
+      ∃ fuel', runIRProg pruned sys fuel' inputPtr mem sp ro env = o :=
     lift_sameProg_to_interproc_forward sys optProg pruned
       (fun P => (hEntryPrOpt P).1)
       (fun lbl h1 hf1 => by
@@ -3158,14 +3161,36 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
       (ByteArray.ext hRodata).symm
   -- Compose `rawProg ↔ midProg = pruned ↔ optProg` + `.rodata` and `stackAllocBytes` equality!
   refine ⟨?_, ?_, ByteArray.ext hRodata, hStack⟩
-  · intro fuel inputPtr mem sp ro env rv mem' env' h
-    rcases hRawToMid fuel inputPtr mem sp ro env rv mem' env' h with ⟨f1, hf1⟩
-    rw [← removeDeadHelpers_evalIRProg_sound midProg sys f1 inputPtr mem sp ro env] at hf1
-    exact hPrToOpt f1 inputPtr mem sp ro env rv mem' env' hf1
-  · intro fuel inputPtr mem sp ro env rv mem' env' h
-    rcases hOptToPr fuel inputPtr mem sp ro env rv mem' env' h with ⟨f1, hf1⟩
-    rw [removeDeadHelpers_evalIRProg_sound midProg sys f1 inputPtr mem sp ro env] at hf1
-    exact hMidToRaw f1 inputPtr mem sp ro env rv mem' env' hf1
+  · intro fuel inputPtr mem sp ro env o ho h
+    rcases hRawToMid fuel inputPtr mem sp ro env o ho h with ⟨f1, hf1⟩
+    rw [← removeDeadHelpers_runIRProg midProg sys f1 inputPtr mem sp ro env] at hf1
+    exact hPrToOpt f1 inputPtr mem sp ro env o ho hf1
+  · intro fuel inputPtr mem sp ro env o ho h
+    rcases hOptToPr fuel inputPtr mem sp ro env o ho h with ⟨f1, hf1⟩
+    rw [removeDeadHelpers_runIRProg midProg sys f1 inputPtr mem sp ro env] at hf1
+    exact hMidToRaw f1 inputPtr mem sp ro env o ho hf1
+
+/-- The halting runs of the two programs are the same (`validateOptProgram_endings`). -/
+theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
+    (rawProg optProg : Program) (cert : OptProgramCert)
+    (hValid : validateOptProgram rawProg optProg cert = true) :
+    (∀ fuel inputPtr mem sp ro env rv mem' env',
+      evalIRProg rawProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
+      ∃ fuel', evalIRProg optProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env') ∧
+    (∀ fuel inputPtr mem sp ro env rv mem' env',
+      evalIRProg optProg sys fuel inputPtr mem sp ro env = .halted rv mem' env' →
+      ∃ fuel', evalIRProg rawProg sys fuel' inputPtr mem sp ro env = .halted rv mem' env') ∧
+    rawProg.rodata = optProg.rodata ∧
+    rawProg.entry.stackAllocBytes = optProg.entry.stackAllocBytes := by
+  obtain ⟨hFwd, hBwd, hRo, hStack⟩ := validateOptProgram_endings sys hMemset rawProg optProg cert hValid
+  refine ⟨fun fuel inputPtr mem sp ro env rv mem' env' h => ?_,
+    fun fuel inputPtr mem sp ro env rv mem' env' h => ?_, hRo, hStack⟩
+  · rw [runIRProg_halted_iff] at h
+    obtain ⟨fuel', h'⟩ := hFwd fuel inputPtr mem sp ro env _ (by simp) h
+    exact ⟨fuel', (runIRProg_halted_iff ..).2 h'⟩
+  · rw [runIRProg_halted_iff] at h
+    obtain ⟨fuel', h'⟩ := hBwd fuel inputPtr mem sp ro env _ (by simp) h
+    exact ⟨fuel', (runIRProg_halted_iff ..).2 h'⟩
 
 /-- **COROLLARY (Exact Equivalence for `CompileProofs.solanaSyscallSem`)**:
     Specialized to LeanSVM's concrete Solana syscall semantics (`solanaSyscallSem`), discharging

@@ -265,7 +265,7 @@ private theorem evalSwitchCases_filter_lt (v : UInt64) (midKey : Int32)
         · rfl
 
 private def evalTermStep {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : Func)
-    (k : Nat) (t : Term) (st : IRState) (env : σ) : IRProgOutcome σ :=
+    (k : Nat) (t : Term) (st : IRState) (env : σ) : IREnd σ :=
   match evalIRTerm t st with
   | .ret v => .halted v st.mem env
   | .trap => .stuck
@@ -274,16 +274,16 @@ private def evalTermStep {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : 
     | none => .stuck
     | some tb =>
       if args.size == tb.params.size then
-        evalIRProgBlocks P sys f k tgt (LowerProofs.bindBlockParams tb.params args st) env
+        runIRBlocks P sys f k tgt (LowerProofs.bindBlockParams tb.params args st) env
       else .stuck
 
 private def jumpEmptyTarget {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : Func)
-    (k : Nat) (tgt : BlockId) (st : IRState) (env : σ) : IRProgOutcome σ :=
+    (k : Nat) (tgt : BlockId) (st : IRState) (env : σ) : IREnd σ :=
   match findBlock? f.blocks.toList tgt with
   | none => .stuck
   | some tb =>
     if (0 == tb.params.size) then
-      evalIRProgBlocks P sys f k tgt st env
+      runIRBlocks P sys f k tgt st env
     else .stuck
 
 private theorem evalTermStep_jmp_empty {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : Func)
@@ -304,12 +304,12 @@ private theorem evalTermStep_eq1 {σ : Type} (P : Program) (sys : IRSyscallSem �
 
 private theorem checkLinearChain_sound {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : Func)
     (disc : VReg) (defBlk : BlockId) (cases : List (Int32 × BlockId)) (t : Term)
-    (st : IRState) (env : σ) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : σ)
+    (st : IRState) (env : σ) (o : IREnd σ) (ho : o ≠ .stuck)
     (hCh : checkLinearChain f.blocks.toList disc defBlk cases t = true) :
-    (∀ k, evalTermStep P sys f k t st env = .halted rv mem' env' →
-      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f k' (evalSwitchCases (st.vregs disc) cases defBlk) st env = .halted rv mem' env') ∧
-    (∀ k, jumpEmptyTarget P sys f k (evalSwitchCases (st.vregs disc) cases defBlk) st env = .halted rv mem' env' →
-      ∃ k', evalTermStep P sys f k' t st env = .halted rv mem' env') := by
+    (∀ k, evalTermStep P sys f k t st env = o →
+      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f k' (evalSwitchCases (st.vregs disc) cases defBlk) st env = o) ∧
+    (∀ k, jumpEmptyTarget P sys f k (evalSwitchCases (st.vregs disc) cases defBlk) st env = o →
+      ∃ k', evalTermStep P sys f k' t st env = o) := by
   induction cases generalizing t with
   | nil =>
     unfold checkLinearChain at hCh
@@ -368,11 +368,11 @@ private theorem checkLinearChain_sound {σ : Type} (P : Program) (sys : IRSyscal
                 rw [h00]; simp only [↓reduceIte, LowerProofs.bindBlockParams, hNbParNil,
                                      List.zip_nil_left, bindParallelVals]
                 cases k with
-                | zero => unfold evalIRProgBlocks; rfl
+                | zero => unfold runIRBlocks; rfl
                 | succ k' =>
-                  conv => lhs; unfold evalIRProgBlocks
+                  conv => lhs; unfold runIRBlocks
                   rw [hFn]; dsimp only; rw [hNbStNil]
-                  conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
+                  conv => lhs; unfold runIRBlocks.runIRStmts
                   rfl
             constructor
             · intro k h
@@ -382,7 +382,7 @@ private theorem checkLinearChain_sound {σ : Type} (P : Program) (sys : IRSyscal
               | false =>
                 rw [hM] at h; simp only [Bool.false_eq_true, ↓reduceIte] at h
                 cases k with
-                | zero => cases h
+                | zero => exact absurd h.symm ho
                 | succ k' =>
                   rcases hIH.1 k' h with ⟨k'', hk'', hRes⟩
                   exact ⟨k'', Nat.le_trans hk'' (Nat.le_succ k'), hRes⟩
@@ -401,7 +401,7 @@ private theorem checkLinearChain_sound {σ : Type} (P : Program) (sys : IRSyscal
 
 private theorem checkBstTerm_two {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f' : Func)
     (disc : VReg) (defBlk : BlockId) (cA cB : Int32) (tA tB : BlockId) (t : Term)
-    (st : IRState) (env : σ) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : σ)
+    (st : IRState) (env : σ) (o : IREnd σ) (ho : o ≠ .stuck)
     (hBst : (decide (0 ≤ cA.toInt) && decide (0 ≤ cB.toInt) &&
       match t with
       | .brCmpImm .eq d c tgt ta bId ea =>
@@ -412,10 +412,10 @@ private theorem checkBstTerm_two {σ : Type} (P : Program) (sys : IRSyscallSem �
           decide (bBlk.term = .brCmpImm .eq disc cB tB #[] defBlk #[])
         | none => false
       | _ => false) = true) :
-    (∀ k, evalTermStep P sys f' k t st env = .halted rv mem' env' →
-      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f' k' (evalSwitchCases (st.vregs disc) [(cA, tA), (cB, tB)] defBlk) st env = .halted rv mem' env') ∧
-    (∀ k, jumpEmptyTarget P sys f' k (evalSwitchCases (st.vregs disc) [(cA, tA), (cB, tB)] defBlk) st env = .halted rv mem' env' →
-      ∃ k', evalTermStep P sys f' k' t st env = .halted rv mem' env') := by
+    (∀ k, evalTermStep P sys f' k t st env = o →
+      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f' k' (evalSwitchCases (st.vregs disc) [(cA, tA), (cB, tB)] defBlk) st env = o) ∧
+    (∀ k, jumpEmptyTarget P sys f' k (evalSwitchCases (st.vregs disc) [(cA, tA), (cB, tB)] defBlk) st env = o →
+      ∃ k', evalTermStep P sys f' k' t st env = o) := by
   simp only [Bool.and_eq_true] at hBst
   rcases hBst with ⟨_, hTm⟩
   cases t with
@@ -452,10 +452,10 @@ private theorem checkBstTerm_two {σ : Type} (P : Program) (sys : IRSyscallSem �
             rw [h00]; simp only [↓reduceIte, LowerProofs.bindBlockParams, hBParNil,
                                  List.zip_nil_left, bindParallelVals]
             cases k with
-            | zero => unfold evalIRProgBlocks; rfl
+            | zero => unfold runIRBlocks; rfl
             | succ k' =>
-              unfold evalIRProgBlocks; rw [hFind]; dsimp only; rw [hBStNil]
-              unfold evalIRProgBlocks.evalIRProgStmts; dsimp only; rw [hBTm]
+              unfold runIRBlocks; rw [hFind]; dsimp only; rw [hBStNil]
+              unfold runIRBlocks.runIRStmts; dsimp only; rw [hBTm]
               exact evalTermStep_eq1 P sys f' k' d cB tB defBlk st env
         constructor
         · intro k h; rw [hStep k] at h; unfold evalSwitchCases
@@ -463,7 +463,7 @@ private theorem checkBstTerm_two {σ : Type} (P : Program) (sys : IRSyscallSem �
           | true => rw [hA] at h; simp only [↓reduceIte] at h; exact ⟨k, Nat.le_refl k, h⟩
           | false =>
             rw [hA] at h; simp only [Bool.false_eq_true, ↓reduceIte] at h
-            cases k with | zero => cases h | succ k' => exact ⟨k', Nat.le_succ k', h⟩
+            cases k with | zero => exact absurd h.symm ho | succ k' => exact ⟨k', Nat.le_succ k', h⟩
         · intro k h; unfold evalSwitchCases at h
           cases hA : (st.vregs d == signExt32 c) with
           | true => rw [hA] at h; simp only [↓reduceIte] at h; exact ⟨k, by rw [hStep k, hA]; exact h⟩
@@ -473,12 +473,12 @@ private theorem checkBstTerm_two {σ : Type} (P : Program) (sys : IRSyscallSem �
 
 private theorem checkBstTerm_sound {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f' : Func)
     (disc : VReg) (defBlk : BlockId) (fuel : Nat) (sorted : List (Int32 × BlockId)) (t : Term)
-    (st : IRState) (env : σ) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : σ)
+    (st : IRState) (env : σ) (o : IREnd σ) (ho : o ≠ .stuck)
     (hBst : checkBstTerm f'.blocks.toList disc defBlk fuel sorted t = true) :
-    (∀ k, evalTermStep P sys f' k t st env = .halted rv mem' env' →
-      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f' k' (evalSwitchCases (st.vregs disc) sorted defBlk) st env = .halted rv mem' env') ∧
-    (∀ k, jumpEmptyTarget P sys f' k (evalSwitchCases (st.vregs disc) sorted defBlk) st env = .halted rv mem' env' →
-      ∃ k', evalTermStep P sys f' k' t st env = .halted rv mem' env') := by
+    (∀ k, evalTermStep P sys f' k t st env = o →
+      ∃ k', k' ≤ k ∧ jumpEmptyTarget P sys f' k' (evalSwitchCases (st.vregs disc) sorted defBlk) st env = o) ∧
+    (∀ k, jumpEmptyTarget P sys f' k (evalSwitchCases (st.vregs disc) sorted defBlk) st env = o →
+      ∃ k', evalTermStep P sys f' k' t st env = o) := by
   induction fuel generalizing sorted t with
   | zero =>
     cases sorted with
@@ -497,7 +497,7 @@ private theorem checkBstTerm_sound {σ : Type} (P : Program) (sys : IRSyscallSem
         cases rest2 with
         | nil =>
           rcases p with ⟨cA, tA⟩; rcases p2 with ⟨cB, tB⟩
-          exact checkBstTerm_two P sys f' disc defBlk cA cB tA tB t st env rv mem' env' hBst
+          exact checkBstTerm_two P sys f' disc defBlk cA cB tA tB t st env o ho hBst
         | cons _ _ => unfold checkBstTerm at hBst; cases hBst
   | succ f'fuel ih =>
     cases sorted with
@@ -516,7 +516,7 @@ private theorem checkBstTerm_sound {σ : Type} (P : Program) (sys : IRSyscallSem
         cases rest2 with
         | nil =>
           rcases p with ⟨cA, tA⟩; rcases p2 with ⟨cB, tB⟩
-          exact checkBstTerm_two P sys f' disc defBlk cA cB tA tB t st env rv mem' env' hBst
+          exact checkBstTerm_two P sys f' disc defBlk cA cB tA tB t st env o ho hBst
         | cons p3 rest3 =>
           let allCases := p :: p2 :: p3 :: rest3
           unfold checkBstTerm at hBst
@@ -566,27 +566,27 @@ private theorem checkBstTerm_sound {σ : Type} (P : Program) (sys : IRSyscallSem
                       simp only [↓reduceIte, LowerProofs.bindBlockParams, hLParNil,
                                  List.zip_nil_left, bindParallelVals]
                       cases k with
-                      | zero => unfold evalIRProgBlocks; rfl
+                      | zero => unfold runIRBlocks; rfl
                       | succ k' =>
-                        conv => lhs; unfold evalIRProgBlocks
+                        conv => lhs; unfold runIRBlocks
                         rw [hFl]; dsimp only; rw [hLStNil]
-                        conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
+                        conv => lhs; unfold runIRBlocks.runIRStmts
                         rfl
                     · simp only [hLt, decide_false, Bool.false_eq_true, ↓reduceIte]; rw [hFr]; dsimp only; rw [hRPar, h00]
                       simp only [↓reduceIte, LowerProofs.bindBlockParams, hRParNil,
                                  List.zip_nil_left, bindParallelVals]
                       cases k with
-                      | zero => unfold evalIRProgBlocks; rfl
+                      | zero => unfold runIRBlocks; rfl
                       | succ k' =>
-                        conv => lhs; unfold evalIRProgBlocks
+                        conv => lhs; unfold runIRBlocks
                         rw [hFr]; dsimp only; rw [hRStNil]
-                        conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
+                        conv => lhs; unfold runIRBlocks.runIRStmts
                         rfl
                   constructor
                   · intro k h
                     rw [hStep k] at h
                     cases k with
-                    | zero => cases h
+                    | zero => exact absurd h.symm ho
                     | succ k' =>
                       by_cases hLt : (st.vregs d).toNat < midKey.toInt.toNat
                       · simp only [hLt, ↓reduceIte] at h
@@ -634,26 +634,28 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
       exact ⟨b2, rfl, hP.1.1, hP.1.2, hP.2⟩
   -- Forward (`f → f'`)
   have hSimFwd : ∀ (P : Program) (fuel : Nat) (bid : BlockId) (st : IRState) (env : σ)
-      (rv : UInt64) (mem' : UInt64 → UInt8) (env' : σ),
-      evalIRProgBlocks P sys f fuel bid st env = .halted rv mem' env' →
-      ∃ fuel2, evalIRProgBlocks P sys f' fuel2 bid st env = .halted rv mem' env' := by
+      (o : IREnd σ), o ≠ .stuck →
+      runIRBlocks P sys f fuel bid st env = o →
+      ∃ fuel2, runIRBlocks P sys f' fuel2 bid st env = o := by
     intro P fuel
     induction fuel using Nat.strongRecOn with
     | ind n ih =>
-      intro bid st env rv mem' env' hRun
+      intro bid st env o ho hRun
       cases n with
-      | zero => unfold evalIRProgBlocks at hRun; cases hRun
+      | zero => unfold runIRBlocks at hRun; exact absurd hRun.symm ho
       | succ k =>
-        unfold evalIRProgBlocks at hRun
+        unfold runIRBlocks at hRun
         cases hf1 : findBlock? f.blocks.toList bid with
-        | none => rw [hf1] at hRun; cases hRun
+        | none => rw [hf1] at hRun; exact absurd hRun.symm ho
         | some b1 =>
           rw [hf1] at hRun; dsimp only at hRun
           rcases hMatchBlk bid b1 hf1 with ⟨b2, hf2, hBP, hBS, hSw⟩
-          cases hS1 : evalIRProgBlocks.evalIRProgStmts P sys k b1.stmts.toList st env with
-          | none => rw [hS1] at hRun; cases hRun
-          | some res1 =>
-            rcases res1 with ⟨st1, env1⟩
+          cases hS1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st env with
+          | stuck => rw [hS1] at hRun; exact absurd hRun.symm ho
+          | refused =>
+            rw [hS1] at hRun; subst hRun
+            exact ⟨k + 1, by unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS1]⟩
+          | ok st1 env1 =>
             rw [hS1] at hRun; dsimp only at hRun
             unfold checkSwitchTerm at hSw
             split at hSw
@@ -661,27 +663,27 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
               have hEq : b1.term = b2.term := decide_eq_true_eq.mp hTmEq
               cases hT : evalIRTerm b1.term st1 with
               | ret v =>
-                rw [hT] at hRun; cases hRun
+                rw [hT] at hRun; subst hRun
                 refine ⟨k + 1, ?_⟩
-                unfold evalIRProgBlocks; rw [hf2]; dsimp only; rw [← hBS, hS1]; dsimp only; rw [← hEq, hT]
-              | trap => rw [hT] at hRun; cases hRun
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS1]; dsimp only; rw [← hEq, hT]
+              | trap => rw [hT] at hRun; exact absurd hRun.symm ho
               | jump tgt args =>
                 rw [hT] at hRun; dsimp only at hRun
                 cases hFt1 : findBlock? f.blocks.toList tgt with
-                | none => rw [hFt1] at hRun; cases hRun
+                | none => rw [hFt1] at hRun; exact absurd hRun.symm ho
                 | some tb1 =>
                   rw [hFt1] at hRun; dsimp only at hRun
                   rcases hMatchBlk tgt tb1 hFt1 with ⟨tb2, hFt2, hTbP, _, _⟩
                   split at hRun
                   · rename_i hAr
-                    rcases ih k (Nat.lt_succ_self k) tgt (LowerProofs.bindBlockParams tb1.params args st1) env1 rv mem' env' hRun with ⟨fuel2, hF2⟩
+                    rcases ih k (Nat.lt_succ_self k) tgt (LowerProofs.bindBlockParams tb1.params args st1) env1 o ho hRun with ⟨fuel2, hF2⟩
                     let fMax := max k fuel2
                     refine ⟨fMax + 1, ?_⟩
-                    unfold evalIRProgBlocks; rw [hf2]; dsimp only; rw [← hBS]
-                    rw [evalIRProgStmts_fuel_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS1]
+                    unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS]
+                    rw [runIRStmts_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS1]
                     dsimp only; rw [← hEq, hT]; dsimp only; rw [hFt2]; dsimp only; rw [← hTbP]; simp only [hAr, ↓reduceIte]
-                    exact (CompileProofs.evalIRProgBlocks_fuel_mono P sys fuel2 fMax (Nat.le_max_right ..)).1 f' tgt _ env1 rv mem' env' hF2
-                  · cases hRun
+                    exact (runIRBlocks_fuel_mono P sys fuel2 fMax (Nat.le_max_right ..)).1 f' tgt _ env1 o ho hF2
+                  · exact absurd hRun.symm ho
             · cases hTm1 : b1.term with
               | brCmpImm op disc _ _ _ _ _ =>
                 cases op with
@@ -690,9 +692,9 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                   simp only [Bool.and_eq_true] at hSw
                   rcases hSw with ⟨⟨hLin, hSame⟩, hBst⟩
                   rw [← hTm1] at hLin hSame hBst
-                  have hRunStep : evalTermStep P sys f k b1.term st1 env1 = .halted rv mem' env' := by
+                  have hRunStep : evalTermStep P sys f k b1.term st1 env1 = o := by
                     unfold evalTermStep; exact hRun
-                  rcases (checkLinearChain_sound P sys f disc _ _ b1.term st1 env1 rv mem' env' hLin).1 k hRunStep with
+                  rcases (checkLinearChain_sound P sys f disc _ _ b1.term st1 env1 o ho hLin).1 k hRunStep with
                     ⟨k', hk', hJmp⟩
                   unfold jumpEmptyTarget at hJmp
                   let tgt := evalSwitchCases (st1.vregs disc) (extractLinearChain f.blocks.toList disc 64 b1.term).1
@@ -705,61 +707,63 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                       (extractLinearChain f.blocks.toList disc 64 b1.term).2 :=
                     sameSwitchCases_sound _ _ _ hSame (st1.vregs disc)
                   cases hFt1 : findBlock? f.blocks.toList tgt with
-                  | none => rw [hFt1] at hJmp; cases hJmp
+                  | none => rw [hFt1] at hJmp; exact absurd hJmp.symm ho
                   | some tb1 =>
                     rw [hFt1] at hJmp; dsimp only at hJmp
                     rcases hMatchBlk tgt tb1 hFt1 with ⟨tb2, hFt2, hTbP, _, _⟩
                     split at hJmp
                     · rename_i hAr
-                      rcases ih k' (Nat.lt_succ_of_le hk') tgt st1 env1 rv mem' env' hJmp with ⟨fuel2, hF2⟩
+                      rcases ih k' (Nat.lt_succ_of_le hk') tgt st1 env1 o ho hJmp with ⟨fuel2, hF2⟩
                       have hJmp2 : jumpEmptyTarget P sys f' fuel2
                           (evalSwitchCases (st1.vregs disc)
                             ((extractLinearChain f.blocks.toList disc 64 b1.term).1.toArray.qsort (fun a b => a.1.toInt < b.1.toInt)).toList
-                            (extractLinearChain f.blocks.toList disc 64 b1.term).2) st1 env1 = .halted rv mem' env' := by
+                            (extractLinearChain f.blocks.toList disc 64 b1.term).2) st1 env1 = o := by
                         rw [← hTgtEq]; unfold jumpEmptyTarget; rw [hFt2]; dsimp only; rw [← hTbP]; simp only [hAr, ↓reduceIte]; exact hF2
-                      rcases (checkBstTerm_sound P sys f' disc _ 32 _ b2.term st1 env1 rv mem' env' hBst).2 fuel2 hJmp2 with
+                      rcases (checkBstTerm_sound P sys f' disc _ 32 _ b2.term st1 env1 o ho hBst).2 fuel2 hJmp2 with
                         ⟨k2, hStep2⟩
                       let fMax := max k k2
                       refine ⟨fMax + 1, ?_⟩
-                      unfold evalIRProgBlocks; rw [hf2]; dsimp only; rw [← hBS]
-                      rw [evalIRProgStmts_fuel_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS1]
+                      unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS]
+                      rw [runIRStmts_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS1]
                       dsimp only
                       unfold evalTermStep at hStep2
                       cases hT2 : evalIRTerm b2.term st1 with
                       | ret v => rw [hT2] at hStep2; exact hStep2
-                      | trap => rw [hT2] at hStep2; cases hStep2
+                      | trap => rw [hT2] at hStep2; exact absurd hStep2.symm ho
                       | jump tg2 a2 =>
                         rw [hT2] at hStep2; dsimp only at hStep2 ⊢
                         cases hFt2' : findBlock? f'.blocks.toList tg2 with
-                        | none => rw [hFt2'] at hStep2; cases hStep2
+                        | none => rw [hFt2'] at hStep2; exact absurd hStep2.symm ho
                         | some tb2' =>
                           rw [hFt2'] at hStep2; dsimp only at hStep2 ⊢
                           split at hStep2
                           · rename_i hAr2; simp only [hAr2, ↓reduceIte]
-                            exact (CompileProofs.evalIRProgBlocks_fuel_mono P sys k2 fMax (Nat.le_max_right ..)).1 f' tg2 _ env1 rv mem' env' hStep2
-                          · cases hStep2
-                    · cases hJmp
+                            exact (runIRBlocks_fuel_mono P sys k2 fMax (Nat.le_max_right ..)).1 f' tg2 _ env1 o ho hStep2
+                          · exact absurd hStep2.symm ho
+                    · exact absurd hJmp.symm ho
                 | _ => rw [hTm1] at hSw; cases hSw
               | _ => rw [hTm1] at hSw; cases hSw
   -- Backward (`f' → f`) — only need to consider `bid` present in `f.blocks`!
   have hSimBwd : ∀ (P : Program) (fuel : Nat) (bid : BlockId) (b1 : Block) (st : IRState) (env : σ)
-      (rv : UInt64) (mem' : UInt64 → UInt8) (env' : σ),
+      (o : IREnd σ), o ≠ .stuck →
       findBlock? f.blocks.toList bid = some b1 →
-      evalIRProgBlocks P sys f' fuel bid st env = .halted rv mem' env' →
-      ∃ fuel1, evalIRProgBlocks P sys f fuel1 bid st env = .halted rv mem' env' := by
+      runIRBlocks P sys f' fuel bid st env = o →
+      ∃ fuel1, runIRBlocks P sys f fuel1 bid st env = o := by
     intro P fuel
     induction fuel using Nat.strongRecOn with
     | ind n ih =>
-      intro bid b1 st env rv mem' env' hf1 hRun
+      intro bid b1 st env o ho hf1 hRun
       cases n with
-      | zero => unfold evalIRProgBlocks at hRun; cases hRun
+      | zero => unfold runIRBlocks at hRun; exact absurd hRun.symm ho
       | succ k =>
         rcases hMatchBlk bid b1 hf1 with ⟨b2, hf2, hBP, hBS, hSw⟩
-        unfold evalIRProgBlocks at hRun; rw [hf2] at hRun; dsimp only at hRun; rw [← hBS] at hRun
-        cases hS2 : evalIRProgBlocks.evalIRProgStmts P sys k b1.stmts.toList st env with
-        | none => rw [hS2] at hRun; cases hRun
-        | some res2 =>
-          rcases res2 with ⟨st1, env1⟩
+        unfold runIRBlocks at hRun; rw [hf2] at hRun; dsimp only at hRun; rw [← hBS] at hRun
+        cases hS2 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st env with
+        | stuck => rw [hS2] at hRun; exact absurd hRun.symm ho
+        | refused =>
+          rw [hS2] at hRun; subst hRun
+          exact ⟨k + 1, by unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS2]⟩
+        | ok st1 env1 =>
           rw [hS2] at hRun; dsimp only at hRun
           unfold checkSwitchTerm at hSw
           split at hSw
@@ -768,10 +772,10 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
             rw [← hEq] at hRun
             cases hT : evalIRTerm b1.term st1 with
             | ret v =>
-              rw [hT] at hRun; cases hRun
+              rw [hT] at hRun; subst hRun
               refine ⟨k + 1, ?_⟩
-              unfold evalIRProgBlocks; rw [hf1]; dsimp only; rw [hS2]; dsimp only; rw [hT]
-            | trap => rw [hT] at hRun; cases hRun
+              unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS2]; dsimp only; rw [hT]
+            | trap => rw [hT] at hRun; exact absurd hRun.symm ho
             | jump tgt args =>
               rw [hT] at hRun; dsimp only at hRun
               have hEdge : (tgt, args) ∈ b1.term.edges := by
@@ -796,14 +800,14 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
               rw [← hTbP] at hRun
               split at hRun
               · rename_i hAr
-                rcases ih k (Nat.lt_succ_self k) tgt tb1 (LowerProofs.bindBlockParams tb1.params args st1) env1 rv mem' env' hFt1 hRun with ⟨fuel1, hF1⟩
+                rcases ih k (Nat.lt_succ_self k) tgt tb1 (LowerProofs.bindBlockParams tb1.params args st1) env1 o ho hFt1 hRun with ⟨fuel1, hF1⟩
                 let fMax := max k fuel1
                 refine ⟨fMax + 1, ?_⟩
-                unfold evalIRProgBlocks; rw [hf1]; dsimp only
-                rw [evalIRProgStmts_fuel_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS2]
+                unfold runIRBlocks; rw [hf1]; dsimp only
+                rw [runIRStmts_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS2]
                 dsimp only; rw [hT]; dsimp only; rw [hFt1]; dsimp only; simp only [hAr, ↓reduceIte]
-                exact (CompileProofs.evalIRProgBlocks_fuel_mono P sys fuel1 fMax (Nat.le_max_right ..)).1 f tgt _ env1 rv mem' env' hF1
-              · cases hRun
+                exact (runIRBlocks_fuel_mono P sys fuel1 fMax (Nat.le_max_right ..)).1 f tgt _ env1 o ho hF1
+              · exact absurd hRun.symm ho
           · cases hTm1 : b1.term with
             | brCmpImm op disc _ _ _ _ _ =>
               cases op with
@@ -812,9 +816,9 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                 simp only [Bool.and_eq_true] at hSw
                 rcases hSw with ⟨⟨hLin, hSame⟩, hBst⟩
                 rw [← hTm1] at hLin hSame hBst
-                have hRunStep : evalTermStep P sys f' k b2.term st1 env1 = .halted rv mem' env' := by
+                have hRunStep : evalTermStep P sys f' k b2.term st1 env1 = o := by
                   unfold evalTermStep; exact hRun
-                rcases (checkBstTerm_sound P sys f' disc _ 32 _ b2.term st1 env1 rv mem' env' hBst).1 k hRunStep with
+                rcases (checkBstTerm_sound P sys f' disc _ 32 _ b2.term st1 env1 o ho hBst).1 k hRunStep with
                   ⟨k', hk', hJmp2⟩
                 have hTgtEq := sameSwitchCases_sound _ _ (extractLinearChain f.blocks.toList disc 64 b1.term).2 hSame (st1.vregs disc)
                 rw [← hTgtEq] at hJmp2
@@ -879,31 +883,31 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                 rw [hFt2] at hJmp2; dsimp only at hJmp2; rw [← hTbP] at hJmp2
                 split at hJmp2
                 · rename_i hAr
-                  rcases ih k' (Nat.lt_succ_of_le hk') tgt tb1 st1 env1 rv mem' env' hFt1 hJmp2 with ⟨fuel1, hF1⟩
-                  have hJmp1 : jumpEmptyTarget P sys f fuel1 tgt st1 env1 = .halted rv mem' env' := by
+                  rcases ih k' (Nat.lt_succ_of_le hk') tgt tb1 st1 env1 o ho hFt1 hJmp2 with ⟨fuel1, hF1⟩
+                  have hJmp1 : jumpEmptyTarget P sys f fuel1 tgt st1 env1 = o := by
                     unfold jumpEmptyTarget; rw [hFt1]; dsimp only; simp only [hAr, ↓reduceIte]; exact hF1
-                  rcases (checkLinearChain_sound P sys f disc _ _ b1.term st1 env1 rv mem' env' hLin).2 fuel1 hJmp1 with
+                  rcases (checkLinearChain_sound P sys f disc _ _ b1.term st1 env1 o ho hLin).2 fuel1 hJmp1 with
                     ⟨k1, hStep1⟩
                   let fMax := max k k1
                   refine ⟨fMax + 1, ?_⟩
-                  unfold evalIRProgBlocks; rw [hf1]; dsimp only
-                  rw [evalIRProgStmts_fuel_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS2]
+                  unfold runIRBlocks; rw [hf1]; dsimp only
+                  rw [runIRStmts_mono P sys b1.stmts.toList k fMax (Nat.le_max_left ..) st st1 env env1 hS2]
                   dsimp only
                   unfold evalTermStep at hStep1
                   cases hT1 : evalIRTerm b1.term st1 with
                   | ret v => rw [hT1] at hStep1; exact hStep1
-                  | trap => rw [hT1] at hStep1; cases hStep1
+                  | trap => rw [hT1] at hStep1; exact absurd hStep1.symm ho
                   | jump tg1 a1 =>
                     rw [hT1] at hStep1; dsimp only at hStep1 ⊢
                     cases hFt1' : findBlock? f.blocks.toList tg1 with
-                    | none => rw [hFt1'] at hStep1; cases hStep1
+                    | none => rw [hFt1'] at hStep1; exact absurd hStep1.symm ho
                     | some tb1' =>
                       rw [hFt1'] at hStep1; dsimp only at hStep1 ⊢
                       split at hStep1
                       · rename_i hAr1; simp only [hAr1, ↓reduceIte]
-                        exact (CompileProofs.evalIRProgBlocks_fuel_mono P sys k1 fMax (Nat.le_max_right ..)).1 f tg1 _ env1 rv mem' env' hStep1
-                      · cases hStep1
-                · cases hJmp2
+                        exact (runIRBlocks_fuel_mono P sys k1 fMax (Nat.le_max_right ..)).1 f tg1 _ env1 o ho hStep1
+                      · exact absurd hStep1.symm ho
+                · exact absurd hJmp2.symm ho
               | _ => rw [hTm1] at hSw; cases hSw
             | _ => rw [hTm1] at hSw; cases hSw
   rcases Option.isSome_iff_exists.mp h01 with ⟨b01, hf01⟩
@@ -911,9 +915,10 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
   have hInitEq : ∀ args mem sp ro, initFuncIRState f args mem sp ro = initFuncIRState f' args mem sp ro := by
     intro args mem sp ro; unfold initFuncIRState; rw [hPar]
   constructor
-  · intro fuel args mem sp ro rb env rv mem' env' h
-    rw [← hInitEq]; exact hSimFwd P fuel 0 _ env rv mem' env' h
-  · intro fuel args mem sp ro rb env rv mem' env' h
-    rw [hInitEq]; exact hSimBwd P fuel 0 b01 _ env rv mem' env' hf01 h
+  · intro fuel args mem sp ro rb env o ho h
+    rw [← hInitEq]; exact hSimFwd P fuel 0 _ env o ho h
+  · intro fuel args mem sp ro rb env o ho h
+    rw [hInitEq]; exact hSimBwd P fuel 0 b01 _ env o ho hf01 h
+
 
 end LeanSVM.Compiler.OptimizeProofs
