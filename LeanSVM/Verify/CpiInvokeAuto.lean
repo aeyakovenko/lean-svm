@@ -1074,31 +1074,6 @@ private theorem infoMember {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (vie
       obtain ⟨b, hb, fields⟩ := ih (p + 56) (by omega) tail
       exact ⟨b, List.mem_cons_of_mem _ hb, fields⟩
 
-/-- Lift the exact syscall filter to full serialized slots, including headers and realloc space.
-Only caller views that the matching metas allow to write need a dirty slot. -/
-theorem CpiInvokeSpec.frameSlots {s u t call program ix entries views}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {tx : ByteArray} {pid : Pubkey} {n : Nat}
-    (wire : CpiInvokeSpec s u call program ix entries views) (ok : SignedCpiCallSpec call u t)
-    (b : TxSlotBundle c ms sg tx pid n) {dirty : List Nat} (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (cover : ∀ a ∈ views, ∀ p, cpiMetaAllowsWrite u.mem (call.inv u) (expectedCpiInfo s p a) = true →
-      ∃ j : Fin n, j.val ∈ dirty ∧ b.nonDup j = true ∧ a = b.slotPtr j.val ∧
-        s.readU64 (a + ABI.accDataLenOffset) = UInt64.ofNat (b.acct j).data.size) :
-    MemStackOr s t (b.inDirtySlots dirty) := by
-  have syscall := cpi_preserves_other_slots b dirty ok.run fun info mem wr => by
-    change info ∈ (call.inv u).infos at mem
-    rw [wire.infos] at mem
-    obtain ⟨a, ha, fields, scratch⟩ := infoMember call.infosPtr views wire.infosEnd mem
-    have allow := fields ▸ wr
-    obtain ⟨j, dirtySlot, nd, rfl, len⟩ := cover a ha info.infoPtr allow
-    refine ⟨j, dirtySlot, nd, scratch, ?_, ?_, ?_, ?_⟩
-    · exact congrArg CpiAccountInfo.ownerPtr fields
-    · exact congrArg CpiAccountInfo.lamportsPtr fields
-    · exact congrArg CpiAccountInfo.dataPtr fields
-    · exact (congrArg CpiAccountInfo.dataLen fields).trans len
-  have prep : MemStackOr s u (fun _ => False) :=
-    fun x hout => wire.above x (Nat.le_trans hi (Nat.le_of_not_gt fun h => hout (Or.inl h)))
-  exact AgaveAuto.CpiFrame.prepend prep syscall.2.2.2.2.1
-
 /-- Consume the terminal rc guard left by `svm_peel_cpi` in an existing CPI wrapper. -/
 theorem signedCall_of_guard {call : CpiCallArgs} {s u t : SvmState} {rc err : UInt64}
     (invoke : CpiCallSpec call s u rc) (guard : SolanaM.require (rc == 0) err u = .ok () t) :

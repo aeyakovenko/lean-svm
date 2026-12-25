@@ -6,40 +6,6 @@ namespace LeanSVM.Verify.FrameAuto
 
 open LeanSVM TxCommitFrame
 
-section Commit
-
-variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
-  {ix : ByteArray} {progId : Pubkey} {n : Nat}
-  {b : TxSlotBundle c metas signers ix progId n} {dirty : List (Fin n)} {sPre sPost : SvmState}
-
-/-- Lift a successful handler with one classic SPL Token `TransferChecked`, using the
-    successful CPI and the data-only frames immediately before and after it. The transfer
-    frame includes clean-account equality and the source, destination, and dirty readbacks. -/
-theorem lift_spl_commit (slots : TransferSlots b) {α : Type} {handler : SolanaM α} {r : α}
-    {hCpi : VerifyCpiHandler} {amount : UInt64} {decimals : UInt8}
-    (hPol : CpiPolicyAgave progId hCpi) (hPre : sPre.mem = b.sPre.mem)
-    (spec : ∀ final, handler sPre = .ok r final →
-      ∃ mid after, CPI.tokenTransferChecked (b.slotPtr slots.token.val) (b.slotPtr slots.source.val)
-        (b.slotPtr slots.mint.val) (b.slotPtr slots.destination.val)
-        (b.slotPtr slots.authority.val) amount decimals mid = .ok () after ∧
-      mid.cpiHandler = hCpi ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
-      376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
-      after.readU64 (b.slotPtr slots.source.val + ABI.accLamportsOffset) ≠ 0 ∧
-      after.readU64 (b.slotPtr slots.destination.val + ABI.accLamportsOffset) ≠ 0 ∧
-      MemStackOr sPre mid (dirtyData b dirty) ∧ MemStackOr after final (dirtyData b dirty))
-    (hRun : handler sPre = .ok r sPost)
-    (hw : ∀ i ∈ dirty, WritableSlot b i)
-    (hCover : CommitCoverage b (slots.source :: slots.destination :: dirty))
-    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
-    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
-    (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty) :
-    TransferFrame b dirty sPost slots amount ∧ b.key slots.authority ∈ signers := by
-  obtain ⟨mid, after, hTransfer, hHandler, hPriv, hRoom, hStack, hSrcLam, hDstLam, hPrefix, hTail⟩ :=
-    spec sPost hRun
-  exact splTransfer_of_memStackOr slots hPol hHandler hPriv hPre hPrefix hTail hw hCover.covers
-    hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst hRoom hStack hTransfer
-
-end Commit
 
 namespace Examples
 

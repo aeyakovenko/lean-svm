@@ -176,7 +176,6 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | `TxSlotBundle`, `TxCommitFrame.{dirtyKeys,dirtyData,CoversAbsentWritable,WritableSlot,SlotDisjoint,slotDisjoint}` | Serialized-slot bundle + dirty-set vocabulary. |
 | `TxCommitFrame.{Frame,DataFrame,SlotReadback,readback_of_header,of_memStackOr,accts_unchanged_of_memStackOr}` | Account-DB frame (`Frame.acct_unchanged/slot_unchanged/metadata_unchanged`) and exact committed-slot readback. |
 | `handler_lift_cpiFree`, `handler_lift_cpiFree_withCpi` | CPI-free handler memory spec ⟹ `DataFrame`. |
-| `TransferSlots`, `TransferFrame`, `splTransfer_of_memStackOr`, `splTransferSigned_of_memStackOr`, `handler_lift_splTransfer` | Handler with one SPL `TransferChecked` ⟹ exact source/destination amounts + `authority ∈ signers`. |
 | `AgaveConstructiveStep.{ofBounds,ofChainDataBounded}` | Build bundles from chain bounds. |
 | `SvmPeel.PureOp` (+ `instBind/instIte/instDite/inst<Prim>`) | Instance-resolved purity of `do`-prefixes. `svm_struct` provides an instance for each generated `get_f`. |
 | `SvmPeel.bind_pureM_ok`, `bind_require_ok`, `bind_{load,rawLoad,store,rawStore}U{8,16,32,64}_ok`, `bind_{dataLen,isSigner,isWritable,pubkeyEq}_ok`, `bind_checked{Add,Sub}64_ok`, `bind_ite_{require,pureM,unit}_ok`, `ite_jp_{require,pureM,unit}_ok` | One-step peel lemmas; `ite_jp_*` = do-notation join-point `if`. |
@@ -233,7 +232,6 @@ Standalone import (not in `import LeanSVM.Verify`); imports `TxCommitFrame` + `H
 | `CommitCoverage b dirty`, `CommitCoverage.covers`, `CommitCoverage.{fullBundle,materialized,materialized_facts,full_nonDup}` | Dirty keys cover absent-writable slots `commitTx` materializes ⟹ `CoversAbsentWritable`. |
 | `CleanAccounts b dirty sPost` | `commitTx` leaves `accts key` unchanged for `key ∉ dirtyKeys b dirty`. |
 | `lift_data_commit` | `MemStackOr sPre sPost (dirtyData b dirty)` + `hw` + `CommitCoverage` ⟹ `CleanAccounts ∧ ∀ i ∈ dirty, SlotReadback b sPost i`. |
-| `lift_spl_commit` | Handler with one `CPI.tokenTransferChecked` ⟹ `TransferFrame ∧ b.key slots.authority ∈ signers`; `CommitCoverage b (source :: destination :: dirty)`, source/dest `∉ dirty`. |
 | `slotSize`, `WithinSlot`, `slots_disjoint`, `slot_base_span`, `slot_subspan`, `slot_data_subspan`, `slot_data_span`, `slot_spanValid`, `account_stack_disjoint`, `fields_disjoint`, `base_field_disjoint`, `header_end_lt`, `not_dirtyData_of_clean_slot` | Serialized-slot span geometry. |
 | `keyPtr_noWrap`, `ownerPtr_noWrap`, `dataPtr_noWrap`, `lamportsOffset_noWrap`, `dataLenOffset_noWrap` | Header pointer arithmetic does not wrap (`a.toNat + 88 < 2^64`). |
 | `MemStackOr.{trans_union,weaken_or,readU8_disjoint,readU64_disjoint,readPubkey_disjoint,readStruct_disjoint}` | Framing reads through `MemStackOr` (re-exported to `LeanSVM.Verify.MemStackOr`). |

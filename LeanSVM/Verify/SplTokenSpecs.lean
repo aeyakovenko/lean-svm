@@ -589,7 +589,8 @@ abbrev tcInfo (s : SvmState) (ip acc : UInt64) : CpiAccountInfo :=
     isWritable := s.mem (acc + ABI.accIsWritableOffset) != 0 }
 
 /-- `a` lies behind the data of one of `accs` that the calling program owns, so a successful call that passes it
-    may have cleared that byte (`cpiClears`). Read from the state before the call. -/
+    may have cleared that byte (`cpiClears`). Read from the state before the call. An account the System program
+    owns is never cut, since no SBF program runs under the System program's id. -/
 def BehindData (s : SvmState) (accs : List AccountView) (a : UInt64) : Bool :=
   accs.any fun acc =>
     (memReadBytes s.mem (AccountView.ownerPtr acc) 32 == s.callerProgramId &&
