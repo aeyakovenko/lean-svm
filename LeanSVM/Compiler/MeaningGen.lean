@@ -532,11 +532,11 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let shift := (jumps b).filter (· != j) |>.map fun k =>
       s!"replace hj{k} := {lib}join_cons (g := g{j}) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
     modify fun s => { s with joins := s.joins.filter (·.1 != j) }
-    pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)"] ++ shift ++
-      [s!"have hj{j} : {fact} :=\n    ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
+    pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)",
+      s!"have hj{j} : {fact} :=\n    ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
         s!"      rw [hg{j}]\n" ++
         s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}⟩"]
-      ++ p)
+      ++ shift ++ p)
   | .jmp j args => do
     let i ← joinOf' j
     unless args.length == i.params.length do fail s!"the arguments of the join point {j}"
@@ -607,7 +607,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let (t1, p1) ← arm true (path ++ [2]) b1
     let (t0, p0) ← arm false (path ++ [1]) b0
     pure (s!"if {c} then\n  {indent t1}\nelse\n  {indent t0}",
-      s!"refine {lib}node_if {p} (fun g => ?_) (fun g => ?_)" :: p1 ++ p0)
+      s!"refine {lib}node_if{if st.pureResult then "Pure" else ""} {p} (fun g => ?_) (fun g => ?_)" :: p1 ++ p0)
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
@@ -946,7 +946,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
         o.total || !o.sig.monadic
     let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, total⟩
     sources := if isEntry then sources else sources ++ [s!"{fn}_source"]
-    if let some m := measure then
+    if let some m := measure.filter (fun _ => s.monadic) then
       -- That a recursive function never fails with `0` is by induction on its counter.
       let all := " ".intercalate ws
       let inner := recursive.map (s!"with_reducible apply {·} | ")

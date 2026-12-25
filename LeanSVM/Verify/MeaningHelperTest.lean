@@ -28,20 +28,16 @@ def fallibleEntry (input : Ptr) : SolanaM Unit := do
   let m ← checked n
   note m
 
+/-- Narrow arguments. -/
+@[noinline] def scaled (x : UInt64) (by_ : UInt8) (plus : UInt32) : UInt64 := x * by_.toUInt64 + plus.toUInt64
+
 /-- A branch whose arms join, with a value of before the join used after it, and both kinds of call. -/
 def joinEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   let k := if n = 0 then 5 else n
   let k := mix k n
   let m ← loadU64 input
-  note (mix k m)
-
-/-- Narrow arguments. -/
-@[noinline] def scaled (x : UInt64) (by_ : UInt8) (plus : UInt32) : UInt64 := x * by_.toUInt64 + plus.toUInt64
-
-def narrowEntry (input : Ptr) : SolanaM Unit := do
-  let a ← loadU64 input
-  let k ← loadU8 (input + 8)
-  note (scaled a k 7)
+  let narrow ← loadU8 (input + 8)
+  note (scaled (mix k m) narrow 7)
 
 end LeanSVM.Verify.MeaningHelperTest

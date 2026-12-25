@@ -68,6 +68,18 @@ theorem node_if {α : Type} {enc : α → MonoVal} {v : MonoVar} {c : Prop} [Dec
   · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
     exact h0 e
 
+/-- `node_if` in a function that is not in `SolanaM`. -/
+theorem node_ifPure {v : MonoVar} {c : Prop} [Decidable c] {x y : UInt64} {B0 B1 : MonoCode}
+    (hv : look l v = some (.scalar (boolW (decide c))))
+    (h1 : c → denote m ro call B1 l J mc = pureStep x mc) (h0 : ¬c → denote m ro call B0 l J mc = pureStep y mc) :
+    denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc = pureStep (if c then x else y) mc := by
+  simp only [denote, hv, scrutinee, alts_bool]
+  by_cases e : c
+  · simp only [e, decide_true, ↓reduceIte]
+    exact h1 e
+  · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
+    exact h0 e
+
 /-! ### `UInt64` -/
 
 theorem apply_mul64 {a b : UInt64} (hd : findDecl m `UInt64.mul = none) :

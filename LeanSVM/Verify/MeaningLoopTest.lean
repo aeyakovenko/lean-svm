@@ -49,11 +49,21 @@ decreasing_by
   simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
   omega
 
+/-- A pure function, halving by division. -/
+@[noinline] def total (acc bit : UInt64) : UInt64 :=
+  if _h : bit > 0 then total (acc + bit) (bit / 2) else acc
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
 /-- All three shapes: below a bound read from the input, halving, and down to zero. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   mark input 0 n
   bits input 64
+  storeU64 input 8 (total 0 n)
   clear input 8 2
 
 end LeanSVM.Verify.MeaningLoopTest
