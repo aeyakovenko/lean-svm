@@ -192,6 +192,31 @@ def SyscallRespectsPrivate (x : Input) (ms : MonoState) : Prop :=
     ∃ mem', solanaSyscallSem.call sym callArgs mem2 mc.host = some (rv, mem', host) ∧
       MemAgreeOutside x.privateRegion mem mem'
 
+/-- A call refused on the source's memory is refused on any memory that agrees outside the
+    private bytes. The counterpart of `SyscallRespectsPrivate` for refusals. -/
+def RefusalRespectsPrivate (x : Input) (ms : MonoState) : Prop :=
+  ∀ dst sym args body env k mc xs callArgs mem2,
+    ms = .running (.letBind dst (.externCall sym args) body) env k mc →
+    evalAtoms env args = some xs →
+    sysArgs xs = some callArgs →
+    MemAgreeOutside x.privateRegion mc.mem mem2 →
+    solanaSyscallSem.call sym callArgs mc.mem mc.host = none →
+    solanaSyscallSem.call sym callArgs mem2 mc.host = none
+
+/-- A syscall whose success transfers between any two agreeing memories is refused on both. -/
+theorem refused_of_respects {region : UInt64 → Prop} {sym : String}
+    (h : LowerEffects.Respects region sym) {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    {m₁ m₂ : UInt64 → UInt8} {env : SvmMeta} (hm : MemAgreeOutside region m₁ m₂)
+    (hn : solanaSyscallSem.call sym a m₁ env = none) :
+    solanaSyscallSem.call sym a m₂ env = none := by
+  cases hc : solanaSyscallSem.call sym a m₂ env with
+  | none => rfl
+  | some res =>
+    obtain ⟨rv, mem', host⟩ := res
+    obtain ⟨_, h1, _⟩ := h a m₂ m₁ env rv mem' host hm.symm hc
+    rw [hn] at h1
+    cases h1
+
 /-- Under `SlicesVisible`, `sol_sha256` preserves `MemAgreeOutside` on both memory views. -/
 theorem sha256_respects_of_slices {region : UInt64 → Prop} {p n out a4 a5 : UInt64}
     {m₁ m₂ : UInt64 → UInt8} {h : SvmMeta} {rv : UInt64} {m₁' : UInt64 → UInt8} {h' : SvmMeta}
@@ -666,7 +691,7 @@ theorem displaced_ir_buffer_ready {f : Func} {site : Site} {r10 : Ptr} {priv : I
 def BoundaryLoadsOutsidePrivate (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
   (∃ n ∈ ctx.cert.nodes.toList, ∃ env k mc, ms = .running n.srcCode env k mc) →
     LowerMemory.LoadsOutsidePrivate x ms ∧
-      SyscallRespectsPrivate x ms
+      SyscallRespectsPrivate x ms ∧ RefusalRespectsPrivate x ms
 
 /-- Combined ABI invariant scoped to certificate-node boundaries. -/
 def BoundaryABIInvariant (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
@@ -774,7 +799,7 @@ theorem checkSafeSyscallABI_scratch_sim_core {priv : Input → Ptr → Prop} {ct
     exact hc0
   subst ms
   have hresp0 : SyscallRespectsPrivate { x with privateRegion := priv x } (.running code env k mc) :=
-    (habi.2 ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).2
+    (habi.2 ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).2.1
   obtain ⟨c0, e0, kont0, mach0, he0, hc0, hk0, hd0, hf0, hb0, hl0, hm0, hh0, hsp0, hro0, hv0, hj0⟩ :=
     hrC
   have hrelPlain : StateRelWith LowerABIEndToEnd.abiK ctx n ks { x with privateRegion := priv x }

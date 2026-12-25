@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.LowerABIEndToEnd
 import LeanSVM.Compiler.LowerFactsReplay
+import LeanSVM.Compiler.LowerRefusal
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -798,6 +799,173 @@ private theorem cert_scratch_compose (priv : Input → Ptr → Prop) (ctx : Lowe
       (.running code env k mc) y n [] x _ [] hsteps hm
       ⟨LowerCursorDisplaced.scratchRel_of_exact hrC, hrf, hnf⟩ True.intro habi hready hclock
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
+
+/-! ### Refused runs (#173) -/
+
+open LowerRefusal LowerCursorDisplaced in
+/-- `cert_scratch_star` for a source run that reaches a refused syscall: the node
+    simulation is followed up to the refusing node. A region of several source steps cannot
+    pass it, because a refusing state steps only to `trapped`. -/
+private theorem cert_scratch_refuses (rf : RegFactsCert) (nf : NarrowFactsCert)
+    (priv : Input → Ptr → Prop) (ctx : LowerCtx)
+    (hsim : ∀ n ∈ ctx.cert.nodes.toList, CertScratchNodeSim rf nf priv ctx n)
+    (hext : checkExternNodes ctx = true) :
+    ∀ k ms s n ks x ic cs,
+      MonoStepN ctx.source ctx.rodata k ms s → Refusing ctx.source ctx.rodata s →
+      n ∈ ctx.cert.nodes.toList →
+      CertScratchRel rf nf priv ctx n ks x ms ic cs →
+      StackGood ctx.target (ic :: cs) →
+      (∀ s, MonoStepStar ctx.source ctx.rodata ms s →
+        BoundaryABIInvariant ctx { x with privateRegion := priv x } s) →
+      (∀ s, MonoStepStar ctx.source ctx.rodata ms s → AllocationReadyCert rf ctx x s) →
+      (∀ s, MonoStepStar ctx.source ctx.rodata ms s → DisplacedClockReady priv ctx x s) →
+      Refuses ctx.target (bottom ic cs) := by
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro ms s n ks x ic cs hsteps href hn hr hg habi hready hclock
+    cases hsteps with
+    | zero =>
+      obtain ⟨code, env, k', mc, hms, _, hsr⟩ := hr.1
+      have hcode : code = n.srcCode := by
+        obtain ⟨_, _, _, _, he, hc, _⟩ := hsr
+        cases he
+        exact hc
+      have hnode := List.all_eq_true.mp hext n hn
+      obtain ⟨dst, sym, args, body, env', k'', mc', hat, _⟩ := id href
+      rw [hms] at hat
+      injection hat with hce
+      rw [← hcode, hce] at hnode
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hnode
+      exact stack_refuses hg (checkSyscall_refuses hnode.1 (hcode ▸ hce ▸ hnode.2) ks x ms ic cs hr.1
+        ((habi ms (.refl _)).2 ⟨n, hn, _, _, _, hcode ▸ hms⟩).2.2 href)
+    | @succ k' _ mid _ hs hrest =>
+      obtain ⟨_, hnext⟩ := hsim n hn ks x ms ic cs hr
+        (habi ms (.refl _)) (hready ms (.refl _)) (hclock ms (.refl _))
+      rcases hnext with h1step | ⟨kMid, mid', hpos, hmulti, j, _, n', ks', ic', cs', hn', hseg, hr'⟩
+      · cases mid with
+        | halted o =>
+          cases hrest with
+          | zero =>
+            obtain ⟨_, _, _, _, _, _, _, hat, _⟩ := href
+            cases hat
+          | succ h _ => cases h
+        | trapped =>
+          cases hrest with
+          | zero =>
+            obtain ⟨_, _, _, _, _, _, _, hat, _⟩ := href
+            cases hat
+          | succ h _ => cases h
+        | running code env kont mc =>
+          obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := h1step code env kont mc hs
+          have hmem : n' ∈ ctx.cert.nodes.toList :=
+            Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+          obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
+          exact segs_refuses (hbot ic cs ic' cs' rfl rfl) (ih k' (Nat.lt_succ_self k')
+            (.running code env kont mc) s n' ks' x ic' cs' hrest href hmem hr' hg'
+            (fun s h => habi s (.step hs h))
+            (fun s h => hready s (.step hs h))
+            (fun s h => hclock s (.step hs h)))
+      · obtain ⟨_, _, _, _, hmid, _⟩ := hr'.1
+        obtain ⟨hle, hrem⟩ := monoStepN_prefix_refusing hmulti (.succ hs hrest) href
+          (by rw [hmid]; exact fun h => by cases h)
+        have hlt : k' + 1 - kMid < k' + 1 := Nat.sub_lt (Nat.succ_pos k') hpos
+        have hmem : n' ∈ ctx.cert.nodes.toList :=
+          Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
+        have hstarMid : MonoStepStar ctx.source ctx.rodata ms mid' := monoStepN_to_star hmulti
+        exact segs_refuses (hbot ic cs ic' cs' rfl rfl) (ih (k' + 1 - kMid) hlt
+          mid' s n' ks' x ic' cs' hrem href hmem hr' hg'
+          (fun s h => habi s (monoStepStar_trans hstarMid h))
+          (fun s h => hready s (monoStepStar_trans hstarMid h))
+          (fun s h => hclock s (monoStepStar_trans hstarMid h)))
+
+open LowerRefusal LowerCursorDisplaced in
+private theorem cursor_refuses_core (ctx : LowerCtx)
+    (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
+    (priv : Input → Ptr → Prop) (x : Input)
+    (hkind : checkFunctionKinds ctx.target = true)
+    (hroot : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
+    (hnodes : ctx.cert.nodes.toList.all
+      (checkCursorScratchNodeCertWithTbl (buildABITables ctx)
+        (helperOutSummaries ctx.target nf.cert) rf.cert nf.cert ctx) = true)
+    (hscratch : ReachableScratchAt priv ctx x)
+    (haccess : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } s)
+    (hfrontier : ReachableFrontierCertAt rf.cert ctx x)
+    (hclock : ReachableDisplacedClockAt priv ctx x)
+    (hext : checkExternNodes ctx = true)
+    (href : SourceRefuses ctx.source ctx.rodata x) :
+    ∃ fuel, ProgramRefinement.runIRProg ctx.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem
+      x.initStackSp x.rodataBase x.hostState = .refused := by
+  have hAll := List.all_eq_true.mp hnodes
+  have hsim : ∀ n ∈ ctx.cert.nodes.toList, CertScratchNodeSim rf.cert nf.cert priv ctx n := by
+    intro n hn
+    have hnode := (checkCursorScratchNodeCertWithTbl_build (helperOutSummaries ctx.target nf.cert)
+      rf.cert nf.cert ctx n).symm.trans (hAll n hn)
+    exact checkCursorScratchNodeCert_sound rf nf hkind hn hnode
+  have he : EntryRelWith LowerABIEndToEnd.abiK ctx :=
+    checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert hroot
+  have habi : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+      BoundaryABIInvariant ctx { x with privateRegion := priv x } s :=
+    fun s h => ⟨hscratch s h, haccess s h⟩
+  obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
+  have hs : Refusing ctx.source ctx.rodata
+      (.running (.letBind v (.externCall sym args) body) e kont mach) :=
+    ⟨_, _, _, _, _, _, _, rfl, htrap⟩
+  generalize (MonoState.running (.letBind v (.externCall sym args) body) e kont mach) = s
+    at hstar hs
+  unfold ReachableFrontierCertAt at hfrontier
+  replace hclock : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+      DisplacedClockReady priv ctx x s := hclock
+  generalize hinit : MonoState.init ctx.source x = s0 at hstar habi hfrontier hclock
+  cases s0 with
+  | halted o =>
+    unfold MonoState.init at hinit
+    split at hinit
+    · split at hinit
+      all_goals cases hinit
+    · cases hinit
+  | trapped =>
+    cases hstar with
+    | refl =>
+      obtain ⟨_, _, _, _, _, _, _, hat, _⟩ := hs
+      cases hat
+    | step h _ => cases h
+  | running code env k mc =>
+    have heAll := nf.lift_entry (ctx := ctx)
+      (rf.lift_entry (ctx := ctx) (lift_entry (ctx := ctx) (compute_checked ctx.target) he))
+    obtain ⟨blk, hb, n, hn, hrAll⟩ := heAll { x with privateRegion := priv x } code env k mc hinit
+    obtain ⟨hrRF, hnf⟩ := withNarrowFactsCert_rel.mp hrAll
+    obtain ⟨hrC, hrf⟩ := withRegFactsCert_rel.mp hrRF
+    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    obtain ⟨steps, hsteps⟩ := monoStepN_of_star hstar
+    exact refuses_entry ctx.target x blk hb
+      (cert_scratch_refuses rf.cert nf.cert priv ctx hsim hext steps
+        (.running code env k mc) s n [] x _ [] hsteps hs hm
+        ⟨scratchRel_of_exact hrC, hrf, hnf⟩ True.intro habi hfrontier hclock)
+
+open LowerRefusal LowerCursorDisplaced in
+/-- **A refused source run is a refused IR run.** The premises are those of
+    `cursor_sound_checked`, plus one about the certificate: every `externCall`
+    node is checked as a syscall. -/
+theorem LowerProgramReplay.cursor_refuses_checked (r : LowerProgramReplay .cursorScratch)
+    (priv : Input → Ptr → Prop) (x : Input)
+    (hscratch : ReachableScratchAt priv r.ctx x)
+    (haccess : ∀ s, MonoStepStar r.monoProg r.rodata (MonoState.init r.monoProg x) s →
+      BoundaryLoadsOutsidePrivate r.ctx { x with privateRegion := priv x } s)
+    (hfrontier : ReachableFrontierCertAt r.regFacts.cert r.ctx x)
+    (hclock : ReachableDisplacedClockAt priv r.ctx x)
+    (hext : checkExternNodes r.ctx = true)
+    (href : SourceRefuses r.monoProg r.rodata x) :
+    ∃ fuel, ProgramRefinement.runIRProg r.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem
+      x.initStackSp x.rodataBase x.hostState = .refused := by
+  have hCov :
+      checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
+    simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
+  exact cursor_refuses_core ⟨r.monoProg, r.rodata, r.target, r.cert⟩ r.regFacts r.narrowFacts
+    priv x r.hKinds r.hRoot (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hCov)
+    hscratch haccess hfrontier hclock hext href
 
 private theorem cursor_sound_core (ctx : LowerCtx)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)

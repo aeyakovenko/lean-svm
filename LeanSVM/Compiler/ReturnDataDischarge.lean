@@ -36,6 +36,19 @@ theorem extraSyscallSafe_returnData {bcert : BoundaryLoadCert} {region : Ptr →
     {ms : MonoState} (hSyms : bcert.extraSyscallSyms.all (· == "sol_set_return_data") = true)
     (hReg : ∀ a, region a → a.toNat < ACC_MEM_LO.toNat) (hSafe : SafeMonoState ms) :
     ExtraSyscallSafe bcert region ms := by
+  refine ⟨?_, fun dst sym args body env k mc xs callArgs mem2 _ hMem _ _ _ hNone => ?_⟩
+  case refine_2 =>
+    have hSym : sym = "sol_set_return_data" := beq_iff_eq.mp (List.all_eq_true.mp hSyms sym hMem)
+    subst hSym
+    obtain ⟨a1, a2, a3, a4, a5⟩ := callArgs
+    simp only [solanaSyscallSem] at hNone ⊢
+    -- only the arguments decide whether this call is refused
+    by_cases hBad : (a2 > MAX_RETURN_DATA || (a2 != 0 && a1 == 0)) = true
+    · unfold sysSetReturnData
+      rw [ite_eq_left hBad]
+    · unfold sysSetReturnData at hNone
+      rw [ite_eq_right hBad] at hNone
+      cases hNone
   intro dst sym args body env k mc xs callArgs rv mem host mem2 hms hMem hEval hSys hAgree hCall
   have hSym : sym = "sol_set_return_data" := beq_iff_eq.mp (List.all_eq_true.mp hSyms sym hMem)
   subst hSym

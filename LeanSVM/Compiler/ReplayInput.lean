@@ -197,7 +197,7 @@ private theorem inBounds_sound {size s slots} {ctx : LowerCtx} {x : Input}
     (h : inBounds size slots ctx.cert.nodes.toList s = true) :
     BoundaryLoadsOutsidePrivate ctx {x with privateRegion := scratch slots x} s := by
   rintro ⟨n, hn, _, _, _, boundary⟩
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · intro dst fn args body env k mc w addr hs hw ha i hi priv
     simp only [hs, inBounds, hw, Option.orElse, ha, Bool.and_eq_true, List.all_eq_true,
       Bool.or_eq_true, List.mem_range, Bool.not_eq_true', bne_iff_ne] at h
@@ -207,6 +207,9 @@ private theorem inBounds_sound {size s slots} {ctx : LowerCtx} {x : Input}
   · intro dst sym args body env k mc xs ca rv mem host mem2 hs ev sys agree call
     simp only [hs, inBounds, ev, Option.bind_some, sys] at h
     exact ReplaySyscall.respects h _ _ _ _ _ _ _ _ agree call
+  · intro dst sym args body env k mc xs ca mem2 hs ev sys agree none
+    simp only [hs, inBounds, ev, Option.bind_some, sys] at h
+    exact LowerCursorDisplaced.refused_of_respects (ReplaySyscall.respects h _) agree none
 
 private def ready (size : Nat) (slots : Std.HashSet Ptr) (points : Sites)
     (s : MonoState) := inBounds size slots points.nodes s && frontier slots points s

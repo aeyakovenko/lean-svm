@@ -150,15 +150,22 @@ def BoundaryAddrsInAccountMem (bcert : BoundaryLoadCert) (ctx : LowerCtx) (x : I
       (SvmState.ofMemMeta mc.mem mc.host) p cnt.toNat)
 /-- Optional syscall framing obligation for symbols in `bcert.extraSyscallSyms`. -/
 def ExtraSyscallSafe (bcert : BoundaryLoadCert) (region : Ptr → Prop) (ms : MonoState) : Prop :=
-  ∀ dst sym args body env k mc xs callArgs rv mem host mem2,
+  (∀ dst sym args body env k mc xs callArgs rv mem host mem2,
     ms = .running (.letBind dst (.externCall sym args) body) env k mc → sym ∈ bcert.extraSyscallSyms →
     evalAtoms env args = some xs → sysArgs xs = some callArgs → MemAgreeOutside region mc.mem mem2 →
     solanaSyscallSem.call sym callArgs mc.mem mc.host = some (rv, mem, host) →
     ∃ mem', solanaSyscallSem.call sym callArgs mem2 mc.host = some (rv, mem', host) ∧
-      MemAgreeOutside region mem mem'
+      MemAgreeOutside region mem mem') ∧
+  -- and a refused call stays refused
+  (∀ dst sym args body env k mc xs callArgs mem2,
+    ms = .running (.letBind dst (.externCall sym args) body) env k mc → sym ∈ bcert.extraSyscallSyms →
+    evalAtoms env args = some xs → sysArgs xs = some callArgs → MemAgreeOutside region mc.mem mem2 →
+    solanaSyscallSem.call sym callArgs mc.mem mc.host = none →
+    solanaSyscallSem.call sym callArgs mem2 mc.host = none)
 theorem extraSyscallSafe_nil {bcert : BoundaryLoadCert} (hNil : bcert.extraSyscallSyms = [])
     (region : Ptr → Prop) (ms : MonoState) : ExtraSyscallSafe bcert region ms :=
-  fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ hMem => nomatch (hNil ▸ hMem)
+  ⟨fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ hMem => (nomatch (hNil ▸ hMem)),
+    fun _ _ _ _ _ _ _ _ _ _ _ hMem => (nomatch (hNil ▸ hMem))⟩
 theorem addr_add_toNat_bound {p : Ptr} {i n : Nat} (hNW : p.toNat + n ≤ 2 ^ 64) (hi : i < n) :
     (p + UInt64.ofNat i).toNat = p.toNat + i := by
   have hiMod : i % 2 ^ 64 = i := Nat.mod_eq_of_lt (by omega)

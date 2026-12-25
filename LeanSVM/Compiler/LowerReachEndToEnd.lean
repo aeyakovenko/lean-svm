@@ -81,7 +81,7 @@ theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoa
   intro s hs ⟨n, hn, env0, k0, mc0, hms⟩
   have hNode := List.all_eq_true.mp hAllNodes n hn
   obtain ⟨hLoadAcc, hShaAcc⟩ := hAcc s hs
-  refine ⟨?_, ?_⟩
+  refine ⟨?_, ?_, ?_⟩
   · intro dst fn args body env k mc w addr hEq hLk hHead i hi
     obtain ⟨hCode, rfl, rfl, rfl⟩ := MonoState.running.inj (hEq.symm.trans hms)
     rcases hLoadAcc n hn dst fn args body env k mc w addr hms hCode.symm hLk hHead with hB | hStk
@@ -119,19 +119,62 @@ theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoa
                   (hShaAcc n hn dst args body env k mc p cnt out hms hCode.symm hEv)) hCall
             · simp only [beq_false_of_ne hS256, Bool.false_eq_true, ↓reduceIte, List.contains_eq_mem,
                 decide_eq_true_eq] at hNode
-              exact (hExtra s hs) dst sym args body env k mc xs callArgs rv mem host mem2
+              exact (hExtra s hs).1 dst sym args body env k mc xs callArgs rv mem host mem2
                 hEq hNode hEv hSys hAgree hCall
+  · intro dst sym args body env k mc xs callArgs mem2 hEq hEv hSys hAgree hNone
+    obtain ⟨hCode, rfl, rfl, rfl⟩ := MonoState.running.inj (hEq.symm.trans hms)
+    simp only [checkBoundaryNode, hCode.symm] at hNode
+    by_cases hLog : sym = "sol_log_64_"
+    · subst hLog
+      exact LowerCursorDisplaced.refused_of_respects (LowerEffects.respects_log64 _) hAgree hNone
+    · by_cases hMem : sym = "sol_memset_"
+      · subst hMem
+        exact LowerCursorDisplaced.refused_of_respects (LowerEffects.respects_memset _) hAgree hNone
+      · by_cases hClk : sym = "sol_get_clock_sysvar"
+        · subst hClk
+          exact LowerCursorDisplaced.refused_of_respects (LowerCursorDisplaced.respects_clock _) hAgree hNone
+        · by_cases hRnt : sym = "sol_get_rent_sysvar"
+          · subst hRnt
+            exact LowerCursorDisplaced.refused_of_respects (LowerCursorDisplaced.respects_rent _) hAgree hNone
+          · have hAutoF : isAutoSafeSyscall sym = false := by
+              simp [isAutoSafeSyscall, beq_false_of_ne hLog, beq_false_of_ne hMem,
+                beq_false_of_ne hClk, beq_false_of_ne hRnt]
+            simp only [hAutoF, Bool.false_eq_true, ↓reduceIte] at hNode
+            by_cases hS256 : sym = "sol_sha256"
+            · subst hS256
+              simp only [beq_self_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hNode
+              obtain ⟨p, cnt, out, rfl, rfl⟩ := sysArgs_len3 ((evalAtoms_length hEv).trans hNode.2) hSys
+              have hVis1 := slicesVisible_of_boundaryMem hVis
+                (fun hStk => hStackVis s hs n hn (Or.inr hStk))
+                (hShaAcc n hn dst args body env k mc p cnt out hms hCode.symm hEv)
+              have hVis2 := LowerSyscallFraming.slicesVisible_agree _ _
+                (SvmState.ofMemMeta mem2 mc.host) _ _ hAgree hVis1
+              cases hc : solanaSyscallSem.call "sol_sha256" (p, cnt, out, 0, 0) mem2 mc.host with
+              | none => rfl
+              | some res =>
+                obtain ⟨rv, mem', host⟩ := res
+                obtain ⟨_, h1, _⟩ := sha256_respects_of_slices hAgree.symm hVis2 hc
+                rw [hNone] at h1
+                cases h1
+            · simp only [beq_false_of_ne hS256, Bool.false_eq_true, ↓reduceIte, List.contains_eq_mem,
+                decide_eq_true_eq] at hNode
+              exact (hExtra s hs).2 dst sym args body env k mc xs callArgs mem2
+                hEq hNode hEv hSys hAgree hNone
 
-/-- With no private memory every load reads outside it and every syscall respects it. -/
+/-- With no private memory every load reads outside it and every syscall respects it,
+    refusals included. -/
 theorem boundaryAccess_of_noPrivate {ctx : LowerCtx} (h : checkNoPrivate ctx = true) (x : Input)
     (s : MonoState) :
     BoundaryLoadsOutsidePrivate ctx { x with privateRegion := lowerPrivate ctx x } s := by
   have hNone := lowerPrivate_empty h x
   intro _
-  refine ⟨fun _ _ _ _ _ _ _ _ _ _ _ _ i _ => hNone _, ?_⟩
-  intro _ sym _ _ _ _ mc _ callArgs rv mem host mem2 _ _ _ hAgree hCall
-  have hEq : mc.mem = mem2 := funext fun a => hAgree a (hNone a)
-  exact ⟨mem, hEq ▸ hCall, fun _ _ => rfl⟩
+  refine ⟨fun _ _ _ _ _ _ _ _ _ _ _ _ i _ => hNone _, ?_, ?_⟩
+  · intro _ sym _ _ _ _ mc _ callArgs rv mem host mem2 _ _ _ hAgree hCall
+    have hEq : mc.mem = mem2 := funext fun a => hAgree a (hNone a)
+    exact ⟨mem, hEq ▸ hCall, fun _ _ => rfl⟩
+  · intro _ sym _ _ _ _ mc _ callArgs mem2 _ _ _ hAgree hCall
+    have hEq : mc.mem = mem2 := funext fun a => hAgree a (hNone a)
+    exact hEq ▸ hCall
 
 /-- Load separation: free without private memory, else from account-memory and syscall facts. -/
 theorem boundaryAccess_of_scratch {fcert : FrameLayoutCert} {bcert : BoundaryLoadCert}

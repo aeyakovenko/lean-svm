@@ -2937,6 +2937,53 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
           all_goals contradiction
   next => contradiction
 
+/-- The refused case of the syscall node: the IR cursor is at the same call, on the
+    arguments the source evaluated. -/
+theorem checkSyscall_refuses_at {ctx n} (hc : checkSyscall ctx n = true)
+    (x : Input) (ks : List CallFrameRel) (ic : IRCursor) (cs : List IRCursor)
+    {dst sym args body env k mc}
+    (hrel : StateRel ctx n ks x (.running (.letBind dst (.externCall sym args) body) env k mc) ic cs)
+    (ho : ∀ xs callArgs, evalAtoms env args = some xs → sysArgs xs = some callArgs →
+      MemAgreeOutside x.privateRegion mc.mem ic.st.mem ∧ mc.host = ic.env →
+      solanaSyscallSem.call sym callArgs ic.st.mem mc.host = none) :
+    ∃ d rs rest, ic.stmts = .syscall d sym rs :: rest ∧
+      solanaSyscallSem.call sym (evalCallArgs ic.st rs) ic.st.mem ic.env = none := by
+  obtain ⟨_, hc⟩ := Bool.and_eq_true_iff.mp hc
+  simp only [Bool.and_eq_true] at hc
+  obtain ⟨_, hc⟩ := hc
+  split at hc
+  next dst' sym' args' body' j d irSym rs hcode hsucc ha =>
+    split at hc
+    next => contradiction
+    next s hn =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, beq_iff_eq] at hc
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hsym⟩, hlen⟩, hargs⟩, _⟩, _⟩ := hc
+      subst irSym
+      obtain ⟨code, env', k', mc', hms, hc, _, _, hf, hb, ⟨blk, hblk, hstmts⟩,
+        hm, hh, _, _, hv, _⟩ := hrel
+      cases hms
+      rw [hcode] at hc
+      cases hc
+      obtain ⟨heval, hlength⟩ := arguments_eval hv hargs
+      have hpack := packed ic.st rs (hlength ▸ hlen)
+      have hnone := ho _ _ heval hpack ⟨hm, hh.symm⟩
+      rw [← hh] at hnone
+      unfold syscall? at ha
+      simp only [show n.irLoc.func? ctx.target = some ic.func from hf] at ha
+      dsimp only [Bind.bind, Option.bind] at ha
+      rw [← show ic.bid = n.irLoc.blockId from hb, hblk] at ha
+      dsimp only [Bind.bind, Option.bind] at ha
+      cases hd : blk.stmts.toList.drop n.irLoc.stmtIdx with
+      | nil => simp [hd] at ha
+      | cons stmt rest =>
+        cases stmt
+        all_goals simp only [hd] at ha
+        all_goals try contradiction
+        next d' sym' rs' =>
+          cases ha
+          exact ⟨d, rs', rest, hstmts.trans hd, by simpa only [Array.toArray_toList] using hnone⟩
+  next => contradiction
+
 /-- Local simulation at every input whose private region is respected by the source syscall. -/
 theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
     (x : Input) (ho : ∀ dst sym args body,
