@@ -1,10 +1,10 @@
 /-
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
-  syscall, plus two that read `Clock` offsets 0 and 32.
+  syscall, one that hashes two slices, and two that read `Clock` offsets 0 and 32.
   `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
-  `sha256Entry` and `clockSlotAndTsEntry` also pass `--kernel-proof` with no premise. The dumped
-  `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped
-  clock theorems keep `NamedFrontendTcb`.
+  `sha256Entry`, `sha256TwoSlicesEntry` and `clockSlotAndTsEntry` also pass `--kernel-proof` with
+  no premise. The dumped `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as
+  premises, the dumped clock theorems keep `NamedFrontendTcb`.
 
   `--kernel-proof` refuses `clockHelperEntry`. Besides the helper call, its combined clock node
   skips the source state after the allocation, so no certificate node carries that state and
@@ -31,6 +31,17 @@ def sha256Entry (input : Ptr) : SolanaM Unit := do
   rawStoreU64 (input + 96) (input + 96)
   rawStoreU64 (input + 104) 8
   let _ ← sha256 (input + 96) 1 (input + 200)
+
+/-- One hash over two slices: the 8 bytes at `input + 128`, then the 32 bytes at `input + 200`,
+    which the digest overwrites. -/
+def sha256TwoSlicesEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 128)
+  rawStoreU64 (input + 104) 8
+  rawStoreU64 (input + 112) (input + 200)
+  rawStoreU64 (input + 120) 32
+  let _ ← sha256 (input + 96) 2 (input + 200)
 
 /-- System Program `Assign` of account 0 to the owner it already has, which `defaultCpiHandler`
     accepts without signer or writable privileges. One 144-byte buffer holds the program key (`+0`),

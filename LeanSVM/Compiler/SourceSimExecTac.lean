@@ -224,7 +224,7 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
             side := side ++ (← run sg (← `(tactic| (
               simp (disch := decide) only [SlicesAccount, Width.write, SvmState.readU64_writeU64_same,
                 LeanSVM.Verify.MemBytes.readU64_writeU64_disj,
-                LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem, UInt64.toNat_one, UInt64.add_assoc,
+                LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem, UInt64.reduceToNat, UInt64.add_assoc,
                 UInt64.reduceAdd, and_true]
               try decide))))
           else
