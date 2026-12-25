@@ -173,10 +173,14 @@ private def callMaxAcc (useWalk : Bool) (env : SpillEnv) : Nat :=
 private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int) × Bool) :
     Stmt → Option (SpillEnv × List (Int × Int) × Bool)
+  -- Where a host call writes is the `host` field's business. With `alloc` it is checked here too, because the count
+  -- must not be overwritten, and only this analysis knows where a buffer is.
   | .syscall dst? sym args =>
-      some (syscallPostEnv cert.useAccWalk st.1 dst?,
-        writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
-        if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
+      if cert.allocLo.isNone || checkSpillSyscallWrites st.1 sym args then
+        some (syscallPostEnv cert.useAccWalk st.1 dst?,
+          writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
+          if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
+      else none
   | .call dst? fnLabel args => match lookupKey cert.helpers fnLabel with
       | none => none
       | some hfc =>
@@ -944,8 +948,10 @@ private theorem stepSpillStmtWith_syscall {acc cert u spLo spHi sa st dst sym ar
         writtenAfterStmt spLo spHi cert.frameLo sa st.1 st.2.1 (.syscall dst sym args),
         if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst sym args) st.2.2 else st.2.2)
       rest = some postSt := by
-  simp only [stepSpillStmtWith, Option.some.injEq] at hStep
-  exact hStep ▸ hRest
+  simp only [stepSpillStmtWith] at hStep
+  split at hStep
+  · exact Option.some.inj hStep ▸ hRest
+  · cases hStep
 private theorem spillEnvModels_dropK {sp frameLo : Int} {env : SpillEnv} {ir : IRState}
     {walk? : Option SpillWalkSpec} {clean : Bool} {k? : Option Nat}
     (hM : SpillEnvModels sp frameLo env ir walk? clean k?) :
@@ -1802,16 +1808,20 @@ private theorem evalIRProgStmts_preserve_accMem {acc : SpillCheckOps} {fcert cer
       rename_i rv1 mem1 env1 hSys
       simp only [stmtsPreserveClean, hEqPre, hStep, Bool.and_eq_true] at hPres
       have hMidC : midSt.2.2 = false := by
-        simp only [stepSpillStmtWith, Option.some.injEq] at hStep
-        rw [← hStep]
-        simp [hUW, hPreC, spillStmtClean]
+        simp only [stepSpillStmtWith] at hStep
+        split at hStep
+        · rw [← Option.some.inj hStep]
+          simp [hPreC, spillStmtClean]
+        · cases hStep
       have hSpRet := (retState_fields ir dst rv1 mem1).1
       have hMemRet : (retState ir dst rv1 mem1).mem = mem1 := (retState_fields ir dst rv1 mem1).2.2.2
       have hMidMod : SpillEnvModels ((retState ir dst rv1 mem1).stackPtr.toNat : Int) cert.frameLo
           midSt.1 (retState ir dst rv1 mem1) (some ws) false := by
         have hStepEq : midSt.1 = syscallPostEnv cert.useAccWalk preSt.1 dst := by
-          simp only [stepSpillStmtWith, Option.some.injEq] at hStep
-          rw [← hStep]
+          simp only [stepSpillStmtWith] at hStep
+          split at hStep
+          · rw [← Option.some.inj hStep]
+          · cases hStep
         have hModS := spillEnvModels_syscall_walk (spLo := spLo) (dst? := dst)
           (by simpa using hUW.symm) hHi (hPreC ▸ hPre) hSys
         have hCleanF : (if cert.useAccWalk then spillStmtClean spLo spHi preSt.1 (.syscall dst sym args) preSt.2.2

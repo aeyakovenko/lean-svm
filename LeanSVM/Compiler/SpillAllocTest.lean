@@ -45,8 +45,27 @@ private def accepted (p : Program) : Bool :=
 /-- info: false -/
 #guard_msgs in #eval checkSpillProgFrame frames (funcCert (body #[])) [] 0x200001000 (cert (program #[])) (program #[])
 
+/-! A host call's write must stay in the region, below the cell. The analysis knows of a buffer only that it ends at or
+below the cell, so a write of the 40 bytes of the clock is accepted into a buffer of 40 or more, and refused into one
+of 16, also where a newer buffer would take the rest. -/
+
+/-- One buffer of `size` bytes, the clock written into it. -/
+def clockInto (size : Int32) : Program where
+  entry := { body #[] with
+    blocks := #[{ id := 0, term := .ret 4,
+                  stmts := #[.alloc 1 size, .syscall (some 2) "sol_get_clock_sysvar" #[1], .constImm 4 0] }] }
+  helpers := #[]
+  rodata := ByteArray.empty
+
+/-- info: true -/
+#guard_msgs in #eval accepted (clockInto 40)
+/-- info: false -/
+#guard_msgs in #eval accepted (clockInto 16)
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.alloc 5 16, .syscall (some 6) "sol_get_clock_sysvar" #[5]])
+
 /-! Refused: a load past the buffer, a store to the cell through a pointer that is no buffer, and more than the region
-holds. Where a host call writes is not checked here; that is the `host` field of `RuntimeAdmissibility`. -/
+holds. -/
 
 /-- info: false -/
 #guard_msgs in #eval accepted (program #[.load .b8 5 1 64])
