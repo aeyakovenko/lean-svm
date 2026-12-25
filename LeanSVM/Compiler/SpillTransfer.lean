@@ -3391,7 +3391,6 @@ private theorem spillPtrBelowAccLo_bounds {sp spHi frameLo : Int} {p : SpillVal}
   case regionPtr bl bh l h =>
     rw [hv] at hSafe hM
     simp only [decide_eq_true_eq] at hSafe
-    simp only [SpillVal.Models, spillAddr] at hM
     omega
   case callerBox cl bytes z =>
     rw [hv] at hSafe hM
@@ -4178,7 +4177,7 @@ private theorem spillAllocVal_sound (sp frameLo : Int) (lo : Option Int) (d : VR
     split at hOk
     case isFalse => exact absurd rfl hOk
     case isTrue hc =>
-      rw [if_pos hc]
+      rw [ite_eq_left hc]
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
       obtain ⟨hFl, h0, hFit⟩ := hRoom d size l rfl rfl
       have hCell : stackCell.toNat = 8590196728 := by decide

@@ -55,4 +55,23 @@ holds. Where a host call writes is not checked here; that is the `host` field of
 /-- info: false -/
 #guard_msgs in #eval accepted (program #[.alloc 5 0x3F000])
 
+/-! A pointer the check cannot tell from the cell: a word loaded from the input. -/
+
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.load .b8 5 0 0, .store .b8 5 0 4])
+
+/-! A field of a buffer, taken by adding a constant: the same buffer, up to its end. -/
+
+/-- info: true -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 56, .load .b8 6 5 0])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 60, .load .b8 6 5 0])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 32, .store .b8 5 32 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 64, .load .b1 6 5 0])
+-- The newer buffer is the lower one, and keeps its own size.
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.alloc 5 16, .binImm .add64 6 5 8, .load .b8 7 6 8])
+
 end LeanSVM.Compiler.SpillAllocTest

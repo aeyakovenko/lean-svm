@@ -935,7 +935,7 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
    ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
-    [], false⟩,
+    [], false, none⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide),
    fun _ _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)⟩

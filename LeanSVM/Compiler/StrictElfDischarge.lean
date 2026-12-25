@@ -465,7 +465,7 @@ def witnessFullCert : FullReplayCertificate :=
     spillCert := ⟨0x200000000,
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
         summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
-      [], false⟩,
+      [], false, none⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
     syscallPreservesRodata := fun _ _ _ _ _ => noSyscalls_preservesRodata (by decide),
@@ -1306,7 +1306,7 @@ def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
-    [], false⟩
+    [], false, none⟩
 
 theorem evilMatcher_rejected_legacy :
     checkSpillProg { evilMatcherSpillCert with frameLo := 0x300000000 } evilMatcherProg = false := by
