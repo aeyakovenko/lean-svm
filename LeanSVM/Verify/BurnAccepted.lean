@@ -119,7 +119,8 @@ theorem shown_trailing {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain
         have := size inv.metasLen.toNat inv.metasPtr
         rw [e] at this
         exact UInt64.toNat_inj.mp this.symm
-      exact ⟨s, m, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token, length ▸ Nat.le_add_right _ _, op, value,
+      exact ⟨s, m, a, h, of_snapshot infos.1, of_snapshot infos.2.1, of_snapshot infos.2.2, token,
+        length ▸ Nat.le_add_right _ _, op, value,
         ⟨m₀, m₁, m₂, e, pubkey_of_bytes metas.1.1, pubkey_of_bytes metas.2.1.1, pubkey_of_bytes metas.2.2.1⟩, three⟩
 
 /-- Each account of the instruction is found by its key. The source may be its own authority: the third one found is
