@@ -1,5 +1,5 @@
 import LeanSVM.Svm.CheckerPdaFixtures.Impl
-import LeanSVM.Verify.SignedClosesForm
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -15,21 +15,21 @@ namespace LeanSVM.Svm.CheckerPdaFixtures.Program
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.VerifiedHandler LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 def voteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.entryPda voteRecord (fun check _ => { castVote check.bump with }) (input := input))
+  unroll_entry (Handler.entryPda voteRecord (fun check _ => castVote check.bump) (input := input))
 
 def changeVoteEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => { changeVote with })
+  unroll_entry (Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => changeVote)
     (input := input))
 
 def giveEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry treasury give giveOne (input := input))
+  unroll_entry (Handler.entryPda treasury give (input := input))
 
 /-- Pay, then close the record. -/
 def settleEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedClosesEntry payer settle 0 5 payOne (input := input))
+  unroll_entry (Handler.entryPda payer (fun signer now => (settle signer now).closes 0 5) (input := input))
 
 def openEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.entryPda voteRecord (fun check now => { openVote check now with }) (input := input))
+  unroll_entry (Handler.entryPda voteRecord openVote (input := input))
 
 /-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
 def voteProgram (pid record : Pubkey) : Deployment :=
@@ -42,12 +42,13 @@ def changeVoteProgram (pid record : Pubkey) : Deployment :=
 /-- The entry points are the check in front of the handler. -/
 def EntriesCheckFirst : Prop :=
   (∀ input, voteEntry input =
-    Handler.entryPda voteRecord (fun check _ => { castVote check.bump with }) (input := input)) ∧
+    Handler.entryPda voteRecord (fun check _ => castVote check.bump) (input := input)) ∧
   (∀ input, changeVoteEntry input =
-    Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => { changeVote with })
+    Handler.entryPda (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ _ => changeVote)
       (input := input)) ∧
-  (∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)) ∧
-  (∀ input, settleEntry input = Handler.signedClosesEntry payer settle 0 5 payOne (input := input)) ∧
-  ∀ input, openEntry input = Handler.entryPda voteRecord (fun check now => { openVote check now with }) (input := input)
+  (∀ input, giveEntry input = Handler.entryPda treasury give (input := input)) ∧
+  (∀ input, settleEntry input =
+    Handler.entryPda payer (fun signer now => (settle signer now).closes 0 5) (input := input)) ∧
+  ∀ input, openEntry input = Handler.entryPda voteRecord openVote (input := input)
 
 end LeanSVM.Svm.CheckerPdaFixtures.Program

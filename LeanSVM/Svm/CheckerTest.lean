@@ -1271,7 +1271,7 @@ namespace ImplVocabLeakProg
 def Impl.noopStep (_ : Ix) (db : Db) : Except Nat Db := .ok db
 
 /-- A declared handler is not counted as vocabulary of the promises. -/
-def Impl.dslHandler : LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN 1 (Fin 1) 8 UInt64 UInt64 :=
+def Impl.dslHandler : LeanSVM.Verify.Handler 1 (Fin 1) 8 UInt64 UInt64 :=
   { targets := fun _ => 0
     specs := []
     read := pure 0
@@ -1280,7 +1280,7 @@ def Impl.dslHandler : LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN 1 (Fin 1) 8 
     event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
 
 /-- The same behind an `abbrev` of the user. -/
-abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN 1 ι 8 UInt64 UInt64
+abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Verify.Handler 1 ι 8 UInt64 UInt64
 
 def Impl.dslAliasHandler : Impl.CustomHandlerAlias (Fin 1) := Impl.dslHandler
 

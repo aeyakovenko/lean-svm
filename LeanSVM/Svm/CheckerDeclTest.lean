@@ -7,7 +7,7 @@ import LeanSVM.Svm.Checker
 Focused regression test for `lean-svm#133` and `lean-svm#130`:
 1. Positive `DeclProg`: an `Impl`/`Audit`/`Proofs` program written purely through
    `import LeanSVM.Program` using `AccountSpec` (with default `Err.*` fields from
-   `LeanSVM.Types`), `VerifiedHandlerN`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
+   `LeanSVM.Types`), `Handler`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
    passes `collectAuditReport` Rule 1-5 with 0 errors and counts `LeanSVM.Types` / `LeanSVM.Program`
    surface honestly in `SvmAud`.
 2. Negative `BadForbiddenConstProg`: an `Impl` reaching a forbidden constant
@@ -38,7 +38,7 @@ def authSpec : AccountSpec (Fin 2) where
   signer := true
   errSigner := Err.missingRequiredSignature
 
-def depositHandler : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
+def depositHandler : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
   targets := fun _ => 0
   specs := [(0, vaultSpec), (1, authSpec)]
   distinct := [(0, 1)]
@@ -59,7 +59,7 @@ end Impl
 namespace Audit
 
 def DepositSpecSurface : Prop :=
-  ∀ h : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64,
+  ∀ h : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64,
     h = Impl.depositHandler →
     Impl.vaultSpec.errWritable = Err.custom 101 ∧
     Impl.authSpec.errSigner = Err.missingRequiredSignature ∧
@@ -67,7 +67,7 @@ def DepositSpecSurface : Prop :=
 
 def DepositSpecSurfaceNV : Prop :=
   Witnessed
-    (fun h : VerifiedHandlerN 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 => h = Impl.depositHandler)
+    (fun h : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 => h = Impl.depositHandler)
     (fun _ =>
       Impl.vaultSpec.errWritable = Err.custom 101 ∧
       Impl.authSpec.errSigner = Err.missingRequiredSignature ∧
@@ -150,7 +150,7 @@ namespace PrimProg
 
 namespace Impl
 
-def primHandler : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
+def primHandler : Handler 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
   targets := fun _ => 0
   specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
   read := do
@@ -175,10 +175,10 @@ end Impl
 namespace Audit
 
 def PrimSurface : Prop :=
-  ∀ h : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64, h = Impl.primHandler → h.targets 0 = 0
+  ∀ h : Handler 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64, h = Impl.primHandler → h.targets 0 = 0
 
 def PrimSurfaceNV : Prop :=
-  Witnessed (fun h : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 => h = Impl.primHandler)
+  Witnessed (fun h : Handler 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 => h = Impl.primHandler)
     (fun h => h.targets 0 = 0) (fun h => h.targets 0 = 0)
 
 def AllPromises : Prop := PrimSurface ∧ PrimSurfaceNV
@@ -201,7 +201,7 @@ namespace IxKeyProg
 namespace Impl
 
 /-- Stores the first word of the key of account 0 of the running instruction. -/
-def keyHandler : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64 where
+def keyHandler : Handler 1 (Fin 2) 0 UInt64 UInt64 where
   targets := fun _ => 0
   specs := [(0, { writable := true, owner := .program, minSize := 8 }), (1, {})]
   read := do
@@ -218,10 +218,10 @@ end Impl
 namespace Audit
 
 def KeySurface : Prop :=
-  ∀ h : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64, h = Impl.keyHandler → h.targets 0 = 0
+  ∀ h : Handler 1 (Fin 2) 0 UInt64 UInt64, h = Impl.keyHandler → h.targets 0 = 0
 
 def KeySurfaceNV : Prop :=
-  Witnessed (fun h : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64 => h = Impl.keyHandler) (fun h => h.targets 0 = 0)
+  Witnessed (fun h : Handler 1 (Fin 2) 0 UInt64 UInt64 => h = Impl.keyHandler) (fun h => h.targets 0 = 0)
     (fun h => h.targets 0 = 0)
 
 def AllPromises : Prop := KeySurface ∧ KeySurfaceNV
@@ -236,6 +236,92 @@ theorem audit_complete : Audit.AllPromises :=
 end Proofs
 
 end IxKeyProg
+
+/-! ### 2e. The last step of a handler in `Impl` (`lean-svm#251`)
+
+`StepProg.Impl` declares its call. Each definition of `BadStepProg.Impl` hides something from a reader of the fields. -/
+
+namespace StepProg.Impl
+
+open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslPdaExt LeanSVM.Verify.VerifiedCpiHandler
+
+/-- No field, no event of interest: only the last step differs below. -/
+def quiet : Handler 0 (Fin 4) 0 UInt64 Unit where
+  targets := fun i => i.elim0
+  specs := []
+  read := Query.pure 0
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields := fun i => i.elim0
+  event := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩
+
+/-- One token from account 1 to account 2, in the name of account 0. -/
+def sendOne : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
+  .unsigned (.const splTokenProgId) 3 256 16
+    (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
+    (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
+      (BoundEntries.cons 0 false true BoundEntries.nil)))
+
+def sends (signer : PdaSigner (Fin 4)) : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun a slot b p => do
+      if a != 0 then sendOne.toAfterSigned signer a slot b p }
+
+def sendsTwice (signer : PdaSigner (Fin 4)) : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { sends signer with after := fun a slot b p => do
+      (sends signer).after a slot b p
+      sendOne.toAfterSigned signer a slot b p }
+
+/-- `a` tokens from account 0, which also signs. -/
+def tokens : SplTransferCall (Fin 4) UInt64 Unit where
+  tokProg := 3
+  src := 0
+  mint := 1
+  dst := 2
+  auth := .signer 0
+  amount := fun a _ => a
+  decimals := fun _ => 6
+
+/-- The checked token call. -/
+def sendsTokens : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun a _ b p => do
+      if a != 0 then tokens.run a b p }
+
+end StepProg.Impl
+
+namespace BadStepProg.Impl
+
+open StepProg.Impl
+
+/-- One function of the SDK as the last step. The term does not name `SolanaM`. -/
+def storesKey : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ p => storePubkeyAt (p.slot 1) 0 Pubkey.zero }
+
+def storesWord : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ p => storeU64 (p.slot 1) 0 1 }
+
+def emitsWrites : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ p => (Writes.put 0 1 Writes.nil).emit (p.slot 1) (return ()) }
+
+def closesByHand : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ p => Handler.closeTo (p.slot 1) (p.slot 2) }
+
+def fails : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ _ => SolanaM.fail 1 }
+
+/-- The same through a helper. -/
+def helper (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 1
+
+def callsHelper : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ p => helper (p.slot 1) }
+
+/-- The state of the run, taken by hand. -/
+def takesState : Handler 0 (Fin 4) 0 UInt64 Unit :=
+  { quiet with after := fun _ _ _ _ s => .ok () s }
+
+/-- A handler without its last step. -/
+def part : VerifiedHandlerN 0 (Fin 4) 0 UInt64 Unit := quiet.toVerifiedHandlerN
+
+end BadStepProg.Impl
 
 /-! ### 3. End-to-end `Svm.Checker` assertions -/
 
@@ -285,6 +371,19 @@ open Lean Elab Command in
     `LeanSVM.Svm.CheckerDeclTest.BadForbiddenConstProg true
   unless badErrs.any (fun e => hasSubstr e "REACH RULE" && hasSubstr e "TOKEN_2022_W0") do
     throwError s!"BadForbiddenConstProg expected REACH RULE on TOKEN_2022_W0, got: {badErrs}"
+  -- (b2) The last step of a handler in `Impl`: declared calls pass, everything else is refused by its name
+  let steps := `LeanSVM.Svm.CheckerDeclTest.StepProg
+  for n in [`quiet, `sends, `sendsTwice, `sendsTokens] do
+    let (_, bad) := LeanSVM.Svm.Checker.walkReach env steps [steps ++ `Impl ++ n] false
+    unless bad.isEmpty do throwError s!"StepProg {n} should pass, got {bad}"
+  let badSteps := `LeanSVM.Svm.CheckerDeclTest.BadStepProg
+  let hidden : List (Name × Name) :=
+    [(`storesKey, ``storePubkeyAt), (`storesWord, ``storeU64), (`emitsWrites, ``Writes.emit),
+     (`closesByHand, ``Handler.closeTo), (`fails, ``SolanaM.fail), (`callsHelper, ``storeU64),
+     (`takesState, ``SvmState), (`part, ``VerifiedHandlerN)]
+  for (n, what) in hidden do
+    let (_, bad) := LeanSVM.Svm.Checker.walkReach env badSteps [badSteps ++ `Impl ++ n] false
+    unless bad.any (·.2 == what) do throwError s!"BadStepProg {n} should name {what}, got {bad}"
   -- (c) Import allowlist accepts `LeanSVM.Program` + `LeanSVM.Types` +
   --     `DslLiveness` + the other DSL modules, while rejecting `LeanSVM.CPI`,
   --     `LeanSVM.Runtime`, `LeanSVM.Verify.Hygiene`

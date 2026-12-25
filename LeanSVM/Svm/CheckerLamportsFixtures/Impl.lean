@@ -28,7 +28,7 @@ def configSpec : AccountSpec (Fin 2) where
   errLamports := 4242
 
 /-- Adds the configured step to the counter in the record. -/
-def countHandler : VerifiedHandlerN 1 (Fin 2) 0 (UInt64 × UInt64) UInt64 where
+def countHandler : Handler 1 (Fin 2) 0 (UInt64 × UInt64) UInt64 where
   targets := fun _ => 0
   specs := [(0, recordSpec), (1, configSpec)]
   distinct := [(0, 1)]

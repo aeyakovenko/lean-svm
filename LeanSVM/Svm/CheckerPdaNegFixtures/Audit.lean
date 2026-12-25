@@ -2,7 +2,7 @@ import LeanSVM.Svm.CheckerPdaFixtures.Impl
 import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaGivenBump
 import LeanSVM.Verify.DslPdaSigner
-import LeanSVM.Verify.SignedClosesForm
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.HandlerForm
 
 /-!
@@ -49,12 +49,12 @@ def usesForgedSigner : Prop := forgedSigner.bump = 254
 
 /-- The handler of `Handler.entryPda` without the check in front of it. -/
 def usesHandlerWithoutCheck (input : Ptr) (s t : SvmState) : Prop :=
-  Handler.entry (fun now => { openVote forgedSigner now with }) (Pure.pure 0) Err.invalidAccountData input s = .ok () t
+  Handler.entry (openVote forgedSigner) (Pure.pure 0) Err.invalidAccountData input s = .ok () t
 
 /-- The signer for theorems, on inputs that no check has seen. -/
 def usesSignerOfInputs (x : Query.Inputs (Fin 3)) : Prop := (voteRecord.gate.signer x).bump = 254
 
-/-- The signed call and the close of `signedClosesEntry`, put together by hand without the address check. -/
+/-- A signed call and a close, put together by hand without the address check. -/
 noncomputable def closesWithoutCheck (x : Query.Inputs (Fin 3))
     (call : DslBoundCpiExt.BoundCpiSpecExt (Fin 3) Unit Unit) (p : Query.Cursor (Fin 3)) : SolanaM Unit :=
   call.toAfterSigned (voteRecord.gate.signer x) () 0 () p >>= fun _ => Handler.closeTo (p.slot 1) (p.slot 2)

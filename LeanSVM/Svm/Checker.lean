@@ -366,13 +366,59 @@ private def callRecord : List Name :=
     `LeanSVM.CpiCall.accounts,
     `LeanSVM.CpiCall.data ]
 
+/-- The type of a step and its `do` notation. `Impl` may name them, because the last field of a `Handler`, `after`, is a
+    step. They alone neither read nor write anything. -/
+private def stepNames : List Name :=
+  [ `LeanSVM.SolanaM,
+    `LeanSVM.SolanaM.instMonad ]
+
+/-- The steps of the SDK that `Impl` may name: the calls that a handler declares, and the `after` of another handler.
+    What they do is in the declaration of the call. All other steps of the SDK (`storePubkeyAt`, `Writes.emit`, ..)
+    could write what no field of the handler shows. A program that needs one names it in a deployed module. -/
+private def declaredSteps : List Name :=
+  [ `LeanSVM.Verify.Handler.after,
+    `LeanSVM.Verify.Handler.after._default,
+    `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter,
+    `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned,
+    `LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run,
+    `LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.after,
+    `LeanSVM.Verify.VerifiedCpiHandler.splAfter,
+    `LeanSVM.Verify.StepHandler.Loop.after ]
+
+/-- Whether something of type `e` is a step, or a function that gives one. Looks through `abbrev`. -/
+private def givesStep (env : Environment) (e : Expr) : Nat → Bool
+  | 0 => true
+  | fuel + 1 =>
+    match e with
+    | .forallE _ _ b _ | .lam _ _ b _ | .letE _ _ _ b _ | .mdata _ b => givesStep env b fuel
+    | _ =>
+      match e.getAppFn.constName? with
+      | some `LeanSVM.SolanaM | some `LeanSVM.SvmStep => true
+      | some head =>
+        match env.find? head with
+        | some (.defnInfo d) => d.hints matches .abbrev && givesStep env d.value fuel
+        | _ => false
+      | none => false
+
+/-- A step of the SDK that `Impl` may not name. -/
+private def isHiddenStep (env : Environment) (d : Name) : Bool :=
+  !declaredSteps.contains d &&
+    match env.find? d with
+    | some (.thmInfo _) | none => false
+    | some ci => givesStep env ci.type 64
+
+/-- The part of a `Handler` without `after`. The SDK and proofs use it. A program declares a `Handler`. -/
+private def isHandlerPart (d : Name) : Bool :=
+  d == `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN
+
 /-- Walk all constants reachable from `roots`. For non-theorems (`defnInfo`, `opaqueInfo`,
     `inductInfo`, etc.) this walks BOTH type and value (catching proofs hidden inside
     definitions). For theorems it walks `t.type` unless `thmValues = true`. -/
 partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
     (thmValues : Bool) (extraAllowed : List Name := []) : NameSet × List (Name × Name) := Id.run do
   let mut seen : NameSet := {}
-  -- Names from `callRecord`. Kept apart from `seen`, so that a deployed module that uses them is still walked in full.
+  -- Names from `callRecord` and `stepNames`. Kept apart from `seen`, so that a deployed module that uses them is
+  -- still walked in full.
   let mut named : List Name := []
   let mut stack := roots
   let mut bad := []
@@ -391,13 +437,19 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
       let inExtraOrRuntime := match modOf env n with
         | some nm => isDeployedExtraMod pfx extraAllowed nm || isSvmProgramRuntimeMod nm
         | none => false
-      let fromAudit := !inExtraOrRuntime &&
-        subDirOf pfx ((modOf env n).getD ((privateToUserName? n).getD n)) == some "Audit"
+      let dir := if inExtraOrRuntime then none
+        else subDirOf pfx ((modOf env n).getD ((privateToUserName? n).getD n))
+      let fromAudit := dir == some "Audit"
+      let fromImpl := dir == some "Impl"
+      let fromSdk := (modOf env n).any fun m => isSvmAuditedMod m || isSvmProgramRuntimeMod m
       for d in deps.toList do
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
           else if uncheckedCalls.contains d || buildsSigner d then bad := (n, d) :: bad
+          else if isHandlerPart d && !fromSdk then bad := (n, d) :: bad
+          else if fromImpl && stepNames.contains d then named := d :: named
+          else if fromImpl && isSvmAuditedMod m && isHiddenStep env d then bad := (n, d) :: bad
           else if fromAudit && m == `LeanSVM.Runtime && callRecord.contains d then named := d :: named
           else if inChainMod then
             if m == `LeanSVM.Svm.Chain then stack := d :: stack

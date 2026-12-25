@@ -6,8 +6,8 @@ import LeanSVM.Svm.CheckerPdaNegFixtures.Audit
 # LeanSVM.Svm.CheckerPdaTest
 
 The PDA checks are on the audited declaration surface, their internals are not (`lean-svm#137`):
-1. a downstream program that uses `Handler.entryPda`, `Handler.signedEntry`, `Handler.signedClosesEntry`,
-   a `PdaCheck` and its `storedBump` passes `#audit_check`,
+1. a downstream program that uses `Handler.entryPda`, also with a signed call and a close, a `PdaCheck` and its
+   `storedBump` passes `#audit_check`,
 2. an `Audit` module that reads seeds or a bump without a bounds check, or takes a bump from anywhere, fails,
    and so does one that builds a signer without a check, also to run a handler of `entryPda` without `entryPda`.
 -/
