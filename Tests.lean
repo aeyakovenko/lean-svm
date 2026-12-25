@@ -110,6 +110,7 @@ import LeanSVM.Verify.ChainExtFreeAssignTest
 import LeanSVM.Verify.DslWritesExtTest
 import LeanSVM.Verify.DslSplProgramCheckTest
 import LeanSVM.Verify.DslCreateRecordTest
+import Examples.CpiKeyResolution
 import Examples.JoinPerfRegression
 import Examples.BoolJoinReplay
 import Examples.StructReturnReplay

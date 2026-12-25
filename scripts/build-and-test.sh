@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+echo "=== 0. Every module that the tests compile is built by lake build ==="
+python3 -B scripts/check_reach.py
+
 echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build
 
