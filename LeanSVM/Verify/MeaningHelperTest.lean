@@ -77,4 +77,14 @@ def viewEntry (input : Ptr) : SolanaM Unit := do
   let key ← lastKey input
   note (mix key (dataOf key))
 
+/-- Pure functions whose value is a structure, one of them without arguments. -/
+@[noinline] def fixedPair : Pair := ⟨3, 5⟩
+
+@[noinline] def spread (x y : UInt64) : Pair := ⟨x + y, x ^^^ y⟩
+
+def valueEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let p := spread a 9
+  note (both p fixedPair + p.high)
+
 end LeanSVM.Verify.MeaningHelperTest

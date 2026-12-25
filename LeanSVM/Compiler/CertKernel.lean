@@ -204,13 +204,12 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
   let info ← env.find? n
-  let isWord (e : Expr) := (meaningShape env 4 e) matches some (.word 64)
   let rec go : Expr → List MeaningGen.Shape → Option MeaningGen.Sig
     | .forallE _ t b _, k => match meaningShape env 4 t with
       | some s => go b (k ++ [s])
       | none => none
     | e, k =>
-      if isWord e then some ⟨k, false, some (.word 64)⟩
+      if let some s := meaningShape env 4 e then some ⟨k, false, some s⟩
       else if !e.isAppOfArity ``SolanaM 1 then none
       else if e.appArg!.isConstOf ``Unit then some ⟨k, true, none⟩
       else (meaningShape env 4 e.appArg!).map fun s => ⟨k, true, some s⟩

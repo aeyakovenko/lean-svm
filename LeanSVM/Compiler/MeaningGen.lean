@@ -289,7 +289,7 @@ private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : Strin
     let xs := heldArgs o.sig.params ws
     let (xs, value) := if o.sig.monadic then
         (xs ++ [".erased"], s!"{lib}liftStep {o.enc} ({app})")
-      else (xs, s!"{lib}pureStep ({app})")
+      else (xs, s!"{lib}pureStep {o.enc} ({app})")
     let below := match o.self, o.measure with
       | true, some m => s!"({m.term fun i => s!"b{i}"}).toNat < ({m.term now}).toNat →\n      "
       | _, _ => ""
@@ -332,9 +332,9 @@ private structure State where
   jps : String := "J"
   /-- The functions that are done. -/
   own : List Own := []
-  /-- Whether the function at hand returns a word. -/
+  /-- Whether the function at hand is outside `SolanaM`. -/
   pureResult : Bool := false
-  /-- Whether it returns a word in `SolanaM`. -/
+  /-- What it returns, with `none` for `()`. -/
   result : Option Shape := none
   /-- The variables of the parameters of the function at hand, and its measure. -/
   params : List MonoVar := []
@@ -434,7 +434,7 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
     | none => pure (← bound env v).value.leaves
   let st ← get
   let app := " ".intercalate (i.name :: args)
-  let value := if st.pureResult then s!"{lib}pureStep ({app}) mc" else s!"{lib}liftStep _enc_ ({app}) mc"
+  let value := if st.pureResult then s!"{lib}pureStep _enc_ ({app}) mc" else s!"{lib}liftStep _enc_ ({app}) mc"
   let all := if binders.isEmpty then "∀ mc" else s!"∀ {" ".intercalate binders} mc"
   let all ← match i.needs with
     | none => pure s!"{all}, "
@@ -548,7 +548,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       pure (term, line :: p1 ++ p0)
     | _, _ =>
       let some o := (← get).own.find? (·.name == fn) | fail s!"no rule for a call of {fn}"
-      unless o.sig.monadic do fail s!"the result of the pure function {fn} is matched"
+      unless o.sig.monadic do return (← appStep parent path env v fn args rest)
       let dropped := alts matches [_, (1, _, .unreach)]
       let returned := match alts with
         | [_, (1, [x', y'], .ret r)] => x' == x && y' == y && r == v && x != v && y != v
@@ -694,10 +694,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     pure (" ".intercalate (i.name :: args'),
       [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs} mc{premise})"])
   | .ret v => do
-    unless (← get).pureResult do fail "a return"
-    let (t, p) ← word env v
-    pure (t, [s!"exact {lib}node_word {p}"])
+    let st ← get
+    let some shape := st.result.filter (fun _ => st.pureResult) | fail "a return"
+    let (t, p) ← arg shape env v
+    pure (t, [s!"exact {lib}node_value {p}"])
   | .letBind w (.ctor 0 [.var a, .var st]) (.ret r) => do
+    if (← get).pureResult then return ← build parent path env w 0 [.var a, .var st] (.ret r)
     unless r == w do fail "unexpected return"
     if let some shape := (← get).result then
       let b ← bound env a
@@ -707,13 +709,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let ⟨.unit, p⟩ ← bound env a | fail "the program returns something else than `()`"
       setUnit "(.ctor 0 [])"
       pure (s!"{svm}SolanaM.pure ()", [s!"exact {lib}node_ok {p} {(← bound env st).proof}"])
-  | .letBind v (.ctor tag args) b => do
-    let vars := atomVars args
-    unless vars.length == args.length && 2 ≤ args.length do
-      fail s!"a constructor {tag} with {args.length} fields"
-    let bs ← vars.mapM (bound env)
-    step parent path env v (.record tag (bs.map (·.value)) none)
-      s!"node_ctor {argList (bs.map (·.proof))}" b
+  | .letBind v (.ctor tag args) b => build parent path env v tag args b
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
   | .cases s [(0, [], b0), (1, [], b1)] none => do
@@ -751,6 +747,16 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
+/-- A structure built from variables. -/
+private partial def build (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (tag : Nat)
+    (args : List MonoAtom) (b : MonoCode) : ReadM (String × List String) := do
+  let vars := atomVars args
+  unless vars.length == args.length && 2 ≤ args.length do
+    fail s!"a constructor {tag} with {args.length} fields"
+  let bs ← vars.mapM (bound env)
+  step parent path env v (.record tag (bs.map (·.value)) none)
+    s!"node_ctor {argList (bs.map (·.proof))}" b
+
 /-- A call whose result is not matched at once. -/
 private partial def appStep (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (fn : Lean.Name)
     (args : List MonoAtom) (b : MonoCode) : ReadM (String × List String) := do
@@ -773,7 +779,8 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
           unless o.self do setUnit o.unit
         pure (app, [s!"exact {lib}node_tail {proof} {argList (bs.map (·.proof))}"])
       else
-        step parent path env v (.word s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
+        let some shape := o.sig.result | fail s!"the result of {fn}"
+        step parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
     | none =>
       let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
       match args with
@@ -873,9 +880,9 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
   let names := " ".intercalate (taken.flatMap fun v =>
     ((inner.lookup v).map (·.value.leaves)).getD [])
   let result := (← get).result
-  let type := if pureResult then "_root_.UInt64"
+  let type := if pureResult then resultType result
     else s!"{svm}SolanaM {resultType result}"
-  let value := if pureResult then s!"{lib}pureStep ({name} {names}) mc"
+  let value := if pureResult then s!"{lib}pureStep _enc_ ({name} {names}) mc"
     else s!"{lib}liftStep _enc_ ({name} {names}) mc"
   let decl :=
     s!"def {name}{params} : {type} :=\n  {indent term}\n\n" ++
@@ -1084,7 +1091,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let env : Env := (f.params.zipIdx.map fun (p, i) => (p, local' (ofParam i))).reverse
     let binders := if ws.isEmpty then "" else s!" {typed s.params ws}"
     let body := s!"meaningBody{index}"
-    st := { st with pureResult := !s.monadic, result := if s.monadic then s.result else none, unit := none,
+    st := { st with pureResult := !s.monadic, result := s.result, unit := none,
                     decls := #[], codes := #[], funs := #[], own := st.own ++ self,
                     params := f.params.take s.words, measure := measure, premise := none }
     let root := s!"meaningBlk{st.next}"
@@ -1097,7 +1104,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let rootReads := (freeVars [] f.body ++ mvars).eraseDups
     let rootArgs := " ".intercalate <| rootReads.flatMap fun v =>
       (((freeWords.find? (·.1 == v)).map fun (_, i) => (ofParam i).leaves)).getD []
-    let type := if !s.monadic then "_root_.UInt64"
+    let type := if !s.monadic then resultType s.result
       else s!"{svm}SolanaM {resultType s.result}"
     let values := f.params.zipIdx.map fun (p, i) =>
       s!"({p}, {(ofParam i).held})"
@@ -1108,14 +1115,14 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let facts := String.join <| used.map fun n => s!" {hypName st.own n}"
     let app := " ".intercalate (fn :: ws)
     let value := if s.monadic then s!"{lib}liftStep {enc} ({app}) mc"
-      else s!"{lib}pureStep ({app}) mc"
+      else s!"{lib}pureStep {enc} ({app}) mc"
     let looks := String.join <| rootReads.map fun _ => " _root_.rfl"
     let (pats, ints, checks) := patterns s.params ws
     let pattern := s!"[{", ".intercalate (pats ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
     let call := " ".intercalate (fn :: ints)
     let runValue := if s.monadic then s!"{lib}liftStep {enc} ({call})"
-      else s!"{lib}pureStep ({call})"
+      else s!"{lib}pureStep {enc} ({call})"
     let runValue := match inRange checks with
       | some c => s!"if {c} then {runValue} else fun _ => _root_.Option.none"
       | none => runValue
