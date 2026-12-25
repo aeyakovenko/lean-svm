@@ -16,10 +16,13 @@ open LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.LowerObservation
 
 /-- A block of a declaration, by the way down to it: `0` is the body of a `let`, `k + 1` the `k`th
-    arm of a `cases`. Generated modules name their blocks with it instead of repeating the code. -/
+    arm of a `cases`; in a join point, `0` is what follows and `1` the join's body.
+    Generated modules name their blocks with it instead of repeating the code. -/
 def subCode : List Nat → MonoCode → MonoCode
   | [], c => c
   | 0 :: p, .letBind _ _ b => subCode p b
+  | 0 :: p, .jp _ _ _ b => subCode p b
+  | 1 :: p, .jp _ _ j _ => subCode p j
   | (k + 1) :: p, .cases _ alts _ => subCode p ((alts.drop k).headD (0, [], .unreach)).2.2
   | _, _ => .unreach
 
@@ -282,6 +285,38 @@ theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
   have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
   simp only [denote, M.bind, hr, rhs_ctor, atoms, atom, hk, liftStep]
   rfl
+
+/-! ### Join points -/
+
+/-- What `denote` makes of a join point. -/
+def joinOf (m : MonoProgram) (ro : MonoRodata) (call : Calls) (l : Vars) (ps : List MonoVar) (jb : MonoCode)
+    (J : Jps) : List MonoVal → M := fun args mc =>
+  match bindL l ps args with
+  | some l' => denote m ro call jb l' J mc
+  | none => none
+
+theorem node_jp {j : MonoVar} {ps : List MonoVar} {jb : MonoCode} {r : Option (MonoVal × MonoMach)}
+    (h : ∀ g, g = joinOf m ro call l ps jb J → denote m ro call B l ((j, g) :: J) mc = r) :
+    denote m ro call (.jp j ps jb B) l J mc = r := by
+  simp only [denote]
+  exact h _ rfl
+
+theorem node_jmp {j : MonoVar} {args : List MonoAtom} {xs : List MonoVal} {g : List MonoVal → M}
+    {r : Option (MonoVal × MonoMach)} (hj : lookupJ J j = some g) (ha : atoms l args = some xs)
+    (h : g xs mc = r) : denote m ro call (.jmp j args) l J mc = r := by
+  simp only [denote, hj, ha]
+  exact h
+
+theorem atoms_erased {as : List MonoAtom} {xs : List MonoVal} (hs : atoms l as = some xs) :
+    atoms l (.erased :: as) = some (.erased :: xs) := by
+  simp only [atoms, atom, hs]
+
+/-- A join that is known outside another one is known inside it. -/
+theorem join_cons {j k : MonoVar} {g : List MonoVal → M} {P : (List MonoVal → M) → Prop}
+    (h : ∃ f, lookupJ J k = some f ∧ P f) (hne : (j == k) = false) :
+    ∃ f, lookupJ ((j, g) :: J) k = some f ∧ P f := by
+  obtain ⟨f, hf, hp⟩ := h
+  exact ⟨f, by simp only [lookupJ, hne, Bool.false_eq_true, ↓reduceIte, hf], hp⟩
 
 /-- A call of a function that may fail, whose error the compiler passes on. -/
 theorem node_bind {v x y z : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal}

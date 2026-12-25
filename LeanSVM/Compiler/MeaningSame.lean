@@ -62,6 +62,7 @@ macro_rules
                  | refine bind_same _ fun _ => ?_
                  | (refine ite_swap ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
                  | (refine ite_same ?c ?_ ?_; case c => (simp [ABI.nonDupMarker]; done))
+                 | split
                  | rfl))))
 
 /-! ## The generated function never fails with code `0` -/

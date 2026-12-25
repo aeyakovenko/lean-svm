@@ -56,16 +56,26 @@ private def rhsVars : MonoRhs → List MonoVar
   | .ctor _ as | .app _ as | .externCall _ as => atomVars as
   | .proj _ v => [v]
 
-/-- The variables a block reads and does not bind. -/
-private partial def freeVars : MonoCode → List MonoVar
-  | .letBind v r b => (rhsVars r ++ (freeVars b).filter (· != v)).eraseDups
-  | .jp _ ps jb b => (freeVars b ++ (freeVars jb).filter (!ps.contains ·)).eraseDups
-  | .jmp _ as => atomVars as
+/-- The variables a block reads and does not bind. `cap` gives what the joins around it read. -/
+private partial def freeVars (cap : List (MonoVar × List MonoVar)) : MonoCode → List MonoVar
+  | .letBind v r b => (rhsVars r ++ (freeVars cap b).filter (· != v)).eraseDups
+  | .jp j ps jb b =>
+    let own := (freeVars cap jb).filter (!ps.contains ·)
+    (freeVars ((j, own) :: cap) b ++ own).eraseDups
+  | .jmp j as => (atomVars as ++ (cap.lookup j).getD []).eraseDups
   | .cases s alts d =>
-    (s :: (alts.flatMap fun (_, ps, b) => (freeVars b).filter (!ps.contains ·)) ++
-      (d.map freeVars).getD []).eraseDups
+    (s :: (alts.flatMap fun (_, ps, b) => (freeVars cap b).filter (!ps.contains ·)) ++
+      (d.map (freeVars cap)).getD []).eraseDups
   | .ret v => [v]
   | .unreach => []
+
+/-- The joins a block jumps to and does not declare. -/
+private partial def jumps : MonoCode → List MonoVar
+  | .letBind _ _ b => jumps b
+  | .jp j _ jb b => (jumps jb ++ (jumps b).filter (· != j)).eraseDups
+  | .jmp j _ => [j]
+  | .cases _ alts d => (alts.flatMap (fun (_, _, b) => jumps b) ++ (d.map jumps).getD []).eraseDups
+  | _ => []
 
 /-- The SDK functions that compiled code calls, with the short name of the fact about each. -/
 private def sdk : List (Lean.Name × String × String) :=
@@ -127,6 +137,23 @@ private def fact (own : List Own) (n : Lean.Name) : String :=
     s!"        = {value}"
   | _, _ => "_root_.False"
 
+/-- What a join point takes. -/
+private inductive Kind where
+  | word
+  | byte
+  | erased
+  deriving BEq
+
+/-- A join point, as a jump to it sees it. -/
+private structure Join where
+  /-- The block of its body. -/
+  name : String
+  params : List MonoVar
+  /-- What its body reads, its own parameters included, in the order of the block's arguments. -/
+  reads : List MonoVar
+  /-- Known after the first jump to it. -/
+  kinds : Option (List Kind) := none
+
 private structure State where
   /-- How the program's successes encode `()`. -/
   unit : Option String := none
@@ -136,6 +163,7 @@ private structure State where
   /-- The blocks' code, a block before the blocks cut out of it. -/
   codes : Array String := #[]
   funs : Array String := #[]
+  joins : List (MonoVar × Join) := []
   /-- The functions that are done. -/
   own : List Own := []
   /-- Whether the function at hand returns a word. -/
@@ -169,6 +197,39 @@ private def setUnit (enc : String) : ReadM Unit := do
   | some e => unless e == enc do fail "successes return `()` in two ways"
 
 private def local' (x : Value) : Bound := ⟨x, "_root_.rfl"⟩
+
+private def captures : ReadM (List (MonoVar × List MonoVar)) := do
+  return (← get).joins.map fun (j, i) => (j, i.reads.filter (!i.params.contains ·))
+
+private def joinOf' (j : MonoVar) : ReadM Join := do
+  match (← get).joins.lookup j with
+  | some i => pure i
+  | none => fail s!"the join point {j}"
+
+/-- The statement that `J` holds the join `j`, with the variables of `env` for what it captures.
+The second value is the function applied to them. -/
+private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM String := do
+  let i ← joinOf' j
+  let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
+  let binders := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) =>
+    s!"(b{n} : _root_.UInt{if k == .byte then "8" else "64"})"
+  let xs := kinds.zipIdx.map fun (k, n) => match k with
+    | .word => s!".scalar b{n}"
+    | .byte => s!".scalar b{n}.toUInt64"
+    | .erased => ".erased"
+  let args ← i.reads.filterMapM fun v => do
+    match i.params.idxOf? v with
+    | some n => pure (if kinds[n]? == some .erased then none else some s!"b{n}")
+    | none => match ← bound env v with
+      | ⟨.word t, _⟩ => pure (some t)
+      | ⟨.byte t, _⟩ => pure (some t)
+      | _ => pure none
+  let st ← get
+  let app := " ".intercalate (i.name :: args)
+  let value := if st.pureResult then s!"{lib}pureStep ({app}) mc" else s!"{lib}liftStep _enc_ ({app}) mc"
+  let all := if binders.isEmpty then "∀ mc" else s!"∀ {" ".intercalate binders} mc"
+  let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
+  pure s!"∃ f, {found} ∧ {all}, f [{", ".intercalate xs}] mc\n        = {value}"
 
 mutual
 
@@ -301,6 +362,76 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     unless r == w do fail "unexpected return"
     let (t, p) ← word env a
     pure (s!"{svm}SolanaM.fail {t}", [s!"exact {lib}node_fail {p} {(← bound env st).proof}"])
+  | .jp j ps jb b => do
+    let st ← get
+    let n := st.next
+    let name := s!"meaningBlk{n}"
+    let reads := (freeVars (← captures) jb ++ ps).eraseDups
+    let mark := st.decls.size
+    set { st with next := n + 1, joins := (j, { name, params := ps, reads }) :: st.joins }
+    -- What follows the join first: its jumps say what the parameters are.
+    let (t, p) ← read parent (path ++ [0]) env b
+    let i ← joinOf' j
+    let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
+    let inner : Env := (ps.zip kinds).map (fun (v, k) => (v, local' (match k with
+      | .word => .word s!"v{v}" | .byte => .byte s!"v{v}" | .erased => .erased))) ++ env
+    let later := (← get).decls.extract mark (← get).decls.size
+    modify fun s => { s with decls := s.decls.extract 0 mark }
+    let (_, _) ← blockAt n parent (path ++ [1]) inner jb
+    modify fun s => { s with decls := s.decls ++ later }
+    let jname := s!"(({j}, g) :: J)"
+    let fact ← joinFact env jname j
+    let binders := (kinds.zipIdx.filter (·.1 != .erased)).map (fun (_, k) => s!"b{k}")
+    let intro := " ".intercalate (binders ++ ["mc"])
+    let values := i.reads.filterMap fun v =>
+      match ps.idxOf? v with
+      | some k => if kinds[k]? == some .erased then none else some s!"b{k}"
+      | none => match env.lookup v with
+        | some ⟨.word t, _⟩ => some t
+        | some ⟨.byte t, _⟩ => some t
+        | _ => none
+    let inside := calls (known (← get).own) jb
+    let known' := (← get).own
+    let facts := String.join (inside.map fun f => s!" {hypName known' f}")
+    let outer := (jumps jb).map fun k => s!" hj{k}"
+    let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
+    let looks := String.join <| i.reads.map fun _ => look
+    let shift := (jumps b).filter (· != j) |>.map fun k =>
+      s!"replace hj{k} := {lib}join_cons (g := g) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
+    modify fun s => { s with joins := s.joins.filter (·.1 != j) }
+    pure (t, [s!"refine {lib}node_jp (fun g hg => ?_)"] ++ shift ++
+      [s!"have hj{j} : {fact} :=\n    ⟨g, by simp [{lib}lookupJ], fun {intro} => by\n" ++
+        s!"      rw [hg]\n" ++
+        s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{String.join outer}{looks}⟩"]
+      ++ p)
+  | .jmp j args => do
+    let i ← joinOf' j
+    unless args.length == i.params.length do fail s!"the arguments of the join point {j}"
+    let values ← args.mapM fun a => match a with
+      | .var v => do
+        match ← bound env v with
+        | ⟨.word t, p⟩ => pure (Kind.word, some t, s!"{lib}atoms_cons {p}")
+        | ⟨.byte t, p⟩ => pure (Kind.byte, some t, s!"{lib}atoms_cons {p}")
+        | ⟨.erased, p⟩ => pure (Kind.erased, none, s!"{lib}atoms_cons {p}")
+        | _ => fail s!"the join point {j} takes something else than words"
+      | .erased => pure (Kind.erased, none, s!"{lib}atoms_erased")
+      | _ => fail s!"a literal as an argument of the join point {j}"
+    let kinds := values.map (·.1)
+    match i.kinds with
+    | none => modify fun s => { s with joins := s.joins.map fun (k, x) =>
+        if k == j then (k, { x with kinds := some kinds }) else (k, x) }
+    | some ks => unless ks == kinds do fail s!"jumps to the join point {j} differ"
+    let args' ← i.reads.filterMapM fun v => do
+      match i.params.idxOf? v with
+      | some n => pure ((values[n]?).bind (·.2.1))
+      | none => match ← bound env v with
+        | ⟨.word t, _⟩ => pure (some t)
+        | ⟨.byte t, _⟩ => pure (some t)
+        | _ => pure none
+    let list := values.foldr (fun x rest => s!"({x.2.2} {rest})") s!"({lib}atoms_nil _)"
+    let xs := " ".intercalate (values.filterMap (·.2.1))
+    pure (" ".intercalate (i.name :: args'),
+      [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs} mc)"])
   | .ret v => do
     unless (← get).pureResult do fail "a return"
     let (t, p) ← word env v
@@ -317,8 +448,6 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind _ (.ctor tag as) _ => fail s!"a constructor {tag} with {as.length} fields"
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
-  | .jp .. => fail "a join point"
-  | .jmp .. => fail "a jump to a join point"
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
@@ -338,11 +467,16 @@ and the proof that closes a goal about the block. -/
 private partial def block (parent : String) (path : List Nat) (env : Env) (code : MonoCode) :
     ReadM (String × String) := do
   let n := (← get).next
+  modify fun s => { s with next := n + 1 }
+  blockAt n parent path env code
+
+private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env : Env) (code : MonoCode) :
+    ReadM (String × String) := do
   let name := s!"meaningBlk{n}"
   let cut :=
     s!"def {name}Code : _root_.LeanSVM.Compiler.LowerSource.MonoCode :=\n" ++
     s!"  {lib}subCode {path} {parent}\n\n"
-  modify fun s => { s with next := n + 1, codes := s.codes.push cut }
+  modify fun s => { s with codes := s.codes.push cut }
   let mut params := ""
   let mut args := ""
   let mut hyps := ""
@@ -353,7 +487,12 @@ private partial def block (parent : String) (path : List Nat) (env : Env) (code 
   let used := calls (known own) code
   for n in used do
     hyps := hyps ++ s!"\n    ({hypName own n} : {fact own n})"
-  for v in freeVars code do
+  let free := freeVars (← captures) code
+  -- A join's body is declared with all that it reads, the parameters that it does not use included.
+  let taken : List MonoVar := match (← get).joins.find? (·.2.name == name) with
+    | some (_, i) => i.reads
+    | none => free
+  for v in taken do
     let b ← bound env v
     proofs := proofs ++ s!" {b.proof}"
     match b.value with
@@ -375,7 +514,11 @@ private partial def block (parent : String) (path : List Nat) (env : Env) (code 
       hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some (.ctor 0 []))"
       inner := (v, ⟨.unit, s!"h{v}"⟩) :: inner
   let (term, proof) ← read s!"{name}Code" [] inner code
-  let names := " ".intercalate ((freeVars code).filterMap fun v =>
+  let mut joinProofs := ""
+  for j in jumps code do
+    hyps := hyps ++ s!"\n    (hj{j} : {← joinFact inner "J" j})"
+    joinProofs := joinProofs ++ s!" hj{j}"
+  let names := " ".intercalate (taken.filterMap fun v =>
     match inner.lookup v with | some ⟨.word t, _⟩ => some t | some ⟨.byte t, _⟩ => some t | _ => none)
   let wordResult := (← get).wordResult
   let type := if pureResult then "_root_.UInt64"
@@ -390,7 +533,7 @@ private partial def block (parent : String) (path : List Nat) (env : Env) (code 
     s!"  unfold {name}\n" ++ String.join (proof.map (s!"  {·}\n")) ++ "\n"
   modify fun s => { s with decls := s.decls.push decl, funs := s.funs.push name }
   let facts := String.join (used.map fun n => s!" {hypName own n}")
-  pure (s!"{name}{args}", s!"exact {name}_lowered call{args} _ _ _{facts}{proofs}")
+  pure (s!"{name}{args}", s!"exact {name}_lowered call{args} _ _ _{facts}{joinProofs}{proofs}")
 
 end
 
@@ -465,9 +608,9 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let (_, st') ← (block body [] env f.body).run st
     st := st'
     let enc := if s.word then scalarEnc else unitEnc st.unit
-    let freeWords := (f.params.zipIdx.filter fun (p, i) => i < s.words && (freeVars f.body).contains p)
+    let freeWords := (f.params.zipIdx.filter fun (p, i) => i < s.words && (freeVars [] f.body).contains p)
     -- The block takes the arguments that it reads, in the order in which it reads them.
-    let rootArgs := " ".intercalate <| (freeVars f.body).filterMap fun v =>
+    let rootArgs := " ".intercalate <| (freeVars [] f.body).filterMap fun v =>
       (freeWords.find? (·.1 == v)).map fun (_, i) => s!"a{i}"
     let type := if !s.monadic then "_root_.UInt64"
       else if s.word then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
@@ -480,7 +623,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let app := " ".intercalate (fn :: ws)
     let value := if s.monadic then s!"{lib}liftStep {enc} ({app}) mc"
       else s!"{lib}pureStep ({app}) mc"
-    let looks := String.join <| (freeVars f.body).map fun _ => " _root_.rfl"
+    let looks := String.join <| (freeVars [] f.body).map fun _ => " _root_.rfl"
     let pattern := s!"[{", ".intercalate ((ws.map (s!".scalar {·}")) ++
       (if s.monadic && !isEntry then [".erased"] else []))}]"
     let runValue := if s.monadic then s!"{lib}liftStep {enc} ({app})"

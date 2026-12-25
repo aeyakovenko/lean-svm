@@ -28,4 +28,12 @@ def fallibleEntry (input : Ptr) : SolanaM Unit := do
   let m ← checked n
   note m
 
+/-- A branch whose arms join, with a value of before the join used after it and a call inside. -/
+def joinEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let k := if n = 0 then 5 else n
+  let k := mix k n
+  let m ← loadU64 input
+  log64 k m n 0 0
+
 end LeanSVM.Verify.MeaningHelperTest
