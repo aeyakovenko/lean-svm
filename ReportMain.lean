@@ -51,10 +51,10 @@ def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (sp
                 (writtenAfterCall hfc.summary.calleeWrites st.2.1),
               postClean)
           else none
-  | s => let postEnv := spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2
+  | s => let postEnv := spillStmtEnvRangeC spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2
       let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
-      if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2 &&
+      if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 (spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2) s cert.useAccWalk st.2.2 &&
           acc.acc u spLo spHi stackAllocBytes st.1 st.2.1 s then some (postEnv, postW, postClean) else none
 def runSpillStmtsWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (stackAllocBytes : Nat) : SpillEnv × List (Int × Int) × Bool → List Stmt →
@@ -331,13 +331,13 @@ def diagF (ops : SpillCheckOps) (cert : SpillProgCert) (u : Nat) (lo hi : Int) (
           | some b => r := { r with chains := r.chains.push s!"S {f.name}: {chainStr f st.1 b 3}" }
           | none => match s with
             | .call d n args => r := { r with chains := r.chains.push s!"S {f.name}: call {n} {callWhy cert ops u lo hi st d n args}" }
-            | _ => pure ()
+            | _ => r := { r with chains := r.chains.push s!"S {f.name}: {(reprStr s).replace "LeanSVM.Compiler." ""} env={b.id}" }
           let post := match s.defReg? with
             | some d => st.1.set d .unknown
             | none => st.1
           let post := match s with
             | .syscall .. | .call .. => post
-            | _ => spillStmtEnvRange lo hi cert.frameLo f.stackAllocBytes st.1 s cert.useAccWalk st.2.2
+            | _ => spillStmtEnvRangeC lo hi cert.frameLo f.stackAllocBytes st.1 s cert.useAccWalk st.2.2
           st := (post, st.2.1, st.2.2)
       let exitBW := boxWrittenAfterStmts f.params fc.summary.calleeEntry (funcPreservesVReg f) (blockBoxWritten fc b.id) b.stmts.toList
       let t := checkSpillTerm cleanSet fc f.blocks st b.term cert.useAccWalk (!fc.summary.fixesWalkIdx)
@@ -354,14 +354,17 @@ def tally (a : Array String) : String :=
   let keys := a.foldl (fun acc k => if acc.contains k then acc else acc.push k) (#[] : Array String)
   String.intercalate "; " (keys.toList.map fun k => s!"{(a.filter (· == k)).size}x {k}")
 
-def dumpF (tag : String) (p : Program) (cert : SpillProgCert) : IO Unit := do
-  let short (x : String) := ((x.replace "LeanSVM.Compiler." "").replace "Stmt." "").replace "SBPF.MemSize." "" |>.replace "Term." "" |>.replace "\n" " "
+def dumpF (tag : String) (p : Program) (cert : SpillProgCert) (want : String) : IO Unit := do
+  let short (x : String) := ((x.replace "LeanSVM.Compiler." "").replace "SpillTransfer." "" |>.replace "Stmt." "").replace "SBPF.MemSize." "" |>.replace "SpillVal." "" |>.replace "Term." "" |>.replace "\n" " "
   for f in p.helpers.toList do
-    if f.name.endsWith "LimitBook.quoteEntry" then
+    if f.name.endsWith want then
       let some fc := lookupKey cert.helpers f.labelPrefix | continue
+      IO.println s!"DUMP {tag} {f.name} params={f.params}"
       for b in f.blocks.toList do
-        let ix := ((lookupKey fc.blocks b.id).map fun e => e.entries.filterMap fun (v, x) => match x with | .ixBound .. | .accIxLen => some s!"v{v}:{sv x}" | _ => none).getD []
-        IO.println s!"DUMP {tag} B{b.id} {b.params} ix={ix.take 12} :: {short (String.intercalate "; " (b.stmts.toList.map reprStr))} :: {short (reprStr b.term)}"
+        let e := (lookupKey fc.blocks b.id).getD { entries := [] }
+        IO.println s!"  B{b.id} {b.params} env={short (reprStr e.entries)} slots={short (reprStr e.stackSlots)} box={short (reprStr e.boxSlots)}"
+        for st in b.stmts.toList do IO.println s!"     {short (reprStr st)}"
+        IO.println s!"     => {short (reprStr b.term)}"
 
 /-- Measurement only: `buffer + k` is analysed as an address of its own. -/
 def addrOfBuffer (f : Func) : Func := Id.run do
@@ -392,7 +395,10 @@ def check (tag : String) (n : Program) : IO Unit := do
     let cert := SpillCertSynth.synthSpillProgCert q sp layout.maxDepth true
     let ec := noSpill q.entry
     let hs := q.helpers.toList.map noSpill
-    dumpF (tag.take 1).toString q cert
+    if let some w := (← IO.getEnv "DUMP") then dumpF (tag.take 1).toString q cert w
+    if (← IO.getEnv "SUMS").isSome then
+      for (l, hfc) in cert.helpers do
+        IO.println s!"SUM {tag.take 1} {l} ret={reprStr hfc.summary.calleeRetVal |>.replace "LeanSVM.Compiler.SpillTransfer." ""} entry={reprStr hfc.summary.calleeEntry.entries}"
     let ops := frameOps layout ec hs cert q
     let (eLo, eHi) := nodeSpBounds sp (depthsOfNode q layout.maxDepth 0)
     let mut r := diagF ops cert 0 eLo eHi cert.entry q.entry {}

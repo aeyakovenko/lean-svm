@@ -1,5 +1,6 @@
 /- LeanSVM.Compiler.SpillCertSynth (`#110` / `#169`): untrusted fixed-point witness synthesizer for
    `SpillProgCert`, checked by the kernel-proved sound `checkSpillProgFrame` / `checkSpillProg`. -/
+import LeanSVM.Compiler.CoarseTransfer
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
@@ -561,7 +562,7 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
                 stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls optimistic
                   (postE, postW, if useWalk && !pres then false else st.2.2) calls1 rest
     | _ =>
-        let postE := normEnv (spillStmtEnvRange spLo spHi frameLo stackAllocBytes st.1 s useWalk st.2.2)
+        let postE := normEnv (spillStmtEnvRangeC spLo spHi frameLo stackAllocBytes st.1 s useWalk st.2.2)
         let postW := writtenAfterStmt spLo spHi frameLo stackAllocBytes st.1 st.2.1 s
         stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls optimistic
           (postE, postW, spillStmtClean spLo spHi st.1 s st.2.2) calls rest
@@ -766,7 +767,7 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
           | none => false
       | s :: rest =>
           spillStmtClean spLo spHi e s true &&
-          goC (normEnv (spillStmtEnvRange spLo spHi frameLo f.stackAllocBytes e s useWalk false)) rest
+          goC (normEnv (spillStmtEnvRangeC spLo spHi frameLo f.stackAllocBytes e s useWalk false)) rest
     goC e0 b.stmts.toList
   let ndEq0 := if useWalk && !isEntry && listNodup f.params.toList then
       (retNd0?.getD []).filter fun i =>
