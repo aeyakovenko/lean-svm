@@ -207,24 +207,57 @@ private def renderHelperBinding (h : HelperBinding) : String :=
 
 Each node writes out its whole `varMap` and the path to its code, so one literal for the
 certificate grows with the square of the program and elaborates worse than that. Here equal
-tails of `varMap`s and equal prefixes of code paths are one definition each. -/
+tails of `varMap`s are one definition each, and each instruction of the source is one. -/
 
 /-- Nodes in one chunk theorem. -/
 private def chunkSize : Nat := 8
 
 private structure Share where
-  codes : Std.HashMap (String × Nat) String := {}
   maps : Std.HashMap (String × String) String := {}
   defs : Array String := #[]
 
-private def shareCode (parent : String) (step : Nat) : StateM Share String := do
-  if let some name := (← get).codes[(parent, step)]? then return name
-  let name := s!"code_{(← get).codes.size}"
-  modify fun st => { st with
-    codes := st.codes.insert (parent, step) name,
-    defs := st.defs.push
-      s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := subCode {parent} [{step}]" }
+/-- Names of the source code definitions, by declaration index and path (`findMonoPath`). -/
+abbrev CodeNames := Std.HashMap (Nat × List Nat) String
+
+private def renderArg {α : Type} [Repr α] (a : α) : String :=
+  "(" ++ collapseSpaces (shortenPrefixes (reprStr a)) ++ ")"
+
+/-- One definition for each instruction of `c`, the code after it first: one literal for a
+    whole function is too deep to elaborate. Returns the name of the definition of `c`. -/
+private partial def shareSource (idx : Nat) (path : List Nat) (c : MonoCode) :
+    StateM (CodeNames × Array String) String := do
+  let child (step : Nat) (d : MonoCode) := shareSource idx (path ++ [step]) d
+  let text ← match c with
+    | .letBind v rhs body => pure s!".letBind {v} {renderArg rhs} {← child 0 body}"
+    | .jp j ps jb body => do
+      let jbName ← child 0 jb
+      pure s!".jp {j} {renderArg ps} {jbName} {← child 1 body}"
+    | .jmp j args => pure s!".jmp {j} {renderArg args}"
+    | .cases scrut alts dflt => do
+      let mut items : Array String := #[]
+      let mut k := 1
+      for (tag, vars, b) in alts do
+        items := items.push s!"({tag}, {renderArg vars}, {← child k b})"
+        k := k + 1
+      let d ← match dflt with
+        | some d => pure s!"(_root_.Option.some {← child 0 d})"
+        | none => pure "_root_.Option.none"
+      pure s!".cases {scrut} [{", ".intercalate items.toList}] {d}"
+    | .ret v => pure s!".ret {v}"
+    | .unreach => pure ".unreach"
+  let name := s!"src_{(← get).1.size}"
+  modify fun (names, defs) => (names.insert (idx, path) name,
+    defs.push s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := {text}")
   return name
+
+private def renderMonoProg (p : MonoProgram) : String × CodeNames :=
+  let one (x : MonoDecl × Nat) : StateM (CodeNames × Array String) String := do
+    let body ← shareSource x.2 [] x.1.body
+    pure s!"⟨{reprStr x.1.name}, {reprStr x.1.params}, {body}⟩"
+  let (decls, names, defs) := (p.decls.zipIdx.mapM one).run ({}, #[])
+  ("\n".intercalate defs.toList ++ "\n\n" ++
+    "def monoProg : _root_.LeanSVM.Compiler.LowerSource.MonoProgram :=\n  " ++
+    s!"⟨{reprStr p.entry}, [{", ".intercalate decls}]⟩", names)
 
 private def shareEntry (tail entry : String) : StateM Share String := do
   if let some name := (← get).maps[(entry, tail)]? then return name
@@ -235,17 +268,18 @@ private def shareEntry (tail entry : String) : StateM Share String := do
       s!"def {name} : _root_.LeanSVM.Compiler.LowerCertificate.VarMap := {entry} :: {tail}" }
   return name
 
-private def codeName (decls : List MonoDecl) (c : MonoCode) : StateM Share String := do
-  let rec go (idx : Nat) : List MonoDecl → StateM Share String
-    | [] => pure ("(" ++ collapseSpaces (shortenPrefixes (reprStr c)) ++ ")")
+private def codeName (names : CodeNames) (decls : List MonoDecl) (c : MonoCode) : String :=
+  let rec go (idx : Nat) : List MonoDecl → String
+    | [] => renderArg c
     | d :: rest =>
       match findMonoPath c d.body with
-      | some p => p.foldlM shareCode s!"(monoProg.decls[{idx}]!).body"
+      | some p => (names[(idx, p)]?).getD (renderArg c)
       | none => go (idx + 1) rest
   go 0 decls
 
-private def shareNode (decls : List MonoDecl) (i : Nat) (n : LowerNode) : StateM Share Unit := do
-  let code ← codeName decls n.srcCode
+private def shareNode (names : CodeNames) (decls : List MonoDecl) (i : Nat) (n : LowerNode) :
+    StateM Share Unit := do
+  let code := codeName names decls n.srcCode
   let vars ← n.varMap.foldrM
     (fun (v, r) tail => shareEntry tail s!"({v}, {renderVarRep r})") "[]"
   let body :=
@@ -262,9 +296,9 @@ private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) /
 private def chunkFold (k : Nat) (f : Nat → String → String) (nil : String) : String :=
   (List.range k).foldr f nil
 
-private def renderLowerCert (decls : List MonoDecl) (c : LowerCert) : String :=
+private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : LowerCert) : String :=
   let st := ((List.range c.nodes.size).forM fun i => do
-    if let some n := c.nodes[i]? then shareNode decls i n).run {} |>.2
+    if let some n := c.nodes[i]? then shareNode names decls i n).run {} |>.2
   let chunks := (List.range (chunkCount c)).map fun k =>
     let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
     s!"def chunk_{k} : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  [" ++
@@ -281,7 +315,7 @@ private def renderLowerCert (decls : List MonoDecl) (c : LowerCert) : String :=
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. -/
-private def renderLowerChecks (ctx : LowerCtx) (rf : LowerRegFacts.RegFactsCert)
+private def renderLowerChecks (ctx : LowerCtx)
     (nf : LowerNarrowMask.NarrowFactsCert) : String :=
   let c := "_root_.LeanSVM.Compiler."
   let tbl := LowerABIEndToEnd.buildABITables ctx
@@ -307,7 +341,7 @@ private def renderLowerChecks (ctx : LowerCtx) (rf : LowerRegFacts.RegFactsCert)
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel") ++ "\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true :=\n  " ++
     chunkFold (chunkCount ctx.cert)
-      (fun k acc => s!"{c}CertChunk.all_append_true chunkOk_{k}\n  ({acc})") "_root_.rfl" ++ "\n\n" ++
+      (fun k acc => s!"{c}CertChunk.all_append_true chunkOk_{k}\n  ({acc})") "(by kernel_rfl)" ++ "\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
   s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
       s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
@@ -413,12 +447,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!":=\n{renderFuncCertSpec helperSpecs[i]!}\n"
   let offsetRewrites (i : Nat) : String :=
     let prev := (List.range i).map fun k =>
-      s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from _root_.rfl,\n" ++
+      s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from (by kernel_rfl),\n" ++
       s!"         helperCertSpec_{k}.code_eq_codeL"
     let base :=
       "_root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
       "         _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
-      "         show optProg.entry = entryCertSpec.toFuncCert.func from _root_.rfl,\n" ++
+      "         show optProg.entry = entryCertSpec.toFuncCert.func from (by kernel_rfl),\n" ++
       "         entryCertSpec.code_eq_codeL"
     if prev.isEmpty then base else base ++ ",\n         " ++ String.intercalate ",\n         " prev
   let hChainProof :=
@@ -428,7 +462,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
         | [] => "_root_.trivial"
         | _ :: rest =>
           let rwList := offsetRewrites i
-          s!"⟨_root_.rfl, _root_.rfl, _root_.rfl,\n" ++
+          s!"⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
           s!"       by simp only [{rwList}]\n" ++
           s!"          decide +kernel,\n" ++
           s!"       by simp only [{rwList}]\n" ++
@@ -444,7 +478,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     if helperSpecs.isEmpty then ""
     else
       ",\n        _root_.List.map, _root_.List.zip, _root_.List.zipWith, _root_.List.foldl,\n" ++
-      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ "\n        from _root_.rfl,\n" ++
+      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ "\n        from (by kernel_rfl),\n" ++
       String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
@@ -488,23 +522,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "-- The kernel checks every theorem below; nothing here is run.\n" ++
     "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
+  let (monoText, srcNames) := renderMonoProg ev.monoProg
   let dataDefs :=
-    "private def subCode : _root_.LeanSVM.Compiler.LowerSource.MonoCode → _root_.List _root_.Nat →\n" ++
-    "    _root_.LeanSVM.Compiler.LowerSource.MonoCode\n" ++
-    "  | c, [] => c\n" ++
-    "  | .letBind _ _ body, 0 :: ps => subCode body ps\n" ++
-    "  | .jp _ _ jb _, 0 :: ps => subCode jb ps\n" ++
-    "  | .jp _ _ _ body, 1 :: ps => subCode body ps\n" ++
-    "  | .cases _ alts _, (k + 1) :: ps =>\n" ++
-    "    match alts[k]? with | some (_, _, b) => subCode b ps | none => .unreach\n" ++
-    "  | .cases _ _ (some d), 0 :: ps => subCode d ps\n" ++
-    "  | _, _ => .unreach\n\n" ++
-    "def monoProg : _root_.LeanSVM.Compiler.LowerSource.MonoProgram :=\n" ++ fmtCompact 2 (reprStr
-    ev.monoProg) ++ "\n\n" ++
+    monoText ++ "\n\n" ++
     "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
     s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
-    s!"{renderLowerCert ev.monoProg.decls ev.lowerCert}\n\n" ++
+    s!"{renderLowerCert srcNames ev.monoProg.decls ev.lowerCert}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
     "def regFactsCert : _root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert :=\n" ++ fmtCompact 2 (reprStr rf)
     ++ "\n\n" ++
@@ -528,35 +552,35 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
-    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] _root_.rfl\n\n" ++
+    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] (by kernel_rfl)\n\n" ++
     "def checkedNarrowFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
-    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] _root_.rfl\n\n" ++
-    renderLowerChecks ctx rf nf ++
+    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] (by kernel_rfl)\n\n" ++
+    renderLowerChecks ctx nf ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
-    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], _root_.rfl, by decide +kernel⟩\n\n" ++
+    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), by decide +kernel⟩\n\n" ++
     "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
     "  ⟨rawProg, optProg, optCert,\n" ++
     "   _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.entry optProg.entry " ++
     "optCert.entryTrace\n" ++
     "     (by decide +kernel) (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
-    "   _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, by decide +kernel, _root_.rfl⟩\n\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperMachList ++ "],\n" ++
-    s!"   by decide +kernel, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, " ++
+    s!"   by decide +kernel, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
     "   by simp only [_root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns,\n" ++
     "        _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
     "        _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
-    "        show optProg.entry = entryCertSpec.toFuncCert.func from _root_.rfl,\n" ++
+    "        show optProg.entry = entryCertSpec.toFuncCert.func from (by kernel_rfl),\n" ++
     "        entryCertSpec.code_eq_codeL" ++ hWholeExtra ++ "]\n" ++
     "      decide +kernel⟩\n\n" ++
     "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
@@ -573,13 +597,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "textWitness.bytes ++\n" ++
     "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
-    "  ⟨labelWitness, textWitness, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl⟩\n\n" ++
+    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Verify.sha256CompressBlocks _ (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) " ++
+    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64) (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) " ++
     "_root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length _, _root_.rfl⟩\n\n" ++
+    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
@@ -604,14 +628,14 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "  let dig := _root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
     "    optReplay := optReplay,\n" ++
-    "    hOptLink := _root_.rfl,\n" ++
+    "    hOptLink := (by kernel_rfl),\n" ++
     "    machineReplay := machReplay,\n" ++
-    "    hMachLink := _root_.rfl,\n" ++
+    "    hMachLink := (by kernel_rfl),\n" ++
     "    elfBytes := elfBytes,\n" ++
     "    elfReplay := elfReplay,\n" ++
     "    hReadback := elfReplay.readback_universal (by decide +kernel) (by decide +kernel) (by decide +kernel),\n" ++
     "    elfSha256 := dig,\n" ++
-    "    shaTrace := ⟨shaChunk, _root_.rfl, _root_.rfl, _root_.rfl⟩,\n" ++
+    "    shaTrace := ⟨shaChunk, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩,\n" ++
     s!"    expectedSize := {res.elfBytes.size},\n" ++
     s!"    expectedSha256Hex := {reprStr shaHex},\n" ++
     "    hSize := by decide +kernel,\n" ++
@@ -623,8 +647,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    spillCert := spillCert,\n" ++
     "    hSpillProgFrame := by decide +kernel,\n" ++
     s!"    entryParam := {entryParam},\n" ++
-    "    hSpillEntryParams := _root_.rfl,\n" ++
-    "    hSpillEntryEnv := _root_.rfl,\n" ++
+    "    hSpillEntryParams := (by kernel_rfl),\n" ++
+    "    hSpillEntryEnv := (by kernel_rfl),\n" ++
     "    syscallPreservesRodata :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ " }\n\n" ++
     (if premise then
