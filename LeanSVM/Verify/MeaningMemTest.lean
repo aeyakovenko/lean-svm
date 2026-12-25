@@ -33,8 +33,7 @@ def entry (input : Ptr) : SolanaM Unit := do
   SolanaM.require small Err.invalidInstructionData
   pure ()
 
-/-! `||` and `xor` have entries of their own: two more matches in `entry` give a join point that takes a
-`Bool`, which is not read back yet. -/
+/-! `||` and `xor`. -/
 
 def orEntry (input : Ptr) : SolanaM Unit := do
   let a ← loadU64 input 0

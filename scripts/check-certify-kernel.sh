@@ -103,7 +103,12 @@ for d in "$own.boolJoinEntry" "$arith.entry" "$mem.entry" "$mem.orEntry" "$mem.x
 done
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
-refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
+# A helper with a loop: the older path could not do it, so it must be read back.
+passes "$mod" "$mod.miniMatcherEntry" certifiedElf_so
+if grep -q "read-back not available" "$work/$mod.miniMatcherEntry.log"; then
+  echo "FAIL: $mod.miniMatcherEntry was not read back"
+  exit 1
+fi
 # Past the spill check since the walk rule; the certificate is still too large for Lean.
 refused Examples.Counter Examples.Counter.entrypoint "Lean rejected"
 
