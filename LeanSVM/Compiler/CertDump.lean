@@ -478,8 +478,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
       mkChain 0 hOffs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
     s!"theorem machHelperFast_{i} :\n" ++
-    s!"    helperCertSpec_{i}.checkFast optProg wholeInsns optProg.helpers[{i}]! {hOffs[i]!} = true := by\n" ++
-    "  decide +kernel\n" ++
+    s!"    helperCertSpec_{i}.checkFast optProg wholeInsns optProg.helpers[{i}]! {hOffs[i]!} = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
     s!"def machHelper_{i} : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
     s!"    {hOffs[i]!} machHelperFast_{i}\n\n"
@@ -575,8 +575,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
     "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "theorem machEntryFast : entryCertSpec.checkFast optProg wholeInsns optProg.entry 0 = true := by\n" ++
-    "  decide +kernel\n" ++
+    "theorem machEntryFast : entryCertSpec.checkFast optProg wholeInsns optProg.entry 0 = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
     "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
     "".intercalate helperMachList ++

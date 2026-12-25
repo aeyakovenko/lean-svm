@@ -20,7 +20,7 @@ namespace LeanSVM.Compiler
 
 open LeanSVM.SBPF
 
-private def blkLabel (f : Func) (id : BlockId) : String :=
+def blkLabel (f : Func) (id : BlockId) : String :=
   if id == 0 then
     if f.isEntry then "entrypoint" else f.labelPrefix
   else
@@ -398,13 +398,11 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
   emitStmtWith f (getLoc alloc) (loadVReg alloc) (storeVReg alloc) (callArgMoves alloc)
     stmt cmpCounter out
 
-/-- The code of one block, appended to `out`; `nextBlkId?` is the block emitted after it, and
-    `auxCounter` numbers the local labels. -/
-def emitBlockWith (f : Func) (getL : VReg → Loc)
+/-- A block up to its terminator: label, incoming parameter moves and statements. -/
+def emitHeadWith (f : Func) (getL : VReg → Loc)
     (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
     (storeV : VReg → Reg → Array Insn → Array Insn)
-    (callArgs : Array VReg → Array (Loc × Loc))
-    (findBlk : BlockId → Option Block) (blk : Block) (nextBlkId? : Option BlockId)
+    (callArgs : Array VReg → Array (Loc × Loc)) (blk : Block)
     (state : Array Insn × Nat) : Array Insn × Nat := Id.run do
   let mut out : Array Insn := state.1
   let mut auxCounter : Nat := state.2
@@ -424,8 +422,17 @@ def emitBlockWith (f : Func) (getL : VReg → Loc)
     let (o', c') := emitStmtWith f getL loadV storeV callArgs stmt auxCounter out
     out := o'
     auxCounter := c'
+  return (out, auxCounter)
 
-  match blk.term with
+/-- A block's terminator. `nextBlkId?` is the block emitted after it, and the counter numbers
+    the local labels. -/
+def emitTermWith (f : Func) (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (findBlk : BlockId → Option Block) (term : Term) (nextBlkId? : Option BlockId)
+    (state : Array Insn × Nat) : Array Insn × Nat := Id.run do
+  let mut out : Array Insn := state.1
+  let mut auxCounter : Nat := state.2
+  match term with
   | .ret v =>
     let (vr, o1) := loadV v Reg.r0 out
     let o2 := if vr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 vr)
@@ -522,6 +529,15 @@ def emitBlockWith (f : Func) (getL : VReg → Loc)
         out := out.push (.ja (blkLabel f eBlk))
 
   return (out, auxCounter)
+
+def emitBlockWith (f : Func) (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (storeV : VReg → Reg → Array Insn → Array Insn)
+    (callArgs : Array VReg → Array (Loc × Loc))
+    (findBlk : BlockId → Option Block) (blk : Block) (nextBlkId? : Option BlockId)
+    (state : Array Insn × Nat) : Array Insn × Nat :=
+  emitTermWith f getL loadV findBlk blk.term nextBlkId?
+    (emitHeadWith f getL loadV storeV callArgs blk state)
 
 /-- The blocks in order, each told which one follows it. -/
 def emitBlocksWith (f : Func) (getL : VReg → Loc)

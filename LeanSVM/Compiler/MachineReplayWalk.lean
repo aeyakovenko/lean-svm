@@ -1,0 +1,612 @@
+/-
+  LeanSVM.Compiler.MachineReplayWalk (`lean-svm#173`): the machine replay check in one pass.
+
+  `checkFunctionReplayFast` finds each block's terminator by generating the whole function once
+  per block. Here the blocks are walked in order, each emitted once, and the terminator position
+  is where the walk stands. `checkFunctionReplayFast_of_walk` shows that this is enough.
+-/
+import LeanSVM.Compiler.MachineReplayFast
+
+set_option autoImplicit false
+
+namespace LeanSVM.Compiler.MachineReplayWalk
+
+open LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.Proofs LeanSVM.Compiler.MachineReplayFast
+open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ProgramEdgeRefinement
+open LeanSVM.Compiler.ProgramBlockRefinement LeanSVM.Compiler.ProgramCallRefinement
+open LeanSVM.Compiler.ProgramEndToEnd LeanSVM.Compiler.MachineReplay
+
+/-! ### Emission only appends -/
+
+def Extends (a b : Array Insn) : Prop := a.toList <+: b.toList
+
+theorem ext_refl (a : Array Insn) : Extends a a := List.prefix_refl _
+
+theorem ext_trans {a b c : Array Insn} (h1 : Extends a b) (h2 : Extends b c) : Extends a c :=
+  List.IsPrefix.trans h1 h2
+
+theorem ext_push {o x : Array Insn} (i : Insn) (h : Extends o x) : Extends o (x.push i) := by
+  unfold Extends at *
+  rw [Array.toList_push]
+  exact h.trans (List.prefix_append _ _)
+
+theorem ext_const {o x : Array Insn} (r : Reg) (v : UInt64) (h : Extends o x) :
+    Extends o (emitConst64 r v x) := by
+  unfold emitConst64
+  repeat' split
+  all_goals exact ext_push _ h
+
+theorem ext_load {o x : Array Insn} (ls : List (VReg × Loc)) (v : VReg) (r : Reg)
+    (h : Extends o x) : Extends o (loadVRegL ls v r x).2 := by
+  unfold loadVRegL
+  split
+  · exact h
+  · exact ext_push _ h
+  · exact ext_const _ _ h
+
+theorem ext_store {o x : Array Insn} (ls : List (VReg × Loc)) (v : VReg) (r : Reg)
+    (h : Extends o x) : Extends o (storeVRegL ls v r x) := by
+  unfold storeVRegL
+  repeat' split
+  all_goals first
+    | exact h
+    | exact ext_push _ h
+
+theorem ext_moves {o x : Array Insn} (m : Array (Loc × Loc)) (c t : Reg) (h : Extends o x) :
+    Extends o (emitParallelLocMoves m c t x) := by
+  rw [emitParallelLocMoves_append]
+  unfold Extends at *
+  rw [Array.toList_append]
+  exact h.trans (List.prefix_append _ _)
+
+theorem ext_scale {o x : Array Insn} (sz : MemSize) (r : Reg) (h : Extends o x) :
+    Extends o (emitRodataScale sz r x) := by
+  unfold emitRodataScale
+  repeat' split
+  all_goals first
+    | exact h
+    | exact ext_push _ h
+
+local macro "ext_tac" : tactic => `(tactic| repeat' first
+  | assumption
+  | apply ext_push
+  | apply ext_const
+  | apply ext_load
+  | apply ext_store
+  | apply ext_moves
+  | apply ext_scale
+  | split
+  | dsimp only)
+
+theorem ext_stmt {o x : Array Insn} (f : Func) (ls : List (VReg × Loc)) (s : Stmt) (c : Nat)
+    (h : Extends o x) : Extends o (emitStmtL f ls s c x).1 := by
+  unfold emitStmtL emitStmtWith
+  cases s
+  all_goals dsimp only
+  all_goals ext_tac
+
+theorem forIn_inv {α β : Type} (P : β → Prop) (g : α → β → Id (ForInStep β))
+    (h : ∀ a b, P b → P (ForInStep.value (g a b))) :
+    ∀ (l : List α) (b : β), P b → P (forIn (m := Id) l b g) := by
+  intro l
+  induction l with
+  | nil => exact fun _ hb => hb
+  | cons a rest ih =>
+    intro b hb
+    have hv := h a b hb
+    rw [List.forIn_cons]
+    show P (match g a b with
+      | .done b' => b'
+      | .yield b' => forIn (m := Id) rest b' g)
+    cases hg : g a b with
+    | done b' =>
+      rw [hg] at hv
+      exact hv
+    | yield b' =>
+      rw [hg] at hv
+      exact ih b' hv
+
+/-! ### Blocks -/
+
+abbrev St := Array Insn × Nat
+
+def headL (f : Func) (ls : List (VReg × Loc)) (b : Block) (s : St) : St :=
+  emitHeadWith f (getLocL ls) (loadVRegL ls) (storeVRegL ls) (callArgMovesL ls) b s
+
+def termL (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block) (t : Term)
+    (next : Option BlockId) (s : St) : St :=
+  emitTermWith f (getLocL ls) (loadVRegL ls) find t next s
+
+def blocksL (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (l : List Block) (s : St) : St :=
+  emitBlocksWith f (getLocL ls) (loadVRegL ls) (storeVRegL ls) (callArgMovesL ls) find l s
+
+/-- The blocks `l`, the last one told that `after` follows it. -/
+def walkTo (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (after : Option BlockId) : List Block → St → St
+  | [], s => s
+  | b :: rest, s =>
+    walkTo f ls find after rest
+      (termL f ls find b.term ((rest.head?.map (·.id)).or after) (headL f ls b s))
+
+theorem blocksL_cons (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (b : Block) (rest : List Block) (s : St) :
+    blocksL f ls find (b :: rest) s =
+      blocksL f ls find rest
+        (termL f ls find b.term (rest.head?.map (·.id)) (headL f ls b s)) := rfl
+
+theorem blocksL_split (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (b : Block) (post : List Block) (pre : List Block) (s : St) :
+    blocksL f ls find (pre ++ b :: post) s =
+      blocksL f ls find (b :: post) (walkTo f ls find (some b.id) pre s) := by
+  induction pre generalizing s with
+  | nil => rfl
+  | cons a rest ih =>
+    have hn : ((rest ++ b :: post).head?.map (·.id)) =
+        (rest.head?.map (·.id)).or (some b.id) := by
+      cases rest
+      all_goals rfl
+    rw [List.cons_append, blocksL_cons, hn, ih]
+    rfl
+
+theorem ext_head {o : Array Insn} (f : Func) (ls : List (VReg × Loc)) (b : Block) (s : St)
+    (h : Extends o (s.1.push (.label (blkLabel f b.id)))) : Extends o (headL f ls b s).1 := by
+  unfold headL emitHeadWith
+  simp only [Id.run, bind, pure, ← Array.forIn_toList]
+  split
+  all_goals
+    refine forIn_inv (fun r : Array Insn × Nat => Extends o r.1) _ ?_ _ _ ?_
+    · intro a r hr
+      exact ext_stmt f ls a r.2 hr
+  · exact ext_moves _ _ _ h
+  · exact h
+
+theorem ext_edge {o x : Array Insn} (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (t : BlockId) (args : Array VReg) (h : Extends o x) :
+    Extends o (emitEdgeMovesWith (getLocL ls) find t args x) := by
+  unfold emitEdgeMovesWith
+  split
+  · exact h
+  · dsimp only
+    split
+    · exact h
+    · exact ext_moves _ _ _ h
+
+theorem ext_term {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+    (find : BlockId → Option Block) (t : Term) (next : Option BlockId) (s : St)
+    (h : Extends o s.1) : Extends o (termL f ls find t next s).1 := by
+  unfold termL emitTermWith
+  cases t
+  all_goals simp only [Id.run, pure]
+  all_goals repeat' first
+    | assumption
+    | apply ext_push
+    | apply ext_load
+    | apply ext_edge
+    | split
+    | dsimp only
+
+theorem ext_block {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+    (find : BlockId → Option Block) (b : Block) (next : Option BlockId) (s : St)
+    (h : Extends o (s.1.push (.label (blkLabel f b.id)))) :
+    Extends o (termL f ls find b.term next (headL f ls b s)).1 :=
+  ext_term f ls find _ _ _ (ext_head f ls b s h)
+
+theorem ext_blocks {o : Array Insn} (f : Func) (ls : List (VReg × Loc))
+    (find : BlockId → Option Block) (l : List Block) (s : St) (h : Extends o s.1) :
+    Extends o (blocksL f ls find l s).1 := by
+  induction l generalizing s with
+  | nil => exact h
+  | cons b rest ih =>
+    rw [blocksL_cons]
+    exact ih _ (ext_block f ls find b _ s (ext_push _ h))
+
+/-! ### A function with one terminator replaced -/
+
+theorem edge_congr (getL : VReg → Loc) (F G : BlockId → Option Block)
+    (h : ∀ t, (F t).map (·.params) = (G t).map (·.params)) :
+    isNoopEdgeWith getL F = isNoopEdgeWith getL G ∧
+      emitEdgeMovesWith getL F = emitEdgeMovesWith getL G := by
+  constructor
+  · funext t args
+    have ht := h t
+    unfold isNoopEdgeWith
+    cases hF : F t
+    all_goals
+      cases hG : G t
+      all_goals simp_all
+  · funext t args out
+    have ht := h t
+    unfold emitEdgeMovesWith
+    cases hF : F t
+    all_goals
+      cases hG : G t
+      all_goals simp_all
+
+theorem walkTo_congr (f : Func) (ls : List (VReg × Loc)) (F G : BlockId → Option Block)
+    (h : ∀ t, (F t).map (·.params) = (G t).map (·.params)) (after : Option BlockId)
+    (l : List Block) (s : St) : walkTo f ls F after l s = walkTo f ls G after l s := by
+  have ht : termL f ls F = termL f ls G := by
+    funext t next st
+    unfold termL emitTermWith
+    rw [(edge_congr (getLocL ls) F G h).1, (edge_congr (getLocL ls) F G h).2]
+  induction l generalizing s with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [walkTo, ht]
+    exact ih _
+
+def findIn (l : List Block) : BlockId → Option Block :=
+  fun t => ((l.map (fun b => (b.id, b))).reverse).lookup t
+
+theorem lookup_params (g : Block → Block) (hid : ∀ b, (g b).id = b.id)
+    (hp : ∀ b, (g b).params = b.params) (t : BlockId) (l : List Block) :
+    (((l.map g).map (fun b => (b.id, b))).lookup t).map (·.params) =
+      ((l.map (fun b => (b.id, b))).lookup t).map (·.params) := by
+  induction l with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [List.map_cons, List.lookup_cons, hid]
+    cases t == b.id
+    · exact ih
+    · simp [hp]
+
+theorem findIn_params (g : Block → Block) (hid : ∀ b, (g b).id = b.id)
+    (hp : ∀ b, (g b).params = b.params) (l : List Block) (t : BlockId) :
+    (findIn l t).map (·.params) = (findIn (l.map g) t).map (·.params) := by
+  unfold findIn
+  rw [← List.map_reverse, ← List.map_reverse, ← List.map_reverse]
+  exact (lookup_params g hid hp t l.reverse).symm
+
+theorem generate_eq (f : Func) (blocks : Array Block) (ls : List (VReg × Loc)) :
+    generateFuncCodeL f blocks ls = (blocksL f ls (findIn blocks.toList) blocks.toList (#[], 0)).1 :=
+  rfl
+
+/-! ### The terminator position -/
+
+/-- No label of `code` occurs twice (what `checkLabels` gives). -/
+def Unique (code : Array Insn) : Prop :=
+  ∀ (i j : Nat) (n : String),
+    code.toList[i]? = some (.label n) → code.toList[j]? = some (.label n) → i = j
+
+theorem unique_of_checkLabels (whole code : Array Insn) (offset : Nat)
+    (h : checkLabels whole code offset = true) : Unique code := by
+  intro i j n hi hj
+  have h1 : code[i]? = some (.label n) := by simpa using hi
+  have h2 : code[j]? = some (.label n) := by simpa using hj
+  have a := checkLabels_sound whole code offset h i n h1
+  have b := checkLabels_sound whole code offset h j n h2
+  rw [a] at b
+  exact Nat.add_left_cancel (Option.some.inj b)
+
+theorem findLabelList_at (n : String) (pre rest : List Insn) (h : Insn.label n ∉ pre) :
+    findLabelList n (pre ++ .label n :: rest) = some pre.length := by
+  induction pre with
+  | nil => simp [findLabelList]
+  | cons a t ih =>
+    rw [List.mem_cons, not_or] at h
+    have hr := ih h.2
+    cases a
+    case label m =>
+      have hm : ¬ m = n := fun e => h.1 (by rw [e])
+      simp [findLabelList, hr, hm]
+    all_goals simp [findLabelList, hr]
+
+theorem get_of_prefix {a b : List Insn} (h : a <+: b) (i : Nat) (x : Insn)
+    (hx : a[i]? = some x) : b[i]? = some x := by
+  obtain ⟨t, rfl⟩ := h
+  have hi : i < a.length := (List.getElem?_eq_some_iff.mp hx).1
+  rwa [List.getElem?_append_left hi]
+
+def mark (id : BlockId) (blk : Block) : Block :=
+  if blk.id == id then { blk with term := .unreach } else blk
+
+theorem mark_id (id : BlockId) (b : Block) : (mark id b).id = b.id := by
+  unfold mark
+  split
+  all_goals rfl
+
+theorem mark_params (id : BlockId) (b : Block) : (mark id b).params = b.params := by
+  unfold mark
+  split
+  all_goals rfl
+
+theorem blockLabel_eq (f : Func) (id : BlockId) : blockLabel f id = blkLabel f id := rfl
+
+/-- What the walk knows when it stands at `b`. -/
+theorem termPc_at (f : Func) (ob : Array Block) (ls : List (VReg × Loc)) (pre post : List Block)
+    (b : Block) (hsplit : ob.toList = pre ++ b :: post)
+    (hpre : ∀ a ∈ pre, (a.id == b.id) = false) (hpost : ∀ a ∈ post, (a.id == b.id) = false)
+    (hu : Unique (generateFuncCodeL f ob ls)) :
+    let st := walkTo f ls (findIn ob.toList) (some b.id) pre (#[], 0)
+    let h := (headL f ls b st).1
+    termPcL f ob ls b = h.size ∧
+      (generateFuncCodeL f ob ls).toList.take h.size =
+        (markedCodeL f ob ls b).toList.take h.size := by
+  intro st h
+  have hcode : generateFuncCodeL f ob ls =
+      (blocksL f ls (findIn ob.toList) post
+        (termL f ls (findIn ob.toList) b.term (post.head?.map (·.id)) (headL f ls b st))).1 := by
+    rw [generate_eq]
+    conv =>
+      lhs
+      rw [show blocksL f ls (findIn ob.toList) ob.toList (#[], 0) =
+      blocksL f ls (findIn ob.toList) (pre ++ b :: post) (#[], 0) by rw [← hsplit]]
+    rw [blocksL_split, blocksL_cons]
+  -- the marked function
+  have hmapfix : ∀ l : List Block, (∀ a ∈ l, (a.id == b.id) = false) → l.map (mark b.id) = l := by
+    intro l hl
+    induction l with
+    | nil => rfl
+    | cons a t ih =>
+      have ha : mark b.id a = a := by simp [mark, hl a (List.mem_cons_self ..)]
+      rw [List.map_cons, ha, ih (fun x hx => hl x (List.mem_cons_of_mem _ hx))]
+  have hmb : mark b.id b = { b with term := .unreach } := by simp [mark]
+  have hmarked : markedCodeL f ob ls b =
+      (blocksL f ls (findIn (ob.toList.map (mark b.id))) post
+        (termL f ls (findIn (ob.toList.map (mark b.id))) .unreach (post.head?.map (·.id))
+          (headL f ls b st))).1 := by
+    have h0 : markedCodeL f ob ls b = generateFuncCodeL f (ob.map (mark b.id)) ls := rfl
+    have hl : (ob.map (mark b.id)).toList = pre ++ mark b.id b :: post := by
+      rw [Array.toList_map, hsplit, List.map_append, List.map_cons, hmapfix pre hpre,
+        hmapfix post hpost]
+    have hst : walkTo f ls (findIn (ob.toList.map (mark b.id))) (some b.id) pre (#[], 0) = st :=
+      (walkTo_congr f ls _ _
+        (findIn_params (mark b.id) (mark_id b.id) (mark_params b.id) ob.toList) _ _ _).symm
+    rw [h0, generate_eq]
+    have hf : findIn (ob.map (mark b.id)).toList = findIn (ob.toList.map (mark b.id)) := by
+      rw [Array.toList_map]
+    rw [hf, hl]
+    have hid : (mark b.id b).id = b.id := mark_id b.id b
+    rw [blocksL_split, hid, hst, blocksL_cons, hmb]
+    rfl
+  -- both extend the head
+  have hhc : Extends h (generateFuncCodeL f ob ls) := by
+    rw [hcode]
+    exact ext_blocks _ _ _ _ _ (ext_term _ _ _ _ _ _ (ext_refl h))
+  have h2 : (termL f ls (findIn (ob.toList.map (mark b.id))) .unreach (post.head?.map (·.id))
+      (headL f ls b st)).1 = (h.push (.alu64Imm .mov .r0 1)).push .exit := rfl
+  have hhm : Extends ((h.push (.alu64Imm .mov .r0 1)).push .exit) (markedCodeL f ob ls b) := by
+    rw [hmarked]
+    refine ext_blocks _ _ _ _ _ ?_
+    rw [h2]
+    exact ext_refl _
+  have hhm' : Extends h (markedCodeL f ob ls b) :=
+    ext_trans (ext_push _ (ext_push _ (ext_refl h))) hhm
+  refine ⟨?_, ?_⟩
+  rotate_left
+  · have e1 := List.prefix_iff_eq_take.mp hhc
+    have e2 := List.prefix_iff_eq_take.mp hhm'
+    rw [Array.length_toList] at e1 e2
+    rw [← e1, ← e2]
+  have hdrop : ob.toList.dropWhile (fun blk => blk.id != b.id) = b :: post := by
+    rw [hsplit, List.dropWhile_append_of_pos (fun a ha => by simp [bne, hpre a ha]),
+      List.dropWhile_cons_of_neg (by simp)]
+  unfold termPcL termPcOfL
+  rw [hdrop]
+  cases post with
+  | nil =>
+    have hm : markedCodeL f ob ls b = (h.push (.alu64Imm .mov .r0 1)).push .exit := by
+      rw [hmarked]
+      exact h2
+    dsimp only
+    rw [hm, Array.size_push, Array.size_push]
+    omega
+  | cons nb rest =>
+    dsimp only
+    have hlab : Extends (((h.push (.alu64Imm .mov .r0 1)).push .exit).push
+        (.label (blockLabel f nb.id))) (markedCodeL f ob ls b) := by
+      rw [hmarked, blocksL_cons]
+      refine ext_blocks _ _ _ _ _ (ext_block _ _ _ _ _ _ ?_)
+      rw [h2]
+      exact ext_refl _
+    have hnot : Insn.label (blockLabel f nb.id) ∉ h.toList := by
+      intro hmem
+      obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hmem
+      have hilt : i < h.toList.length := (List.getElem?_eq_some_iff.mp hi).1
+      let full := (termL f ls (findIn ob.toList) b.term (some nb.id) (headL f ls b st)).1
+      have hfull : Extends h full := ext_term _ _ _ _ _ _ (ext_refl h)
+      have hnext : Extends (full.push (.label (blockLabel f nb.id)))
+          (generateFuncCodeL f ob ls) := by
+        rw [hcode, blocksL_cons]
+        exact ext_blocks _ _ _ _ _ (ext_block _ _ _ _ _ _ (ext_refl _))
+      have hj : (generateFuncCodeL f ob ls).toList[full.toList.length]? =
+          some (.label (blockLabel f nb.id)) := by
+        refine get_of_prefix hnext _ _ ?_
+        rw [Array.toList_push, List.getElem?_append_right (Nat.le_refl _), Nat.sub_self]
+        rfl
+      have hij := hu i full.toList.length _ (get_of_prefix hhc i _ hi) hj
+      have hle := List.IsPrefix.length_le hfull
+      omega
+    have hfind : findLabelIdx (markedCodeL f ob ls b) (blockLabel f nb.id) = some (h.size + 2) := by
+      obtain ⟨t, ht⟩ := hlab
+      have hl : (markedCodeL f ob ls b).toList =
+          (h.toList ++ [.alu64Imm .mov .r0 1, .exit]) ++ .label (blockLabel f nb.id) :: t := by
+        rw [← ht]
+        simp
+      unfold findLabelIdx
+      rw [hl, findLabelList_at]
+      · simp
+      · simp [hnot]
+    rw [hfind]
+    simp
+
+/-! ### The walk -/
+
+/-- The checks of one block, given its compare counter and terminator position. -/
+def blockOk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (code : Array Insn)
+    (bEquiv noDup : Bool) (offset : Nat) (b : Block) (c tpc : Nat) : Bool :=
+  let L := blockCodeL f ls b c
+  let a := bodyPcL whole f ls offset b
+  let opCode := operandCodeL ls b.term
+  let dpc := tpc + opCode.length
+  decide (c ≤ code.size) &&
+  decide (a + L.length = offset + tpc) &&
+  checkPlaced whole L.toArray a &&
+  checkLabels whole L.toArray a &&
+  checkBlockWithCallsL prog f ob total outCert ls b &&
+  checkDataRefinementL f code total inCert outCert ls b &&
+  bEquiv && noDup &&
+  (findBlock? f.blocks.toList b.id == some b) &&
+  checkPath code (code.size + 1) tpc opCode dpc &&
+  (termArms b.term).all (checkArmAtL f ls code b dpc) &&
+  (match b.term with
+   | .ret _ => decide (code[dpc]? = some .exit)
+   | .unreach => false
+   | _ => true)
+
+def walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (code : Array Insn)
+    (bEquiv noDup : Bool) (offset : Nat) : List Block → St → Bool
+  | [], _ => true
+  | b :: rest, st =>
+    let h := headL f ls b st
+    blockOk prog whole f ob total inCert outCert ls code bEquiv noDup offset b st.2 h.1.size &&
+    walk prog whole f ob total inCert outCert ls code bEquiv noDup offset rest
+      (termL f ls (findIn ob.toList) b.term (rest.head?.map (·.id)) h)
+
+theorem ids_apart (ob pre post : List Block) (b : Block) (h : ob = pre ++ b :: post)
+    (hn : listNoDup (ob.map (·.id)) = true) :
+    (∀ a ∈ pre, (a.id == b.id) = false) ∧ (∀ a ∈ post, (a.id == b.id) = false) := by
+  subst h
+  induction pre with
+  | nil =>
+    refine ⟨fun _ h => (nomatch h), fun a ha => ?_⟩
+    simp only [List.nil_append, List.map_cons, listNoDup, Bool.and_eq_true,
+      Bool.not_eq_true'] at hn
+    cases hc : a.id == b.id with
+    | false => rfl
+    | true =>
+      have : (post.map (·.id)).contains b.id = true := by
+        rw [List.contains_iff_mem, ← eq_of_beq hc]
+        exact List.mem_map_of_mem ha
+      rw [this] at hn
+      exact (nomatch hn.1)
+  | cons x t ih =>
+    simp only [List.cons_append, List.map_cons, listNoDup, Bool.and_eq_true,
+      Bool.not_eq_true'] at hn
+    have r := ih hn.2
+    refine ⟨fun a ha => ?_, r.2⟩
+    rcases List.mem_cons.mp ha with rfl | ha
+    · cases hc : a.id == b.id with
+      | false => rfl
+      | true =>
+        have : ((t ++ b :: post).map (·.id)).contains a.id = true := by
+          rw [List.contains_iff_mem, eq_of_beq hc]
+          exact List.mem_map_of_mem (List.mem_append_right _ (List.mem_cons_self ..))
+        rw [this] at hn
+        exact (nomatch hn.1)
+    · exact r.1 a ha
+
+theorem walkTo_snoc (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block)
+    (b : Block) (after : Option BlockId) (pre : List Block) (s : St) :
+    walkTo f ls find after (pre ++ [b]) s =
+      termL f ls find b.term after (headL f ls b (walkTo f ls find (some b.id) pre s)) := by
+  induction pre generalizing s with
+  | nil => rfl
+  | cons a rest ih =>
+    have hn : (((rest ++ [b]).head?.map (·.id)).or after) =
+        (rest.head?.map (·.id)).or (some b.id) := by
+      cases rest
+      all_goals rfl
+    simp only [List.cons_append, walkTo]
+    rw [hn, ih]
+
+theorem blocks_of_walk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block)
+    (total : Nat) (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (bEquiv : Bool) (offset : Nat)
+    (hn : listNoDup (ob.toList.map (·.id)) = true)
+    (hu : Unique (generateFuncCodeL f ob ls)) (rest pre : List Block)
+    (hsplit : ob.toList = pre ++ rest) (st : St)
+    (hst : st = walkTo f ls (findIn ob.toList) (rest.head?.map (·.id)) pre (#[], 0))
+    (hw : walk prog whole f ob total inCert outCert ls (generateFuncCodeL f ob ls) bEquiv
+      (listNoDup (ob.toList.map (·.id))) offset rest st = true) :
+    ∀ b ∈ rest, checkBlockReplayFast prog whole f ob total inCert outCert ls
+      (generateFuncCodeL f ob ls) bEquiv (listNoDup (ob.toList.map (·.id))) offset b = true := by
+  induction rest generalizing pre st with
+  | nil => exact fun _ h => (nomatch h)
+  | cons b t ih =>
+    have hw' := Bool.and_eq_true_iff.mp hw
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · have hst' : st = walkTo f ls (findIn ob.toList) (some x.id) pre (#[], 0) := hst
+      have hap := ids_apart ob.toList pre t x hsplit hn
+      have hpc := termPc_at f ob ls pre t x hsplit hap.1 hap.2 hu
+      rw [← hst'] at hpc
+      obtain ⟨htpc, htake⟩ := hpc
+      have hb := hw'.1
+      unfold blockOk at hb
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩ := hb
+      unfold checkBlockReplayFast
+      simp only [Bool.and_eq_true]
+      refine ⟨⟨?_, h5⟩, ?_⟩
+      · unfold findBlockCounterL
+        rw [List.find?_isSome]
+        refine ⟨st.2, List.mem_append_right _ (List.mem_range.mpr (Nat.lt_succ_of_le h1)), ?_⟩
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        rw [htpc]
+        exact ⟨⟨h2, h3⟩, h4⟩
+      · unfold checkEdgeRefinementL emittedChecksAtL
+        have htpc' : termPcOfL f ob x (markedCodeL f ob ls x) = (headL f ls x st).1.size := htpc
+        simp only [htpc', Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨h6, ⟨⟨⟨⟨⟨⟨h7, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, htake⟩⟩
+    · have hs : ob.toList = (pre ++ [b]) ++ t := by
+        rw [hsplit]
+        simp
+      refine ih (pre ++ [b]) hs _ ?_ hw'.2 x hx
+      rw [walkTo_snoc, hst]
+      rfl
+
+/-- `checkFunctionReplayFast` with the blocks checked by one walk. -/
+def checkFunctionWalk (prog : Program) (whole : Array Insn)
+    (func fcFunc : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (offset : Nat) : Bool :=
+  let code := generateFuncCodeL fcFunc ob ls
+  let bEquiv := blocksLookupEquiv fcFunc.blocks.toList ob.toList
+  let noDup := listNoDup (ob.toList.map (·.id))
+  decide (fcFunc.name = func.name) &&
+  decide (fcFunc.labelPrefix = func.labelPrefix) &&
+  decide (fcFunc.params = func.params) &&
+  blocksLookupEquiv fcFunc.blocks.toList func.blocks.toList &&
+  decide (fcFunc.stackAllocBytes = func.stackAllocBytes) &&
+  validateFuncRefinementFullL prog.helpers.toList func ob total ls inCert outCert &&
+  decide (generateFuncCodeL func ob ls = code) &&
+  (if func.isEntry then checkEntryPrologueL fcFunc code ls
+   else checkHelperPrologueL fcFunc total code ls) &&
+  checkParametersL fcFunc total ls &&
+  checkPlaced whole code offset &&
+  checkLabels whole code offset &&
+  fcFunc.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
+  noDup &&
+  walk prog whole fcFunc ob total inCert outCert ls code bEquiv noDup offset ob.toList (#[], 0)
+
+theorem checkFunctionReplayFast_of_walk (prog : Program) (whole : Array Insn)
+    (func fcFunc : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (offset : Nat)
+    (h : checkFunctionWalk prog whole func fcFunc ob total inCert outCert ls offset = true) :
+    checkFunctionReplayFast prog whole func fcFunc ob total inCert outCert ls offset = true := by
+  unfold checkFunctionWalk at h
+  unfold checkFunctionReplayFast
+  simp only [Bool.and_eq_true] at h ⊢
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, hn⟩, hw⟩ := h
+  refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, h12⟩, ?_⟩
+  rw [List.all_eq_true]
+  refine blocks_of_walk prog whole fcFunc ob total inCert outCert ls _ offset hn
+    (unique_of_checkLabels whole _ offset h11) ob.toList [] rfl (#[], 0) rfl hw
+
+/-- The walk, stated for a certificate's `FuncCertSpec`. -/
+theorem checkFast_of_walk (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
+    (func : Func) (offset : Nat)
+    (h : checkFunctionWalk prog whole func s.func s.orderedBlocks s.totalStackBytes s.inCert
+      s.outCert s.locs.reverse offset = true) :
+    s.checkFast prog whole func offset = true :=
+  checkFunctionReplayFast_of_walk _ _ _ _ _ _ _ _ _ _ h
+
+end LeanSVM.Compiler.MachineReplayWalk
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from liftTermElabM do
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk."

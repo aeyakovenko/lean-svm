@@ -3,7 +3,7 @@
   certificate into the statements the whole-program soundness theorems ask for.
 -/
 import LeanSVM.Compiler.LowerReachEndToEnd
-import LeanSVM.Compiler.MachineReplayFast
+import LeanSVM.Compiler.MachineReplayWalk
 import Lean.Elab.Tactic.Basic
 
 set_option autoImplicit false
