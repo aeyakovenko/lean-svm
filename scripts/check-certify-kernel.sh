@@ -88,6 +88,11 @@ passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
 # Functions of the program's own that stay calls in compiled code.
 own=LeanSVM.Verify.MeaningHelperTest
 passes "$own" "$own.joinEntry" certifiedElf_so
+passes "$own" "$own.viewEntry" certifiedElf_so
+if grep -q "read-back not available" "$work/$own.viewEntry.log"; then
+  echo "FAIL: $own.viewEntry was not read back"
+  exit 1
+fi
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so

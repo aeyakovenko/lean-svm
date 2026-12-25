@@ -171,8 +171,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"#check @{targetName certified}\n" ++
   "#check @so_sha256\n\n"
 
-/-- The type of an argument for the read-back: an integer, or a structure of at least two such
-fields, none dependent. A structure of one field is lowered to the field. -/
+/-- The type of an argument for the read-back: an integer, a structure of at least two such
+fields, none dependent, or an abbreviation of these. A structure of one field is lowered to the field. -/
 private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGen.Shape
   | 0, _ => none
   | fuel + 1, e => do
@@ -181,11 +181,15 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
       let b ← meaningShape env fuel e.appArg!
       return .record s!"(_root_.Prod {a.type} {b.type})" "Prod.mk" pairTag [("fst", a), ("snd", b)]
     let .const type _ := e | none
-    if type == ``UInt64 || type == ``Ptr then return .word 64
+    if type == ``UInt64 then return .word 64
     if type == ``UInt8 then return .word 8
     if type == ``UInt16 then return .word 16
     if type == ``UInt32 then return .word 32
-    let .inductInfo info ← env.find? type | none
+    let some constant := env.find? type | none
+    -- An abbreviation, such as `Ptr`, is what it stands for.
+    if let .defnInfo d := constant then
+      if d.hints.isAbbrev then return ← meaningShape env fuel d.value
+    let .inductInfo info := constant | none
     let [ctor] := info.ctors | none
     let .ctorInfo c ← env.find? ctor | none
     unless info.numParams == 0 && info.numIndices == 0 && isStructure env type && 2 ≤ c.numFields do none
@@ -200,7 +204,7 @@ private def meaningShape (env : Environment) : Nat → Expr → Option MeaningGe
 /-- What a function that stays a call is in the source, if the read-back covers its type. -/
 private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig := do
   let info ← env.find? n
-  let isWord (e : Expr) := e.isConstOf ``UInt64 || e.isConstOf ``Ptr
+  let isWord (e : Expr) := (meaningShape env 4 e) matches some (.word 64)
   let rec go : Expr → List MeaningGen.Shape → Option MeaningGen.Sig
     | .forallE _ t b _, k => match meaningShape env 4 t with
       | some s => go b (k ++ [s])

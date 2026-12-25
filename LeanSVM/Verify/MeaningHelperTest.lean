@@ -66,4 +66,15 @@ def boolJoinEntry (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((a == 0 || !(b < 7)) && b != 1) 9
   note (mix a b)
 
+/-- An abbreviation of an integer as an argument, and as the result of a pure function and of an action. -/
+@[noinline] def dataOf (acc : AccountView) : Ptr := acc + 80
+
+@[noinline] def lastKey (acc : AccountView) : SolanaM AccountView := do
+  let n ← loadU64 acc
+  return dataOf acc + n
+
+def viewEntry (input : Ptr) : SolanaM Unit := do
+  let key ← lastKey input
+  note (mix key (dataOf key))
+
 end LeanSVM.Verify.MeaningHelperTest
