@@ -341,6 +341,25 @@ theorem node_bind {v x y z : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {x
     exact h w mc'
   · simp [scrutinee, denoteAlts, bindL, denote, M.bind, rhs_ctor, atoms, atom, look, hxy]
 
+/-- `node_bind` where the compiler returns the whole result of the call for an error. -/
+theorem node_bindRet {v x y : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal}
+    {β : Type} {enc' : β → MonoVal} {act : SolanaM β} {f : β → SolanaM α}
+    (hc : applyFn m ro call fn xs = liftStep enc' act) (ha : atoms l args = some xs) (hx : x ≠ v) (hy : y ≠ v)
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, enc' w) :: (v, .ctor 0 [enc' w, .erased]) :: l) J mc' = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.app fn args) (.cases v [(0, [x, y], B), (1, [x, y], .ret v)] none)) l J mc
+      = liftStep enc (SolanaM.bind act f) mc := by
+  have hr : denoteRhs m ro call l (.app fn args) = liftStep enc' act := by
+    rw [rhs_app]
+    simp only [ha]
+    exact hc
+  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
+  simp only [denote, hr]
+  refine bind_liftStep (fun w mc' => ?_) (fun c mc' => ?_)
+  · simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
+    exact h w mc'
+  · simp [scrutinee, denoteAlts, bindL, denote, look, hx.symm, hy.symm]
+
 /-- A failure with a given code as the function's result. -/
 theorem node_fail {w a st : MonoVar} {c : UInt64} (ha : look l a = some (.scalar c))
     (hs : look l st = some .erased) :

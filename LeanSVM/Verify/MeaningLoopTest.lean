@@ -58,12 +58,25 @@ decreasing_by
   rw [UInt64.toNat_div]
   exact Nat.div_lt_self h0 (by decide)
 
+/-- The call of itself is in a join point, declared before the counter is checked. -/
+@[noinline] def capped (acc cap bit : UInt64) : UInt64 :=
+  if _h : bit > 0 then
+    let next := if acc + bit <= cap then acc + bit else acc
+    capped next cap (bit / 2)
+  else acc
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
 /-- All three shapes: below a bound read from the input, halving, and down to zero. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input
   mark input 0 n
   bits input 64
   storeU64 input 8 (total 0 n)
+  storeU64 input 24 (capped 0 n 4096)
   clear input 8 2
 
 end LeanSVM.Verify.MeaningLoopTest

@@ -297,6 +297,9 @@ private inductive Kind where
 
 /-- A join point, as a jump to it sees it. -/
 private structure Join where
+  /-- The body calls the function itself and the guard does not hold where the join is declared: each
+  jump proves it. -/
+  needsGuard : Bool := false
   /-- The block of its body. -/
   name : String
   params : List MonoVar
@@ -387,6 +390,14 @@ private def measureVars : ReadM (List MonoVar) := do
   let st ← get
   pure ((st.measure.map (·.places)).getD [] |>.filterMap (st.params[·]?))
 
+/-- The guard of the measure, on the terms that `env` gives the parameters. -/
+private def guardText (env : Env) : ReadM String := do
+  let st ← get
+  let some m := st.measure | fail "no counter"
+  pure <| m.guard fun i => match (st.params[i]?).bind (fun v => env.lookup v) with
+    | some ⟨.word t, _⟩ => t
+    | _ => "_"
+
 /-- The statement that `J` holds the join `j`, with the variables of `env` for what it captures.
 The second value is the function applied to them. -/
 private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM String := do
@@ -406,8 +417,9 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
   let app := " ".intercalate (i.name :: args)
   let value := if st.pureResult then s!"{lib}pureStep ({app}) mc" else s!"{lib}liftStep _enc_ ({app}) mc"
   let all := if binders.isEmpty then "∀ mc" else s!"∀ {" ".intercalate binders} mc"
+  let all ← if i.needsGuard then pure s!"{all}, {← guardText env} →\n        " else pure s!"{all}, "
   let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
-  pure s!"∃ f, {found} ∧ {all}, f [{", ".intercalate xs}] mc\n        = {value}"
+  pure s!"∃ f, {found} ∧ {all}f [{", ".intercalate xs}] mc\n        = {value}"
 
 mutual
 
@@ -432,8 +444,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     setUnit ".erased"
     pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))}",
       [s!"exact {lib}node_log {argList (xs.map (·.2))}"])
-  | .letBind v (.app fn args) (.cases s alts@((0, [x, y], b) :: _) none) => do
-    unless s == v do fail "a result that is not matched at once"
+  | .letBind v (.app fn args) rest@(.cases s alts@((0, [x, y], b) :: _) none) => do
+    unless s == v do return (← appStep parent path env v fn args rest)
     let effect (value : Value) (binder act rule : String) := do
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
@@ -495,9 +507,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let some o := (← get).own.find? (·.name == fn) | fail s!"no rule for a call of {fn}"
       unless o.sig.monadic do fail s!"the result of the pure function {fn} is matched"
       let dropped := alts matches [_, (1, _, .unreach)]
+      let returned := match alts with
+        | [_, (1, [x', y'], .ret r)] => x' == x && y' == y && r == v && x != v && y != v
+        | _ => false
       if dropped then
         unless o.total && !o.self do fail s!"the error of {fn} is dropped"
-      else
+      else if !returned then
         let [_, (1, [x', y'], .letBind z (.ctor 1 [.var x'', .var y'']) (.ret z'))] := alts
           | fail s!"the error of {fn} is not passed on"
         unless x' == x && y' == y && x'' == x && y'' == y && z' == z do
@@ -516,48 +531,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
           let all := String.join (xs.map fun x => s!" {x.1}")
           s!"refine {lib}node_call {proof} {argList (bs.map (·.proof))} ({o.fnName}_total{all}) " ++
             s!"(fun {binder} _ => ?_)"
-        else s!"refine {lib}node_bind {proof} {argList (bs.map (·.proof))} (by decide) (fun {binder} _ => ?_)"
+        else
+          let distinct := if returned then "node_bindRet" else "node_bind"
+          let apart := if returned then "(by decide) (by decide)" else "(by decide)"
+          s!"refine {lib}{distinct} {proof} {argList (bs.map (·.proof))} {apart} (fun {binder} _ => ?_)"
       pure (s!"{app} >>= fun {binder} =>\n{t}", line :: p)
-  | .letBind v (.app fn args) b => do
-    match (← get).own.find? (·.name == fn) with
-    | some o =>
-      let vars := atomVars args
-      let count := if o.sig.monadic then o.sig.words + 1 else o.sig.words
-      unless vars.length == args.length && args.length == count do fail s!"the arguments of {fn}"
-      let bs ← vars.mapM (bound env)
-      let xs ← ((vars.take o.sig.words).zip o.sig.params).mapM fun (x, s) => arg s env x
-      let app := " ".intercalate (o.fnName :: xs.map (·.1))
-      let proof ← callProof o (xs.map (·.1))
-      if o.sig.monadic then
-        let .ret r := b | fail s!"the result of {fn} is used"
-        unless r == v do fail s!"the result of {fn} is used"
-        let st ← get
-        if o.sig.word then
-          unless st.wordResult do fail s!"the word that {fn} returns ends a `Unit` function"
-        else
-          if st.wordResult then fail s!"{fn} ends a function that returns a word"
-          unless o.self do setUnit o.unit
-        pure (app, [s!"exact {lib}node_tail {proof} {argList (bs.map (·.proof))}"])
-      else
-        step parent path env v (.word s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
-    | none =>
-      let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
-      match args with
-      | [.var x, .var y] =>
-        let (tx, px) ← int bits env x
-        let (ty, py) ← int bits env y
-        if bits < 64 && (name == "div" || name == "mod") then fail s!"no rule for {fn}"
-        let rule := s!"{binaryRule bits name} {px} {py}"
-        if let some op := comparisons.lookup name then
-          step parent path env v (.cond s!"{tx} {op} {ty}") rule b
-        else
-          let some op := binaryOps.lookup name | fail s!"no rule for {fn}"
-          step parent path env v (valueOf bits s!"({tx} {op} {ty})") rule b
-      | [.var x] =>
-        let some to := target name | fail s!"no rule for {fn}"
-        let (tx, px) ← int bits env x
-        step parent path env v (valueOf to s!"({tx}).{name}") s!"{conversionRule bits to} {px}" b
-      | _ => fail s!"no rule for a call of {fn}"
+  | .letBind v (.app fn args) b => appStep parent path env v fn args b
   | .letBind w (.ctor 1 [.var a, .var st]) (.ret r) => do
     unless r == w do fail "unexpected return"
     let (t, p) ← word env a
@@ -568,7 +547,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let name := s!"meaningBlk{n}"
     let reads := (freeVars (← captures) jb ++ ps ++ (← measureVars)).eraseDups
     let mark := st.decls.size
-    set { st with next := n + 1, joins := (j, { name, params := ps, reads }) :: st.joins }
+    let needsGuard := !st.guarded && st.measure.isSome &&
+      (calls (known st.own) jb).any (fun f => st.own.any fun o => o.name == f && o.self)
+    set { st with next := n + 1, joins := (j, { name, params := ps, reads, needsGuard }) :: st.joins }
     -- What follows the join first: its jumps say what the parameters are.
     let jname := s!"(({j}, g{j}) :: {st.jps})"
     modify fun s => { s with jps := jname }
@@ -580,19 +561,22 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | .word => .word s!"v{v}" | .narrow bits => .narrow bits s!"v{v}" | .erased => .erased))) ++ env
     let later := (← get).decls.extract mark (← get).decls.size
     modify fun s => { s with decls := s.decls.extract 0 mark }
+    modify fun s => { s with guarded := st.guarded || needsGuard }
     let (_, _) ← blockAt n parent (path ++ [1]) inner jb
+    modify fun s => { s with guarded := st.guarded }
     modify fun s => { s with decls := s.decls ++ later }
     let fact ← joinFact env jname j
     let binders := (kinds.zipIdx.filter (·.1 != .erased)).map (fun (_, k) => s!"b{k}")
-    let intro := " ".intercalate (binders ++ ["mc"])
+    let intro := " ".intercalate (binders ++ ["mc"] ++ (if needsGuard then ["hg"] else []))
     let values := i.reads.flatMap fun v =>
       match ps.idxOf? v with
       | some k => if kinds[k]? == some .erased then [] else [s!"b{k}"]
       | none => ((env.lookup v).map (·.value.leaves)).getD []
     let inside := calls (known (← get).own) jb
     let known' := (← get).own
-    let guardArg := if st.guarded && inside.any (fun f => known'.any fun o => o.name == f && o.self)
-      then " hg" else ""
+    let jumpsGuarded ← (jumps jb).anyM fun k => return (← joinOf' k).needsGuard
+    let selfInside := inside.any fun f => known'.any fun o => o.name == f && o.self
+    let guardArg := if (st.guarded || needsGuard) && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
     let outer := (jumps jb).map fun k => s!" hj{k}"
     let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
@@ -628,8 +612,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | none => pure (← bound env v).value.leaves
     let list := values.foldr (fun x rest => s!"({x.2.2} {rest})") s!"({lib}atoms_nil _)"
     let xs := " ".intercalate (values.filterMap (·.2.1))
+    let xs ← if i.needsGuard then do
+        unless (← get).guarded do fail s!"a jump to the join point {j} where the counter is not checked"
+        pure (xs, " hg")
+      else pure (xs, "")
     pure (" ".intercalate (i.name :: args'),
-      [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs} mc)"])
+      [s!"obtain ⟨f, hf, hb⟩ := hj{j}", s!"exact {lib}node_jmp hf {list} (hb {xs.1} mc{xs.2})"])
   | .ret v => do
     unless (← get).pureResult do fail "a return"
     let (t, p) ← word env v
@@ -687,6 +675,49 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
+/-- A call whose result is not matched at once. -/
+private partial def appStep (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (fn : Lean.Name)
+    (args : List MonoAtom) (b : MonoCode) : ReadM (String × List String) := do
+    match (← get).own.find? (·.name == fn) with
+    | some o =>
+      let vars := atomVars args
+      let count := if o.sig.monadic then o.sig.words + 1 else o.sig.words
+      unless vars.length == args.length && args.length == count do fail s!"the arguments of {fn}"
+      let bs ← vars.mapM (bound env)
+      let xs ← ((vars.take o.sig.words).zip o.sig.params).mapM fun (x, s) => arg s env x
+      let app := " ".intercalate (o.fnName :: xs.map (·.1))
+      let proof ← callProof o (xs.map (·.1))
+      if o.sig.monadic then
+        let .ret r := b | fail s!"the result of {fn} is used"
+        unless r == v do fail s!"the result of {fn} is used"
+        let st ← get
+        if o.sig.word then
+          unless st.wordResult do fail s!"the word that {fn} returns ends a `Unit` function"
+        else
+          if st.wordResult then fail s!"{fn} ends a function that returns a word"
+          unless o.self do setUnit o.unit
+        pure (app, [s!"exact {lib}node_tail {proof} {argList (bs.map (·.proof))}"])
+      else
+        step parent path env v (.word s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
+    | none =>
+      let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
+      match args with
+      | [.var x, .var y] =>
+        let (tx, px) ← int bits env x
+        let (ty, py) ← int bits env y
+        if bits < 64 && (name == "div" || name == "mod") then fail s!"no rule for {fn}"
+        let rule := s!"{binaryRule bits name} {px} {py}"
+        if let some op := comparisons.lookup name then
+          step parent path env v (.cond s!"{tx} {op} {ty}") rule b
+        else
+          let some op := binaryOps.lookup name | fail s!"no rule for {fn}"
+          step parent path env v (valueOf bits s!"({tx} {op} {ty})") rule b
+      | [.var x] =>
+        let some to := target name | fail s!"no rule for {fn}"
+        let (tx, px) ← int bits env x
+        step parent path env v (valueOf to s!"({tx}).{name}") s!"{conversionRule bits to} {px}" b
+      | _ => fail s!"no rule for a call of {fn}"
+
 private partial def step (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
     (rule : String) (b : MonoCode) : ReadM (String × List String) := do
   let (t, p) ← read parent (path ++ [0]) ((v, local' x) :: env) b
@@ -724,7 +755,8 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
   let used := calls (known own) code
   for n in used do
     hyps := hyps ++ s!"\n    ({hypName own n} : {fact own (fun i => s!"v{st.params[i]?.getD 0}") n})"
-  let guardHere := st.guarded && used.any (fun f => own.any fun o => o.name == f && o.self)
+  let jumpsGuarded ← (jumps code).anyM fun k => return (← joinOf' k).needsGuard
+  let guardHere := st.guarded && (jumpsGuarded || used.any (fun f => own.any fun o => o.name == f && o.self))
   if let some m := st.measure then
     if guardHere then
       hyps := hyps ++ s!"\n    (hg : {m.guard fun i => s!"v{st.params[i]?.getD 0}"})"
