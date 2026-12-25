@@ -610,7 +610,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
-    "def elfReadback :=\n" ++
+    "-- A `def`, so that its type need not be written out.\n" ++
+    "set_option linter.defProp false in\ndef elfReadback :=\n" ++
     "  elfReplay.readback_universal (by decide +kernel) (by decide +kernel) (by decide +kernel)\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
