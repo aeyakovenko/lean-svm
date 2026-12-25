@@ -1046,13 +1046,18 @@ structure CpiCall where
   accounts : List (List UInt8 × Bool × Bool)   -- key, writable, signer
   data     : List UInt8
   sent     : List CpiAccountSnapshot           -- the non-executable accounts, before the call
-  returned : List CpiAccountSnapshot           -- and after it
+  /-- Each account as the call left it, with its new length. -/
+  returned : List CpiAccountSnapshot
 
 def cpiSnapshot (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSnapshot :=
   { key := memReadBytes mem info.keyPtr 32
     lamports := memReadU64 mem info.lamportsPtr
     owner := memReadBytes mem info.ownerPtr 32
     data := memReadBytes mem info.dataPtr info.dataLen.toNat }
+
+/-- The account as a call left it: its new length is the one in its slot, not the one the call was made with. -/
+def cpiSnapshotLeft (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSnapshot :=
+  cpiSnapshot mem { info with dataLen := memReadU64 mem (info.lamportsPtr + 8) }
 
 /-- `before`: memory when the call was made. `after`: memory once the call's writes are committed. -/
 def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall :=
@@ -1061,7 +1066,7 @@ def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall 
       (memReadBytes before m.pubkeyPtr 32, m.isWritable, m.isSigner)
     data := memReadBytes before inv.dataPtr inv.dataLen.toNat
     sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
-    returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
+    returned := (cpiActiveInfos before inv).map (cpiSnapshotLeft after) }
 
 /-- A called program may grow an account to at most `MAX_PERMITTED_DATA_INCREASE` over the length the
 instruction was SERIALIZED with, however many calls it takes (Agave `InvalidRealloc`, lean-svm#209).

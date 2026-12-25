@@ -285,4 +285,42 @@ private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then
 #guard (ownTx [0x12, 0x34]).succeeds disown
 #guard (ownTx [0x12, 0x34]).succeeds disownThenCall
 
+/-! ### A call that resizes is recorded with the new length -/
+
+/-- Asks the System program for 165 bytes. Accounts: a new account that signs, the System program. -/
+def allocate (input : Ptr) : SolanaM Unit := do
+  let (account, system, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let data := buf + 112
+  storeU32 data 0 8
+  storeU64 data 4 165
+  CPI.writeMeta metas account 1 1
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr system) metas 1 data 12
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- Cuts its account to one byte. -/
+def shrink (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  rawStoreU64 (account + ABI.accDataLenOffset) 1
+
+private def allocateTx : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := (⟨0, 0, 0, 0⟩ : Pubkey), lamports := 1000000000, isSigner := true, isWritable := true },
+        { key := (⟨0, 0, 0, 0⟩ : Pubkey), executable := true } ] }
+
+/-- The data lengths that the calls of a run had, when made and when they returned. -/
+private def lengths (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : List (List Nat × List Nat) :=
+  match tx.run handler with
+  | .ok () s => s.cpiCalls.map fun call => (call.sent.map (·.data.length), call.returned.map (·.data.length))
+  | .err _ _ => []
+
+#guard lengths allocateTx allocate == [([0], [165])]
+#guard lengths (calleeTx 2 shrink [0x12, 0x34]) disownByCall == [([2], [1])]
+#guard lengths (calleeTx 2 idle [0x12, 0x34]) disownByCall == [([2], [2])]
+
 end Examples.ModelGaps

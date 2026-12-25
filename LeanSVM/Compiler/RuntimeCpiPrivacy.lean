@@ -608,7 +608,8 @@ private theorem findIdx?_eq_of_mem {α : Type} {p q : α → Bool} (l : List α)
 
 /-- The record of a call does not depend on private memory. -/
 theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {inv : CpiInvocation}
-    (hm : MemAgreeOutside priv m₁ m₂) (hn : MemAgreeOutside priv n₁ n₂)
+    (hm : MemAgreeOutside priv m₁ m₂)
+    (hn : (cpiActiveInfos m₁ inv).map (cpiSnapshotLeft n₁) = (cpiActiveInfos m₂ inv).map (cpiSnapshotLeft n₂))
     (hv : CpiInputsVisible priv m₁ m₂ inv) : cpiCallOf m₁ n₁ inv = cpiCallOf m₂ n₂ inv := by
   obtain ⟨hPid, hData, hMetasSpan, hKeys, hInfos, hSlots⟩ := hv
   have hMetas := eqDecodeCpiMetas hm hMetasSpan
@@ -655,7 +656,7 @@ theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {in
     obtain ⟨_, _, hK, hO, hL, hD⟩ := hInfos 0 info (cpiActiveInfos_mem hi)
     simp only [cpiSnapshot, eqReadBytes hab hK, eqReadBytes hab hO, eqReadBytes hab hD, eqU64 hab hL]
   unfold cpiCallOf
-  rw [hActive, hAccounts, eqReadBytes hm hPid, eqReadBytes hm hData, hSnap hm, hSnap hn]
+  rw [hn, hActive, hAccounts, eqReadBytes hm hPid, eqReadBytes hm hData, hSnap hm]
 
 end LeanSVM.Compiler.RuntimeCpiPrivacy
 

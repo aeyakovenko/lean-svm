@@ -33,6 +33,11 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
   dataIncEq : cpiTotalDataIncrease m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
       (cpiActiveInfos m₁ (invocation m₁ env a)) =
     cpiTotalDataIncrease m₂ (pOf env m₁ m₂ a) (invocation m₁ env a) (cpiActiveInfos m₂ (invocation m₁ env a))
+  /-- What the record of the call shows of the accounts afterwards, with their new lengths. -/
+  returnedEq : (cpiActiveInfos m₁ (invocation m₁ env a)).map
+      (cpiSnapshotLeft (cpiMemory m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a))) =
+    (cpiActiveInfos m₂ (invocation m₁ env a)).map
+      (cpiSnapshotLeft (cpiMemory m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)))
   windowsEq : cpiWindows m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a) =
     cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)
   windowsDisjoint : ∀ w ∈ cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a),
@@ -703,13 +708,7 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
       rw [hc.handler.retData irMem machMem (invocation irMem env a) hAgPriv hc.inputsVisible])
     (by
       rw [← hInvEq]
-      refine cpiCallOf_agree hAgPriv (fun addr hNP => ?_) hc.inputsVisible
-      have hW : cpiWindows irMem p1 env (invocation irMem env a) =
-          cpiWindows machMem p2 env (invocation irMem env a) := hc.windowsEq
-      simp only [cpiMemory, hW]
-      split
-      · exact hProp addr hNP
-      · exact hAgPriv addr hNP)
+      exact cpiCallOf_agree hAgPriv hc.returnedEq hc.inputsVisible)
   dsimp only at h1 h2 hObs
   rw [h1] at hCall
   cases hCall
@@ -1047,7 +1046,7 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   refine
     { handler := h.handler, baselineNone := h.baselineNone, invEq := hInv.symm,
       inputsVisible := ?_, privValidEq := ?_, infosValidEq := ?_, committedEq := ?_,
-      dataLensEq := ?_, dataIncEq := ?_, windowsEq := ?_, windowsDisjoint := ?_ }
+      dataLensEq := ?_, dataIncEq := ?_, returnedEq := ?_, windowsEq := ?_, windowsDisjoint := ?_ }
   · rw [← hInv]
     refine ⟨hKey, hData, hMetas, fun m hm => hKeys m (hDec ▸ hm), fun idx info hi => ?_,
       fun cs hcs => ⟨(hSlots cs hcs).1, fun hx idx => ?_⟩⟩
@@ -1060,6 +1059,7 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   · simp only [pOf, ← hInv]; exact h.committedEq.symm
   · simp only [pOf, ← hInv]; exact h.dataLensEq.symm
   · simp only [pOf, ← hInv]; exact h.dataIncEq.symm
+  · simp only [pOf, ← hInv]; exact h.returnedEq.symm
   · simp only [pOf, ← hInv]; exact h.windowsEq.symm
   · intro w hw
     simp only [pOf, ← hInv] at hw
@@ -1468,6 +1468,9 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       dataIncEq := by
         rw [hInv0]
         simp [inv0, cpiTotalDataIncrease, cpiActiveInfos],
+      returnedEq := by
+        rw [hInv0]
+        simp [inv0, cpiActiveInfos],
       windowsEq := by
         rw [hInv0]
         simp [inv0, cpiWindows, cpiActiveInfos],

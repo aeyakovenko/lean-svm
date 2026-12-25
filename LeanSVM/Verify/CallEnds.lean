@@ -21,11 +21,11 @@ structure Ends (mid t : SvmState) (umem : UInt64 → UInt8) (entries : List Meta
   /-- On the accounts, the call was made in the memory of `mid`. -/
   same : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → umem x = mid.mem x
   sent : ∀ x ∈ made.sent, ∃ a ∈ views, x = cpiSnapshot umem (expectedCpiInfo mid 0 a)
-  returned : ∀ x ∈ made.returned, ∃ a ∈ views, x = cpiSnapshot t.mem (expectedCpiInfo mid 0 a)
+  returned : ∀ x ∈ made.returned, ∃ a ∈ views, x = cpiSnapshotLeft t.mem (expectedCpiInfo mid 0 a)
   writable : ∀ e ∈ entries, e.2.1 ≠ 0 → e.1 ∈ views → ∃ a ∈ views,
     memReadBytes umem (AccountView.keyPtr a) 32 = memReadBytes umem (AccountView.keyPtr e.1) 32 ∧
       cpiSnapshot umem (expectedCpiInfo mid 0 a) ∈ made.sent ∧
-      cpiSnapshot t.mem (expectedCpiInfo mid 0 a) ∈ made.returned
+      cpiSnapshotLeft t.mem (expectedCpiInfo mid 0 a) ∈ made.returned
 
 theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List MetaEntry} {views : List AccountView}
     {made : CpiCall} (wired : Wired mid t program entries views) (top : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -50,27 +50,30 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
       have := inside.1
       omega)
   have shown : ∀ info ∈ (call.inv u).infos, ∃ a ∈ views, info.keyPtr = AccountView.keyPtr a ∧
-      ∀ mem, cpiSnapshot mem info = cpiSnapshot mem (expectedCpiInfo mid 0 a) := by
+      (∀ mem, cpiSnapshot mem info = cpiSnapshot mem (expectedCpiInfo mid 0 a)) ∧
+      ∀ mem, cpiSnapshotLeft mem info = cpiSnapshotLeft mem (expectedCpiInfo mid 0 a) := by
     intro info member
     rw [wire.infos] at member
     obtain ⟨a, listed, fields, -, -⟩ := info_of_mem _ views wire.infosEnd member
     have key : info.keyPtr = AccountView.keyPtr a := by
       rw [fields]
       rfl
-    refine ⟨a, listed, key, fun mem => ?_⟩
-    rw [fields]
-    unfold cpiSnapshot expectedCpiInfo
-    dsimp only
-    rw [length a listed]
+    refine ⟨a, listed, key, fun mem => ?_, fun mem => ?_⟩
+    · rw [fields]
+      unfold cpiSnapshot expectedCpiInfo
+      dsimp only
+      rw [length a listed]
+    · rw [fields]
+      rfl
   refine ⟨u.mem, here, fun x member => ?_, fun x member => ?_, fun e listed writes passed => ?_⟩
   · rw [recorded] at member
     obtain ⟨info, active, rfl⟩ := List.mem_map.mp member
     obtain ⟨a, among, -, read⟩ := shown info (cpiActiveInfos_mem active)
-    exact ⟨a, among, read _⟩
+    exact ⟨a, among, read.1 _⟩
   · rw [recorded] at member
     obtain ⟨info, active, rfl⟩ := List.mem_map.mp member
     obtain ⟨a, among, -, read⟩ := shown info (cpiActiveInfos_mem active)
-    exact ⟨a, among, read _⟩
+    exact ⟨a, among, read.2 _⟩
   · have meta_ : expectedCpiMeta e.1 e.2.1 e.2.2 ∈
         decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat := by
       rw [wire.metas]
@@ -133,9 +136,9 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
       rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
         (memEq32_iff_memReadPubkey ..).mp matched]
       rfl
-    · rw [recorded, ← read]
+    · rw [recorded, ← read.1]
       exact List.mem_map_of_mem active
-    · rw [recorded, ← read]
+    · rw [recorded, ← read.2]
       exact List.mem_map_of_mem active
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CallRecord.ends_of_wired"

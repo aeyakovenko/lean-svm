@@ -558,10 +558,22 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
     rw [asBefore] at hit ⊢
     rw [named, beq_iff_eq] at hit
     rw [same_ i hit]
+  have kept : ∀ i : Fin ms.length, cpiSnapshotLeft post.mem (expectedCpiInfo before 0 (b.slotPtr i.val)) =
+      cpiSnapshot post.mem (expectedCpiInfo before 0 (b.slotPtr i.val)) := fun i => by
+    have at_ : (expectedCpiInfo before 0 (b.slotPtr i.val)).lamportsPtr + 8 = b.slotPtr i.val + ABI.accDataLenOffset := by
+      show b.slotPtr i.val + 72 + 8 = b.slotPtr i.val + 80
+      rw [u64_add_assoc]
+      rfl
+    have length : memReadU64 post.mem ((expectedCpiInfo before 0 (b.slotPtr i.val)).lamportsPtr + 8) =
+        (expectedCpiInfo before 0 (b.slotPtr i.val)).dataLen := by
+      rw [at_]
+      exact (shown i).2.2.2.2.2
+    unfold cpiSnapshotLeft
+    rw [length]
   have back : ∀ x ∈ made.returned, (x.key == pubkeyToBytes (ms[j']).key) = true → x = new' := fun x member_ hit => by
     obtain ⟨a, among, rfl⟩ := ends.returned x member_
     obtain ⟨i, rfl⟩ := views a among
-    rw [← sameMem] at hit ⊢
+    rw [← sameMem, kept] at hit ⊢
     rw [(shown i).1, named, beq_iff_eq] at hit
     rw [same_ i hit, new_]
   unfold OwnChanges
@@ -604,7 +616,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         rw [asBefore, named, i_]
         rfl))
       obtain ⟨y, backIs⟩ := Option.isSome_iff_exists.mp (isSome _ _ backIn (by
-        rw [← sameMem, (shown i).1, named, i_]
+        rw [← sameMem, kept, (shown i).1, named, i_]
         rfl))
       exact absent x y sentIs backIs
     have notSrc := untouched spl.src List.mem_cons_self
