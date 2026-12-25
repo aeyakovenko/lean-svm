@@ -11,3 +11,5 @@
   allocates: `lake env lean --run Env.lean <Module>...`.
 * `LoopCtl.lean` is its positive control and the four loop shapes of `../DESIGN.md` ("What a user loses").
 * `Depth.lean` is the frame bound lemma: `lake env lean Depth.lean`.
+* `stack_cell_spike_tests.rs` runs the ELF of `Examples/StackCellSpike.lean` under LiteSVM, the same way, with
+  `SPIKE_SO=/path/to/spike.so`.
