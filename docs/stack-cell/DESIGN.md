@@ -411,8 +411,14 @@ ends on the cell.
 
 `cellOf p` is the cell's eight bytes in a program that has an `alloc`, and nothing in one that has none.
 It is asked for in two places: `stmtAccessSafe` (loads and stores), and `SyscallAdmissible` (writes of a host call).
-`stmtAccessSafe.cell_kept` and `SyscallAdmissible.cell_kept` are what the relation to the source will use. Calls need
-no clause: their statements are asked one by one. `ReplaySpills` discharges both for programs with `alloc`; the kernel
+`stmtAccessSafe.cell_kept` and `SyscallAdmissible.cell_kept` are what the relation to the source will use. A call does
+not leave the cell as it was: the callee's `alloc`s stay. That the cell after a call is the cell before plus those
+belongs to the soundness of the replay nodes (3c). `ReplaySpills` discharges both for programs with `alloc`; the kernel
 path only for programs without.
 
-Left for the relation proof: a host call that READS the cell. The source reads 0 there and the program the count.
+A host call that reads the cell is not covered. No allocating program can have one today: `ReplaySyscall.check`, the
+only discharge for them, admits `sol_log_64_` and the clock and rent sysvars, none of which reads a range the caller
+names. A reading call admitted there must keep its range off the cell (the source reads 0 there, the program the count).
+
+For 3c: a negative test with a store, a load and a host-call write aimed at the cell through a pointer that is no
+buffer, each refused.
