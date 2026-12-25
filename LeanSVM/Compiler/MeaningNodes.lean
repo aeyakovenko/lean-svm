@@ -167,18 +167,6 @@ theorem node_ifBool {v a b : MonoVar} {fn : Lean.Name} {c : Prop} [Decidable c] 
   · simp only [e, decide_false, Bool.false_eq_true, ↓reduceIte]
     exact h0 e
 
-theorem node_ifLe (hd : findDecl m `UInt64.decLe = none) {v a b : MonoVar} {x y : UInt64}
-    {g1 g0 : SolanaM α} (ha : look l a = some (.scalar x)) (hb : look l b = some (.scalar y))
-    (h1 : x ≤ y → denote m ro call B1 ((v, .scalar (boolW true)) :: l) J mc = liftStep enc g1 mc)
-    (h0 : ¬x ≤ y → denote m ro call B0 ((v, .scalar (boolW false)) :: l) J mc = liftStep enc g0 mc) :
-    denote m ro call (.letBind v (.app `UInt64.decLe [.var a, .var b])
-        (.cases v [(0, [], B0), (1, [], B1)] none)) l J mc
-      = liftStep enc (if x ≤ y then g1 else g0) mc := by
-  refine node_ifBool ?_ h1 h0
-  rw [rhs_app]
-  simp only [atoms, atom, ha, hb]
-  exact apply_decLe m ro call hd
-
 theorem node_ifEq8 (hd : findDecl m `UInt8.decEq = none) {v a b : MonoVar} {x y : UInt8}
     {g1 g0 : SolanaM α} (ha : look l a = some (.scalar x.toUInt64))
     (hb : look l b = some (.scalar y.toUInt64))

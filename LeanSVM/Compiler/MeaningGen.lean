@@ -16,7 +16,10 @@ open LeanSVM.Compiler.LowerSource
 /-- What a lowered variable stands for in the source. -/
 private inductive Value where
   | word (term : String)
-  | byte (term : String)
+  /-- A `UInt8`, `UInt16` or `UInt32`, held zero-extended. -/
+  | narrow (bits : Nat) (term : String)
+  /-- The outcome of a comparison, as the condition that the source would write. -/
+  | cond (term : String)
   /-- What a call of `pubkeyEq` wrote: only a `cases` reads it. -/
   | opaque
   | unit
@@ -140,7 +143,7 @@ private def fact (own : List Own) (n : Lean.Name) : String :=
 /-- What a join point takes. -/
 private inductive Kind where
   | word
-  | byte
+  | narrow (bits : Nat)
   | erased
   deriving BEq
 
@@ -185,10 +188,15 @@ private def word (env : Env) (v : MonoVar) : ReadM (String × String) := do
   | ⟨.word t, p⟩ => pure (t, p)
   | _ => fail s!"variable {v} is not a word"
 
-private def byte (env : Env) (v : MonoVar) : ReadM (String × String) := do
+/-- A variable that holds an integer of the given width. -/
+private def int (bits : Nat) (env : Env) (v : MonoVar) : ReadM (String × String) := do
   match ← bound env v with
-  | ⟨.byte t, p⟩ => pure (t, p)
-  | _ => fail s!"variable {v} is not a byte"
+  | ⟨.word t, p⟩ => if bits = 64 then pure (t, p) else fail s!"variable {v} is a word, not {bits} bits"
+  | ⟨.narrow n t, p⟩ => if bits = n then pure (t, p) else fail s!"variable {v} has {n} bits, not {bits}"
+  | _ => fail s!"variable {v} is not an integer"
+
+private def valueOf (bits : Nat) (term : String) : Value :=
+  if bits = 64 then .word term else .narrow bits term
 
 private def setUnit (enc : String) : ReadM Unit := do
   let st ← get
@@ -212,17 +220,17 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
   let i ← joinOf' j
   let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
   let binders := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) =>
-    s!"(b{n} : _root_.UInt{if k == .byte then "8" else "64"})"
+    s!"(b{n} : _root_.UInt{match k with | .narrow bits => bits | _ => 64})"
   let xs := kinds.zipIdx.map fun (k, n) => match k with
     | .word => s!".scalar b{n}"
-    | .byte => s!".scalar b{n}.toUInt64"
+    | .narrow _ => s!".scalar b{n}.toUInt64"
     | .erased => ".erased"
   let args ← i.reads.filterMapM fun v => do
     match i.params.idxOf? v with
     | some n => pure (if kinds[n]? == some .erased then none else some s!"b{n}")
     | none => match ← bound env v with
       | ⟨.word t, _⟩ => pure (some t)
-      | ⟨.byte t, _⟩ => pure (some t)
+      | ⟨.narrow _ t, _⟩ => pure (some t)
       | _ => pure none
   let st ← get
   let app := " ".intercalate (i.name :: args)
@@ -241,7 +249,11 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind v (.atom (.lit (.uint64 n))) b =>
     step parent path env v (.word s!"({n} : _root_.UInt64)") "node_lit" b
   | .letBind v (.atom (.lit (.uint8 n))) b =>
-    step parent path env v (.byte s!"({n} : _root_.UInt8)") "node_lit" b
+    step parent path env v (.narrow 8 s!"({n} : _root_.UInt8)") "node_lit" b
+  | .letBind v (.atom (.lit (.uint16 n))) b =>
+    step parent path env v (.narrow 16 s!"({n} : _root_.UInt16)") "node_lit" b
+  | .letBind v (.atom (.lit (.uint32 n))) b =>
+    step parent path env v (.narrow 32 s!"({n} : _root_.UInt32)") "node_lit" b
   | .letBind v (.ctor 0 []) b => step parent path env v .unit "node_ctor _root_.rfl" b
   | .letBind v (.externCall "sol_log_64_" [.var a, .var b, .var c, .var d, .var e])
       (.letBind v' (.ctor 0 [.erased, .erased]) (.ret r)) => do
@@ -250,19 +262,6 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     setUnit ".erased"
     pure (s!"{svm}sysLog64 {" ".intercalate (xs.map (·.1))}",
       [s!"exact {lib}node_log {argList (xs.map (·.2))}"])
-  | .letBind v (.app fn [.var x, .var y]) (.cases s [(0, [], b0), (1, [], b1)] none) => do
-    unless s == v do fail "a comparison whose result is not matched at once"
-    let some c := cmpOps.find? (·.fn == fn) | fail s!"no rule for a match on {fn}"
-    let operand := if c.bytes then byte else word
-    let (tx, px) ← operand env x
-    let (ty, py) ← operand env y
-    let (rule, op) := (c.rule, c.op)
-    let env' := (v, local' .erased) :: env
-    let (t1, p1) ← read parent (path ++ [0, 2]) env' b1
-    let (t0, p0) ← read parent (path ++ [0, 1]) env' b0
-    let term := s!"if {tx} {op} {ty} then\n  {indent t1}\nelse\n  {indent t0}"
-    let line := s!"refine {lib}{rule} _root_.rfl {px} {py} (fun _ => ?_) (fun _ => ?_)"
-    pure (term, line :: p1 ++ p0)
   | .letBind v (.app fn args) (.cases s alts@((0, [x, y], b) :: _) none) => do
     unless s == v do fail "a result that is not matched at once"
     let effect (value : Value) (binder act rule : String) := do
@@ -278,7 +277,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
         s!"node_load64 _root_.rfl {pa} {(← bound env st).proof}"
     | `LeanSVM.rawLoadU8, [.var a, .var st] =>
       let (ta, pa) ← word env a
-      effect (.byte s!"x{x}") s!"x{x}" s!"{svm}rawLoadU8 {ta}"
+      effect (.narrow 8 s!"x{x}") s!"x{x}" s!"{svm}rawLoadU8 {ta}"
         s!"node_load8 _root_.rfl {pa} {(← bound env st).proof}"
     | `LeanSVM.rawStoreU64, [.var a, .var w, .var st] =>
       let (ta, pa) ← word env a
@@ -352,12 +351,22 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       else
         step parent path env v (.word s!"({app})") s!"node_app {proof} {argList (bs.map (·.proof))}" b
     | none =>
-      let [.var x, .var y] := args | fail s!"no rule for a call of {fn}"
-      let some b' := binOps.find? (·.fn == fn) | fail s!"no rule for {fn}"
-      let (rule, op) := (b'.rule, b'.op)
-      let (tx, px) ← word env x
-      let (ty, py) ← word env y
-      step parent path env v (.word s!"({tx} {op} {ty})") s!"{rule} _root_.rfl {px} {py}" b
+      let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
+      match args with
+      | [.var x, .var y] =>
+        let (tx, px) ← int bits env x
+        let (ty, py) ← int bits env y
+        let rule := s!"{binaryRule bits name} {px} {py}"
+        if let some op := comparisons.lookup name then
+          step parent path env v (.cond s!"{tx} {op} {ty}") rule b
+        else
+          let some op := binaryOps.lookup name | fail s!"no rule for {fn}"
+          step parent path env v (valueOf bits s!"({tx} {op} {ty})") rule b
+      | [.var x] =>
+        let some to := target name | fail s!"no rule for {fn}"
+        let (tx, px) ← int bits env x
+        step parent path env v (valueOf to s!"({tx}).{name}") s!"{conversionRule bits to} {px}" b
+      | _ => fail s!"no rule for a call of {fn}"
   | .letBind w (.ctor 1 [.var a, .var st]) (.ret r) => do
     unless r == w do fail "unexpected return"
     let (t, p) ← word env a
@@ -374,7 +383,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let i ← joinOf' j
     let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
     let inner : Env := (ps.zip kinds).map (fun (v, k) => (v, local' (match k with
-      | .word => .word s!"v{v}" | .byte => .byte s!"v{v}" | .erased => .erased))) ++ env
+      | .word => .word s!"v{v}" | .narrow bits => .narrow bits s!"v{v}" | .erased => .erased))) ++ env
     let later := (← get).decls.extract mark (← get).decls.size
     modify fun s => { s with decls := s.decls.extract 0 mark }
     let (_, _) ← blockAt n parent (path ++ [1]) inner jb
@@ -388,7 +397,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | some k => if kinds[k]? == some .erased then none else some s!"b{k}"
       | none => match env.lookup v with
         | some ⟨.word t, _⟩ => some t
-        | some ⟨.byte t, _⟩ => some t
+        | some ⟨.narrow _ t, _⟩ => some t
         | _ => none
     let inside := calls (known (← get).own) jb
     let known' := (← get).own
@@ -411,7 +420,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | .var v => do
         match ← bound env v with
         | ⟨.word t, p⟩ => pure (Kind.word, some t, s!"{lib}atoms_cons {p}")
-        | ⟨.byte t, p⟩ => pure (Kind.byte, some t, s!"{lib}atoms_cons {p}")
+        | ⟨.narrow bits t, p⟩ => pure (Kind.narrow bits, some t, s!"{lib}atoms_cons {p}")
         | ⟨.erased, p⟩ => pure (Kind.erased, none, s!"{lib}atoms_cons {p}")
         | _ => fail s!"the join point {j} takes something else than words"
       | .erased => pure (Kind.erased, none, s!"{lib}atoms_erased")
@@ -426,7 +435,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | some n => pure ((values[n]?).bind (·.2.1))
       | none => match ← bound env v with
         | ⟨.word t, _⟩ => pure (some t)
-        | ⟨.byte t, _⟩ => pure (some t)
+        | ⟨.narrow _ t, _⟩ => pure (some t)
         | _ => pure none
     let list := values.foldr (fun x rest => s!"({x.2.2} {rest})") s!"({lib}atoms_nil _)"
     let xs := " ".intercalate (values.filterMap (·.2.1))
@@ -448,6 +457,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
   | .letBind _ (.ctor tag as) _ => fail s!"a constructor {tag} with {as.length} fields"
   | .letBind _ (.externCall sym _) _ => fail s!"the syscall {sym}"
   | .letBind .. => fail "a literal or projection"
+  | .cases s [(0, [], b0), (1, [], b1)] none => do
+    let ⟨.cond c, p⟩ ← bound env s | fail "a match on something else than a comparison"
+    let (t1, p1) ← read parent (path ++ [2]) env b1
+    let (t0, p0) ← read parent (path ++ [1]) env b0
+    pure (s!"if {c} then\n  {indent t1}\nelse\n  {indent t0}",
+      s!"refine {lib}node_if {p} (fun _ => ?_) (fun _ => ?_)" :: p1 ++ p0)
   | .cases .. => fail "a match"
   | .unreach => fail "unreachable code"
 
@@ -496,11 +511,12 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     let b ← bound env v
     proofs := proofs ++ s!" {b.proof}"
     match b.value with
-    | .byte t =>
-      params := params ++ s!" (v{v} : _root_.UInt8)"
+    | .narrow bits t =>
+      params := params ++ s!" (v{v} : _root_.UInt{bits})"
       args := args ++ s!" {t}"
       hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some (.scalar v{v}.toUInt64))"
-      inner := (v, ⟨.byte s!"v{v}", s!"h{v}"⟩) :: inner
+      inner := (v, ⟨.narrow bits s!"v{v}", s!"h{v}"⟩) :: inner
+    | .cond _ => fail "a comparison that is matched after a load, a store, a call or a join"
     | .opaque => fail "a key comparison read outside its match"
     | .word t =>
       params := params ++ s!" (v{v} : _root_.UInt64)"
@@ -519,7 +535,7 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     hyps := hyps ++ s!"\n    (hj{j} : {← joinFact inner "J" j})"
     joinProofs := joinProofs ++ s!" hj{j}"
   let names := " ".intercalate (taken.filterMap fun v =>
-    match inner.lookup v with | some ⟨.word t, _⟩ => some t | some ⟨.byte t, _⟩ => some t | _ => none)
+    match inner.lookup v with | some ⟨.word t, _⟩ => some t | some ⟨.narrow _ t, _⟩ => some t | _ => none)
   let wordResult := (← get).wordResult
   let type := if pureResult then "_root_.UInt64"
     else if wordResult then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"
