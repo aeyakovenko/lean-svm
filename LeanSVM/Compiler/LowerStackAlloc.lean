@@ -3,6 +3,7 @@ import LeanSVM.Compiler.LowerEffects
 import LeanSVM.Compiler.LowerScratchCore
 import LeanSVM.Verify.Memory
 import LeanSVM.Compiler.LowerSyscallFraming
+import LeanSVM.Compiler.StackHostFree
 
 /-!
 Steps 70–72: local static allocation correspondence and clock-buffer framing.
@@ -1908,9 +1909,6 @@ theorem prim_rebase (ro : MonoRodata) (fn : Lean.Name) (vs : List MonoVal) (mc :
               | exact mem_rebase ro fn _ mc sp hne))
     | exact mem_rebase ro fn _ mc sp hne
 
-def rebaseCall (sp : UInt64) (r : Option (UInt64 × (UInt64 → UInt8) × SvmMeta)) :=
-  r.map fun (v, mem, host) => (v, mem, { host with stackSp := sp })
-
 def SafeSyscall (sym : String) : Prop :=
   sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
     sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
@@ -1919,238 +1917,6 @@ def SafeSyscall (sym : String) : Prop :=
     sym = "sol_blake3" ∨ sym = "sol_secp256k1_recover"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
-
-private theorem writeBytes_stackSp (s : SvmState) (sp p : UInt64) (bs : List UInt8) :
-    ({ s with stackSp := sp } : SvmState).writeBytes p bs =
-      { s.writeBytes p bs with stackSp := sp } := by
-  induction bs generalizing s p with
-  | nil => rfl
-  | cons b bs ih => exact ih (s.writeU8 p b) (p + 1)
-
-private theorem readBytes_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).readBytes p n = s.readBytes p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih => simp only [SvmState.readBytes, SvmState.readU8, ih]
-
-private def stepRebase (sp : UInt64) : SvmStep UInt64 → SvmStep UInt64
-  | .ok rc s' => .ok rc { s' with stackSp := sp }
-  | .err code s' => .err code { s' with stackSp := sp }
-
-private theorem applyPdaResult_stackSp (d e sp : UInt64) (s : SvmState)
-    (r : Option (List UInt8 × UInt8)) :
-    applyPdaResult d e { s with stackSp := sp } r = stepRebase sp (applyPdaResult d e s r) := by
-  cases r with
-  | none => rfl
-  | some p =>
-    rcases p with ⟨digest, bump⟩
-    dsimp only [applyPdaResult]
-    by_cases h : (d == 0 || e == 0 || (d.toNat ≤ e.toNat && e.toNat < d.toNat + 32)) = true
-    · simp only [h, ↓reduceIte, stepRebase]
-    · simp only [h, Bool.false_eq_true, ↓reduceIte, stepRebase]
-      have hw8 : ({ s with stackSp := sp } : SvmState).writeU8 e bump =
-          { s.writeU8 e bump with stackSp := sp } := rfl
-      rw [hw8, writeBytes_stackSp]
-
-private theorem tryFindPdaDecoded_stackSp (c d e sp : UInt64) (s : SvmState)
-    (r : Option (List UInt8)) :
-    tryFindPdaDecoded c d e { s with stackSp := sp } r =
-      stepRebase sp (tryFindPdaDecoded c d e s r) := by
-  cases r with
-  | none => rfl
-  | some seedBytes =>
-    unfold tryFindPdaDecoded
-    rw [readBytes_stackSp s sp c 32]
-    exact applyPdaResult_stackSp d e sp s _
-
-private theorem pda_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
-    sysTryFindProgramAddress a b c d e { s with stackSp := sp } =
-      stepRebase sp (sysTryFindProgramAddress a b c d e s) := by
-  unfold sysTryFindProgramAddress
-  by_cases h1 : (c == 0 || b > MAX_PDA_SEEDS ||
-      (b != 0 && (a == 0 || a.toNat % 8 != 0))) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    have hmem : ({ s with stackSp := sp } : SvmState).mem = s.mem := rfl
-    rw [hmem]
-    generalize decodeSignerSeedGroup s.mem a b.toNat = dec
-    cases dec with
-    | none => rfl
-    | some seedBytes =>
-      dsimp only
-      by_cases h2 : (b == MAX_PDA_SEEDS) = true
-      · simp only [h2, ↓reduceIte, stepRebase]
-      · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-        exact tryFindPdaDecoded_stackSp c d e sp s (some seedBytes)
-
-private theorem call_rebase_of_step (fn : SvmState → SvmStep UInt64) (mem : UInt64 → UInt8)
-    (host : SvmMeta) (sp : UInt64)
-    (hstep : fn { SvmState.ofMemMeta mem host with stackSp := sp } =
-      stepRebase sp (fn (SvmState.ofMemMeta mem host))) :
-    (match fn { SvmState.ofMemMeta mem host with stackSp := sp } with
-     | .ok rc s' => some (rc, s'.mem, s'.toMeta)
-     | .err _ _ => none) =
-    rebaseCall sp (match fn (SvmState.ofMemMeta mem host) with
-      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
-      | .err _ _ => none) := by
-  rw [hstep]
-  cases fn (SvmState.ofMemMeta mem host) with
-  | ok rc s' => rfl
-  | err _ _ => rfl
-
-private theorem rent_step_stackSp (p sp : UInt64) (s : SvmState) :
-    sysGetRent p { s with stackSp := sp } = stepRebase sp (sysGetRent p s) := by
-  unfold sysGetRent
-  by_cases h1 : (p == 0) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h2 : (decide (p.toNat ≥ ACC_MEM_LO.toNat) || (p.toNat % 8 != 0)) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase]
-      have hrent : ({ s with stackSp := sp } : SvmState).rent = s.rent := rfl
-      rw [hrent, writeBytes_stackSp]
-
-private theorem getReturnData_step_stackSp (a b c sp : UInt64) (s : SvmState) :
-    sysGetReturnData a b c { s with stackSp := sp } =
-      stepRebase sp (sysGetReturnData a b c s) := by
-  have hrd : ({ s with stackSp := sp } : SvmState).returnData = s.returnData := rfl
-  have hid : ({ s with stackSp := sp } : SvmState).returnDataProgramId =
-      s.returnDataProgramId := rfl
-  unfold sysGetReturnData
-  dsimp only
-  rw [hrd, hid]
-  by_cases h1 : (min b.toNat s.returnData.length == 0) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h2 : (a == 0 || c == 0 ||
-        !(a.toNat + min b.toNat s.returnData.length ≤ c.toNat || c.toNat + 32 ≤ a.toNat)) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem hasNullSlice_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).hasNullSlice p n = s.hasNullSlice p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih =>
-    simp only [SvmState.hasNullSlice, ih]
-    rfl
-
-private theorem readSliceVec_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
-    ({ s with stackSp := sp } : SvmState).readSliceVec p n = s.readSliceVec p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ n ih =>
-    have h64 : ∀ a, ({ s with stackSp := sp } : SvmState).readU64 a = s.readU64 a := fun _ => rfl
-    simp only [SvmState.readSliceVec, ih, h64, readBytes_stackSp]
-
-/-- The three slice hashes (`sol_sha256`, `sol_keccak256`, `sol_blake3`) differ only in `hash`. -/
-private theorem sliceHash_step_stackSp (hash : List UInt8 → List UInt8)
-    (p n out sp : UInt64) (s : SvmState) :
-    (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-        ({ s with stackSp := sp } : SvmState).hasNullSlice p n.toNat then
-      SvmStep.err Err.invalidArgument { s with stackSp := sp }
-    else .ok 0 (({ s with stackSp := sp } : SvmState).writeBytes out
-      (hash (({ s with stackSp := sp } : SvmState).readSliceVec p n.toNat)))) =
-    stepRebase sp
-      (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-          s.hasNullSlice p n.toNat then
-        SvmStep.err Err.invalidArgument s
-      else .ok 0 (s.writeBytes out (hash (s.readSliceVec p n.toNat)))) := by
-  rw [hasNullSlice_stackSp, readSliceVec_stackSp]
-  by_cases hg : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
-      s.hasNullSlice p n.toNat) = true
-  · simp only [hg, ↓reduceIte, stepRebase]
-  · simp only [hg, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem secp256k1_step_stackSp (hashPtr recoveryId sigPtr resultPtr sp : UInt64)
-    (s : SvmState) :
-    sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr { s with stackSp := sp } =
-      stepRebase sp (sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr s) := by
-  unfold sysSecp256k1Recover
-  simp only [readBytes_stackSp]
-  repeat' split
-  all_goals simp only [stepRebase, writeBytes_stackSp]
-
-private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
-    sysCreateProgramAddress a b c d { s with stackSp := sp } =
-      stepRebase sp (sysCreateProgramAddress a b c d s) := by
-  unfold sysCreateProgramAddress
-  by_cases h1 : (c == 0 || b > MAX_PDA_SEEDS || (b != 0 && a == 0)) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h1b : (b != 0 && a.toNat % 8 != 0) = true
-    · simp only [h1b, ↓reduceIte, stepRebase]
-    · simp only [h1b, Bool.false_eq_true, ↓reduceIte]
-      cases decodeSignerSeedGroup s.mem a b.toNat with
-      | none => rfl
-      | some seedBytes =>
-        dsimp only
-        rw [readBytes_stackSp]
-        cases Ed25519.isOffCurveBytes (Sha256.hash (seedBytes ++ s.readBytes c 32 ++ pdaMarkerBytes)) with
-        | false => rfl
-        | true =>
-          by_cases hd : (d == 0) = true
-          · simp only [hd, ↓reduceIte, stepRebase]
-          · simp only [hd, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
-
-private theorem createPda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_create_program_address" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_create_program_address" args mem host) :=
-  call_rebase_of_step (sysCreateProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1)
-    mem host sp (createPda_step_stackSp _ _ _ _ sp _)
-
-private theorem pda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_try_find_program_address" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_try_find_program_address" args mem host) :=
-  call_rebase_of_step (sysTryFindProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2)
-    mem host sp (pda_step_stackSp _ _ _ _ _ sp _)
-
-private theorem invoke_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
-    sysInvokeSignedC a b c d e { s with stackSp := sp } =
-      stepRebase sp (sysInvokeSignedC a b c d e s) := by
-  unfold sysInvokeSignedC
-  dsimp only
-  by_cases h1 : (a == 0 || (c != 0 && b == 0) || c > 255) = true
-  · simp only [h1, ↓reduceIte, stepRebase]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId
-      s.txDataAllocated s.callerSlotPrivileges s.slot s.epochStartTimestamp
-      s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens = inv
-    by_cases h2 : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
-    · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-      by_cases h3 : (s.cpiBaselineMem.isSome &&
-          !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
-            s.cpiBaselineSlots) = true
-      · simp only [h3, ↓reduceIte, stepRebase]
-      · simp only [h3, Bool.false_eq_true, ↓reduceIte]
-        have hmode : cpiModeOf { s with stackSp := sp } inv = cpiModeOf s inv := rfl
-        rw [hmode]
-        by_cases h4 : ((s.cpiHandler s.mem inv).1 != 0) = true
-        · simp only [h4, ↓reduceIte, stepRebase]
-        · simp only [h4, Bool.false_eq_true, ↓reduceIte]
-          by_cases h5 : (cpiModeOf s inv == .committed &&
-              !cpiCommittedWritebackOk s.mem (s.cpiHandler s.mem inv).2 inv) = true
-          · simp only [h5, ↓reduceIte, stepRebase]
-          · simp only [h5, Bool.false_eq_true, ↓reduceIte]
-            by_cases h6 : (!cpiDataLensValid s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv)) = true
-            · simp only [h6, ↓reduceIte, stepRebase]
-            · simp only [h6, Bool.false_eq_true, ↓reduceIte]
-              generalize cpiTotalDataIncrease s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv) = growth
-              by_cases h7 : (s.txDataAllocated + growth < s.txDataAllocated ||
-                  s.txDataAllocated + growth > MAX_TX_DATA_ALLOC) = true
-              · simp only [h7, ↓reduceIte, stepRebase]
-              · simp only [h7, Bool.false_eq_true, ↓reduceIte, stepRebase]
-
-private theorem invoke_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
-    solanaSyscallSem.call "sol_invoke_signed_c" args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call "sol_invoke_signed_c" args mem host) :=
-  call_rebase_of_step (sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2)
-    mem host sp (invoke_step_stackSp _ _ _ _ _ sp _)
 
 theorem clock_call (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
     (mem : UInt64 → UInt8) (host : SvmMeta) :
@@ -2171,50 +1937,10 @@ theorem clock_call (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
       rw [clock_meta, SvmState.toMeta_ofMemMeta]
 
 theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
-    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
+    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (_ : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
-      rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
-    rfl
-  · rw [clock_call, clock_call]
-    split
-    · rfl
-    · split
-      · rfl
-      · change some (0, (clockWrite args.1
-          { SvmState.ofMemMeta mem host with stackSp := sp }).mem, _) = _
-        rw [clock_memory_bump]
-        rfl
-  · exact call_rebase_of_step (sysGetRent args.1) mem host sp (rent_step_stackSp args.1 sp _)
-  · exact createPda_call_rebase args mem host sp
-  · exact pda_call_rebase args mem host sp
-  · exact invoke_call_rebase args mem host sp
-  · simp only [solanaSyscallSem, sysSetReturnData]
-    by_cases hg : (decide (args.2.1 > MAX_RETURN_DATA) || args.2.1 != 0 && args.1 == 0) = true
-    · simp only [hg, ite_true]
-      rfl
-    · simp only [hg, Bool.false_eq_true, ite_false]
-      have hS : SvmState.ofMemMeta mem { host with stackSp := sp } =
-          { SvmState.ofMemMeta mem host with stackSp := sp } := rfl
-      rw [hS, readBytes_stackSp]
-      rfl
-  · simp only [solanaSyscallSem, sysMemset]
-    by_cases hg : (args.1 == 0 && args.2.2.1 != 0) = true
-    · simp only [hg, ite_true]
-      rfl
-    · simp only [hg, Bool.false_eq_true, ite_false]
-      rfl
-  · exact call_rebase_of_step (sysGetReturnData args.1 args.2.1 args.2.2.1) mem host sp
-      (getReturnData_step_stackSp _ _ _ sp _)
-  · exact call_rebase_of_step (sysSha256 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Sha256.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysKeccak256 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Keccak256.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysBlake3 args.1 args.2.1 args.2.2.1) mem host sp
-      (sliceHash_step_stackSp Blake3.hash _ _ _ sp _)
-  · exact call_rebase_of_step (sysSecp256k1Recover args.1 args.2.1 args.2.2.1 args.2.2.2.1)
-      mem host sp (secp256k1_step_stackSp _ _ _ _ sp _)
+      StackHostFree.rebaseCall sp (solanaSyscallSem.call sym args mem host) :=
+  StackHostFree.call sym args mem host sp
 
 def SafeRhs : MonoRhs → Prop
   | .app fn _ => fn ≠ `LeanSVM.rawStackAlloc
