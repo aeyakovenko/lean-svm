@@ -171,7 +171,7 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
       f c.lowerReplay.monoProg c.lowerReplay.rodata :=
     hSafe.sourceCorrespondence hEntry (fun _ _ hP => hP.1.ptrEq) (fun _ _ _ _ => trivial)
   refine
-    { sourceCorrespondence := hCorr
+    { sourceCorrespondence := hCorr.orRefuses
       boundaryAddrs := fun _ x s hR _ st hst => ?_
       monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
       srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)

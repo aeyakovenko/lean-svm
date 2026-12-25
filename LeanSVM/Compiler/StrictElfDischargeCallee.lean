@@ -163,10 +163,12 @@ theorem toChainRefinesWithCallee_of_tcb (c : FullCursorReplayCertificate)
       HostRespectsPrivate
         (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp)
         cpi (fun _ _ => none))
-    (hTop : NamedFrontendTcb c dispatch) (hCallee : CalleeFrontendTcb c dispatch) :
+    (hTop : NamedFrontendTcb c dispatch) (hCallee : CalleeFrontendTcb c dispatch)
+    (never : ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
+      ¬ SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     ChainRefinesWithCallee c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0) cpiTcb dispatch :=
-  ⟨c.toChainRefines_of_tcb dispatch cpiTcb hAsm hCpiPriv hTop,
+  ⟨c.toChainRefines_of_tcb dispatch cpiTcb hAsm hCpiPriv hTop never,
     toCalleeChainRefines_of_tcb c dispatch cpiTcb hAsm hCpiPriv hCallee⟩
 
 end LeanSVM.Compiler.StrictElfDischargeCallee

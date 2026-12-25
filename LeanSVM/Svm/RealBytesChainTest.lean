@@ -96,10 +96,13 @@ def fullCert : FullCursorReplayCertificate :=
       fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
-theorem chainRefines_of_tcb (hTcb : NamedFrontendTcb fullCert miniMatcherEntry) :
+theorem chainRefines_of_tcb (hTcb : NamedFrontendTcb fullCert miniMatcherEntry)
+    (never : ∀ (x : LeanSVM.Compiler.LowerObservation.Input) (s : LeanSVM.SvmState),
+      LeanSVM.Compiler.ExecutionContract.RuntimeInputContract x s → x.initStackSp = LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp →
+      ¬ LeanSVM.Compiler.LowerSemantics.SourceRefuses fullCert.lowerReplay.monoProg fullCert.lowerReplay.rodata x) :
     LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
       fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler) miniMatcherEntry :=
-  fullCert.toChainRefines_defaultCpi miniMatcherEntry (by decide +kernel) hTcb
+  fullCert.toChainRefines_defaultCpi miniMatcherEntry (by decide +kernel) hTcb never
 
 /-! ## Closed `NamedFrontendTcb` Discharge via `SourceSimKit` -/
 
@@ -413,7 +416,10 @@ theorem miniMatcher_frontendTcb : NamedFrontendTcb fullCert miniMatcherEntry :=
 theorem realBytesChain_chainRefines :
     LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
       fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler) miniMatcherEntry :=
-  chainRefines_of_tcb miniMatcher_frontendTcb
+  chainRefines_of_tcb miniMatcher_frontendTcb fun x s h hs =>
+    (sourceCorrespondence_of_path fullCert miniMatcherEntry expectedOutcome
+      expectedOutcome_finalHost miniMatcher_safePath miniMatcher_run_eq).never_refuses
+        x s h.inputRep ⟨h, hs⟩
 
 /-! ## Concrete Agave Serialized Transaction Witnesses (Succeeding `okRefines` + Rejecting `errRefines`) -/
 

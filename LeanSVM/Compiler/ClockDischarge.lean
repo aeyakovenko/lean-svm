@@ -458,6 +458,52 @@ def ClockEntry (ctx : LowerCtx) (bcert : BoundaryLoadCert) (param : MonoVar) (bo
         (machOf (setSp s sbpfInitStackSp)))
       (.halted (outOf (f ACC_MEM_LO (setSp s sbpfInitStackSp))))
 
+/-- The source correspondence of a `ClockEntry` program. -/
+theorem sourceCorrespondence_of_clockEntry {c : FullCursorReplayCertificate} {f : Entrypoint}
+    {param : MonoVar} {body : MonoCode}
+    (hSafe : ClockEntry c.lowerReplay.ctx c.cursorBundle.loads param body f)
+    (hEntry : findDecl c.lowerReplay.monoProg c.lowerReplay.monoProg.entry =
+      some ⟨c.lowerReplay.monoProg.entry, [param], body⟩) :
+    SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      f c.lowerReplay.monoProg c.lowerReplay.rodata := by
+  have hPath : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
+      MonoState.init c.lowerReplay.monoProg x =
+        .running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s) ∧
+      SafePathW (stackWindow c.lowerReplay.ctx c.cursorBundle.loads) c.lowerReplay.monoProg
+        c.lowerReplay.rodata
+        (.running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s))
+        (.halted (outOf (f ACC_MEM_LO s))) := by
+    intro x s hR hSp
+    have hM : (⟨x.initMem, x.hostState, x.initStackSp⟩ : MonoMach) = machOf s := by
+      simp only [machOf, MonoMach.mk.injEq]
+      exact ⟨hR.inputRep.1, hR.inputRep.2.2, hR.inputRep.2.1⟩
+    have hs : setSp s sbpfInitStackSp = s := setSp_self (hR.inputRep.2.1.symm.trans hSp)
+    refine ⟨?_, hs ▸ hSafe s⟩
+    rw [← hM, ← hR.ptrEq]
+    unfold MonoState.init
+    rw [hEntry]
+    rfl
+  have hPtr : ∀ x s, (RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp) →
+      MonoHalts c.lowerReplay.monoProg c.lowerReplay.rodata x (outOf (f ACC_MEM_LO s)) := by
+    intro x s h
+    obtain ⟨hInit, p⟩ := hPath x s h.1 h.2
+    unfold MonoHalts
+    rw [hInit]
+    exact p.toStar
+  intro x s _ hP code s' hRun
+  refine ⟨_, hPtr x s hP, ?_⟩
+  rw [hP.1.ptrEq] at hRun
+  unfold SolanaM.runEntry at hRun
+  cases hR : f ACC_MEM_LO s with
+  | ok u s1 =>
+    rw [hR] at hRun
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
+    exact OutputRep.of_exact rfl rfl rfl
+  | err e s1 =>
+    rw [hR] at hRun
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
+    exact OutputRep.of_exact rfl rfl rfl
+
 theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : Entrypoint}
     {param : MonoVar} {body : MonoCode}
     (hSafe : ClockEntry c.lowerReplay.ctx c.cursorBundle.loads param body f)
@@ -516,29 +562,7 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
       · cases hm.symm.trans hN
         cases hE1.2.symm.trans ht
       · exact hR.inputRep.2.1.symm
-  have hPtr : ∀ x s, (RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp) →
-      MonoHalts c.lowerReplay.monoProg c.lowerReplay.rodata x (outOf (f ACC_MEM_LO s)) := by
-    intro x s h
-    obtain ⟨hInit, p⟩ := hPath x s h.1 h.2
-    unfold MonoHalts
-    rw [hInit]
-    exact p.toStar
-  have hSrc : SourceCorrespondenceOn
-      (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
-      f c.lowerReplay.monoProg c.lowerReplay.rodata := by
-    intro x s _ hP code s' hRun
-    refine ⟨_, hPtr x s hP, ?_⟩
-    rw [hP.1.ptrEq] at hRun
-    unfold SolanaM.runEntry at hRun
-    cases hR : f ACC_MEM_LO s with
-    | ok u s1 =>
-      rw [hR] at hRun
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
-      exact OutputRep.of_exact rfl rfl rfl
-    | err e s1 =>
-      rw [hR] at hRun
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
-      exact OutputRep.of_exact rfl rfl rfl
+  have hSrc := sourceCorrespondence_of_clockEntry hSafe hEntry
   have hBoundary : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
       ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
         (MonoState.init c.lowerReplay.monoProg x) st →
@@ -612,7 +636,7 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
     rw [hsp, hSp]
     exact hB
   exact
-    { sourceCorrespondence := hSrc
+    { sourceCorrespondence := hSrc.orRefuses
       boundaryAddrs := fun _ => hBoundary
       monoTrackable := fun _ => hTrack
       srcBumpReady := fun _ => hBump

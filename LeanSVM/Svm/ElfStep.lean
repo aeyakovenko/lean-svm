@@ -114,7 +114,8 @@ inductive ElfStep (so : ByteArray) (d : Deployment) :
 
 /-- What is proved about the bytes of an ELF and a Lean program. On every instruction, and whatever the called
 programs do: what the program does with success the ELF does, with the same account memory and the same calls. When
-the program refuses, the ELF does not succeed (it may return a code, trap or run on). -/
+the program refuses, the ELF does not succeed (it may return a code, trap or run on); a run that errs because a
+syscall was refused has no halting ELF run at all. -/
 structure CertifiedElf (so : ByteArray) (entry : Ptr → SolanaM Unit) : Prop where
   bytes : verifyCertifiedElfBytes so (elfText so) (elfRodata so) = .ok ()
   ok : ∀ c metas signers data progId cpi linked returns post,

@@ -111,9 +111,10 @@ private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertF
     FrontendDischargeTest.helperFixture_neverErr0
 
 theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
-  certifiedElf_of_noAlloc cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel) tcb
+  certifiedElf_of_noAlloc cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) tcb
     (SourceSimExec.SafeEntry.sourceCorrespondence SourceSimExecChainTest.helperFixture_safe rfl
-      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => trivial))
+      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => trivial)).orRefuses
     (by decide +kernel) FrontendDischargeTest.helperFixture_neverErr0
 
 /-- **The promise for the bytes of the ELF.** -/

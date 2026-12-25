@@ -25,4 +25,27 @@ def SourceRefuses (m : MonoProgram) (ro : MonoRodata) (x : Input) : Prop :=
       (.running (.letBind v (.externCall sym args) body) e k mc) ∧
     evalRhs m ro e mc (.externCall sym args) = .trap
 
+/-- A run that halts meets no refused syscall. -/
+theorem not_sourceRefuses_of_monoHalts {m : MonoProgram} {ro : MonoRodata} {x : Input} {y : Output}
+    (halts : MonoHalts m ro x y) : ¬ SourceRefuses m ro x := by
+  rintro ⟨_, _, _, _, _, _, _, reach, trap⟩
+  unfold MonoHalts at halts
+  generalize MonoState.init m x = a at halts reach
+  generalize hb : MonoState.halted y = b at halts
+  induction halts with
+  | refl =>
+    subst hb
+    cases reach with
+    | step h _ => cases h
+  | step h rest ih =>
+    cases reach with
+    | refl =>
+      cases monoStep_deterministic h (.letTrap trap)
+      subst hb
+      cases rest with
+      | step h' _ => cases h'
+    | step h' reach' =>
+      cases monoStep_deterministic h h'
+      exact ih reach' hb
+
 end LeanSVM.Compiler.LowerSemantics

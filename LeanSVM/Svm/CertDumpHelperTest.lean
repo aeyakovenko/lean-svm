@@ -587,13 +587,16 @@ def fullCert : FullCursorReplayCertificate :=
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
 theorem chainRefines_of_tcb
-    (hTcb : NamedFrontendTcb fullCert LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry) :
+    (hTcb : NamedFrontendTcb fullCert LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry)
+    (never : ∀ (x : LeanSVM.Compiler.LowerObservation.Input) (s : LeanSVM.SvmState),
+      LeanSVM.Compiler.ExecutionContract.RuntimeInputContract x s → x.initStackSp = LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp →
+      ¬ LeanSVM.Compiler.LowerSemantics.SourceRefuses fullCert.lowerReplay.monoProg fullCert.lowerReplay.rodata x) :
     LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
       fullCert.optReplay.optProg.rodata
       (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
       (fun cpi => cpi = defaultCpiHandler)
       LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry :=
-  fullCert.toChainRefines_defaultCpi LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry (by decide +kernel) hTcb
+  fullCert.toChainRefines_defaultCpi LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry (by decide +kernel) hTcb never
 
 end LeanSVM.Svm.CertDumpHelperTest
 

@@ -260,6 +260,29 @@ theorem no_sha_node_of_check {ctx : LowerCtx} (hNo : checkNoExternNodes ctx = tr
   rw [hEq] at h
   exact Bool.false_ne_true h
 
+/-- The source correspondence of a program given by one `SafePath` and its `SolanaM` result. -/
+theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
+    (expected : (UInt64 → UInt8) → CompileProofs.SvmMeta → Output)
+    (hHost : ∀ mem host, (expected mem host).finalHost = host)
+    (hPath : ∀ x : Input, x.ptr = ACC_MEM_LO →
+      SafePath c.lowerReplay.monoProg c.lowerReplay.rodata
+        (MonoState.init c.lowerReplay.monoProg x) (.halted (expected x.initMem x.hostState)))
+    (hRun : ∀ s : SvmState,
+      let out := expected s.mem s.toMeta
+      SolanaM.runEntry (dispatch ACC_MEM_LO) s = (out.retCode, { s with mem := out.finalMem })) :
+    SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      dispatch c.lowerReplay.monoProg c.lowerReplay.rodata := by
+  intro x s hi hP rc post hEntry
+  have hEq := hRun s
+  rw [hP.1.ptrEq] at hEntry
+  rw [hEq] at hEntry
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
+  refine ⟨expected x.initMem x.hostState, (hPath x hP.1.ptrEq).toStar, ?_⟩
+  have hOutEq : expected x.initMem x.hostState = expected s.mem s.toMeta := by
+    rw [hi.1, hi.2.2]
+  rw [hOutEq]
+  exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
+
 /-- One-shot `NamedFrontendTcb` constructor for allocation-free, zero-syscall programs (such as
     `miniMatcherEntry` and `Percolator.Matcher`). Automatically discharges `monoTrackable`,
     `srcBumpReady`, `extraSyscalls`, `boundaryAddrs`, and `sourceCorrespondence` from a single
@@ -283,16 +306,7 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
     (hErrNz : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
       RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
     NamedFrontendTcb c dispatch :=
-  { sourceCorrespondence := fun x s hi hP rc post hEntry => by
-      have hEq := hRun s
-      rw [hP.1.ptrEq] at hEntry
-      rw [hEq] at hEntry
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
-      refine ⟨expected x.initMem x.hostState, (hPath x hP.1.ptrEq).toStar, ?_⟩
-      have hOutEq : expected x.initMem x.hostState = expected s.mem s.toMeta := by
-        rw [hi.1, hi.2.2]
-      rw [hOutEq]
-      exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
+  { sourceCorrespondence := (sourceCorrespondence_of_path c dispatch expected hHost hPath hRun).orRefuses
     monoTrackable := fun h => Bool.noConfusion (h.symm.trans hFast)
     srcBumpReady := fun h => Bool.noConfusion (h.symm.trans hNoAlloc)
     boundaryAddrs := fun _ x _ hRic _ st hst => by

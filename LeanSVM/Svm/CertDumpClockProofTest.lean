@@ -523,21 +523,27 @@ private theorem clockExpected_toMeta (s : SvmState) :
     · simp only [hn, hd, ↓reduceIte]
       rfl
 
+/-- Every source run of the clock fixture is a halting `MonoProgram` run. -/
+theorem clockCertFixture_sourceCorr :
+    ExecutionContract.SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      clockCertFixtureEntry fullCert.lowerReplay.monoProg fullCert.lowerReplay.rodata := by
+  intro x s hi hP rc post hEntry
+  have hSpS : s.stackSp = sbpfInitStackSp := hi.2.1.symm.trans hP.2
+  have hEq := clock_run_eq s hSpS
+  rw [hP.1.ptrEq] at hEntry
+  rw [hEq] at hEntry
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
+  refine ⟨clockExpected x.initMem x.hostState,
+    (clock_trackedPath x hP.1.ptrEq hP.2).toStar, ?_⟩
+  have hOutEq : clockExpected x.initMem x.hostState = clockExpected s.mem s.toMeta := by
+    rw [hi.1, hi.2.2]
+  rw [hOutEq]
+  exact OutputRep.of_exact rfl (clockExpected_toMeta s) rfl
+
 /-- Fully closed `NamedFrontendTcb` for the auto-dumped Tier 2 clock certificate
     (`allowedStackLoadNodes := [19]` genuinely exercised via `BytesInLiveStackAlloc`). -/
 theorem clockCertFixture_frontendTcb : NamedFrontendTcb fullCert clockCertFixtureEntry :=
-  { sourceCorrespondence := fun x s hi hP rc post hEntry => by
-      have hSpS : s.stackSp = sbpfInitStackSp := hi.2.1.symm.trans hP.2
-      have hEq := clock_run_eq s hSpS
-      rw [hP.1.ptrEq] at hEntry
-      rw [hEq] at hEntry
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
-      refine ⟨clockExpected x.initMem x.hostState,
-        (clock_trackedPath x hP.1.ptrEq hP.2).toStar, ?_⟩
-      have hOutEq : clockExpected x.initMem x.hostState = clockExpected s.mem s.toMeta := by
-        rw [hi.1, hi.2.2]
-      rw [hOutEq]
-      exact OutputRep.of_exact rfl (clockExpected_toMeta s) rfl
+  { sourceCorrespondence := clockCertFixture_sourceCorr.orRefuses
     monoTrackable := fun _ x _ hRic hSp _ _ _ _ hst =>
       let ⟨nid, hr⟩ := ((clock_trackedPath x hRic.ptrEq hSp).all_ok
         (fun _ h => nomatch h) (stateOk_halted x _) _ hst).1 _ _ _ _ rfl |>.1
@@ -576,7 +582,8 @@ theorem clockCertFixture_frontendTcb : NamedFrontendTcb fullCert clockCertFixtur
 theorem clockCertFixture_chainRefines :
     LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
       fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler) clockCertFixtureEntry :=
-  chainRefines_of_tcb clockCertFixture_frontendTcb
+  chainRefines_of_tcb clockCertFixture_frontendTcb fun x s h hs =>
+    clockCertFixture_sourceCorr.never_refuses x s h.inputRep ⟨h, hs⟩
 
 end LeanSVM.Svm.CertDumpClockProofTest
 

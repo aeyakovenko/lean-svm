@@ -115,6 +115,11 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
   s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
   s!"  svm_never_err0 [{ds}]\n\n" ++
+  (if clock then "" else
+    s!"theorem frontendCorr : {c}ExecutionContract.SourceCorrespondenceOn\n" ++
+    s!"    {c}ExecutionContract.RuntimeInputContract _root_.{entry} monoProg monoRodata :=\n" ++
+    s!"  {c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
+    "    (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro)\n\n") ++
   s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
   s!"    _root_.{entry} :=\n" ++
   (if clock then
@@ -132,10 +137,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     "theorem certifiedElf_so :\n" ++
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
     "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noAlloc fullCert\n" ++
-    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
-    s!"    ({c}SourceSimExec.SafeEntry.sourceCorrespondence frontendSafe _root_.rfl\n" ++
-    "      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => _root_.True.intro))\n" ++
-    "    (by decide +kernel) neverErr0\n\n"
+    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
+    "    frontendCorr.orRefuses (by decide +kernel) neverErr0\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
@@ -143,7 +146,12 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   "      (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
   "      (fun cpi => cpi = _root_.LeanSVM.defaultCpiHandler)\n" ++
   s!"      _root_.{entry} :=\n" ++
-  "  supplied_eq ▸ chainRefines_of_tcb frontendTcb\n\n") ++
+  "  supplied_eq ▸ chainRefines_of_tcb frontendTcb fun x s h hs =>\n" ++
+  (if clock then
+    s!"    ({c}ClockDischarge.sourceCorrespondence_of_clockEntry (c := fullCert) frontendSafe\n" ++
+    "      _root_.rfl).never_refuses x s h.inputRep ⟨h, hs⟩\n\n"
+  else
+    "    frontendCorr.never_refuses x s h.inputRep h\n\n")) ++
   "/-- Ties the printed hash to the bytes of the statement above. -/\n" ++
   s!"theorem so_sha256 : {c}CertificateSHA256Chunks.sha256Hex suppliedElf = \"{sha}\" :=\n" ++
   s!"  supplied_eq ▸ {c}CertificateSHA256Chunks.sha256Hex_eq_of_trace fullCert.shaTrace\n" ++

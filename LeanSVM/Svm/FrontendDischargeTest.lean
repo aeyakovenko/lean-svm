@@ -26,6 +26,10 @@ theorem miniMatcher_chainRefines :
     (namedFrontendTcb_of_safeEntry (c := RealBytesChainTest.fullCert)
       SourceSimExecChainTest.miniMatcher_safe rfl (by decide +kernel) (by decide +kernel)
       (by decide +kernel) rfl miniMatcher_neverErr0)
+    fun x s h hs => (SourceSimExec.SafeEntry.sourceCorrespondence
+      (P := fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      SourceSimExecChainTest.miniMatcher_safe rfl (fun _ _ h => h.1.ptrEq)
+      (fun _ _ _ _ => trivial)).never_refuses x s h.inputRep ⟨h, hs⟩
 
 theorem helperFixture_neverErr0 : NeverErr0 (helperCertFixtureEntry ACC_MEM_LO) := by
   svm_never_err0 [helperCertFixtureEntry, helperAddTen]
@@ -40,6 +44,10 @@ theorem helperFixture_chainRefines :
     (namedFrontendTcb_of_safeEntry (c := CertDumpHelperTest.fullCert)
       SourceSimExecChainTest.helperFixture_safe rfl (by decide +kernel) (by decide +kernel)
       (by decide +kernel) rfl helperFixture_neverErr0)
+    fun x s h hs => (SourceSimExec.SafeEntry.sourceCorrespondence
+      (P := fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      SourceSimExecChainTest.helperFixture_safe rfl (fun _ _ h => h.1.ptrEq)
+      (fun _ _ _ _ => trivial)).never_refuses x s h.inputRep ⟨h, hs⟩
 
 /-! ## Rejection: error code zero is not discharged -/
 

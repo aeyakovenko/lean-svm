@@ -678,7 +678,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "theorem chainRefines_of_tcb\n" ++
     (if premise then "    (hSys : SyscallWitness)\n" else "") ++
     s!"    (hTcb : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.NamedFrontendTcb {certRef} " ++
-    s!"_root_.{entryDecl}) :\n" ++
+    s!"_root_.{entryDecl})\n" ++
+    "    (never : ∀ (x : _root_.LeanSVM.Compiler.LowerObservation.Input) (s : _root_.LeanSVM.SvmState),\n" ++
+    "      _root_.LeanSVM.Compiler.ExecutionContract.RuntimeInputContract x s →\n" ++
+    "      x.initStackSp = _root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp →\n" ++
+    s!"      ¬ _root_.LeanSVM.Compiler.LowerSemantics.SourceRefuses {certRef}.lowerReplay.monoProg\n" ++
+    s!"        {certRef}.lowerReplay.rodata x) :\n" ++
     s!"    _root_.LeanSVM.Svm.ChainRefines {certRef}.elfBytes {certRef}.elfReplay.textChunk.bytes\n" ++
     s!"      {certRef}.optReplay.optProg.rodata\n" ++
     s!"      (if {certRef}.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
@@ -686,8 +691,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!"      _root_.{entryDecl} :={if premise then " by" else ""}\n" ++
     (if premise then
       s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
-      s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm hTcb\n\n"
-    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb\n\n") ++
+      s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm hTcb never\n\n"
+    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return header ++ dataDefs ++ replayDefs

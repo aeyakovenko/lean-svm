@@ -13,13 +13,16 @@
 #      not generate.
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
-#   4. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
+#   4. A program with a refusing path (`sol_set_return_data` of 2000 bytes) gets `CertifiedElf` with no premise, from
+#      its dumped certificate and the hand proof in `check-certify-kernel/Refusal.lean`.
+#   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
 #      offsets 0 and 32 from the entry frame and from a helper frame.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg Examples.Counter Examples.ShadowCert Examples.ShadowCertMacro
+  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
+  Examples.ShadowCertMacro
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -132,3 +135,14 @@ for name in returnDataEntry log64Entry sha256Entry invokeEntry clockSlotAndTsEnt
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"
 done
+
+lake env "$bin" certify "$sys" "$sys.refusingReturnDataEntry" --dump-cert "$work/Cert_refusing.lean" Cert_refusing \
+  >/dev/null
+lake env lean -R "$work" "$work/Cert_refusing.lean" -o "$work/Cert_refusing.olean" >/dev/null
+lake env sh -c "LEAN_PATH='$work':\$LEAN_PATH lean -DwarningAsError=true scripts/check-certify-kernel/Refusal.lean" \
+  | tee "$work/refusal.log"
+grep -qF "'certifiedElf_refusing' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/refusal.log" || {
+  echo "FAIL: the refusing program did not get CertifiedElf"
+  exit 1
+}
+echo "certifiedElf_refusing checked: OK"

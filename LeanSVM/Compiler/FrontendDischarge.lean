@@ -136,7 +136,7 @@ theorem namedFrontendTcb_of_safeEntry {c : FullCursorReplayCertificate} {f : Ent
     (hErr : NeverErr0 (f ACC_MEM_LO)) :
     NamedFrontendTcb c f :=
   have hFront := SafeEntry.frontendObligations (c := c) hSafe hEntry hNoExt (fun _ _ _ _ => trivial)
-  { sourceCorrespondence := hFront.1
+  { sourceCorrespondence := hFront.1.orRefuses
     boundaryAddrs := fun _ => hFront.2
     monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
     srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)

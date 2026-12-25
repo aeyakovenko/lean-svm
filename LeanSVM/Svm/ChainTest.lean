@@ -222,7 +222,7 @@ private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64
     decide
 
 private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
-  sourceCorrespondence := readInput_sourceCorr_on _
+  sourceCorrespondence := (readInput_sourceCorr_on _).orRefuses
   monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).track
   srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).bump
   boundaryAddrs := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).acc
@@ -250,6 +250,9 @@ theorem witness_readInput_chainRefinesWithCallee :
       (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
   toChainRefinesWithCallee_of_tcb readInputFullCursorCert readInputEntry _ (by decide +kernel)
     (fun _ hEq => hEq ▸ defaultCpiHandler_respects_private _) readInput_topTcb readInput_calleeTcb
+    fun x s h hs => (readInput_sourceCorr_on
+      (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)).never_refuses
+        x s h.inputRep ⟨h, hs⟩
 
 /-- **Accept (no accounts) and reject (one account)** CPIs into the certified ELF. -/
 theorem readInput_cpi_accept_and_reject :

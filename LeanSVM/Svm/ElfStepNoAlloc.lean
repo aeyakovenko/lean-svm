@@ -14,11 +14,11 @@ namespace LeanSVM.Svm
 open LeanSVM LeanSVM.Compiler LeanSVM.Verify LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.Compiler.FrontendDischarge
-open LeanSVM.Compiler.StartShiftNoAlloc LeanSVM.Compiler.StrictElfDischarge
+open LeanSVM.Compiler.StartShiftNoAlloc LeanSVM.Compiler.StrictElfDischarge LeanSVM.Compiler.LowerRefusal
 
 theorem startIndependent_of_noAlloc (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (tcb : NamedFrontendTcb c entry)
-    (corr : SourceCorrespondenceOn RuntimeInputContract entry c.lowerReplay.monoProg c.lowerReplay.rodata)
+    (corr : SourceCorrespondenceOrRefusesOn RuntimeInputContract entry c.lowerReplay.monoProg c.lowerReplay.rodata)
     (check : checkStartFree c.lowerReplay.monoProg = true) (never : NeverErr0 (entry ACC_MEM_LO)) :
     StartIndependent 0 ByteArray.empty entry := by
   intro c₀ metas signers data progId cpi linked returns solana
@@ -61,71 +61,67 @@ theorem startIndependent_of_noAlloc (c : FullCursorReplayCertificate) (entry : P
       { instrStart c₀ metas signers data progId cpi linked returns with stackSp := STACK_MEM_HI } := rfl
   rw [← start] at hi
   dsimp only at hi lo
-  cases runHi : SolanaM.runEntry (entry ACC_MEM_LO)
-      (instrStart c₀ metas signers data progId cpi linked returns) with
-  | mk codeHi postHi =>
-    cases runLo : SolanaM.runEntry (entry ACC_MEM_LO)
+  have ok0 : ∀ (s : SvmState) (u : Unit) (post : SvmState), entry ACC_MEM_LO s = .ok u post →
+      SolanaM.runEntry (entry ACC_MEM_LO) s = (0, post) := by
+    intro s u post res
+    unfold SolanaM.runEntry
+    rw [res]
+  have errE : ∀ (s : SvmState) (e : UInt64) (post : SvmState), entry ACC_MEM_LO s = .err e post →
+      SolanaM.runEntry (entry ACC_MEM_LO) s = (e, post) := by
+    intro s e post res
+    unfold SolanaM.runEntry
+    simp only [res, beq_false_of_ne (never _ _ _ res), Bool.false_eq_true, ↓reduceIte]
+  cases resHi : entry ACC_MEM_LO (instrStart c₀ metas signers data progId cpi linked returns) with
+  | ok u sHi =>
+    have okHi := corr _ _ hi.inputRep hi 0 sHi (ok0 _ _ _ resHi)
+    obtain ⟨yHi, haltHi, repHi⟩ := okHi.resolve_right fun r => r.1 rfl
+    have moved := halts_move check _ sbpfInitStackSp sbpfInitStackSp haltHi
+    cases resLo : entry ACC_MEM_LO
         { instrStart c₀ metas signers data progId cpi linked returns with stackSp := sbpfInitStackSp } with
-    | mk codeLo postLo =>
-      obtain ⟨yHi, haltHi, repHi⟩ := corr _ _ hi.inputRep hi codeHi postHi runHi
-      obtain ⟨yLo, haltLo, repLo⟩ := tcb.sourceCorrespondence _ _ lo.inputRep ⟨lo, rfl⟩ codeLo postLo runLo
-      have moved := halts_move check _ sbpfInitStackSp sbpfInitStackSp haltHi
+    | ok v sLo =>
+      have okLo := tcb.sourceCorrespondence _ _ lo.inputRep ⟨lo, rfl⟩ 0 sLo (ok0 _ _ _ resLo)
+      obtain ⟨yLo, haltLo, repLo⟩ := okLo.resolve_right fun r => r.1 rfl
       have eq := monoHalts_deterministic moved haltLo
       subst eq
-      have code : codeHi = codeLo := repHi.1.symm.trans repLo.1
-      have host : { postHi.toMeta with stackSp := sbpfInitStackSp } = postLo.toMeta := by
+      have host : { sHi.toMeta with stackSp := sbpfInitStackSp } = sLo.toMeta := by
         rw [← repHi.2.1]
         exact repLo.2.1
-      have calls : postHi.cpiCalls = postLo.cpiCalls := congrArg (fun h => h.cpiCalls) host
-      have mem : AccMemEq postHi postLo := fun a _ =>
-        (repHi.2.2 a (fun h => h.elim)).symm.trans (repLo.2.2 a (fun h => h.elim))
-      unfold SolanaM.runEntry at runHi runLo
-      cases resHi : entry ACC_MEM_LO (instrStart c₀ metas signers data progId cpi linked returns) with
-      | ok u sHi =>
-        cases resLo : entry ACC_MEM_LO
-            { instrStart c₀ metas signers data progId cpi linked returns with stackSp := sbpfInitStackSp } with
-        | ok v sLo =>
-          rw [resHi] at runHi
-          rw [resLo] at runLo
-          cases runHi
-          cases runLo
-          exact ⟨mem, calls⟩
-        | err e sLo =>
-          rw [resHi] at runHi
-          rw [resLo] at runLo
-          cases runHi
-          cases runLo
-          have nz : e ≠ 0 := never _ _ _ resLo
-          simp only [beq_false_of_ne nz, Bool.false_eq_true, ↓reduceIte] at code
-          exact (nz code.symm).elim
-      | err e sHi =>
-        have nzHi : e ≠ 0 := never _ _ _ resHi
-        rw [resHi] at runHi
-        simp only [beq_false_of_ne nzHi, Bool.false_eq_true, ↓reduceIte] at runHi
-        cases runHi
-        cases resLo : entry ACC_MEM_LO
-            { instrStart c₀ metas signers data progId cpi linked returns with stackSp := sbpfInitStackSp } with
-        | ok v sLo =>
-          rw [resLo] at runLo
-          cases runLo
-          exact (nzHi code).elim
-        | err e' sLo =>
-          have nzLo : e' ≠ 0 := never _ _ _ resLo
-          rw [resLo] at runLo
-          simp only [beq_false_of_ne nzLo, Bool.false_eq_true, ↓reduceIte] at runLo
-          cases runLo
-          exact code
+      exact ⟨fun a _ => (repHi.2.2 a (fun h => h.elim)).symm.trans (repLo.2.2 a (fun h => h.elim)),
+        congrArg (fun h => h.cpiCalls) host⟩
+    | err e sLo =>
+      have nz : e ≠ 0 := never _ _ _ resLo
+      rcases tcb.sourceCorrespondence _ _ lo.inputRep ⟨lo, rfl⟩ e sLo (errE _ _ _ resLo) with
+        ⟨yLo, haltLo, repLo⟩ | ⟨_, refused⟩
+      · have eq := monoHalts_deterministic moved haltLo
+        subst eq
+        exact (nz (repLo.1.symm.trans repHi.1)).elim
+      · exact (not_sourceRefuses_of_monoHalts moved refused).elim
+  | err e sHi =>
+    have nz : e ≠ 0 := never _ _ _ resHi
+    cases resLo : entry ACC_MEM_LO
+        { instrStart c₀ metas signers data progId cpi linked returns with stackSp := sbpfInitStackSp } with
+    | ok v sLo =>
+      have okLo := tcb.sourceCorrespondence _ _ lo.inputRep ⟨lo, rfl⟩ 0 sLo (ok0 _ _ _ resLo)
+      obtain ⟨yLo, haltLo, repLo⟩ := okLo.resolve_right fun r => r.1 rfl
+      have moved := halts_move check _ STACK_MEM_HI STACK_MEM_HI haltLo
+      rcases corr _ _ hi.inputRep hi e sHi (errE _ _ _ resHi) with ⟨yHi, haltHi, repHi⟩ | ⟨_, refused⟩
+      · have eq := monoHalts_deterministic moved haltHi
+        subst eq
+        exact (nz (repHi.1.symm.trans repLo.1)).elim
+      · exact (not_sourceRefuses_of_monoHalts moved refused).elim
+    | err e' sLo => trivial
 
 /-- What `certify --kernel-proof` states for a program without stack buffers and without `.rodata`. -/
 theorem certifiedElf_of_noAlloc (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
-    (hAsm : c.checkAsmBridge = true) (hNoRo : c.optReplay.optProg.rodata.data.size = 0)
+    (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
+    (hNoRo : c.optReplay.optProg.rodata.data.size = 0)
     (tcb : NamedFrontendTcb c entry)
-    (corr : SourceCorrespondenceOn RuntimeInputContract entry c.lowerReplay.monoProg c.lowerReplay.rodata)
+    (corr : SourceCorrespondenceOrRefusesOn RuntimeInputContract entry c.lowerReplay.monoProg c.lowerReplay.rodata)
     (check : checkStartFree c.lowerReplay.monoProg = true) (never : NeverErr0 (entry ACC_MEM_LO)) :
     CertifiedElf c.elfBytes entry := by
   have empty : ∀ b : ByteArray, b.data.size = 0 → b = ByteArray.empty := fun _ h =>
     ByteArray.ext (Array.eq_empty_of_size_eq_zero h)
-  refine certifiedElf_of_certificate c entry hAsm tcb ?_
+  refine certifiedElf_of_certificate c entry hAsm hExt tcb ?_
   have base : certRodataBase c = 0 := by
     unfold certRodataBase
     rw [empty _ hNoRo]

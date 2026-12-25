@@ -1,6 +1,6 @@
 import LeanSVM.Svm.ElfStepProof
 import LeanSVM.Svm.ElfStepReadback
-import LeanSVM.Compiler.StrictElfDischargeCursor
+import LeanSVM.Compiler.EndToEndRefusal
 
 /-!
 # `CertifiedElf` from a compiler certificate (`lean-svm#173`)
@@ -17,20 +17,22 @@ namespace LeanSVM.Svm
 
 open LeanSVM LeanSVM.SBPF LeanSVM.SBPF.AssembleSound LeanSVM.Compiler LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Verify
+open LeanSVM.Compiler.EndToEndRefusal LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.CertifiedAdmissibility
 open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.Compiler.LowerReachEndToEnd
 
 /-- The model's start as the ELF has it: the sBPF v3 entry stack pointer, and `.rodata` in memory. -/
 def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
   { s with mem := overlayRodata rodataBase rodata s.mem, stackSp := sbpfInitStackSp }
 
-/-- Two runs end alike: the same error code, or success with the same account memory and calls. -/
+/-- Two runs end alike: both refuse, or both succeed with the same account memory and calls. -/
 def SameResult : SvmStep Unit → SvmStep Unit → Prop
   | .ok _ a, .ok _ b => AccMemEq a b ∧ a.cpiCalls = b.cpiCalls
-  | .err code _, .err code' _ => code = code'
+  | .err _ _, .err _ _ => True
   | _, _ => False
 
-/-- The program's result does not depend on where its stack starts or on `.rodata` being in memory. The one fact
-about the program that the certificate does not give yet, and `ElfStepNoAlloc` proves it without stack buffers. -/
+/-- Where the stack starts and `.rodata` being in memory change neither whether the program succeeds nor, on success,
+its account memory and calls (the codes of two errors are not compared). The one fact about the program that the
+certificate does not give yet, and `ElfStepNoAlloc` proves it without stack buffers. -/
 def StartIndependent (rodataBase : UInt64) (rodata : ByteArray) (entry : Ptr → SolanaM Unit) : Prop :=
   ∀ c metas signers data progId cpi linked returns, SolanaFacts progId cpi linked returns c metas signers data →
     SameResult (entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns))
@@ -110,7 +112,8 @@ private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :
     hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
 
 theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
-    (hAsm : c.checkAsmBridge = true) (tcb : NamedFrontendTcb c entry)
+    (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
+    (tcb : NamedFrontendTcb c entry)
     (independent : StartIndependent (certRodataBase c) c.optReplay.optProg.rodata entry) :
     CertifiedElf c.elfBytes entry := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
@@ -121,8 +124,9 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         (instrStart c₀ metas signers data progId cpi linked returns)
       let x := certInput c (instrStart c₀ metas signers data progId cpi linked returns)
       RuntimeInputContract x s ∧ (SolanaM.runEntry (entry ACC_MEM_LO) s = (rc, post) →
-        ∃ z, RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata x z ∧ z.retCode = rc ∧
-          AccMemEq (machineSvmState z) post ∧ z.finalHost.cpiCalls = post.cpiCalls) := by
+        (∃ z, RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata x z ∧ z.retCode = rc ∧
+          AccMemEq (machineSvmState z) post ∧ z.finalHost.cpiCalls = post.cpiCalls) ∨
+        (rc ≠ 0 ∧ ∀ z, ¬ RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata x z)) := by
     intro c₀ metas signers data progId cpi linked returns solana rc post s x
     have above : AccMemEq s (serializeTx c₀ metas signers data progId) := fun addr high =>
       overlayRodata_above_accLo _ _ _ (Nat.le_trans roBound (by decide)) high
@@ -158,19 +162,25 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         roBound := roBound
         cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc }
     have entryRun' : SolanaM.runEntry (entry x'.ptr) s = (rc, post) := entryRun
-    obtain ⟨z, halts, code, host, mem, _, _⟩ :=
-      c.machineHalts_of_runEntry_cert (fun _ _ h => h.1)
-        (fun _ _ h => ⟨StrictElfDischarge.runtimeInputContract_abiObservation h.1, h.2⟩)
-        entry tcb.sourceCorrespondence ⟨contract', rfl⟩ input
-        (tcb.toCursorObligationsCert (StrictElfDischarge.runtimeInputContract_abiObservation contract') rfl) entryRun'
-    have halts' : MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
+    have contractAbi := StrictElfDischarge.runtimeInputContract_abiObservation contract'
+    have ha := c.toRuntimeAdmissibility contract' input
+    have hObs := tcb.toCursorObligationsCert contractAbi rfl
+    have assembled := fun z => assemble_sound _ _ _
+      { bytes := c.elfReplay.textChunk.bytes, insnCount := c.elfReplay.textChunk.endPc }
+      (ElfReplay.assemble_of_replay c.elfReplay) hAsm.1.1.1.1 hAsm.1.1.1.2 hAsm.1.1.2 hAsm.1.2
+      c.optReplay.optProg.rodata x z rfl
+    rcases tcb.sourceCorrespondence (abiObservationInput x') s contractAbi.inputRep ⟨contractAbi, rfl⟩
+        rc post entryRun' with source | ⟨nonzero, refused⟩
+    · obtain ⟨z, halts, code, host, mem, _, _⟩ := c.machineHalts_of_admissible ha hObs source
+      have halts' : MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
+        obtain ⟨s0, sN, hIn, hRun, hOut⟩ := halts
+        exact ⟨s0, sN, hIn, hRun, hOut⟩
+      exact .inl ⟨z, (assembled z).mp halts', code, mem, congrArg (fun h => h.cpiCalls) host⟩
+    · refine .inr ⟨nonzero, fun z raw => ?_⟩
+      have halts := (assembled z).mpr raw
+      refine noMachineHalts_of_sourceRefuses c ha hObs hExt refused z ?_
       obtain ⟨s0, sN, hIn, hRun, hOut⟩ := halts
       exact ⟨s0, sN, hIn, hRun, hOut⟩
-    have raw : RawMachineHalts c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata x z :=
-      (assemble_sound _ _ _ { bytes := c.elfReplay.textChunk.bytes, insnCount := c.elfReplay.textChunk.endPc }
-        (ElfReplay.assemble_of_replay c.elfReplay) hAsm.1.1.1.1 hAsm.1.1.1.2 hAsm.1.1.2 hAsm.1.2
-        _ x z rfl).mp halts'
-    exact ⟨z, raw, code, mem, congrArg (fun h => h.cpiCalls) host⟩
   -- The file maps the zeros that pad `.rodata` too, which changes nothing.
   have loads := elfLoads c.elfBytes _ _ c.hReadback
   obtain ⟨pad, padded⟩ := loads.padded
@@ -233,10 +243,11 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
       exact same.elim
     | ok u p =>
       rw [there] at same
-      obtain ⟨z, halts, rc, mem, calls⟩ := (run _ _ _ _ _ _ _ _ solana 0 p).2 (by
+      rcases (run _ _ _ _ _ _ _ _ solana 0 p).2 (by
         unfold SolanaM.runEntry
-        rw [there])
-      exact ⟨z, (sameRuns _ _ _ _ _ _ _ _ _).mpr halts, rc, mem.trans same.1.symm, calls.trans same.2.symm⟩
+        rw [there]) with ⟨z, halts, rc, mem, calls⟩ | ⟨nonzero, _⟩
+      · exact ⟨z, (sameRuns _ _ _ _ _ _ _ _ _).mpr halts, rc, mem.trans same.1.symm, calls.trans same.2.symm⟩
+      · exact absurd rfl nonzero
   · intro c₀ metas signers data progId cpi linked returns code post z solana source elfHalts
     have halts := (sameRuns _ _ _ _ _ _ _ _ _).mp elfHalts
     have same := independent c₀ metas signers data progId cpi linked returns solana
@@ -248,11 +259,13 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
       exact same.elim
     | err code' p =>
       have nonzero := tcb.errNonZero _ _ code' p (run _ _ _ _ _ _ _ _ solana 0 p).1 rfl there
-      obtain ⟨z', halts', rc, _, _⟩ := (run _ _ _ _ _ _ _ _ solana code' p).2 (by
+      rcases (run _ _ _ _ _ _ _ _ solana code' p).2 (by
         unfold SolanaM.runEntry
-        simp only [there, beq_false_of_ne nonzero, Bool.false_eq_true, ↓reduceIte])
-      rw [rawMachineHalts_deterministic _ _ _ _ _ halts halts', rc]
-      exact nonzero
+        simp only [there, beq_false_of_ne nonzero, Bool.false_eq_true, ↓reduceIte]) with
+        ⟨z', halts', rc, _, _⟩ | ⟨_, none⟩
+      · rw [rawMachineHalts_deterministic _ _ _ _ _ halts halts', rc]
+        exact nonzero
+      · exact (none z halts).elim
 
 /-- The handler that the model starts with sees only the call. -/
 theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler (fun _ _ => none) :=

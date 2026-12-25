@@ -445,7 +445,7 @@ end FullCursorReplayCertificate
     boundary checks remain explicitly named here for auditors. -/
 structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypoint) : Prop where
   sourceCorrespondence :
-    SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+    SourceCorrespondenceOrRefusesOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
   monoTrackable :
     (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
@@ -769,7 +769,9 @@ theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayC
       HostRespectsPrivate
         (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp)
         cpi (fun _ _ => none))
-    (hTcb : NamedFrontendTcb c dispatch) :
+    (hTcb : NamedFrontendTcb c dispatch)
+    (never : ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
+      ¬ SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     LeanSVM.Svm.ChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0) cpiTcb dispatch := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
@@ -809,7 +811,7 @@ theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayC
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ :=
       c.machineHalts_of_runEntry_cert (fun _ _ h => h.1)
         (fun _ _ h => ⟨runtimeInputContract_abiObservation h.1, h.2⟩)
-        dispatch hTcb.sourceCorrespondence ⟨hRic', hSp⟩ hIn'
+        dispatch (hTcb.sourceCorrespondence.of_never fun x s h => never x s h.1 h.2) ⟨hRic', hSp⟩ hIn'
         (hTcb.toCursorObligationsCert (runtimeInputContract_abiObservation hRic') hSp) hRun
     exact ⟨z, machineHalts_with_privateRegion hHalts, hRc, fun addr hLo => hMem addr hLo⟩
   exact LeanSVM.Svm.ChainRefines.of_assembledMachine
@@ -836,12 +838,14 @@ theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayC
     account-processing programs such as `Percolator.Matcher`). -/
 theorem FullCursorReplayCertificate.toChainRefines_defaultCpi (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint) (hAsm : c.checkAsmBridge = true)
-    (hTcb : NamedFrontendTcb c dispatch) :
+    (hTcb : NamedFrontendTcb c dispatch)
+    (never : ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
+      ¬ SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     LeanSVM.Svm.ChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0)
       (fun cpi => cpi = defaultCpiHandler) dispatch :=
   c.toChainRefines_of_tcb dispatch (fun cpi => cpi = defaultCpiHandler) hAsm
-    (fun _cpi hEq => hEq ▸ defaultCpiHandler_respects_private _) hTcb
+    (fun _cpi hEq => hEq ▸ defaultCpiHandler_respects_private _) hTcb never
 
 /-! ## 4. Concrete Zero-Premise Non-Vacuous `.cursorScratch` Witness -/
 /-- Concrete entrypoint performing `rawStackAlloc 8` followed by `pure ()`. -/

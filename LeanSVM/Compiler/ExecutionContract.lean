@@ -6,6 +6,7 @@
 -/
 import LeanSVM.Compiler.EntrypointSemantics
 import LeanSVM.Compiler.RuntimeContractCore
+import LeanSVM.Compiler.SourceRefuses
 import LeanSVM.Verify.World
 import LeanSVM.Verify.Hygiene
 
@@ -307,6 +308,41 @@ def SourceCorrespondenceOn (P : Input → SvmState → Prop)
     ∀ (code : UInt64) (s' : SvmState),
       SolanaM.runEntry (dispatch x.ptr) s = (code, s') →
       ∃ y, MonoHalts prog rodata x y ∧ OutputRep x y code s'
+
+/-- Source correspondence for programs whose calls can fail: a source run either is a halting
+    `MonoProgram` run with the same output, or it ends with an error where the `MonoProgram` run meets
+    a refused syscall (which on chain ends the transaction). The definition does not ask the two arms to
+    exclude each other (they do, by `not_sourceRefuses_of_monoHalts`). -/
+def SourceCorrespondenceOrRefusesOn (P : Input → SvmState → Prop)
+    (dispatch : Entrypoint) (prog : MonoProgram) (rodata : MonoRodata) : Prop :=
+  ∀ (x : Input) (s : SvmState), InputRep x s → P x s →
+    ∀ (code : UInt64) (s' : SvmState),
+      SolanaM.runEntry (dispatch x.ptr) s = (code, s') →
+      (∃ y, MonoHalts prog rodata x y ∧ OutputRep x y code s') ∨
+        (code ≠ 0 ∧ SourceRefuses prog rodata x)
+
+theorem SourceCorrespondenceOn.orRefuses {P : Input → SvmState → Prop}
+    {dispatch : Entrypoint} {prog : MonoProgram} {rodata : MonoRodata}
+    (h : SourceCorrespondenceOn P dispatch prog rodata) :
+    SourceCorrespondenceOrRefusesOn P dispatch prog rodata :=
+  fun x s hRep hP code s' hRun => Or.inl (h x s hRep hP code s' hRun)
+
+/-- Without refused syscalls on the domain, every source run is a halting `MonoProgram` run. -/
+theorem SourceCorrespondenceOrRefusesOn.of_never {P : Input → SvmState → Prop}
+    {dispatch : Entrypoint} {prog : MonoProgram} {rodata : MonoRodata}
+    (h : SourceCorrespondenceOrRefusesOn P dispatch prog rodata)
+    (never : ∀ x s, P x s → ¬ SourceRefuses prog rodata x) :
+    SourceCorrespondenceOn P dispatch prog rodata :=
+  fun x s hRep hP code s' hRun =>
+    (h x s hRep hP code s' hRun).resolve_right fun r => never x s hP r.2
+
+/-- A program whose source runs are all halting `MonoProgram` runs meets no refused syscall. -/
+theorem SourceCorrespondenceOn.never_refuses {P : Input → SvmState → Prop}
+    {dispatch : Entrypoint} {prog : MonoProgram} {rodata : MonoRodata}
+    (h : SourceCorrespondenceOn P dispatch prog rodata) (x : Input) (s : SvmState)
+    (hRep : InputRep x s) (hP : P x s) : ¬ SourceRefuses prog rodata x := by
+  obtain ⟨_, halts, _⟩ := h x s hRep hP _ _ rfl
+  exact not_sourceRefuses_of_monoHalts halts
 
 /-- Global `SourceCorrespondence` implies `SourceCorrespondenceOn P` for any domain contract `P`. -/
 theorem sourceCorrespondence_restrict {P : Input → SvmState → Prop}
