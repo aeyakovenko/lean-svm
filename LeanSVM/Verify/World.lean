@@ -1495,6 +1495,7 @@ def agavePostCheck (sPre sPost : SvmState) (progId : Pubkey)
     (slots : List (UInt64 × Bool)) : Bool :=
   let baseMem := sPost.cpiBaselineMem.getD sPre.mem
   cpiDirectDiffValid baseMem sPost.mem (pubkeyToBytes progId) slots &&
+  cpiGrowthFinal sPre.callerSlotOrigDataLens sPost.mem slots &&
   (sumSlotLamports sPost.mem slots == sumSlotLamports sPre.mem slots)
 
 /-- Execute one Solana transaction with Agave top-level enforcement, returning `(postChain, ok)`.
@@ -1704,7 +1705,7 @@ theorem agavePostCheck_ro_unchanged {sPre sPost : SvmState} {progId : Pubkey}
     memEqRangeBool baseMem sPost.mem (slotPtr + 88) (memReadU64 baseMem (slotPtr + 80)).toNat = true := by
   unfold agavePostCheck cpiDirectDiffValid at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
-  have hSlot := h.1 (slotPtr, false) hMem
+  have hSlot := h.1.1 (slotPtr, false) hMem
   dsimp only at hSlot
   simp only [Bool.not_false, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hSlot
   exact ⟨hSlot.1.1, hSlot.1.2, hSlot.2.1, hSlot.2.2⟩
@@ -1723,7 +1724,7 @@ theorem agavePostCheck_foreign_no_direct_write {sPre sPost : SvmState} {progId :
     memEqRangeBool baseMem sPost.mem (slotPtr + 88) (memReadU64 baseMem (slotPtr + 80)).toNat = true := by
   unfold agavePostCheck cpiDirectDiffValid at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
-  have hSlot := h.1 (slotPtr, true) hMem
+  have hSlot := h.1.1 (slotPtr, true) hMem
   dsimp only at hSlot
   have hOwnF : (memReadBytes (sPost.cpiBaselineMem.getD sPre.mem) (slotPtr + 40) 32 ==
       pubkeyToBytes progId) = false := beq_false_of_ne hForeign
