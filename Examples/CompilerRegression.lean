@@ -437,6 +437,11 @@ def rentEntrypoint (_input : Ptr) : SolanaM Unit := do
   storeU64 buf 0 x
   pure buf
 
+@[noinline] def boundsMk8 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 x
+  pure buf
+
 def boundsStore (input : Ptr) : SolanaM Unit := do
   let (outAcc, _, _) ← Input.parse1 input
   let buf ← stackAlloc 40
@@ -477,12 +482,36 @@ def boundsStashed (input : Ptr) : SolanaM Unit := do
   let p ← loadU64 d 0
   AccountView.writeDataU64 outAcc 0 (← loadU64 p 16)
 
+/-- A slice of 16 bytes over a returned 8-byte buffer. -/
+def boundsSlice (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let t ← boundsMk8 1
+  let d ← stackAlloc 16
+  storeU64 d 0 t
+  storeU64 d 8 16
+  let rc ← keccak256 d 1 (AccountView.dataPtr outAcc)
+  SolanaM.require (rc == 0) Err.invalidArgument
+
+/-- A CPI instruction whose 16 bytes of data lie in a returned 8-byte buffer. -/
+def boundsCpiData (input : Ptr) : SolanaM Unit := do
+  let (_, ix, _) ← Input.parse1 input
+  let data ← boundsMk8 ix.len
+  let pid ← stackAlloc 32
+  let d ← stackAlloc 40
+  storeU64 d 0 pid
+  storeU64 d 8 pid
+  storeU64 d 16 0
+  storeU64 d 24 data
+  storeU64 d 32 16
+  let rc ← sysInvokeSignedC d 0 0 0 0
+  SolanaM.require (rc == 0) Err.invalidArgument
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
   for n in [``boundsStore, ``boundsReturnedLoad, ``boundsReturnedVar, ``boundsReturnedMemset, ``boundsReturnedCpi,
-      ``boundsStashed] do
+      ``boundsStashed, ``boundsSlice, ``boundsCpiData] do
     match LeanSVM.Compiler.compileEntrypoint env n with
     | .ok _ => throwError s!"REGRESSION: {n} compiled"
     | .error e =>
