@@ -199,6 +199,111 @@ theorem replay_flow_fields :
         some [([(10, 7)], .loop none [8], some 3), ([(10, 7)], .loop none [8], some 3)] := by
   cbv
 
+/-! #229: Mixed `.reg` (proven 0/1 bit) and `.boolReg` returns at a shared inline resume join. -/
+
+private def mkFalseDecl : MonoDecl :=
+  ⟨`mkFalse, [], .letBind 3 (.ctor 0 []) (.ret 3)⟩
+
+private def pickBoolDecl : MonoDecl :=
+  ⟨`pickBool, [20, 21, 22],
+    .cases 20 [(0, [], .ret 21), (1, [], .ret 22)] none⟩
+
+private def mixedBoolInlineCode : MonoCode :=
+  .letBind 1 (.atom (.lit (.uint64 0)))
+    (.letBind 2 (.app ``UInt64.decEq [.var 0, .var 1])
+      (.letBind 3 (.app `mkFalse [])
+        (.letBind 4 (.app `pickBool [.var 2, .var 2, .var 3])
+          (.cases 4
+            [(0, [], .letBind 10 (.atom (.lit (.uint64 2))) (.ret 10)),
+             (1, [], .letBind 5 (.app `pickBool [.var 2, .var 3, .var 2])
+               (.cases 5
+                 [(0, [], .letBind 11 (.atom (.lit (.uint64 3))) (.ret 11)),
+                  (1, [], .letBind 12 (.atom (.lit (.uint64 0))) (.ret 12))]
+                 none))]
+            none))))
+
+private def mixedBoolInlineSource : MonoProgram :=
+  ⟨`mixedBoolInline, [⟨`mixedBoolInline, [0], mixedBoolInlineCode⟩, mkFalseDecl, pickBoolDecl]⟩
+
+private def mixedBoolInlineTarget : Program :=
+  { entry := { name := "mixedBoolInline", params := #[0], isEntry := true, blocks := #[
+      { id := 0, stmts := #[.constImm 1 0, .cmp .eq 2 0 1, .constImm 3 0],
+        term := .brCmpImm .eq 2 0 1 #[] 2 #[] },
+      { id := 1, term := .jmp 3 #[2] },
+      { id := 2, term := .jmp 3 #[3] },
+      { id := 3, params := #[4], term := .brCmpImm .eq 4 0 4 #[] 5 #[] },
+      { id := 4, stmts := #[.constImm 10 2], term := .ret 10 },
+      { id := 5, term := .brCmpImm .eq 2 0 6 #[] 7 #[] },
+      { id := 6, term := .jmp 8 #[3] },
+      { id := 7, term := .jmp 8 #[2] },
+      { id := 8, params := #[5], term := .brCmpImm .eq 5 0 9 #[] 10 #[] },
+      { id := 9, stmts := #[.constImm 11 3], term := .ret 11 },
+      { id := 10, stmts := #[.constImm 12 0], term := .ret 12 }] }
+    rodata := ByteArray.empty }
+
+private def mixedBoolInlineValid : Bool :=
+  match emitRaw `mixedBoolInline mixedBoolInlineTarget mixedBoolInlineSource [] with
+  | .ok ev =>
+    let rf := LowerRegFacts.computeRegFacts mixedBoolInlineTarget
+    let ctx : LowerCtx := ⟨ev.monoProg, ev.rodata, mixedBoolInlineTarget, ev.lowerCert⟩
+    let promotedCount := (ev.lowerCert.nodes.toList.filter fun n =>
+      LowerScalarJoin.checkScalarBoolJoinReturn
+        (LowerRegFacts.atLoc mixedBoolInlineTarget rf n.irLoc) ctx n).length
+    promotedCount == 2 &&
+      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata mixedBoolInlineTarget ev.lowerCert
+  | .error _ => false
+
+-- Sequential inline calls mixing `.reg` (proven `isBit`) and `.boolReg` in both arm orders
+-- certify under the strict ABI validator while preserving distinct error codes 2 and 3.
+#guard mixedBoolInlineValid == true
+
+-- Negative control: collapsing failure code 2 to 3 in IR is rejected by the validator.
+private def mixedBoolCollapsedErrTarget : Program :=
+  { mixedBoolInlineTarget with entry.blocks := mixedBoolInlineTarget.entry.blocks.modify 4 fun b =>
+      { b with stmts := #[.constImm 10 3] } }
+
+#guard (match emitRaw `mixedBoolInline mixedBoolInlineTarget mixedBoolInlineSource [] with
+  | .ok ev =>
+    !LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata mixedBoolCollapsedErrTarget ev.lowerCert
+  | .error _ => false) == true
+
+-- Negative controls (both arm orders): replay succeeds (`emitRaw = .ok`), but the strict ABI
+-- validators must reject an unproved non-bit `.reg 0` arm mixed with `.boolReg 3`.
+private def mkNonBitInline (entry : Lean.Name) (a b : MonoVar) (r1 r2 : VReg) :
+    MonoProgram × Program :=
+  let code : MonoCode :=
+    .letBind 1 (.atom (.lit (.uint64 0)))
+      (.letBind 2 (.app ``UInt64.decEq [.var 0, .var 1])
+        (.letBind 3 (.app `mkFalse [])
+          (.letBind 4 (.app `pickBool [.var 2, .var a, .var b])
+            (.cases 4
+              [(0, [], .letBind 10 (.atom (.lit (.uint64 2))) (.ret 10)),
+               (1, [], .letBind 11 (.atom (.lit (.uint64 0))) (.ret 11))]
+              none))))
+  let source : MonoProgram := ⟨entry, [⟨entry, [0], code⟩, mkFalseDecl, pickBoolDecl]⟩
+  let target : Program :=
+    { entry := { name := entry.toString, params := #[0], isEntry := true, blocks := #[
+        { id := 0, stmts := #[.constImm 1 0, .cmp .eq 2 0 1, .constImm 3 0],
+          term := .brCmpImm .eq 2 0 1 #[] 2 #[] },
+        { id := 1, term := .jmp 3 #[r1] },
+        { id := 2, term := .jmp 3 #[r2] },
+        { id := 3, params := #[4], term := .brCmpImm .eq 4 0 4 #[] 5 #[] },
+        { id := 4, stmts := #[.constImm 10 2], term := .ret 10 },
+        { id := 5, stmts := #[.constImm 11 0], term := .ret 11 }] }
+      rodata := ByteArray.empty }
+  (source, target)
+
+private def nonBitRejectedByABI (entry : Lean.Name) (a b : MonoVar) (r1 r2 : VReg) : Bool :=
+  let (source, target) := mkNonBitInline entry a b r1 r2
+  match emitRaw entry target source [] with
+  | .ok ev =>
+    !LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata target ev.lowerCert &&
+      !LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata target ev.lowerCert
+  | .error _ => false
+
+#guard nonBitRejectedByABI `mixedNonBitRegFirst 0 3 0 3 == true
+#guard nonBitRejectedByABI `mixedNonBitBoolFirst 3 0 3 0 == true
+
 end LeanSVM.Compiler.LowerTrace
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerTrace.checkedCounter"

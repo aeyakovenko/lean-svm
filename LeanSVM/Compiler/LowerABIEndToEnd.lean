@@ -156,7 +156,8 @@ def validateLowerNodeABICert (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : L
       LowerTailWrapper.checkTailWrapper ctx n || LowerScalarJoin.checkScalarJoinReturn ctx n ||
       LowerPairJoinReturn.checkPairJoinReturn ctx n ||
       LowerStructJoinReturn.checkStructJoinReturn ctx n) ||
-      InlineLift.checkBoolJoinedStepReturn ctx n (atLoc ctx.target rf n.irLoc)
+      InlineLift.checkBoolJoinedStepReturn ctx n (atLoc ctx.target rf n.irLoc) ||
+      LowerScalarJoin.checkScalarBoolJoinReturn (atLoc ctx.target rf n.irLoc) ctx n
   | .helperCall => checkScalarizedOkResume ctx n || checkScalarHelperPrefix ctx n || checkFallibleCall ctx n
   | .helperRet => LowerHelpers.checkHelperReturn ctx n
   | .argPack => checkArgPack ctx n
@@ -195,7 +196,8 @@ def validateLowerNodeABICertWithTbl (tbl : ABITables) (outs : List OutSlotSummar
       LowerTailWrapper.checkTailWrapper ctx n || LowerScalarJoin.checkScalarJoinReturn ctx n ||
       LowerPairJoinReturn.checkPairJoinReturn ctx n ||
       LowerStructJoinReturn.checkStructJoinReturn ctx n) ||
-      InlineLift.checkBoolJoinedStepReturnWith tbl ctx n (atLoc ctx.target rf n.irLoc)
+      InlineLift.checkBoolJoinedStepReturnWith tbl ctx n (atLoc ctx.target rf n.irLoc) ||
+      LowerScalarJoin.checkScalarBoolJoinReturn (atLoc ctx.target rf n.irLoc) ctx n
   | .helperCall => checkScalarizedOkResumeWith tbl ctx n || checkScalarHelperPrefix ctx n ||
       checkFallibleCallWith tbl.modes ctx n
   | .helperRet => LowerHelpers.checkHelperReturn ctx n
@@ -1067,6 +1069,22 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
           exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic0.st.vregs sg.out)) rfl).symm
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
+private theorem checkScalarBoolJoinReturnFacts_sound (ctx : LowerCtx) (n : LowerNode)
+    (h : LowerScalarJoin.checkScalarBoolJoinReturn
+      (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ctx n = true) :
+    NodeSimulationWith certifiedK (ABIInvariant ctx) ctx n := by
+  intro ks x ms ic cs hr _
+  obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
+  have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
+    obtain ⟨_, _, _, _, _, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _⟩ := hr
+    exact cursor_atLoc (hfacts ic List.mem_cons_self) hf hb hblk hstmts
+  obtain ⟨ht, hn⟩ := LowerScalarJoin.checkScalarBoolJoinReturn_simulation _ ctx n h ks x ms ic cs hr hhere
+  refine ⟨ht, ?_⟩
+  intro code env k mc hs
+  obtain ⟨j, hj, n', ks', ic', cs', hnode, hseg, hr'⟩ := hn code env k mc hs
+  exact ⟨j, hj, n', ks', ic', cs', hnode, hseg,
+    withFacts_rel.mpr ⟨hr', StackSegs_preserves_facts (compute_checked ctx.target) hseg hfacts⟩⟩
+
 def checkABICoreFactsCertWith (outs : List OutSlotSummary) (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) : Bool :=
@@ -1078,7 +1096,8 @@ def checkABICoreFactsCertWith (outs : List OutSlotSummary) (rf : RegFactsCert)
        checkScalarizedOkReturn ctx n fs ||
          checkFallibleReturnLiftFacts fs ctx n ||
          InlineLift.checkBoolJoinedStepReturn ctx n fs ||
-         (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
+         (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
+         LowerScalarJoin.checkScalarBoolJoinReturn fs ctx n)) ||
       checkNarrowNodeCertWith outs nf ctx n
 
 def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
@@ -1093,7 +1112,8 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
        checkScalarizedOkReturnWith tbl ctx n fs ||
          checkFallibleReturnLiftFactsWith tbl fs ctx n ||
          InlineLift.checkBoolJoinedStepReturnWith tbl ctx n fs ||
-         (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
+         (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n) ||
+         LowerScalarJoin.checkScalarBoolJoinReturn fs ctx n)) ||
       checkNarrowNodeCertWithTbl tbl outs nf ctx n
 
 theorem checkABICoreFactsCertWithTbl_build (outs : List OutSlotSummary) (rf : RegFactsCert)
@@ -1129,14 +1149,16 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
         · apply reuse_simulation (K := abiK) (fun hloc hflow hk => ?_) hr
           simpa only [abiK, abiScopedK, hloc, hflow.1] using hk
       · exact ScalarLift.checkFacts_sound ctx n hf
-    · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
-      · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
-        · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
-          · exact checkScalarizedOkReturnFacts_sound ctx n hs
-          · exact checkFallibleReturnLiftFacts_sound ctx n hfl
-        · exact InlineLift.checkBoolJoinedStepReturnFacts_sound ctx n hb
-      · obtain ⟨hg, hr⟩ := Bool.and_eq_true_iff.mp hrf
-        exact checkReturnABIFacts_sound ctx n hg hr
+    · obtain hret | hsb := Bool.or_eq_true_iff.mp hret
+      · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
+        · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
+          · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
+            · exact checkScalarizedOkReturnFacts_sound ctx n hs
+            · exact checkFallibleReturnLiftFacts_sound ctx n hfl
+          · exact InlineLift.checkBoolJoinedStepReturnFacts_sound ctx n hb
+        · obtain ⟨hg, hr⟩ := Bool.and_eq_true_iff.mp hrf
+          exact checkReturnABIFacts_sound ctx n hg hr
+      · exact checkScalarBoolJoinReturnFacts_sound ctx n hsb
   · exact checkNarrowNode_sound ctx n hnarr
 
 /-- Exact ABI simulations also satisfy cursor observations when no call reserves private words. -/
