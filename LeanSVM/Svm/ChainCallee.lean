@@ -201,7 +201,7 @@ private theorem memPatchRange_src_congr {base m1 m2 : UInt64 → UInt8} {dst src
 private theorem commitOneCpiAccount_congr {origMem : UInt64 → UInt8} {inv : CpiInvocation}
     {s1 s2 : SvmState} (hEq : AccMemEq s1 s2) {slot : Ptr} {info : CpiAccountInfo}
     (hLo : ACC_MEM_LO.toNat ≤ slot.toNat)
-    (hHi : slot.toNat + 88 + info.dataLen.toNat < 2 ^ 64) (cur : UInt64 → UInt8) :
+    (hHi : slot.toNat + 88 + commitDataRoom info < 2 ^ 64) (cur : UInt64 → UInt8) :
     commitOneCpiAccount origMem inv s1 slot info cur =
       commitOneCpiAccount origMem inv s2 slot info cur := by
   have hOff : ∀ off : UInt64, off.toNat ≤ 88 → (slot + off).toNat = slot.toNat + off.toNat :=
@@ -219,11 +219,17 @@ private theorem commitOneCpiAccount_congr {origMem : UInt64 → UInt8} {inv : Cp
   have h88 : (AccountView.dataPtr slot).toNat = slot.toNat + 88 := hOff ABI.accDataOffset (by decide)
   have hLam : s1.readU64 (slot + ABI.accLamportsOffset) =
       s2.readU64 (slot + ABI.accLamportsOffset) := hEq.readU64 (by omega) (by omega)
+  have hRoom : info.dataLen.toNat ≤ commitDataRoom info := by unfold commitDataRoom; omega
+  have hNew : s1.readU64 (slot + ABI.accDataLenOffset) =
+      s2.readU64 (slot + ABI.accDataLenOffset) := hEq.readU64 (by omega) (by omega)
+  have hCopy : commitCopyLen s1 slot info = commitCopyLen s2 slot info := by
+    unfold commitCopyLen; rw [hNew]
+  have hLe := commitCopyLen_le_room s2 slot info
   unfold commitOneCpiAccount
   dsimp only
-  simp only [hLam, hPatch _ _ (slot + ABI.accOwnerOffset) 32 (by omega) (by omega),
+  simp only [hLam, hCopy, hPatch _ _ (slot + ABI.accOwnerOffset) 32 (by omega) (by omega),
     hPatch _ _ (slot + ABI.accDataLenOffset) 8 (by omega) (by omega),
-    hPatch _ _ (AccountView.dataPtr slot) info.dataLen.toNat (by omega) (by omega)]
+    hPatch _ _ (AccountView.dataPtr slot) (commitCopyLen s2 slot info) (by omega) (by omega)]
 
 private theorem commitGo_congr {origMem : UInt64 → UInt8} {inv : CpiInvocation}
     {s1 s2 : SvmState} (hEq : AccMemEq s1 s2) (all : List SerializedAccSpec) :
@@ -231,7 +237,7 @@ private theorem commitGo_congr {origMem : UInt64 → UInt8} {inv : CpiInvocation
       (cur : UInt64 → UInt8),
       (∀ k info spec, infos[k]? = some info → specs[k]? = some spec → spec.isDup = false →
         ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO all (idx + k)).toNat ∧
-        (accPtr ACC_MEM_LO all (idx + k)).toNat + 88 + info.dataLen.toNat < 2 ^ 64) →
+        (accPtr ACC_MEM_LO all (idx + k)).toNat + 88 + commitDataRoom info < 2 ^ 64) →
       commitCpiCalleeWritableGo origMem inv all s1 idx infos specs cur =
         commitCpiCalleeWritableGo origMem inv all s2 idx infos specs cur := by
   intro infos
@@ -246,7 +252,7 @@ private theorem commitGo_congr {origMem : UInt64 → UInt8} {inv : CpiInvocation
     | cons spec srest =>
       have hTail : ∀ k i sp, rest[k]? = some i → srest[k]? = some sp → sp.isDup = false →
           ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO all (idx + 1 + k)).toNat ∧
-          (accPtr ACC_MEM_LO all (idx + 1 + k)).toNat + 88 + i.dataLen.toNat < 2 ^ 64 :=
+          (accPtr ACC_MEM_LO all (idx + 1 + k)).toNat + 88 + commitDataRoom i < 2 ^ 64 :=
         fun k i sp hi hsp hd => by
           rw [show idx + 1 + k = idx + (k + 1) by omega]
           exact hFit (k + 1) i sp hi hsp hd
@@ -327,6 +333,8 @@ theorem commitCpiCalleeWritable_congr
       rw [hGet]
       simp only [SerializedAccSpec.stride, hd, Bool.false_eq_true, ↓reduceIte, hLen]
     rw [hStrideEq] at hTot
+    unfold commitDataRoom
+    have room : MAX_PERMITTED_DATA_INCREASE.toNat = ABI.maxPermittedDataIncrease.toNat := rfl
     omega
 
 /-- The machine's final account memory drives the caller's writeback exactly as the source

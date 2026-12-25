@@ -291,7 +291,7 @@ theorem depthCpiHandler_preserves_readonly (reg : ProgramRegistry) (d : Nat)
     (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
     (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
-      ¬ inSpanNat info.dataPtr info.dataLen.toNat x)
+      ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
     (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     proposedMem x = mem x := by

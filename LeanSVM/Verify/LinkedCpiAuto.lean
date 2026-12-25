@@ -1209,7 +1209,7 @@ theorem calleeView_writeback_data_byte {mem : UInt64 → UInt8} {inv : CpiInvoca
       ¬ inSpanNat (resolved[j]'hj).ownerPtr 32 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
-      ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+      ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
           ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off))
     (hPostLen : off < (sPost.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) i + ABI.accDataLenOffset)).toNat)
@@ -1423,13 +1423,13 @@ theorem commitCpiCalleeWritable_outside_single {mem : UInt64 → UInt8} {inv : C
     (hPool : ∀ other ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv other = true → other = info)
     (hSpans : ∀ p, STACK_MEM_HI.toNat ≤ p.toNat →
       (inSpanNat info.ownerPtr 32 p ∨ inSpanNat (info.infoPtr + 16) 8 p ∨
-        inSpanNat (info.lamportsPtr + 8) 8 p ∨ inSpanNat info.dataPtr info.dataLen.toNat p ∨
+        inSpanNat (info.lamportsPtr + 8) 8 p ∨ inSpanNat info.dataPtr (commitDataRoom info) p ∨
         inSpan info.lamportsPtr 8 p) → dirty p)
     {p : Ptr} (hHigh : STACK_MEM_HI.toNat ≤ p.toNat) (hClean : ¬ dirty p) :
     commitCpiCalleeWritable mem inv t p = mem p := by
   have out (j : CpiAccountInfo) (hj : j ∈ cpiInfoPool inv) (hw : cpiMetaAllowsWrite mem inv j = true) :
       ¬ (inSpanNat j.ownerPtr 32 p ∨ inSpanNat (j.infoPtr + 16) 8 p ∨
-        inSpanNat (j.lamportsPtr + 8) 8 p ∨ inSpanNat j.dataPtr j.dataLen.toNat p ∨
+        inSpanNat (j.lamportsPtr + 8) 8 p ∨ inSpanNat j.dataPtr (commitDataRoom j) p ∨
         inSpan j.lamportsPtr 8 p) := by
     rw [hPool j hj hw]
     exact fun h => hClean (hSpans p hHigh h)

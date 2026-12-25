@@ -247,6 +247,7 @@ theorem keeps {progId : Pubkey} {m : UInt64 → UInt8} {i : CpiInvocation} (cs :
       (fun y member allows within => bytes y member allows (Or.inr (Or.inr (Or.inl within))))
       (fun y member allows within => bytes y member allows (Or.inl ⟨within.1, by
         have := within.2
+        unfold commitDataRoom at this
         omega⟩))
       (fun y member allows => (each y member allows).1)
   · have below : ∀ (base : UInt64) (len : Nat), ACC_MEM_LO.toNat ≤ base.toNat → ¬ inSpanNat base len x :=

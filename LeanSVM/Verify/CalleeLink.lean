@@ -829,6 +829,42 @@ theorem memPatchRange_inside_of_lt (baseMem srcMem : UInt64 → UInt8) (dst src 
   have hIn : dst.toNat ≤ dst.toNat + off ∧ dst.toNat + off < dst.toNat + len := by omega
   simp only [hIn, and_self, ↓reduceIte, show dst.toNat + off - dst.toNat = off by omega]
 
+theorem memPatchRange_inside (baseMem srcMem : UInt64 → UInt8) (dst src : UInt64)
+    (len off : Nat) (hNW : dst.toNat + off < 2 ^ 64) (hoff : off < len) :
+    memPatchRange baseMem srcMem dst src len (dst + UInt64.ofNat off) =
+      srcMem (src + UInt64.ofNat off) := by
+  unfold memPatchRange
+  have hA : (dst + UInt64.ofNat off).toNat = dst.toNat + off :=
+    u64_add_ofNat_toNat_noWrap (by omega)
+  rw [hA]
+  have hIn : dst.toNat ≤ dst.toNat + off ∧ dst.toNat + off < dst.toNat + len := by omega
+  simp only [hIn, and_self, ↓reduceIte, show dst.toNat + off - dst.toNat = off by omega]
+
+/-- How many data bytes of one account the writeback copies: the length before the call, or the length
+    the callee left if that is longer, up to `MAX_PERMITTED_DATA_INCREASE` more (Agave
+    `update_caller_account` copies up to the length after the call). -/
+def commitCopyLen (cs' : SvmState) (slotPtr : Ptr) (info : CpiAccountInfo) : Nat :=
+  max info.dataLen.toNat (min (cs'.readU64 (slotPtr + ABI.accDataLenOffset)).toNat
+    (info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat))
+
+/-- The bytes at `info.dataPtr` that the writeback may touch: the data and the room behind it. -/
+def commitDataRoom (info : CpiAccountInfo) : Nat := info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
+
+theorem commitCopyLen_le_room (cs' : SvmState) (slotPtr : Ptr) (info : CpiAccountInfo) :
+    commitCopyLen cs' slotPtr info ≤ commitDataRoom info := by
+  unfold commitCopyLen commitDataRoom; omega
+
+theorem dataLen_le_commitCopyLen (cs' : SvmState) (slotPtr : Ptr) (info : CpiAccountInfo) :
+    info.dataLen.toNat ≤ commitCopyLen cs' slotPtr info := by
+  unfold commitCopyLen; omega
+
+/-- A byte outside the room of an account is outside what the writeback copies. -/
+theorem not_inSpan_copy {cs' : SvmState} {slotPtr x : Ptr} {info : CpiAccountInfo}
+    (h : ¬ inSpanNat info.dataPtr (commitDataRoom info) x) :
+    ¬ inSpanNat info.dataPtr (commitCopyLen cs' slotPtr info) x := by
+  have := commitCopyLen_le_room cs' slotPtr info
+  unfold inSpanNat at h ⊢; omega
+
 /-- Commit one CPI account `info` (at callee slot `slotPtr`) from callee post-state `cs'`
     into `curMem` (`.committed` writeback for linked callee execution):
     - Read-only accounts (`cpiMetaAllowsWrite = false`): ZERO mutations.
@@ -852,7 +888,7 @@ def commitOneCpiAccount (origMem : UInt64 → UInt8) (inv : CpiInvocation) (cs' 
     let mLen2 :=
       memPatchRange mLen1 cs'.mem (info.lamportsPtr + 8) (slotPtr + ABI.accDataLenOffset) 8
     let mData :=
-      memPatchRange mLen2 cs'.mem info.dataPtr (AccountView.dataPtr slotPtr) info.dataLen.toNat
+      memPatchRange mLen2 cs'.mem info.dataPtr (AccountView.dataPtr slotPtr) (commitCopyLen cs' slotPtr info)
     if decide (info.lamportsPtr.toNat + 8 ≤ 2 ^ 64) then
       memWriteU64 mData info.lamportsPtr newLam
     else
@@ -895,7 +931,7 @@ private theorem commitOneCpiAccount_outside (origMem : UInt64 → UInt8) (inv : 
     (hLamLenOut : cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
     (hDataOut : cpiMetaAllowsWrite origMem inv info = true →
-      ¬ inSpanNat info.dataPtr info.dataLen.toNat x)
+      ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
     (hLamOut : cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     commitOneCpiAccount origMem inv cs' slotPtr info curMem x = curMem x := by
@@ -907,11 +943,11 @@ private theorem commitOneCpiAccount_outside (origMem : UInt64 → UInt8) (inv : 
     split
     · rename_i hNW
       rw [memWriteU64_outside _ info.lamportsPtr x _ (of_decide_eq_true hNW) (hLamOut hW),
-        memPatchRange_outside _ _ _ _ _ _ (hDataOut hW),
+        memPatchRange_outside _ _ _ _ _ _ (not_inSpan_copy (hDataOut hW)),
         memPatchRange_outside _ _ _ _ _ _ (hLamLenOut hW),
         memPatchRange_outside _ _ _ _ _ _ (hInfoLenOut hW),
         memPatchRange_outside _ _ _ _ _ _ (hOwnerOut hW)]
-    · rw [memPatchRange_outside _ _ _ _ _ _ (hDataOut hW),
+    · rw [memPatchRange_outside _ _ _ _ _ _ (not_inSpan_copy (hDataOut hW)),
         memPatchRange_outside _ _ _ _ _ _ (hLamLenOut hW),
         memPatchRange_outside _ _ _ _ _ _ (hInfoLenOut hW),
         memPatchRange_outside _ _ _ _ _ _ (hOwnerOut hW)]
@@ -927,7 +963,7 @@ private theorem commitCpiCalleeWritableGo_outside (origMem : UInt64 → UInt8) (
       (∀ info ∈ infos, cpiMetaAllowsWrite origMem inv info = true →
         ¬ inSpanNat (info.lamportsPtr + 8) 8 x) →
       (∀ info ∈ infos, cpiMetaAllowsWrite origMem inv info = true →
-        ¬ inSpanNat info.dataPtr info.dataLen.toNat x) →
+        ¬ inSpanNat info.dataPtr (commitDataRoom info) x) →
       (∀ info ∈ infos, cpiMetaAllowsWrite origMem inv info = true →
         ¬ inSpan info.lamportsPtr 8 x) →
       commitCpiCalleeWritableGo origMem inv allSpecs cs' idx infos specsTail curMem x = curMem x := by
@@ -971,7 +1007,7 @@ theorem commitCpiCalleeWritable_preserves_outside (origMem : UInt64 → UInt8) (
     (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
     (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
-      ¬ inSpanNat info.dataPtr info.dataLen.toNat x)
+      ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
     (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     commitCpiCalleeWritable origMem inv cs' x = origMem x := by
@@ -1023,7 +1059,7 @@ private theorem commitCpiCalleeWritableGo_lamports_non_decreasing
       (∀ info' ∈ infos, cpiMetaAllowsWrite origMem inv info' = true →
         ∀ k : Nat, k < 8 → ¬ inSpanNat (info'.lamportsPtr + 8) 8 (lamPtr + UInt64.ofNat k)) →
       (∀ info' ∈ infos, cpiMetaAllowsWrite origMem inv info' = true →
-        ∀ k : Nat, k < 8 → ¬ inSpanNat info'.dataPtr info'.dataLen.toNat (lamPtr + UInt64.ofNat k)) →
+        ∀ k : Nat, k < 8 → ¬ inSpanNat info'.dataPtr (commitDataRoom info') (lamPtr + UInt64.ofNat k)) →
       (∀ info' ∈ infos, cpiMetaAllowsWrite origMem inv info' = true →
         info'.lamportsPtr ≠ lamPtr →
         ∀ k : Nat, k < 8 → ¬ inSpan info'.lamportsPtr 8 (lamPtr + UInt64.ofNat k)) →
@@ -1074,11 +1110,11 @@ private theorem commitCpiCalleeWritableGo_lamports_non_decreasing
                 cs'.mem (info'.lamportsPtr + 8)
                 (accPtr ACC_MEM_LO allSpecs idx + ABI.accDataLenOffset) 8)
                 cs'.mem info'.dataPtr
-                (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) info'.dataLen.toNat)
+                (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) (commitCopyLen cs' (accPtr ACC_MEM_LO allSpecs idx) info'))
               lamPtr = memReadU64 curMem lamPtr := by
             apply memReadU64_eq_of_8bytes
             intro k hk
-            rw [memPatchRange_outside _ _ _ _ _ _ (hDisjData info' List.mem_cons_self hW k hk),
+            rw [memPatchRange_outside _ _ _ _ _ _ (not_inSpan_copy (hDisjData info' List.mem_cons_self hW k hk)),
               memPatchRange_outside _ _ _ _ _ _ (hDisjLamLen info' List.mem_cons_self hW k hk),
               memPatchRange_outside _ _ _ _ _ _ (hDisjInfoLen info' List.mem_cons_self hW k hk),
               memPatchRange_outside _ _ _ _ _ _ (hDisjOwner info' List.mem_cons_self hW k hk)]
@@ -1094,7 +1130,7 @@ private theorem commitCpiCalleeWritableGo_lamports_non_decreasing
                     cs'.mem (info'.lamportsPtr + 8)
                     (accPtr ACC_MEM_LO allSpecs idx + ABI.accDataLenOffset) 8)
                     cs'.mem info'.dataPtr
-                    (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) info'.dataLen.toNat)
+                    (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) (commitCopyLen cs' (accPtr ACC_MEM_LO allSpecs idx) info'))
                   info'.lamportsPtr
                   (cs'.readU64 (accPtr ACC_MEM_LO allSpecs idx + ABI.accLamportsOffset))) lamPtr =
                   memReadU64 (memPatchRange (memPatchRange (memPatchRange (memPatchRange curMem
@@ -1104,7 +1140,7 @@ private theorem commitCpiCalleeWritableGo_lamports_non_decreasing
                     cs'.mem (info'.lamportsPtr + 8)
                     (accPtr ACC_MEM_LO allSpecs idx + ABI.accDataLenOffset) 8)
                     cs'.mem info'.dataPtr
-                    (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) info'.dataLen.toNat)
+                    (AccountView.dataPtr (accPtr ACC_MEM_LO allSpecs idx)) (commitCopyLen cs' (accPtr ACC_MEM_LO allSpecs idx) info'))
                   lamPtr := by
                 apply memReadU64_eq_of_8bytes
                 intro k hk
@@ -1133,7 +1169,7 @@ private theorem commitCpiCalleeWritableGo_data_byte (origMem : UInt64 → UInt8)
         ¬ inSpanNat (infos[j]'hj).ownerPtr 32 ((infos[i]'hi).dataPtr + UInt64.ofNat off) ∧
         ¬ inSpanNat ((infos[j]'hj).infoPtr + 16) 8 ((infos[i]'hi).dataPtr + UInt64.ofNat off) ∧
         ¬ inSpanNat ((infos[j]'hj).lamportsPtr + 8) 8 ((infos[i]'hi).dataPtr + UInt64.ofNat off) ∧
-        ¬ inSpanNat (infos[j]'hj).dataPtr (infos[j]'hj).dataLen.toNat
+        ¬ inSpanNat (infos[j]'hj).dataPtr (commitDataRoom (infos[j]'hj))
             ((infos[i]'hi).dataPtr + UInt64.ofNat off) ∧
         ¬ inSpan (infos[j]'hj).lamportsPtr 8 ((infos[i]'hi).dataPtr + UInt64.ofNat off)) →
       commitCpiCalleeWritableGo origMem inv allSpecs cs' idx infos specsTail curMem
@@ -1162,7 +1198,7 @@ private theorem commitCpiCalleeWritableGo_data_byte (origMem : UInt64 → UInt8)
               ¬ inSpanNat (rs[j]'hj).ownerPtr 32 (info0.dataPtr + UInt64.ofNat off) ∧
               ¬ inSpanNat ((rs[j]'hj).infoPtr + 16) 8 (info0.dataPtr + UInt64.ofNat off) ∧
               ¬ inSpanNat ((rs[j]'hj).lamportsPtr + 8) 8 (info0.dataPtr + UInt64.ofNat off) ∧
-              ¬ inSpanNat (rs[j]'hj).dataPtr (rs[j]'hj).dataLen.toNat
+              ¬ inSpanNat (rs[j]'hj).dataPtr (commitDataRoom (rs[j]'hj))
                   (info0.dataPtr + UInt64.ofNat off) ∧
               ¬ inSpan (rs[j]'hj).lamportsPtr 8 (info0.dataPtr + UInt64.ofNat off)) →
             commitCpiCalleeWritableGo origMem inv allSpecs cs' idx' rs ss cm
@@ -1198,8 +1234,10 @@ private theorem commitCpiCalleeWritableGo_data_byte (origMem : UInt64 → UInt8)
         split
         · rename_i hLamNW
           rw [memWriteU64_outside _ info0.lamportsPtr _ _ (of_decide_eq_true hLamNW) hSelfLam]
-          exact memPatchRange_inside_of_lt _ cs'.mem info0.dataPtr _ info0.dataLen.toNat off hNW hoff
-        · exact memPatchRange_inside_of_lt _ cs'.mem info0.dataPtr _ info0.dataLen.toNat off hNW hoff
+          exact memPatchRange_inside _ cs'.mem info0.dataPtr _ _ off (by omega)
+            (Nat.lt_of_lt_of_le hoff (dataLen_le_commitCopyLen _ _ _))
+        · exact memPatchRange_inside _ cs'.mem info0.dataPtr _ _ off (by omega)
+            (Nat.lt_of_lt_of_le hoff (dataLen_le_commitCopyLen _ _ _))
       | succ i' =>
         have hi' : i' < rest.length := by simpa using hi
         have hs' : i' < restSpecs.length := by simpa using hs
@@ -1232,7 +1270,7 @@ theorem commitCpiCalleeWritable_data_byte (origMem : UInt64 → UInt8) (inv : Cp
       ¬ inSpanNat (resolved[j]'hj).ownerPtr 32 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
-      ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+      ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
           ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off)) :
     commitCpiCalleeWritable origMem inv cs' ((resolved[i]'hi).dataPtr + UInt64.ofNat off) =
@@ -1274,7 +1312,7 @@ theorem commitCpiCalleeWritable_data_u64 (origMem : UInt64 → UInt8) (inv : Cpi
         ¬ inSpanNat (resolved[j]'hj).ownerPtr 32 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
-        ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+        ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
             ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k))) :
     memReadU64 (commitCpiCalleeWritable origMem inv cs') ((resolved[i]'hi).dataPtr + UInt64.ofNat off) =
@@ -1312,7 +1350,7 @@ private theorem commitCpiCalleeWritableGo_lamports_u64 (origMem : UInt64 → UIn
           ¬ inSpanNat (infos[j]'hj).ownerPtr 32 ((infos[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
           ¬ inSpanNat ((infos[j]'hj).infoPtr + 16) 8 ((infos[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
           ¬ inSpanNat ((infos[j]'hj).lamportsPtr + 8) 8 ((infos[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
-          ¬ inSpanNat (infos[j]'hj).dataPtr (infos[j]'hj).dataLen.toNat
+          ¬ inSpanNat (infos[j]'hj).dataPtr (commitDataRoom (infos[j]'hj))
               ((infos[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
           ¬ inSpan (infos[j]'hj).lamportsPtr 8 ((infos[i]'hi).lamportsPtr + UInt64.ofNat k)) →
       memReadU64 (commitCpiCalleeWritableGo origMem inv allSpecs cs' idx infos specsTail curMem)
@@ -1342,7 +1380,7 @@ private theorem commitCpiCalleeWritableGo_lamports_u64 (origMem : UInt64 → UIn
                 ¬ inSpanNat (rs[j]'hj).ownerPtr 32 (info0.lamportsPtr + UInt64.ofNat k) ∧
                 ¬ inSpanNat ((rs[j]'hj).infoPtr + 16) 8 (info0.lamportsPtr + UInt64.ofNat k) ∧
                 ¬ inSpanNat ((rs[j]'hj).lamportsPtr + 8) 8 (info0.lamportsPtr + UInt64.ofNat k) ∧
-                ¬ inSpanNat (rs[j]'hj).dataPtr (rs[j]'hj).dataLen.toNat
+                ¬ inSpanNat (rs[j]'hj).dataPtr (commitDataRoom (rs[j]'hj))
                     (info0.lamportsPtr + UInt64.ofNat k) ∧
                 ¬ inSpan (rs[j]'hj).lamportsPtr 8 (info0.lamportsPtr + UInt64.ofNat k)) →
             memReadU64 (commitCpiCalleeWritableGo origMem inv allSpecs cs' idx' rs ss cm) info0.lamportsPtr =
@@ -1407,7 +1445,7 @@ theorem commitCpiCalleeWritable_lamports_u64 (origMem : UInt64 → UInt8) (inv :
         ¬ inSpanNat (resolved[j]'hj).ownerPtr 32 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
-        ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+        ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
             ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k)) :
     memReadU64 (commitCpiCalleeWritable origMem inv cs') (resolved[i]'hi).lamportsPtr =
@@ -2778,13 +2816,13 @@ theorem commitCpiCalleeWritable_dup_first_occ_sound (origMem : UInt64 → UInt8)
         ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8
             ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
-        ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+        ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
             ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat (off + k)) ∧
         ¬ inSpanNat (resolved[j]'hj).ownerPtr 32 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpanNat ((resolved[j]'hj).infoPtr + 16) 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpanNat ((resolved[j]'hj).lamportsPtr + 8) 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
-        ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
+        ¬ inSpanNat (resolved[j]'hj).dataPtr (commitDataRoom (resolved[j]'hj))
             ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k) ∧
         ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).lamportsPtr + UInt64.ofNat k)) :
     memReadU64 (commitCpiCalleeWritable origMem inv cs') ((resolved[i]'hi).dataPtr + UInt64.ofNat off) =
@@ -2836,7 +2874,7 @@ theorem calleeLinkedCpiHandler_preserves_readonly
     (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
     (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
-      ¬ inSpanNat info.dataPtr info.dataLen.toNat x)
+      ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
     (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     proposedMem x = mem x := by

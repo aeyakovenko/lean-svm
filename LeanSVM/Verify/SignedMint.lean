@@ -248,8 +248,10 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
   have bounds (j : Nat) (hj : j < 3) :
       ([m,d,a][j]'hj).dataPtr.toNat + ([m,d,a][j]'hj).dataLen.toNat ≤ 2 ^ 64 := by
     have sh := geo.shape j hj
+    have room := sh.accNW
+    unfold commitDataRoom at room
     rw [sh.ptrs.2.2.2.1]
-    exact Nat.le_of_lt sh.accNW
+    omega
   have mb : m.dataPtr.toNat + m.dataLen.toNat ≤ 2 ^ 64 := bounds 0 (by decide)
   have db : d.dataPtr.toNat + d.dataLen.toNat ≤ 2 ^ 64 := bounds 1 (by decide)
   rw [h.sizes.1] at mb

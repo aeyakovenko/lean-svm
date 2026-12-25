@@ -37,6 +37,31 @@ def initToken (input : Ptr) : SolanaM Unit := do
   let (account, mint, token, authority, _, _) ← Input.parse4 input
   CPI.tokenInitializeAccount3 token account mint (AccountView.keyPtr authority)
 
+/-! ### #234: a callee grows an account -/
+
+/-- The callee: sets the length of its account to 16 and writes `0xAA` at offset 12. -/
+def growCallee (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  rawStoreU64 (account + ABI.accDataLenOffset) 16
+  storeU8 (AccountView.dataPtr account) 12 0xAA
+
+/-- The caller: calls the callee on its account and returns the byte it then reads at offset 12.
+    Accounts: the callee's account (8 bytes), the callee. -/
+def growCaller (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let buf ← stackAlloc 128
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 112
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  let rc ← sysInvokeSignedC buf infos 1 0 0
+  SolanaM.require (rc == 0) rc
+  let byte ← loadU8 (AccountView.dataPtr account) 12
+  storeU8 out 0 byte
+  setReturnData out 1
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -69,5 +94,17 @@ private def initTx (lamports : UInt64) : HarnessTx :=
 #guard rentExemptMinBalance {} 165 == 754475
 #guard (initTx 754475).succeeds initToken
 #guard !(initTx 754474).succeeds initToken
+
+private def growTx : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := calleeId, lamports := 1000000000,
+          data := bytesOfList (List.replicate 8 0), isWritable := true },
+        { key := calleeId, executable := true } ]
+    cpiHandler := calleeLinkedCpiHandler calleeId (do growCallee ACC_MEM_LO; pure 0) defaultCpiHandler }
+
+#guard (match growTx.run growCaller with
+  | .ok () s => s.returnData == [0xAA]
+  | .err _ _ => false)
 
 end Examples.ModelGaps

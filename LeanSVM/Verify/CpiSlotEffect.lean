@@ -76,6 +76,19 @@ theorem slot_bounds (valid : ValidSerializedInput s input specs width) {j : Nat}
   simp only [len, inAccMem, valid.accPtr_toNat (Nat.le_of_lt hj)]
   exact ⟨⟨by omega, by omega⟩, stride⟩
 
+/-- A non-duplicate slot also includes the room behind its data. -/
+theorem slot_room (valid : ValidSerializedInput s input specs width) {j : Nat}
+    (hj : j < specs.length) (nd : specs[j].isDup = false) :
+    88 + (s.readU64 (accPtr input specs j + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤
+      specs[j].stride.toNat := by
+  have shape := valid.slotsValid j hj
+  simp only [ValidAccSlot, nd, Bool.false_eq_true, ↓reduceIte] at shape
+  obtain ⟨_, _, _, _, _, _, _, len, fit⟩ := shape
+  have room : MAX_PERMITTED_DATA_INCREASE.toNat = ABI.maxPermittedDataIncrease.toNat := rfl
+  rw [len, room]
+  simp only [SerializedAccSpec.stride, nd, Bool.false_eq_true, ↓reduceIte]
+  exact Nat.le_trans (Nat.le_add_right _ _) (accStride_bounds _ fit).1
+
 /-- Distinct caller keys on a list of original slots suffice for the CPI writeback geometry.
     The source views may be reordered and need only preserve their data lengths. -/
 theorem serialized_geometry {views : List AccountView} {p : Ptr}
@@ -93,6 +106,10 @@ theorem serialized_geometry {views : List AccountView} {p : Ptr}
     rw [unchanged a ha]
     obtain ⟨_, hj, nd, rfl⟩ := slots a ha
     have limit := (slot_bounds valid hj nd).1.2
+    have within := slot_room valid hj nd
+    have offset := accOffsetNat_add_stride_le_total hj
+    have top := valid.noWrap
+    have base := valid.accPtr_toNat (Nat.le_of_lt hj)
     rw [dataPtr_toNat_of_lt (by omega)]
     omega
   · intro i j hi hj ne
@@ -107,8 +124,8 @@ theorem serialized_geometry {views : List AccountView} {p : Ptr}
       apply (unique.getElem_inj (hi := by simpa using hi) (hj := by simpa using hj)).mp
       rw [List.getElem_map, List.getElem_map, ea, eb]
     rw [ea, eb]
-    have sa := (slot_bounds valid ha na).2
-    have sb := (slot_bounds valid hb nb).2
+    have sa := slot_room valid ha na
+    have sb := slot_room valid hb nb
     have sep := valid.slots_disjoint ha hb diff
     unfold spansDisjoint at sep
     omega
@@ -622,6 +639,7 @@ theorem ownedSlot {s t : SvmState} {call : CpiCallArgs} {resolved views}
   have active := resolved_active res hi passed run.privileges wr
   have shape := geom.shape i hi
   have bound := shape.accNW
+  unfold commitDataRoom at bound
   have off := shape.ptrs.2.2.2.1
   have lo := shape.accLo
   have small : MAX_PERMITTED_DATA_INCREASE.toNat ≤ STACK_MEM_HI.toNat := by decide
@@ -641,6 +659,7 @@ theorem committedWord {s t : SvmState} {call : CpiCallArgs} {resolved views}
     t.readU64 a = memReadU64 (proposal call s) a := by
   have shape := geom.shape i hi
   have bound := shape.accNW
+  unfold commitDataRoom at bound
   have ptr := shape.ptrs.2.2.2.1
   have lo := shape.accLo
   have small : MAX_PERMITTED_DATA_INCREASE.toNat ≤ STACK_MEM_HI.toNat := by decide

@@ -134,3 +134,25 @@ fn initialize_account3_asks_for_the_rent_minimum_of_the_sysvar() {
         );
     }
 }
+
+#[test]
+fn the_caller_sees_what_the_callee_grew() {
+    let program = Address::new_from_array([9; 32]);
+    let callee = Address::new_from_array([8; 32]);
+    let account = Address::new_from_array([1; 32]);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile("growCaller")).unwrap();
+    svm.add_program(callee, &compile("growCallee")).unwrap();
+    put(&mut svm, account, callee, 1_000_000_000, vec![0; 8]);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(account, false),
+            AccountMeta::new_readonly(callee, false),
+        ],
+    };
+    assert_eq!(send(&mut svm, &payer, ix), Ok(vec![0xAA]));
+    let after = svm.get_account(&account).unwrap().data;
+    assert_eq!((after.len(), after[12]), (16, 0xAA));
+}

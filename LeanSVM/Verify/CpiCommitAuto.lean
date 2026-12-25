@@ -55,7 +55,7 @@ structure InfoSlotShape (info : CpiAccountInfo) (a : AccountView) : Prop where
   dataEq : info.dataPtr = AccountView.dataPtr a
   infoHi : info.infoPtr.toNat + 56 ≤ STACK_MEM_HI.toNat
   accLo : STACK_MEM_HI.toNat ≤ a.toNat
-  accNW : a.toNat + 88 + info.dataLen.toNat < 2 ^ 64
+  accNW : a.toNat + 88 + commitDataRoom info < 2 ^ 64
 
 /-- Derived no-wrap pointer arithmetic for `InfoSlotShape`. -/
 theorem InfoSlotShape.ptrs {info : CpiAccountInfo} {a : AccountView} (sh : InfoSlotShape info a) :
@@ -63,6 +63,7 @@ theorem InfoSlotShape.ptrs {info : CpiAccountInfo} {a : AccountView} (sh : InfoS
     (info.lamportsPtr + 8).toNat = a.toNat + 80 ∧ info.dataPtr.toNat = a.toNat + 88 ∧
     (info.infoPtr + 16).toNat = info.infoPtr.toNat + 16 := by
   have aNW := sh.accNW
+  unfold commitDataRoom at aNW
   have iHi := sh.infoHi
   have sLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have h8 : (8 : UInt64).toNat = 8 := rfl
@@ -81,18 +82,21 @@ theorem InfoSlotShape.ptrs {info : CpiAccountInfo} {a : AccountView} (sh : InfoS
 /-- Every `expectedCpiInfo` satisfies `InfoSlotShape` under stack upper bound and `inAccMem`. -/
 theorem infoSlotShape_of_expected {s : SvmState} {p : Ptr} {a : AccountView}
     (hp : p.toNat + 56 ≤ STACK_MEM_HI.toNat) (ma : inAccMem a 88)
-    (hnw : a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat < 2 ^ 64) :
+    (hnw : a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
     InfoSlotShape (expectedCpiInfo s p a) a := by
   have dp : a.dataPtr.toNat = a.toNat + 88 := dataPtr_toNat_of_lt ma.2
   exact ⟨rfl, rfl, rfl, rfl, hp, ma.1, by
-    change a.toNat + 88 + (s.readU64 (a + ABI.accDataLenOffset)).toNat < 2 ^ 64
+    change a.toNat + 88 + ((s.readU64 (a + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat) < 2 ^ 64
     omega⟩
 
 /-- Every element of `expectedCpiInfosList` satisfies `InfoSlotShape` against its view. -/
 theorem expectedCpiInfosList_shape {s : SvmState} (p : Ptr) (views : List AccountView)
     (hp : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat)
     (mems : ∀ a ∈ views, inAccMem a 88)
-    (nws : ∀ a ∈ views, a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat < 2 ^ 64) :
+    (nws : ∀ a ∈ views, a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
     ∀ (i : Nat) (hi : i < (expectedCpiInfosList s p views).length),
       ∃ (hiV : i < views.length),
         InfoSlotShape ((expectedCpiInfosList s p views)[i]'hi) (views[i]'hiV) := by
@@ -162,9 +166,9 @@ structure CpiSlotsGeom (resolved : List CpiAccountInfo) (views : List AccountVie
   shape : ∀ (j : Nat) (hj : j < resolved.length),
     InfoSlotShape (resolved[j]'hj) (views[j]'(by omega))
   disjoint : ∀ (j1 j2 : Nat) (h1 : j1 < resolved.length) (h2 : j2 < resolved.length), j1 ≠ j2 →
-    ((views[j1]'(by omega)).toNat + 88 + (resolved[j1]'h1).dataLen.toNat ≤
+    ((views[j1]'(by omega)).toNat + 88 + commitDataRoom (resolved[j1]'h1) ≤
         (views[j2]'(by omega)).toNat ∨
-     (views[j2]'(by omega)).toNat + 88 + (resolved[j2]'h2).dataLen.toNat ≤
+     (views[j2]'(by omega)).toNat + 88 + commitDataRoom (resolved[j2]'h2) ≤
         (views[j1]'(by omega)).toNat) ∧
     ((resolved[j1]'h1).infoPtr.toNat + 24 ≤ (resolved[j2]'h2).infoPtr.toNat ∨
      (resolved[j2]'h2).infoPtr.toNat + 24 ≤ (resolved[j1]'h1).infoPtr.toNat)
@@ -174,12 +178,15 @@ structure CpiSlotsGeom (resolved : List CpiAccountInfo) (views : List AccountVie
 theorem CpiSlotsGeom.of_expected {s : SvmState} {p : Ptr} {views : List AccountView}
     (hp : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat)
     (mems : ∀ a ∈ views, inAccMem a 88)
-    (nws : ∀ a ∈ views, a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat < 2 ^ 64)
+    (nws : ∀ a ∈ views, a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
     (hViewsDisj : ∀ (j1 j2 : Nat) (h1 : j1 < views.length) (h2 : j2 < views.length), j1 ≠ j2 →
       (views[j1]'h1).toNat + 88 +
-          (s.readU64 ((views[j1]'h1) + ABI.accDataLenOffset)).toNat ≤ (views[j2]'h2).toNat ∨
+          (s.readU64 ((views[j1]'h1) + ABI.accDataLenOffset)).toNat +
+          MAX_PERMITTED_DATA_INCREASE.toNat ≤ (views[j2]'h2).toNat ∨
       (views[j2]'h2).toNat + 88 +
-          (s.readU64 ((views[j2]'h2) + ABI.accDataLenOffset)).toNat ≤ (views[j1]'h1).toNat) :
+          (s.readU64 ((views[j2]'h2) + ABI.accDataLenOffset)).toNat +
+          MAX_PERMITTED_DATA_INCREASE.toNat ≤ (views[j1]'h1).toNat) :
     CpiSlotsGeom (expectedCpiInfosList s p views) views := by
   have hLen : (expectedCpiInfosList s p views).length = views.length :=
     expectedCpiInfosList_length s p views
@@ -213,8 +220,9 @@ theorem CpiSlotsGeom.of_expected {s : SvmState} {p : Ptr} {views : List AccountV
           j' (by simpa [expectedCpiInfosList] using hj)
   refine ⟨hLen, fun j hj => (hSh j hj).2, fun j1 j2 h1 h2 hne => ?_⟩
   refine ⟨?_, hIP j1 j2 h1 h2 hne⟩
+  unfold commitDataRoom
   rw [hDL j1 h1, hDL j2 h2]
-  exact hViewsDisj j1 j2 (by omega) (by omega) hne
+  simpa only [Nat.add_assoc] using hViewsDisj j1 j2 (by omega) (by omega) hne
 
 /-! ### 2. `commitOneCpiAccount` & `commitCpiCalleeWritableGo` Isolation -/
 
@@ -224,7 +232,7 @@ theorem commitOne_outside_of_shape {origMem : UInt64 → UInt8} {inv : CpiInvoca
     {cs' : SvmState} {slotPtr : Ptr} {info : CpiAccountInfo} {a : AccountView}
     {curMem : UInt64 → UInt8} {x : UInt64}
     (sh : InfoSlotShape info a)
-    (hDisjAcc : x.toNat < a.toNat ∨ a.toNat + 88 + info.dataLen.toNat ≤ x.toNat)
+    (hDisjAcc : x.toNat < a.toNat ∨ a.toNat + 88 + commitDataRoom info ≤ x.toNat)
     (hDisjInfo : x.toNat < info.infoPtr.toNat + 16 ∨ info.infoPtr.toNat + 24 ≤ x.toNat) :
     commitOneCpiAccount origMem inv cs' slotPtr info curMem x = curMem x := by
   unfold commitOneCpiAccount
@@ -243,7 +251,8 @@ theorem commitOne_outside_of_shape {origMem : UInt64 → UInt8} {inv : CpiInvoca
     have outLen : ¬ inSpanNat (info.lamportsPtr + 8) 8 x := fun hx => by
       unfold inSpanNat at hx
       omega
-    have outDat : ¬ inSpanNat info.dataPtr info.dataLen.toNat x := fun hx => by
+    have outDat : ¬ inSpanNat info.dataPtr (commitCopyLen cs' slotPtr info) x := fun hx => by
+      have := commitCopyLen_le_room cs' slotPtr info
       unfold inSpanNat at hx
       omega
     have outLam : ¬ inSpan info.lamportsPtr 8 x := fun hx => by
@@ -278,7 +287,7 @@ theorem commitCpiCalleeWritableGo_skip {origMem : UInt64 → UInt8} {inv : CpiIn
     (geom : CpiSlotsGeom resolved views)
     {i : Nat} (hi : i < resolved.length) {x : UInt64}
     (hxSelf : x.toNat < (views[i]'(geom.lenEq ▸ hi)).toNat + 88 +
-        (resolved[i]'hi).dataLen.toNat ∧
+        commitDataRoom (resolved[i]'hi) ∧
       (views[i]'(geom.lenEq ▸ hi)).toNat ≤ x.toNat ∨
       ((resolved[i]'hi).infoPtr.toNat + 16 ≤ x.toNat ∧
         x.toNat < (resolved[i]'hi).infoPtr.toNat + 24)) :
@@ -348,7 +357,7 @@ theorem commitCpiCalleeWritableGo_at {origMem : UInt64 → UInt8} {inv : CpiInvo
       (∀ u (hu : u < specsTail.length), (specsTail[u]'hu).isDup = false) →
       ∀ (x : UInt64),
         (x.toNat < (views[idx + t]'(geom.lenEq ▸ hOff)).toNat + 88 +
-            (resolved[idx + t]'hOff).dataLen.toNat ∧
+            commitDataRoom (resolved[idx + t]'hOff) ∧
           (views[idx + t]'(geom.lenEq ▸ hOff)).toNat ≤ x.toNat ∨
           ((resolved[idx + t]'hOff).infoPtr.toNat + 16 ≤ x.toNat ∧
             x.toNat < (resolved[idx + t]'hOff).infoPtr.toNat + 24)) →
@@ -410,7 +419,7 @@ theorem commitCpiCalleeWritableGo_outside_all {origMem : UInt64 → UInt8} {inv 
     (geom : CpiSlotsGeom resolved views) {x : UInt64}
     (hxOut : ∀ (j : Nat) (hj : j < resolved.length),
       (x.toNat < (views[j]'(geom.lenEq ▸ hj)).toNat ∨
-        (views[j]'(geom.lenEq ▸ hj)).toNat + 88 + (resolved[j]'hj).dataLen.toNat ≤
+        (views[j]'(geom.lenEq ▸ hj)).toNat + 88 + commitDataRoom (resolved[j]'hj) ≤
           x.toNat) ∧
       (x.toNat < (resolved[j]'hj).infoPtr.toNat + 16 ∨
         (resolved[j]'hj).infoPtr.toNat + 24 ≤ x.toNat)) :
@@ -490,7 +499,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
     memReadU64 prop (info.lamportsPtr + 8) = cs'.readU64 (slot + ABI.accDataLenOffset) ∧
     (∀ k : Nat, k < 32 → prop (info.ownerPtr + UInt64.ofNat k) =
       cs'.mem (slot + ABI.accOwnerOffset + UInt64.ofNat k)) ∧
-    (∀ off : Nat, off < info.dataLen.toNat →
+    (∀ off : Nat, off < commitCopyLen cs' slot info →
       prop (info.dataPtr + UInt64.ofNat off) =
         cs'.mem (AccountView.dataPtr slot + UInt64.ofNat off)) := by
   have hSpecOf : cpiCalleeAccSpecs origMem inv = cpiCalleeAccSpecsOf origMem inv resolved := by
@@ -515,7 +524,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
       rw [cpiCalleeAccSpecsOf_length] at hu
       exact hu))
   have runAt : ∀ (x : UInt64),
-      (x.toNat < (views[i]'(by omega)).toNat + 88 + (resolved[i]'hi).dataLen.toNat ∧
+      (x.toNat < (views[i]'(by omega)).toNat + 88 + commitDataRoom (resolved[i]'hi) ∧
         (views[i]'(by omega)).toNat ≤ x.toNat ∨
         ((resolved[i]'hi).infoPtr.toNat + 16 ≤ x.toNat ∧
           x.toNat < (resolved[i]'hi).infoPtr.toNat + 24)) →
@@ -535,7 +544,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
               (memPatchRange cm cs'.mem (resolved[i]'hi).ownerPtr (slot + ABI.accOwnerOffset) 32)
               cs'.mem ((resolved[i]'hi).infoPtr + 16) (slot + ABI.accDataLenOffset) 8)
             cs'.mem ((resolved[i]'hi).lamportsPtr + 8) (slot + ABI.accDataLenOffset) 8)
-          cs'.mem (resolved[i]'hi).dataPtr (AccountView.dataPtr slot) (resolved[i]'hi).dataLen.toNat)
+          cs'.mem (resolved[i]'hi).dataPtr (AccountView.dataPtr slot) (commitCopyLen cs' slot (resolved[i]'hi)))
         (resolved[i]'hi).lamportsPtr (cs'.readU64 (slot + ABI.accLamportsOffset)) x := by
     intro x
     unfold commitOneCpiAccount
@@ -553,7 +562,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
               (memPatchRange cm cs'.mem (resolved[i]'hi).ownerPtr (slot + ABI.accOwnerOffset) 32)
               cs'.mem ((resolved[i]'hi).infoPtr + 16) (slot + ABI.accDataLenOffset) 8)
             cs'.mem ((resolved[i]'hi).lamportsPtr + 8) (slot + ABI.accDataLenOffset) 8)
-          cs'.mem (resolved[i]'hi).dataPtr (AccountView.dataPtr slot) (resolved[i]'hi).dataLen.toNat)
+          cs'.mem (resolved[i]'hi).dataPtr (AccountView.dataPtr slot) (commitCopyLen cs' slot (resolved[i]'hi)))
         (resolved[i]'hi).lamportsPtr (cs'.readU64 (slot + ABI.accLamportsOffset)))
       (p := (resolved[i]'hi).lamportsPtr) (fun k hk => by
         have hK := add_ofNat_eq (b := (resolved[i]'hi).lamportsPtr) (n := 8) (by omega) hk
@@ -566,7 +575,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
         ((resolved[i]'hi).infoPtr + 16 + UInt64.ofNat k) := fun hx => by
       unfold inSpan at hx
       omega
-    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (resolved[i]'hi).dataLen.toNat
+    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (commitCopyLen cs' slot (resolved[i]'hi))
         ((resolved[i]'hi).infoPtr + 16 + UInt64.ofNat k) := fun hx => by
       unfold inSpanNat at hx
       omega
@@ -584,7 +593,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
         ((resolved[i]'hi).lamportsPtr + 8 + UInt64.ofNat k) := fun hx => by
       unfold inSpan at hx
       omega
-    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (resolved[i]'hi).dataLen.toNat
+    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (commitCopyLen cs' slot (resolved[i]'hi))
         ((resolved[i]'hi).lamportsPtr + 8 + UInt64.ofNat k) := fun hx => by
       unfold inSpanNat at hx
       omega
@@ -597,7 +606,7 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
         ((resolved[i]'hi).ownerPtr + UInt64.ofNat k) := fun hx => by
       unfold inSpan at hx
       omega
-    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (resolved[i]'hi).dataLen.toNat
+    have outDat : ¬ inSpanNat (resolved[i]'hi).dataPtr (commitCopyLen cs' slot (resolved[i]'hi))
         ((resolved[i]'hi).ownerPtr + UInt64.ofNat k) := fun hx => by
       unfold inSpanNat at hx
       omega
@@ -613,15 +622,19 @@ theorem commitCpiCalleeWritable_slot_readback {origMem : UInt64 → UInt8}
       memPatchRange_outside _ _ _ _ _ _ outLen, memPatchRange_outside _ _ _ _ _ _ outInf,
       memPatchRange_inside_of_lt _ _ _ _ 32 k (by omega) hk]
   · intro off hoff
-    have hO := add_ofNat_eq (b := (resolved[i]'hi).dataPtr) (n := (resolved[i]'hi).dataLen.toNat)
+    have hCopy : commitCopyLen cs' slot (resolved[i]'hi) ≤ commitDataRoom (resolved[i]'hi) :=
+      commitCopyLen_le_room ..
+    have hlt : off < commitDataRoom (resolved[i]'hi) := Nat.lt_of_lt_of_le hoff hCopy
+    unfold commitDataRoom at aNW hCopy hlt
+    have hO := add_ofNat_eq (b := (resolved[i]'hi).dataPtr) (n := commitCopyLen cs' slot (resolved[i]'hi))
       (by omega) hoff
-    rw [runAt _ (Or.inl ⟨by omega, by omega⟩), hOneAt]
+    rw [runAt _ (Or.inl ⟨by unfold commitDataRoom; omega, by omega⟩), hOneAt]
     have outLam : ¬ inSpan (resolved[i]'hi).lamportsPtr 8
         ((resolved[i]'hi).dataPtr + UInt64.ofNat off) := fun hx => by
       unfold inSpan at hx
       omega
     rw [memWriteU64_outside _ _ _ _ hLamNW outLam,
-      memPatchRange_inside_of_lt _ _ _ _ (resolved[i]'hi).dataLen.toNat off (by omega) hoff]
+      memPatchRange_inside_of_lt _ _ _ _ (commitCopyLen cs' slot (resolved[i]'hi)) off (by omega) hoff]
 
 /-- Convenience U64 readback at any offset `off` (`off + 8 ≤ dataLen`) inside a writable slot's
     data after `commitCpiCalleeWritable`. -/
@@ -642,6 +655,7 @@ theorem commitCpiCalleeWritable_slot_data_u64 {origMem : UInt64 → UInt8}
   have shI := geom.shape i hi
   obtain ⟨-, -, -, dtNW, -⟩ := shI.ptrs
   have aNW := shI.accNW
+  unfold commitDataRoom at aNW
   refine memReadU64_eq_of_8bytes_ptrs (fun k hk => ?_)
   have h1 : (resolved[i]'hi).dataPtr + off + UInt64.ofNat k =
       (resolved[i]'hi).dataPtr + UInt64.ofNat (off.toNat + k) :=
@@ -657,7 +671,9 @@ theorem commitCpiCalleeWritable_slot_data_u64 {origMem : UInt64 → UInt8}
     have hsLt : off.toNat + k < 2 ^ 64 := by omega
     simp [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hkLt, Nat.mod_eq_of_lt hsLt]
   rw [h1, h2]
-  exact hRB (off.toNat + k) (by omega)
+  exact hRB (off.toNat + k)
+    (Nat.lt_of_lt_of_le (by omega : off.toNat + k < (resolved[i]'hi).dataLen.toNat)
+      (dataLen_le_commitCopyLen _ _ _))
 
 /-- Any read-only slot `i` (`cpiMetaAllowsWrite = false`) is completely untouched by
     `commitCpiCalleeWritable`. -/
@@ -671,7 +687,7 @@ theorem commitCpiCalleeWritable_ro_slot {origMem : UInt64 → UInt8}
     (hRO : cpiMetaAllowsWrite origMem inv (resolved[i]'hi) = false)
     (x : UInt64)
     (hx : x.toNat < (views[i]'(geom.lenEq ▸ hi)).toNat + 88 +
-        (resolved[i]'hi).dataLen.toNat ∧
+        commitDataRoom (resolved[i]'hi) ∧
       (views[i]'(geom.lenEq ▸ hi)).toNat ≤ x.toNat) :
     commitCpiCalleeWritable origMem inv cs' x = origMem x := by
   unfold commitCpiCalleeWritable
@@ -699,7 +715,7 @@ theorem commitCpiCalleeWritable_outside_views {origMem : UInt64 → UInt8}
     {x : UInt64}
     (hxOut : ∀ (j : Nat) (hj : j < resolved.length),
       (x.toNat < (views[j]'(geom.lenEq ▸ hj)).toNat ∨
-        (views[j]'(geom.lenEq ▸ hj)).toNat + 88 + (resolved[j]'hj).dataLen.toNat ≤
+        (views[j]'(geom.lenEq ▸ hj)).toNat + 88 + commitDataRoom (resolved[j]'hj) ≤
           x.toNat) ∧
       (x.toNat < (resolved[j]'hj).infoPtr.toNat + 16 ∨
         (resolved[j]'hj).infoPtr.toNat + 24 ≤ x.toNat)) :
