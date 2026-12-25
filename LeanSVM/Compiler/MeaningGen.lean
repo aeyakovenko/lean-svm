@@ -301,6 +301,7 @@ private def fact (own : List Own) (now : Nat → String) (n : Lean.Name) : Strin
 private inductive Kind where
   | word
   | narrow (bits : Nat)
+  | cond
   | erased
   deriving BEq
 
@@ -412,11 +413,14 @@ The second value is the function applied to them. -/
 private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM String := do
   let i ← joinOf' j
   let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
-  let binders := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) =>
-    s!"(b{n} : _root_.UInt{match k with | .narrow bits => bits | _ => 64})"
+  let binders := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) => match k with
+    | .cond => s!"(b{n} : Prop) [_root_.Decidable b{n}]"
+    | .narrow bits => s!"(b{n} : _root_.UInt{bits})"
+    | _ => s!"(b{n} : _root_.UInt64)"
   let xs := kinds.zipIdx.map fun (k, n) => match k with
     | .word => s!".scalar b{n}"
     | .narrow _ => s!".scalar b{n}.toUInt64"
+    | .cond => s!".scalar ({svm}Compiler.LowerSemantics.boolW (_root_.Decidable.decide b{n}))"
     | .erased => ".erased"
   let args ← i.reads.flatMapM fun v => do
     match i.params.idxOf? v with
@@ -567,7 +571,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let i ← joinOf' j
     let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
     let inner : Env := (ps.zip kinds).map (fun (v, k) => (v, local' (match k with
-      | .word => .word s!"v{v}" | .narrow bits => .narrow bits s!"v{v}" | .erased => .erased))) ++ env
+      | .word => .word s!"v{v}" | .narrow bits => .narrow bits s!"v{v}" | .cond => .cond s!"v{v}"
+      | .erased => .erased))) ++ env
     let later := (← get).decls.extract mark (← get).decls.size
     modify fun s => { s with decls := s.decls.extract 0 mark }
     modify fun s => { s with guarded := st.guarded || needsGuard }
@@ -575,8 +580,9 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     modify fun s => { s with guarded := st.guarded }
     modify fun s => { s with decls := s.decls ++ later }
     let fact ← joinFact env jname j
-    let binders := (kinds.zipIdx.filter (·.1 != .erased)).map (fun (_, k) => s!"b{k}")
-    let intro := " ".intercalate (binders ++ ["mc"] ++ (if needsGuard then ["hg"] else []))
+    -- A condition comes with its `Decidable` instance.
+    let named := (kinds.zipIdx.filter (·.1 != .erased)).map fun (k, n) => if k == .cond then s!"b{n} _" else s!"b{n}"
+    let intro := " ".intercalate (named ++ ["mc"] ++ (if needsGuard then ["hg"] else []))
     let values := i.reads.flatMap fun v =>
       match ps.idxOf? v with
       | some k => if kinds[k]? == some .erased then [] else [s!"b{k}"]
@@ -606,6 +612,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
         match ← bound env v with
         | ⟨.word t, p⟩ => pure (Kind.word, some t, s!"{lib}atoms_cons {p}")
         | ⟨.narrow bits t, p⟩ => pure (Kind.narrow bits, some t, s!"{lib}atoms_cons {p}")
+        | ⟨.cond t, p⟩ => pure (Kind.cond, some s!"({t})", s!"{lib}atoms_cons {p}")
         | ⟨.erased, p⟩ => pure (Kind.erased, none, s!"{lib}atoms_cons {p}")
         | _ => fail s!"the join point {j} takes something else than words"
       | .erased => pure (Kind.erased, none, s!"{lib}atoms_erased")

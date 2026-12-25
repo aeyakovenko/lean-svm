@@ -59,4 +59,11 @@ def pairEntry (input : Ptr) : SolanaM Unit := do
   let (p, q) ← split input 8
   note (both ⟨a, b⟩ ⟨b, 7⟩ + both p q)
 
+/-- Matches that join on a `Bool`. -/
+def boolJoinEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  SolanaM.require ((a == 0 || !(b < 7)) && b != 1) 9
+  note (mix a b)
+
 end LeanSVM.Verify.MeaningHelperTest
