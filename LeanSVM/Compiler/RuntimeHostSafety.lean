@@ -1327,7 +1327,7 @@ private theorem hostWitness_reach {f fc d saved loc ir env}
     f = hostWitnessEntry ∧ WitnessLoc ir loc := by
   induction hr with
   | entry => exact ⟨rfl, Or.inl ⟨rfl, rfl, rfl⟩⟩
-  | callee _ hh _ _ _ ih | resume _ hh _ _ ih =>
+  | callee _ hh _ _ _ ih | resume _ hh _ _ ih | calleeTagWord _ hh _ _ _ ih | resumeTagWord _ hh _ _ ih =>
     rcases ih with ⟨rfl, _⟩
     simp [hostWitnessProg, findHelper?] at hh
   | body _ hb ih =>

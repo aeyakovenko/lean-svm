@@ -285,7 +285,23 @@ private theorem reach_rank_and_saved {cert : FrameLayoutCert} {p : Program} {ec 
     | tail _ hTail =>
       obtain ⟨d', hd', hSp, hTot⟩ := hSaved fr hTail
       exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
-  | resume _ _ _ _ ih => exact ⟨ih.1, fun s hs => ih.2.1 s (List.mem_cons_of_mem _ hs), ih.2.2⟩
+  | calleeTagWord hrCaller hFind _ hcMem _ ih =>
+    obtain ⟨⟨r, hDepth, hFunc⟩, hLoc, hFcTot, hSaved⟩ := ih
+    obtain ⟨b, hbMem, hsMem⟩ := hLoc _ List.mem_cons_self
+    obtain ⟨r', hLook, hLt⟩ := checkFuncLayout_callTagWord hFunc hbMem hsMem
+    unfold findHelper? at hFind
+    have hBeq := List.find?_some hFind
+    obtain ⟨rH, hLookH, hFuncH⟩ := hHelpers _ (List.mem_of_find?_eq_some hFind)
+    rw [beq_iff_eq.mp hBeq, hLook] at hLookH
+    cases hLookH
+    refine ⟨⟨r', by omega, hFuncH⟩, trivial, hCert.2 _ hcMem, fun fr hMem => ?_⟩
+    cases hMem with
+    | head => exact ⟨_, Nat.lt_succ_self _, by rw [reach_stackPtr hrCaller, mul_4096_eq], hFcTot⟩
+    | tail _ hTail =>
+      obtain ⟨d', hd', hSp, hTot⟩ := hSaved fr hTail
+      exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
+  | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih =>
+    exact ⟨ih.1, fun s hs => ih.2.1 s (List.mem_cons_of_mem _ hs), ih.2.2⟩
   | jump _ _ _ _ _ _ ih => exact ⟨ih.1, trivial, ih.2.2⟩
 
 /-- Compiler-reserved ABI call-packing and callee-zero scratch slots across certificate nodes. -/

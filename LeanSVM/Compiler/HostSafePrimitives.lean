@@ -162,7 +162,14 @@ theorem reach_saved_bounds {cert p ec hs x f fc d saved loc ir env}
     · exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hr', ih.1⟩
     · obtain ⟨d', hd', hSp', hTot'⟩ := ih.2 fr hTail
       exact ⟨d', Nat.lt_succ_of_lt hd', hSp', hTot'⟩
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord hr' _ _ hFcMem _ ih =>
+    refine ⟨hParts.2 _ hFcMem, fun fr hMem => ?_⟩
+    rcases List.mem_cons.mp hMem with rfl | hTail
+    · exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hr', ih.1⟩
+    · obtain ⟨d', hd', hSp', hTot'⟩ := ih.2 fr hTail
+      exact ⟨d', Nat.lt_succ_of_lt hd', hSp', hTot'⟩
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih
+  | resumeTagWord _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
 
 theorem bufferSeparated_activeAndSaved_of_frameSlot {cert p ec hs x f fc d saved loc ir env}
     (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true)

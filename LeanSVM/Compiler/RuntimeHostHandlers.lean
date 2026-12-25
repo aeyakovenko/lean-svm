@@ -284,9 +284,9 @@ theorem reach_host_handlers {p ec hs x f fc d saved loc ir env}
     (hr : Reach p ec hs x f fc d saved loc ir env) : HostHandlersPreserved x.hostState env := by
   induction hr with
   | entry => exact hp_rfl _
-  | body _ _ ih | plain _ _ ih | callee _ _ _ _ _ ih => exact ih
+  | body _ _ ih | plain _ _ ih | callee _ _ _ _ _ ih | calleeTagWord _ _ _ _ _ ih => exact ih
   | syscall _ hc ih => exact hp_tr ih (solanaSyscallSem_hp _ _ _ _ _ _ _ hc)
-  | resume _ _ _ hc ih => exact hp_tr ih ((evalIRProg_hp p _).1 _ _ _ _ _ hc _ rfl)
+  | resume _ _ _ hc ih | resumeTagWord _ _ _ hc ih => exact hp_tr ih ((evalIRProg_hp p _).1 _ _ _ _ _ hc _ rfl)
   | jump _ _ hs _ _ _ ih => exact hp_tr ih ((evalIRProg_hp p _).2 _ _ _ _ _ hs)
 
 end LeanSVM.Compiler.RuntimeHostHandlers

@@ -374,6 +374,10 @@ private theorem body_clear {x hs p fc d saved D ss ir env D' ir' e f n v w z}
     · cases ok
     obtain ⟨_, live', c', tail⟩ := resume geom live c find exec ok
     exact ih live' c' tail
+  | resumeTagWord =>
+    cases n
+    · cases ok
+    simp [audit, evalIRStmt] at ok
 
 private def root (p : Program) (x : Input) (ec : FuncCert) (hs : List FuncCert) (fuel : Nat) :=
   audit p hs fuel 0 (outside x.initStackSp ec) ∅ p.entry (.block 0)
@@ -431,6 +435,14 @@ private theorem reachable {p x ec hs fuel out f fc d saved D loc ir env} (geom :
     · cases h
     obtain ⟨_, live', c', tail⟩ := resume geom live c find exec h
     exact ⟨_, _, _, _, live', c', tail⟩
+  | calleeTagWord _ _ _ _ _ ih =>
+    obtain ⟨_ | n, _, _, _, _, _, h⟩ := ih
+    · cases h
+    simp [audit, evalIRStmt] at h
+  | resumeTagWord _ _ _ _ ih =>
+    obtain ⟨_ | n, _, _, _, _, _, h⟩ := ih
+    · cases h
+    simp [audit, evalIRStmt] at h
   | jump _ hb steps ht htb _ ih =>
     obtain ⟨_ | n, _, _, _, live, c, h⟩ := ih
     · cases h

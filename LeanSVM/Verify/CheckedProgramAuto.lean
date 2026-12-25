@@ -96,6 +96,10 @@ private theorem constant_reach {x f fc d saved loc ir env}
   | resume hr hf ha he ih =>
     rcases ih.2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  | calleeTagWord hr hf ha hc hn ih => cases hc
+  | resumeTagWord hr hf ha he ih =>
+    rcases ih.2.2.2.2.2 with hloc | hloc
+    all_goals cases hloc
   | jump hr hb he hj ht ha ih =>
     obtain ⟨rfl, rfl, rfl, rfl, hsp, hloc⟩ := ih
     change _ = 0 at hloc

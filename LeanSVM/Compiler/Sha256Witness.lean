@@ -479,6 +479,12 @@ private theorem irReach_inv {p : Program} {x : Input} {f : Func} {loc : Location
   | resume _ hFind _ _ _ =>
     rw [hH] at hFind
     cases hFind
+  | calleeTagWord _ hFind _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | resumeTagWord _ hFind _ _ _ =>
+    rw [hH] at hFind
+    cases hFind
   | jump _ hFind hStmts _ hTb _ ih =>
     obtain ⟨rfl, hP, _⟩ := ih
     have hb := List.mem_of_find?_eq_some hFind
