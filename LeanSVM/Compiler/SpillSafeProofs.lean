@@ -249,6 +249,15 @@ theorem noFrame_mono (sp frameLo : Int) (w : UInt64) {f f' : Int} {r r' : Nat} (
   · exact Or.inr (Or.inl h)
   · exact Or.inr (Or.inr ⟨by omega, h2⟩)
 
+theorem noFrame_add (sp frameLo : Int) (w : UInt64) (f : Int) (r k : Nat) (hk : k ≤ r)
+    (m : (SpillVal.noFrame f r).Models sp frameLo w) :
+    (SpillVal.noFrame f (r - k)).Models sp frameLo (w + UInt64.ofNat k) := by
+  intro i hi
+  have hA : ((w + UInt64.ofNat k).toNat + i) % 2 ^ 64 = (w.toNat + (k + i)) % 2 ^ 64 := by
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod, Nat.mod_add_mod, Nat.add_assoc]
+  rw [hA]
+  exact m (k + i) (by omega)
+
 theorem asNoFrame_models (sp frameLo : Int) (a : SpillVal) (w : UInt64) (f : Int) (r : Nat)
     (hA : asNoFrame a = some (f, r)) (m : a.Models sp frameLo w) :
     (SpillVal.noFrame f r).Models sp frameLo w := by

@@ -1012,6 +1012,10 @@ theorem SpillEnv.hasWalk_set_false {env : SpillEnv} (hEnv : env.hasWalk = false)
 private theorem spillVal_le_walkIdxFree {ws : SpillWalkSpec} {sp frameLo : Int} {w : UInt64}
     {a b : SpillVal} (hLe : SpillVal.le a b = true) (hA : a.isWalkIdxFree = true)
     (hMod : a.ModelsWalk ws 0 sp frameLo w) : b.isWalkIdxFree = true := by
+  by_cases hb : ∃ f r, b = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hb
+    rfl
+  replace hb : ∀ f r, b ≠ .noFrame f r := fun f r h => hb ⟨f, r, h⟩
   unfold SpillVal.le at hLe
   split at hLe
   · rename_i hT
@@ -1021,6 +1025,7 @@ private theorem spillVal_le_walkIdxFree {ws : SpillWalkSpec} {sp frameLo : Int} 
     · rfl
     · exact hA
   · split at hLe
+    case h_13 => exact absurd rfl (hb _ _)
     · rename_i k1 k2 _
       cases k1
       all_goals cases k2
@@ -1365,6 +1370,14 @@ def spillShiftAddrRange (spLo spHi : Int) (p : SpillVal) (off : Int16) : SpillVa
   | v => v
 def spillShiftAddr (sp : Int) (p : SpillVal) (off : Int16) : SpillVal := spillShiftAddrRange sp sp p off
 
+private theorem signExt16_of_nonneg (off : Int16) (h : 0 ≤ off.toInt) :
+    signExt16 off = UInt64.ofNat off.toInt.toNat := by
+  apply UInt64.toNat_inj.mp
+  have := toNat_add_signExt16 0 off (by simpa using h) (by have := off.toInt_lt; simp; omega)
+  have h2 := off.toInt_lt
+  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  simp at this
+  omega
 private theorem accRead_shift_models {sp frameLo : Int} {rem : Nat} {baseOff : Int} {w : UInt64}
     {off : Int16} (hBase : 0 ≤ baseOff) (hBaseHi : baseOff ≤ (rem : Int))
     (hLo : 0x400000000 ≤ w.toNat) (hHi : w.toNat + (rem - baseOff.toNat) < 2 ^ 64)
@@ -1374,9 +1387,9 @@ private theorem accRead_shift_models {sp frameLo : Int} {rem : Nat} {baseOff : I
   have hSE := toNat_add_signExt16 w off (by omega) (by omega)
   simp only [SpillVal.Models, spillAddr]
   omega
-theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
+theorem spillShiftAddrRangeCore_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo w) :
-    (spillShiftAddrRange spLo spHi p off).Models sp frameLo (w + signExt16 off) := by
+    (spillShiftAddrRangeCore spLo spHi p off).Models sp frameLo (w + signExt16 off) := by
   cases p with
   | accWalk next kind =>
     cases next with
@@ -1384,7 +1397,7 @@ theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w
       cases kind with
       | accRead rem =>
         simp only [SpillVal.Models, spillAddr] at hMod
-        dsimp only [spillShiftAddrRange]
+        dsimp only [spillShiftAddrRangeCore]
         split
         · rename_i hOk
           simp only [Bool.and_eq_true, WalkKind.maxOff] at hOk
@@ -1399,7 +1412,7 @@ theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w
     cases kind with
     | accRead rem =>
       simp only [SpillVal.Models, spillAddr] at hMod
-      dsimp only [spillShiftAddrRange]
+      dsimp only [spillShiftAddrRangeCore]
       split
       · rename_i hOk
         simp only [Bool.and_eq_true, WalkKind.maxOff] at hOk
@@ -1408,7 +1421,7 @@ theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w
       · exact trivial
     | _ => exact False.elim hMod
   | _ =>
-    dsimp only [spillShiftAddrRange]
+    dsimp only [spillShiftAddrRangeCore]
     unfold SpillVal.Models at hMod
     split
     all_goals try exact trivial
@@ -1424,22 +1437,48 @@ theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w
       have := hMod.2.2.2 hBa
       omega⟩
 
-private theorem spillShiftAddrRange_isWalk (spLo spHi : Int) (p : SpillVal) (off : Int16)
-    (hw : p.isWalk = false) : (spillShiftAddrRange spLo spHi p off).isWalk = false := by
+theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
+    (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo w) :
+    (spillShiftAddrRange spLo spHi p off).Models sp frameLo (w + signExt16 off) := by
+  have hCore := spillShiftAddrRangeCore_sound sp spLo spHi frameLo p w off hLo hHi hMod
+  unfold spillShiftAddrRange
+  split
+  case h_2 => exact hCore
+  split
+  case h_2 => exact trivial
+  rename_i f r hA
+  split
+  case isFalse => exact trivial
+  rename_i hC
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+  rw [signExt16_of_nonneg off hC.1]
+  exact SpillSafeProofs.noFrame_add sp frameLo w f r _ hC.2 (SpillSafeProofs.asNoFrame_models sp frameLo p w f r hA hMod)
+private theorem spillShiftAddrRangeCore_isWalk (spLo spHi : Int) (p : SpillVal) (off : Int16)
+    (hw : p.isWalk = false) : (spillShiftAddrRangeCore spLo spHi p off).isWalk = false := by
   cases p
   case callerBox cl n z =>
     cases z
     all_goals simp only [SpillVal.isWalk, SpillVal.isWalkStep, Bool.false_or] at hw
     all_goals try exact Bool.noConfusion hw
-    all_goals dsimp only [spillShiftAddrRange, spillAddr]
+    all_goals dsimp only [spillShiftAddrRangeCore, spillAddr]
     all_goals split
     all_goals rfl
   all_goals simp only [SpillVal.isWalk, SpillVal.isWalkStep, Bool.true_or] at hw
   all_goals try exact Bool.noConfusion hw
-  all_goals dsimp only [spillShiftAddrRange, spillAddr]
+  all_goals dsimp only [spillShiftAddrRangeCore, spillAddr]
   all_goals try split
   all_goals rfl
 
+private theorem spillShiftAddrRange_isWalk (spLo spHi : Int) (p : SpillVal) (off : Int16)
+    (hw : p.isWalk = false) : (spillShiftAddrRange spLo spHi p off).isWalk = false := by
+  have hCore := spillShiftAddrRangeCore_isWalk spLo spHi p off hw
+  unfold spillShiftAddrRange
+  split
+  case h_2 => exact hCore
+  split
+  case h_2 => rfl
+  split
+  all_goals rfl
 private theorem accWalk_add_signExt16 {ws : SpillWalkSpec} {k : Nat} {kind : WalkKind}
     {off : Int16} {n : Nat} (hn : 0 < n) (hSat : kind.Satisfies ws k)
     (h0 : 0 ≤ off.toInt) (hHi : off.toInt + (n : Int) ≤ kind.maxOff)
@@ -1543,15 +1582,15 @@ private theorem accWalkOff_add_ofNat_sound {ws : SpillWalkSpec} {k : Nat} {sp fr
     rcases hMod with ⟨hSat, _, _, rfl⟩
     exact ⟨hSat, by omega, hHi, by rw [UInt64.add_assoc, hAddU]⟩
 
-theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
+theorem spillShiftAddrRangeCore_sound_walk (ws : SpillWalkSpec) (k : Nat)
     (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : p.ModelsWalk ws k sp frameLo w) :
-    (spillShiftAddrRange spLo spHi p off).ModelsWalk ws k sp frameLo (w + signExt16 off) := by
+    (spillShiftAddrRangeCore spLo spHi p off).ModelsWalk ws k sp frameLo (w + signExt16 off) := by
   cases p
   case accWalk next kind =>
     cases next
     · by_cases hOk : (0 ≤ off.toInt && off.toInt < kind.maxOff) = true
-      · simp only [spillShiftAddrRange, hOk, ↓reduceIte]
+      · simp only [spillShiftAddrRangeCore, hOk, ↓reduceIte]
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
         have hOff1 : off.toInt + ((1 : Nat) : Int) ≤ kind.maxOff := by omega
         cases kind with
@@ -1629,12 +1668,12 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
             (accWalk_add_signExt16 (by decide) hSat hOk.1 hOff1 (fun h => WalkKind.noConfusion h)
               (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)
               (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)).2.2⟩
-      · simp only [spillShiftAddrRange, hOk, Bool.false_eq_true, ↓reduceIte]
+      · simp only [spillShiftAddrRangeCore, hOk, Bool.false_eq_true, ↓reduceIte]
         exact trivial
     · exact trivial
   case accWalkOff kind baseOff =>
     by_cases hOk : (0 ≤ off.toInt && 0 ≤ baseOff && baseOff + off.toInt < kind.maxOff) = true
-    · simp only [spillShiftAddrRange, hOk, ↓reduceIte]
+    · simp only [spillShiftAddrRangeCore, hOk, ↓reduceIte]
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
       have hBd := accWalkOff_bounds (ws := ws) (k := k) (sp := sp) (frameLo := frameLo)
         (kind := kind) (off := baseOff) (n := off.toInt.toNat + 1) (by omega) hMod
@@ -1643,18 +1682,18 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
       have hRes := accWalkOff_add_ofNat_sound hMod hOk.1.2 (c := off.toInt.toNat) (by omega)
       have hEq : baseOff + (off.toInt.toNat : Int) = baseOff + off.toInt := by omega
       rwa [hEq] at hRes
-    · simp only [spillShiftAddrRange, hOk, Bool.false_eq_true, ↓reduceIte]
+    · simp only [spillShiftAddrRangeCore, hOk, Bool.false_eq_true, ↓reduceIte]
       exact trivial
   case callerBox cl n z =>
     cases z with
     | hdrSafe =>
-      dsimp only [spillShiftAddrRange, spillAddr]
+      dsimp only [spillShiftAddrRangeCore, spillAddr]
       split
       · rename_i hOk
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
         obtain ⟨hM, hHdr⟩ := hMod
-        have hSM := spillShiftAddrRange_sound sp spLo spHi frameLo (.callerBox cl n .hdrSafe) w off hLo hHi hM
-        simp only [spillShiftAddrRange, spillAddr, hOk.1, hOk.2, decide_true, Bool.and_true, ↓reduceIte] at hSM
+        have hSM := spillShiftAddrRangeCore_sound sp spLo spHi frameLo (.callerBox cl n .hdrSafe) w off hLo hHi hM
+        simp only [spillShiftAddrRangeCore, spillAddr, hOk.1, hOk.2, decide_true, Bool.and_true, ↓reduceIte] at hSM
         simp only [SpillVal.Models, spillAddr] at hM
         refine ⟨hSM, fun j hj => ?_⟩
         have hEq := u64_add_signExt16_eq_ofNat (w := w) hOk.1 (by omega)
@@ -1662,16 +1701,33 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
         exact hHdr (off.toInt.toNat + j) (by omega)
       · exact trivial
     | any | belowAcc =>
-      exact modelsWalk_of_models (spillShiftAddrRange_isWalk spLo spHi _ off rfl)
-        (spillShiftAddrRange_sound sp spLo spHi frameLo _ w off hLo hHi hMod)
+      exact modelsWalk_of_models (spillShiftAddrRangeCore_isWalk spLo spHi _ off rfl)
+        (spillShiftAddrRangeCore_sound sp spLo spHi frameLo _ w off hLo hHi hMod)
   case bot => exact False.elim hMod
   case accCount | accCountGe _ | accRem _ | accIxLen | acc0 _ | ixBound _ _ _ _ | accIdx _ _ _
     | accDupByte | accWalkDataLen | accWalkStride _ =>
-    dsimp only [spillShiftAddrRange, spillAddr]
+    dsimp only [spillShiftAddrRangeCore, spillAddr]
     exact trivial
   all_goals
-    exact modelsWalk_of_models (spillShiftAddrRange_isWalk spLo spHi _ off rfl)
-      (spillShiftAddrRange_sound sp spLo spHi frameLo _ w off hLo hHi hMod)
+    exact modelsWalk_of_models (spillShiftAddrRangeCore_isWalk spLo spHi _ off rfl)
+      (spillShiftAddrRangeCore_sound sp spLo spHi frameLo _ w off hLo hHi hMod)
+theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
+    (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
+    (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : p.ModelsWalk ws k sp frameLo w) :
+    (spillShiftAddrRange spLo spHi p off).ModelsWalk ws k sp frameLo (w + signExt16 off) := by
+  have hCore := spillShiftAddrRangeCore_sound_walk ws k sp spLo spHi frameLo p w off hLo hHi hMod
+  unfold spillShiftAddrRange
+  split
+  case h_2 => exact hCore
+  split
+  case h_2 => exact trivial
+  rename_i f r hA
+  split
+  case isFalse => exact trivial
+  rename_i hC
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
+  rw [signExt16_of_nonneg off hC.1]
+  exact SpillSafeProofs.noFrame_add sp frameLo w f r _ hC.2 (asNoFrame_modelsWalk hA hMod)
 theorem spillShiftAddr_sound (sp frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
     (hMod : p.Models sp frameLo w) : (spillShiftAddr sp p off).Models sp frameLo (w + signExt16 off) :=
   spillShiftAddrRange_sound sp sp sp frameLo p w off (Int.le_refl _) (Int.le_refl _) hMod
