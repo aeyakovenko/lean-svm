@@ -588,7 +588,8 @@ private theorem choice_step (code : Array Insn) (s : MachineState) (test : EdgeT
   all_goals simp only [jumpTo, hd, ↓reduceIte]
 
 /-- Validate either polarity of the actual emitted conditional, then its selected fetched path. -/
-def checkChoiceWith (get : Nat → Option Insn) (find : String → Option Nat) (fuel pc : Nat) (test : EdgeTest) (choice : Bool)
+def checkChoiceWith (get : Nat → Option Insn) (find : String → Option Nat) (fuel pc : Nat)
+    (test : EdgeTest) (choice : Bool)
     (moves : List Insn) (target : Nat) : Bool :=
   match get pc with
   | none => false
