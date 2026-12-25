@@ -126,7 +126,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
       "neverErr0\n\n") ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
-  "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
+  "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
+  s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
   (if certified then
     "theorem certifiedElf_so :\n" ++
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++

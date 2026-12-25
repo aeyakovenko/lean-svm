@@ -49,7 +49,7 @@ if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof >"
   echo "FAIL: the flipped .so was accepted"
   exit 1
 fi
-grep -q "decide (fullCert.elfBytes = suppliedElf)" "$work/bad.log" || {
+grep -q "decide (fullCert.elfBytes.data.toList = suppliedElf.data.toList)" "$work/bad.log" || {
   echo "FAIL: the flipped .so was rejected for the wrong reason (see $work/bad.log)"
   exit 1
 }
@@ -98,7 +98,7 @@ if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" 
   echo "FAIL: the changed .so was accepted under shadowed names"
   exit 1
 fi
-grep -q "decide (fullCert.elfBytes = suppliedElf)" "$work/shadow-bad.log" || {
+grep -q "decide (fullCert.elfBytes.data.toList = suppliedElf.data.toList)" "$work/shadow-bad.log" || {
   echo "FAIL: the changed .so was rejected for the wrong reason (see $work/shadow-bad.log)"
   exit 1
 }
