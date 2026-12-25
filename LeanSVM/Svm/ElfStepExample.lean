@@ -62,8 +62,7 @@ theorem addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntr
     have length : (instrStart c (m :: rest) signers data d.progId cpi linked returns).readU64 (ACC_MEM_LO + 88) =
         UInt64.ofNat (c.acctOrEmpty m.key).data.size := by
       have h := ChainLiveness.serializeTx_slot_accDataLen (c := c) (metas := m :: rest) (signers := signers)
-          (ix := data)
-        (progId := d.progId) bounds (j := 0) (by simp) first
+        (ix := data) (progId := d.progId) bounds (j := 0) (by simp) first
       rw [slot] at h
       exact h
     have small : (c.acctOrEmpty m.key).data.size < 2 ^ 64 := by
