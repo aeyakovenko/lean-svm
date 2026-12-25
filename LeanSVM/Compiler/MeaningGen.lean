@@ -383,6 +383,9 @@ private structure State where
   decls : Array String := #[]
   /-- The blocks' code, a block before the blocks cut out of it. -/
   codes : Array String := #[]
+  /-- For each block's code: the code it is cut from, the way down from there, and how many cuts
+  lie between that one and it. -/
+  cuts : List (String × String × List Nat × Nat) := []
   funs : Array String := #[]
   joins : List (MonoVar × Join) := []
   /-- The list of joins here, in the script of the block: `J` and what the block has declared. -/
@@ -1009,10 +1012,16 @@ private partial def block (parent : String) (path : List Nat) (env : Env) (code 
 private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env : Env) (code : MonoCode) :
     ReadM (String × String) := do
   let name := s!"meaningBlk{n}"
+  -- A cut from the block before would make unfolding the last of `n` blocks `n` deep, so blocks
+  -- are cut from one in every 16.
+  let (anchor, full, links) := match (← get).cuts.find? (·.1 == parent) with
+    | some (_, anchor, above, links) =>
+      if links < 16 then (anchor, above ++ path, links + 1) else (parent, path, 1)
+    | none => (parent, path, 1)
   let cut :=
     s!"def {name}Code : _root_.LeanSVM.Compiler.LowerSource.MonoCode :=\n" ++
-    s!"  {lib}subCode {path} {parent}\n\n"
-  modify fun s => { s with codes := s.codes.push cut }
+    s!"  {lib}subCode {full} {anchor}\n\n"
+  modify fun s => { s with codes := s.codes.push cut, cuts := (s!"{name}Code", anchor, full, links) :: s.cuts }
   let mut params := ""
   let mut args := ""
   let mut hyps := ""
@@ -1333,7 +1342,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let source := if isEntry then
         -- The entry is compared with the source at the address where the input is.
         s!"theorem meaningEntry_source : {fn} {svm}ACC_MEM_LO = _root_.{entry} {svm}ACC_MEM_LO := by\n" ++
-        s!"  try delta {blocks}\n"
+        s!"  delta {fn}\n"
       else
         -- A recursive function is compared with the unfolding of its source once.
         let unfold := if measure.isSome then
@@ -1385,7 +1394,9 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"      | {pattern} => {runValue}\n" ++
       s!"      | _ => fun _ => _root_.Option.none,\n" ++
       s!"    {meas}⟩\n\n" ++
-      (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]\n\n")
+      (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]" ++
+        -- The entry's blocks are opened one at a time as the comparison reaches them.
+        (if isEntry then s!" blocks [{", ".intercalate st.funs.toList.reverse}]" else "") ++ "\n\n")
     if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
     let total := s.monadic && !isEntry && !fails f.body &&
       (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
@@ -1522,8 +1533,8 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"theorem neverErr0 : _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0\n" ++
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
-    s!"  delta {" ".intercalate allFuns}\n" ++
-    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step)\n\n" ++
+    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step | " ++
+      s!"svm_open [{", ".intercalate allFuns}])\n\n" ++
     correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
       "sourceCorrespondenceOrRefuses" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.

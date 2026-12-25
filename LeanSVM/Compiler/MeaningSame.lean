@@ -66,9 +66,32 @@ theorem ite_bxor {α : Type} (a b : Bool) (x y : α) :
       = if b = true then (if a = true then y else x) else (if a = true then x else y) := by
   cases a <;> cases b <;> rfl
 
-syntax "svm_same" "[" ident,* "]" : tactic
+/-- Unfolds those of the listed definitions that the goal applies, once: not what their bodies
+apply. A function is read back as one block after another, and unfolding them all builds a term as
+deep as the function is long, past Lean's recursion depth. -/
+syntax (name := svmOpen) "svm_open" "[" ident,* "]" : tactic
+
+open Lean Elab Tactic Meta in
+@[tactic svmOpen] def evalSvmOpen : Tactic := fun stx => do
+  let `(tactic| svm_open [$ds,*]) := stx | throwUnsupportedSyntax
+  let names ← ds.getElems.mapM fun d => realizeGlobalConstNoOverloadWithInfo d
+  let names := names.foldl (fun (s : NameSet) n => s.insert n) {}
+  liftMetaTactic fun goal => do
+    let target ← instantiateMVars (← goal.getType)
+    let opened ← Core.transform target (pre := fun e => do
+      let .const n levels := e.getAppFn | return .continue
+      unless names.contains n do return .continue
+      let value ← instantiateValueLevelParams (← getConstInfo n) levels
+      return .done (value.beta e.getAppArgs))
+    if opened == target then throwError "nothing to open"
+    return [← goal.replaceTargetDefEq opened]
+
+syntax "svm_same" "[" ident,* "]" (&"blocks" "[" ident,* "]")? : tactic
 macro_rules
-  | `(tactic| svm_same [$ds,*]) =>
+  | `(tactic| svm_same [$ds,*] $[blocks [$bs,*]]?) => do
+    let openBlocks ← match bs with
+      | some bs => `(tactic| svm_open [$bs,*])
+      | none => `(tactic| fail "no blocks")
     `(tactic| (try delta $(ds.getElems)*
                try simp only [LeanSVM.Verify.DslEvent.verifiedBody, SolanaM.require, Input.numAccounts,
                  Input.firstAccount, AccountView.requireNonDup, AccountView.isWritable, AccountView.ownerPtr,
@@ -79,6 +102,10 @@ macro_rules
                  ite_band, ite_bor, ite_beq, ite_bxor]
                repeat (any_goals (first
                  | with_reducible rfl
+                 | ($openBlocks:tactic
+                    try simp only [SolanaM.require, loadU64, storeU64, log64, setReturnData, getClock,
+                      UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind,
+                      src_ite_bind, dite_eq_ite, ite_band, ite_bor, ite_beq, ite_bxor])
                  | refine bind_same _ fun _ => ?_
                  | (refine ite_swap ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
                  -- A condition that was matched before and passed through a join.
