@@ -441,18 +441,33 @@ def isRodataTableConst (env : Environment) (declName : Name) : Bool :=
     | _ => false
   | none => false
 
-/-- Allocate `size` bytes (8-byte aligned) on the sBPF stack frame (`r10 - total`), 0 heap! -/
+/-- The word that holds the start of the last allocation: the last one of the VM's stack region (lean-svm#173). -/
+private def stackCell : UInt64 := 0x20003FFF8
+
+/-- Take `size` bytes (8-byte aligned) below the pointer in `stackCell`. Nothing gives them back before the
+instruction ends, so each buffer is fresh: zero, like `rawStackAlloc`'s. -/
 private def allocStack (size : Nat) : LowerM VReg := do
   let aligned := ((size + 7) / 8) * 8
-  let st ← get
-  let newTotal := st.stackAllocBytes + aligned
-  if newTotal > 4096 then
-    throw s!"stack allocation exceeds Solana 4KB frame limit ({newTotal} bytes)"
-  set { st with stackAllocBytes := newTotal }
+  if aligned > 0x40000 then
+    throw s!"stack allocation exceeds the VM's 256KB stack region ({aligned} bytes)"
+  let cell ← emitConst stackCell
+  let old ← freshVReg
+  emit (.load .b8 old cell 0)
   let r ← freshVReg
-  emit (.stackAddr r (Int16.ofInt (-(newTotal : Int))))
-  modify fun st => { st with allocExt := st.allocExt.insert r aligned }
+  emit (.binImm .sub64 r old (Int32.ofNat aligned))
+  emit (.store .b8 cell 0 r)
   return r
+
+/-- The entry's first write: the cell starts with its own address, if anything allocates from it. -/
+private def initStackCell (entry : Func) (helpers : Array Func) : Func :=
+  let allocates (f : Func) := f.blocks.any fun b => b.stmts.any fun st =>
+    match st with | .constImm _ v => v == stackCell | _ => false
+  if !(allocates entry || helpers.any allocates) then entry else
+    let r := entry.nextVReg
+    { entry with
+      blocks := entry.blocks.map fun b =>
+        if b.id == 0 then { b with stmts := #[.constImm r stackCell, .store .b8 r 0 r] ++ b.stmts } else b
+      nextVReg := r + 1 }
 
 /-- Record that `stackAddr` result `r` is the base of a `bytes`-byte stack buffer. -/
 private def noteAllocExt (r : VReg) (bytes : Nat) : LowerM Unit :=
@@ -1689,7 +1704,7 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   -- === Stack Buffer Allocation (Zero Heap!) ===
   | ``LeanSVM.rawStackAlloc =>
     if (← get).loopNesting != 0 then
-      throw "LeanSVM.stackAlloc cannot be called inside a tail-recursive loop (a static r10-relative slot would alias across iterations, diverging from Runtime.rawStackAlloc; hoist stackAlloc outside the loop or outline the helper)"
+      throw "LeanSVM.stackAlloc cannot be called inside a tail-recursive loop (its bytes are not given back before the instruction ends, so they cannot be bounded; allocate before the loop and pass the buffer in, or write a fixed number of turns without a loop)"
     let sizeVal := vals.getD 0 .erased
     let sizeNat ← match valToConstNat? sizeVal with
       | some n => pure n
@@ -7845,9 +7860,10 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
     let initState : LowerState := { env, callCounts := counts, outlineRejected := rejected }
     match action.run initState with
     | .ok (fn, finalSt) =>
+      let helpers := finalSt.outlinedHelpers.map foldDecidedZeroTests
       let prog : Program := {
-        entry := foldDecidedZeroTests fn
-        helpers := finalSt.outlinedHelpers.map foldDecidedZeroTests
+        entry := initStackCell (foldDecidedZeroTests fn) helpers
+        helpers
         rodata := finalSt.rodata.bytes
         rodataTables := finalSt.rodataTables
       }

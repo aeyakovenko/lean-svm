@@ -28,13 +28,19 @@ def helper : Func where
 def entry : Func where
   name := "entry"
   params := #[0]
-  blocks := #[{ id := 0, stmts := #[.call none "fn_1_" #[0], .call none "fn_1_" #[0], .constImm 1 0], term := .ret 1 }]
-  nextVReg := 2
+  blocks := #[{ id := 0, stmts := #[.constImm 2 cell, .store .b8 2 0 2, .call none "fn_1_" #[0],
+    .call none "fn_1_" #[0], .constImm 1 0], term := .ret 1 }]
+  nextVReg := 3
 
 def program : Program := { entry, helpers := #[helper], rodata := ByteArray.empty }
 
 /-- info: true -/
 #guard_msgs in #eval (checkSpillSafety program).isNone
+
+/- Without the start value in the cell, what is read from it is no pointer. -/
+/-- info: false -/
+#guard_msgs in #eval (checkSpillSafety { program with entry := { entry with blocks := #[
+  { id := 0, stmts := #[.call none "fn_1_" #[0], .constImm 1 0], term := .ret 1 }] } }).isNone
 
 /-! Refused: a store one byte past the buffer, and anything but the new end written to the cell. -/
 
@@ -74,8 +80,8 @@ private def set : Func where
   nextVReg := 3
 
 private def calls (stmts : Array Stmt) : Program :=
-  { program with entry := { entry with blocks := #[{ id := 0, stmts := stmts.push (.constImm 9 0), term := .ret 9 }],
-                                       nextVReg := 10 },
+  let all : Array Stmt := #[.constImm 8 cell, .store .b8 8 0 8] ++ stmts.push (.constImm 9 0)
+  { program with entry := { entry with blocks := #[{ id := 0, stmts := all, term := .ret 9 }], nextVReg := 10 },
                  helpers := #[new, set] }
 
 /-- `v0` is the input, `v1` and `v2` are two buffers; `v3` is read from the first one and written through. -/
@@ -116,7 +122,7 @@ def looping : Program :=
 /-- The same through a call: the helper itself has no loop. -/
 def loopingCall : Program :=
   { program with entry := { entry with blocks := #[
-    { id := 0, stmts := #[], term := .jmp 1 #[] },
+    { id := 0, stmts := #[.constImm 2 cell, .store .b8 2 0 2], term := .jmp 1 #[] },
     { id := 1, stmts := #[.call none "fn_1_" #[0]], term := .jmp 1 #[] }] } }
 
 /-- info: some "TraceSpillSafe violation in 'entry': allocation on a loop: call of one" -/
