@@ -1,5 +1,6 @@
 /- LeanSVM.Compiler.SpillTransfer (M11a, `#169` / `lean-svm#73`): abstract-interpretation transfer,
    join, block-entry, call, and return soundness over `SpillSafe` / `SpillSafeProofs`. -/
+import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.SpillSafeProofs
 import LeanSVM.Compiler.LowerProofs
 import LeanSVM.Compiler.ProgramRefinement
@@ -163,6 +164,7 @@ def SpillVal.le (a b : SpillVal) : Bool :=
   | _, _ => match spillAddr a, spillAddr b with
     | .inputPtr l h, .inputPtr x y => decide (x ≤ l ∧ h ≤ y)
     | .stackPtr bl bh l h, .stackPtr cl ch x y => bl == cl && bh == ch && decide (cl ≤ x ∧ x ≤ l ∧ h ≤ y ∧ y ≤ ch)
+    | .regionPtr bl bh l h, .regionPtr cl ch x y => bl == cl && bh == ch && decide (cl ≤ x ∧ x ≤ l ∧ h ≤ y ∧ y ≤ ch)
     | .purePtrBox m, .purePtrBox n => decide (n ≤ m)
     | .numAccs l h, .numAccs x y => decide (x ≤ l ∧ h ≤ y)
     | .const c, .range x y => decide (x ≤ (c.toNat : Int) ∧ (c.toNat : Int) ≤ y)
@@ -1141,6 +1143,8 @@ def spillValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
       else if l ≤ x && y ≤ h then .inputPtr l h else .unknown
   | .stackPtr bl bh l h, .stackPtr cl ch x y => if bl == cl && bh == ch && bl ≤ min l x && max h y ≤ bh then
       .stackPtr bl bh (min l x) (max h y) else .unknown
+  | .regionPtr bl bh l h, .regionPtr cl ch x y => if bl == cl && bh == ch && bl ≤ min l x && max h y ≤ bh then
+      .regionPtr bl bh (min l x) (max h y) else .unknown
   | .purePtrBox m, .purePtrBox n => .purePtrBox (min m n)
   | .callerBox c1 m z1, .callerBox c2 n z2 => .callerBox (c1 && c2) (min m n) (z1.join z2)
   | .const _, .const _ | .range .., .const _ | .const _, .range .. | .range .., .range .. =>
@@ -1246,6 +1250,8 @@ def spillShiftAddrRange (spLo spHi : Int) (p : SpillVal) (off : Int16) : SpillVa
         .inputPtr (l + off.toInt) (h + off.toInt) else .unknown
     | .stackPtr bl bh l h => if bl ≤ l + off.toInt && h + off.toInt ≤ bh && 0 ≤ spLo + l + off.toInt &&
         spHi + h + off.toInt < 2 ^ 64 then .stackPtr bl bh (l + off.toInt) (h + off.toInt) else .unknown
+    | .regionPtr bl bh l h => if bl ≤ l + off.toInt && h + off.toInt ≤ bh && 0 ≤ 0x200001000 + l + off.toInt &&
+        0x200001000 + h + off.toInt < 2 ^ 64 then .regionPtr bl bh (l + off.toInt) (h + off.toInt) else .unknown
     | .callerBox clean n ba => if 0 ≤ off.toInt && off.toInt < (n : Int) then
         .callerBox clean (n - off.toInt.toNat) ba else .unknown
     | _ => .unknown
@@ -1619,6 +1625,11 @@ private def spillBinTransferPure (op : BinOp) (a b : SpillVal) : SpillVal :=
       if 0 ≤ l && l ≤ h && c.toNat < 64 && h * (2 ^ c.toNat : Nat) < 2 ^ 64 then
         .range (l * (2 ^ c.toNat : Nat)) (h * (2 ^ c.toNat : Nat)) else .unknown
   | .and64, .range _ h, .const _ => .range 0 h
+  -- A field or an element of an `alloc` buffer.
+  | .add64, .regionPtr bl bh l h, .const c | .add64, .const c, .regionPtr bl bh l h =>
+      if bl ≤ l && h + c.toNat < bh && 0 ≤ 0x200001000 + l && 0x200001000 + h + c.toNat < 2 ^ 64 then .regionPtr bl bh (l + c.toNat) (h + c.toNat) else .unknown
+  | .add64, .regionPtr bl bh l h, .range x y | .add64, .range x y, .regionPtr bl bh l h =>
+      if 0 ≤ x && x ≤ y && bl ≤ l && h + y < bh && 0 ≤ 0x200001000 + l && 0x200001000 + h + y < 2 ^ 64 then .regionPtr bl bh (l + x) (h + y) else .unknown
   | _, _, _ => .unknown
 private theorem spillBinTransferPure_isWalk (op : BinOp) (a b : SpillVal) :
     (spillBinTransferPure op a b).isWalk = false := by
@@ -2772,6 +2783,7 @@ def spillFrameSlot (sp frameLo : Int) (stackAllocBytes : Nat) (off : Int16) : Sp
 def spillPtrBelowAccLo (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .stackPtr _ bh _ h => decide (spHi + bh ≤ 2 ^ 64 ∧ spHi + h + (n : Int) ≤ 0x400000000)
+  | .regionPtr _ bh _ h => decide (0x200001000 + bh ≤ (2 : Int) ^ 64 ∧ 0x200001000 + h + (n : Int) ≤ 0x400000000)
   | .callerBox _ bytes .belowAcc => decide (n ≤ bytes)
   | _ => decide (n = 0)
 def SpillEnv.hasAcc0 (env : SpillEnv) : Bool :=
@@ -3103,12 +3115,24 @@ private def fixedAccNonDupIdx? (env : SpillEnv) (base : VReg) : Option Nat :=
   match env.get base with
   | .accWalk false (.fixed idx _ true) => some idx
   | _ => none
+/-- The buffer of an `alloc` of `size` bytes: somewhere between `lo` and the cell, both as offsets from the entry
+frame's `r10`. `lo` is the certificate's floor, above every frame; without one the result is not followed. -/
+def spillAllocVal (lo : Option Int) (size : Int32) : SpillVal :=
+  let top : Int := 0x3EFF8  -- `stackCell - 0x200001000`
+  match lo with
+  | some lo => if 0 ≤ size.toInt && lo ≤ top - size.toInt then
+      .regionPtr lo top lo (top - size.toInt) else .unknown
+  | none => .unknown
 def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv)
-    (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true) : SpillEnv :=
+    (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true) (allocLo : Option Int := none) : SpillEnv :=
   match s with
   | .constImm d val => env.set d (.const val)
   | .constRodata d _ => env.set d .rodataPtr
-  | .alloc d _ => env.set d .unknown
+  | .alloc d size =>
+      -- The count in `stackCell` changes, so no slot at or above the cell survives. None is, in a real frame.
+      let e := env.set d (spillAllocVal allocLo size)
+      { e with stackSlots := e.stackSlots.filter fun sl => decide (spHi + sl.1 + 8 ≤ 0x20003FFF8),
+               boxSlots := if spHi ≤ 0x20003FFF8 then e.boxSlots else [] }
   | .mov d src => env.set d (env.get src)
   | .binOp op d l r =>
       let ptrAdd (p rIdx : VReg) : Option SpillVal :=
@@ -3274,7 +3298,8 @@ def spillStmtClean (spLo spHi : Int) (env : SpillEnv) (s : Stmt) (accClean : Boo
   | .call .. => false
   | _ => accClean
 def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
-    (preEnv postEnv : SpillEnv) (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true) : Bool :=
+    (preEnv postEnv : SpillEnv) (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true)
+    (allocLo : Option Int := none) : Bool :=
   let writeOk := match s with
     | .store sz b o _ | .storeImm sz b o _ =>
         let dst := spillShiftAddrRange spLo spHi (preEnv.get b) o
@@ -3287,10 +3312,11 @@ def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     | .storeStack sz o _ | .storeStackImm sz o _ =>
         spillWritable (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
     | .syscall _ sym args => checkSpillSyscallWrites preEnv sym args
-    | .alloc .. => false -- not yet: the cell is not one of the private addresses of this analysis (lean-svm#173)
+    -- The write to the cell is below no frame's spills; an `alloc` with no room below the floor is refused.
+    | .alloc _ size => spillAllocVal allocLo size != .unknown
     | _ => true
   writeOk && (!useWalk || stmtWalkMemSafe spLo spHi frameLo stackAllocBytes preEnv s) &&
-    (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean).le postEnv
+    (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean allocLo).le postEnv
 def checkSpillStmt (sp frameLo : Int) (stackAllocBytes : Nat) (preEnv postEnv : SpillEnv) (s : Stmt) : Bool :=
   checkSpillStmtRange sp sp frameLo stackAllocBytes preEnv postEnv s
 private theorem spillEnvModels_set (sp frameLo : Int) (env : SpillEnv) (st : IRState)
@@ -3361,6 +3387,11 @@ private theorem spillPtrBelowAccLo_bounds {sp spHi frameLo : Int} {p : SpillVal}
   case stackPtr bl bh l h =>
     rw [hv] at hSafe hM
     simp only [decide_eq_true_eq] at hSafe
+    omega
+  case regionPtr bl bh l h =>
+    rw [hv] at hSafe hM
+    simp only [decide_eq_true_eq] at hSafe
+    simp only [SpillVal.Models, spillAddr] at hM
     omega
   case callerBox cl bytes z =>
     rw [hv] at hSafe hM
@@ -4128,6 +4159,103 @@ private theorem affRelsAfterBinImm_sound {ws : SpillWalkSpec} {k : Nat} {sp fram
               | _ => cases hIn1
             · cases hAdd
 
+/-- What the transfer of an `alloc` assumes of the state: the buffer it takes lies above the floor `lo`. -/
+def AllocRoom (frameLo : Int) (lo : Option Int) (s : Stmt) (mem : UInt64 → UInt8) : Prop :=
+  ∀ d size l, s = .alloc d size → lo = some l →
+    frameLo ≤ 0x200001000 + l ∧ 0 ≤ 0x200001000 + l ∧
+    ((loadBytes mem stackCell .b8).toNat : Int) + size.toInt ≤ 0x3EFF8 - l
+
+private theorem spillAllocVal_sound (sp frameLo : Int) (lo : Option Int) (d : VReg) (size : Int32)
+    (mem : UInt64 → UInt8) (hRoom : AllocRoom frameLo lo (.alloc d size) mem)
+    (hOk : spillAllocVal lo size ≠ .unknown) :
+    (spillAllocVal lo size).Models sp frameLo
+      (stackCell - evalBinImm .add64 (loadBytes mem stackCell .b8) size) := by
+  cases lo with
+  | none => exact absurd rfl hOk
+  | some l =>
+    unfold spillAllocVal at hOk ⊢
+    simp only at hOk ⊢
+    split at hOk
+    case isFalse => exact absurd rfl hOk
+    case isTrue hc =>
+      rw [if_pos hc]
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      obtain ⟨hFl, h0, hFit⟩ := hRoom d size l rfl rfl
+      have hCell : stackCell.toNat = 8590196728 := by decide
+      have hT : ((loadBytes mem stackCell .b8 + signExt32 size).toNat : Int) =
+          (loadBytes mem stackCell .b8).toNat + size.toInt :=
+        DataLenBounds.signExt32_add_toNat (by omega) (by omega)
+      have add : evalBinImm .add64 (loadBytes mem stackCell .b8) size =
+          loadBytes mem stackCell .b8 + signExt32 size := rfl
+      have hLe : loadBytes mem stackCell .b8 + signExt32 size ≤ stackCell := by
+        rw [UInt64.le_iff_toNat_le]
+        omega
+      have hW : ((stackCell - (loadBytes mem stackCell .b8 + signExt32 size)).toNat : Int) =
+          8590196728 - ((loadBytes mem stackCell .b8).toNat + size.toInt) := by
+        rw [UInt64.toNat_sub_of_le _ _ hLe]
+        have := UInt64.le_iff_toNat_le.mp hLe
+        omega
+      rw [add]
+      simp only [SpillVal.Models, spillAddr]
+      refine ⟨hFl, by omega, by omega, by omega, by omega⟩
+
+private theorem spillAlloc_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp spHi frameLo : Int)
+    (env : SpillEnv) (st : IRState) (d : VReg) (av : SpillVal) (cv total : UInt64) (accClean : Bool)
+    {k? : Option Nat} (hKEq : match k? with | none => True | some k0 => k = k0)
+    (hHi : sp ≤ spHi) (hSp : (st.stackPtr.toNat : Int) = sp)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
+    (hExtra : SpillEnvExtra sp frameLo env st ws)
+    (hk : k ≤ ws.accs.length)
+    (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
+    (hVal : av.ModelsWalk ws k sp frameLo cv) :
+    SpillEnvModels sp frameLo
+      { env.set d av with
+        stackSlots := (env.set d av).stackSlots.filter fun sl => decide (spHi + sl.1 + 8 ≤ 0x20003FFF8),
+        boxSlots := if spHi ≤ 0x20003FFF8 then (env.set d av).boxSlots else [] }
+      ((st.setMem (storeBytes st.mem stackCell .b8 total)).setVReg d cv) (some ws) accClean k? := by
+  have hCell : stackCell.toNat = 8590196728 := by decide
+  have keep : ∀ a : UInt64, a.toNat + 8 ≤ stackCell.toNat →
+      loadBytes (storeBytes st.mem stackCell .b8 total) a .b8 = loadBytes st.mem a .b8 := fun a ha =>
+    loadBytes_storeBytes_disjoint_b8 _ _ _ _ _ (by omega) (by simp [ProgramRefinement.memSizeNat, hCell])
+      (Or.inl ha)
+  have base := spillEnvModels_set_walk ws k sp frameLo env st d av cv accClean hKEq hSp hMem hExtra hk hRegs hVal
+  obtain ⟨hSp', _, hExtra', k', hKEq', hk', hRegs'⟩ := base
+  refine ⟨hSp', fun hc a ha => ?_, ⟨hExtra'.1, fun sl hsl => ?_, fun bs hbs => ?_⟩, k', hKEq', hk', hRegs'⟩
+  · have := ha.ge_accLo
+    have hAcc : ACC_MEM_LO.toNat = 17179869184 := by decide
+    refine (?_ : storeBytes st.mem stackCell .b8 total a = st.mem a).trans (hMem hc a ha)
+    refine ProgramRefinement.storeBytes_outside _ _ _ _ _ fun j hj => ?_
+    intro h
+    have := congrArg UInt64.toNat h
+    change j < 8 at hj
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)] at this
+    omega
+  · simp only [List.mem_filter, decide_eq_true_eq] at hsl
+    have h0 := hExtra'.2.1 sl hsl.1
+    obtain ⟨lo, hi, free, val⟩ := h0
+    refine ⟨lo, hi, free, ?_⟩
+    have hA : (UInt64.ofNat (sp + sl.1).toNat).toNat = (sp + sl.1).toNat := by
+      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    change sl.2.ModelsWalk ws 0 sp frameLo (loadBytes (storeBytes st.mem stackCell .b8 total) _ .b8)
+    rw [keep _ (by omega)]
+    exact val
+  · simp only at hbs
+    split at hbs
+    case isFalse => exact nomatch hbs
+    case isTrue hs =>
+      have h0 := hExtra'.2.2 bs hbs
+      obtain ⟨o0, lo, below, hi, free, val⟩ := h0
+      refine ⟨o0, lo, below, hi, free, ?_⟩
+      have hR := ((st.setVReg d cv).vregs bs.1).toNat_lt
+      have hA : ((st.setVReg d cv).vregs bs.1 + UInt64.ofNat bs.2.1.toNat).toNat =
+          ((st.setVReg d cv).vregs bs.1).toNat + bs.2.1.toNat := by
+        rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := bs.2.1.toNat) (by omega),
+          Nat.mod_eq_of_lt (by omega)]
+      change bs.2.2.ModelsWalk ws 0 sp frameLo (loadBytes (storeBytes st.mem stackCell .b8 total)
+        ((st.setVReg d cv).vregs bs.1 + UInt64.ofNat bs.2.1.toNat) .b8)
+      rw [keep _ (by omega)]
+      exact val
+
 theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     (preEnv postEnv : SpillEnv) (s : Stmt) (st st' : IRState)
     (walk? : Option SpillWalkSpec := none) (useWalk : Bool := false) (accClean : Bool := true)
@@ -4135,7 +4263,10 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
     (hWalk : walk?.isSome = useWalk)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi)
     (hPre : SpillEnvModels sp frameLo preEnv st walk? accClean k?) (hEval : evalIRStmt s st = some st')
-    (hCheck : checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv postEnv s useWalk accClean = true) :
+    (allocLo : Option Int := none)
+    (hRoom : AllocRoom frameLo allocLo s st.mem := by intro _ _ _ _ h; cases h)
+    (hCheck : checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv postEnv s useWalk accClean
+      allocLo = true) :
     SpillEnvModels sp frameLo postEnv st' walk? (spillStmtClean spLo spHi preEnv s accClean) k? := by
   simp only [checkSpillStmtRange, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hCheck
   apply spillEnv_le_sound_walk sp frameLo _ postEnv st' walk? _ k? hCheck.2
@@ -4144,7 +4275,12 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
     have hUW : useWalk = false := hWalk.symm
     subst hUW
     cases s
-    case alloc => simp at hCheck
+    case alloc d size =>
+      simp only [evalIRStmt, Option.some.injEq] at hEval
+      simp only [bne_iff_ne] at hCheck
+      rw [← hEval]
+      exact spillEnvModels_set sp frameLo preEnv (st.setMem _) d _ _ hPre
+        (spillAllocVal_sound sp frameLo allocLo d size st.mem hRoom hCheck.1.1)
     all_goals simp only [evalIRStmt] at hEval
     all_goals try contradiction
     all_goals try simp only [Option.some.injEq] at hEval
@@ -4190,7 +4326,20 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
     subst hUW
     obtain ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩ := hPre
     cases s
-    case alloc => simp at hCheck
+    case alloc d size =>
+      simp only [evalIRStmt, Option.some.injEq] at hEval
+      simp only [bne_iff_ne] at hCheck
+      rw [← hEval]
+      have hVal : (spillAllocVal allocLo size).ModelsWalk ws k sp frameLo
+          (stackCell - evalBinImm .add64 (loadBytes st.mem stackCell .b8) size) := by
+        have h := spillAllocVal_sound sp frameLo allocLo d size st.mem hRoom hCheck.1.1
+        revert h
+        unfold spillAllocVal
+        cases allocLo with
+        | none => exact id
+        | some l => simp only; split <;> exact id
+      exact spillAlloc_sound_walk ws k sp spHi frameLo preEnv st d _ _ _ accClean hKEq hHi hSp hMem hExtra hk
+        hRegs hVal
     all_goals simp only [evalIRStmt] at hEval
     all_goals try contradiction
     all_goals try simp only [Option.some.injEq] at hEval
@@ -4832,7 +4981,7 @@ theorem spillTransferRange_sound (sp spLo spHi frameLo : Int) (stackAllocBytes :
     (hCheck : checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv postEnv s = true) :
     SpillEnvModels sp frameLo postEnv st' :=
   spillTransferRange_sound_walk sp spLo spHi frameLo stackAllocBytes preEnv postEnv s st st'
-    none false true none rfl hLo hHi hPre hEval hCheck
+    none false true none rfl hLo hHi hPre hEval none (by intro _ _ _ _ h; cases h) hCheck
 /-- Statement transfer soundness: any non-trapping `evalIRStmt` step preserves `SpillEnvModels`. -/
 theorem spillTransfer_sound (sp frameLo : Int) (stackAllocBytes : Nat)
     (preEnv postEnv : SpillEnv) (s : Stmt) (st st' : IRState)

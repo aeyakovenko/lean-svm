@@ -1,0 +1,58 @@
+import LeanSVM.Compiler.SpillCertSynth
+
+/-!
+# `alloc` in the certificate-checking spill analysis (lean-svm#173)
+
+`checkSpillProgFrameAllocUnproved` follows a buffer: loads and stores in it pass, beside a host call that
+writes into it.
+The proved checkers still refuse the program.
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Compiler.SpillAllocTest
+
+open LeanSVM.Compiler LeanSVM.Compiler.SpillReachability ProgramRefinement RuntimeFrameSafety
+
+/-- 64 bytes, the clock written into them, a word read and stored back further on. -/
+def body (extra : Array Stmt) : Func where
+  name := "entry"
+  params := #[0]
+  blocks := #[{ id := 0, term := .ret 4, stmts := #[.alloc 1 64, .syscall (some 2) "sol_get_clock_sysvar" #[1],
+    .load .b8 3 1 0, .store .b8 1 48 3, .constImm 4 0].append extra }]
+  nextVReg := 8
+
+def program (extra : Array Stmt) : Program := { entry := body extra, helpers := #[], rodata := ByteArray.empty }
+
+private def funcCert (f : Func) : FuncCert :=
+  { func := f,
+    alloc := { locs := {}, orderedBlocks := f.blocks, totalStackBytes := 0, spillCount := 0, usesScratch := false },
+    inCert := [(0, [])], outCert := [(0, [])] }
+
+private def frames : FrameLayoutCert := { maxDepth := 1, maxFrameBytes := 64, entryRank := 0, helperRanks := [] }
+
+private def cert (p : Program) : SpillProgCert := SpillCertSynth.synthSpillProgCert p 0x200001000 1 false
+
+private def accepted (p : Program) : Bool :=
+  checkSpillProgFrameAllocUnproved frames (funcCert p.entry) [] 0x200001000 (cert p) p
+
+/-- info: true -/
+#guard_msgs in #eval accepted (program #[])
+-- With the account walk, the mode `--certify` synthesizes in.
+/-- info: true -/
+#guard_msgs in #eval checkSpillProgFrameAllocUnproved frames (funcCert (body #[])) [] 0x200001000
+  (SpillCertSynth.synthSpillProgCert (program #[]) 0x200001000 1 true) (program #[])
+/-- info: false -/
+#guard_msgs in #eval checkSpillProgFrame frames (funcCert (body #[])) [] 0x200001000 (cert (program #[])) (program #[])
+
+/-! Refused: a load past the buffer, a store to the cell through a pointer that is no buffer, and more than the region
+holds. Where a host call writes is not checked here; that is the `host` field of `RuntimeAdmissibility`. -/
+
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.load .b8 5 1 64])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.constImm 5 stackCell, .store .b8 5 0 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.alloc 5 0x3F000])
+
+end LeanSVM.Compiler.SpillAllocTest
