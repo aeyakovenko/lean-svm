@@ -198,6 +198,74 @@ theorem apply_storeU64 {a v : UInt64} (hd : findDecl m ``rawStoreU64 = none) :
   simp only [applyFn, hd, h, liftStep, rawStoreU64, hw, hm]
   rfl
 
+theorem apply_loadU16 {a : UInt64} (hd : findDecl m ``rawLoadU16 = none) :
+    applyFn m ro call ``rawLoadU16 [.scalar a, .erased]
+      = liftStep (fun x : UInt16 => .scalar x.toUInt64) (rawLoadU16 a) := by
+  funext mc
+  have h : evalPrim ro ``rawLoadU16 [.scalar a, .erased] mc =
+      .val (okVal (.scalar (LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b2))) mc := rfl
+  have hr : ((SvmState.ofMemMeta mc.mem mc.host).readU16 a).toUInt64 =
+      LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b2 :=
+    CompileProofs.svmState_readU16_eq_loadBytes _ _
+  simp only [applyFn, hd, h, liftStep, rawLoadU16, hr]
+  cases mc
+  rfl
+
+theorem apply_loadU32 {a : UInt64} (hd : findDecl m ``rawLoadU32 = none) :
+    applyFn m ro call ``rawLoadU32 [.scalar a, .erased]
+      = liftStep (fun x : UInt32 => .scalar x.toUInt64) (rawLoadU32 a) := by
+  funext mc
+  have h : evalPrim ro ``rawLoadU32 [.scalar a, .erased] mc =
+      .val (okVal (.scalar (LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b4))) mc := rfl
+  have hr : ((SvmState.ofMemMeta mc.mem mc.host).readU32 a).toUInt64 =
+      LeanSVM.Compiler.Proofs.loadBytes mc.mem a .b4 :=
+    CompileProofs.svmState_readU32_eq_loadBytes _ _
+  simp only [applyFn, hd, h, liftStep, rawLoadU32, hr]
+  cases mc
+  rfl
+
+theorem apply_storeU8 {a : UInt64} {v : UInt8} (hd : findDecl m ``rawStoreU8 = none) :
+    applyFn m ro call ``rawStoreU8 [.scalar a, .scalar v.toUInt64, .erased]
+      = liftStep (fun _ => .erased) (rawStoreU8 a v) := by
+  funext mc
+  have h : evalPrim ro ``rawStoreU8 [.scalar a, .scalar v.toUInt64, .erased] mc = .val (okVal .erased)
+      { mc with mem := LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b1 v.toUInt64 } := rfl
+  have hw : ((SvmState.ofMemMeta mc.mem mc.host).writeU8 a v).mem =
+      LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b1 v.toUInt64 :=
+    CompileProofs.svmState_writeU8_eq_storeBytes _ _ _
+  have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU8 a v).toMeta = mc.host := by
+    cases mc with | mk mem host sp => cases host; rfl
+  simp only [applyFn, hd, h, liftStep, rawStoreU8, hw, hm]
+  rfl
+
+theorem apply_storeU16 {a : UInt64} {v : UInt16} (hd : findDecl m ``rawStoreU16 = none) :
+    applyFn m ro call ``rawStoreU16 [.scalar a, .scalar v.toUInt64, .erased]
+      = liftStep (fun _ => .erased) (rawStoreU16 a v) := by
+  funext mc
+  have h : evalPrim ro ``rawStoreU16 [.scalar a, .scalar v.toUInt64, .erased] mc = .val (okVal .erased)
+      { mc with mem := LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b2 v.toUInt64 } := rfl
+  have hw : ((SvmState.ofMemMeta mc.mem mc.host).writeU16 a v).mem =
+      LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b2 v.toUInt64 :=
+    CompileProofs.svmState_writeU16_eq_storeBytes _ _ _
+  have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU16 a v).toMeta = mc.host := by
+    cases mc with | mk mem host sp => cases host; rfl
+  simp only [applyFn, hd, h, liftStep, rawStoreU16, hw, hm]
+  rfl
+
+theorem apply_storeU32 {a : UInt64} {v : UInt32} (hd : findDecl m ``rawStoreU32 = none) :
+    applyFn m ro call ``rawStoreU32 [.scalar a, .scalar v.toUInt64, .erased]
+      = liftStep (fun _ => .erased) (rawStoreU32 a v) := by
+  funext mc
+  have h : evalPrim ro ``rawStoreU32 [.scalar a, .scalar v.toUInt64, .erased] mc = .val (okVal .erased)
+      { mc with mem := LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b4 v.toUInt64 } := rfl
+  have hw : ((SvmState.ofMemMeta mc.mem mc.host).writeU32 a v).mem =
+      LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b4 v.toUInt64 :=
+    CompileProofs.svmState_writeU32_eq_storeBytes _ _ _
+  have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU32 a v).toMeta = mc.host := by
+    cases mc with | mk mem host sp => cases host; rfl
+  simp only [applyFn, hd, h, liftStep, rawStoreU32, hw, hm]
+  rfl
+
 theorem apply_binop {fn : Lean.Name} {a b : UInt64} {f : UInt64 → UInt64 → UInt64}
     (hd : findDecl m fn = none)
     (hf : scalarBinOps.lookup fn = some f) :

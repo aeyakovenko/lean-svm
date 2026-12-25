@@ -306,6 +306,7 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
     | none => match ← bound env v with
       | ⟨.word t, _⟩ => pure (some t)
       | ⟨.narrow _ t, _⟩ => pure (some t)
+      | ⟨.cond t, _⟩ => pure (some s!"({t})")
       | _ => pure none
   let st ← get
   let app := " ".intercalate (i.name :: args)
@@ -342,9 +343,20 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let effect (value : Value) (binder act rule : String) := do
       let env' := (y, local' .erased) :: (x, local' value) :: env
       let (t, p) ← enter parent (path ++ [0, 1]) env' b
-      -- A store's equation takes the machine only; the others take the loaded word too.
-      let binders := if value matches .erased then "_" else s!"{binder} _"
-      pure (s!"{act} >>= fun {binder} =>\n{t}", s!"refine {lib}{rule} (fun {binders} => ?_)" :: p)
+      pure (s!"{act} >>= fun {binder} =>\n{t}", s!"refine {lib}{rule} (fun {binder} _ => ?_)" :: p)
+    -- A load or store does not fail, so it is a call whose error arm is not looked at.
+    let access (value : Value) (binder act fact : String) (proofs : List String) :=
+      effect value binder act
+        s!"node_call ({lib}{fact} _ _ _ _root_.rfl) {argList proofs} (fun _ => ⟨_, _, _root_.rfl⟩)"
+    let load (bits : Nat) (a st : MonoVar) := do
+      let (ta, pa) ← word env a
+      access (valueOf bits s!"x{x}") s!"x{x}" s!"{svm}rawLoadU{bits} {ta}" s!"apply_loadU{bits}"
+        [pa, (← bound env st).proof]
+    let store (bits : Nat) (a w st : MonoVar) := do
+      let (ta, pa) ← word env a
+      let (tw, pw) ← int bits env w
+      access .erased s!"_u{x}" s!"{svm}rawStoreU{bits} {ta} {tw}" s!"apply_storeU{bits}"
+        [pa, pw, (← bound env st).proof]
     match fn, args with
     | `LeanSVM.rawLoadU64, [.var a, .var st] =>
       let (ta, pa) ← word env a
@@ -354,11 +366,12 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       let (ta, pa) ← word env a
       effect (.narrow 8 s!"x{x}") s!"x{x}" s!"{svm}rawLoadU8 {ta}"
         s!"node_load8 _root_.rfl {pa} {(← bound env st).proof}"
-    | `LeanSVM.rawStoreU64, [.var a, .var w, .var st] =>
-      let (ta, pa) ← word env a
-      let (tw, pw) ← word env w
-      effect .erased s!"_u{x}" s!"{svm}rawStoreU64 {ta} {tw}"
-        s!"node_store64 _root_.rfl {pa} {pw} {(← bound env st).proof}"
+    | `LeanSVM.rawLoadU16, [.var a, .var st] => load 16 a st
+    | `LeanSVM.rawLoadU32, [.var a, .var st] => load 32 a st
+    | `LeanSVM.rawStoreU8, [.var a, .var w, .var st] => store 8 a w st
+    | `LeanSVM.rawStoreU16, [.var a, .var w, .var st] => store 16 a w st
+    | `LeanSVM.rawStoreU32, [.var a, .var w, .var st] => store 32 a w st
+    | `LeanSVM.rawStoreU64, [.var a, .var w, .var st] => store 64 a w st
     | `LeanSVM.AccountView.nextCursor, [.var a, .var st] =>
       let (ta, pa) ← word env a
       let pst := (← bound env st).proof
@@ -482,6 +495,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | none => match env.lookup v with
         | some ⟨.word t, _⟩ => some t
         | some ⟨.narrow _ t, _⟩ => some t
+        | some ⟨.cond t, _⟩ => some s!"({t})"
         | _ => none
     let inside := calls (known (← get).own) jb
     let known' := (← get).own
@@ -522,6 +536,7 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
       | none => match ← bound env v with
         | ⟨.word t, _⟩ => pure (some t)
         | ⟨.narrow _ t, _⟩ => pure (some t)
+        | ⟨.cond t, _⟩ => pure (some s!"({t})")
         | _ => pure none
     let list := values.foldr (fun x rest => s!"({x.2.2} {rest})") s!"({lib}atoms_nil _)"
     let xs := " ".intercalate (values.filterMap (·.2.1))
@@ -627,7 +642,12 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
       args := args ++ s!" {t}"
       hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some (.scalar v{v}.toUInt64))"
       inner := (v, ⟨.narrow bits s!"v{v}", s!"h{v}"⟩) :: inner
-    | .cond _ => fail "a comparison that is matched after a load, a store, a call or a join"
+    | .cond t =>
+      params := params ++ s!" (v{v} : Prop) [_root_.Decidable v{v}]"
+      args := args ++ s!" ({t})"
+      let word := s!"{svm}Compiler.LowerSemantics.boolW (_root_.Decidable.decide v{v})"
+      hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some (.scalar ({word})))"
+      inner := (v, ⟨.cond s!"v{v}", s!"h{v}"⟩) :: inner
     | .opaque => fail "a key comparison read outside its match"
     | .word t =>
       params := params ++ s!" (v{v} : _root_.UInt64)"
@@ -646,7 +666,10 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     hyps := hyps ++ s!"\n    (hj{j} : {← joinFact inner "J" j})"
     joinProofs := joinProofs ++ s!" hj{j}"
   let names := " ".intercalate (taken.filterMap fun v =>
-    match inner.lookup v with | some ⟨.word t, _⟩ => some t | some ⟨.narrow _ t, _⟩ => some t | _ => none)
+    match inner.lookup v with
+    | some ⟨.word t, _⟩ | some ⟨.narrow _ t, _⟩ => some t
+    | some ⟨.cond t, _⟩ => some s!"({t})"
+    | _ => none)
   let wordResult := (← get).wordResult
   let type := if pureResult then "_root_.UInt64"
     else if wordResult then s!"{svm}SolanaM _root_.UInt64" else s!"{svm}SolanaM _root_.Unit"

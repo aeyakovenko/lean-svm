@@ -199,25 +199,6 @@ theorem node_load8 (hd : findDecl m ``rawLoadU8 = none) {v a st x y : MonoVar} {
   simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
   exact h w mc'
 
-theorem node_store64 (hd : findDecl m ``rawStoreU64 = none) {v a b st x y : MonoVar} {p w : UInt64}
-    {f : Unit → SolanaM α} {R : List (Nat × List MonoVar × MonoCode)}
-    (ha : look l a = some (.scalar p)) (hb : look l b = some (.scalar w)) (hs : look l st = some .erased)
-    (h : ∀ mc', denote m ro call B
-      ((y, .erased) :: (x, .erased) :: (v, .ctor 0 [.erased, .erased]) :: l) J mc' = liftStep enc (f ()) mc') :
-    denote m ro call (.letBind v (.app ``rawStoreU64 [.var a, .var b, .var st])
-        (.cases v ((0, [x, y], B) :: R) none)) l J mc
-      = liftStep enc (SolanaM.bind (rawStoreU64 p w) f) mc := by
-  have hr : denoteRhs m ro call l (.app ``rawStoreU64 [.var a, .var b, .var st])
-      = liftStep (fun _ => .erased) (rawStoreU64 p w) := by
-    rw [rhs_app]
-    simp only [atoms, atom, ha, hb, hs]
-    exact apply_storeU64 m ro call hd
-  have hk : ∀ z : MonoVal, look ((v, z) :: l) v = some z := fun z => by simp [look]
-  simp only [denote, hr]
-  refine bind_total (fun s => ⟨_, _, rfl⟩) (fun _ mc' => ?_)
-  simp only [hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
-  exact h mc'
-
 /-- A call of a function that does not fail: the error arm is not looked at. -/
 theorem node_call {v x y : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {xs : List MonoVal}
     {β : Type} {enc' : β → MonoVal} {act : SolanaM β} {f : β → SolanaM α}

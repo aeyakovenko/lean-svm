@@ -47,6 +47,27 @@ theorem ite_swap {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a a' b b'
   · rw [ite_eq_left hc, ite_eq_right (h.mp hc)]
   · rw [ite_eq_right hc, ite_eq_left (Classical.byContradiction fun hd => hc (h.mpr hd))]
 
+/-! `&&`, `||`, `==` and `xor` on `Bool` compile to matches on their operands; `!` swaps the arms. -/
+
+theorem ite_band {α : Type} (a b : Bool) (x y : α) :
+    (if (a && b) = true then x else y) = if a = true then (if b = true then x else y) else y := by
+  cases a <;> rfl
+
+theorem ite_bor {α : Type} (a b : Bool) (x y : α) :
+    (if (a || b) = true then x else y) = if a = true then x else (if b = true then x else y) := by
+  cases a <;> rfl
+
+/-- The second operand is matched first. -/
+theorem ite_beq {α : Type} (a b : Bool) (x y : α) :
+    (if (a == b) = true then x else y)
+      = if b = true then (if a = true then x else y) else (if a = true then y else x) := by
+  cases a <;> cases b <;> rfl
+
+theorem ite_bxor {α : Type} (a b : Bool) (x y : α) :
+    (if (Bool.xor a b) = true then x else y)
+      = if b = true then (if a = true then y else x) else (if a = true then x else y) := by
+  cases a <;> cases b <;> rfl
+
 syntax "svm_same" "[" ident,* "]" : tactic
 macro_rules
   | `(tactic| svm_same [$ds,*]) =>
@@ -56,7 +77,8 @@ macro_rules
                  AccountView.lamports, AccountView.dataLen, AccountView.dataPtr, loadU64, storeU64, log64,
                  ABI.accDataOffset, ABI.accIsWritableOffset, ABI.accOwnerOffset, ABI.accLamportsOffset,
                  ABI.accDataLenOffset, UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind',
-                 src_fail_bind, src_ite_bind, dite_eq_ite]
+                 src_fail_bind, src_ite_bind, dite_eq_ite,
+                 ite_band, ite_bor, ite_beq, ite_bxor]
                repeat (any_goals (first
                  | with_reducible rfl
                  | refine bind_same _ fun _ => ?_

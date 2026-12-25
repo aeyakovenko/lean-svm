@@ -23,7 +23,7 @@ set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Verify.MeaningArithTest \
+  LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningMemTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro
 
@@ -91,13 +91,16 @@ passes "$own" "$own.joinEntry" certifiedElf_so
 # Functions that call themselves, one shape of counter each.
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
-# The arithmetic nodes. The older path must not be what passed.
+# Arithmetic, then loads, stores and `Bool` operations. The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
-passes "$arith" "$arith.entry" certifiedElf_so
-if grep -q "read-back not available" "$work/$arith.entry.log"; then
-  echo "FAIL: $arith.entry was not read back"
-  exit 1
-fi
+mem=LeanSVM.Verify.MeaningMemTest
+for d in "$arith.entry" "$mem.entry" "$mem.orEntry" "$mem.xorEntry"; do
+  passes "${d%.*}" "$d" certifiedElf_so
+  if grep -q "read-back not available" "$work/$d.log"; then
+    echo "FAIL: $d was not read back"
+    exit 1
+  fi
+done
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
