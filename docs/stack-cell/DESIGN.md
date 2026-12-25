@@ -1,0 +1,186 @@
+# Stack buffers: one pointer for the source and the compiled program (design and measurements, 2026-12-25)
+
+For lean-svm#173. Nothing here changes the compiler. "The 9" are percolator-lean's nine programs.
+
+## What is really wrong
+
+Frontier certificate: at an allocation site in a helper at depth `d`,
+`source sp offset = 4096*d + site.off + size` (`LowerReachAlloc.lean:36-38`). That is address identity: the
+source packs buffers downward and never frees; the machine puts each in the static frame of the running function.
+No discipline on the source side alone can make these equal, because the Lean model does not know which functions
+are compiled out of line.
+
+The sites `checkStackAllocNodeCert` does not accept are all displaced Clock sites (`displacedClockOff?` is some;
+propamm 4/4, limit_book 6/6, governance 7/7). They have their own step and are not part of this failure.
+
+## The ways out
+
+**a. Relate buffers one by one** (source address -> machine address, per live buffer).
+Every "register = source value" fact in `LowerABIEndToEnd` (2258), `LowerStackAlloc` (2232),
+`LowerCursorDisplaced*` (3297) becomes "up to renaming", including pointers stored in buffers (CPI and PDA
+descriptor tables). Needs an escape argument (a helper's slot is reused after it returns). Calls then see
+different addresses, so item 3 of the ElfStep list stays. No change to emitted code. Largest proof.
+
+**b. Scope allocation in the model** (restore sp after a block). By rule of `checkNodeFrontier`:
+* `ret` rule (`retDelta = delta`; most failures: propamm 76/76, core 932/1310): cleared.
+* `jmp` rule: cleared where each arm restores before the jump.
+* Call rule (callee entry offset = caller's offset): not cleared where callers hold different amounts.
+* Site equation (row 4): **not** cleared at depth >= 1. The source is at `sp0 - live bytes`, the machine at
+  `sp0 + 4096*d + off`. All printed accepted sites are at depth >= 2.
+Cost: `rawStackAlloc` 219 lines / 46 files, 157 non-test `← stackAlloc` lines, `stackSp -` 767 lines / 82 files.
+
+On generalising a shifted-buffer relation for a: `StartShiftNoAlloc` refuses any `rawStackAlloc` (`checkStartFree`)
+and leaves memory unchanged under the move, so there is no buffer relation to generalise.
+
+**c. The compiled program keeps the source's pointer (recommended).**
+`rawStackAlloc` is lowered to a real bump: load a cell, subtract the aligned size, store, return. The cell and the
+buffers are in the unused upper part of the VM stack region: 64 frames of 4096, measured `maxDepth` at most 8, so
+about 220 KB are free above the frames. Source and machine then have the **same addresses** in every frame, on
+every path and in every loop.
+
+**Condition: the VM maps that whole region writable for sBPF v3.** Checked, see "Answers" 1.
+
+Where the model's sp starts: see "Answers" below. (An earlier text here gave 0x200001000 as the model's start. That
+is the `SvmState` default and the ELF side's `r10`; an instruction of the model starts at `STACK_MEM_HI`.)
+
+Unblocks:
+* Row 3: gone. One invariant, `mem[cell] = source sp`, replaces the per-node `delta`/`retDelta`.
+* Row 4: gone (no static site, no site equation).
+* Row 7: gone; separation from spills and ABI scratch is by region.
+* Buffers leave the 4096-byte frame.
+
+Touches: `Lower.lean`; 19 files / 168 lines naming the frontier or site certificate; `LowerReachAlloc` (655) goes,
+most site checking in `LowerStackAlloc` goes. The displaced Clock code (`LowerCursorDisplaced*`, 3,297 lines) goes
+too: under c the Clock read is lowered as allocation plus syscall into the bump region. Its static slot is reused per
+call and is not at the source's address, so keeping it would break "same addresses, nothing reused".
+Program bytes and hashes change; a few CU per allocation.
+
+Prerequisites and limits:
+1. **`--certify` itself would start refusing.** It runs `validateTraceSpillSafe` (`CertifyDriver.lean:70`), whose
+   read check rejects loads and stores through an unknown pointer. A buffer pointer loaded from the cell is
+   unknown to it. `SpillSafe.lean` (and `SpillReachability` for the kernel path) needs a new value, "pointer into
+   the allocation region, offset bounded". Must land with the lowering, not after.
+2. **A bound.** The machine must not run down into live frames: proved statically, see "Answers" 2.
+3. Rows 1, 2, 5, 6, 8, 9 are untouched (helper-frame Clock stays refused).
+
+## Paper test 1: `cpiExecTransferChecked` (`CPI.lean:56-80`), plus the PDA check
+
+Governance has no PDA check in an out-of-line helper with two call sites; the only allocating helpers with two
+call sites are this one and `slotNow`. `requirePdaMatches` (`DslPdaQueryCore.lean:105-123`) is inline.
+
+Caller: `accs4 := alloc 32` (or `sbuf := alloc 104` with seed tables), passes pointers down. Helper:
+`buf := alloc 344`; loads four words through `accs4Ptr`; stores pointers to `buf+40`, `buf+104`, `buf+328` into
+`buf`; tests `signersPtr == 0`; calls `sol_invoke_signed_c`. `F` = start of the region.
+
+* Today: source `buf = sp0 - 32 - 344`, machine `buf = r10(d) - 344`: site equation fails.
+* a: needs `sp0-32 -> r10(d-1)-32`, `sp0-376 -> r10(d)-344`, applied to stored words, loads through `accs4Ptr` and
+  syscall arguments; the second call reuses the machine slot while the source takes new addresses, so the map
+  must drop dead buffers.
+* c: both sides read the same cell: `accs4 = F-32`, `buf = F-376`; the second call continues from the same value
+  on both sides. Stored pointers, the zero test and syscall arguments are equal. In `requirePdaMatches` the
+  stored `buf+96` is equal too.
+
+## Paper test 2: `slotNow`, two call sites, Clock
+
+Each call does `alloc 40` in the helper and reads the slot. c: the cell goes down 40 per call on both sides and Clock
+writes into that buffer. No static slot, no relation between two buffers. It remains refused by the discharge for
+being in a helper frame (row 2), which c does not change.
+
+## Recommendation
+
+c. It trades a few CU and new hashes for removing the path dependence, instead of proving a renaming about it.
+Order: separate `r10` from the source's pointer in the compiler proofs; then `SpillSafe` and the
+lowering together, in a pin of its own, never mixed into the current one.
+
+## Answers (2026-12-25)
+
+### 1. The VM
+
+* The machine the theorem is stated over (`rawMachineStep?`) has no regions: memory is total, `call`/`exit` touch
+  registers only, the one memory-free trap is division by zero. So the theorem cannot see an access fault. "The
+  region is mapped" is trusted, today for the frames, under c for everything up to 0x200040000.
+* agave 4.3.2 / solana-sbpf 0.23.0 source, v3: one region of 64 x 4096 at 0x200000000, gap 0, `r10` + 4096 per
+  call, zero-filled when returned to the pool.
+* LiteSVM 0.18.2, v3, interpreter (this machine is aarch64; the x86_64 JIT was not run), hand-assembled program,
+  all passed: whole region zero at start; written and read back; unaligned 8-byte access across a frame boundary;
+  three nested calls see the old pattern in their new frames and leave it intact; `sol_memcpy_` and the Clock
+  sysvar write there; second instruction of the same transaction, next transaction and a self-CPI all see zero, and
+  the caller's bytes are intact after the CPI; depth 63 runs with `r10` = 0x200040000, depth 64 is refused; a
+  store or load one byte outside either end faults; the zero scan does catch a dirty word.
+  Probe: `probe/Gen.lean`, `probe/stack_region_tests.rs`.
+* Floor = 0x200000000 + 4096 x (maxDepth + 1), with `maxDepth` from **`checkFrameLayout`** (ranks decrease along
+  every call, maxDepth < 64). `checkCertCallDepths` only covers call nodes with ABI scratch; it is not the frame
+  bound. `--certify` itself refuses a cyclic call graph or depth >= 64 (`checkCallGraph`).
+* Self-recursion: a tail call becomes a loop (no frame); anything else is refused at lowering ("non-tail recursive
+  call to Rec.down"). So every depth is static.
+
+* Which check: both of those Bools are on the kernel/dump path. All 9 programs pass only `--certify`, so **the floor
+  and the byte budget must be a `--certify` gate, in the same pin as the lowering**. Theorems: from
+  `checkFrameLayout`, every depth reachable on the call graph is <= maxDepth (`reachNodesAtDepth_rank`,
+  `call_edge_depth_le`, `SpillReachability.lean`); on the machine `frames.length <= 64` (`step_depth`). I did not
+  trace the lemma tying a reachable machine state's frame count to `maxDepth`.
+
+### 2. Running out: a static bound exists, and the certificate can carry it
+
+Measured on the lowered IR of all 9 (all allocation sites have constant size; `probe/Bytes.lean`):
+**no allocation, direct or through a call, lies on any loop.** Call graphs are acyclic. So the bound is a longest
+path, with every returned callee added (nothing is released).
+
+| program | worst bytes in one instruction | per handler (bytes) | maxDepth | room above floor |
+|---|---|---|---|---|
+| core | 2120 | TradeWithMatcher 2120, take-over 1480, trade 1464, DEX set-up 1072, claim-reward / withdraw / pot payouts 488, deposits 416, portfolio refresh / close-broken 160, the other 12 entries 40 | 7 | 229,376 |
+| insurance | 960 | withdraw insurance / buffer 960, the two inits 848, deposit 656, request / cancel / forfeit / close receipt 40 | 5 | 237,568 |
+| reward | 904 | start epoch 904, settle epoch 616, claim quote 488, submit bid 312, init 184 | 4 | 241,664 |
+| governance | 848 | cast vote 848, unlock 488, lock 416, init realm 184, the other six 40 | 5 | 237,568 |
+| incentives | 848 | the create paths 848, claim 616, init 184, veto / close / submit 40 | 5 | 237,568 |
+| adapter | 320 | crank 320, init 184, record 40 | 4 | 241,664 |
+| ewma | 320 | crank 320, init 184 | 4 | 241,664 |
+| propamm | 40 | every op 40 | 5 | 237,568 |
+| limit_book | 40 | every op 40 | 8 | 225,280 |
+
+So room is at least 225,280 bytes and the largest use is 2120. Source sites to hoist: **0**.
+
+The loops, by name, with what each cycle calls (all allocate 0). Core, 21 cycles: `stepLoop`,
+`askLoop` and `topLoop` of Trade, TradeWithMatcher and TakeoverProgram (calling `stepOne` / `askOne` / `topOne` and
+`nextCursor`); `loop₁` / `loop₂` of portfolio refresh and close-broken (`look` / `write`); `skipAccounts`,
+`Query.findRun` (`pubkeyEq`), `PassedWalk.findId` / `countUsed` / `sumWords` / `zeroWords`, `OfferCall.findFree`,
+`CPI.zeroWords`. Order book: `LimitBook.best` (`gate`, `score`, `bigger`) and `quoteEntry` (`answerRow`);
+`PropAmm.quoteEntry` (`quoteOne`), `listed`, `searchDiscount`, `halfOf`.
+
+The detector fires when it should: a scratch loop calling a `@[noinline]` helper with `stackAlloc 40`  prints `LOOP perIteration<=40 [LoopCtl.one 40]`.
+
+Certificate (design, not written or proved): a number B(node) per node and a summary H(helper), with
+B(successor) >= B(node) + own allocation + H(callee), H(f) >= B at every return, and H(entry) <= room. A loop passes
+because nothing on it adds. The invariant is `sp >= top - (entry budget of the helper + B(node))`, the induction of
+`reachable_frontier_inv` with <= in place of =. Then **no floor check in the model, no failure, no room premise
+on any promise**: `rawStackAlloc` stays as it is. This replaces my earlier advice (a floor check in
+`rawStackAlloc`). Cost: a program that allocates in a loop (through a helper) is refused by `certify`; none of the
+9 does. lean-svm's examples were not measured.
+
+### 3. Choice: 2, not release at return
+
+The Lean semantics have no "helper return": release would need a scope in the source (option b) and would reuse
+bytes. Under c (with the displaced Clock code gone) nothing is reused, so a fresh buffer reads zero in the model and on chain (region zero at the start
+of each instruction, and both sides see the same writes). The zeroing of `stackAlloc` buffers
+(`uninitZeroWords`, #203; not checked by the certifier, #253) is then no longer needed for them.
+
+### 4. percolator-lean's proofs
+
+`stackAlloc_ok`: 0. `stackSp`: 2 lines (`Core/Proofs/VaultPays.lean:48`, a room premise;
+`Core/Proofs/WithdrawCollateral.lean:178`, the start value by `rfl`). `STACK_MEM_LO/HI`: 33 lines in 13 files, room
+and ordering facts. Source: 1 `stackAlloc` (`Reward/Impl/Layout.lean:99`), the rest are in lean-svm.
+
+### What c changes about the start
+
+The model starts an instruction at `stackSp := STACK_MEM_HI` = 0x300000000 (`serializeTx`), which is the heap base:
+today's model buffers are at addresses the VM does not map as stack. Choice: **redefine `STACK_MEM_HI` as
+0x20003FFF8** and keep the cell in the word it names (the last word of the region, above every buffer). Then
+`serializeTx` and every `stackSp = STACK_MEM_HI := rfl` stay as written. lean-svm has 1778 lines naming
+`STACK_MEM_HI` (220 files), of which 24 (6 files) state its value and must change, plus the literal bound in
+`SpillReachability.checkSpillProgWith`'s certificate. Percolator's facts (below the accounts, below 2^63, above
+`STACK_MEM_LO` + a few hundred) should still hold; not compiled. Separately, and unchanged from before:
+`sbpfInitStackSp` (331 lines, 29 files) serves as both the source's start and the machine's `r10`; those must be
+separated. The cell is memory the model reads as 0 and the chain does not: the certificate must keep source accesses
+off it.
+
+Not checked: the Clock lowering as allocation plus syscall; the x86_64 JIT; that the lowering passes address the new scheme without other static-slot assumptions.
