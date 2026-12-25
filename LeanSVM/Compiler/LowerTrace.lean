@@ -2642,7 +2642,7 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackCell.checkAllocCell ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
         if allocOk then .ok ⟨m, ro, cert, false⟩
         else .error "replay stack allocation rejected"
@@ -2672,7 +2672,7 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackCell.checkAllocCell ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
         if allocOk then .ok ⟨m, ro, cert, false⟩
         else .error "replay stack allocation rejected"

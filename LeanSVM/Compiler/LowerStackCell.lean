@@ -329,11 +329,11 @@ def allocStmt? (ctx : LowerCtx) (n : LowerNode) : Option (VReg × Int32) := do
   let .alloc r size :: _ := b.stmts.toList.drop n.irLoc.stmtIdx | none
   some (r, size)
 
-/-- A `rawStackAlloc` node lowered to `alloc` with the aligned size. -/
-def checkAllocCell (ctx : LowerCtx) (n : LowerNode) : Bool :=
+/-- A `rawStackAlloc` node lowered to `alloc` with the aligned size. The facts are an argument so that they are computed once. -/
+def checkAllocCell (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match n.srcCode, n.succs, allocStmt? ctx n with
   | .letBind dst (.app fn [sizeAtom, stateAtom]) body, [j], some (r, size) =>
-    match ctx.cert.nodes[j]?, allocSize? (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) n.varMap sizeAtom with
+    match ctx.cert.nodes[j]?, allocSize? (atLoc ctx.target rf n.irLoc) n.varMap sizeAtom with
     | some s, some bytes =>
       pendingNotAt ctx n.kont.site n.irLoc &&
       decide (fn = `LeanSVM.rawStackAlloc ∧ findDecl ctx.source fn = none ∧ allocErased n.varMap stateAtom = true ∧
@@ -352,14 +352,16 @@ def isExtern : MonoCode → Bool
 
 /-- A node is either an `alloc`, or takes no buffer: then a load or store has the memory shape and a syscall the
 syscall shape, which give the IR operands, and a checked simulation. -/
-def checkCellNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkAllocCell ctx n ||
+def checkCellNode (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  checkAllocCell rf ctx n ||
     (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
       (checkABICoreFacts ctx n || checkSafeSyscallABI ctx n))
 
-def checkCellNodes (ctx : LowerCtx) : Bool :=
-  checkFunctionKinds ctx.target && checkNoScratch ctx && ctx.cert.nodes.toList.all (checkCellNode ctx)
+def checkCellNodesWith (rf : RegFactsCert) (ctx : LowerCtx) : Bool :=
+  checkFunctionKinds ctx.target && checkNoScratch ctx && ctx.cert.nodes.toList.all (checkCellNode rf ctx)
+
+def checkCellNodes (ctx : LowerCtx) : Bool := checkCellNodesWith (computeRegFacts ctx.target) ctx
 
 /-- No memory is private: the memories of a patched source state and the IR are equal. -/
 def noPriv (x : Input) : Input := { x with privateRegion := fun _ => False }
@@ -611,7 +613,7 @@ theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : chec
       exact cell
     · rw [spE, host']
 
-private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (h : checkAllocCell ctx n = true) :
+private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (h : checkAllocCell (computeRegFacts ctx.target) ctx n = true) :
     ∃ dst sizeAtom stateAtom body j r size s bytes,
       n.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc [sizeAtom, stateAtom]) body ∧ n.succs = [j] ∧
       allocStmt? ctx n = some (r, size) ∧ ctx.cert.nodes[j]? = some s ∧
@@ -649,7 +651,8 @@ private theorem alloc_head {ctx : LowerCtx} {n : LowerNode} {r : VReg} {size : I
     rfl
   next => cases h
 
-theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (h : checkAllocCell ctx n = true) :
+theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode}
+    (h : checkAllocCell (computeRegFacts ctx.target) ctx n = true) :
     NodeStep ctx x n := by
   intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
   subst hms
@@ -752,7 +755,7 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (h : checkAllocC
 theorem node_step {ctx : LowerCtx} {x : Input} (nodes : checkCellNodes ctx = true) (clean : CellClean ctx.target x) :
     ∀ n ∈ ctx.cert.nodes.toList, NodeStep ctx x n := by
   intro n hn
-  simp only [checkCellNodes, Bool.and_eq_true, List.all_eq_true] at nodes
+  simp only [checkCellNodes, checkCellNodesWith, Bool.and_eq_true, List.all_eq_true] at nodes
   obtain ⟨⟨hkind, hscratch⟩, all⟩ := nodes
   obtain alloc | rest := Bool.or_eq_true_iff.mp (all n hn)
   · exact node_alloc alloc
