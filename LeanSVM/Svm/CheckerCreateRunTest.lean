@@ -30,6 +30,7 @@ def holdings (has sent : UInt64) : List ChainAcct :=
 
 def chain (has sent : UInt64) : Chain :=
   { slot := 100
+    rent := { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x4000000000000000 }
     accts := fun k => (holdings has sent).find? (·.key == k)
     keysConsistent := fun k a found => by
       have := List.find?_some found

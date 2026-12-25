@@ -47,8 +47,11 @@ private theorem keysConsistent_upd2 (a b : ChainAcct) {base : Pubkey → Option 
   · split at h
     · exact Option.some.inj h ▸ Eq.symm ‹_›
     · exact hBase k x h
+/-- The rent of these scenarios, stated so that no theorem here rests on the default (lean-svm#194). -/
+def testRent : RentSysvar := { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x4000000000000000 }
 def mkTwoChain (a b : ChainAcct) : Chain :=
-  { accts := fun k => if k == a.key then some a else if k == b.key then some b else none
+  { rent := testRent
+    accts := fun k => if k == a.key then some a else if k == b.key then some b else none
     slot := 0, keysConsistent := keysConsistent_upd2 a b (fun _ _ h => by cases h) }
 private theorem two_fst (a b : ChainAcct) : (mkTwoChain a b).accts a.key = some a := by simp [mkTwoChain]
 private theorem two_snd {a b : ChainAcct} (h : b.key ≠ a.key) : (mkTwoChain a b).accts b.key = some b := by
@@ -322,7 +325,7 @@ private theorem rentValid_default {pre post : ChainAcct}
   have hMin : rentExemptMinBalance initChain.rent post.data.size ≤ post.lamports.toNat := by
     unfold rentExemptMinBalance
     have h3480 : (3480 : UInt64).toNat = 3480 := rfl
-    simp only [initChain, mkTwoChain, h3480]
+    simp only [initChain, mkTwoChain, testRent, h3480]
     have hT : ((4611686018427387904 : UInt64) == 4611686018427387904 &&
         decide ((128 + post.data.size) * 3480 < 9007199254740992)) = true := by
       simp only [beq_self_eq_true, Bool.true_and, decide_eq_true_eq]

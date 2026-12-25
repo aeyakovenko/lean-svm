@@ -64,8 +64,10 @@ def bookWith (guests : UInt8) : ChainAcct :=
   ⟨book, programId, 1, ⟨#[0x42, 0x4F, 0x4F, 0x4B, 0, 0, 0, 0, guests, 0, 0, 0, 0, 0, 0, 0]⟩, false⟩
 def guestWith (lamports : UInt64) : ChainAcct := ⟨guest, systemProgId, lamports, ByteArray.empty, false⟩
 
-/-- A book with 4 guests, and somebody without lamports for the rent of an entry. -/
+/-- A book with 4 guests, and somebody without lamports for the rent of an entry. The rent is stated, so that no
+amount here rests on the default (lean-svm#194). -/
 def start : Chain := WitnessAuto.mkChain 100 [bookWith 4, guestWith 1000]
+  (rent := { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x4000000000000000 })
 /-- The System program has paid lamports to them. -/
 def funded : Chain := update start [guestWith 10000000]
 def metas : List TxAccMeta := [⟨book, true⟩, ⟨entry, true⟩, ⟨guest, true⟩, ⟨systemProgId, false⟩]

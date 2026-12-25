@@ -193,6 +193,7 @@ def mintAccount : ChainAcct :=
 
 /-- A blank pool, an admin with SOL and an initialised mint. Nothing is anywhere else, so nothing is at the vault. -/
 def chain : Chain where
+  rent := { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x4000000000000000 }
   accts k := if k = poolKey then some poolAccount else if k = adminKey then some adminAccount
     else if k = mintKey then some mintAccount else none
   keysConsistent k a found := by

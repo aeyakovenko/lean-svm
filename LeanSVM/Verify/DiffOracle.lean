@@ -164,7 +164,7 @@ structure OracleRes where
   deriving Repr, BEq
 
 def evalRent (r : RentReq) : OracleRes :=
-  let sys : RentSysvar := { lamportsPerByteYear := r.lamportsPerByteYear }
+  let sys : RentSysvar := { lamportsPerByteYear := r.lamportsPerByteYear, exemptionThresholdBits := 0x4000000000000000 }
   let pre : ChainAcct :=
     { key := pubkeyOfNatSeed 1, owner := pubkeyOfNatSeed r.preOwnerSeed
       lamports := r.preLamports, data := ByteArray.mk (Array.replicate r.preDataLen 0) }

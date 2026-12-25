@@ -65,4 +65,9 @@ private def initTx (lamports : UInt64) : HarnessTx :=
 
 #guard (initTx 1000000000).succeeds initToken
 #guard !(initTx 1000).succeeds initToken
+-- #194: the default rent of a 165-byte account is mainnet's.
+#guard rentExemptMinBalance {} 165 == 754475
+#guard (initTx 754475).succeeds initToken
+#guard !(initTx 754474).succeeds initToken
+
 end Examples.ModelGaps

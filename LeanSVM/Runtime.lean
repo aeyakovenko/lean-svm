@@ -211,12 +211,14 @@ def decodeCpiCallerSlots (mem : UInt64 → UInt8)
   if numAccs == 0 || numAccs > 255 then []
   else decodeCpiCallerSlotsLoop mem (ACC_MEM_LO + 8) numAccs.toNat origLens
 
-/-- Solana `#[repr(C)]` 24-byte `Rent` sysvar fields (mainnet defaults: `3480`, `2.0`, `50`). -/
+/-- Solana `#[repr(C)]` 24-byte `Rent` sysvar fields. The defaults are what mainnet's sysvar held on
+    2026-12-25 (`2575`, `1.0`, `50`: 754475 lamports for 165 bytes). The cluster changes these values, so
+    no theorem should rest on them; state a theorem over any `rent`. -/
 structure RentSysvar where
-  /-- Rental rate in lamports per byte-year (default `3480`). -/
-  lamportsPerByteYear    : UInt64 := 3480
-  /-- Rent-exemption threshold as IEEE-754 `f64` bit pattern (default `2.0` = `0x4000000000000000`). -/
-  exemptionThresholdBits : UInt64 := 0x4000000000000000
+  /-- Rental rate in lamports per byte-year (default `2575`). -/
+  lamportsPerByteYear    : UInt64 := 2575
+  /-- Rent-exemption threshold as IEEE-754 `f64` bit pattern (default `1.0` = `0x3ff0000000000000`). -/
+  exemptionThresholdBits : UInt64 := 0x3ff0000000000000
   /-- Percentage of collected rent burned (default `50`). -/
   burnPercent            : UInt8  := 50
   deriving Repr, BEq, DecidableEq
@@ -486,23 +488,24 @@ theorem rentExemptMinBalance_mono (r : RentSysvar) {a b : Nat} (h : a ≤ b) :
 /-- Exact IEEE-754 `f64` round-to-nearest-even parity for non-dyadic threshold `1.2` (`0x3ff3333333333333`)
     on a 165-byte SPL Token account (`(128 + 165) * 3480 * 1.2 = 1_223_568`). -/
 theorem rentExemptMinBalance_threshold_1_2 :
-    rentExemptMinBalance { exemptionThresholdBits := 0x3ff3333333333333 } 165 = 1223568 := by
+    rentExemptMinBalance { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x3ff3333333333333 } 165 = 1223568 := by
   rfl
 
 /-- IEEE-754 `f64` overflow saturation and `+∞` parity with Rust `f64 as u64`:
     finite overflow saturates to `2^64 - 1`, `+∞` with `base > 0` saturates to `2^64 - 1`,
-    default `2.0` overflow saturates to `2^64 - 1`, and `+∞` with `base = 0` (`0 * ∞ = NaN`) returns `0`. -/
+    threshold `2.0` overflow saturates to `2^64 - 1`, and `+∞` with `base = 0` (`0 * ∞ = NaN`) returns `0`. -/
 theorem rentExemptMinBalance_saturation_rfl :
-    rentExemptMinBalance { exemptionThresholdBits := 0x42c2d50a012d50a0 } 0 = 2 ^ 64 - 1 ∧
-    rentExemptMinBalance { exemptionThresholdBits := 0x7ff0000000000000 } 0 = 2 ^ 64 - 1 ∧
-    rentExemptMinBalance { lamportsPerByteYear := 0xffffffffffffffff } 0 = 2 ^ 64 - 1 ∧
+    rentExemptMinBalance { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x42c2d50a012d50a0 } 0 = 2 ^ 64 - 1 ∧
+    rentExemptMinBalance { lamportsPerByteYear := 3480, exemptionThresholdBits := 0x7ff0000000000000 } 0 = 2 ^ 64 - 1 ∧
+    rentExemptMinBalance { lamportsPerByteYear := 0xffffffffffffffff, exemptionThresholdBits := 0x4000000000000000 } 0 = 2 ^ 64 - 1 ∧
     rentExemptMinBalance { lamportsPerByteYear := 0, exemptionThresholdBits := 0x7ff0000000000000 } 0 = 0 :=
   ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Agave IEEE-754 `f64` rounding parity at `base ≥ 2^53` (`293 * 31479085450016299` rounds to `2^63`,
     and `2^63 * 2.0` saturates `as u64` to `2^64 - 1`). -/
 theorem rentExemptMinBalance_large_base_rounds_rfl :
-    rentExemptMinBalance { lamportsPerByteYear := 31479085450016299 } 165 = 18446744073709551615 :=
+    rentExemptMinBalance { lamportsPerByteYear := 31479085450016299, exemptionThresholdBits := 0x4000000000000000 } 165 =
+      18446744073709551615 :=
   rfl
 
 /-- Serialize `RentSysvar` to Agave's exact 24-byte `#[repr(C)]` layout (little-endian `u64` +
