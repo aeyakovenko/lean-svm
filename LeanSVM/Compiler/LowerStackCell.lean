@@ -14,7 +14,7 @@ namespace LeanSVM.Compiler.LowerStackCell
 
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics LowerProofs LowerCertificate
 open LowerIRBridge ProgramRefinement LowerValue Proofs CompileProofs LowerABIEndToEnd LowerCursorDisplaced
-open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask
+open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask LowerEndToEnd LeanSVM.Compiler.LowerScratchObs
 
 /-- The eight bytes of the stack cell. -/
 def CellByte (a : UInt64) : Prop := stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
@@ -518,6 +518,96 @@ theorem misses_of_ir {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {
     | ctor t a => exact ⟨trivial, trivial⟩
     | proj i s => exact ⟨trivial, trivial⟩
   | _ => trivial
+
+/-! ## 5. One node -/
+
+/-- What holds at a node: the IR is related to the source state patched with the IR's cell, the two memories being
+equal there, and the cell counts the bytes the source cursor has moved. -/
+def NodeRel (ctx : LowerCtx) (x : Input) (n : LowerNode) (ks : List CallFrameRel) (ms : MonoState)
+    (ic : IRCursor) (cs : List IRCursor) : Prop :=
+  ∃ env k mc, ms = .running n.srcCode env k mc ∧
+    StateRelWith certifiedNarrowK ctx n ks (noPriv x)
+      (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩) ic cs ∧
+    loadBytes ic.st.mem stackCell .b8 = stackCell - mc.host.stackSp ∧
+    { mc.host with stackSp := ic.env.stackSp } = ic.env
+
+def NodeStep (ctx : LowerCtx) (x : Input) (n : LowerNode) : Prop :=
+  ∀ blk0 ks ms ic cs, findBlock? ctx.target.entry.blocks.toList 0 = some blk0 →
+    CursorReach ctx.target (initCursor ctx.target x blk0) ic → NodeRel ctx x n ks ms ic cs →
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        CursorObsEqOutside cellPriv x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧ NodeRel ctx x n' ks' (.running code env k mc) ic' cs')
+
+private theorem cell_bytes : ∀ i < memSizeNat .b8, CellByte (stackCell + UInt64.ofNat i) := by decide
+
+theorem load_patch_cell (c m : UInt64 → UInt8) :
+    loadBytes (patch c m) stackCell .b8 = loadBytes c stackCell .b8 :=
+  loadBytes_eq_of_mem_agree _ _ _ _ fun i hi => by simp only [patch, ite_eq_left (cell_bytes i hi)]
+
+theorem patch_agrees_of_rel {c m : UInt64 → UInt8} (h : MemAgreeOutside (fun _ => False) (patch c m) c) :
+    MemAgreeOutside CellByte m c := fun a ha => by
+  have := h a (fun h => h)
+  simpa only [patch, ite_eq_right ha] using this
+
+theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : checkFunctionKinds ctx.target = true)
+    (hscratch : checkNoScratch ctx = true) (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
+    (safe : SafeCode n.srcCode) (hmem : (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) = true)
+    (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true)
+    (hsim : (checkABICoreFacts ctx n || checkSafeSyscallABI ctx n) = true) : NodeStep ctx x n := by
+  intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
+  subst hms
+  have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := by
+    have ⟨_, _, _, _, eq, _, _, _, _, _, _, hm, _⟩ := hr
+    cases eq
+    exact patch_agrees_of_rel hm
+  have miss : Misses ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) :=
+    misses_of_ir hmem hext hr entry reached clean agree
+  obtain ⟨hh, hnext⟩ := ordinary_sim hkind hscratch hn hsim ks (noPriv x) _ ic cs hr (fun _ h => h)
+  have moved : ∀ t, t ≠ .trapped → MonoStep ctx.source ctx.rodata (.running n.srcCode env k mc) t →
+      MonoStep ctx.source ctx.rodata (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩)
+        (patchState ic.st.mem (rebaseState ic.env.stackSp t)) := by
+    intro t live hs
+    have based := step_rebase ic.env.stackSp safe hs
+    have eq : rebaseMach ic.env.stackSp mc = ⟨mc.mem, ic.env⟩ := by
+      show ({ mem := mc.mem, host := { mc.host with stackSp := ic.env.stackSp } } : MonoMach) = _
+      rw [host]
+    rw [eq] at based
+    exact step_patch ic.st.mem safe miss (by cases t <;> first | exact absurd rfl live | nofun) based
+  constructor
+  · intro y hs
+    obtain ⟨ic', z, segs, ret, obs⟩ := hh _ (moved (.halted y) nofun hs)
+    refine ⟨ic', z, segs, ret, obs.1, congrArg (fun h : SvmMeta => { h with stackSp := 0 }) obs.2.1, ?_⟩
+    intro a ha
+    show y.finalMem a = z.finalMem a
+    have : patch ic.st.mem y.finalMem a = z.finalMem a := obs.2.2 a (fun h => h)
+    simpa only [patch, ite_eq_right (show ¬CellByte a from ha)] using this
+  · intro code env' k' mc' hs
+    obtain ⟨j, hj, n', ks', ic', cs', node, segs, hr'⟩ := hnext _ _ _ _ (moved (.running code env' k' mc') nofun hs)
+    have sp : mc'.host.stackSp = mc.host.stackSp := by
+      have same := step_rebase mc.host.stackSp safe hs
+      have := monoStep_deterministic hs same
+      injection this with _ _ _ h
+      have := congrArg (fun m : MonoMach => m.host.stackSp) h
+      exact this
+    have ⟨_, _, _, _, eq, hc, _, _, _, _, _, hm, hh', _⟩ := hr'
+    cases eq
+    have mem' : ic'.st.mem = patch ic.st.mem mc'.mem := funext fun a => (hm a (fun h => h)).symm
+    have host' : ic'.env = { mc'.host with stackSp := ic.env.stackSp } := hh'
+    have again : patch ic'.st.mem mc'.mem = patch ic.st.mem mc'.mem := by
+      funext a
+      rw [mem']
+      simp only [patch]
+      split <;> rfl
+    have spE : ic'.env.stackSp = ic.env.stackSp := by rw [host']
+    refine ⟨j, hj, n', ks', ic', cs', node, segs, env', k', mc', by rw [hc], ?_, ?_, ?_⟩
+    · rw [again, host', ← hc]
+      exact hr'
+    · rw [mem', load_patch_cell, sp]
+      exact cell
+    · rw [spE, host']
 
 end LeanSVM.Compiler.LowerStackCell
 
