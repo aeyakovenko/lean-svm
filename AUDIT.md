@@ -179,9 +179,7 @@ rather than formal proof:
      wrapped SOL falls with a higher rent minimum, a multisig signs through its members, and anybody can empty an
      account of the System program or the incinerator. A live mint stays a mint, and one without a freeze authority
      never gets one. Read from `p-token@v1.0.0` (commit `a94dd19`), not proved from its bytecode.
-     - `AgaveExternalIxStep.splTokenRule` assumes it of an instruction of the token program, and
-       `AgaveExternalIxStep.assignSigned` that a PDA of the program that is the System program's does not come to
-       another program (SHA-256, and the System program refuses owners that end in the PDA marker).
+     - `AgaveExternalIxStep.splTokenRule` assumes it of an instruction of the token program.
      - `CalleeKeepsTokenRule d rent cpi` ([`CallTokens`](LeanSVM/Verify/CallTokens.lean), a premise of
        `Handler.ran_signed_tokens`; a handler theorem assumes it only where it names it) assumes it of a called program
        that nobody has described, with all that it calls, on the accounts it may write. A multisig that

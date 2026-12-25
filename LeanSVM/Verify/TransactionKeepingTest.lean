@@ -41,7 +41,7 @@ private theorem changes (program : Pubkey) (notOurs : program ≠ deployment.pro
     EntryStep deployment (chain old before) (.other program) (chain new after) := by
   refine .other notOurs ?_ rfl
   refine ⟨Nat.le_refl _, fun k a get notIt => ?_, fun target k a' _ fresh get' owned i inside => ?_,
-    fun k own changed => ?_, fun spl => ?_⟩
+    fun spl => ?_⟩
   · simp only [chain] at get ⊢
     split at get
     · next here =>
@@ -59,13 +59,6 @@ private theorem changes (program : Pubkey) (notOurs : program ≠ deployment.pro
         subst got
         exact absurd owned notOwner
     · cases get'
-  · refine absurd ?_ changed
-    by_cases here : k = proposal
-    · have governed : ((chain old before).acctOrEmpty k).owner = governance := by
-        simp [chain, account, Chain.acctOrEmpty, here]
-      exact absurd (governed.symm.trans own) (by decide)
-    · simp only [chain, Chain.acctOrEmpty, here, ↓reduceIte] at own ⊢
-      exact own
   · exact absurd spl notSpl
 
 private theorem rewrites (old new : List UInt64) (lamports : UInt64) :

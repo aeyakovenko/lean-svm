@@ -126,19 +126,11 @@ theorem AgaveExternalIxStep.reap {ext : Pubkey} {off : IsOffCurvePda} {pda allow
       b.lamports ≠ 0 := fun zero => by
     rw [zero] at more
     exact h.live k a ha (UInt64.toNat_inj.mp (Nat.le_zero.mp more))
-  refine ⟨step.slotMono, ?_, ?_, ?_, ?_⟩
+  refine ⟨step.slotMono, ?_, ?_, ?_⟩
   · intro k a ha ne
     obtain ⟨lam, le, write⟩ := step.ownerRule k a ha ne
     exact ⟨lam, le, reapLedger_some.mpr ⟨write, stays (b := { a with lamports := lam }) ha le⟩⟩
   · exact fun pid k a ne old ha => step.assignZeroInit pid k a ne old (reapLedger_some.mp ha).1
-  · intro k own other
-    refine step.assignSigned k own fun still => other ?_
-    unfold Chain.acctOrEmpty at still ⊢
-    cases get : (reapLedger raw).accts k with
-    | none => rfl
-    | some a =>
-      rw [(reapLedger_some.mp get).1] at still
-      exact still
   · intro eq
     obtain ⟨who, signed, rule⟩ := step.splTokenRule eq
     refine ⟨who, signed, fun k a ha => ⟨fun token => ?_, fun mint => ?_⟩⟩

@@ -194,18 +194,17 @@ theorem committed_update {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} {
 
 /-! ### Steps of a history -/
 
-/-- Another program changes one of its accounts, or gives a zeroed one away. The System program keeps it here: it
-gives an account away only with that account's signature. -/
+/-- Another program changes one of its accounts, or gives a zeroed one away. -/
 theorem other {dep : Deployment} {c : Chain} {p : Pubkey} {a old : ChainAcct} (notOurs : p ≠ dep.progId)
     (notToken : p ≠ splTokenProgId) (found : c.accts a.key = some old) (owns : old.owner = p)
-    (zeroed : a.owner ≠ p → ∀ i, byteArrayRead a.data i = 0) (stays : p = systemProgId → a.owner = systemProgId) :
+    (zeroed : a.owner ≠ p → ∀ i, byteArrayRead a.data i = 0) :
     EntryStep dep c (.other p) (update c [a]) := by
   have same : ∀ k, k ≠ a.key → (update c [a]).accts k = c.accts k := fun k h => by
     simp only [update, List.find?_cons, beq_false_of_ne (Ne.symm h), List.find?_nil, Option.none_or]
   have this_ : (update c [a]).accts a.key = some a := by
     simp only [update, List.find?_cons, beq_self_eq_true, Option.some_or]
   refine .other notOurs ⟨Nat.le_refl _, fun k b here foreign => ?_, fun target k b new before there owned i _ => ?_,
-    fun k own other => ?_, fun token => absurd token notToken⟩ rfl
+    fun token => absurd token notToken⟩ rfl
   · by_cases h : k = a.key
     · subst h
       obtain rfl := Option.some.inj (found.symm.trans here)
@@ -220,12 +219,6 @@ theorem other {dep : Deployment} {c : Chain} {p : Pubkey} {a old : ChainAcct} (n
       · exact nomatch none_.symm.trans there
       · obtain rfl := Option.some.inj (was.symm.trans there)
         exact absurd owned different
-  · refine absurd ?_ other
-    by_cases h : k = a.key
-    · subst h
-      simp only [Chain.acctOrEmpty, found] at own
-      simpa only [Chain.acctOrEmpty, this_] using stays (owns.symm.trans own)
-    · simpa only [Chain.acctOrEmpty, same k h] using own
 
 /-- A successful call, with signers that Solana would accept, is a step of a history. -/
 theorem stepped {dep : Deployment} (d : Attempt entry op n) (ours : d.pid = dep.progId) (ok : d.ok)

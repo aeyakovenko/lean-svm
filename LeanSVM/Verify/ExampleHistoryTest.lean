@@ -131,7 +131,6 @@ theorem step : Stepped deployment signs := stepped signs rfl succeeds rfl fun k 
 
 theorem pays : EntryStep deployment start (.other systemProgId) funded :=
   other (old := guestWith 1000) (by decide) (by decide) (by decide +kernel) rfl (fun no => absurd rfl no)
-    fun _ => rfl
 
 /-- **The history.** The guest gets lamports and signs, and 50 slots later the book has 5 guests. -/
 theorem history : ∃ entries, HistoryPath (EntryStep deployment) start entries

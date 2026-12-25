@@ -41,8 +41,7 @@ def withData (c : Chain) (k : Pubkey) (data : ByteArray) : Chain :=
 theorem EntryStep.owner_rewrites (get : c.accts k = some a) (notOurs : a.owner ≠ d.progId)
     (notToken : a.owner ≠ splTokenProgId) (data : ByteArray) :
     EntryStep d c (.other a.owner) (withData c k data) := by
-  refine .other notOurs ⟨Nat.le_refl _, ?_, ?_, fun q own other => absurd (Eq.trans ?_ own) other,
-    fun h => absurd h notToken⟩ rfl
+  refine .other notOurs ⟨Nat.le_refl _, ?_, ?_, fun h => absurd h notToken⟩ rfl
   · intro x b h own
     have ne : x ≠ k := by
       intro e
@@ -65,11 +64,6 @@ theorem EntryStep.owner_rewrites (get : c.accts k = some a) (notOurs : a.owner �
       · rw [some'] at now
         cases now
         exact other own
-  · unfold Chain.acctOrEmpty withData
-    by_cases e : q = k
-    · subst e
-      simp [get]
-    · simp [e]
 
 /-- **From any chain that a program can be in, it can be in the one with any other content there.** -/
 theorem Reached.withData {entry : Ptr → SolanaM Unit} (reached : Reached entry d c) (get : c.accts k = some a)

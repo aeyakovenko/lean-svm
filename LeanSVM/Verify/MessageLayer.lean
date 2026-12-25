@@ -392,12 +392,7 @@ def TokensPlain (c : Chain) : Prop := ∀ k a, c.accts k = some a → a.isInitSp
        cannot lose lamports (`a.lamports ≤ lam'`).
     3. `assignZeroInit`: accounts newly assigned to any `targetProg ≠ extProgId` have all-zero data
        (`SystemProgram::Assign` only assigns zeroed accounts).
-    4. `assignSigned`: a program's own PDA that is the System program's, or not there, does not come to another
-       program. Only the System program could give it away, and only with the signature of the address, which its
-       program alone can give. Its `...WithSeed` instructions ask for the base key instead; no such address is a PDA:
-       that would be a SHA-256 collision, and they refuse an owner that ends in the PDA marker, which is how the seed
-       bytes could be made to spell a PDA. Nothing is said of other addresses: a seed address may lie on the curve.
-    5. `splTokenRule`: when `extProgId = splTokenProgId`, governed by `TokenProgramRule` under
+    4. `splTokenRule`: when `extProgId = splTokenProgId`, governed by `TokenProgramRule` under
        a valid external signer list `ExternalSignersValid`. -/
 structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners : Pubkey → Prop) (c c' : Chain) : Prop where
@@ -408,8 +403,6 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
     (c.accts k = none ∨ ∃ a, c.accts k = some a ∧ a.owner ≠ targetProg) →
     c'.accts k = some a' → a'.owner = targetProg →
     ∀ i, i < a'.data.size → byteArrayRead a'.data i = 0
-  assignSigned : ∀ k, (c.acctOrEmpty k).owner = systemProgId → (c'.acctOrEmpty k).owner ≠ systemProgId →
-    ¬ (isOffCurve k ∧ isProgPda k)
   splTokenRule : extProgId = splTokenProgId →
     ∃ signers : List Pubkey,
       ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧
@@ -1049,7 +1042,7 @@ private theorem creditLamportsExtExec_sound (target : Pubkey) (delta : UInt64)
       rw [hGet] at hRun
       by_cases hOv : a0.lamports.toNat + delta.toNat < 2 ^ 64
       · simp only [hOv, ↓reduceIte, Option.some.injEq] at hRun; subst hRun
-        refine ⟨⟨Nat.le_refl _, ?_, ?_, ?_, fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
+        refine ⟨⟨Nat.le_refl _, ?_, ?_, fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
         · intro k a hGetK _
           by_cases hk : (k == target) = true
           · have hkEq : k = target := beq_iff_eq.mp hk
@@ -1070,14 +1063,6 @@ private theorem creditLamportsExtExec_sound (target : Pubkey) (delta : UInt64)
             rcases hWas with hNone | ⟨_, hGetOld, hOwnNe⟩
             · rw [hNone] at hPost; cases hPost
             · rw [hGetOld] at hPost; cases hPost; exact absurd hOwn' hOwnNe
-        · intro k own other
-          refine absurd (Eq.trans ?_ own) other
-          unfold Chain.acctOrEmpty
-          by_cases hk : (k == target) = true
-          · have hkEq : k = target := beq_iff_eq.mp hk
-            subst k
-            simp only [beq_self_eq_true, ↓reduceIte, hGet]
-          · simp only [hk, Bool.false_eq_true, ↓reduceIte]
       · simp only [hOv, ↓reduceIte] at hRun; cases hRun
   · rw [ite_eq_right hZero] at hRun; cases hRun
 
@@ -1102,7 +1087,7 @@ theorem agaveExternalIxStep_solTransfer_witness :
       (fun k => k = demoSenderKey) (fun _ => False) c0 c1 := by
   intro senderPre progPre senderPost progPost c0 c1
   have hStep : PlainExternalIxStep Pubkey.zero demoOffCurve demoOffCurve (fun k => k = demoSenderKey) c0 c1 := by
-    refine ⟨⟨by decide, ?_, ?_, ?_, fun hEq => absurd hEq (by decide)⟩, ?_⟩
+    refine ⟨⟨by decide, ?_, ?_, fun hEq => absurd hEq (by decide)⟩, ?_⟩
     · intro k a hGet hNotZero
       dsimp only [c0, mkTwoAcctChain, senderPre, progPre] at hGet
       simp only [beq_iff_eq] at hGet
@@ -1137,18 +1122,6 @@ theorem agaveExternalIxStep_solTransfer_witness :
             exact absurd hOwn' hOwnNe
         · simp only [h2, ↓reduceIte] at hPost
           cases hPost
-    · intro k own other
-      have hNe : demoProgAcctKey ≠ demoSenderKey := by decide
-      by_cases h1 : k = demoSenderKey
-      · subst h1
-        exact absurd (by simp [Chain.acctOrEmpty, c1, mkTwoAcctChain, senderPost, senderPre, systemProgId]) other
-      · by_cases h2 : k = demoProgAcctKey
-        · subst h2
-          simp only [Chain.acctOrEmpty, c0, mkTwoAcctChain, senderPre, progPre, beq_iff_eq, ite_eq_right hNe, ↓reduceIte] at own
-          exact absurd own (by decide)
-        · refine absurd ?_ other
-          simp [Chain.acctOrEmpty, c1, mkTwoAcctChain, senderPost, progPost, senderPre, progPre, h1, h2,
-            systemProgId]
     · intro k a hGet token
       refine absurd token.1 ?_
       dsimp only [c0, mkTwoAcctChain, senderPre, progPre] at hGet
@@ -1246,7 +1219,7 @@ theorem agaveExternalIxStep_splDonation_witness :
         rfl
     · cases hGet
   have hStep : PlainExternalIxStep splTokenProgId demoOffCurve demoOffCurve (fun _ => False) c0 c1 := by
-    refine ⟨⟨by decide, ?_, ?_, ?_, fun _ => ?_⟩, plain⟩
+    refine ⟨⟨by decide, ?_, ?_, fun _ => ?_⟩, plain⟩
     · intro k a hGet hNotSpl
       dsimp only [c0, mkOneAcctChain, vaultPre] at hGet
       by_cases h1 : (k == demoVaultKey) = true
@@ -1257,12 +1230,6 @@ theorem agaveExternalIxStep_splDonation_witness :
       by_cases h1 : (k == demoVaultKey) = true
       · simp only [h1, ↓reduceIte, Option.some.injEq] at hPost; subst hPost; exact absurd hOwn'.symm hTargetNe
       · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hPost; cases hPost
-    · intro k own other
-      by_cases h : k = demoVaultKey
-      · subst h
-        simp [Chain.acctOrEmpty, c0, mkOneAcctChain, vaultPre] at own
-        exact absurd own (by decide)
-      · exact absurd (by simp [Chain.acctOrEmpty, c1, mkOneAcctChain, vaultPost, h, systemProgId]) other
     · refine ⟨[], (fun _ h => by cases h), fun k a hGet => ?_⟩
       dsimp only [c0, mkOneAcctChain, vaultPre] at hGet; simp only [beq_iff_eq] at hGet
       by_cases h1 : k = demoVaultKey

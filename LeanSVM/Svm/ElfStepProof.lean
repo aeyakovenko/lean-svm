@@ -220,7 +220,7 @@ theorem elf_history {d : Deployment} (same : ElfMatches text rodata base d.entry
 
 /-- A chain that the ELF can be in is `Reached` by the program. -/
 theorem elf_reached {d : Deployment} (same : ElfMatches text rodata base d.entrypoint)
-    (notSystem : d.progId ≠ systemProgId) {c₀ c : Chain} (new : ∀ k, (c₀.acctOrEmpty k).owner ≠ d.progId)
+    (notSystem : d.progId ≠ systemProgId) {c₀ c : Chain} (new : StartsNew d.progId c₀)
     {history : List TxEntry} (run : HistoryPath (ElfStep text rodata base d) c₀ history c) :
     Reached d.entrypoint d c :=
   ⟨rfl, notSystem, c₀, history, new, elf_history same run⟩

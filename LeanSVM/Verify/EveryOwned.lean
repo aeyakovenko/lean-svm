@@ -21,7 +21,7 @@ theorem everyOwned_of_reached (entry : Ptr → SolanaM Unit) (P : Pubkey → Pub
     (dep : Deployment) (c : Chain) (reached : Reached entry dep c) : EveryOwned dep.progId (P dep.progId) c := by
   obtain ⟨is, notSystem, c₀, history, fresh, path⟩ := reached
   have start : EveryOwned dep.progId (P dep.progId) c₀ := fun k a get own => by
-    refine absurd own (fun own => fresh k ?_)
+    refine absurd own (fun own => fresh.unowned k ?_)
     simp only [Chain.acctOrEmpty, get]
     exact own
   have carry {a b es} (path : HistoryPath (EntryStep dep) a es b) :

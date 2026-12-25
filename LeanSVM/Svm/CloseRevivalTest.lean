@@ -154,11 +154,9 @@ theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : L
           · cases hRun
             refine ⟨⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
               fun _ _ _ _ hW hP hO => False.elim (not_fresh_same hP hO hW),
-              fun _ own no => absurd own no,
               fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
           · cases hRun
             refine ⟨⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
-              fun k own changed => absurd ?_ changed,
               fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩, plain⟩
             · by_cases hks : k = mSrc.key
               · subst hks
@@ -193,13 +191,6 @@ theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : L
                     exact False.elim (not_fresh_same hOld (hEq ▸ hOwn') hWas)
                 · simp only [beq_false_of_ne hks, beq_false_of_ne hkd, Bool.false_eq_true, ↓reduceIte] at hPost
                   exact False.elim (not_fresh_same hPost hOwn' hWas)
-            · by_cases hks : k = mSrc.key
-              · subst hks
-                simpa [Chain.acctOrEmpty] using own
-              by_cases hkd : k = mDst.key
-              · subst hkd
-                simpa [Chain.acctOrEmpty, beq_false_of_ne hks] using own
-              simpa [Chain.acctOrEmpty, beq_false_of_ne hks, beq_false_of_ne hkd] using own
         · cases hRun
   · cases hRun
 def verifySigTest : Ed25519Verifier := fun pk _ sig => pk = aliceKey ∧ sig = ByteArray.mk #[1]
