@@ -152,7 +152,7 @@ theorem pubkeyEq_body (m : MonoProgram) (ro : MonoRodata) (hp : Prims m)
   rw [body call]
   have hm : SvmState.ofMemMeta mc.mem mc.host = s := rfl
   simp only [liftStep, hm, hv, id]
-  cases mc with | mk mem host sp =>
+  cases mc with | mk mem host =>
   simp only [s, SvmState.toMeta_ofMemMeta]
   rfl
 

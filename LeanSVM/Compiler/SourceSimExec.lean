@@ -26,7 +26,7 @@ open StrictElfDischargeCursor SourceSimKit
 /-! ## 1. Source-Indexed Machine States and Outcomes -/
 
 /-- The lowered machine registers that represent the source state `s`. -/
-def machOf (s : SvmState) : MonoMach := ⟨s.mem, s.toMeta, s.stackSp⟩
+def machOf (s : SvmState) : MonoMach := ⟨s.mem, s.toMeta⟩
 
 /-- Observable outcome of a source result under `SolanaM.runEntry`'s return-code encoding. -/
 def outOf {α : Type} : SvmStep α → Output
@@ -178,16 +178,16 @@ private theorem write_eq_ofStore (w : Width) (s : SvmState) (p v : UInt64) :
   cases w
   · have hM := (svmState_writeU8_eq_storeBytes s p v.toUInt8).trans h1
     simp only [Width.write, Width.size, machOf, MonoMach.mk.injEq]
-    exact ⟨hM, rfl, rfl⟩
+    exact ⟨hM, rfl⟩
   · have hM := (svmState_writeU16_eq_storeBytes s p v.toUInt16).trans h2
     simp only [Width.write, Width.size, machOf, MonoMach.mk.injEq]
-    exact ⟨hM, rfl, rfl⟩
+    exact ⟨hM, rfl⟩
   · have hM := (svmState_writeU32_eq_storeBytes s p v.toUInt32).trans h4
     simp only [Width.write, Width.size, machOf, MonoMach.mk.injEq]
-    exact ⟨hM, rfl, rfl⟩
+    exact ⟨hM, rfl⟩
   · have hM := svmState_writeU64_eq_storeBytes s p v
     simp only [Width.write, Width.size, machOf, MonoMach.mk.injEq]
-    exact ⟨hM, rfl, rfl⟩
+    exact ⟨hM, rfl⟩
 
 private theorem loadOps_width (w : Width) : loadOps.lookup w.loadFn = some w.size := by
   cases w
@@ -329,9 +329,9 @@ private theorem init_eq {m : MonoProgram} {param : MonoVar} {body : MonoCode}
     (hIn : InputRep x s) (hPtr : x.ptr = ACC_MEM_LO) :
     MonoState.init m x =
       .running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s) := by
-  have hM : (⟨x.initMem, x.hostState, x.initStackSp⟩ : MonoMach) = machOf s := by
+  have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
     simp only [machOf, MonoMach.mk.injEq]
-    exact ⟨hIn.1, hIn.2.2, hIn.2.1⟩
+    exact ⟨hIn.1, hIn.2.2⟩
   rw [← hM, ← hPtr]
   unfold MonoState.init
   rw [hEntry]

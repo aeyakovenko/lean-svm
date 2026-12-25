@@ -116,8 +116,8 @@ def BytesInLiveStackAlloc (ctx : LowerCtx) (x : Input) (ms : MonoState) (p : Ptr
       (.running nAlloc.srcCode env0 k0 mc0) ∧
     MonoStep ctx.source ctx.rodata (.running nAlloc.srcCode env0 k0 mc0) s1 ∧
     MonoStepStar ctx.source ctx.rodata s1 ms ∧
-    (sourceAlign8 w).toNat ≤ mc0.sp.toNat ∧
-    (mc0.sp - sourceAlign8 w).toNat ≤ p.toNat ∧ p.toNat + n ≤ mc0.sp.toNat
+    (sourceAlign8 w).toNat ≤ mc0.host.stackSp.toNat ∧
+    (mc0.host.stackSp - sourceAlign8 w).toNat ≤ p.toNat ∧ p.toNat + n ≤ mc0.host.stackSp.toNat
 /-- Every descriptor word and referenced slice byte of a `sol_sha256` slice vector lies in account memory. -/
 def SlicesInAccountMem (s : SvmState) (p : Ptr) : Nat → Prop
   | 0 => True

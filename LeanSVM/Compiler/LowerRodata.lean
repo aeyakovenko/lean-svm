@@ -756,7 +756,7 @@ theorem witness_simulation (idx : UInt64) : NodeSimulation (witnessCtx idx) witn
 def witnessEnv (idx : UInt64) (x : Input) : MonoEnv :=
   (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (.scalar idx)
 
-def witnessMach (x : Input) : MonoMach := ⟨x.initMem, x.hostState, x.initStackSp⟩
+def witnessMach (x : Input) : MonoMach := ⟨x.initMem, x.hostState⟩
 
 def witnessState (idx : UInt64) (x : Input) : MonoState :=
   .running witnessCode (witnessEnv idx x) [] (witnessMach x)

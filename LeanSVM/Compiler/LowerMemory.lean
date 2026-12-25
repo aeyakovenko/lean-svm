@@ -431,7 +431,7 @@ def exampleState (mem : UInt64 → UInt8) : IRState :=
 /-- The accepted store has related runtime states for every memory and every private region. -/
 theorem example_related (mem : UInt64 → UInt8) (P : UInt64 → Prop) :
     StateRel memoryContext storeNode [] ⟨7, mem, 0, 0, {}, P⟩
-      (.running storeNode.srcCode exampleEnv [] ⟨mem, {}, 0⟩)
+      (.running storeNode.srcCode exampleEnv [] ⟨mem, {}⟩)
       ⟨memoryContext.target.entry, 0, [.store .b2 0 0 1, .load .b1 2 0 0], exampleState mem, {}⟩ [] := by
   refine ⟨_, _, _, _, rfl, rfl, .nil, ?_, rfl, rfl, ⟨_, rfl, rfl⟩,
     (fun _ _ => rfl), rfl, rfl, rfl, ?_, JpEnvRel.nil _ _ _⟩
@@ -443,8 +443,8 @@ theorem example_related (mem : UInt64 → UInt8) (P : UInt64 → Prop) :
     · exact ⟨.scalar 7, rfl, rfl⟩
     · exact ⟨.scalar 0x0102, rfl, rfl⟩
 theorem store_load_preserves_low_byte (mem : UInt64 → UInt8) :
-    let mc : MonoMach := ⟨mem, {}, 0⟩
-    let mc' : MonoMach := ⟨storeBytes mem 7 .b2 0x0102, {}, 0⟩
+    let mc : MonoMach := ⟨mem, {}⟩
+    let mc' : MonoMach := ⟨storeBytes mem 7 .b2 0x0102, {}⟩
     evalRhs memoryContext.source [] exampleEnv mc
       (.app `LeanSVM.rawStoreU16 [.var 0, .var 1, .erased]) = .val (okVal .erased) mc' ∧
     evalRhs memoryContext.source [] exampleEnv mc'
@@ -528,7 +528,7 @@ theorem reachable_entry_rel : EntryRel reachableContext := by
   intro x code env k mc hInit
   have hI : MonoState.init reachableContext.source x =
       .running reachableEntry.srcCode (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+        ⟨x.initMem, x.hostState⟩ := rfl
   rw [hI] at hInit
   cases hInit
   refine ⟨reachableBlock, rfl, reachableEntry, rfl, ?_⟩

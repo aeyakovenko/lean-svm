@@ -150,8 +150,8 @@ end
 /-- A source action as a meaning: the result as the machine's `SvmStep` constructor. -/
 def liftStep {α : Type} (enc : α → MonoVal) (act : SolanaM α) : M := fun mc =>
   match act (SvmState.ofMemMeta mc.mem mc.host) with
-  | .ok a s => some (.ctor 0 [enc a, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
-  | .err c s => some (.ctor 1 [.scalar c, .erased], ⟨s.mem, s.toMeta, mc.sp⟩)
+  | .ok a s => some (.ctor 0 [enc a, .erased], ⟨s.mem, s.toMeta⟩)
+  | .err c s => some (.ctor 1 [.scalar c, .erased], ⟨s.mem, s.toMeta⟩)
 
 /-! ### Primitives, as source actions -/
 
@@ -194,7 +194,7 @@ theorem apply_storeU64 {a v : UInt64} (hd : findDecl m ``rawStoreU64 = none) :
       LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b8 v :=
     CompileProofs.svmState_writeU64_eq_storeBytes _ _ _
   have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU64 a v).toMeta = mc.host := by
-    cases mc with | mk mem host sp => cases host; rfl
+    cases mc with | mk mem host => cases host; rfl
   simp only [applyFn, hd, h, liftStep, rawStoreU64, hw, hm]
   rfl
 
@@ -234,7 +234,7 @@ theorem apply_storeU8 {a : UInt64} {v : UInt8} (hd : findDecl m ``rawStoreU8 = n
       LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b1 v.toUInt64 :=
     CompileProofs.svmState_writeU8_eq_storeBytes _ _ _
   have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU8 a v).toMeta = mc.host := by
-    cases mc with | mk mem host sp => cases host; rfl
+    cases mc with | mk mem host => cases host; rfl
   simp only [applyFn, hd, h, liftStep, rawStoreU8, hw, hm]
   rfl
 
@@ -248,7 +248,7 @@ theorem apply_storeU16 {a : UInt64} {v : UInt16} (hd : findDecl m ``rawStoreU16 
       LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b2 v.toUInt64 :=
     CompileProofs.svmState_writeU16_eq_storeBytes _ _ _
   have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU16 a v).toMeta = mc.host := by
-    cases mc with | mk mem host sp => cases host; rfl
+    cases mc with | mk mem host => cases host; rfl
   simp only [applyFn, hd, h, liftStep, rawStoreU16, hw, hm]
   rfl
 
@@ -262,7 +262,7 @@ theorem apply_storeU32 {a : UInt64} {v : UInt32} (hd : findDecl m ``rawStoreU32 
       LeanSVM.Compiler.Proofs.storeBytes mc.mem a .b4 v.toUInt64 :=
     CompileProofs.svmState_writeU32_eq_storeBytes _ _ _
   have hm : ((SvmState.ofMemMeta mc.mem mc.host).writeU32 a v).toMeta = mc.host := by
-    cases mc with | mk mem host sp => cases host; rfl
+    cases mc with | mk mem host => cases host; rfl
   simp only [applyFn, hd, h, liftStep, rawStoreU32, hw, hm]
   rfl
 
@@ -366,8 +366,8 @@ theorem bind_liftStep {α β : Type} {enc : α → MonoVal} {enc' : β → MonoV
 /-- The end of a path of the source. -/
 theorem liftStep_pure {α : Type} (enc : α → MonoVal) (a : α) (mc : MonoMach) :
     liftStep enc (pure a) mc = some (.ctor 0 [enc a, .erased], mc) := by
-  cases mc with | mk mem host sp =>
-  show some (MonoVal.ctor 0 [enc a, .erased], (⟨_, _, sp⟩ : MonoMach)) = _
+  cases mc with | mk mem host =>
+  show some (MonoVal.ctor 0 [enc a, .erased], (⟨_, _⟩ : MonoMach)) = _
   rw [SvmState.toMeta_ofMemMeta]
   rfl
 
@@ -764,7 +764,7 @@ theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc
       = some (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) := rfl
   have hx := hPtr x s hP
   have hinit : MonoState.init m x = .running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) []
-      ⟨x.initMem, x.hostState, x.initStackSp⟩ := by
+      ⟨x.initMem, x.hostState⟩ := by
     rw [← hx]
     unfold MonoState.init
     rw [hd]
@@ -773,7 +773,7 @@ theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc
     obtain ⟨h1, h2, h3⟩ := hIn
     rw [h1, h3]
     exact SvmState.ofMemMeta_toMeta s
-  have finish : ∀ v mc' y, liftStep enc (f ACC_MEM_LO) ⟨x.initMem, x.hostState, x.initStackSp⟩
+  have finish : ∀ v mc' y, liftStep enc (f ACC_MEM_LO) ⟨x.initMem, x.hostState⟩
       = some (v, mc') → entryCode v = some y.retCode → y.finalMem = mc'.mem → y.finalHost = mc'.host →
       MonoHalts m ro x y := by
     intro v mc' y h hv hm hh
@@ -782,7 +782,7 @@ theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc
     rw [hinit]
     refine stepStar_trans m ro hrun (.step ?_ (.refl _))
     obtain ⟨c, mem, host⟩ := y
-    obtain ⟨mcm, mch, mcsp⟩ := mc'
+    obtain ⟨mcm, mch⟩ := mc'
     cases hm
     cases hh
     exact .retTop (by rw [hr]; exact hv)
@@ -792,13 +792,13 @@ theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Calls) (hc
   | ok u s₁ =>
     rw [h] at hRun
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
-    refine ⟨⟨0, s₁.mem, s₁.toMeta⟩, finish (.ctor 0 [enc (), .erased]) ⟨s₁.mem, s₁.toMeta, x.initStackSp⟩ _
+    refine ⟨⟨0, s₁.mem, s₁.toMeta⟩, finish (.ctor 0 [enc (), .erased]) ⟨s₁.mem, s₁.toMeta⟩ _
       (by simp only [liftStep, hs, h]) rfl rfl rfl, OutputRep.of_exact rfl rfl rfl⟩
   | err c s₁ =>
     rw [h] at hRun
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
     refine ⟨⟨if c == 0 then Err.customBase else c, s₁.mem, s₁.toMeta⟩,
-      finish (.ctor 1 [.scalar c, .erased]) ⟨s₁.mem, s₁.toMeta, x.initStackSp⟩ _
+      finish (.ctor 1 [.scalar c, .erased]) ⟨s₁.mem, s₁.toMeta⟩ _
         (by simp only [liftStep, hs, h]) rfl rfl rfl, OutputRep.of_exact rfl rfl rfl⟩
 
 end LeanSVM.Compiler.Meaning

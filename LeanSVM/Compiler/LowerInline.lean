@@ -2713,7 +2713,7 @@ theorem ordinary_helper_loop_rejected :
 theorem inline_entry : EntryRel inlineCtx := by
   intro x code env k mc hinit
   change MonoState.running _ (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-    ⟨x.initMem, x.hostState, x.initStackSp⟩ = _ at hinit
+    ⟨x.initMem, x.hostState⟩ = _ at hinit
   cases hinit
   refine ⟨inlineBlk, rfl, inlineNode0, rfl, ?_⟩
   refine ⟨_, _, _, _, rfl, rfl, .nil, ?_, rfl, rfl, ⟨inlineBlk, rfl, rfl⟩,
@@ -2748,7 +2748,7 @@ theorem inline_end_to_end (x : Input) :
 theorem tail_entry : EntryRel tailCtx := by
   intro x code env k mc hinit
   change MonoState.running _ (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-    ⟨x.initMem, x.hostState, x.initStackSp⟩ = _ at hinit
+    ⟨x.initMem, x.hostState⟩ = _ at hinit
   cases hinit
   refine ⟨tailPreheader, rfl, tailNode6, rfl, ?_⟩
   refine ⟨_, _, _, _, rfl, rfl, .lift .nil, ?_, rfl, rfl, ⟨tailPreheader, rfl, rfl⟩,

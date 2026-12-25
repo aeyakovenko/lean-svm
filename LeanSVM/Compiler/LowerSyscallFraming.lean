@@ -426,7 +426,7 @@ theorem syscall_halts (sym : String) (a : Args) (x : Input) (rv : UInt64) (m : M
   constructor
   · have hs : MonoStep (syscallSource sym a) [] (MonoState.init (syscallSource sym a) x)
         (.running (.ret 1) ((MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (.scalar rv)) []
-          ⟨m, h, x.initStackSp⟩) := by
+          ⟨m, h⟩) := by
       apply MonoStep.letVal
       simp [evalRhs, evalAtoms, evalAtom, litVal, sysArgs, hc]
     exact .step hs (.step (.retTop rfl) (.refl _))

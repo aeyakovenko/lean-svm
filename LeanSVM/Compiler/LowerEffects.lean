@@ -323,7 +323,7 @@ def concreteState : IRState :=
     mem := fun _ => 0, stackPtr := 0, rodataBase := 0, rodataBytes := ByteArray.empty }
 
 def concreteEnv : MonoEnv := ⟨fun r => some (.scalar (concreteState.vregs r)), []⟩
-def concreteMach : MonoMach := ⟨concreteState.mem, {}, 0⟩
+def concreteMach : MonoMach := ⟨concreteState.mem, {}⟩
 def concreteInput : Input :=
   { ptr := 16, initMem := concreteState.mem, initStackSp := 0, hostState := {}
     privateRegion := fun a => a = 99 }
@@ -349,7 +349,7 @@ private theorem concrete_fill : memFillBytes (fun _ => 0) 16 7 1 = fun a => if a
 theorem concrete_runs :
     MonoStep memsetCtx.source memsetCtx.rodata concreteSource
       (.running (.ret 4) (concreteEnv.bind 4 (.scalar 0)) []
-        ⟨fun a => if a == 16 then 7 else 0, {}, 0⟩) :=
+        ⟨fun a => if a == 16 then 7 else 0, {}⟩) :=
   .letVal (concrete_fill ▸ rfl)
 
 /-- Applying the universal simulation to an inhabited relation and an actual successful syscall. -/
@@ -358,7 +358,7 @@ theorem concrete_simulated :
       StackSegs memsetCtx.target (concreteCursor :: []) (ic' :: cs') ∧
       StateRel memsetCtx n' ks' concreteInput
         (.running (.ret 4) (concreteEnv.bind 4 (.scalar 0)) []
-          ⟨fun a => if a == 16 then 7 else 0, {}, 0⟩) ic' cs' :=
+          ⟨fun a => if a == 16 then 7 else 0, {}⟩) ic' cs' :=
   (memset_simulation [] concreteInput concreteSource concreteCursor [] concrete_related).2
     _ _ _ _ concrete_runs
 

@@ -194,7 +194,7 @@ private theorem expectedOutcome_finalHost (mem : UInt64 → UInt8) (host : Compi
 private theorem miniMatcher_safePath (x : Input) (hPtr : x.ptr = ACC_MEM_LO) :
     SafePath monoProg monoRodata (MonoState.init monoProg x)
       (.halted (expectedOutcome x.initMem x.hostState)) := by
-  let mc0 : MonoMach := ⟨x.initMem, x.hostState, x.initStackSp⟩
+  let mc0 : MonoMach := ⟨x.initMem, x.hostState⟩
   have hInit : MonoState.init monoProg x =
       .running (monoProg.decls.head (by decide)).body (MonoEnv.empty.bind 0 (.scalar ACC_MEM_LO)) [] mc0 := by
     unfold MonoState.init monoProg

@@ -616,7 +616,7 @@ def ScratchRel (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
     (ks : List CallFrameRel) (x : Input) (ms : MonoState)
     (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧
-    (AllocationCursor.mk mc.sp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
+    (AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
     StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n ks { x with privateRegion := priv x }
       (.running code env k (rebaseMach ic.env.stackSp mc)) ic cs
 
@@ -644,7 +644,7 @@ theorem scratchRel_of_exact {priv : Input → Ptr → Prop} {ctx n ks x ms ic cs
   rw [he]
   exact hr'
 
-/-- Operational readiness at displaced clock sites: both the source bump buffer `[mc.sp - 40, mc.sp)`
+/-- Operational readiness at displaced clock sites: both the source bump buffer `[mc.host.stackSp - 40, mc.host.stackSp)`
     and the displaced IR buffer `[r10 + off, r10 + off + 40)` are valid aligned clock buffers
     contained inside `priv x`. -/
 def DisplacedClockReady (priv : Input → Ptr → Prop) (ctx : LowerCtx) (x : Input)
@@ -655,7 +655,7 @@ def DisplacedClockReady (priv : Input → Ptr → Prop) (ctx : LowerCtx) (x : In
         displacedClockOff? ctx n = some off →
         n.callDepth? = some d →
         let r10 := x.initStackSp + UInt64.ofNat (4096 * d)
-        let a := mc.sp - 40
+        let a := mc.host.stackSp - 40
         let b := r10 + signExt16 off
         a ≠ 0 ∧ a.toNat < ACC_MEM_LO.toNat ∧ a.toNat % 8 = 0 ∧ a.toNat + 40 ≤ 2 ^ 64 ∧
         b ≠ 0 ∧ b.toNat < ACC_MEM_LO.toNat ∧ b.toNat % 8 = 0 ∧ b.toNat + 40 ≤ 2 ^ 64 ∧
@@ -1134,7 +1134,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           have hr10 : ic.st.stackPtr =
               x.initStackSp + UInt64.ofNat (4096 * d) := by
             rw [hsp, hd d hd']
-          let a : Ptr := mc.sp - 40
+          let a : Ptr := mc.host.stackSp - 40
           let b : Ptr := ic.st.stackPtr + signExt16 off
           have hbEq : b = (x.initStackSp + UInt64.ofNat (4096 * d)) +
               signExt16 off := by
@@ -1285,7 +1285,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               | some dr => simpa using hjpRc
             exact jp_write hjpSlot hjp2 s1.slot
           have hhost3 : ic3.env = (rebaseMach ic3.env.stackSp
-              ⟨t1.mem, t1.toMeta, a⟩).host := by
+              ⟨t1.mem, t1.toMeta⟩).host := by
             have h3e : ic3.env = ic.env := ht2Meta
             rw [h3e]
             dsimp only [rebaseMach]
@@ -1311,7 +1311,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           have hallocStep : evalRhs ctx.source ctx.rodata env mc
               (.app `LeanSVM.rawStackAlloc [shape.sizeAtom, shape.stateAtom]) =
               .val (okVal (.scalar a))
-                { mc with sp := a, host := { mc.host with stackSp := a } } := by
+                { mc with host := { mc.host with stackSp := a } } := by
             simp only [evalRhs, hargsAlloc, hnoAllocDecl]
             change evalMemPrim ctx.rodata `LeanSVM.rawStackAlloc
               [.scalar 40, .erased] mc = _
@@ -1354,8 +1354,8 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               let env4 := env3.bind shape.loadRes (okVal (.scalar s1.slot))
               let env5 := env4.bind shape.slotVar (.scalar s1.slot)
               let mc1 : MonoMach :=
-                { mc with sp := a, host := { mc.host with stackSp := a } }
-              let mc2 : MonoMach := ⟨t1.mem, t1.toMeta, a⟩
+                { mc with host := { mc.host with stackSp := a } }
+              let mc2 : MonoMach := ⟨t1.mem, t1.toMeta⟩
               refine ⟨5, .running shape.body env5 k mc2, by decide, ?_,
                 j, by simp, s, ks, ic3, cs, hnode,
                 StackSegs.of_segs hseg cs, ?_⟩
@@ -1369,7 +1369,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                   change (match solanaSyscallSem.call "sol_get_clock_sysvar"
                       (a, 0, 0, 0, 0) mc1.mem mc1.host with
                     | some (r, mem, host) =>
-                        RhsOut.val (.scalar r) ⟨mem, host, mc1.sp⟩
+                        RhsOut.val (.scalar r) ⟨mem, host⟩
                     | none => RhsOut.trap) = _
                   rw [hcall1]
                 refine .succ (.letVal (x := okVal (.scalar s1.slot)) (mc' := mc2) ?_) ?_
@@ -1429,8 +1429,8 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               let env4 := env3b.bind shape.loadRes (okVal (.scalar s1.slot))
               let env5 := env4.bind shape.slotVar (.scalar s1.slot)
               let mc1 : MonoMach :=
-                { mc with sp := a, host := { mc.host with stackSp := a } }
-              let mc2 : MonoMach := ⟨t1.mem, t1.toMeta, a⟩
+                { mc with host := { mc.host with stackSp := a } }
+              let mc2 : MonoMach := ⟨t1.mem, t1.toMeta⟩
               have hrcPairNePtr' : shape.ptrVar ≠ rcPair := by
                 intro he
                 apply hrcPairNePtr
@@ -1448,7 +1448,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                   change (match solanaSyscallSem.call "sol_get_clock_sysvar"
                       (a, 0, 0, 0, 0) mc1.mem mc1.host with
                     | some (r, mem, host) =>
-                        RhsOut.val (.scalar r) ⟨mem, host, mc1.sp⟩
+                        RhsOut.val (.scalar r) ⟨mem, host⟩
                     | none => RhsOut.trap) = _
                   rw [hcall1]
                 refine .succ (.letVal (x := okVal (.scalar 0)) (mc' := mc2) (by

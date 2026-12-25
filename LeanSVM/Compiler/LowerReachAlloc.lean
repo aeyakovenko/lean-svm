@@ -1,6 +1,7 @@
 /- LeanSVM.Compiler.LowerReachAlloc — M13b (`#169` / `lean-svm#74`): node-indexed allocation frontier
    certificate, `reachable_allocationReady`, `reachable_frontier`, & `ReachableFrontierAt` bridge. -/
 import LeanSVM.Compiler.LowerReachSafety
+import LeanSVM.Compiler.StackHostFree
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
 namespace LeanSVM.Compiler.LowerReachAlloc
@@ -10,7 +11,7 @@ open ProgramRefinement ProgramMachine RuntimeFrameSafety LowerReachSafety
 attribute [local instance] LowerValue.instDecidableEqMonoCode
 
 /-! ### 1. Static Allocation-Frontier Certificate (`AllocFrontierCert`) -/
-/-- Per-node static cursor offset (`mc.sp = x.initStackSp + delta`) and expected return offset. -/
+/-- Per-node static cursor offset (`mc.host.stackSp = x.initStackSp + delta`) and expected return offset. -/
 structure NodeFrontier where
   delta : UInt64
   retDelta? : Option UInt64
@@ -80,7 +81,7 @@ def checkAllocFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert) (c
 /-! ### 2. Small-Step `MonoStep` Stack-Pointer Lemmas -/
 theorem evalPrim_rawStackAlloc_sp {ro : MonoRodata} {w : UInt64} {rest : List MonoVal}
     {mc mc' : MonoMach} {v : MonoVal} (h : evalPrim ro `LeanSVM.rawStackAlloc (.scalar w :: rest) mc = .val v mc') :
-    mc'.sp = mc.sp - sourceAlign8 w := by
+    mc'.host.stackSp = mc.host.stackSp - sourceAlign8 w := by
   have hMem : evalMemPrim ro `LeanSVM.rawStackAlloc (.scalar w :: rest) mc = .val v mc' := by
     unfold evalPrim at h
     split at h
@@ -120,7 +121,7 @@ theorem evalRhs_call_decl {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {mc 
 theorem evalRhs_nonAlloc_sp {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv}
     {mc mc' : MonoMach} {rhs : MonoRhs} {v : MonoVal}
     (hNot : ∀ args, rhs = .app `LeanSVM.rawStackAlloc args → False)
-    (h : evalRhs m ro e mc rhs = .val v mc') : mc'.sp = mc.sp := by
+    (h : evalRhs m ro e mc rhs = .val v mc') : mc'.host.stackSp = mc.host.stackSp := by
   cases rhs with
   | app fn args =>
     have hBeq : (fn == `LeanSVM.rawStackAlloc) = false := beq_false_of_ne (fun hEq => hNot args (hEq ▸ rfl))
@@ -134,7 +135,12 @@ theorem evalRhs_nonAlloc_sp {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv}
                    repeat' split at h)
     all_goals cases h
     all_goals rfl
-  | atom _ | ctor _ _ | proj _ _ | externCall _ _ =>
+  | externCall _ _ =>
+    simp only [evalRhs] at h
+    repeat' split at h
+    all_goals cases h
+    all_goals exact StackHostFree.call_stackSp (by assumption)
+  | atom _ | ctor _ _ | proj _ _ =>
     simp only [evalRhs] at h
     repeat' split at h
     all_goals cases h
@@ -143,7 +149,7 @@ theorem evalRhs_nonAlloc_sp {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv}
 /-- Node-indexed reachability along `MonoStep`, tracking active node `nid` and resume stack `rk`. -/
 inductive ReachableAllocNode (ctx : LowerCtx) (x : Input) : Nat → List Nat → MonoState → Prop where
   | init {code env mc n} : MonoState.init ctx.source x = .running code env [] mc →
-      ctx.cert.nodes[ctx.cert.entry]? = some n → n.srcCode = code →
+      ctx.cert.nodes[ctx.cert.entry]? = some n → n.srcCode = code → x.hostState.stackSp = x.initStackSp →
       ReachableAllocNode ctx x ctx.cert.entry [] (.running code env [] mc)
   | stepLocal {nid nid' rk code code' env env' k mc mc' n n'} :
       ReachableAllocNode ctx x nid rk (.running code env k mc) →
@@ -176,14 +182,16 @@ def NodeAllocationReadyCert (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (
   ∀ code env k mc, ms = .running code env k mc → ∀ n, ctx.cert.nodes[nid]? = some n → n.srcCode = code →
     ∀ site, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n = some site →
     ∀ d, n.callDepth? = some d → checkStackAllocNodeCert rf ctx n = true →
-      mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off) + UInt64.ofNat (align8 site.bytes)
+      mc.host.stackSp = (x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off) +
+        UInt64.ofNat (align8 site.bytes)
 def NodeReachableFrontierCert (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (x : Input) : Prop :=
   ∀ nid rk ms, ReachableAllocNode ctx x nid rk ms → NodeAllocationReadyCert rf ctx x nid ms
 /-- Node-indexed allocation readiness (curative for `lean-svm#74`). -/
 def NodeAllocationReady (ctx : LowerCtx) (x : Input) (nid : Nat) (ms : MonoState) : Prop :=
   ∀ code env k mc, ms = .running code env k mc → ∀ n, ctx.cert.nodes[nid]? = some n → n.srcCode = code →
     ∀ site, nodeSite? ctx n = some site → ∀ d, n.callDepth? = some d → checkStackAllocNode ctx n = true →
-      mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off) + UInt64.ofNat (align8 site.bytes)
+      mc.host.stackSp = (x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off) +
+        UInt64.ofNat (align8 site.bytes)
 def NodeReachableFrontier (ctx : LowerCtx) (x : Input) : Prop :=
   ∀ nid rk ms, ReachableAllocNode ctx x nid rk ms → NodeAllocationReady ctx x nid ms
 private def StackRetInv (fcert : AllocFrontierCert) : Option UInt64 → List Nat → Prop
@@ -271,7 +279,7 @@ theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
     (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :
     ∀ code env k mc, ms = .running code env k mc →
       ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
-        mc.sp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
+        mc.host.stackSp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
         ConstEnvInv fcert nid env := by
   obtain ⟨hSz, ⟨fe, hFe, hFeD, hFeR, hFeC⟩, hNodes⟩ := checkAllocFrontierWith_parts hCert
   have hAt : ∀ {s p j nf'}, checkSuccIdx fcert s p = true → j ∈ s → fcert.nodes[j]? = some nf' → p j nf' = true :=
@@ -279,13 +287,13 @@ theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
   have hLk : ∀ {i n}, ctx.cert.nodes[i]? = some n → ∃ nf, fcert.nodes[i]? = some nf := fun {i _} hn =>
     ⟨fcert.nodes[i]'(hSz ▸ (Array.getElem?_eq_some_iff.mp hn).1), Array.getElem?_eq_getElem _⟩
   induction hr with
-  | @init _ _ mc _ hInit hN hCode =>
+  | @init _ _ mc _ hInit hN hCode hx =>
     rintro _ _ _ _ ⟨⟩
-    have hSp0 : mc.sp = x.initStackSp := by
+    have hSp0 : mc.host.stackSp = x.initStackSp := by
       unfold MonoState.init at hInit
       repeat' split at hInit
       all_goals cases hInit
-      all_goals rfl
+      all_goals exact hx
     exact ⟨_, fe, hN, hCode, hFe, by rw [hSp0, hFeD, UInt64.add_zero], hFeR ▸ trivial,
       fun p hp => by simp [List.isEmpty_iff.mp hFeC] at hp⟩
   | @stepLocal nid0 _ _ _ _ e0 _ _ _ mc1 _ _ _ hStep hN hSucc hN' hCode' ih =>
@@ -303,7 +311,7 @@ theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
             constOkAfterBind dst val? (nodeConsts fcert _) (nodeConsts fcert j)) = true),
           (∀ args, rhs = .app `LeanSVM.rawStackAlloc args → False) →
           (∀ w, val? = some w → v = .scalar w) →
-          mc1.sp = x.initStackSp + nf'.delta ∧ StackRetInv fcert nf'.retDelta? _ ∧
+          mc1.host.stackSp = x.initStackSp + nf'.delta ∧ StackRetInv fcert nf'.retDelta? _ ∧
             ConstEnvInv fcert _ (e0.bind dst v) := fun hS hNot hVal => by
         have hJ := (Bool.and_eq_true _ _).mp (hAt hS hSucc hNf')
         have hJ1 := (Bool.and_eq_true _ _).mp hJ.1
@@ -403,28 +411,28 @@ private theorem reachable_frontier_inv {layout : FrameLayoutCert} {fcert : Alloc
     (hCert : checkAllocFrontier layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :
     ∀ code env k mc, ms = .running code env k mc →
       ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
-        mc.sp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
+        mc.host.stackSp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
         ConstEnvInv fcert nid env :=
   reachable_frontier_inv_with hCert hr
 
-/-- Exact static frontier delta (`mc.sp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`,
+/-- Exact static frontier delta (`mc.host.stackSp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`,
     parameterized by an external `RegFactsCert`. -/
 theorem reachable_frontier_delta_with {rf : LowerRegFacts.RegFactsCert} {layout : FrameLayoutCert}
     {fcert : AllocFrontierCert} {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
     (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms)
     {code env k mc} (hms : ms = .running code env k mc) :
     ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
-      mc.sp = x.initStackSp + nf.delta :=
+      mc.host.stackSp = x.initStackSp + nf.delta :=
   let ⟨n, nf, h1, h2, h3, h4, _, _⟩ := reachable_frontier_inv_with hCert hr _ _ _ _ hms
   ⟨n, nf, h1, h2, h3, h4⟩
 
-/-- Exact static frontier delta (`mc.sp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`. -/
+/-- Exact static frontier delta (`mc.host.stackSp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`. -/
 theorem reachable_frontier_delta {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
     {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
     (hCert : checkAllocFrontier layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms)
     {code env k mc} (hms : ms = .running code env k mc) :
     ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
-      mc.sp = x.initStackSp + nf.delta :=
+      mc.host.stackSp = x.initStackSp + nf.delta :=
   reachable_frontier_delta_with hCert hr hms
 
 /-- Exact static constant `UInt64` bindings at any `ReachableAllocNode`,
@@ -495,8 +503,8 @@ theorem reachable_allocationReady {layout : FrameLayoutCert} {fcert : AllocFront
     (hsite : nodeSite? ctx n = some site) (hd : n.callDepth? = some d) (hchk : checkStackAllocNode ctx n = true) :
     let spFrame := x.initStackSp + UInt64.ofNat (4096 * d)
     let allocPtr := spFrame + signExt16 site.off
-    mc.sp = allocPtr + UInt64.ofNat (align8 site.bytes) ∧
-    mc.sp - sourceAlign8 (UInt64.ofNat site.bytes) = allocPtr ∧ d ≤ layout.maxDepth ∧
+    mc.host.stackSp = allocPtr + UInt64.ofNat (align8 site.bytes) ∧
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat site.bytes) = allocPtr ∧ d ≤ layout.maxDepth ∧
     (∀ i < align8 site.bytes,
       inFrameSlot spFrame layout.maxFrameBytes (allocPtr + UInt64.ofNat i) ∧
       frameSlotRegion layout x (allocPtr + UInt64.ofNat i) ∧ backendPrivate (allocPtr + UInt64.ofNat i) ∧
@@ -513,7 +521,7 @@ theorem reachable_allocationReady {layout : FrameLayoutCert} {fcert : AllocFront
   unfold checkStackAllocNode at hchk
   simp only [hsite, hd, hchk, Bool.not_true, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq,
     beq_iff_eq] at hSiteOk
-  have hFront : mc.sp = x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off +
+  have hFront : mc.host.stackSp = x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off +
       UInt64.ofNat (align8 site.bytes) := by simp only [hSp, hSiteOk.2, UInt64.add_assoc]
   have hFB : f.stackAllocBytes ≤ layout.maxFrameBytes ∧ layout.maxFrameBytes ≤ 4096 := by
     simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hLay
@@ -615,7 +623,7 @@ theorem witness_m13b_repeated_alloc_and_helper (mem : UInt64 → UInt8) (host : 
     NodeReachableFrontier wCtx x ∧ ∃ env2 mc2 env7 mc7,
       ReachableAllocNode wCtx x 2 [] (.running wAllocCode env2 [] mc2) ∧
       ReachableAllocNode wCtx x 7 [] (.running wAllocCode env7 [] mc7) ∧
-      mc2.sp = x.initStackSp ∧ mc7.sp = x.initStackSp - 16 ∧
+      mc2.host.stackSp = x.initStackSp ∧ mc7.host.stackSp = x.initStackSp - 16 ∧
       (∀ i < 16, frameSlotRegion wLayout x (x.initStackSp + signExt16 (-16) + UInt64.ofNat i) ∧
         (x.initStackSp + signExt16 (-16) + UInt64.ofNat i).toNat < ACC_MEM_LO.toNat) ∧
       (∀ i < 16, frameSlotRegion wLayout x (x.initStackSp + signExt16 (-32) + UInt64.ofNat i) ∧
@@ -624,12 +632,12 @@ theorem witness_m13b_repeated_alloc_and_helper (mem : UInt64 → UInt8) (host : 
   let x := LowerReachSafety.witnessInput mem host
   have hCert : checkAllocFrontier wLayout wFrontierCert wCtx = true := by decide
   let sp1 : UInt64 := (STACK_MEM_LO + 4096) - sourceAlign8 16
-  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }, sp1⟩
+  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }⟩
   let e1 := (MonoEnv.empty.bind 0 (.scalar ACC_MEM_LO)).bindJp 9 [5] (.ret 5)
   let e2 := e1.bindJp 9 [4] (.letBind 3 (.app `wHelper [.var 0]) wAllocCode)
   let e4 : MonoEnv := (⟨e1.vars, e1.jps⟩ : MonoEnv).bind 4 (okVal (.scalar sp1))
-  have hr2 : ReachableAllocNode wCtx x 2 [] (.running wAllocCode e2 [] ⟨mem, host, STACK_MEM_LO + 4096⟩) :=
-    .stepLocal (.stepLocal (.init rfl rfl rfl) .jpDef rfl List.mem_cons_self rfl rfl)
+  have hr2 : ReachableAllocNode wCtx x 2 [] (.running wAllocCode e2 [] ⟨mem, x.hostState⟩) :=
+    .stepLocal (.stepLocal (.init rfl rfl rfl rfl) .jpDef rfl List.mem_cons_self rfl rfl)
       .jpDef rfl List.mem_cons_self rfl rfl
   have hr7 : ReachableAllocNode wCtx x 7 [] (.running wAllocCode (e4.bind 3 (.scalar 0)) [] mc1) :=
     .stepRet (.stepLocal (.stepCall (.stepLocal (.stepLocal hr2 (.letVal rfl) rfl List.mem_cons_self rfl rfl)
@@ -641,7 +649,7 @@ theorem witness_m13b_repeated_alloc_and_helper (mem : UInt64 → UInt8) (host : 
     (show nodeSite? wCtx wNodes[2] = some ⟨16, -16, 1, [], []⟩ from rfl) rfl (by decide)
   have hR7 := reachable_allocationReady (x := x) (by decide) hCert hLo hHi hr7 rfl rfl
     (show nodeSite? wCtx wNodes[7] = some ⟨16, -32, 3, [], []⟩ from rfl) rfl (by decide)
-  refine ⟨reachable_frontier hCert x, e2, ⟨mem, host, STACK_MEM_LO + 4096⟩, e4.bind 3 (.scalar 0), mc1, hr2, hr7,
+  refine ⟨reachable_frontier hCert x, e2, ⟨mem, x.hostState⟩, e4.bind 3 (.scalar 0), mc1, hr2, hr7,
     rfl, rfl,
     fun i hi => by simpa only [show UInt64.ofNat (4096 * 0) = 0 from rfl, UInt64.add_zero] using
       ⟨(hR2.2.2.2 i hi).2.1, (hR2.2.2.2 i hi).2.2.2.1⟩,
@@ -649,7 +657,7 @@ theorem witness_m13b_repeated_alloc_and_helper (mem : UInt64 → UInt8) (host : 
       ⟨(hR7.2.2.2 i hi).2.1, (hR7.2.2.2 i hi).2.2.2.1⟩,
     fun hBad => (show (STACK_MEM_LO + 4096 : UInt64) ≠
       ((STACK_MEM_LO + 4096) + UInt64.ofNat (4096 * 0) + signExt16 (-32)) + UInt64.ofNat (align8 16)
-      from by decide) (hBad wAllocCode e2 [] ⟨mem, host, STACK_MEM_LO + 4096⟩ rfl wNodes[7]
+      from by decide) (hBad wAllocCode e2 [] ⟨mem, x.hostState⟩ rfl wNodes[7]
       (Array.getElem_mem_toList (by decide)) rfl ⟨16, -32, 3, [], []⟩ rfl 0 rfl (by decide))⟩
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerReachAlloc."
 end LeanSVM.Compiler.LowerReachAlloc

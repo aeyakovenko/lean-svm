@@ -77,9 +77,9 @@ theorem witness_m13d_endToEnd (mem : UInt64 → UInt8) (host : Host) :
     displacedClockOff? e2eCtx e2eNodes[8] = some (-56 : Int16) ∧
     CursorObligations (lowerPrivate e2eCtx) e2eCtx x := by
   let x := LowerReachSafety.witnessInput mem host
-  let mc0 : MonoMach := ⟨mem, host, STACK_MEM_LO + 4096⟩
+  let mc0 : MonoMach := ⟨mem, x.hostState⟩
   let sp1 : UInt64 := (STACK_MEM_LO + 4096) - sourceAlign8 16
-  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }, sp1⟩
+  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }⟩
   let eh0 := MonoEnv.empty.bind 0 (.scalar ACC_MEM_LO)
   let e1 := eh0.bind 1 (.scalar 0)
   let e2 := e1.bind 2 (okVal (.scalar (loadBytes mem ACC_MEM_LO .b8)))
@@ -102,7 +102,7 @@ theorem witness_m13d_endToEnd (mem : UInt64 → UInt8) (host : Host) :
       s = s0 ∨ s = s1 ∨ s = s2 ∨ s = s3 ∨ s = s4 ∨ s = s5 ∨ s = s6 ∨ s = s7 ∨ s = sh := fun s hs => by
     simpa only [List.mem_cons, List.not_mem_nil, or_false] using
       star_mem_detTrace hTr (show MonoStepStar e2eSource [] s0 s from hs)
-  have hr0 : ReachableAllocNode e2eCtx x 0 [] s0 := .init rfl rfl rfl
+  have hr0 : ReachableAllocNode e2eCtx x 0 [] s0 := .init rfl rfl rfl rfl
   have hr1 : ReachableAllocNode e2eCtx x 1 [] s1 := .stepLocal hr0 (.letVal rfl) rfl List.mem_cons_self rfl rfl
   have hr2 : ReachableAllocNode e2eCtx x 2 [] s2 := .stepLocal hr1 (.casesTake rfl) rfl List.mem_cons_self rfl rfl
   have hr3 : ReachableAllocNode e2eCtx x 3 [] s3 := .stepLocal hr2 (.letVal rfl) rfl List.mem_cons_self rfl rfl
@@ -229,8 +229,8 @@ theorem witness_fix5_liveStackAlloc_load (mem : UInt64 → UInt8) (host : Host) 
     CursorObligations (lowerPrivate alCtx) alCtx x := by
   let x := LowerReachSafety.witnessInput mem host
   let sp1 : UInt64 := (STACK_MEM_LO + 4096) - sourceAlign8 16
-  let mc0 : MonoMach := ⟨mem, host, STACK_MEM_LO + 4096⟩
-  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }, sp1⟩
+  let mc0 : MonoMach := ⟨mem, x.hostState⟩
+  let mc1 : MonoMach := ⟨mem, { host with stackSp := sp1 }⟩
   let eh0 := MonoEnv.empty.bind 0 (.scalar ACC_MEM_LO)
   let e1 := eh0.bind 1 (okVal (.scalar sp1))
   let e2 := e1.bind 2 (.scalar sp1)
@@ -252,7 +252,7 @@ theorem witness_fix5_liveStackAlloc_load (mem : UInt64 → UInt8) (host : Host) 
       s = s0 ∨ s = s1 ∨ s = s2 ∨ s = s3 ∨ s = s4 ∨ s = s5 ∨ s = s6 ∨ s = sh := fun s hs => by
     simpa only [List.mem_cons, List.not_mem_nil, or_false] using
       star_mem_detTrace hTr (show MonoStepStar alSource [] s0 s from hs)
-  have hr0 : ReachableAllocNode alCtx x 0 [] s0 := .init rfl rfl rfl
+  have hr0 : ReachableAllocNode alCtx x 0 [] s0 := .init rfl rfl rfl rfl
   have hr1 : ReachableAllocNode alCtx x 1 [] s1 := .stepLocal hr0 (.letVal rfl) rfl List.mem_cons_self rfl rfl
   have hr2 : ReachableAllocNode alCtx x 2 [] s2 := .stepLocal hr1 (.letVal rfl) rfl List.mem_cons_self rfl rfl
   have hr3 : ReachableAllocNode alCtx x 3 [] s3 := .stepLocal hr2 (.letVal rfl) rfl List.mem_cons_self rfl rfl

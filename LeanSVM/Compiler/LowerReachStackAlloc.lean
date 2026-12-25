@@ -101,7 +101,7 @@ private theorem step_rawStackAlloc_sp {ctx : LowerCtx} {dst : MonoVar} {sizeAtom
     (hStep : MonoStep ctx.source ctx.rodata
       (.running (.letBind dst (.app `LeanSVM.rawStackAlloc (sizeAtom :: rest)) body) env k mc) s1)
     (hs1 : s1 = .running c1 e1 k1 mc1) :
-    mc1.sp = mc.sp - sourceAlign8 w := by
+    mc1.host.stackSp = mc.host.stackSp - sourceAlign8 w := by
   subst hs1
   cases hStep with
   | letVal hRhs =>
@@ -134,7 +134,7 @@ private theorem step_clockAlloc_sp {rf : LowerRegFacts.RegFactsCert}
     (hs : MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) (.running nc.srcCode env k mc))
     {c1 : MonoCode} {e1 : MonoEnv} {k1 : List MonoFrame} {mc1 : MonoMach}
     (hStep : MonoStep ctx.source ctx.rodata (.running nc.srcCode env k mc) (.running c1 e1 k1 mc1)) :
-    mc1.sp = mc.sp - sourceAlign8 40 := by
+    mc1.host.stackSp = mc.host.stackSp - sourceAlign8 40 := by
   obtain ⟨i, hiLt, hiEq⟩ := List.mem_iff_getElem.mp hnc
   have hnGet : ctx.cert.nodes[i]? = some nc := Array.getElem?_eq_getElem hiLt ▸ congrArg some hiEq
   have hnfGet : acert.nodes[i]? = some (acert.nodes[i]'((checkAllocFrontierWith_nodes_size hAlloc) ▸ hiLt)) :=
@@ -169,7 +169,7 @@ private theorem monoStepStar_sp_le {rf : LowerRegFacts.RegFactsCert}
     ∀ {s1 s2 : MonoState}, MonoStepStar ctx.source ctx.rodata s1 s2 →
       MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s1 →
       ∀ {c1 e1 k1 mc1 c2 e2 k2 mc2},
-        s1 = .running c1 e1 k1 mc1 → s2 = .running c2 e2 k2 mc2 → mc2.sp.toNat ≤ mc1.sp.toNat := by
+        s1 = .running c1 e1 k1 mc1 → s2 = .running c2 e2 k2 mc2 → mc2.host.stackSp.toNat ≤ mc1.host.stackSp.toNat := by
   intro s1 s2 h12
   induction h12 with
   | refl =>
@@ -182,7 +182,7 @@ private theorem monoStepStar_sp_le {rf : LowerRegFacts.RegFactsCert}
     subst h2
     obtain ⟨cm, em, km, mcm, rfl⟩ := monoStepStar_running_pred hStep hRest
     have hIH := ih (monoStepStar_trans hs1 (.step hStep (.refl _))) rfl rfl
-    have hLe : mcm.sp.toNat ≤ mc1.sp.toNat := by
+    have hLe : mcm.host.stackSp.toNat ≤ mc1.host.stackSp.toNat := by
       cases hStep with
       | jpDef | jmp _ | casesTake _ | retFrame _ | letCall _ => exact Nat.le_refl _
       | letVal hRhs =>
@@ -200,7 +200,7 @@ private theorem monoStepStar_sp_le {rf : LowerRegFacts.RegFactsCert}
           obtain ⟨_, hMaxF, _, _, hClk40, _⟩ := checkClockLayout_parts hClock
           have hClkP : ccert.maxSrcBump ≤ fcert.maxFrameBytes := by omega
           have hLo4096 : 4096 ≤ STACK_MEM_LO.toNat := by decide
-          have hSub : (sourceAlign8 w).toNat ≤ mc1.sp.toNat := by omega
+          have hSub : (sourceAlign8 w).toNat ≤ mc1.host.stackSp.toNat := by omega
           rw [hSpStep, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hSub)]
           omega
         · rw [evalRhs_nonAlloc_sp (fun args hEq => hAllocRhs ⟨args, hEq⟩) hRhs]
@@ -253,18 +253,18 @@ theorem liveStackAlloc_outside_lowerPrivate_with {rf : LowerRegFacts.RegFactsCer
   obtain ⟨_, hMaxF, hMinSB, _, hSrcMaxF40, _⟩ := checkClockLayout_parts hClock
   have hSrcMaxF : ccert.maxSrcBump ≤ fcert.maxFrameBytes := by omega
   have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have hMc0Dist : mc0.sp.toNat = x.initStackSp.toNat - nodeDeltaHiDist nf'.delta := by
+  have hMc0Dist : mc0.host.stackSp.toNat = x.initStackSp.toNat - nodeDeltaHiDist nf'.delta := by
     unfold nodeDeltaHiDist
     by_cases hZ : nf'.delta = 0
     · simp only [hZ, beq_self_eq_true, ↓reduceIte]
       rw [hSp0, hZ, UInt64.add_zero]
       omega
     · simp only [beq_false_of_ne hZ, Bool.false_eq_true, ↓reduceIte]
-      have hLt : mc0.sp.toNat < x.initStackSp.toNat := by
+      have hLt : mc0.host.stackSp.toNat < x.initStackSp.toNat := by
         rcases Nat.lt_or_eq_of_le hBmp0.2.1 with h | hEq
         · exact h
         · exfalso
-          have hSpEq : mc0.sp = x.initStackSp := UInt64.toNat_inj.mp hEq
+          have hSpEq : mc0.host.stackSp = x.initStackSp := UInt64.toNat_inj.mp hEq
           rw [hSp0] at hSpEq
           have hAddEq := congrArg UInt64.toNat hSpEq
           rw [UInt64.toNat_add] at hAddEq
@@ -296,7 +296,7 @@ theorem liveStackAlloc_outside_lowerPrivate_with {rf : LowerRegFacts.RegFactsCer
           omega
         rw [hModEq, Nat.mod_eq_of_lt hSubLt] at hAddEq
         omega
-  have hSubMc0 : (mc0.sp - sourceAlign8 w).toNat = x.initStackSp.toNat -
+  have hSubMc0 : (mc0.host.stackSp - sourceAlign8 w).toNat = x.initStackSp.toNat -
       (nodeDeltaHiDist nf'.delta + (sourceAlign8 w).toNat) := by
     rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hAlignLe), hMc0Dist]
     omega
@@ -342,7 +342,7 @@ theorem liveStackAlloc_outside_lowerPrivate_with {rf : LowerRegFacts.RegFactsCer
         have hBmpC := (hBump _ hs_c _ _ _ _ rfl).1
         have hLo4096 : 4096 ≤ STACK_MEM_LO.toNat := by decide
         have hSA40 : sourceAlign8 40 = 40 := by decide
-        have h40 : (40 : UInt64).toNat ≤ mc_c.sp.toNat := by
+        have h40 : (40 : UInt64).toNat ≤ mc_c.host.stackSp.toNat := by
           have h40U : (40 : UInt64).toNat = 40 := rfl
           omega
         rw [hSA40] at hSpC1
@@ -362,7 +362,7 @@ theorem liveStackAlloc_outside_lowerPrivate_with {rf : LowerRegFacts.RegFactsCer
         rw [hSpA1, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hAlignLe)] at hLeC
         have hBmpC := (hBump _ hs_c _ _ _ _ rfl).1
         have hLo4096 : 4096 ≤ STACK_MEM_LO.toNat := by decide
-        have h40 : (40 : UInt64).toNat ≤ mc_c.sp.toNat := by
+        have h40 : (40 : UInt64).toNat ≤ mc_c.host.stackSp.toNat := by
           have h40U : (40 : UInt64).toNat = 40 := rfl
           omega
         have hInHi := hInSpan.2

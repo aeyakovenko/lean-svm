@@ -357,7 +357,7 @@ theorem allocation {ctx n} (hn : n ∈ ctx.cert.nodes.toList)
   have hfront : Frontier site mc ic.st := by
     unfold Frontier
     rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck, hsp, hd d hd']
-  let cursor := AllocationCursor.mk mc.sp mc.host.stackSp ic.env.stackSp
+  let cursor := AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp
   have hop := stackAlloc_simulationABI_sites hinst ctx.rodata cursor mc ic ⟨hcursor, hfront⟩
   dsimp only at hop
   let ptr := ic.st.stackPtr + signExt16 site.off
@@ -373,7 +373,7 @@ theorem allocation {ctx n} (hn : n ∈ ctx.cert.nodes.toList)
     | letVal heval =>
       rename_i val
       have heval' : RhsOut.val (okVal (.scalar ptr))
-          { mc with sp := ptr, host := { mc.host with stackSp := ptr } } =
+          { mc with host := { mc.host with stackSp := ptr } } =
             RhsOut.val val mc' := by
         simp only [evalRhs, hargs, hdecl] at heval
         change evalMemPrim ctx.rodata `LeanSVM.rawStackAlloc
@@ -1168,7 +1168,7 @@ def AllocationReadyCert (rf : RegFactsCert) (ctx : LowerCtx) (x : Input) (ms : M
       ∀ site, LowerStackAlloc.nodeSiteWithFacts? (atLoc ctx.target rf n.irLoc) ctx n = some site →
         ∀ d, n.callDepth? = some d →
           LowerStackAlloc.checkStackAllocNodeCert rf ctx n = true →
-          mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
+          mc.host.stackSp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
             UInt64.ofNat (LowerStackAlloc.align8 site.bytes)
 
 /-- Reachable allocation frontier parameterized by an externally supplied `RegFactsCert`. -/
@@ -1274,7 +1274,7 @@ def FrameAllocationReady (rf : RegFactsCert) (ctx : LowerCtx) (x : Input) (ms : 
       ∀ site, LowerStackAlloc.nodeSiteWithFacts? (atLoc ctx.target rf n.irLoc) ctx n = some site →
         ∀ d, n.callDepth? = some d →
           LowerStackAlloc.checkStackAllocNodeCert rf ctx n = true → d ≤ k.length →
-          mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
+          mc.host.stackSp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
             UInt64.ofNat (LowerStackAlloc.align8 site.bytes)
 
 private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
@@ -1322,7 +1322,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
     have depth := ABIFramesScoped.length_le hk.1
     rw [hd d hd'] at depth
     rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck depth, hsp, hd d hd']
-  let cursor := AllocationCursor.mk mc.sp mc.host.stackSp ic.env.stackSp
+  let cursor := AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp
   have hop := LowerStackAlloc.stackAlloc_simulationABI_sites hinst ctx.rodata cursor mc ic
     ⟨hcursor, hfront⟩
   dsimp only at hop
@@ -1352,7 +1352,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
     | letVal heval =>
       rename_i val
       have heval' : RhsOut.val (okVal (.scalar ptr))
-          { mc with sp := ptr, host := { mc.host with stackSp := ptr } } =
+          { mc with host := { mc.host with stackSp := ptr } } =
             RhsOut.val val mc' := by
         simp only [evalRhs, hargs, hdecl] at heval
         change evalMemPrim ctx.rodata `LeanSVM.rawStackAlloc

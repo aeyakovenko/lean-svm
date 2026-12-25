@@ -22,17 +22,17 @@ open LeanSVM.Compiler.ExecutionContract
 
 /-- Exact machine-state correspondence between `MonoMach` and `SvmState`. -/
 def MachRel (mc : MonoMach) (s : SvmState) : Prop :=
-  mc.mem = s.mem ∧ mc.sp = s.stackSp ∧ mc.host = s.toMeta
+  mc.mem = s.mem ∧ mc.host = s.toMeta
 
 /-- Extract `MachRel` for the initial machine state from `EntrypointSemantics.InputRep`. -/
 theorem MachRel.of_inputRep {x : Input} {s : SvmState} (h : InputRep x s) :
-    MachRel ⟨x.initMem, x.hostState, x.initStackSp⟩ s :=
-  ⟨h.1, h.2.1, h.2.2⟩
+    MachRel ⟨x.initMem, x.hostState⟩ s :=
+  ⟨h.1, h.2.2⟩
 
 /-- Reconstructing `SvmState` from a related `MonoMach` recovers `s` identically. -/
 theorem MachRel.ofMemMeta_eq {mc : MonoMach} {s : SvmState} (h : MachRel mc s) :
     SvmState.ofMemMeta mc.mem mc.host = s := by
-  rw [h.1, h.2.2]
+  rw [h.1, h.2]
   exact SvmState.ofMemMeta_toMeta s
 
 /-- `SvmStep.err code st` encoded as a `MonoVal`. -/
@@ -167,14 +167,14 @@ theorem SourceSim.to_sourceCorrespondenceOn
   intro x s hInput hP code s' hRun
   have hInit : MonoState.init m x =
       .running body (MonoEnv.empty.bind param (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := by
+        ⟨x.initMem, x.hostState⟩ := by
     unfold MonoState.init
     rw [hEntry]
     rfl
-  have hMach : MachRel ⟨x.initMem, x.hostState, x.initStackSp⟩ s :=
+  have hMach : MachRel ⟨x.initMem, x.hostState⟩ s :=
     MachRel.of_inputRep hInput
   obtain ⟨r, env', mv, mc', hStar, hVar, hStepRep, hMach'⟩ :=
-    hSim x s hInput hP s ⟨x.initMem, x.hostState, x.initStackSp⟩ [] hMach rfl
+    hSim x s hInput hP s ⟨x.initMem, x.hostState⟩ [] hMach rfl
   cases hComp : f x.ptr s with
   | ok u sPost =>
     cases u
@@ -193,7 +193,7 @@ theorem SourceSim.to_sourceCorrespondenceOn
       unfold MonoHalts
       rw [hInit]
       exact monoStepStar_trans hStar (.step (.retTop hRet) (.refl _))
-    exact ⟨⟨0, mc'.mem, mc'.host⟩, hHalts, OutputRep.of_exact rfl hMach'.2.2 hMach'.1⟩
+    exact ⟨⟨0, mc'.mem, mc'.host⟩, hHalts, OutputRep.of_exact rfl hMach'.2 hMach'.1⟩
   | err e sPost =>
     rw [hComp] at hStepRep hMach'
     let norm := if e == 0 then Err.customBase else e
@@ -210,7 +210,7 @@ theorem SourceSim.to_sourceCorrespondenceOn
       unfold MonoHalts
       rw [hInit]
       exact monoStepStar_trans hStar (.step (.retTop hRet) (.refl _))
-    exact ⟨⟨norm, mc'.mem, mc'.host⟩, hHalts, OutputRep.of_exact rfl hMach'.2.2 hMach'.1⟩
+    exact ⟨⟨norm, mc'.mem, mc'.host⟩, hHalts, OutputRep.of_exact rfl hMach'.2 hMach'.1⟩
 
 /-- Unconditional `SourceSim` implies global `EntrypointSemantics.SourceCorrespondence`. -/
 theorem SourceSim.to_sourceCorrespondence

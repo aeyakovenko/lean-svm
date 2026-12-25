@@ -81,7 +81,7 @@ private def FrameNoAlloc : MonoFrame → Prop
 private def StateNoAlloc (initSp : UInt64) : MonoState → Prop
   | .running code env k mc =>
     monoCodeHasNoStackAlloc code = true ∧ (∀ fr ∈ k, FrameNoAlloc fr) ∧
-    JpsNoAlloc env.jps ∧ mc.sp = initSp
+    JpsNoAlloc env.jps ∧ mc.host.stackSp = initSp
   | _ => True
 
 private theorem bindAll_jps : ∀ ps vs e0 e', bindAll e0 ps vs = some e' → e'.jps = e0.jps
@@ -133,10 +133,10 @@ private theorem selectAlt_noAlloc {e e' : MonoEnv} {alts : List (Nat × List Mon
 
 private theorem monoNoStackAlloc_sp_inv {m : MonoProgram} {ro : MonoRodata} {x : Input}
     (hNo : monoProgHasNoStackAlloc m = true) :
-    ∀ {s : MonoState}, MonoStepStar m ro (MonoState.init m x) s → StateNoAlloc x.initStackSp s := by
+    ∀ {s : MonoState}, MonoStepStar m ro (MonoState.init m x) s → StateNoAlloc x.hostState.stackSp s := by
   have hDecls : ∀ d ∈ m.decls, monoCodeHasNoStackAlloc d.body = true := List.all_eq_true.mp hNo
   have hStep : ∀ {s1 s2 : MonoState}, MonoStep m ro s1 s2 →
-      StateNoAlloc x.initStackSp s1 → StateNoAlloc x.initStackSp s2 := by
+      StateNoAlloc x.hostState.stackSp s1 → StateNoAlloc x.hostState.stackSp s2 := by
     intro s1 s2 hs hInv
     cases hs with
     | @letVal _ rhs body _ _ _ _ _ hRhs =>
@@ -217,7 +217,7 @@ private theorem monoNoStackAlloc_sp_inv {m : MonoProgram} {ro : MonoRodata} {x :
       exact ⟨hBody, fun fr hfr => hK fr (List.mem_cons_of_mem _ hfr), hJps0, hSp⟩
     | retTop _ | letTrap _ | jmpTrap _ | casesTrap _ | retTopBad _ | retFrameBad _ | unreach =>
       trivial
-  have hInit : StateNoAlloc x.initStackSp (MonoState.init m x) := by
+  have hInit : StateNoAlloc x.hostState.stackSp (MonoState.init m x) := by
     unfold MonoState.init
     cases hF : findDecl m m.entry with
     | none => trivial
@@ -232,7 +232,7 @@ private theorem monoNoStackAlloc_sp_inv {m : MonoProgram} {ro : MonoRodata} {x :
           (bindAll_jps d.params [.scalar x.ptr] MonoEnv.empty e0 hB).symm ▸ JpsNoAlloc.nil, rfl⟩
   intro s hs
   have go : ∀ {s1 s2 : MonoState}, MonoStepStar m ro s1 s2 →
-      StateNoAlloc x.initStackSp s1 → StateNoAlloc x.initStackSp s2 := by
+      StateNoAlloc x.hostState.stackSp s1 → StateNoAlloc x.hostState.stackSp s2 := by
     intro s1 s2 hStar
     induction hStar with
     | refl => exact id
@@ -242,13 +242,13 @@ private theorem monoNoStackAlloc_sp_inv {m : MonoProgram} {ro : MonoRodata} {x :
 /-- Automatic `SrcBumpReady` discharge for any `rawStackAlloc`-free program (`monoProgHasNoStackAlloc`). -/
 theorem srcBumpReady_of_noStackAlloc {ccert : ClockLayoutCert} {m : MonoProgram} {ro : MonoRodata}
     {x : Input} (hNo : monoProgHasNoStackAlloc m = true)
-    (hSp : x.initStackSp = sbpfInitStackSp)
+    (hHost : x.hostState.stackSp = x.initStackSp) (hSp : x.initStackSp = sbpfInitStackSp)
     {s : MonoState} (hs : MonoStepStar m ro (MonoState.init m x) s) :
     SrcBumpReady ccert x s := by
   intro code env k mc hEq
   have hInv := monoNoStackAlloc_sp_inv hNo hs
   rw [hEq] at hInv
-  rw [hInv.2.2.2, hSp]
+  rw [hInv.2.2.2, hHost, hSp]
   exact ⟨Nat.sub_le _ _, Nat.le_refl _, sbpfInitStackSp_geometry.2.2⟩
 
 /-- Per-input source-level cursor obligations required by `cursorConditions_of_replay_cert`. -/
@@ -475,7 +475,7 @@ structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypo
     `MonoTrackable` (when `checkNoAllocOrClockWith = true` and no stack loads), `SrcBumpReady`
     (when `monoProgHasNoStackAlloc = true`), and `ExtraSyscallSafe` (when `extraSyscallSyms = []`). -/
 theorem cursorObligationsCert_of_frontend (c : FullCursorReplayCertificate) {x : Input}
-    (hSp : x.initStackSp = sbpfInitStackSp)
+    (hHost : x.hostState.stackSp = x.initStackSp) (hSp : x.initStackSp = sbpfInitStackSp)
     (hTrack : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
       c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
       c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = false → MonoTrackable c.lowerReplay.ctx x)
@@ -514,7 +514,7 @@ theorem cursorObligationsCert_of_frontend (c : FullCursorReplayCertificate) {x :
     exact cursorConditions_of_replay_cert c.hCursorBundle (hSp ▸ hB.1) (hSp ▸ hB.2)
       (hSp ▸ sbpfInitStackSp_geometry.2.2) (hTrack hFast) (fun st hst =>
         match hNo : monoProgHasNoStackAlloc c.lowerReplay.monoProg with
-        | true => srcBumpReady_of_noStackAlloc hNo hSp hst
+        | true => srcBumpReady_of_noStackAlloc hNo hHost hSp hst
         | false => hBump hNo st hst) hAcc hExtra
 
 /-- Discharge `CursorObligationsCert` directly from `NamedFrontendTcb`. -/
@@ -523,7 +523,7 @@ theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificat
     {x : Input} {s : SvmState} (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorObligationsCert c.lowerReplay.regFacts.cert (lowerPrivate c.lowerReplay.ctx)
       c.lowerReplay.ctx x :=
-  cursorObligationsCert_of_frontend c hSp (fun h => hTcb.monoTrackable h x s hRic hSp)
+  cursorObligationsCert_of_frontend c hRic.inputRep.host_stackSp hSp (fun h => hTcb.monoTrackable h x s hRic hSp)
     (fun h => hTcb.srcBumpReady h x s hRic hSp) (fun h => hTcb.boundaryAddrs h x s hRic hSp)
     (fun hNo h => hTcb.extraSyscalls hNo h x s hRic hSp)
 
@@ -860,9 +860,9 @@ theorem cursorWitness_sourceCorr : SourceCorrespondence allocOkEntry cursorWitne
   intro x s hi rc post hr
   dsimp only [SolanaM.runEntry, allocOkEntry, rawStackAlloc, Bind.bind, Pure.pure] at hr
   cases hr
-  refine ⟨⟨0, x.initMem, { x.hostState with stackSp := x.initStackSp - sourceAlign8 8 }⟩,
+  refine ⟨⟨0, x.initMem, { x.hostState with stackSp := x.hostState.stackSp - sourceAlign8 8 }⟩,
     .step (.letVal rfl) (.step (.letVal rfl) (.step (.retTop rfl) (.refl _))),
-    OutputRep.of_exact rfl (by rw [hi.2.2, hi.2.1]
+    OutputRep.of_exact rfl (by rw [hi.2.2]
                                rfl) hi.1⟩
 def cursorWitnessBlock : Block := ⟨0, #[], #[.stackAddr 1 (-8), .constImm 2 0], .ret 2⟩
 def cursorWitnessFunc : Func :=
@@ -949,22 +949,25 @@ private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁) 
   cases h with
   | refl => exact Or.inl rfl
   | step h1 hr => exact Or.inr (monoStep_deterministic h1 hd ▸ hr)
-private theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfInitStackSp) :
+private theorem witness_cursor_srcObs (x : Input) (hHost : x.hostState.stackSp = x.initStackSp)
+    (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations cursorWitnessBundle cursorWitnessLowerReplay.ctx x := by
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
   let e1 := (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (okVal (.scalar sp1))
-  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }, sp1⟩
+  have hHostSp : x.hostState.stackSp = sbpfInitStackSp := hHost.trans hSp
+  let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }⟩
   let s0 : MonoState := .running cursorWitnessCode0 (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-    ⟨x.initMem, x.hostState, sbpfInitStackSp⟩
+    ⟨x.initMem, x.hostState⟩
   let s1 : MonoState := .running (.letBind 2 (.ctor 0 [.erased, .erased]) (.ret 2)) e1 [] mc1
   let s2 : MonoState := .running (.ret 2) (e1.bind 2 (.ctor 0 [.erased, .erased])) [] mc1
   let sh : MonoState := .halted ⟨0, x.initMem, { x.hostState with stackSp := sp1 }⟩
-  have h01 : MonoStep cursorWitnessMono [] s0 s1 := .letVal rfl
+  have h01 : MonoStep cursorWitnessMono [] s0 s1 := .letVal (by
+    show RhsOut.val (okVal (.scalar (x.hostState.stackSp - sourceAlign8 8)))
+      ⟨x.initMem, { x.hostState with stackSp := x.hostState.stackSp - sourceAlign8 8 }⟩ = _
+    rw [hHostSp])
   have h12 : MonoStep cursorWitnessMono [] s1 s2 := .letVal rfl
   have h2h : MonoStep cursorWitnessMono [] s2 sh := .retTop rfl
   have hInit : MonoState.init cursorWitnessMono x = s0 := by
-    unfold MonoState.init cursorWitnessMono
-    rw [hSp]
     rfl
   have hReach : ∀ st, MonoStepStar cursorWitnessMono [] (MonoState.init cursorWitnessMono x) st →
       st = s0 ∨ st = s1 ∨ st = s2 ∨ st = sh := fun st hst =>
@@ -974,7 +977,7 @@ private theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfIni
         | refl => rfl
         | step h4 _ => dsimp only [sh] at h4
                        cases h4
-  have hr0 : ReachableAllocNode cursorWitnessLowerReplay.ctx x 0 [] s0 := .init hInit rfl rfl
+  have hr0 : ReachableAllocNode cursorWitnessLowerReplay.ctx x 0 [] s0 := .init hInit rfl rfl hHost
   have hr1 : ReachableAllocNode cursorWitnessLowerReplay.ctx x 1 [] s1 :=
     .stepLocal hr0 h01 rfl List.mem_cons_self rfl rfl
   refine ⟨fun _ _ _ _ hs => ?_, fun st hst _ _ _ _ hm => ?_, fun st hst => ?_,
@@ -986,7 +989,7 @@ private theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfIni
     · exact absurd h (by simp [sh])
   · rcases hReach st hst with rfl | rfl | rfl | rfl
     · obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
-      rw [hSp]
+      rw [show x.hostState.stackSp = sbpfInitStackSp from hHostSp, hSp]
       exact (show sbpfInitStackSp.toNat - 40 ≤ sbpfInitStackSp.toNat ∧
         sbpfInitStackSp.toNat ≤ sbpfInitStackSp.toNat ∧ sbpfInitStackSp.toNat % 8 = 0 from by decide)
     all_goals try (obtain ⟨_, _, _, rfl⟩ := MonoState.running.inj hm
@@ -1032,7 +1035,8 @@ theorem witness_cursor_concrete_tx_halts (progId : Pubkey) :
   obtain ⟨_, _, hCurObs, z, hHalts, hRc, hHost, hMem, hNoTrap, _⟩ :=
     hRef x s post 0 hContract ⟨rfl, rfl, rodataMirror_empty _ _,
       show (0 : UInt64).toNat + 0 ≤ STACK_MEM_LO.toNat from by decide,
-      defaultCpiHandler_respects_private _⟩ (witness_cursor_srcObs (abiObservationInput x) rfl) rfl
+      defaultCpiHandler_respects_private _⟩
+        (witness_cursor_srcObs (abiObservationInput x) hContract.inputRep.host_stackSp rfl) rfl
   exact ⟨a, z, hCurObs cursorWitness_sourceCorr, hBytes, hBind, hHalts, hRc, hHost, hMem, hNoTrap⟩
 /-- Direct `RuntimeInputContract ⇒ CheckedCursorRuntimeObligations` discharge for
     `witnessFullCursorCert` (`allocOkEntry`, `stackAllocBytes = 16`): zero `CursorRuntimeInput` or
@@ -1052,7 +1056,7 @@ theorem witness_checkedCursorRuntimeObligations_of_contract
         decide)
     (by rw [hCpi, hRet]
         exact defaultCpiHandler_respects_private _)
-    (witness_cursor_srcObs (abiObservationInput _) hSp)
+    (witness_cursor_srcObs (abiObservationInput _) hContract.inputRep.host_stackSp hSp)
 /-- Zero-premise compiler-discharged `LeanSVM.Svm.ChainRefines` witness for `allocOkEntry`
     (`rawStackAlloc 8`, `stackAllocBytes = 16`): composes `witnessFullCursorCert` (`LowerProgramReplay
     .cursorScratch` + `OptProgramReplay` + `MachineReplay` + `ElfReplay` + `SpillProgCert` +
@@ -1065,7 +1069,7 @@ theorem witness_allocOk_chainRefines :
     (by decide) (by decide) (by decide) (by decide) (by decide)
     (fun cpi hEq => hEq ▸ defaultCpiHandler_respects_private _)
     (fun x s hi _ rc post hr => cursorWitness_sourceCorr x s hi rc post hr)
-    (fun x _ _ hSp => witness_cursor_srcObs x hSp)
+    (fun x _ hc hSp => witness_cursor_srcObs x hc.inputRep.host_stackSp hSp)
     (fun _ s _ _ _ hErr => by
       dsimp only [allocOkEntry, rawStackAlloc, Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at hErr
       cases hErr)

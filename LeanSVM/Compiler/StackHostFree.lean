@@ -362,10 +362,19 @@ theorem call (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt
   · exact of_step (sysGetRent _) st sp ((rent_step_stackSp _ _ _).trans (stepRebase_eq ..))
   · exact of_unit (sysSetReturnData _ _) st sp (setReturn ..)
   · exact of_step (sysGetReturnData _ _ _) st sp ((getReturnData_step_stackSp _ _ _ _ _).trans (stepRebase_eq ..))
-  · exact of_step (sysCreateProgramAddress _ _ _ _) st sp ((createPda_step_stackSp _ _ _ _ _ _).trans (stepRebase_eq ..))
+  · exact of_step (sysCreateProgramAddress _ _ _ _) st sp
+      ((createPda_step_stackSp _ _ _ _ _ _).trans (stepRebase_eq ..))
   · exact of_step (sysTryFindProgramAddress _ _ _ _ _) st sp ((pda_step_stackSp _ _ _ _ _ _ _).trans (stepRebase_eq ..))
   · exact of_step (sysInvokeSignedC _ _ _ _ _) st sp ((invoke_step_stackSp _ _ _ _ _ _ _).trans (stepRebase_eq ..))
   · rfl
+
+/-- So no syscall moves it either. -/
+theorem call_stackSp {sym : String} {args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64} {mem mem' : UInt64 → UInt8}
+    {host host' : SvmMeta} {r : UInt64} (h : solanaSyscallSem.call sym args mem host = some (r, mem', host')) :
+    host'.stackSp = host.stackSp := by
+  have moved := call sym args mem host host.stackSp
+  rw [show ({ host with stackSp := host.stackSp } : SvmMeta) = host from rfl, h] at moved
+  exact congrArg (fun o => (o.map (·.2.2.stackSp)).getD 0) moved
 
 end LeanSVM.Compiler.StackHostFree
 

@@ -91,6 +91,11 @@ abbrev Entrypoint := Ptr → SolanaM Unit
 def InputRep (x : Input) (s : SvmState) : Prop :=
   x.initMem = s.mem ∧ x.initStackSp = s.stackSp ∧ x.hostState = s.toMeta
 
+/-- The two stack pointers of a represented input are the same. -/
+theorem InputRep.host_stackSp {x : Input} {s : SvmState} (h : InputRep x s) : x.hostState.stackSp = x.initStackSp := by
+  rw [h.2.2, h.2.1]
+  rfl
+
 /-- Runtime snapshots represent inputs for any rodata placement and private region. -/
 theorem InputRep.ofSvmState (ptr : Ptr) (s : SvmState) (rodataBase : UInt64)
     (privateRegion : UInt64 → Prop) :

@@ -823,7 +823,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           obtain ⟨ha1, ha2, ha3, ha4, hb1, hb2, hb3, hb4, hPa, hPb⟩ := hcr
           have hr10 : ic.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * d) := by
             rw [hsp, hd d hd']
-          let a : Ptr := mc.sp - 40
+          let a : Ptr := mc.host.stackSp - 40
           let b : Ptr := ic.st.stackPtr + signExt16 ir.off
           have hbEq : b = (x.initStackSp + UInt64.ofNat (4096 * d)) + signExt16 ir.off := by
             dsimp only [b]
@@ -1150,7 +1150,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
             have he : icEnd.st.mem = t2.mem := (tsState_mem _ _ _ _).trans hmem5
             rw [he]
             exact hmemOut p hp
-          have hhostEnd : icEnd.env = (rebaseMach icEnd.env.stackSp ⟨t1.mem, t1.toMeta, a⟩).host := by
+          have hhostEnd : icEnd.env = (rebaseMach icEnd.env.stackSp ⟨t1.mem, t1.toMeta⟩).host := by
             have he : icEnd.env = ic.env := hmeta2
             rw [he]
             dsimp only [rebaseMach]
@@ -1166,7 +1166,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
             all_goals simp [st5, st4, st3, hzi, hst2Eq, st1, IRState.setVReg, IRState.setMem]
           have hallocStep : evalRhs ctx.source ctx.rodata env mc
               (.app `LeanSVM.rawStackAlloc [shape.sizeAtom, shape.stateAtom]) =
-              .val (okVal (.scalar a)) { mc with sp := a, host := { mc.host with stackSp := a } } := by
+              .val (okVal (.scalar a)) { mc with host := { mc.host with stackSp := a } } := by
             simp only [evalRhs, hargsAlloc, hnoAllocDecl]
             change evalMemPrim ctx.rodata `LeanSVM.rawStackAlloc [.scalar 40, .erased] mc = _
             rfl
@@ -1178,8 +1178,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
             rw [hcodeEq] at hsHalt
             cases hsHalt
           · right
-            let mc1 : MonoMach := { mc with sp := a, host := { mc.host with stackSp := a } }
-            let mc2 : MonoMach := ⟨t1.mem, t1.toMeta, a⟩
+            let mc1 : MonoMach := { mc with host := { mc.host with stackSp := a } }
+            let mc2 : MonoMach := ⟨t1.mem, t1.toMeta⟩
             let e1 := env.bind shape.allocRes (okVal (.scalar a))
             let e2 := (e1.bind shape.ptrVar (.scalar a)).bind shape.s1Var .erased
             let e3 := e2.bind shape.rcVar (.scalar 0)
@@ -1289,7 +1289,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 simp only [evalRhs, evalAtoms, hPtrAtRc, sysArgs]
                 change (match solanaSyscallSem.call "sol_get_clock_sysvar"
                     (a, 0, 0, 0, 0) mc1.mem mc1.host with
-                  | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host, mc1.sp⟩
+                  | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host⟩
                   | none => RhsOut.trap) = _
                 rw [hcall1])) ?_
               refine .succ (.letVal (x := okVal (.scalar 0)) (mc' := mc2) (by

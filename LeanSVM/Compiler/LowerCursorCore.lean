@@ -14,7 +14,7 @@ open LowerStackAlloc LowerStackAlloc.Cursor
 def RelWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
     (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧
-    (AllocationCursor.mk mc.sp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
+    (AllocationCursor.mk mc.host.stackSp mc.host.stackSp ic.env.stackSp).Rel mc ic ∧
     StateRelWith K ctx n ks { x with privateRegion := fun _ => False }
       (.running code env k (rebaseMach ic.env.stackSp mc)) ic cs
 
@@ -27,7 +27,7 @@ def AllocationReady (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
       ∀ site, nodeSite? ctx n = some site →
         ∀ d, n.callDepth? = some d →
           checkStackAllocNode ctx n = true →
-          mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
+          mc.host.stackSp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
             UInt64.ofNat (align8 site.bytes)
 
 def SimulationWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) : Prop :=

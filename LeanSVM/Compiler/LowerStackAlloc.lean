@@ -186,19 +186,18 @@ theorem Layout.size_bound {f : Func} {s : Site} (h : Layout f s) : s.bytes ≤ 4
 /-- This is the source bump, not an abstract substitute for `evalMemPrim`. -/
 theorem source_allocation (ro : MonoRodata) (n : UInt64) (mc : MonoMach) :
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar n, .erased] mc =
-      .val (okVal (.scalar (mc.sp - sourceAlign8 n)))
+      .val (okVal (.scalar (mc.host.stackSp - sourceAlign8 n)))
         { mc with
-          sp := mc.sp - sourceAlign8 n
-          host := { mc.host with stackSp := mc.sp - sourceAlign8 n } } := by
+          host := { mc.host with stackSp := mc.host.stackSp - sourceAlign8 n } } := by
   rfl
 
 /-- Frontier equality is necessary: a static site cannot simulate arbitrary dynamic bumps. -/
 def Frontier (s : Site) (mc : MonoMach) (st : IRState) : Prop :=
-  mc.sp = st.stackPtr + signExt16 s.off + UInt64.ofNat (align8 s.bytes)
+  mc.host.stackSp = st.stackPtr + signExt16 s.off + UInt64.ofNat (align8 s.bytes)
 
 theorem frontier_result {f : Func} {s : Site} {mc : MonoMach} {st : IRState}
     (hl : Layout f s) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 /-- Accepted instructions compute exactly the source result at a matching frontier.
@@ -206,11 +205,10 @@ No claim that the source's internal bump equals the IR's unchanged r10 is made. 
 theorem allocation_correspondence {f : Func} {s : Site} {stmt : Stmt}
     (h : checkStackAlloc f s stmt = true) (ro : MonoRodata) (mc : MonoMach) (st : IRState)
     (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAlloc_sound h).2]
   have hp := frontier_result (checkStackAlloc_sound h).1 hf
@@ -475,17 +473,16 @@ theorem LayoutProg.size_bound {p : Program} {f : Func} {s : Site} (h : LayoutPro
 
 theorem frontier_result_prog {p : Program} {f : Func} {s : Site} {mc : MonoMach} {st : IRState}
     (hl : LayoutProg p f s) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 theorem allocation_correspondence_prog {p : Program} {f : Func} {s : Site} {stmt : Stmt}
     (h : checkStackAllocProg p f s stmt = true) (ro : MonoRodata) (mc : MonoMach) (st : IRState)
     (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAllocProg_sound h).2]
   have hp := frontier_result_prog (checkStackAllocProg_sound h).1 hf
@@ -929,18 +926,17 @@ theorem LayoutSites.size_bound {p : Program} {f : Func} {s : Site}
 theorem frontier_result_sites {p : Program} {f : Func} {s : Site}
     {extraSites : List (VReg × Int16 × Nat)} {mc : MonoMach} {st : IRState}
     (hl : LayoutSites p f s extraSites) (hf : Frontier s mc st) :
-    mc.sp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
+    mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes) = st.stackPtr + signExt16 s.off := by
   rw [hf, alignment_word s.bytes hl.size_bound, UInt64.add_sub_cancel]
 
 theorem allocation_correspondence_sites {p : Program} {f : Func} {s : Site}
     {extraSites : List (VReg × Int16 × Nat)} {stmt : Stmt}
     (h : checkStackAllocSites p f s extraSites stmt = true) (ro : MonoRodata)
     (mc : MonoMach) (st : IRState) (hf : Frontier s mc st) :
-    evalIRStmt stmt st = some (st.setVReg s.dst (mc.sp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
+    evalIRStmt stmt st = some (st.setVReg s.dst (mc.host.stackSp - sourceAlign8 (UInt64.ofNat s.bytes))) ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat s.bytes), .erased] mc =
       .val (okVal (.scalar (st.stackPtr + signExt16 s.off)))
         { mc with
-          sp := st.stackPtr + signExt16 s.off
           host := { mc.host with stackSp := st.stackPtr + signExt16 s.off } } := by
   rw [(checkStackAllocSites_sound h).2]
   have hp := frontier_result_sites (checkStackAllocSites_sound h).1 hf
@@ -1036,7 +1032,7 @@ theorem stackAlloc_simulationABI {f : Func} {site : Site} {stmt : Stmt}
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
@@ -1054,7 +1050,7 @@ theorem stackAlloc_simulationABI_prog {p : Program} {f : Func} {site : Site} {st
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
@@ -1073,7 +1069,7 @@ theorem stackAlloc_simulationABI_sites {p : Program} {f : Func} {site : Site}
     (cursor : AllocationCursor) (mc : MonoMach) (ic : IRCursor)
     (hr : StateRelABI site cursor mc ic) :
     let ptr := ic.st.stackPtr + signExt16 site.off
-    let mc' : MonoMach := { mc with sp := ptr, host := { mc.host with stackSp := ptr } }
+    let mc' : MonoMach := { mc with host := { mc.host with stackSp := ptr } }
     let ic' := { ic with st := ic.st.setVReg site.dst ptr }
     evalIRStmt stmt ic.st = some ic'.st ∧
     evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar (UInt64.ofNat site.bytes), .erased] mc =
@@ -1538,12 +1534,12 @@ theorem wrong_instruction_rejected :
 theorem witness_frame : Frame witnessFunc framePointer := ⟨by decide, by decide⟩
 
 theorem witness_source_allocation (ro : MonoRodata) (mem : Ptr → UInt8) (host : SvmMeta) :
-    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar 40, .erased] ⟨mem, host, framePointer⟩ =
-      .val (okVal (.scalar clockPointer)) ⟨mem, { host with stackSp := clockPointer }, clockPointer⟩ := by
+    evalMemPrim ro `LeanSVM.rawStackAlloc [.scalar 40, .erased] ⟨mem, { host with stackSp := framePointer }⟩ =
+      .val (okVal (.scalar clockPointer)) ⟨mem, { host with stackSp := clockPointer }⟩ := by
   rw [source_allocation]
   have hp : framePointer - sourceAlign8 40 = clockPointer := by decide
   change RhsOut.val (okVal (.scalar (framePointer - sourceAlign8 40)))
-    ⟨mem, { host with stackSp := framePointer - sourceAlign8 40 }, framePointer - sourceAlign8 40⟩ = _
+    ⟨mem, { host with stackSp := framePointer - sourceAlign8 40 }⟩ = _
   rw [hp]
 
 theorem witness_clock (s : SvmState) :
@@ -1633,7 +1629,8 @@ theorem witness_ir_results (s : SvmState) :
 def witnessProgram : Program := { entry := witnessFunc, rodata := ByteArray.empty }
 
 def witnessInput (s : SvmState) : Input :=
-  { ptr := ACC_MEM_LO, initMem := s.mem, initStackSp := framePointer, hostState := s.toMeta }
+  { ptr := ACC_MEM_LO, initMem := s.mem, initStackSp := framePointer,
+    hostState := { s.toMeta with stackSp := framePointer } }
 
 theorem witness_ir_return (s : SvmState) :
     (witnessEnd s).Ret s.unixTimestamp (clockWrite clockPointer s).mem
@@ -1645,10 +1642,12 @@ theorem witness_ir_return (s : SvmState) :
 /-- A complete fuel-free execution also reaches a real return block. -/
 theorem witness_ir_execution (s : SvmState) :
     IRHalts witnessProgram (witnessInput s)
-      ⟨s.unixTimestamp, (clockWrite clockPointer s).mem, (clockWrite clockPointer s).toMeta⟩ := by
+      ⟨s.unixTimestamp, (clockWrite clockPointer s).mem,
+        (clockWrite clockPointer { s with stackSp := framePointer }).toMeta⟩ := by
   apply irRun_to_halts
-  refine ⟨witnessFunc.blocks[0]!, rfl, witnessEnd s, ?_, witness_ir_return s⟩
-  exact witness_ir_segments witnessProgram s
+  refine ⟨witnessFunc.blocks[0]!, rfl, witnessEnd { s with stackSp := framePointer }, ?_,
+    witness_ir_return { s with stackSp := framePointer }⟩
+  exact witness_ir_segments witnessProgram { s with stackSp := framePointer }
 
 /-- The corresponding real source primitive sequence returns both clock fields. -/
 def sourceClockProgram : SolanaM (UInt64 × UInt64) := do
@@ -1735,29 +1734,29 @@ theorem witness_mono_halts (s : SvmState) :
       ⟨s.unixTimestamp, (clockWrite clockPointer { s with stackSp := clockPointer }).mem,
         (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩ := by
     refine .step (.letVal (x := okVal (.scalar clockPointer))
-      (mc' := ⟨s.mem, { s.toMeta with stackSp := clockPointer }, clockPointer⟩) ?_) ?_
+      (mc' := ⟨s.mem, { s.toMeta with stackSp := clockPointer }⟩) ?_) ?_
     · change evalMemPrim witnessRodata `LeanSVM.rawStackAlloc
-        [.scalar 40, .erased] ⟨s.mem, s.toMeta, framePointer⟩ = _
+        [.scalar 40, .erased] ⟨s.mem, { s.toMeta with stackSp := framePointer }⟩ = _
       rw [source_allocation, hp]
     refine .step (.letVal rfl) ?_
     refine .step (.letVal (x := .scalar 0)
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change (match solanaSyscallSem.call "sol_get_clock_sysvar" (clockPointer, 0, 0, 0, 0)
           s.mem { s.toMeta with stackSp := clockPointer } with
-        | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host, clockPointer⟩
+        | some (r, mem, host) => RhsOut.val (.scalar r) ⟨mem, host⟩
         | none => RhsOut.trap) = _
       rw [hc]
     refine .step (.letVal (x := okVal (.scalar s.slot))
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change RhsOut.val (okVal (.scalar (loadBytes _ clockPointer .b8))) _ = _
       rw [← svmState_readU64_eq_loadBytes, hslot]
     refine .step (.letVal rfl) ?_
     refine .step (.letVal rfl) ?_
     refine .step (.letVal (x := okVal (.scalar s.unixTimestamp))
       (mc' := ⟨(clockWrite clockPointer { s with stackSp := clockPointer }).mem,
-        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta, clockPointer⟩) ?_) ?_
+        (clockWrite clockPointer { s with stackSp := clockPointer }).toMeta⟩) ?_) ?_
     · change RhsOut.val (okVal (.scalar (loadBytes _ (clockPointer + 32) .b8))) _ = _
       rw [← svmState_readU64_eq_loadBytes, htime]
     refine .step (.letVal rfl) ?_
@@ -1768,7 +1767,7 @@ theorem witness_mono_halts (s : SvmState) :
 theorem witness_ir_halts (s : SvmState) :
     ∃ irOut, IRHalts witnessProgram (witnessInput s) irOut ∧
       irOut.retCode = s.unixTimestamp ∧ irOut.finalMem = (clockWrite clockPointer s).mem ∧
-      irOut.finalHost = (clockWrite clockPointer s).toMeta :=
+      irOut.finalHost = (clockWrite clockPointer { s with stackSp := framePointer }).toMeta :=
   ⟨_, witness_ir_execution s, rfl, rfl, rfl⟩
 
 /-- Both outputs are obtained from actual halting executions on precisely the same input. -/
@@ -1783,7 +1782,7 @@ theorem witness_source_ir_correspondence (s : SvmState) :
   refine ⟨srcOut, irOut, hs, hi, ?_, hrs, hri⟩
   refine ⟨hrs.trans hri.symm, ?_, ?_⟩
   · change { srcOut.finalHost with stackSp := 0 } = { irOut.finalHost with stackSp := 0 }
-    rw [hhi]
+    rw [hhi, clock_host_bump _ _ s (by decide)]
     exact hhs
   · intro addr _
     change srcOut.finalMem addr = irOut.finalMem addr

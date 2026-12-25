@@ -755,7 +755,7 @@ def EmptyOK (K : KontSpec) : Prop :=
     related to the call-frame stack `ks` / caller cursors `cs`, the IR cursor `ic` sits at
     `n.irLoc`, memory agrees outside the compiler-private region, host metadata and rodata image agree, the
     IR hardware call-frame pointer is exactly `initStackSp + 4096 * ks.length` (decoupled from the
-    source-level `mc.sp`), every `varMap` entry matches, and the join points correspond. -/
+    source-level `mc.host.stackSp`), every `varMap` entry matches, and the join points correspond. -/
 def StateRelWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
     (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧ code = n.srcCode ∧
@@ -779,7 +779,7 @@ structure AllocationCursor where
 /-- Every cursor component is tied to the operational state. All other host fields agree
 exactly, so cursor normalization alone cannot justify a syscall simulation. -/
 def AllocationCursor.Rel (c : AllocationCursor) (mc : MonoMach) (ic : IRCursor) : Prop :=
-  c.sourceFrontier = mc.sp ∧ c.sourceHostCursor = mc.host.stackSp ∧
+  c.sourceFrontier = mc.host.stackSp ∧ c.sourceHostCursor = mc.host.stackSp ∧
   c.hostCursor = ic.env.stackSp ∧ { mc.host with stackSp := c.hostCursor } = ic.env
 
 /-- Definitionally `StateRelWith PlainK`, with the body expanded so existing `rw` proofs
@@ -1508,7 +1508,7 @@ theorem witness_entry : EntryRel witnessCtx := by
   have hI : MonoState.init witnessCtx.source x =
       .running (.letBind 1 (.atom (.lit (.uint64 42))) (.ret 1))
         (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+        ⟨x.initMem, x.hostState⟩ := rfl
   rw [hI] at hInit
   cases hInit
   refine ⟨witnessBlk, rfl, witnessNode0, rfl, ?_⟩

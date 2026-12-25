@@ -51,10 +51,11 @@ def checkClockLayout (fcert : FrameLayoutCert) (ccert : ClockLayoutCert) (ctx : 
     | some off => match n.callDepth? with
       | some d => decide (d ≤ fcert.maxDepth) && checkClockNodeBuf ccert.minSpillBase off
       | none => false
-/-- Source bump-pointer readiness: `mc.sp` stays 8-byte aligned in frame 0 with 40-byte headroom. -/
+/-- Source bump-pointer readiness: `mc.host.stackSp` stays 8-byte aligned in frame 0 with 40-byte headroom. -/
 def SrcBumpReady (ccert : ClockLayoutCert) (x : Input) (ms : MonoState) : Prop :=
   ∀ code env k mc, ms = .running code env k mc →
-    x.initStackSp.toNat - ccert.maxSrcBump ≤ mc.sp.toNat ∧ mc.sp.toNat ≤ x.initStackSp.toNat ∧ mc.sp.toNat % 8 = 0
+    x.initStackSp.toNat - ccert.maxSrcBump ≤ mc.host.stackSp.toNat ∧ mc.host.stackSp.toNat ≤ x.initStackSp.toNat ∧
+      mc.host.stackSp.toNat % 8 = 0
 /-- Alias for `LowerABIEndToEnd.ReachableDisplacedClockAt`. -/
 abbrev ReachableClockAt := LowerABIEndToEnd.ReachableDisplacedClockAt
 
@@ -112,26 +113,26 @@ theorem clockBuf_admissible_and_private {fcert : FrameLayoutCert} {minSpillBase 
     inFrameSlot_of_bounds (by omega) hMaxF (by omega) (by omega) (by omega)
   exact ⟨inFrameSlot_of_bounds (by omega) (by omega) (by omega) (by omega) (by omega),
     hSlotMax, ⟨d, hd, hSlotMax⟩, by omega⟩
-/-- Geometry lemma for the source bump clock buffer `a = mc.sp - 40` in frame 0. -/
+/-- Geometry lemma for the source bump clock buffer `a = mc.host.stackSp - 40` in frame 0. -/
 theorem srcClockBuf_admissible_and_private {fcert : FrameLayoutCert} {ccert : ClockLayoutCert}
     {x : Input} {mc : MonoMach} (hGe8 : 8 ≤ fcert.maxFrameBytes) (hMaxF : fcert.maxFrameBytes ≤ 4096)
     (hBumpBound : ccert.maxSrcBump + 40 ≤ fcert.maxFrameBytes)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hMcLo : x.initStackSp.toNat - ccert.maxSrcBump ≤ mc.sp.toNat)
-    (hMcHi : mc.sp.toNat ≤ x.initStackSp.toNat) (hMcAlign : mc.sp.toNat % 8 = 0) :
-    let a := mc.sp - 40
+    (hMcLo : x.initStackSp.toNat - ccert.maxSrcBump ≤ mc.host.stackSp.toNat)
+    (hMcHi : mc.host.stackSp.toNat ≤ x.initStackSp.toNat) (hMcAlign : mc.host.stackSp.toNat % 8 = 0) :
+    let a := mc.host.stackSp - 40
     a ≠ 0 ∧ a.toNat < ACC_MEM_LO.toNat ∧ a.toNat % 8 = 0 ∧ a.toNat + 40 ≤ 2 ^ 64 ∧
     (∀ p, inSpan a 40 p → frameSlotRegion fcert x p) := by
   obtain ⟨hLoPos, hGap, hAccLt⟩ : 0 < STACK_MEM_LO.toNat ∧ STACK_MEM_HI.toNat < ACC_MEM_LO.toNat ∧
       ACC_MEM_LO.toNat < 2 ^ 64 := by decide
   have h40 : (40 : UInt64).toNat = 40 := by decide
-  have hSub : (mc.sp - 40).toNat = mc.sp.toNat - 40 := by
+  have hSub : (mc.host.stackSp - 40).toNat = mc.host.stackSp.toNat - 40 := by
     rw [UInt64.toNat_sub_of_le]
     · rw [h40]
     · exact UInt64.le_iff_toNat_le.mpr (by rw [h40]
                                            omega)
-  refine ⟨fun hZ => by have : (mc.sp - 40).toNat = 0 := hZ ▸ rfl
+  refine ⟨fun hZ => by have : (mc.host.stackSp - 40).toNat = 0 := hZ ▸ rfl
                        omega, by omega, by omega, by omega, fun p ⟨hp1, hp2⟩ => ?_⟩
   have hSlot : inFrameSlot x.initStackSp fcert.maxFrameBytes p :=
     inFrameSlot_of_bounds hGe8 hMaxF hSpLo (by omega) (by omega)
@@ -364,17 +365,17 @@ def witnessFrameLayout : FrameLayoutCert := ⟨1, 128, 1, [("clockHelper", 0)]�
 def witnessClockLayout : ClockLayoutCert := ⟨-56, -96, 40, 112⟩
 def witnessClockInput (mem : UInt64 → UInt8) (host : Host) : Input :=
   { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-    hostState := host, rodataBase := 0, privateRegion := backendPrivate }
+    hostState := { host with stackSp := STACK_MEM_LO + 4096 }, rodataBase := 0, privateRegion := backendPrivate }
 
 private def witnessSpInv (x : Input) : MonoState → Prop
-  | .running code _ k mc => k = [] ∧ ((mc.sp = x.initStackSp ∧ code = witnessClockCode) ∨
-      (mc.sp = x.initStackSp - 40 ∧ (code = witnessPost1 ∨ code = witnessPost2 ∨
+  | .running code _ k mc => k = [] ∧ ((mc.host.stackSp = x.initStackSp ∧ code = witnessClockCode) ∨
+      (mc.host.stackSp = x.initStackSp - 40 ∧ (code = witnessPost1 ∨ code = witnessPost2 ∨
         code = witnessPost3 ∨ code = witnessPost4 ∨ code = .ret 4)))
   | _ => True
 private theorem witness_rhs_ok {e mc rhs}
     (hR : ((∃ r, rhs = .proj 0 r) ∨ rhs = .externCall "sol_get_clock_sysvar" [.var 1]) ∨
       rhs = .app `LeanSVM.rawLoadU64 [.var 1, .erased]) :
-    (∀ v mc', evalRhs witnessMonoProg [] e mc rhs = .val v mc' → mc'.sp = mc.sp) ∧
+    (∀ v mc', evalRhs witnessMonoProg [] e mc rhs = .val v mc' → mc'.host.stackSp = mc.host.stackSp) ∧
     (∀ cb e', evalRhs witnessMonoProg [] e mc rhs ≠ .call cb e') := by
   rcases hR with h1 | rfl
   · rcases h1 with ⟨r, rfl⟩ | rfl
@@ -384,7 +385,7 @@ private theorem witness_rhs_ok {e mc rhs}
     all_goals try (split at h)
     all_goals try (split at h)
     all_goals cases h
-    all_goals rfl
+    all_goals first | rfl | exact StackHostFree.call_stackSp (by assumption)
   · cases hv : e.vars 1 with
     | none =>
       have hT : evalRhs witnessMonoProg [] e mc (.app `LeanSVM.rawLoadU64 [.var 1, .erased]) = .trap := by
@@ -407,8 +408,8 @@ private theorem witness_star_bump (mem : UInt64 → UInt8) (host : Host) :
     ∀ s, MonoStepStar witnessMonoProg [] (MonoState.init witnessMonoProg (witnessClockInput mem host)) s →
       SrcBumpReady witnessClockLayout (witnessClockInput mem host) s := by
   have hA : ∀ e mc, evalRhs witnessMonoProg [] e mc (.app `LeanSVM.rawStackAlloc [.lit (.uint64 40), .erased]) =
-      .val (okVal (.scalar (mc.sp - 40)))
-        { mc with sp := mc.sp - 40, host := { mc.host with stackSp := mc.sp - 40 } } := fun _ _ => rfl
+      .val (okVal (.scalar (mc.host.stackSp - 40)))
+        { mc with host := { mc.host with stackSp := mc.host.stackSp - 40 } } := fun _ _ => rfl
   have hStar : ∀ {a b}, witnessSpInv (witnessClockInput mem host) a →
       MonoStepStar witnessMonoProg [] a b → witnessSpInv (witnessClockInput mem host) b := fun ha hs => by
     induction hs with
@@ -467,7 +468,8 @@ theorem witness_m13c_depth1 (mem : UInt64 → UInt8) (host : Host) :
   let ir0 := initFuncIRState witnessClockEntry [ACC_MEM_LO] mem (STACK_MEM_LO + 4096) 0 ByteArray.empty
   let ir1 := initFuncIRState witnessClockHelper [ACC_MEM_LO] ir0.mem (ir0.stackPtr + 4096) 0 ByteArray.empty
   have hReach : Reach witnessClockProg ec [hc1] x witnessClockHelper hc1 1
-      [(STACK_MEM_LO + 4096, fcBase ec, fcTotal ec)] (.stmts witnessClockHelper.blocks[0]!.stmts.toList) ir1 host :=
+      [(STACK_MEM_LO + 4096, fcBase ec, fcTotal ec)] (.stmts witnessClockHelper.blocks[0]!.stmts.toList) ir1
+        x.hostState :=
     Reach.body (Reach.callee (Reach.body Reach.entry (b := witnessClockEntry.blocks[0]!) rfl)
       (hf := witnessClockHelper) (hc := hc1) rfl rfl List.mem_cons_self rfl) (b := witnessClockHelper.blocks[0]!) rfl
   obtain ⟨hLo, hHi, hAlign⟩ : STACK_MEM_LO.toNat + 128 ≤ (STACK_MEM_LO + 4096).toNat ∧

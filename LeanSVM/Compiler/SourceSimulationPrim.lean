@@ -98,25 +98,25 @@ theorem sim_store {m : MonoProgram} {ro : MonoRodata} {P : SvmState → Prop}
       simp only [evalRhs, hE, hNoDecl]
       change RhsOut.val (okVal .erased) { mc with mem := storeBytes mc.mem ptr .b1 val.toUInt64 } = _
       rw [hRel.1, svmState_writeU8_eq_storeBytes]
-    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2.1, hRel.2.2⟩⟩
+    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2⟩⟩
   · have hR : evalRhs m ro env mc (.app `LeanSVM.rawStoreU16 [ptrAtom, valAtom, .erased]) =
         .val (okVal .erased) { mc with mem := (s.writeU16 ptr val).mem } := by
       simp only [evalRhs, hE, hNoDecl]
       change RhsOut.val (okVal .erased) { mc with mem := storeBytes mc.mem ptr .b2 val.toUInt64 } = _
       rw [hRel.1, svmState_writeU16_eq_storeBytes]
-    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2.1, hRel.2.2⟩⟩
+    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2⟩⟩
   · have hR : evalRhs m ro env mc (.app `LeanSVM.rawStoreU32 [ptrAtom, valAtom, .erased]) =
         .val (okVal .erased) { mc with mem := (s.writeU32 ptr val).mem } := by
       simp only [evalRhs, hE, hNoDecl]
       change RhsOut.val (okVal .erased) { mc with mem := storeBytes mc.mem ptr .b4 val.toUInt64 } = _
       rw [hRel.1, svmState_writeU32_eq_storeBytes]
-    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2.1, hRel.2.2⟩⟩
+    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2⟩⟩
   · have hR : evalRhs m ro env mc (.app `LeanSVM.rawStoreU64 [ptrAtom, valAtom, .erased]) =
         .val (okVal .erased) { mc with mem := (s.writeU64 ptr val).mem } := by
       simp only [evalRhs, hE, hNoDecl]
       change RhsOut.val (okVal .erased) { mc with mem := storeBytes mc.mem ptr .b8 val } = _
       rw [hRel.1, svmState_writeU64_eq_storeBytes]
-    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2.1, hRel.2.2⟩⟩
+    exact ⟨trivial, _, _, step_ok_cases hR, rfl, ⟨rfl, hRel.2⟩⟩
 
 /-! ## 2. Checked 64-Bit Arithmetic (`sim_checkedArithmetic`) -/
 
@@ -334,16 +334,17 @@ theorem sim_stackAlloc {m : MonoProgram} {ro : MonoRodata} {P : SvmState → Pro
   let nextSp := s.stackSp - ((sz + 7) &&& 0xFFFFFFFFFFFFFFF8)
   have hEval := evalAtoms_two env sizeAtom .erased (.scalar sz) .erased hSize rfl
   have hRhs : evalRhs m ro env mc (.app `LeanSVM.rawStackAlloc [sizeAtom, .erased]) =
-      .val (okVal (.scalar nextSp))
-        { mc with sp := nextSp, host := { mc.host with stackSp := nextSp } } := by
+      .val (okVal (.scalar nextSp)) { mc with host := { mc.host with stackSp := nextSp } } := by
     simp only [evalRhs, hEval, hNoDecl]
-    let nextMc := mc.sp - ((sz + 7) &&& 0xFFFFFFFFFFFFFFF8)
+    let nextMc := mc.host.stackSp - ((sz + 7) &&& 0xFFFFFFFFFFFFFFF8)
     change RhsOut.val (okVal (.scalar nextMc))
-      { mc with sp := nextMc, host := { mc.host with stackSp := nextMc } } = _
-    have hEq : nextMc = nextSp := by simp only [nextMc, nextSp, hRel.2.1]
+      { mc with host := { mc.host with stackSp := nextMc } } = _
+    have hEq : nextMc = nextSp := by
+      simp only [nextMc, nextSp, hRel.2]
+      rfl
     rw [hEq]
-  refine ⟨trivial, _, _, step_ok_cases hRhs, rfl, ⟨hRel.1, rfl, ?_⟩⟩
-  rw [hRel.2.2]
+  refine ⟨trivial, _, _, step_ok_cases hRhs, rfl, ⟨hRel.1, ?_⟩⟩
+  rw [hRel.2]
   rfl
 
 def syscallCode (sym : String) (args : List MonoAtom) (isScalar : Bool)
@@ -379,7 +380,7 @@ theorem sim_syscall {m : MonoProgram} {ro : MonoRodata} {α : Type}
     rcases hS with ⟨hQ, rv, hCall, hSp, hRep⟩
     have hR1 : evalRhs m ro env mc (.externCall sym args) =
         .val (.scalar rv) { mc with mem := s'.mem, host := s'.toMeta } := by
-      simp only [evalRhs, hArgs, hSys, hRel.1, hRel.2.2, hCall]
+      simp only [evalRhs, hArgs, hSys, hRel.1, hRel.2, hCall]
     let mc' : MonoMach := { mc with mem := s'.mem, host := s'.toMeta }
     let env1 := env.bind tmp (.scalar rv)
     let mv : MonoVal := if isScalar then .scalar rv else .erased
@@ -389,7 +390,7 @@ theorem sim_syscall {m : MonoProgram} {ro : MonoRodata} {α : Type}
       · rfl
       · simp [evalRhs, evalAtoms, evalAtom, env1, MonoEnv.bind, okVal, mv]
     exact ⟨hQ, _, mc', .step (.letVal hR1) (step_ok_cases hR2),
-      ⟨rv, mv, hRep, rfl⟩, ⟨rfl, hRel.2.1.trans hSp.symm, rfl⟩⟩
+      ⟨rv, mv, hRep, rfl⟩, ⟨rfl, rfl⟩⟩
 
 /-! ## 4. Concrete Multi-Step Compositional Regression Witness -/
 

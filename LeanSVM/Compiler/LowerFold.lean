@@ -542,7 +542,7 @@ theorem zero_reachable (x : Input) :
     MonoHalts zeroSource [] x ⟨x.ptr, x.initMem, x.hostState⟩ := by
   have hI : MonoState.init zeroSource x =
       .running zeroEntry (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+        ⟨x.initMem, x.hostState⟩ := rfl
   unfold MonoHalts
   rw [hI]
   refine .step .jpDef ?_
@@ -557,7 +557,7 @@ theorem nonzero_reachable (x : Input) :
     MonoHalts nzSource [] x ⟨x.ptr, x.initMem, x.hostState⟩ := by
   have hI : MonoState.init nzSource x =
       .running nzEntry (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
-        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+        ⟨x.initMem, x.hostState⟩ := rfl
   unfold MonoHalts
   rw [hI]
   refine .step (.letVal rfl) ?_

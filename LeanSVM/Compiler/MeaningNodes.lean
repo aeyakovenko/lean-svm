@@ -248,7 +248,7 @@ theorem node_log {v : MonoVar} {args : List MonoAtom} {a b c d e : UInt64}
           | .err _ s => s.mem),
           (sysLog64 a b c d e (SvmState.ofMemMeta mc.mem mc.host) |> fun
           | .ok _ s => s.toMeta
-          | .err _ s => s.toMeta), mc.sp⟩) := by
+          | .err _ s => s.toMeta)⟩) := by
     simp only [denoteRhs, hx, Bool.true_eq_false, ite_false, evalRhs, h, ha]
     rfl
   have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
