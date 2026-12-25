@@ -1550,6 +1550,15 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     | none => true
     | some hf =>
       hf.name == fnStr || !source.decls.any (fun d => nameDotString d.name == hf.name)
+  -- Refusal text only: no rule binds a tag and payload pair to a helper parameter (lean-svm#255).
+  let stepRefusal := s!"a step (tag and payload) passed to an out-of-line helper is not \
+    supported; return the value or the error code instead of a whole step, and pass that \
+    ({fn}) @@app {fn} {markAtoms args}"
+  let argsRefusal :=
+    if args.any (fun a => match atomRep vars a with
+      | .ok (.joinedStep ..) | .ok (.joinedPair ..) | .ok (.joinedStruct ..) => true
+      | _ => false) then stepRefusal
+    else "replay ABI arguments"
   if let some call := LowerHelperABI.callSyntax? ctx probe then
     if helperMatchesFn call.label then
       if let some pack := call.pack then
@@ -1569,7 +1578,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
             else call.args.toList.dropLast
           let calleeRegs := if packed then hf.params.toList.take 4 ++ unpacked
             else hf.params.toList.dropLast
-          let rs ← requireSome "replay ABI arguments"
+          let rs ← requireSome argsRefusal
             (LowerHelpers.Support.argumentReps vars args sourceRegs)
           let hs ← requireSome "replay ABI parameter arity"
             (LowerHelpers.Support.rebindFlatAll rs calleeRegs)
@@ -1635,7 +1644,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
         let hf ← requireSome "missing replay helper" (ProgramRefinement.findHelper? p.helpers.toList lbl)
         let cb ← blockAtM p ⟨some lbl, 0, 0⟩
         let zeros ← requireSome "invalid replay zero prefix" (zeroPrefix? hf cb.stmts.toList)
-        let rs ← requireSome "replay helper arguments"
+        let rs ← requireSome argsRefusal
           (LowerHelpers.Support.argumentReps vars args regs.toList)
         let hs ← requireSome "replay helper parameter arity"
           (LowerHelpers.Support.rebindFlatAll rs hf.params.toList)
@@ -1836,6 +1845,18 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     set next
     return id
   | .error msg failed =>
+    -- A statically tagged argument writes its tag before the call, so the call was not
+    -- recognised above and inlining it lost the position.
+    let ahead := blk.stmts.toList.drop loc.stmtIdx
+    let afterTags := ahead.dropWhile (fun s => match s with | .constImm .. => true | _ => false)
+    let msg :=
+      if afterTags.length < ahead.length &&
+          (match afterTags with
+            | .stackAddr .. :: rest => (LowerHelperABI.storesCall? rest).isSome
+            | .call .. :: _ => true
+            | _ => false) &&
+          args.any (fun a => match atomRep vars a with | .ok (.ctorTag ..) => true | _ => false)
+      then stepRefusal else msg
     if tailKont?.isSome && !failed.failedTailCalls.contains (fn, loc) then
       let fallbackSt := {
         saved with
