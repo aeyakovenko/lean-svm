@@ -292,15 +292,6 @@ private def shareNode (names : CodeNames) (decls : List MonoDecl) (i : Nat) (n :
 
 private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) / chunkSize
 
-/-- Joins `leaf 0 .. leaf (k - 1)` as a balanced tree: a chain as long as the number of chunks
-    is too deep to elaborate. -/
-private partial def chunkTree (join : String → String → String) (leaf : Nat → String)
-    (nil : String) (k : Nat) : String :=
-  let rec go (lo n : Nat) : String :=
-    if n ≤ 1 then leaf lo
-    else join (go lo (n / 2)) (go (lo + n / 2) (n - n / 2))
-  if k == 0 then nil else go 0 k
-
 private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : LowerCert) : String :=
   let st := ((List.range c.nodes.size).forM fun i => do
     if let some n := c.nodes[i]? then shareNode names decls i n).run {} |>.2
@@ -312,11 +303,17 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
   let hsStr :=
     if hs.isEmpty then "#[]"
     else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
+  -- `rest_k` is the nodes from chunk `k` on. An array built by appending or pushing is
+  -- quadratic for the kernel; a chain of conses is walked once.
+  let ty := "_root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
+  let rests := (List.range (chunkCount c)).reverse.map fun k =>
+    let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
+    s!"def rest_{k} : {ty} :=\n  " ++
+      "".intercalate (ids.map fun i => s!"node_{i} :: ") ++ s!"rest_{k + 1}"
   "\n".intercalate st.defs.toList ++ "\n\n" ++ "\n".intercalate chunks ++ "\n\n" ++
-  "def nodeList : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  " ++
-    chunkTree (fun a b => s!"({a} ++ {b})") (fun k => s!"chunk_{k}") "[]" (chunkCount c) ++ "\n\n" ++
+  s!"def rest_{chunkCount c} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
   "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-    s!"⟨nodeList.toArray, {c.entry}, {hsStr}⟩"
+    s!"⟨_root_.Array.mk rest_0, {c.entry}, {hsStr}⟩"
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. -/
@@ -344,9 +341,12 @@ private def renderLowerChecks (ctx : LowerCtx)
   s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "abiTables" "outSummaries"}\n\n" ++
   "\n".intercalate ((List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel") ++ "\n\n" ++
-  "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true :=\n  " ++
-    chunkTree (fun a b => s!"({c}CertChunk.all_append_true {a}\n  {b})")
-      (fun k => s!"chunkOk_{k}") "(by kernel_rfl)" (chunkCount ctx.cert) ++ "\n\n" ++
+  s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
+  "\n".intercalate ((List.range (chunkCount ctx.cert)).reverse.map fun k =>
+    s!"theorem restOk_{k} : rest_{k}.all nodePred = true :=\n" ++
+    s!"  {c}CertChunk.all_of_split (a := chunk_{k}) (b := rest_{k + 1}) (by kernel_rfl) " ++
+      s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
+  "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
   s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
       s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++

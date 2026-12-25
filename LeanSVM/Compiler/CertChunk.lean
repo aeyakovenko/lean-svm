@@ -25,6 +25,11 @@ theorem byteArray_eq_of_toList {a b : ByteArray} (h : a.data.toList = b.data.toL
   cases h
   rfl
 
+/-- One step along a list written as a chain of definitions: no theorem walks the whole. -/
+theorem all_of_split {α : Type} {p : α → Bool} {l a b : List α} (h : l = a ++ b)
+    (ha : a.all p = true) (hb : b.all p = true) : l.all p = true :=
+  h ▸ all_append_true ha hb
+
 /-- A predicate that holds on every node holds on the nodes of each function. -/
 theorem funcNodes_all {cert : LowerCert} {p : LowerNode → Bool} {label? : Option String}
     (h : cert.nodes.toList.all p = true) : (funcNodes cert label?).all p = true := by
