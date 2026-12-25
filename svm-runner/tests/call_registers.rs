@@ -2,8 +2,16 @@
 //! A caller reads the callee's r1 after `exit`, and a callee reads its caller's r6 and r7 at entry.
 //! `call` keeps every register; `exit` puts back r6..r9 and the frame pointer and keeps r0..r5.
 //!
+//! The compiler writes sBPF v3 (`e_flags = 3`, `LeanSVM/SBPF/ELF.lean`), the version run here.
+//!
+//! In solana-sbpf 0.23.0: `interpreter.rs:138-145` (`push_frame` copies r6..r9 into the frame and
+//! changes none), `interpreter.rs:588-603` (`exit` puts back r10 and r6..r9 only),
+//! `jit.rs:1565-1600` (the call prologue stores r6..r9 and moves r10), `jit.rs:851-865` (`exit`
+//! counts the depth down and returns), `jit.rs:1164-1168` (the caller pops r10 and r6..r9).
+//!
 //! LiteSVM compiles to native code on x86-64 and interprets elsewhere. These tests run the
-//! interpreter everywhere and the compiled code on x86-64.
+//! interpreter everywhere and the compiled code on x86-64. The compiled cases passed on
+//! 2026-12-25 in an x86-64 build under qemu-user 6.2, not on x86-64 hardware.
 
 use solana_sbpf::{
     ebpf,
