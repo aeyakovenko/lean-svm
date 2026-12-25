@@ -391,5 +391,9 @@ multiple of 8.
   only outside the live spills.
 * The trace check has one rule: `top := top - size`, the frames are not reached, no allocation on a loop, `dst` points
   into `[top, old top)`. Any other store to the cell's address is refused like a store to any constant address.
-* The kernel-path spill analysis refuses `alloc` until the cell is among its private addresses (3b).
+* The kernel-path spill analysis refuses `alloc` (3b), and so does the address audit of `ReplaySpills`.
+* The lowering's escape gate (`stackEscapeAnalysis`) follows `stackAddr` only, so it no longer sees any `stackAlloc`
+  buffer. A plain build now refuses no out-of-range access to one; the trace check does.
+* Every program that allocates is refused by `--certify` until the replay rule (3c).
+* Still open: the loop refusal is in the lowering and twice in the trace check, not one check on the IR.
 * A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.
