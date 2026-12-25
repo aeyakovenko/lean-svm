@@ -57,8 +57,9 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
 and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate.
 
 This premise says more than these clauses show. `cpi` stands for what the called program does **on Solana**, the
-runtime's rules included: if Solana would fail the call, the premise does not hold for the real program. The model does
-not check by itself that the called program lowers lamports only of accounts it owns (lean-svm#220). -/
+runtime's rules included: if Solana would fail the call, the premise does not hold for the real program. The model
+checks that the lamports of the passed accounts add up (`cpiLamportsBalanced`), not that the called program lowers
+lamports only of accounts it owns. -/
 def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
     (c : Chain) : Prop :=
   ∀ mem inv, Presents mem inv program data accounts c →
@@ -1053,7 +1054,7 @@ theorem invoke_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds
           exact (signs q wire.above wire.caller e among wants).imp_left decide_eq_true)
       obtain ⟨mem', accepted, lengths, committed, budget⟩ :=
         accepts _ wrote q.mem _ presents
-      refine ⟨mem', lengths, ?_, fun _ _ => committed, ?_⟩
+      refine ⟨mem', lengths, ?_, committed, ?_⟩
       · change w.cpiHandler q.mem _ = _
         rw [handler]
         exact accepted

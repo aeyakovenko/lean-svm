@@ -18,7 +18,7 @@ open LeanSVM
 /-- What the chain `c'` holds afterwards, for the accounts that the call passed writable: if the called program owned
 one (in `c₁`, the chain at the time of the call) and did not resize it, `c'` has its lamports, owner and data as the
 program left them in `mem'`. An account that is passed twice is covered. Nothing is said of resized accounts, or of
-writable accounts of another owner, whose lamports the program may still have raised. -/
+writable accounts of another owner, whose lamports the program may have changed. -/
 def Answered (mem' : UInt64 → UInt8) (inv : CpiInvocation) (program : Pubkey)
     (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
@@ -49,12 +49,12 @@ def WrittenBack (mem' : UInt64 → UInt8) (inv : CpiInvocation) (accounts : List
     CpiAccountSnapshot.of (c'.acctOrEmpty a.1) = { cpiSnapshot mem' info with key := pubkeyToBytes a.1 }
 
 /-- What the chain `c'` holds for the accounts that the call passed writable and that the called program does not own
-(in `c₁`, the chain at the time of the call): their owner and data as they were, and no fewer lamports. It is true of a
-call to a program that is not linked. -/
+(in `c₁`, the chain at the time of the call): their owner and data as they were. It is true of a call to a program that
+is not linked. Their lamports may differ: the runtime's guard keeps the sum over the passed accounts
+(`cpiLamportsBalanced`), and the model does not check which of them the called program may lower. -/
 def ForeignKept (program : Pubkey) (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ a ∈ accounts, a.2.1 = true → (c₁.acctOrEmpty a.1).owner ≠ program →
-    ∃ lamports : UInt64, (c₁.acctOrEmpty a.1).lamports.toNat ≤ lamports.toNat ∧
-      c'.acctOrEmpty a.1 = { c₁.acctOrEmpty a.1 with lamports }
+    ∃ lamports : UInt64, c'.acctOrEmpty a.1 = { c₁.acctOrEmpty a.1 with lamports }
 
 section SameAccounts
 variable {cpi : VerifyCpiHandler} {program : Pubkey} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)}
@@ -499,7 +499,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       rw [Bool.or_comm]
       exact open_
     rw [open_, open', staysOther, sameLen, same]
-    simp only [Bool.true_or, ite_true]
+    simp only [ite_true]
     have pointers : other.lamportsPtr = info.lamportsPtr ∧ other.ownerPtr = info.ownerPtr ∧
         other.dataPtr = info.dataPtr := by
       rw [shape, shapeOther]

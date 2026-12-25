@@ -530,7 +530,8 @@ theorem funds_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin m
   omega
 
 /-- A writable account that the called program does not own keeps its owner and data through a call to a program that
-is not linked: only its lamports can grow. -/
+is not linked. Its lamports are what the call returned: the runtime's guard keeps the sum (`cpiLamportsBalanced`), not
+who may lower them. -/
 theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin ms.length)}
     {before w u done : SvmState}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
@@ -548,7 +549,7 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
     (other : memEq32 u.mem (AccountView.ownerPtr ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr J.val))
       (call.inv u).progKeyPtr = false) :
     let k := (canonical (ix := ix) (sg := sg) bounds pid).key J
-    ∃ l : UInt64, ((commitIx c ms sg before).acctOrEmpty k).lamports.toNat ≤ l.toNat ∧
+    ∃ l : UInt64,
       (commitIx c ms sg done).acctOrEmpty k = { (commitIx c ms sg before).acctOrEmpty k with lamports := l } := by
   intro k
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -557,7 +558,7 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have facts := slot_facts b memory keep stackHigh wire
   have shape := info_slot b wire (w := w) (u := u) named
-  obtain ⟨⟨slotLo, slotHi⟩, lamOld, -, lenW⟩ := facts J nd
+  obtain ⟨⟨slotLo, slotHi⟩, -, -, lenW⟩ := facts J nd
   -- above the stack, the call was made on what the handler left
   have same : ∀ x : Ptr, (b.slotPtr J.val).toNat ≤ x.toNat → u.mem x = before.mem x := fun x far => by
     have : STACK_MEM_HI.toNat ≤ x.toNat := by omega
@@ -586,55 +587,12 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
     change (if cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) then prop x else u.mem x) = _
     rw [no]
     rfl
-  have grew : (u.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat ≤
-      (done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat := by
-    rw [lamports_after b memory keep stackHigh wire named signed J nd]
-    split
-    · next yes =>
-      unfold cpiAddrWritable at yes
-      obtain ⟨info, member, may⟩ := List.any_eq_true.mp yes
-      obtain ⟨K, ndK, shaped, low⟩ := shape info member
-      have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-      have cell : (b.slotPtr J.val + ABI.accLamportsOffset).toNat = (b.slotPtr J.val).toNat + 72 :=
-        (u64_add_toNat_noWrap (by omega)).trans (by rw [h72])
-      have mine : K = J := Classical.byContradiction fun differ => by
-        rw [shaped, off_header b nd ndK differ u.mem prop inv _ low (facts K ndK).2.2.2 (by omega) (by omega)] at may
-        exact Bool.false_ne_true may
-      subst mine
-      have owner : info.ownerPtr = AccountView.ownerPtr (b.slotPtr K.val) := by
-        rw [shaped]
-        rfl
-      have ptr : info.lamportsPtr = b.slotPtr K.val + ABI.accLamportsOffset := by
-        rw [shaped]
-        rfl
-      unfold cpiAccountWritable cpiWriteWindowOf at may
-      split at may
-      · cases may
-      · next made =>
-        split at made
-        · cases made
-        · cases made
-          dsimp only [CpiWriteWindow.contains] at may
-          have unowned : memEq32 u.mem info.ownerPtr inv.progKeyPtr = false := owner ▸ other
-          have mode : cpiModeOf u inv = .direct := direct
-          rw [unowned, mode, ptr] at may
-          simp only [show (CpiWritebackMode.direct == CpiWritebackMode.committed) = false from rfl, Bool.false_or,
-            Bool.false_and, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at may
-          have le := UInt64.le_iff_toNat_le.mp may.1
-          rw [memReadU64_eq_readU64 u] at le
-          exact le
-    · exact Nat.le_refl _
   have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
   have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
   have cellLam : (b.slotPtr J.val + ABI.accLamportsOffset).toNat = (b.slotPtr J.val).toNat + 72 :=
     (u64_add_toNat_noWrap (by omega)).trans (by rw [h72])
   have cellLen : (b.slotPtr J.val + ABI.accDataLenOffset).toNat = (b.slotPtr J.val).toNat + 80 :=
     (u64_add_toNat_noWrap (by omega)).trans (by rw [h80])
-  have lamBefore : before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) =
-      u.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) :=
-    readU64_eq_of_memEqRange (by omega) fun x inside => by
-      have := inside.1
-      exact (same x (by omega)).symm
   have lenBefore : done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) =
       before.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) :=
     readU64_eq_of_memEqRange (by omega) fun x inside => by
@@ -682,15 +640,11 @@ theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin
     unfold Chain.acctOrEmpty
     rw [committed, at_]
     rfl
-  refine ⟨done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset), ?_, ?_⟩
-  · rw [slot before]
-    change (before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat ≤ _
-    rw [lamBefore]
-    exact grew
-  · rw [slot done, slot before]
-    unfold readChainAcctFromSlot
-    dsimp only
-    rw [owners, lenBefore, datas _ size]
+  refine ⟨done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset), ?_⟩
+  rw [slot done, slot before]
+  unfold readChainAcctFromSlot
+  dsimp only
+  rw [owners, lenBefore, datas _ size]
 
 end Handler
 end LeanSVM.Verify

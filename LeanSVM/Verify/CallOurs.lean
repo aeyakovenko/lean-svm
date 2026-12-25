@@ -147,6 +147,152 @@ theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty : List (F
     exact ⟨by rw [hLam]; omega, by rw [hOwner]; omega, by omega, by omega, by rw [hData]; omega⟩
   exact ⟨sent, flat⟩
 
+/-- Every account that the runtime can name, from the call or from the caller's table, is one of the slots. -/
+private theorem slots_named (b : TxSlotBundle c ms sg ix pid ms.length)
+    (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
+      false → b.nonDup j = true) {dirty : List (Fin ms.length)} {before w u : SvmState}
+    (memory : MemStackOr b.sPre before (dirtyData b dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
+    (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
+    {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
+    (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
+    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
+    ∀ o, (o ∈ (call.inv u).infos ∨
+      ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
+      ∃ j : Fin ms.length, b.nonDup j = true ∧ o.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
+        o.lamportsPtr = b.slotPtr j.val + ABI.accLamportsOffset ∧ o.dataPtr = AccountView.dataPtr (b.slotPtr j.val) ∧
+        o.dataLen.toNat = (b.acct j).data.size ∧ ((o.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∨
+          (o.infoPtr + 16).toNat = (b.slotPtr j.val).toNat + 80) := by
+  have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
+    (wire.above a (Nat.le_trans low far)).trans (keep a far)
+  have at_ := slot_at b memory keepU
+  obtain ⟨sent, -⟩ := tables_sent b memory keep low wire named
+  rintro o (listed_ | ⟨cs, inTable, -, rfl⟩)
+  · obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o listed_
+    exact ⟨j, nd, oOwner, oLam, oData, oLen, .inl oStack⟩
+  have keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → u.mem x = b.sPre.mem x := fun x hit => by
+    have far : STACK_MEM_HI.toNat ≤ x.toNat :=
+      Nat.le_trans (by decide) (CallerHeaderByte.input_le b.validInput hit.header)
+    refine (keepU x far).trans (memory x fun written => written.elim (by omega) fun dirtied => ?_)
+    exact not_callerHeaderByte_of_inDirtyDataSlots b dirtied hit.header
+  have table : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem u.callerSlotOrigDataLens := rfl
+  rw [table, lens] at inTable
+  obtain ⟨j, hj, full_, oOwner, oLam, oData, oInfo, oLen⟩ :=
+    caller_slots_named (orig := b.sPre.callerSlotOrigDataLens) b.validInput
+      ((txAccSpecs_length c ms sg).symm ▸ b.hB.1) (fun j hj nd => b.validInput.origDataLensOfSpecs_accPtr hj nd)
+      keys cs inTable
+  have inside : j < ms.length := (txAccSpecs_length c ms sg) ▸ hj
+  have nd : b.nonDup ⟨j, inside⟩ = true := every ⟨j, inside⟩ full_
+  have J := at_ ⟨j, inside⟩ nd
+  have a1 := J.fits
+  change (b.slotPtr j).toNat + 88 + (b.acct ⟨j, inside⟩).data.size + 10240 < 2 ^ 64 at a1
+  have length : (cs.info.infoPtr + 16).toNat = (b.slotPtr j).toNat + 80 := by
+    rw [oInfo, u64_add_assoc]
+    exact u64_add_ofNat_toNat_noWrap (a := b.slotPtr j) (k := 80) (by omega)
+  refine ⟨⟨j, inside⟩, nd, oOwner, oLam, oData, ?_, .inr length⟩
+  rw [oLen, ← J.size]
+  refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
+  exact length.trans (J.lengthAt').symm
+
+/-- The lamports of a slot that `pid` owns are no field of any account that the runtime can name. -/
+private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
+    (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
+      false → b.nonDup j = true) {dirty : List (Fin ms.length)} {before w u : SvmState}
+    (memory : MemStackOr b.sPre before (dirtyData b dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
+    (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
+    {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
+    (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
+    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (I : Fin ms.length) (full : b.nonDup I = true) (notSelf : ¬ isProgInv pid u.mem (call.inv u))
+    (owned : ∀ o : CpiAccountInfo, o.ownerPtr = AccountView.ownerPtr (b.slotPtr I.val) → OwnedByProg pid u.mem o)
+    {info : CpiAccountInfo} (hLam : info.lamportsPtr = b.slotPtr I.val + ABI.accLamportsOffset) :
+    ∀ o, (o ∈ (call.inv u).infos ∨
+      ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
+      CpiClearOf u.mem (call.inv u) info.lamportsPtr o := by
+  have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
+    (wire.above a (Nat.le_trans low far)).trans (keep a far)
+  have at_ := slot_at b memory keepU
+  have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have inc' : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have S := at_ I full
+  have at72 : info.lamportsPtr.toNat = (b.slotPtr I.val).toNat + 72 := by
+    rw [hLam]
+    exact S.lamportsAt
+  intro o given
+  obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack⟩ :=
+    slots_named b every memory keep low wire named lens o given
+  have J := at_ j nd
+  have a1 := J.fits
+  have a2 := J.ownerAt
+  have a3 := J.lamportsAt
+  have a5 := J.dataAt
+  have high : STACK_MEM_HI.toNat ≤ (b.slotPtr I.val).toNat := S.high
+  have a6 := S.fits
+  change (b.slotPtr I.val).toNat + 88 + (b.acct I).data.size + 10240 < 2 ^ 64 at a6
+  have two (ne : j ≠ I) : SlotDisjoint b I j := slotDisjoint (Ne.symm ne) full nd
+  have here (m : Nat) (small : m < 8) :
+      (info.lamportsPtr + UInt64.ofNat m).toNat = (b.slotPtr I.val).toNat + 72 + m := by
+    rw [u64_add_ofNat_toNat_noWrap (by omega), at72]
+  have h16 : (16 : UInt64).toNat = 16 := rfl
+  have hStackHi : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+  refine ⟨by rw [oLam]; omega, by omega, by rw [oData]; omega, by rw [oOwner]; omega,
+    fun k small => ?_, ?_, fun equal => ?_⟩
+  · have x := here k small
+    refine ⟨?_, ?_, ?_⟩
+    · unfold inSpan
+      rw [x, h8]
+      rcases oStack with stack | atSlot
+      · omega
+      rw [atSlot]
+      by_cases one : j = I
+      · subst j
+        change ¬ ((b.slotPtr I.val).toNat + 80 ≤ _ ∧ _ < (b.slotPtr I.val).toNat + 80 + 8)
+        omega
+      · have apart_ := two one
+        unfold SlotDisjoint at apart_
+        omega
+    · unfold inSpanNat
+      rw [x, oData, a5, oLen, inc]
+      by_cases one : j = I
+      · subst j
+        change ¬ ((b.slotPtr I.val).toNat + 88 ≤ _ ∧ _)
+        omega
+      · have apart_ := two one
+        unfold SlotDisjoint at apart_
+        omega
+    · unfold inSpan
+      rw [x, oOwner, a2, h32]
+      by_cases one : j = I
+      · subst j
+        change ¬ ((b.slotPtr I.val).toNat + 40 ≤ _ ∧ _ < (b.slotPtr I.val).toNat + 40 + 32)
+        omega
+      · have apart_ := two one
+        unfold SlotDisjoint at apart_
+        omega
+  · by_cases one : j = I
+    · subst j
+      exact .inl (oLam.trans hLam.symm)
+    · refine .inr fun k small => ?_
+      have x := here k small
+      unfold inSpan
+      rw [x, oLam, a3, h16]
+      have apart_ := two one
+      unfold SlotDisjoint at apart_
+      omega
+  · have one : j = I := Classical.byContradiction fun ne => by
+      have apart_ := two ne
+      unfold SlotDisjoint at apart_
+      have := congrArg UInt64.toNat equal
+      rw [oLam, a3, at72] at this
+      omega
+    subst j
+    exact progOwned_not_calleeOwned notSelf (owned o oOwner)
+
 /-- `OursKept` for the call that the tables of `views` describe, each view the slot of a first occurrence. -/
 private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
@@ -158,7 +304,8 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
     (signed : SignedCpiCallSpec call u done) (policy : CpiPolicyNested pid u.cpiHandler)
-    (unlinked : PinnedUnlinked u.linkedCalleeProgs) (other : readPubkey u (AccountView.keyPtr program) ≠ pid) :
+    (unlinked : PinnedUnlinked u.linkedCalleeProgs) (other : readPubkey u (AccountView.keyPtr program) ≠ pid)
+    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
     OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) := by
   intro k own
   cases writable : metaIsWritable ms k with
@@ -256,7 +403,13 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     by_cases passed : ∃ info ∈ (call.inv u).infos, cpiMetaAllowsWrite u.mem (call.inv u) info = true ∧
         info.lamportsPtr = b.slotPtr i + ABI.accLamportsOffset ∧ info.ownerPtr = AccountView.ownerPtr (b.slotPtr i)
     · obtain ⟨info, listed, allows, hLam, hOwn⟩ := passed
-      have kept := call_keeps_lamports signed.run policy unlinked notSelf flat listed allows (owned hOwn) ?_ ?_ ?_
+      have layout := lamports_clear b every memory keep low wire named lens I full notSelf
+        (fun o is => owned (info := o) is) hLam
+      have at72 : info.lamportsPtr.toNat = (b.slotPtr i).toNat + 72 := by
+        rw [hLam]
+        exact (at_ I full).lamportsAt
+      have kept := call_keeps_lamports signed.run policy notSelf flat listed allows (owned hOwn) (by omega) layout
+        ?_ ?_ ?_
       · rw [hLam] at kept
         exact kept
       · intro o member _ m small
@@ -482,39 +635,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
         u.readU64 (b.slotPtr i + ABI.accDataLenOffset) := by
       rw [UInt64.toNat_inj.mp (s4.trans s6.symm)]
     exact (S.size.symm.trans (congrArg UInt64.toNat length.symm))
-  -- every account that the runtime can name, from the call or from the caller's table, is one of the slots
-  have slotted : ∀ o, (o ∈ (call.inv u).infos ∨
-      ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
-      ∃ j : Fin ms.length, b.nonDup j = true ∧ o.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
-        o.lamportsPtr = b.slotPtr j.val + ABI.accLamportsOffset ∧ o.dataPtr = AccountView.dataPtr (b.slotPtr j.val) ∧
-        o.dataLen.toNat = (b.acct j).data.size ∧ ((o.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∨
-          (o.infoPtr + 16).toNat = (b.slotPtr j.val).toNat + 80) := by
-    rintro o (listed_ | ⟨cs, inTable, -, rfl⟩)
-    · obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o listed_
-      exact ⟨j, nd, oOwner, oLam, oData, oLen, .inl oStack⟩
-    have keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → u.mem x = b.sPre.mem x := fun x hit => by
-      have far : STACK_MEM_HI.toNat ≤ x.toNat :=
-        Nat.le_trans (by decide) (CallerHeaderByte.input_le b.validInput hit.header)
-      refine (keepU x far).trans (memory x fun written => written.elim (by omega) fun dirtied => ?_)
-      exact not_callerHeaderByte_of_inDirtyDataSlots b dirtied hit.header
-    have table : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem u.callerSlotOrigDataLens := rfl
-    rw [table, lens] at inTable
-    obtain ⟨j, hj, full_, oOwner, oLam, oData, oInfo, oLen⟩ :=
-      caller_slots_named (orig := b.sPre.callerSlotOrigDataLens) b.validInput
-        ((txAccSpecs_length c ms sg).symm ▸ b.hB.1) (fun j hj nd => b.validInput.origDataLensOfSpecs_accPtr hj nd)
-        keys cs inTable
-    have inside : j < ms.length := (txAccSpecs_length c ms sg) ▸ hj
-    have nd : b.nonDup ⟨j, inside⟩ = true := every ⟨j, inside⟩ full_
-    have J := at_ ⟨j, inside⟩ nd
-    have a1 := J.fits
-    change (b.slotPtr j).toNat + 88 + (b.acct ⟨j, inside⟩).data.size + 10240 < 2 ^ 64 at a1
-    have length : (cs.info.infoPtr + 16).toNat = (b.slotPtr j).toNat + 80 := by
-      rw [oInfo, u64_add_assoc]
-      exact u64_add_ofNat_toNat_noWrap (a := b.slotPtr j) (k := 80) (by omega)
-    refine ⟨⟨j, inside⟩, nd, oOwner, oLam, oData, ?_, .inr length⟩
-    rw [oLen, ← J.size]
-    refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
-    exact length.trans (J.lengthAt').symm
+  have slotted := slots_named b every memory keep low wire named lens
   have layout : ∀ o, (o ∈ (call.inv u).infos ∨
       ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) → o.ownerPtr.toNat + 32 ≤ 2 ^ 64 ∧
       (∀ m : Nat, m < 32 → CpiAway o (info.ownerPtr + UInt64.ofNat m)) ∧
@@ -739,7 +860,8 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
         .ok () done) : OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) ∧
       GivenZero pid (commitIx c ms sg before) (commitIx c ms sg done) :=
   by_call sized b every count full memory room run fun keep low wire named signed handler linked same is =>
-    ⟨ours_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other),
+    ⟨ours_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other)
+        (same.trans lens),
       given_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other)
         (same.trans lens)⟩
 
