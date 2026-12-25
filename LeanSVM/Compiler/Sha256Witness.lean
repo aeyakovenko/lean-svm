@@ -73,6 +73,7 @@ def step (F : Facts) : Stmt → Facts
   | .store .b8 base off val => F.store base off (F.regs.lookup val)
   | .storeImm .b8 base off imm => F.store base off (some (.num (signExt32 imm).toNat))
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => { F with words := [] }
+  | .alloc d _ => { F.kill d with words := [] }
   | .syscall dst _ _ =>
     match dst with
     | some d => { F.kill d with words := [] }
@@ -283,6 +284,15 @@ private theorem ok_step {input : UInt64} {F : Facts} {s : Stmt} {ir ir' : IRStat
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact ok_forget h
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    refine ⟨fun r v hl => ?_, fun _ _ hl => nomatch hl⟩
+    change (killReg F.regs d).lookup r = some v at hl
+    obtain ⟨hne, hl⟩ := lookup_killReg hl
+    refine ⟨(h.regs r v hl).1, ?_⟩
+    rw [IRState.setVReg_ne _ d r _ hne]
+    exact (h.regs r v hl).2
   | constRodata _ _ | mov _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
@@ -331,7 +341,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [IRState.setVReg, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
   cases s with
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _ | mov _ _
-  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ =>
+  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ | alloc _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact key _ _ hq
