@@ -223,6 +223,8 @@ private structure State where
   codes : Array String := #[]
   funs : Array String := #[]
   joins : List (MonoVar × Join) := []
+  /-- The list of joins here, in the script of the block: `J` and what the block has declared. -/
+  jps : String := "J"
   /-- The functions that are done. -/
   own : List Own := []
   /-- Whether the function at hand returns a word. -/
@@ -476,7 +478,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let mark := st.decls.size
     set { st with next := n + 1, joins := (j, { name, params := ps, reads }) :: st.joins }
     -- What follows the join first: its jumps say what the parameters are.
+    let jname := s!"(({j}, g{j}) :: {st.jps})"
+    modify fun s => { s with jps := jname }
     let (t, p) ← read parent (path ++ [0]) env b
+    modify fun s => { s with jps := st.jps }
     let i ← joinOf' j
     let some kinds := i.kinds | fail s!"a join point {j} that nothing jumps to"
     let inner : Env := (ps.zip kinds).map (fun (v, k) => (v, local' (match k with
@@ -485,7 +490,6 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     modify fun s => { s with decls := s.decls.extract 0 mark }
     let (_, _) ← blockAt n parent (path ++ [1]) inner jb
     modify fun s => { s with decls := s.decls ++ later }
-    let jname := s!"(({j}, g) :: J)"
     let fact ← joinFact env jname j
     let binders := (kinds.zipIdx.filter (·.1 != .erased)).map (fun (_, k) => s!"b{k}")
     let intro := " ".intercalate (binders ++ ["mc"])
@@ -506,11 +510,11 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
     let looks := String.join <| i.reads.map fun _ => look
     let shift := (jumps b).filter (· != j) |>.map fun k =>
-      s!"replace hj{k} := {lib}join_cons (g := g) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
+      s!"replace hj{k} := {lib}join_cons (g := g{j}) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
     modify fun s => { s with joins := s.joins.filter (·.1 != j) }
-    pure (t, [s!"refine {lib}node_jp (fun g hg => ?_)"] ++ shift ++
-      [s!"have hj{j} : {fact} :=\n    ⟨g, by simp [{lib}lookupJ], fun {intro} => by\n" ++
-        s!"      rw [hg]\n" ++
+    pure (t, [s!"refine {lib}node_jp (fun g{j} hg{j} => ?_)"] ++ shift ++
+      [s!"have hj{j} : {fact} :=\n    ⟨g{j}, by simp [{lib}lookupJ], fun {intro} => by\n" ++
+        s!"      rw [hg{j}]\n" ++
         s!"      exact {name}_lowered call {" ".intercalate values} _ _ _{facts}{looks}{String.join outer}⟩"]
       ++ p)
   | .jmp j args => do
@@ -660,7 +664,10 @@ private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env :
     | .unit =>
       hyps := hyps ++ s!"\n    (h{v} : {lib}look l {v} = some (.ctor 0 []))"
       inner := (v, ⟨.unit, s!"h{v}"⟩) :: inner
+  let around := (← get).jps
+  modify fun s => { s with jps := "J" }
   let (term, proof) ← read s!"{name}Code" [] inner code
+  modify fun s => { s with jps := around }
   let mut joinProofs := ""
   for j in jumps code do
     hyps := hyps ++ s!"\n    (hj{j} : {← joinFact inner "J" j})"
