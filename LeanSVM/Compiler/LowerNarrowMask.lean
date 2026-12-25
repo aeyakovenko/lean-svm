@@ -284,6 +284,8 @@ def transferNarrowStmtWith (outs : List OutSlotSummary) (fs : List NarrowFact)
     killMemNarrow none fs
   | .syscall d _ _ =>
     killMemNarrow d fs
+  | .alloc d _ =>
+    killMemNarrow (some d) fs
   | .call d lbl args =>
     killMemNarrow d fs ++ callOutSlotFacts outs fs lbl args
   | .binImm .and64 d _ imm =>
@@ -633,13 +635,15 @@ private theorem evalIRStmt_mem_eq_nonStore (s : Stmt) (st st' : IRState)
     (hns : ∀ sz base off v, s ≠ .store sz base off v)
     (hnsi : ∀ sz base off imm, s ≠ .storeImm sz base off imm)
     (hnss : ∀ sz off v, s ≠ .storeStack sz off v)
-    (hnssi : ∀ sz off imm, s ≠ .storeStackImm sz off imm) :
+    (hnssi : ∀ sz off imm, s ≠ .storeStackImm sz off imm)
+    (hna : ∀ d n, s ≠ .alloc d n) :
     st'.mem = st.mem := by
   cases s with
   | store sz base off v => exact absurd rfl (hns sz base off v)
   | storeImm sz base off imm => exact absurd rfl (hnsi sz base off imm)
   | storeStack sz off v => exact absurd rfl (hnss sz off v)
   | storeStackImm sz off imm => exact absurd rfl (hnssi sz off imm)
+  | alloc d n => exact absurd rfl (hna d n)
   | constImm _ _ | mov _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | stackAddr _ _ | constRodata _ _ | rodataLoad _ _ _ _ _ =>
     cases he
@@ -799,6 +803,7 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
   | storeImm _ _ _ _ =>
     cases he
     exact killMemNarrow_sound h hvr rfl
+  | alloc d _ => exact killMemNarrow_sound h hvr hsp
   | syscall _ _ _ | call _ _ _ =>
     simp [evalIRStmt] at he
   | neg64 _ _ | constRodata _ _ | rodataLoad _ _ _ _ _ =>
@@ -806,7 +811,7 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
     exact killNarrow_sound h hvr rfl rfl
   | binImm op d a imm =>
     have hmem : st'.mem = st.mem :=
-      evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp)
+      evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp) (by simp)
     have hk := killNarrow_sound h hvr hmem hsp
     cases op
     all_goals first
@@ -839,7 +844,7 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
       | exact hk
   | binOp op d l r =>
     have hmem : st'.mem = st.mem :=
-      evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp)
+      evalIRStmt_mem_eq_nonStore _ _ _ he (by simp) (by simp) (by simp) (by simp) (by simp)
     have hk := killNarrow_sound h hvr hmem hsp
     cases op
     all_goals first

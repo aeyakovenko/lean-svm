@@ -234,7 +234,7 @@ def transferStmt (fs : List RegFact) (s : Stmt) : List RegFact :=
       | _ => true
     surv ++ (([0xff, 0xffff, 0xffffffff] : List UInt64).find? (hasMask fs src)).toList.map
       (.stackSlotMask off)
-  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => killMem kept
+  | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => killMem kept
   | .call d _ _ | .syscall d _ _ => killHost d fs
   | .binImm .and64 d _ imm => kept ++ andFacts d (fun m => signExt32 imm == m)
   | .binImm op d _ _ => if op.is32 then kept ++ [.masked d 0xffffffff] else kept
@@ -391,7 +391,7 @@ private theorem evalIRStmt_stackPtr {s : Stmt} {st st' : IRState}
 private theorem evalIRStmt_mem_nonstore {s : Stmt} {st st' : IRState}
     (he : evalIRStmt s st = some st')
     (hns : match s with
-      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => False
+      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .alloc .. => False
       | _ => True) : st'.mem = st.mem := by
   cases s with
   | binOp op _ _ _ | binImm op _ _ _ =>
@@ -407,7 +407,7 @@ private theorem evalIRStmt_mem_nonstore {s : Stmt} {st st' : IRState}
         · cases he
         · cases he
           rfl)
-  | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ =>
+  | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | alloc _ _ =>
     exact False.elim hns
   | call _ _ _ | syscall _ _ _ => simp [evalIRStmt] at he
   | _ =>
@@ -584,6 +584,7 @@ theorem transfer_sound {fs : List RegFact} {s : Stmt} {st st' : IRState}
              simpa only [RegFact.Holds, IRState.setVReg_same, evalBinOp, BinOp.is32, ↓reduceIte] using
                evalAlu32_masked _ _ _)
       | exact hk
+  | alloc _ _ => exact killHost_sound h hvreg hsp
   | neg64 _ _ | constRodata _ _ | rodataLoad _ _ _ =>
     exact kill_sound h hvreg (evalIRStmt_mem_nonstore he trivial) hsp
 
@@ -1030,7 +1031,7 @@ private def lookupNat {α : Type} (tbl : Array (Nat × List α)) (key : Nat) : L
 
 private def stmtUseRegs : Stmt → List VReg
   | .constImm _ _ | .constRodata _ _ | .loadStack _ _ _ | .storeStackImm _ _ _
-  | .stackAddr _ _ => []
+  | .stackAddr _ _ | .alloc _ _ => []
   | .mov _ s | .binImm _ _ s _ | .neg64 _ s | .load _ _ s _
   | .storeImm _ s _ _ | .storeStack _ _ s | .rodataLoad _ _ s _ _ => [s]
   | .binOp _ _ l r | .cmp _ _ l r | .store _ l _ r => [l, r]

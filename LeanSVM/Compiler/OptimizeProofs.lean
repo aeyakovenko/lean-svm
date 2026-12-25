@@ -274,7 +274,7 @@ private theorem runIRBlocks_removeDeadHelpers {σ : Type} (prog : Program) (sys 
               · rfl
           | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
           | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
             dsimp only
             cases evalIRStmt _ st with
             | none => rfl
@@ -582,7 +582,7 @@ private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEff
   | cmp op d l r => exact ⟨if op.evalU64 (st.vregs l) (st.vregs r) then 1 else 0, rfl⟩
   | stackAddr d off => exact ⟨st.stackPtr + signExt16 off, rfl⟩
   | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _
-  | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
     simp [Stmt.hasSideEffect] at hNoSE
   | loadStack sz d off => exact ⟨loadBytes st.mem (st.stackPtr + signExt16 off) sz, rfl⟩
 
@@ -653,6 +653,12 @@ private theorem evalIRStmt_agreeOn (live : List VReg) (s : Stmt) (st1 st2 : IRSt
   | stackAddr d off =>
     simp only [evalIRStmt, hSp]; exact hSetVReg d _
   | syscall _ _ _ | call _ _ _ => trivial
+  | alloc d size =>
+    simp only [evalIRStmt, hMem]
+    refine ⟨rfl, hSp, hRo, fun u hu => ?_⟩
+    by_cases h : u = d
+    · subst h; simp
+    · simp only [IRState.setVReg_ne _ d u _ h]; exact hVr u hu
   | rodataLoad sz d idx roOff n =>
     have hi : st1.vregs idx = st2.vregs idx := hVr idx (hUses idx (by simp [Stmt.usedRegs]))
     simp only [evalIRStmt, hi, hRo.2]
@@ -953,7 +959,7 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
           · trivial
       | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
       | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-      | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+      | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
         have hAg := evalIRStmt_agreeOn live _ st1 st2 hAgree hsUses
         unfold runIRBlocks.runIRStmts; dsimp only
         cases h1 : evalIRStmt _ st1 with
@@ -1238,6 +1244,12 @@ private theorem evalIRStmt_agreeOutside (dead : List VReg) (s : Stmt) (st1 st2 :
   | stackAddr d off =>
     simp only [evalIRStmt, hSp]; exact hSetVReg d _
   | syscall _ _ _ | call _ _ _ => trivial
+  | alloc d size =>
+    simp only [evalIRStmt, hMem]
+    refine ⟨rfl, hSp, hRo, fun u hu => ?_⟩
+    by_cases h : u = d
+    · subst h; simp
+    · simp only [IRState.setVReg_ne _ d u _ h]; exact hVr u hu
   | rodataLoad sz d idx roOff n =>
     have hi : st1.vregs idx = st2.vregs idx := hVr idx (hUses idx (by simp [Stmt.usedRegs]))
     simp only [evalIRStmt, hi, hRo.2]
@@ -1341,7 +1353,7 @@ private theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSysca
         · trivial
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
     | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
       have hAg := evalIRStmt_agreeOutside dead _ st1 st2 hAgree hsUses
       unfold runIRBlocks.runIRStmts; dsimp only
       cases h1 : evalIRStmt _ st1 with
@@ -1558,7 +1570,7 @@ private theorem eval_constRetBlock {σ : Type} (P : Program) (sys : IRSyscallSem
         | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
         | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
         | storeStackImm _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _
-        | rodataLoad _ _ _ _ _ =>
+        | rodataLoad _ _ _ _ _ | alloc _ _ =>
           rw [hSt] at hConst; dsimp only at hConst; cases hConst
   · cases hConst
 
@@ -2392,6 +2404,8 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     unfold evalIRStmt at hStep; cases hStep; exact hSat
   | syscall _ _ _ | call _ _ _ =>
     unfold evalIRStmt at hStep; cases hStep
+  | alloc d size =>
+    unfold evalIRStmt at hStep; cases hStep; exact hFilter d _
   | rodataLoad sz d idx roOff n =>
     unfold evalIRStmt at hStep
     cases hStep
@@ -2454,7 +2468,7 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
         · cases hRun
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
     | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
       dsimp only at hRun
       cases hS : evalIRStmt _ st with
       | none => rw [hS] at hRun; cases hRun

@@ -288,6 +288,7 @@ def checkForwardStmtPair (facts : List SymFact) (mFacts : List MemFact) (s s' : 
   | .constImm d v => decide (s' = .constImm d v)
   | .constRodata d off => decide (s' = .constRodata d off)
   | .stackAddr d off => decide (s' = .stackAddr d off)
+  | .alloc d size => decide (s' = .alloc d size)
   | .mov d src =>
     match s' with
     | .mov d' src' => d' == d && factsEq facts src' src
@@ -436,7 +437,7 @@ def updateFactsPair (facts : List SymFact) (mFacts : List MemFact) (s s' : Stmt)
     | .loadStack sz d off => .stackLoadEq d sz off :: mFacts1
     | .store .b8 base off val => [.loadEq val .b8 base off]
     | .storeStack .b8 off val => [.stackLoadEq val .b8 off]
-    | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. => []
+    | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .alloc .. => []
     | _ => mFacts1
   (newFacts, newMFacts)
 
@@ -1326,6 +1327,9 @@ private theorem checkForwardStmtPair_evalIRStmt (facts : List SymFact) (mFacts :
   | stackAddr d off =>
     unfold checkForwardStmtPair at h; have hEq := decide_eq_true_eq.mp h; subst hEq
     exact ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), fun _ _ => ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), rfl⟩⟩
+  | alloc d size =>
+    unfold checkForwardStmtPair at h; have hEq := decide_eq_true_eq.mp h; subst hEq
+    exact ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), fun _ _ => ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), rfl⟩⟩
   | storeStackImm sz off imm =>
     unfold checkForwardStmtPair at h; have hEq := decide_eq_true_eq.mp h; subst hEq
     exact ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), fun _ _ => ⟨fun _ _ _ he => (nomatch he), fun _ _ _ he => (nomatch he), rfl⟩⟩
@@ -1666,7 +1670,7 @@ private theorem addFrom_sound (facts : List SymFact) (st st' : IRState)
     intro f hf; simp only [List.mem_singleton] at hf; subst hf
     simpa [SymFact.holds] using VRange.forMemSize_sound st.mem (st.stackPtr + signExt16 off) sz
   | constRodata _ _ | neg64 _ _ | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _
-  | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ =>
+  | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
     intro f hf; cases hf
 
 private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List MemFact)
@@ -1697,6 +1701,9 @@ private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
       intro f hf; have hH := hSat f hf; cases f <;> exact hH
     | syscall _ _ _ | call _ _ _ => unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
+    | alloc d _ =>
+      unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
+      exact killSymReg_sound facts (st.setMem _) d _ (by intro f hf; have hH := hSat f hf; cases f <;> exact hH)
     | rodataLoad _ d _ _ _ =>
       unfold evalIRStmt at hE2
       dsimp only at hE2
@@ -1745,7 +1752,7 @@ private theorem updateFactsPair_evalIRStmt (facts : List SymFact) (mFacts : List
         intro m hm; simp only [List.mem_singleton] at hm; subst hm
         simp [MemFact.holds, Proofs.loadBytes_storeBytes_b8_same]
       | b1 | b2 | b4 => intro m hm; cases hm
-    | storeImm _ _ _ _ | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ =>
+    | storeImm _ _ _ _ | storeStackImm _ _ _ | syscall _ _ _ | call _ _ _ | alloc _ _ =>
       intro m hm; cases hm
     | constImm d _ | constRodata d _ | mov d _ | neg64 d _ | cmp _ d _ _ | stackAddr d _ =>
       unfold evalIRStmt at hE2; dsimp only at hE2; cases hE2
@@ -1787,7 +1794,7 @@ private theorem updateFactsPair_memEffect (facts : List SymFact) (mFacts : List 
       | .loadStack sz d off => .stackLoadEq d sz off :: (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts)
       | .store .b8 base off val => [.loadEq val .b8 base off]
       | .storeStack .b8 off val => [.stackLoadEq val .b8 off]
-      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. => []
+      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. | .syscall .. | .call .. | .alloc .. => []
       | _ => (match s'.defReg? with | some d => killMemReg d mFacts | none => mFacts)) = [] := by
     rcases hNonPure' with ⟨_, _, rfl⟩ | ⟨_, _, rfl⟩ <;> rfl
   have hSym1 : (updateFactsPair facts mFacts s s').1 =
@@ -1815,7 +1822,7 @@ private theorem runIRStmts_cons_nonCall {σ : Type} (P : Program) (sys : IRSysca
   | call d? lbl a => exact absurd rfl (hNotC d? lbl a)
   | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
   | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _
-  | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+  | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
     conv => lhs; unfold runIRBlocks.runIRStmts; dsimp only
     rfl
 
@@ -2117,7 +2124,7 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
             exact hEqCall
           | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
           | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
             exact hNonCallBranch (fun _ _ _ he => (nomatch he)) (fun _ _ _ he => (nomatch he))
         · cases hChk
 
