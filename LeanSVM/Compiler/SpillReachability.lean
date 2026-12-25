@@ -5013,9 +5013,22 @@ theorem spillAccessOk_keeps_cell {sp spHi frameLo : Int} {p : SpillVal} {w : UIn
       (w + UInt64.ofNat k).toNat < stackCell.toNat + 8) := by
   obtain ⟨hWr, hNW⟩ := Bool.and_eq_true _ _ |>.mp hOk
   have cell : stackCell.toNat = 8590196728 := by decide
+  by_cases hNF : ∃ f r, p = .noFrame f r
+  · obtain ⟨f, r, rfl⟩ := hNF
+    intro k hk
+    simp only [spillWritable, spillAddr, inputFloor, Bool.and_eq_true, decide_eq_true_eq] at hWr
+    have hf : (8589930496 : Int) ≤ f := of_decide_eq_true hWr.1
+    have hA : (w + UInt64.ofNat k).toNat = (w.toNat + k) % 2 ^ 64 := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.add_mod_mod]
+    have hM := hMod k (show k < r by omega)
+    rw [← hA] at hM
+    omega
   have hNoWrap : w.toNat + n ≤ 2 ^ 64 ∧ (w.toNat + n ≤ 8590196728 ∨ 8590196736 ≤ w.toNat ∨ n = 0) := by
     simp only [SpillVal.Models, spillWritable, spillBelowCell] at hMod hWr hBelow
     cases hv : spillAddr p
+    case noFrame f r =>
+      refine absurd ⟨f, r, ?_⟩ hNF
+      cases p <;> simp_all [spillAddr]
     all_goals rw [hv] at hMod hWr hNW hBelow
     all_goals simp only [spillInput, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hWr hNW hBelow
     all_goals have _ := w.toNat_lt
