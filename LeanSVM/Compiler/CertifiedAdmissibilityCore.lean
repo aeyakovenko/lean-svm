@@ -867,7 +867,7 @@ theorem RuntimeAdmissibility.allocation_frame {p ec hs x}
   have hf := h.frame f fc d saved loc ir env hr
   constructor
   · have hi := hf.2.2.2.2.1
-    change ir.stackPtr.toNat ≤ 0x300000000 at hi
+    change ir.stackPtr.toNat ≤ 0x20003FFF8 at hi
     change ir.stackPtr.toNat ≤ 0x400000000
     omega
   · have hl := hf.2.2.2.1

@@ -474,7 +474,7 @@ private theorem checkCertFrames_parts {fcert ec hs} (h : checkCertFrames fcert e
 private theorem checkFrameLayout_max {fcert p} (h : checkFrameLayout fcert p = true) :
     fcert.maxDepth < maxCallDepth ∧ fcert.maxFrameBytes ≤ 4096 := by
   simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact ⟨h.1.1.1, h.1.1.2⟩
+  exact ⟨Nat.lt_of_lt_of_le h.1.1.1 (Nat.sub_le _ _), h.1.1.2⟩
 private theorem mem_insertNat {x a : Nat} {xs : List Nat} :
     x ∈ insertNat a xs ↔ x = a ∨ x ∈ xs := by
   unfold insertNat
@@ -2485,7 +2485,7 @@ private theorem call_written_step {acc fcert cert p ec hs} {x : Input}
     (retState_fields ir dst? rv mem').1 ▸ hRF rv mem' hRetB
   have ⟨hMaxD, hMaxF⟩ := checkFrameLayout_max hLay
   have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have hHiEq : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have hHiEq : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have hNW : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64 := by
     have : maxCallDepth = 64 := rfl
     omega
@@ -3250,7 +3250,7 @@ private theorem u64_add_ofNat_above_stack {w : UInt64} {n : Nat}
   intro k hk
   have hAdd : (w + UInt64.ofNat k).toNat = w.toNat + k := by
     rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-  have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   omega
 private theorem valCallerBoxSafe_le {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
     {walk? : Option SpillWalkSpec} {kw : Nat} {sp frameLo : Int} {a b : SpillVal} {w : UInt64}
@@ -3884,7 +3884,7 @@ private theorem envCallerBoxSafe_resume {fcert ec hs p} {x : Input} {fc : FuncCe
   have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hNW : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64 := by
     have : maxCallDepth = 64 := rfl
-    have : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
   have hLat := laterSpills_ge_caller hMaxF hCert hNW hSp0 (Nat.lt_of_le_of_lt hd hMaxD)
   have hKeepReg : ∀ r, ValCallerBoxSafe saved
@@ -3918,7 +3918,7 @@ private theorem envCallerBoxSafe_resume {fcert ec hs p} {x : Input} {fc : FuncCe
         rcases hM.2.2 with hBelow | hAbove
         · exact hLat _ (by omega) hL
         · have hBP := hPrivBP _ hL.1
-          have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+          have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
           have := hBP.2
           omega
     | _ => exact trivial
@@ -4408,7 +4408,7 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
               have hAdd : (ir.vregs r + UInt64.ofNat k).toNat = (ir.vregs r).toNat + k := by
                 rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
               obtain ⟨_, hFLo, hFHi⟩ := inFrameSpill_bounds_gen (by omega) (by omega) hFcTot hIn
-              have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+              have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
               omega
             | tail _ hT => exact hS.1 k hk fr hT hIn
           · rcases hOr with hD | hCalIn
@@ -4416,7 +4416,7 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
             · have hAdd : (ir.vregs r + UInt64.ofNat k).toNat = (ir.vregs r).toNat + k := by
                 rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
               obtain ⟨_, hCLo, hCHi⟩ := inFrameSpill_bounds_gen (by omega) (by omega) hHcTot hCalIn
-              have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+              have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
               omega
         cases useWalk
         all_goals cases z
@@ -4934,7 +4934,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hProg : checkSpillProg scert p x.initStackSp.toNat fcert.maxDepth = true)
-    (hPriv : ∀ a, x.privateRegion a → STACK_MEM_LO.toNat ≤ a.toNat ∧ (a.toNat : Int) < scert.frameLo)
+    (hPriv : ∀ a, x.privateRegion a → backendPrivate a ∧ (a.toNat : Int) < scert.frameLo)
     (hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
       ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a)
     (hInit : SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo scert.entry.summary.calleeEntry
@@ -4945,10 +4945,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
   have hBoxV : BoxOpsValid { acc := fun _ lo hi sa e w s =>
       match s with | .call _ _ _ => w.isEmpty | _ => checkSpillAccess lo hi scert.frameLo sa e s 0 }
       fcert ec hs p x :=
-    ⟨fun a ha => ⟨(hPriv a ha).1, by
-        have _ := (hPriv a ha).2
-        have : STACK_MEM_HI.toNat = 0x300000000 := rfl
-        omega⟩, hFSub, fun _ _ h => nomatch h⟩
+    ⟨fun a ha => (hPriv a ha).1, hFSub, fun _ _ h => nomatch h⟩
   obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
     reach_spill_models_with none hNoWalk.symm hLay hCert hSpLo hSpHi hProg
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hAcc iv hIv => by
@@ -4983,7 +4980,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
         spillAccessOk _ pVal (rodataStride sz) = true →
         ∀ k < memSizeNat sz, ¬ P (w + UInt64.ofNat k) :=
     fun P hP pVal w sz hPMod hOk k hk =>
-      spillAccessOk_disjoint hHi hFrame (fun a ha => hPriv a (hP a ha)) hPMod hOk k (hSz sz ▸ hk)
+      spillAccessOk_disjoint hHi hFrame (fun a ha => ⟨(hPriv a (hP a ha)).1.1, (hPriv a (hP a ha)).2⟩) hPMod hOk k (hSz sz ▸ hk)
   cases s with
   | alloc _ _ =>
     rw [stepSpillStmtWith_alloc] at hStep
@@ -5024,7 +5021,7 @@ theorem reach_access_disjoint_all_frames {fcert scert p ec hs} {x : Input}
     AccessSafe p ec hs x ∧ FrameSafe p ec hs x :=
   ⟨reach_stmtMemDisjointFromSpills hLay hCert hSpLo hSpHi hProg
     (fun _ h => by rw [hPrivEq] at h
-                   exact ⟨h.1, hFrameHi ▸ Int.ofNat_lt.mpr h.2⟩)
+                   exact ⟨h, hFrameHi ▸ Int.ofNat_lt.mpr (Nat.lt_trans h.2 (by decide))⟩)
     (fun _ _ _ _ _ _ _ hr =>
       let ⟨_, _, _, hB, _⟩ := reach_frame_disjoint hLay hCert hSpLo hSpHi hr
       fun a ha => hPrivEq.symm ▸ hB a ha) hInit hNoWalk,
@@ -5252,7 +5249,7 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
       rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
       exact Nat.mod_eq_of_lt (by omega)
     have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-    have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     exact ⟨by omega, Or.inl (by omega)⟩
   · by_cases hCB : ∃ clean bytes ba, spillAddr p = .callerBox clean bytes ba
     · obtain ⟨clean, bytes, ba, hv⟩ := hCB
@@ -5268,7 +5265,7 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
         rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
         exact Nat.mod_eq_of_lt (by omega)
       have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-      have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+      have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
       refine ⟨by omega, ?_⟩
       rcases hM.2.2.1 with hBelow | hAbove
       · exact Or.inr (Or.inl ⟨clean, bytes, ba, rfl, hOk.1.2, hOk.2, by omega⟩)
@@ -5295,7 +5292,7 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
           rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
           exact Nat.mod_eq_of_lt (by omega)
         have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-        have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+        have _ : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
         exact ⟨by omega, Or.inl (by omega)⟩
       · have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
           rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
@@ -6008,7 +6005,7 @@ theorem spillWitness_access (ec : FuncCert) (hs : List FuncCert) (mem : UInt64 �
         ((RuntimeFrameSafety.witnessInput mem host).initStackSp.toNat : Int) 1 = true from by
       dsimp [RuntimeFrameSafety.witnessInput]
       decide)
-    (fun _ h => ⟨h.1, Int.ofNat_lt.mpr h.2⟩)
+    (fun _ h => ⟨h, Int.ofNat_lt.mpr (Nat.lt_trans h.2 (by decide))⟩)
     (fun _ _ _ _ _ _ _ hr => (reach_frame_disjoint hLay hCert hLo hHi hr).2.2.2.1)
     (initEntry_models rfl rfl
       ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,

@@ -1526,7 +1526,7 @@ private theorem span_outside_backendPrivate {p : Ptr} {n : Nat}
     (hBound : p.toNat + n ≤ STACK_MEM_LO.toNat ∨ ACC_MEM_LO.toNat ≤ p.toNat ∧ p.toNat + n < 2 ^ 64) :
     BytesVisible backendPrivate p n ∧ BufferSeparated p n backendPrivate := by
   have hSL : STACK_MEM_LO.toNat = 0x200000000 := rfl
-  have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have hAL : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hBytes : ∀ k (q : UInt64), q.toNat + k ≤ STACK_MEM_LO.toNat ∨
       ACC_MEM_LO.toNat ≤ q.toNat ∧ q.toNat + k < 2 ^ 64 → BytesVisible backendPrivate q k := by
@@ -1612,7 +1612,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
   · exact fun addr ⟨_, hHiP⟩ ⟨j, hj, hEq⟩ => by
       have h16 : (16 : UInt64).toNat = 16 := rfl
       have hAL : ACC_MEM_LO.toNat = 0x400000000 := rfl
-      have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+      have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
       have hJN : j.toUInt64.toNat = j := by
         rw [UInt64.toNat_ofNat']
         exact Nat.mod_eq_of_lt (by omega)
@@ -1638,7 +1638,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
   · refine fun _ => ⟨rfl, (h0Acc 32 (by decide)).1, by decide, (hAcc 32 32 (by decide)).2,
       fun ⟨_, hHi⟩ => ?_⟩
     have h64 : (ACC_MEM_LO + 64 : UInt64).toNat = 0x400000000 + 64 := by decide
-    have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
   · exact emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx
 

@@ -399,7 +399,7 @@ theorem entrypoint_cancel_commit_wire
   have hPol : CpiPolicyAgave progId defaultCpiHandler :=
     cpiPolicy_implies_cpiPolicyAgave (defaultCpiHandler_satisfies_cpiPolicy progId)
   have hSpEq : b.sPre.stackSp = STACK_MEM_HI := rfl
-  have hStackHiNat : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have hStackHiNat : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have hRealloc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   have hTokKey : accKey b.sPre (b.slotPtr 6) = splTokenProgId :=
     (hInf6.2.2.2.1).trans (hTok (by omega))

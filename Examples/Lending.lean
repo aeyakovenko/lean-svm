@@ -1253,7 +1253,7 @@ theorem entrypoint_initMarket_commit_wire
     exact ⟨by omega, by omega⟩
   have hStack0 : MathSpecs.StackRoom b.sPre 50 := by
     have hEq : b.sPre.stackSp = STACK_MEM_HI := rfl
-    have hHi : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     exact ⟨by rw [hEq, hHi]; omega, StepFrame.sPre_stackHi⟩
   have hvCol : SpanValid (AccountView.keyPtr (b.slotPtr 1)) 32 := by
     have hNW := b.slot_info nd1
@@ -1565,7 +1565,7 @@ theorem entrypoint_repay_spl_v2
   have hIxPtr : b.ixSlice.ptr = afterAccsPtr ACC_MEM_LO b.specs + 8 := rfl
   have hStack0 : MathSpecs.StackRoom b.sPre 500 := by
     have hEq : b.sPre.stackSp = STACK_MEM_HI := rfl
-    have hHi : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     exact ⟨by rw [hEq, hHi]; omega, StepFrame.sPre_stackHi⟩
   unfold checkMarket checkObligation at hBranch
   svm_symexec hBranch 40

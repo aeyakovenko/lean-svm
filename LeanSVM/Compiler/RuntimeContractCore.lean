@@ -118,13 +118,13 @@ theorem sbpfInitStackSp_geometry :
   decide
 
 /-- `sbpfInitStackSp` satisfies lower and upper stack-frame bounds for every valid
-    `FrameLayoutCert` (`maxFrameBytes ≤ 4096`, `maxDepth < 64`). -/
+    `FrameLayoutCert` (`maxFrameBytes ≤ 4096`, `maxDepth < 63`). -/
 theorem sbpfInitStackSp_frame_bounds {maxFrameBytes maxDepth : Nat}
-    (hFrame : maxFrameBytes ≤ 4096) (hDepth : maxDepth < 64) :
+    (hFrame : maxFrameBytes ≤ 4096) (hDepth : maxDepth < 63) :
     STACK_MEM_LO.toNat + maxFrameBytes ≤ sbpfInitStackSp.toNat ∧
     sbpfInitStackSp.toNat + 4096 * maxDepth ≤ STACK_MEM_HI.toNat := by
   have hLo : sbpfInitStackSp.toNat = STACK_MEM_LO.toNat + 4096 := by decide
-  have hHi : STACK_MEM_LO.toNat + 4096 * 64 ≤ STACK_MEM_HI.toNat := by decide
+  have hHi : STACK_MEM_LO.toNat + 4096 * 63 ≤ STACK_MEM_HI.toNat := by decide
   omega
 
 /-- Serialize a transaction with an explicit CPI handler and explicit initial stack pointer
