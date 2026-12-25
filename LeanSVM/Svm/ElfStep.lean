@@ -1,4 +1,5 @@
 import LeanSVM.Svm.Chain
+import LeanSVM.Compiler.RuntimeCpiPrivacy
 import LeanSVM.Verify.CalleeDeployed
 import LeanSVM.Verify.PromiseHistory
 
@@ -16,6 +17,7 @@ namespace LeanSVM.Svm
 
 open LeanSVM LeanSVM.SBPF.AssembleSound LeanSVM.Compiler LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Verify
+open LeanSVM.Compiler.RuntimeCpiPrivacy (HostRespectsPrivate)
 
 /-! ## The ELF side -/
 
@@ -35,7 +37,7 @@ def elfInput (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : Input :
     rodataBase
     hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
 
-/-- The check of the Solana runtime that the model does not make: no written account grew by more than 10240 bytes. -/
+/-- A check of the Solana runtime that `EntryStep` does not make: no written account grew by more than 10240 bytes. -/
 def LengthsOk (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (post : SvmState) : Prop :=
   ∀ (i : Nat) (m : TxAccMeta) (spec : SerializedAccSpec),
     metas[i]? = some m → (txAccSpecs c metas signers)[i]? = some spec →
@@ -44,13 +46,17 @@ def LengthsOk (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (post
       spec.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
 /-- The ELF ran one instruction with success and ended in `z`. What it calls obeys the rules of a step, as in
-`EntryStep`. -/
-structure ElfRan (text rodata : ByteArray) (rodataBase : UInt64) (c : Chain) (metas : List TxAccMeta)
+`EntryStep`.
+ASSUMED about them (`unseen`): called programs cannot tell what is in `priv`, the compiler's scratch memory in the
+caller's stack. -/
+structure ElfRan (text rodata : ByteArray) (rodataBase : UInt64) (priv : Ptr → Prop) (c : Chain)
+    (metas : List TxAccMeta)
     (signers : List Pubkey) (data : ByteArray) (progId : Pubkey) (cpi : VerifyCpiHandler)
     (linked : List (List UInt8))
     (returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)) (z : Output) : Prop where
   policy : CpiPolicyNested progId cpi
   unlinked : PinnedUnlinked linked
+  unseen : HostRespectsPrivate priv cpi returns
   bounds : AgaveTxBounds c metas signers data
   runs : RawMachineHalts text rodata
     (elfInput rodataBase rodata (instrStart c metas signers data progId cpi linked returns)) z
@@ -58,32 +64,35 @@ structure ElfRan (text rodata : ByteArray) (rodataBase : UInt64) (c : Chain) (me
   lengths : LengthsOk c metas signers (machineSvmState z)
 
 /-- `EntryStep` with the machine in the place of the Lean program. -/
-inductive ElfStep (text rodata : ByteArray) (rodataBase : UInt64) (d : Deployment) :
+inductive ElfStep (text rodata : ByteArray) (rodataBase : UInt64) (priv : Ptr → Prop) (d : Deployment) :
     Chain → TxEntry → Chain → Prop where
   | ours {c metas signers data cpi linked returns z}
       (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns signers)
-      (ran : ElfRan text rodata rodataBase c metas signers data d.progId cpi linked returns z) :
-      ElfStep text rodata rodataBase d c (.ours metas signers data z.finalHost.cpiCalls)
+      (ran : ElfRan text rodata rodataBase priv c metas signers data d.progId cpi linked returns z) :
+      ElfStep text rodata rodataBase priv d c (.ours metas signers data z.finalHost.cpiCalls)
         (commitIx c metas signers (machineSvmState z))
   | other {c c' p} (notOurs : p ≠ d.progId)
       (rules : AgaveExternalIxStep p d.isOffCurve d.isProgPda d.userSigns c c')
       (sameClock : c' = { c with accts := c'.accts, keysConsistent := c'.keysConsistent }) :
-      ElfStep text rodata rodataBase d c (.other p) c'
+      ElfStep text rodata rodataBase priv d c (.other p) c'
 
 /-! ## The tie, for one instruction -/
 
 /-- On every instruction, and whatever the called programs do: what the program does with success the ELF does,
 with the same account memory and the same calls; and when the program refuses, the ELF does not succeed (it may
 return a code, trap or run on). -/
-structure ElfMatches (text rodata : ByteArray) (rodataBase : UInt64) (entry : Ptr → SolanaM Unit) : Prop where
+structure ElfMatches (text rodata : ByteArray) (rodataBase : UInt64) (priv : Ptr → Prop)
+    (entry : Ptr → SolanaM Unit) : Prop where
   ok : ∀ c metas signers data progId cpi linked returns post,
-    CpiPolicyNested progId cpi → PinnedUnlinked linked → AgaveTxBounds c metas signers data →
+    CpiPolicyNested progId cpi → PinnedUnlinked linked → HostRespectsPrivate priv cpi returns →
+    AgaveTxBounds c metas signers data →
     entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns) = .ok () post →
     ∃ z, RawMachineHalts text rodata
         (elfInput rodataBase rodata (instrStart c metas signers data progId cpi linked returns)) z ∧
       z.retCode = 0 ∧ AccMemEq (machineSvmState z) post ∧ z.finalHost.cpiCalls = post.cpiCalls
   err : ∀ c metas signers data progId cpi linked returns code post z,
-    CpiPolicyNested progId cpi → PinnedUnlinked linked → AgaveTxBounds c metas signers data →
+    CpiPolicyNested progId cpi → PinnedUnlinked linked → HostRespectsPrivate priv cpi returns →
+    AgaveTxBounds c metas signers data →
     entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns) = .err code post →
     RawMachineHalts text rodata
       (elfInput rodataBase rodata (instrStart c metas signers data progId cpi linked returns)) z →
@@ -93,27 +102,31 @@ structure ElfMatches (text rodata : ByteArray) (rodataBase : UInt64) (entry : Pt
 
 /-- The ELF does nothing that the program does not do. `Reached`, `Later` and `InRow` follow by induction. -/
 def ElfStepSoundStatement : Prop :=
-  ∀ (text rodata : ByteArray) (base : UInt64) (d : Deployment), ElfMatches text rodata base d.entrypoint →
-    ∀ c e c', ElfStep text rodata base d c e c' → EntryStep d c e c'
+  ∀ (text rodata : ByteArray) (base : UInt64) (priv : Ptr → Prop) (d : Deployment),
+    ElfMatches text rodata base priv d.entrypoint →
+    ∀ c e c', ElfStep text rodata base priv d c e c' → EntryStep d c e c'
 
 /-- And it does all that the program does, within the limit on account growth. -/
 def ElfStepCompleteStatement : Prop :=
-  ∀ (text rodata : ByteArray) (base : UInt64) (d : Deployment), ElfMatches text rodata base d.entrypoint →
+  ∀ (text rodata : ByteArray) (base : UInt64) (priv : Ptr → Prop) (d : Deployment),
+    ElfMatches text rodata base priv d.entrypoint →
     ∀ c metas signers data cpi linked returns post,
-      CpiPolicyNested d.progId cpi → PinnedUnlinked linked →
+      CpiPolicyNested d.progId cpi → PinnedUnlinked linked → HostRespectsPrivate priv cpi returns →
       ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns signers → AgaveTxBounds c metas signers data →
       d.entrypoint ACC_MEM_LO (instrStart c metas signers data d.progId cpi linked returns) = .ok () post →
       LengthsOk c metas signers post →
-      ElfStep text rodata base d c (.ours metas signers data post.cpiCalls) (commitIx c metas signers post)
+      ElfStep text rodata base priv d c (.ours metas signers data post.cpiCalls) (commitIx c metas signers post)
 
 /-- `Attempt`, which `svm_call` and the per-call promises use: it succeeds exactly when the ELF does, and then both
 make the same calls and leave the same chain. -/
 def ElfAttemptStatement : Prop :=
-  ∀ (text rodata : ByteArray) (base : UInt64) (entry : Ptr → SolanaM Unit) (op : UInt8) (n : Nat),
-    ElfMatches text rodata base entry → ∀ d : Attempt entry op n,
-    (∀ z, ElfRan text rodata base d.c d.metas d.sg d.ix d.pid d.cpi d.linked d.returns z →
+  ∀ (text rodata : ByteArray) (base : UInt64) (priv : Ptr → Prop) (entry : Ptr → SolanaM Unit)
+    (op : UInt8) (n : Nat),
+    ElfMatches text rodata base priv entry → ∀ d : Attempt entry op n,
+    (∀ z, ElfRan text rodata base priv d.c d.metas d.sg d.ix d.pid d.cpi d.linked d.returns z →
       d.ok ∧ d.calls = z.finalHost.cpiCalls ∧ d.committed = commitIx d.c d.metas d.sg (machineSvmState z)) ∧
-    (d.ok → ∃ z, RawMachineHalts text rodata (elfInput base rodata d.start) z ∧
+    (d.ok → HostRespectsPrivate priv d.cpi d.returns →
+      ∃ z, RawMachineHalts text rodata (elfInput base rodata d.start) z ∧
       z.retCode = 0 ∧ z.finalHost.cpiCalls = d.calls ∧
       (LengthsOk d.c d.metas d.sg (machineSvmState z) →
         d.committed = commitIx d.c d.metas d.sg (machineSvmState z)))
@@ -121,18 +134,18 @@ def ElfAttemptStatement : Prop :=
 /-! ## A called program -/
 
 /-- `CalleeRan` with the machine in the place of the Lean program. -/
-def ElfCalleeRan (text rodata : ByteArray) (base : UInt64) (program : Pubkey) (data : List UInt8)
+def ElfCalleeRan (text rodata : ByteArray) (base : UInt64) (priv : Ptr → Prop) (program : Pubkey) (data : List UInt8)
     (accounts : List (Pubkey × Bool × Bool)) (c c' : Chain) : Prop :=
   ∃ inner linked returns signers ix z, ix.data.toList = data ∧
     (∀ k, k ∈ signers ↔ ∃ w, (k, w, true) ∈ accounts) ∧
-    ElfRan text rodata base c (metasOf accounts) signers ix program inner linked returns z ∧
+    ElfRan text rodata base priv c (metasOf accounts) signers ix program inner linked returns z ∧
     c' = commitIx c (metasOf accounts) signers (machineSvmState z)
 
 /-- So `Deployed`, assumed of the ELF (with `ElfCalleeRan`), gives `Deployed program entry`. -/
 def ElfCalleeStatement : Prop :=
-  ∀ (text rodata : ByteArray) (base : UInt64) (entry : Ptr → SolanaM Unit), ElfMatches text rodata base entry →
-    ∀ program data accounts c c',
-    ElfCalleeRan text rodata base program data accounts c c' → CalleeRan program entry data accounts c c'
+  ∀ (text rodata : ByteArray) (base : UInt64) (priv : Ptr → Prop) (entry : Ptr → SolanaM Unit),
+    ElfMatches text rodata base priv entry → ∀ program data accounts c c',
+    ElfCalleeRan text rodata base priv program data accounts c c' → CalleeRan program entry data accounts c c'
 
 /-! ## Where `ElfMatches` comes from, with today's compiler proof -/
 
@@ -180,6 +193,6 @@ def ElfMatchesOfChainRefinesStatement : Prop :=
     ChainRefinesHost text ByteArray.empty 0 cpiTcb entry → cpiTcb defaultCpiHandler →
     StartBlind (entry ACC_MEM_LO) → TextIgnoresCalls text ByteArray.empty →
     (∀ s code post, entry ACC_MEM_LO s = .err code post → code ≠ 0) →
-    ElfMatches text ByteArray.empty 0 entry
+    ∀ priv, ElfMatches text ByteArray.empty 0 priv entry
 
 end LeanSVM.Svm
