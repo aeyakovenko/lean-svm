@@ -320,8 +320,7 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
   splTokenRule : extProgId = splTokenProgId →
     ∃ signers : List Pubkey,
       ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧
-      (∀ k a, c.accts k = some a →
-        TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers a (c'.accts k))
+      (∀ k, TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers (c.acctOrEmpty k) (c'.accts k))
 
 /-! ### 4. Atomic Multi-Instruction Transaction Execution (W1) -/
 
@@ -544,12 +543,16 @@ theorem agaveExternalIxStep_splDonation_witness :
       by_cases h1 : (k == demoVaultKey) = true
       · simp only [h1, ↓reduceIte, Option.some.injEq] at hPost; subst hPost; exact absurd hOwn'.symm hTargetNe
       · simp only [h1, Bool.false_eq_true, ↓reduceIte] at hPost; cases hPost
-    · refine ⟨[], (fun _ h => by cases h), fun k a hGet => ?_⟩
-      dsimp only [c0, mkOneAcctChain, vaultPre] at hGet; simp only [beq_iff_eq] at hGet
+    · refine ⟨[], (fun _ h => by cases h), fun k => ?_⟩
       by_cases h1 : k = demoVaultKey
-      · simp only [h1, ↓reduceIte, Option.some.injEq] at hGet; subst hGet
+      · rw [show c0.acctOrEmpty k = vaultPre by simp [c0, mkOneAcctChain, vaultPre, Chain.acctOrEmpty, h1]]
         refine ⟨fun _ => .inl ⟨vaultPost, by simp [c1, mkOneAcctChain, vaultPost, h1], ?_⟩,
-          fun mint => absurd mint.2.1 (by simp [mkDemoSplVaultData, ByteArray.size])⟩
+          fun mint => absurd mint.2.1 (by simp [vaultPre, mkDemoSplVaultData, ByteArray.size]),
+          fun _ b after mint => ?_⟩
+        rotate_left
+        · simp [c1, mkOneAcctChain, vaultPost, h1] at after
+          subst after
+          exact absurd mint.2.1 (by simp [mkDemoSplVaultData, ByteArray.size])
         have state (b : UInt8) : byteArrayRead (mkDemoSplVaultData b) 108 = 1 := by
           rw [byteArrayRead_mkDemoSplVaultData b 108 (by decide)]
           rfl
@@ -563,7 +566,12 @@ theorem agaveExternalIxStep_splDonation_witness :
           hSameU32 129 (by decide) (fun j hj => by omega), hSamePk 133 (by decide) (fun j hj => by omega),
           hSameU32 109 (by decide) (fun j hj => by omega), Nat.le_refl _,
           .inl ((state 150).trans (state 100).symm), .inl hAmtLe, fun is => absurd native is⟩
-      · simp only [h1, ↓reduceIte] at hGet; cases hGet
+      · have empty : c0.acctOrEmpty k = ⟨k, Pubkey.zero, 0, ByteArray.empty, false⟩ := by
+          simp [c0, mkOneAcctChain, vaultPre, Chain.acctOrEmpty, h1]
+        have after : c1.accts k = none := by simp [c1, mkOneAcctChain, vaultPost, h1]
+        rw [empty, after]
+        refine ⟨fun token => absurd token.1 (by decide : Pubkey.zero ≠ splTokenProgId),
+          fun mint => absurd mint.1 (by decide : Pubkey.zero ≠ splTokenProgId), fun _ b is => by cases is⟩
   exact hStep
 
 /-- **0-Hypothesis W1 Witness (`sanitizedTx_multiIx_witness`)**:

@@ -1,4 +1,5 @@
 import LeanSVM.Verify.PromiseWords
+import LeanSVM.Verify.TokenRule
 
 /-!
 # Words for promises over a history (`lean-svm#192`)
@@ -31,6 +32,11 @@ transactions on Solana, there is no account without lamports. -/
 structure StartsNew (pid : Pubkey) (c₀ : Chain) : Prop where
   unowned : ∀ k, (c₀.acctOrEmpty k).owner ≠ pid
   funded : ∀ k a, c₀.accts k = some a → a.lamports ≠ 0
+
+/-- Every mint of SPL Token has lamports, as between any two transactions on Solana, and also within one: no removal
+of empty accounts takes one. A history of any program from a `StartsNew` chain keeps this (`LeanSVM.Verify.MintsFunded`). -/
+def MintsFunded (c : Chain) : Prop :=
+  ∀ k, IsLiveSplMint (c.acctOrEmpty k) → (c.acctOrEmpty k).lamports ≠ 0
 
 /-- `c` is a chain that the deployed program `entry` can be in. -/
 def Reached (entry : Ptr → SolanaM Unit) (dep : Deployment) (c : Chain) : Prop :=

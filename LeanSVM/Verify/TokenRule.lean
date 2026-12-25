@@ -10,6 +10,9 @@ Read from p-token (`solana-program/token`, tag `p-token@v1.0.0`, commit a94dd19)
 SPL Token. Without a signature it only adds tokens and lamports to a token account, sets the balance of wrapped SOL to
 what the lamports say (`SyncNative`), and, signed by the freeze authority of the mint, freezes and thaws.
 
+A mint has lamports from the start: `InitializeMint` and `InitializeMint2` ask for the rent minimum (which is not zero),
+and the only instruction that takes lamports of a mint, `WithdrawExcessLamports`, leaves that minimum.
+
 Where the rule asks less than the program does (so it allows more): an authority that is a multisig may sign by
 anything, and nothing is said of the number of members that sign.
 -/
@@ -82,11 +85,14 @@ structure TokenMintKept (a b : ChainAcct) : Prop where
   live : a.lamports ≠ 0 → b.lamports ≠ 0
   noFreeze : byteArrayReadU32 a.data 46 = 0 → byteArrayReadU32 b.data 46 = 0
 
-/-- The rule of the token program for one account: a token account, a mint, or neither. -/
+/-- The rule of the token program for one account: a token account, a mint, or neither. An account that does not exist
+is `Chain.acctOrEmpty`, which is neither. -/
 structure TokenProgramRule (look : Pubkey → ChainAcct) (rentMin : Nat) (signers : List Pubkey) (a : ChainAcct)
     (post : Option ChainAcct) : Prop where
   account : IsLiveSplAccount a → TokenAccountRule look rentMin signers a post
   mint : IsLiveSplMint a → ∃ b, post = some b ∧ TokenMintKept a b
+  /-- A mint that was made has lamports. -/
+  newMint : ¬ IsLiveSplMint a → ∀ b, post = some b → IsLiveSplMint b → b.lamports ≠ 0
 
 /-- What is kept of an account depends on its owner, data and lamports. -/
 theorem TokenKept.congr {look : Pubkey → ChainAcct} {rentMin : Nat} {signers : List Pubkey} {a a' b b' : ChainAcct}
@@ -106,7 +112,7 @@ theorem TokenProgramRule.look {one two : Pubkey → ChainAcct} {rentMin : Nat} {
     (mints : ∀ k, IsLiveSplMint (one k) → IsLiveSplMint (two k) ∧ (two k).data = (one k).data) :
     TokenProgramRule two rentMin signers a post := by
   have authorized (k : Pubkey) : Authorizes one signers k → Authorizes two signers k := Or.imp_right (multi k)
-  refine ⟨fun token => ?_, rule.mint⟩
+  refine ⟨fun token => ?_, rule.mint, rule.newMint⟩
   rcases rule.account token with ⟨b, after, kept⟩ | owner | ⟨set, delegate⟩ | ⟨set, close⟩ | burnt
   · refine .inl ⟨b, after, { kept with state := kept.state.imp_right fun ⟨plain, mint, option, signed⟩ => ?_ }⟩
     obtain ⟨still, data⟩ := mints _ mint
@@ -151,5 +157,10 @@ theorem TokenProgramRule.same_data {look : Pubkey → ChainAcct} {rentMin : Nat}
     · rw [zero] at more
       exact UInt64.toNat_inj.mp (Nat.le_zero.mp more)
     · rw [data]; exact free
+  · intro none_ b' after mint
+    cases after
+    refine absurd ?_ none_
+    unfold IsLiveSplMint at mint ⊢
+    rwa [owner, data] at mint
 
 end LeanSVM.Verify

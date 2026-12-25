@@ -133,12 +133,22 @@ theorem AgaveExternalIxStep.reap {ext : Pubkey} {off : IsOffCurvePda} {pda allow
   · exact fun pid k a ne old ha => step.assignZeroInit pid k a ne old (reapLedger_some.mp ha).1
   · intro eq
     obtain ⟨who, signed, rule⟩ := step.splTokenRule eq
-    refine ⟨who, signed, fun k a ha => ⟨fun token => ?_, fun mint => ?_⟩⟩
-    · rcases (rule k a ha).account token with ⟨b, hb, keep⟩ | auth
+    have there (k : Pubkey) (live : (c.acctOrEmpty k).owner = splTokenProgId) :
+        c.accts k = some (c.acctOrEmpty k) := by
+      cases get : c.accts k with
+      | some a => simp [Chain.acctOrEmpty, get]
+      | none =>
+        rw [show c.acctOrEmpty k = ⟨k, Pubkey.zero, 0, ByteArray.empty, false⟩ by simp [Chain.acctOrEmpty, get]] at live
+        exact absurd live (by decide : Pubkey.zero ≠ splTokenProgId)
+    refine ⟨who, signed, fun k => ⟨fun token => ?_, fun mint => ?_, fun none_ b after live => ?_⟩⟩
+    · have ha := there k token.1
+      rcases (rule k).account token with ⟨b, hb, keep⟩ | auth
       · exact .inl ⟨b, reapLedger_some.mpr ⟨hb, stays ha keep.lamports⟩, keep⟩
       exact .inr auth
-    · obtain ⟨b, hb, keep⟩ := (rule k a ha).mint mint
-      exact ⟨b, reapLedger_some.mpr ⟨hb, keep.live (h.live k a ha)⟩, keep⟩
+    · have ha := there k mint.1
+      obtain ⟨b, hb, keep⟩ := (rule k).mint mint
+      exact ⟨b, reapLedger_some.mpr ⟨hb, keep.live (h.live k _ ha)⟩, keep⟩
+    · exact (rule k).newMint none_ b (reapLedger_some.mp after).1 live
 
 /-- Native transfers move the same number of tokens and lamports. The equality is in
 natural numbers so neither an underflow nor an overflow can preserve it accidentally. -/
