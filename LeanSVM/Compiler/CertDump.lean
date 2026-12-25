@@ -611,26 +611,26 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     if usePure then
       pure
         ("    fun _ _ _ _ _ => " ++
-          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
-         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
+          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide +kernel)",
+         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure (by decide +kernel)")
     else if useStatic then
       pure
         ("    fun _ _ _ hSp hRo => " ++
           "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic\n" ++
           "      (fcert := cursorBundle.frame) (ec := entryCertSpec.toFuncCert)\n" ++
           "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => _root_.False)\n" ++
-          "      (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide) hRo",
+          "      (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) hRo",
          "    fun _ _ _ hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
+          "      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel)")
     else
       pure
         ("    fun x s hRic hSp hRo => _root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
-          s!"      (hSp ▸ by decide) hRo ({witness} x s hRic hSp)",
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel)\n" ++
+          s!"      (hSp ▸ by decide +kernel) hRo ({witness} x s hRic hSp)",
          "    fun x s hRic hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          s!"      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) ({witness} x s hRic hSp)")
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
+          s!"      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) ({witness} x s hRic hSp)")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
