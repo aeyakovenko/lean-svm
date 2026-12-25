@@ -298,3 +298,51 @@ simulation: `FrameAdmissible` (which now says `depth < 64`) would also carry `de
 
 Nothing needed. It imports nothing and has its own account-database model; it does not mention memory, the stack or
 `serializeTx`.
+
+## Step 2 measured (2026-12-25)
+
+lean-svm main against this branch, percolator-lean `8b22ba20e`, both sides plain builds (peephole on, not the
+certified bytes). The numbers are for the form with a pointer in the cell, not "bytes used". To build Core on this
+branch the certify command in `Core/Impl/InitDex.lean` had to be removed in the scratch copy.
+
+- **Compile and trace check:** all 9 programs and both fixtures compile and pass, on both sides.
+- **Stories:** 156 of 156 pass on both sides, 48,550 records aligned, same results.
+- **`--certify`:** refuses every program that allocates. The replay and its proofs expect `stackAddr`
+  (`LowerTrace.lean:210`, `checkStackAllocNodeCert`), and the two writes at the entry make the first node differ.
+- **Compute units,** change per instruction, with the steps of 1500 (address search on random keys) taken out:
+  +6 to +25 for most operations; savings for some: Core op 23 -172, op 11 -138, op 15 -123, insurance ops 2 and 8
+  -56, reward op 1 -80. Per cause, read off propamm's assembly: 3 instructions at the entry and 4 to 6 per
+  allocation; the savings are the zero fill of helper frames, which buffers no longer need (zero stores to frames in
+  Core's optimized IR: 746 before, 92 after).
+- **ELF size:** Core 261,112 to 259,584; the others change by -520 to +904 bytes.
+- **Time of the trace check** (interpreted, one run, machine loaded): Core 246 s to 253 s, governance 1.39 to
+  1.63 s, incentives 2.27 to 2.74 s, the others within 7%. Lowering time within 17%.
+
+## The proof part
+
+The cell holds the number of bytes used, not the pointer: the VM zeroes the region, the entry writes nothing, and
+an allocation is load, add, store, `TOP - used` with `TOP` the cell's address. The invariant is
+`TOP - mem[cell] = source stackSp`, with the source's start moved to `TOP`. It needs a clause
+`mem[cell] = 0` in `RuntimeInputContract`; `serializeMem` gives it (zero below `ACC_MEM_LO`, `World.lean:380`).
+
+Riskiest first. Line counts for new or changed proofs are guesses.
+
+1. **Nothing else writes the cell** (300 to 800 lines). The present condition on writes keeps them off the spills
+   only, and the cell lies above the frames, so a write to it passes. Every store, syscall write and CPI needs the
+   side condition. Try one store and one syscall first.
+2. **The kernel-path spill check sees the optimized program** (`CertDump.lean:265`). The optimizer addresses the
+   buffer off the value loaded before the allocation (`[v - 40]`), so the rule must cover that shape, not only the
+   address it computes. Rules in `SpillReachability` (300 to 600 lines).
+3. **The relation in `LowerABIEndToEnd`** (300 to 600 lines changed): the allocation cursor and its rebasing go,
+   the invariant above goes through calls and syscalls. `wstatement` is editing this file.
+4. **The replay rule** in `LowerTrace` and its node soundness (200 to 350 lines); `LowerStackAlloc` (2,380) loses
+   sites, reservations, layout and frontier.
+5. **Deletions**, 6,590 lines as they stand: `LowerReachAlloc` 655, `LowerReachStackAlloc` 386, `LowerReachClock`
+   493, `ClockDischarge` 626, `LowerCursorDisplaced` 1,601, `LowerCursorDisplacedBranched` 1,465,
+   `LowerCursorClockTs` 565, `LowerCursorCore`, `ABILift`, `Scratch`, `ScratchCompose` 294, `LowerClockRelocate`,
+   `NoEscape`, `RegionSim` 337, `LowerDisplacedLayout` 56, `SourceSimExecClock` 112. Judged from headers and
+   imports: not clean where `LowerCursorHeader`, `ReplaySyscall`, `CertKernel` and `LowerABIEndToEnd` import them.
+   `wscale` is in `CertKernel` and `LowerReachAlloc`.
+
+The out-slots of struct returns cannot live in the region: a source call allocates nothing. Proposed instead: tag
+in `r0`, the one word in `r1`.
