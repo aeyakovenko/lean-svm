@@ -141,7 +141,6 @@ import LeanSVM.Verify.ConstructiveChainAutoCore
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.ConstructiveExitAuto
 import LeanSVM.Verify.ConstructiveTokenOpsAuto
-import LeanSVM.Verify.DispatchWaveAuto
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.ConstructiveCpiFwd
 import LeanSVM.Verify.CpiChainStepAuto
@@ -155,15 +154,12 @@ import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.ReadBytesInverse
 import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.SlotFrameAuto
-import LeanSVM.Verify.OwnerNiAuto
 import LeanSVM.Verify.TokenTransferAuto
 import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
-import LeanSVM.Verify.WitnessExecTactic
 import LeanSVM.Verify.DispatchFrameTactic
 import LeanSVM.Verify.CpiStageTactic
-import LeanSVM.Verify.ChainInvTactic
 import LeanSVM.Verify.AccountHeaderTactic
 import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.CheckedProgramAuto
