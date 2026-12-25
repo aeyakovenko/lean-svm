@@ -14,6 +14,8 @@ import LeanSVM.Compiler.CodeGen
 import LeanSVM.Compiler.Validate
 import LeanSVM.Compiler.SpillSafe
 import LeanSVM.Compiler.ProgramRefinement
+import LeanSVM.Compiler.AllocCheck
+import LeanSVM.Compiler.OptimizeEndToEnd
 import LeanSVM.SBPF.ISA
 import LeanSVM.SBPF.LongBranch
 import LeanSVM.SBPF.ELF
@@ -44,12 +46,22 @@ structure CompileResult where
   optIrDump   : String
   asmDump     : String
 
+/-- What a lowered program must pass before anything is compiled from it. The bound on stack buffers goes before the
+spill check, whose loop over states need not end on a loop that allocates. It is checked on the lowered program and on
+the optimised one, which the certificate runs (`AllocBound.alloc_stays_above_frames`), both at the lowered depth. -/
+def compileGate (checkSpills : Bool) (prog : Program) : Option String :=
+  (checkCallGraph prog).orElse fun _ => (AllocBound.allocGate prog).orElse fun _ =>
+    (if AllocBound.usesAlloc prog then
+      AllocBound.allocGate (OptimizeProofs.optimizeProgramWithCert prog).1 (AllocBound.callDepth prog)
+    else none).orElse fun _ =>
+    if checkSpills then validateTraceSpillSafe prog else none
+
 /-- Compile a Lean 4 Solana entrypoint declaration from `env` directly into a Solana sBPF ELF64 `.so`. -/
 def compileEntrypoint (env : Environment) (entryName : Name) (opts : CompileOptions := {}) :
     Except String CompileResult := do
   -- Stage 1: LCNF Mono → SbfIR
   let prog ← lowerEntrypoint env entryName
-  if let some err := validateTraceSpillSafe prog then
+  if let some err := compileGate true prog then
     throw err
   let rawIrDump :=
     if opts.dumpIR then

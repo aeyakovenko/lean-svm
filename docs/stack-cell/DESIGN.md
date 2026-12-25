@@ -109,7 +109,6 @@ own value. It is a constructor of its own because the address does not depend on
 - The cell takes only what was just allocated from it (or its own value).
 - A buffer is written only after the cell holds its start. Without this a callee is given the same bytes, and the
   caller keeps a stale value for them.
-- An allocation on a loop, direct or through a call, is refused.
 
 Proved: nothing new. The kernel path got a `Models` clause for `regionPtr` and the cases that keep it compiling; none
 of its transfer rules produces one. Both write `0x200001000` for the entry `r10`, where the rest of the kernel path
@@ -389,7 +388,7 @@ multiple of 8.
 * The simulation is proved (`emitStmt_alloc_sound`, and the cases in `LowerProofs` and `ProgramRefinement`).
 * It is not one of the stores (`stmtIsStore`): it also reads the cell, so the cell must be outside the dirty bytes, not
   only outside the live spills.
-* The trace check has one rule: `top := top - size`, the frames are not reached, no allocation on a loop, `dst` points
+* The trace check has one rule: `top := top - size`, the frames are not reached, `dst` points
   into `[top, old top)`. Any other store to the cell's address is refused like a store to any constant address.
 * The kernel-path spill analysis refuses `alloc`, and its checker refuses a whole program that has one.
 * Every program that allocates is refused by `--certify` until the replay rule (3c).
@@ -422,3 +421,6 @@ names. A reading call admitted there must keep its range off the cell (the sourc
 
 For 3c: a negative test with a store, a load and a host-call write aimed at the cell through a pointer that is no
 buffer, each refused.
+
+* The loop refusal is one check on the IR, `AllocBound.checkAllocBound`, run by every compile before the trace check.
+* A `stackAlloc` pointer may now leave the helper that made it: nothing is given back.

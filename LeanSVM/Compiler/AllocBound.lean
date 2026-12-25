@@ -1,11 +1,9 @@
 /-
-  LeanSVM.Compiler.AllocBound (lean-svm#173): the static bound on the bytes `stackAlloc` takes.
-
-  `checkAllocBound p maxDepth` computes, for every block of every function, the most bytes taken from that block to
-  the function's return, callees included, and checks one inequality per block. An `alloc` on a loop or behind a
-  recursion has no solution, so the same inequalities refuse it. `alloc_stays_above_frames` then says that a program
-  which passes never takes the count in `stackCell` down into the frames of the deepest call.
+  LeanSVM.Compiler.AllocBound (lean-svm#173): soundness of `checkAllocBound` (`AllocCheck`).
+  `alloc_stays_above_frames` says that a program which passes never takes the count in `stackCell` down into the
+  frames of the deepest call.
 -/
+import LeanSVM.Compiler.AllocCheck
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.DataLenBoundsMem
 
@@ -16,107 +14,6 @@ namespace LeanSVM.Compiler.AllocBound
 open LeanSVM LeanSVM.Verify LeanSVM.Compiler
 open Proofs LowerObservation LowerProofs ProgramRefinement ProgramMachine
 open ProgramBlockRefinement ProgramCallRefinement CertifiedAdmissibility RuntimeFrameSafety CompileProofs DataLenBounds
-
-/-! ## The check -/
-
-/-- `need[b]`: the most bytes taken from block `b` to the return of its function, callees included. -/
-structure AllocCert where
-  entry : Array Nat
-  helpers : List (String × Array Nat)
-
-def AllocCert.helper (cert : AllocCert) (lbl : String) : Array Nat :=
-  (cert.helpers.lookup lbl).getD #[]
-
-/-- The bytes a whole call of the helper `lbl` takes. -/
-def AllocCert.whole (cert : AllocCert) (lbl : String) : Nat :=
-  (cert.helper lbl).getD 0 0
-
-def stmtBytes (cert : AllocCert) : Stmt → Nat
-  | .alloc _ size => size.toInt.toNat
-  | .call _ lbl _ => cert.whole lbl
-  | _ => 0
-
-def stmtsBytes (cert : AllocCert) : List Stmt → Nat
-  | [] => 0
-  | s :: ss => stmtBytes cert s + stmtsBytes cert ss
-
-def targets : Term → List BlockId
-  | .jmp t _ => [t]
-  | .br _ t _ e _ => [t, e]
-  | .brCmp _ _ _ t _ e _ => [t, e]
-  | .brCmpImm _ _ _ t _ e _ => [t, e]
-  | .ret _ => []
-  | .unreach => []
-
-/-- The largest need among the successors of a block. -/
-def after (need : Array Nat) : List BlockId → Nat
-  | [] => 0
-  | t :: ts => max (need.getD t 0) (after need ts)
-
-def blockNeed (cert : AllocCert) (need : Array Nat) (b : Block) : Nat :=
-  stmtsBytes cert b.stmts.toList + after need (targets b.term)
-
-def stmtOk (p : Program) : Stmt → Bool
-  | .alloc _ size => decide (0 ≤ size.toInt)
-  | .call _ lbl _ => (findHelper? p.helpers.toList lbl).isSome
-  | _ => true
-
-def checkFunc (p : Program) (cert : AllocCert) (need : Array Nat) (f : Func) : Bool :=
-  f.blocks.toList.all fun b =>
-    b.stmts.toList.all (stmtOk p) && decide (blockNeed cert need b ≤ need.getD b.id 0)
-
-/-- The frames of calls of depth up to `maxDepth` end here. -/
-def frameTop (maxDepth : Nat) : Nat := 0x200000000 + 4096 * (maxDepth + 1)
-
-/-- The bytes between the deepest frame and the cell. -/
-def room (maxDepth : Nat) : Nat := 0x20003FFF8 - frameTop maxDepth
-
-/-- The inequalities, and nothing else: the theorem below depends only on them. -/
-def verifyAllocCert (p : Program) (maxDepth : Nat) (cert : AllocCert) : Bool :=
-  decide (frameTop maxDepth ≤ 0x20003FFF8) &&
-  checkFunc p cert cert.entry p.entry &&
-  decide (cert.entry.getD 0 0 ≤ room maxDepth) &&
-  p.helpers.toList.all fun h => checkFunc p cert (cert.helper h.labelPrefix) h
-
-/-! ### Computing the certificate -/
-
-private def roundFunc (cert : AllocCert) (cap : Nat) (f : Func) (need : Array Nat) : Array Nat :=
-  f.blocks.foldl (init := need) fun need b =>
-    let need := need ++ Array.replicate (b.id + 1 - need.size) 0
-    need.setIfInBounds b.id (min cap (max (need.getD b.id 0) (blockNeed cert need b)))
-
-private def round (p : Program) (cap : Nat) (cert : AllocCert) : AllocCert :=
-  { entry := roundFunc cert cap p.entry cert.entry
-    helpers := p.helpers.toList.map fun h =>
-      (h.labelPrefix, roundFunc cert cap h (cert.helper h.labelPrefix)) }
-
-private def rounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
-  | 0, cert => cert
-  | n + 1, cert => rounds p cap n (round p cap cert)
-
-private def blockCount (p : Program) : Nat :=
-  p.helpers.foldl (init := p.entry.blocks.size) fun n h => n + h.blocks.size
-
-/-- Without a loop or a recursion that allocates, a longest path visits each block at most once. -/
-def computeAllocCert (p : Program) (maxDepth : Nat) : AllocCert :=
-  rounds p (room maxDepth + 1) (blockCount p + 1) ⟨#[], []⟩
-
-def checkAllocBound (p : Program) (maxDepth : Nat) : Bool :=
-  verifyAllocCert p maxDepth (computeAllocCert p maxDepth)
-
-/-- Why `checkAllocBound` refused. -/
-def explainAllocBound (p : Program) (maxDepth : Nat) : Option String :=
-  if checkAllocBound p maxDepth then none else
-  let cert := computeAllocCert p maxDepth
-  let next := round p (room maxDepth + 1) cert
-  let funcs := (p.entry.name, cert.entry, next.entry) ::
-    p.helpers.toList.map fun h => (h.name, cert.helper h.labelPrefix, next.helper h.labelPrefix)
-  match funcs.find? (fun f => f.2.1 != f.2.2) with
-  | some f => some s!"`{f.1}` allocates on a loop (lean-svm#258)"
-  | none =>
-    if frameTop maxDepth ≤ 0x20003FFF8 ∧ room maxDepth < cert.entry.getD 0 0 then
-      some s!"`{p.entry.name}` may take {cert.entry.getD 0 0} bytes of stack buffers or more; {room maxDepth} are free"
-    else some "an `alloc` of a negative size, a call of a missing function, or calls too deep for a buffer region"
 
 /-! ## Soundness -/
 
@@ -480,7 +377,30 @@ theorem alloc_stays_above_frames {p : Program} {ec : FuncCert} {hs : List FuncCe
   unfold room at small
   omega
 
+/-- The certificate's own check of the program covers every helper. -/
+theorem helpersCovered_of_validate {p : Program} {ec : FuncCert} {hs : List FuncCert}
+    (valid : validateProgramRefinement p ec hs = true) : HelpersCovered p hs := by
+  simp only [validateProgramRefinement, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at valid
+  obtain ⟨⟨⟨⟨_, length⟩, same⟩, _⟩, _⟩ := valid
+  intro hf mem
+  obtain ⟨i, hi, eq⟩ := List.getElem_of_mem mem
+  have hi' : i < hs.length := by rw [length]; simpa using hi
+  have pair : (hs[i], hf) ∈ List.zip hs p.helpers.toList :=
+    List.mem_iff_getElem.mpr ⟨i, by simp only [List.length_zip]; omega, by simp only [List.getElem_zip, eq]⟩
+  exact ⟨hs[i], List.getElem_mem hi', (same _ pair).1.1.1.1⟩
+
+/-- `alloc_stays_above_frames` for the certificates that `certify` has checked. -/
+theorem alloc_stays_above_frames_of_validated {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
+    {layout : FrameLayoutCert} (frames : checkFrameLayout layout p = true)
+    (checked : checkAllocBound p layout.maxDepth = true)
+    (zero : ∀ a : UInt64, 0x200000000 ≤ a.toNat → a.toNat < 0x200040000 → x.initMem a = 0)
+    (valid : validateProgramRefinement p ec hs = true) (kept : CellKept p ec hs x)
+    {f fc d saved loc ir env} (reach : Reach p ec hs x f fc d saved loc ir env) :
+    d ≤ layout.maxDepth ∧ frameTop layout.maxDepth ≤ stackCell.toNat - taken ir.mem :=
+  alloc_stays_above_frames frames checked zero (helpersCovered_of_validate valid) kept reach
+
 end LeanSVM.Compiler.AllocBound
+
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do

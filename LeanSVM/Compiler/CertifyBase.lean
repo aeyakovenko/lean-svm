@@ -270,7 +270,7 @@ def compileEntrypointCertifiedCore (env : Environment) (entryName : Name) (check
     Except String CertifiedCompileResult := do
   -- Stage 1: LCNF Mono → SbfIR
   let prog ← lowerEntrypoint env entryName
-  if let some err := (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) then
+  if let some err := compileGate checkSpills prog then
     throw err
   -- Stages 1b to 3b
   certifyLoweredProgram entryName prog
@@ -287,7 +287,7 @@ def compileEntrypointCertifiedCorePar (env : Environment) (entryName : Name)
   | .ok prog =>
     let priv := prog.privateCopy
     ParGuard.guardedPar
-      (fun _ => if checkSpills then validateTraceSpillSafe priv else checkCallGraph priv)
+      (fun _ => compileGate checkSpills priv)
       (fun _ => certifyLoweredProgram entryName prog)
 
 /-- Compiled code runs the overlapped form. The specification and its theorems are unchanged. -/
@@ -302,7 +302,7 @@ def compileEntrypointCertifiedCorePar (env : Environment) (entryName : Name)
     dsimp only
     rw [ParGuard.guardedPar_eq, ProgramCopy.privateCopy_eq]
     unfold ParGuard.guarded
-    cases (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) with
+    cases compileGate checkSpills prog with
     | some err => rfl
     | none => rfl
 
@@ -387,8 +387,8 @@ theorem compileEntrypoint_deterministic (env : Lean.Environment) (entryName : Le
   | ok prog =>
     rw [hLow] at h1 h2
     dsimp only at h1 h2
-    have hSafe : validateTraceSpillSafe prog = none := by
-      cases hs : validateTraceSpillSafe prog with
+    have hSafe : compileGate true prog = none := by
+      cases hs : compileGate true prog with
       | some e =>
         rw [hs] at h1
         cases h1
@@ -485,8 +485,8 @@ theorem compileEntrypointCertifiedCore_facts
   | ok prog =>
     rw [hLow] at h
     dsimp only at h
-    have hSafe : (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) = none := by
-      cases hs : (if checkSpills then validateTraceSpillSafe prog else checkCallGraph prog) with
+    have hSafe : compileGate checkSpills prog = none := by
+      cases hs : compileGate checkSpills prog with
       | some _ =>
         rw [hs] at h
         cases h

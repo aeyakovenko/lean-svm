@@ -415,7 +415,6 @@ private structure FuncCache where
   rpo : Std.HashMap BlockId Nat
   rpoSize : Nat
   liveIn : Std.HashMap BlockId (Std.HashMap VReg Bool)
-  looped : Std.HashMap BlockId Unit -- blocks on a loop: nothing may be allocated there
   deriving Inhabited
 private structure SpillCache where
   memo : SpillMemo := {}
@@ -570,10 +569,7 @@ private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Exce
         if grew then
           liveIn := liveIn.insert bid cur
           livenessChanged := true
-  let looped := f.blocks.foldl (fun m b =>
-    if sccSize[scc.getD b.id 0]?.getD 0 > 1 || b.term.succs.contains b.id then m.insert b.id () else m)
-    ({} : Std.HashMap BlockId Unit)
-  return { blocks, first, sizes, counts, scc, sccCounters, sccParams, rpo, rpoSize := post.size, liveIn, looped }
+  return { blocks, first, sizes, counts, scc, sccCounters, sccParams, rpo, rpoSize := post.size, liveIn }
 /-- A marker put among the entries a callee is given. No program builds this header. -/
 private def spillMark : SpillVal := .header 1000000 true 0 1
 private def spillPointer : SpillVal → Bool
@@ -674,7 +670,6 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
               -- Nothing is given back, so the new buffer lies below every earlier one.
               let top := s.top - size.toInt
               unless 0 ≤ size.toInt && s.floor ≤ top do throw s!"allocation region exhausted: {formatStmt st}"
-              if 0 < size.toInt && fc.looped.contains b.id then throw s!"allocation on a loop: {formatStmt st}"
               value := .regionPtr top s.top top top
               s := { s with top := top }
             | .storeImm sz r off _ => write := some ((get r).shift off.toInt, rodataStride sz, .unknown)
@@ -744,7 +739,6 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                 | .purePtrBox _ => .unknown
                 | _ => v
               for (out, rv) in outs do
-                if out.top < s.top && fc.looped.contains b.id then throw s!"allocation on a loop: call of {callee.name}"
                 let mem' :=
                   if hasStackArg then
                     out.mem.fold (fun acc k v =>

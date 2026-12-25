@@ -97,23 +97,4 @@ private def fill (n : UInt64) : Program :=
 /-- info: false -/
 #guard_msgs in #eval (checkSpillSafety (fill 41)).isNone
 
-/-- An allocation on every turn of a loop has no bound. -/
-def looping : Program :=
-  { program with
-    helpers := #[{ helper with blocks := #[
-      { id := 0, stmts := #[.constImm 5 0], term := .jmp 1 #[] },
-      { id := 1, stmts := take.push (.store .b8 3 0 5), term := .jmp 1 #[] }] }] }
-
-/-- info: some "TraceSpillSafe violation in 'entry': one: allocation on a loop:   v3 = alloc 40" -/
-#guard_msgs (whitespace := lax) in #eval checkSpillSafety looping
-
-/-- The same through a call: the helper itself has no loop. -/
-def loopingCall : Program :=
-  { program with entry := { entry with blocks := #[
-    { id := 0, stmts := #[], term := .jmp 1 #[] },
-    { id := 1, stmts := #[.call none "fn_1_" #[0]], term := .jmp 1 #[] }] } }
-
-/-- info: some "TraceSpillSafe violation in 'entry': allocation on a loop: call of one" -/
-#guard_msgs (whitespace := lax) in #eval checkSpillSafety loopingCall
-
 end LeanSVM.Compiler.SpillSafeRegionTest

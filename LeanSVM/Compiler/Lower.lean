@@ -249,10 +249,6 @@ structure LowerState where
   /-- Declarations currently being inlined (innermost first), used to fail closed on recursion
       that re-enters a statically recursive declaration through an inlined call. -/
   inlineStack     : List Name := []
-  /-- Number of enclosing inlined tail-recursive loop bodies in the current sBPF function. Unlike
-      `activeRecLoops` this is NOT cleared by non-tail inlining, so `stackAlloc` inside ANY code
-      executed per loop iteration is still rejected. -/
-  loopNesting     : Nat := 0
   /-- Outlined pure scalar helper functions (compiled once, called via 1-CU sBPF `call`). -/
   outlinedHelpers   : Array Func := #[]
   outlinedNames     : Std.HashMap Name String := {}
@@ -279,14 +275,13 @@ abbrev LowerM := StateT LowerState (Except String)
 structure InlineCtx where
   loops   : List (Name × BlockId × Array VReg × Array ValLayout)
   stack   : List Name
-  nesting : Nat
 
 def getInlineCtx : LowerM InlineCtx := do
   let st ← get
-  return { loops := st.activeRecLoops, stack := st.inlineStack, nesting := st.loopNesting }
+  return { loops := st.activeRecLoops, stack := st.inlineStack }
 
 def setInlineCtx (c : InlineCtx) : LowerM Unit :=
-  modify fun st => { st with activeRecLoops := c.loops, inlineStack := c.stack, loopNesting := c.nesting }
+  modify fun st => { st with activeRecLoops := c.loops, inlineStack := c.stack }
 
 def freshVReg : LowerM VReg := do
   let st ← get
@@ -1688,8 +1683,6 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
 
   -- === Stack Buffer Allocation (Zero Heap!) ===
   | ``LeanSVM.rawStackAlloc =>
-    if (← get).loopNesting != 0 then
-      throw "LeanSVM.stackAlloc cannot be called inside a tail-recursive loop (its bytes are not given back before the instruction ends, so they cannot be bounded; allocate before the loop and pass the buffer in, or write a fixed number of turns without a loop)"
     let sizeVal := vals.getD 0 .erased
     let sizeNat ← match valToConstNat? sizeVal with
       | some n => pure n
@@ -7081,7 +7074,7 @@ partial def lowerCode
                           blocks := #[], curBlock := 0, nextVReg := 0,
                           stackAllocBytes := 0, abiPackBytes := 0, maxAbiPackBytes := 0,
                           callRetSlotOff? := none, allocExt := {}, stackSizes := #[], helperArithmetic := true,
-                          callArgsPack? := none, activeRecLoops := [], inlineStack := [], loopNesting := 0
+                          callArgsPack? := none, activeRecLoops := [], inlineStack := []
                         }
                         let hEntryBlk ← newBlock #[]
                         switchBlock hEntryBlk
@@ -7175,7 +7168,7 @@ partial def lowerCode
                           setTerm (.jmp lBlk hValRegs)
                           switchBlock lBlk
                           modify fun st => { st with
-                            activeRecLoops := [(declName, lBlk, loopParams, paramLayouts)], loopNesting := 1 }
+                            activeRecLoops := [(declName, lBlk, loopParams, paramLayouts)] }
                           lowerCode calleeBody loopEnv {} helperRet (fuel - 1) isSvmUnit
                         else
                           lowerCode calleeBody hEnv {} helperRet (fuel - 1) isSvmUnit
@@ -7373,8 +7366,7 @@ partial def lowerCode
                     let loopEntry := (declName, loopBlk, pRegs, pLayouts)
                     setInlineCtx {
                       loops := if isDirectTailRet then loopEntry :: outerCtx.loops else [loopEntry]
-                      stack := declName :: outerCtx.stack
-                      nesting := outerCtx.nesting + 1 }
+                      stack := declName :: outerCtx.stack }
                     if isDirectTailRet then
                       lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet
                       setInlineCtx outerCtx

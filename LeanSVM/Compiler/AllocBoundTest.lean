@@ -1,5 +1,6 @@
 /- `checkAllocBound` on small programs (lean-svm#173). At `maxDepth` 62 there are 4088 bytes for buffers. -/
 import LeanSVM.Compiler.AllocBound
+import LeanSVM.Compiler.ReplayLayout
 
 set_option autoImplicit false
 
@@ -48,5 +49,24 @@ private def branches (left right : Int32) : Program :=
 #guard explainAllocBound (branches 8 4096) 62 ==
   some "`entry` may take 4089 bytes of stack buffers or more; 4088 are free"
 #guard !checkAllocBound (branches 8 (-8)) 62
+
+/-! The gate takes the depth from the program, and leaves a program without `alloc` to the other checks. -/
+
+#guard allocGate (twice 2040) == none
+#guard (allocGate looping).isSome
+#guard allocGate (program #[{ id := 0, term := .jmp 0 #[] }] #[]) == none
+#guard (allocGate (twice 130000)).isSome
+
+/-! `callDepth` is the depth of the layout the certificate is checked with. -/
+
+/-- A helper that calls a helper. -/
+private def nested : Program :=
+  program #[{ id := 0, stmts := #[.call none "g" #[]], term := .ret 0 }]
+    #[takes "h" 8, func "g" #[{ id := 0, stmts := #[.call none "h" #[]], term := .ret 0 }]]
+
+#guard callDepth nested == 2
+#guard callDepth nested == (ReplayLayout.inferFrame nested).maxDepth
+#guard callDepth (twice 8) == (ReplayLayout.inferFrame (twice 8)).maxDepth
+#guard callDepth looping == (ReplayLayout.inferFrame looping).maxDepth
 
 end LeanSVM.Compiler.AllocBoundTest
