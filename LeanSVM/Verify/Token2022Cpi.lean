@@ -1478,9 +1478,10 @@ def pdaChainMem : UInt64 → UInt8 := fun p =>
     wordByte (pdaChainInfo (if n = 3 then 0 else n)).keyPtr ((p.toNat - 512) % 16)
   else pdaFixture p
 
-def pdaChainResult : UInt64 × (UInt64 → UInt8) := token2022CpiHandler pdaChainMem pdaChainInv
+-- Not compiled: a program that links this module would run the transfer when it starts.
+noncomputable def pdaChainResult : UInt64 × (UInt64 → UInt8) := token2022CpiHandler pdaChainMem pdaChainInv
 
-def pdaCommitted : Chain :=
+noncomputable def pdaCommitted : Chain :=
   if pdaChainResult.1 == 0 then
     commitTx pdaChain pdaMetas [] { pdaSerialized with mem := pdaChainResult.2 }
   else pdaChain

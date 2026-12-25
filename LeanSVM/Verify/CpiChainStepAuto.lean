@@ -657,8 +657,10 @@ private def cacheAccount (c : Chain) (key : Pubkey) : Chain :=
       · next eq => exact (c.keysConsistent _ _ found).trans eq.symm
       · exact c.keysConsistent _ _ found }
 
+-- A function, without constants taken out of it: a program that links this module must not run it when it starts.
+set_option compiler.extract_closed false in
 /-- Execute a CPI publish followed by a direct crank, then check atomic rollback with an invalid signature. -/
-private def exerciseChain : Bool := Id.run do
+private def exerciseChain (_ : Unit) : Bool := Id.run do
   let router : Pubkey := ⟨0x55, 0, 0, 0⟩
   let core : Pubkey := ⟨99, 0, 0, 0⟩
   let journal : Pubkey := ⟨42, 0, 0, 0⟩
@@ -686,7 +688,7 @@ private def exerciseChain : Bool := Id.run do
     level cranked journal == 7 && level cranked market == 8 && (cranked.acctOrEmpty core).executable &&
     level rejected journal == 3 && level rejected market == 4
 
-#guard exerciseChain
+#guard exerciseChain ()
 
 end Benchmark
 
