@@ -185,10 +185,20 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
       else none
   go info.type 0
 
-/-- Full source of the certificate module and, if the module does not read the lowered code back, why
-not; or why the program is outside the supported class. -/
-def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so : ByteArray) : Except String (String × Option String) := do
+/-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
+    `chunks`, which only need `base` and can be compiled at the same time, then `final`, which
+    holds the statement. -/
+structure KernelModules where
+  base : Option (String × String)
+  chunks : List (String × String)
+  final : String
+
+/-- The certificate's modules and, if they do not read the lowered code back, why not. Or why the
+    program is outside the supported class. With `jobs ≥ 2` and enough lowering chunks, these go
+    into `jobs` modules of their own. -/
+def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
+    (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
+    Except String (KernelModules × Option String) := do
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
@@ -218,13 +228,13 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   unless d.name == ev.monoProg.entry do
     throw "lowered entry declaration is not first"
   let [param] := d.params | .error "lowered entry does not take a single pointer"
-  let src ← CertDump.renderCursorCertModule modName targetMod entryStr res
+  let parts ← CertDump.renderCursorCertParts modName targetMod entryStr res
   let footer := s!"end {modName}\n"
-  unless src.endsWith footer do
+  unless parts.rest.endsWith footer do
     throw "unexpected generated module footer"
-  let body := (src.take (src.length - footer.length)).toString
+  let rest := (parts.rest.take (parts.rest.length - footer.length)).toString
   let defs := userDefs env entry
-  -- Read the lowered code back where that is supported; the rest keeps the symbolic run.
+  -- Read the lowered code back where that is supported. The rest keeps the symbolic run.
   let readBack : Except String String :=
     if clock then .error "a stack allocation"
     else if !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then .error "compiler-made stack slots"
@@ -234,9 +244,26 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   let whyNot := match readBack with
     | .ok _ => none
     | .error why => some why
-  return (imports ++ "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
-    "import LeanSVM.Svm.ElfStepNoAlloc\n" ++ body ++
-    dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer, whyNot)
+  let imports := imports ++
+    "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
+    "import LeanSVM.Svm.ElfStepNoAlloc\n"
+  let tail := rest ++
+    dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer
+  let count := min jobs parts.chunks.length
+  if jobs < 2 || parts.chunks.length < 32 then
+    let whole := { parts with rest := tail }
+    return ({ base := none, chunks := [], final := imports ++ whole.whole }, whyNot)
+  -- Round robin: the later chunks are the dearer ones.
+  let numbered := parts.chunks.zipIdx
+  let chunkMods := (List.range count).map fun k =>
+    let thms := numbered.filterMap fun (t, i) => if i % count == k then some t else none
+    (s!"{modName}_chunks{k}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
+        footer)
+  let final := imports ++ "".intercalate (chunkMods.map fun (m, _) => s!"import {m}\n") ++
+    s!"import {modName}_base\n" ++ parts.header ++ tail
+  return ({ base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
+            chunks := chunkMods, final }, whyNot)
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -319,7 +346,8 @@ def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Na
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
     Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so? : Option System.FilePath) : IO UInt32 := do
+    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) :
+    IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
     | none => pure res.elfBytes
@@ -328,7 +356,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   -- Unpredictable, so that no source module can declare names in this namespace in advance.
   let nonce ← IO.getRandomBytes 8
   let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
-  let src ← match renderKernelModule env modName targetMod entry res so with
+  let mods ← match renderKernelModules env modName targetMod entry res so jobs with
     | .ok (s, whyNot) =>
       if let some why := whyNot then
         IO.println s!"read-back not available: {why}, falling back"
@@ -343,19 +371,39 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.FS.createDirAll dir
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  IO.FS.writeFile file src
+  let parts := mods.base.toList ++ mods.chunks
+  for (name, src) in parts do
+    IO.FS.writeFile (dir / s!"{name}.lean") src
+  IO.FS.writeFile file mods.final
   IO.println s!"certificate : {file}"
-  let out ← IO.Process.output
-    { cmd := "lake",
-      args := #["env", "lean", "-R", dir.toString, "-o", olean.toString, file.toString] }
-  IO.FS.writeFile (dir / "lean.log") (out.stdout ++ out.stderr)
+  unless mods.chunks.isEmpty do
+    IO.println s!"              and {parts.length} modules beside it, {mods.chunks.length} at a time"
+  -- The other modules of this certificate are found beside `file`.
+  let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
+  let compile (name : String) : IO IO.Process.Output :=
+    IO.Process.output
+      { cmd := "lake",
+        args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
+          (dir / s!"{name}.lean").toString],
+        env := #[("LEAN_PATH", some leanPath)] }
+  let mut outs : List IO.Process.Output := []
+  if let some (name, _) := mods.base then
+    outs := [← compile name]
+  if outs.all (·.exitCode == 0) then
+    let tasks ← mods.chunks.mapM fun (name, _) => IO.asTask (compile name) .dedicated
+    for t in tasks do
+      outs := outs ++ [← IO.ofExcept t.get]
+  if outs.all (·.exitCode == 0) then
+    outs := outs ++ [← compile modName]
+  let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
+  IO.FS.writeFile (dir / "lean.log") text
   let fail (why : String) : IO UInt32 := do
     if ← olean.pathExists then IO.FS.removeFile olean
     IO.eprintln why
     IO.eprintln s!"kernel-proof FAIL ({entry}): Lean rejected {file} (log: {dir / "lean.log"})"
     return 1
-  unless out.exitCode == 0 do
-    return ← fail ((out.stdout ++ out.stderr).take 4000).toString
+  unless outs.all (·.exitCode == 0) do
+    return ← fail (text.take 4000).toString
   searchPathRef.modify (dir :: ·)
   let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
   let thm := Name.str (Name.mkSimple modName) (targetName (statesCertifiedElf res))
@@ -369,7 +417,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   match checkAll with
   | .error e => fail e
   | .ok axs =>
-    IO.println out.stdout
+    IO.println ((outs.getLast?.map (·.stdout)).getD "")
     IO.println s!"axioms: {axs}"
     IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
     return 0

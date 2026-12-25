@@ -25,7 +25,7 @@ private def usage : String :=
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
   "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -70,6 +70,10 @@ def main (args : List String) : IO UInt32 := do
   | "certify" :: modStr :: declStr :: rawFlags =>
     let requireBounds := rawFlags.contains "--require-read-bounds"
     let flags := rawFlags.filter (· != "--require-read-bounds")
+    -- `--jobs <n>`: how many modules of a `--kernel-proof` certificate are compiled at a time.
+    let (jobs, flags) := match flags.span (· != "--jobs") with
+      | (before, _ :: n :: after) => (n.toNat?.getD 8, before ++ after)
+      | _ => (8, flags)
     let kernelSo? : Option (Option System.FilePath) := match flags with
       | ["--kernel-proof"] => some none
       | ["--so", so, "--kernel-proof"] | ["--kernel-proof", "--so", so] => some (some ⟨so⟩)
@@ -109,7 +113,7 @@ def main (args : List String) : IO UInt32 := do
         return 1
       IO.println (DataLenBounds.readBoundsStatus res.optProg)
       if let some so? := kernelSo? then
-        return ← CertKernel.certify env modStr declName res so?
+        return ← CertKernel.certify env modStr declName res so? jobs
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>

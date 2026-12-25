@@ -318,7 +318,7 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. -/
 private def renderLowerChecks (ctx : LowerCtx)
-    (nf : LowerNarrowMask.NarrowFactsCert) : String :=
+    (nf : LowerNarrowMask.NarrowFactsCert) : String × List String × String :=
   let c := "_root_.LeanSVM.Compiler."
   let tbl := LowerABIEndToEnd.buildABITables ctx
   let outs := LowerNarrowMask.helperOutSummaries ctx.target nf
@@ -328,7 +328,7 @@ private def renderLowerChecks (ctx : LowerCtx)
   let pred (t o : String) :=
     s!"{c}LowerProgramReplay.replayNodePred .cursorScratch {t} {o}\n" ++
     s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
-  s!"def abiTables : {c}LowerABIEndToEnd.ABITables :=\n" ++
+  (s!"def abiTables : {c}LowerABIEndToEnd.ABITables :=\n" ++
   s!"  ⟨{shortenPrefixes (reprStr tbl.modes)}, {strs tbl.scalarOk}, {strs tbl.scalarOkBool},\n" ++
   s!"   {strs tbl.scalarOkErased}, {strs tbl.scalarOkUnit}, {strs tbl.scalarOkUnitAny},\n" ++
   s!"   {reprStr tbl.suspended}, {bad}⟩\n\n" ++
@@ -338,9 +338,9 @@ private def renderLowerChecks (ctx : LowerCtx)
   s!"theorem outSummaries_eq :\n" ++
   s!"    {c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert = outSummaries := by\n" ++
   "  kernel_rfl\n\n" ++
-  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "abiTables" "outSummaries"}\n\n" ++
-  "\n".intercalate ((List.range (chunkCount ctx.cert)).map fun k =>
-    s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel") ++ "\n\n" ++
+  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "abiTables" "outSummaries"}\n\n",
+  (List.range (chunkCount ctx.cert)).map fun k =>
+    s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
   s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
   "\n".intercalate ((List.range (chunkCount ctx.cert)).reverse.map fun k =>
     s!"theorem restOk_{k} : rest_{k}.all nodePred = true :=\n" ++
@@ -350,7 +350,7 @@ private def renderLowerChecks (ctx : LowerCtx)
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
   s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
       s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
-  "  rw [abiTables_eq, outSummaries_eq]\n  exact nodesOk\n\n"
+  "  rw [abiTables_eq, outSummaries_eq]\n  exact nodesOk\n\n")
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -369,11 +369,23 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
 
+/-- A certificate module in the pieces that may be compiled apart: `base` holds what the
+    lowering chunk theorems need, `chunks` are those theorems, `rest` uses them. -/
+structure CertParts where
+  header : String
+  base : String
+  chunks : List String
+  rest : String
+
+/-- All pieces as one module. -/
+def CertParts.whole (p : CertParts) : String :=
+  p.header ++ p.base ++ "\n".intercalate p.chunks ++ "\n\n" ++ p.rest
+
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
     Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
     certificate BEFORE returning `.ok` (fail-closed). -/
-def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
-    Except String String := do
+def renderCursorCertParts (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
+    Except String CertParts := do
   unless isValidLeanIdent modName do
     throw s!"renderCursorCertModule: invalid module identifier '{modName}'"
   unless isValidLeanIdent targetMod do
@@ -550,7 +562,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def spillCert : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++ fmtCompact 2 (reprStr
     spillCert) ++ "\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
-  let replayDefs :=
+  let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx nf
+  let factsDefs :=
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
@@ -559,7 +572,9 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
     "    [" ++ String.intercalate ",\n" helperRegParts ++ "] (by kernel_rfl)\n\n" ++
-    renderLowerChecks ctx nf ++
+    lowerPre
+  let replayDefs :=
+    lowerPost ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
@@ -702,7 +717,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return header ++ dataDefs ++ replayDefs
+  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms, rest := replayDefs }
+
+/-- `renderCursorCertParts` as one self-contained module. -/
+def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
+    Except String String :=
+  CertParts.whole <$> renderCursorCertParts modName targetMod entryDecl res
 
 /-- Write the generated facts-as-data `FullCursorReplayCertificate` Lean module to `outPath`. -/
 def writeCursorCertModule (outPath : System.FilePath) (modName targetMod entryDecl : String)
