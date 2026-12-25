@@ -306,6 +306,41 @@ theorem node_returnData {v : MonoVar} {args : List MonoAtom} {p len : UInt64}
     simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, liftStep, hs,
       Option.map_some, Out.erase]
 
+/-- `sol_get_clock_sysvar` with the success that the compiler builds after it. The syscall the source
+    refuses is one the machine traps on. -/
+theorem node_clock {v x y : MonoVar} {a : MonoAtom} {p : UInt64} {f : UInt64 → SolanaM α}
+    {Rs : List (Nat × List MonoVar × MonoCode)} (ha : atoms l [a] = some [.scalar p])
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, .scalar w) :: (v, .ctor 0 [.scalar w, .erased]) :: (v, .scalar w) :: l) J mc'
+        = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.externCall "sol_get_clock_sysvar" [a])
+        (.letBind v (.ctor 0 [.var v, .erased]) (.cases v ((0, [x, y], B) :: Rs) none))) l J mc
+      = liftStep enc (SolanaM.bind (sysGetClock p) f) mc := by
+  have hev : evalAtoms ⟨look l, []⟩ [a] = atoms l [a] := atoms_eq (e := ⟨look l, []⟩) (l := l) rfl [a]
+  have hx : externOk "sol_get_clock_sysvar" = true := by decide
+  have hl : refusalSyms.contains "sol_get_clock_sysvar" = true := by decide
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  cases hs : sysGetClock p (SvmState.ofMemMeta mc.mem mc.host) with
+  | err c s =>
+    have hr : denoteRhsR m ro call l (.externCall "sol_get_clock_sysvar" [a]) mc
+        = some (.refused c ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hl, hs]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, SolanaM.bind, hs, Option.map_some,
+      Out.erase]
+  | ok w s =>
+    have hr : denoteRhsR m ro call l (.externCall "sol_get_clock_sysvar" [a]) mc
+        = some (.done (.scalar w) ⟨s.mem, s.toMeta⟩) := by
+      have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_get_clock_sysvar" (p, 0, 0, 0, 0)
+          mc.mem mc.host = some (w, s.mem, s.toMeta) := by
+        simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, refusal, hl, hs, evalRhs, hev, sysArgs, hsem]
+    have h' := h w ⟨s.mem, s.toMeta⟩
+    have hR : liftStep enc (SolanaM.bind (sysGetClock p) f) mc = liftStep enc (f w) ⟨s.mem, s.toMeta⟩ := by
+      simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
+    rw [hR, ← h']
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
+      denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
+
 /-! ### What goes down at a recursive call -/
 
 theorem down_lt {n : UInt64} (h : ¬n = 0) : (n - 1).toNat < n.toNat := by

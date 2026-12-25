@@ -99,7 +99,7 @@ def bindL (l : Vars) : List MonoVar → List MonoVal → Option Vars
 def externOk (sym : String) : Bool := !(sym == "sol_sha256")
 
 /-- The syscalls that can be refused. -/
-def refusalSyms : List String := ["sol_set_return_data"]
+def refusalSyms : List String := ["sol_set_return_data", "sol_get_clock_sysvar"]
 
 /-- When a syscall of `refusalSyms` answers an error: exactly when the source action does. The only
     way to `Out.refused`. -/
@@ -108,6 +108,10 @@ def refusal (sym : String) (args : List MonoVal) (mc : MonoMach) : Option (UInt6
   match sym, args with
   | "sol_set_return_data", [.scalar p, .scalar len] =>
     match sysSetReturnData p len (SvmState.ofMemMeta mc.mem mc.host) with
+    | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+    | .ok _ _ => none
+  | "sol_get_clock_sysvar", [.scalar p] =>
+    match sysGetClock p (SvmState.ofMemMeta mc.mem mc.host) with
     | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
     | .ok _ _ => none
   | _, _ => none
@@ -603,6 +607,14 @@ theorem refusal_trap {e : MonoEnv} {l : Vars} (hA : Agrees e l) {sym : String} {
     split at hr
     · rename_i c s hs
       have hn : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_set_return_data" (q, len, 0, 0, 0)
+          mc.mem mc.host = none := by
+        simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
+      simp only [evalRhs, he, sysArgs, hn]
+    · cases hr
+  · rename_i q _
+    split at hr
+    · rename_i c s hs
+      have hn : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_get_clock_sysvar" (q, 0, 0, 0, 0)
           mc.mem mc.host = none := by
         simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
       simp only [evalRhs, he, sysArgs, hn]

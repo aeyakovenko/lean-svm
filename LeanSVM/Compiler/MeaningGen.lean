@@ -625,6 +625,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let xs ← [a, b].mapM (word env)
     endsWith ".erased" s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}"
       s!"{lib}node_returnData {argList (xs.map (·.2))}"
+  | .letBind v (.externCall "sol_get_clock_sysvar" [.var p])
+      (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
+    unless v' == v && r == v && s == v do fail "a clock read of another shape"
+    let (tp, pp) ← word env p
+    let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
+    pure (s!"{svm}sysGetClock {tp} >>= fun x{x} =>\n{t}",
+      s!"refine {lib}node_clock {argList [pp]} (fun x{x} _ => ?_)" :: q)
   | .letBind v (.app fn args) rest@(.cases s alts@((0, [x, y], b) :: _) none) => do
     unless s == v do return (← appStep parent path env v fn args rest)
     let effect (value : Value) (binder act rule : String) := do
