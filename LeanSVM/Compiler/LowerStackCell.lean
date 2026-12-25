@@ -863,6 +863,18 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (entry : EntryRelWith cert
       trivial (.refl _)
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
 
+/-- The same from checks that can be run on the certificate. -/
+theorem replay_with_cell_checked {ctx : LowerCtx} {x : Input}
+    (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true) (nodes : checkCellNodes ctx = true)
+    (clean : CellClean ctx.target x) (start : x.hostState.stackSp = stackCell)
+    (zero : loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt cellPriv ctx.source ctx.rodata ctx.target x :=
+  replay_with_cell
+    (narrow_lift_entry (computeNarrow_checked ctx.target)
+      (lift_entry (compute_checked ctx.target)
+        (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root)))
+    nodes clean start zero
+
 end LeanSVM.Compiler.LowerStackCell
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerStackCell."
