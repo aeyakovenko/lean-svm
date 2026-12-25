@@ -1117,6 +1117,30 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
       (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
       (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)
 
+/-- The bytes behind the data of one account: from its length up to the end of its room. -/
+structure CpiCut where
+  dataPtr : UInt64
+  len     : UInt64
+  room    : UInt64
+
+/-- The room is measured from the length the account had at the start of the instruction (`origLens`, keyed by
+    slot address). -/
+def cpiCutOf (origLens : UInt64 → Option UInt64) (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiCut :=
+  { dataPtr := info.dataPtr
+    len := memReadU64 mem (info.lamportsPtr + 8)
+    room := (origLens (info.dataPtr - ABI.accDataOffset)).getD info.dataLen + MAX_PERMITTED_DATA_INCREASE }
+
+/-- Only bytes of the input region, at or after the data, so no stack byte is ever cleared. -/
+@[inline] def CpiCut.contains (c : CpiCut) (a : UInt64) : Bool :=
+  ACC_MEM_LO ≤ a && c.dataPtr ≤ a && c.len ≤ a - c.dataPtr && a - c.dataPtr < c.room
+
+/-- A byte after a call: the called program's inside a write window, 0 behind the data, else the caller's. -/
+def cpiCommitByte (windows : List CpiWriteWindow) (cuts : List CpiCut) (proposed old : UInt64 → UInt8)
+    (a : UInt64) : UInt8 :=
+  if windows.any (·.contains a) then proposed a
+  else if cuts.any (·.contains a) then 0
+  else old a
+
 /-- Deduplicated lamport sum over writable infos, keyed by `lamportsPtr` (slot address):
     distinct-slot aliasing cannot mint lamports. -/
 def cpiLamportsSumDedup (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
@@ -3715,10 +3739,42 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
     (inv : CpiInvocation) :
     cpiModeOf { s with cpiReturnDataHandler := h } inv = cpiModeOf s inv := rfl
 
+/-- The passed accounts that the calling program could resize: writable in its account info and owned by it.
+    Agave cuts such an account to its length before the called program runs (`update_callee_account`,
+    `set_data_length`, which needs `can_data_be_resized` on the caller's account). The System program is native,
+    so it is never the calling program: its accounts are excluded, and a transfer can be framed before the
+    owner of the receiver is compared with the caller. -/
+def cpiCuts (s : SvmState) (inv : CpiInvocation) : List CpiCut :=
+  ((cpiActiveInfos s.mem inv).filter fun info =>
+      (cpiCallerPrivileges inv.callerSlotPrivileges s.mem info).2 &&
+      memReadBytes s.mem info.ownerPtr 32 == inv.callerProgramId && !memIsZero32 s.mem info.ownerPtr).map (cpiCutOf s.callerSlotOrigDataLens s.mem)
+
+/-- `a` lies behind the data of a passed account that the calling program owns and may write. A successful
+    call leaves 0 there, unless the called program wrote it: what was stored behind the data is gone, and on
+    the chain a load there faults and growing the account again gives zeros (SIMD-0460, direct mapping).
+
+    Why other accounts need no rule: a store behind their data faults on the chain, so the chain has no
+    successful run that the model could get wrong there, and in the model the length of a foreign account
+    cannot be raised, so those bytes are never committed. -/
+def cpiClears (s : SvmState) (inv : CpiInvocation) (a : UInt64) : Bool :=
+  (cpiCuts s inv).any (·.contains a)
+
+/-- A call clears nothing below the input region, so no stack byte. -/
+@[simp] theorem cpiClears_below (s : SvmState) (inv : CpiInvocation) {a : UInt64}
+    (below : a.toNat < ACC_MEM_LO.toNat) : cpiClears s inv a = false := by
+  have outside : ¬ ACC_MEM_LO ≤ a := fun input => by
+    have := UInt64.le_iff_toNat_le.mp input
+    omega
+  unfold cpiClears
+  rw [List.any_eq_false]
+  intro c _ cleared
+  simp [CpiCut.contains, outside] at cleared
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     pins every account pointer and authoritative caller slot (`cpiAccountInfosValid`),
     enforces Agave's CPI privilege-escalation guard (`cpiPrivilegesValid`),
+    clears what the caller stored behind the data of its accounts (`cpiClears`),
     invokes `s.cpiHandler`, enforces Agave's 20 MiB per-transaction data-allocation budget
     (`MAX_TX_DATA_ALLOC`), and commits memory updates strictly within Agave's
     writable-account writeback boundary (`cpiAddrWritable`). -/
@@ -3759,8 +3815,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
             | none => ([], [])
             | some (pid, rdata) =>
               if rdata.isEmpty then ([], []) else (rdata, pid)
-          let newMem := fun a =>
-            if windows.any (·.contains a) then proposedMem a else s.mem a
+          let newMem := cpiCommitByte windows (cpiCuts s inv) proposedMem s.mem
           .ok 0 { s with
             mem := newMem,
             txDataAllocated := newTxAlloc,
@@ -3769,6 +3824,16 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
             cpiBaselineMem := if s.cpiBaselineMem.isSome then some newMem else s.cpiBaselineMem,
             cpiTrace := s.cpiTrace ++ [inv],
             cpiCalls := s.cpiCalls ++ [cpiCallOf s.mem newMem inv] }
+
+/-- The memory `sysInvokeSignedC` computes, in the words of `cpiAddrWritable` and `cpiClears`. -/
+theorem cpiCommit_mem (s : SvmState) (proposed : UInt64 → UInt8) (inv : CpiInvocation) (a : UInt64) :
+    cpiCommitByte ((cpiActiveInfos s.mem inv).filterMap
+        (cpiWriteWindowOf s.mem proposed inv · (cpiModeOf s inv))) (cpiCuts s inv) proposed s.mem a =
+      if cpiAddrWritable s.mem proposed inv a (cpiModeOf s inv) then proposed a
+      else if cpiClears s inv a then 0 else s.mem a := by
+  unfold cpiCommitByte cpiClears
+  rw [filterMap_any_contains_eq_cpiAddrWritable s.mem proposed inv _ a (cpiModeOf s inv)]
+  rfl
 
 /-- Invalid pointer geometry or an unknown authoritative caller slot rejects before the callee runs. -/
 theorem sysInvokeSignedC_rejects_invalid_account_infos
@@ -3820,6 +3885,7 @@ theorem sysInvokeSignedC_preserves_non_writable
         s.callerSlotOrigDataLens
       let proposedMem := (s.cpiHandler s.mem inv).2
       cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) = false →
+      cpiClears s inv a = false →
       s'.mem a = s.mem a) := by
   unfold sysInvokeSignedC at hstep
   split at hstep
@@ -3841,13 +3907,9 @@ theorem sysInvokeSignedC_preserves_non_writable
                 constructor
                 · intro hne
                   exact absurd rfl hne
-                · intro a inv proposedMem hnw
-                  dsimp only at hnw ⊢
-                  rw [filterMap_any_contains_eq_cpiAddrWritable (mode := cpiModeOf s inv)]
-                  change (if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then
-                    proposedMem a else s.mem a) = s.mem a
-                  rw [hnw]
-                  rfl
+                · intro a inv proposedMem hnw hcut
+                  refine (cpiCommit_mem s proposedMem inv a).trans ?_
+                  simp only [hcut, hnw, Bool.false_eq_true, ↓reduceIte]
 
 private theorem cpiMetaAllowsWrite_decode_extra (mem m2 : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
@@ -3923,10 +3985,13 @@ theorem sysInvokeSignedC_readonly_account_preserved
     (hro : ∀ info ∈ (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).infos,
       (cpiCallerPrivileges s.callerSlotPrivileges s.mem info).2 = false) :
-    ∀ a : UInt64, s'.mem a = s.mem a := by
-  intro a
+    ∀ a : UInt64, cpiClears s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+        s.callerSlotOrigDataLens) a = false → s'.mem a = s.mem a := by
+  intro a kept
   have hframe := (sysInvokeSignedC_preserves_non_writable ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep).2 a
-  apply hframe
+  refine hframe ?_ kept
   unfold cpiAddrWritable
   rw [List.any_eq_false]
   intro info hmem
@@ -3960,10 +4025,13 @@ theorem sysInvokeSignedC_callee_readonly_meta_preserved
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ m ∈ decodeCpiMetas s.mem inv.metasPtr inv.metasLen.toNat, m.isWritable = false) :
-    ∀ a : UInt64, s'.mem a = s.mem a := by
-  intro a
+    ∀ a : UInt64, cpiClears s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+        s.callerSlotOrigDataLens) a = false → s'.mem a = s.mem a := by
+  intro a kept
   have hframe := (sysInvokeSignedC_preserves_non_writable ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep).2 a
-  apply hframe
+  refine hframe ?_ kept
   unfold cpiAddrWritable
   rw [List.any_eq_false]
   intro info _
@@ -4040,10 +4108,14 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
           ¬ (a - info.ownerPtr < 32) ∧
           ¬ (a - (info.infoPtr + 16) < 8) ∧
           ¬ (a - (info.lamportsPtr + 8) < 8) ∧
-          ¬ (a - info.dataPtr < info.dataLen + MAX_PERMITTED_DATA_INCREASE)))) :
+          ¬ (a - info.dataPtr < info.dataLen + MAX_PERMITTED_DATA_INCREASE))))
+    (kept : cpiClears s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+        s.callerSlotOrigDataLens) a = false) :
     s'.mem a = s.mem a := by
   have hframe := (sysInvokeSignedC_preserves_non_writable ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep).2 a
-  apply hframe
+  refine hframe ?_ kept
   unfold cpiAddrWritable
   rw [List.any_eq_false]
   intro info hmem

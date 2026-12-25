@@ -290,8 +290,12 @@ def invocation (m : Memory) (h : SvmMeta) (a : Args) : CpiInvocation :=
 def cpiWindows (m prop : Memory) (h : SvmMeta) (inv : CpiInvocation) :=
   (cpiActiveInfos m inv).filterMap (cpiWriteWindowOf m prop inv · (cpiModeOf (SvmState.ofMemMeta m h) inv))
 
+/-- What the call clears behind the data of the caller's accounts. -/
+def cpiCleared (m : Memory) (h : SvmMeta) (inv : CpiInvocation) : List CpiCut :=
+  cpiCuts (SvmState.ofMemMeta m h) inv
+
 def cpiMemory (m prop : Memory) (h : SvmMeta) (inv : CpiInvocation) : Memory :=
-  fun a => if (cpiWindows m prop h inv).any (·.contains a) then prop a else m a
+  cpiCommitByte (cpiWindows m prop h inv) (cpiCleared m h inv) prop m
 
 def cpiReturn (m : Memory) (h : SvmMeta) (inv : CpiInvocation) : List UInt8 × List UInt8 :=
   match h.cpiReturnDataHandler m inv with
@@ -363,6 +367,7 @@ theorem invoke_observation (priv : Input → UInt64 → Prop) (x : Input)
     (hp : MemAgreeOutside (priv x) prop₁ prop₂)
     (hi : invocation m₁ h a = invocation m₂ h a)
     (hw : cpiWindows m₁ prop₁ h (invocation m₁ h a) = cpiWindows m₂ prop₂ h (invocation m₂ h a))
+    (hk : cpiCleared m₁ h (invocation m₁ h a) = cpiCleared m₂ h (invocation m₂ h a))
     (hg : cpiTotalDataIncrease m₁ prop₁ (invocation m₁ h a) (cpiActiveInfos m₁ (invocation m₁ h a)) =
       cpiTotalDataIncrease m₂ prop₂ (invocation m₂ h a) (cpiActiveInfos m₂ (invocation m₂ h a)))
     (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a))
@@ -375,9 +380,11 @@ theorem invoke_observation (priv : Input → UInt64 → Prop) (x : Input)
   · unfold cpiHost
     rw [hg, hd, hc, hi]
   · intro addr ha
-    simp only [cpiMemory, hw]
+    simp only [cpiMemory, cpiCommitByte, hw, hk]
     split
     · exact hp addr ha
+    split
+    · rfl
     · exact hm addr ha
 
 /-- Actual CPI calls with equal decoding, host reads and callee proposals have identical
@@ -388,6 +395,7 @@ theorem invoke_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
     (hm : MemAgreeOutside (priv x) m₁ m₂) (hp : MemAgreeOutside (priv x) prop₁ prop₂)
     (hi : invocation m₁ h a = invocation m₂ h a)
     (hw : cpiWindows m₁ prop₁ h (invocation m₁ h a) = cpiWindows m₂ prop₂ h (invocation m₂ h a))
+    (hk : cpiCleared m₁ h (invocation m₁ h a) = cpiCleared m₂ h (invocation m₂ h a))
     (hg : cpiTotalDataIncrease m₁ prop₁ (invocation m₁ h a) (cpiActiveInfos m₁ (invocation m₁ h a)) =
       cpiTotalDataIncrease m₂ prop₂ (invocation m₂ h a) (cpiActiveInfos m₂ (invocation m₂ h a)))
     (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a))
@@ -399,7 +407,7 @@ theorem invoke_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
     solanaSyscallSem.call "sol_invoke_signed_c" a m₂ h = some (z.retCode, z.finalMem, z.finalHost) ∧
       ObsEqOutside priv x y z :=
   ⟨invoke_exact _ _ _ _ ready₁, invoke_exact _ _ _ _ ready₂,
-    invoke_observation priv x m₁ m₂ prop₁ prop₂ h a hm hp hi hw hg hd hc⟩
+    invoke_observation priv x m₁ m₂ prop₁ prop₂ h a hm hp hi hw hk hg hd hc⟩
 
 /-- A real source extern call with all five arguments and a live scalar return. -/
 def syscallSource (sym : String) (a : Args) : MonoProgram :=

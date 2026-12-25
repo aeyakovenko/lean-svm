@@ -42,6 +42,9 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
     cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)
   windowsDisjoint : ∀ w ∈ cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a),
     ∀ addr, priv addr → w.contains addr = false
+  cutsEq : cpiCleared m₁ env (invocation m₁ env a) = cpiCleared m₂ env (invocation m₁ env a)
+  cutsDisjoint : ∀ c ∈ cpiCleared m₂ env (invocation m₁ env a),
+    ∀ addr, priv addr → c.contains addr = false
 abbrev HostSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Prop :=
   ∀ f fc d saved dst sym args ss D ir env,
     ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
@@ -702,7 +705,7 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
       lengths := hc.invEq ▸ hc.dataLensEq ▸ hR1.lengths, budget := hc.invEq ▸ hc.dataIncEq ▸ hR1.budget }
   have hInvEq := hc.invEq
   have ⟨h1, h2, hObs⟩ := invoke_calls_agree (fun _ => priv) (dummyIn priv irMem env) irMem machMem p1 p2 env a
-    hR1 hR2 hAgPriv hProp hInvEq (hInvEq ▸ hc.windowsEq) (hInvEq ▸ hc.dataIncEq)
+    hR1 hR2 hAgPriv hProp hInvEq (hInvEq ▸ hc.windowsEq) (hInvEq ▸ hc.cutsEq) (hInvEq ▸ hc.dataIncEq)
     (by
       simp only [cpiReturn, ← hInvEq]
       rw [hc.handler.retData irMem machMem (invocation irMem env a) hAgPriv hc.inputsVisible])
@@ -719,6 +722,13 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
       rw [← hInvEq] at hw
       rw [hc.windowsDisjoint w hw addr hP] at hcW
       cases hcW
+  have hNoCut : ∀ addr, priv addr →
+      ((cpiCleared machMem env (invocation machMem env a)).any (·.contains addr)) = false :=
+    fun addr hP => Bool.eq_false_iff.mpr fun h => by
+      obtain ⟨c, hcm, hcc⟩ := List.any_eq_true.mp h
+      rw [← hInvEq] at hcm
+      rw [hc.cutsDisjoint c hcm addr hP] at hcc
+      cases hcc
   refine ⟨_, by rw [show cpiHost irMem p1 env (invocation irMem env a) =
                       cpiHost machMem p2 env (invocation machMem env a) from hObs.2.1]
                 exact h2, fun addr hNotS => ?_, fun addr hAddrF => ?_⟩
@@ -728,10 +738,16 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
         show ((cpiWindows irMem p1 env inv).any (·.contains addr)) = false
         rw [hc.windowsEq, hInvEq]
         exact hAny2
-      simp only [cpiMemory, hAny1, hAny2, Bool.false_eq_true, ↓reduceIte]
+      have hCut1 : ((cpiCleared irMem env (invocation irMem env a)).any (·.contains addr)) = false := by
+        show ((cpiCleared irMem env inv).any (·.contains addr)) = false
+        rw [hc.cutsEq, hInvEq]
+        exact hNoCut addr hP
+      simp only [cpiMemory, cpiCommitByte, hAny1, hAny2, hCut1, hNoCut addr hP,
+        Bool.false_eq_true, ↓reduceIte]
       exact hAgree addr hNotS
     · exact hObs.2.2 addr hP
-  · simp only [cpiMemory, hNoWin addr (hF addr hAddrF), Bool.false_eq_true, ↓reduceIte]
+  · simp only [cpiMemory, cpiCommitByte, hNoWin addr (hF addr hAddrF), hNoCut addr (hF addr hAddrF),
+      Bool.false_eq_true, ↓reduceIte]
 theorem invokeSigned_spillFrame (priv : Ptr → Prop) (a : Args) (env : Host) (irMem machMem : Memory)
     (rv : UInt64) (mem' : Memory) (env' : Host) (hAgree : MemAgreeOutside priv irMem machMem)
     (hc : HostMemoryContract priv env a irMem machMem) :
@@ -1046,7 +1062,8 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   refine
     { handler := h.handler, baselineNone := h.baselineNone, invEq := hInv.symm,
       inputsVisible := ?_, privValidEq := ?_, infosValidEq := ?_, committedEq := ?_,
-      dataLensEq := ?_, dataIncEq := ?_, returnedEq := ?_, windowsEq := ?_, windowsDisjoint := ?_ }
+      dataLensEq := ?_, dataIncEq := ?_, returnedEq := ?_, windowsEq := ?_, windowsDisjoint := ?_,
+      cutsEq := ?_, cutsDisjoint := ?_ }
   · rw [← hInv]
     refine ⟨hKey, hData, hMetas, fun m hm => hKeys m (hDec ▸ hm), fun idx info hi => ?_,
       fun cs hcs => ⟨(hSlots cs hcs).1, fun hx idx => ?_⟩⟩
@@ -1064,6 +1081,10 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   · intro w hw
     simp only [pOf, ← hInv] at hw
     exact h.windowsDisjoint w (h.windowsEq ▸ hw)
+  · rw [← hInv]; exact h.cutsEq.symm
+  · intro c hc
+    rw [← hInv] at hc
+    exact h.cutsDisjoint c (h.cutsEq ▸ hc)
 
 /-- The inputs of a syscall are in bytes the two memories share, so its argument contract
     does not depend on which of them is the IR's. -/
@@ -1477,7 +1498,14 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       windowsDisjoint := fun w hw => by
         rw [hInv0] at hw
         dsimp only [inv0] at hw
-        simp [cpiWindows, cpiActiveInfos] at hw }
+        simp [cpiWindows, cpiActiveInfos] at hw,
+      cutsEq := by
+        rw [hInv0]
+        simp [inv0, cpiCleared, cpiCuts, cpiActiveInfos],
+      cutsDisjoint := fun c hc => by
+        rw [hInv0] at hc
+        dsimp only [inv0] at hc
+        simp [cpiCleared, cpiCuts, cpiActiveInfos] at hc }
 private theorem emptyAccZeroIxCpiContract {env : Host} {irMem machMem : Memory}
     (hAgree : MemAgreeOutside backendPrivate irMem machMem) (hBase : env.cpiBaselineMem = none)
     (hResp : HostRespectsPrivate backendPrivate env.cpiHandler env.cpiReturnDataHandler)

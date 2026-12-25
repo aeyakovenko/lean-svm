@@ -98,10 +98,11 @@ theorem CpiStep.preserves_stack {call : CpiCallArgs} {rc : UInt64} {s s' : SvmSt
 theorem CpiStep.preserves_non_writable {call : CpiCallArgs} {rc : UInt64} {s s' : SvmState}
     (h : CpiStep call rc s s') (a : UInt64)
     (hnw : cpiAddrWritable s.mem (s.cpiHandler s.mem (call.inv s)).2 (call.inv s) a
-      (cpiModeOf s (call.inv s)) = false) :
+      (cpiModeOf s (call.inv s)) = false)
+    (kept : cpiClears s (call.inv s) a = false) :
     s'.mem a = s.mem a :=
   (sysInvokeSignedC_preserves_non_writable call.ixPtr call.infosPtr call.infosLen call.seedsPtr
-    call.seedsLen s s' rc h).2 a hnw
+    call.seedsLen s s' rc h).2 a hnw kept
 
 /-! ### 2. Inductive Multi-CPI Trace (`CpiRelTrace`) -/
 
@@ -165,13 +166,17 @@ theorem CpiRelTrace.preserves_non_writable {steps : List (SvmState × CpiCallArg
     {s0 sEnd : SvmState} (hTr : CpiRelTrace steps s0 sEnd) (a : UInt64)
     (hnw : ∀ p ∈ steps,
       cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a
-        (cpiModeOf p.1 (p.2.1.inv p.1)) = false) :
+        (cpiModeOf p.1 (p.2.1.inv p.1)) = false)
+    (kept : ∀ p ∈ steps,
+      cpiClears p.1 (p.2.1.inv p.1) a = false) :
     sEnd.mem a = s0.mem a := by
   induction hTr with
   | nil _ => rfl
   | @cons sa sb sc call rc rest hStep _ ih =>
     have hNow := hStep.preserves_non_writable a (hnw (sa, call, rc) List.mem_cons_self)
+      (kept (sa, call, rc) List.mem_cons_self)
     have hRest := ih (fun p hp => hnw p (List.mem_cons_of_mem _ hp))
+      (fun p hp => kept p (List.mem_cons_of_mem _ hp))
     exact hRest.trans hNow
 
 /-- Every `rc = 0` step in a `CpiRelTrace` satisfied `cpiPrivilegesValid = true`. -/
@@ -300,6 +305,8 @@ theorem runCpiCalls_spec (calls : List CpiCallArgs) (s0 sEnd : SvmState) (rcs : 
         (∀ p ∈ steps,
           cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a
             (cpiModeOf p.1 (p.2.1.inv p.1)) = false) →
+        (∀ p ∈ steps,
+          cpiClears p.1 (p.2.1.inv p.1) a = false) →
         sEnd.mem a = s0.mem a) ∧
       (∃ suffix,
         sEnd.cpiTrace = s0.cpiTrace ++ suffix ∧

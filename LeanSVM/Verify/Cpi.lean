@@ -275,7 +275,8 @@ theorem sysInvokeSignedC_preserves_caller_frame
         Nat.mod_eq_of_lt (by omega)
       omega
     omega
-  apply sysInvokeSignedC_preserves_foreign_account_data ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep x
+  refine sysInvokeSignedC_preserves_foreign_account_data ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep x
+    ?_ (cpiClears_below _ _ (Nat.lt_of_lt_of_le hx (by decide)))
   dsimp only
   intro info hmem hmaw
   rcases hAccsAboveStack info hmem hmaw with

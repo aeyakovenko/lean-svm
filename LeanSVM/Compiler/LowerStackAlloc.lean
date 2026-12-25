@@ -2128,7 +2128,8 @@ private theorem invoke_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
       · simp only [h3, ↓reduceIte, stepRebase]
       · simp only [h3, Bool.false_eq_true, ↓reduceIte]
         have hmode : cpiModeOf { s with stackSp := sp } inv = cpiModeOf s inv := rfl
-        rw [hmode]
+        have hcuts : cpiCuts { s with stackSp := sp } inv = cpiCuts s inv := rfl
+        rw [hmode, hcuts]
         by_cases h4 : ((s.cpiHandler s.mem inv).1 != 0) = true
         · simp only [h4, ↓reduceIte, stepRebase]
         · simp only [h4, Bool.false_eq_true, ↓reduceIte]

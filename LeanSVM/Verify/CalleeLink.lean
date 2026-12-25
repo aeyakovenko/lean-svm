@@ -3050,7 +3050,7 @@ theorem sysInvokeSignedC_calleeLinked_contract
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then
           proposedMem a
-        else s.mem a) := by
+        else if cpiClears s inv a then 0 else s.mem a) := by
   obtain ⟨_, _, _, proposedMem, hCall, hSp, hH, hPid, hSl, hMem, _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen s s' hSys
   rw [hCpi] at hCall
@@ -3552,7 +3552,7 @@ theorem cpi_setup_and_invoke_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have hAccLoLt : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
   rcases (bind_ok_iff _ _ 0 s0 s').mp hOk with ⟨_, s1, hMetas, hRest1⟩
   rcases (bind_ok_iff _ _ 0 s1 s').mp hRest1 with ⟨_, s2, hInfos, hRest2⟩
@@ -3789,7 +3789,7 @@ theorem cpi_setup_and_invoke1_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have hL := cpi_setup_and_invoke_spec ixPtr metasPtr infosPtr progKeyPtr dataPtr dataLen seedsPtr seedsLen
     [(a0, w0, sg0)] s0 s' (by simp) hIxLo hMetasLo hInfosLo hDisjIxMetas hDisjIxInfos hDisjMetasInfos
     (by intro e he; simp only [List.mem_singleton] at he; subst he; exact hA0)
@@ -3834,7 +3834,7 @@ theorem cpi_setup_and_invoke1_require_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h0 : (do
       CPI.writeMeta metasPtr a0 w0 sg0
       CPI.writeAccountInfo infosPtr a0
@@ -3885,7 +3885,7 @@ theorem cpi_setup_and_invoke2_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have hL := cpi_setup_and_invoke_spec ixPtr metasPtr infosPtr progKeyPtr dataPtr dataLen seedsPtr seedsLen
     [(a0, w0, sg0), (a1, w1, sg1)] s0 s' (by simp) hIxLo hMetasLo hInfosLo hDisjIxMetas hDisjIxInfos hDisjMetasInfos
     (by intro e he; simp only [List.mem_cons, List.not_mem_nil, or_false] at he
@@ -3936,7 +3936,7 @@ theorem cpi_setup_and_invoke2_require_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h0 : (do
       CPI.writeMeta metasPtr a0 w0 sg0
       CPI.writeMeta (metasPtr + 16) a1 w1 sg1
@@ -3995,7 +3995,7 @@ theorem cpi_setup_and_invoke3_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h112 : infosPtr + 56 + 56 = infosPtr + 112 := by rw [u64_add_assoc]; rfl
   have hL := cpi_setup_and_invoke_spec ixPtr metasPtr infosPtr progKeyPtr dataPtr dataLen seedsPtr seedsLen
     [(a0, w0, sg0), (a1, w1, sg1), (a2, w2, sg2)] s0 s' (by simp)
@@ -4054,7 +4054,7 @@ theorem cpi_setup_and_invoke3_require_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h0 : (do
       CPI.writeMeta metasPtr a0 w0 sg0
       CPI.writeMeta (metasPtr + 16) a1 w1 sg1
@@ -4120,7 +4120,7 @@ theorem cpi_setup_and_invoke4_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h112 : infosPtr + 56 + 56 = infosPtr + 112 := by rw [u64_add_assoc]; rfl
   have h168 : infosPtr + 112 + 56 = infosPtr + 168 := by rw [u64_add_assoc]; rfl
   have hL := cpi_setup_and_invoke_spec ixPtr metasPtr infosPtr progKeyPtr dataPtr dataLen seedsPtr seedsLen
@@ -4185,7 +4185,7 @@ theorem cpi_setup_and_invoke4_require_spec
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable sPre.mem proposedMem inv a (cpiModeOf sPre inv) then
           proposedMem a
-        else sPre.mem a) := by
+        else if cpiClears sPre inv a then 0 else sPre.mem a) := by
   have h0 : (do
       CPI.writeMeta metasPtr a0 w0 sg0
       CPI.writeMeta (metasPtr + 16) a1 w1 sg1

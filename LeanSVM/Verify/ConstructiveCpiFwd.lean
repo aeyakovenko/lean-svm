@@ -31,9 +31,8 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
     (hBudget : s.txDataAllocated + cpiTotalDataIncrease s.mem propMem inv
       (cpiActiveInfos s.mem inv) ≤ MAX_TX_DATA_ALLOC) :
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 { s with
-      mem := fun a => if ((cpiActiveInfos s.mem inv).filterMap
-          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
-        then propMem a else s.mem a,
+      mem := cpiCommitByte ((cpiActiveInfos s.mem inv).filterMap
+          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))) (cpiCuts s inv) propMem s.mem,
       txDataAllocated := s.txDataAllocated +
         cpiTotalDataIncrease s.mem propMem inv (cpiActiveInfos s.mem inv),
       returnData := (match s.cpiReturnDataHandler s.mem inv with
@@ -43,14 +42,12 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
         | none => ([], [])
         | some (pid, rdata) => if rdata.isEmpty then ([], []) else (rdata, pid)).2,
       cpiBaselineMem := if s.cpiBaselineMem.isSome then
-        some (fun a => if ((cpiActiveInfos s.mem inv).filterMap
-          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
-          then propMem a else s.mem a) else s.cpiBaselineMem,
+        some (cpiCommitByte ((cpiActiveInfos s.mem inv).filterMap
+          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))) (cpiCuts s inv) propMem s.mem) else s.cpiBaselineMem,
       cpiTrace := s.cpiTrace ++ [inv],
       cpiCalls := s.cpiCalls ++ [cpiCallOf s.mem
-        (fun a => if ((cpiActiveInfos s.mem inv).filterMap
-          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
-          then propMem a else s.mem a) inv] } := by
+        (cpiCommitByte ((cpiActiveInfos s.mem inv).filterMap
+          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))) (cpiCuts s inv) propMem s.mem) inv] } := by
   have guard : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = false := by
     rcases hInfos with h | h
     · simp [hIx, h]

@@ -698,7 +698,8 @@ theorem sysInvokeSignedC_ok0_elim
       s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler ∧
       s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
       (∀ a : UInt64, s'.mem a =
-        if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then proposedMem a else s.mem a) ∧
+        if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then proposedMem a
+        else if cpiClears s inv a then 0 else s.mem a) ∧
       (cpiModeOf s inv == .committed → cpiCommittedWritebackOk s.mem proposedMem inv = true) ∧
       (s.cpiBaselineMem.isSome = true →
         cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
@@ -783,10 +784,7 @@ theorem sysInvokeSignedC_ok0_elim
                     by rw [← hs'], by rw [← hs'], by rw [← hs'], by rw [← hs'], fun a => ?_, hComOk,
                     hBaseOk⟩
                   rw [← hs']
-                  dsimp only
-                  rw [filterMap_any_contains_eq_cpiAddrWritable s.mem proposedMem inv
-                    (cpiActiveInfos s.mem inv) a (cpiModeOf s inv)]
-                  rfl
+                  exact cpiCommit_mem s proposedMem inv a
 
 /-- `sysInvokeSignedC ... s = .ok 0 s'` always preserves `s.rent`. -/
 theorem sysInvokeSignedC_rent
@@ -805,14 +803,19 @@ theorem sysInvokeSignedC_mem_eq_of_proposed_eq
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
         s.callerSlotOrigDataLens) = (0, proposedMem) →
-      proposedMem x = s.mem x) :
+      proposedMem x = s.mem x)
+    (kept : cpiClears s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+        s.callerSlotOrigDataLens) x = false) :
     s'.mem x = s.mem x := by
   obtain ⟨_, _, _, proposedMem, hCall, _, _, _, _, hMem, _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen s s' h
   rw [hMem x]
   split
   · exact hProp proposedMem hCall
-  · rfl
+  · rw [kept]
+    rfl
 
 /-- Handler-swap lemma for `sysInvokeSignedC`. -/
 theorem sysInvokeSignedC_swap_handler
@@ -2106,6 +2109,10 @@ theorem cpiPolicy_single_writable_no_signer_frame
     (∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
       ¬ (acc0.toNat + 72 ≤ a.toNat ∧
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
+      cpiClears sPre (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
+        sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
+        sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens) a = false →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
@@ -2142,8 +2149,8 @@ theorem cpiPolicy_single_writable_no_signer_frame
   have hEqOf : ∀ a : UInt64,
       ¬ inSpanNat info0.dataPtr (info0.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) a →
       ¬ inSpan info0.lamportsPtr 8 a → ¬ inSpan (info0.lamportsPtr + 8) 8 a →
-      ¬ inSpan (info0.infoPtr + 16) 8 a → s'.mem a = sPre.mem a := fun a h1 h2 h3 h4 => by
-    rw [hMemS' a]
+      ¬ inSpan (info0.infoPtr + 16) 8 a → cpiClears sPre inv a = false → s'.mem a = sPre.mem a := fun a h1 h2 h3 h4 kept => by
+    rw [hMemS' a, kept]
     split
     · exact hIso a h1 h2 h3 h4
     · rfl
@@ -2166,12 +2173,13 @@ theorem cpiPolicy_single_writable_no_signer_frame
       exact hEq)),
     hSpS', ?_, ?_⟩
   · intro a hLo hHi
-    exact hEqOf a (fun hin => by unfold inSpanNat at hin; omega) (fun hin => by unfold inSpan at hin; omega)
+    refine hEqOf a (fun hin => by unfold inSpanNat at hin; omega) (fun hin => by unfold inSpan at hin; omega)
       (fun hin => by unfold inSpan at hin; omega) (fun hin => by unfold inSpan at hin; omega)
-  · intro a hLo hOut
-    exact hEqOf a (fun hin => hOut (by unfold inSpanNat at hin; rw [hDataN, hInfo0Dlen, hMaxInc] at hin; omega))
+      (cpiClears_below _ _ hHi)
+  · intro a hLo hOut kept
+    refine hEqOf a (fun hin => hOut (by unfold inSpanNat at hin; rw [hDataN, hInfo0Dlen, hMaxInc] at hin; omega))
       (fun hin => hOut (by unfold inSpan at hin; omega)) (fun hin => hOut (by unfold inSpan at hin; omega))
-      (fun hin => by unfold inSpan at hin; omega)
+      (fun hin => by unfold inSpan at hin; omega) kept
 
 /-- **MASTER AGAVE SINGLE-WRITABLE EXTERNAL CPI FRAME (`cpiPolicyAgave_single_writable_frame`, W2/W7)**:
     Signer-agnostic (works for BOTH 0-signer AND PDA-signed external matcher CPIs!) under
@@ -2208,6 +2216,10 @@ theorem cpiPolicyAgave_single_writable_frame
     (∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
       ¬ (acc0.toNat + 40 ≤ a.toNat ∧
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
+      cpiClears sPre (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
+        sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
+        sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens) a = false →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
@@ -2240,8 +2252,8 @@ theorem cpiPolicyAgave_single_writable_frame
       ¬ inSpanNat info0.dataPtr (info0.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) a →
       ¬ inSpan info0.lamportsPtr 8 a → ¬ inSpan (info0.lamportsPtr + 8) 8 a →
       ¬ inSpan (info0.infoPtr + 16) 8 a → ¬ inSpan info0.ownerPtr 32 a →
-      s'.mem a = sPre.mem a := fun a h1 h2 h3 h4 h5 => by
-    rw [hMemS' a]
+      cpiClears sPre inv a = false → s'.mem a = sPre.mem a := fun a h1 h2 h3 h4 h5 kept => by
+    rw [hMemS' a, kept]
     split
     · exact hIso a h1 h2 h3 h4 (fun _ => h5)
     · rfl
@@ -2259,16 +2271,16 @@ theorem cpiPolicyAgave_single_writable_frame
   have hMaxInc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
   refine ⟨hSpS', ?_, ?_⟩
   · intro a hLo hHi
-    exact hEqOf a (fun hin => by unfold inSpanNat at hin; omega) (fun hin => by unfold inSpan at hin; omega)
+    refine hEqOf a (fun hin => by unfold inSpanNat at hin; omega) (fun hin => by unfold inSpan at hin; omega)
       (fun hin => by unfold inSpan at hin; omega) (fun hin => by unfold inSpan at hin; omega)
-      (fun hin => by unfold inSpan at hin; omega)
-  · intro a hLo hOut
-    exact hEqOf a
+      (fun hin => by unfold inSpan at hin; omega) (cpiClears_below _ _ hHi)
+  · intro a hLo hOut kept
+    refine hEqOf a
       (fun hin => hOut (by unfold inSpanNat at hin; rw [hDataN, hInfo0Dlen, hMaxInc] at hin; omega))
       (fun hin => hOut (by unfold inSpan at hin; omega))
       (fun hin => hOut (by unfold inSpan at hin; omega))
       (fun hin => by unfold inSpan at hin; omega)
-      (fun hin => hOut (by unfold inSpan at hin; omega))
+      (fun hin => hOut (by unfold inSpan at hin; omega)) kept
 
 /-- **MASTER AGAVE 0-SIGNER SINGLE-WRITABLE FRAME (`cpiPolicyAgave_single_writable_no_signer_frame`, W2/W7)**:
     Drop-in `CpiPolicyAgave` upgrade of `cpiPolicy_single_writable_no_signer_frame`:
@@ -2310,6 +2322,10 @@ theorem cpiPolicyAgave_single_writable_no_signer_frame
     (∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
       ¬ (acc0.toNat + 40 ≤ a.toNat ∧
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
+      cpiClears sPre (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
+        sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
+        sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens) a = false →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
