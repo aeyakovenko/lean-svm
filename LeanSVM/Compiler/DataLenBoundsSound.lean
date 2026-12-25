@@ -510,6 +510,15 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
     have ⟨hInv2, hHa2⟩ := ihRest hCpiOrNo hInv1
     exact ⟨hInv2, fun hNo => headersAgree_trans (hHa1 hNo) (hHa2 hNo)⟩
 
+private theorem no_callTagWord_next {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert}
+    {c : IRCursor} {t w : VReg} {lbl : String} {args : Array VReg} {rest : List Stmt}
+    (hInv : CursorInv cert layout prog h0 noCpi fcert c) (hStmtsEq : c.stmts = .callTagWord t w lbl args :: rest) :
+    False := by
+  obtain ⟨_, _, _, _, env, _, _, _, hStmts, _⟩ := hInv
+  rw [hStmtsEq] at hStmts
+  simp [checkAndStepStmts, checkAndStepStmt, checkAndStepStmtCore] at hStmts
+
 /-- Nested reachability `IRReachWithCalls` (entry + all called helpers) preserves `CursorInv`. -/
 theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayout}
     {prog : Program} {h0 : SvmMeta}
@@ -544,6 +553,11 @@ theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : 
       exact ⟨hc, Or.inl hCalleeInv⟩
     · obtain ⟨hc, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
       exact ⟨hc, Or.inl hCalleeInv⟩
+  | enterCallTagWord _ hStmtsEq _ _ _ ih =>
+    -- the VC refuses this statement, so no checked cursor stands before it
+    intro noCpi fcert hCpiOrNo hInv
+    obtain ⟨fcert1, h1 | ⟨_, h1⟩⟩ := ih hCpiOrNo hInv
+    all_goals exact (no_callTagWord_next h1 hStmtsEq).elim
 
 /-- Any cursor satisfying `CursorInv` whose next statement is `s` obeys `StmtAccessInBounds`
     against the dynamic live account regions `layout.liveRegions c.st.mem`. -/
