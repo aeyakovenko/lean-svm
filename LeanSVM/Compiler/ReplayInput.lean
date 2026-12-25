@@ -197,17 +197,13 @@ private theorem inBounds_sound {size s slots} {ctx : LowerCtx} {x : Input}
     (h : inBounds size slots ctx.cert.nodes.toList s = true) :
     BoundaryLoadsOutsidePrivate ctx {x with privateRegion := scratch slots x} s := by
   rintro ⟨n, hn, _, _, _, boundary⟩
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_⟩
   · intro dst fn args body env k mc w addr hs hw ha i hi priv
     simp only [hs, inBounds, hw, Option.orElse, ha, Bool.and_eq_true, List.all_eq_true,
       Bool.or_eq_true, List.mem_range, Bool.not_eq_true', bne_iff_ne] at h
     rcases h.2 with outside | internal
     · exact Bool.noConfusion ((outside i hi).symm.trans (Std.HashSet.contains_iff_mem.mpr priv.1))
     · exact internal n hn (MonoState.running.inj (boundary.symm.trans hs)).1
-  · intro dst args body env k mc p cnt out hs
-    simp only [hs, inBounds] at h
-    split at h
-    all_goals simp [ReplaySyscall.check] at h
   · intro dst sym args body env k mc xs ca rv mem host mem2 hs ev sys agree call
     simp only [hs, inBounds, ev, Option.bind_some, sys] at h
     exact ReplaySyscall.respects h _ _ _ _ _ _ _ _ agree call

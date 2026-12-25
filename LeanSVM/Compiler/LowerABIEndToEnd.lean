@@ -2077,7 +2077,6 @@ private theorem narrow_scratch_compose (priv : Input → Ptr → Prop) (ctx : Lo
 /-- Node gate for scratch-aware cursor validation with hoisted out-slot summaries. -/
 def checkCursorScratchNodeCertWithOuts (outs : List OutSlotSummary)
     (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  LowerCursorDisplaced.checkSha256ABI ctx n ||
     LowerCursorHeader.checkLoopScalarJoinReturn ctx n ||
     LowerCursorHeader.checkRecursiveScalarHeaderCert rf ctx n ||
     LowerCursorDisplacedBranched.checkBranchedClockCert rf ctx n ||
@@ -2090,7 +2089,6 @@ def checkCursorScratchNodeCertWithOuts (outs : List OutSlotSummary)
 /-- Node gate for scratch-aware cursor validation with hoisted ABI tables and out-slot summaries. -/
 def checkCursorScratchNodeCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
     (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  LowerCursorDisplaced.checkSha256ABI ctx n ||
     LowerCursorHeader.checkLoopScalarJoinReturn ctx n ||
     LowerCursorHeader.checkRecursiveScalarHeaderCert rf ctx n ||
     LowerCursorDisplacedBranched.checkBranchedClockCert rf ctx n ||
@@ -2127,10 +2125,8 @@ theorem checkCursorScratchNode_sound {priv : Input → Ptr → Prop} {ctx n}
   · obtain h2 | halloc := Bool.or_eq_true_iff.mp h1
     · obtain h3 | hdisp := Bool.or_eq_true_iff.mp h2
       · obtain h4 | hbr := Bool.or_eq_true_iff.mp h3
-        · obtain h5 | hhdr := Bool.or_eq_true_iff.mp h4
-          · obtain hsha | hlsj := Bool.or_eq_true_iff.mp h5
-            · exact lift_scratch_narrow (LowerCursorDisplaced.checkSha256ABI_sim hn hsha)
-            · exact lift_scratch_narrow (LowerCursorHeader.loopScalarJoinReturn_sim hn hlsj)
+        · obtain hlsj | hhdr := Bool.or_eq_true_iff.mp h4
+          · exact lift_scratch_narrow (LowerCursorHeader.loopScalarJoinReturn_sim hn hlsj)
           · exact lift_scratch_narrow (LowerCursorHeader.recursiveScalarHeader_sim hn hhdr)
         · exact lift_scratch_narrow (LowerCursorDisplacedBranched.branchedClock_sim hn hbr)
       · exact lift_scratch_narrow (LowerCursorDisplaced.displacedClock_sim hn hdisp)

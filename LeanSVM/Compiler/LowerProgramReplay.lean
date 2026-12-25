@@ -660,14 +660,10 @@ private theorem checkCursorScratchNodeCert_sound {priv : Input → Ptr → Prop}
   · obtain h2 | halloc := Bool.or_eq_true_iff.mp h1
     · obtain h3 | hdisp := Bool.or_eq_true_iff.mp h2
       · obtain h4 | hbr := Bool.or_eq_true_iff.mp h3
-        · obtain h5 | hhdr := Bool.or_eq_true_iff.mp h4
-          · obtain hsha | hlsj := Bool.or_eq_true_iff.mp h5
-            · exact lift_scratch_cert (rf := rf) (nf := nf)
-                (fun ks x ms ic cs hsr _ habi _ _ =>
-                  LowerCursorDisplaced.checkSha256ABI_sim_core hn hsha ks x ms ic cs hsr habi)
-            · exact lift_scratch_cert (rf := rf) (nf := nf)
-                (fun ks x ms ic cs hsr _ habi _ _ =>
-                  LowerCursorHeader.loopScalarJoinReturn_sim_core hn hlsj ks x ms ic cs hsr habi)
+        · obtain hlsj | hhdr := Bool.or_eq_true_iff.mp h4
+          · exact lift_scratch_cert (rf := rf) (nf := nf)
+              (fun ks x ms ic cs hsr _ habi _ _ =>
+                LowerCursorHeader.loopScalarJoinReturn_sim_core hn hlsj ks x ms ic cs hsr habi)
           · exact lift_scratch_cert (rf := rf) (nf := nf)
               (fun ks x ms ic cs hsr hrf habi _ _ =>
                 let ⟨hh, hnext⟩ := LowerCursorHeader.recursiveScalarHeaderCert_sim rf.cert rf.hCheck

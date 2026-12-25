@@ -179,7 +179,6 @@ def diagnoseStrictValidate (r : CertifiedCompileResult) (ev : LowerEvidence) :
           LowerABIEndToEnd.checkAllocABICert rf ctx n ||
           LowerCursorHeader.checkRecursiveScalarHeaderCert rf ctx n ||
           LowerCursorHeader.checkLoopScalarJoinReturn ctx n ||
-          LowerCursorDisplaced.checkSha256ABI ctx n ||
           LowerCursorDisplaced.checkSafeSyscallABI ctx n
     let failed :=
       if usesCursor then strictFailedCursorScratchNodes r.rawProg ev

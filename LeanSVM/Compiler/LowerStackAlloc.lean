@@ -1915,7 +1915,8 @@ def SafeSyscall (sym : String) : Prop :=
   sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
     sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
     sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data" ∨ sym = "sol_memset_" ∨
-    sym = "sol_get_return_data"
+    sym = "sol_get_return_data" ∨ sym = "sol_sha256" ∨ sym = "sol_keccak256" ∨
+    sym = "sol_blake3"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
 
@@ -2026,6 +2027,41 @@ private theorem getReturnData_step_stackSp (a b c sp : UInt64) (s : SvmState) :
     · simp only [h2, ↓reduceIte, stepRebase]
     · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
 
+private theorem hasNullSlice_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
+    ({ s with stackSp := sp } : SvmState).hasNullSlice p n = s.hasNullSlice p n := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ n ih =>
+    simp only [SvmState.hasNullSlice, ih]
+    rfl
+
+private theorem readSliceVec_stackSp (s : SvmState) (sp p : UInt64) (n : Nat) :
+    ({ s with stackSp := sp } : SvmState).readSliceVec p n = s.readSliceVec p n := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ n ih =>
+    have h64 : ∀ a, ({ s with stackSp := sp } : SvmState).readU64 a = s.readU64 a := fun _ => rfl
+    simp only [SvmState.readSliceVec, ih, h64, readBytes_stackSp]
+
+/-- The three slice hashes (`sol_sha256`, `sol_keccak256`, `sol_blake3`) differ only in `hash`. -/
+private theorem sliceHash_step_stackSp (hash : List UInt8 → List UInt8)
+    (p n out sp : UInt64) (s : SvmState) :
+    (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
+        ({ s with stackSp := sp } : SvmState).hasNullSlice p n.toNat then
+      SvmStep.err Err.invalidArgument { s with stackSp := sp }
+    else .ok 0 (({ s with stackSp := sp } : SvmState).writeBytes out
+      (hash (({ s with stackSp := sp } : SvmState).readSliceVec p n.toNat)))) =
+    stepRebase sp
+      (if out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
+          s.hasNullSlice p n.toNat then
+        SvmStep.err Err.invalidArgument s
+      else .ok 0 (s.writeBytes out (hash (s.readSliceVec p n.toNat)))) := by
+  rw [hasNullSlice_stackSp, readSliceVec_stackSp]
+  by_cases hg : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000 ||
+      s.hasNullSlice p n.toNat) = true
+  · simp only [hg, ↓reduceIte, stepRebase]
+  · simp only [hg, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
+
 private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
     sysCreateProgramAddress a b c d { s with stackSp := sp } =
       stepRebase sp (sysCreateProgramAddress a b c d s) := by
@@ -2129,7 +2165,7 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
     (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
       rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
     rfl
   · rw [clock_call, clock_call]
@@ -2162,6 +2198,12 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
       rfl
   · exact call_rebase_of_step (sysGetReturnData args.1 args.2.1 args.2.2.1) mem host sp
       (getReturnData_step_stackSp _ _ _ sp _)
+  · exact call_rebase_of_step (sysSha256 args.1 args.2.1 args.2.2.1) mem host sp
+      (sliceHash_step_stackSp Sha256.hash _ _ _ sp _)
+  · exact call_rebase_of_step (sysKeccak256 args.1 args.2.1 args.2.2.1) mem host sp
+      (sliceHash_step_stackSp Keccak256.hash _ _ _ sp _)
+  · exact call_rebase_of_step (sysBlake3 args.1 args.2.1 args.2.2.1) mem host sp
+      (sliceHash_step_stackSp Blake3.hash _ _ _ sp _)
 
 def SafeRhs : MonoRhs → Prop
   | .app fn _ => fn ≠ `LeanSVM.rawStackAlloc

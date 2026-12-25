@@ -58,12 +58,7 @@ theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoa
   intro s hs ⟨n, hn, env0, k0, mc0, hms⟩
   have hNode := List.all_eq_true.mp hAllNodes n hn
   obtain ⟨hLoadAcc, hShaAcc⟩ := hAcc s hs
-  have hSha : Sha256ReadsOutsidePrivate { x with privateRegion := lowerPrivate ctx x } s := by
-    intro dst args body env k mc p cnt out hEq hEv
-    obtain ⟨hCode, rfl, rfl, rfl⟩ := MonoState.running.inj (hEq.symm.trans hms)
-    exact slicesVisible_of_boundaryMem hVis (fun hStk => hStackVis s hs n hn (Or.inr hStk))
-      (hShaAcc n hn dst args body env k mc p cnt out hms hCode.symm hEv)
-  refine ⟨?_, hSha, ?_⟩
+  refine ⟨?_, ?_⟩
   · intro dst fn args body env k mc w addr hEq hLk hHead i hi
     obtain ⟨hCode, rfl, rfl, rfl⟩ := MonoState.running.inj (hEq.symm.trans hms)
     rcases hLoadAcc n hn dst fn args body env k mc w addr hms hCode.symm hLk hHead with hB | hStk
@@ -96,7 +91,9 @@ theorem boundaryAccess_of_visible {fcert : FrameLayoutCert} {bcert : BoundaryLoa
             · subst hS256
               simp only [beq_self_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hNode
               obtain ⟨p, cnt, out, rfl, rfl⟩ := sysArgs_len3 ((evalAtoms_length hEv).trans hNode.2) hSys
-              exact sha256_respects_of_slices hAgree (hSha dst args body env k mc p cnt out hEq hEv) hCall
+              exact sha256_respects_of_slices hAgree
+                (slicesVisible_of_boundaryMem hVis (fun hStk => hStackVis s hs n hn (Or.inr hStk))
+                  (hShaAcc n hn dst args body env k mc p cnt out hms hCode.symm hEv)) hCall
             · simp only [beq_false_of_ne hS256, Bool.false_eq_true, ↓reduceIte, List.contains_eq_mem,
                 decide_eq_true_eq] at hNode
               exact (hExtra s hs) dst sym args body env k mc xs callArgs rv mem host mem2
