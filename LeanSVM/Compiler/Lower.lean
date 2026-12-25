@@ -151,7 +151,7 @@ structure EscSummary where
   numVals    : Nat
   usesPack   : Bool
   fallible   : Bool
-  /-- Byte offset of the fallible result slot inside the `> 5`-arg pack buffer. -/
+  /-- Byte offset of the fallible result slot inside the `> 7`-arg pack buffer. -/
   retPackOff : Int := 0
   /-- `false` while the helper body is still being lowered (mutual recursion through an
       in-progress outlined helper): callers then assume the worst case for every argument. -/
@@ -236,7 +236,7 @@ structure LowerState where
   helperArithmetic : Bool := false
   /-- Reusable 16-byte stack buffer for fallible outlined `SolanaM α` helper out-pointers. -/
   callRetSlotOff? : Option Int16 := none
-  /-- Reusable stack arg-pack buffer `(baseOff, byteCap)` for `> 5`-arg outlined helpers. -/
+  /-- Reusable stack arg-pack buffer `(baseOff, byteCap)` for `> 7`-arg outlined helpers. -/
   callArgsPack?   : Option (Int16 × Nat) := none
   /-- Byte size of the stack buffer whose base each `stackAddr` result `VReg` of the current sBPF
       function denotes (`stackAlloc`s and compiler slots), for the frame-access check. -/
@@ -497,7 +497,7 @@ private def getOrAllocCallRetSlot : LowerM (VReg × Int16) := do
     noteAllocExt r 16
     return (r, sOff)
 
-/-- Reuse a stack arg-pack buffer of at least `needBytes` bytes for `> 5`-arg outlined helpers. -/
+/-- Reuse a stack arg-pack buffer of at least `needBytes` bytes for `> 7`-arg outlined helpers. -/
 private def getOrAllocArgsPack (needBytes : Nat) : LowerM (VReg × Int16) := do
   let aligned := ((needBytes + 7) / 8) * 8
   let st ← get
@@ -7039,7 +7039,7 @@ partial def lowerCode
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
                     let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
-                    let usesPack := totalPassSlots > 5
+                    let usesPack := totalPassSlots > 7
                     let retPackOff : Int16 := Int16.ofInt ((numValArgs - 4) * 8)
                     match (← get).outlinedNames.get? declName with
                       | some lbl => pure (some lbl)
@@ -7253,7 +7253,7 @@ partial def lowerCode
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
                     let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
-                    let usesPack := totalPassSlots > 5
+                    let usesPack := totalPassSlots > 7
                     let packBytes := (totalPassSlots - 4) * 8 + (if isFallibleSvm then 8 else 0)
                     let retPackOff : Int16 := Int16.ofInt ((numValArgs - 4) * 8)
                     let mut callArgs : Array VReg := #[]
