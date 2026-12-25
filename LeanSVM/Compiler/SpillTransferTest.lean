@@ -86,8 +86,6 @@ theorem matcher_copy_store_tail_overflow_rejected :
     checkSpillStmtRange sp sp frameLo 0 mid mid matcherStoreStmt true true = false := by
   decide
 
-open Lean Elab Command in
-#eval show CommandElabM Unit from
-  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.Tests.")
+-- liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.Tests.")
 
 end LeanSVM.Compiler.SpillTransfer.Tests

@@ -59,7 +59,8 @@ def WalkKind.maxOff : WalkKind → Int
 
 inductive Acc0Val where
   | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool) | fixedDup (idx : Nat)
-  | fixedDataLen (idx minLen : Nat) | fixedDataBound (idx : Nat) (slack : Nat := 0)
+  | fixedDataLen (idx minLen : Nat)
+  | fixedDataBound (idx : Nat) (slack : Nat := 0) (below : Nat := 18446744073709551615)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 inductive BoxZone where
@@ -106,6 +107,8 @@ inductive SpillVal where
   | ixBound (base stride : Nat) (lo hi : Int)
   | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
   | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
+  /-- `room` bytes from here are in no frame: input, below the stack, or above `0x200001000 + floor`. -/
+  | noFrame (floor : Int) (room : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 def spillAddr : SpillVal → SpillVal
   | .accOffset ks l h => .inputPtr (8 + ks.foldl min 255 * 8 + l)
@@ -118,9 +121,19 @@ def spillRange : SpillVal → Int × Int
   | .stride _ _ _ l h | .numAccs l h | .ixBound _ _ l h => (l, h)
   | .accDupByte | .acc0 .dupByte | .acc0 (.fixedDup _) => (0, 255)
   | .acc0 (.fixedDataLen _ m) => (m, 18446744073709551615)
+  | .acc0 (.fixedDataBound _ _ b) => (0, b)
   | _ => (0, 18446744073709551615)
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v
+/-- The floor of every input address: `0x400000000 - 0x200001000`. -/
+def inputFloor : Int := 0x1FFFFF000
+/-- What a pointer value says about staying out of the frames. -/
+def asNoFrame : SpillVal → Option (Int × Nat)
+  | .noFrame f r => some (f, r)
+  | .inputPtr l h => if 0 ≤ l && l ≤ h && h < 4294967296 then some (inputFloor, (4294967296 - h).toNat) else none
+  | .accWalk .. | .accWalkOff .. | .accOffset .. | .accCursor _ | .accLength _ => some (inputFloor, 4294967296)
+  | .regionPtr bl bh _ h => if 0 ≤ bl && h ≤ bh && bh ≤ regionTop then some (bl, (bh - h).toNat) else none
+  | _ => none
 def spillCapacity : SpillVal → Nat
   | .stackPtr _ bh _ h | .regionPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n _ => n | _ => 0
 def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
@@ -292,7 +305,9 @@ def spillWritable (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .inputPtr l h => spillInput l (h + n)
   | .stackPtr bl bh l h | .regionPtr bl bh l h => bl ≤ l && l ≤ h && h + n ≤ bh
-  | .purePtrBox k => n ≤ k | _ => n == 0
+  | .purePtrBox k => n ≤ k
+  | .noFrame f r => inputFloor ≤ f && n ≤ r
+  | _ => n == 0
 private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   match p with
   | .accCursor k => if n == 1 then .header k false 0 255 else .unknown
