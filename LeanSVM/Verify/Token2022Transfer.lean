@@ -330,7 +330,7 @@ private theorem credit_word {s t : SvmState} {m : UInt64 → UInt8} {inv : CpiIn
     exact Nat.sub_lt_left_of_lt_add hx.1 hx.2
   have hit : cpiAddrWritable s.mem m inv x (cpiModeOf s inv) = true := by
     refine List.any_eq_true.mpr ⟨w, active, ?_⟩
-    simp [cpiAccountWritable, cpiWriteWindowOf, wr, CpiWriteWindow.contains, gain, off]
+    simp [cpiAccountWritable, cpiWriteWindowOf, wr, CpiWriteWindow.contains, off]
   exact ((post x).trans (ite_eq_left hit)).symm
 
 section

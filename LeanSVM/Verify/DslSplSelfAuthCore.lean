@@ -37,9 +37,9 @@ structure TransferViewsGeomSelfAuth (s0 : SvmState) (tokProg src mint dst : Acco
   lensMax  : ∀ a ∈ ([src, mint, dst] : List AccountView),
     s0.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN
   disjHdr  : ∀ a ∈ ([src, mint, dst] : List AccountView),
-    ∀ k : UInt64, k.toNat < 8 →
-      ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accDataLenOffset + k) ∧
-      ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accDataLenOffset + k)
+    ∀ k : UInt64, k.toNat < 16 →
+      ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accLamportsOffset + k) ∧
+      ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accLamportsOffset + k)
   txOk     : s0.txDataAllocated ≤ MAX_TX_DATA_ALLOC
   baseNone : s0.cpiBaselineMem = none
   unlinked : pubkeyToBytes (accKey s0 tokProg) ∉ s0.linkedCalleeProgs
@@ -358,7 +358,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
     (hASlot : sA.slot = s0.slot) (hATx : sA.txDataAllocated = s0.txDataAllocated)
     (hABase : sA.cpiBaselineMem = s0.cpiBaselineMem)
-    (hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
+    (_hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
     (hATrace : sA.cpiTrace = s0.cpiTrace)
     (hALens : sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens)
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -513,31 +513,28 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
         · exact geom.srcOk
         · exact geom.mintOk
         · exact geom.dstOk)).symm ▸ geom.lensMax a ha)
-      geom.disjHdr hProp hStackPres wire.infos
+      (fun a ha k hk => lamportsCell_len a k ▸ geom.disjHdr a ha (8 + k) (by
+        rw [UInt64.toNat_add]
+        have : (8 : UInt64).toNat = 8 := rfl
+        omega)) hProp hStackPres wire.infos
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres
   have hPropEq : prop' = prop := congrArg Prod.snd (hCall'.symm.trans hCallA)
   subst prop'
-  have hCommit : cpiModeOf u (L.call.inv u) == .committed →
-      cpiLamportsBalanced u.mem prop (L.call.inv u) = true := fun hCom => by
-    have hProgBytes : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 = pubkeyToBytes (accKey s0 tokProg) := by
-      rw [wire.programPtr, memReadBytes_32_eq_pubkeyToBytes_mem]
-      exact congrArg pubkeyToBytes (key_eq_abv tokProg geom.tokOk.1 geom.tokOk.2
-        fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    have hNotMem : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 ∉ u.linkedCalleeProgs := by
-      rw [hProgBytes, hULinkA, hALink]
-      exact geom.unlinked
-    have hDirect : cpiModeOf u (L.call.inv u) = .direct := by
-      unfold cpiModeOf
-      have hF : u.linkedCalleeProgs.contains (memReadBytes u.mem (L.call.inv u).progKeyPtr 32) = false := by
-        cases hC : u.linkedCalleeProgs.contains (memReadBytes u.mem (L.call.inv u).progKeyPtr 32)
-        · rfl
-        · exact absurd (List.contains_iff_mem.mp hC) hNotMem
-      rw [hF]
-      rfl
-    rw [hDirect] at hCom
-    cases hCom
+  have listed : ∀ a ∈ ([src, mint, dst, src] : List AccountView), a ∈ ([src, mint, dst] : List AccountView) := by
+    intro a ha
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ha ⊢
+    rcases ha with h | h | h | h
+    all_goals simp [h]
+  have hCommit : cpiLamportsBalanced u.mem prop (L.call.inv u) = true :=
+    transfer_lamportsBalanced wire.infos (fun a ha => by
+      have h := listed a ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+      rcases h with h | h | h <;> rw [h]
+      · exact geom.srcOk
+      · exact geom.mintOk
+      · exact geom.dstOk) (fun a ha => geom.disjHdr a (listed a ha)) hProp
   have hBudU : let inv := L.call.inv u
       let used := u.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
       u.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC := by

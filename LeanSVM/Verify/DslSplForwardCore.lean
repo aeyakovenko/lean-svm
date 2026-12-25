@@ -61,9 +61,9 @@ structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : Account
   lensMax  : ∀ a ∈ ([src, mint, dst, auth] : List AccountView),
     s0.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN
   disjHdr  : ∀ a ∈ ([src, mint, dst, auth] : List AccountView),
-    ∀ k : UInt64, k.toNat < 8 →
-      ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accDataLenOffset + k) ∧
-      ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accDataLenOffset + k)
+    ∀ k : UInt64, k.toNat < 16 →
+      ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accLamportsOffset + k) ∧
+      ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accLamportsOffset + k)
   txOk     : s0.txDataAllocated ≤ MAX_TX_DATA_ALLOC
   baseNone : s0.cpiBaselineMem = none
   unlinked : pubkeyToBytes (accKey s0 tokProg) ∉ s0.linkedCalleeProgs
@@ -282,6 +282,57 @@ private theorem transfer_accInfosValid_4 {sA u : SvmState} {inv : CpiInvocation}
     · exact (hCaller mint ha).2.2
     · exact (hCaller dst ha).2.2
     · exact (hCaller auth ha).2.2
+
+/-- A write to the two balances leaves the lamports of every account passed. -/
+theorem transfer_lamportsBalanced {s0 sA u : SvmState} {inv : CpiInvocation} {prop : UInt64 → UInt8}
+    {ip src dst : Ptr} {amt : UInt64} {views : List AccountView}
+    (hInfos : inv.infos = expectedCpiInfosList sA ip views)
+    (hViewsOk : ∀ a ∈ views, AccPtrOk a)
+    (hDisjHdr : ∀ a ∈ views, ∀ k : UInt64, k.toNat < 16 →
+      ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accLamportsOffset + k) ∧
+      ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accLamportsOffset + k))
+    (hProp : TransferBalanceProposal s0 src dst amt u prop) :
+    cpiLamportsBalanced u.mem prop inv = true := by
+  have listed : ∀ (ip : Ptr) (views : List AccountView), ∀ info ∈ expectedCpiInfosList sA ip views,
+      ∃ a ∈ views, info.lamportsPtr = a + ABI.accLamportsOffset := by
+    intro ip views
+    induction views generalizing ip with
+    | nil => exact fun _ h => (nomatch h)
+    | cons a rest ih =>
+      intro info h
+      rcases List.mem_cons.mp h with rfl | h
+      · exact ⟨a, List.mem_cons_self, rfl⟩
+      · obtain ⟨b, hb, eq⟩ := ih _ info h
+        exact ⟨b, List.mem_cons_of_mem _ hb, eq⟩
+  refine beq_iff_eq.mpr (ConstructiveAuto.cpiLamportsSumDedup_eq_of_pointwise _ fun info hm _ => ?_).symm
+  have hMem := cpiActiveInfos_mem hm
+  rw [hInfos] at hMem
+  obtain ⟨a, ha, eq⟩ := listed _ _ info hMem
+  have ok := hViewsOk a ha
+  have h72 : (a + ABI.accLamportsOffset).toNat = a.toNat + 72 := u64_add_toNat_noWrap (b := 72) (by
+    have := ok.2
+    have width : (72 : UInt64).toNat = 72 := rfl
+    omega)
+  rw [eq, memReadU64_eq_readU64 { u with mem := prop }, memReadU64_eq_readU64 u]
+  refine readU64_eq_of_memEqRange (s1 := { u with mem := prop }) (s2 := u) (by
+    have := ok.2
+    omega) fun x hx => ?_
+  have inside : (x - (a + ABI.accLamportsOffset)).toNat < 8 := by
+    have h1 := hx.1
+    have h2 := hx.2
+    have width : (8 : UInt64).toNat = 8 := rfl
+    rw [u64_sub_toNat_noWrap h1]
+    omega
+  have back : a + ABI.accLamportsOffset + (x - (a + ABI.accLamportsOffset)) = x := by
+    rw [UInt64.add_comm, UInt64.sub_add_cancel]
+  have h := hDisjHdr a ha (x - (a + ABI.accLamportsOffset)) (by omega)
+  rw [back] at h
+  exact hProp.2.2 x h.1 h.2
+
+/-- The length cell, counted from the lamports cell. -/
+theorem lamportsCell_len (a k : UInt64) : a + ABI.accLamportsOffset + (8 + k) = a + ABI.accDataLenOffset + k := by
+  rw [← UInt64.add_assoc, UInt64.add_assoc a]
+  rfl
 
 private theorem transfer_dataLensValid_4 {s0 sA u : SvmState} {inv : CpiInvocation} {prop : UInt64 → UInt8}
     {buf : Ptr} {src mint dst auth : AccountView} {amt : UInt64}
@@ -541,7 +592,7 @@ theorem mirrorExecTransferChecked_fwd
     (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
     (hASlot : sA.slot = s0.slot) (hATx : sA.txDataAllocated = s0.txDataAllocated)
     (hABase : sA.cpiBaselineMem = s0.cpiBaselineMem)
-    (hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
+    (_hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
     (hATrace : sA.cpiTrace = s0.cpiTrace)
     (hALens : sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens)
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -677,25 +728,19 @@ theorem mirrorExecTransferChecked_fwd
       (fun hin => absurd (inSpanNat_add64_ge_accLo geom.dstOk (by omega) hin) (by omega))
   have hDL : cpiDataLensValid u.mem prop (L.call.inv u) (cpiActiveInfos u.mem (L.call.inv u)) = true :=
     transfer_dataLensValid_4 (by omega) wire.infos wire.infos (fun x hx => wire.above x (by omega))
-      hViewsOk (fun a ha => (hLenEqA a (hViewsOk a ha)).symm ▸ geom.lensMax a ha) geom.disjHdr
+      hViewsOk (fun a ha => (hLenEqA a (hViewsOk a ha)).symm ▸ geom.lensMax a ha)
+      (fun a ha k hk => lamportsCell_len a k ▸ geom.disjHdr a ha (8 + k) (by
+        rw [UInt64.toNat_add]
+        have : (8 : UInt64).toNat = 8 := rfl
+        omega))
       hProp hStackPres
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres
   have hPropEq : prop' = prop := congrArg Prod.snd (hCall'.symm.trans hCallA)
   subst prop'
-  have hCommit : cpiModeOf u (L.call.inv u) == .committed →
-      cpiLamportsBalanced u.mem prop (L.call.inv u) = true := fun hCom => by
-    have hProgBytes : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 = pubkeyToBytes (accKey s0 tokProg) := by
-      rw [wire.programPtr, memReadBytes_32_eq_pubkeyToBytes_mem]
-      exact congrArg pubkeyToBytes (key_eq_abv tokProg geom.tokOk.1 geom.tokOk.2
-        fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    have hDirect : cpiModeOf u (L.call.inv u) = .direct :=
-      cpiModeOf_direct_of_not_mem u (L.call.inv u) (by
-        rw [hProgBytes, hULinkA, hALink]
-        exact geom.unlinked)
-    rw [hDirect] at hCom
-    cases hCom
+  have hCommit : cpiLamportsBalanced u.mem prop (L.call.inv u) = true :=
+    transfer_lamportsBalanced wire.infos hViewsOk geom.disjHdr hProp
   obtain ⟨sPost, hSys, spec⟩ := of_wire_forward (callerSlots := hCallerA) (reserve := 344) (err := id)
     wire hAHi scU.sp scU.slot scU.txAlloc ⟨by omega, by omega⟩ hIxNz (fun _ => mPtrEq.symm ▸ hMetasNz)
     (fun _ => hInfosNz) (hSeeds u scU).1 (hMLenNat.symm ▸ hFlags4) hEL255 hVL255 hEntriesWin hViewsWin
