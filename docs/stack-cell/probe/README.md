@@ -7,3 +7,7 @@
 * `Bytes.lean` prints, for a compiled entrypoint, the bytes `stackAlloc` takes per function and every loop that
   allocates. It imports `CertDump`, `ReturnDataDischarge`, `ClockDischarge` and `CertKernel` of lean-svm and runs from
   a checkout with the program's module built: `Bytes <Module> <Entry>`.
+* `Env.lean` scans the compiled form (mono LCNF) of every module given for a recursion that calls something which
+  allocates: `lake env lean --run Env.lean <Module>...`.
+* `LoopCtl.lean` is its positive control and the four loop shapes of `../DESIGN.md` ("What a user loses").
+* `Depth.lean` is the frame bound lemma: `lake env lean Depth.lean`.
