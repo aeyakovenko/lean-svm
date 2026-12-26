@@ -209,4 +209,17 @@ def byteLastEntry (input : Ptr) : SolanaM Unit := do
   let b ← byteAt input
   note b.toUInt64
 
+/-- The Rent sysvar, read into the stack. -/
+@[noinline] def rentRate (k : UInt64) : SolanaM UInt64 := do
+  let buf ← stackAlloc 24
+  let rc ← getRent buf
+  SolanaM.require (rc == 0) rc
+  let rate ← loadU64 buf 0
+  return rate * k
+
+def rentEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let r ← rentRate a
+  note r
+
 end LeanSVM.Verify.MeaningHelperTest

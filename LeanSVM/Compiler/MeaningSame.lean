@@ -1458,6 +1458,16 @@ theorem neverErr0_sysGetClock (p : UInt64) : NeverErr0 (sysGetClock p) := by
     decide
   · cases h
 
+theorem neverErr0_sysGetRent (p : UInt64) : NeverErr0 (sysGetRent p) := by
+  intro s e s' h
+  unfold sysGetRent at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 /-- `ite` with its condition in the context of each arm, where a recursive call needs it. -/
 theorem neverErr0_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
     (hm : c → NeverErr0 m) (hn : ¬c → NeverErr0 n) : NeverErr0 (if c then m else n) := by
@@ -1474,12 +1484,14 @@ macro_rules
                  | with_reducible refine neverErr0_ite (fun _ => ?_) (fun _ => ?_)
                  | with_reducible exact neverErr0_pure _
                  | with_reducible exact NeverErr0.fail (by decide)
+                 | with_reducible exact NeverErr0.fail (by assumption)
+                 | with_reducible exact neverErr0_sysSetReturnData _ _
+                 | with_reducible exact neverErr0_sysGetClock _
+                 | with_reducible exact neverErr0_sysGetRent _
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)
-                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩)
-                 | exact neverErr0_sysSetReturnData _ _
-                 | exact neverErr0_sysGetClock _)
+                 | exact neverErr0_total (fun _ => ⟨_, _, rfl⟩))
 
 /-- The argument of a recursive call is below that of the function. -/
 syntax "svm_down" : tactic
