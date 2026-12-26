@@ -3,7 +3,7 @@ import LeanSVM.Verify.Hygiene
 
 /-!
   LeanSVM.Compiler.LowerFold
-  Step 16 of the compiler-verification chain (`aeyakovenko/lean-svm#69`): zero-test folding.
+  Zero-test folding.
 
   `foldDecidedZeroTests` rewrites a branch on a scrutinee known to be zero or nonzero into
   `Term.jmp`. `checkZeroFold` accepts a certificate node for that shape when the source is

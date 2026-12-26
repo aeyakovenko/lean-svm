@@ -11,7 +11,7 @@ Definitions only. `svm_call` (`PromiseSyntax`) gives them names from an `account
 accounts, which may repeat, and any behaviour of called programs that the Solana rules allow (the same as
 `EntryStep.ours`).
 
-NOT covered, here and nowhere repeated: a call that another program makes into this one, and what the other
+Not covered, here and nowhere repeated: a call that another program makes into this one, and what the other
 instructions of the same transaction do, before or after.
 
 ## After the call: two chains

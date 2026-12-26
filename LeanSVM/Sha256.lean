@@ -1,9 +1,7 @@
 /-
   LeanSVM.Sha256
-  Pure, zero-dependency, FIPS 180-4 byte-exact SHA-256 implementation in Lean 4
-  for faithful `sol_sha256` syscall verification in `LeanSVM.Runtime`.
-
-  Zero `sorry`, zero custom axioms, zero external dependencies.
+  FIPS 180-4 SHA-256 on bytes, in Lean 4 with no dependency,
+  for the `sol_sha256` syscall verification in `LeanSVM.Runtime`.
 -/
 
 namespace LeanSVM.Sha256
@@ -125,13 +123,13 @@ def hash (msg : List UInt8) : List UInt8 :=
   let padded := pad msg
   stateToBytes (compressBlocks (padded.length / 64) padded initState)
 
-/-- **THEOREM (`Sha256.hash_length`)**: Every SHA-256 digest has exact length 32 bytes. -/
+/-- Every SHA-256 digest is 32 bytes long. -/
 theorem hash_length (msg : List UInt8) : (hash msg).length = 32 := by
   unfold hash stateToBytes u32ToBeBytes
   rfl
 
 set_option maxRecDepth 20000 in
-/-- **THEOREM (`Sha256.nist_empty`)**: Kernel-checked FIPS 180-4 vector `SHA-256("")`. -/
+/-- Kernel-checked FIPS 180-4 vector `SHA-256("")`. -/
 theorem nist_empty :
     hash [] =
       [0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14,
@@ -141,7 +139,7 @@ theorem nist_empty :
   rfl
 
 set_option maxRecDepth 20000 in
-/-- **THEOREM (`Sha256.nist_abc`)**: Kernel-checked FIPS 180-4 vector `SHA-256("abc")`. -/
+/-- Kernel-checked FIPS 180-4 vector `SHA-256("abc")`. -/
 theorem nist_abc :
     hash [0x61, 0x62, 0x63] =
       [0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
@@ -151,7 +149,7 @@ theorem nist_abc :
   rfl
 
 set_option maxRecDepth 40000 in
-/-- **THEOREM (`Sha256.nist_56byte_multiblock`)**: Kernel-checked FIPS 180-4 two-block vector
+/-- Kernel-checked FIPS 180-4 two-block vector
     `SHA-256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")`. -/
 theorem nist_56byte_multiblock :
     hash [0x61, 0x62, 0x63, 0x64, 0x62, 0x63, 0x64, 0x65,

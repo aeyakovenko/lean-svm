@@ -6,7 +6,7 @@ import LeanSVM.Compiler.LowerIRBridge
 import LeanSVM.Verify.Hygiene
 
 /-!
-Composition checks for Step 28. The statement walk uses the same backwards liveness
+Composition checks of whole programs. The statement walk uses the same backwards liveness
 transfer as the allocation checker. Calls are checked both at their current occurrence
 and at all occurrences recorded by the certificate. Helper prologues use the parameter
 ABI moves without imposing the entrypoint label or the entry-function flag.
@@ -56,7 +56,7 @@ def checkBodyWithCalls (p : Program) (fc : FuncCert) :
     | some mid =>
       if checkStatement p fc s mid then some (liveBeforeStmt s mid) else none
 
-/-- The statement checker accepts ordinary blocks through the Step 25 interface. -/
+/-- The statement checker accepts ordinary blocks through the statement-checker interface. -/
 def checkBlockWithCalls (p : Program) (fc : FuncCert) (b : Block) : Bool :=
   (blockLiveOut fc b).all (vregLocValid (fcBase fc) (fcTotal fc) fc.alloc) &&
     (checkBodyWithCalls p fc b.stmts.toList (blockLiveOut fc b)).isSome
@@ -75,14 +75,14 @@ theorem checkBodyWithCalls_cons (p : Program) (fc : FuncCert) (s : Stmt)
       exact ⟨mid, rfl, hs, h.symm⟩
     · simp [checkBodyWithCalls, hr, hs] at h
 
-/-- Call checks expose the public Step 27 simulation, including this occurrence. -/
+/-- Call checks expose the public call simulation, including this occurrence. -/
 theorem checked_call (p : Program) (fc : FuncCert) (s : Stmt) (live : List VReg)
     (hc : callLike s = true) (h : checkStatement p fc s live = true) :
     CallSimulation p fc s ∧ CallSimulationAt p fc live s := by
   simp only [checkStatement, hc, ↓reduceIte, Bool.and_eq_true] at h
   exact ⟨checkCallRefinement_sound p fc s h.1, checkCallRefinementAt_sound p fc live s h.2⟩
 
-/-- Ordinary checks expose the public Step 25 per-statement checker. -/
+/-- Ordinary checks expose the public per-statement checker. -/
 theorem checked_plain (p : Program) (fc : FuncCert) (s : Stmt) (live : List VReg)
     (hc : callLike s = false) (h : checkStatement p fc s live = true) :
     stmtOk fc s live = true := by
@@ -102,7 +102,7 @@ theorem checkBodyWithCalls_plain (p : Program) (fc : FuncCert) (ss : List Stmt)
     · rfl
     · simp only [checkStatement, hs, Bool.false_eq_true, ↓reduceIte]
 
-/-- Ordinary blocks retain the complete Step 25 operational simulation. -/
+/-- Ordinary blocks retain the whole operational simulation of the statement checker. -/
 theorem checkBlockWithCalls_plain_sound (p : Program) (fc : FuncCert) (b : Block)
     (hn : ∀ s ∈ b.stmts.toList, callLike s = false)
     (h : checkBlockWithCalls p fc b = true) : BlockSimulation fc b := by
@@ -265,7 +265,7 @@ theorem placed_of_fetch (whole : Array Insn) (code : List Insn) (pc : Nat)
         simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using
           hl (i + 1) (by simpa using hi) name hn
 
-/-- Fetches and first-label resolution together imply Step 25 placement. -/
+/-- Fetches and first-label resolution together imply the statement checker's placement. -/
 theorem checkPlaced_sound (whole localCode : Array Insn) (offset : Nat)
     (h : checkPlaced whole localCode offset = true)
     (hl : checkLabels whole localCode offset = true) :
@@ -344,7 +344,7 @@ theorem choiceDest_relocate (localCode whole : Array Insn) (offset : Nat)
     omega
   | true => exact hl name dst h
 
-/-- Both polarities of Step 26's checked conditional paths transfer to the whole array. -/
+/-- Both polarities of the checked conditional paths transfer to the whole array. -/
 theorem checkChoice_relocate (localCode whole : Array Insn) (offset : Nat)
     (hf : ∀ pc i, localCode[pc]? = some i → whole[offset + pc]? = some i)
     (hl : ∀ name pc, findLabelIdx localCode name = some pc →
@@ -405,7 +405,7 @@ theorem findLabelList_fetch (code : List Insn) (name : String) (pc : Nat)
           subst pc
           simpa only [List.getElem?_cons_succ] using ih n hr
 
-/-- Placement checks relocate all paths accepted by Step 26. -/
+/-- Placement checks relocate all paths accepted by the path checker. -/
 theorem checkPlaced_path (whole localCode : Array Insn) (offset : Nat)
     (hp : checkPlaced whole localCode offset = true)
     (hl : checkLabels whole localCode offset = true)

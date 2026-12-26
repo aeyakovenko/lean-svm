@@ -51,9 +51,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   let (acc, ix, progId) ← Input.parse1 input
   processCounter acc progId ix.ptr ix.len
 
-/-! ### Formal Verification (Zero `sorry`, Zero Custom Axioms) -/
+/-! ### Theorems -/
 
-/-- Formal theorem: Increment (`op = 1`) on a valid program-owned exact-8B writable counter account
+/-- Increment (`op = 1`) on a valid program-owned exact-8B writable counter account
     with `cur < 2^64 - 1` always succeeds (`code = 0`) and sets the stored value to `cur + 1`. -/
 theorem counter_increment_adds_one
     (acc progId ixPtr ixLen : UInt64) (s : SvmState)
@@ -78,7 +78,7 @@ theorem counter_increment_adds_one
     bne_iff_ne, ne_eq, not_true_eq_false, not_false_eq_true, decide_true, Bool.false_eq_true,
     ↓reduceIte, SvmState.readU64_writeU64_same, and_self]
 
-/-- Formal theorem: Increment (`op = 1`) at `UInt64.MAX` (`0xFFFFFFFFFFFFFFFF`)
+/-- Increment (`op = 1`) at `UInt64.MAX` (`0xFFFFFFFFFFFFFFFF`)
     is guaranteed to reject with `Err.arithmeticOverflow` and leave VM memory unchanged. -/
 theorem counter_increment_overflow_rejected
     (acc progId ixPtr ixLen : UInt64) (s : SvmState)
@@ -104,7 +104,7 @@ theorem counter_increment_overflow_rejected
     Bool.false_eq_true, ↓reduceIte]
   rfl
 
-/-- Formal theorem: Any account NOT owned by `progId` is unconditionally rejected with `Err.illegalOwner`. -/
+/-- Any account not owned by `progId` is unconditionally rejected with `Err.illegalOwner`. -/
 theorem counter_rejects_wrong_owner
     (acc progId ixPtr ixLen : UInt64) (s : SvmState)
     (hw : s.readU8 (acc + ABI.accIsWritableOffset) ≠ 0)

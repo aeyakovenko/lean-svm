@@ -6,7 +6,7 @@ import LeanSVM.Compiler.LowerSyscallFraming
 import LeanSVM.Compiler.CertificateSHA256
 
 /-!
-Steps 85–88. Source extraction is connected by an operational simulation obligation,
+Source extraction is connected by an operational simulation obligation,
 never by trusting an extractor flag. Runtime obligations concern only IR reachability,
 frame geometry, memory accesses and host contracts. They contain no machine runs.
 

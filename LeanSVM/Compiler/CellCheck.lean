@@ -398,7 +398,7 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
   have same : LowerSyscallFraming.invocation m env a = LowerSyscallFraming.invocation m₂ env a :=
     CpiContract.invocation_agree header array near
   have seen : CpiSafe.Seen (CellByte true) m₂ (LowerSyscallFraming.invocation m₂ env a) :=
-    same ▸ { shown with metaKeys := fun k hk => shown.metaKeys k (eqDecodeCpiMetas near shown.metas ▸ hk) }
+    same ▸ { shown with metaKeys := fun k hk => shown.metaKeys k (RuntimeCpiPrivacy.eqDecodeCpiMetas near shown.metas ▸ hk) }
   have whole : CpiContract.CallSeen (CellByte true) env a m₂ :=
     { header := header
       infoArray := array

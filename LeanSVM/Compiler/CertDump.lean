@@ -18,6 +18,7 @@
   `MachineReplayFast.FuncCertSpec`, ELF readback via `ElfReplay.readback_universal`, and
   `ChainRefines` via `toChainRefines_defaultCpi`.
 -/
+import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.ReturnDataWitness
 import LeanSVM.Compiler.Sha256Witness
@@ -153,6 +154,107 @@ private def renderFactsCert {α : Type} [Repr α] (name type : String) (entries 
   "".intercalate groups ++ s!"def {name} : {type} :=\n  " ++
     wrapLines 2 116 ("_root_.List.flatten [" ++ ", ".intercalate ((List.range n).map (s!"{name}_{·}")) ++ "]") ++
     "\n\n"
+
+/-- The blocks of one declaration of a fact check: Lean's time limit is per declaration. -/
+private def factGroupSize : Nat := 32
+
+/-- The groups of a function's blocks, a theorem each by `group k offset blocks`, and the term that puts them
+    together with `join` over the blocks left after the last one. -/
+private def renderBlockGroups (name blocks : String) (count : Nat) (join : String)
+    (group : Nat → String → String → String) : String × String :=
+  let n := (count + factGroupSize - 1) / factGroupSize
+  let after (k : Nat) := "".intercalate (List.replicate k "(") ++ blocks ++
+    "".intercalate (List.replicate k s!".drop {factGroupSize})")
+  let thms := (List.range n).map fun k =>
+    group k s!"{name}_{k}" s!"({after k}.take {factGroupSize})"
+  let term := (List.range n).foldr (init := "(by kernel_rfl)") fun k rest =>
+    s!"({join} {name}_{k}\n    {rest})"
+  ("".intercalate thms, term)
+
+/-- One fact certificate (`reg` or `narrow`) and its two checks. The certificate is one part per function, so
+    that a function is checked against its own entries; the call sites are stated per function and read
+    once. -/
+private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : String) (p : Program)
+    (entries : List ((String × BlockId) × α))
+    (certType useReach checkFunc checkEntry sites : String) (useReachOf : Func → Bool)
+    (sitesOf : Func → Array Bool → Bool → Block → List σ) (siteType : String) : String :=
+  let fr := "_root_.LeanSVM.Compiler.LowerFactsReplay."
+  let rr := "_root_.LeanSVM.Compiler.LowerRegFacts."
+  let kind := if tag == "reg" then "Reg" else "Narrow"
+  let lookup := if tag == "reg" then s!"{rr}entryFacts"
+    else "_root_.LeanSVM.Compiler.LowerNarrowMask.entryNarrowFacts"
+  let blockOk := if tag == "reg" then "regBlockOk" else "narrowBlockOk"
+  let checkOfParts := if tag == "reg" then "checkFunc_of_parts" else "checkNarrowFunc_of_parts"
+  let cert := s!"{tag}FactsCert"
+  let funcs := (p.entry, "rawProg.entry") ::
+    (List.range p.helpers.size).map fun i => (p.helpers[i]!, s!"rawProg.helpers[{i}]!")
+  let indexed := funcs.zipIdx
+  let parts := "".intercalate (indexed.map fun ((f, _), j) =>
+    renderFactsCert s!"{cert}_fn_{j}" certType (entries.filter (·.1.1 == f.name)))
+  let keyed := indexed.map fun ((f, _), j) => s!"({reprStr f.name}, {cert}_fn_{j})"
+  let whole :=
+    s!"def {cert}Parts : _root_.List (_root_.String × {certType}) :=\n  " ++
+      wrapLines 2 116 ("[" ++ ", ".intercalate keyed ++ "]") ++ "\n\n" ++
+    s!"def {cert} : {certType} :=\n  {cert}Parts.flatMap (·.2)\n\n" ++
+    s!"theorem {cert}Keyed : {cert}Parts.all (fun q => q.2.all fun e => e.1.1 == q.1) = true := " ++
+      "by decide +kernel\n\n"
+  let perFunc := indexed.map fun ((f, term), j) =>
+    let F := s!"({term})"
+    let blocks := s!"{F}.blocks.toList"
+    let reach := Compiler.LowerRegFacts.reachableSet f
+    let ur := useReachOf f
+    let reachDefs := if tag != "reg" then "" else
+      s!"def reach_{j} : _root_.Array _root_.Bool :=\n  " ++ fmtCompact 2 (reprStr reach) ++ "\n\n" ++
+      s!"theorem reachEq_{j} : {rr}reachableSet {F} = reach_{j} := by decide +kernel\n\n"
+    let facts :=
+      s!"theorem {tag}UseReach_{j} : {useReach} {cert} {F} = {ur} := by decide +kernel\n" ++
+      s!"theorem {tag}Lookup_{j} (bid : _root_.LeanSVM.Compiler.BlockId) :\n" ++
+      s!"    {lookup} {cert} {F} bid = {lookup} {cert}_fn_{j} {F} bid :=\n" ++
+      s!"  _root_.congrArg (·.getD []) ({fr}lookupBlock_of_parts {cert}Parts {cert}Keyed " ++
+      "(by kernel_rfl) bid)\n\n"
+    let args := s!"{cert}_fn_{j} {F} reach_{j} {ur}"
+    let (checks, checkTerm) := renderBlockGroups s!"{tag}Checks_{j}" blocks f.blocks.size
+      s!"{fr}all_of_group" fun _ name group =>
+        s!"theorem {name} : {group}.all\n    ({fr}{blockOk} {args}) = true := by decide +kernel\n"
+    let funcThm :=
+      s!"theorem {tag}PartFunc_{j} : {checkFunc} {cert} {F} = true :=\n" ++
+      s!"  {fr}{checkOfParts} reachEq_{j} {tag}UseReach_{j} {tag}Lookup_{j}\n    {checkTerm}\n\n"
+    let groups := (List.range ((f.blocks.size + factGroupSize - 1) / factGroupSize)).map fun k =>
+      ((f.blocks.toList.drop (k * factGroupSize)).take factGroupSize).flatMap (sitesOf f reach ur)
+    let (siteThms, siteTerm) := renderBlockGroups s!"{tag}SitesEq_{j}" blocks f.blocks.size
+      s!"{fr}flatMap_of_group" fun k name group =>
+        s!"def {tag}Sites_{j}_{k} : _root_.List {siteType} :=\n  " ++
+          fmtCompact 2 (reprStr (groups.getD k [])) ++ "\n" ++
+        s!"theorem {name} : {group}.flatMap\n    ({fr}{if tag == "reg" then "blockSites" else "narrowBlockSites"} {args}) = {tag}Sites_{j}_{k} := " ++
+          "by kernel_rfl\n"
+    let list := (List.range groups.length).foldr (init := "[]") fun k rest => s!"({tag}Sites_{j}_{k} ++ {rest})"
+    let sitePart :=
+      s!"def {tag}SitesPart_{j} : {fr}{kind}SitesPart {cert} :=\n" ++
+      s!"  ⟨{F}, {list},\n    {fr}{sites}SitesPart_of_parts reachEq_{j} {tag}UseReach_{j} " ++
+      s!"{tag}Lookup_{j}\n    {siteTerm}⟩\n\n"
+    reachDefs ++ facts ++ checks ++ funcThm ++ siteThms ++ sitePart
+  let sitesAll :=
+    s!"def {tag}Sites : _root_.List {siteType} :=\n  (" ++
+      wrapLines 2 116 ("[" ++ ", ".intercalate (indexed.map fun (_, j) => s!"{tag}SitesPart_{j}") ++ "]") ++
+      ").flatMap (·.list)\n\n" ++
+    s!"theorem {tag}SitesEq : {sites}Sites rawProg {cert} = {tag}Sites :=\n"
+  let sitesFull := if tag == "reg" then s!"{rr}sites" else
+    "_root_.LeanSVM.Compiler.LowerNarrowMask.narrowSites"
+  let sitesAll := sitesAll.replace s!"{sites}Sites rawProg" s!"{sitesFull} rawProg" ++
+    s!"  {fr}{if tag == "reg" then "sites" else "narrowSites"}_of_parts _ (by kernel_rfl)\n\n"
+  let helperKind := s!"Checked{kind}Helper"
+  let helpers := (List.range p.helpers.size).map fun i =>
+    let F := s!"(rawProg.helpers[{i}]!)"
+    s!"theorem {tag}PartEntry_{i + 1} : {checkEntry} ({sitesFull} rawProg {cert}) {cert} {F} = true := by\n" ++
+    s!"  rw [{tag}SitesEq]; decide +kernel\n" ++
+    s!"def {tag}Part_{i + 1} : {fr}{helperKind} rawProg {cert} :=\n" ++
+    s!"  ⟨{F}, {tag}PartFunc_{i + 1}, {tag}PartEntry_{i + 1}⟩\n\n"
+  let names := wrapLines 4 116
+    ("[" ++ ", ".intercalate ((List.range p.helpers.size).map fun i => s!"{tag}Part_{i + 1}") ++ "]")
+  parts ++ whole ++ "".intercalate perFunc ++ sitesAll ++ "".intercalate helpers ++
+  s!"def checked{kind}Facts : {fr}Checked{kind}Facts rawProg :=\n" ++
+  s!"  {fr}Checked{kind}Facts.ofParts rawProg {cert} (by decide +kernel) {tag}PartFunc_0\n" ++
+  s!"    {names} (by kernel_rfl)\n\n"
 
 /-- The cell facts with a definition per function and a large function's block entries in groups: one literal
     of the whole program does not fit a declaration's time limit. -/
@@ -919,15 +1021,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   -- not fit one declaration's time limit together.
   let rc := "_root_.LeanSVM.Compiler.LowerRegFacts."
   let nc := "_root_.LeanSVM.Compiler.LowerNarrowMask."
-  let helperParts (kind name cert func entry : String) :=
-    "".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
-      let f := s!"(rawProg.helpers[{i}]!)"
-      s!"theorem {name}Func_{i} : {func} {cert} {f} = true := by decide +kernel\n" ++
-      s!"theorem {name}Entry_{i} : {entry} {cert} {f} = true := by decide +kernel\n" ++
-      s!"def {name}_{i} : _root_.LeanSVM.Compiler.LowerFactsReplay.{kind} rawProg {cert} :=\n" ++
-      s!"  ⟨rawProg.helpers[{i}]!, {name}Func_{i}, {name}Entry_{i}⟩\n\n")
-  let partNames (name : String) :=
-    wrapLines 4 116 ("[" ++ ", ".intercalate ((List.range res.rawProg.helpers.size).map (s!"{name}_{·}")) ++ "]")
   let entryOpt := renderOptChain "optEntry" "rawProg.entry" "optProg.entry" "optCert.entryTrace"
     res.optCert.entryTrace.length
   let helperOpt := (List.range res.optCert.helperTraces.length).map fun i =>
@@ -1033,8 +1126,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
     s!"{renderLowerCert srcNames ev.monoProg.decls ev.lowerCert}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
-    renderFactsCert "regFactsCert" "_root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert" rf ++
-    renderFactsCert "narrowFactsCert" "_root_.LeanSVM.Compiler.LowerNarrowMask.NarrowFactsCert" nf ++
     renderOptCert res.optCert ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\n{renderFuncCertSpec entrySpec}\n\n" ++
@@ -1060,19 +1151,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
        ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
          s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
   let factsDefs :=
-    helperParts "CheckedRegHelper" "regPart" "regFactsCert" (rc ++ "checkFunc")
-      (s!"{rc}checkHelperEntry ({rc}sites rawProg regFactsCert)") ++
-    helperParts "CheckedNarrowHelper" "narrowPart" "narrowFactsCert"
-      s!"{nc}checkNarrowFunc"
-      (s!"{nc}checkHelperEntryNarrow ({nc}narrowSites rawProg narrowFactsCert)") ++
-    "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
-    "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
-    "+kernel) (by decide +kernel)\n" ++
-    "    " ++ partNames "regPart" ++ " (by kernel_rfl)\n\n" ++
-    "def checkedNarrowFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts rawProg :=\n" ++
-    "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
-    "+kernel) (by decide +kernel)\n" ++
-    "    " ++ partNames "narrowPart" ++ " (by kernel_rfl)\n\n" ++
+    renderFactPart "reg" res.rawProg rf s!"{rc}RegFactsCert" s!"{rc}useReach" s!"{rc}checkFunc"
+      s!"{rc}checkHelperEntry" "reg"
+      (fun f => LowerRegFacts.useReach rf f)
+      (fun f reach ur => LowerFactsReplay.blockSites rf f reach ur) s!"{rc}CallSite" ++
+    renderFactPart "narrow" res.rawProg nf s!"{nc}NarrowFactsCert" s!"{nc}useReachNarrow" s!"{nc}checkNarrowFunc"
+      s!"{nc}checkHelperEntryNarrow" "narrow"
+      (fun f => LowerNarrowMask.useReachNarrow nf f)
+      (fun f reach ur => LowerFactsReplay.narrowBlockSites nf f reach ur) s!"{nc}NarrowCallSite" ++
     lowerPre
   let cellData :=
     if allocates then

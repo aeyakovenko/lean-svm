@@ -93,10 +93,10 @@ namespace LeanSVM.Math
     SolanaM.require (hi < denom) Err.arithmeticOverflow
     return div128 hi lo denom
 
-/-- Exact overflow-free `⌊(a * b) / denom⌋` using full 128-bit intermediate precision!
-    - Fast path (`(a ||| b) <= 0xFFFFFFFF`): single `mul64` + `div64`!
+/-- Overflow-free `⌊(a * b) / denom⌋` with a 128-bit intermediate product.
+    - Fast path (`(a ||| b) <= 0xFFFFFFFF`): single `mul64` + `div64`.
     - Full 128-bit path: calls shared `mulDiv128Slow`.
-    Automatically outlined once per binary by `lean-svm` when called multiple times! -/
+    `lean-svm` outlines it once per binary when it is called more than once. -/
 def mulDiv64 (a b denom : UInt64) : SolanaM UInt64 := do
   SolanaM.require (denom != 0) Err.arithmeticOverflow
   if a == 0 || b == 0 then
@@ -144,7 +144,7 @@ decreasing_by
   · omega
   · exact UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)
 
-/-- Exact floor integer square root `⌊√x⌋` for any `UInt64` (0 heap, 0 stack). -/
+/-- Floor integer square root `⌊√x⌋` for any `UInt64` (0 heap, 0 stack). -/
 @[noinline] def isqrt64 (x : UInt64) : UInt64 :=
   if x <= 1 then x
   else
@@ -158,9 +158,9 @@ decreasing_by
         else (x >>> 1) + 1
     isqrtLoop x g0 32
 
-/-! ### Formal Verification Theorems -/
+/-! ### Theorems -/
 
-/-- Formal theorem: `mulDiv64` rejects division by zero with `Err.arithmeticOverflow`. -/
+/-- `mulDiv64` rejects division by zero with `Err.arithmeticOverflow`. -/
 theorem mulDiv64_div_zero (a b : UInt64) (s : SvmState) :
     SolanaM.runEntry (do
       let _ ← mulDiv64 a b 0
@@ -170,7 +170,7 @@ theorem mulDiv64_div_zero (a b : UInt64) (s : SvmState) :
     Bool.false_eq_true, ↓reduceIte]
   rfl
 
-/-- Formal theorem: `mulDiv64` on 32-bit operands computes exact `(a * b) / denom` without overflow. -/
+/-- `mulDiv64` on 32-bit operands computes exact `(a * b) / denom` without overflow. -/
 theorem mulDiv64_fast_exact (a b denom : UInt64) (s : SvmState)
     (hd : denom ≠ 0) (ha : a ≠ 0) (hb : b ≠ 0) (hsmall : (a ||| b) ≤ 0xFFFFFFFF) :
     mulDiv64 a b denom s = .ok ((a * b) / denom) s := by
@@ -181,7 +181,7 @@ theorem mulDiv64_fast_exact (a b denom : UInt64) (s : SvmState)
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require,
     h1, h2, hsmall, ↓reduceIte, Bool.false_eq_true]
 
-/-! ### Exact 128-Bit `mulDiv64` / `mulDiv64Ceil` Arithmetic & Memory-Frame Proofs -/
+/-! ### `mulDiv64` and `mulDiv64Ceil`: 128-bit arithmetic and memory frame -/
 
 private theorem u64_and_mask32_toNat (x : UInt64) :
     (x &&& 0xFFFFFFFF).toNat = x.toNat % 4294967296 := by
@@ -528,7 +528,7 @@ private theorem knuth_key_identity {uHi uLo vn vn1 vn0 qh rh B : Nat}
   rw [hvn, hinv, Nat.add_mul, Nat.mul_add, Nat.mul_assoc]
   omega
 
-/-- Exact over-estimate criterion: `q < qh ↔ rh * B + uLo < qh * vn0`. -/
+/-- Over-estimate criterion: `q < qh ↔ rh * B + uLo < qh * vn0`. -/
 private theorem knuth_gt_iff {uHi uLo vn vn1 vn0 qh rh B : Nat}
     (hvnPos : 0 < vn) (hvn : vn = vn1 * B + vn0) (hinv : uHi = qh * vn1 + rh) :
     (uHi * B + uLo) / vn < qh ↔ rh * B + uLo < qh * vn0 := by
@@ -618,7 +618,7 @@ private theorem knuth_trial_bounds {uHi uLo vn vn1 vn0 : Nat}
       omega
   exact ⟨hqLt, hqLe, hq0Le, hq0LeB1⟩
 
-/-- Exact wrapping `UInt64` remainder identity:
+/-- Wrapping `UInt64` remainder identity:
     whenever `uHi * 2^32 + uLo = q * vn + r` with `r < 2^64`,
     `((uHi <<< 32) + uLo - q * vn).toNat = r`. -/
 private theorem div128Digit_rem_exact (uHi uLo q vn : UInt64) (r : Nat)
@@ -654,7 +654,7 @@ private theorem div128Digit_rem_exact (uHi uLo q vn : UInt64) (r : Nat)
   rw [hFull, UInt64.toNat_ofNat']
   exact Nat.mod_eq_of_lt hrLt
 
-/-- Exact specification of one Knuth Algorithm D base-`2^32` digit (`div128Digit`). -/
+/-- Specification of one Knuth Algorithm D base-`2^32` digit (`div128Digit`). -/
 private theorem div128Digit_spec (uHi uLo vn vn1 vn0 : UInt64)
     (hvnHi : 2 ^ 63 ≤ vn.toNat)
     (hvn1 : vn1.toNat = vn.toNat / 2 ^ 32)
@@ -758,7 +758,7 @@ private theorem div128Digit_spec (uHi uLo vn vn1 vn0 : UInt64)
   rcases p1 with ⟨qhat1, rhat1⟩
   dsimp only at hStep1 ⊢
   clear hp1Eq
-  -- Step 2: second decrement if `qhat1 > q` (which automatically guarantees `rhat1 < 2^32`)
+  -- Step 2: second decrement if `qhat1 > q` (which gives `rhat1 < 2^32`)
   have hq2Eq :
       (if (rhat1 < (0x100000000 : UInt64) &&
             (qhat1 >= (0x100000000 : UInt64) || qhat1 * vn0 > (rhat1 <<< 32) + uLo)) = true
@@ -802,7 +802,7 @@ private theorem div128Digit_spec (uHi uLo vn vn1 vn0 : UInt64)
           (qhat1 >= (0x100000000 : UInt64) || qhat1 * vn0 > (rhat1 <<< 32) + uLo)) = true
      then qhat1 - 1 else qhat1) = qhat2 at hq2Eq ⊢
   clear hq2Def
-  -- Exact wrapping remainder
+  -- the wrapping remainder
   have hModLt : (uHi.toNat * 2 ^ 32 + uLo.toNat) % vn.toNat < vn.toNat := Nat.mod_lt _ hvnPos
   have hRemEq : ((uHi <<< 32) + uLo - qhat2 * vn).toNat = (uHi.toNat * 2 ^ 32 + uLo.toNat) % vn.toNat := by
     apply div128Digit_rem_exact uHi uLo qhat2 vn _ (Nat.lt_trans hModLt vn.toNat_lt)
@@ -810,10 +810,9 @@ private theorem div128Digit_spec (uHi uLo vn vn1 vn0 : UInt64)
     exact (Nat.div_add_mod' (uHi.toNat * 2 ^ 32 + uLo.toNat) vn.toNat).symm
   exact ⟨hq2Eq, hRemEq, by omega, by rw [hRemEq]; exact hModLt⟩
 
-/-- **THEOREM (`LeanSVM.Math.div128_exact`)**:
-    For every `hi lo v : UInt64` with `hi.toNat < v.toNat`, the loop-free Knuth Algorithm D
-    divider `div128 hi lo v` computes the EXACT 128-by-64 unsigned floor quotient
-    `(hi.toNat * 2^64 + lo.toNat) / v.toNat`! -/
+/-- For every `hi lo v : UInt64` with `hi.toNat < v.toNat`, the loop-free Knuth Algorithm D
+    divider `div128 hi lo v` computes the exact 128-by-64 unsigned floor quotient
+    `(hi.toNat * 2^64 + lo.toNat) / v.toNat`. -/
 theorem div128_exact (hi lo v : UInt64) (hhi : hi.toNat < v.toNat) :
     (div128 hi lo v).toNat = (hi.toNat * 2 ^ 64 + lo.toNat) / v.toNat := by
   unfold div128
@@ -885,7 +884,7 @@ theorem div128_exact (hi lo v : UInt64) (hhi : hi.toNat < v.toNat) :
 
 /-- Concrete kernel-checked boundary witnesses for `div128` covering `s = 0`, `s = 1`, `s = 32`,
     `s = 62`, `s = 63`, `v = 1`, `v = 2^63`, `v = 2^64 - 1`, `(2^64 - 1)^2 / (2^64 - 1)`,
-    `hi = v - 1`, quotients near `2^64 - 1`, and BOTH Knuth `-1` correction paths
+    `hi = v - 1`, quotients near `2^64 - 1`, and both Knuth `-1` correction paths
     (both `qhat = 2^32 + 1` and `qhat < 2^32` double-decrement cases). -/
 theorem div128_boundary_witnesses :
     div128 0 0xFFFFFFFFFFFFFFFF 1 = 0xFFFFFFFFFFFFFFFF ∧
@@ -900,7 +899,7 @@ theorem div128_boundary_witnesses :
     div128 0x8000000000000000 0 0x8000000000000001 = 0xFFFFFFFFFFFFFFFE := by
   decide
 
-/-- Exact quotient and full state for both arithmetic paths, including failures. -/
+/-- Quotient and full state for both arithmetic paths, including failures. -/
 theorem mulDiv64_eval (a b d : UInt64) (s : SvmState) :
     mulDiv64 a b d s = if d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 then
       .ok (UInt64.ofNat (a.toNat * b.toNat / d.toNat)) s else .err Err.arithmeticOverflow s := by
@@ -964,12 +963,13 @@ theorem mulDiv64_ok_iff (a b d q : UInt64) (s t : SvmState) :
     · rintro ⟨hp, hq, _⟩
       exact False.elim (h ⟨fun hd => by simp [hd] at hp, hq ▸ q.toNat_lt⟩)
 
-/-- **THEOREM (`LeanSVM.Math.mulDiv64` Exact 128-Bit Floor Division & Memory Frame)**:
-    Whenever `mulDiv64 a b denom s = .ok q s'` (on EITHER the 64-bit fast path OR the full
+/-- Floor division and memory frame of `mulDiv64`. Whenever `mulDiv64 a b denom s = .ok q s'`
+    (on either the 64-bit fast path
+    or the full
     128-bit `mulDiv128Slow` path):
-    1. `denom.toNat > 0` and `q.toNat = (a.toNat * b.toNat) / denom.toNat` EXACTLY!
+    1. `denom.toNat > 0` and `q.toNat = (a.toNat * b.toNat) / denom.toNat` exactly.
     2. Every memory byte outside the 8-byte stack scratch `[s.stackSp - 8, s.stackSp)` is
-       bit-for-bit preserved (`s'.mem x = s.mem x`)! -/
+       bit-for-bit preserved (`s'.mem x = s.mem x`). -/
 theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
     (hsp : 8 ≤ s.stackSp.toNat)
     (h : mulDiv64 a b denom s = .ok q s') :
@@ -980,11 +980,10 @@ theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
   obtain ⟨hd, hq, rfl⟩ := (mulDiv64_ok_iff ..).mp h
   exact ⟨hd, hq, Or.inl rfl, fun _ _ => rfl⟩
 
-/-- **THEOREM (`LeanSVM.Math.mulDiv64Ceil` Exact 128-Bit Ceiling Division & Memory Frame)**:
-    Whenever `mulDiv64Ceil a b denom s = .ok q s'`:
-    1. `denom.toNat > 0` and `q.toNat = (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat` (exact ceiling!)
+/-- Ceiling division and memory frame of `mulDiv64Ceil`. Whenever `mulDiv64Ceil a b denom s = .ok q s'`:
+    1. `denom.toNat > 0` and `q.toNat = (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat` (exact ceiling)
     2. `s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8`.
-    3. Every memory byte outside `[s.stackSp - 8, s.stackSp)` is bit-for-bit preserved! -/
+    3. Every memory byte outside `[s.stackSp - 8, s.stackSp)` is bit-for-bit preserved. -/
 theorem mulDiv64Ceil_ok_spec (a b denom q : UInt64) (s s' : SvmState)
     (hsp : 8 ≤ s.stackSp.toNat)
     (h : mulDiv64Ceil a b denom s = .ok q s') :
@@ -1101,10 +1100,10 @@ theorem mulDiv64Ceil_ok_spec (a b denom q : UInt64) (s s' : SvmState)
             exact ⟨hdPos, by rw [hq', hceil_pos hrp], by rw [hs']; exact hsp1, fun x hx => by rw [hs']; exact hmem1 x hx⟩
   · rw [ite_eq_right_of_eq_false _ _ (eq_false hd)] at h; dsimp only [SolanaM.fail] at h; cases h
 
-/-- **THEOREM (`LeanSVM.Math.mulDiv64_succeeds` — Liveness & Exact Value)**:
-    Whenever `denom ≠ 0`, `a.toNat * b.toNat / denom.toNat < 2 ^ 64`, and `8 ≤ s.stackSp.toNat`,
-    `mulDiv64 a b denom s` ALWAYS succeeds with exact floor quotient `q.toNat = a.toNat * b.toNat / denom.toNat`,
-    preserving every byte outside `[s.stackSp - 8, s.stackSp)`! -/
+/-- Liveness and value of `mulDiv64`: whenever `denom ≠ 0`, `a.toNat * b.toNat / denom.toNat < 2 ^ 64`,
+    and `8 ≤ s.stackSp.toNat`,
+    `mulDiv64 a b denom s` always succeeds with exact floor quotient `q.toNat = a.toNat * b.toNat / denom.toNat`,
+    preserving every byte outside `[s.stackSp - 8, s.stackSp)`. -/
 theorem mulDiv64_succeeds (a b denom : UInt64) (s : SvmState)
     (hd : denom ≠ 0)
     (hNoOv : a.toNat * b.toNat / denom.toNat < 2 ^ 64)
@@ -1117,10 +1116,10 @@ theorem mulDiv64_succeeds (a b denom : UInt64) (s : SvmState)
   have h : mulDiv64 a b denom s = .ok q s := by rw [mulDiv64_eval, ite_eq_left ⟨hd, hNoOv⟩]
   exact ⟨q, s, h, (mulDiv64_ok_spec a b denom q s s hsp h).2⟩
 
-/-- **THEOREM (`LeanSVM.Math.mulDiv64Ceil_succeeds` — Liveness & Exact Ceiling Value)**:
-    Whenever `denom ≠ 0`, `(a.toNat * b.toNat + denom.toNat - 1) / denom.toNat < 2 ^ 64`,
-    and `8 ≤ s.stackSp.toNat`, `mulDiv64Ceil a b denom s` ALWAYS succeeds with exact ceiling
-    quotient `q.toNat = (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat`! -/
+/-- Liveness and value of `mulDiv64Ceil`: whenever `denom ≠ 0`,
+    `(a.toNat * b.toNat + denom.toNat - 1) / denom.toNat < 2 ^ 64`,
+    and `8 ≤ s.stackSp.toNat`, `mulDiv64Ceil a b denom s` always succeeds with exact ceiling
+    quotient `q.toNat = (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat`. -/
 theorem mulDiv64Ceil_succeeds (a b denom : UInt64) (s : SvmState)
     (hd : denom ≠ 0)
     (hNoOv : (a.toNat * b.toNat + denom.toNat - 1) / denom.toNat < 2 ^ 64)
@@ -1199,7 +1198,7 @@ theorem mulDiv64Ceil_succeeds (a b denom : UInt64) (s : SvmState)
   have ⟨_, hq, hsp', hmem⟩ := mulDiv64Ceil_ok_spec a b denom q s s' hsp hok
   exact ⟨q, s', hok, hq, hsp', hmem⟩
 
-/-! ### Exact Floor Integer Square Root (`isqrt64_exact`) Proofs -/
+/-! ### `isqrt64` is the floor square root (`isqrt64_exact`) -/
 
 private theorem u64_rsh_toNat_gen (x : UInt64) (k : Nat) (hk : k < 64) :
     (x >>> UInt64.ofNat k).toNat = x.toNat / 2 ^ k := by
@@ -1210,7 +1209,7 @@ private theorem u64_rsh_toNat_gen (x : UInt64) (k : Nat) (hk : k < 64) :
   change x.toNat >>> ((UInt64.ofNat k).toNat % 64) = x.toNat / 2 ^ k
   rw [hMod, Nat.shiftRight_eq_div_pow]
 
-/-- Exact `Nat` Newton-Raphson step never drops below `s = Nat.sqrt x`. -/
+/-- `Nat` Newton-Raphson step never drops below `s = Nat.sqrt x`. -/
 private theorem newton_ge_sqrt {x y : Nat} (hx : 2 ≤ x) (hy : Nat.sqrt x ≤ y) :
     Nat.sqrt x ≤ (y + x / y) / 2 := by
   let s := Nat.sqrt x
@@ -1276,13 +1275,13 @@ private theorem div_le_sqrt_add2_of_ge {x y : Nat} (hx : 2 ≤ x) (hy : Nat.sqrt
       Nat.div_lt_of_lt_mul (by rw [Nat.mul_comm]; exact Nat.lt_of_lt_of_le hlt hle)
     omega
 
-/-- Exact stopping criterion: for `y ≥ s`, `(y + x / y) / 2 < y` whenever `y ≥ s + 1`. -/
+/-- Stopping criterion: for `y ≥ s`, `(y + x / y) / 2 < y` whenever `y ≥ s + 1`. -/
 private theorem newton_lt_of_gt {x y : Nat} (hy : Nat.sqrt x + 1 ≤ y) :
     (y + x / y) / 2 < y := by
   have := div_le_sqrt_of_gt hy
   omega
 
-/-- Exact stopping criterion at fixed point: `(s + x / s) / 2 ≥ s`. -/
+/-- Stopping criterion at fixed point: `(s + x / s) / 2 ≥ s`. -/
 private theorem newton_ge_self_at_sqrt {x : Nat} (hx : 2 ≤ x) :
     Nat.sqrt x ≤ (Nat.sqrt x + x / Nat.sqrt x) / 2 :=
   newton_ge_sqrt hx (Nat.le_refl _)
@@ -1293,17 +1292,16 @@ private theorem newton_linear_shrink {x y : Nat} (hy : Nat.sqrt x + 1 ≤ y) :
   have := div_le_sqrt_of_gt hy
   omega
 
-/-- Exact single-step convergence from `y = s + 1` to `s`. -/
+/-- Single-step convergence from `y = s + 1` to `s`. -/
 private theorem newton_from_succ_eq_sqrt {x : Nat} (hx : 2 ≤ x) :
     ((Nat.sqrt x + 1) + x / (Nat.sqrt x + 1)) / 2 = Nat.sqrt x := by
   have hge := newton_ge_sqrt hx (by omega : Nat.sqrt x ≤ Nat.sqrt x + 1)
   have hlt := newton_lt_of_gt (x := x) (y := Nat.sqrt x + 1) (Nat.le_refl _)
   omega
 
-/-- **Quadratic Convergence Step (`newton_quad_shrink`)**:
-    For any `y ≥ s + 1`, if `c * (y - (s + 1)) ≤ s`, then for `next = (y + x / y) / 2`:
-    `(2 * c * c) * (next - (s + 1)) ≤ s`!
-    Zero real numbers or logarithms — pure exact `Nat` algebra! -/
+/-- Quadratic convergence step: for any `y ≥ s + 1`, if `c * (y - (s + 1)) ≤ s`, then for `next = (y + x / y) / 2`:
+    `(2 * c * c) * (next - (s + 1)) ≤ s`.
+    The proof is `Nat` algebra only, with no real numbers or logarithms. -/
 private theorem newton_quad_shrink {x y c : Nat} (hx : 2 ≤ x) (hy : Nat.sqrt x + 1 ≤ y)
     (hc : c * (y - (Nat.sqrt x + 1)) ≤ Nat.sqrt x) :
     (2 * c * c) * ((y + x / y) / 2 - (Nat.sqrt x + 1)) ≤ Nat.sqrt x := by
@@ -1408,7 +1406,7 @@ private theorem isqrtLoop_step_eq (x y fuel : UInt64)
     simp [hge, hgeU]
 
 /-- Quadratic-phase convergence: once `quadC k * (y - (s + 1)) ≤ s`, `isqrtLoop` converges to `s`
-    in at most `(6 - k) + 2` fuel steps! -/
+    in at most `(6 - k) + 2` fuel steps. -/
 private theorem isqrtLoop_quad_converges (x : UInt64) (hx : 2 ≤ x.toNat) :
     ∀ (rem : Nat) (y fuel : UInt64),
       rem ≤ 6 →
@@ -1490,7 +1488,7 @@ private theorem isqrtLoop_quad_converges (x : UInt64) (hx : 2 ≤ x.toNat) :
         hQNext hFuel1
 
 /-- Linear-halving phase convergence: if `y - s ≤ 2^m * s` and `fuel ≥ m + 8`,
-    `isqrtLoop` converges to `Nat.sqrt x.toNat`! -/
+    `isqrtLoop` converges to `Nat.sqrt x.toNat`. -/
 private theorem isqrtLoop_linear_converges (x : UInt64) (hx : 2 ≤ x.toNat) :
     ∀ (m : Nat) (y fuel : UInt64),
       Nat.sqrt x.toNat ≤ y.toNat →
@@ -1585,9 +1583,8 @@ private theorem isqrt_branch_bounds (x : UInt64) (k : Nat) (hk : k < 64)
   have hsPos : 1 ≤ s := Nat.le_trans (Nat.pow_pos (by decide)) hsGe
   refine ⟨by rw [hG0]; omega, by rw [hG0]; omega, by rw [hG0]; omega⟩
 
-/-- **THEOREM (`isqrt64_exact`)**:
-    For EVERY `x : UInt64`, `isqrt64 x` computes the EXACT mathematical floor square root
-    `Nat.sqrt x.toNat` (zero overflow, guaranteed convergence within `fuel = 32`)! -/
+/-- For every `x : UInt64`, `isqrt64 x` computes the exact mathematical floor square root
+    `Nat.sqrt x.toNat` (zero overflow, guaranteed convergence within `fuel = 32`). -/
 theorem isqrt64_exact (x : UInt64) : (isqrt64 x).toNat = Nat.sqrt x.toNat := by
   unfold isqrt64
   by_cases h01 : x ≤ 1
@@ -1689,19 +1686,18 @@ theorem isqrt64_exact (x : UInt64) : (isqrt64 x).toNat = Nat.sqrt x.toNat := by
           omega
         exact isqrtLoop_linear_converges x hxGe2 9 ((x >>> 1) + 1) 32 hGe hHi (by rw [hPow9]; exact hEx) hFuel
 
-/-- **THEOREM (`isqrt64_sq_le`)**: `(isqrt64 x)^2 ≤ x` for every `x : UInt64`. -/
+/-- `(isqrt64 x)^2 ≤ x` for every `x : UInt64`. -/
 theorem isqrt64_sq_le (x : UInt64) : (isqrt64 x).toNat * (isqrt64 x).toNat ≤ x.toNat := by
   rw [isqrt64_exact]
   exact Nat.sqrt_le x.toNat
 
-/-- **THEOREM (`isqrt64_lt_succ_sq`)**: `x < (isqrt64 x + 1)^2` for every `x : UInt64`. -/
+/-- `x < (isqrt64 x + 1)^2` for every `x : UInt64`. -/
 theorem isqrt64_lt_succ_sq (x : UInt64) :
     x.toNat < ((isqrt64 x).toNat + 1) * ((isqrt64 x).toNat + 1) := by
   rw [isqrt64_exact]
   exact Nat.lt_succ_sqrt x.toNat
 
-/-- **THEOREM (`isqrt64_spec_bounds`)**:
-    Combined exact floor square-root characterization for every `x : UInt64`. -/
+/-- Combined exact floor square-root characterization for every `x : UInt64`. -/
 theorem isqrt64_spec_bounds (x : UInt64) :
     (isqrt64 x).toNat * (isqrt64 x).toNat ≤ x.toNat ∧
     x.toNat < ((isqrt64 x).toNat + 1) * ((isqrt64 x).toNat + 1) :=

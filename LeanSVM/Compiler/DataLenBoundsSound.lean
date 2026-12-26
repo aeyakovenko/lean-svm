@@ -6,9 +6,9 @@
 
   Proves that whenever `checkDataLenBounds cert prog = true` and execution starts from a valid
   serialized-input state (`ValidDataLenEntryState`), `DataLenEnvHolds` is preserved across every
-  reachable cursor in BOTH `prog.entry` and every nested helper (`IRReachWithCalls`), under
-  dynamic live account lengths (`layout.liveRegions c.st.mem`) — including across real
-  length-changing CPIs (`CpiHostBounded layout x.hostState`) or with ZERO CPI premise when
+  reachable cursor in both `prog.entry` and every nested helper (`IRReachWithCalls`), under
+  dynamic live account lengths (`layout.liveRegions c.st.mem`) — including across
+  length-changing CPIs (`CpiHostBounded layout x.hostState`) or with no premise on CPI when
   `funcHasNoCpi prog.entry = true` — and every executed memory load, store, and memory-accessing
   syscall satisfies `StmtAccessInBounds` (equivalently `Simd0460.StrictState.checkReadRegions`).
 -/
@@ -773,10 +773,9 @@ theorem conclude_sound {cert : DataLenBoundsCert} {layout : DataLenLayout}
     rcases hInv with ⟨_, _, _, _, envC, _, _, _, _, _, hEnvC, _, _, _⟩
     exact ⟨envC, hEnvC⟩
 
-/-- **Main IR Operational Soundness Theorem (`checkDataLenBounds_sound`)**:
-    If `checkDataLenBounds cert prog = true`, `x` is a valid `serializeTx` entry state under
+/-- If `checkDataLenBounds cert prog = true`, `x` is a valid `serializeTx` entry state under
     `layout`, and `x.hostState`'s CPI handler keeps every slot's dynamic length `≤ s.reserved`
-    (`CpiHostBounded layout x.hostState`, allowing real length-changing CPIs!), then for EVERY
+    (`CpiHostBounded layout x.hostState`, allowing real length-changing CPIs), then for every
     reachable cursor `c` in `prog.entry` OR any nested helper (`IRReachWithCalls`):
     1. `∃ env, DataLenEnvHolds layout env c.st`, AND
     2. Whenever `c.stmts = s :: rest`, `StmtAccessInBounds (layout.liveRegions c.st.mem) c.st s`
@@ -795,9 +794,8 @@ theorem checkDataLenBounds_sound {cert : DataLenBoundsCert} {layout : DataLenLay
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inr hCpi) hInv0
   exact conclude_sound hInvC
 
-/-- **CPI-Free Operational Soundness Corollary (`checkDataLenBounds_sound_no_cpi`)**:
-    When `funcHasNoCpi prog.entry = true`, `checkDataLenBounds` guarantees full SIMD-0460 account
-    data bounds safety across `prog.entry` and all helpers with **ZERO CPI host hypothesis**! -/
+/-- When `funcHasNoCpi prog.entry = true`, `checkDataLenBounds` guarantees full SIMD-0460 account
+    data bounds safety across `prog.entry` and all helpers with no hypothesis on the CPI host. -/
 theorem checkDataLenBounds_sound_no_cpi {cert : DataLenBoundsCert} {layout : DataLenLayout}
     {prog : Program} {x : Input} {b0 : Block} {c : IRCursor}
     (hProg : checkDataLenBounds cert prog = true)

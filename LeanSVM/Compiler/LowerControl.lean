@@ -1,6 +1,6 @@
 /-
   LeanSVM.Compiler.LowerControl
-  Step 14 of the compiler-verification chain (`aeyakovenko/lean-svm#69`): the control-flow rule
+  The control-flow rule
   checker `checkControl` with `RuleSound` proof. It validates four lowering forms:
   dynamic `cases` on a register scrutinee (`Term.br` / `Term.brCmpImm`), static constructor
   selection on a `ctorTag` representation (zero IR steps), join-point declaration `jp`, and
@@ -341,7 +341,7 @@ def edgeCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array V
     args.size == tb.params.size && listNoDup tb.params.toList &&
       tb.params.toList.all (fun pr => decide (jpProtected ctx pr s.jpMap))
 
-/-- Runtime form of `edgeCheck` (`aeyakovenko/lean-svm#91`): the join-point closure of `s.jpMap`
+/-- Runtime form of `edgeCheck` (`lean-svm#91`): the join-point closure of `s.jpMap`
     is computed once and walked once for all block parameters instead of once per parameter. -/
 def edgeCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VReg) : Bool :=
   decide (s.irLoc = ⟨n.irLoc.helperLabel?, tgt, 0⟩) &&
@@ -2262,7 +2262,7 @@ def checkFoldedJoinedStepCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
     | _, _, _ => false
   | _ => false
 
-/-- Exact static constructor fields, without interpreting a dynamic joined tag. -/
+/-- Static constructor fields, without interpreting a dynamic joined tag. -/
 theorem ctor_payload_match {st : IRState} {tag : Nat} {payload : VReg} {v : MonoVal}
     (hm : (VarRep.ctorTag tag [.reg payload, .erased]).Matches st v) :
     v = .ctor tag [.scalar (st.vregs payload), .erased] := by

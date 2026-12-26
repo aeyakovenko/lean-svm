@@ -1,7 +1,7 @@
 /-
   Examples.Vault
   Multi-account Solana Lamport Vault Transfer program in Lean 4 with kernel-checked
-  conservation-of-lamports and signer-authorization theorems!
+  conservation-of-lamports and signer-authorization theorems.
 
   Accounts:
     0. `[signer]`   Authority account (32-byte key must match `fromVault.data[0..32]`)
@@ -54,10 +54,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   -- 6. Emit concise on-chain log
   log "lean-svm: vault transfer ok"
 
-/-! ### Formal Verification (Zero `sorry`, Zero Custom Axioms) -/
+/-! ### Theorems -/
 
-/-- Formal theorem: Conservation of lamports!
-    For any two non-overlapping accounts `fromAcc` and `toAcc`, whenever `transferLamports`
+/-- Conservation of lamports: for any two non-overlapping accounts `fromAcc` and `toAcc`, whenever `transferLamports`
     succeeds (no underflow in `fromAcc`, no overflow in `toAcc`), the total sum of lamports
     across both accounts is strictly conserved (`newFrom + newTo = oldFrom + oldTo`). -/
 theorem vault_transfer_conserves_lamports
@@ -91,8 +90,7 @@ theorem vault_transfer_conserves_lamports
     rw [BitVec.add_comm y z, ← BitVec.add_assoc, BitVec.sub_add_cancel]
   exact h1 _ _ _
 
-/-- Formal theorem: Underflow safety!
-    If `fromAcc` has fewer lamports than `amount`, `transferLamports` ALWAYS fails with
+/-- Underflow: if `fromAcc` has fewer lamports than `amount`, `transferLamports` always fails with
     `Err.insufficientFunds` and leaves VM state completely unchanged. -/
 theorem vault_rejects_insufficient_funds
     (fromAcc toAcc amount : UInt64) (s : SvmState)
@@ -108,7 +106,7 @@ theorem vault_rejects_insufficient_funds
   rfl
 
 open LeanSVM.Verify LeanSVM.Verify.ConstructiveAuto in
-/-- **Constructive liveness**: with sufficient funds, no overflow, and disjoint lamport words,
+/-- Liveness: with sufficient funds, no overflow, and disjoint lamport words,
     `transferLamports` is *constructed* (`svm_fwd_run`) to succeed with exact balance readbacks. -/
 theorem vault_transfer_live
     (fromAcc toAcc amount : UInt64) (s : SvmState)
@@ -135,8 +133,8 @@ def sweepSpl (token src mint dst authority : AccountView) (amt : UInt64) (decima
   pure ()
 
 open LeanSVM.Verify LeanSVM.Verify.SplTransferAuto in
-/-- **SPL showcase**: `svm_symexec` peels the transfer in one step (scoped `step_splTransferChecked`)
-    and the combined vault + destination token balance is conserved in EVERY branch. -/
+/-- `svm_symexec` peels the transfer in one step (scoped `step_splTransferChecked`)
+    and the combined vault + destination token balance is conserved in every branch. -/
 theorem sweepSpl_conserves {s t : SvmState} {token src mint dst authority : AccountView}
     {amt : UInt64} {decimals : UInt8}
     (policy : CpiPolicyAgave (bytesToPubkey s.callerProgramId) s.cpiHandler)

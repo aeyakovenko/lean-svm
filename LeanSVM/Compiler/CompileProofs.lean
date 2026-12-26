@@ -8,7 +8,7 @@
      `sol_keccak256`, `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, `sol_set_return_data`,
      `sol_get_return_data`, `sol_create_program_address`, `sol_try_find_program_address`,
      `sol_invoke_signed_c`).
-  2. Bit-exact memory operation equivalence (pure kernel Lean, ZERO `bv_decide`):
+  2. Bit-exact memory operation equivalence (checked by the kernel, without `bv_decide`):
      - `SvmState.readU8/U16/U32/U64` = `loadBytes` (`.b1/.b2/.b4/.b8`)
      - `SvmState.writeU8/U16/U32/U64` = `storeBytes` (`.b1/.b2/.b4/.b8`)
   3. Fuel monotonicity of `evalIRProgBlocks` (`evalIRProgBlocks_fuel_mono`).
@@ -26,10 +26,10 @@ open LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement
 
-/-! ## 1. Exact `SvmState` ↔ `(mem, SvmMeta)` Isomorphism & `solanaSyscallSem`
+/-! ## 1. The isomorphism of `SvmState` with `(mem, SvmMeta)`, and `solanaSyscallSem`
        (core definitions live in `LeanSVM.Compiler.SyscallSemantics`) -/
 
-/-! ## 2. Bit-Exact Memory Operation Equivalence (`SvmState` ↔ `loadBytes` / `storeBytes`) -/
+/-! ## 2. Memory operations agree, bit for bit, (`SvmState` ↔ `loadBytes` / `storeBytes`) -/
 
 private theorem ui64_add_add_nat (a : UInt64) (m n : Nat) :
     (a + UInt64.ofNat m) + UInt64.ofNat n = a + UInt64.ofNat (m + n) := by
@@ -218,7 +218,7 @@ theorem svmState_writeU64_eq_storeBytes (s : SvmState) (addr v : UInt64) :
       hi, show 8 + i < 16 by omega, show 16 + (8 + i) < 32 by omega, show 32 + (16 + (8 + i)) = 56 + i by omega]
   rw [hb0, hb1, hb2, hb3, hb4, hb5, hb6, hb7]
 
-/-- Uniform `MemSize`-indexed load in `SolanaM` matching `rawLoadU8/U16/U32/U64`! -/
+/-- Uniform `MemSize`-indexed load in `SolanaM` matching `rawLoadU8/U16/U32/U64`. -/
 def solanaLoad (sz : MemSize) (addr : UInt64) : SolanaM UInt64 :=
   match sz with
   | .b1 => do let v ← rawLoadU8 addr; return v.toUInt64
@@ -226,7 +226,7 @@ def solanaLoad (sz : MemSize) (addr : UInt64) : SolanaM UInt64 :=
   | .b4 => do let v ← rawLoadU32 addr; return v.toUInt64
   | .b8 => rawLoadU64 addr
 
-/-- Uniform `MemSize`-indexed store in `SolanaM` matching `rawStoreU8/U16/U32/U64`! -/
+/-- Uniform `MemSize`-indexed store in `SolanaM` matching `rawStoreU8/U16/U32/U64`. -/
 def solanaStore (sz : MemSize) (addr val : UInt64) : SolanaM Unit :=
   match sz with
   | .b1 => rawStoreU8 addr val.toUInt8
@@ -457,7 +457,7 @@ theorem evalIRProgBlocks_fuel_mono_any {σ : Type} (prog : Program) (sys : IRSys
 
 
 /-- Monotonicity of `evalIRProgBlocks` (and `evalIRProgStmts`) in fuel: once a program halts in
-    `fuel1` steps, it halts with the exact same `(retVal, mem, env)` for EVERY `fuel2 ≥ fuel1`! -/
+    `fuel1` steps, it halts with the exact same `(retVal, mem, env)` for every `fuel2 ≥ fuel1`. -/
 theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem σ) :
     ∀ (fuel1 fuel2 : Nat), fuel1 ≤ fuel2 →
       (∀ f bid irst env rv m' e',

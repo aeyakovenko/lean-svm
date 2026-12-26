@@ -12,7 +12,7 @@ A ballot with an end slot and a vote mark. `cast` counts one vote while the ball
 `clear` frees the mark once the ballot it was used for has ended. `markCountsOnce`: no history holds two successful
 `cast` instructions on the same ballot and mark.
 
-This is NOT "nobody counts twice": whoever brings a second mark account counts again. That needs the mark's address
+This is not "nobody counts twice": whoever brings a second mark account counts again. That needs the mark's address
 to be checked against (ballot, voter) (`lean-svm#137`).
 -/
 set_option autoImplicit false

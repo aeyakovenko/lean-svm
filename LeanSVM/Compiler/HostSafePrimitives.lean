@@ -1,14 +1,13 @@
 /-
-  LeanSVM.Compiler.HostSafePrimitives (`lean-svm#127` R3):
-  Kernel-verified static syscall safety checker discharging BOTH `SyscallPreservesRodata` and
-  `HostSafePriv` under per-frame `frameSpillPrivate` strictly within
-  `[propext, Classical.choice, Quot.sound]`.
+  LeanSVM.Compiler.HostSafePrimitives
+  Static syscall safety checker, proved sound, that discharges both `SyscallPreservesRodata` and
+  `HostSafePriv` under per-frame `frameSpillPrivate`.
 
   Tiers:
   1. `checkHostSafePure`: zero-syscall programs (e.g. `Percolator.Matcher`) and pure-logging
-     programs (`sol_log_64_`, `sol_log_compute_units_`) — ZERO side conditions.
+     programs (`sol_log_64_`, `sol_log_compute_units_`) — no side conditions.
   2. `checkHostSafeStatic`: extends Tier 1 with block-local frame-slot tracking for
-     `sol_get_clock_sysvar` (40B) and `sol_get_rent_sysvar` (24B) — ZERO runtime side conditions.
+     `sol_get_clock_sysvar` (40B) and `sol_get_rent_sysvar` (24B) — no runtime side conditions.
   3. `checkHostSafe`: full 7-syscall checker adding `sol_sha256`, `sol_set_return_data`, and
      `sol_invoke_signed_c` via `HostSyscallExtraWitness` (gated per syscall presence) and
      account-memory disjointness from `frameSpillPrivate`.
@@ -27,7 +26,7 @@ open ProgramRefinement ProgramMachine ProgramEndToEnd ProgramBlockRefinement Pro
 open CertifiedAdmissibility ExecutionContract RuntimeFrameSafety SpillReachability
 open RuntimeHostSafety RuntimeHostHandlers LowerSyscallFraming
 
-/-! ## 1. Universal Syscall & Frame-Slot Separation Primitives -/
+/-! ## 1. Separation of syscalls and frame slots -/
 
 theorem emptyRodata_preservesRodata {p : Program} {x : Input} (hEmpty : p.rodata.size = 0) :
     SyscallPreservesRodata p x :=

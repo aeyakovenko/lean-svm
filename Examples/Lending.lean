@@ -7,7 +7,7 @@
   - Dynamic slot-based borrow interest accrual via `sol_get_clock_sysvar`
   - Supports SPL Token and SPL Token-2022 collateral & borrow assets via `transfer_checked` CPI
   - PDA-signed vault withdrawals (`["lend", market_key, bump]`)
-  - Full lifecycle: InitMarket, Deposit, Borrow (LTV-checked), Repay, Liquidate (with bonus!)
+  - Full lifecycle: InitMarket, Deposit, Borrow (LTV-checked), Repay, Liquidate (with bonus)
 
   Market State Layout (120 bytes):
     [0]       initialized : u8
@@ -61,7 +61,7 @@ private abbrev mCumIdx   : UInt64 := 48
 private abbrev mColVault : UInt64 := 56
 private abbrev mDebtVault: UInt64 := 88
 
--- Obligation offsets (exact 64 bytes = 8 words; distinct size & magic from Market!)
+-- Obligation offsets (exact 64 bytes = 8 words; distinct size & magic from Market)
 private abbrev oSize     : UInt64 := 64
 private abbrev oOwner    : UInt64 := 0
 private abbrev oCol      : UInt64 := 32
@@ -184,7 +184,7 @@ def isHealthyNat (colAmount colPrice maxLtvBps debt : Nat) : Prop :=
   let curIdx ← accrueInterest market
   let magic  ← AccountView.readDataU8 obl oMagic
   if magic == 0 then
-    -- Zero ALL 64 bytes before writing fields so dirty buffers can never inflate `oCol` or `oDebt`!
+    -- Zero all 64 bytes before writing fields so dirty buffers can never inflate `oCol` or `oDebt`.
     zeroWords (AccountView.dataPtr obl) 0 (oSize >>> 3)
     AccountView.writeDataU8  obl oMagic MAGIC_OBL
     pubkeyCopy (AccountView.dataPtr obl + oOwner) (AccountView.keyPtr user)
@@ -354,7 +354,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else
     SolanaM.fail Err.invalidInstructionData
 
-/-! ### Formal Verification Theorems (Kernel-Checked, 0 `sorry`) -/
+/-! ### Theorems -/
 
 /-- Clamping the requested repayment to the current debt gives a non-increasing debt balance. -/
 theorem lending_repay_monotone (curDebt reqAmt : Nat) :
@@ -662,9 +662,9 @@ theorem zeroObligation_words (p : Ptr) {s t : SvmState} (fit : p.toNat + 64 < 2 
       subst j
       exact readU64_writeU64_same' _ _ _
 
-/-- Formal `SvmState.mem` theorem: Fresh obligation initialization from ANY dirty 64-byte buffer
-    (e.g. nonzero residual `oCol` / `oDebt`) ALWAYS zeroes both `oCol` and `oDebt`, so crediting
-    `amount` yields `oCol = amount` and `oDebt = 0`! -/
+/-- Fresh obligation initialization from any dirty 64-byte buffer
+    (e.g. nonzero residual `oCol` / `oDebt`) always zeroes both `oCol` and `oDebt`, so crediting
+    `amount` yields `oCol = amount` and `oDebt = 0`. -/
 theorem lending_initObligation_zero_inits_dirty_mem
     (oData userKey : Ptr) (curIdx amount : UInt64) (s s' : SvmState)
     (hvalid : oData.toNat + 64 < 2 ^ 64)
