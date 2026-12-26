@@ -189,16 +189,13 @@ theorem certifiedInsns_of_codeL {prog : Program} {whole : Array SBPF.Insn} (e : 
 
 /-! ## The whole program from the slices the functions were checked against
 
-`checkFrame` compares each function's code with its slice of `whole`. The slices are contiguous and end at the
+`checkFrameCode` compares each function's code with its slice of `whole`. The slices are contiguous and end at the
 end of `whole`, so nothing has to be generated or compared a second time. -/
 
 open MachineReplayFast MachineReplayWalk in
-theorem codeL_of_checkFrame {s : FuncCertSpec} {prog : Program} {whole : Array SBPF.Insn} {func : Func}
-    {offset size : Nat} (h : checkFrame s prog whole func offset size = true) :
-    s.codeL = codeAt whole offset size := by
-  unfold checkFrame at h
-  simp only [Bool.and_eq_true] at h
-  exact of_decide_eq_true h.1.1.1.1.1.1.1.1.1.1
+theorem codeL_of_checkFrameCode {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat}
+    (h : checkFrameCode s whole offset size = true) : s.codeL = codeAt whole offset size :=
+  Array.toList_inj.mp (of_decide_eq_true h)
 
 open MachineReplayFast MachineReplayWalk in
 theorem drop_of_slice {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat} {rest : List SBPF.Insn}
