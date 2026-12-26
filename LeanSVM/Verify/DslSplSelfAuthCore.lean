@@ -271,20 +271,21 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
     obtain ⟨full, unchanged⟩ := full
     have kept : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true :=
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [unchanged]; exact UInt64.le_refl _))
-    have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8)) = true ∧
+    have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8) || cpiCallerMayResize u.mem inv info) =
+          true ∧
         (match cpiSlotAt inv.callerSlots info.lamportsPtr with
           | none => true
           | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
           true := by
       simp only [Bool.and_eq_true] at full
-      refine ⟨full.1.1.1.1, ?_⟩
+      refine ⟨by rw [full.1.1.1.1, Bool.true_or], ?_⟩
       split
       · rfl
       · exact decide_eq_true (expectedCpiInfosList_recorded (buf + 104) _ slots hCaller info (hInfos ▸ hInfo) _
           (by assumption))
-    have cells : (memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8)) = true := by
+    have cells : cpiLensAgree u.mem prop info = true := by
       simp only [Bool.and_eq_true] at full
-      exact full.1.1.2
+      rw [cpiLensAgree, full.1.1.2, Bool.true_or]
     cases cpiMetaAllowsWrite u.mem inv info <;> cases memEq32 u.mem info.ownerPtr inv.progKeyPtr <;>
       simp only [kept, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
     all_goals
@@ -292,7 +293,7 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
       first
         | exact ⟨len, trivial⟩
         | exact ⟨len, cells⟩
-        | exact ⟨len, ⟨⟨full.1.1.1.2, full.1.1.2⟩, full.1.2⟩, full.2⟩
+        | exact ⟨len, ⟨⟨full.1.1.1.2, cells⟩, full.1.2⟩, full.2⟩
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst] : List AccountView) →
       AccPtrOk a → ip.toNat + 56 ≤ STACK_MEM_HI.toNat →
       memReadU64 u.mem (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) →

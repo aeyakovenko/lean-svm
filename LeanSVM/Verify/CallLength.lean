@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CallLamports
+import LeanSVM.Verify.CallRecord
 
 /-!
 # How long an account can be after a call (`lean-svm#188`)
@@ -53,27 +54,23 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
   by_cases some_ : ∃ info ∈ cpiActiveInfos u.mem inv, info.lamportsPtr = b.slotPtr J.val + ABI.accLamportsOffset ∧
       cpiMetaAllowsWrite u.mem inv info = true ∧ memEq32 u.mem info.ownerPtr inv.progKeyPtr = true
   · obtain ⟨info, member, ptr, allows, owned⟩ := some_
-    have new : done.readU64 cell = ({ u with mem := prop } : SvmState).readU64 cell := by
-      refine readU64_eq_of_memEqRange (by omega) fun x inside => ?_
+    have lengthIs : info.dataLen = u.readU64 cell := by
+      have listed := cpiActiveInfos_mem member
+      rw [wire.infos] at listed
+      obtain ⟨view, -, is, -, -⟩ := CallRecord.info_of_mem _ views wire.infosEnd listed
+      have same_ : view = b.slotPtr J.val := by
+        refine (UInt64.add_left_inj ABI.accLamportsOffset).mp ?_
+        rw [← ptr, is]
+        rfl
+      have read : info.dataLen = w.readU64 cell := by
+        change _ = w.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)
+        rw [← same_]
+        exact congrArg CpiAccountInfo.dataLen is
+      rw [read]
+      refine (readU64_eq_of_memEqRange (by omega) fun z inside => ?_).symm
       have := inside.1
-      have := inside.2
-      have within : decide (x - (info.lamportsPtr + 8) < 8) = true := by
-        rw [ptr, next]
-        refine decide_eq_true (UInt64.lt_iff_toNat_lt.mpr ?_)
-        rw [UInt64.toNat_sub_of_le x _ (UInt64.le_iff_toNat_le.mpr inside.1)]
-        omega
-      refine (signed.writeback x).trans ?_
-      have yes : cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) = true := by
-        refine List.any_eq_true.mpr ⟨info, member, ?_⟩
-        unfold cpiAccountWritable cpiWriteWindowOf
-        simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, owned, within,
-          Bool.true_or, Bool.or_true, Bool.and_self]
-      change (if cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) then prop x else u.mem x) = prop x
-      rw [yes]
-      rfl
-    obtain ⟨oldLen, checked⟩ := (Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens info member)
-    replace oldLen := ((Bool.and_eq_true _ _).mp oldLen).1
-    rw [beq_iff_eq] at oldLen
+      exact wire.above z (by omega)
+    obtain ⟨-, checked⟩ := (Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens info member)
     change (if !cpiMetaAllowsWrite u.mem inv info then true
       else if !cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) then false
       else if !memEq32 u.mem info.ownerPtr inv.progKeyPtr then _ else _) = true at checked
@@ -81,14 +78,33 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
     simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at checked
     split at checked
     · cases checked
-    simp only [Bool.and_eq_true, beq_iff_eq,
-      decide_eq_true_eq] at checked
-    obtain ⟨⟨⟨-, equal⟩, grown⟩, -⟩ := checked
-    rw [ptr, next] at oldLen equal
-    have old : info.dataLen.toNat = (b.acct J).data.size := (congrArg UInt64.toNat oldLen).trans before_
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at checked
+    obtain ⟨⟨⟨-, agree⟩, grown⟩, -⟩ := checked
+    have unmoved : memReadU64 u.mem (info.lamportsPtr + 8) = info.dataLen := by
+      rw [ptr, next, memReadU64_eq_readU64, lengthIs]
+    have equal : memReadU64 prop (info.lamportsPtr + 8) = memReadU64 prop (info.infoPtr + 16) := by
+      simp only [cpiLensAgree, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at agree
+      rcases agree with equal | ⟨given, kept_⟩
+      · exact equal.symm
+      · rw [given, kept_, unmoved]
+    have new : done.readU64 cell = ({ u with mem := prop } : SvmState).readU64 cell := by
+      refine readU64_eq_of_memEqRange (by omega) fun x inside => ?_
+      have := inside.1
+      have := inside.2
+      have within : x - (info.lamportsPtr + 8) < 8 := by
+        rw [ptr, next]
+        refine UInt64.lt_iff_toNat_lt.mpr ?_
+        rw [UInt64.toNat_sub_of_le x _ (UInt64.le_iff_toNat_le.mpr inside.1)]
+        omega
+      refine (signed.writeback x).trans ?_
+      exact cpiCommit_dataLen_byte u.mem prop inv info x (cpiModeOf u inv) member allows (Or.inl owned)
+        (by rw [ptr, lam]; omega) unmoved equal within
+    have old : info.dataLen.toNat = (b.acct J).data.size := (congrArg UInt64.toNat lengthIs).trans before_
     have now : done.readU64 cell = memReadU64 prop cell := new.trans (memReadU64_eq_readU64 _ _).symm
     change (done.readU64 cell).toNat ≤ _
-    rw [now, ← equal]
+    rw [ptr, next] at equal
+    rw [now, equal]
+    change (memReadU64 (CpiInvokeAuto.proposal call u) (info.infoPtr + 16)).toNat ≤ _
     omega
   · have kept : done.readU64 cell = u.readU64 cell := by
       refine readU64_eq_of_memEqRange (by omega) fun x inside => ?_

@@ -3963,7 +3963,8 @@ theorem cpiAccountWritable_false_of_outside {mem prop : Ptr → UInt8} {inv : Cp
         | direct =>
           have hDirNe : (CpiWritebackMode.direct == CpiWritebackMode.committed) = false := rfl
           by_cases hOwnFlag : memEq32 mem a.ownerPtr inv.progKeyPtr = true
-          · simp only [hOwnFlag, hDirNe, Bool.or_false, Bool.false_or, ↓reduceIte, Bool.true_and, d1, d2, d3]
+          · simp only [hOwnFlag, hDirNe, Bool.or_false, Bool.false_or, ↓reduceIte, Bool.true_and, d1, d2, d3,
+              Bool.and_false]
             exact d4
           · have hf : memEq32 mem a.ownerPtr inv.progKeyPtr = false := Bool.eq_false_iff.mpr hOwnFlag
             simp only [AccountView.ownerPtr] at hf ⊢
@@ -3971,7 +3972,7 @@ theorem cpiAccountWritable_false_of_outside {mem prop : Ptr → UInt8} {inv : Cp
         | committed =>
           have hComEq : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
           simp only [hComEq, Bool.or_true, Bool.true_or, Bool.false_or, ↓reduceIte, Bool.true_and, d1, d2, d3,
-            Bool.or_false]
+            Bool.or_false, Bool.and_false, Bool.false_or]
           exact d4
 
 /-- Exclude `x` in `[STACK_MEM_HI, 2^64)` from an account's write window by read-only flag or disjointness. -/

@@ -2700,10 +2700,22 @@ theorem systemAllocateSigned_ok_spec
         exact UInt64.lt_iff_toNat_lt.mpr (by
           rw [u64_sub_toNat_noWrap (by omega)]
           omega)
-      rw [cpiAddrWritable_mono_mode _ _ _ _ _ (cpiAddrWritable_of_owned_dataLen sPrep.mem proposedMem inv _ x
+      have hNW : (pdaAcc + ABI.accLamportsOffset).toNat + 16 ≤ 2 ^ 64 := by
+        have h72 : (ABI.accLamportsOffset : UInt64).toNat = 72 := rfl
+        rw [u64_add_toNat_noWrap (by omega), h72]
+        omega
+      have hOrig : memReadU64 sPrep.mem (pdaAcc + ABI.accLamportsOffset + 8) =
+          s0.readU64 (pdaAcc + ABI.accDataLenOffset) := by
+        rw [hLam8, memReadU64_eq_readU64]
+        have h80 : (ABI.accDataLenOffset : UInt64).toNat = 80 := rfl
+        have hAt : (pdaAcc + ABI.accDataLenOffset).toNat = pdaAcc.toNat + 80 := by
+          rw [u64_add_toNat_noWrap (by omega), h80]
+        refine readU64_eq_of_memEqRange (s1 := sPrep) (s2 := s0) (by omega) fun y hy => hAbv y ?_
+        unfold inSpan at hy
+        omega
+      exact cpiCommit_dataLen_byte sPrep.mem proposedMem inv _ x _
         (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta)
-        hWrtMeta hOwnSys hIn)]
-      rfl]
+        hWrtMeta (.inl hOwnSys) hNW hOrig (by rw [hLam8]; exact hDLProp.trans hInfo16Prop.symm) hIn]
     exact hDLProp
   · intro x hx
     rw [hMem1 x]

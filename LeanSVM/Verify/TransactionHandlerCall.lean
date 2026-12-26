@@ -144,8 +144,8 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
   refine ⟨?_, ?_, ?_⟩
   · refine List.all_eq_true.mpr fun info active => ?_
     have member := cpiActiveInfos_mem active
-    have len : (info.dataLen == memReadU64 mem (info.lamportsPtr + 8)) = true := by
-      rw [← at_.lengths info member, beq_self_eq_true]
+    have len : (info.dataLen == memReadU64 mem (info.lamportsPtr + 8) || cpiCallerMayResize mem inv info) = true := by
+      rw [← at_.lengths info member, beq_self_eq_true, Bool.true_or]
     refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨len, ?_⟩, ?_⟩
     · split
       · rfl
@@ -157,9 +157,9 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [entry info member]; exact UInt64.le_refl _))
     simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · simp [entry info member, length info member]
+    · simp [cpiLensAgree, entry info member, length info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
-    simp [small info member writable, entry info member, length info member]
+    simp [cpiLensAgree, small info member writable, entry info member, length info member]
   · unfold cpiLamportsBalanced
     exact beq_iff_eq.mpr sum
   · rw [CpiInvokeAuto.cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ fun info active _ _ => by

@@ -458,6 +458,30 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     rw [at_] at listed
     obtain rfl := Option.some.inj listed
     exact ⟨r, same⟩
+  -- The account's own length, before the call, is the info's.
+  have unmoved : memReadU64 u.mem (info.lamportsPtr + 8) = info.dataLen := by
+    have far := (above e.1).1
+    have small_ := small e.1
+    change (p.slot e.1).toNat + 88 < 2 ^ 64 at small_
+    have lpIs : info.lamportsPtr + 8 = p.slot e.1 + ABI.accDataLenOffset := by
+      rw [shape]
+      change p.slot e.1 + ABI.accLamportsOffset + 8 = _
+      rw [u64_add_assoc_ext]
+      rfl
+    have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
+    have cell : (p.slot e.1 + ABI.accDataLenOffset).toNat = (p.slot e.1).toNat + 80 := by
+      rw [u64_add_toNat_noWrap (by omega), h80]
+    have now : u.readU64 (p.slot e.1 + ABI.accDataLenOffset) =
+        before.readU64 (p.slot e.1 + ABI.accDataLenOffset) :=
+      readU64_eq_of_memEqRange (by omega) fun y within => by
+        have := within.1
+        have : STACK_MEM_HI.toNat ≤ y.toNat := by omega
+        exact (wire.above y (by omega)).trans (keep y this)
+    have length_ : sPre.readU64 (p.slot e.1 + ABI.accDataLenOffset) =
+        before.readU64 (p.slot e.1 + ABI.accDataLenOffset) :=
+      (SplTokenSpecs.accHeader_eq_of_above (above e.1).1 (small e.1) fun a far_ => keep a (by omega)).1
+    rw [lpIs, memReadU64_eq_readU64, now, ← length_, shape]
+    rfl
   have member : info ∈ (call.inv u).infos := List.mem_of_getElem? here
   have allows := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _
     ((shown_.privileges i _ info declared here).1 wants)
@@ -554,17 +578,40 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     split at checked
     · cases checked
     rw [ite_eq_right (negated _ ownedOther)] at checked
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at checked
     obtain ⟨⟨⟨limit', both⟩, -⟩, -⟩ := checked
     refine ⟨sameLen ▸ limit', by rw [ownedOther, Bool.or_true], ?_⟩
     have slotPtr_ : other.lamportsPtr = info.lamportsPtr := by
       rw [shape, shapeOther]
       rfl
-    rw [slotPtr_] at both
-    exact both.trans stays
+    simp only [cpiLensAgree, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, slotPtr_] at both
+    rcases both with equal | ⟨given, -⟩
+    · exact equal.trans stays
+    · exact given.trans sameLen
   have window : ∀ q : Ptr, ((q - info.lamportsPtr < 8) ∨ (q - info.ownerPtr < 32) ∨
       (q - (info.lamportsPtr + 8) < 8) ∨ (q - info.dataPtr < info.dataLen)) →
       done.mem q = CpiInvokeAuto.proposal call u q := fun q within => by
+    by_cases word_ : q - (info.lamportsPtr + 8) < 8
+    · have kept_ : CpiInvokeAuto.proposal call u q = u.mem q := by
+        have far := (above e.1).1
+        have small_ := small e.1
+        change (p.slot e.1).toNat + 88 < 2 ^ 64 at small_
+        have at80 : (info.lamportsPtr + 8).toNat = (p.slot e.1).toNat + 80 := by
+          have lpIs : info.lamportsPtr + 8 = p.slot e.1 + ABI.accDataLenOffset := by
+            rw [shape]
+            change p.slot e.1 + ABI.accLamportsOffset + 8 = _
+            rw [u64_add_assoc_ext]
+            rfl
+          have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
+          rw [lpIs, u64_add_toNat_noWrap (by omega), h80]
+        have h8 : (8 : UInt64).toNat = 8 := rfl
+        exact ReadBytesInverse.memEqRange_of_readU64 (s := { SvmState.empty with mem := CpiInvokeAuto.proposal call u })
+          (s' := { SvmState.empty with mem := u.mem }) (a := info.lamportsPtr + 8) (by omega)
+          (by rw [← memReadU64_eq_readU64, ← memReadU64_eq_readU64]; exact stays.trans unmoved.symm) q
+          (by
+            have := CallRecord.span_of_sub_lt (by omega) word_
+            exact ⟨this.1, by omega⟩)
+      rw [signed.writeback q, kept_, ite_self]
     refine (signed.writeback q).trans (ite_eq_left ?_)
     refine List.any_eq_true.mpr ⟨other, active, ?_⟩
     have same : cpiWritebackDataLen info.dataLen info.dataLen = info.dataLen := by
@@ -590,7 +637,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     rcases within with a1 | a2 | a3 | a4
     · simp [a1]
     · simp [a2]
-    · simp [a3]
+    · exact absurd a3 word_
     · simp [a4]
   have metaWrite : metaIsWritable ms (x.key e.1) = true := by
     have held : u.callerSlotPrivileges (expectedCpiInfo sPre r (p.slot e.1)).lamportsPtr =
