@@ -28,7 +28,7 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | The sBPF v3 machine runs the instructions as the model does | [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/IsaSemantics.lean`](LeanSVM/SBPF/IsaSemantics.lean), `RawMachineHalts` in [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean) |
 | The loader maps the two segments, passes the input in `r1`, sets the first frame pointer | `elfText`, `elfRodata`, `elfInput` in `ElfStep.lean`; [`SBPF/ElfReadback.lean`](LeanSVM/SBPF/ElfReadback.lean) |
 | The stack is all zero when an instruction starts, also a nested one (`stackAlloc` keeps a count in it) | `RuntimeInputContract.stackZero` in [`Compiler/RuntimeContractCore.lean`](LeanSVM/Compiler/RuntimeContractCore.lean); tested by `svm-runner/tests/stack_region.rs` |
-| Accounts are serialized into the input as Agave does it, and written back as it does; a call checks each account against the record made then (place, key, first length), not against input bytes the program can overwrite; not executable ones passed with their own info (`lean-svm#267`) | `serializeTx`, `commitIx` in [`Verify/World.lean`](LeanSVM/Verify/World.lean) |
+| Accounts are serialized into the input as Agave does it, and written back as it does; a call checks each account against the record made then (place, key, first length), not against input bytes the program can overwrite; a program account is always the recorded one, whatever info is passed for it | `serializeTx`, `commitIx` in [`Verify/World.lean`](LeanSVM/Verify/World.lean) |
 | Syscalls (logs, sysvars, hashes, return data) do what the model says | [`Runtime.lean`](LeanSVM/Runtime.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean) |
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
 | The runtime's checks at the end of an instruction (lengths, owners) pass | `LengthsOk` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
@@ -73,6 +73,9 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
   `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
 - A `build` without `--certify` also runs a peephole pass that nothing checks.
 - Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
+- A program that overwrites the owner, lamports or data of a program account in its own input before a call and
+  restores them afterwards: Solana shows the called program the original bytes, the model the overwritten ones
+  (`lean-svm#267`).
 
 ## Go on only as far as you need
 
