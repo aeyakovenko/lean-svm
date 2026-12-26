@@ -14,7 +14,7 @@ namespace LeanSVM.Compiler.EndToEndRefusal
 
 open LeanSVM LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.LowerObservation
-open LeanSVM.Compiler.LowerReachEndToEnd LeanSVM.Compiler.LowerReachSafety LeanSVM.Compiler.LowerRefusal
+open LeanSVM.Compiler.LowerRefusal
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ProgramMachine
 open LeanSVM.Compiler.ProgramEndToEnd LeanSVM.Compiler.OptimizeProofs
 open LeanSVM.Compiler.CertifiedAdmissibility LeanSVM.Compiler.StrictElfDischargeCursor
@@ -47,13 +47,13 @@ theorem noMachineHalts_of_irRefused (c : FullCursorReplayCertificate) {x : Input
 theorem noMachineHalts_of_sourceRefuses (c : FullCursorReplayCertificate) {x : Input}
     (ha : RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
       (c.machineReplay.helperReplays.map (·.fc)) x)
-    (hObs : CursorObligationsCert c.lowerReplay.regFacts.cert
-      (lowerPrivate c.lowerReplay.ctx) c.lowerReplay.ctx (abiObservationInput x))
+    (clean : LowerStackCell.CellClean c.lowerReplay.target (abiObservationInput x))
+    (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hext : checkExternNodes c.lowerReplay.ctx = true)
     (href : SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata (abiObservationInput x)) :
     ∀ z, ¬ MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z :=
-  noMachineHalts_of_irRefused c ha (c.lowerReplay.cursor_refuses_checked (lowerPrivate c.lowerReplay.ctx)
-    (abiObservationInput x) hObs.scratch hObs.access hObs.frontier hObs.clock hext href)
+  noMachineHalts_of_irRefused c ha
+    (c.lowerReplay.cell_refuses (abiObservationInput x) c.hNoScratch clean start zero hext href)
 
 end LeanSVM.Compiler.EndToEndRefusal
 

@@ -360,43 +360,6 @@ theorem SafeEntry.sourceCorrespondence {m : MonoProgram} {ro : MonoRodata} {para
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
       exact OutputRep.of_exact rfl rfl rfl
 
-/-- Holds for any boundary certificate `bcert` and any lowering context without syscall nodes. -/
-theorem SafeEntry.boundaryAddrs {m : MonoProgram} {ro : MonoRodata} {param : MonoVar}
-    {body : MonoCode} {Adm : SvmState → Prop} {f : Entrypoint} {P : Input → SvmState → Prop}
-    (h : SafeEntry m ro param body Adm f)
-    (hEntry : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
-    (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO) (hAdm : ∀ x s, InputRep x s → P x s → Adm s)
-    (bcert : BoundaryLoadCert) (ctx : LowerCtx) (hNoExt : checkNoExternNodes ctx = true)
-    (x : Input) (s : SvmState) (hIn : InputRep x s) (hP : P x s) :
-    ∀ st, MonoStepStar m ro (MonoState.init m x) st → BoundaryAddrsInAccountMem bcert ctx x st := by
-  intro st hst
-  rw [init_eq hEntry hIn (hPtr x s hP)] at hst
-  have hSafe := (h s (hAdm x s hIn hP)).all_safe (fun _ h => nomatch h) (safe_halted _) st hst
-  exact ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-      Or.inl ((hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
-    fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
-      (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
-
-/-- `sourceCorrespondence` and `boundaryAddrs` exactly as `NamedFrontendTcb` states them. -/
-theorem SafeEntry.frontendObligations {c : FullCursorReplayCertificate} {f : Entrypoint}
-    {param : MonoVar} {body : MonoCode} {Adm : SvmState → Prop}
-    (h : SafeEntry c.lowerReplay.monoProg c.lowerReplay.rodata param body Adm f)
-    (hEntry : findDecl c.lowerReplay.monoProg c.lowerReplay.monoProg.entry =
-      some ⟨c.lowerReplay.monoProg.entry, [param], body⟩)
-    (hNoExt : checkNoExternNodes c.lowerReplay.ctx = true)
-    (hAdm : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp → Adm s) :
-    SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
-        f c.lowerReplay.monoProg c.lowerReplay.rodata ∧
-      ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-        ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-          (MonoState.init c.lowerReplay.monoProg x) st →
-          BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st :=
-  ⟨h.sourceCorrespondence hEntry (fun _ _ hP => hP.1.ptrEq) (fun x s _ hP => hAdm x s hP.1 hP.2),
-    fun x s hR hSp =>
-      h.boundaryAddrs (P := fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
-        hEntry (fun _ _ hP => hP.1.ptrEq) (fun x s _ hP => hAdm x s hP.1 hP.2)
-        c.cursorBundle.loads c.lowerReplay.ctx hNoExt x s hR.inputRep ⟨hR, hSp⟩⟩
-
 end LeanSVM.Compiler.SourceSimExec
 
 open Lean Elab Command in

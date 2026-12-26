@@ -223,15 +223,11 @@ private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64
 
 private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := (readInput_sourceCorr_on _).orRefuses
-  boundaryAddrs := fun _ x _ h _ => (readInput_cursor_srcObs_of_ptr x h.ptrEq).acc
-  extraSyscalls := fun _ _ x _ h _ => (readInput_cursor_srcObs_of_ptr x h.ptrEq).extra
   errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
 
 private theorem readInput_calleeTcb :
     CalleeFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := readInput_sourceCorr_on _
-  boundaryAddrs := fun x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq).acc
-  extraSyscalls := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq).extra
   errNonZero := fun _ _ _ _ _ h => readInput_errNz h
   syscallPreservesRodata := fun _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide)
   hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)

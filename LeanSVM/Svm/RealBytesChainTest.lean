@@ -25,7 +25,7 @@ namespace LeanSVM.Svm.RealBytesChainTest
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay
 open LowerFactsReplay OptimizeReplay CertifiedEmission MachineReplay MachineReplayFast ElfReplay
-open CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd SpillReachability
+open CertificateSHA256 CertificateSHA256Chunks SpillReachability
 open LowerObservation ExecutionContract ProgramRefinement Proofs EntrypointSemantics
 open StrictElfDischargeCursor HostSafeCert SourceSimKit LeanSVM.Svm.RealBytesChainProg
 open LeanSVM.Svm.RealBytesChainData LeanSVM.Svm.RealBytesChainCertData
@@ -36,7 +36,7 @@ def checkedRegFacts : CheckedRegFacts rawProg :=
 def checkedNarrowFacts : CheckedNarrowFacts rawProg :=
   CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide +kernel) (by decide +kernel) [] rfl
 
-def lowerReplay : LowerProgramReplay .cursorScratch :=
+def lowerReplay : LowerProgramReplay .cell :=
   ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,
    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
    by decide +kernel, by decide +kernel, by decide +kernel,
@@ -81,8 +81,8 @@ def fullCert : FullCursorReplayCertificate :=
     expectedSha256Hex := "79fe04667222d9ee84513a42b9c00cc2161019fd01d2caad78a279e59117e2ab",
     hSize := by decide +kernel,
     hHex := by decide +kernel,
-    cursorBundle := cursorBundle,
-    hCursorBundle := by decide +kernel,
+    hNoScratch := by decide +kernel,
+    frame := frameCert,
     hFrameLayout := by decide +kernel,
     hCertFrames := by decide +kernel,
     spillCert := spillCert,
@@ -93,7 +93,8 @@ def fullCert : FullCursorReplayCertificate :=
     syscallPreservesRodata :=
       fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
     hostSafe :=
-      fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide) }
+      fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+    cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
 theorem chainRefines_of_tcb (hTcb : NamedFrontendTcb fullCert miniMatcherEntry)
@@ -383,8 +384,7 @@ private theorem miniMatcher_run_eq (s : SvmState) :
 
 /-- Fully closed `NamedFrontendTcb` for `miniMatcherEntry` via `SourceSimKit`. -/
 theorem miniMatcher_frontendTcb : NamedFrontendTcb fullCert miniMatcherEntry :=
-  namedFrontendTcb_of_allocFree_noExtern fullCert miniMatcherEntry
-    rfl (by decide +kernel)
+  namedFrontendTcb_of_path fullCert miniMatcherEntry
     expectedOutcome expectedOutcome_finalHost miniMatcher_safePath miniMatcher_run_eq
     (fun _ s errCode post _ hErr => by
       dsimp only [miniMatcherEntry, rawLoadU64, Bind.bind, SolanaM.bind] at hErr

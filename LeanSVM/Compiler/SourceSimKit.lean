@@ -11,6 +11,7 @@
   - `NamedFrontendTcb.ofAllocFreeNoSha`: one-shot allocation-free, zero-SHA frontend TCB
     constructor discharging `extraSyscalls`, `boundaryAddrs` and `sourceCorrespondence` from a single `SafePath` + `SolanaM.runEntry` equivalence.
 -/
+import LeanSVM.Compiler.LowerReachBoundary
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Verify.Hygiene
 
@@ -244,20 +245,7 @@ theorem readU64_of_mem_eq (s : SvmState) (base : UInt64) (data : ByteArray) (off
     exact hByte 7 (by decide)
   simp only [SvmState.readU64, SvmState.readU32, h0, h1, h2, h3, h4, h5, h6, h7]
 
-/-! ## 3. Standard Allocation-Free, Zero-SHA `NamedFrontendTcb` Constructor -/
-
-/-- Computable check that no lowering node in `ctx` invokes a `MonoRhs.externCall` syscall. -/
-def checkNoExternNodes (ctx : LowerCtx) : Bool :=
-  ctx.cert.nodes.toList.all fun n =>
-    match n.srcCode with | .letBind _ (.externCall _ _) _ => false | _ => true
-
-theorem no_sha_node_of_check {ctx : LowerCtx} (hNo : checkNoExternNodes ctx = true) :
-    ∀ n ∈ ctx.cert.nodes.toList, ∀ dst args body,
-      n.srcCode ≠ .letBind dst (.externCall "sol_sha256" args) body := by
-  intro n hn dst args body hEq
-  have h := List.all_eq_true.mp hNo n hn
-  rw [hEq] at h
-  exact Bool.false_ne_true h
+/-! ## 3. `NamedFrontendTcb` from one path -/
 
 /-- The source correspondence of a program given by one `SafePath` and its `SolanaM` result. -/
 theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
@@ -282,13 +270,8 @@ theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch
   rw [hOutEq]
   exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
 
-/-- One-shot `NamedFrontendTcb` constructor for allocation-free, zero-syscall programs (such as
-    `miniMatcherEntry` and `Percolator.Matcher`). Automatically discharges `extraSyscalls`,
-    `boundaryAddrs`, and `sourceCorrespondence` from a single `SafePath` and `SolanaM.runEntry` equivalence. -/
-theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
-    (dispatch : Entrypoint)
-    (hNoExtra : c.cursorBundle.loads.extraSyscallSyms = [])
-    (hNoExt : checkNoExternNodes c.lowerReplay.ctx = true)
+/-- One-shot `NamedFrontendTcb` constructor from a single `SafePath` and `SolanaM.runEntry` equivalence. -/
+theorem namedFrontendTcb_of_path (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
     (expected : (UInt64 → UInt8) → CompileProofs.SvmMeta → Output)
     (hHost : ∀ mem host, (expected mem host).finalHost = host)
     (hPath : ∀ x : Input, x.ptr = ACC_MEM_LO →
@@ -301,14 +284,6 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
       RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
     NamedFrontendTcb c dispatch :=
   { sourceCorrespondence := (sourceCorrespondence_of_path c dispatch expected hHost hPath hRun).orRefuses
-    boundaryAddrs := fun _ x _ hRic _ st hst => by
-      have hSafe := (hPath x hRic.ptrEq).all_safe
-        (fun _ h => nomatch h) (safe_halted _) st hst
-      refine ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-          Or.inl ((hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
-        fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
-          (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
-    extraSyscalls := fun _ h => absurd hNoExtra h
     errNonZero := fun x s errCode post hRic _ hErr => hErrNz x s errCode post hRic hErr }
 
 end LeanSVM.Compiler.SourceSimKit

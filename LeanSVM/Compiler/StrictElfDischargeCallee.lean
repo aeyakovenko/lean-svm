@@ -14,8 +14,8 @@ open LowerProofs LowerCertificate LowerScratchObs LowerCursorDisplaced LowerStac
 open ProgramRefinement ProgramMachine ProgramCallRefinement
 open CertifiedElf CertifiedEmission CertifiedAdmissibility ExecutionContract
 open RuntimeFrameSafety SpillReachability RuntimeHostSafety RuntimeHostHandlers
-open LowerSyscallFraming ElfReplay LowerReachSafety LowerReachAlloc LowerReachClock
-open LowerReachEndToEnd StrictElfDischarge StrictElfDischargeCursor LeanSVM.Svm
+open LowerSyscallFraming ElfReplay
+open StrictElfDischarge StrictElfDischargeCursor LeanSVM.Svm
 
 /-- Domain of callee inputs at the sBPF v3 entry stack pointer. -/
 abbrev CalleeDomain (x : Input) (s : SvmState) : Prop :=
@@ -40,15 +40,6 @@ theorem _root_.LeanSVM.Svm.CalleeInputContract.serializedValid {x : Input} {s : 
 structure CalleeFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypoint) : Prop where
   sourceCorrespondence :
     SourceCorrespondenceOn CalleeDomain dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
-  boundaryAddrs : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
-    ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-      (MonoState.init c.lowerReplay.monoProg x) st →
-      BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st
-  extraSyscalls : c.cursorBundle.loads.extraSyscallSyms ≠ [] →
-    ∀ (x : Input) (s : SvmState), CalleeDomain x s →
-    ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-      (MonoState.init c.lowerReplay.monoProg x) st →
-      ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st
   errNonZero : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
     CalleeDomain x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
   syscallPreservesRodata : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
@@ -56,13 +47,13 @@ structure CalleeFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entryp
     SyscallPreservesRodata c.optReplay.optProg x
   hostSafe : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
     x.privateRegion =
-      cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay x.initStackSp →
+      cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp →
     HostRespectsPrivate
-      (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay x.initStackSp)
+      (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp)
       x.hostState.cpiHandler x.hostState.cpiReturnDataHandler →
     HostSafePriv c.optReplay.optProg c.machineReplay.entryReplay.fc
       (c.machineReplay.helperReplays.map (·.fc))
-      (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay x.initStackSp) x
+      (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp) x
 
 /-- A marshaled callee starts with the stack cell at zero: its memory is zero below the accounts, and `.rodata` is
 overlaid below the stack. -/
@@ -88,13 +79,13 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
     (hAsm : c.checkAsmBridge = true)
     (hCpiPriv : ∀ cpi, cpiTcb cpi →
       HostRespectsPrivate
-        (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp)
+        (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp)
         cpi (fun _ _ => none))
     (hTcb : CalleeFrontendTcb c dispatch) :
     CalleeChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0) cpiTcb dispatch := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
-  let priv := cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp
+  let priv := cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp
   let roBase : UInt64 := if c.optReplay.optProg.rodata.size > 0 then 8 else 0
   have mkRun : ∀ (s : SvmState) (x : Input) (rc : UInt64) (post : SvmState),
       CalleeChainExecSpec c.optReplay.optProg.rodata roBase cpiTcb s x →
@@ -117,14 +108,14 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
     have hIn' : CursorRuntimeInput c x' :=
       { spEq := hSp
         privEq := by
-          change priv = cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay
+          change priv = cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay
             x.initStackSp
           rw [hSp]
         rodata := hRo ▸ hMir
         roBound := hRo ▸ hAsm.2
         cpiPriv := by
           rw [hCpiEq, hRetEq]
-          change HostRespectsPrivate (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame
+          change HostRespectsPrivate (cursorSpillPriv c.optReplay.optProg c.frame
             c.machineReplay x.initStackSp) inner (fun _ _ => none)
           rw [hSp]
           exact hCpiPriv inner hCpi }
@@ -142,10 +133,17 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
       hIn'.roBound hIn'.cpiPriv
       (.inl (hTcb.syscallPreservesRodata x' s hDom hIn'.roBound))
       (hTcb.hostSafe x' s hDom hIn'.privEq hIn'.cpiPriv)
-    have hObs := cursorObligationsCert_of_frontend c (x := abiObservationInput x') hAbi.2
-      (fun _ => hTcb.boundaryAddrs _ s hAbi) (fun _ h => hTcb.extraSyscalls h _ s hAbi)
-    obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ := c.machineHalts_of_admissible ha hObs
-      (hTcb.sourceCorrespondence _ s hAbi.1.inputRep hAbi rc post hRun)
+    have zero : Proofs.loadBytes x'.initMem stackCell .b8 = 0 := by
+      rw [show x'.initMem = s.mem from hRic'.inputRep.1, hsEq]
+      change Proofs.loadBytes (overlayRodata roBase c.optReplay.optProg.rodata cs.mem) stackCell .b8 = 0
+      rw [(marshalCpiCalleeStateWith_elim hMar).2.1]
+      exact loadBytes_calleeMem_stackCell _ _ _ _ _ (hRo ▸ hIn'.roBound)
+    have hAbiRic := hAbi.1
+    have clean := c.cellClean (abiObservationInput x') s hAbiRic.serializedValid hAbiRic.ptrEq hAbiRic.inputRep.1
+      zero hIn'.spEq hIn'.rodata hIn'.roBound
+    obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ := c.machineHalts_of_admissible ha clean
+      (LowerStackCell.stackStart_of hRic'.inputRep.2 hRic'.modelStackStart) zero
+      (hTcb.sourceCorrespondence _ s hAbiRic.inputRep hAbi rc post hRun)
     obtain ⟨s0, sN, hInp, hFuel, hOut⟩ := hHalts
     exact ⟨z, ⟨s0, sN, hInp, hFuel, hOut⟩, hRc, fun addr hLo => hMem addr hLo⟩
   exact CalleeChainRefines.of_assembledMachine
@@ -174,7 +172,7 @@ theorem toChainRefinesWithCallee_of_tcb (c : FullCursorReplayCertificate)
     (hAsm : c.checkAsmBridge = true)
     (hCpiPriv : ∀ cpi, cpiTcb cpi →
       HostRespectsPrivate
-        (cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp)
+        (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp)
         cpi (fun _ _ => none))
     (hTop : NamedFrontendTcb c dispatch) (hCallee : CalleeFrontendTcb c dispatch)
     (never : ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →

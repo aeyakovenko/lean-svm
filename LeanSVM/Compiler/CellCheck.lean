@@ -425,8 +425,9 @@ end Run
 
 /-- The raw program keeps away from the stack cell. `optProg` is the program the raw one is optimized to. -/
 theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) {x : Input} {s : SvmState}
-    (contract : RuntimeInputContract x s) (hRo : target.rodata = optProg.rodata)
-    (spEq0 : x.initStackSp = sbpfInitStackSp)
+    (valid : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen) (ptr : x.ptr = ACC_MEM_LO)
+    (memory : x.initMem = s.mem) (zeroCell : loadBytes x.initMem stackCell .b8 = 0)
+    (hRo : target.rodata = optProg.rodata) (spEq0 : x.initStackSp = sbpfInitStackSp)
     (mirror0 : RodataMirror x.initMem x.rodataBase optProg.rodata)
     (roBound : x.rodataBase.toNat + optProg.rodata.size ≤ STACK_MEM_LO.toNat) :
     CellClean target x := by
@@ -457,10 +458,6 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
     have : fcTotal (noSpill f) = fcBase (noSpill f) := rfl
     omega
   let xr : Input := { x with privateRegion := region }
-  have contractRaw : RuntimeInputContract xr s :=
-    ⟨contract.inputRep, contract.ptrEq, contract.stackGeometry, fun a h => (empty a h).elim,
-      contract.cleanReturnData, contract.supportedHostOps, contract.cpiBaselineNone, contract.stackZero,
-      contract.modelStackStart, contract.callerOrigLensValid⟩
   have sameMem : ∀ m1 m2 : UInt64 → UInt8, MemAgreeOutside region m1 m2 → m1 = m2 :=
     fun _ _ h => funext fun a => h a (empty a)
   have cpiPriv : HostRespectsPrivate region x.hostState.cpiHandler x.hostState.cpiReturnDataHandler :=
@@ -482,13 +479,13 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
   have hi : xr.initStackSp.toNat + 4096 * k.frame.maxDepth ≤ STACK_MEM_HI.toNat := spNat ▸ bounds.2
   have host := k.hHost
   simp only [checkHostSafeAlloc, Bool.and_eq_true] at host
-  have zero : loadBytes xr.initMem stackCell .b8 = 0 := contractRaw.stackZero
+  have zero : loadBytes xr.initMem stackCell .b8 = 0 := zeroCell
   have admissible : RuntimeAdmissibility k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr :=
-    runtimeAdmissibility_of_frameSpill k.hLayout k.hFrames k.hSpill k.hParams k.hEnv contractRaw spEq rfl
-      mirror bound cpiPriv (syscallRodataOk_of_checkHostSafeAlloc k.hHost k.hSpill) ?host
+    runtimeAdmissibility_of_layout k.hLayout k.hFrames k.hSpill k.hParams k.hEnv valid ptr memory spEq rfl
+      mirror (fun _ => zero) bound cpiPriv (syscallRodataOk_of_checkHostSafeAlloc k.hHost k.hSpill) ?host
   case host =>
     obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
-      contractRaw.serializedValid contractRaw.ptrEq contractRaw.inputRep.1
+      valid ptr memory
     exact hostSafe_of_checkHostSafeAlloc k.hHost walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl
       hInit (fun _ => zero)
   have clean : CellClean k.norm xr :=

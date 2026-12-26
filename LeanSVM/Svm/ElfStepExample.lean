@@ -107,7 +107,6 @@ abbrev cert := CertDumpHelperTest.fullCert
 
 private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertFixtureEntry :=
   FrontendDischarge.namedFrontendTcb_of_safeEntry (c := cert) SourceSimExecChainTest.helperFixture_safe rfl
-    (by decide +kernel) rfl
     FrontendDischargeTest.helperFixture_neverErr0
 
 theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=

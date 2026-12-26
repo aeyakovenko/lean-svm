@@ -808,6 +808,21 @@ theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
     (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
     start zero
 
+open LowerStackCell LowerRefusal LowerCursorDisplaced Proofs in
+/-- `cell_sound` for a source run that reaches a refused syscall: the IR run is refused too. -/
+theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay .cell) (x : Input)
+    (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
+    (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0)
+    (hext : checkExternNodes r.ctx = true) (href : SourceRefuses r.monoProg r.rodata x) :
+    ∃ fuel, ProgramRefinement.runIRProg r.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem x.initStackSp
+      x.rodataBase x.hostState = .refused := by
+  have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
+    simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
+  have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
+  exact LowerStackCell.refuses_with_cell (ctx := r.ctx) r.regFacts r.narrowFacts r.hRoot
+    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
+    start zero clean hext href
+
 /-- An accepted `validateCell` is enough for `cell_sound`: the certificate's parts follow from the one check. -/
 theorem validateCell_sound {m : MonoProgram} {ro : MonoRodata} {p : Program} {cert : LowerCert}
     (h : LowerStackCell.validateCell m ro p cert = true) (x : Input) (clean : LowerStackCell.CellClean p x)

@@ -26,6 +26,16 @@ instance (A : Bool) : DecidablePred (CellByte A) := fun a => by unfold CellByte;
 
 def cellPriv (A : Bool) (_ : Input) (a : Ptr) : Prop := CellByte A a
 
+/-- The cell lies below the accounts, so no account byte is private. -/
+theorem cellPriv_below_acc {A : Bool} {x : Input} {a : Ptr} (h : cellPriv A x a) : a.toNat < ACC_MEM_LO.toNat := by
+  have cell : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
+  exact Nat.lt_of_lt_of_le h.2.2 cell
+
+/-- A runtime input starts the model's stack at the cell. -/
+theorem stackStart_of {x : Input} {s : SvmState} (host : x.hostState = s.toMeta) (top : s.stackSp = STACK_MEM_HI) :
+    x.hostState.stackSp = stackCell :=
+  (congrArg (·.stackSp) host).trans (top.trans (show STACK_MEM_HI = stackCell from rfl))
+
 /-- `m` with the cell bytes of `c`. -/
 def patch (A : Bool) (c m : UInt64 → UInt8) : UInt64 → UInt8 := fun a => if CellByte A a then c a else m a
 

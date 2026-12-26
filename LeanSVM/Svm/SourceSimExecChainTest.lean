@@ -2,7 +2,7 @@
   LeanSVM.Svm.SourceSimExecChainTest (`lean-svm#127`):
   `svm_safe_exec` on the two certified compiled programs: `miniMatcherEntry` (branches, join
   points, a self-recursive helper) and `helperCertFixtureEntry` (helper call). Both
-  `NamedFrontendTcb` fields `sourceCorrespondence` and `boundaryAddrs` come out of each proof.
+  `NamedFrontendTcb` field `sourceCorrespondence` comes out of each proof.
 -/
 import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Svm.RealBytesChainTest
@@ -13,20 +13,16 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.SourceSimExecChainTest
 
-open LeanSVM LeanSVM.Compiler LowerSource LowerSemantics LowerReachEndToEnd ExecutionContract
+open LeanSVM LeanSVM.Compiler LowerSource LowerSemantics ExecutionContract
 open LowerObservation StrictElfDischargeCursor SourceSimKit SourceSimExec
 open LeanSVM.Svm.RealBytesChainProg LeanSVM.Svm.RealBytesChainData
 
 private abbrev Dom (x : Input) (s : SvmState) : Prop :=
   RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp
 
-/-- The two frontend fields of `NamedFrontendTcb c f`. -/
+/-- The source correspondence field of `NamedFrontendTcb c f`. -/
 private abbrev Frontend (c : FullCursorReplayCertificate) (f : Ptr → SolanaM Unit) : Prop :=
-  SourceCorrespondenceOn Dom f c.lowerReplay.monoProg c.lowerReplay.rodata ∧
-    ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-      ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-        (MonoState.init c.lowerReplay.monoProg x) st →
-        BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st
+  SourceCorrespondenceOn Dom f c.lowerReplay.monoProg c.lowerReplay.rodata
 
 /-! ## 1. A Self-Recursive Helper -/
 
@@ -73,11 +69,10 @@ theorem miniMatcher_safe :
   svm_safe_exec [miniMatcherEntry] using [accum_loop _ _ _ _ _ _ _]
 
 theorem miniMatcher_frontend : Frontend RealBytesChainTest.fullCert miniMatcherEntry :=
-  SafeEntry.frontendObligations (c := RealBytesChainTest.fullCert) miniMatcher_safe rfl
-    (by decide +kernel) (fun _ _ _ _ => trivial)
+  miniMatcher_safe.sourceCorrespondence rfl (fun _ _ h => h.1.ptrEq) (fun _ _ _ _ => trivial)
 
-/-- The generated obligations are accepted by the consumer: they replace the two hand-written
-fields of `NamedFrontendTcb` and reach `ChainRefines` for the literal ELF bytes. -/
+/-- The generated obligations are accepted by the consumer: it replaces the hand-written
+field of `NamedFrontendTcb` and reach `ChainRefines` for the literal ELF bytes. -/
 theorem miniMatcher_chainRefines :
     LeanSVM.Svm.ChainRefines RealBytesChainTest.fullCert.elfBytes
       RealBytesChainTest.fullCert.elfReplay.textChunk.bytes
@@ -85,9 +80,8 @@ theorem miniMatcher_chainRefines :
       miniMatcherEntry :=
   RealBytesChainTest.chainRefines_of_tcb
     { RealBytesChainTest.miniMatcher_frontendTcb with
-      sourceCorrespondence := miniMatcher_frontend.1.orRefuses
-      boundaryAddrs := fun _ => miniMatcher_frontend.2 }
-    fun x s h hs => miniMatcher_frontend.1.never_refuses x s h.inputRep ⟨h, hs⟩
+      sourceCorrespondence := miniMatcher_frontend.orRefuses }
+    fun x s h hs => miniMatcher_frontend.never_refuses x s h.inputRep ⟨h, hs⟩
 
 /-! ## 3. `helperCertFixtureEntry` (Certified Helper Call) -/
 
@@ -98,8 +92,7 @@ theorem helperFixture_safe :
   svm_safe_exec [helperCertFixtureEntry, helperAddTen]
 
 theorem helperFixture_frontend : Frontend CertDumpHelperTest.fullCert helperCertFixtureEntry :=
-  SafeEntry.frontendObligations (c := CertDumpHelperTest.fullCert) helperFixture_safe rfl
-    (by decide +kernel) (fun _ _ _ _ => trivial)
+  helperFixture_safe.sourceCorrespondence rfl (fun _ _ h => h.1.ptrEq) (fun _ _ _ _ => trivial)
 
 end LeanSVM.Svm.SourceSimExecChainTest
 

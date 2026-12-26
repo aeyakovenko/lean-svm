@@ -11,7 +11,7 @@ namespace LeanSVM.Svm.RealBytesChainData
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay
 open LowerFactsReplay OptimizeReplay CertifiedEmission MachineReplay MachineReplayFast ElfReplay
-open CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd SpillReachability
+open CertificateSHA256 CertificateSHA256Chunks SpillReachability
 open StrictElfDischargeCursor HostSafeCert
 
 def subCode : MonoCode → List Nat → MonoCode

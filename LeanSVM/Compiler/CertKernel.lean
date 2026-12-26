@@ -122,11 +122,11 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"    _root_.{entry} :=\n" ++
   (if meaning.isSome then
     s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
-    "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
+    "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq))\n" ++
     "    neverErr0\n\n"
   else
-    s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
-    "    frontendSafe _root_.rfl (by decide +kernel) neverErr0\n\n") ++
+    s!"  {c}FrontendDischarge.namedFrontendTcb_of_safeEntry (c := fullCert)\n" ++
+    "    frontendSafe _root_.rfl neverErr0\n\n") ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
@@ -226,7 +226,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
-  unless LeanSVM.Compiler.StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg do
+  if res.rawProg.allocates then
     throw "unsupported program with a stack allocation"
   unless ReturnDataDischarge.checkExternSupported ctx do
     throw ("unsupported syscall: without a stack allocation the front-end discharge covers " ++

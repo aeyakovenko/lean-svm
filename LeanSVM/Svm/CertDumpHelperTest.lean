@@ -12,7 +12,7 @@ namespace LeanSVM.Svm.CertDumpHelperTest
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay
 open LowerFactsReplay OptimizeReplay CertifiedEmission MachineReplay MachineReplayFast ElfReplay
-open CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd SpillReachability
+open CertificateSHA256 CertificateSHA256Chunks SpillReachability
 open StrictElfDischargeCursor HostSafeCert
 
 private def subCode : MonoCode → List Nat → MonoCode
@@ -414,48 +414,7 @@ def wholeInsns : Array Insn :=
     idx := 0 } {
     idx := 1 }, .exit]
 
-def cursorBundle : CursorReplayBundle :=
-  {
-    frame := {
-      maxDepth := 1, maxFrameBytes := 4096, entryRank := 1, helperRanks := [("fn_0_", 0)] }, alloc := {
-      nodes := #[{
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := some 0 }, {
-        delta := 0, retDelta? := some 0 }, {
-        delta := 0, retDelta? := some 0 }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }], constU64 := [] }, clock := {
-      buf1Off := -56, buf2Off := -96, maxSrcBump := 0, minSpillBase := 4096 }, loads := {
-      allowedLoadNodes := [1, 8, 15], allowedShaNodes := [], extraSyscallSyms := [], allowedStackLoadNodes := [],
-      allowedStackShaNodes := [] } }
+def frameCert : RuntimeFrameSafety.FrameLayoutCert := ⟨1, 4096, 1, [("fn_0_", 0)]⟩
 
 def spillCert : SpillProgCert :=
   {
@@ -491,7 +450,7 @@ def checkedNarrowFacts : CheckedNarrowFacts rawProg :=
   CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide +kernel) (by decide +kernel)
     [  ⟨rawProg.helpers[0]!, by decide +kernel, by decide +kernel⟩] rfl
 
-def lowerReplay : LowerProgramReplay .cursorScratch :=
+def lowerReplay : LowerProgramReplay .cell :=
   ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,
    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
    by decide +kernel, by decide +kernel, by decide +kernel,
@@ -571,8 +530,8 @@ def fullCert : FullCursorReplayCertificate :=
     expectedSha256Hex := "b042d708cd6285156bb466e48f3628f1bd90e0b1dee66b07c097d28ea39248de",
     hSize := by decide +kernel,
     hHex := by decide +kernel,
-    cursorBundle := cursorBundle,
-    hCursorBundle := by decide +kernel,
+    hNoScratch := by decide +kernel,
+    frame := frameCert,
     hFrameLayout := by decide +kernel,
     hCertFrames := by decide +kernel,
     spillCert := spillCert,
@@ -583,7 +542,8 @@ def fullCert : FullCursorReplayCertificate :=
     syscallPreservesRodata :=
     fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
     hostSafe :=
-    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide) }
+    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+    cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
 theorem chainRefines_of_tcb

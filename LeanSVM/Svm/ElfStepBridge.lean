@@ -18,7 +18,7 @@ namespace LeanSVM.Svm
 open LeanSVM LeanSVM.SBPF LeanSVM.SBPF.AssembleSound LeanSVM.Compiler LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Verify
 open LeanSVM.Compiler.EndToEndRefusal LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.CertifiedAdmissibility
-open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.Compiler.LowerReachEndToEnd
+open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor
 
 /-- The model's start as the ELF has it: `.rodata` in memory. -/
 def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
@@ -167,7 +167,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
           rw [ptr, lens, valid.origDataLensOfSpecs_accPtr hk hNd]
           rfl⟩ }
     refine ⟨contract, fun entryRun => ?_⟩
-    let priv := cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp
+    let priv := cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp
     let x' : Input := { x with privateRegion := priv }
     have contract' : RuntimeInputContract x' s := contract.with_privateRegion priv c.cursorSpillPriv_below_acc
     have mirror : RodataMirror x.initMem (certRodataBase c) c.optReplay.optProg.rodata := by
@@ -183,21 +183,22 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
     have entryRun' : SolanaM.runEntry (entry x'.ptr) s = (rc, post) := entryRun
     have contractAbi := StrictElfDischarge.runtimeInputContract_abiObservation contract'
     have ha := c.toRuntimeAdmissibility contract' input
-    have hObs := tcb.toCursorObligationsCert contractAbi rfl
+    have clean := c.clean_of_contract contract' input
+    have start := LowerStackCell.stackStart_of contract'.inputRep.2 contract'.modelStackStart
     have assembled := fun z => assemble_sound _ _ _
       { bytes := c.elfReplay.textChunk.bytes, insnCount := c.elfReplay.textChunk.endPc }
       (ElfReplay.assemble_of_replay c.elfReplay) hAsm.1.1.1.1 hAsm.1.1.1.2 hAsm.1.1.2 hAsm.1.2
       c.optReplay.optProg.rodata x z rfl
     rcases tcb.sourceCorrespondence (abiObservationInput x') s contractAbi.inputRep ⟨contractAbi, rfl⟩
         rc post entryRun' with source | ⟨nonzero, refused⟩
-    · obtain ⟨z, halts, code, host, mem, _, _⟩ := c.machineHalts_of_admissible ha hObs source
+    · obtain ⟨z, halts, code, host, mem, _, _⟩ := c.machineHalts_of_admissible ha clean start contract'.stackZero source
       have halts' : MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
         obtain ⟨s0, sN, hIn, hRun, hOut⟩ := halts
         exact ⟨s0, sN, hIn, hRun, hOut⟩
       exact .inl ⟨z, (assembled z).mp halts', code, mem, congrArg (fun h => h.cpiCalls) host⟩
     · refine .inr ⟨nonzero, fun z raw => ?_⟩
       have halts := (assembled z).mpr raw
-      refine noMachineHalts_of_sourceRefuses c ha hObs hExt refused z ?_
+      refine noMachineHalts_of_sourceRefuses c ha clean start contract'.stackZero hExt refused z ?_
       obtain ⟨s0, sN, hIn, hRun, hOut⟩ := halts
       exact ⟨s0, sN, hIn, hRun, hOut⟩
   -- The file maps the zeros that pad `.rodata` too, which changes nothing.

@@ -4,9 +4,7 @@
   input-reading program (`readInputEntry`, which loads `Input.numAccounts input` via `rawLoadU64 input`, and
   succeeds iff `numAccounts == 0` else fails with error code 1).
 
-  Also formally proves `readInput_old_hSrcObs_unsatisfiable` (showing that quantifying
-  `CursorSourceObligations` over unconstrained `x : Input` with free `x.ptr` was provably false)
-  and exercises both `ChainRefines.okRefines` (0 accounts -> `retCode = 0`) and
+  It exercises both `ChainRefines.okRefines` (0 accounts -> `retCode = 0`) and
   `ChainRefines.errRefines` (1 account -> `retCode = 1`) on real Agave-serialized transactions.
 -/
 import LeanSVM.Compiler.StrictElfDischargeCursor
@@ -23,7 +21,7 @@ open ProgramBlockRefinement ProgramCallRefinement CertifiedElf CertifiedEmission
 open CertifiedAdmissibility CertificateSHA256 CertificateSHA256Chunks ExecutionContract
 open RuntimeFrameSafety SpillReachability RuntimeHostSafety RuntimeHostHandlers
 open LowerSyscallFraming LowerProgramReplay LowerFactsReplay OptimizeReplay MachineReplay
-open ElfReplay LowerReachSafety LowerReachAlloc LowerReachClock LowerReachEndToEnd
+open ElfReplay
 open StrictElfDischarge StrictElfDischargeCursor LeanSVM.Svm
 
 /-! ## 1. Input-Reading Entrypoint & `MonoProgram` -/
@@ -153,7 +151,7 @@ def readInputLowerCert : LowerCertificate.LowerCert :=
      ⟨5, readInputCodeErr, ⟨none, 2, 0⟩, [], [], some 0, .val, [6], .direct none⟩,
      ⟨6, .ret 5, ⟨none, 2, 1⟩, [(5, .reg 4)], [], some 0, .ret, [], .direct none⟩], 0, #[]⟩
 
-def readInputLowerReplay : LowerProgramReplay .cursorScratch :=
+def readInputLowerReplay : LowerProgramReplay .cell :=
   ⟨readInputMono, [], readInputProg, readInputLowerCert,
    CheckedRegFacts.ofParts readInputProg (LowerRegFacts.computeRegFacts readInputProg)
      (by decide) (by decide) [] rfl,
@@ -249,12 +247,6 @@ def readInputShaChunk : SHA256Chunk :=
     Verify.sha256CompressBlocks _ (Verify.sha256Pad readInputElf.data.toList) Verify.sha256InitState,
     sha256Pad_length _, rfl⟩
 
-def readInputBundle : CursorReplayBundle :=
-  ⟨⟨0, 128, 0, []⟩,
-   ⟨#[⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩], []⟩,
-   ⟨-56, -96, 40, 112⟩,
-   ⟨[0], [], [], [], []⟩⟩
-
 /-- Complete kernel-checked `FullCursorReplayCertificate` for `readInputEntry`
     (`Input.numAccounts input` + branch on `n == 0`). -/
 def readInputFullCursorCert : FullCursorReplayCertificate :=
@@ -262,8 +254,7 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
   ⟨readInputLowerReplay, readInputOptReplay, rfl, readInputMachReplay, rfl,
    readInputElf, ⟨readInputLabels, readInputText, rfl, rfl, rfl, rfl, rfl, rfl⟩,
    readInput_readback, dig, ⟨readInputShaChunk, rfl, rfl, rfl⟩, readInputElf.size,
-   CertificateSHA256.toHex dig, rfl, rfl, readInputBundle, by decide +kernel, by decide +kernel, by decide,
-   by decide,
+   CertificateSHA256.toHex dig, rfl, rfl, by decide +kernel, ⟨0, 128, 0, []⟩, by decide, by decide,
    ⟨0x200000000,
     { blocks :=
         [(0, { entries := [(0, .inputPtr 0 0)] }),
@@ -273,136 +264,14 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
     [], false, none⟩,
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
-   fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)⟩
+   fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+   fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide)⟩
 
-/-! ## 3. Proof That Old Unconstrained `hSrcObs` Was Provably Unsatisfiable -/
-
-/-- Formal witness of `#129`: quantifying `CursorSourceObligations` over all `x : Input`
-    (with `x.ptr` unconstrained) is provably false for any program that loads from `x.ptr`,
-    because `x.ptr = 0` violates `BoundaryAddrsInAccountMem` at node 1 (`rawLoadU64`). -/
-theorem readInput_old_hSrcObs_unsatisfiable :
-    ¬ (∀ x : Input, x.initStackSp = sbpfInitStackSp →
-      CursorSourceObligations readInputBundle readInputLowerReplay.ctx x) := by
-  intro hAll
-  let s0 : SvmState := { mem := fun _ => 0, stackSp := sbpfInitStackSp }
-  let xBad : Input := Input.ofSvmState 0 s0 sbpfInitStackSp 0 (fun _ => False)
-  have hObs := hAll xBad rfl
-  let e1 := MonoEnv.empty.bind 0 (.scalar (0 : UInt64))
-  have hAcc := (hObs.acc _ (.refl (MonoState.init readInputMono xBad))).1
-  have hNode : readInputLowerCert.nodes[0] ∈ readInputLowerReplay.ctx.cert.nodes.toList :=
-    Array.getElem_mem_toList (by decide)
-  have hBound := hAcc readInputLowerCert.nodes[0] hNode 2 `LeanSVM.rawLoadU64
-    [.var 0, .erased] readInputCode1 e1 [] ⟨xBad.initMem, xBad.hostState⟩ .b8 0 rfl rfl (by decide) rfl
-  rcases hBound with hInAcc | ⟨hAllowed, _⟩
-  · have hLo : ACC_MEM_LO.toNat ≤ (0 : UInt64).toNat := hInAcc.1
-    exact absurd hLo (by decide)
-  · exact Bool.noConfusion hAllowed
-
-/-! ## 4. `RuntimeInputContract`-Guarded `CursorSourceObligations` & Zero-Premise `ChainRefines` -/
-
-private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁)
-    (h : MonoStepStar m ro s₀ st) :
-    st = s₀ ∨ MonoStepStar m ro s₁ st := by
-  cases h with
-  | refl => exact Or.inl rfl
-  | step h1 hr => exact Or.inr (monoStep_deterministic h1 hd ▸ hr)
-
-/-- Under `x.ptr = ACC_MEM_LO` (pinned by both the top-level and CPI-callee input contracts),
-    `readInputEntry` discharges ALL `CursorSourceObligations`, including `BoundaryAddrsInAccountMem` at node 0
-    (`rawLoadU64 input`). -/
-theorem readInput_cursor_srcObs_of_ptr (x : Input) (hPtr : x.ptr = ACC_MEM_LO) :
-    CursorSourceObligations readInputBundle readInputLowerReplay.ctx x := by
-  let mc : MonoMach := ⟨x.initMem, x.hostState⟩
-  let e1 := MonoEnv.empty.bind 0 (.scalar x.ptr)
-  let v : UInt64 := loadBytes x.initMem x.ptr .b8
-  let e2 := e1.bind 2 (okVal (.scalar v))
-  let e3 := e2.bind 3 (.scalar v)
-  let st0 : MonoState := .running readInputCode0 e1 [] mc
-  let st1 : MonoState := .running readInputCode1 e2 [] mc
-  let st2 : MonoState := .running readInputCode2 e3 [] mc
-  let st3 : MonoState := .running readInputCodeOk e3 [] mc
-  let st4 : MonoState := .running (.ret 4) (e3.bind 4 (.ctor 0 [.erased, .erased])) [] mc
-  let stH0 : MonoState := .halted ⟨0, x.initMem, x.hostState⟩
-  let st5 : MonoState := .running readInputCodeErr e3 [] mc
-  let st6 : MonoState := .running (.ret 5) (e3.bind 5 (.scalar 1)) [] mc
-  let stH1 : MonoState := .halted ⟨1, x.initMem, x.hostState⟩
-  have hInit : MonoState.init readInputMono x = st0 := by
-    rfl
-  have h01 : MonoStep readInputMono [] st0 st1 := .letVal rfl
-  have h12 : MonoStep readInputMono [] st1 st2 := .letVal rfl
-  have hReach : ∀ st, MonoStepStar readInputMono [] (MonoState.init readInputMono x) st →
-      st = st0 ∨ st = st1 ∨ st = st2 ∨ st = st3 ∨ st = st4 ∨ st = stH0 ∨ st = st5 ∨ st = st6 ∨ st = stH1 := by
-    intro st hst
-    rcases step_star_eq h01 (hInit ▸ hst) with rfl | h1
-    · exact Or.inl rfl
-    rcases step_star_eq h12 h1 with rfl | h2
-    · exact Or.inr (Or.inl rfl)
-    by_cases hv : v = 0
-    · have h23 : MonoStep readInputMono [] st2 st3 := .casesTake (casesTarget_zero e3 v hv rfl)
-      have h34 : MonoStep readInputMono [] st3 st4 := .letVal rfl
-      have h4h : MonoStep readInputMono [] st4 stH0 := .retTop rfl
-      rcases step_star_eq h23 h2 with rfl | h3
-      · exact Or.inr (Or.inr (Or.inl rfl))
-      rcases step_star_eq h34 h3 with rfl | h4
-      · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-      rcases step_star_eq h4h h4 with rfl | hh
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
-      cases hh with
-      | refl => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))
-      | step hbad _ =>
-        dsimp only [stH0] at hbad
-        cases hbad
-    · have h25 : MonoStep readInputMono [] st2 st5 := .casesTake (casesTarget_nonzero e3 v hv rfl)
-      have h56 : MonoStep readInputMono [] st5 st6 := .letVal rfl
-      have h6h : MonoStep readInputMono [] st6 stH1 := .retTop rfl
-      rcases step_star_eq h25 h2 with rfl | h5
-      · exact Or.inr (Or.inr (Or.inl rfl))
-      rcases step_star_eq h56 h5 with rfl | h6
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
-      rcases step_star_eq h6h h6 with rfl | hh
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
-      cases hh with
-      | refl => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))))
-      | step hbad _ =>
-        dsimp only [stH1] at hbad
-        cases hbad
-  refine ⟨fun st hst => ?_, fun _ _ => extraSyscallSafe_nil rfl _ _⟩
-  refine ⟨?_, ?_⟩
-  · intro n _ dst fn args body env k mc w addr hm hC hLk hArg
-    rcases hReach st hst with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    · obtain ⟨hCode, hEnv, _, _⟩ := MonoState.running.inj hm
-      cases hCode.trans hC
-      have hw : w = .b8 := Option.some.inj (hLk.symm.trans (by decide))
-      subst hw
-      subst hEnv
-      have hEv : ([MonoAtom.var 0, .erased].head?.bind (evalAtom e1)) = some (.scalar x.ptr) :=
-        rfl
-      cases hEv.symm.trans hArg
-      rw [hPtr]
-      exact Or.inl ⟨by decide, by decide⟩
-    · cases (MonoState.running.inj hm).1.trans hC
-    · cases (MonoState.running.inj hm).1.trans hC
-    · cases (MonoState.running.inj hm).1.trans hC
-    · cases (MonoState.running.inj hm).1.trans hC
-    · exact absurd hm (by simp [stH0])
-    · cases (MonoState.running.inj hm).1.trans hC
-    · cases (MonoState.running.inj hm).1.trans hC
-    · exact absurd hm (by simp [stH1])
-  · intro n _ dst args body env k mc p cnt out hm hC _
-    rcases hReach st hst with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-    all_goals try cases (MonoState.running.inj hm).1.trans hC
-    · exact absurd hm (by simp [stH0])
-    · exact absurd hm (by simp [stH1])
-
-theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
-    (hRic : RuntimeInputContract x s) (_ : x.initStackSp = sbpfInitStackSp) :
-    CursorSourceObligations readInputBundle readInputLowerReplay.ctx x :=
-  readInput_cursor_srcObs_of_ptr x hRic.ptrEq
+/-! ## 3. `ChainRefines` -/
 
 /-- **ZERO-PREMISE NON-VACUITY WITNESS (`#129`)**: instantiates
     `FullCursorReplayCertificate.toChainRefines` for the input-reading program `readInputEntry`
-    (`Input.numAccounts input` + branch), discharging EVERY premise including
-    `RuntimeInputContract`-guarded `hSrcObs` with ZERO extra assumptions. -/
+    (`Input.numAccounts input` + branch), discharging EVERY premise with ZERO extra assumptions. -/
 theorem witness_readInput_chainRefines :
     LeanSVM.Svm.ChainRefines readInputElf readInputText.bytes ByteArray.empty 0
       (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
@@ -410,7 +279,6 @@ theorem witness_readInput_chainRefines :
     (by decide) (by decide) (by decide) (by decide) (by decide)
     (fun cpi hEq => hEq ▸ defaultCpiHandler_respects_private _)
     readInput_sourceCorr
-    readInput_cursor_srcObs
     (fun _ s errCode post _ hErr => by
       dsimp only [readInputEntry, Input.numAccounts, rawLoadU64, SolanaM.fail,
         Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at hErr
@@ -420,7 +288,7 @@ theorem witness_readInput_chainRefines :
         rw [← hCode]
         decide)
 
-/-! ## 5. Concrete Serialized-Transaction Witness Exercising Both `okRefines` and `errRefines` -/
+/-! ## 4. Concrete Serialized-Transaction Witness Exercising Both `okRefines` and `errRefines` -/
 
 theorem readInputEntry_ok_of_numZero {s : SvmState} (h : s.readU64 ACC_MEM_LO = 0) :
     readInputEntry ACC_MEM_LO s = .ok () s := by

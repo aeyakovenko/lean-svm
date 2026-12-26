@@ -45,8 +45,6 @@ import LeanSVM.Svm.ChainTest
 import LeanSVM.Svm.RealBytesChainTest
 import LeanSVM.Svm.RealBytesChainShortTest
 import LeanSVM.Svm.CertDumpHelperTest
-import LeanSVM.Svm.CertDumpClockTest
-import LeanSVM.Svm.CertDumpClockProofTest
 import LeanSVM.Compiler.SourceSimExecTest
 import LeanSVM.Svm.SourceSimExecChainTest
 import LeanSVM.Svm.FrontendDischargeTest
