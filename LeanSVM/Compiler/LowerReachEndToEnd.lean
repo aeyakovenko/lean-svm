@@ -38,7 +38,7 @@ private theorem sysArgs_len3 {xs : List MonoVal} {ca} (hLen : xs.length = 3)
   rcases v3 with _ | _ | _ | _
   all_goals try cases hSys
   exact ⟨_, _, _, rfl, rfl⟩
-/-- No certificate node reserves an out-slot word or a clock buffer. -/
+/-- No certificate node reserves a pack word or a clock buffer. -/
 def checkNoPrivate (ctx : LowerCtx) : Bool :=
   LowerABIEndToEnd.checkNoScratch ctx && ctx.cert.nodes.toList.all fun n => (displacedClockOff? ctx n).isNone
 

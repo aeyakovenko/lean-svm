@@ -923,7 +923,7 @@ def checkScalarHelperPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
         | none => false)
   | _, _ => false
 
-/-- A scalar call returns to a continuation outside every fallible helper. -/
+/-- The callee of a scalar helper call has no fallible signature. -/
 def checkScalarHelperCallABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkScalarHelperPrefix ctx n &&
     match n.succs, n.irLoc.func? ctx.target with
