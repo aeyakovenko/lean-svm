@@ -1684,6 +1684,54 @@ def asBranches? (yes no : Jump) (c c' : Fact) : SameM (Option (Simp.Result × Si
   let some b ← one no c' (withArgs as as' r) r' | return none
   return some (a, b)
 
+/-- The parts of `e` outside of binders that have an `if` on one of the conditions, the larger ones first. -/
+partial def partsWith (conds : Array Expr) (e : Expr) : StateM (Std.HashSet Expr × Array Expr) Unit := do
+  if (← get).1.contains e then return
+  modify fun (seen, out) => (seen.insert e, out)
+  let onCond (t : Expr) : Bool := t.isAppOfArity ``ite 5 && conds.contains (t.getArg! 1)
+  if (e.find? onCond).isNone then return
+  if e.isApp && !e.hasLooseBVars then modify fun (seen, out) => (seen, out.push e)
+  match e with
+  | .app .. => for a in e.getAppArgs do partsWith conds a
+  | .lam _ _ b _ => partsWith conds b
+  | .letE _ _ v b _ => do partsWith conds v; partsWith conds b
+  | .mdata _ b | .proj _ _ b => partsWith conds b
+  | _ => return
+
+/-- The jumps have the same source, which still computes what they pass: `if c then a else b` where one passes `a` and
+the other `b`. For each jump the source with the argument in place of that part. What the source does with it stays as
+it is written, also where one of the arguments is a constant that would decide it. -/
+def withPassed? (jumps : Array Jump) : SameM (Option (Array (MVarId × Simp.Result))) := do
+  let sources ← jumps.mapM fun j => return (← sides j.goal).2
+  let (some r, some first) := (sources[0]?, jumps[0]?) | return none
+  unless jumps.size ≥ 2 && sources.all (· == r) do return none
+  let conds := (jumps.flatMap (·.known)).filter fun f => jumps.any (·.known.any fun f' =>
+    f'.cond == f.cond && f'.holds != f.holds)
+  if conds.isEmpty then return none
+  let parts := ((partsWith (conds.map (·.cond)) r).run ({}, #[])).2.2
+  let args ← jumps.mapM fun j => j.args
+  let n := (args[0]?.getD #[]).size
+  let mut equations : Array (Array (Expr × Expr × Expr)) := jumps.map fun _ => #[]
+  for k in [0:n] do
+    let passed := args.map (·[k]?.getD r)
+    if passed.all (· == passed[0]!) then continue
+    let α ← first.goal.withContext <| inferType passed[0]!
+    if α.isSort || α.isAppOf ``Decidable then continue
+    for part in parts do
+      unless (← first.goal.withContext <| inferType part) == α do continue
+      let proofs ← (jumps.zip passed).foldlM (init := some #[]) fun out? (j, a) => do
+        let some out := out? | return none
+        j.goal.withContext do
+          let v ← settle j.known part
+          if v.expr != a then return none
+          return some (out.push (part, a, ← v.getProof))
+      if let some proofs := proofs then
+        equations := (equations.zip proofs).map fun (all, e) => all.push e
+        break
+  if (equations[0]?.getD #[]).isEmpty then return none
+  return some (← (jumps.zip equations).mapM fun (j, own) => j.goal.withContext do
+    return (j.goal, ← replaceBy own r))
+
 /-- A named value that is the same variable or number at every jump. The source has it already, and the jumps pass it
 instead of the name: afterwards it may no longer be known. -/
 def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
@@ -1712,6 +1760,9 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
         | none => pure (.mvar m))
     return some #[g]
+  if let some written ← withPassed? jumps then
+    if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
+      return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
   if jumps.size < 2 then return jumps.map (·.goal)
   -- One of the sources may be further along.
@@ -1836,6 +1887,7 @@ elab_rules : tactic
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
+      UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
       default64, default32, default16, default8,
       ABI.nonDupMarker, mulPower, powerMul, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
