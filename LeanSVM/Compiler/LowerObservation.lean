@@ -84,12 +84,6 @@ theorem ObsEq.weaken_private {x : Input} {P2 : UInt64 → Prop} {a b : Output}
     ObsEq { x with privateRegion := P2 } a b :=
   ⟨h.1, h.2.1, MemAgreeOutside.mono h.2.2 hSub⟩
 
-/-- Exact host comparison remains the default for all existing compiler interfaces. -/
-inductive ObservationPolicy where
-  | exactHost
-  | allocationCursor
-  deriving DecidableEq
-
 /-- Observe every host field except the internal allocation cursor. -/
 def observeHost (h : SvmMeta) : SvmMeta := { h with stackSp := 0 }
 

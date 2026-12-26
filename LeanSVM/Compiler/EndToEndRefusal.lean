@@ -18,7 +18,7 @@ open LeanSVM.Compiler.LowerRefusal
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ProgramMachine
 open LeanSVM.Compiler.ProgramEndToEnd LeanSVM.Compiler.OptimizeProofs
 open LeanSVM.Compiler.CertifiedAdmissibility LeanSVM.Compiler.StrictElfDischargeCursor
-open LeanSVM.Compiler.CertifiedEmission LeanSVM.Compiler.LowerCursorDisplaced LeanSVM.Compiler.LowerProgramReplay
+open LeanSVM.Compiler.CertifiedEmission LeanSVM.Compiler.LowerProgramReplay
 
 /-- A refused IR run has no successful machine run, whatever the lowering check. -/
 theorem noMachineHalts_of_irRefused (c : FullCursorReplayCertificate) {x : Input}

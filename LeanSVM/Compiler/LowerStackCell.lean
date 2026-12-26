@@ -20,9 +20,54 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.LowerStackCell
 
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics LowerProofs LowerCertificate
-open LowerIRBridge ProgramRefinement LowerValue Proofs CompileProofs LowerABIEndToEnd LowerCursorDisplaced
+open LowerIRBridge ProgramRefinement LowerValue Proofs CompileProofs LowerABIEndToEnd LowerRefusal
 open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask LowerEndToEnd
 open LeanSVM.Compiler.LowerScratchObs LeanSVM.Compiler.LowerFactsReplay
+
+/-- Check a standalone syscall node under ABI frames. Its soundness takes the syscall's
+    `SyscallRespectsPrivate` framing as a premise, whatever the symbol. -/
+def checkSafeSyscallABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  OrdinaryLift.Effects.checkSyscall ctx n && match n.srcCode with
+  | .letBind _ (.externCall sym _) _ =>
+    sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" || sym == "sol_log_64_" ||
+      sym == "sol_create_program_address" || sym == "sol_try_find_program_address" ||
+      sym == "sol_invoke_signed_c" || sym == "sol_set_return_data" || sym == "sol_memset_" ||
+      sym == "sol_get_return_data" || sym == "sol_sha256" || sym == "sol_keccak256" ||
+      sym == "sol_blake3" || sym == "sol_secp256k1_recover"
+  | _ => false
+
+attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode
+
+theorem matches_regs_eq {a b : IRState} (h : a.vregs = b.vregs) (rep : VarRep) :
+    ∀ v, rep.Matches a v → rep.Matches b v := by
+  induction rep using VarRep.rec
+    (motive_2 := fun rs => ∀ vs, VarRep.MatchesList a rs vs → VarRep.MatchesList b rs vs)
+  case unitAny =>
+    intro v hv
+    exact hv
+  case joinedStruct tag okRep errReg ih =>
+    intro v hv
+    by_cases hz : a.vregs tag = 0
+    · simp only [VarRep.Matches, ← h, hz, ite_true] at hv ⊢
+      obtain ⟨p, hp, hm⟩ := hv
+      exact ⟨p, hp, ih p hm⟩
+    · simpa only [VarRep.Matches, ← h, hz, ite_false] using hv
+  all_goals intros
+  all_goals rename_i v hv
+  all_goals cases v
+  all_goals simp_all [VarRep.Matches, VarRep.MatchesList]
+
+theorem jp_regs_eq {ctx jm js a b} (h : a.vregs = b.vregs) (hj : JpEnvRel ctx jm js a) :
+    JpEnvRel ctx jm js b := by
+  induction hj with
+  | mk hv hj ih =>
+    refine .mk ?_ (fun q hq jp n hf hn => ih q hq jp n hf hn h)
+    intro q hq
+    obtain ⟨jp, n, hf, hn, hb, hp, hlive, hm⟩ := hv q hq
+    refine ⟨jp, n, hf, hn, hb, hp, hlive, ?_⟩
+    intro p hpm hnot
+    obtain ⟨v, he, hv⟩ := hm p hpm hnot
+    exact ⟨v, he, matches_regs_eq h p.2 v hv⟩
 
 /-- The eight bytes of the stack cell. -/
 def CellByte (A : Bool) (a : UInt64) : Prop := A = true ∧ stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
@@ -789,10 +834,10 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
             simp only [heq, ite_false] at hsave
             obtain ⟨v, he, hm⟩ := hv p hsave.1
             refine ⟨v, by simpa [MonoEnv.bind, heq] using he, matches_write _ _ _ _ _ hsave.2 ?_⟩
-            exact LowerCursorDisplaced.matches_regs_eq (a := ic.st)
+            exact matches_regs_eq (a := ic.st)
               (b := ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)) rfl p.2 v hm
         · exact jp_write hjprot
-            (LowerCursorDisplaced.jp_regs_eq (a := ic.st)
+            (jp_regs_eq (a := ic.st)
               (b := ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)) rfl (jp_subset hjps hj)) ptr
       · intro _
         show loadBytes (storeBytes ic.st.mem stackCell .b8 total) stackCell .b8 = stackCell - next

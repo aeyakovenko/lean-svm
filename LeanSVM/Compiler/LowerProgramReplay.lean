@@ -366,7 +366,7 @@ theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay) (x : Input)
     (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds clean (hall n hn))
     start zero
 
-open LowerStackCell LowerRefusal LowerCursorDisplaced Proofs in
+open LowerStackCell LowerRefusal Proofs in
 /-- `cell_sound` for a source run that reaches a refused syscall: the IR run is refused too. -/
 theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay) (x : Input)
     (clean : LowerStackCell.CellClean r.target x)

@@ -22,7 +22,7 @@ open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics En
 open LowerCertificate LowerIRBridge ProgramRefinement ProgramMachine ProgramEndToEnd ProgramCallRefinement
 open CertifiedAdmissibility ExecutionContract RuntimeFrameSafety SpillReachability RuntimeHostSafety
 open StrictElfDischarge HostSafePrimitives HostSafeCert CompileProofs LowerStackCell
-open LowerCursorDisplaced LeanSVM.Compiler.Proofs ProgramBlockRefinement
+open LeanSVM.Compiler.Proofs ProgramBlockRefinement
 
 /-- The frame certificate of `f` with no spill slots: the check runs on the IR, before registers are allocated. -/
 def noSpill (f : Func) : FuncCert :=

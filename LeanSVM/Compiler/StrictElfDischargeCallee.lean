@@ -10,7 +10,7 @@ import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
 namespace LeanSVM.Compiler.StrictElfDischargeCallee
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics EntrypointSemantics
-open LowerProofs LowerCertificate LowerScratchObs LowerCursorDisplaced LowerStackAlloc
+open LowerProofs LowerCertificate LowerScratchObs LowerStackAlloc
 open ProgramRefinement ProgramMachine ProgramCallRefinement
 open CertifiedElf CertifiedEmission CertifiedAdmissibility ExecutionContract
 open RuntimeFrameSafety SpillReachability RuntimeHostSafety RuntimeHostHandlers

@@ -16,7 +16,7 @@ namespace LeanSVM.Svm.ChainWitnessTest
 
 open LeanSVM SBPF Verify Compiler Proofs LowerObservation LowerSource LowerSemantics
 open EntrypointSemantics LowerProofs LowerCertificate LowerScratchObs LowerABIEndToEnd
-open LowerCursorDisplaced LowerStackAlloc ProgramRefinement ProgramMachine ProgramEndToEnd
+open LowerStackAlloc ProgramRefinement ProgramMachine ProgramEndToEnd
 open ProgramBlockRefinement ProgramCallRefinement CertifiedElf CertifiedEmission
 open CertifiedAdmissibility CertificateSHA256 CertificateSHA256Chunks ExecutionContract
 open RuntimeFrameSafety SpillReachability RuntimeHostSafety RuntimeHostHandlers

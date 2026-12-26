@@ -34,10 +34,6 @@ namespace LeanSVM.Compiler.CertKernel
 
 open Lean LeanSVM LeanSVM.Compiler LowerSource
 
-/-- No certificate node has a displaced clock buffer. -/
-private def checkNoPrivate (ctx : LowerCertificate.LowerCtx) : Bool :=
-    ctx.cert.nodes.toList.all fun n => (LowerCursorDisplaced.displacedClockOff? ctx n).isNone
-
 /-- Directory name of one invocation: the sanitized entrypoint and the process id. -/
 private def runDirName (entry : String) (pid : UInt32) : String :=
   let safe := entry.toList.map fun c => if c.isAlphanum || c == '_' || c == '.' then c else '_'
@@ -261,9 +257,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let rest := (parts.rest.take (parts.rest.length - footer.length)).toString
   let defs := userDefs env entry
   -- Read the lowered code back where that is supported. The rest keeps the symbolic run.
-  let readBack : Except String String :=
-    if !checkNoPrivate ctx then .error "compiler-made stack slots"
-    else MeaningGen.render ev.monoProg entryStr (meaningSig env)
+  let readBack : Except String String := MeaningGen.render ev.monoProg entryStr (meaningSig env)
   let meaning := readBack.toOption
   let whyNot := match readBack with
     | .ok _ => none

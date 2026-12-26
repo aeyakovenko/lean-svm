@@ -3,7 +3,7 @@
   the refused case of the lowering. The source run reaches a syscall that refuses; the IR
   run from the matching cursor ends refused (`runIRBlocks`), through the pending callers.
 -/
-import LeanSVM.Compiler.LowerCursorDisplaced
+import LeanSVM.Compiler.LowerABIEndToEnd
 import LeanSVM.Compiler.RefusalSemantics
 import LeanSVM.Compiler.SourceRefuses
 
@@ -15,9 +15,22 @@ open LeanSVM LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.Proofs LeanSVM.Compi
 open LeanSVM.Compiler.LowerProofs LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerCertificate
-open LeanSVM.Compiler.LowerABIEndToEnd LeanSVM.Compiler.LowerCursorDisplaced
+open LeanSVM.Compiler.LowerABIEndToEnd
 open LeanSVM.Compiler.LowerStackAlloc LeanSVM.Compiler.LowerStackAlloc.Cursor
-open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.LowerCursorScratch LeanSVM.Compiler.LowerSource
+open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.LowerSource
+
+/-- Step-counted source execution for composing single-step and multi-step region simulations. -/
+inductive MonoStepN (m : MonoProgram) (ro : MonoRodata) : Nat → MonoState → MonoState → Prop
+  | zero (s : MonoState) : MonoStepN m ro 0 s s
+  | succ {k a b c} : MonoStep m ro a b → MonoStepN m ro k b c → MonoStepN m ro (k + 1) a c
+
+theorem monoStepN_of_star {m ro a b} (h : MonoStepStar m ro a b) :
+    ∃ k, MonoStepN m ro k a b := by
+  induction h with
+  | refl s => exact ⟨0, .zero s⟩
+  | step hs _ ih =>
+    obtain ⟨k, hk⟩ := ih
+    exact ⟨k + 1, .succ hs hk⟩
 
 /-! ## The certificate check -/
 
@@ -255,49 +268,6 @@ theorem refuses_entry (p : Program) (x : Input) (blk : Block)
   exact hn
 
 /-! ## The syscall node -/
-
-/-- At a syscall node whose source call is refused, the IR cursor refuses. -/
-theorem checkSyscall_refuses {priv : Input → Ptr → Prop} {ctx n}
-    (hc : OrdinaryLift.Effects.checkSyscall ctx n = true) (hsafe : SafeCode n.srcCode)
-    (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor)
-    (hr : ScratchRel priv ctx n ks x ms ic cs)
-    (hresp : RefusalRespectsPrivate { x with privateRegion := priv x } ms)
-    (hRef : Refusing ctx.source ctx.rodata ms) : Refuses ctx.target ic := by
-  obtain ⟨code, env, k, mc, hms, _, hrC⟩ := hr
-  obtain ⟨dst, sym, args, body, env', k', mc', hat, htrap⟩ := hRef
-  subst ms
-  cases hat
-  obtain ⟨_, _, _, _, he, hcode, hk0, hd0, hf0, hb0, hl0, hm0, hh0, hsp0, hro0, hv0, hj0⟩ := hrC
-  cases he
-  have hrelPlain : StateRelWith abiK ctx n ks { x with privateRegion := priv x }
-      (.running (.letBind dst (.externCall sym args) body) env k (rebaseMach ic.env.stackSp mc))
-      ic cs :=
-    ⟨_, _, _, _, rfl, hcode, hk0.1, hd0, hf0, hb0, hl0, hm0, hh0, hsp0, hro0, hv0, hj0⟩
-  have hss : SafeSyscall sym := by
-    have hsc : SafeCode (.letBind dst (.externCall sym args) body) := hcode ▸ hsafe
-    exact hsc
-  obtain ⟨d, rs, rest, hstmts, hcall⟩ := OrdinaryLift.Effects.checkSyscall_refuses_at hc
-    _ ks ic cs hrelPlain (by
-      intro xs callArgs hev hsys hsame
-      have hnone : solanaSyscallSem.call sym callArgs mc.mem mc.host = none := by
-        simp only [evalRhs, hev, hsys] at htrap
-        cases hcall : solanaSyscallSem.call sym callArgs mc.mem mc.host with
-        | none => rfl
-        | some res => simp [hcall] at htrap
-      have hreb := syscall_rebase sym callArgs mc.mem mc.host ic.env.stackSp hss
-      have h1 : solanaSyscallSem.call sym callArgs mc.mem
-          (rebaseMach ic.env.stackSp mc).host = none := by
-        dsimp only [rebaseMach]
-        rw [hreb, hnone]
-        rfl
-      have h2 := hresp dst sym args body env k mc xs callArgs ic.st.mem rfl hev hsys hsame.1 hnone
-      dsimp only [rebaseMach]
-      rw [syscall_rebase sym callArgs ic.st.mem mc.host ic.env.stackSp hss, h2]
-      rfl)
-  refine ⟨0, ?_⟩
-  unfold runCursor
-  rw [hstmts]
-  simp only [runIRBlocks.runIRStmts, hcall]
 
 end LeanSVM.Compiler.LowerRefusal
 
