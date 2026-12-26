@@ -20,6 +20,7 @@ open LeanSVM.Compiler ProgramRefinement
 structure AllocCert where
   entry : Array Nat
   helpers : List (String × Array Nat)
+  deriving DecidableEq, Repr
 
 def AllocCert.helper (cert : AllocCert) (lbl : String) : Array Nat :=
   (cert.helpers.lookup lbl).getD #[]
@@ -85,16 +86,16 @@ private def roundFunc (cert : AllocCert) (cap : Nat) (f : Func) (need : Array Na
     let need := need ++ Array.replicate (b.id + 1 - need.size) 0
     need.setIfInBounds b.id (min cap (max (need.getD b.id 0) (blockNeed cert need b)))
 
-private def round (p : Program) (cap : Nat) (cert : AllocCert) : AllocCert :=
+def round (p : Program) (cap : Nat) (cert : AllocCert) : AllocCert :=
   { entry := roundFunc cert cap p.entry cert.entry
     helpers := p.helpers.toList.map fun h =>
       (h.labelPrefix, roundFunc cert cap h (cert.helper h.labelPrefix)) }
 
-private def rounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
+def rounds (p : Program) (cap : Nat) : Nat → AllocCert → AllocCert
   | 0, cert => cert
   | n + 1, cert => rounds p cap n (round p cap cert)
 
-private def blockCount (p : Program) : Nat :=
+def blockCount (p : Program) : Nat :=
   p.helpers.foldl (init := p.entry.blocks.size) fun n h => n + h.blocks.size
 
 /-- Without a loop or a recursion that allocates, a longest path visits each block at most once. -/
@@ -103,6 +104,39 @@ def computeAllocCert (p : Program) (maxDepth : Nat) : AllocCert :=
 
 def checkAllocBound (p : Program) (maxDepth : Nat) : Bool :=
   verifyAllocCert p maxDepth (computeAllocCert p maxDepth)
+
+/-! ### The same check in steps
+
+The kernel cannot evaluate all the rounds of `computeAllocCert` in one declaration of a large program. -/
+
+theorem rounds_trans {p : Program} {cap a b : Nat} {c0 c1 c2 : AllocCert} (h1 : rounds p cap a c0 = c1)
+    (h2 : rounds p cap b c1 = c2) : rounds p cap (a + b) c0 = c2 := by
+  induction a generalizing c0 with
+  | zero =>
+    rw [Nat.zero_add]
+    exact (show c0 = c1 from h1) ▸ h2
+  | succ n ih =>
+    rw [Nat.succ_add]
+    exact ih h1
+
+theorem rounds_fixpoint {p : Program} {cap : Nat} {c : AllocCert} (h : round p cap c = c) (n : Nat) :
+    rounds p cap n c = c := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    show rounds p cap n (round p cap c) = c
+    rw [h]
+    exact ih
+
+theorem checkAllocBound_of_fixpoint {p : Program} {maxDepth k : Nat} {c : AllocCert}
+    (hk : k ≤ blockCount p + 1) (hr : rounds p (room maxDepth + 1) k ⟨#[], []⟩ = c)
+    (hf : round p (room maxDepth + 1) c = c) (hv : verifyAllocCert p maxDepth c = true) :
+    checkAllocBound p maxDepth = true := by
+  have all := rounds_trans hr (rounds_fixpoint hf (blockCount p + 1 - k))
+  rw [Nat.add_sub_cancel' hk] at all
+  unfold checkAllocBound computeAllocCert
+  rw [all]
+  exact hv
 
 /-- Why `checkAllocBound` refused. -/
 def explainAllocBound (p : Program) (maxDepth : Nat) : Option String :=
