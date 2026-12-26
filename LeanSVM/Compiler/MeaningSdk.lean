@@ -1,5 +1,6 @@
 import LeanSVM.Compiler.MeaningDecls
 import LeanSVM.Compiler.MeaningNodes
+import LeanSVM.Compiler.MeaningPda
 
 /-!
 The SDK functions that stay calls in compiled code, each proved once: the lowered body below
