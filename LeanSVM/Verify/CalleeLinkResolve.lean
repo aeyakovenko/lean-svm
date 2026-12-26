@@ -320,6 +320,28 @@ theorem resolveCpiInfo_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {pkPtr
   · obtain ⟨cs, _, rfl⟩ := Option.map_eq_some_iff.mp h
     rfl
 
+/-- Metas with the same key resolve to the same account; only where its key is read may differ. -/
+theorem resolveCpiInfo_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {p q : UInt64}
+    {a b : CpiAccountInfo} (same : memReadPubkey mem p = memReadPubkey mem q)
+    (one : resolveCpiInfo mem inv p = some a) (two : resolveCpiInfo mem inv q = some b) :
+    { b with keyPtr := a.keyPtr } = a := by
+  have bytes : memReadBytes mem p 32 = memReadBytes mem q 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, same]
+  unfold resolveCpiInfo at one two
+  rw [find?_memEq32_eq_resolveKey, ← same, ← bytes, ← find?_memEq32_eq_resolveKey] at two
+  split at one
+  · rename_i found
+    rw [found] at two
+    cases one
+    cases two
+    rfl
+  · rename_i none_
+    rw [none_] at two
+    obtain ⟨cs, found, rfl⟩ := Option.map_eq_some_iff.mp one
+    rw [found] at two
+    cases two
+    rfl
+
 theorem resolveCpiMetaInfos_cons (mem : UInt64 → UInt8) (inv : CpiInvocation) (m : CpiAccountMeta)
     (ms : List CpiAccountMeta) :
     resolveCpiMetaInfos mem inv.infos (m :: ms) inv.callerSlots =

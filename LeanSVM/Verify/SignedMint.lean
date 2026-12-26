@@ -214,7 +214,6 @@ structure MintReady (m d a : CpiAccountInfo) (amount : UInt64) : Prop where
   supply : (u.readU64 (m.dataPtr + 36)).toNat + amount.toNat < 2 ^ 64
   credit : (u.readU64 (d.dataPtr + 64)).toNat + amount.toNat < 2 ^ 64
   runtime : Admitted u call (update u m d amount)
-  shown : cpiExecKeysShown u.mem (call.inv u)
 
 /-- The accounts the runtime writes back are among those that the metas name. -/
 private theorem resolved_of_named {mem : UInt64 → UInt8} {infos l : List CpiAccountInfo}
@@ -327,7 +326,7 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
     split at valid
     · contradiction
     · rename_i bounds
-      rw [resolveCpiInfos_eq_resolveDefaultCpiInfos _ _ (Bool.not_eq_true .. |>.mp bounds) h.shown, h.resolve]
+      rw [resolveCpiInfos_eq_resolveDefaultCpiInfos _ _ (Bool.not_eq_true .. |>.mp bounds), h.resolve]
   obtain ⟨vs, geo⟩ := h.geom
   have mx := ownedSlot signed res geo (i := 0) (by simp) h.passed.1
     (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ h.mintWrite) h.mintOwner

@@ -1003,15 +1003,15 @@ private theorem commitCpiCalleeWritableGo_outside (origMem : UInt64 → UInt8) (
     writable `info.lamportsPtr[0..8)` spans is unconditionally UNCHANGED! -/
 theorem commitCpiCalleeWritable_preserves_outside (origMem : UInt64 → UInt8) (inv : CpiInvocation)
     (cs' : SvmState) (x : UInt64)
-    (hOwnerOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
+    (hOwnerOut : ∀ info ∈ cpiInfoPool origMem inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat info.ownerPtr 32 x)
-    (hInfoLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
+    (hInfoLenOut : ∀ info ∈ cpiInfoPool origMem inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat (info.infoPtr + 16) 8 x)
-    (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
+    (hLamLenOut : ∀ info ∈ cpiInfoPool origMem inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
-    (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
+    (hDataOut : ∀ info ∈ cpiInfoPool origMem inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
-    (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite origMem inv info = true →
+    (hLamOut : ∀ info ∈ cpiInfoPool origMem inv, cpiMetaAllowsWrite origMem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     commitCpiCalleeWritable origMem inv cs' x = origMem x := by
   unfold commitCpiCalleeWritable
@@ -1600,11 +1600,11 @@ theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) 
     exact ((memEq32_iff_memReadPubkey mem _ _).mp hPair.1.1).symm
   unfold resolveCpiInfos cpiInfoPool
   rw [hKeysEq]
-  have hSub : ∀ a ∈ inv.infos, a ∈ inv.infos ++ cpiExecSlotInfos inv :=
+  have hSub : ∀ a ∈ inv.infos, a ∈ inv.infos ++ cpiExecSlotInfos mem inv :=
     fun a ha => List.mem_append_left _ ha
   have hAux : ∀ (sub : List CpiAccountInfo), (sub.map (cpiInfoKey mem)).Nodup →
       (∀ a ∈ sub, a ∈ inv.infos) →
-      resolveKeys (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos inv)
+      resolveKeys (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos mem inv)
         (sub.map (cpiInfoKey mem)) = some sub := by
     intro sub hNdSub hSubIn
     induction sub with
@@ -1619,7 +1619,7 @@ theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) 
         have hkMap : k < (inv.infos.map (cpiInfoKey mem)).length := by simp [hk]
         have hGet := cpi_resolveKeys_getElem (cpiInfoKey mem) inv.infos _ inv.infos hPos k hkMap hk
         simpa [resolveKey, List.getElem_map] using hGet
-      have hHead : resolveKey (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos inv)
+      have hHead : resolveKey (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos mem inv)
           (cpiInfoKey mem a) = some a := by
         unfold resolveKey at hFind1 ⊢
         rw [List.find?_append, hFind1]
@@ -2256,7 +2256,7 @@ theorem calleeLinkedCpiHandler_rejects_of_resolve_fail
   simp [hFail]
 
 /-- **Agave `MissingAccount` Rejection (`calleeLinkedCpiHandler_rejects_of_missing_key`)**:
-    If ANY decoded instruction `AccountMeta`'s pubkey is absent from `cpiInfoPool inv`
+    If ANY decoded instruction `AccountMeta`'s pubkey is absent from `cpiInfoPool mem inv`
     (both `inv.infos` and executable `inv.callerSlots`), `calleeLinkedCpiHandler` fails
     closed with `(1, mem)`. -/
 theorem calleeLinkedCpiHandler_rejects_of_missing_key
@@ -2265,7 +2265,7 @@ theorem calleeLinkedCpiHandler_rejects_of_missing_key
     (hProg : isProgInv calleeProgId mem inv)
     (m : CpiAccountMeta)
     (hm : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
-    (hMissing : ∀ info ∈ cpiInfoPool inv,
+    (hMissing : ∀ info ∈ cpiInfoPool mem inv,
       memReadPubkey mem info.keyPtr ≠ memReadPubkey mem m.pubkeyPtr) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = (1, mem) := by
   have hNone : resolveCpiInfos mem inv = none :=
@@ -2285,7 +2285,7 @@ theorem calleeLinkedProgramCpiHandler_rejects_of_missing_key
     (hProg : isProgInv calleeProgId mem inv)
     (m : CpiAccountMeta)
     (hm : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
-    (hMissing : ∀ info ∈ cpiInfoPool inv,
+    (hMissing : ∀ info ∈ cpiInfoPool mem inv,
       memReadPubkey mem info.keyPtr ≠ memReadPubkey mem m.pubkeyPtr) :
     calleeLinkedProgramCpiHandler calleeProgId calleeProg fallback mem inv = (1, mem) :=
   calleeLinkedCpiHandler_rejects_of_missing_key calleeProgId (calleeEntryOfProgram calleeProg)
@@ -2505,7 +2505,7 @@ theorem cpiCalleeAccSpecs_eq_of_subset_unique (mem : UInt64 → UInt8) (inv₁ i
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hSlots : inv₂.callerSlots = inv₁.callerSlots)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
+      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
     (hRes1 : resolveCpiInfos mem inv₁ = some resolved) :
     cpiCalleeAccSpecs mem inv₂ = cpiCalleeAccSpecs mem inv₁ := by
   have hRes2 := resolveCpiInfos_eq_of_subset_unique mem inv₁ inv₂ resolved
@@ -2531,7 +2531,7 @@ theorem marshalCpiCalleeStateWith_eq_of_subset_unique (calleeProgId : Pubkey)
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hSlots : inv₂.callerSlots = inv₁.callerSlots)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
+      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
     (hRes1 : resolveCpiInfos mem inv₁ = some resolved) :
     marshalCpiCalleeStateWith calleeProgId mem inv₂ innerCpi =
       marshalCpiCalleeStateWith calleeProgId mem inv₁ innerCpi := by
@@ -2560,7 +2560,7 @@ theorem commitCpiCalleeWritable_eq_of_subset_unique (origMem : UInt64 → UInt8)
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hSlots : inv₂.callerSlots = inv₁.callerSlots)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey origMem info ≠ cpiInfoKey origMem cs)
+      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey origMem info ≠ cpiInfoKey origMem cs)
     (hRes1 : resolveCpiInfos origMem inv₁ = some resolved) :
     commitCpiCalleeWritable origMem inv₂ cs' = commitCpiCalleeWritable origMem inv₁ cs' := by
   have hRes2 := resolveCpiInfos_eq_of_subset_unique origMem inv₁ inv₂ resolved
@@ -2624,9 +2624,8 @@ theorem calleeLinkedCpiHandler_eq_of_subset_unique
     (hNd2 : (inv₂.infos.map (cpiInfoKey mem)).Nodup)
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
-    (hOk1 : cpiMetasResolveOk mem inv₁ = true)
-    (shown : cpiExecKeysShown mem inv₁) :
+      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
+    (hOk1 : cpiMetasResolveOk mem inv₁ = true) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₂ =
       calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₁ := by
   have hProg2 : isProgInv calleeProgId mem inv₂ := by
@@ -2636,7 +2635,7 @@ theorem calleeLinkedCpiHandler_eq_of_subset_unique
   have hOk2 : cpiMetasResolveOk mem inv₂ = true :=
     cpiMetasResolveOk_of_subset_unique mem inv₁ inv₂ hMetasPtr hMetasLen hSeedsPtr hSeedsLen hCaller
       hCallerPriv hCallerSlots hNd1 hNd2 hSub hOk1
-  obtain ⟨resolved, hRes1⟩ := resolveCpiInfos_isSome_of_resolveOk mem inv₁ hOk1 shown
+  obtain ⟨resolved, hRes1⟩ := resolveCpiInfos_isSome_of_resolveOk mem inv₁ hOk1
   have hMar := marshalCpiCalleeStateWith_eq_of_subset_unique calleeProgId mem inv₁ inv₂
     defaultCpiHandler hMetasPtr hMetasLen hDataLen hDataPtr hSeedsPtr hSeedsLen hCaller hCallerPriv
     hTxAlloc hSlot hEpochTs hEpoch hLeader hUnixTs hRent hNd1 hNd2 hSub
@@ -2688,8 +2687,7 @@ theorem calleeLinkedCpiHandler_eq_of_perm_unique
     (hUnixTs : inv₂.unixTimestamp = inv₁.unixTimestamp) (hRent : inv₂.rent = inv₁.rent)
     (hProg : isProgInv calleeProgId mem inv₁)
     (hNd1 : (inv₁.infos.map (cpiInfoKey mem)).Nodup)
-    (hPerm : inv₁.infos.Perm inv₂.infos)
-    (shown : cpiExecKeysShown mem inv₁) :
+    (hPerm : inv₁.infos.Perm inv₂.infos) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₂ =
       calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₁ := by
   have hProg2 : isProgInv calleeProgId mem inv₂ := by
@@ -2703,7 +2701,7 @@ theorem calleeLinkedCpiHandler_eq_of_perm_unique
       hProgKey hMetasPtr hMetasLen hDataPtr hDataLen hSeedsPtr hSeedsLen hCaller hCallerPriv
       hCallerSlots hTxAlloc hSlot hEpochTs hEpoch hLeader hUnixTs hRent
       hProg hNd1 hNd2 (fun _ hx => hPerm.mem_iff.mp hx)
-      (fun _ h2 h1 => absurd (hPerm.mem_iff.mpr h2) h1) hOk1 shown
+      (fun _ h2 h1 => absurd (hPerm.mem_iff.mpr h2) h1) hOk1
   | false =>
     have hOk2 : cpiMetasResolveOk mem inv₂ = false := by
       cases h2 : cpiMetasResolveOk mem inv₂ with
@@ -2722,7 +2720,7 @@ theorem calleeLinkedCpiHandler_eq_of_perm_unique
 
 /-- **Duplicate-Meta Canonicalization Theorem**:
     If `i < j` are both resolved metas with the same pubkey and `i` is its first occurrence,
-    then `resolved[j] = resolved[i]`, slot `i` is non-duplicate, and slot `j` is an 8-byte
+    then `resolved[j]` is `resolved[i]` but for where its key is read, slot `i` is non-duplicate, and slot `j` is an 8-byte
     duplicate alias pointing to `i`. -/
 theorem cpiCalleeAccSpecs_dup_canonical {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {resolved : List CpiAccountInfo}
@@ -2731,7 +2729,7 @@ theorem cpiCalleeAccSpecs_dup_canonical {mem : UInt64 → UInt8} {inv : CpiInvoc
     (hSameKey : cpiInfoKey mem (resolved[i]'(by omega)) = cpiInfoKey mem (resolved[j]'hj))
     (hFirst : ∀ (t : Nat) (ht : t < i),
       cpiInfoKey mem (resolved[t]'(by omega)) ≠ cpiInfoKey mem (resolved[i]'(by omega))) :
-    resolved[j]'hj = resolved[i]'(by omega) ∧
+    { resolved[j]'hj with keyPtr := (resolved[i]'(by omega)).keyPtr } = resolved[i]'(by omega) ∧
     ((cpiCalleeAccSpecs mem inv)[i]'(by rw [cpiCalleeAccSpecs_length hRes]; omega)).isDup = false ∧
     ((cpiCalleeAccSpecs mem inv)[j]'(by rw [cpiCalleeAccSpecs_length hRes]; exact hj)).isDup = true ∧
     ((cpiCalleeAccSpecs mem inv)[j]'(by rw [cpiCalleeAccSpecs_length hRes]; exact hj)).dupIdx = UInt8.ofNat i ∧
@@ -2746,13 +2744,10 @@ theorem cpiCalleeAccSpecs_dup_canonical {mem : UInt64 → UInt8} {inv : CpiInvoc
       cpiInfoKey mem (resolved[i]'hi) := by simpa [hi, hmI] using (congrArg (·[i]?) hKeysEq).symm
   have hMjEq : cpiMetaKey mem ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[j]'hmJ) =
       cpiInfoKey mem (resolved[j]'hj) := by simpa [hj, hmJ] using (congrArg (·[j]?) hKeysEq).symm
-  have hInfoEq : resolved[j]'hj = resolved[i]'hi := by
-    have h1 : resolveCpiInfo mem inv ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hmI).pubkeyPtr =
-        resolveCpiInfo mem inv ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[j]'hmJ).pubkeyPtr := by
-      unfold resolveCpiInfo; change resolveKey _ _ (cpiMetaKey mem _) = resolveKey _ _ (cpiMetaKey mem _)
-      rw [hMiEq, hMjEq, hSameKey]
-    rw [resolveCpiInfos_getElem hRes hmI hi, resolveCpiInfos_getElem hRes hmJ hj] at h1
-    exact (Option.some.inj h1).symm
+  have hInfoEq : { resolved[j]'hj with keyPtr := (resolved[i]'hi).keyPtr } = resolved[i]'hi :=
+    resolveCpiInfo_same_key
+      (show cpiMetaKey mem _ = cpiMetaKey mem _ by rw [hMiEq, hMjEq, hSameKey])
+      (resolveCpiInfos_getElem hRes hmI hi) (resolveCpiInfos_getElem hRes hmJ hj)
   have hNoneI : findKeyIdx (cpiInfoKey mem (resolved[i]'hi)) (List.take i (resolved.map (cpiInfoKey mem))) = none := by
     apply findKeyIdx_eq_none_of_forall_ne; intro pk hpk
     obtain ⟨t, ht, hAt⟩ := List.mem_iff_getElem.mp hpk
@@ -2872,15 +2867,15 @@ theorem calleeLinkedCpiHandler_preserves_readonly
     (hProg : isProgInv calleeProgId mem inv)
     (hOk : calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = (0, proposedMem))
     (x : UInt64)
-    (hOwnerOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hOwnerOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.ownerPtr 32 x)
-    (hInfoLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hInfoLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.infoPtr + 16) 8 x)
-    (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
-    (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hDataOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
-    (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     proposedMem x = mem x := by
   obtain ⟨_, cs', _, _, rfl⟩ :=
@@ -2897,13 +2892,13 @@ theorem calleeLinkedCpiHandler_preserves_caller_stack
     (mem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
     (hProg : isProgInv calleeProgId mem inv)
     (hOk : calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = (0, proposedMem))
-    (hAccLo : ∀ info ∈ cpiInfoPool inv,
+    (hAccLo : ∀ info ∈ cpiInfoPool mem inv,
       ACC_MEM_LO.toNat ≤ info.ownerPtr.toNat ∧
       ACC_MEM_LO.toNat ≤ (info.lamportsPtr + 8).toNat ∧
       ACC_MEM_LO.toNat ≤ info.dataPtr.toNat ∧
       ACC_MEM_LO.toNat ≤ info.lamportsPtr.toNat)
     (x : UInt64) (hxLt : x.toNat < ACC_MEM_LO.toNat)
-    (hInfoLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hInfoLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.infoPtr + 16) 8 x) :
     proposedMem x = mem x :=
   calleeLinkedCpiHandler_preserves_readonly calleeProgId calleeEntry fallback mem proposedMem inv
