@@ -162,7 +162,7 @@ What is **proved** and what is only **checked** differ between the two commands.
 
 | Link | What it establishes | Where |
 |---|---|---|
-| **Source → lowered IR** | The extracted `MonoProgram` runs as the lowered `SbfIR` program does, with the stack cell as the only private memory of a program with stack buffers. | `validateCell_sound`, `LowerProgramReplay.cell_sound` ([`LowerProgramReplay.lean`](LeanSVM/Compiler/LowerProgramReplay.lean)), `validateLowerProgramABI_sound_at` ([`LowerABIEndToEnd.lean`](LeanSVM/Compiler/LowerABIEndToEnd.lean)) |
+| **Source → lowered IR** | The extracted `MonoProgram` runs as the lowered `SbfIR` program does, with the stack cell as the only private memory of a program with stack buffers. | `validateCell_sound`, `LowerProgramReplay.cell_sound` ([`LowerProgramReplay.lean`](LeanSVM/Compiler/LowerProgramReplay.lean)) |
 | **Lowered IR → optimized IR** | The optimizer's trace preserves the IR's meaning. | `validateOptProgram_sound` ([`OptimizeEndToEnd.lean`](LeanSVM/Compiler/OptimizeEndToEnd.lean)) |
 | **Optimized IR → instructions** | Register allocation and code generation refine the IR; memory accesses stay off the live spill slots. | `validateMachineProgram_sound` ([`ProgramEndToEnd.lean`](LeanSVM/Compiler/ProgramEndToEnd.lean)), `MachineReplay.sound` ([`MachineReplay.lean`](LeanSVM/Compiler/MachineReplay.lean)) |
 | **Instructions → ELF bytes** | The bytes decode to the instructions, and the raw machine on the words does what the instruction machine does. | `assemble_sound` ([`AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean)), `checkElfImage_sound` ([`CertifiedImage.lean`](LeanSVM/Compiler/CertifiedImage.lean)), `ElfReplay.certifiedImage` ([`ElfReplay.lean`](LeanSVM/Compiler/ElfReplay.lean)) |
