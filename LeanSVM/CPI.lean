@@ -1,6 +1,6 @@
 /-
   LeanSVM.CPI
-  Zero-heap, stack-allocated Solana Cross-Program Invocation (`sol_invoke_signed_c`)
+  Cross-program invocation (`sol_invoke_signed_c`) with everything on the stack and no heap,
   for SPL Token, SPL Token-2022, and the Solana System Program.
 
   C ABI layouts, checked against Agave (which version and features: `AUDIT.md`):
@@ -23,7 +23,7 @@ namespace LeanSVM.CPI
   storeU8  metaPtr 9 signer
 
 /-- Write one 56-byte `SolAccountInfo` into `infoPtr` directly from a zero-copy `AccountView`.
-    Outlined as a 1-CU internal sBPF helper so multi-CPI DeFi programs share one tiny 13-insn copy! -/
+    One internal sBPF function, shared by all calls of a program. -/
 @[noinline] def writeAccountInfo (infoPtr : Ptr) (acc : AccountView) : SolanaM Unit := do
   let dlen ← AccountView.dataLen acc
   let isSig ← rawLoadU8 (acc + ABI.accIsSignerOffset)
@@ -48,11 +48,11 @@ namespace LeanSVM.CPI
   storeU64 ixPtr 24 dataPtr
   storeU64 ixPtr 32 dataLen
 
-/-! ### SPL Token & SPL Token-2022 CPIs (Identical ABI for both Token & Token-2022!) -/
+/-! ### SPL Token and SPL Token-2022 calls (one ABI for both) -/
 
-/-- Shared outlined 5-arg `TransferChecked` CPI executor (compiled ONCE per binary!).
+/-- `TransferChecked` call with five arguments, compiled once per binary.
     `accs4Ptr` points to 4 `AccountView`s `[source, mint, dest, auth]` on caller's stack;
-    `signersPtr` is `0` for unsigned CPI or pointer to a 1-element `SolSignerSeedsC`! -/
+    `signersPtr` is `0` for an unsigned call, or points to one `SolSignerSeedsC`. -/
 @[noinline] private def cpiExecTransferChecked (tokProg : AccountView) (accs4Ptr : Ptr)
     (amount : UInt64) (decimals : UInt8) (signersPtr : Ptr) : SolanaM Unit := do
   let source    ← loadU64 accs4Ptr 0
@@ -79,8 +79,8 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 4 signersPtr signersLen
   SolanaM.require (rc == 0) rc
 
-/-- Invoke SPL Token OR SPL Token-2022 `TransferChecked` (opcode 12) WITHOUT PDA signing.
-    No heap allocation. All transfers share one outlined `cpiExecTransferChecked`.
+/-- Invoke SPL Token or SPL Token-2022 `TransferChecked` (opcode 12) without PDA signing.
+    No heap allocation. All transfers share one `cpiExecTransferChecked`.
     The caller must first check that `tokenProg` is a token program (`checkTokenProg` or
     `checkTokenOr2022Prog`): this function calls whatever program is in that slot. The declared calls
     (`SplTransferCall`) check it themselves. -/
@@ -93,15 +93,15 @@ namespace LeanSVM.CPI
   storeU64 accs4 24 authority
   cpiExecTransferChecked tokenProg accs4 amount decimals 0
 
-/-- Invoke SPL Token OR SPL Token-2022 `TransferChecked` (opcode 12) WITH a 3-seed PDA signer
-    `[tag(4B), keySeed(32B), bump(1B)]`! Shares ONE outlined `cpiExecTransferChecked`!
+/-- Invoke SPL Token or SPL Token-2022 `TransferChecked` (opcode 12) with a 3-seed PDA signer
+    `[tag(4B), keySeed(32B), bump(1B)]`. Uses the shared `cpiExecTransferChecked`.
     The caller must first check that `tokenProg` is a token program (`checkTokenProg` or
     `checkTokenOr2022Prog`): this function calls whatever program is in that slot. The declared calls
     (`SplTransferCall`) check it themselves. -/
 @[inline] def tokenTransferCheckedSigned (tokenProg source mint dest pdaAuthority : AccountView)
     (amount : UInt64) (decimals : UInt8)
     (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
-  -- 32B accs4 + 8B seedBuf + 48B seedsArr + 16B signersArr = 104 bytes on caller stack!
+  -- 32B accs4 + 8B seedBuf + 48B seedsArr + 16B signersArr = 104 bytes on the caller's stack
   let sbuf ← stackAlloc 104
   storeU64 sbuf 0  source
   storeU64 sbuf 8  mint
@@ -122,7 +122,7 @@ namespace LeanSVM.CPI
   storeU64 signersArr 8 3
   cpiExecTransferChecked tokenProg sbuf amount decimals signersArr
 
-/-- Shared outlined 5-arg `MintTo` PDA-signed CPI executor (compiled ONCE per binary!). -/
+/-- PDA-signed `MintTo` call with five arguments, compiled once per binary. -/
 @[noinline] private def cpiExecMintTo (tokProg : AccountView) (accs3Ptr : Ptr)
     (amount : UInt64) (signersPtr : Ptr) : SolanaM Unit := do
   let mint         ← loadU64 accs3Ptr 0
@@ -144,7 +144,7 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 3 signersPtr 1
   SolanaM.require (rc == 0) rc
 
-/-- Invoke SPL Token OR SPL Token-2022 `MintTo` (opcode 7) WITH a 3-seed PDA signer.
+/-- Invoke SPL Token or SPL Token-2022 `MintTo` (opcode 7) with a 3-seed PDA signer.
     The caller must first check that `tokenProg` is a token program (`checkTokenProg` or
     `checkTokenOr2022Prog`): this function calls whatever program is in that slot. The declared calls
     (`SplMintToCall`) check it themselves. -/
@@ -169,8 +169,8 @@ namespace LeanSVM.CPI
   storeU64 signersArr 8 3
   cpiExecMintTo tokenProg sbuf amount signersArr
 
-/-- Invoke SPL Token OR SPL Token-2022 `Burn` (opcode 8) signed by transaction signer `authority`.
-    Stack layout (272 bytes total, 0 heap!).
+/-- Invoke SPL Token or SPL Token-2022 `Burn` (opcode 8) signed by transaction signer `authority`.
+    Stack layout: 272 bytes, no heap.
     The caller must first check that `tokenProg` is a token program (`checkTokenProg` or
     `checkTokenOr2022Prog`): this function calls whatever program is in that slot. The declared calls
     (`SplBurnCall`) check it themselves. -/
@@ -196,9 +196,9 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 3 0 0
   SolanaM.require (rc == 0) rc
 
-/-- Shared outlined 4-arg `Burn` PDA-signed CPI executor (compiled ONCE per binary!).
+/-- PDA-signed `Burn` call with four arguments, compiled once per binary.
     `accs3Ptr` points to `[account, mint, pdaAuthority]` (3 × 8B `AccountView` pointers).
-    Stack layout (272 bytes total, 0 heap!). -/
+    Stack layout: 272 bytes, no heap. -/
 @[noinline] def cpiExecBurn (tokProg : AccountView) (accs3Ptr : Ptr)
     (amount : UInt64) (signersPtr : Ptr) : SolanaM Unit := do
   let account      ← loadU64 accs3Ptr 0
@@ -224,8 +224,8 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 3 signersPtr 1
   SolanaM.require (rc == 0) rc
 
-/-- Invoke SPL Token OR SPL Token-2022 `Burn` (opcode 8) WITH a 3-seed PDA signer
-    `[tag(4B), keySeed(32B), bump(1B)]`! Mirrors `tokenMintToSigned` (96B caller stack, 0 heap!).
+/-- Invoke SPL Token or SPL Token-2022 `Burn` (opcode 8) with a 3-seed PDA signer
+    `[tag(4B), keySeed(32B), bump(1B)]`. Like `tokenMintToSigned`: 96 bytes on the caller's stack, no heap.
     The caller must first check that `tokenProg` is a token program (`checkTokenProg` or
     `checkTokenOr2022Prog`): this function calls whatever program is in that slot. The declared calls
     (`SplBurnSignedCall`) check it themselves. -/
@@ -252,7 +252,7 @@ namespace LeanSVM.CPI
 
 /-- Invoke Solana `SystemProgram::Transfer` (opcode 2u32) to transfer `lamports`
     from transaction signer `fromAcc` to `toAcc`.
-    Stack layout (200 bytes total, 0 heap!). -/
+    Stack layout: 200 bytes, no heap. -/
 @[noinline] def systemTransfer (sysProg fromAcc toAcc : AccountView) (lamports : UInt64) :
     SolanaM Unit := do
   let buf ← stackAlloc 200
@@ -385,7 +385,7 @@ namespace LeanSVM.CPI
 /-- Invoke Solana `SystemProgram::Allocate` (opcode 8u32) with a 3-seed PDA signer
     `[tag(4B), keySeed(32B), bump(1B)]` to allocate `space` bytes for `pdaAcc`.
     Combined with `systemAssignSigned` + `systemTransfer`, this creates PDA accounts on-chain
-    while remaining 100% immune to pre-funding lamport griefing! -/
+    and lamports sent to the address beforehand do not block it. -/
 @[noinline] def systemAllocateSigned (sysProg pdaAcc : AccountView) (space : UInt64)
     (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
   -- 40B ix + 16B meta + 56B info + 16B data + 72B seeds = 200 bytes
@@ -422,8 +422,8 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 1 signersArr 1
   SolanaM.require (rc == 0) rc
 
-/-- Invoke SPL Token OR SPL Token-2022 `InitializeAccount3` (opcode 18u8) to initialize
-    token account `account` for `mint` with owner `ownerKeyPtr` (no Rent sysvar needed!). -/
+/-- Invoke SPL Token or SPL Token-2022 `InitializeAccount3` (opcode 18u8) to initialize
+    token account `account` for `mint` with owner `ownerKeyPtr` (no Rent sysvar needed). -/
 @[noinline] def tokenInitializeAccount3 (tokenProg account mint : AccountView) (ownerKeyPtr : Ptr) :
     SolanaM Unit := do
   -- 40B ix + 32B metas + 112B infos + 40B data = 224 bytes
@@ -441,7 +441,7 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 2 0 0
   SolanaM.require (rc == 0) rc
 
-/-! ### Canonical Program-ID Pinning & Safe Zero-Initialization Primitives (With Formal Proofs) -/
+/-! ### Checks of canonical program ids, and zeroing memory, with proofs -/
 
 /-- Canonical SPL Token (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) as 4 LE `UInt64` words. -/
 abbrev TOKEN_PROG_W0 : UInt64 := 0x93a165d7e1f6dd06
@@ -474,8 +474,8 @@ abbrev TOKEN_2022_W3 : UInt64 := 0xfc8ba1d828f9bdfe
   SolanaM.require (w0 == TOKEN_PROG_W0 && w1 == TOKEN_PROG_W1 &&
                    w2 == TOKEN_PROG_W2 && w3 == TOKEN_PROG_W3) Err.incorrectProgramId
 
-/-- Pin `tokProg` strictly to canonical SPL Token (`Tokenkeg...`) OR SPL Token-2022 (`TokenzQd...`).
-    Blocks spoofed executable program IDs (e.g., `noop.so`) from bypassing token transfers! -/
+/-- Pin `tokProg` strictly to canonical SPL Token (`Tokenkeg...`) or SPL Token-2022 (`TokenzQd...`).
+    Another executable program in that place (e.g. `noop.so`) is refused, so it cannot stand in for a transfer. -/
 @[noinline] def checkTokenOr2022Prog (tokProg : AccountView) : SolanaM Unit := do
   let k := AccountView.keyPtr tokProg
   let w0 ← loadU64 k 0
@@ -489,7 +489,7 @@ abbrev TOKEN_2022_W3 : UInt64 := 0xfc8ba1d828f9bdfe
   SolanaM.require (isClassic || is2022) Err.incorrectProgramId
 
 /-- Zero `nWords` consecutive 8-byte words starting at `base + off`.
-    Used on account initialization and closure to guarantee zero residual dirty memory! -/
+    Used when an account is initialized or closed, so that no old bytes remain. -/
 @[noinline] def zeroWords (base off nWords : UInt64) : SolanaM Unit := do
   if h : nWords == 0 then return ()
   else
@@ -506,7 +506,7 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
 
-/-! ### Formal Verification Theorems (`SvmState.mem`, 0 `sorry`, 0 custom axioms) -/
+/-! ### What the primitives above do to `SvmState.mem` -/
 
 theorem checkSystemProg_sound (sysProg : AccountView) (s s' : SvmState)
     (h : checkSystemProg sysProg s = .ok () s') :
@@ -707,8 +707,8 @@ theorem pubkeyCopy_preserves_outside (dst src : Ptr) (s s' : SvmState)
   have e1 : s1.mem x = s.mem x  := by rw [← hs1]; exact mem_writeU64_outside_nat s dst x (s.readU64 src) (by omega) (by omega)
   exact e4.trans (e3.trans (e2.trans e1))
 
-/-- Formal theorem: `zeroWords base off nWords` zeroes every single byte in
-    `[base + off, base + off + nWords * 8)` from arbitrary dirty `SvmState.mem`,
+/-- `zeroWords base off nWords` zeroes every byte in
+    `[base + off, base + off + nWords * 8)` whatever `SvmState.mem` holds,
     leaves all bytes outside untouched, and preserves `stackSp`. -/
 theorem zeroWords_exact (base off nWords : UInt64) (s s' : SvmState)
     (hvalid : base.toNat + off.toNat + nWords.toNat * 8 < 2 ^ 64)
@@ -766,7 +766,7 @@ theorem zeroWords_exact (base off nWords : UInt64) (s s' : SvmState)
         exact mem_writeU64_outside_nat s (base + off) x 0 (by rw [hbo]; omega) (by rw [hbo]; omega)
   exact hgen nWords.toNat off nWords s s' rfl hvalid h
 
-/-! ### Realistic SPL Token v1 CPI State-Transition Model & Universal Safety Proofs -/
+/-! ### Model of the SPL Token v1 state changes, and what they keep -/
 
 /-- Canonical 32-byte Pubkey representation as 4 little-endian `UInt64` words. -/
 abbrev PubkeyWords := UInt64 × UInt64 × UInt64 × UInt64
@@ -775,7 +775,7 @@ abbrev PubkeyWords := UInt64 × UInt64 × UInt64 × UInt64
 def TOKEN_PROGRAM_ID_WORDS : PubkeyWords :=
   (TOKEN_PROG_W0, TOKEN_PROG_W1, TOKEN_PROG_W2, TOKEN_PROG_W3)
 
-/-- Exact SPL Token v1 `Account` state (165 bytes on-chain). -/
+/-- SPL Token v1 `Account` state (165 bytes on-chain). -/
 structure SplTokenAccountV1 where
   key             : PubkeyWords
   accountOwner    : PubkeyWords   -- Solana runtime account.owner (must equal TOKEN_PROGRAM_ID_WORDS)
@@ -789,7 +789,7 @@ structure SplTokenAccountV1 where
   delegatedAmount : UInt64        -- data[121..129]
   deriving DecidableEq, Repr
 
-/-- Exact SPL Token v1 `Mint` state (82 bytes on-chain). -/
+/-- SPL Token v1 `Mint` state (82 bytes on-chain). -/
 structure SplMintAccountV1 where
   key           : PubkeyWords
   accountOwner  : PubkeyWords
@@ -812,12 +812,12 @@ inductive SplTokenError where
   | decimalsMismatch
   deriving DecidableEq, Repr
 
-/-- Realistic SPL Token v1 `Transfer` state transition enforcing ALL on-chain checks:
+/-- SPL Token v1 `Transfer` as a state change, with the on-chain checks:
     1. `src.accountOwner = TOKEN_PROGRAM_ID` and `dst.accountOwner = TOKEN_PROGRAM_ID`
     2. `src.dataSize = 165` and `dst.dataSize = 165` (rejects Token-2022 extensions / spoofed sizes)
-    3. `src.state = 1` and `dst.state = 1` (initialized & NOT frozen `state = 2`)
+    3. `src.state = 1` and `dst.state = 1` (initialized and not frozen, which is `state = 2`)
     4. `src.mint = dst.mint`
-    5. `authority` signed AND (`authority = src.owner` OR valid delegate with
+    5. `authority` signed and (`authority = src.owner` or it is a delegate with
        `delegateOption = 1`, `delegate = authority`, `delegatedAmount ≥ amount`),
        decrementing `delegatedAmount` (and clearing `delegateOption = 0` when exhausted)
     6. `src.amount ≥ amount` and overflow-free `dst.amount + amount` (with self-transfer safety). -/
@@ -861,7 +861,7 @@ def splTokenTransferV1 (src dst : SplTokenAccountV1) (authority : PubkeyWords)
         .ok ({ srcAuthUpdated with amount := src.amount - amount },
              { dst with amount := dst.amount + amount })
 
-/-- Realistic SPL Token v1 `TransferChecked` adding `Mint` owner (`TOKEN_PROGRAM_ID`), exact
+/-- SPL Token v1 `TransferChecked`, adding the checks of the mint: `Mint` owner (`TOKEN_PROGRAM_ID`), exact
     82-byte mint size, `isInitialized = 1`, `src.mint = mint.key`, and `decimals = mint.decimals`. -/
 def splTokenTransferCheckedV1 (src dst : SplTokenAccountV1) (mint : SplMintAccountV1)
     (authority : PubkeyWords) (authIsSigner : Bool) (amount : UInt64) (decimals : UInt8) :
@@ -927,15 +927,13 @@ theorem splTokenTransferV1_rejects_unauthorized (src dst : SplTokenAccountV1)
     · simp
     · simp [hNotOwn, hNotDel]
 
-/-- **UNIVERSAL THEOREM (`splTokenTransferV1_ok_invariants`)**:
-    Whenever `splTokenTransferV1 src dst auth sig amt = .ok (src', dst')`, ALL SPL Token v1
-    safety invariants hold unconditionally:
+/-- Whenever `splTokenTransferV1 src dst auth sig amt = .ok (src', dst')`:
     1. Both accounts are owned by `TOKEN_PROGRAM_ID`, have exact size `165`, are `Initialized` (`1`),
        and share the exact same `mint`.
-    2. `auth` signed AND is either `src.owner` OR a valid delegate (`delegateOption = 1`,
+    2. `auth` signed and is either `src.owner` or a delegate (`delegateOption = 1`,
        `delegate = auth`, `amt ≤ delegatedAmount`, with `src'.delegatedAmount = src.delegatedAmount - amt`).
-    3. For distinct accounts (`src.key ≠ dst.key`), total supply is STRICTLY CONSERVED:
-       `src'.amount.toNat + dst'.amount.toNat = src.amount.toNat + dst.amount.toNat`! -/
+    3. For distinct accounts (`src.key ≠ dst.key`), the sum of the two balances is unchanged:
+       `src'.amount.toNat + dst'.amount.toNat = src.amount.toNat + dst.amount.toNat`. -/
 theorem splTokenTransferV1_ok_invariants (src dst src' dst' : SplTokenAccountV1)
     (auth : PubkeyWords) (sig : Bool) (amt : UInt64)
     (hOk : splTokenTransferV1 src dst auth sig amt = .ok (src', dst')) :

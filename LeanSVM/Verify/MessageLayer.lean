@@ -1,16 +1,14 @@
 /-
   LeanSVM.Verify.MessageLayer
-  Solana `Message` sanitization, atomic multi-instruction tx execution, and
+  Solana `Message` sanitization, atomic execution of a transaction of several instructions, and
   `AgaveExternalIxStep`: what an instruction of another program may do.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.ChainExt
 import LeanSVM.Verify.TokenRule
 
 namespace LeanSVM.Verify
 
-/-! ### 1. Agave Limits, `CompiledIx`, `SolanaMessage`, & `SolanaTransaction` (W1) -/
+/-! ### 1. Agave limits, `CompiledIx`, `SolanaMessage` and `SolanaTransaction` -/
 
 /-- Agave network packet payload limit (`PACKET_DATA_SIZE = 1232` bytes). -/
 abbrev PACKET_DATA_SIZE : Nat := 1232
@@ -45,7 +43,7 @@ structure SolanaTransaction where
 def SolanaMessage.isSignerIndex (msg : SolanaMessage) (idx : Nat) : Bool :=
   decide (idx < msg.numRequiredSignatures)
 
-/-- Exact Agave header writability rule for account-key table index `idx`:
+/-- Agave's rule, from the message header, for which entries of the key table are writable: `idx` is writable if it is
     writable signed `[0, numReq - numRoSigned)` or writable unsigned `[numReq, n - numRoUnsigned)`. -/
 def SolanaMessage.isWritableIndex (msg : SolanaMessage) (idx : Nat) : Bool :=
   decide (idx < msg.numRequiredSignatures - msg.numReadonlySigned) ||
@@ -85,12 +83,12 @@ theorem toTxAccMetas_getElem_key (msg : SolanaMessage) (ix : CompiledIx)
       msg.accountKeys[ix.acctIdxs[i]] := by
   simp [toTxAccMetas, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hIdx]
 
-/-! ### 2. Ed25519 Signature Verification & `SanitizedTx` (W1) -/
+/-! ### 2. Ed25519 signature verification and `SanitizedTx` -/
 
 /-- Abstract Ed25519 signature verifier predicate: `verifySig pk msgBytes sig`. -/
 abbrev Ed25519Verifier := Pubkey → ByteArray → ByteArray → Prop
 
-/-- **Named Ed25519 Cryptographic Assumptions (`Ed25519CryptoAssumptions`)**:
+/-- The assumptions about Ed25519:
     1. `offCurve_no_sig`: off-curve PDAs have no Ed25519 secret key and cannot sign.
     2. `unforgeable`: adversaries without `pk`'s secret key (`¬ allowedSigners pk`) cannot forge. -/
 structure Ed25519CryptoAssumptions (verifySig : Ed25519Verifier)
@@ -98,9 +96,8 @@ structure Ed25519CryptoAssumptions (verifySig : Ed25519Verifier)
   offCurve_no_sig : ∀ pk msgBytes sig, isOffCurve pk → ¬ verifySig pk msgBytes sig
   unforgeable     : ∀ pk msgBytes sig, ¬ allowedSigners pk → ¬ verifySig pk msgBytes sig
 
-/-- **Agave Sanitized Transaction Predicate (`SanitizedTx`)**:
-    Captures Agave's message-sanitization, Ed25519 verification, packet-size (`1232` B),
-    account-table (`≤ 255`, `Nodup`, LiteSVM T1 `AccountLoadedTwice`), and `10 MiB` data bounds. -/
+/-- A transaction that Agave accepts: Agave's message-sanitization, Ed25519 verification, packet-size (`1232` B),
+    account table (`≤ 255`, no key twice: `AccountLoadedTwice`), and the `10 MiB` data bound. -/
 structure SanitizedTx (verifySig : Ed25519Verifier) (msgBytes : ByteArray)
     (c : Chain) (msg : SolanaMessage) (sigs : List ByteArray) : Prop where
   keysNodup      : msg.accountKeys.Nodup
@@ -166,9 +163,8 @@ private theorem txAccSpecsAux_totalAccsBytes_le (c : Chain) (allMetas : List TxA
         ABI.align8Mask).toNat + totalAccsBytes (txAccSpecsAux c allMetas signers (m.key :: seenRev) rest) ≤ _
       omega
 
-/-- **THEOREM (`sanitizedTx_implies_serializeBounds`, W1)**:
-    Every compiled instruction of a `SanitizedTx` automatically satisfies all three bounds
-    required by `serializeTx_valid_input` (eliminating `AgaveTxBounds` from user programs!). -/
+/-- Every compiled instruction of a `SanitizedTx` satisfies the three bounds that `serializeTx_valid_input` requires,
+    so a program need not assume `AgaveTxBounds`. -/
 theorem sanitizedTx_implies_serializeBounds
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
@@ -196,8 +192,7 @@ theorem sanitizedTx_implies_serializeBounds
         255 * (10 * 1024 * 1024 + 10343) := by rw [hR, hM]; exact Nat.mul_le_mul_right _ hMetasLen
     rw [hP] at hDataLen; rw [hLo]; omega
 
-/-- **COROLLARY (`sanitizedTx_implies_validSerializedInput`, W1)**:
-    Every compiled instruction of a `SanitizedTx` yields `ValidSerializedInput` automatically. -/
+/-- Every compiled instruction of a `SanitizedTx` gives `ValidSerializedInput`. -/
 theorem sanitizedTx_implies_validSerializedInput
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
@@ -208,9 +203,8 @@ theorem sanitizedTx_implies_validSerializedInput
   obtain ⟨h1, h2, h3⟩ := sanitizedTx_implies_serializeBounds hSan hIx
   exact serializeTx_valid_input c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId h1 h2 h3
 
-/-- **THEOREM (`sanitizedTx_signers_authorized_and_onCurve`, W1)**:
-    From `SanitizedTx` + `Ed25519CryptoAssumptions`, every transaction signer is authorized
-    AND on-curve (`∀ k ∈ msgSigners msg, allowedSigners k ∧ ¬ isOffCurve k`). -/
+/-- From `SanitizedTx` + `Ed25519CryptoAssumptions`, every transaction signer is authorized
+    and on the curve (`∀ k ∈ msgSigners msg, allowedSigners k ∧ ¬ isOffCurve k`). -/
 theorem sanitizedTx_signers_authorized_and_onCurve
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {isOffCurve : IsOffCurvePda} {allowedSigners : Pubkey → Prop}
@@ -261,8 +255,7 @@ private theorem nodup_getElem_inj {α : Type} :
         simp only [List.getElem_cons_succ] at heq
         exact congrArg Nat.succ (nodup_getElem_inj hnd.2 (by simpa using ha) (by simpa using hb) heq)
 
-/-- **LiteSVM T1/T2 Aliasing Characterization (`sanitizedTx_meta_key_eq_iff_idx_eq`)**:
-    Under `accountKeys.Nodup`, two meta slots resolve to the same `Pubkey` iff their indices agree. -/
+/-- Aliasing: under `accountKeys.Nodup`, two meta slots resolve to the same `Pubkey` iff their indices agree. -/
 theorem sanitizedTx_meta_key_eq_iff_idx_eq
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
@@ -300,7 +293,7 @@ theorem externalSignersValid_of_sanitizedTx
   · exact hOnCurve hOff
   · exact hNotAlw hAlw
 
-/-- **Agave Post-Instruction Runtime Rules for ANY External Program (`AgaveExternalIxStep`, W3)**:
+/-- The runtime rules Agave checks after an instruction of any other program:
     1. `slotMono`: non-decreasing slot (`c.slot ≤ c'.slot`).
     2. `ownerRule`: accounts with `a.owner ≠ extProgId` keep `owner`/`data`/`executable` and
        cannot lose lamports (`a.lamports ≤ lam'`).
@@ -322,12 +315,11 @@ structure AgaveExternalIxStep (extProgId : Pubkey) (isOffCurve : IsOffCurvePda)
       ExternalSignersValid isOffCurve isProgPda allowedSigners signers ∧
       (∀ k, TokenProgramRule c.acctOrEmpty (rentExemptMinBalance c.rent 165) signers (c.acctOrEmpty k) (c'.accts k))
 
-/-! ### 4. Atomic Multi-Instruction Transaction Execution (W1) -/
+/-! ### 4. Atomic execution of a transaction of several instructions -/
 
-/-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (returning `none`
-    on failure). Matches Agave's in-transaction `TransactionContext`: writes back writable
-    accounts via `commitIx` WITHOUT reaping 0-lamport accounts mid-transaction (0-lamport
-    reaping occurs once at end-of-transaction in `execMultiIxTx` via `reapZeroLamportAccounts`). -/
+/-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (`none`
+    on failure). Writable accounts are written back with `commitIx`. As in Agave's `TransactionContext`, accounts with
+    0 lamports are not removed here but once at the end, by `execMultiIxTx` with `reapZeroLamportAccounts`. -/
 def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -343,7 +335,7 @@ def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     extExec pid c metas signers ix.data
 
 /-- Sequential execution of compiled instructions inside a transaction, short-circuiting with `none`
-    on any failure. Intermediate states retain 0-lamport accounts (no mid-tx reaping). -/
+    on any failure. Intermediate states retain 0-lamport accounts (none is removed inside the transaction). -/
 def execCompiledIxs (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -354,12 +346,9 @@ def execCompiledIxs (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     | none => none
     | some c1 => execCompiledIxs progId entrypoint hCpi extExec msg c1 rest
 
-/-- **Atomic Multi-Instruction Solana Transaction Execution (`execMultiIxTx`, W1)**:
-    Runs `[ix₁, ..., ixₘ]` sequentially on `c` using in-transaction write-back (`commitIx`,
-    preserving 0-lamport accounts across instructions of the same transaction), then reaps
-    remaining 0-lamport accounts ONCE at end-of-transaction via `reapZeroLamportAccounts`
-    if all instructions succeed — or rolls back atomically to `c` unchanged if ANY instruction
-    fails! Matches Agave's `TransactionContext` + end-of-transaction accounts-db commit. -/
+/-- A whole transaction. Runs `[ix₁, ..., ixₘ]` sequentially on `c` using in-transaction write-back (`commitIx`,
+    keeping accounts with 0 lamports between instructions). If all succeed, the accounts with 0 lamports are removed
+    with `reapZeroLamportAccounts`. If any fails, the result is `c`, unchanged. -/
 def execMultiIxTx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -368,7 +357,7 @@ def execMultiIxTx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
   | some cFinal => reapZeroLamportAccounts cFinal
   | none        => c
 
-/-! ### 5. Concrete 0-Hypothesis Non-Vacuity Witnesses (W1 & W3) -/
+/-! ### 5. Witnesses, with no hypotheses, that the definitions above can be satisfied -/
 
 private abbrev demoProgId : Pubkey := ⟨1, 2, 3, 4⟩
 private abbrev demoSenderKey : Pubkey := ⟨10, 11, 12, 13⟩
@@ -425,8 +414,7 @@ private def creditLamportsExtExec (target : Pubkey) (delta : UInt64) :
       | none => none
     else none
 
-/-- **0-Hypothesis W3 Witness 1 (`agaveExternalIxStep_solTransfer_witness`)**:
-    System Program (`Pubkey.zero`) SOL transfer (`1,000,000 → 999,750` 0-byte sender above
+/-- A System Program (`Pubkey.zero`) SOL transfer (`1,000,000 → 999,750` 0-byte sender above
     890,880 rent-exempt minimum, `1,000,000 → 1,000,250` 2-byte `progId`-owned account above
     904,800 rent-exempt minimum, slot `0 → 1`) satisfies `AgaveExternalIxStep` and Agave post-tx
     `RentStateTransitionValid`. -/
@@ -491,8 +479,7 @@ theorem agaveExternalIxStep_solTransfer_witness :
     decide
   exact ⟨hSenderRent, hProgRent, hStep⟩
 
-/-- **0-Hypothesis W3 Witness 2 (`agaveExternalIxStep_splDonation_witness`)**:
-    SPL Token v1 permissionless donation (`100 → 150`, `signers = []`) to an off-curve `progId`
+/-- A SPL Token v1 permissionless donation (`100 → 150`, `signers = []`) to an off-curve `progId`
     PDA-owned SPL vault satisfies `AgaveExternalIxStep splTokenProgId`. -/
 theorem agaveExternalIxStep_splDonation_witness :
     let vaultPre : ChainAcct := { key := demoVaultKey, owner := splTokenProgId, lamports := 2039280, data := mkDemoSplVaultData 100 }
@@ -574,9 +561,8 @@ theorem agaveExternalIxStep_splDonation_witness :
           fun mint => absurd mint.1 (by decide : Pubkey.zero ≠ splTokenProgId), fun _ b is => by cases is⟩
   exact hStep
 
-/-- **0-Hypothesis W1 Witness (`sanitizedTx_multiIx_witness`)**:
-    Concrete 2-instruction `SanitizedTx` (ix 0: external +250 lamports; ix 1: target program)
-    proving both full-success commit (`1000 → 1250`) AND atomic rollback (`cRollback = c0`). -/
+/-- A 2-instruction `SanitizedTx` (ix 0: external +250 lamports; ix 1: target program)
+    showing both the commit of success (`1000 → 1250`) and the rollback (`cRollback = c0`). -/
 theorem sanitizedTx_multiIx_witness :
     let verifySig : Ed25519Verifier := fun pk _ sig => pk = demoSenderKey ∧ sig = ByteArray.mk #[1]
     let acctPre : ChainAcct := { key := demoSenderKey, owner := demoProgId, lamports := 1000, data := ByteArray.empty }

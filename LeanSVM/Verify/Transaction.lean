@@ -43,7 +43,7 @@ theorem preserves {Inv : S → Prop} (hInv : ∀ s0 ev s1, Inv s0 → Step s0 ev
 
 end ReachChain
 
-/-- The program a promise is about, and who can sign. CHECK the last four fields: the fewer keys can sign,
+/-- The program a promise is about, and who can sign. Check the last four fields: the fewer keys can sign,
     the less a promise says, and an `isOffCurve` that holds of wallet keys stops every wallet from signing. -/
 structure Deployment where
   progId     : Pubkey
@@ -86,7 +86,7 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
 /-- One entry that succeeds. Accounts with 0 lamports stay, with their data. The `bounds` (at most 255 accounts,
     sizes that fit the input region) are guaranteed by the runtime and exclude no real transaction.
 
-    ASSUMED about another program `p`: what it changes obeys the Solana runtime rules (`AgaveExternalIxStep`:
+    Assumed about another program `p`: what it changes obeys the Solana runtime rules (`AgaveExternalIxStep`:
     it keeps the data and owner of accounts it does not own and takes no lamports from them, and an account
     changes owner only zeroed), the SPL Token authority rule when `p` is SPL Token, and it cannot change
     the clock or rent that programs read by syscall. The data of a sysvar ACCOUNT, such as the Instructions
@@ -101,7 +101,7 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     A call tree is written as consecutive entries: an instruction of `p` that calls `q` and then `progId` is
     `p`'s changes, `q`'s, ours, `p`'s again, since Solana checks a program's changes at each call and at return.
 
-    NOT covered:
+    Not covered:
     * `progId` calling itself does not run its code again: such a call leaves the accounts of `progId`
       unconstrained, and may change anything the runtime lets `progId` change. A promise that needs records
       unchanged by a call has to show that the called program is not `progId`.

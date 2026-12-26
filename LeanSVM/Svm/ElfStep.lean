@@ -69,12 +69,12 @@ def LengthsOk (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (post
 else of its caller: whatever `priv` marks in the caller's memory below the accounts, changing it changes neither the
 answer, nor the return data, nor what is written elsewhere. `defaultCpiHandler_sees_only_the_call` is an instance.
 
-NOT said here: that the answer is the same when the caller keeps the call's buffers at other addresses. -/
+Not stated here: that the answer is the same when the caller keeps the call's buffers at other addresses. -/
 def SeesOnlyTheCall (cpi : VerifyCpiHandler)
     (returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)) : Prop :=
   ∀ priv : Ptr → Prop, (∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) → HostRespectsPrivate priv cpi returns
 
-/-- ASSUMED about Solana, for one instruction of the program at `progId`. -/
+/-- Assumed about Solana, for one instruction of the program at `progId`. -/
 structure SolanaFacts (progId : Pubkey) (cpi : VerifyCpiHandler) (linked : List (List UInt8))
     (returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8))
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (data : ByteArray) : Prop where

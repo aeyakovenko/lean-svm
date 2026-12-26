@@ -3,8 +3,8 @@ import LeanSVM.SBPF.ISA
 /-!
 # LeanSVM.SBPF.IsaSemantics
 
-Minimal, zero-compiler-import operational semantics of Solana sBPF v3 instructions
-(`lean-svm#124`). Holds the exact definitions of `signExt32`, `zeroExt32`, `signExt16`,
+Operational semantics of Solana sBPF v3 instructions, with no import of the compiler.
+Holds the definitions of `signExt32`, `zeroExt32`, `signExt16`,
 `loadBytes`, `writeByte`, `storeBytes`, `evalAlu64`, `evalAlu32`, `signExt32U32`,
 `evalAlu32SBPF`, `evalJmpCond`, `MachState`, `execInsn`, `MachTrap`, `evalAlu64Checked`,
 `evalAlu32SBPFChecked`, `execInsnChecked`, plus `rodataByte`, `MemAgreeOutside`,
@@ -34,15 +34,15 @@ instance : LawfulBEq Reg where
     | mk i =>
       exact beq_self_eq_true i
 
-/-- Exact sign-extension of a 32-bit signed immediate to 64-bit unsigned (`sBPF` ALU64/JMP imm). -/
+/-- Sign-extension of a 32-bit signed immediate to 64-bit unsigned (`sBPF` ALU64/JMP imm). -/
 def signExt32 (i : Int32) : UInt64 :=
   Int64.toUInt64 (Int64.ofInt i.toInt)
 
-/-- Exact zero-extension of a 32-bit immediate to 64-bit unsigned (`sBPF` ALU32 `mov32` imm). -/
+/-- Zero-extension of a 32-bit immediate to 64-bit unsigned (`sBPF` ALU32 `mov32` imm). -/
 def zeroExt32 (i : Int32) : UInt64 :=
   i.toUInt32.toUInt64
 
-/-- Exact sign-extension of a 16-bit signed memory offset to 64-bit unsigned (`[reg + off]`). -/
+/-- Sign-extension of a 16-bit signed memory offset to 64-bit unsigned (`[reg + off]`). -/
 def signExt16 (o : Int16) : UInt64 :=
   Int64.toUInt64 (Int64.ofInt o.toInt)
 
@@ -93,7 +93,7 @@ def storeBytes (mem : UInt64 → UInt8) (addr : UInt64) (sz : MemSize) (val : UI
     let m7 := writeByte m6 (addr + 6) (val >>> 48).toUInt8
     writeByte m7 (addr + 7) (val >>> 56).toUInt8
 
-/-- Exact 64-bit sBPF ALU semantics. -/
+/-- 64-bit sBPF ALU semantics. -/
 def evalAlu64 (op : AluOp) (a b : UInt64) : UInt64 :=
   match op with
   | .add  => a + b
@@ -109,7 +109,7 @@ def evalAlu64 (op : AluOp) (a b : UInt64) : UInt64 :=
   | .mov  => b
   | .arsh => (a.toInt64 >>> (b &&& 63).toInt64).toUInt64
 
-/-- Exact 32-bit zero-extending IR ALU semantics (matches Lean `UInt32` ops widened to `UInt64`). -/
+/-- 32-bit zero-extending IR ALU semantics (matches Lean `UInt32` ops widened to `UInt64`). -/
 def evalAlu32 (op : AluOp) (a b : UInt64) : UInt64 :=
   let a32 := a.toUInt32
   let b32 := b.toUInt32
@@ -134,14 +134,14 @@ def evalAlu32 (op : AluOp) (a b : UInt64) : UInt64 :=
 def signExt32U32 (v : UInt32) : UInt64 :=
   v.toInt32.toInt64.toUInt64
 
-/-- Exact Solana sBPF v3 hardware `ALU32` semantics:
+/-- Solana sBPF v3 hardware `ALU32` semantics:
     `add32`, `sub32`, and `mul32` sign-extend bit 31 into bits `32..63`, while all other
     32-bit ALU operations zero-extend into bits `32..63`. -/
 def evalAlu32SBPF (op : AluOp) (a b : UInt64) : UInt64 :=
   let res32 := (evalAlu32 op a b).toUInt32
   if op.signExtendsInAlu32 then signExt32U32 res32 else res32.toUInt64
 
-/-- Exact sBPF conditional jump semantics. -/
+/-- sBPF conditional jump semantics. -/
 def evalJmpCond (c : JmpCond) (a b : UInt64) : Bool :=
   match c with
   | .eq  => a == b
@@ -192,7 +192,7 @@ def MachState.setMem (st : MachState) (m : UInt64 → UInt8) : MachState :=
     (st.setMem m).rodataBase = st.rodataBase := rfl
 
 /-- Execute one straight-line Solana sBPF v3 instruction (total ALU semantics for non-trapping
-    executions, see `execInsnChecked` below for exact Agave `DivideByZero` trap semantics). -/
+    executions, see `execInsnChecked` below for Agave's `DivideByZero` trap). -/
 def execInsn (insn : Insn) (st : MachState) : MachState :=
   match insn with
   | .label _ => st

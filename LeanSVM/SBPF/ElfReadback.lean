@@ -1,9 +1,8 @@
 /-
   LeanSVM.SBPF.ElfReadback
-  Standalone, compiler-validator-free sBPF v3 ELF64 readback checker (`verifyCertifiedElfBytes`).
-  Factored out of `LeanSVM.Compiler.CertifyBase` so audited chain statements (`LeanSVM.Svm.Chain`)
-  check ELF headers, loadable `.text`/`.rodata` segments, and section tables without importing
-  compiler drivers, optimizers or spill checkers (`lean-svm#124`).
+  Readback check of an sBPF v3 ELF64 file (`verifyCertifiedElfBytes`): headers, loadable `.text` and `.rodata`
+  segments, and section table. It imports no compiler driver, optimizer or spill checker, so the audited chain
+  statements (`LeanSVM.Svm.Chain`) depend on none of them.
 -/
 import LeanSVM.Compiler.IR
 
@@ -12,7 +11,7 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler
 
 /-- One `.rodata` table certificate entry `(roOff, byteLen, align)` is well formed for a pool of
-    `rodataSize` bytes (`lean-svm#47`): element-width alignment (`1/2/4/8`), an `align`-aligned
+    `rodataSize` bytes: element-width alignment (`1/2/4/8`), an `align`-aligned
     offset, a whole number of elements, a non-empty span, and the whole span inside the pool. -/
 def checkRodataTable (rodataSize : Nat) (t : RodataTable) : Bool :=
   (t.align == 1 || t.align == 2 || t.align == 4 || t.align == 8) &&
@@ -82,7 +81,7 @@ def verifyCertifiedElfBytes (elf text rodata : ByteArray)
       read (textSection + 32) 8 != text.size || read (textSection + 48) 8 != 8 then
     throw "ELF text section does not match the executable segment"
 
-/-! ### Universal sBPF v3 ELF Layout & Readback Theorem (`lean-svm#124`) -/
+/-! ### Layout of the emitted ELF, and that it passes the readback check -/
 
 private def rbPushU16LE (buf : ByteArray) (v : UInt16) : ByteArray :=
   buf.push (v &&& 0xFF).toUInt8 |>.push ((v >>> 8) &&& 0xFF).toUInt8
@@ -145,7 +144,7 @@ private def rbRodataPadded (rodata : ByteArray) : ByteArray :=
     else p
   else ByteArray.empty
 
-/-- Deterministic sBPF v3 ELF64 prefix (`Ehdr`, `PT_LOAD` program headers, and optional padded `.rodata`)
+/-- The sBPF v3 ELF64 prefix (`Ehdr`, `PT_LOAD` program headers, and optional padded `.rodata`)
     preceding the raw `.text` bytes. Definitionally equal to `ElfReplay.elfHeaderPrefix`. -/
 def elfHeaderPrefix (rodata : ByteArray) (textSize : Nat) : ByteArray :=
   let hasRo := rodata.size > 0
@@ -158,7 +157,7 @@ def elfHeaderPrefix (rodata : ByteArray) (textSize : Nat) : ByteArray :=
   let b := rbPushPhdr b 1 1 textOff.toUInt64 0x100000000 0x100000000 textSize.toUInt64 textSize.toUInt64 8
   if hasRo then b ++ roPad else b
 
-/-- Deterministic sBPF v3 ELF64 suffix (alignment padding, `.shstrtab`, and `Elf64_Shdr` table)
+/-- The sBPF v3 ELF64 suffix (alignment padding, `.shstrtab`, and `Elf64_Shdr` table)
     following the raw `.text` bytes. Definitionally equal to `ElfReplay.elfSectionSuffix`. -/
 def elfSectionSuffix (rodata : ByteArray) (textSize : Nat) : ByteArray :=
   let hasRo := rodata.size > 0
@@ -913,10 +912,8 @@ private theorem verify_noRo_core (elf text rodata : ByteArray) (tables : Array R
     beq_self_eq_true, bne_self_eq_false, Bool.true_and, Bool.or_false,
     Bool.not_true, Bool.false_eq_true, ↓reduceIte, pure, Except.pure]
 
-/-- **Universal ELF Readback Theorem (`verifyCertifiedElfBytes_assembled`)**:
-    Proves `verifyCertifiedElfBytes` ONCE for every non-empty 8-byte-aligned `.text` and arbitrary
-    `.rodata` (within 64-bit ELF bounds), completely eliminating per-program kernel evaluation of
-    `verifyCertifiedElfBytes` (`lean-svm#124` §1a / §2.5). -/
+/-- `verifyCertifiedElfBytes` accepts the emitted file for every non-empty 8-byte-aligned `.text` and any `.rodata`
+    within 64-bit ELF bounds, so the kernel does not evaluate the check for each program. -/
 theorem verifyCertifiedElfBytes_assembled (rodata text : ByteArray)
     (tables : Array RodataTable := #[])
     (hTables : tables.toList.all (checkRodataTable rodata.size) = true)

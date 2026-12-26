@@ -1,8 +1,8 @@
 /-
   LeanSVM.SBPF.AssembleSound
-  Word-PC operational semantics (`RawSbpfMachine`) over raw sBPF v3 bytecode via `decodeInsnAt`,
-  universal weak bisimulation (`assemble_sound`) with `ProgramMachine`, and `decide +kernel`
-  witnesses executing real `.text` bytes extracted from `SBPF.emitElf`.
+  Operational semantics of raw sBPF v3 bytecode, with a program counter in words (`RawSbpfMachine`, decoding with
+  `decodeInsnAt`), the weak bisimulation with `ProgramMachine` (`assemble_sound`), and `decide +kernel` witnesses that
+  execute `.text` bytes taken from `SBPF.emitElf`.
 -/
 import LeanSVM.SBPF.AssembleBridge
 import LeanSVM.SBPF.ELF
@@ -105,7 +105,7 @@ theorem rawMachineHalts_deterministic (bytes rodata : ByteArray) (x : Input) (y1
       exact hS.trans hR2
   subst hSame
   exact Output.ext (hRet1.trans hRet2.symm) (hMem1.trans hMem2.symm) (hHost1.trans hHost2.symm)
-/-! ### 2. Stuttering Bisimulation & Universal `assemble_sound` -/
+/-! ### 2. Stuttering bisimulation and `assemble_sound` -/
 def SimState (insns : Array Insn) (roBase : UInt64) (s r : MachineState) : Prop :=
   r.regs = s.regs ∧ r.mem = s.mem ∧ r.host = s.host ∧ r.rodataBase = s.rodataBase ∧
   s.rodataBase = roBase ∧ r.status = s.status ∧
@@ -405,7 +405,7 @@ private theorem assemble_bwd_run {insns : Array Insn} {roBase : UInt64} {roSz : 
         rw [hStep1, rawMachineRun, hr']
         exact hSim2
 
-/-- **THEOREM (`assemble_sound`)**: Universal weak bisimulation between `ProgramMachine` over
+/-- For every program: weak bisimulation between `ProgramMachine` over
     `insns` and `RawSbpfMachine` decoding raw 8-byte words from `asm.bytes`. -/
 theorem assemble_sound (insns : Array Insn) (roBase : UInt64) (roSz : Nat) (asm : AssembledText)
     (hAsm : assemble insns roBase roSz = .ok asm) (hUniq : uniqueLabels (labelNames insns.toList) = true)

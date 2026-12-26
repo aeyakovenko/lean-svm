@@ -236,7 +236,7 @@ def runStrictDataReads {α : Type} (prog : StrictM α) (c : Chain) (metas : List
     (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey) (delta : Int := 0) : StrictStep α :=
   prog (StrictState.ofSerializeTx c metas signers ix progId delta)
 
-/-- A `StrictM` program is SIMD-0460 strict-data-read safe on `st` iff it NEVER faults with
+/-- A `StrictM` program is SIMD-0460 strict-data-read safe on `st` iff it never faults with
     `.err .accessViolation`. Clean program error rejections (`.err (.programError code)`) are safe. -/
 def StrictDataReadSafe {α : Type} (prog : StrictM α) (st : StrictState) : Prop :=
   ∀ st', prog st ≠ .err .accessViolation st'
@@ -258,7 +258,7 @@ theorem not_strictDataReadSafe_of_accessViolation {α : Type} {prog : StrictM α
   fun hSafe => hSafe st' h
 
 /-- Any load whose address lands inside `[base, base + reg.reserved)` with `reg.mapped < off + width`
-    (in particular, ANY read in `[dataLen, dataLen + 10240)` or straddling `dataLen`) faults with
+    (in particular, any read in `[dataLen, dataLen + 10240)` or straddling `dataLen`) faults with
     `StrictError.accessViolation`. -/
 theorem loadWith_accessViolation_of_past_end {α : Type} {width : Nat}
     {reader : SvmState → Ptr → α} {st : StrictState} {base off : Ptr} {reg : AccountRegion}
@@ -640,7 +640,7 @@ def runGuarded {len : UInt64} (specs : List (ι × AccountSpec ι)) (errAlias : 
 
 /-- Any `runGuarded` whose `AccountSpec`s are `WellFormed` and whose `read` is bounded whenever
     the specs and distinctness hold is unconditionally `StrictDataReadSafe` (zero `.accessViolation`
-    on ANY input, including short accounts). -/
+    on any input, including short accounts). -/
 theorem runGuarded_strictDataReadSafe {len : UInt64}
     (specs : List (ι × AccountSpec ι)) (errAlias : UInt64) (distinct : List (ι × ι))
     (read : StrictQuery ι len.toNat α)

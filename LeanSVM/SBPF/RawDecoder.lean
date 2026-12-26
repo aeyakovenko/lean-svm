@@ -1,7 +1,7 @@
 /-
   LeanSVM.SBPF.RawDecoder
-  Executable 8-byte raw sBPF v3 instruction word decoder (`decodeInsnAt`), exact per-instruction
-  encoder (`SBPF.encodeInsn`), and kernel-pure roundtrip invertibility (`encodeInsn_decodeInsn_roundtrip`).
+  Executable decoder of raw 8-byte sBPF v3 instruction words (`decodeInsnAt`), the encoder of one instruction
+  (`SBPF.encodeInsn`), and the proof that decoding undoes encoding (`encodeInsn_decodeInsn_roundtrip`).
 -/
 import LeanSVM.SBPF.RawBytes
 
@@ -20,7 +20,7 @@ def encJmpWord (lp : List (String × Nat)) (curPc : Nat) (tgt : String)
     if dlt < -32768 || dlt > 32767 then .error s!"branch offset out of Int16 range: {dlt}"
     else .ok (rawWordBytes o d s (Int16.ofInt dlt) imm)
 
-/-- Exact per-instruction sBPF v3 encoder matching `SBPF.assemble` in `LeanSVM.SBPF.ISA`. -/
+/-- sBPF v3 encoder of one instruction, matching `SBPF.assemble` in `LeanSVM.SBPF.ISA`. -/
 def encodeInsn (lp : List (String × Nat)) (roBase : UInt64) (roSize curPc : Nat) : Insn → Except String ByteArray
   | .label _ => .ok ByteArray.empty
   | .alu64Reg op d s => .ok (rawWordBytes (alu64RegOpc op) d.idx s.idx 0 0)
@@ -127,7 +127,7 @@ def knownSyscallHashes : List (UInt32 × String) := [
 ]
 /-- Look up a syscall name directly from the closed hash table without reaching `murmur3_32`. -/
 def syscallOfHash (h : UInt32) : Option String := (knownSyscallHashes.find? (·.1 == h)).map (·.2)
-/-- Backward-compatible alias for `syscallOfHash`. -/
+/-- Another name for `syscallOfHash`. -/
 def syscallOfHashFast (h : UInt32) : Option String := syscallOfHash h
 theorem syscallOfHash_eq_fast : @syscallOfHash = @syscallOfHashFast := rfl
 theorem knownSyscallHashes_eq : knownSyscallHashes = knownSyscalls.map (fun s => (hashSyscallName s, s)) := by
@@ -329,7 +329,7 @@ private theorem dec_jcc_one (c : JmpCond) (d s : UInt8) (off : Int16) (i : Int32
   cases c
   all_goals simp [jmpBaseOpc, decodeOneWord, jmpCondOfBaseOpc, neg64Opc, Int32.toInt32_toUInt32]
 
-/-- **THEOREM (`encodeInsn_decodeInsn_roundtrip`)**: exact roundtrip invertibility of `encodeInsn`. -/
+/-- Decoding the encoding of an instruction gives the instruction back. -/
 theorem encodeInsn_decodeInsn_roundtrip (lp : List (String × Nat)) (roBase : UInt64)
     (roSize curPc : Nat) (insn : Insn) (enc : ByteArray) (pre suf : ByteArray)
     (hNonLbl : ∀ n, insn ≠ .label n) (hRegs : insnRegsFit4 insn = true)
