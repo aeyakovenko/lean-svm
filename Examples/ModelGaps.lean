@@ -212,6 +212,61 @@ def assignByCall (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 2 0 0
   SolanaM.require (rc == 0) rc
 
+/-! ### #220: a callee has another program move lamports -/
+
+/-- Has the System program move 1000000 lamports. Accounts: the payer, which signs, the receiver, the System program. -/
+def payAway (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 200
+  let metas := buf + 40
+  let infos := buf + 72
+  let data := buf + 184
+  storeU32 data 0 2
+  storeU64 data 4 1000000
+  CPI.writeMeta metas source 1 1
+  CPI.writeMeta (metas + 16) target 1 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) target
+  CPI.writeInstruction buf (AccountView.keyPtr system) metas 2 data 12
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- Calls `payAway` on its accounts. Accounts: the payer, which signs, the receiver, the System program, the callee. -/
+def payByCall (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, callee, _, _) ← Input.parse4 input
+  let buf ← stackAlloc 264
+  let metas := buf + 40
+  let infos := buf + 88
+  let out := buf + 256
+  CPI.writeMeta metas source 1 1
+  CPI.writeMeta (metas + 16) target 1 0
+  CPI.writeMeta (metas + 32) system 0 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) target
+  CPI.writeAccountInfo (infos + 112) system
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 3 out 0
+  let rc ← sysInvokeSignedC buf infos 3 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- `payByCall`, but the call lists the receiver twice. -/
+def payByCallListedTwice (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, callee, _, _) ← Input.parse4 input
+  let buf ← stackAlloc 344
+  let metas := buf + 40
+  let infos := buf + 104
+  let out := buf + 328
+  CPI.writeMeta metas source 1 1
+  CPI.writeMeta (metas + 16) target 1 0
+  CPI.writeMeta (metas + 32) system 0 0
+  CPI.writeMeta (metas + 48) target 1 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) target
+  CPI.writeAccountInfo (infos + 112) system
+  CPI.writeAccountInfo (infos + 168) target
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 4 out 0
+  let rc ← sysInvokeSignedC buf infos 4 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -320,7 +375,43 @@ private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then
 -- 8 bytes and the byte at 3000, in its owner, changes. (`assignByCall` is too slow to run here. LiteSVM runs it.)
 private def given : CpiInvocation := { lengthCells with infos := [{ other with dataLen := 8 }] }
 
-#guard cpiCommittedWritebackOk before (fun a => if a == 3000 then 7 else before a) given
+#guard cpiLamportsBalanced before (fun a => if a == 3000 then 7 else before a) given
+
+-- #220: lamports from nowhere are refused. A debit is written back also for an account that the called program does not
+-- own: a call that it makes itself may have paid from it.
+#guard !cpiLamportsBalanced before (fun a => if a == 4000 then 1 else before a) given
+#guard cpiAddrWritable (fun a => if a == 4000 then 5 else before a) before given 4000
+
+-- #220, through the call itself, in `.direct` mode: a handler that credits the target from nowhere is refused, one that
+-- also debits the source is applied, though the source is not the callee's.
+private def give (debit : Bool) : VerifyCpiHandler := fun mem inv =>
+  match inv.infos with
+  | source :: target :: _ =>
+    let mem := if debit then
+      memWriteU64 mem source.lamportsPtr (memReadU64 mem source.lamportsPtr - 1000000) else mem
+    (0, memWriteU64 mem target.lamportsPtr (memReadU64 mem target.lamportsPtr + 1000000))
+  | _ => (1, mem)
+
+private def giveTx (debit : Bool) : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, lamports := 1000000000, isSigner := true, isWritable := true },
+        { key := testPubkey 2, lamports := 1000000000, isWritable := true },
+        { key := systemProgId, executable := true },
+        { key := calleeId, executable := true } ]
+    cpiHandler := give debit }
+
+#guard !(giveTx false).succeeds payByCall
+#guard (match (giveTx true).run payByCall with
+  | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
+      readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
+  | .err _ _ => false)
+
+-- An account that the call lists twice is counted once in the balance.
+#guard (match (giveTx true).run payByCallListedTwice with
+  | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
+      readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
+  | .err _ _ => false)
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall

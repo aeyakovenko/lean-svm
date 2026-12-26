@@ -47,7 +47,7 @@ theorem cpi_wall {ip ap al sp sl rc : UInt64} {s t : SvmState}
       refine ⟨rfl, ?_⟩
       simp only [hm, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
         Bool.and_eq_true, decide_eq_true_eq] at hacc
-      rcases hacc with ⟨-, lam⟩ | ⟨own, cells⟩
+      rcases hacc with lam | ⟨own, cells⟩
       · exact Or.inl lam
       · simp only [own.symm, ↓reduceIte] at cells
         exact Or.inr ⟨own.imp id committed_of_beq, by simpa only [or_assoc] using cells⟩

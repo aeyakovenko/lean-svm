@@ -92,14 +92,18 @@ theorem checkHelperPrologue_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
   simp only [generateFuncCodeWithAlloc_eq_L fc.func fc.alloc ls h,
     checkParameters_eq_L fc ls h, prologueCode_eq_L fc ls h]
 
-def bodyPcL (W : Array Insn) (f : Func) (ls : List (VReg × Loc)) (o : Nat) (b : Block) : Nat :=
+def bodyPcLWith (find : String → Option Nat) (size : Nat) (f : Func) (ls : List (VReg × Loc))
+    (o : Nat) (b : Block) : Nat :=
   if b.id == 0 then o + (1 + (prologueCodeL f ls).length)
-  else (findLabelIdx W (blockLabel f b.id)).getD W.size + 1
+  else (find (blockLabel f b.id)).getD size + 1
+
+def bodyPcL (W : Array Insn) (f : Func) (ls : List (VReg × Loc)) (o : Nat) (b : Block) : Nat :=
+  bodyPcLWith (findLabelIdx W) W.size f ls o b
 
 theorem bodyPc_eq_L (W : Array Insn) (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (o : Nat) (b : Block) :
     bodyPc W fc o b = bodyPcL W fc.func ls o b := by
-  simp only [bodyPc, bodyPcL, prologueCode_eq_L fc ls h]
+  simp only [bodyPc, bodyPcL, bodyPcLWith, prologueCode_eq_L fc ls h]
 
 def edgeCodeL (ls : List (VReg × Loc)) (params args : Array VReg) : List Insn :=
   (emitParallelLocMoves (edgeMoveArrayL ls params.toList args.toList) .r0 .r5 #[]).toList
@@ -226,21 +230,26 @@ theorem targetChecksBool_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     hBool, hImpFalse, hImpMem, hMemAnd, hNeR5]
   rfl
 
-def checkTargetL (f : Func) (code : Array Insn) (total : Nat)
+def checkTargetLWith (f : Func) (find : String → Option Nat) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
     (b : Block) (edge : BlockId × Array VReg) : Bool :=
   match findBlock? f.blocks.toList edge.1 with
   | none => false
   | some tb =>
     targetChecksBoolL (alignedBaseStack f.stackAllocBytes) total inCert outCert ls b tb edge.2 &&
-    (findLabelIdx code (blockLabel f edge.1)).isSome
+    (find (blockLabel f edge.1)).isSome
+
+def checkTargetL (f : Func) (code : Array Insn) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (b : Block) (edge : BlockId × Array VReg) : Bool :=
+  checkTargetLWith f (findLabelIdx code) total inCert outCert ls b edge
 
 theorem checkTarget_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (b : Block) (edge : BlockId × Array VReg) :
     checkTarget fc b edge =
       checkTargetL fc.func (generateFuncCodeL fc.func fc.alloc.orderedBlocks ls)
         fc.alloc.totalStackBytes fc.inCert fc.outCert ls b edge := by
-  unfold checkTarget checkTargetL
+  unfold checkTarget checkTargetL checkTargetLWith
   cases findBlock? fc.func.blocks.toList edge.1 with
   | none => rfl
   | some tb =>
@@ -255,17 +264,21 @@ theorem checkTarget_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
           cases ht)
     rw [hDec, targetChecksBool_eq_L fc ls h]
 
-def checkDataRefinementL (f : Func) (code : Array Insn) (total : Nat)
+def checkDataRefinementLWith (f : Func) (find : String → Option Nat) (total : Nat)
     (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (b : Block) : Bool :=
   let live := lookupLive outCert b.id ++ b.term.usedRegs.toList
   live.all (vregLocValidL (alignedBaseStack f.stackAllocBytes) total ls) &&
   b.term.usedRegs.toList.all (fun v => live.contains v) &&
-  b.term.edges.all (checkTargetL f code total inCert outCert ls b) &&
+  b.term.edges.all (checkTargetLWith f find total inCert outCert ls b) &&
   (operandCodeL ls b.term).all moveInsn &&
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLocL ls r then live.all (fun v => getLocL ls v != .reg .r5) else true
    | _ => true)
+
+def checkDataRefinementL (f : Func) (code : Array Insn) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc)) (b : Block) : Bool :=
+  checkDataRefinementLWith f (findLabelIdx code) total inCert outCert ls b
 
 theorem checkDataRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (b : Block) :
@@ -323,16 +336,21 @@ theorem termPc_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
   rw [markedCode_eq_L fc ls h]
   rfl
 
-def checkArmAtL (f : Func) (ls : List (VReg × Loc)) (code : Array Insn) (b : Block) (dpc : Nat)
+def checkArmAtLWith (get : Nat → Option Insn) (find : String → Option Nat) (size : Nat)
+    (f : Func) (ls : List (VReg × Loc)) (b : Block) (dpc : Nat)
     (arm : Bool × BlockId × Array VReg) : Bool :=
   match findBlock? f.blocks.toList arm.2.1,
-      findLabelIdx code (blockLabel f arm.2.1) with
+      find (blockLabel f arm.2.1) with
   | some tb, some target =>
     match termTestL ls b.term with
-    | none => checkPath code (code.size + 1) dpc (edgeCodeL ls tb.params arm.2.2) target
-    | some test => checkChoice code (code.size + 1) dpc test arm.1
+    | none => checkPathWith get find (size + 1) dpc (edgeCodeL ls tb.params arm.2.2) target
+    | some test => checkChoiceWith get find (size + 1) dpc test arm.1
         (edgeCodeL ls tb.params arm.2.2) target
   | _, _ => false
+
+def checkArmAtL (f : Func) (ls : List (VReg × Loc)) (code : Array Insn) (b : Block) (dpc : Nat)
+    (arm : Bool × BlockId × Array VReg) : Bool :=
+  checkArmAtLWith (fun pc => code[pc]?) (findLabelIdx code) code.size f ls b dpc arm
 
 theorem checkArmAt_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
     (h : ∀ v, fc.alloc.locs.get? v = ls.lookup v) (code : Array Insn) (b : Block) (dpc : Nat)

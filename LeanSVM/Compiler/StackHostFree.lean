@@ -236,8 +236,7 @@ private theorem invoke_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
         by_cases h4 : ((s.cpiHandler s.mem inv).1 != 0) = true
         · simp only [h4, ↓reduceIte, stepRebase]
         · simp only [h4, Bool.false_eq_true, ↓reduceIte]
-          by_cases h5 : (cpiModeOf s inv == .committed &&
-              !cpiCommittedWritebackOk s.mem (s.cpiHandler s.mem inv).2 inv) = true
+          by_cases h5 : (!cpiLamportsBalanced s.mem (s.cpiHandler s.mem inv).2 inv) = true
           · simp only [h5, ↓reduceIte, stepRebase]
           · simp only [h5, Bool.false_eq_true, ↓reduceIte]
             by_cases h6 : (!cpiDataLensValid s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv)) = true

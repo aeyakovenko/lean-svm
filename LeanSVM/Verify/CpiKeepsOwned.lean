@@ -10,7 +10,9 @@ import LeanSVM.Verify.CpiDefaultFrame
 For a call under `CpiPolicyNested` to a program other than `progId`, in either writeback mode: a byte of an
 account that `progId` owns, other than its lamports, is unchanged, and its lamports do not fall. In `.committed`
 mode the runtime copies back every writable account, so there the policy is what protects them. SPL Token and
-System are never in that mode (`PinnedUnlinked`), so there the runtime protects them.
+System are never in that mode (`PinnedUnlinked`), so for their data the runtime protects them. The lamports of
+every writable account are copied back in both modes (`lean-svm#220`): the policy keeps them for another callee,
+and `defaultCpiHandler_keeps_lamports` for System and SPL Token.
 -/
 
 set_option autoImplicit false
@@ -133,15 +135,20 @@ theorem call_keeps_bytes (run : CpiStep call 0 s t)
     · exact changed kept
     · exact changed rfl
 
-/-- The lamports of a writable account that `progId` owns do not fall. The three hypotheses say that its lamport
-    word overlaps no other field of the passed accounts. For serialized accounts these, like `CpiNoWrap` and
-    `apart`, hold while no passed account has grown: the windows use the current length, and the distance to the
-    next account comes from the original one. -/
+/-- The lamports of a writable account that `progId` owns do not fall. `fields`, `separate` and `same` say that
+    its lamport word overlaps no other field of the passed accounts. `layout` says so for every account that the
+    System or token program can be given, and `low` that the word is not in the first 16 bytes. For serialized
+    accounts these, like `CpiNoWrap` and `apart`, hold while no passed account has grown: the windows use the
+    current length, and the distance to the next account comes from the original one. -/
 theorem call_keeps_lamports (run : CpiStep call 0 s t)
-    (policy : CpiPolicyNested progId s.cpiHandler) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (policy : CpiPolicyNested progId s.cpiHandler)
     (notSelf : ¬ isProgInv progId s.mem (call.inv s)) (flat : ∀ info ∈ (call.inv s).infos, CpiNoWrap info)
     {info : CpiAccountInfo} (member : info ∈ (call.inv s).infos)
     (writable : cpiMetaAllowsWrite s.mem (call.inv s) info = true) (owned : OwnedByProg progId s.mem info)
+    (low : 16 ≤ info.lamportsPtr.toNat)
+    (layout : ∀ o, (o ∈ (call.inv s).infos ∨
+        ∃ cs ∈ (call.inv s).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
+      CpiClearOf s.mem (call.inv s) info.lamportsPtr o)
     (fields : ∀ other ∈ (call.inv s).infos, cpiMetaAllowsWrite s.mem (call.inv s) other = true →
       ∀ k : Nat, k < 8 → ¬ CpiOwnerBytes other (info.lamportsPtr + UInt64.ofNat k))
     (separate : ∀ other ∈ (call.inv s).infos, cpiMetaAllowsWrite s.mem (call.inv s) other = true →
@@ -180,9 +187,9 @@ theorem call_keeps_lamports (run : CpiStep call 0 s t)
     cases access
   simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
     Bool.and_eq_true, decide_eq_true_eq] at access
-  have foreignLam : other.lamportsPtr ≠ info.lamportsPtr → False := by
-    intro ne
-    rcases access with ⟨_, lamports⟩ | ⟨own, cells⟩
+  have samePtr : other.lamportsPtr = info.lamportsPtr := by
+    refine Classical.byContradiction fun ne => ?_
+    rcases access with lamports | ⟨own, cells⟩
     · exact separate other otherMember allowed ne k bound (span_of_sub (show _ + 8 ≤ _ by omega) lamports)
     · refine fields other otherMember allowed k bound (ownerBytes_of_window wrap
         (new := memReadU64 proposed (other.infoPtr + 16)) ?_)
@@ -194,67 +201,26 @@ theorem call_keeps_lamports (run : CpiStep call 0 s t)
       · exact Or.inr (Or.inl c)
       · exact Or.inr (Or.inr (Or.inl c))
       · exact Or.inr (Or.inr (Or.inr c))
-  have samePtr : other.lamportsPtr = info.lamportsPtr :=
-    Classical.byContradiction fun ne => foreignLam ne
-  have otherOwned := same other otherMember allowed samePtr
-  have notCallee := owned_not_callee notSelf otherOwned
-  have permitted : cpiModeOf s (call.inv s) = .committed ∨
-      (memReadU64 s.mem info.lamportsPtr).toNat ≤ (memReadU64 proposed info.lamportsPtr).toNat := by
-    rcases access with ⟨lamAllowed, _⟩ | ⟨own, cells⟩
-    · simp only [notCallee, samePtr] at lamAllowed
-      rcases lamAllowed with (mode | no) | le
-      · refine Or.inl ?_
-        cases h : cpiModeOf s (call.inv s) with
-        | committed => rfl
-        | direct =>
-          rw [h] at mode
-          exact absurd mode (by decide)
-      · cases no
-      · exact Or.inr (UInt64.le_iff_toNat_le.mp le)
-    · refine absurd (ownerBytes_of_window wrap (new := memReadU64 proposed (other.infoPtr + 16)) ?_)
-        (fields other otherMember allowed k bound)
-      have either : (cpiModeOf s (call.inv s) == .committed) = true ∨
-          memEq32 s.mem other.ownerPtr (call.inv s).progKeyPtr = true := own.symm
-      simp only [either, ↓reduceIte] at cells
-      rcases cells with ((c | c) | c) | c
-      · exact Or.inl c
-      · exact Or.inr (Or.inl c)
-      · exact Or.inr (Or.inr (Or.inl c))
-      · exact Or.inr (Or.inr (Or.inr c))
-  have allAllowed : ∀ j : Nat, j < 8 →
+  -- so the whole word is copied from the proposal
+  have copied : ∀ j : Nat, j < 8 →
       t.mem (info.lamportsPtr + UInt64.ofNat j) = proposed (info.lamportsPtr + UInt64.ofNat j) := by
     intro j jb
-    have lamAllowed : (cpiModeOf s (call.inv s) == .committed || memEq32 s.mem other.ownerPtr
-      (call.inv s).progKeyPtr ||
-        decide (memReadU64 proposed other.lamportsPtr ≥ memReadU64 s.mem other.lamportsPtr)) = true := by
-      rcases permitted with mode | le
-      · rw [mode]
-        simp [show (CpiWritebackMode.committed == CpiWritebackMode.committed) = true by decide]
-      · rw [samePtr, Bool.or_eq_true]
-        exact Or.inr (decide_eq_true (UInt64.le_iff_toNat_le.mpr le))
     have there : cpiAddrWritable s.mem proposed (call.inv s) (info.lamportsPtr + UInt64.ofNat j) (cpiModeOf s
-      (call.inv s)) =
-        true := by
+        (call.inv s)) = true := by
       refine List.any_eq_true.mpr ⟨other, active, ?_⟩
       unfold cpiAccountWritable cpiWriteWindowOf
       simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, samePtr,
-        decide_eq_true (offset j jb)]
-      rw [show (cpiModeOf s (call.inv s) == .committed || memEq32 s.mem other.ownerPtr (call.inv s).progKeyPtr ||
-        decide (memReadU64 proposed info.lamportsPtr ≥ memReadU64 s.mem info.lamportsPtr)) = true from
-        samePtr ▸ lamAllowed]
-      rfl
+        decide_eq_true (offset j jb), Bool.true_or]
     rw [mem, there]
     rfl
-  have read : memReadU64 t.mem info.lamportsPtr = memReadU64 proposed info.lamportsPtr :=
-    CpiCommitAuto.memReadU64_eq_of_8bytes allAllowed
-  rw [read]
-  rcases permitted with mode | le
-  · obtain ⟨spl, sys⟩ := not_builtin unlinked mode
-    have other : ¬ IsModelledCall s.mem (call.inv s) := fun known =>
-      known.elim (fun k => sys k.1) (fun k => spl k.1)
-    exact (policy.2 s.mem proposed (call.inv s) other notSelf handled).2.1 info member writable owned
+  rw [show memReadU64 t.mem info.lamportsPtr = memReadU64 proposed info.lamportsPtr from
+    CpiCommitAuto.memReadU64_eq_of_8bytes copied]
+  by_cases modelled : IsModelledCall s.mem (call.inv s)
+  · have run' : defaultCpiHandler s.mem (call.inv s) = (0, proposed) := policy.1 _ _ modelled ▸ handled
+    exact UInt64.le_iff_toNat_le.mp
+      (defaultCpiHandler_keeps_lamports run' low (by have := (flat info member).lamports; omega) layout)
+  · exact (policy.2 s.mem proposed (call.inv s) modelled notSelf handled).2.1 info member writable owned
       (fun w hw hW _ k hk => fields w hw hW k hk) separate same
-  · exact le
 
 private theorem writeback_covers {orig new : UInt64} {k : Nat} (small : k < new.toNat) (room : k < 10240)
     (fits : orig.toNat + 10240 < 2 ^ 64) :

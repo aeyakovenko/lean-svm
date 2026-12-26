@@ -67,14 +67,25 @@ def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
     | .ret _ => nf.retDelta? == none || nf.retDelta? == some nf.delta
     | .unreach => true
   siteOk && stepOk
-def checkAllocFrontierWith (rf : LowerRegFacts.RegFactsCert) (layout : FrameLayoutCert)
-    (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
+/-- The frontier check of the node at index `i`: see `LeanSVM.Compiler.CertChunk`, which checks
+    the nodes in pieces. -/
+def checkFrontierNode (rf : LowerRegFacts.RegFactsCert) (layout : FrameLayoutCert)
+    (fcert : AllocFrontierCert) (ctx : LowerCtx) (i : Nat) : Bool :=
+  match ctx.cert.nodes[i]?, fcert.nodes[i]? with
+  | some n, some nf => checkNodeFrontier layout fcert rf ctx i n nf
+  | _, _ => false
+
+def checkFrontierHead (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
   (fcert.nodes.size == ctx.cert.nodes.size) &&
   (match fcert.nodes[ctx.cert.entry]? with
     | some fe => fe.delta == 0 && fe.retDelta? == none && (nodeConsts fcert ctx.cert.entry).isEmpty
-    | none => false) &&
-  (List.range ctx.cert.nodes.size).all fun i => match ctx.cert.nodes[i]?, fcert.nodes[i]? with
-    | some n, some nf => checkNodeFrontier layout fcert rf ctx i n nf | _, _ => false
+    | none => false)
+
+def checkAllocFrontierWith (rf : LowerRegFacts.RegFactsCert) (layout : FrameLayoutCert)
+    (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
+  checkFrontierHead fcert ctx &&
+  (List.range ctx.cert.nodes.size).all (checkFrontierNode rf layout fcert ctx)
+
 def checkAllocFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
   checkAllocFrontierWith (LowerRegFacts.computeRegFacts ctx.target) layout fcert ctx
 
@@ -256,9 +267,10 @@ private theorem checkAllocFrontierWith_parts {rf : LowerRegFacts.RegFactsCert}
       (nodeConsts fcert ctx.cert.entry).isEmpty = true) ∧
     (∀ (i : Nat) n nf, ctx.cert.nodes[i]? = some n → fcert.nodes[i]? = some nf →
       checkNodeFrontier layout fcert rf ctx i n nf = true) := by
-  unfold checkAllocFrontierWith at h
+  unfold checkAllocFrontierWith checkFrontierHead at h
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at h
-  refine ⟨h.1.1, ?_, fun i n nf hn hnf => by simpa [hn, hnf] using h.2 i (Array.getElem?_eq_some_iff.mp hn).1⟩
+  refine ⟨h.1.1, ?_, fun i n nf hn hnf => by
+    simpa [checkFrontierNode, hn, hnf] using h.2 i (Array.getElem?_eq_some_iff.mp hn).1⟩
   cases hE : fcert.nodes[ctx.cert.entry]? with
   | none => simp [hE] at h
   | some fe =>

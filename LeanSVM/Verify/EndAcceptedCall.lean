@@ -238,7 +238,7 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
       exact Nat.le_trans (writeback_len_le _ _ (by omega)) (Nat.max_le.mpr ⟨old, bound⟩)
     simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
       Bool.and_eq_true, decide_eq_true_eq] at writes
-    rcases writes with ⟨-, lam_⟩ | ⟨-, ((own_ | stack_) | len_) | data_⟩
+    rcases writes with lam_ | ⟨-, ((own_ | stack_) | len_) | data_⟩
     · have := CallRecord.span_of_sub_lt (by omega) lam_
       omega
     · have := CallRecord.span_of_sub_lt (by omega) own_
@@ -360,8 +360,8 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
                   rw [Bool.or_comm]
                   exact Bool.eq_false_iff.mpr fun owned => wrote ⟨info, member, is, allows, owned⟩
                 simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, other,
-                  Bool.false_and, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at writes
-                have := CallRecord.span_of_sub_lt (by omega) writes.2
+                  Bool.false_and, Bool.or_false, decide_eq_true_eq] at writes
+                have := CallRecord.span_of_sub_lt (by omega) writes
                 omega
             · have ySlot : inSlotFull (b.slotPtr J.val) (b.acct J).data.size x := by
                 unfold inSlotFull inSpanNat

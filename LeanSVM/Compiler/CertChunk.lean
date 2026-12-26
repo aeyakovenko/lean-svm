@@ -117,22 +117,37 @@ theorem siteNodeConsistency_of_fast {rf : RegFactsCert} {ctx : LowerCtx}
   have := List.all_eq_true.mp (List.all_eq_true.mp h n2 m2) n1 m1
   simp [this]
 
-/-- `checkCursorReplayBundleWith` with the two all-pairs checks in their filtered form. -/
-def cursorBundleFast (rf : RegFactsCert) (b : CursorReplayBundle) (ctx : LowerCtx) : Bool :=
+/-! ### The allocation frontier in pieces -/
+
+/-- `checkCursorReplayBundleWith` without the frontier check of each node, and with the two all-pairs
+    checks in their filtered form. -/
+def cursorBundleRest (rf : RegFactsCert) (b : CursorReplayBundle) (ctx : LowerCtx) : Bool :=
   RuntimeFrameSafety.checkFrameLayout b.frame ctx.target &&
   LowerReachSafety.checkCertCallDepths b.frame ctx &&
-  checkAllocFrontierWith rf b.frame b.alloc ctx && noCodeAliasFast rf ctx &&
-  siteNodeConsistencyFast rf ctx && LowerReachClock.checkClockLayout b.frame b.clock ctx &&
+  checkFrontierHead b.alloc ctx &&
+  noCodeAliasFast rf ctx && siteNodeConsistencyFast rf ctx &&
+  LowerReachClock.checkClockLayout b.frame b.clock ctx &&
   checkBoundaryLoads b.frame b.loads ctx &&
   (b.loads.allowedStackLoadNodes.isEmpty && b.loads.allowedStackShaNodes.isEmpty ||
     checkStackAllocScratchDisjoint b.alloc b.clock ctx)
 
-theorem cursorBundle_of_fast {rf : RegFactsCert} {b : CursorReplayBundle} {ctx : LowerCtx}
-    (h : cursorBundleFast rf b ctx = true) : checkCursorReplayBundleWith rf b ctx = true := by
-  unfold cursorBundleFast at h
-  unfold checkCursorReplayBundleWith
-  simp only [Bool.and_eq_true] at h ⊢
-  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := h
+theorem all_range_join {p : Nat → Bool} {first count rest : Nat}
+    (h : (List.range' first count).all p = true)
+    (hrest : (List.range' (first + count) rest).all p = true) :
+    (List.range' first (count + rest)).all p = true := by
+  rw [← List.range'_append_1, List.all_append, h, hrest]
+  rfl
+
+theorem cursorBundle_of_pieces {rf : RegFactsCert} {b : CursorReplayBundle} {ctx : LowerCtx}
+    {count : Nat}
+    (hrest : cursorBundleRest rf b ctx = true) (hcount : ctx.cert.nodes.size = count)
+    (hnodes : (List.range' 0 count).all (checkFrontierNode rf b.frame b.alloc ctx) = true) :
+    checkCursorReplayBundleWith rf b ctx = true := by
+  unfold cursorBundleRest at hrest
+  unfold checkCursorReplayBundleWith checkAllocFrontierWith
+  rw [hcount, List.range_eq_range', hnodes, Bool.and_true]
+  simp only [Bool.and_eq_true] at hrest ⊢
+  obtain ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩ := hrest
   exact ⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, noCodeAlias_of_fast h4⟩, siteNodeConsistency_of_fast h5⟩, h6⟩,
     h7⟩, h8⟩
 

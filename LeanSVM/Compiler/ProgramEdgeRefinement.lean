@@ -476,23 +476,32 @@ private theorem checked_prefix (fc : FuncCert) (b : Block)
 deriving instance DecidableEq for Insn
 
 /-- A bounded path check reads the generated array, including labels and jumps.
-    It consumes exactly the requested data instructions and stops before the target label. -/
-def checkPath (code : Array Insn) : Nat → Nat → List Insn → Nat → Bool
+    It consumes exactly the requested data instructions and stops before the target label.
+    The array is read through `get` and `find`: see `LeanSVM.Compiler.CodeTree`. -/
+def checkPathWith (get : Nat → Option Insn) (find : String → Option Nat) :
+    Nat → Nat → List Insn → Nat → Bool
   | 0, _, _, _ => false
   | fuel + 1, pc, moves, target =>
     if pc == target && moves.isEmpty then true
     else
-      match code[pc]? with
-      | some (.label _) => checkPath code fuel (pc + 1) moves target
+      match get pc with
+      | some (.label _) => checkPathWith get find fuel (pc + 1) moves target
       | some (.ja label) =>
-        match findLabelIdx code label with
-        | some dst => checkPath code fuel dst moves target
+        match find label with
+        | some dst => checkPathWith get find fuel dst moves target
         | none => false
       | some i =>
         match moves with
-        | j :: rest => decide (i = j) && moveInsn i && checkPath code fuel (pc + 1) rest target
+        | j :: rest =>
+          decide (i = j) && moveInsn i && checkPathWith get find fuel (pc + 1) rest target
         | [] => false
       | none => false
+
+def checkPath (code : Array Insn) : Nat → Nat → List Insn → Nat → Bool :=
+  checkPathWith (fun pc => code[pc]?) (findLabelIdx code)
+
+theorem checkPathWith_array (code : Array Insn) :
+    checkPathWith (fun pc => code[pc]?) (findLabelIdx code) = checkPath code := rfl
 
 private theorem machineRun_cons (code : Array Insn) (n : Nat) (s z : MachineState)
     (h : machineStep? code ByteArray.empty s = some z) :
@@ -533,9 +542,9 @@ theorem checkPath_sound (code : Array Insn) (fuel pc : Nat) (moves : List Insn) 
     ∃ n z, machineRun code ByteArray.empty n s = z ∧ z.pc = target ∧ z.status = .running ∧
       dataState z = execStraight moves (dataState s) ∧ z.frames = s.frames ∧ z.host = s.host := by
   induction fuel generalizing pc moves s with
-  | zero => simp [checkPath] at h
+  | zero => simp [checkPath, checkPathWith] at h
   | succ fuel ih =>
-    simp only [checkPath] at h
+    simp only [checkPath, checkPathWith] at h ih
     split at h
     · rename_i hd
       have hd' := Bool.and_eq_true_iff.mp hd
@@ -614,8 +623,12 @@ def branchLabel : Insn → String
   | .jccReg _ _ _ label | .jccImm _ _ _ label => label
   | _ => ""
 
+def choiceDestWith (find : String → Option Nat) (pc : Nat) (label : String) (choice : Bool) :
+    Option Nat :=
+  if choice then find label else some (pc + 1)
+
 def choiceDest (code : Array Insn) (pc : Nat) (label : String) (choice : Bool) : Option Nat :=
-  if choice then findLabelIdx code label else some (pc + 1)
+  choiceDestWith (findLabelIdx code) pc label choice
 
 private theorem choice_step (code : Array Insn) (s : MachineState) (test : EdgeTest)
     (label : String) (choice : Bool) (dst : Nat)
@@ -625,15 +638,16 @@ private theorem choice_step (code : Array Insn) (s : MachineState) (test : EdgeT
   all_goals simp only [EdgeTest.insn, EdgeTest.eval, stepAt, CmpOp.toJmpCond_sound] at *
   all_goals rw [he]
   all_goals cases choice
-  all_goals simp only [choiceDest, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hd
+  all_goals simp only [choiceDest, choiceDestWith, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hd
   all_goals try subst dst
   all_goals try rfl
   all_goals simp only [jumpTo, hd, ↓reduceIte]
 
 /-- Validate either polarity of the actual emitted conditional, then its selected fetched path. -/
-def checkChoice (code : Array Insn) (fuel pc : Nat) (test : EdgeTest) (choice : Bool)
+def checkChoiceWith (get : Nat → Option Insn) (find : String → Option Nat) (fuel pc : Nat)
+    (test : EdgeTest) (choice : Bool)
     (moves : List Insn) (target : Nat) : Bool :=
-  match code[pc]? with
+  match get pc with
   | none => false
   | some i =>
     let label := branchLabel i
@@ -642,9 +656,13 @@ def checkChoice (code : Array Insn) (fuel pc : Nat) (test : EdgeTest) (choice : 
     match polarity with
     | none => false
     | some taken =>
-      match choiceDest code pc label taken with
+      match choiceDestWith find pc label taken with
       | none => false
-      | some dst => checkPath code fuel dst moves target
+      | some dst => checkPathWith get find fuel dst moves target
+
+def checkChoice (code : Array Insn) (fuel pc : Nat) (test : EdgeTest) (choice : Bool)
+    (moves : List Insn) (target : Nat) : Bool :=
+  checkChoiceWith (fun pc => code[pc]?) (findLabelIdx code) fuel pc test choice moves target
 
 private theorem checkChoice_sound (code : Array Insn) (fuel pc : Nat) (test : EdgeTest)
     (choice : Bool) (moves : List Insn) (target : Nat)
@@ -652,7 +670,8 @@ private theorem checkChoice_sound (code : Array Insn) (fuel pc : Nat) (test : Ed
     (hp : s.pc = pc) (hs : s.status = .running) (he : test.eval s = choice) :
     ∃ n z, machineRun code ByteArray.empty n s = z ∧ z.pc = target ∧ z.status = .running ∧
       dataState z = execStraight moves (dataState s) ∧ z.frames = s.frames ∧ z.host = s.host := by
-  unfold checkChoice at h
+  unfold checkChoice checkChoiceWith at h
+  rw [checkPathWith_array, show choiceDestWith (findLabelIdx code) = choiceDest code from rfl] at h
   cases hi : code[pc]? with
   | none => simp [hi] at h
   | some i =>

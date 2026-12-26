@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CallLamports
+import LeanSVM.Verify.CallOurs
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.DslBoundCpiSigner
 import LeanSVM.Verify.TransactionHandlerSigned
@@ -18,7 +19,7 @@ open LeanSVM
 /-- What the chain `c'` holds afterwards, for the accounts that the call passed writable: if the called program owned
 one (in `c₁`, the chain at the time of the call) and did not resize it, `c'` has its lamports, owner and data as the
 program left them in `mem'`. An account that is passed twice is covered. Nothing is said of resized accounts, or of
-writable accounts of another owner, whose lamports the program may still have raised. -/
+writable accounts of another owner, whose lamports the program may have changed. -/
 def Answered (mem' : UInt64 → UInt8) (inv : CpiInvocation) (program : Pubkey)
     (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
@@ -49,12 +50,71 @@ def WrittenBack (mem' : UInt64 → UInt8) (inv : CpiInvocation) (accounts : List
     CpiAccountSnapshot.of (c'.acctOrEmpty a.1) = { cpiSnapshot mem' info with key := pubkeyToBytes a.1 }
 
 /-- What the chain `c'` holds for the accounts that the call passed writable and that the called program does not own
-(in `c₁`, the chain at the time of the call): their owner and data as they were, and no fewer lamports. It is true of a
-call to a program that is not linked. -/
+(in `c₁`, the chain at the time of the call): their owner and data as they were. It is true of a call to a program that
+is not linked. Their lamports may differ: the runtime's guard keeps the sum over the passed accounts
+(`cpiLamportsBalanced`), and the model does not check which of them the called program may lower. For a System or SPL
+Token instruction, `ForeignLamportsKept` adds that none of them falls. -/
 def ForeignKept (program : Pubkey) (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ a ∈ accounts, a.2.1 = true → (c₁.acctOrEmpty a.1).owner ≠ program →
-    ∃ lamports : UInt64, (c₁.acctOrEmpty a.1).lamports.toNat ≤ lamports.toNat ∧
-      c'.acctOrEmpty a.1 = { c₁.acctOrEmpty a.1 with lamports }
+    ∃ lamports : UInt64, c'.acctOrEmpty a.1 = { c₁.acctOrEmpty a.1 with lamports }
+
+/-- The other half of `ForeignKept`: no account that the call passed writable and that the called program does not own
+has fewer lamports afterwards. It holds for the instructions that the model states (`ModelledInstruction`), by what
+`defaultCpiHandler` does (`defaultCpiHandler_keeps_lamports`); for another called program the model does not say it. -/
+def ForeignLamportsKept (program : Pubkey) (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
+  ∀ a ∈ accounts, a.2.1 = true → (c₁.acctOrEmpty a.1).owner ≠ program →
+    (c₁.acctOrEmpty a.1).lamports.toNat ≤ (c'.acctOrEmpty a.1).lamports.toNat
+
+/-- A System Program or classic SPL Token instruction that `defaultCpiHandler` implements (`modelledSystemOps`,
+`modelledTokenOps`), told by the program and the data of the call. Every run of a handler gives such a call that
+handler (`CpiPolicyNested`). -/
+def ModelledInstruction (program : Pubkey) (data : List UInt8) : Prop :=
+  (program = systemProgId ∧ ∃ op ∈ modelledSystemOps, ∃ rest, data = u32ToLeBytes op ++ rest) ∨
+  (program = splTokenProgId ∧ ∃ op ∈ modelledTokenOps, data.head? = some op)
+
+/-- A call that the called program is shown as a `ModelledInstruction` is a modelled call. -/
+theorem ModelledInstruction.isModelledCall {mem : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey}
+    {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {c : Chain}
+    (modelled : ModelledInstruction program data) (shown : Presents mem inv program data accounts c) :
+    IsModelledCall mem inv := by
+  have key : memReadPubkey mem inv.progKeyPtr = program := by
+    have bytes := shown.program
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem] at bytes
+    exact pubkeyToBytes_injective bytes
+  have w0 := congrArg Pubkey.w0 key
+  have w1 := congrArg Pubkey.w1 key
+  have w2 := congrArg Pubkey.w2 key
+  have w3 := congrArg Pubkey.w3 key
+  simp only [memReadPubkey] at w0 w1 w2 w3
+  have sent := shown.data
+  have length : ∀ (n : Nat) (p : UInt64), (memReadBytes mem p n).length = n := fun n => by
+    induction n with
+    | zero => intro p; rfl
+    | succ n ih => intro p; simp [memReadBytes, ih]
+  rcases modelled with ⟨rfl, op, listed, rest, is⟩ | ⟨rfl, op, listed, is⟩
+  · refine .inl ⟨?_, ?_⟩
+    · unfold isSystemProgInv memIsZero32
+      rw [w0, w1, w2, w3]
+      rfl
+    have long : inv.dataLen.toNat = 4 + rest.length := by
+      have := congrArg List.length (sent.trans is)
+      rwa [length, List.length_append] at this
+    have head : memReadBytes mem inv.dataPtr 4 = u32ToLeBytes op := by
+      rw [is, long, memReadBytes_add] at sent
+      exact (List.append_inj sent (length ..)).1
+    rw [memReadBytes_4_eq_u32ToLeBytes] at head
+    exact u32ToLeBytes_injective head ▸ listed
+  · refine .inr ⟨⟨w0, w1, w2, w3⟩, ?_⟩
+    cases long : inv.dataLen.toNat with
+    | zero =>
+      rw [long] at sent
+      subst sent
+      cases is
+    | succ n =>
+      rw [long] at sent
+      subst sent
+      simp only [memReadBytes, List.head?_cons, Option.some.injEq] at is
+      exact is ▸ listed
 
 section SameAccounts
 variable {cpi : VerifyCpiHandler} {program : Pubkey} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)}
@@ -135,6 +195,17 @@ private theorem infos_listed (s : SvmState) (a : AccountView) : ∀ (views : Lis
     obtain ⟨r, listed⟩ := infos_listed s a views (q + 56) later
     exact ⟨r, List.mem_cons_of_mem _ listed⟩
 
+/-- An account that is no duplicate is a full one of the canonical bundle. -/
+private theorem canonical_full (bounds : AgaveTxBounds c ms sg ix) (j : Fin ms.length)
+    (dup : (trailingEntry c ms sg j).dup = false) :
+    (canonical (ix := ix) (sg := sg) bounds pid).nonDup j = true := by
+  have same := Query.isDup_eq (c := c) (sg := sg) j (by
+    rw [txAccSpecs_length]
+    exact j.isLt)
+  change (!_) = true
+  rw [same.trans dup]
+  rfl
+
 /-- A call that succeeded on the tables of the entries `es`: the called program was shown them and accepted. `before`
 is the state after the handler's writes, `w` the state in which the tables were written and `done` the state after the
 call. -/
@@ -170,7 +241,9 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       (cpiModeOf u (call.inv u) = .committed →
         WrittenBack mem' (call.inv u) accounts (commitIx c ms sg done)) ∧
       (cpiModeOf u (call.inv u) = .direct →
-        ForeignKept program accounts (commitIx c ms sg before) (commitIx c ms sg done)) := by
+        ForeignKept program accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
+        (u.cpiHandler u.mem (call.inv u) = defaultCpiHandler u.mem (call.inv u) →
+          ForeignLamportsKept program accounts (commitIx c ms sg before) (commitIx c ms sg done))) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let p : Query.Cursor ι := trailingCursor b idx n
@@ -296,55 +369,74 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       obtain ⟨e', -, rfl⟩ := List.mem_map.mp member
       exact ⟨idx e'.1, full e'.1, rfl⟩) signed
   have foreign : cpiModeOf u (call.inv u) = .direct →
-      ForeignKept program accounts (commitIx c ms sg before) (commitIx c ms sg done) :=
-    fun direct a member wants own => by
-    obtain ⟨e, inside, rfl⟩ := List.mem_map.mp member
-    have view : p.slot e.1 ∈ toAccountViews p es := List.mem_map.mpr ⟨e, inside, rfl⟩
-    have metaWrite : metaIsWritable ms (x.key e.1) = true := by
-      have held : u.callerSlotPrivileges (expectedCpiInfo sPre 0 (p.slot e.1)).lamportsPtr =
-          some (decide (x.key e.1 ∈ sg), metaIsWritable ms (x.key e.1)) := by
-        change u.callerSlotPrivileges (p.slot e.1 + ABI.accLamportsOffset) = _
-        rw [wire.privileges, wPriv]
-        exact b.bundle_callerSlotPrivileges_at (full e.1)
-      have granted := (rights e inside 0).1 wants
-      unfold cpiCallerPrivileges at granted
-      rw [held] at granted
-      exact granted
-    have unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr (idx e.1).val)) (call.inv u).progKeyPtr = false := by
-      refine Bool.eq_false_iff.mpr fun is => own ?_
-      obtain ⟨j, hj, key, nodup, committed⟩ := DslCreateRecord.commitIx_writable_slot c ms sg before metaWrite
-      have mine : (⟨j, hj⟩ : Fin ms.length) = idx e.1 := Classical.byContradiction fun differ =>
-        txAccSpecs_nonDup_key_ne c ms sg hj (idx e.1).isLt (fun h => differ (Fin.ext h)) nodup
-          (b.hNonDup _ (full e.1)) key
-      have at_ : accPtr ACC_MEM_LO (txAccSpecs c ms sg) j = b.slotPtr (idx e.1).val :=
-        congrArg (fun k : Fin ms.length => b.slotPtr k.val) mine
-      have held : ((commitIx c ms sg before).acctOrEmpty (x.key e.1)).owner =
-          readPubkey before (AccountView.ownerPtr (b.slotPtr (idx e.1).val)) := by
-        unfold Chain.acctOrEmpty
-        rw [committed, at_]
-        rfl
-      have far := (above e.1).1
-      have small_ := small e.1
-      change (p.slot e.1).toNat + 88 < 2 ^ 64 at small_
-      have ownerAt : (AccountView.ownerPtr (p.slot e.1)).toNat = (p.slot e.1).toNat + 40 :=
-        ownerPtr_toNat_of_lt (by omega)
-      have now : readPubkey u (AccountView.ownerPtr (p.slot e.1)) =
-          readPubkey before (AccountView.ownerPtr (p.slot e.1)) :=
-        readPubkey_eq_of_memEqRange (by omega) fun y within => by
-          have := within.1
-          have : STACK_MEM_HI.toNat ≤ y.toNat := by omega
-          exact (wire.above y (by omega)).trans (keep y this)
-      have program_ : memReadPubkey u.mem (call.inv u).progKeyPtr = program := by
-        have bytes_ := presents.program
-        rw [memReadBytes_32_eq_pubkeyToBytes_mem] at bytes_
-        exact pubkeyToBytes_injective bytes_
-      rw [held]
-      change readPubkey before (AccountView.ownerPtr (p.slot e.1)) = program
-      rw [← now, ← memReadPubkey_eq_readPubkey, ← program_]
-      exact (memEq32_iff_memReadPubkey ..).mp is
-    exact foreign_of_tables bounds memory keep stackHigh wire (fun a member => by
-      obtain ⟨e', -, rfl⟩ := List.mem_map.mp member
-      exact ⟨idx e'.1, full e'.1, rfl⟩) signed direct (idx e.1) (full e.1) metaWrite unowned
+      ForeignKept program accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
+      (u.cpiHandler u.mem (call.inv u) = defaultCpiHandler u.mem (call.inv u) →
+        ForeignLamportsKept program accounts (commitIx c ms sg before) (commitIx c ms sg done)) := fun direct => by
+    have both : ∀ a ∈ accounts, a.2.1 = true → ((commitIx c ms sg before).acctOrEmpty a.1).owner ≠ program →
+        (∃ lamports : UInt64, (commitIx c ms sg done).acctOrEmpty a.1 =
+          { (commitIx c ms sg before).acctOrEmpty a.1 with lamports }) ∧
+        (u.cpiHandler u.mem (call.inv u) = defaultCpiHandler u.mem (call.inv u) →
+          ((commitIx c ms sg before).acctOrEmpty a.1).lamports.toNat ≤
+            ((commitIx c ms sg done).acctOrEmpty a.1).lamports.toNat) := fun a member wants own => by
+      obtain ⟨e, inside, rfl⟩ := List.mem_map.mp member
+      have view : p.slot e.1 ∈ toAccountViews p es := List.mem_map.mpr ⟨e, inside, rfl⟩
+      have metaWrite : metaIsWritable ms (x.key e.1) = true := by
+        have held : u.callerSlotPrivileges (expectedCpiInfo sPre 0 (p.slot e.1)).lamportsPtr =
+            some (decide (x.key e.1 ∈ sg), metaIsWritable ms (x.key e.1)) := by
+          change u.callerSlotPrivileges (p.slot e.1 + ABI.accLamportsOffset) = _
+          rw [wire.privileges, wPriv]
+          exact b.bundle_callerSlotPrivileges_at (full e.1)
+        have granted := (rights e inside 0).1 wants
+        unfold cpiCallerPrivileges at granted
+        rw [held] at granted
+        exact granted
+      have unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr (idx e.1).val)) (call.inv u).progKeyPtr = false := by
+        refine Bool.eq_false_iff.mpr fun is => own ?_
+        obtain ⟨j, hj, key, nodup, committed⟩ := DslCreateRecord.commitIx_writable_slot c ms sg before metaWrite
+        have mine : (⟨j, hj⟩ : Fin ms.length) = idx e.1 := Classical.byContradiction fun differ =>
+          txAccSpecs_nonDup_key_ne c ms sg hj (idx e.1).isLt (fun h => differ (Fin.ext h)) nodup
+            (b.hNonDup _ (full e.1)) key
+        have at_ : accPtr ACC_MEM_LO (txAccSpecs c ms sg) j = b.slotPtr (idx e.1).val :=
+          congrArg (fun k : Fin ms.length => b.slotPtr k.val) mine
+        have held : ((commitIx c ms sg before).acctOrEmpty (x.key e.1)).owner =
+            readPubkey before (AccountView.ownerPtr (b.slotPtr (idx e.1).val)) := by
+          unfold Chain.acctOrEmpty
+          rw [committed, at_]
+          rfl
+        have far := (above e.1).1
+        have small_ := small e.1
+        change (p.slot e.1).toNat + 88 < 2 ^ 64 at small_
+        have ownerAt : (AccountView.ownerPtr (p.slot e.1)).toNat = (p.slot e.1).toNat + 40 :=
+          ownerPtr_toNat_of_lt (by omega)
+        have now : readPubkey u (AccountView.ownerPtr (p.slot e.1)) =
+            readPubkey before (AccountView.ownerPtr (p.slot e.1)) :=
+          readPubkey_eq_of_memEqRange (by omega) fun y within => by
+            have := within.1
+            have : STACK_MEM_HI.toNat ≤ y.toNat := by omega
+            exact (wire.above y (by omega)).trans (keep y this)
+        have program_ : memReadPubkey u.mem (call.inv u).progKeyPtr = program := by
+          have bytes_ := presents.program
+          rw [memReadBytes_32_eq_pubkeyToBytes_mem] at bytes_
+          exact pubkeyToBytes_injective bytes_
+        rw [held]
+        change readPubkey before (AccountView.ownerPtr (p.slot e.1)) = program
+        rw [← now, ← memReadPubkey_eq_readPubkey, ← program_]
+        exact (memEq32_iff_memReadPubkey ..).mp is
+      have named : ∀ a ∈ toAccountViews p es, ∃ J : Fin ms.length, b.nonDup J = true ∧ a = b.slotPtr J.val :=
+        fun a member => by
+          obtain ⟨e', -, rfl⟩ := List.mem_map.mp member
+          exact ⟨idx e'.1, full e'.1, rfl⟩
+      have held := foreign_of_tables bounds memory keep stackHigh wire named signed direct (idx e.1) (full e.1)
+        metaWrite unowned
+      refine ⟨held.1, fun modelled => held.2 ?_⟩
+      have run : defaultCpiHandler u.mem (call.inv u) = (0, CpiInvokeAuto.proposal call u) :=
+        modelled ▸ signed.success
+      have origin : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := wire.origDataLens.trans wLens
+      exact foreign_cell_grows b (fun j dup => canonical_full bounds j ((Query.isDup_eq (c := c) (sg := sg) j (by
+        rw [txAccSpecs_length]
+        exact j.isLt)).symm.trans dup)) memory keep stackHigh wire named origin (idx e.1) (full e.1) unowned run
+    exact ⟨fun a member wants own => (both a member wants own).1,
+      fun modelled a member wants own => (both a member wants own).2 modelled⟩
   suffices each : ∀ (i : Nat) a info, (es.map fun e => (x.key e.1, e.2))[i]? = some a →
       (call.inv u).infos[i]? = some info → a.2.1 = true →
       (((commitIx c ms sg before).acctOrEmpty a.1).owner = program ∧
@@ -499,7 +591,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       rw [Bool.or_comm]
       exact open_
     rw [open_, open', staysOther, sameLen, same]
-    simp only [Bool.true_or, ite_true]
+    simp only [ite_true]
     have pointers : other.lamportsPtr = info.lamportsPtr ∧ other.ownerPtr = info.ownerPtr ∧
         other.dataPtr = info.dataPtr := by
       rw [shape, shapeOther]
@@ -669,7 +761,10 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
         (pubkeyToBytes (x.key spec.progSlot) ∈ before.linkedCalleeProgs →
           WrittenBack mem' inv accounts (commitIx c ms sg done)) ∧
         (pubkeyToBytes (x.key spec.progSlot) ∉ before.linkedCalleeProgs →
-          ForeignKept (x.key spec.progSlot) accounts (commitIx c ms sg before) (commitIx c ms sg done)) := by
+          ForeignKept (x.key spec.progSlot) accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
+            (before.cpiHandler mem inv = defaultCpiHandler mem inv →
+              ForeignLamportsKept (x.key spec.progSlot) accounts (commitIx c ms sg before)
+                (commitIx c ms sg done))) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let idx := prefixIndex n count_
@@ -723,18 +818,9 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     (sys.trans clock) wire signed bytes
   exact ⟨u.mem, _, _, presents, handler ▸ accepted, answered, funds.1,
     fun listed => funds.2.1 (committed_of_linked presents (linkedU ▸ listed)),
-    fun unlisted => funds.2.2 (direct_of_unlinked presents (linkedU ▸ unlisted))⟩
-
-/-- An account that is no duplicate is a full one of the canonical bundle. -/
-private theorem canonical_full (bounds : AgaveTxBounds c ms sg ix) (j : Fin ms.length)
-    (dup : (trailingEntry c ms sg j).dup = false) :
-    (canonical (ix := ix) (sg := sg) bounds pid).nonDup j = true := by
-  have same := Query.isDup_eq (c := c) (sg := sg) j (by
-    rw [txAccSpecs_length]
-    exact j.isLt)
-  change (!_) = true
-  rw [same.trans dup]
-  rfl
+    fun unlisted => by
+      have other := funds.2.2 (direct_of_unlinked presents (linkedU ▸ unlisted))
+      exact ⟨other.1, fun modelled => other.2 (handler ▸ modelled)⟩⟩
 
 /-- `answered_of_invoke` for the call of `spec`, with or without accounts passed on. The called program was shown
 `calledWith`. A call that passes accounts on must be unsigned or signed for a checked address (`which`). -/
@@ -776,7 +862,10 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
           WrittenBack mem' inv (calledWith x spec v slot new) (commitIx c ms sg done)) ∧
         (spec.passed = none → pubkeyToBytes (x.key spec.progSlot) ∉ before.linkedCalleeProgs →
           ForeignKept (x.key spec.progSlot) (calledWith x spec v slot new) (commitIx c ms sg before)
-            (commitIx c ms sg done)) := by
+            (commitIx c ms sg done) ∧
+          (before.cpiHandler mem inv = defaultCpiHandler mem inv →
+            ForeignLamportsKept (x.key spec.progSlot) (calledWith x spec v slot new) (commitIx c ms sg before)
+              (commitIx c ms sg done))) := by
   intro x
   cases passing : spec.passed with
   | none =>
@@ -912,6 +1001,16 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
       privileges lens sys stepped
   exact ⟨_, mem, inv, mem', wrote, presents, handler ▸ accepted, answered_congr agree answered⟩
 
+private theorem foreignLamportsKept_congr {program : Pubkey} {accounts : List (Pubkey × Bool × Bool)}
+    {c₁ d c' : Chain} (same : ∀ q, c'.accts q = d.accts q) (kept : ForeignLamportsKept program accounts c₁ d) :
+    ForeignLamportsKept program accounts c₁ c' := by
+  intro a member wants own
+  have equal : c'.acctOrEmpty a.1 = d.acctOrEmpty a.1 := by
+    unfold Chain.acctOrEmpty
+    rw [same]
+  rw [equal]
+  exact kept a member wants own
+
 private theorem foreignKept_congr {program : Pubkey} {accounts : List (Pubkey × Bool × Bool)} {c₁ d c' : Chain}
     (same : ∀ q, c'.accts q = d.accts q) (kept : ForeignKept program accounts c₁ d) :
     ForeignKept program accounts c₁ c' := by
@@ -1040,7 +1139,7 @@ theorem accepted_signed_all {k n : Nat} {len : UInt64} {α β : Type} {authority
     holds_congr agree (holds direct ((linkedIs.trans links).symm ▸ listed))⟩
 
 /-- `accepted_signed`'s second conclusion, for the accounts that a called program that is not linked does not own
-(`ForeignKept`). -/
+(`ForeignKept`), and for a System or SPL Token instruction that none of them lost lamports (`ForeignLamportsKept`). -/
 theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
     (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {call : BoundCpiSpecExt (Fin n) α β}
     {when_ : α → UInt64 → β → Bool} {dupErr : UInt64} {owned : authority.seeds.prog = .program}
@@ -1058,9 +1157,11 @@ theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     ∃ c₁, Wrote c c₁ pid
         (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
-      ForeignKept (x.key call.progSlot) (calledWith x call v c.slot new) c₁ c' := by
+      ForeignKept (x.key call.progSlot) (calledWith x call v c.slot new) c₁ c' ∧
+      (ModelledInstruction (x.key call.progSlot) (call.data v c.slot new).toBytes →
+        ForeignLamportsKept (x.key call.progSlot) (calledWith x call v c.slot new) c₁ c') := by
   intro x
-  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, -, -, run,
+  obtain ⟨st, post, links, own, same, stack, now, unix, none, -, privilegesAre, lensAre, rent, policy, -, run,
     rfl, -⟩ := success
   have clock : st.sysvars = c.sysvars := by simp only [SvmState.sysvars, Chain.sysvars, now, unix, rent]
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
@@ -1083,11 +1184,14 @@ theorem kept_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
       fun _ => rfl
     rw [low, top, group]
     exact ⟨by omega, by omega⟩
-  obtain ⟨-, -, -, -, -, -, -, -, foreign⟩ :=
+  obtain ⟨mem, inv, -, presents, -, -, -, -, foreign⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
       count unique (dirty_writable bounds count _ writes_ keys) (fun _ => Or.inr ⟨_, rfl⟩) memory at_
       (privileges.trans privilegesAre) (lens.trans lensAre) (sys.trans clock) stepped
-  exact ⟨_, wrote, foreignKept_congr agree (foreign direct ((linkedIs.trans links).symm ▸ unlisted))⟩
+  have kept := foreign direct ((linkedIs.trans links).symm ▸ unlisted)
+  refine ⟨_, wrote, foreignKept_congr agree kept.1, fun modelled => foreignLamportsKept_congr agree (kept.2 ?_)⟩
+  rw [handler.trans own]
+  exact (own ▸ policy).1 mem inv (modelled.isModelledCall presents)
 
 /-- `ran_signed`, saying also what the success of the call says about the called program: it accepted
 (`AcceptedCall`). -/

@@ -30,8 +30,7 @@ variable {k : Nat} {len : UInt64} {α β : Type} (g : UInt64 → VerifiedHandler
 
 /-- Before the instruction, its accounts, each counted once however often it was passed, held less than `2 ^ 63`
 lamports together. True on Solana, where about `2 ^ 59` lamports exist. The factor two below `2 ^ 64` is slack for
-the model, not for Solana: its writeback can drop a debit and keep the credit (lean-svm#220). With that repaired the
-bound becomes `2 ^ 64` or the premise goes away. -/
+the model, not for Solana. It dates from before the writeback required the lamports to balance (lean-svm#220). -/
 def LamportsFit : Prop :=
   ∀ keys : List Pubkey, keys.Nodup → (∀ k ∈ keys, k ∈ d.metas.map (·.key)) →
     (keys.map fun k => (d.c.acctOrEmpty k).lamports.toNat).sum < 2 ^ 63

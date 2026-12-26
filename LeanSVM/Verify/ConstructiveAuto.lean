@@ -953,6 +953,124 @@ theorem balanceWriteAllowed {s : SvmState} {inv : CpiInvocation} {proposed : Ptr
   change x.toNat - i.dataPtr.toNat < 165
   omega
 
+/-- Pointwise lamports preservation on writable CPI infos preserves `cpiLamportsSumDedup`. -/
+theorem cpiLamportsSumDedup_eq_of_pointwise {origMem prop : UInt64 → UInt8}
+    {inv : CpiInvocation} (l : List CpiAccountInfo)
+    (hLam : ∀ info ∈ l, cpiMetaAllowsWrite origMem inv info = true →
+      memReadU64 prop info.lamportsPtr = memReadU64 origMem info.lamportsPtr) :
+    cpiLamportsSumDedup origMem prop inv prop l =
+      cpiLamportsSumDedup origMem prop inv origMem l := by
+  induction l with
+  | nil => rfl
+  | cons info rest ih =>
+    unfold cpiLamportsSumDedup
+    cases hW : cpiMetaAllowsWrite origMem inv info
+    · simp only [Bool.not_false, ↓reduceIte]
+      exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
+    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      split
+      · exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
+      · rw [hLam info List.mem_cons_self hW,
+          ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)]
+
+/-- A write to the two balances leaves the lamports of the source and of the destination, and so those of an authority
+that is one of them. -/
+private theorem cpiLamportsBalanced_of_transfer {pre : SvmState} {proposed : Ptr → UInt8}
+    {inv : CpiInvocation} {src mint dst auth : AccountView}
+    {si mi di ai : CpiAccountInfo}
+    (hInfos : inv.infos = [si, mi, di, ai])
+    (hMetas : decodeCpiMetas pre.mem inv.metasPtr inv.metasLen.toNat =
+      [⟨src.keyPtr, true, false⟩, ⟨mint.keyPtr, false, false⟩,
+       ⟨dst.keyPtr, true, false⟩, ⟨auth.keyPtr, false, true⟩])
+    (outside : ∀ x, ¬ transferBalanceWrites src dst x → proposed x = pre.mem x)
+    (srcSpan : inAccMem src 253) (dstSpan : inAccMem dst 253)
+    (slots : spansDisjoint src 253 dst 253)
+    (hSi : si.lamportsPtr = src + ABI.accLamportsOffset)
+    (hDi : di.lamportsPtr = dst + ABI.accLamportsOffset)
+    (hAi : ai.lamportsPtr = auth + ABI.accLamportsOffset)
+    (hMiNeSrc : memEq32 pre.mem mi.keyPtr src.keyPtr = false)
+    (hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false)
+    (hAiSrc : memEq32 pre.mem ai.keyPtr src.keyPtr = true → auth = src)
+    (hAiDst : memEq32 pre.mem ai.keyPtr dst.keyPtr = true → auth = dst) :
+    cpiLamportsBalanced pre.mem proposed inv = true := by
+  have apart (a : AccountView) (ha : a = src ∨ a = dst) :
+      memReadU64 proposed (a + ABI.accLamportsOffset) = memReadU64 pre.mem (a + ABI.accLamportsOffset) := by
+    have hSpan : inAccMem a 253 := by
+      rcases ha with rfl | rfl
+      · exact srcSpan
+      · exact dstSpan
+    have h72 : (a + 72).toNat = a.toNat + 72 := u64_add_toNat_noWrap (b := 72) (by
+      have := hSpan.2
+      have width : (72 : UInt64).toNat = 72 := rfl
+      omega)
+    have hIn : inAccMem (a + 72) 8 := ⟨by
+      have := hSpan.1
+      omega, by
+      have := hSpan.2
+      omega⟩
+    change memReadU64 proposed (a + 72) = memReadU64 pre.mem (a + 72)
+    simp only [memReadU64_eq_readU64]
+    refine readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) hIn.noWrap
+      fun x hx => outside x fun h => ?_
+    have h1 := hx.1
+    have h2 := hx.2
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have h253 : (253 : UInt64).toNat = 253 := rfl
+    have hDisj := slots
+    simp only [spansDisjoint] at hDisj
+    rcases h with hs | hd
+    · have := hs.1
+      have := hs.2
+      have : (src.dataPtr + 64).toNat = src.toNat + 152 := by
+        have h88 : src.dataPtr.toNat = src.toNat + 88 :=
+          u64_add_toNat_noWrap (b := 88) (by
+            have := srcSpan.2
+            have width : (88 : UInt64).toNat = 88 := rfl
+            omega)
+        have h64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 :=
+          u64_add_toNat_noWrap (b := 64) (by
+            have := srcSpan.2
+            have width : (64 : UInt64).toNat = 64 := rfl
+            omega)
+        omega
+      rcases ha with rfl | rfl <;> omega
+    · have := hd.1
+      have := hd.2
+      have : (dst.dataPtr + 64).toNat = dst.toNat + 152 := by
+        have h88 : dst.dataPtr.toNat = dst.toNat + 88 :=
+          u64_add_toNat_noWrap (b := 88) (by
+            have := dstSpan.2
+            have width : (88 : UInt64).toNat = 88 := rfl
+            omega)
+        have h64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 :=
+          u64_add_toNat_noWrap (b := 64) (by
+            have := dstSpan.2
+            have width : (64 : UInt64).toNat = 64 := rfl
+            omega)
+        omega
+      rcases ha with rfl | rfl <;> omega
+  refine beq_iff_eq.mpr (cpiLamportsSumDedup_eq_of_pointwise _ fun info hm hW => ?_).symm
+  have hMem := cpiActiveInfos_mem hm
+  rw [hInfos] at hMem
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+  unfold cpiMetaAllowsWrite at hW
+  split at hW
+  · cases hW
+  rw [hMetas] at hW
+  simp only [List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false,
+    Bool.false_or, Bool.or_eq_true] at hW
+  rcases hMem with rfl | rfl | rfl | rfl
+  · rw [hSi]
+    exact apart _ (.inl rfl)
+  · rw [hMiNeSrc, hMiNeDst] at hW
+    simp at hW
+  · rw [hDi]
+    exact apart _ (.inr rfl)
+  · rw [hAi]
+    rcases hW with hEq | hEq
+    · exact apart _ (.inl (hAiSrc hEq))
+    · exact apart _ (.inr (hAiDst hEq))
+
 private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr → UInt8}
     {inv : CpiInvocation} {src mint dst auth : AccountView}
     {si mi di ai : CpiAccountInfo}
@@ -1862,11 +1980,11 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       exact Bool.eq_false_iff.mpr input.directMode
     rw [hNot]
     rfl
-  have commitOk : cpiModeOf pre inv == .committed →
-      cpiCommittedWritebackOk pre.mem proposed inv = true := by
-    intro hCom
-    rw [modeDirect] at hCom
-    cases hCom
+  have balanced : cpiLamportsBalanced pre.mem proposed inv = true :=
+    cpiLamportsBalanced_of_transfer (inv := inv) actualInfos actualMetas outside input.sourceSpan input.destSpan
+      input.srcDstDisjoint rfl rfl rfl hMiNeSrc hMiNeDst
+      (fun hEq => input.canonical auth (by simp) src (by simp) ((keyEq _ _ authH (hdr _ (by simp))).mp hEq))
+      (fun hEq => input.canonical auth (by simp) dst (by simp) ((keyEq _ _ authH (hdr _ (by simp))).mp hEq))
   have pinned : cpiAccountInfosValid pre.mem inv = true := by
     refine cpiAccountInfosValid_of_all pre.mem inv ?_ ?_
     · rw [actualInfos]
@@ -1892,7 +2010,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     exact ⟨UInt64.le_refl _, input.budget⟩
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL baseOk handler commitOk invBudget
+    priv pinned activeDL baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq
@@ -2511,11 +2629,11 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       exact Bool.eq_false_iff.mpr input.directMode
     rw [hNot]
     rfl
-  have commitOk : cpiModeOf pre inv == .committed →
-      cpiCommittedWritebackOk pre.mem proposed inv = true := by
-    intro hCom
-    rw [modeDirect] at hCom
-    cases hCom
+  have balanced : cpiLamportsBalanced pre.mem proposed inv = true :=
+    cpiLamportsBalanced_of_transfer (inv := inv) actualInfos actualMetas outside input.sourceSpan input.destSpan
+      input.srcDstDisjoint rfl rfl rfl hMiNeSrc hMiNeDst
+      (fun hEq => input.authCanonical.1 ((keyEq _ _ authH (hdr _ (by simp))).mp hEq))
+      (fun hEq => input.authCanonical.2.1 ((keyEq _ _ authH (hdr _ (by simp))).mp hEq))
   have pinned : cpiAccountInfosValid pre.mem inv = true := by
     refine cpiAccountInfosValid_of_all pre.mem inv ?_ ?_
     · rw [actualInfos]
@@ -2541,7 +2659,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     exact ⟨UInt64.le_refl _, input.budget⟩
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL baseOk handler commitOk invBudget
+    priv pinned activeDL baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq

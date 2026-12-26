@@ -108,7 +108,7 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
     (wire : CpiInvokeSpec s u call program ix metas views)
     (hViews : ∀ a ∈ views, ∃ i : Fin ms.length, a = b.slotPtr i.val ∧ b.nonDup i = true ∧
       (b.acct i).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat)
-    (accepts : s.cpiHandler u.mem (call.inv u) = (0, u.mem)) : Admitted s u call (some s.linkedCalleeProgs) := by
+    (accepts : s.cpiHandler u.mem (call.inv u) = (0, u.mem)) : Admitted s u call := by
   intro _
   have hAll : ∀ info ∈ (call.inv u).infos, info.dataLen = memReadU64 u.mem (info.lamportsPtr + 8) ∧
       memReadU64 u.mem (info.infoPtr + 16) = info.dataLen ∧ info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
@@ -147,11 +147,7 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
       rfl
     · simp [cpiGrowthOk, ← h1, h2, h3]
   · exact accepts
-  · dsimp only
-    intro hLink hMode
-    rw [C.linked] at hLink
-    simp [cpiModeOf, hLink] at hMode
-    cases hMode
+  · exact beq_self_eq_true _
   · rw [cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ (fun info h _ _ => by
       rw [(hAll info (cpiActiveInfos_mem h)).2.1]
       exact UInt64.le_refl _), C.allocated]

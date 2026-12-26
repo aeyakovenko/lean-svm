@@ -46,16 +46,16 @@ theorem TxSlotBundle.transferViewsGeomSelfAuth_of_mid {c : Chain} {ms : List TxA
     (CpiCallerTransport.callerSlotCert_of_serialized b hi hEx).of_memStackOr hOrig hPre
       fun _ hx => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b hx
   have hDisjSlot : ∀ (t a : Fin n), b.nonDup t = true → b.nonDup a = true →
-      ∀ k : UInt64, k.toNat < 8 →
-        ¬ inSpanNat (AccountView.dataPtr (b.slotPtr t.val) + 64) 8 (b.slotPtr a.val + ABI.accDataLenOffset + k) := by
+      ∀ k : UInt64, k.toNat < 16 →
+        ¬ inSpanNat (AccountView.dataPtr (b.slotPtr t.val) + 64) 8 (b.slotPtr a.val + ABI.accLamportsOffset + k) := by
     intro t a ht ha k hk hIn
     obtain ⟨_, hTHi, _⟩ := b.slot_info ht
     obtain ⟨_, hAHi, _⟩ := b.slot_info ha
     have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     have hTD := dataPtr_toNat_of_lt (a := b.slotPtr t.val) (by omega)
     have hT64 := u64_add_k_toNat (p := AccountView.dataPtr (b.slotPtr t.val)) (c := 64) (k := 64) rfl (by omega)
-    have hA80 := u64_add_k_toNat (p := b.slotPtr a.val) (c := ABI.accDataLenOffset) (k := 80) rfl (by omega)
-    have hA80k := u64_add_toNat_noWrap (a := b.slotPtr a.val + ABI.accDataLenOffset) (b := k) (by omega)
+    have hA72 := u64_add_k_toNat (p := b.slotPtr a.val) (c := ABI.accLamportsOffset) (k := 72) rfl (by omega)
+    have hA72k := u64_add_toNat_noWrap (a := b.slotPtr a.val + ABI.accLamportsOffset) (b := k) (by omega)
     unfold inSpanNat at hIn
     by_cases hEq : t = a
     · subst hEq

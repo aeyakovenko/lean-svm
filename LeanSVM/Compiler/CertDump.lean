@@ -369,6 +369,109 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
 
+/-- About how many instructions one piece of the machine walk covers. -/
+private def pieceInsns : Nat := 128
+
+/-- The pieces of a function's blocks, as `(first, count)`, each of about `pieceInsns`
+    instructions. `sizes` are the code positions reached after each block. -/
+private def walkPieces (sizes : List Nat) : List (Nat × Nat) :=
+  let step := fun (acc : List (Nat × Nat) × Nat × Nat × Nat) (size : Nat) =>
+    let (done, first, count, start) := acc
+    if size - start < pieceInsns then (done, first, count + 1, start)
+    else ((first, count + 1) :: done, first + count + 1, 0, size)
+  let (done, first, count, _) := sizes.foldl step ([], 0, 0, 0)
+  (if count == 0 then done else (first, count) :: done).reverse
+
+/-- The frontier check of the nodes in pieces: theorems that may be compiled apart, and the text
+    that joins them into `certBundle`. -/
+private def renderBundleChecks (nodes : Nat) : List String × String :=
+  let c := "_root_.LeanSVM.Compiler."
+  let p := s!"({c}LowerReachAlloc.checkFrontierNode checkedRegFacts.cert cursorBundle.frame\n" ++
+    "    cursorBundle.alloc ⟨monoProg, monoRodata, rawProg, lowerCert⟩)"
+  let size := 32
+  let count := (nodes + size - 1) / size
+  let thms := (List.range count).map fun k =>
+    s!"theorem frontierPiece_{k} : (_root_.List.range' {k * size} {min size (nodes - k * size)}).all\n" ++
+    s!"    {p} = true := by decide +kernel"
+  let join :=
+    s!"theorem frontierFrom_{count} : (_root_.List.range' {nodes} 0).all\n" ++
+    s!"    {p} = true := _root_.rfl\n" ++
+    "".intercalate ((List.range count).reverse.map fun k =>
+      s!"theorem frontierFrom_{k} : (_root_.List.range' {k * size} {nodes - k * size}).all\n" ++
+      s!"    {p} = true :=\n" ++
+      s!"  {c}CertChunk.all_range_join (first := {k * size}) (count := {min size (nodes - k * size)})\n" ++
+      s!"    (rest := {nodes - min nodes ((k + 1) * size)}) frontierPiece_{k} frontierFrom_{k + 1}\n") ++
+    s!"theorem certBundle : {c}LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
+    "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
+    s!"  {c}CertChunk.cursorBundle_of_pieces (count := {nodes}) (by decide +kernel) (by kernel_rfl)\n" ++
+    "    frontierFrom_0\n"
+  (thms, join)
+
+/-- The machine replay of one function: the theorems about its pieces, which may be compiled apart,
+    and the text that joins them into `name : spec.checkFast optProg wholeInsns func offset`. -/
+private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (offset : Nat) :
+    List String × String :=
+  let w := "_root_.LeanSVM.Compiler.MachineReplayWalk."
+  let ls := s.locs.reverse
+  let ob := s.orderedBlocks.toList
+  let find := MachineReplayWalk.findIn ob
+  let size := (MachineReplayFast.generateFuncCodeL s.func s.orderedBlocks ls).size
+  let state (first count : Nat) (st : MachineReplayWalk.St) : MachineReplayWalk.St :=
+    MachineReplayWalk.walkTo s.func ls find ((ob.drop (first + count)).head?.map (·.id))
+      ((ob.drop first).take count) st
+  let reached := (List.range ob.length).foldl (init := (((#[], 0) : MachineReplayWalk.St), []))
+    fun (st, sizes) i =>
+      let next := state i 1 st
+      (next, next.1.size :: sizes)
+  let pieces := walkPieces reached.2.reverse
+  let text (st : MachineReplayWalk.St) :=
+    s!"({w}codeAt wholeInsns {offset} {st.1.size}, {st.2})"
+  let states := pieces.foldl (init := [((#[], 0) : MachineReplayWalk.St)]) fun acc (first, count) =>
+    state first count acc.head! :: acc
+  let states := states.reverse.toArray
+  let args := s!"{spec} optProg wholeInsns {offset} {size}"
+  let indexed := pieces.zipIdx
+  let thms := indexed.map fun ((first, count), k) =>
+    s!"theorem {name}Piece_{k} : {w}pieceOk {args}\n" ++
+    s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
+  let last := pieces.length
+  let join :=
+    s!"theorem {name}From_{last} : {w}blocksFrom {args}\n" ++
+    s!"    {ob.length} {text states[last]!} = true :=\n" ++
+    s!"  {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
+    "".intercalate (indexed.reverse.map fun ((first, _), k) =>
+      s!"theorem {name}From_{k} : {w}blocksFrom {args}\n" ++
+      s!"    {first} {text states[k]!} = true :=\n" ++
+      s!"  {w}blocksFrom_piece {name}Piece_{k} {name}From_{k + 1}\n") ++
+    s!"theorem {name}Frame : {w}checkFrame {spec} optProg wholeInsns\n" ++
+    s!"    {func} {offset} {size} = true := by decide +kernel\n" ++
+    s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
+    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Frame {name}From_0\n"
+  (thms, join)
+
+/-- The optimizer replay of one function, a step at a time: the theorems about the steps, which may
+    be compiled apart, and the text that joins them into `name : FunctionOptReplay`. -/
+private def renderOptChain (name raw opt trace : String) (steps : Nat) : List String × String :=
+  let r := "_root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay"
+  let step (k : Nat) := s!"({trace}[{k}]!)"
+  let before (k : Nat) := if k == 0 then raw else s!"{step (k - 1)}.1.after"
+  let thms := (List.range steps).map fun k =>
+    s!"theorem {name}Step_{k} : _root_.LeanSVM.Compiler.OptimizeProofs.validateOptStepWithCert\n" ++
+    s!"    {step k}.1 {step k}.2 = true := by decide +kernel"
+  let last := if steps == 0 then name else s!"{name}_{steps}"
+  let join :=
+    s!"def {last} : {r} :=\n" ++
+    s!"  {r}.nil {before steps} {opt}\n" ++
+    "    (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)\n" ++
+    "".intercalate ((List.range steps).reverse.map fun k =>
+      let this := if k == 0 then name else s!"{name}_{k}"
+      let next := s!"{name}_{k + 1}"
+      s!"def {this} : {r} :=\n" ++
+      s!"  {r}.cons {before k} {step k}.1 {step k}.2 {next}\n" ++
+      "    (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl) (by kernel_rfl)\n" ++
+      s!"    (by kernel_rfl) {name}Step_{k}\n")
+  (thms, join)
+
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
     lowering chunk theorems need, `chunks` are those theorems, `rest` uses them. -/
 structure CertParts where
@@ -455,10 +558,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"  ⟨_root_.Option.some {reprStr lbl}, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩"
   let helperRegParts := (List.range res.rawProg.helpers.size).map fun i =>
     s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩"
-  let helperOptDefs := (List.range res.optCert.helperTraces.length).map fun i =>
-    s!"  _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.helpers[{i}]! " ++
-    s!"optCert.optHelpers[{i}]!\n" ++
-    s!"    optCert.helperTraces[{i}]! (by decide +kernel) (by decide +kernel)"
+  let entryOpt := renderOptChain "optEntry" "rawProg.entry" "optProg.entry" "optCert.entryTrace"
+    res.optCert.entryTrace.length
+  let helperOpt := (List.range res.optCert.helperTraces.length).map fun i =>
+    renderOptChain s!"optHelper_{i}" s!"rawProg.helpers[{i}]!" s!"optCert.optHelpers[{i}]!"
+      s!"(optCert.helperTraces[{i}]!)" ((res.optCert.helperTraces[i]?.map List.length).getD 0)
+  let optThms := entryOpt.1 ++ helperOpt.flatMap (·.1)
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
     s!"def helperCertSpec_{i} : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\n{renderFuncCertSpec helperSpecs[i]!}\n"
@@ -488,10 +593,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           s!"          decide +kernel,\n" ++
           s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
+  let bundleChecks := renderBundleChecks ev.lowerCert.nodes.size
+  let entryMach := renderMachineChecks "machEntryFast" "entryCertSpec" "optProg.entry" entrySpec 0
+  let helperMach := (List.range helperSpecs.length).map fun i =>
+    renderMachineChecks s!"machHelperFast_{i}" s!"helperCertSpec_{i}" s!"optProg.helpers[{i}]!"
+      helperSpecs[i]! hOffs[i]!
+  let machThms := entryMach.1 ++ helperMach.flatMap (·.1)
   let helperMachList := (List.range helperSpecs.length).map fun i =>
-    s!"theorem machHelperFast_{i} :\n" ++
-    s!"    helperCertSpec_{i}.checkFast optProg wholeInsns optProg.helpers[{i}]! {hOffs[i]!} = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
+    ((helperMach[i]?.map (·.2)).getD "") ++
     s!"def machHelper_{i} : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
     s!"    {hOffs[i]!} machHelperFast_{i}\n\n"
@@ -502,26 +611,27 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     if usePure then
       pure
         ("    fun _ _ _ _ _ => " ++
-          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
-         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
+          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide +kernel)",
+         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure " ++
+         "(by decide +kernel)")
     else if useStatic then
       pure
         ("    fun _ _ _ hSp hRo => " ++
           "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic\n" ++
           "      (fcert := cursorBundle.frame) (ec := entryCertSpec.toFuncCert)\n" ++
           "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => _root_.False)\n" ++
-          "      (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide) hRo",
+          "      (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) hRo",
          "    fun _ _ _ hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
+          "      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel)")
     else
       pure
         ("    fun x s hRic hSp hRo => _root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
-          s!"      (hSp ▸ by decide) hRo ({witness} x s hRic hSp)",
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (hSp ▸ by decide +kernel)\n" ++
+          s!"      (hSp ▸ by decide +kernel) hRo ({witness} x s hRic hSp)",
          "    fun x s hRic hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
-          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          s!"      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) ({witness} x s hRic hSp)")
+          "      (fcert := cursorBundle.frame) (by decide +kernel) (by decide +kernel) (by decide +kernel)\n" ++
+          s!"      (by decide +kernel) (hSp ▸ by decide +kernel) (hSp ▸ by decide +kernel) ({witness} x s hRic hSp)")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
@@ -563,6 +673,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     spillCert) ++ "\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx nf
+  let lowerChecks : List (String × String) :=
+    [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
+     ("lowerCFG", "checkProgramCFG rawProg"),
+     ("lowerCertProg", "OptimizeProofs.certifyLoweredProg rawProg"),
+     ("lowerRodata", "checkRodataCert rawProg rawProg.rodataTables"),
+     ("lowerKinds", "LowerABIEndToEnd.checkFunctionKinds rawProg"),
+     ("lowerRoot", "LowerABIEndToEnd.checkRootBindingABI monoProg monoRodata rawProg lowerCert"),
+     ("lowerLinks", "LowerHelperABI.checkNodeLinksABI ⟨monoProg, monoRodata, rawProg, lowerCert⟩"),
+     ("lowerCoverage", "LowerProgramReplay.checkNodeCoverage lowerCert\n    (_root_.Option.none :: [" ++
+       ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+         s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
   let factsDefs :=
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
@@ -575,23 +696,26 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     lowerPre
   let replayDefs :=
     lowerPost ++
+    "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
+    "".intercalate (lowerChecks.map fun (name, stmt) =>
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
-    "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
-    "   by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
+    "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++
-    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), by decide +kernel⟩\n\n" ++
+    "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), lowerCoverage⟩\n\n" ++
+    entryOpt.2 ++ "".intercalate (helperOpt.map (·.2)) ++
+    "theorem optPruned : _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers optProg.helpers\n" ++
+    "    (_root_.LeanSVM.Compiler.removeDeadHelpers\n" ++
+    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true := by\n" ++
+    "  decide +kernel\n" ++
     "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
-    "  ⟨rawProg, optProg, optCert,\n" ++
-    "   _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.entry optProg.entry " ++
-    "optCert.entryTrace\n" ++
-    "     (by decide +kernel) (by decide +kernel),\n" ++
-    "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
+    "  ⟨rawProg, optProg, optCert, optEntry,\n" ++
+    "   [" ++ ", ".intercalate ((List.range helperOpt.length).map (s!"optHelper_{·}")) ++ "],\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   (by kernel_rfl), (by kernel_rfl), by decide +kernel, (by kernel_rfl)⟩\n\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), optPruned, (by kernel_rfl)⟩\n\n" ++
     "-- Each part is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "theorem machEntryFast : entryCertSpec.checkFast optProg wholeInsns optProg.entry 0 = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.MachineReplayWalk.checkFast_of_walk _ _ _ _ _ (by decide +kernel)\n" ++
+    entryMach.2 ++
     "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
     "".intercalate helperMachList ++
@@ -639,9 +763,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n" ++
-    "theorem certBundle : _root_.LeanSVM.Compiler.LowerReachEndToEnd.checkCursorReplayBundleWith\n" ++
-    "    lowerReplay.regFacts.cert cursorBundle lowerReplay.ctx = true :=\n" ++
-    "  _root_.LeanSVM.Compiler.CertChunk.cursorBundle_of_fast (by decide +kernel)\n" ++
+    bundleChecks.2 ++
     "theorem certFrameLayout : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout cursorBundle.frame\n" ++
     "    optReplay.optProg = true := by decide +kernel\n" ++
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames cursorBundle.frame\n" ++
@@ -732,7 +854,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms, rest := replayDefs }
+  return { header, base := dataDefs ++ factsDefs,
+           chunks := chunkThms ++ machThms ++ bundleChecks.1 ++ optThms, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :

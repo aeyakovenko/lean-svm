@@ -327,14 +327,10 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
       s.callerSlotOrigDataLens) = (0, proposed))
-    (commitOk : cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
+    (balanced : cpiLamportsBalanced s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) == .committed →
-      cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
-        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens) = true)
+      s.callerSlotOrigDataLens) = true)
     (budget :
       let inv := decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
@@ -353,27 +349,13 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     cases hBase : s.cpiBaselineMem.isSome with
     | false => rfl
     | true => simp [baseOk hBase]
-  have commitGuard : (cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-      s.unixTimestamp s.rent s.callerSlotOrigDataLens) == CpiWritebackMode.committed &&
-      !cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
-        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-        s.unixTimestamp s.rent s.callerSlotOrigDataLens)) = false := by
-    cases hMode : cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
-        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-        s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-        s.unixTimestamp s.rent s.callerSlotOrigDataLens) == CpiWritebackMode.committed with
-    | false => rfl
-    | true => simp [commitOk hMode]
   have notTooMany : ¬ al > 255 := UInt64.not_lt.mpr infosLen
   have notWrap := UInt64.not_lt.mpr budget.1
   have notOver := UInt64.not_lt.mpr budget.2
   unfold sysInvokeSignedC
   simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, decide_false, Bool.or_self,
     Bool.false_eq_true, ↓reduceIte, priv, pinned, Bool.not_true, Bool.or_self, baseGuard, callee, bne_self_eq_false,
-    commitGuard, dataLens, notWrap, notOver]
+    balanced, Bool.not_true, dataLens, notWrap, notOver]
   exact ⟨_, rfl⟩
 
 /-- Close buffer writes and frames using local run equations, stack bounds, and privilege evidence. -/
