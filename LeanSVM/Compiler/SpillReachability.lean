@@ -228,7 +228,7 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
           cert.allocLo
       let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s
       let postClean := spillStmtClean spLo spHi st.1 s st.2.2
-      if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2
+      if checkSpillStmtOwn spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2
           cert.allocLo &&
           (cert.allocLo.isNone || stmtKeepsCell spLo spHi cert.frameLo stackAllocBytes st.1 s) &&
           acc.acc u spLo spHi stackAllocBytes st.1 st.2.1 s then some (postEnv, postW, postClean) else none
@@ -1397,7 +1397,7 @@ private theorem allocRoom_none {frameLo lo s mem} (h : lo = none) : AllocRoom fr
 private theorem stepSpillStmtWith_alloc (acc cert u spLo spHi stackAllocBytes st d size)
     (hNone : cert.allocLo = none) :
     stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.alloc d size) = none := by
-  simp [stepSpillStmtWith, checkSpillStmtRange, hNone, spillAllocVal]
+  simp [stepSpillStmtWith, checkSpillStmtOwn, checkSpillStmtRange, hNone, spillAllocVal]
 
 private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBytes st s st'}
     (hNS : ∀ d sym a, s ≠ .syscall d sym a) (hNC : ∀ d l a, s ≠ .call d l a)
@@ -1418,7 +1418,7 @@ private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBy
   all_goals cases hStep
   all_goals
     have ok := ‹_›
-    simp only [Bool.and_eq_true] at ok
+    simp only [checkSpillStmtOwn_eq, Bool.and_eq_true] at ok
     exact ⟨ok.1.1, ok.2, rfl, rfl⟩
 private theorem stepSpillStmtWith_syscall_keeps {acc cert u spLo spHi stackAllocBytes st d sym a st'}
     (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.syscall d sym a) = some st')

@@ -3232,16 +3232,23 @@ def spillPtrBelowAccLo (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
   | .regionPtr _ bh _ h => decide (0x200001000 + bh ≤ (2 : Int) ^ 64 ∧ 0x200001000 + h + (n : Int) ≤ 0x400000000)
   | .callerBox _ bytes .belowAcc => decide (n ≤ bytes)
   | _ => decide (n = 0)
+/-! These ask the same of every entry's own value first: a key whose value passes has its first entry pass, so the
+answer is that of looking every key up, without doing so. -/
+private def SpillVal.countsAcc0 : SpillVal → Bool
+  | .accCountGe m => decide (1 ≤ m)
+  | _ => false
+private def SpillVal.nonDupAcc0 : SpillVal → Bool
+  | .acc0 (.state true) | .accWalk false (.fixed 0 _ true) | .accWalkOff (.fixed 0 _ true) _ => true
+  | _ => false
 def SpillEnv.hasAcc0 (env : SpillEnv) : Bool :=
-  env.entries.any fun p => match env.get p.1 with
-    | .accCountGe m => decide (1 ≤ m)
-    | _ => false
+  env.entries.any fun p => SpillVal.countsAcc0 p.2 && SpillVal.countsAcc0 (env.get p.1)
+
 def SpillEnv.hasAcc0State (env : SpillEnv) (isNonDup : Bool) : Bool :=
-  env.entries.any fun p => env.get p.1 == .acc0 (.state isNonDup)
+  env.entries.any fun p => p.2 == .acc0 (.state isNonDup) && env.get p.1 == .acc0 (.state isNonDup)
+
 def SpillEnv.hasAcc0NonDup (env : SpillEnv) : Bool :=
-  env.entries.any fun p => match env.get p.1 with
-    | .acc0 (.state true) | .accWalk false (.fixed 0 _ true) | .accWalkOff (.fixed 0 _ true) _ => true
-    | _ => false
+  env.entries.any fun p => SpillVal.nonDupAcc0 p.2 && SpillVal.nonDupAcc0 (env.get p.1)
+
 def SpillEnv.minIx (env : SpillEnv) : Nat :=
   env.entries.foldl (fun acc p => match env.get p.1 with
     | .accWalk false (.atEndIx m) => max acc m
@@ -3251,6 +3258,8 @@ private theorem SpillEnv.hasAcc0_sound {ws : SpillWalkSpec} {k : Nat} {sp frameL
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
     (h : env.hasAcc0 = true) : 0 < ws.accs.length := by
   obtain ⟨p, _, hp⟩ := List.any_eq_true.mp h
+  replace hp := (Bool.and_eq_true_iff.mp hp).2
+  simp only [SpillVal.countsAcc0] at hp
   have hM := hRegs p.1
   cases hG : env.get p.1
   all_goals simp only [hG] at hp hM
@@ -3263,6 +3272,7 @@ private theorem SpillEnv.hasAcc0State_sound {ws : SpillWalkSpec} {k : Nat} {sp f
     (h : env.hasAcc0State isNonDup = true) :
     ∃ hk : 0 < ws.accs.length, (ws.accs[0]'hk).isDup = !isNonDup := by
   obtain ⟨p, _, hp⟩ := List.any_eq_true.mp h
+  replace hp := (Bool.and_eq_true_iff.mp hp).2
   have hM := hRegs p.1
   rw [beq_iff_eq.mp hp] at hM
   exact hM
@@ -3272,6 +3282,8 @@ theorem SpillEnv.hasAcc0NonDup_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo 
     (h : env.hasAcc0NonDup = true) :
     ∃ hk : 0 < ws.accs.length, (ws.accs[0]'hk).isDup = false := by
   obtain ⟨p, _, hp⟩ := List.any_eq_true.mp h
+  replace hp := (Bool.and_eq_true_iff.mp hp).2
+  simp only [SpillVal.nonDupAcc0] at hp
   have hM := hRegs p.1
   cases hv : env.get p.1
   all_goals rw [hv] at hp hM
@@ -3729,6 +3741,37 @@ def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     | _ => true
   writeOk && (!useWalk || stmtWalkMemSafe spLo spHi frameLo stackAllocBytes preEnv s) &&
     (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean allocLo).le postEnv
+
+theorem SpillVal.le_refl (v : SpillVal) : SpillVal.le v v = true := by
+  simp [SpillVal.le]
+
+/-- `checkSpillStmtRange` of a statement against the env it produces. `SpillEnv.le` of an env with itself looks every
+    entry up twice only to compare it with itself, which for a long function is most of the kernel's time; here
+    only the parts that can fail are asked. -/
+def checkSpillStmtOwn (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (preEnv postEnv : SpillEnv) (s : Stmt)
+    (useWalk accClean : Bool) (allocLo : Option Int) : Bool :=
+  checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv ⟨[], [], [], []⟩ s useWalk accClean allocLo &&
+  (postEnv.affRels.all (affRelImplied postEnv) && stackSlotsLe postEnv.stackSlots postEnv.stackSlots &&
+    boxSlotsLe postEnv.boxSlots postEnv.boxSlots)
+
+theorem checkSpillStmtOwn_eq (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (preEnv : SpillEnv) (s : Stmt)
+    (useWalk accClean : Bool) (allocLo : Option Int) :
+    checkSpillStmtOwn spLo spHi frameLo stackAllocBytes preEnv
+        (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean allocLo) s useWalk accClean
+        allocLo =
+      checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv
+        (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean allocLo) s useWalk accClean
+        allocLo := by
+  have self : ∀ e : SpillEnv, e.le e = (e.affRels.all (affRelImplied e) &&
+      stackSlotsLe e.stackSlots e.stackSlots && boxSlotsLe e.boxSlots e.boxSlots) := by
+    intro e
+    have entries : e.entries.all (fun p => SpillVal.le (e.get p.1) (e.get p.1)) = true :=
+      List.all_eq_true.mpr fun _ _ => SpillVal.le_refl _
+    simp only [SpillEnv.le, SpillEnv.leWith, entries, Bool.true_and]
+  have empty : ∀ e : SpillEnv, e.le ⟨[], [], [], []⟩ = true := by
+    intro e
+    rfl
+  simp only [checkSpillStmtOwn, checkSpillStmtRange, self, empty, Bool.and_true]
 def checkSpillStmt (sp frameLo : Int) (stackAllocBytes : Nat) (preEnv postEnv : SpillEnv) (s : Stmt) : Bool :=
   checkSpillStmtRange sp sp frameLo stackAllocBytes preEnv postEnv s
 theorem spillEnvModels_set (sp frameLo : Int) (env : SpillEnv) (st : IRState)
