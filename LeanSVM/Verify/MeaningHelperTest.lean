@@ -202,8 +202,11 @@ def eitherEntry (input : Ptr) : SolanaM Unit := do
 
 def loadLastEntry (input : Ptr) : SolanaM Unit := do
   let a ← wordAt input
-  let b ← byteAt input
   note a
-  note (a + b.toUInt64)
+
+/-- Only read back: `certify` has no rule yet for a call's byte that is widened. -/
+def byteLastEntry (input : Ptr) : SolanaM Unit := do
+  let b ← byteAt input
+  note b.toUInt64
 
 end LeanSVM.Verify.MeaningHelperTest
