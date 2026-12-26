@@ -2,7 +2,8 @@
 """Writes `Series.lean`: programs `fN` that call N different `@[noinline]` helpers, one after
 the other. Each helper is `b32` of `Scale.lean` (32 loads with early returns) with its own
 offsets, compare constants and error codes, so the compiler does not merge them.
-`pN` is the same with pure helpers: straight-line `UInt64` arithmetic with one return each.
+`pN` is the same with pure helpers on `UInt64` (as many comparisons, each with its own return).
+A helper that reuses a computed value would make the read-back's text grow exponentially.
 Usage: series.py [--checks K] <out.lean> <N>..."""
 import sys
 
@@ -27,10 +28,10 @@ for n in ns:
     src.append("")
 for k in range(max(ns)):
     src.append(f"@[noinline] def g{k} (x : UInt64) : UInt64 :=")
-    for i in range(36):
-        j = k * 36 + i
-        src.append(f"  let x := (x ^^^ (x >>> {1 + j % 60})) * {2 * j + 3} + {j + 7}")
-    src += ["  x", ""]
+    for i in range(checks):
+        j = k * checks + i
+        src.append(f"  if x == {1000 + j} then {1 + j} else")
+    src += [f"  x + {k + 1}", ""]
 for n in ns:
     src += [f"def p{n} : Ptr → SolanaM Unit := fun input => do",
             "  let x ← rawLoadU64 (input + 96)"]

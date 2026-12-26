@@ -6,7 +6,7 @@
 set -euo pipefail
 out=.lake/build/cert-series
 mkdir -p "$out"
-python3 scripts/cert-scale/series.py "$out/Series.lean" 2 4 8 16 32
+python3 scripts/cert-scale/series.py "$out/Series.lean" 1 2 4 8 16 32
 lake env lean -R "$out" -o "$out/Series.olean" "$out/Series.lean"
 # An argument is a program name (`f4`, `p8`); a bare number means `fN`.
 for n in "$@"; do
