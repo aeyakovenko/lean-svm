@@ -74,7 +74,7 @@ decreasing_by exact up hi
     return r
 
 @[inline] def legAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (run i : UInt64) : SolanaM L := do
-  h.reads.leg.run ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll)
+  h.reads.leg.run (← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll))
 
 @[inline, dsl_unroll] def zeroAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) : Nat :=
   384 + h.asks.headSize + maxOffers * h.asks.offerSize
@@ -108,10 +108,10 @@ values: several words that live across the branch for a traded market do not cer
 @[inline, dsl_unroll] def askBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
+  let acc : AccountView ← inputAddr acc (88 + h.reads.market.minSize)
   AccountView.requireNonDup acc h.reads.err
-  checkPassed h.reads.market acc (← loadU64 run 0)
-  let data := AccountView.dataPtr acc
+  checkPassed h.reads.market acc (← inputAddr (← loadU64 run 0) 32)
+  let data ← inputAddr (AccountView.dataPtr acc) h.reads.market.minSize
   checkRefs h.reads.backRefs 64 data run
   let id ← loadU64 data h.reads.taker.accId
   SolanaM.require ((← loadU64 run 24) < id) h.reads.err
@@ -127,7 +127,7 @@ values: several words that live across the branch for a traded market do not cer
   -- always true. It bounds where `work` writes
   SolanaM.require (used <= UInt64.ofNat maxOffers) h.reads.err
   let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + used * UInt64.ofNat h.asks.offerSize
-  let legPtr := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll
+  let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll)
   work (run + UInt64.ofNat (stackSize h)) run legPtr data pt pm at_
   if h.reads.size (← legAt h run i) != 0 then
     let j ← loadU64 run 32
@@ -153,17 +153,17 @@ the step: it writes the market, both records and the new state at `run + 192`. I
 @[inline, dsl_unroll] def stepBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
+  let acc : AccountView ← inputAddr acc (88 + h.reads.market.minSize)
   AccountView.requireNonDup acc h.reads.err
   if h.reads.size (← legAt h run i) != 0 then
-    let data := AccountView.dataPtr acc
+    let data ← inputAddr (AccountView.dataPtr acc) h.reads.market.minSize
     let used ← loadU64 run 32
     SolanaM.require (used < UInt64.ofNat maxOffers) h.reads.err
-    let answer := (← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la
+    let answer ← inputAddr ((← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la) (UInt64.ofNat la)
     let id ← loadU64 data h.reads.taker.accId
     let rt ← placeAt h h.reads.taker firstT id acc
     let rm ← placeAt h h.reads.maker firstM id acc
-    let legPtr := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll
+    let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll)
     work (run + UInt64.ofNat (stackSize h)) run legPtr answer data rt rm
     storeU64 run 32 (used + 1)
 
@@ -196,11 +196,12 @@ the step: it writes the market, both records and the new state at `run + 192`. I
 
 @[inline, dsl_unroll] def topBody (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
+  let acc : AccountView ← inputAddr acc (88 + h.reads.market.minSize)
   AccountView.requireNonDup acc h.reads.err
   let leg ← legAt h run i
   if h.reads.size leg != 0 then
-    let id ← loadU64 (AccountView.dataPtr acc) h.reads.taker.accId
+    let data ← inputAddr (AccountView.dataPtr acc) h.reads.market.minSize
+    let id ← loadU64 data h.reads.taker.accId
     topOneRun u h false h.reads.taker firstT id run acc
     topOneRun u h true h.reads.maker firstM id run acc
 

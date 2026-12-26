@@ -186,7 +186,9 @@ theorem checkRefs_ok {data run : Ptr} {s post : SvmState} (slot : Fin n → Ptr)
     have first := keys 0 (by simp)
     rw [show UInt64.ofNat (8 * 0) = 0 from rfl, UInt64.add_zero] at first
     cases load
-    change (pubkeyEq (data + off) (s.readU64 (run + at_)) >>= _) s = _ at tail1
+    obtain ⟨q0, s0, inside, tail1⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail1
+    obtain ⟨rfl, rfl⟩ := inputAddr_inv inside
+    change (pubkeyEq (data + off) (s0.readU64 (run + at_)) >>= _) s0 = _ at tail1
     rw [first] at tail1
     obtain ⟨same, s2, compare, tail2⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail1
     obtain ⟨eq, rfl⟩ := (pubkeyEq_ok_iff ..).mp compare

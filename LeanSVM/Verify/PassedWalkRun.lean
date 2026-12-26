@@ -91,7 +91,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
 @[inline, dsl_unroll] def checkRefs : List (UInt64 × Fin n) → UInt64 → Ptr → Ptr → SolanaM Unit
   | [], _, _, _ => pure ()
   | (off, _) :: rest, at_, data, run => do
-    SolanaM.require (← pubkeyEq (data + off) (← loadU64 run at_)) Err.invalidAccountData
+    SolanaM.require (← pubkeyEq (data + off) (← inputAddr (← loadU64 run at_) 32)) Err.invalidAccountData
     checkRefs rest (at_ + 8) data run
 
 @[inline, dsl_unroll] def findRecord (w : Walk n len la lr α γ δ ρ) (acc first : Ptr) (id : UInt64) : SolanaM Ptr := do
@@ -104,9 +104,10 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
 /-- Pass 1: check the account, then fold. Writes only the stack. -/
 @[inline, dsl_unroll] def lookBody (w : Walk n len la lr α γ δ ρ) (acc first run : Ptr) :
     SolanaM Unit := do
+  let acc : AccountView ← inputAddr acc (88 + w.passed.minSize)
   AccountView.requireNonDup acc w.errDup
-  checkPassed w.passed acc (← loadU64 run 48)
-  let data := AccountView.dataPtr acc
+  checkPassed w.passed acc (← inputAddr (← loadU64 run 48) 32)
+  let data ← inputAddr (AccountView.dataPtr acc) w.passed.minSize
   checkRefs w.backRefs 56 data run
   let id ← loadU64 data w.table.accId
   SolanaM.require ((← loadU64 run 32) < id) w.errOrder
@@ -120,8 +121,9 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
 /-- Pass 2: compute, then write the account, its record and the state. -/
 @[inline, dsl_unroll] def writeBody (w : Walk n len la lr α γ δ ρ) (acc first run : Ptr) :
     SolanaM Unit := do
+  let acc : AccountView ← inputAddr acc (88 + w.passed.minSize)
   AccountView.requireNonDup acc w.errDup
-  let data := AccountView.dataPtr acc
+  let data ← inputAddr (AccountView.dataPtr acc) w.passed.minSize
   let rec_ ← findRecord w acc first (← loadU64 data w.table.accId)
   let r ← w.step.row.run rec_
   let g ← (w.step.acc r).run data
@@ -180,7 +182,7 @@ def lookLoop (w : Walk n len la lr α γ δ ρ) (acc : AccountView) (first run :
   if h : i ≥ count then return ()
   else
     lookBody w acc first run
-    lookLoop w (← AccountView.nextCursor acc) first run count (i + 1)
+    lookLoop w (← AccountView.nextPassed acc) first run count (i + 1)
 termination_by (count - i).toNat
 decreasing_by exact up h
 
@@ -189,7 +191,7 @@ def writeLoop (w : Walk n len la lr α γ δ ρ) (acc : AccountView) (first run 
   if h : i ≥ count then return ()
   else
     writeBody w acc first run
-    writeLoop w (← AccountView.nextCursor acc) first run count (i + 1)
+    writeLoop w (← AccountView.nextPassed acc) first run count (i + 1)
 termination_by (count - i).toNat
 decreasing_by exact up h
 
@@ -198,10 +200,10 @@ theorem loop_eq (body : AccountView → Ptr → Ptr → SolanaM Unit)
     (f g : AccountView → Ptr → Ptr → UInt64 → UInt64 → SolanaM Unit)
     (hf : ∀ acc first run count i, f acc first run count i =
       if i ≥ count then Pure.pure () else body acc first run >>= fun _ =>
-        AccountView.nextCursor acc >>= fun nxt => f nxt first run count (i + 1))
+        AccountView.nextPassed acc >>= fun nxt => f nxt first run count (i + 1))
     (hg : ∀ acc first run count i, g acc first run count i =
       if i ≥ count then Pure.pure () else body acc first run >>= fun _ =>
-        AccountView.nextCursor acc >>= fun nxt => g nxt first run count (i + 1)) : f = g := by
+        AccountView.nextPassed acc >>= fun nxt => g nxt first run count (i + 1)) : f = g := by
   funext acc first run count i
   induction h : (count - i).toNat using Nat.strongRecOn generalizing i acc with
   | _ m ih =>
