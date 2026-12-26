@@ -1495,7 +1495,7 @@ def agavePostCheck (sPre sPost : SvmState) (progId : Pubkey)
     (slots : List (UInt64 × Bool)) : Bool :=
   let baseMem := sPost.cpiBaselineMem.getD sPre.mem
   cpiDirectDiffValid baseMem sPost.mem (pubkeyToBytes progId) slots &&
-  cpiGrowthFinal sPre.callerSlots sPost.mem slots &&
+  cpiGrowthFinal (cpiOrigLen sPre.callerSlots) sPost.mem slots &&
   (sumSlotLamports sPost.mem slots == sumSlotLamports sPre.mem slots)
 
 /-- Execute one Solana transaction with Agave top-level enforcement, returning `(postChain, ok)`.

@@ -87,7 +87,7 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
 /-- Every input satisfying `RuntimeInputContract` has a valid serialized input layout. -/
 theorem RuntimeInputContract.serializedValid {x : Input} {s : SvmState}
     (h : RuntimeInputContract x s) : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen :=
-  let ⟨specs, ixLen, hv, _⟩ := h.callerOrigLensValid
+  let ⟨specs, ixLen, hv, _⟩ := h.callerSlotsValid
   ⟨specs, ixLen, hv⟩
 
 /-- Replacing `x.privateRegion` with any predicate confined strictly below `ACC_MEM_LO`
@@ -105,7 +105,7 @@ theorem RuntimeInputContract.with_privateRegion {x : Input} {s : SvmState}
   cpiBaselineNone := h.cpiBaselineNone
   stackZero := h.stackZero
   modelStackStart := h.modelStackStart
-  callerOrigLensValid := h.callerOrigLensValid
+  callerSlotsValid := h.callerSlotsValid
 
 /-- Every input satisfying `RuntimeInputContract` has an 8-byte aligned input pointer. -/
 theorem RuntimeInputContract.ptr_aligned {x : Input} {s : SvmState}
@@ -211,16 +211,6 @@ theorem serializeTxWithCpiSp_valid_input
     (s2 := serializeTxWithCpiSp c metas signers ix progId cpi initSp) rfl
     (serializeTx_valid_input c metas signers ix progId hMaxAccs hDataSmall hNoWrap)
 
-private theorem callerOrigLens_of_serialize {s : SvmState} {accs : List SerializedAccSpec}
-    {ixLen : UInt64}
-    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    (hLens : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs) :
-    ∀ (k : Nat) (hk : k < accs.length), (accs[k]'hk).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
-        (accs[k]'hk).dataLen := fun _ hk hNd => by
-  rw [hLens, hv.origDataLensOfSpecs_accPtr hk hNd]
-  rfl
-
 /-- Any Agave-serialized transaction from `serializeTxWithCpiSp` at the model's stack start satisfies
     `RuntimeInputContract` with any admissible frame pointer `initSp`. -/
 theorem RuntimeInputContract.of_serializeTxWithCpiSp
@@ -251,8 +241,7 @@ theorem RuntimeInputContract.of_serializeTxWithCpiSp
       cpiBaselineNone := rfl
       stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
       modelStackStart := rfl
-      callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
-        callerOrigLens_of_serialize hv rfl⟩ }
+      callerSlotsValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv, rfl⟩ }
 
 /-- Any Agave-serialized transaction from `serializeTx` satisfies `RuntimeInputContract` whenever
     the compiler's private scratch region stays strictly below `ACC_MEM_LO`. -/
@@ -280,8 +269,7 @@ theorem RuntimeInputContract.of_serializeTx
       cpiBaselineNone := rfl
       stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
       modelStackStart := rfl
-      callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
-        callerOrigLens_of_serialize hv rfl⟩ }
+      callerSlotsValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv, rfl⟩ }
   show 0 < STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat ≤ STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat % 8 = 0
   decide
 
