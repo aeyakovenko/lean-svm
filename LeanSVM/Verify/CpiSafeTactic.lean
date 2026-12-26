@@ -79,8 +79,8 @@ private def premise (goal : MVarId) (h : Expr) (names : List Name) (safe : Bool)
     let h := mkIdent name
     let which := if safe then "Safe" else "Bounded"
     closeWith goal
-      (if safe then `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_safe $h $args*))
-       else `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_bounded $h $args*)))
+      (if safe then `(tactic| first | solve_by_elim (transparency := .reducible) using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_safe $h $args*))
+       else `(tactic| first | solve_by_elim (transparency := .reducible) using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_bounded $h $args*)))
       m!"`{which}` of the handler `{name}`"
 
 /-- The heads at which the call of an `after` is looked at. -/
@@ -280,7 +280,8 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
       entry goal (fuel - 1)
     else
       let some value ← unfoldDefinition? e
-        | throwError "certify: no theorem for this entry:{indentExpr e}"
+        | throwError "certify: a call to another program is not shown to read only memory the program may show: \
+            no theorem for this entry:{indentExpr e}"
       let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
       entry goal (fuel - 1)
 
@@ -300,5 +301,5 @@ macro_rules
     -- The name of the attribute must not get a macro scope.
     let tag := Lean.mkIdent `calls_clear_lemma
     `(tactic| first
-      | (solve_by_elim (maxDepth := 30) using $tag:ident)
+      | (solve_by_elim (transparency := .reducible) (maxDepth := 30) using $tag:ident)
       | calls_entry)
