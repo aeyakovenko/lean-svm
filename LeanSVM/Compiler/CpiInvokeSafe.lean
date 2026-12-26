@@ -285,10 +285,6 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
   have seen := clear blk _ entry at_ dst _ args ss rfl rfl notRejected
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)
   have part := seen.mono sub
-  have noInfos : (invocation ir.mem env (evalCallArgs ir args)).infos = [] := by
-    change decodeCpiInfos ir.mem _ (evalCallArgs ir args).2.2.1.toNat = []
-    rw [count]
-    rfl
   refine contract_of_seen low agree handler baseline
     { header := head.2.2.2
       infoArray := fun off h => by rw [count] at h; exact absurd h (Nat.not_lt_zero _)
@@ -299,10 +295,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       metaKeys := part.metaKeys
       infos := part.infos
       recorded := part.recorded
-      slots := part.slots } fun _ i hi => ?_
-  have := cpiActiveInfos_mem hi
-  rw [noInfos] at this
-  cases this
+      slots := part.slots } (.inl (by rw [count]; rfl))
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where

@@ -847,4 +847,18 @@ theorem Room.jump {maxDepth lo mem mem1 bytes bid tgt t} {need : Array Nat}
   have := room some
   omega
 
+/-- The records of the decoded infos array are 56 bytes apart. -/
+theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
+    ∀ (n : Nat) (p : UInt64) (info : CpiAccountInfo), info ∈ decodeCpiInfos mem p n →
+      ∃ k < n, info.infoPtr = p + UInt64.ofNat (56 * k)
+  | 0, _, _, h => by cases h
+  | n + 1, p, info, h => by
+    rcases List.mem_cons.mp h with rfl | h
+    · exact ⟨0, Nat.succ_pos _, (UInt64.add_zero p).symm⟩
+    obtain ⟨k, lt, eq⟩ := decodeCpiInfos_infoPtr mem n (p + 56) info h
+    refine ⟨k + 1, Nat.succ_lt_succ lt, ?_⟩
+    rw [eq, Nat.mul_succ, Nat.add_comm, UInt64.ofNat_add, UInt64.add_assoc]
+    rfl
+
+
 end LeanSVM.Compiler.SpillReachability

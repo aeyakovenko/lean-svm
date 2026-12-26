@@ -410,15 +410,8 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
       infos := seen.infos
       recorded := seen.recorded
       slots := seen.slots }
-  have none_ : (LowerSyscallFraming.invocation m₂ env a).infos = [] := by
-    change decodeCpiInfos m₂ a.2.1 a.2.2.1.toNat = []
-    rw [count]
-    rfl
   have contract : HostMemoryContract (CellByte true) env a m₂ m₁ :=
-    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole fun _ i active => by
-      have := cpiActiveInfos_mem active
-      rw [none_] at this
-      cases this
+    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole (.inl (by rw [count]; rfl))
   have frame := invokeSigned_spillFrame_sub (CellByte true) (CellByte true) (CellByte true) (fun _ h => h)
     (fun _ h => h) a env m₂ m₁ rv mem' env' agree contract
   obtain ⟨mem'', run'⟩ := frame.1 run
