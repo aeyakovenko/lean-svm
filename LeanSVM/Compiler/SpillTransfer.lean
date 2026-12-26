@@ -5496,6 +5496,11 @@ def spillRefineVal (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
     let (lo, hi) := refineLoHi x y rl rh op
     if hi < lo then .bot
     else if lo == hi && 0 ≤ lo && hi < 2 ^ 64 then .const (UInt64.ofNat lo.toNat)
+    -- A value checked to lie between the input's start and near the top of the address space is
+    -- an input address. The upper end is asked to be large because a range with a small one is
+    -- more use as a range.
+    else if 0x400000000 ≤ lo && 2 ^ 63 ≤ hi && hi < 2 ^ 64 - 1 then
+      .inputPtr (lo - 0x400000000) (hi - 0x400000000)
     else .range lo hi
   | _ => cur
 def spillRefineVar (env : SpillEnv) (op : CmpOp) (lhs : VReg) (rhs : SpillVal) : SpillEnv :=
@@ -5773,6 +5778,7 @@ theorem spillRefineBranch_callerBox_pres (env : SpillEnv) (t : Term) (taken useW
     all_goals dsimp only [spillRefineVal]
     all_goals try split
     all_goals try split
+    all_goals try split
     all_goals first | exact Or.inl rfl | exact Or.inr rfl
   have hBase : P env (spillRefineBase env t taken) := by
     have hSet2 : ∀ {e0 e1} d v, P e0 e1 → (v = e0.get d ∨ v.isCallerBox = false) → P e0 (e1.setValOnly d v) :=
@@ -5988,6 +5994,7 @@ theorem spillRefineVal_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp
   all_goals split
   all_goals try omega
   all_goals split
+  all_goals try split
   all_goals try (simp only [SpillVal.Models, spillAddr]
                  omega)
   all_goals (
@@ -6049,6 +6056,7 @@ theorem spillRefineVal_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : I
     all_goals split
     all_goals try omega
     all_goals split
+    all_goals try split
     all_goals try (simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
                    omega)
     all_goals (

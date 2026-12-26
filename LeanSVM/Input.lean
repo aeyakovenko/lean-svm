@@ -104,6 +104,29 @@ namespace AccountView
 
 end AccountView
 
+/-! ### Addresses read from memory -/
+
+/-- For an address read back from memory: the caller knows it lies in the input, the checker does not. Gives `p`, and
+    refuses it unless it is at or above the input region with `room` bytes of address space left behind it. Compiled
+    code that writes through such an address certifies only after this check. `room` must not be `0`. -/
+@[inline] def inputAddr (p room : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (p >= ACC_MEM_LO) Err.invalidAccountData
+  SolanaM.require (p < 0 - room) Err.invalidAccountData
+  return p
+
+/-- The check passes, and gives `p`, for every address from the input's start whose `room` bytes end below `2 ^ 64`.
+    Every byte of a serialized input is such an address. -/
+theorem inputAddr_ok {p room : UInt64} (hLo : 0x400000000 ≤ p.toNat) (hRoom : 0 < room.toNat)
+    (hHi : p.toNat + room.toNat < 2 ^ 64) (s : SvmState) : inputAddr p room s = .ok p s := by
+  have h1 : p >= ACC_MEM_LO := UInt64.le_iff_toNat_le.mpr hLo
+  have h2 : p < 0 - room := by
+    have := room.toNat_lt
+    rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, show (0 : UInt64).toNat = 0 from rfl]
+    omega
+  unfold inputAddr SolanaM.require
+  rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)]
+  rfl
+
 /-! ### Inline 32-Byte Pubkey Equality & Copy (no syscall, four `u64` words) -/
 
 /-- Compare two 32-byte Pubkeys at `p1` and `p2` using 4 unrolled `u64` loads.
