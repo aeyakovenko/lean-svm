@@ -20,12 +20,6 @@ open LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.MathSpecs
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.LowerSyscallFraming
 open LeanSVM.Compiler.CompileProofs
 
-/-- The account `a`'s length word is outside what a call may write of the account `b`. -/
-def Apart (s : SvmState) (a b : AccountView) : Prop :=
-  ∀ cs, cpiSlotAt s.callerSlots (b + ABI.accLamportsOffset) = some cs →
-    a.toNat + 88 ≤ b.toNat ∨
-      b.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ a.toNat + 80
-
 /-- What a sequence of calls on the accounts `accs` needs of a state. -/
 structure Holds (accs : List AccountView) (s : SvmState) : Prop where
   stack : s.stackSp.toNat ≤ stackCell.toNat

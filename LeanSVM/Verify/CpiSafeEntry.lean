@@ -25,11 +25,13 @@ open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWri
 open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 
 /-- What an entry leaves true up to its call. `stack`: only the clock was taken. `recorded`: the runtime's record of
-the accounts. `slots`: each parsed account is still as that record says. -/
+the accounts. `slots`: each parsed account is still as that record says. `apart`: what a call may write of one does
+not reach the length of another. -/
 structure Standing (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop where
   stack : s.stackSp = top
   recorded : ∀ cs ∈ s.callerSlots, Slot cs
   slots : ∀ i, InputAccount s (p.slot i)
+  apart : ∀ i j, p.slot i = p.slot j ∨ Apart s (p.slot i) (p.slot j)
 
 /-- A step after the writes that runs the same under the guard, wherever the entry can reach it. -/
 def GuardedAfter [GuardCode] (C : Clear) (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (step : SolanaM Unit) :
@@ -157,6 +159,36 @@ private theorem offset_grows {specs : List SerializedAccSpec} {ixLen : UInt64} {
   have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less hj
   omega
 
+/-- The record of a parsed account is the one made of it. -/
+private theorem found_slot {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {k : Nat} (h : k < specs.length)
+    (nd : (specs[k]'h).isDup = false) :
+    cpiSlotAt (callerSlotsOfSpecs ACC_MEM_LO specs) (accPtr ACC_MEM_LO specs k + ABI.accLamportsOffset) =
+      some (callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h)) := by
+  unfold cpiSlotAt
+  have own : callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h) ∈ callerSlotsOfSpecs ACC_MEM_LO specs :=
+    mem_callerSlotsOfSpecs.2 ⟨k, h, nd, rfl⟩
+  cases found : (callerSlotsOfSpecs ACC_MEM_LO specs).find?
+      (fun c => c.info.lamportsPtr == accPtr ACC_MEM_LO specs k + ABI.accLamportsOffset) with
+  | none => exact absurd (beq_self_eq_true _) (List.find?_eq_none.1 found _ own)
+  | some c =>
+    obtain ⟨j, hj, ndj, rfl⟩ := mem_callerSlotsOfSpecs.1 (List.mem_of_find?_eq_some found)
+    have same := beq_iff_eq.1 (List.find?_some found :)
+    have pointers : accPtr ACC_MEM_LO specs j = accPtr ACC_MEM_LO specs k := by
+      have := congrArg (fun v => v - ABI.accLamportsOffset) same
+      simpa [callerSlotOfSpec, UInt64.add_sub_cancel] using this
+    have offsets := congrArg UInt64.toNat pointers
+    rw [valid.accPtr_toNat (Nat.le_of_lt hj), valid.accPtr_toNat (Nat.le_of_lt h)] at offsets
+    have : j = k := by
+      rcases Nat.lt_trichotomy j k with less | equal | more
+      · have := offset_grows valid less (Nat.le_of_lt h)
+        omega
+      · exact equal
+      · have := offset_grows valid more (Nat.le_of_lt hj)
+        omega
+    subst this
+    rfl
+
 /-- A parsed account is one of the record's, with room to grow. -/
 theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {k : Nat} (h : k < specs.length)
@@ -183,33 +215,45 @@ theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : Sv
   refine ⟨⟨by have := valid.aboveAccLo; omega, callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h), ?_,
     ?_, ?_⟩, len, stride⟩
   · rw [slots]
-    unfold cpiSlotAt
-    have own : callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h) ∈ callerSlotsOfSpecs ACC_MEM_LO specs :=
-      mem_callerSlotsOfSpecs.2 ⟨k, h, nd, rfl⟩
-    cases found : (callerSlotsOfSpecs ACC_MEM_LO specs).find?
-        (fun c => c.info.lamportsPtr == accPtr ACC_MEM_LO specs k + ABI.accLamportsOffset) with
-    | none => exact absurd (beq_self_eq_true _) (List.find?_eq_none.1 found _ own)
-    | some c =>
-      obtain ⟨j, hj, ndj, rfl⟩ := mem_callerSlotsOfSpecs.1 (List.mem_of_find?_eq_some found)
-      have same := beq_iff_eq.1 (List.find?_some found :)
-      have pointers : accPtr ACC_MEM_LO specs j = accPtr ACC_MEM_LO specs k := by
-        have := congrArg (fun v => v - ABI.accLamportsOffset) same
-        simpa [callerSlotOfSpec, UInt64.add_sub_cancel] using this
-      have offsets := congrArg UInt64.toNat pointers
-      rw [valid.accPtr_toNat (Nat.le_of_lt hj), at_] at offsets
-      have : j = k := by
-        rcases Nat.lt_trichotomy j k with less | equal | more
-        · have := offset_grows valid less (Nat.le_of_lt h)
-          omega
-        · exact equal
-        · have := offset_grows valid more (Nat.le_of_lt hj)
-          omega
-      subst this
-      rfl
+    exact found_slot valid h nd
   · change _ + 88 + (specs[k]'h).dataLen.toNat + _ ≤ _
     omega
   · rw [len]
     exact Nat.le_add_right _ _
+
+/-- Two parsed accounts that are not duplicates lie apart: each with its room to grow. -/
+private theorem parsed_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {i j : Nat} (hi : i < specs.length)
+    (hj : j < specs.length) (freshI : dupAt specs i = false) (freshJ : dupAt specs j = false)
+    (slots : t.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) :
+    accPtr ACC_MEM_LO specs i = accPtr ACC_MEM_LO specs j ∨
+      CpiSafeBound.Apart t (accPtr ACC_MEM_LO specs i) (accPtr ACC_MEM_LO specs j) := by
+  rcases Nat.lt_trichotomy i j with less | rfl | more
+  rotate_left
+  · exact .inl rfl
+  all_goals
+    refine .inr fun cs found => ?_
+    have nd : (specs[j]'hj).isDup = false := by simpa [dupAt, hj] using freshJ
+    rw [slots, found_slot valid hj nd] at found
+    obtain rfl := Option.some.inj found
+    have atI := valid.accPtr_toNat (Nat.le_of_lt hi)
+    have atJ := valid.accPtr_toNat (Nat.le_of_lt hj)
+    have width : ∀ k (h : k < specs.length), dupAt specs k = false →
+        88 + (specs[k]'h).dataLen.toNat + 10248 ≤ (specs[k]'h).stride.toNat := fun k h fresh =>
+      (parsed_account (s := { s with callerSlots := callerSlotsOfSpecs ACC_MEM_LO specs })
+        (ValidSerializedInput.of_mem_eq (s1 := s) rfl valid) h fresh rfl).2.2
+    have wideI := width i hi freshI
+    have wideJ := width j hj freshJ
+    have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+    change _ ∨ _ + 88 + (specs[j]'hj).dataLen.toNat + _ ≤ _
+  · refine .inr ?_
+    have step := accOffsetNat_succ hj
+    have := accOffsetNat_mono (accs := specs) (i := j + 1) (j := i) more (Nat.le_of_lt hi)
+    omega
+  · refine .inl ?_
+    have step := accOffsetNat_succ hi
+    have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less (Nat.le_of_lt hj)
+    omega
 
 /-- A word of an account's header is outside every account's data. -/
 theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
@@ -450,9 +494,20 @@ theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt
         have only := wordsN_only_mem k ps fs w
         have stackKept : (writeWordsN k ps fs w).stackSp = w.stackSp := by rw [only]
         have slotsKept : (writeWordsN k ps fs w).callerSlots = w.callerSlots := by rw [only]
-        refine ⟨stackKept.trans stack, fun cs inside => ?_, fun i => ?_⟩
+        refine ⟨stackKept.trans stack, fun cs inside => ?_, fun i => ?_, fun i j => ?_⟩
         · rw [slotsKept, slotsW] at inside
           exact slot_of_valid validW cs inside
+        rotate_left
+        · have hi : i.val < specs.length := by omega
+          have hj : j.val < specs.length := by omega
+          have slotI : p.slot i = accPtr ACC_MEM_LO specs i.val := by
+            subst cursor
+            rfl
+          have slotJ : p.slot j = accPtr ACC_MEM_LO specs j.val := by
+            subst cursor
+            rfl
+          rw [slotI, slotJ]
+          exact parsed_apart validW hi hj (fresh i) (fresh j) (slotsKept.trans slotsW)
         have here : i.val < specs.length := by omega
         obtain ⟨account, length, wide⟩ := parsed_account validW here (fresh i) slotsW
         have slotAt : p.slot i = accPtr ACC_MEM_LO specs i.val := by
