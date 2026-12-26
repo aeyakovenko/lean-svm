@@ -100,7 +100,7 @@ def externOk (sym : String) : Bool := !(sym == "sol_sha256")
 
 /-- The syscalls that can be refused. -/
 def refusalSyms : List String := ["sol_set_return_data", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
-  "sol_create_program_address", "sol_try_find_program_address"]
+  "sol_create_program_address", "sol_try_find_program_address", "sol_invoke_signed_c"]
 
 /-- When a syscall of `refusalSyms` answers an error: exactly when the source action does. The only
     way to `Out.refused`. -/
@@ -125,6 +125,10 @@ def refusal (sym : String) (args : List MonoVal) (mc : MonoMach) : Option (UInt6
     | .ok _ _ => none
   | "sol_try_find_program_address", [.scalar a, .scalar b, .scalar c, .scalar d, .scalar e] =>
     match sysTryFindProgramAddress a b c d e (SvmState.ofMemMeta mc.mem mc.host) with
+    | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+    | .ok _ _ => none
+  | "sol_invoke_signed_c", [.scalar ix, .scalar infos, .scalar n, .scalar seeds, .scalar m] =>
+    match sysInvokeSignedC ix infos n seeds m (SvmState.ofMemMeta mc.mem mc.host) with
     | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
     | .ok _ _ => none
   | _, _ => none
@@ -517,16 +521,17 @@ theorem stepStar_trans {a b c : MonoState} (h1 : MonoStepStar m ro a b) (h2 : Mo
   | refl => exact h2
   | step hs _ ih => exact .step hs (ih h2)
 
-/-- From `code` the machine reaches a syscall that traps, under any continuation. -/
-def Refuses (code : MonoCode) (e : MonoEnv) (mc : MonoMach) : Prop :=
+/-- From `code` the machine reaches a syscall that refuses with the code `c`, under any continuation. -/
+def Refuses (code : MonoCode) (e : MonoEnv) (mc : MonoMach) (c : UInt64) : Prop :=
   ∀ k, ∃ x sym args body e' k' mc',
     MonoStepStar m ro (.running code e k mc) (.running (.letBind x (.externCall sym args) body) e' k' mc') ∧
-      evalRhs m ro e' mc' (.externCall sym args) = .trap
+      evalRhs m ro e' mc' (.externCall sym args) = .trap ∧
+      ∃ xs s, evalAtoms e' args = some xs ∧ refusal sym xs mc' = some (c, s)
 
 /-- What the machine does where the meaning says how a run ends. -/
 def Gets (code : MonoCode) (e : MonoEnv) (mc : MonoMach) : Out → Prop
   | .done v mc' => Reaches m ro code e mc v mc'
-  | .refused _ _ => Refuses m ro code e mc
+  | .refused c _ => Refuses m ro code e mc c
 
 /-- The machine's environment holds exactly these variables. -/
 def Agrees (e : MonoEnv) (l : Vars) : Prop := e.vars = look l
@@ -656,6 +661,14 @@ theorem refusal_trap {e : MonoEnv} {l : Vars} (hA : Agrees e l) {sym : String} {
         simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
       simp only [evalRhs, he, sysArgs, hn]
     · cases hr
+  · rename_i ix infos n seeds k _
+    split at hr
+    · rename_i c s hs
+      have hn : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_invoke_signed_c" (ix, infos, n, seeds, k)
+          mc.mem mc.host = none := by
+        simp only [LeanSVM.Compiler.CompileProofs.solanaSyscallSem, hs]
+      simp only [evalRhs, he, sysArgs, hn]
+    · cases hr
   · cases hr
 
 theorem plain_reaches {x : MonoVar} {rhs : MonoRhs} {body : MonoCode} {e : MonoEnv} {mc mc₁ : MonoMach}
@@ -733,7 +746,7 @@ theorem rhs_done (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs : M
 /-- One `letBind` that is refused. -/
 theorem rhs_refused (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs : MonoRhs)
     (body : MonoCode) (e : MonoEnv) (l : Vars) (hA : Agrees e l) (c : UInt64) (mc mc₁ : MonoMach)
-    (h : denoteRhsR m ro call l rhs mc = some (.refused c mc₁)) : Refuses m ro (.letBind x rhs body) e mc := by
+    (h : denoteRhsR m ro call l rhs mc = some (.refused c mc₁)) : Refuses m ro (.letBind x rhs body) e mc c := by
   have plain : ∀ r : MonoRhs, (match evalRhs m ro e mc r with
       | .val z mc₂ => some (Out.done z mc₂)
       | _ => none) ≠ some (.refused c mc₁) := by
@@ -754,7 +767,9 @@ theorem rhs_refused (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs 
         split at h
         · rename_i c' mc' hr
           intro k
-          exact ⟨x, sym, args, body, e, k, mc, .refl _, refusal_trap m ro hA ha hr⟩
+          exact ⟨x, sym, args, body, e, k, mc, .refl _, refusal_trap m ro hA ha hr, xs, _, (atoms_eq hA args).trans ha, by
+            simp only [Option.some.injEq, Out.refused.injEq] at h
+            exact h.1 ▸ hr⟩
         · exact (plain _ h).elim
   | app fn args =>
     simp only [denoteRhsR] at h
@@ -775,7 +790,7 @@ theorem rhs_refused (call : Calls) (hc : OracleOk m ro call) (x : MonoVar) (rhs 
           simp only [hb] at h
           have hr : evalRhs m ro e mc (.app fn args) = .call d.body ce := by
             simp only [evalRhs, ha, hf, hb]
-          have hcallee : Refuses m ro d.body ce mc := hc fn xs mc _ h d hf ce hb
+          have hcallee : Refuses m ro d.body ce mc c := hc fn xs mc _ h d hf ce hb
           intro k
           obtain ⟨x', sym, args', body', e₂, k', mc₂, hrun, ht⟩ := hcallee (.call x body e :: k)
           exact ⟨x', sym, args', body', e₂, k', mc₂, .step (.letCall hr) hrun, ht⟩
@@ -1284,8 +1299,21 @@ theorem sound (T : Table) (μ : Lean.Name → List MonoVal → Nat)
 
 /-! ## The entry -/
 
-/-- A source run is a halting run of the lowered code, or that run is refused. -/
-theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
+/-- Some run of the source reaches a syscall that refuses with the code `c`. -/
+def SourceRefusesWith (m : MonoProgram) (ro : MonoRodata) (x : Input) (c : UInt64) : Prop :=
+  ∃ v sym args body e k mc,
+    MonoStepStar m ro (MonoState.init m x) (.running (.letBind v (.externCall sym args) body) e k mc) ∧
+    evalRhs m ro e mc (.externCall sym args) = .trap ∧
+    ∃ xs s, evalAtoms e args = some xs ∧ refusal sym xs mc = some (c, s)
+
+theorem SourceRefusesWith.refuses {m : MonoProgram} {ro : MonoRodata} {x : Input} {c : UInt64}
+    (h : SourceRefusesWith m ro x c) : SourceRefuses m ro x :=
+  let ⟨v, sym, args, body, e, k, mc, reach, trap, _⟩ := h
+  ⟨v, sym, args, body, e, k, mc, reach, trap⟩
+
+/-- A source run is a halting run of the lowered code, or that run is refused, with the code the source
+answers. -/
+theorem entry_runs_code (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
     (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
@@ -1294,7 +1322,7 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
     (x : Input) (s : SvmState) (hIn : InputRep x s) (hP : P x s) (code : UInt64) (s' : SvmState)
     (hRun : SolanaM.runEntry (f x.ptr) s = (code, s')) :
     (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
-      (code ≠ 0 ∧ SourceRefuses m ro x ∧ noRefusal m ≠ true) := by
+      (code ≠ 0 ∧ (∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c) ∧ noRefusal m ≠ true) := by
   have hbind : bindAll MonoEnv.empty [param] [.scalar ACC_MEM_LO]
       = some (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) := rfl
   have hx := hPtr x s hP
@@ -1310,7 +1338,7 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
   have finish : ∀ v mc' y, liftStep enc (f ACC_MEM_LO) ⟨x.initMem, x.hostState⟩
       = some (v, mc') → entryCode v = some y.retCode → y.finalMem = mc'.mem → y.finalHost = mc'.host →
       MonoHalts m ro x y ∨
-        (∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefuses m ro x ∧ noRefusal m ≠ true) := by
+        (∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c ∧ noRefusal m ≠ true) := by
     intro v mc' y h hv hm hh
     obtain ⟨o, ho, hg, hn⟩ := hc m.entry [.scalar ACC_MEM_LO] _ _ ((hT _).trans h) _ hd _ hbind
     cases o with
@@ -1334,7 +1362,14 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
       cases hf : f ACC_MEM_LO s with
       | ok u s₁ => simp [hf] at h
       | err c s₁ =>
-        refine Or.inr ⟨c, s₁, rfl, ⟨y', sym, args, b, e', k', mc₂, ?_, htrap⟩, fun h => hn h _ _ rfl⟩
+        have same : c₀ = c := by
+          simp only [hf, Option.some.injEq, Prod.mk.injEq, MonoVal.ctor.injEq, List.cons.injEq,
+            MonoVal.scalar.injEq] at h
+          first
+            | exact h.1.2.1.symm
+            | exact h.1.2.1
+            | (trace_state; done)
+        refine Or.inr ⟨c, s₁, rfl, ⟨y', sym, args, b, e', k', mc₂, ?_, same ▸ htrap⟩, fun h => hn h _ _ rfl⟩
         rw [hinit]
         exact hrun
   rw [hx] at hRun
@@ -1352,14 +1387,28 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hRun
     rcases finish (.ctor 1 [.scalar c, .erased]) ⟨s₁.mem, s₁.toMeta⟩
         ⟨if c == 0 then Err.customBase else c, s₁.mem, s₁.toMeta⟩
-        (by simp only [liftStep, hs, h]) rfl rfl rfl with halts | ⟨_, _, _, refused⟩
+        (by simp only [liftStep, hs, h]) rfl rfl rfl with halts | ⟨c₁, s₂, hf, refused, answers⟩
     · exact Or.inl ⟨_, halts, OutputRep.of_exact rfl rfl rfl⟩
-    · refine Or.inr ⟨?_, refused⟩
+    · refine Or.inr ⟨?_, ⟨c₁, s₂, h.symm.trans hf, refused⟩, answers⟩
       split
       · decide
       · rename_i hc
         intro h0
         exact hc (beq_iff_eq.mpr h0)
+
+/-- A source run is a halting run of the lowered code, or that run is refused. -/
+theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
+    (f : Entrypoint) (param : MonoVar) (body : MonoCode)
+    (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
+    (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
+    (enc : Unit → MonoVal)
+    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
+    (x : Input) (s : SvmState) (hIn : InputRep x s) (hP : P x s) (code : UInt64) (s' : SvmState)
+    (hRun : SolanaM.runEntry (f x.ptr) s = (code, s')) :
+    (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
+      (code ≠ 0 ∧ SourceRefuses m ro x ∧ noRefusal m ≠ true) :=
+  (entry_runs_code m ro T hc f param body hd P hPtr enc hT x s hIn hP code s' hRun).imp_right
+    fun ⟨nz, ⟨_, _, _, refused⟩, answers⟩ => ⟨nz, refused.refuses, answers⟩
 
 /-- From the entry's equation to what the certificate asks of the source. -/
 theorem sourceCorrespondenceOrRefuses (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
