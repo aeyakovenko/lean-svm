@@ -226,6 +226,14 @@ theorem ite_iteProp {α : Type} (c p q : Prop) [Decidable c] [Decidable p] [Deci
 theorem decide_as_ite (p : Prop) (i j : Decidable p) : @decide p i = @ite Bool p j true false := by
   by_cases h : p <;> simp [h]
 
+theorem beq_known {α : Type} [BEq α] [LawfulBEq α] {a b : α} {c : Bool} (h : (a = b) = (c = true)) :
+    (a == b) = c := by
+  cases c <;> simp_all
+
+theorem bne_known {α : Type} [BEq α] [LawfulBEq α] {a b : α} {c : Bool} (h : (a = b) = (c = true)) :
+    (a != b) = !c := by
+  cases c <;> simp_all
+
 theorem decide_known_true (p : Prop) [Decidable p] (h : p = True) : decide p = true := by simp [h]
 
 theorem decide_known_false (p : Prop) [Decidable p] (h : p = False) : decide p = false := by simp [h]
@@ -475,6 +483,11 @@ def constantIf? (e : Expr) : MetaM (Option Simp.Result) := do
 later in the source has to stay as it is written, since the jumps to a join point are compared. -/
 def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
   let known? (c : Expr) : SimpM (Option (Bool × Expr)) := do
+    -- The source may still have `b ≥ a` where `a ≤ b` is known.
+    let c := match c.getAppFnArgs with
+      | (``GE.ge, #[α, i, a, b]) => mkApp4 (.const ``LE.le c.getAppFn.constLevels!) α i b a
+      | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
+      | _ => c
     for f in facts do
       if f.cond.getAppFn == c.getAppFn && f.cond.getAppNumArgs == c.getAppNumArgs then
         if ← withReducible <| isDefEq f.cond c then
@@ -499,6 +512,18 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       let some (holds, h) ← known? a[0]! | return .continue
       let proof ← mkAppOptM (if holds then ``decide_known_true else ``decide_known_false) #[a[0]!, a[1]!, h]
       return .done { expr := mkConst (if holds then ``true else ``false), proof? := proof }
+    if e.isAppOfArity ``BEq.beq 4 || e.isAppOfArity ``bne 4 then
+      let equation ← mkEq a[2]! a[3]!
+      let some (holds, h) ← known? equation | return .continue
+      let c := mkConst (if holds then ``true else ``false)
+      let decided ← mkAppM (if holds then ``eq_true else ``eq_false)
+        #[← if holds then mkEqRefl c else pure (mkConst ``Bool.false_ne_true)]
+      let h ← mkExpectedTypeHint (← mkEqTrans h (← mkEqSymm decided)) (← mkEq equation (← mkEq c (mkConst ``true)))
+      if e.isAppOf ``BEq.beq then
+        return .done { expr := c, proof? := ← mkAppOptM ``beq_known #[none, a[1]!, none, a[2]!, a[3]!, c, h] }
+      return .done {
+        expr := mkConst (if holds then ``false else ``true)
+        proof? := ← mkAppOptM ``bne_known #[none, a[1]!, none, a[2]!, a[3]!, c, h] }
     -- A `Bool` that was matched is a constant from there on.
     for f in facts do
       if let some (_, b, t) := f.cond.eq? then
@@ -563,27 +588,32 @@ def structOf? (e : Expr) : MetaM (Option Simp.Result) := do
 
 /-- Does not go below what is not decided yet: the arms of a match or `if` on an unknown value, and what
 follows an operation. The walk comes there with less left open. -/
-def stopEarly (e : Expr) : SimpM Simp.Step := do
+def stopEarly (whole : Bool) (e : Expr) : SimpM Simp.Step := do
   let below (d : Expr) (put : Expr → MetaM Expr) (settled : Expr → MetaM Bool) : SimpM Simp.Step := do
     let r ← Simp.simp d
     let e' := (← put r.expr).headBeta
-    let whole : Simp.Result ← match (← stated d r).proof? with
+    let result : Simp.Result ← match (← stated d r).proof? with
       | none => pure { expr := e' }
       | some h =>
         let f ← withLocalDeclD `d (← inferType d) fun x => do mkLambdaFVars #[x] (← put x)
         pure { expr := e', proof? := ← mkCongrArg f (← mkExpectedTypeHint h (← mkEq d r.expr)) }
-    if ← settled r.expr then return .visit whole
-    return .done whole
+    if ← settled r.expr then return .visit result
+    if whole then return .continue (some result)
+    return .done result
   if let .letE _ t v b _ := e then
     -- An instance in `b` can be about the proposition as it is written.
     if t.isProp then return .visit { expr := b.instantiate1 v }
     return ← below v (fun v => return b.instantiate1 v) fun _ => return true
   if let some (m, k) := bindParts? e then
     let r ← Simp.simp m
-    let whole ← bindAfter e m k r
-    let next ← head (fun e => return { expr := e }) whole.expr
-    if next.expr == whole.expr then return .done whole
-    return .visit (← whole.mkEqTrans next)
+    let result ← bindAfter e m k r
+    let next ← head (fun e => return { expr := e }) result.expr
+    unless next.expr == result.expr do return .visit (← result.mkEqTrans next)
+    unless whole do return .done result
+    let k' ← Simp.simp k
+    let f := result.expr.appFn!
+    let rest : Simp.Result := { expr := .app f k'.expr, proof? := ← k'.proof?.mapM (mkCongrArg f ·) }
+    return .done (← result.mkEqTrans rest)
   if e.isAppOfArity ``Decidable.decide 2 then
     -- The instance can be about a constant that is unfolded by now, so the usual one is put in its place.
     let (p, i) := (e.getArg! 0, e.getArg! 1)
@@ -602,15 +632,15 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
       let h ← mkExpectedTypeHint (← r.getProof) (← mkEq a[1]! (mkConst ``False))
       return .visit { expr := a[4]!, proof? := ← app ``ite_known_false (a.map some |>.push h) }
     if r.expr == a[1]! then
-      if a[0]!.isAppOf ``SolanaM then return .done { expr := e }
+      if a[0]!.isAppOf ``SolanaM && !whole then return .done { expr := e }
       -- A value is copied to where it is used, so all of it is brought to its form first.
       let x ← Simp.simp a[3]!
       let y ← Simp.simp a[4]!
-      let whole : Simp.Result ← if x.expr == a[3]! && y.expr == a[4]! then pure { expr := e } else
+      let result : Simp.Result ← if x.expr == a[3]! && y.expr == a[4]! then pure { expr := e } else
         let proof ← app ``ite_arms #[none, a[1]!, a[2]!, a[3]!, x.expr, a[4]!, y.expr, ← x.getProof, ← y.getProof]
         pure { expr := ← app ``ite #[a[0]!, a[1]!, a[2]!, x.expr, y.expr], proof? := proof }
-      if let some r ← structOf? whole.expr then return .visit (← whole.mkEqTrans r)
-      return .done whole
+      if let some r ← structOf? result.expr then return .visit (← result.mkEqTrans r)
+      return .done result
     let h ← r.getProof
     let h ← mkExpectedTypeHint h (← mkEq a[1]! r.expr)
     -- The rules about conditions are stated with the usual instances.
@@ -626,8 +656,8 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
         return (← reduceKnown? ({ info with discrs := #[d] }.toExpr)).isSome
   return .continue
 
-/-- `e` in the form in which it is compared, as far as it is reached. -/
-def Env.normal (env : Env) (e : Expr) : MetaM Simp.Result := do
+/-- `e` in the form in which it is compared, as far as it is reached, or all of it. -/
+def Env.normal (env : Env) (e : Expr) (whole := false) : MetaM Simp.Result := do
   let methods := Simp.mkDefaultMethodsCore env.simprocs
   let explicit (e : Expr) : Simp.Step → MetaM Simp.Step
     | .done r => return .done (← stated e r)
@@ -636,7 +666,7 @@ def Env.normal (env : Env) (e : Expr) : MetaM Simp.Result := do
     | step => return step
   let methods := { methods with post := fun e => do explicit e (← methods.post e) }
   let methods := { methods with pre := fun e => do
-    match ← explicit e (← stopEarly e) with
+    match ← explicit e (← stopEarly whole e) with
     | .continue none => explicit e (← methods.pre e)
     | .done r =>
       -- A rule may be about the whole, such as the theorem about a call whose result is dropped.
@@ -1237,7 +1267,15 @@ elab_rules : tactic
         g.withContext do
           let (l, r) ← Same.sides g
           Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
-      Same.walk g
+      -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
+      -- are joined, it is gone. In a long function that can be too deep for Lean, and then it goes without.
+      let g ← g.withContext do
+        let (l, r) ← Same.sides g
+        let env ← read
+        let r' ← show MetaM Simp.Result from
+          tryCatchRuntimeEx (withCurrHeartbeats (env.normal r (whole := true))) fun _ => return { expr := r }
+        Same.change g { expr := l } r'
+      withCurrHeartbeats <| Same.walk g
       repeat
         if let some (n, g) := (← get).opened.back? then
           modify fun s => { s with opened := s.opened.pop }
