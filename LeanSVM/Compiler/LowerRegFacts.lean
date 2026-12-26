@@ -649,6 +649,137 @@ def bindFacts (original : List RegFact) (fs : List RegFact) : List (VReg × VReg
   | [] => fs
   | (d, s) :: rest => bindFacts original (kill (some d) fs ++ copyFacts original d s) rest
 
+/-! `bindFacts` scans both fact lists once per parameter, and a join of Core has many of both.
+The compiled code looks the sources up by register instead. -/
+
+/-- What `bindFacts` appends: the copies for each destination's last binding. -/
+private def bindCopies (original : List RegFact) : List (VReg × VReg) → List RegFact
+  | [] => []
+  | (d, s) :: rest =>
+    (if (rest.map (·.1)).contains d then [] else copyFacts original d s) ++ bindCopies original rest
+
+private def survives (ds : List VReg) (f : RegFact) : Bool :=
+  match f.reg? with
+  | some r => !ds.contains r
+  | none => true
+
+private theorem atReg_reg? {f : RegFact} {s d : VReg} (h : f.reg? = some s) :
+    (f.atReg d).reg? = some d := by
+  cases f <;> simp_all [RegFact.reg?, RegFact.atReg]
+
+private theorem filter_copyFacts (original : List RegFact) (d s : VReg) (ds : List VReg) :
+    (copyFacts original d s).filter (survives ds) =
+      if ds.contains d then [] else copyFacts original d s := by
+  have h : ∀ g ∈ copyFacts original d s, survives ds g = !ds.contains d := by
+    intro g hg
+    obtain ⟨f, hf, rfl⟩ := List.mem_map.mp hg
+    have hr : f.reg? = some s := by simpa using (List.mem_filter.mp hf).2
+    simp [survives, atReg_reg? hr]
+  split
+  next hd => exact List.filter_eq_nil_iff.mpr fun g hg => by rw [h g hg, hd]; decide
+  next hd => exact List.filter_eq_self.mpr fun g hg => by rw [h g hg]; simpa using hd
+
+private theorem bindFacts_split (original fs : List RegFact) (bs : List (VReg × VReg)) :
+    bindFacts original fs bs =
+      fs.filter (survives (bs.map (·.1))) ++ bindCopies original bs := by
+  induction bs generalizing fs with
+  | nil =>
+    have : fs.filter (survives []) = fs :=
+      List.filter_eq_self.mpr fun f _ => by unfold survives; split <;> simp
+    simp [bindFacts, bindCopies, this]
+  | cons b rest ih =>
+    obtain ⟨d, s⟩ := b
+    have hk : (kill (some d) fs).filter (survives (rest.map (·.1))) =
+        fs.filter (survives (d :: rest.map (·.1))) := by
+      unfold kill
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro f _
+      unfold survives
+      cases f.reg? with
+      | none => simp
+      | some r =>
+        by_cases h : r = d
+        · subst h; simp
+        · have h' : ¬ d = r := fun e => h e.symm
+          simp [bne, beq_false_of_ne h, beq_false_of_ne h']
+    simp only [bindFacts, ih, List.filter_append, filter_copyFacts, hk, List.map_cons,
+      bindCopies, List.append_assoc]
+
+private def factsByReg (fs : List RegFact) : Std.HashMap VReg (List RegFact) :=
+  fs.foldr (fun f m =>
+    match f.reg? with
+    | some r => m.insert r (f :: m.getD r [])
+    | none => m) ∅
+
+private theorem factsByReg_getD (fs : List RegFact) (s : VReg) :
+    (factsByReg fs).getD s [] = fs.filter (fun f => f.reg? == some s) := by
+  induction fs with
+  | nil => simp [factsByReg]
+  | cons f fs ih =>
+    have hstep : factsByReg (f :: fs) = match f.reg? with
+        | some r => (factsByReg fs).insert r (f :: (factsByReg fs).getD r [])
+        | none => factsByReg fs := rfl
+    rw [hstep]
+    cases hf : f.reg? with
+    | none => simp [ih, hf]
+    | some r =>
+      by_cases h : r = s
+      · subst h; simp [ih, hf]
+      · simp [Std.HashMap.getD_insert, ih, hf, h]
+
+private def bindStep (byReg : Std.HashMap VReg (List RegFact)) (b : VReg × VReg)
+    (acc : List RegFact × Std.HashSet VReg) : List RegFact × Std.HashSet VReg :=
+  if acc.2.contains b.1 then acc
+  else ((byReg.getD b.2 []).map (fun f => f.atReg b.1) ++ acc.1, acc.2.insert b.1)
+
+private theorem bindStep_spec (original : List RegFact) (bs : List (VReg × VReg)) :
+    (bs.foldr (bindStep (factsByReg original)) ([], ∅)).1 = bindCopies original bs ∧
+      ∀ r, (bs.foldr (bindStep (factsByReg original)) ([], ∅)).2.contains r =
+        (bs.map (·.1)).contains r := by
+  induction bs with
+  | nil => simp [bindCopies]
+  | cons b rest ih =>
+    obtain ⟨d, s⟩ := b
+    obtain ⟨h1, h2⟩ := ih
+    rw [List.foldr_cons]
+    generalize hacc : rest.foldr (bindStep (factsByReg original)) ([], ∅) = acc at h1 h2 ⊢
+    unfold bindStep
+    simp only [h2 d]
+    by_cases hd : (rest.map (·.1)).contains d
+    · refine ⟨by simp only [hd, ↓reduceIte, bindCopies, List.nil_append, h1], fun r => ?_⟩
+      simp only [hd, ↓reduceIte, h2 r, List.map_cons, List.contains_cons]
+      by_cases h : r = d
+      · subst h; simpa using hd
+      · simp [beq_false_of_ne h]
+    · refine ⟨?_, fun r => ?_⟩
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte, bindCopies, factsByReg_getD, h1, copyFacts]
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte, Std.HashSet.contains_insert, h2 r,
+          List.map_cons, List.contains_cons]
+        by_cases h : r = d
+        · subst h; simp
+        · have h' : ¬ d = r := fun e => h e.symm
+          simp [beq_false_of_ne h, beq_false_of_ne h']
+
+private def bindFactsFast (original fs : List RegFact) (bs : List (VReg × VReg)) : List RegFact :=
+  let acc := bs.foldr (bindStep (factsByReg original)) ([], ∅)
+  fs.filter (fun f => match f.reg? with | some r => !acc.2.contains r | none => true) ++ acc.1
+
+@[csimp] private theorem bindFacts_eq_fast : @bindFacts = @bindFactsFast := by
+  funext original fs bs
+  obtain ⟨h1, h2⟩ := bindStep_spec original bs
+  rw [bindFacts_split]
+  unfold bindFactsFast
+  dsimp only
+  rw [h1]
+  congr 1
+  apply List.filter_congr
+  intro f _
+  unfold survives
+  cases f.reg? with
+  | none => rfl
+  | some r => simp only [h2 r]
+
 def paramFacts (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
   let base := fs.filter (!·.isBlockLocal)
   bindFacts base base (ps.toList.zip args.toList)

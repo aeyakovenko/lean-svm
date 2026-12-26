@@ -1300,6 +1300,167 @@ private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact
       | none => []
     uniqueNarrowFacts (exact ++ widened)
 
+/-! A block of Core holds thousands of facts, and the three list scans below are quadratic in them.
+The compiled solver looks facts up by hash. The definitions above stay: the kernel reduces them. -/
+
+deriving instance Hashable for LeanSVM.Compiler.LowerRegFacts.RegFact
+deriving instance Hashable for NarrowFact
+
+/-- Keeps each element's first occurrence, like the folds it replaces. -/
+private def firstSeen {α : Type} [BEq α] [Hashable α]
+    (acc : List α × Std.HashSet α) (a : α) : List α × Std.HashSet α :=
+  if acc.2.contains a then acc else (a :: acc.1, acc.2.insert a)
+
+private theorem firstSeen_fold {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (xs acc : List α)
+    (seen : Std.HashSet α) (h : ∀ a, seen.contains a = acc.contains a) :
+    (xs.foldl firstSeen (acc, seen)).1 =
+      xs.foldl (fun acc a => if acc.contains a then acc else a :: acc) acc := by
+  induction xs generalizing acc seen with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons, List.foldl_cons]
+    by_cases hx : acc.contains x = true
+    · have : firstSeen (acc, seen) x = (acc, seen) := by simp only [firstSeen, h x, hx, ↓reduceIte]
+      rw [this, if_pos hx]; exact ih acc seen h
+    · have : firstSeen (acc, seen) x = (x :: acc, seen.insert x) := by
+        simp only [firstSeen, h x, hx, Bool.false_eq_true, ↓reduceIte]
+      rw [this, if_neg hx]
+      refine ih _ _ fun a => ?_
+      rw [Std.HashSet.contains_insert, h a, List.contains_cons, BEq.comm]
+
+private def uniqueNarrowFactsFast (fs : List NarrowFact) : List NarrowFact :=
+  (fs.foldl firstSeen ([], ∅)).1.reverse
+
+@[csimp] private theorem uniqueNarrowFacts_eq_fast :
+    @uniqueNarrowFacts = @uniqueNarrowFactsFast := by
+  funext fs
+  unfold uniqueNarrowFacts uniqueNarrowFactsFast
+  rw [firstSeen_fold fs [] ∅ (by simp)]
+
+private def aboutReg (r : VReg) : NarrowFact → Bool
+  | .reg f => f.reg? == some r
+  | _ => false
+
+private def factsOfReg (fs : List NarrowFact) : Std.HashMap VReg (List NarrowFact) :=
+  fs.foldr (fun f m =>
+    match f with
+    | .reg rf => match rf.reg? with
+      | some r => m.insert r (f :: m.getD r [])
+      | none => m
+    | _ => m) ∅
+
+private theorem factsOfReg_getD (fs : List NarrowFact) (r : VReg) :
+    (factsOfReg fs).getD r [] = fs.filter (aboutReg r) := by
+  induction fs with
+  | nil => simp [factsOfReg]
+  | cons f fs ih =>
+    have hstep : factsOfReg (f :: fs) = match f with
+        | .reg rf => match rf.reg? with
+          | some r => (factsOfReg fs).insert r (f :: (factsOfReg fs).getD r [])
+          | none => factsOfReg fs
+        | _ => factsOfReg fs := rfl
+    rw [hstep]
+    cases f with
+    | reg rf =>
+      cases hr : rf.reg? with
+      | none => simp [ih, aboutReg, hr]
+      | some q =>
+        by_cases h : q = r
+        · subst h; simp [ih, aboutReg, hr]
+        · simp [Std.HashMap.getD_insert, ih, aboutReg, hr, h]
+    | _ => simp [ih, aboutReg]
+
+/-- One fact list, looked up by register. -/
+private structure NarrowIdx where
+  all : Std.HashSet NarrowFact
+  regs : Std.HashMap VReg (List NarrowFact)
+  slots : List NarrowFact
+
+private def NarrowIdx.of (fs : List NarrowFact) : NarrowIdx where
+  all := Std.HashSet.ofList fs
+  regs := factsOfReg fs
+  slots := fs.filter fun
+    | .stackSlot _ _ => true
+    | _ => false
+
+private def NarrowIdx.mask (x : NarrowIdx) (r : VReg) (m : UInt64) : Bool :=
+  hasMaskNarrow (x.regs.getD r []) r m
+
+private theorem NarrowIdx.mask_of (fs : List NarrowFact) (r : VReg) (m : UInt64) :
+    (NarrowIdx.of fs).mask r m = hasMaskNarrow fs r m := by
+  unfold NarrowIdx.mask NarrowIdx.of hasMaskNarrow
+  dsimp only
+  rw [factsOfReg_getD, List.any_filter]
+  congr 1
+  funext f
+  cases f with
+  | reg rf => cases rf <;> simp [aboutReg, RegFact.reg?]
+  | _ => simp [aboutReg]
+
+private theorem NarrowIdx.contains_of (fs : List NarrowFact) (f : NarrowFact) :
+    (NarrowIdx.of fs).all.contains f = fs.contains f :=
+  Std.HashSet.contains_ofList
+
+/-- `entailsNarrowFact` over an index. -/
+private def NarrowIdx.entails (x : NarrowIdx) : NarrowFact → Bool
+  | .reg (.masked r m) => x.mask r m
+  | .reg (.isBit r) => x.mask r 1
+  | .stackSlot off m => hasStackSlotMask x.slots off m
+  | f => x.all.contains f
+
+private theorem NarrowIdx.entails_of (fs : List NarrowFact) :
+    (NarrowIdx.of fs).entails = entailsNarrowFact fs := by
+  funext f
+  have slot : ∀ off m, hasStackSlotMask (NarrowIdx.of fs).slots off m = hasStackSlotMask fs off m := by
+    intro off m
+    unfold NarrowIdx.of hasStackSlotMask
+    dsimp only
+    rw [List.any_filter]
+    congr 1
+    funext g
+    cases g <;> simp
+  unfold NarrowIdx.entails entailsNarrowFact
+  split <;> simp only [NarrowIdx.mask_of, NarrowIdx.contains_of, slot]
+
+private def entailsAllNarrow (facts out : List NarrowFact) : Bool :=
+  facts.all fun fact => entailsNarrowFact out fact
+
+private def entailsAllNarrowFast (facts out : List NarrowFact) : Bool :=
+  facts.all (NarrowIdx.of out).entails
+
+@[csimp] private theorem entailsAllNarrow_eq_fast : @entailsAllNarrow = @entailsAllNarrowFast := by
+  funext facts out
+  simp only [entailsAllNarrow, entailsAllNarrowFast, NarrowIdx.entails_of]
+
+private def joinNarrowEdgeFactsFast (ins : List (List NarrowFact)) : List NarrowFact :=
+  match ins with
+  | [] => []
+  | [only] => uniqueNarrowFacts only
+  | first :: rest =>
+    let firstIdx := NarrowIdx.of first
+    let restIdx := rest.map NarrowIdx.of
+    let exact := first.filter fun f => restIdx.all fun x => x.all.contains f
+    let exactIdx := NarrowIdx.of exact
+    let regs := ((first.filterMap NarrowFact.reg?).foldl firstSeen ([], ∅)).1.reverse
+    let widened := regs.flatMap fun r =>
+      match strongestMask (fun m => firstIdx.mask r m && restIdx.all (·.mask r m)) with
+      | some m =>
+        if exactIdx.mask r m then [] else [.reg (.masked r m)]
+      | none => []
+    uniqueNarrowFacts (exact ++ widened)
+
+@[csimp] private theorem joinNarrowEdgeFacts_eq_fast :
+    @joinNarrowEdgeFacts = @joinNarrowEdgeFactsFast := by
+  funext ins
+  match ins with
+  | [] => rfl
+  | [_] => rfl
+  | first :: second :: rest =>
+    unfold joinNarrowEdgeFacts joinNarrowEdgeFactsFast
+    dsimp only
+    rw [firstSeen_fold (first.filterMap NarrowFact.reg?) [] ∅ (by simp)]
+    simp only [List.all_map, Function.comp_def, NarrowIdx.contains_of, NarrowIdx.mask_of]
+
 private def bb0PackLoads (f : Func) : List (VReg × Int16) :=
   match findBlock? f.blocks.toList 0 with
   | none => []
@@ -1402,7 +1563,7 @@ private def drainNarrowQ (outs : List OutSlotSummary)
                 (iq', bk', vis.set! edge.target true, cur.set! edge.target ufs)
               else
                 let prev := cur[edge.target]?.getD []
-                if prev.all (fun fact => entailsNarrowFact out fact) then
+                if entailsAllNarrow prev out then
                   (iq, bk, vis, cur)
                 else
                   let merged := joinNarrowEdgeFacts [prev, out]
