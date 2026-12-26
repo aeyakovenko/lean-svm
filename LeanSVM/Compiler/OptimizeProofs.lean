@@ -578,20 +578,20 @@ def VRegsAgreeOutside (dead : List VReg) (st1 st2 : IRState) : Prop :=
   ∀ v, v ∉ dead → st1.vregs v = st2.vregs v
 
 /-- List-based DCE keep predicate matching `Optimize.dceKeepStmt`. -/
-def dceKeepStmtList (live : List VReg) (s : Stmt) : Bool :=
+def dceKeepStmtList (live : VReg → Bool) (s : Stmt) : Bool :=
   if s.hasSideEffect then true
-  else s.defRegs.isEmpty || s.defRegs.any live.contains
+  else s.defRegs.isEmpty || s.defRegs.any live
 
 /-- Filter edge arguments according to target block parameters that are in `live`. -/
-def filterArgsByLive (live : List VReg) : List VReg → List VReg → List VReg
+def filterArgsByLive (live : VReg → Bool) : List VReg → List VReg → List VReg
   | [], _ => []
   | _, [] => []
   | p :: ps, a :: as =>
-    if live.contains p then a :: filterArgsByLive live ps as
+    if live p then a :: filterArgsByLive live ps as
     else filterArgsByLive live ps as
 
 /-- Filter terminator edge arguments using `blocks` and `live`. -/
-def filterTermByLive (blocks : List Block) (live : List VReg) (t : Term) : Term :=
+def filterTermByLive (blocks : List Block) (live : VReg → Bool) (t : Term) : Term :=
   let filtEdge (tgt : BlockId) (args : Array VReg) : Array VReg :=
     match findBlock? blocks tgt with
     | some tb => (filterArgsByLive live tb.params.toList args.toList).toArray
@@ -603,19 +603,27 @@ def filterTermByLive (blocks : List Block) (live : List VReg) (t : Term) : Term 
   | .brCmpImm op l imm t ta e ea => .brCmpImm op l imm t (filtEdge t ta) e (filtEdge e ea)
   | other => other
 
-/-- Pure, total translation validator for `Optimize.dcePass` given candidate `live : List VReg`. -/
-def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
+/-- `checkDceStep` with the set of live registers as a function. -/
+def checkDceStepWith (live : VReg → Bool) (f f' : Func) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
   (f.blocks.size == f'.blocks.size) &&
   (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
     (b.id == b'.id) &&
-    (b'.params.toList == b.params.toList.filter (live.contains ·)) &&
+    (b'.params.toList == b.params.toList.filter (live ·)) &&
     decide (b'.stmts.toList = b.stmts.toList.filter (dceKeepStmtList live)) &&
-    (b'.stmts.toList.all fun s => s.usedRegs.toList.all (live.contains ·)) &&
+    (b'.stmts.toList.all fun s => s.usedRegs.toList.all (live ·)) &&
     decide (b'.term = filterTermByLive f.blocks.toList live b.term) &&
-    (b'.term.usedRegs.toList.all (live.contains ·))
+    (b'.term.usedRegs.toList.all (live ·))
+
+/-- Pure, total translation validator for `Optimize.dcePass` given candidate `live : List VReg`. -/
+def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
+  checkDceStepWith (natMask live).testBit f f'
+
+theorem checkDceStep_eq (f f' : Func) (live : List VReg) :
+    checkDceStep f f' live = checkDceStepWith (fun v => live.contains v) f f' := by
+  rw [checkDceStep, testBit_natMask]
 
 private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEffect = false)
     (st : IRState) :
@@ -768,8 +776,8 @@ private def filterValsByLive (live : List VReg) : List VReg → List UInt64 → 
 
 private theorem filterArgsByLive_map_eq (live : List VReg) (qs bs : List VReg)
     (st1 st2 : IRState) (hAgree : VRegsAgreeOn live st1 st2)
-    (hArgLive : ∀ u ∈ filterArgsByLive live qs bs, u ∈ live) :
-    (filterArgsByLive live qs bs).map st2.vregs =
+    (hArgLive : ∀ u ∈ filterArgsByLive live.contains qs bs, u ∈ live) :
+    (filterArgsByLive live.contains qs bs).map st2.vregs =
       filterValsByLive live qs (bs.map st1.vregs) := by
   induction qs generalizing bs with
   | nil => cases bs <;> rfl
@@ -836,7 +844,7 @@ private theorem bindParallelVals_filterLive_agree (live : List VReg)
           ih vs1 (filterValsByLive live qs vs1) (st1.setVReg q v) (st2.setVReg q v) hAgree' hLen rfl
 
 private theorem filterArgsByLive_length (live : List VReg) (qs bs : List VReg) (hLen : qs.length = bs.length) :
-    (qs.filter (live.contains ·)).length = (filterArgsByLive live qs bs).length := by
+    (qs.filter (live.contains ·)).length = (filterArgsByLive live.contains qs bs).length := by
   induction qs generalizing bs with
   | nil =>
     cases bs with
@@ -855,17 +863,17 @@ private theorem filterArgsByLive_length (live : List VReg) (qs bs : List VReg) (
 private theorem bindBlockParams_filterLive_agree (live : List VReg) (ps args : Array VReg)
     (st1 st2 : IRState) (hAgree : VRegsAgreeOn live st1 st2)
     (hLen : ps.size = args.size)
-    (hArgLive : ∀ u ∈ filterArgsByLive live ps.toList args.toList, u ∈ live) :
+    (hArgLive : ∀ u ∈ filterArgsByLive live.contains ps.toList args.toList, u ∈ live) :
     VRegsAgreeOn live
       (LowerProofs.bindBlockParams ps args st1)
       (LowerProofs.bindBlockParams (ps.toList.filter (live.contains ·)).toArray
-                       (filterArgsByLive live ps.toList args.toList).toArray st2) := by
+                       (filterArgsByLive live.contains ps.toList args.toList).toArray st2) := by
   unfold LowerProofs.bindBlockParams
   have hLenL : ps.toList.length = (args.toList.map st1.vregs).length := by
     simp [hLen]
   have hMap := filterArgsByLive_map_eq live ps.toList args.toList st1 st2 hAgree hArgLive
   have hRes := bindParallelVals_filterLive_agree live ps.toList
-    (args.toList.map st1.vregs) ((filterArgsByLive live ps.toList args.toList).map st2.vregs)
+    (args.toList.map st1.vregs) ((filterArgsByLive live.contains ps.toList args.toList).map st2.vregs)
     st1 st2 hAgree hLenL hMap
   simpa using hRes
 
@@ -902,7 +910,7 @@ theorem checkBlocksCFG_edge_arity (params : Array VReg) (blocks : List Block)
     (blk : Block) (hblk : blk ∈ blocks) (tgt : BlockId) (args : Array VReg)
     (hEdge : (tgt, args) ∈ blk.term.edges) :
     ∃ tb, findBlock? blocks tgt = some tb ∧ tb.params.size = args.size := by
-  unfold checkBlocksCFG checkBlocksCFGWith at hCfg
+  rw [checkBlocksCFG_eq] at hCfg; unfold checkBlocksCFGWith at hCfg
   simp only [Bool.and_eq_true, List.all_eq_true] at hCfg
   have hEdges := (hCfg.2 blk hblk).2 (tgt, args) hEdge
   cases hF : findBlock? blocks tgt with
@@ -923,9 +931,9 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
     (live : List VReg) (k : Nat) :
     ∀ (ss : List Stmt) (st1 st2 : IRState) (env : σ),
       VRegsAgreeOn live st1 st2 →
-      (∀ s ∈ ss.filter (dceKeepStmtList live), ∀ u ∈ s.usedRegs.toList, u ∈ live) →
+      (∀ s ∈ ss.filter (dceKeepStmtList live.contains), ∀ u ∈ s.usedRegs.toList, u ∈ live) →
       StmtsAlike (VRegsAgreeOn live) (runIRBlocks.runIRStmts P sys k ss st1 env)
-        (runIRBlocks.runIRStmts P sys k (ss.filter (dceKeepStmtList live)) st2 env) := by
+        (runIRBlocks.runIRStmts P sys k (ss.filter (dceKeepStmtList live.contains)) st2 env) := by
   intro ss
   induction ss with
   | nil =>
@@ -934,9 +942,9 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
     exact ⟨rfl, hAgree⟩
   | cons s rest ih =>
     intro st1 st2 env hAgree hUses
-    cases hKeep : dceKeepStmtList live s with
+    cases hKeep : dceKeepStmtList live.contains s with
     | false =>
-      have hRestUses : ∀ x ∈ rest.filter (dceKeepStmtList live), ∀ u ∈ x.usedRegs.toList, u ∈ live := by
+      have hRestUses : ∀ x ∈ rest.filter (dceKeepStmtList live.contains), ∀ u ∈ x.usedRegs.toList, u ∈ live := by
         simpa [List.filter_cons, hKeep] using hUses
       unfold dceKeepStmtList at hKeep
       cases hSE : s.hasSideEffect with
@@ -945,7 +953,12 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
         rw [hSE] at hKeep; simp only [Bool.false_eq_true, ↓reduceIte] at hKeep
         have ⟨d, v, hDef, hv⟩ := evalIRStmt_pure_of_noSideEffect s hSE st1
         rw [hDef] at hKeep
-        have hdNotLive : d ∉ live := fun hmem => by simp [hmem] at hKeep
+        have hContains : live.contains d = false := by
+          cases h : live.contains d with
+          | false => rfl
+          | true => have hm := List.contains_iff_mem.mp h; simp [dceKeepStmtList, hSE, hDef, hm] at hKeep
+        have hdNotLive : d ∉ live := fun hmem => by
+          rw [List.contains_iff_mem.mpr hmem] at hContains; cases hContains
         have hAgree1 : VRegsAgreeOn live (st1.setVReg d v) st2 :=
           ⟨hAgree.1, hAgree.2.1, hAgree.2.2.1, fun u hu => by
             have hne : u ≠ d := fun heq => hdNotLive (heq ▸ hu)
@@ -954,16 +967,18 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
             runIRBlocks.runIRStmts P sys k rest (st1.setVReg d v) env := by
           cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
             (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
-        have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
-          simp [dceKeepStmtList, hSE, hDef, hdNotLive]
+        have hFilt : (s :: rest).filter (dceKeepStmtList live.contains) =
+            rest.filter (dceKeepStmtList live.contains) := by
+          simp [List.filter_cons, dceKeepStmtList, hSE, hDef, hdNotLive]
         rw [hStep, hFilt]
         exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
     | true =>
-      have hFilt : (s :: rest).filter (dceKeepStmtList live) = s :: rest.filter (dceKeepStmtList live) := by
+      have hFilt : (s :: rest).filter (dceKeepStmtList live.contains) =
+          s :: rest.filter (dceKeepStmtList live.contains) := by
         simp [hKeep]
       have hsUses : ∀ u ∈ s.usedRegs.toList, u ∈ live :=
         hUses s (by rw [hFilt]; exact List.mem_cons_self ..)
-      have hRestUses : ∀ x ∈ rest.filter (dceKeepStmtList live), ∀ u ∈ x.usedRegs.toList, u ∈ live :=
+      have hRestUses : ∀ x ∈ rest.filter (dceKeepStmtList live.contains), ∀ u ∈ x.usedRegs.toList, u ∈ live :=
         fun x hx => hUses x (by rw [hFilt]; exact List.mem_cons_of_mem _ hx)
       rw [hFilt]
       cases s with
@@ -1093,8 +1108,8 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
 private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VReg)
     (t : Term) (st1 st2 : IRState)
     (hAgree : VRegsAgreeOn live st1 st2)
-    (hUses : ∀ u ∈ (filterTermByLive blocks live t).usedRegs.toList, u ∈ live) :
-    match evalIRTerm t st1, evalIRTerm (filterTermByLive blocks live t) st2 with
+    (hUses : ∀ u ∈ (filterTermByLive blocks live.contains t).usedRegs.toList, u ∈ live) :
+    match evalIRTerm t st1, evalIRTerm (filterTermByLive blocks live.contains t) st2 with
     | .ret v1, .ret v2 => v1 = v2
     | .trap, .trap => True
     | .retTagWord a1 b1, .retTagWord a2 b2 => a1 = a2 ∧ b1 = b2
@@ -1103,7 +1118,7 @@ private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VRe
         (tgt1, a1) ∈ t.edges ∧
         (∀ u ∈ a2.toList, u ∈ live) ∧
         a2 = match findBlock? blocks tgt1 with
-             | some tb => (filterArgsByLive live tb.params.toList a1.toList).toArray
+             | some tb => (filterArgsByLive live.contains tb.params.toList a1.toList).toArray
              | none => a1
     | _, _ => False := by
   cases t with
@@ -1167,7 +1182,7 @@ private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VRe
 theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (live : List VReg)
     (hCheck : checkDceStep f f' live = true) :
     FuncSameProgEquiv sys f f' := by
-  unfold checkDceStep at hCheck
+  rw [checkDceStep_eq] at hCheck; unfold checkDceStepWith at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true] at hCheck
   rcases hCheck with ⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, hSz⟩, hBlks⟩
   have hLen : f.blocks.toList.length = f'.blocks.toList.length := by simpa using hSz
@@ -1189,11 +1204,12 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
       · rw [hn1, hn2]
       · have hPair := hBlks (b1, b2) hMem
         rcases hPair with ⟨⟨⟨⟨⟨_, hBPar⟩, hBStmts⟩, hSUses⟩, hBTerm⟩, hTUses⟩
-        have hSUses' : ∀ s ∈ b1.stmts.toList.filter (dceKeepStmtList live), ∀ u ∈ s.usedRegs.toList, u ∈ live := by
+        have hSUses' : ∀ s ∈ b1.stmts.toList.filter (dceKeepStmtList live.contains),
+            ∀ u ∈ s.usedRegs.toList, u ∈ live := by
           intro s hs u hu
           rw [← hBStmts] at hs
           exact List.contains_iff_mem.mp (hSUses s hs u hu)
-        have hTUses' : ∀ u ∈ (filterTermByLive f.blocks.toList live b1.term).usedRegs.toList, u ∈ live := by
+        have hTUses' : ∀ u ∈ (filterTermByLive f.blocks.toList live.contains b1.term).usedRegs.toList, u ∈ live := by
           intro u hu
           rw [← hBTerm] at hu
           exact List.contains_iff_mem.mp (hTUses u hu)
@@ -1203,7 +1219,7 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
         rw [hBStmts]
         cases hRun1 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st1 env <;>
           cases hRun2 : runIRBlocks.runIRStmts P sys k
-            (b1.stmts.toList.filter (dceKeepStmtList live)) st2 env <;>
+            (b1.stmts.toList.filter (dceKeepStmtList live.contains)) st2 env <;>
           simp only [hRun1, hRun2, StmtsAlike] at hStmtsSim
         case refused.refused => rfl
         case stuck.stuck => rfl
@@ -1215,22 +1231,22 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
           cases hT1 : evalIRTerm b1.term st1a with
           | retTagWord a b =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
             | retTagWord c d => rw [hT2] at hTermSim; obtain ⟨rfl, rfl⟩ := hTermSim; rw [hAgreeA.1]
             | ret _ | trap | jump _ _ => rw [hT2] at hTermSim; cases hTermSim
           | ret v1 =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
             | ret v2 => rw [hT2] at hTermSim; rw [hTermSim, hAgreeA.1]
             | trap | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | trap =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
             | trap => rfl
             | ret _ | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | jump tgt1 a1 =>
             rw [hT1] at hTermSim
-            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
+            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live.contains b1.term) st2a with
             | ret _ | trap | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
             | jump tgt2 a2 =>
               rw [hT2] at hTermSim
@@ -1249,12 +1265,12 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
                 have hAr2Eq : a2.size = tb2.params.size := by
                   have hL := filterArgsByLive_length live tb1.params.toList a1.toList (by simpa using hAr1Eq)
                   rw [← hTbPar] at hL
-                  have ha2L : a2.size = (filterArgsByLive live tb1.params.toList a1.toList).length := by
+                  have ha2L : a2.size = (filterArgsByLive live.contains tb1.params.toList a1.toList).length := by
                     rw [ha2Eq]; simp
                   have htb2L : tb2.params.size = tb2.params.toList.length := by simp
                   omega
                 simp only [← hAr1Eq, hAr2Eq, beq_self_eq_true, ↓reduceIte]
-                have hArgLive : ∀ u ∈ filterArgsByLive live tb1.params.toList a1.toList, u ∈ live := by
+                have hArgLive : ∀ u ∈ filterArgsByLive live.contains tb1.params.toList a1.toList, u ∈ live := by
                   intro u hu; exact ha2Live u (by rw [ha2Eq]; simpa using hu)
                 have hB := bindBlockParams_filterLive_agree live tb1.params a1 st1a st2a hAgreeA hAr1Eq hArgLive
                 have htb2Eq : tb2.params = (tb1.params.toList.filter (live.contains ·)).toArray := by
@@ -3845,7 +3861,8 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                     (by rw [hTm1]; unfold evalIRTerm; dsimp only; rw [hcond]; rfl)
               | _ => rw [hTm2] at hJT; cases hJT
   have h0Exists : (findBlock? f.blocks.toList 0).isSome = true := by
-    unfold checkBlocksCFG checkBlocksCFGWith at hCfg1; simp only [Bool.and_eq_true] at hCfg1; exact hCfg1.1.2
+    rw [checkBlocksCFG_eq] at hCfg1; unfold checkBlocksCFGWith at hCfg1
+    simp only [Bool.and_eq_true] at hCfg1; exact hCfg1.1.2
   rcases findBlock_zip_corresp f.blocks.toList f'.blocks.toList hLen hIds 0 with
     ⟨hn1, _⟩ | ⟨b01, b02, _, hf01, hf02⟩
   · rw [hn1] at h0Exists; cases h0Exists

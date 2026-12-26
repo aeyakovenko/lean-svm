@@ -738,7 +738,7 @@ theorem witness_source_valid (idx : UInt64) : checkMonoProgram (witnessSource id
   rfl
 
 theorem witness_cfg_valid (idx zero : UInt64) : checkProgramCFG (witnessTarget idx zero) = true := by
-  simp [checkProgramCFG, witnessTarget, witnessEntry, witnessJoin]
+  simp [checkProgramCFG, witnessTarget, witnessEntry, witnessJoin, checkBlocksCFG_eq]
   exact of_decide_eq_true rfl
 
 theorem witness_accepted (idx : UInt64) : checkRodataGet (witnessCtx idx) witnessNode = true := by
