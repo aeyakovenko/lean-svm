@@ -1396,7 +1396,10 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"    {meas}⟩\n\n" ++
       (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]" ++
         -- The entry's blocks are opened one at a time as the comparison reaches them.
-        (if isEntry then s!" blocks [{", ".intercalate st.funs.toList.reverse}]" else "") ++ "\n\n")
+        (if isEntry then
+          s!" blocks [{", ".intercalate st.funs.toList.reverse}]" ++
+            (if sources.isEmpty then "" else s!" calls [{", ".intercalate sources}]")
+        else "") ++ "\n\n")
     if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
     let total := s.monadic && !isEntry && !fails f.body &&
       (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
@@ -1533,8 +1536,9 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"theorem neverErr0 : _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0\n" ++
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
-    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step | " ++
-      s!"svm_open [{", ".intercalate allFuns}])\n\n" ++
+    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}" ++
+      -- Before the step: it would unfold past a recursive call that a lemma above closes.
+      s!"svm_open [{", ".intercalate allFuns}] | svm_code_step)\n\n" ++
     correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
       "sourceCorrespondenceOrRefuses" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.

@@ -86,12 +86,16 @@ open Lean Elab Tactic Meta in
     if opened == target then throwError "nothing to open"
     return [← goal.replaceTargetDefEq opened]
 
-syntax "svm_same" "[" ident,* "]" (&"blocks" "[" ident,* "]")? : tactic
+syntax "svm_same" "[" ident,* "]" (&"blocks" "[" ident,* "]" (&"calls" "[" ident,* "]")?)? : tactic
 macro_rules
-  | `(tactic| svm_same [$ds,*] $[blocks [$bs,*]]?) => do
+  | `(tactic| svm_same [$ds,*] $[blocks [$bs,*] $[calls [$cs,*]]?]?) => do
     let openBlocks ← match bs with
       | some bs => `(tactic| svm_open [$bs,*])
       | none => `(tactic| fail "no blocks")
+    -- An opened block shows calls of functions, which are rewritten to their source.
+    let toSource ← match cs.join with
+      | some cs => `(tactic| try simp only [$[$cs:ident],*])
+      | none => `(tactic| skip)
     `(tactic| (try delta $(ds.getElems)*
                try simp only [LeanSVM.Verify.DslEvent.verifiedBody, SolanaM.require, Input.numAccounts,
                  Input.firstAccount, AccountView.requireNonDup, AccountView.isWritable, AccountView.ownerPtr,
@@ -105,7 +109,8 @@ macro_rules
                  | ($openBlocks:tactic
                     try simp only [SolanaM.require, loadU64, storeU64, log64, setReturnData, getClock,
                       UInt64.add_zero, src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind,
-                      src_ite_bind, dite_eq_ite, ite_band, ite_bor, ite_beq, ite_bxor])
+                      src_ite_bind, dite_eq_ite, ite_band, ite_bor, ite_beq, ite_bxor]
+                    $toSource:tactic)
                  | refine bind_same _ fun _ => ?_
                  | (refine ite_swap ?c (fun _ => ?_) (fun _ => ?_); case c => (simp [ABI.nonDupMarker]; done))
                  -- A condition that was matched before and passed through a join.
