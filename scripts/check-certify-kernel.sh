@@ -50,11 +50,15 @@ data = bytearray(open(sys.argv[1], 'rb').read())
 data[200] ^= 1
 open(sys.argv[2], 'wb').write(data)
 PY
+# The comparison of the certificate's bytes with the supplied ones, and nothing else, is what is false.
+rejected_bytes() {
+  grep -A1 -x '  fullCert.elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
+}
 if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof >"$work/bad.log" 2>&1; then
   echo "FAIL: the flipped .so was accepted"
   exit 1
 fi
-grep -q "decide (fullCert.elfBytes.data.toList = suppliedElf.data.toList)" "$work/bad.log" || {
+rejected_bytes "$work/bad.log" || {
   echo "FAIL: the flipped .so was rejected for the wrong reason (see $work/bad.log)"
   exit 1
 }
@@ -162,7 +166,7 @@ if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" 
   echo "FAIL: the changed .so was accepted under shadowed names"
   exit 1
 fi
-grep -q "decide (fullCert.elfBytes.data.toList = suppliedElf.data.toList)" "$work/shadow-bad.log" || {
+rejected_bytes "$work/shadow-bad.log" || {
   echo "FAIL: the changed .so was rejected for the wrong reason (see $work/shadow-bad.log)"
   exit 1
 }
