@@ -651,26 +651,6 @@ theorem ownedSlot {s t : SvmState} {call : CpiCallArgs} {resolved views}
   exact ⟨fun _ => run.writeback_owned_u64 active wr own (by omega) (by omega),
     fun _ => run.writeback_owned_u8 active wr own (by omega) (by omega)⟩
 
-/-- Linked execution checks ownership in each nested invocation. A writable slot therefore
-    receives the callee's proposed bytes even when a nested program owns the account. -/
-theorem committedWord {s t : SvmState} {call : CpiCallArgs} {resolved views}
-    (run : SignedCpiCallSpec call s t) (mode : cpiModeOf s (call.inv s) = .committed)
-    (res : resolveCpiInfos s.mem (call.inv s) = some resolved)
-    (geom : CpiSlotsGeom resolved views) {i : Nat} (hi : i < resolved.length)
-    (passed : resolved[i] ∈ (call.inv s).infos) (wr : cpiMetaAllowsWrite s.mem (call.inv s) resolved[i] = true)
-    (off : UInt64) (fit : off.toNat + 8 ≤ resolved[i].dataLen.toNat)
-    (limit : off.toNat + 8 ≤ MAX_ACCOUNT_DATA_LEN.toNat) :
-    let a := resolved[i].dataPtr + off
-    t.readU64 a = memReadU64 (proposal call s) a := by
-  have shape := geom.shape i hi
-  have bound := shape.accNW
-  unfold commitDataRoom at bound
-  have ptr := shape.ptrs.2.2.2.1
-  have lo := shape.accLo
-  have small : MAX_PERMITTED_DATA_INCREASE.toNat ≤ STACK_MEM_HI.toNat := by decide
-  exact CpiCommitted.activeWord (off := off) run mode
-    (resolved_active res hi passed run.privileges wr) wr (by omega) fit limit
-
 open TxCommitFrame
 
 /-- Lift a typed callee effect to the caller's committed account. The caller must leave this
