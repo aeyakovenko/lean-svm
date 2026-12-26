@@ -30,6 +30,12 @@ structure InputAccount (s : SvmState) (a : AccountView) : Prop where
     a.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64 ∧
     (s.readU64 (a + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
+/-- The account `a`'s length word is outside what a call may write of the account `b`. -/
+def Apart (s : SvmState) (a b : AccountView) : Prop :=
+  ∀ cs, cpiSlotAt s.callerSlots (b + ABI.accLamportsOffset) = some cs →
+    a.toNat + 88 ≤ b.toNat ∨
+      b.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ a.toNat + 80
+
 /-- What the state must be at a declared call. `stack`: the model's stack starts at the cell the lowering may differ
 on and grows down. `room`: the buffers of the call fit in the stack. `recorded`: the runtime's record of the
 accounts. -/
