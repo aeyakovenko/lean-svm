@@ -179,6 +179,8 @@ structure CpiCallerSlot where
   isExecutable : Bool
   /-- The account's key. -/
   key          : List UInt8
+  /-- The account's data length as the runtime knows it: the serialized one, then what the last call left. -/
+  len          : UInt64
   deriving Repr, BEq
 
 /-- The record of the account whose lamports are at `lamportsPtr`. -/
@@ -1079,7 +1081,12 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (match cpiSlotAt inv.callerSlots info.lamportsPtr with
       | none => true
       -- `InvalidRealloc` before the call (`cpi.rs:228-236`)
-      | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) &&
+      | some cs =>
+        decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
+        -- the CALLER may have changed the length only of a writable account that it owns (`cpi.rs:1108`,
+        -- `instruction_accounts.rs`, `can_data_be_resized`)
+        (info.dataLen == cs.len ||
+          (cs.info.isWritable && memReadBytes origMem info.ownerPtr 32 == inv.callerProgramId))) &&
     if !cpiMetaAllowsWrite origMem inv info then true
     else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
@@ -3733,8 +3740,14 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
               if rdata.isEmpty then ([], []) else (rdata, pid)
           let newMem := fun a =>
             if windows.any (·.contains a) then proposedMem a else s.mem a
+          -- every account of the call: the caller's length before it, then what the called program left
+          let newSlots := s.callerSlots.map fun cs =>
+            if active.any (fun info => info.lamportsPtr == cs.info.lamportsPtr) then
+              { cs with len := memReadU64 newMem (cs.info.lamportsPtr + 8) }
+            else cs
           .ok 0 { s with
             mem := newMem,
+            callerSlots := newSlots,
             txDataAllocated := newTxAlloc,
             returnData := nextRetData,
             returnDataProgramId := nextRetProgId,

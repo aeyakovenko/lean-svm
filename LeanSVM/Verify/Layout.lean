@@ -83,7 +83,8 @@ def callerSlotsOfSpecs (input : Ptr) (accs : List SerializedAccSpec) : List CpiC
                 dataLen := spec.dataLen, dataPtr := p + ABI.accDataOffset, ownerPtr := p + ABI.accOwnerOffset,
                 isSigner := spec.isSigner != 0, isWritable := spec.isWritable != 0 }
             isExecutable := spec.isExecutable != 0
-            key := pubkeyToBytes spec.key }
+            key := pubkeyToBytes spec.key
+            len := spec.dataLen }
 
 theorem accOffsetNat_succ {accs : List SerializedAccSpec} {k : Nat} (hk : k < accs.length) :
     accOffsetNat accs (k + 1) = accOffsetNat accs k + (accs[k]'hk).stride.toNat := by
