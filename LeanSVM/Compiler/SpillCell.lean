@@ -312,16 +312,11 @@ private theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
     rw [eq, Nat.mul_succ, Nat.add_comm, UInt64.ofNat_add, UInt64.add_assoc]
     rfl
 
-/-- The accounts of a call lie below `2 ^ 64` with all the data they may have. `mem` and `args` are those of the call. -/
-def CallInside (mem : UInt64 → UInt8) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) : Prop :=
-  ∀ info ∈ decodeCpiInfos mem args.2.1 args.2.2.1.toNat,
-    info.lamportsPtr.toNat + 16 + info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64
-
-/-- An address more than 32 bytes below the input is in none of the fields that a pinned account gives to the
-callee, if its data does not wrap, or if the address is above all that the data could wrap to. -/
+/-- An address more than 32 bytes below the input and above all that the data of an account could wrap to is in none
+of the fields that a pinned account gives to the callee. -/
 private theorem pinned_window_away (w : CpiWriteWindow) {a : UInt64} (high : a.toNat + 32 < ACC_MEM_LO.toNat)
-    (input : ACC_MEM_LO.toNat ≤ w.lamportsPtr.toNat) (inside : w.lamportsPtr.toNat + 16 + w.maxLen.toNat ≤ 2 ^ 64 ∨
-      0x1000000 ≤ a.toNat ∧ w.maxLen.toNat ≤ MAX_ACCOUNT_DATA_LEN.toNat)
+    (input : ACC_MEM_LO.toNat ≤ w.lamportsPtr.toNat) (low : 0x1000000 ≤ a.toNat)
+    (small : w.maxLen.toNat ≤ MAX_ACCOUNT_DATA_LEN.toNat)
     (owner : w.ownerPtr = w.lamportsPtr - 32) (data : w.dataPtr = w.lamportsPtr + 16)
     (record : ¬ a - (w.infoPtr + 16) < 8) : w.contains a = false := by
   have lo : ACC_MEM_LO.toNat = 17179869184 := by decide
@@ -354,11 +349,10 @@ private theorem cpiWritebackDataLen_top (old new : UInt64) :
   · exact Nat.le_refl _
 
 /-- A call writes the accounts, which the model pins to the input, and the data lengths in the info array. So an
-address more than 32 bytes below the input and outside that array keeps its byte, if the accounts of the call lie
-below `2 ^ 64` or the address is above 16 MiB. -/
+address more than 32 bytes below the input, above 16 MiB and outside that array keeps its byte. -/
 theorem sysInvokeSignedC_mem_away {ix infos n seeds m rc : UInt64} {s t : SvmState} {a : UInt64}
     (run : sysInvokeSignedC ix infos n seeds m s = .ok rc t)
-    (inside : CallInside s.mem (ix, infos, n, seeds, m) ∨ 0x1000000 ≤ a.toNat)
+    (low : 0x1000000 ≤ a.toNat)
     (high : a.toNat + 32 < ACC_MEM_LO.toNat) (array : Away infos (56 * n.toNat) a) : t.mem a = s.mem a := by
   have valid := sysInvokeSignedC_account_infos_valid _ _ _ _ _ _ _ _ run
   refine (sysInvokeSignedC_preserves_non_writable _ _ _ _ _ _ _ _ run).2 a ?_
@@ -391,27 +385,11 @@ theorem sysInvokeSignedC_mem_away {ix infos n seeds m rc : UInt64} {s t : SvmSta
   · cases eq
   cases eq
   rw [Bool.not_eq_true]
-  refine pinned_window_away _ high (UInt64.le_iff_toNat_le.mp input) ?_ owner data record'
-  have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := by decide
+  refine pinned_window_away _ high (UInt64.le_iff_toNat_le.mp input) low ?_ owner data record'
   have none_ : (0 : UInt64).toNat = 0 := rfl
-  rcases inside with inside | low
-  case inr =>
-    refine .inr ⟨low, ?_⟩
-    dsimp only
-    split
-    · exact cpiWritebackDataLen_top _ _
-    · omega
-  have fits := inside info (cpiActiveInfos_mem active)
-  refine .inl ?_
-  have sum : (info.dataLen + MAX_PERMITTED_DATA_INCREASE).toNat =
-      info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
-    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-  have capped : ∀ new, (cpiWritebackDataLen info.dataLen new).toNat ≤
-      info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := fun new =>
-    sum ▸ UInt64.le_iff_toNat_le.mp (cpiWritebackDataLen_le (UInt64.le_iff_toNat_le.mpr (by omega)))
   dsimp only
   split
-  · exact Nat.le_trans (Nat.add_le_add_left (capped _) _) (by omega)
+  · exact cpiWritebackDataLen_top _ _
   · omega
 
 /-- A register whose value is checked by its upper bound holds at most a number that passed. -/
@@ -603,7 +581,7 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
         · exact Or.inr ⟨by omega, by omega⟩
       have cell : stackCell.toNat = 8590196728 := by decide
       have lo : ACC_MEM_LO.toNat = 17179869184 := by decide
-      exact sysInvokeSignedC_mem_away hR (.inr (by omega)) (by omega) (e2 ▸ e3 ▸ out)
+      exact sysInvokeSignedC_mem_away hR (by omega) (by omega) (e2 ▸ e3 ▸ out)
   · cases hOk
 
 private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n : Nat}
@@ -667,16 +645,13 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
     rw [e1]
     exact (cellSpan_away hHi plain header ha ha').ne hi
 
-/-- A program-address call, or a call to another program whose accounts lie below `2 ^ 64`, that `syscallKeepsCell`
-accepts writes nothing below the `alloc` buffers. -/
-theorem solanaSyscallSem_call_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
+/-- A program-address call that `syscallKeepsCell` accepts writes nothing below the `alloc` buffers. -/
+theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
-    (hCall : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
-      sym = "sol_invoke_signed_c")
+    (hPda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address")
     (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
     (hOk : syscallKeepsCell spHi env sym args = true)
-    (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env'))
-    (inside : sym = "sol_invoke_signed_c" → CallInside ir.mem (evalCallArgs ir args)) :
+    (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
     ∀ a : UInt64, a.toNat < 0x200001000 → mem' a = ir.mem a := by
   intro a ha
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
@@ -688,32 +663,9 @@ theorem solanaSyscallSem_call_keeps_below {sp spHi frameLo : Int} {env : SpillEn
     · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
         ↓reduceDIte]
       exact Or.inl trivial
-  have e2 : (evalCallArgs ir args).2.1 = w 1 := rfl
-  have e3 : (evalCallArgs ir args).2.2.1 = w 2 := rfl
   have e4 : (evalCallArgs ir args).2.2.2.1 = w 3 := rfl
   have e5 : (evalCallArgs ir args).2.2.2.2 = w 4 := rfl
-  rcases hCall with rfl | rfl | rfl
-  rotate_left 2
-  · simp only [syscallKeepsCell, Bool.and_eq_true, Bool.or_eq_true] at hOk
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    rcases hOk.2 with empty | array
-    · have count : v 2 = .const 0 := beq_iff_eq.mp empty
-      have zero : w 2 = 0 := by
-        have plain := (models 2).resolve_right fun op => op.2.1 _ count
-        rw [count] at plain
-        exact plain
-      rw [e3, zero] at hR
-      exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
-    · obtain ⟨n, le, both⟩ := upTo_bound (v := v 2)
-        (check := fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1)) array (models 2)
-      have ok := Bool.and_eq_true _ _ |>.mp both
-      have out : Away (w 1) (56 * (w 2).toNat) a := by
-        rcases pda_output_above (models 1) ok.1 ok.2 ha with h | ⟨noWrap, out⟩
-        · exact Or.inl (by omega)
-        · exact Or.inr ⟨by omega, by omega⟩
-      have lo : ACC_MEM_LO.toNat = 17179869184 := by decide
-      exact sysInvokeSignedC_mem_away hR (.inl (inside rfl)) (by omega) (e2 ▸ e3 ▸ out)
+  rcases hPda with rfl | rfl
   all_goals
     simp only [syscallKeepsCell, Bool.and_eq_true] at hOk
   · have out : Away (w 3) 32 a := pda_output_above (models 3) hOk.1 hOk.2 ha

@@ -7342,22 +7342,15 @@ private theorem plain_of_cellSpan {walk? : Option SpillWalkSpec} {k n : Nat} {sp
   | some ws =>
     exact (walk_models_or_opaque (show v.ModelsWalk ws k _ _ _ from h)).resolve_right
       fun op => Nat.ne_of_gt pos (op.1 _ _ span)
-/-- The accounts of every call to another program that `p` reaches from `x`, and that the host answers, lie below
-`2 ^ 64` with all the data they may have. -/
-def CallsInside (p : Program) (x : Input) : Prop :=
-  ∀ f dst args ss ir env, IRReach p x f (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env →
-    CompileProofs.solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs ir args) ir.mem env ≠ none →
-    CallInside ir.mem (evalCallArgs ir args)
-
-/-- What the rodata argument needs of the host calls: that they keep the mirror, or, in a program with `alloc`, that
-they are calls whose pointers the spill check has seen, and that a call to another program writes no account that
-wraps. -/
+/-- What the rodata argument needs of the host calls: that they keep the mirror, or that there is nothing to keep, or,
+in a program with `alloc` that calls no other program, that they are calls whose pointers the spill check has seen. -/
 def SyscallRodataOk (scert : SpillProgCert) (p : Program) (x : Input) : Prop :=
-  SyscallPreservesRodata p x ∨
-  (scert.allocLo.isSome = true ∧ CallsInside p x ∧ ∀ f dst sym args ss ir env,
+  SyscallPreservesRodata p x ∨ p.rodata.size = 0 ∨
+  (scert.allocLo.isSome = true ∧ ∀ f dst sym args ss ir env,
     IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env →
     sym ∈ ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
-      "sol_create_program_address", "sol_try_find_program_address", "sol_invoke_signed_c"])
+      "sol_create_program_address", "sol_try_find_program_address"])
+
 /-- A clock or rent pointer the spill check passed lies in the stack region or above it. -/
 private theorem sysvarPtr_lo {allocLo : Option Int} {sp spLo spHi frameLo : Int}
     {anc all written : List (Int × Int)} {v : SpillVal} {w : UInt64} {n : Nat}
@@ -7406,8 +7399,10 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
     (hr : IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env)
     (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = some (rv, mem', env'))
     (hMir : RodataMirror ir.mem x.rodataBase p.rodata) : RodataMirror mem' x.rodataBase p.rodata := by
-  rcases hSysRo with keeps | ⟨alloc, accounts, static⟩
+  rcases hSysRo with keeps | empty | ⟨alloc, static⟩
   · exact keeps _ _ _ _ _ _ _ _ _ _ hr hSys hMir
+  · intro i hi
+    exact absurd hi (by omega)
   have allowed := static _ _ _ _ _ _ _ hr
   have ptr : ∀ n, sysvarSlotBytes? sym = some n → 0 < n →
       (∀ e, syscallKeepsCell spHi e sym args = true →
@@ -7428,14 +7423,11 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
       refine with_envModels_reg_val hPre r fun k' hReg => ?_
       exact sysvarPtr_lo hLo (plain_of_cellSpan hReg pos hSpan) hHost
         fun lo eq => (checkSpillProgWith_floorRange hProg lo eq).1
-  have below : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
-      sym = "sol_invoke_signed_c" → RodataMirror mem' x.rodataBase p.rodata := by
+  have pda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" →
+      RodataMirror mem' x.rodataBase p.rodata := by
     intro h
-    have keeps := solanaSyscallSem_call_keeps_below h (regs_of_env hPre)
+    have keeps := solanaSyscallSem_pda_keeps_below h (regs_of_env hPre)
       (stepSpillStmtWith_syscall_keeps hStep alloc) hSys
-      (fun invoke => by
-        subst invoke
-        exact accounts _ _ _ _ _ _ hr (by rw [hSys]; exact Option.some_ne_none _))
     intro i hi
     have lo : STACK_MEM_LO.toNat = 8589934592 := rfl
     have : (x.rodataBase + UInt64.ofNat i).toNat = x.rodataBase.toNat + i := by
@@ -7444,11 +7436,10 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
     rw [keeps _ (by omega)]
     exact hMir i hi
   simp only [List.mem_cons, List.not_mem_nil, or_false] at allowed
-  rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  rotate_right 3
-  · exact below (.inl rfl)
-  · exact below (.inr (.inl rfl))
-  · exact below (.inr (.inr rfl))
+  rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl
+  rotate_right 2
+  · exact pda (.inl rfl)
+  · exact pda (.inr rfl)
   · simp only [CompileProofs.solanaSyscallSem, sysLog64] at hSys
     cases hSys
     exact hMir
@@ -8079,7 +8070,7 @@ theorem reach_invoke_header_ne_zero {fcert scert p ec hs} {x : Input}
   | some r =>
     rw [ha] at buffer
     simp only [Option.map_some, Option.getD_some] at buffer
-    have span := (Bool.and_eq_true _ _ |>.mp (stepSpillStmtWith_syscall_keeps hStep some)).2
+    have span := (Bool.and_eq_true _ _ |>.mp (stepSpillStmtWith_syscall_keeps hStep some)).1
     simp only [ha, Option.map_some, Option.getD_some] at span
     refine with_envModels_reg_val hMod r (P := False) fun k' hReg => ?_
     have null : ir.vregs r = 0 := (evalCallArgs_fst ir ha).symm.trans zero
