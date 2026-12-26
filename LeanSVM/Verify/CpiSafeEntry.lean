@@ -23,6 +23,7 @@ open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeBound
 open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.Query LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
+open LeanSVM.Verify.Handler (getClockNow ClockNow)
 
 /-- What an entry leaves true up to its call. `stack`: only the clock was taken. `recorded`: the runtime's record of
 the accounts. `slots`: each parsed account is still as that record says. `apart`: what a call may write of one does
@@ -399,6 +400,53 @@ theorem clock_run {s : SvmState} {sp : Ptr} (top : s.stackSp = sp) (zero : ((sp 
   rw [past _ _ _ (by omega), past _ _ _ (by omega), past _ _ _ (by omega), past _ _ _ (by omega),
     past _ _ _ (by omega)]
 
+theorem now_quiet : CpiSafeBound.Quiet getClockNow := by
+  unfold getClockNow getClock
+  have load : ∀ p, CpiSafeBound.Quiet (rawLoadU64 p) := fun _ _ _ _ => rfl
+  refine (stackAlloc_quiet _).bind fun buf => CpiSafeBound.Quiet.bind ?_ fun _ => (require_quiet _ _).bind fun _ =>
+    (load _).bind fun _ => (load _).bind fun _ => Quiet.pure _
+  intro g c s
+  change sysGetClock buf _ = patch g c (sysGetClock buf s)
+  unfold sysGetClock
+  split
+  · rfl
+  · split
+    · rfl
+    · simp only [writeU64_patch]
+      rfl
+
+/-- The same for the read that keeps the unix time. -/
+theorem now_run {s : SvmState} {sp : Ptr} (top : s.stackSp = sp) (zero : ((sp - 40) == 0) = false)
+    (inStack : (decide ((sp - 40).toNat ≥ ACC_MEM_LO.toNat) || (sp - 40).toNat % 8 != 0) = false)
+    (buf : (sp - 40).toNat + 40 ≤ ACC_MEM_LO.toNat) :
+    ∃ now w, getClockNow s = .ok now w ∧ w.stackSp = sp - 40 ∧
+      ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a := by
+  have alloc : stackAlloc 40 s = .ok (sp - 40) { s with stackSp := sp - 40 } := by
+    rw [DslBoundCpiExt.stackAlloc_ok_ext s 40 (by decide), top]
+  unfold getClockNow getClock
+  rw [CheckedDispatch.bind_ok alloc]
+  unfold sysGetClock
+  simp only [Bind.bind, SolanaM.bind, zero, inStack, Bool.false_eq_true, ↓reduceIte, SolanaM.require, beq_self_eq_true,
+    rawLoadU64]
+  refine ⟨_, _, rfl, rfl, fun a high => ?_⟩
+  have small : ACC_MEM_LO.toNat < 2 ^ 63 := by decide
+  have field : ∀ k : UInt64, k.toNat ≤ 32 →
+      (sp - 40 + k).toNat = (sp - 40).toNat + k.toNat := fun k h => by
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt (by omega)
+  have past : ∀ (t : SvmState) (p v : UInt64), p.toNat + 8 ≤ ACC_MEM_LO.toNat → (t.writeU64 p v).mem a = t.mem a :=
+    fun t p v h => LeanSVM.Verify.MemBytes.writeU64_mem_outside _ _ _ _ (by omega) (Or.inr (by omega))
+  have at8 := field 8 (by decide)
+  have at16 := field 16 (by decide)
+  have at24 := field 24 (by decide)
+  have at32 := field 32 (by decide)
+  have n8 : (8 : UInt64).toNat = 8 := rfl
+  have n16 : (16 : UInt64).toNat = 16 := rfl
+  have n24 : (24 : UInt64).toNat = 24 := rfl
+  have n32 : (32 : UInt64).toNat = 32 := rfl
+  rw [past _ _ _ (by omega), past _ _ _ (by omega), past _ _ _ (by omega), past _ _ _ (by omega),
+    past _ _ _ (by omega)]
+
 /-! ## The entry -/
 
 /-- A guarded step, then one that does not look at the handler. -/
@@ -604,6 +652,45 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
   rw [cursor] at finalRun
   exact finalRun
 
+
+/-- **A timed entry, for a handler whose `after` runs the same under the guard.** -/
+theorem entryTimed_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
+    (h : ClockNow → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
+    (after : ∀ (x : Input) [GuardCode] now a slot new p,
+      GuardedAfter (C x) (STACK_MEM_HI - 40) p ((h now).after a slot new p))
+    (dupErr : UInt64) :
+    RunsSameGuarded C (Handler.entryTimed h getClockNow dupErr) := by
+  intro x s contract _ _
+  obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
+  rw [contract.ptrEq] at valid records
+  have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
+    (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
+  generalize guarded : guardHandler (C x) s.cpiHandler = g
+  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by
+    cases step <;> rfl
+  rw [finish]
+  unfold Handler.entryTimed
+  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
+  · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
+    rfl
+  rw [goes { s with cpiHandler := g } rfl, goes s rfl]
+  generalize cursor : parsedCursor specs ixLen n = p
+  obtain ⟨now, w, clock, stack, above⟩ := now_run contract.modelStackStart (by decide) (by decide) (by decide)
+  have kept := now_quiet.kept clock
+  have clockGuarded : getClockNow { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
+    have run : getClockNow { s with cpiHandler := g } = patch g s.callerSlots (getClockNow s) :=
+      now_quiet g s.callerSlots s
+    rw [run, clock, ← kept.2]
+    rfl
+  rw [CheckedDispatch.bind_ok clockGuarded, CheckedDispatch.bind_ok clock]
+  have validW : ValidSerializedInput w ACC_MEM_LO specs ixLen := valid_above above valid
+  have slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := kept.2.trans slots
+  have finalRun := run_runsSame (C := C x) (top := STACK_MEM_HI - 40) (g := g) (h now) (safe now) (bounded now) validW
+    slotsW stack count fresh (by rw [show w.cpiHandler = s.cpiHandler from (kept.1)]; exact guarded) now.slot
+    (fun a new => by rw [cursor]; exact after x now a now.slot new p)
+  rw [cursor] at finalRun
+  exact finalRun
 
 /-- What a handler with calls of a `BoundCpiSpecExt` declares: its step is that call, signed or not, or none. -/
 def Declares {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) len α β)
