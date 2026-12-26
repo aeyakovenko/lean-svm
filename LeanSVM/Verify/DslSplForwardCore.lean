@@ -168,7 +168,9 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
       memReadU64 origMem (i.lamportsPtr + 8) = i.dataLen ∧
       memReadU64 prop (i.infoPtr + 16) = i.dataLen ∧
       memReadU64 prop (i.lamportsPtr + 8) = i.dataLen ∧
-      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
+      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+    (hRec : ∀ i ∈ infos, ∀ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs →
+      i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
     cpiDataLensValid origMem prop inv infos = true := by
   unfold cpiDataLensValid
   apply List.all_eq_true.mpr
@@ -177,6 +179,14 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
   have hLe : decide (i.dataLen.toNat ≤ i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) = true :=
     decide_eq_true (Nat.le_add_right _ _)
   have kept : cpiGrowthOk inv i i.dataLen = true := by simp [cpiGrowthOk]
+  have recorded : (match cpiSlotAt inv.callerSlots i.lamportsPtr with
+      | none => true
+      | some cs => decide (i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
+        true := by
+    cases found : cpiSlotAt inv.callerSlots i.lamportsPtr with
+    | none => rfl
+    | some cs => exact decide_eq_true (hRec i hi cs found)
+  refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], recorded⟩, ?_⟩
   cases cpiMetaAllowsWrite origMem inv i <;> cases memEq32 origMem i.ownerPtr inv.progKeyPtr <;>
     simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hOrig, hInfo, hSlot,
       beq_self_eq_true, decide_eq_true hMax, hLe, kept, Bool.and_self]
@@ -261,9 +271,12 @@ private theorem transfer_accInfosValid_4 {sA u : SvmState} {inv : CpiInvocation}
     {ip : Ptr} {src mint dst auth : AccountView}
     (hInfos : inv.infos = expectedCpiInfosList sA ip [src, mint, dst, auth])
     (hPriv : inv.callerSlotPrivileges = sA.callerSlotPrivileges)
+    (slots : inv.callerSlots = sA.callerSlots)
+    (hAbv : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = sA.mem x)
     (hCaller : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), CallerAccount sA a) :
     cpiAccountInfosValid u.mem inv = true := by
   refine cpiAccountInfosValid_of_all u.mem inv ?_ ?_
+    (by rw [hInfos]; exact expectedCpiInfosList_keyed ip _ slots hAbv hCaller)
   · rw [hInfos]
     apply List.all_eq_true.mpr
     intro i hi
@@ -348,12 +361,15 @@ private theorem transfer_dataLensValid_4 {s0 sA u : SvmState} {inv : CpiInvocati
         ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accDataLenOffset + k) ∧
         ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accDataLenOffset + k))
     (hProp : TransferBalanceProposal s0 src dst amt u prop)
-    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x) :
+    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x)
+    (slots : inv.callerSlots = sA.callerSlots)
+    (hCaller : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), CallerAccount sA a) :
     cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true := by
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hDL4 := decodeCpiInfos_4_dataLens u.mem (buf + 104) sA src mint dst auth hDec
   apply cpiDataLensValid_active
-  apply cpiDataLensValid_of_preserve
+  refine cpiDataLensValid_of_preserve _ _ _ _ ?_
+    (hInfos ▸ expectedCpiInfosList_recorded (inv := inv) (buf + 104) _ slots hCaller)
   intro info hInfo
   rw [hInfos] at hInfo
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst, auth] : List AccountView) →
@@ -658,17 +674,12 @@ theorem mirrorExecTransferChecked_fwd
   have hCallerA : ∀ a ∈ views, CallerAccount sA a := fun a ha => by
     have hC := geom.caller a ha
     have ma := hViewsOk a ha
-    refine ⟨hC.1, hC.2.1, ?_⟩
-    rw [hAPriv]
-    simpa [hKeyEqA a ma, hOwnEqA a ma, hLenEqA a ma] using hC.2.2
+    refine ⟨hC.1, hC.2.1, by rw [hAPriv]; exact hC.2.2.1, hC.2.2.2.of_header hALens hC.2.1 fun x lo _ => hAbvA x ?_⟩
+    have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have := hC.1
+    omega
   have hConA : ∀ a flag, AgaveAuto.CallerSlotConsistent s0 a flag →
-      AgaveAuto.CallerSlotConsistent sA a flag := fun a flag hc => by
-    unfold AgaveAuto.CallerSlotConsistent at hc ⊢
-    rw [hALens]
-    rcases hc with ⟨_, hEmp⟩ | ⟨cs, _, hFl, hK, hL, hFind⟩
-    · exact Or.inl ⟨hEmp sA.mem hAbvA, fun mem hm => hEmp mem fun x hx => (hm x hx).trans (hAbvA x hx)⟩
-    · exact Or.inr ⟨cs, hFind sA.mem hAbvA, hFl, hK, hL, fun mem hm =>
-        hFind mem fun x hx => (hm x hx).trans (hAbvA x hx)⟩
+      AgaveAuto.CallerSlotConsistent sA a flag := fun _ _ hc => hc.of_agree hALens hAbvA
   have hWrA : ∀ a, AccPtrOk a → accCallerWritable s0 a = true → accCallerWritable sA a = true :=
     fun a ma hw => (accCallerWritable_eq_of_above hAPriv ma.1 ma.2 hAbvAcc).trans hw
   have hSgA : ∀ a, AccPtrOk a → accCallerSigner s0 a = true → accCallerSigner sA a = true :=
@@ -704,7 +715,8 @@ theorem mirrorExecTransferChecked_fwd
     wire.privileges_of_nodup hAHi hEntriesWin hViewsWin hNodupA (hSeeds u scU).1
       (hMLenNat.symm ▸ hFlags4) hEL255 (fun _ => mPtrEq.symm ▸ hMetasNz) hPrivEntries
   have hAccInfosValid : cpiAccountInfosValid u.mem (L.call.inv u) = true :=
-    transfer_accInfosValid_4 wire.infos wire.privileges hCallerA
+    transfer_accInfosValid_4 wire.infos wire.privileges wire.origDataLens
+      (fun x hx => wire.above x (by omega)) hCallerA
   have hInfosS0 : (L.call.inv u).infos = expectedCpiInfosList s0 (buf + 104) views := by
     rw [wire.infos]
     change expectedCpiInfosList sA (buf + 104) [src, mint, dst, auth] =
@@ -733,7 +745,7 @@ theorem mirrorExecTransferChecked_fwd
         rw [UInt64.toNat_add]
         have : (8 : UInt64).toNat = 8 := rfl
         omega))
-      hProp hStackPres
+      hProp hStackPres wire.origDataLens hCallerA
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres

@@ -405,11 +405,16 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
     refine ⟨by omega, fun y hy => ?_, keeps.caller.trans ((congrArg SvmState.callerProgramId shape).trans caller),
       keeps.privileges.trans ((congrArg SvmState.callerSlotPrivileges shape).trans privileges),
       keeps.lens.trans ((congrArg SvmState.callerSlots shape).trans lens), ?_,
-      keeps.baseline ((congrArg SvmState.cpiBaselineMem shape).trans baseline)⟩
+      keeps.baseline ((congrArg SvmState.cpiBaselineMem shape).trans baseline), fun l lfull => ?_⟩
     · have := CallerHeaderByte.input_le b.validInput hy.header
       exact memory' y fun h => h.elim (fun h => by omega) fun h => key_not_data b hy h
     · rw [keeps.linked, shape]
       exact unlinked
+    · have held := (b.slot_hdr_info_of_unchanged lfull (b.hdr_unchanged_of_inDirtyDataSlots memory' lfull)).2.2.1
+      have := (b.slot_info lfull).2.1
+      have : (b.acct l).data.size < 2 ^ 64 := by omega
+      rw [held, UInt64.toNat_ofNat', Nat.mod_eq_of_lt this]
+      exact Nat.le_add_right _ _
   -- What the accounts hold.
   have header (i : ι) := b.hdr_unchanged_of_inDirtyDataSlots memory' (full i)
   have info (i : ι) := b.slot_hdr_info_of_unchanged (full i) (header i)
@@ -586,12 +591,36 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
     have e165 : (165 : UInt64).toNat = 165 := rfl
     unfold createFootprint inSpan inSpanNat at h
     omega
-  have readyT : Ready b t' := ready.next same (by omega) fun x hx => by
-    have above := CallerHeaderByte.input_le b.validInput hx.header
-    refine R.frame x (by omega) fun h => ?_
-    rcases footprint x above h with h | h
-    · exact key_not_rest P (by omega) (by omega) hx
-    · exact key_not_rest T (by omega) (by omega) hx
+  have readyT : Ready b t' := by
+    refine ready.next same (by omega) (fun x hx => ?_) fun l lfull => ?_
+    · have above := CallerHeaderByte.input_le b.validInput hx.header
+      refine R.frame x (by omega) fun h => ?_
+      rcases footprint x above h with h | h
+      · exact key_not_rest P (by omega) (by omega) hx
+      · exact key_not_rest T (by omega) (by omega) hx
+    · by_cases is : l = idx create.address.account
+      · subst is
+        rw [R.length]
+        exact Nat.le_trans (show (165 : UInt64).toNat ≤ MAX_PERMITTED_DATA_INCREASE.toNat by decide)
+          (Nat.le_add_left _ _)
+      have boundsL := slot_bounds b lfull
+      have h80 := SplTokenSpecs.ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
+      have kept : t'.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) =
+          r.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) :=
+        readU64_eq_of_memEqRange (by omega) fun x hx => by
+          have lo := hx.1
+          have hi := hx.2
+          refine R.frame x (by omega) fun h => ?_
+          rcases footprint x (by omega) h with h | h
+          · by_cases isPayer : l = idx create.payer
+            · rw [← isPayer] at h
+              omega
+            · have d := slots_apart b isPayer lfull P
+              omega
+          · have d := slots_apart b is lfull T
+            omega
+      rw [kept]
+      exact ready.sizes l lfull
   -- The mint is as it was given.
   have untouched (x : Ptr) (lo : (b.slotPtr (idx create.mint).val).toNat + 8 ≤ x.toNat)
       (hi : x.toNat < (b.slotPtr (idx create.mint).val).toNat + 88 + 82)

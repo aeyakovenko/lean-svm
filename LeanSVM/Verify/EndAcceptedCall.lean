@@ -154,14 +154,12 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     have next : info.lamportsPtr + 8 = b.slotPtr K.val + ABI.accDataLenOffset := by
       refine UInt64.toNat_inj.mp ?_
       rw [lamports, u64_add_toNat_noWrap (by omega), lam, u64_add_toNat_noWrap (by omega), h8, h80]
-    have back : info.lamportsPtr - ABI.accLamportsOffset = b.slotPtr K.val := by
-      rw [lamports]
-      exact UInt64.add_sub_cancel ..
-    have original : inv.callerSlots (b.slotPtr K.val) = some (b.specs[K.val]'(by
-        rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen := by
-      change u.callerSlots _ = _
-      rw [wire.origDataLens, lens]
-      exact b.validInput.origDataLensOfSpecs_accPtr _ ((PassedCall.every b).hNonDup K nd)
+    have original : cpiSlotAt inv.callerSlots info.lamportsPtr =
+        some (callerSlotOfSpec (b.slotPtr K.val) (b.specs[K.val]'(by
+          rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt))) := by
+      change cpiSlotAt u.callerSlots _ = _
+      rw [wire.origDataLens, lens, lamports]
+      exact b.validInput.cpiSlotAt_accPtr _ ((PassedCall.every b).hNonDup K nd)
     have size : (b.specs[K.val]'(by rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen.toNat =
         (b.acct K).data.size := by
       have valid := b.validInput.slotsValid K.val (by rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)
@@ -191,10 +189,11 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     have bound := (held K nd).2
     have ok : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true := by simpa using growth
     unfold cpiGrowthOk at ok
-    rw [back, original, Bool.or_eq_true, decide_eq_true_eq] at ok
-    have growth := ok.imp id (of_decide_eq_true : _ → (memReadU64 prop (info.infoPtr + 16)).toNat ≤
-      (b.specs[K.val]'(by rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen.toNat +
-        MAX_PERMITTED_DATA_INCREASE.toNat)
+    simp only [original, Bool.or_eq_true, decide_eq_true_eq] at ok
+    have growth : memReadU64 prop (info.infoPtr + 16) ≤ info.dataLen ∨
+        (memReadU64 prop (info.infoPtr + 16)).toNat ≤
+          (b.specs[K.val]'(by rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen.toNat +
+            MAX_PERMITTED_DATA_INCREASE.toNat := ok
     rcases growth with kept | near
     · rw [length, UInt64.le_iff_toNat_le] at kept
       omega

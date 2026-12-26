@@ -80,6 +80,16 @@ theorem of_memStackOr (c : CallerSlotCert s accs ixLen k m)
       (CallerHeaderByte.input_le c.valid hx)))
     (fun hw => hW x hw hx)
 
+/-- The record of the account agrees with any state that kept the table and the layout bytes. -/
+theorem recorded_of_mem_eq (c : CallerSlotCert s accs ixLen k m)
+    (hLens : s'.callerSlots = s.callerSlots)
+    (hEq : ∀ x, CallerHeaderByte ACC_MEM_LO accs x → s'.mem x = s.mem x) :
+    CallerRecorded s' (accPtr ACC_MEM_LO accs k) := by
+  have recorded := callerRecorded_of_table (validSerializedInput_reread c.valid hEq)
+    (hLens.trans (c.table.trans (callerSlotsOfSpecs_reread s' ACC_MEM_LO accs).symm))
+    (k := k) (rereadSpecs_length.symm ▸ c.lt) (by rw [rereadSpecs_getElem]; exact c.nonDup)
+  rwa [accPtr_rereadSpecs] at recorded
+
 theorem of_stepFrame (c : CallerSlotCert s accs ixLen k m)
     (hLens : s'.callerSlots = s.callerSlots) (hF : StepFrame W s s')
     (hSp : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -128,6 +138,14 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
     cases e
     · exact hExec
     · exact hExec
+
+/-- Every non-duplicate account of the transaction agrees with the record, at any state that kept the table and
+the layout bytes. -/
+theorem callerRecorded_of_serialized (hnd : b.nonDup i = true) {s : SvmState}
+    (table : s.callerSlots = b.sPre.callerSlots)
+    (agree : ∀ x, CallerHeaderByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x) :
+    CallerRecorded s (b.slotPtr i.val) :=
+  (callerSlotCert_of_serialized (m := false) b hnd rfl).recorded_of_mem_eq table agree
 
 /-- `b.inDirtyDataSlots` writes (account data only) avoid every layout byte. -/
 theorem not_callerHeaderByte_of_inDirtyDataSlots {dirty : List Nat}

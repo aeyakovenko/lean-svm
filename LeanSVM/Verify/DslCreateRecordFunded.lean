@@ -161,6 +161,8 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
     transfer_asked R full system P T differ (by omega) wire valid
   have pointer : ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u).dataPtr = s.stackSp + 184 := wire.dataPtr
   have length : ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u).dataLen = 12 := wire.dataLen
+  have slotsAt : ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u).callerSlots = s.callerSlots :=
+    wire.origDataLens
   generalize (layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u = inv at *
   have read (p : Ptr) (h1 : s.stackSp.toNat + 184 ≤ p.toNat) (h2 : p.toNat + 8 ≤ 2 ^ 64) :
       memReadU64 u.mem p = s.readU64 p := by
@@ -250,7 +252,12 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
       b.slotPtr l.val + ABI.accDataLenOffset := by
     rw [u64_add_assoc]
     rfl
-  refine lens_valid fun info h => ?_
+  refine lens_valid (fun info h => ?_) (recorded_of (s := s) slotsAt fun info h => by
+        rw [infos] at h
+        rcases List.mem_cons.mp h with rfl | h
+        · exact ⟨_, _, rfl, (R.slot P.full).2.1⟩
+        · obtain rfl := List.mem_singleton.mp h
+          exact ⟨_, _, rfl, (R.slot T.full).2.1⟩)
   rw [infos] at h
   rcases List.mem_cons.mp h with rfl | h
   · change s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = memReadU64 u.mem (b.slotPtr i.val +
@@ -393,8 +400,9 @@ theorem transfer_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, Nat.le_refl _⟩
   have ready : Ready b d := R.next same (by
     rw [sp]
-    omega) fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
-      (CallerHeaderByte.input_le b.validInput hx.header)))
+    omega) (fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
+      (CallerHeaderByte.input_le b.validInput hx.header))))
+    (R.sizes_above fun x hx => above x (Nat.le_trans top hx))
   have allocation : d.txDataAllocated.toNat ≤ s.txDataAllocated.toNat := same.grown
   have opcode : d.readU32 (s.stackSp - 200 + 184) = 2 := by
     refine (readU32_eq_of_memEqRange (s2 := s1) (by omega) fun x hx => ?_).trans ?_

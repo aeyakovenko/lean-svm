@@ -51,18 +51,6 @@ theorem nodup3_ne {α : Type} {a0 a1 a2 : α}
   simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at h
   exact ⟨h.1.1, h.1.2, h.2.1⟩
 
-private theorem callerSlotConsistent_above {s0 sA : SvmState} {a : AccountView} {flag : Bool}
-    (hALens : sA.callerSlots = s0.callerSlots)
-    (hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x)
-    (hc : AgaveAuto.CallerSlotConsistent s0 a flag) :
-    AgaveAuto.CallerSlotConsistent sA a flag := by
-  unfold AgaveAuto.CallerSlotConsistent at hc ⊢
-  rw [hALens]
-  rcases hc with ⟨_, hEmp⟩ | ⟨cs, _, hFl, hK, hL, hFind⟩
-  · exact Or.inl ⟨hEmp sA.mem hAbvA, fun mem hm => hEmp mem fun x hx => (hm x hx).trans (hAbvA x hx)⟩
-  · exact Or.inr ⟨cs, hFind sA.mem hAbvA, hFl, hK, hL, fun mem hm =>
-      hFind mem fun x hx => (hm x hx).trans (hAbvA x hx)⟩
-
 private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvocation}
     {buf signersPtr : Ptr} {src mint dst : AccountView}
     (hBufPos : 0 < buf.toNat) (hBufHi : buf.toNat + 344 ≤ STACK_MEM_HI.toNat)
@@ -73,7 +61,7 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
     (hPriv : inv.callerSlotPrivileges = sA.callerSlotPrivileges)
     (hCallerP : inv.callerProgramId = u.callerProgramId)
     (hSeedsEq : inv.seedsPtr = signersPtr ∧ inv.seedsLen = if signersPtr == 0 then 0 else 1)
-    (hSlotsEq : inv.callerSlots = decodeCpiCallerSlots u.mem sA.callerSlots)
+    (hSlotsEq : inv.callerSlots = sA.callerSlots)
     (hSeedsVal : cpiSignerSeedsValid u.mem inv = true)
     (hFlags : cpiMetaFlagsValid u.mem inv.metasPtr 4 = true)
     (hAbv : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = sA.mem x)
@@ -149,11 +137,11 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
           let (origSigner, origWritable) := cpiCallerPrivileges inv.callerSlotPrivileges u.mem cs.info
           hasInfo && (!(w != 0) || (origWritable && !cs.isExecutable)) &&
           (!(sg != 0) || origSigner ||
-            cpiSignedBySeeds u.mem inv.callerProgramId cs.info.keyPtr inv.seedsPtr inv.seedsLen)) = true := by
+            cpiSignedBySeeds u.mem inv.callerProgramId (AccountView.keyPtr a) inv.seedsPtr inv.seedsLen)) = true := by
     intro a ip w sg hAOk hFind hCon hWr hSg
     have hCP := cpiCallerPrivileges_expected (ip := ip) hAOk hAbvAcc
-    rcases hCon with ⟨_, hEmp⟩ | ⟨cs, _, hFl, hK, hL, hFindCs⟩
-    · simp only [hSlotsEq, hEmp u.mem hAbv, List.isEmpty_nil, ↓reduceIte, hFind]
+    rcases hCon with hEmp | ⟨cs, hFound, hFl, hK, hL, _, hSame⟩
+    · simp only [hSlotsEq, hEmp, List.isEmpty_nil, ↓reduceIte, hFind]
       rw [hPriv, hCP]
       simp only [expectedCpiInfo, Bool.and_eq_true, Bool.or_eq_true]
       constructor
@@ -167,8 +155,8 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
           · exact Or.inr h2
     · have hLookup : cpiCallerSlotLookup u.mem inv (AccountView.keyPtr a) = some cs := by
         unfold cpiCallerSlotLookup
-        rw [hSlotsEq]
-        exact hFindCs u.mem hAbv
+        rw [hSlotsEq, hSame u.mem hAbv]
+        exact hFound
       have hNotEmp : inv.callerSlots.isEmpty = false := by
         unfold cpiCallerSlotLookup at hLookup
         cases hCs : inv.callerSlots with
@@ -247,7 +235,9 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
     (hProp : TransferBalanceProposal s0 src dst amt u prop)
     (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x)
     (hDec : decodeCpiInfos u.mem (buf + 104) 4 =
-      expectedCpiInfosList sA (buf + 104) [src, mint, dst, src]) :
+      expectedCpiInfosList sA (buf + 104) [src, mint, dst, src])
+    (slots : inv.callerSlots = sA.callerSlots)
+    (hCaller : ∀ a ∈ ([src, mint, dst, src] : List AccountView), CallerAccount sA a) :
     cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true := by
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hDL4 : memReadU64 u.mem (buf + 104 + 16) = sA.readU64 (src + ABI.accDataLenOffset) ∧
@@ -283,9 +273,17 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
     obtain ⟨full, unchanged⟩ := full
     have kept : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true :=
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [unchanged]; exact UInt64.le_refl _))
-    have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8)) = true := by
+    have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8)) = true ∧
+        (match cpiSlotAt inv.callerSlots info.lamportsPtr with
+          | none => true
+          | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
+          true := by
       simp only [Bool.and_eq_true] at full
-      exact full.1.1.1.1
+      refine ⟨full.1.1.1.1, ?_⟩
+      split
+      · rfl
+      · exact decide_eq_true (expectedCpiInfosList_recorded (buf + 104) _ slots hCaller info (hInfos ▸ hInfo) _
+          (by assumption))
     have cells : (memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8)) = true := by
       simp only [Bool.and_eq_true] at full
       exact full.1.1.2
@@ -429,9 +427,10 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       · exact Or.inl rfl
     have hC := geom.caller a hMem3
     have ma := hViewsOk a ha
-    refine ⟨hC.1, hC.2.1, ?_⟩
-    rw [hAPriv]
-    simpa [hKeyEqA a ma, hOwnEqA a ma, hLenEqA a ma] using hC.2.2
+    refine ⟨hC.1, hC.2.1, by rw [hAPriv]; exact hC.2.2.1, hC.2.2.2.of_header hALens hC.2.1 fun x lo _ => hAbvA x ?_⟩
+    have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have := hC.1
+    omega
   have hWrA : ∀ a, AccPtrOk a → accCallerWritable s0 a = true → accCallerWritable sA a = true :=
     fun a ma hw => (accCallerWritable_eq_of_above hAPriv ma.1 ma.2 hAbvAcc).trans hw
   have hSgA : ∀ a, AccPtrOk a → accCallerSigner s0 a = true → accCallerSigner sA a = true :=
@@ -450,18 +449,20 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     cpiPrivilegesValid_selfAuth_4 (sA := sA) (u := u) (inv := L.call.inv u) (buf := buf)
       (signersPtr := signersPtr) hBufPos (by omega) mPtrEq mLen4 wire.infos hMetas4
       wire.privileges rfl ⟨rfl, rfl⟩ (by
-        change decodeCpiCallerSlots u.mem u.callerSlots =
-          decodeCpiCallerSlots u.mem sA.callerSlots
-        rw [scU.origDataLens]) (hSeeds u scU).1 hFlags4
+        exact scU.origDataLens) (hSeeds u scU).1 hFlags4
       (fun x hx => wire.above x (by omega)) geom.srcOk geom.mintOk geom.dstOk hNd3A
-      (callerSlotConsistent_above hALens hAbvA geom.srcConW)
-      (callerSlotConsistent_above hALens hAbvA geom.srcConR)
-      (callerSlotConsistent_above hALens hAbvA geom.mintCon)
-      (callerSlotConsistent_above hALens hAbvA geom.dstCon)
+      (geom.srcConW.of_agree hALens hAbvA)
+      (geom.srcConR.of_agree hALens hAbvA)
+      (geom.mintCon.of_agree hALens hAbvA)
+      (geom.dstCon.of_agree hALens hAbvA)
       (hWrA src geom.srcOk geom.srcWr) (hWrA dst geom.dstOk geom.dstWr)
       ((hSeeds u scU).2.elim (fun hs => Or.inl (hSgA src geom.srcOk hs)) Or.inr)
   have hAccInfosValid : cpiAccountInfosValid u.mem (L.call.inv u) = true := by
     refine cpiAccountInfosValid_of_all u.mem (L.call.inv u) ?_ ?_
+      (by
+        rw [wire.infos]
+        exact expectedCpiInfosList_keyed (inv := L.call.inv u) (mem := u.mem) (buf + 104) [src, mint, dst, src]
+          wire.origDataLens (fun x hx => wire.above x (by omega)) hCallerA)
     · rw [wire.infos]
       simp only [expectedCpiInfosList, List.all_cons, List.all_nil, Bool.and_true]
       exact (Bool.and_eq_true _ _).mpr ⟨expectedCpiInfo_pinned sA _ src (hCallerA src (by simp [views])),
@@ -516,7 +517,10 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       (fun a ha k hk => lamportsCell_len a k ▸ geom.disjHdr a ha (8 + k) (by
         rw [UInt64.toNat_add]
         have : (8 : UInt64).toNat = 8 := rfl
-        omega)) hProp hStackPres wire.infos
+        omega)) hProp hStackPres wire.infos wire.origDataLens
+      (fun a ha => hCallerA a (by
+        simp only [views, List.mem_cons, List.not_mem_nil, or_false] at ha ⊢
+        rcases ha with h | h | h | h <;> simp [h]))
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres
@@ -547,7 +551,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     (fun hSome => by
       rw [hUBaseA, hABase, geom.baseNone] at hSome
       cases hSome)
-    hCall' hCommit hBudU
+    hCall' hCommit hBudU hAHi
   have hFrameStep : AccountFrameAuto.StepFrame (writableByte L.call u) 344 sA sPost := by
     refine ⟨?_, ?_, ok.frame.slotEq.trans scU.slot⟩
     · intro x outside

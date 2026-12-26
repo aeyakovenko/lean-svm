@@ -142,9 +142,8 @@ theorem accepts_of_ready_any {pid : Pubkey} {cpi : VerifyCpiHandler}
     have byKey : ∀ (p q : UInt64), memReadPubkey mem p = memReadPubkey mem q →
         cpiIsExecutableKey mem inv p = cpiIsExecutableKey mem inv q := fun p q same => by
       unfold cpiIsExecutableKey cpiCallerSlotLookup
-      have each : (fun slot : CpiCallerSlot => memEq32 mem slot.info.keyPtr p) =
-          fun slot => memEq32 mem slot.info.keyPtr q := funext fun slot => by
-        rw [pubkey_eq rfl same, pubkey_eq rfl rfl]
+      have each : memReadBytes mem p 32 = memReadBytes mem q 32 := by
+        rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, same]
       rw [each]
     have srcFree := shown_.executable 0 _ s rfl (by
       rw [h.infos]

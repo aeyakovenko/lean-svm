@@ -1022,4 +1022,71 @@ theorem cpiCalleeAccSpecs_keys_eq {mem : UInt64 → UInt8} {inv : CpiInvocation}
   rw [cpiCalleeAccSpecsOf_getElem mem inv resolved hkr]
   cases findKeyIdx (cpiInfoKey mem (resolved[k]'hkr)) (List.take k (resolved.map (cpiInfoKey mem))) <;> rfl
 
+/-- What the runtime recorded of `acc` at serialization agrees with its memory now: the record at its lamports
+holds its key, and its length word is at most 10 KiB over the recorded length (`InvalidRealloc`). A state that records
+no accounts asks nothing. -/
+def CallerRecorded (s : SvmState) (acc : AccountView) : Prop :=
+  match cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) with
+  | some cs => cs.key = memReadBytes s.mem acc.keyPtr 32 ∧
+      (s.readU64 (acc + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
+  | none => s.callerSlots = []
+
+theorem CallerRecorded.length {s : SvmState} {acc : AccountView} (h : CallerRecorded s acc) {cs : CpiCallerSlot}
+    (found : cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) = some cs) :
+    (s.readU64 (acc + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+  unfold CallerRecorded at h
+  rw [found] at h
+  exact h.2
+
+/-- A state with the same record, key bytes and length word keeps the agreement. -/
+theorem CallerRecorded.of_eq {s t : SvmState} {acc : AccountView} (h : CallerRecorded s acc)
+    (slots : t.callerSlots = s.callerSlots)
+    (keys : memReadBytes t.mem acc.keyPtr 32 = memReadBytes s.mem acc.keyPtr 32)
+    (len : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset)) :
+    CallerRecorded t acc := by
+  unfold CallerRecorded at h ⊢
+  rw [slots, keys, len]
+  exact h
+
+/-- A state with the same record and the same 88 header bytes of `acc` keeps the agreement. -/
+theorem CallerRecorded.of_header {s t : SvmState} {acc : AccountView} (h : CallerRecorded s acc)
+    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
+    CallerRecorded t acc := by
+  have h8 : (ABI.accKeyOffset : UInt64).toNat = 8 := rfl
+  have h80 : (ABI.accDataLenOffset : UInt64).toNat = 80 := rfl
+  have keyAt : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := by
+    unfold AccountView.keyPtr
+    rw [u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+  have lenAt : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := by
+    rw [u64_add_toNat_noWrap (by rw [h80]; omega), h80]
+  refine h.of_eq slots ?_ ?_
+  · rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by rw [keyAt]; omega)
+      fun x hx => by
+        unfold inSpan at hx
+        rw [keyAt, show (32 : UInt64).toNat = 32 from rfl] at hx
+        exact same x (by omega) (by omega))
+  · exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by rw [lenAt]; omega) fun x hx => by
+      unfold inSpan at hx
+      rw [lenAt, show (8 : UInt64).toNat = 8 from rfl] at hx
+      exact same x (by omega) (by omega)
+
+/-- Every account of a serialized input agrees with the record. -/
+theorem callerRecorded_of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
+    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false) :
+    CallerRecorded s (accPtr input specs k) := by
+  unfold CallerRecorded
+  rw [table, hv.cpiSlotAt_accPtr hk nd]
+  have slot := hv.slotsValid k hk
+  unfold ValidAccSlot at slot
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
+  obtain ⟨-, -, -, -, key, -, -, len, -⟩ := slot
+  refine ⟨?_, ?_⟩
+  · rw [memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact (congrArg pubkeyToBytes key).symm
+  · rw [len]
+    exact Nat.le_add_right _ _
+
 end LeanSVM.Verify

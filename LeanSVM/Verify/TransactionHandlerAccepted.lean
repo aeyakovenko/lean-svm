@@ -314,12 +314,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       have first : AgaveAuto.CallerSlotConsistent before (p.slot e.1) false :=
         (CpiCallerTransport.callerSlotCert_of_serialized b (full e.1) (m := false) rfl).of_memStackOr lens memory
           fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
-      unfold AgaveAuto.CallerSlotConsistent at first ⊢
-      rw [wLens, ← lens]
-      rcases first with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
-      · exact Or.inl ⟨none sPre.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
-      · exact Or.inr ⟨slot_, found sPre.mem keep, free_, key, lamports, fun mem same =>
-          found mem fun a far => (same a far).trans (keep a far)⟩
+      exact first.of_agree (wLens.trans lens.symm) keep
     have metaAt : (decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat)[i]? =
         some (expectedCpiMeta (p.slot e.1) (if e.2.1 then 1 else 0) (if e.2.2 then 1 else 0)) := by
       rw [wire.metas]
@@ -353,15 +348,10 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
         rw [plain]
         rfl)).of_memStackOr lens memory
           fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
-    unfold AgaveAuto.CallerSlotConsistent at first ⊢
-    rw [wLens, ← lens]
-    rcases first with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
-    · exact Or.inl ⟨none sPre.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
-    · exact Or.inr ⟨slot_, found sPre.mem keep, free_, key, lamports, fun mem same =>
-        found mem fun a far => (same a far).trans (keep a far)⟩
+    exact first.of_agree (wLens.trans lens.symm) keep
   have presents := presents_of_tables (pid := pid) (bounds := bounds) (idx := idx) (n := n) (full := full)
     (nonExec := nonExec) (writable := writable) (memory := memory) (keep := keep) (stackHigh := stackHigh)
-    (wPriv := wPriv) (wire := wire) (clock := clock) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
+    (wPriv := wPriv) (wLens := wLens) (wire := wire) (clock := clock) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
     (rights := rights)
   have funds : FundsKept u.mem (CpiInvokeAuto.proposal call u) (call.inv u) (ms.map (·.key)) c
       (commitIx c ms sg done) :=
