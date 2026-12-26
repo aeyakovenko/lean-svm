@@ -70,6 +70,30 @@ private def closeWith (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) (what
     throwError "certify: {what} is not proved:{indentExpr (← goal.getType)}\n{e.toMessageData}"
   setGoals saved
 
+/-- An entry with every `verifiedBody compiled h` replaced by what `h` says `compiled` is, and the proof of the
+equality. `compiled` is that only by `h`, so `simp` cannot make this step. -/
+private partial def unverified (e : Expr) : MetaM (Expr × Option Expr) := do
+  if e.isAppOfArity ``LeanSVM.Verify.DslEvent.verifiedBody 4 then
+    let args := e.getAppArgs
+    return (args[2]!, some (← mkAppM ``LeanSVM.Verify.DslEvent.verifiedBody_eq #[args[1]!, args[3]!]))
+  match e with
+  | .lam name type body info =>
+    withLocalDecl name info type fun x => do
+      let (body', proof) ← unverified (body.instantiate1 x)
+      let some proof := proof | return (e, none)
+      return (← mkLambdaFVars #[x] body', some (← mkFunExt (← mkLambdaFVars #[x] proof)))
+  | .app f a =>
+    let (f', pf) ← unverified f
+    let (a', pa) ← unverified a
+    let proof ← match pf, pa with
+      | none, none => return (e, none)
+      | some pf, none => mkCongrFun pf a
+      | none, some pa => mkCongrArg f pa
+      | some pf, some pa => mkCongr pf pa
+    return (mkApp f' a', some proof)
+  | .mdata _ e => unverified e
+  | _ => return (e, none)
+
 /-- The premise `safe` or `bounded`: introduce what the handler still takes and call `dsl_safe` or `dsl_bounded`. -/
 private def premise (goal : MVarId) (h : Expr) (names : List Name) (safe : Bool) : TacticM Unit := do
   let (fvars, goal) ← goal.introN names.length names
@@ -238,16 +262,15 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := goal.wi
         entry row (fuel - 1)
       return
     -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
-    let value ← if e.isLambda then pure e else
-      match ← unfoldDefinition? e with
-      | some v => pure v
-      | none => throwError "certify: no theorem for this entry:{indentExpr e}"
-    let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
-    let [goal] ← run goal `(tactic| try simp only [LeanSVM.Verify.DslEvent.verifiedBody_eq])
-      | throwError "certify: unfolding"
-    if (← instantiateMVars (← goal.getType)) == type then
-      throwError "certify: no theorem for this entry:{indentExpr e}"
-    entry goal (fuel - 1)
+    let (spec, proof) ← unverified e
+    if let some proof := proof then
+      let goal ← goal.replaceTargetEq (mkApp type.appFn! spec) (← mkCongrArg type.appFn! proof)
+      entry goal (fuel - 1)
+    else
+      let some value ← unfoldDefinition? e
+        | throwError "certify: no theorem for this entry:{indentExpr e}"
+      let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
+      entry goal (fuel - 1)
 
 elab "calls_entry" : tactic => do
   let goal ← getMainGoal
