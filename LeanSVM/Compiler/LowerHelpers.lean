@@ -254,7 +254,7 @@ theorem checkHelperCall_sound : RuleSound checkHelperCall := by
       | letVal heq => cases happ.symm.trans heq
       | letCall heq =>
         cases happ.symm.trans heq
-        refine ⟨jc, by simp [hsucc], c, ⟨jr, rd⟩ :: ks,
+        refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           calleeInit ic callee cb regs, ic :: cs, hc,
           .step (.push hcall' hhelper (by simpa using hsize) hcb) (.refl _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
@@ -305,29 +305,13 @@ def returnSite? (ctx : LowerCtx) (n : LowerNode) (v : MonoVar) : Option (VReg ×
   | [.constImm d c] =>
     if d = r ∧ (v, .constScalar c) ∈ n.varMap then some (r, .imm d c) else none
   | _ => none
-/-- Canonical replay edges take a linear equality check before the general coverage test. -/
-def canonicalReturnCoverage (size : Nat) (succs : List Nat) : Bool :=
-  succs == List.range size || (List.range size).all (succs.contains ·)
-
-@[simp] theorem canonicalReturnCoverage_iff (size : Nat) (succs : List Nat) :
-    canonicalReturnCoverage size succs = true ↔
-      (List.range size).all (succs.contains ·) = true := by
-  simp only [canonicalReturnCoverage, Bool.or_eq_true, beq_iff_eq]
-  constructor
-  · intro h
-    rcases h with h | h
-    · subst succs
-      simp
-    · exact h
-  · exact Or.inr
-
-/-- Dynamic return edges conservatively cover every certificate node. The saved frame selects
-    the actual resume node. The call depth must be pinned and positive. -/
+/-- A dynamic return may be followed by any certificate node (`LowerNode.anyNode`): the saved frame
+    selects the actual resume node. The call depth must be pinned and positive. -/
 def checkHelperReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperRet && decide (n.kont = .direct none) && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some hf => hf.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-  canonicalReturnCoverage ctx.cert.nodes.size n.succs &&
+  n.anyNode &&
   match n.srcCode with
   | .ret v => (returnSite? ctx n v).isSome
   | _ => false
@@ -375,7 +359,7 @@ private theorem return_run {ctx : LowerCtx} {n : LowerNode} {v : MonoVar} {r : V
 /-- An accepted scalar return pops the waiting frame and restores its live caller environment. -/
 theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
   intro ctx n h
-  simp only [checkHelperReturn, Bool.and_eq_true, canonicalReturnCoverage_iff, List.all_eq_true] at h
+  simp only [checkHelperReturn, Bool.and_eq_true, List.all_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨_, hmode⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
@@ -411,9 +395,9 @@ theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
         | @cons dst body e0 k fr ks caller cs lbl args rest s _ hcall hs hbody hfunc hb'
             hrest hstack hro' hvars hjps hdepth hdst hprotected hkont =>
           rename_i dst e0
-          have hj : fr.retNode ∈ n.succs := by
+          have hj : fr.retNode ∈ ctx.succsOf n := by
             have hlt := Array.getElem?_eq_some_iff.mp hs
-            exact List.contains_iff_mem.mp (hedges fr.retNode (List.mem_range.mpr hlt.1))
+            exact ctx.mem_succsOf_any hedges hlt.1
           refine ⟨fr.retNode, hj, s, ks, callRet caller fr.dst? rest rv ic.st.mem ic.env, cs,
             hs, (StackSegs.of_segs hseg _).trans (.step (.pop hcall hret) (.refl _)), ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, hkont.transport (.call hcall), hdepth, hfunc, hb'.symm,
@@ -547,6 +531,5 @@ theorem constant_return_simulates : NodeSimulation constantCtx constantReturn :=
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerHelpers."
 end LeanSVM.Compiler.LowerHelpers
 
-#print axioms LeanSVM.Compiler.LowerHelpers.canonicalReturnCoverage_iff
 
 #print axioms LeanSVM.Compiler.LowerHelpers.payloadReturn_sound

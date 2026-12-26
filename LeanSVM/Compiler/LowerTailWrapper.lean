@@ -85,7 +85,7 @@ theorem checkTailWrapper_sound (ctx : LowerCtx) (n : LowerNode)
       | letVal he => cases hcall.symm.trans he
       | letCall he =>
         cases hcall.symm.trans he
-        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
           hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
         · change ABIFramesScoped ctx x _ _ s.irLoc.helperLabel? s.kont _ _ _

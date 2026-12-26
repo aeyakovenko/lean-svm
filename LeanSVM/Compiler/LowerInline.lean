@@ -1347,7 +1347,7 @@ theorem checkDirect_sound : RuleSound checkDirect := by
         · intro code' env' k' mc' hstep
           cases hstep with
           | retFrame hx =>
-            refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+            refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, hrest, hdepth,
               hloc ▸ hf, hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, ?_, ?_⟩
             · intro p hp
@@ -1419,7 +1419,7 @@ theorem checkInlineBody_sound : RuleSound checkInlineBody := by
       | letVal he => cases hcall.symm.trans he
       | letCall he =>
         cases hcall.symm.trans he
-        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
           hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
         · rw [hmode]
@@ -1856,7 +1856,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next jVar jps jb body j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
     split at h
@@ -1921,7 +1922,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 /-- Fuse an argument-free IR jump with the next source value binding. -/
@@ -1989,7 +1991,8 @@ theorem checkJumpValue_sound : RuleSound checkJumpValue := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 def checkInlineLoopEntryWith (cap : LowerCtx → LowerNode → LowerNode → VarRep → Bool)
@@ -2083,7 +2086,7 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -2215,7 +2218,7 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -2265,8 +2268,11 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
   rw [hm] at hk
   cases hk with
   | lift h =>
-    exact base ks x ms ic cs
+    obtain ⟨h1, h2⟩ := base ks x ms ic cs
       ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩
+    refine ⟨h1, fun c e k' m hm' => ?_⟩
+    obtain ⟨j, hj, rest⟩ := h2 c e k' m hm'
+    exact ⟨j, ctx.succsOf_mono hj rfl fun h => (LowerNode.anyNode_direct hm).symm.trans h, rest⟩
   | @tail _ _ dst e0 k _ _ _ hdmem h =>
     simp only [checkUnwind] at hu
     split at hu
@@ -2282,7 +2288,7 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
       · intro code' env' k' mc' hstep
         cases hstep with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
           refine ⟨_, _, _, _, rfl, hs.symm, ?_, ?_, ?_, ?_, ?_,
             hmem, hen, hsp, hro, ?_, ?_⟩
           · rw [htmode, hm]
@@ -2462,7 +2468,7 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · exact hrest.transport (.of_segs hseg)
@@ -2493,7 +2499,7 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
 
 def checkBase (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkJoinedStepReturn ctx n || checkDirect ctx n || LowerReturn.checkReturn ctx {n with rule := .ret} ||
-    LowerHelpers.checkHelperReturn ctx {n with rule := .helperRet}
+    (n.anyNode && LowerHelpers.checkHelperReturn ctx {n with rule := .helperRet})
 
 theorem checkBase_sound : RuleSound checkBase := by
   intro ctx n h
@@ -2501,8 +2507,11 @@ theorem checkBase_sound : RuleSound checkBase := by
   rcases h with ((h | h) | h) | h
   · exact checkJoinedStepReturn_sound _ _ h
   · exact checkDirect_sound _ _ h
-  · exact LowerReturn.checkReturn_sound _ {n with rule := .ret} h
-  · exact LowerHelpers.checkHelperReturn_sound _ {n with rule := .helperRet} h
+  · exact NodeSimulation.of_rule (LowerReturn.checkReturn_sound _ {n with rule := .ret} h) fun h => by
+      rw [LowerNode.anyNode_of_rule_false (n := { n with rule := .ret }) (by rfl)] at h
+      contradiction
+  · obtain ⟨hany, h⟩ := Bool.and_eq_true_iff.mp h
+    exact NodeSimulation.of_rule (LowerHelpers.checkHelperReturn_sound _ {n with rule := .helperRet} h) fun _ => hany
 
 def checkInlineRet (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .inline && match n.kont with

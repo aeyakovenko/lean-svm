@@ -576,7 +576,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           hloadStmts rfl (by simpa [hinParams] using hevalStmt) hInIc hinTerm hJIc
                                           hjoinParams
                                         have hseg := IRSegs.trans (IRSegs.single hstep0) hseg1
-                                        refine ⟨j, by simp [hsucc], s, ks, _, cs, hn,
+                                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn,
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
@@ -645,7 +645,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           hconstStmts rfl (by simpa [hoobParams] using hevalStmt) hOobIc hoobTerm hJIc
                                           hjoinParams
                                         have hseg := IRSegs.trans (IRSegs.single hstep0) hseg1
-                                        refine ⟨j, by simp [hsucc], s, ks, _, cs, hn,
+                                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn,
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
@@ -805,7 +805,7 @@ theorem witness_checked_result (idx : UInt64) (x : Input) :
       c.st.vregs 2 = witnessValue idx ∧ c.stmts = [] ∧ c.func = (witnessTarget idx).entry ∧ c.bid = 3 := by
   have sim := witness_simulation idx [] x _ _ [] (witness_related idx x)
   obtain ⟨j, hj, n, ks, c, cs, hn, hseg, hr⟩ := sim.2 _ _ _ _ (witness_read_step idx x)
-  have hj1 : j = 1 := by simpa [witnessNode] using hj
+  have hj1 : j = 1 := by simpa [LowerCtx.succsOf, LowerNode.anyNode, witnessNode, witnessCode] using hj
   subst j
   have hn1 : n = witnessSucc := Option.some.inj hn.symm
   subst n

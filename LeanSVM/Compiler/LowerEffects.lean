@@ -161,7 +161,7 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
   simp only [checkSyscall, Bool.and_eq_true] at hc
@@ -197,7 +197,7 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
             obtain ⟨mem', hcall', hm'⟩ := ho dst sym args body hcode _ _ _ _ _ _ _ hm hcall
             rw [← hh] at hcall'
             have hseg := syscall_run ha ic blk hf hb hblk hstmts hcall'
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar rv), k, _, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblk, ?_⟩, ?_, rfl, ?_, ?_, ?_, ?_⟩
             · simpa [hloc, IRLoc.func?] using hf
@@ -354,7 +354,7 @@ theorem concrete_runs :
 
 /-- Applying the universal simulation to an inhabited relation and an actual successful syscall. -/
 theorem concrete_simulated :
-    ∃ j ∈ memsetNode.succs, ∃ n' ks' ic' cs', memsetCtx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ memsetCtx.succsOf memsetNode, ∃ n' ks' ic' cs', memsetCtx.cert.nodes[j]? = some n' ∧
       StackSegs memsetCtx.target (concreteCursor :: []) (ic' :: cs') ∧
       StateRel memsetCtx n' ks' concreteInput
         (.running (.ret 4) (concreteEnv.bind 4 (.scalar 0)) []

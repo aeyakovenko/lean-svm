@@ -365,7 +365,7 @@ theorem checkValue_sound : RuleSound checkValue := by
               simpa [evalRhs, hatom] using heval.symm
             subst mc'
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, hf', hb',
               ⟨blk, hblk, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
             · cases act
@@ -897,7 +897,7 @@ theorem reuseWithFacts_step {K : KontSpec} {fs ctx n ks x ms ic cs}
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   have hc := h
@@ -930,7 +930,7 @@ theorem reuseWithFacts_step {K : KontSpec} {fs ctx n ks x ms ic cs}
               rfl
           have heq : mc' = mc := by simpa [evalRhs, he] using heval.symm
           subst mc'
-          refine ⟨j, by simp [hsucc], s, ks, ic, cs, hn, .refl _, ?_⟩
+          refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hn, .refl _, ?_⟩
           exact ⟨body, env.bind dst val, k, mc, rfl, hbody.symm,
             hmove hloc hflow hk, hflow.depth hd,
             hloc ▸ hf, hloc ▸ hb, ⟨blk, hblk, hloc ▸ hstmts⟩, hm, hh, hsp, hro,

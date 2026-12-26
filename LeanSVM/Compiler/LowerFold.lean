@@ -404,7 +404,7 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         subst hbb
                         obtain ⟨tgt, tb, _, _, htb, hsil, hseg⟩ :=
                           jmp_run hf hblk hstmts hblock hjmp
-                        refine ⟨j, by simp [hsucc], s, ks,
+                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks,
                           { ic with bid := tgt, stmts := tb.stmts.toList, st := ic.st }, cs,
                           hn, StackSegs.of_segs hseg cs, ?_⟩
                         refine ⟨body, env, k, mc, rfl, hsrc.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_, ?_, hm, hh,

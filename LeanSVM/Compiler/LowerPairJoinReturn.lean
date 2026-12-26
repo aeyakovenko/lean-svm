@@ -529,7 +529,7 @@ theorem checkPairJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
         cases hs with
         | retFrame hx =>
           have hseg : IRSegs ctx.target ic out := IRSegs.step hstep1 (IRSegs.single hstep2)
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
@@ -645,7 +645,7 @@ theorem checkPairJoinErrReturn_sound (ctx : LowerCtx) (n : LowerNode)
         | retFrame hx =>
           have hseg : IRSegs ctx.target ic out :=
             IRSegs.step hstep0 (IRSegs.step hstep1 (IRSegs.single hstep2))
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
