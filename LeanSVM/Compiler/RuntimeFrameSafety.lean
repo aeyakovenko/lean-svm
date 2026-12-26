@@ -433,8 +433,8 @@ theorem contract_and_frameSafe_of_serializeTxWithCpiSp
         2 ^ 64)
     (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true) :
     let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi
-      ExecutionContract.sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase backendPrivate
+      STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s ExecutionContract.sbpfInitStackSp rodataBase backendPrivate
     ExecutionContract.RuntimeInputContract x s ∧ FrameSafe p ec hs x := by
   intro s x
   have hPrivAcc : ∀ addr : UInt64, backendPrivate addr → addr.toNat < ACC_MEM_LO.toNat := by

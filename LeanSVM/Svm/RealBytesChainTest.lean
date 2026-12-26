@@ -492,7 +492,7 @@ theorem realBytesChain_one_acct_op0_raw_ok (progId acctKey : Pubkey) :
       Bool.false_eq_true, ↓reduceIte, ByteArray.size_empty]
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty chain [m] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI (fun _ => False)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
     (by decide) (by simp) hSmall hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input chain [m] [] ByteArray.empty progId
     defaultCpiHandler STACK_MEM_HI (by simp) hSmall hNW
@@ -581,7 +581,7 @@ theorem realBytesChain_zero_accts_raw_rejects (progId : Pubkey) :
       List.length_nil, ByteArray.size_empty]
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty emptyChain [] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI (fun _ => False)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
     (by decide) (by simp) (by simp) hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input emptyChain [] [] ByteArray.empty progId
     defaultCpiHandler STACK_MEM_HI (by simp) (by simp) hNW
@@ -680,7 +680,7 @@ theorem realBytesChain_one_acct_reads_in_bounds (progId acctKey : Pubkey) (data 
     simp only [ByteArray.size_empty]
     omega
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty chain [m] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI (fun _ => False)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
     (by decide) (by simp) hSmall hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input chain [m] [] ByteArray.empty progId
     defaultCpiHandler STACK_MEM_HI (by simp) hSmall hNW

@@ -279,6 +279,10 @@ inductive CursorReach (p : Program) (first : IRCursor) : IRCursor → Prop
       {blk : Block} : CursorReach p first c → c.stmts = .call dst name args :: rest →
       findHelper? p.helpers.toList name = some hf → findBlock? hf.blocks.toList 0 = some blk →
       CursorReach p first (calleeInit c hf blk args)
+  | enterTagWord {c : IRCursor} {tag word : VReg} {name : String} {args : Array VReg} {rest : List Stmt} {hf : Func}
+      {blk : Block} : CursorReach p first c → c.stmts = .callTagWord tag word name args :: rest →
+      findHelper? p.helpers.toList name = some hf → findBlock? hf.blocks.toList 0 = some blk →
+      CursorReach p first (calleeInit c hf blk args)
 
 theorem CursorReach.segs {p : Program} {first a b : IRCursor} (h : CursorReach p first a)
     (s : IRSegs p a b) : CursorReach p first b :=

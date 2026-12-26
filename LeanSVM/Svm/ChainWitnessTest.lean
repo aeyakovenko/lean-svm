@@ -490,7 +490,7 @@ theorem witness_readInput_concrete_ok_and_err (progId acctKey : Pubkey) :
     rw [hP]
     decide
   have h0 := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty emptyChain [] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI priv (by decide)
+    ByteArray.empty progId defaultCpiHandler priv (by decide)
     (by decide) (fun _ hm => nomatch hm) (by decide) hPriv
   have hExec0 : ChainExecSpec ByteArray.empty 0 (fun cpi => cpi = defaultCpiHandler) s0 x0 :=
     ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler, rfl, h0.1, rfl, rfl, h0.2, rfl⟩
@@ -519,7 +519,7 @@ theorem witness_readInput_concrete_ok_and_err (progId acctKey : Pubkey) :
       Bool.false_eq_true, ↓reduceIte, ByteArray.size_empty]
     decide
   have h1 := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty emptyChain [meta1] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI priv (by decide)
+    ByteArray.empty progId defaultCpiHandler priv (by decide)
     hLen1 hSmall1 hNoWrap1 hPriv
   have hExec1 : ChainExecSpec ByteArray.empty 0 (fun cpi => cpi = defaultCpiHandler) s1 x1 :=
     ⟨emptyChain, progId, [meta1], [], ByteArray.empty, defaultCpiHandler,

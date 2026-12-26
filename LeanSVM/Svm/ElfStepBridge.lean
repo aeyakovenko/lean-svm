@@ -27,6 +27,9 @@ def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmStat
 private theorem elfStart_toMeta (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
     (elfStart rodataBase rodata s).toMeta = s.toMeta := rfl
 
+private theorem elfStart_stackSp (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
+    (elfStart rodataBase rodata s).stackSp = s.stackSp := rfl
+
 /-- Two runs end alike: both refuse, or both succeed with the same account memory and calls. -/
 def SameResult : SvmStep Unit → SvmStep Unit → Prop
   | .ok _ a, .ok _ b => AccMemEq a b ∧ a.cpiCalls = b.cpiCalls
@@ -156,6 +159,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
           change overlayRodata _ _ (serializeMem c₀ metas signers data progId) _ = _
           unfold overlayRodata
           rw [ite_eq_right (by omega)]
+        modelStackStart := (elfStart_stackSp _ _ _).trans rfl
         callerOrigLensValid := ⟨_, _, valid, fun k hk hNd => by
           have lens : x.hostState.callerSlotOrigDataLens =
               origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c₀ metas signers) := rfl

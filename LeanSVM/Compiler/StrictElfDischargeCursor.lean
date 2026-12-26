@@ -738,9 +738,9 @@ private theorem witness_cursor_srcObs (x : Input) :
     discharges EVERY hypothesis, yields `CheckedCursorRuntimeObligations`, and proves `MachineHalts`. -/
 theorem witness_cursor_concrete_tx_halts (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
-    let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler sbpfInitStackSp
+    let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler STACK_MEM_HI
     let priv := cursorSpillPriv cursorWitnessProg cursorWitnessBundle.frame cursorWitnessMachReplay sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     let post := s
     ∃ (a : LoadedArtifact) (z : Output),
       CheckedCursorRuntimeObligations (witnessFullCursorCert.toCheckedArtifact rfl rfl) okEntry

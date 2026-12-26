@@ -88,7 +88,7 @@ private theorem oneAcctTx_setup (progId acctKey : Pubkey) (priv : Ptr → Prop)
       Bool.false_eq_true, ↓reduceIte, ByteArray.size_empty]
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 8 witnessRodata emptyChain [m] []
-    ByteArray.empty progId defaultCpiHandler STACK_MEM_HI priv
+    ByteArray.empty progId defaultCpiHandler priv
     (show (8 : UInt64).toNat + witnessRodata.size ≤ STACK_MEM_LO.toNat from by decide)
     (by simp) hSmall hNW hPrivAcc
   have hBase := serializeTxWithCpiSp_valid_input emptyChain [m] [] ByteArray.empty progId

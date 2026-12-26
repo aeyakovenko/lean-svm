@@ -45,7 +45,8 @@ theorem runtimeInputContract_abiObservation {x : Input} {s : SvmState}
     · have hGap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
       omega
     · exact h.observableAccounts addr hOld,
-    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.stackZero, h.callerOrigLensValid⟩
+    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.stackZero,
+    h.modelStackStart, h.callerOrigLensValid⟩
 
 /-- Computable check that a function or program contains no `.syscall` statements. -/
 def noSyscallsFunc (f : Func) : Bool :=
@@ -485,10 +486,10 @@ theorem witness_strict_discharge (progId : Pubkey) :
 theorem witness_concrete_tx_halts (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
+      STACK_MEM_HI
     let priv := directSpillPriv witnessFullCert.optReplay.optProg witnessFullCert.frameCert
       witnessFullCert.machineReplay sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     ∃ (a : LoadedArtifact) (z : Output),
       a.elfBytes = witnessElf ∧ ArtifactBinding a witnessInsns ByteArray.empty ∧
       MachineHalts witnessInsns ByteArray.empty x z ∧ z.retCode = 0 ∧ z.finalHost = s.toMeta ∧
@@ -586,10 +587,10 @@ theorem cpiHostWitness_priv_nonempty :
 theorem cpiHostWitness_reachable (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0
+      STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0
       (frameSpillPrivate cpiHostWitnessProg cpiHostWitnessFrameCert cpiHostWitnessFuncCert []
-        s.stackSp)
+        sbpfInitStackSp)
     ∃ ir env, Reach cpiHostWitnessProg cpiHostWitnessFuncCert [] x cpiHostWitnessFunc
       cpiHostWitnessFuncCert 0 []
       (.stmts [.syscall (some 2) "sol_invoke_signed_c" #[3, 1, 1, 1, 1]]) ir env := by
@@ -1248,11 +1249,11 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
     let emptyChain : Chain := { accts := fun _ => none }
     let okCpi : CpiHandler := fun mem _ => (0, mem)
     let retH : CpiReturnDataHandler := fun mem inv => some (memReadBytes mem inv.progKeyPtr 32, payload)
-    let s0 := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId okCpi sbpfInitStackSp
+    let s0 := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId okCpi STACK_MEM_HI
     let s := { s0 with cpiReturnDataHandler := retH }
     let priv := frameSpillPrivate cpiHostWitnessProg cpiHostWitnessFrameCert cpiHostWitnessFuncCert []
-      s0.stackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+      sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     checkFrameLayout cpiHostWitnessFrameCert cpiHostWitnessProg = true ∧
     checkCertFrames cpiHostWitnessFrameCert cpiHostWitnessFuncCert [] = true ∧
     cpiHostWitnessFuncCert.alloc.spillCount = 1 ∧
@@ -1265,9 +1266,7 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
       env'.returnData = payload := by
   intro emptyChain okCpi retH s0 s priv x
   have hPrivAcc : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat := fun addr hP => by
-    have hSp0 : s0.stackSp = sbpfInitStackSp := rfl
     dsimp only [priv] at hP
-    rw [hSp0] at hP
     exact Nat.lt_trans (frameSpillPrivate_subset_backendPrivate (p := cpiHostWitnessProg) (by decide)
       (by decide) (by decide) (by decide) hP).2 (by decide)
   have hC0 := RuntimeInputContract.of_serializeTxWithCpiSp emptyChain [] [] ByteArray.empty
@@ -1278,7 +1277,7 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
     ⟨fun _ _ _ hm _ => ⟨rfl, hm⟩,
      RuntimeCpiPrivacy.progKeyReturnData_respects_private priv payload⟩
   have hValid := serializeTxWithCpiSp_valid_input emptyChain [] [] ByteArray.empty progId okCpi
-    sbpfInitStackSp (by decide) (fun _ hm => nomatch hm) (by decide)
+    STACK_MEM_HI (by decide) (fun _ hm => nomatch hm) (by decide)
   exact ⟨by decide, by decide, rfl, cpiHostWitness_priv_nonempty.2,
     reach_host_spillFrame_priv rfl hResp
       (cpiHostWitness_hostSafe x s hContract rfl rfl hResp),
@@ -1362,10 +1361,10 @@ private theorem evilMatcher_slot_outside_priv {m : Nat} (hm : m ≤ 16) :
 theorem evilMatcher_abi_slot_reachable (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
+      STACK_MEM_HI
     let priv := frameSpillPrivate evilMatcherProg evilMatcherFrameCert evilMatcherFuncCert []
       sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     ¬ priv (sbpfInitStackSp - 8) ∧ ¬ priv (sbpfInitStackSp - 16) ∧
     priv (sbpfInitStackSp - 24) ∧
     ∃ ir env, Reach evilMatcherProg evilMatcherFuncCert [] x evilMatcherFunc
@@ -1804,14 +1803,14 @@ theorem stepHelperLoop_exec_2accts :
     let emptyChain : Chain := { accts := fun _ => none }
     let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
     let ix := ByteArray.mk #[1, 2, 3]
-    let s := serializeTxWithCpiSp emptyChain metas [] ix Pubkey.zero defaultCpiHandler sbpfInitStackSp
+    let s := serializeTxWithCpiSp emptyChain metas [] ix Pubkey.zero defaultCpiHandler STACK_MEM_HI
     ValidSerializedInput s ACC_MEM_LO (txAccSpecs emptyChain metas []) 3 ∧
     evalIRProgBlocks stepHelperProg CompileProofs.solanaSyscallSem stepHelperProg.entry 20 0
       (initFuncIRState stepHelperProg.entry [ACC_MEM_LO] s.mem sbpfInitStackSp 0 ByteArray.empty)
       s.toMeta = .halted 3 s.mem s.toMeta := by
   intro emptyChain metas ix s
   refine ⟨serializeTxWithCpiSp_valid_input emptyChain metas [] ix Pubkey.zero defaultCpiHandler
-      sbpfInitStackSp (by decide)
+      STACK_MEM_HI (by decide)
       (fun m _ => by
         simp [emptyChain, Chain.acctOrEmpty]
         decide) (by decide), ?_⟩
@@ -1820,7 +1819,7 @@ theorem stepHelperLoop_runtimeAdmissibility_concrete (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
     let ix := ByteArray.mk #[1, 2, 3]
-    let s := serializeTxWithCpiSp emptyChain metas [] ix progId defaultCpiHandler sbpfInitStackSp
+    let s := serializeTxWithCpiSp emptyChain metas [] ix progId defaultCpiHandler STACK_MEM_HI
     let priv := frameSpillPrivate stepHelperProg stepHelperFrameCert
       stepHelperEntryCert stepHelperHelperCerts sbpfInitStackSp
     let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
