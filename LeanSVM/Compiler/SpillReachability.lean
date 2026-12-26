@@ -7899,6 +7899,70 @@ theorem checkSpillProgFrame_allocLo {fcert ec hs initStackSp cert p}
     (h : checkSpillProgFrame fcert ec hs initStackSp cert p = true) (allocates : p.allocates = true) :
     cert.allocLo.isSome = true :=
   (checkSpillProgWith_floor h).trans allocates
+/-- The buffers of an accepted program with `alloc` lie between the frames and the stack cell, and every spill slot
+lies below them. -/
+theorem reach_alloc_inside {fcert scert p ec hs} {x : Input}
+    (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hInit : SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
+    (hAlloc : scert.allocLo.isSome = true) :
+    AllocBound.frameTop fcert.maxDepth ≤ stackCell.toNat ∧
+    (∀ a, frameSpillPrivate p fcert ec hs x.initStackSp a → a.toNat < AllocBound.frameTop fcert.maxDepth) ∧
+    ∀ f fc d saved D dst size ss ir env,
+      ReachD p ec hs x f fc d saved D (.stmts (.alloc dst size :: ss)) ir env →
+      AllocBound.frameTop fcert.maxDepth ≤
+          (stackCell - evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size).toNat ∧
+        (stackCell - evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size).toNat + size.toInt.toNat ≤
+          stackCell.toNat := by
+  have hMaxF := (checkFrameLayout_max hLay).2
+  obtain ⟨lo, eq⟩ := Option.isSome_iff_exists.mp hAlloc
+  have at_ := checkSpillProgWith_floorAt hProg eq
+  have facts := checkSpillProgWith_allocFacts hProg lo eq
+  have top := (AllocBound.verify_parts (allocCert_verified facts.1)).1
+  have cell : stackCell.toNat = 8590196728 := by decide
+  have floor : (AllocBound.frameTop fcert.maxDepth : Int) = 0x200001000 + lo := by
+    have unfolded : AllocBound.frameTop fcert.maxDepth = 0x200000000 + 4096 * (fcert.maxDepth + 1) := rfl
+    have := facts.2.1
+    omega
+  refine ⟨by omega, fun a hIn => ?_, fun f fc d saved D dst size ss ir env hr => ?_⟩
+  · have := (frameSpillPrivate_bounds hMaxF hCert hSpLo hSpHi hIn).2
+    have := at_.2.2.2
+    omega
+  · obtain ⟨u, _, fits, _⟩ :=
+      reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
+        (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
+        (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+    obtain ⟨ok, fit⟩ := fits hAlloc
+    have nonneg : 0 ≤ size.toInt := by
+      rw [List.all_cons, Bool.and_eq_true] at ok
+      simpa [AllocBound.stmtOk] using ok.1
+    simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes, AllocBound.room] at fit
+    have taken : AllocBound.taken ir.mem = (loadBytes ir.mem stackCell .b8).toNat := rfl
+    have ext : (signExt32 size).toNat = size.toInt.toNat := by
+      have hi : size.toInt ≤ 2147483647 := size.toInt_le
+      have e : size.toInt = (size.toInt.toNat : Int) := by omega
+      unfold signExt32
+      rw [e]
+      change (size.toInt.toNat % 2 ^ 64) = size.toInt.toNat
+      exact Nat.mod_eq_of_lt (by omega)
+    have value : evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size =
+        loadBytes ir.mem stackCell .b8 + signExt32 size := rfl
+    have bound : (loadBytes ir.mem stackCell .b8).toNat + (signExt32 size).toNat ≤
+        stackCell.toNat - AllocBound.frameTop fcert.maxDepth := by omega
+    have sum : (loadBytes ir.mem stackCell .b8 + signExt32 size).toNat =
+        (loadBytes ir.mem stackCell .b8).toNat + (signExt32 size).toNat := by
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+    have diff : (stackCell - (loadBytes ir.mem stackCell .b8 + signExt32 size)).toNat =
+        stackCell.toNat - ((loadBytes ir.mem stackCell .b8).toNat + (signExt32 size).toNat) := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), sum]
+    rw [value, diff]
+    omega
 /-- A clock or rent call of an accepted program with `alloc` writes in the stack region, below the cell, and in no
 active or saved spill. -/
 theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
