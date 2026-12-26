@@ -646,6 +646,18 @@ partial def same (g : MVarId) : SameM Unit := g.withContext do
       fallback
   else fallback
 
+/-- The source with a variable put for a value that it has computed again. -/
+def foldValues (e : Expr) : MetaM Simp.Result := do
+  let mut out : Simp.Result := { expr := e }
+  for d in ← getLCtx do
+    if d.userName.eraseMacroScopes == valueName then
+      let some (α, v, x) := (← instantiateMVars d.type).eq? | continue
+      if (out.expr.find? (· == v)).isNone then continue
+      let f ← withLocalDeclD `x α fun y => do
+        mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
+      out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f d.toExpr }
+  return out
+
 /-- `g` with variables for the values that the block is called with and that the source has as well, in what is
 known too. Such a value can be large, and it is only passed on. -/
 def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
@@ -723,7 +735,8 @@ partial def walk (g : MVarId) : SameM Unit := do
           let proof ← mkExpectedTypeHint proof (← mkEq l l')
           return ← walk (← change g { expr := l', proof? := proof } { expr := (← sides g).2 })
       let r := (← sides g).2
-      let g ← change g { expr := l } (← settle known r)
+      let r' ← settle known r
+      let g ← change g { expr := l } (← r'.mkEqTrans (← foldValues r'.expr))
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
         | some i => s.jumps.modify i fun (n, flags, gs) => (n, flags, gs.push g)
         | none => s.jumps.push (n, flags, #[g]) }
@@ -734,6 +747,7 @@ partial def walk (g : MVarId) : SameM Unit := do
       return
   let l' ← normal l
   let r' ← normal (← sides g).2
+  let r' ← r'.mkEqTrans (← foldValues r'.expr)
   let g ← change g l' (← r'.mkEqTrans (← head env.normal r'.expr))
   unless l'.expr == l do return ← walk g
   let r := (← sides g).2
@@ -766,7 +780,9 @@ partial def walk (g : MVarId) : SameM Unit := do
     return
   if let (some (a, f), some (b, k)) := (bindParts? l, bindParts? r) then
     let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
-    same h.mvarId!
+    if a == b then h.mvarId!.assign (← mkEqRefl a) else
+      let known ← conditions
+      same (← change h.mvarId! (← takeBranches known a) (← settle known b))
     let α := (← whnf (← inferType f)).bindingDomain!
     let hf ← withLocalDeclD `x α fun x => do
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (f.beta #[x]) (k.beta #[x]))
@@ -901,6 +917,45 @@ partial def testsOf (env : Environment) (blocks : NameSet) (n : Name) (flags : A
   modify (·.insert (n, flags) ps)
   return ps
 
+/-- The conditions that tell jumps apart, down to jumps that nothing tells apart. For each jump that a condition
+is about, whether it holds there, and the proof. -/
+inductive Paths where
+  | same (jumps : Array Nat)
+  | cond (c inst : Expr) (sides : Array (Nat × Bool × Expr)) (yes no : Paths)
+
+partial def Paths.of (common : FVarId → Bool) (known : Array (Array (Expr × Expr × Name))) (jumps : Array Nat) :
+    MetaM Paths := do
+  if jumps.size < 2 then return .same jumps
+  for (t, _, _) in known[jumps[0]!]! do
+    let c := t.not?.getD t
+    if c.hasExprMVar || c.hasAnyFVar (!common ·) then continue
+    let sides := jumps.filterMap fun i => known[i]!.findSome? fun (p, h, _) =>
+      if p == c then some (i, true, h) else if p.not? == some c then some (i, false, h) else none
+    unless sides.size == jumps.size && sides.any (·.2.1) && sides.any (!·.2.1) do continue
+    let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | continue
+    let on (side : Bool) := (sides.filter (·.2.1 == side)).map (·.1)
+    return .cond c inst sides (← Paths.of common known (on true)) (← Paths.of common known (on false))
+  return .same jumps
+
+/-- The values `es` of the jumps as one value, with the proof that it is `es[i]` for each jump `i` below. -/
+partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : Array Expr) :
+    Paths → OptionT MetaM (Expr × Array (Nat × Expr))
+  | .same jumps => do
+    let e := es[jumps[0]!]!
+    guard (jumps.all (es[·]! == e) && !e.hasExprMVar && !e.hasAnyFVar (!common ·))
+    return (e, ← jumps.mapM fun i => return (i, ← goals[i]!.withContext (mkEqRefl e)))
+  | .cond c inst sides yes no => do
+    let (a, as) ← yes.value goals common es
+    let (b, bs) ← no.value goals common es
+    if a == b then return (a, as ++ bs)
+    let α ← inferType a
+    let e ← mkAppOptM ``ite #[α, c, inst, a, b]
+    let proofs ← sides.mapM fun (i, side, h) => goals[i]!.withContext do
+      let some (_, below) := (if side then as else bs).find? (·.1 == i) | throwError "a jump without a value"
+      let here ← mkAppOptM (if side then ``if_pos else ``if_neg) #[c, inst, h, α, a, b]
+      return (i, ← mkEqTrans here below)
+    return (e, proofs)
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -912,10 +967,29 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     -- Where they differ under a binder there is no such statement.
     let some (body, vars) ← observing? ((generalize common types).run {}) | return none
     let (body, vars) ← computed body vars.vars
+    let mut body := body
+    let mut vars := vars
     let known ← goals.zip ctxs |>.mapM fun (g, ctx) => g.withContext do
       ctx.foldlM (init := #[]) fun out d => do
         if common d.fvarId || d.isImplementationDetail || !(← isProp d.type) then return out
-        return out.push (← instantiateMVars d.type, d.toExpr)
+        return out.push (← instantiateMVars d.type, d.toExpr, d.userName)
+    let paths ← Paths.of common known (List.range goals.size).toArray
+    -- What only the source has, as an `if` on the condition that the compiled code will test once more.
+    let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
+    let written := body
+    if let some (_, l, r) := body.eq? then
+      let mut kept := #[]
+      for (es, x) in vars do
+        let α ← inferType x
+        if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || α.isSort || (← isProp α) then
+          kept := kept.push (es, x)
+        else match ← (paths.value goals common es).run with
+          | some (e, proofs) =>
+            body := body.replace fun t => if t == x then some e else none
+            chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
+              ((proofs.find? (·.1 == i)).map (·.2)).getD e)
+          | none => kept := kept.push (es, x)
+      vars := kept
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
         if (r.find? (· == x)).isSome && (l.find? (· == x)).isSome then continue
@@ -931,15 +1005,23 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
           return none
     let xs := vars.map (·.2)
     let mut assumed := #[]
-    for (t, h) in known[0]! do
+    for (t, h, n) in known[0]! do
       let p := t.replace fun e => (vars.find? (·.1[0]! == e)).map (·.2)
       if p.hasAnyFVar (!common ·) then continue
       let proofs := (known.extract 1).mapIdx fun i facts =>
         let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
-        (facts.find? (·.1 == t)).map (·.2)
-      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id)
-    let body := assumed.foldr (fun (p, _) b => .forallE `hc p b .default) body
-    let statement ← instantiateMVars (← mkForallFVars xs body)
+        (facts.find? (·.1 == t)).map (·.2.1)
+      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+    -- What both have: the source can still have the `if` that chose the value.
+    for (es, x) in vars do
+      let α ← inferType x
+      if α.isSort || (← isProp α) then continue
+      if let some (e, proofs) ← (paths.value goals common es).run then
+        if e.isAppOf ``ite then
+          assumed := assumed.push (← mkEq e x, (List.range goals.size).toArray.map fun i =>
+            ((proofs.find? (·.1 == i)).map (·.2)).getD e, valueName)
+    let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
+    let statement ← instantiateMVars (← mkForallFVars xs whole)
     let mut lctx := ctxs[0]!
     for d in ctxs[0]! do
       unless common d.fvarId do lctx := lctx.erase d.fvarId
@@ -947,7 +1029,19 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     let m ← mkFreshExprMVarAt lctx insts statement .syntheticOpaque
     for g in goals, i in [0:goals.size] do
       g.withContext do
-        g.assign (← mkExpectedTypeHint (mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2[i]!))) (← g.getType))
+        let mut proof := mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2.1[i]!))
+        -- The statement has an `if` where this jump has one of its sides.
+        let mut now := chosen.map (·.2.2.1)
+        for (es, _, _, proofs) in chosen, k in [0:chosen.size] do
+          let f ← withLocalDeclD `y (← inferType es[i]!) fun y => do
+            let values := now.set! k y
+            mkLambdaFVars #[y] <| written.replace fun t =>
+              if !t.isMVar then none
+              else if let some k := chosen.findIdx? (·.2.1 == t) then values[k]?
+              else (vars.find? (·.2 == t)).map (·.1[i]!)
+          proof ← mkEqMP (← mkCongrArg f proofs[i]!) proof
+          now := now.set! k es[i]!
+        g.assign (← mkExpectedTypeHint proof (← g.getType))
     return some m.mvarId!
 
 end Same

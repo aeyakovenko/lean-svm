@@ -52,6 +52,42 @@ theorem certifiedInsns_of_codeL {prog : Program} {whole : Array SBPF.Insn} (e : 
     exact congrArg (acc ++ ·) s.code_eq_codeL.symm
   · exact e.code_eq_codeL.symm
 
+/-! ## The whole program from the slices the functions were checked against
+
+`checkFrame` compares each function's code with its slice of `whole`. The slices are contiguous and end at the
+end of `whole`, so nothing has to be generated or compared a second time. -/
+
+open MachineReplayFast MachineReplayWalk in
+theorem codeL_of_checkFrame {s : FuncCertSpec} {prog : Program} {whole : Array SBPF.Insn} {func : Func}
+    {offset size : Nat} (h : checkFrame s prog whole func offset size = true) :
+    s.codeL = codeAt whole offset size := by
+  unfold checkFrame at h
+  simp only [Bool.and_eq_true] at h
+  exact of_decide_eq_true h.1.1.1.1.1.1.1.1.1.1
+
+open MachineReplayFast MachineReplayWalk in
+theorem drop_of_slice {s : FuncCertSpec} {whole : Array SBPF.Insn} {offset size : Nat} {rest : List SBPF.Insn}
+    (h : s.codeL = codeAt whole offset size) (t : whole.toList.drop (offset + size) = rest) :
+    whole.toList.drop offset = s.codeL.toList ++ rest := by
+  subst t
+  rw [h, ← List.drop_drop]
+  exact (List.take_append_drop _ _).symm
+
+open MachineReplayFast CertifiedEmission in
+private theorem foldl_codeL_toList (hs : List FuncCertSpec) : ∀ a : Array SBPF.Insn,
+    (hs.foldl (fun acc s => acc ++ s.codeL) a).toList = a.toList ++ (hs.map (·.codeL.toList)).flatten := by
+  induction hs with
+  | nil => intro a; simp
+  | cons s rest ih => intro a; simp [ih, List.append_assoc]
+
+open MachineReplayFast CertifiedEmission in
+/-- The emitted program is the code of the entry, then of each helper, with nothing after. -/
+theorem certifiedInsns_of_slices {prog : Program} {whole : Array SBPF.Insn} (e : FuncCertSpec)
+    (hs : List FuncCertSpec) (hE : e.func = prog.entry) (hH : hs.map (·.func) = prog.helpers.toList)
+    (h : whole.toList.drop 0 = e.codeL.toList ++ (hs.map (·.codeL.toList)).flatten) :
+    whole = certifiedInsns prog e.toFuncCert (hs.map (·.toFuncCert)) :=
+  certifiedInsns_of_codeL e hs hE hH ((List.drop_zero.symm.trans h).trans (foldl_codeL_toList hs _).symm)
+
 /-- Closes `a = b` by `Eq.refl a` and leaves the comparison to the kernel: the elaborator's
     own comparison of long computed values runs out of recursion depth first. -/
 elab "kernel_rfl" : tactic => do
