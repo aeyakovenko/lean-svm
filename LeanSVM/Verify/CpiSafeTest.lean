@@ -1,0 +1,96 @@
+import LeanSVM.Verify.CpiSafeCreate
+import LeanSVM.Verify.CpiSafeSpl
+import LeanSVM.Verify.DslAuto
+import LeanSVM.Verify.HandlerClosesTest
+import LeanSVM.Verify.TransactionHandlerTransferTest
+import LeanSVM.Verify.HandlerReadsTest
+import LeanSVM.Verify.DslPdaStoredBumpTest
+import LeanSVM.Verify.CreateTokenHandlerTest
+import LeanSVM.Svm.CheckerCreateFixtures.Proofs
+import LeanSVM.Verify.Hygiene
+
+/-!
+Entries of the SDK's tests run the same under the guard (`lean-svm#173`), from the entry theorems: a token transfer
+under an `if`, the same with two closes behind it and with the clock that keeps the time, a signed entry with a call, a
+check with a stored bump, and the two kinds of creation.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify.CpiSafeTest
+
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslBoundCpiExt
+open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiSafe LeanSVM.Compiler.CpiContract
+open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerStackCell
+open LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.CpiSafePda LeanSVM.Verify.CpiSafeSpl LeanSVM.Verify.CpiSafeCreate
+open LeanSVM.Verify.CpiSafeBound
+
+/-- What the certificate of a calling program asks for. -/
+abbrev Clears (entry : Ptr → SolanaM Unit) : Prop := RunsSameGuarded (fun _ => Seen cpiPriv) entry
+
+theorem take_clears : Clears (Handler.entry HandlerClosesTest.take getClockSlot 1) :=
+  entry_runsSame (fun _ => Seen cpiPriv) HandlerClosesTest.take (by decide) HandlerClosesTest.take_safe
+    HandlerClosesTest.take_bounded
+    (fun _ _ now a slot new p => by
+      unfold HandlerClosesTest.take
+      dsimp only
+      split
+      · exact spl_guarded (fun _ _ h => h) HandlerClosesTest.payOut (by decide) (by decide) a new p
+      · exact guardedAfter_pure) 1
+
+/-- The transfer, then the two records are closed: `closeTo` behind the call. -/
+private theorem redeem_after [GuardCode] {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
+    (stack : AllocBound.frameTop callDepthCpi + splNeed ≤ top.toNat) (now a slot : UInt64) (new : Unit)
+    (p : Query.Cursor (Fin 8)) :
+    GuardedAfter (Seen cpiPriv) top p ((HandlerClosesTest.redeem now).after a slot new p) := by
+  unfold HandlerClosesTest.redeem HandlerClosesTest.take Handler.closes
+  dsimp only
+  refine guardedAfter_then (guardedAfter_then ?_ (closeTo_blind _ _)) (closeTo_blind _ _)
+  split
+  · exact spl_guarded (fun _ _ h => h) HandlerClosesTest.payOut cell stack a new p
+  · exact guardedAfter_pure
+
+theorem redeem_clears : Clears (Handler.entry HandlerClosesTest.redeem getClockSlot 1) :=
+  entry_runsSame (fun _ => Seen cpiPriv) HandlerClosesTest.redeem (by decide) HandlerClosesTest.take_safe
+    HandlerClosesTest.take_bounded
+    (fun _ _ now a slot new p => redeem_after (by decide) (by decide) now a slot new p) 1
+
+theorem redeemTimed_clears :
+    Clears (Handler.entryTimed (fun now => HandlerClosesTest.redeem now.slot) Handler.getClockNow 1) :=
+  entryTimed_runsSame (fun _ => Seen cpiPriv) (fun now => HandlerClosesTest.redeem now.slot) (by decide) (fun now => HandlerClosesTest.take_safe now.slot)
+    (fun now => HandlerClosesTest.take_bounded now.slot)
+    (fun _ _ now a slot new p => redeem_after (by decide) (by decide) now.slot a slot new p) 1
+
+/-- A signed entry whose call is under an `if`: `Declares` takes it by cases. -/
+theorem startEpoch_clears : Clears (Handler.entryPda TransactionHandlerSignedTest.authority
+    HandlerReadsTest.startEpochRun) :=
+  bound_entryPda_runsSame _ (fun _ _ _ h => h) _ (gateSafe_check _) _ TransactionHandlerSignedTest.sendRewards
+    (fun signer now a slot new p => by
+      change (if a != 0 then _ else _) = _ ∨ (if a != 0 then _ else _) = _ ∨ ∃ s, (if a != 0 then _ else _) = _
+      split
+      · exact .inr (.inr ⟨signer, rfl⟩)
+      · exact .inl rfl)
+    (fun _ _ _ => ⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, by show 40 + 72 * 3 ≤ 256; decide⟩)
+    (by decide) (by decide)
+    (fun _ now => TransactionHandlerSignedTest.safe now) (fun _ now => TransactionHandlerSignedTest.bounded now) _ _
+
+theorem changeVote_clears : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRecord.storedBump (holder := 1) (off := 8))
+    (fun _ => DslPdaStoredBumpTest.changeVote)) :=
+  entryPda_runsSame _ _ (gateSafe_storedBump _ 1 8) _ (by decide)
+    (fun _ now => by dsl_safe DslPdaStoredBumpTest.changeVote now)
+    (fun _ now => by dsl_bounded DslPdaStoredBumpTest.changeVote now)
+    (fun _ _ _ _ _ _ _ _ => guardedAfter_pure) _ _
+
+open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
+theorem guestBook_clears : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) :=
+  createEntry_runsSame _ (fun _ _ _ h => h) _ _ (by decide) (fun now => by dsl_safe sign now)
+    (fun now => by dsl_bounded sign now) (fun _ _ _ _ _ => rfl) _
+
+open CreateTokenHandlerTest in
+theorem initPool_clears : Clears (Handler.createAccountEntry (.token vaultAccount) initPool) :=
+  createAccountEntry_runsSame _ (fun _ _ _ h => h) _ initPool (by decide)
+    (fun signer now => by dsl_safe initPool signer now) (fun signer now => by dsl_bounded initPool signer now)
+    (fun _ _ _ _ _ _ => rfl) _
+
+end LeanSVM.Verify.CpiSafeTest
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeTest."

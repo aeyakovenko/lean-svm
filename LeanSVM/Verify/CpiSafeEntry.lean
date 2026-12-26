@@ -40,6 +40,10 @@ def GuardedAfter [GuardCode] (C : Clear) (top : Ptr) {n : Nat} (p : Query.Cursor
   ∀ s : SvmState, Standing top p s →
     step { s with cpiHandler := guardHandler C s.cpiHandler } = withCpi (guardHandler C s.cpiHandler) (step s)
 
+/-- A step that does nothing, as the branch of an `after` that makes no call. -/
+theorem guardedAfter_pure [GuardCode] {C : Clear} {top : Ptr} {n : Nat} {p : Query.Cursor (Fin n)} :
+    GuardedAfter C top p (Pure.pure ()) := fun _ _ => rfl
+
 /-! ## The accounts of the input -/
 
 /-- The layout depends only on the account input. -/
