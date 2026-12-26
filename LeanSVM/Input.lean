@@ -147,8 +147,8 @@ theorem AccountView.nextPassed_bind (acc : AccountView) :
 /-- A check that passes gives the address itself and changes nothing. -/
 theorem inputAddr_inv {p room q : UInt64} {s t : SvmState} (h : inputAddr p room s = .ok q t) : q = p ∧ t = s := by
   unfold inputAddr SolanaM.require at h
-  by_cases h1 : p >= 0x400000000
-  · by_cases h2 : p < 0 - room
+  by_cases h1 : p >= ACC_MEM_LO
+  · by_cases h2 : p <= 0xFFFFFFFFFFFFFFFF - room
     · rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)] at h
       cases h
       exact ⟨rfl, rfl⟩

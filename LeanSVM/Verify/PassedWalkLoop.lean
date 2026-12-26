@@ -50,7 +50,7 @@ theorem Mem.next {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
     change (b.slotPtr j.val).toNat + 88 < 2 ^ 64
     omega
   rw [AccountView.nextPassed_bind]
-  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok low (by decide) high s, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok low high s, ?_⟩
   refine (nextCursor_ok_iff ..).mpr ⟨rfl, ?_⟩
   rw [pre.2, marker, size]
 

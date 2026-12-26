@@ -183,8 +183,8 @@ structure Static : Prop where
 theorem inputAddr_cases (p room : UInt64) (s : SvmState) :
     inputAddr p room s = .ok p s ∨ ∃ code, inputAddr p room s = .err code s := by
   unfold inputAddr SolanaM.require
-  by_cases h1 : p >= 0x400000000
-  · by_cases h2 : p < 0 - room
+  by_cases h1 : p >= ACC_MEM_LO
+  · by_cases h2 : p <= 0xFFFFFFFFFFFFFFFF - room
     · rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)]
       exact .inl rfl
     · rw [ite_eq_left (decide_eq_true h1), ite_eq_right (by simpa using h2)]
@@ -218,7 +218,7 @@ theorem slot_check {j : Fin ms.length} (full : C.b.nonDup j = true) (m : UInt64)
   have room : (88 + m).toNat = 88 + m.toNat := by
     rw [UInt64.toNat_add, h88]
     exact Nat.mod_eq_of_lt (by omega)
-  exact inputAddr_ok low (by omega) (by omega) s
+  exact inputAddr_ok low (by omega) s
 
 theorem data_check {j : Fin ms.length} (full : C.b.nonDup j = true) (m : UInt64) (some_ : 0 < m.toNat)
     (le : m.toNat ≤ (C.b.acct j).data.size) (s : SvmState) :
@@ -226,12 +226,12 @@ theorem data_check {j : Fin ms.length} (full : C.b.nonDup j = true) (m : UInt64)
   obtain ⟨low, high⟩ := slot_room C full
   have at_ : (AccountView.dataPtr (C.b.slotPtr j)).toNat = (C.b.slotPtr j).toNat + 88 :=
     u64_add_toNat_noWrap (show (C.b.slotPtr j.val).toNat + 88 < 2 ^ 64 by omega)
-  exact inputAddr_ok (by omega) some_ (by omega) s
+  exact inputAddr_ok (by omega) (by omega) s
 
 /-- A part of an account's data, also of one that grew. -/
 theorem part_check {j : Fin ms.length} (full : C.b.nonDup j = true) (off k : Nat)
     (le : off + k ≤ (C.b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat) (s : SvmState) :
-    inputAddr (C.b.dataPtr j + UInt64.ofNat off) (UInt64.ofNat k + 1) s =
+    inputAddr (C.b.dataPtr j + UInt64.ofNat off) (UInt64.ofNat k) s =
       .ok (C.b.dataPtr j + UInt64.ofNat off) s := by
   obtain ⟨low, high⟩ := slot_room C full
   have ten : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
@@ -239,24 +239,22 @@ theorem part_check {j : Fin ms.length} (full : C.b.nonDup j = true) (off k : Nat
     u64_add_toNat_noWrap (show (C.b.slotPtr j.val).toNat + 88 < 2 ^ 64 by omega)
   have at_ : (C.b.dataPtr j + UInt64.ofNat off).toNat = (C.b.dataPtr j).toNat + off :=
     u64_add_ofNat_toNat_noWrap (by omega)
-  have room : (UInt64.ofNat k + 1).toNat = k + 1 := by
-    rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' (show k < 2 ^ 64 by omega)]
-    exact Nat.mod_eq_of_lt (show k + 1 < 2 ^ 64 by omega)
-  exact inputAddr_ok (by omega) (by omega) (by omega) s
+  have room : (UInt64.ofNat k).toNat = k := UInt64.toNat_ofNat_of_lt' (show k < 2 ^ 64 by omega)
+  exact inputAddr_ok (by omega) (by omega) s
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- A part of the instruction data. -/
 theorem ix_check (static : Static h C) (off k : Nat) (le : off + k ≤ C.x.ix.size) (s : SvmState) :
-    inputAddr (C.ixPtr + UInt64.ofNat off) (UInt64.ofNat k + 1) s = .ok (C.ixPtr + UInt64.ofNat off) s := by
+    inputAddr (C.ixPtr + UInt64.ofNat off) (UInt64.ofNat k) s = .ok (C.ixPtr + UInt64.ofNat off) s := by
   have low := static.ixLow
   have high := static.ixEnd
   have at_ : (C.ixPtr + UInt64.ofNat off).toNat = C.ixPtr.toNat + off := u64_add_ofNat_toNat_noWrap (by omega)
-  have room : (UInt64.ofNat k + 1).toNat = k + 1 := by
-    rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' (show k < 2 ^ 64 by omega)]
-    exact Nat.mod_eq_of_lt (show k + 1 < 2 ^ 64 by omega)
-  exact inputAddr_ok (by omega) (by omega) (by omega) s
+  have room : (UInt64.ofNat k).toNat = k := UInt64.toNat_ofNat_of_lt' (show k < 2 ^ 64 by omega)
+  exact inputAddr_ok (by omega) (by omega) s
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem pid_check (static : Static h C) (s : SvmState) : inputAddr C.pidPtr 32 s = .ok C.pidPtr s :=
-  inputAddr_ok (p := C.pidPtr) (room := 32) static.pidLow (by decide) static.pidFit s
+  inputAddr_ok (p := C.pidPtr) (room := 32) static.pidLow static.pidFit s
 
 /-- Facts that no piece between the set-up and the end changes. -/
 structure Fixed (room : Nat) (s : SvmState) : Prop where

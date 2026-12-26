@@ -231,6 +231,7 @@ theorem TopOnly.wrote {s' : SvmState} {j : Fin ms.length} {size : Nat}
     (only : TopOnly σ s s' (C.b.dataPtr j) C.run size) (is : size = (C.b.acct j).data.size) : Rep.Wrote σ C j s s' :=
   ⟨only.same, is ▸ only.mem⟩
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- The leg of market number `q`, as the loop reads it. -/
 theorem legAt_run (X : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length) :
     legAt h C.run (UInt64.ofNat q) s = .ok (h.legOf C.x q) s := by

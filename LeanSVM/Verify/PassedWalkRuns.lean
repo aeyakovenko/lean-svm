@@ -75,7 +75,7 @@ theorem checkRefs_runs {data run : Ptr} {s : SvmState} (slot : Fin n → Ptr) :
     refine then_runs (TxForward.fwd_loadU64 run at_ s).run ?_
     rw [first]
     have here := inside (off, i) (List.mem_cons_self ..)
-    refine then_runs (inputAddr_ok (p := AccountView.keyPtr (slot i)) (room := 32) here.1 (by decide) here.2 s) ?_
+    refine then_runs (inputAddr_ok (p := AccountView.keyPtr (slot i)) (room := 32) here.1 here.2 s) ?_
     change (pubkeyEq (data + off) (AccountView.keyPtr (slot i)) >>= fun b =>
       SolanaM.require b Err.invalidAccountData >>= fun _ => checkRefs rest (at_ + 8) data run) s = .ok () s
     refine keys_run (p := data + off) (q := AccountView.keyPtr (slot i)) (same (off, i) (List.mem_cons_self ..))
@@ -207,11 +207,11 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
     (writeWords_calls ..).trans rfl⟩
   have minNat : w.passed.minSize.toNat = la := by rw [least]
   have checks := addr_checks (m := w.passed.minSize) (keep.inside ok.full).1 (keep.inside ok.full).2
-    (by omega) (by omega) t
+    (by omega) t
   refine then_runs checks.1 ?_
   refine then_runs (s' := t) (a := ()) (by rw [keep.marker, ok.full]; rfl) ?_
   refine then_runs (s' := t) (a := pidPtr) (by rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]) ?_
-  refine then_runs (inputAddr_ok (p := pidPtr) (room := 32) keep.pidIn.1 (by decide) keep.pidIn.2 t) ?_
+  refine then_runs (inputAddr_ok (p := pidPtr) (room := 32) keep.pidIn.1 keep.pidIn.2 t) ?_
   refine then_runs (checkPassed_runs reads keep.pid w.passed ok.lamports ok.writable ok.owner ok.least ok.exact_
     fun off v h => ⟨ok.tag off v h, by
       have := tagFits off v h
@@ -346,7 +346,7 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
   have room : (b.slotPtr j).toNat + 88 + e.acct.data.size < 2 ^ 64 := by
     rw [← data, mem.size]
     exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) info.2.1
-  have checks := addr_checks (m := w.passed.minSize) info.1 room (by omega) (by omega) s
+  have checks := addr_checks (m := w.passed.minSize) info.1 room (by omega) s
   refine then_runs checks.1 ?_
   refine then_runs marked ?_
   refine then_runs checks.2 ?_

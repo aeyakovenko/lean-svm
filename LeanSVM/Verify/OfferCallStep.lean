@@ -322,7 +322,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
     rw [size] at inside
     exact (header_clear C mkFull (keyIn x hx)).2 ⟨j, full, inside⟩
   have ansChk : inputAddr (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la))
-      (UInt64.ofNat la + 1) s =
+      (UInt64.ofNat la) s =
       .ok (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la)) s :=
     part_check C quoterFull _ _ (by omega) s
   rw [CheckedDispatch.bind_ok dataChk, CheckedDispatch.bind_ok usedLoad,

@@ -63,7 +63,7 @@ theorem Block.newLast {t : SvmState} {run : Ptr} {S : State} {last pidPtr : UInt
 
 /-- The two address checks of a turn pass for an account that lies in the input. -/
 theorem addr_checks {acc : Ptr} {size : Nat} {m : UInt64} (lo : 0x400000000 ≤ acc.toNat)
-    (hi : acc.toNat + 88 + size < 2 ^ 64) (le : m.toNat ≤ size) (pos : 0 < m.toNat) (s : SvmState) :
+    (hi : acc.toNat + 88 + size < 2 ^ 64) (le : m.toNat ≤ size) (s : SvmState) :
     inputAddr acc (88 + m) s = .ok acc s ∧
       inputAddr (AccountView.dataPtr acc) m s = .ok (AccountView.dataPtr acc) s := by
   have room : (88 + m).toNat = 88 + m.toNat := by
@@ -72,8 +72,7 @@ theorem addr_checks {acc : Ptr} {size : Nat} {m : UInt64} (lo : 0x400000000 ≤ 
   have data : (AccountView.dataPtr acc).toNat = acc.toNat + 88 :=
     u64_add_toNat_noWrap (show acc.toNat + 88 < 2 ^ 64 by omega)
   have lo' : (0x400000000 : UInt64).toNat ≤ acc.toNat := lo
-  exact ⟨inputAddr_ok lo' (by omega) (by omega) s,
-    inputAddr_ok (by rw [data]; omega) pos (by rw [data]; omega) s⟩
+  exact ⟨inputAddr_ok lo' (by omega) s, inputAddr_ok (by rw [data]; omega) (by rw [data]; omega) s⟩
 
 theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEntry} {t post : SvmState}
     {acc head run pidPtr : Ptr} {T : ByteArray} {slot : Fin n → Ptr} {S : State} {last : UInt64}
