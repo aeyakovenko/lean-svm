@@ -145,7 +145,7 @@ def emitParallelLocMovesLoop : Nat → Array (Loc × Loc) → Reg → Reg → Ar
 
 /-- Emit cycle-safe parallel register/stack moves: `dsts[i] := srcs[i]`.
     `cycleTmp` (`r0`) breaks pure cycles, and `memTmp` (`r5`, reserved whenever spills occur)
-    handles stack-to-stack copies so `cycleTmp` is NEVER clobbered! -/
+    handles stack-to-stack copies so `cycleTmp` is never clobbered. -/
 def emitParallelLocMoves (moves : Array (Loc × Loc)) (cycleTmp : Reg) (memTmp : Reg := Reg.r5)
     (out : Array Insn) : Array Insn :=
   let pending := moves.filter (fun p => p.1 != p.2)
@@ -236,10 +236,10 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
       (o2.push (.neg64 Reg.r0) |>.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .binImm op dst lhs imm =>
-    -- Normalize ALL `.sub64`/`.sub32` immediates to `ADD_IMM` (never emitting `SUB64_IMM`/`SUB32_IMM`)
+    -- Normalize all `.sub64`/`.sub32` immediates to `ADD_IMM` (never emitting `SUB64_IMM`/`SUB32_IMM`)
     -- so emitted bytecode is version-invariant across both sBPF v2 (`imm - dst`) and v3 (`dst - imm`):
     -- - `sub64 d, -2^31` -> two `add64 d, 2^30` (0 extra regs, exact in `UInt64`!)
-    -- - `sub32 d, imm`   -> `add32 d, Int32.ofInt (-imm.toInt)` (works for ALL `Int32`, incl. `-2^31`!)
+    -- - `sub32 d, imm`   -> `add32 d, Int32.ofInt (-imm.toInt)` (works for all `Int32`, incl. `-2^31`)
     let (effOp, effImm) :=
       if op == .sub64 && imm.toInt != -2147483648 then
         (.add64, Int32.ofInt (-imm.toInt))
@@ -281,7 +281,7 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
       if dr == lr then
         (emitAlu dr rr o2, cmpCounter)
       else if dr == rr then
-        -- Commutative 2-address swap: `dst = lhs + dst` -> single `add64 dst, lhs`!
+        -- Commutative 2-address swap: `dst = lhs + dst` -> single `add64 dst, lhs`.
         if op.isCommutative then
           (emitAlu dr lr o2, cmpCounter)
         else
@@ -313,7 +313,7 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
           |>.push (.label doneLbl)
       else
         -- `targetReg` aliases `lr` or `rr` (e.g. spilled `lhs` & `dst` both use `r0`):
-        -- evaluate branch BEFORE writing `targetReg` so neither operand is clobbered!
+        -- evaluate branch before writing `targetReg` so neither operand is clobbered.
         let trueLbl := s!"{f.labelPrefix}_cmpt_{cmpCounter}"
         o2
           |>.push (.jccReg op.toJmpCond lr rr trueLbl)
@@ -430,7 +430,7 @@ def emitHeadWith (f : Func) (getL : VReg → Loc)
 
   out := out.push (.label (blkLabel f blk.id))
 
-  -- Entry block: move incoming `r1..r7` into allocated parameter locations in parallel!
+  -- Entry block: move incoming `r1..r7` into allocated parameter locations in parallel.
   if blk.id == 0 && !f.params.isEmpty then
     let argRegs := argRegList.toArray
     let n := min f.params.size 7
@@ -598,7 +598,7 @@ def generateFuncCode (f : Func) : Array Insn × AllocResult :=
   let alloc := allocateRegisters f
   (generateFuncCodeWithAlloc f alloc, alloc)
 
-/-- Backwards-compatible single-function wrapper. -/
+/-- The one-function form. -/
 def generateCode (f : Func) : Array Insn × AllocResult :=
   let (insns, alloc) := generateFuncCode f
   (relaxLongBranches (peepholeOptimize insns), alloc)

@@ -202,7 +202,7 @@ theorem walkReadOk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
     exact Or.inl h
   · cases h
 
-/-- General bounds soundness for ANY access width `w ≤ 1024` (covering both direct IR loads/stores
+/-- General bounds soundness for any access width `w ≤ 1024` (covering both direct IR loads/stores
     with `w ∈ {1, 2, 4, 8}` and memory-reading syscalls `sol_log_` / `sol_set_return_data`). -/
 theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {isWrite : Bool} {base : VReg} {off : Int16} {w : Nat}

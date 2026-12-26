@@ -379,7 +379,7 @@ theorem elfHeaderPrefix_eq (rodata : ByteArray) (textSize : Nat) :
     elfHeaderPrefix rodata textSize = LeanSVM.Compiler.elfHeaderPrefix rodata textSize := rfl
 theorem elfSectionSuffix_eq (rodata : ByteArray) (textSize : Nat) :
     elfSectionSuffix rodata textSize = LeanSVM.Compiler.elfSectionSuffix rodata textSize := rfl
-/-- Universal O(1) ELF readback discharge for any `ElfReplay` with non-empty 8-byte-aligned `.text`
+/-- The ELF readback, discharged in constant time, for any `ElfReplay` with non-empty 8-byte-aligned `.text`
     within 64-bit ELF bounds — avoids per-program kernel evaluation of `verifyCertifiedElfBytes`
     (`lean-svm#124`). -/
 theorem ElfReplay.readback_universal {insns : Array Insn} {ro elf : ByteArray}

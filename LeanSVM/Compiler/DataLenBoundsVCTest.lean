@@ -117,7 +117,7 @@ def sampleLayout1 : DataLenLayout where
   hProgNW := by decide
   hRodataLo := by decide
 
-/-- Non-vacuous CPI-free soundness instantiation with **ZERO CPI host hypothesis**! -/
+/-- Non-vacuous CPI-free soundness instantiation with no hypothesis on the CPI host. -/
 theorem guarded_sound_instantiated {x : Input} {c : IRCursor}
     (hHdr : sampleLayout1.InitHeadersIntact x.initMem)
     (hIx : sampleLayout1.IxHeadersIntact x.initMem)
@@ -272,7 +272,7 @@ def unguardedProg : Program where
 theorem unguarded_synth_none : synthDataLenBoundsCert unguardedProg = none := by
   decide
 
-/-- Universal rejection: NO certificate `cert` can satisfy `checkDataLenBounds cert unguardedProg`. -/
+/-- Universal rejection: no certificate `cert` satisfies `checkDataLenBounds cert unguardedProg`. -/
 theorem unguarded_rejected_for_all_certs (cert : DataLenBoundsCert) :
     checkDataLenBounds cert unguardedProg = false := by
   cases h : checkDataLenBounds cert unguardedProg
@@ -349,7 +349,7 @@ def straddlingProg : Program where
 theorem straddling_synth_none : synthDataLenBoundsCert straddlingProg = none := by
   decide
 
-/-- Universal rejection: NO certificate `cert` can satisfy `checkDataLenBounds cert straddlingProg`
+/-- Universal rejection: no certificate `cert` satisfies `checkDataLenBounds cert straddlingProg`
     (the `!(dataLen < 64)` branch refines `minLen[0]` to at most `64`, rejecting `[64..72)`!). -/
 theorem straddling_rejected_for_all_certs (cert : DataLenBoundsCert) :
     checkDataLenBounds cert straddlingProg = false := by
@@ -561,7 +561,7 @@ theorem multiSlot_minSlots_eq_2 : multiSlotCert.minSlots = 2 := by
 theorem multiSlot_cert_checks : checkDataLenBounds multiSlotCert multiSlotProg = true := by
   decide
 
-/-- Negative syscall test: unguarded `sol_log_(dataPtr, 32)` without `dataLen >= 32` is rejected! -/
+/-- Negative syscall test: unguarded `sol_log_(dataPtr, 32)` without `dataLen >= 32` is rejected. -/
 def unguardedLogProg : Program where
   entry := {
     name := "unguarded_log_handler"
@@ -652,7 +652,7 @@ theorem helperCall_cert_checks : checkDataLenBounds helperCallCert helperCallPro
 
 /-- Concrete `IRReachWithCalls.enterCall` witness: enters `helper_read_slot0` and discharges
     `StmtAccessInBounds` for the helper-internal `.load .b8 1 0 64` via
-    `checkDataLenBounds_sound_no_cpi`! -/
+    `checkDataLenBounds_sound_no_cpi`. -/
 theorem helperCall_reaches_helper_load {x : Input}
     (hHdr : sampleLayout1.InitHeadersIntact x.initMem)
     (hIx : sampleLayout1.IxHeadersIntact x.initMem)

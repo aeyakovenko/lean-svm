@@ -2,8 +2,7 @@ import LeanSVM.Compiler.LowerHelpers
 import LeanSVM.Verify.Hygiene
 
 /-!
-Modular leaf lemmas for Bool constructor materialization and joined Bool parameter transport
-(Step 98f3, Ref #69, #70).
+Leaf lemmas for Bool constructor materialization and joined Bool parameter transport.
 -/
 
 namespace LeanSVM.Compiler.LowerBoolMaterialize

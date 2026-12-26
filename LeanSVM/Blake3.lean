@@ -1,18 +1,15 @@
 /-
   LeanSVM.Blake3
-  Pure, zero-dependency, byte-exact BLAKE3-256 implementation in Lean 4
-  for faithful `sol_blake3` syscall verification in `LeanSVM.Runtime`.
+  BLAKE3-256 on bytes, in Lean 4 with no dependency,
+  for the `sol_blake3` syscall verification in `LeanSVM.Runtime`.
 
   Cryptographic specification (matching official BLAKE3 / Agave `blake3::Hasher`):
   - Full Merkle-tree construction over 1024-byte chunks (16 × 64-byte blocks)
   - 7 rounds of BLAKE3 compression (`CHUNK_START`, `CHUNK_END`, `PARENT`, `ROOT` flags)
   - 32-byte (`256`-bit) little-endian digest from the root output chaining value.
 
-  Strict GMP-native `Nat` core with explicit `forceNat` / `forceCV` continuations
-  reduces official BLAKE3 test vectors (including multi-block and multi-chunk
-  > 1024-byte inputs) directly in the Lean 4 kernel with ZERO `maxRecDepth` /
-  `maxHeartbeats` bumps, ZERO `sorry`, ZERO `native_decide`, ZERO `bv_decide`,
-  strictly `[propext, Classical.choice, Quot.sound]`.
+  The core works on `Nat` with `forceNat` / `forceCV` continuations, so that the kernel reduces the official test
+  vectors, also those of several blocks and chunks (more than 1024 bytes), without raised limits.
 -/
 
 namespace LeanSVM.Blake3
@@ -288,7 +285,7 @@ private def hashChunksGo : Nat → List UInt8 → Nat → List CV → CV
 def hash (msg : List UInt8) : List UInt8 :=
   cvToBytes (hashChunksGo (msg.length / chunkLen + 1) msg 0 [])
 
-/-- **THEOREM (`Blake3.hash_length`)**: Every BLAKE3-256 digest has exact length 32 bytes. -/
+/-- Every BLAKE3-256 digest is 32 bytes long. -/
 theorem hash_length (msg : List UInt8) : (hash msg).length = 32 := by
   unfold hash cvToBytes u32ToLeBytes
   rfl
@@ -315,7 +312,7 @@ theorem paintBytes_eq_range (n : Nat) :
   unfold paintBytes
   rw [paintBytes_go_eq, List.append_nil]
 
-/-- **THEOREM (`Blake3.blake3_empty`)**: Kernel-checked official BLAKE3 vector `BLAKE3("")`. -/
+/-- Kernel-checked official BLAKE3 vector `BLAKE3("")`. -/
 theorem blake3_empty :
     hash [] =
       [0xaf, 0x13, 0x49, 0xb9, 0xf5, 0xf9, 0xa1, 0xa6,
@@ -324,7 +321,7 @@ theorem blake3_empty :
        0xcc, 0x9a, 0x93, 0xca, 0xe4, 0x1f, 0x32, 0x62] := by
   rfl
 
-/-- **THEOREM (`Blake3.blake3_abc`)**: Kernel-checked BLAKE3 vector `BLAKE3("abc")`. -/
+/-- Kernel-checked BLAKE3 vector `BLAKE3("abc")`. -/
 theorem blake3_abc :
     hash [0x61, 0x62, 0x63] =
       [0x64, 0x37, 0xb3, 0xac, 0x38, 0x46, 0x51, 0x33,
@@ -333,7 +330,7 @@ theorem blake3_abc :
        0xfd, 0x35, 0x9c, 0x6c, 0xd5, 0xbd, 0x9d, 0x85] := by
   rfl
 
-/-- **THEOREM (`Blake3.blake3_fox`)**: Kernel-checked BLAKE3 vector
+/-- Kernel-checked BLAKE3 vector
     `BLAKE3("The quick brown fox jumps over the lazy dog")`. -/
 theorem blake3_fox :
     hash [0x54, 0x68, 0x65, 0x20, 0x71, 0x75, 0x69, 0x63,
@@ -348,7 +345,7 @@ theorem blake3_fox :
        0xf1, 0xb7, 0x47, 0x10, 0xfe, 0xbc, 0x6d, 0x4a] := by
   rfl
 
-/-- **THEOREM (`Blake3.blake3_63`)**: Kernel-checked official BLAKE3 vector at length `63` (block - 1). -/
+/-- Kernel-checked official BLAKE3 vector at length `63` (block - 1). -/
 theorem blake3_63 :
     hash ((List.range 63).map (fun i => UInt8.ofNat (i % 251))) =
       [0xe9, 0xbc, 0x37, 0xa5, 0x94, 0xda, 0xad, 0x83,
@@ -357,7 +354,7 @@ theorem blake3_63 :
        0x5d, 0x6e, 0x20, 0x76, 0x27, 0xb7, 0xdb, 0x7b] := by
   rw [← paintBytes_eq_range]; rfl
 
-/-- **THEOREM (`Blake3.blake3_64`)**: Kernel-checked official BLAKE3 vector at exact 1-block boundary `64`. -/
+/-- Kernel-checked official BLAKE3 vector at exact 1-block boundary `64`. -/
 theorem blake3_64 :
     hash ((List.range 64).map (fun i => UInt8.ofNat (i % 251))) =
       [0x4e, 0xed, 0x71, 0x41, 0xea, 0x4a, 0x5c, 0xd4,
@@ -366,7 +363,7 @@ theorem blake3_64 :
        0x1f, 0x4c, 0x6d, 0xc7, 0xf2, 0x51, 0x1b, 0x98] := by
   rw [← paintBytes_eq_range]; rfl
 
-/-- **THEOREM (`Blake3.blake3_65`)**: Kernel-checked official BLAKE3 2-block vector at length `65` (block + 1). -/
+/-- Kernel-checked official BLAKE3 2-block vector at length `65` (block + 1). -/
 theorem blake3_65 :
     hash ((List.range 65).map (fun i => UInt8.ofNat (i % 251))) =
       [0xde, 0x1e, 0x5f, 0xa0, 0xbe, 0x70, 0xdf, 0x6d,

@@ -1,7 +1,7 @@
 /-
   Examples.Noop
   Absolute theoretical minimum Solana program written in Lean 4:
-  Compiles to 2 sBPF instructions (`mov64 r0, 0; exit`), 16 bytes `.text`, 0 stack, 0 heap!
+  Compiles to 2 sBPF instructions (`mov64 r0, 0; exit`), 16 bytes `.text`, 0 stack, 0 heap.
 -/
 import LeanSVM
 

@@ -342,8 +342,7 @@ theorem compileEntrypointCertified_certifies_all
      r.rawProg.entry.stackAllocBytes = r.optProg.entry.stackAllocBytes) := by
   exact compileEntrypointCertifiedWith_certifies_all .compat env entryName opts r h
 
-/-- **THEOREM (`compileEntrypointCertified` Enforces the `.rodata` Table Certificate)** (lean-svm#47):
-    whenever `compileEntrypointCertified env entryName opts = .ok r`, the certified optimized
+/-- Whenever `compileEntrypointCertified env entryName opts = .ok r`, the certified optimized
     program passes `checkRodataCert` against the table certificate recorded by `Lower`. By
     `checkRodataCert_sound`, every `.rodataLoad sz _ _ roOff n` in the shipped program then reads a
     `stride`-aligned span `[roOff, roOff + n * stride)` inside `r.optProg.rodata`, with
@@ -393,7 +392,7 @@ theorem compileEntrypointCertified_certifies_lower
 end LeanSVM.Compiler.Proofs
 
 namespace LeanSVM.Compiler.CertifiedEmission
-/-- **THEOREM (certified emission is exact)**: a successful `compileEntrypointCertified` ships the
+/-- A successful `compileEntrypointCertified` ships the
     certified pre-peephole instructions and ELF, all validity flags hold, and the instructions are
     exactly `certifiedInsns` of the optimized program and its certificates. -/
 theorem certified_emission_exact (e : Lean.Environment) (n : Lean.Name) (o : CompileOptions)

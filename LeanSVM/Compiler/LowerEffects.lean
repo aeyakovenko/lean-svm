@@ -10,7 +10,7 @@ open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerCertificate
 open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.ProgramRefinement
 
-/-- Exact positional scalar correspondence, including the end of both lists. -/
+/-- Positional scalar correspondence, including the end of both lists. -/
 def arguments (m : VarMap) : List MonoAtom → List VReg → Bool
   | [], [] => true
   | a :: xs, r :: rs => decide (ValueRel m a (.reg r)) && arguments m xs rs
@@ -352,7 +352,7 @@ theorem concrete_runs :
         ⟨fun a => if a == 16 then 7 else 0, {}⟩) :=
   .letVal (concrete_fill ▸ rfl)
 
-/-- Applying the universal simulation to an inhabited relation and an actual successful syscall. -/
+/-- Applying the general simulation to an inhabited relation and an actual successful syscall. -/
 theorem concrete_simulated :
     ∃ j ∈ memsetCtx.succsOf memsetNode, ∃ n' ks' ic' cs', memsetCtx.cert.nodes[j]? = some n' ∧
       StackSegs memsetCtx.target (concreteCursor :: []) (ic' :: cs') ∧

@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.LowerEndToEnd
-  Step 20 of the compiler-verification chain (`aeyakovenko/lean-svm#69`): the per-node
-  rule dispatcher `validateLowerNode` over all twelve already-landed rule validators, the
+  The per-node
+  rule dispatcher `validateLowerNode` over the twelve rule validators, the
   root-binding checker `checkRootBinding` proving `EntryRel`, the whole-program validator
   `validateLowerProgram`, and its soundness theorem `validateLowerProgram_sound` concluding
   `LowerRefines` via `simulation_compose_for` instantiated at an input whose private region

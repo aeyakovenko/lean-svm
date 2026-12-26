@@ -1,12 +1,12 @@
 /-
   Examples.BondingCurve
   Solana Bonding Curve Token Launchpad (Pump-style virtual constant-product curve)
-  written in Lean 4 with kernel-checked curve-invariant & solvency proofs!
+  written in Lean 4 with kernel-checked curve-invariant & solvency proofs.
 
   Features:
   - Virtual-reserve constant-product curve (`virtualSol * virtualTokens = k`)
-  - Works with BOTH SPL Token AND SPL Token-2022 mints via PDA-signed `MintTo` & `Burn` CPIs!
-  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault -> saves 1,000+ CUs!)
+  - Works with both SPL Token and SPL Token-2022 mints via PDA-signed `MintTo` & `Burn` CPIs.
+  - Zero-CPI direct lamport refund on `Sell` (program owns curve PDA vault -> saves 1,000+ CUs)
   - Configurable protocol fee bps + hard `maxSupply` cap + buyer/seller slippage protection
 
   Curve State Account Layout (96 bytes):
@@ -210,9 +210,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else
     SolanaM.fail Err.invalidInstructionData
 
-/-! ### Formal Verification Theorems (Kernel-Checked, 0 `sorry`) -/
+/-! ### Theorems -/
 
-/-- Formal theorem: Buying on the bonding curve NEVER decreases the virtual invariant `k = vSol * vTok`! -/
+/-- Buying on the bonding curve never decreases the virtual invariant `k = vSol * vTok`. -/
 theorem curve_buy_preserves_k (vSol vTok lamportsIn feeBps : Nat) :
     let fee := (lamportsIn * feeBps) / 10000
     let netSol := lamportsIn - fee
@@ -232,7 +232,7 @@ theorem curve_buy_preserves_k (vSol vTok lamportsIn feeBps : Nat) :
     have hexp : (vSol + netSol) * vTok = vSol * vTok + netSol * vTok := Nat.add_mul vSol netSol vTok
     omega
 
-/-- Formal theorem: Selling NEVER returns more SOL than the virtual SOL reserve (`calcSellSol < vSol`). -/
+/-- Selling never returns more SOL than the virtual SOL reserve (`calcSellSol < vSol`). -/
 theorem curve_sell_bounded_by_reserve (vSol vTok tokensIn feeBps : Nat)
     (hsol : vSol > 0) (htok : vTok > 0) :
     calcSellSol vSol vTok tokensIn feeBps < vSol := by

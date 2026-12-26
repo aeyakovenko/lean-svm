@@ -1,8 +1,7 @@
 /-
-  LeanSVM.Compiler.HostSafeCert (`lean-svm#127` R3):
-  Kernel-verified static syscall safety checker discharging BOTH `SyscallPreservesRodata` and
-  `HostSafePriv` under per-frame `frameSpillPrivate` strictly within
-  `[propext, Classical.choice, Quot.sound]`.
+  LeanSVM.Compiler.HostSafeCert
+  Static syscall safety checker, proved sound, that discharges both `SyscallPreservesRodata` and
+  `HostSafePriv` under per-frame `frameSpillPrivate`.
   Tiers: `checkHostSafePure` (0-syscall / log-only), `checkHostSafeStatic` (+ in-frame
   clock/rent), and `checkHostSafe` (+ `sol_sha256`, `sol_set_return_data`, `sol_invoke_signed_c`).
 -/
@@ -461,7 +460,7 @@ abbrev SyscallHostAt (p : Program) (ec : FuncCert) (hs : List FuncCert) (priv : 
       HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler →
       SyscallArgsSafe D (ActiveAndSaved fc ir.stackPtr saved) priv
         sym (evalCallArgs ir args) env ir.mem machMem
-/-- Dynamic side-condition bundle ONLY for `sol_sha256`, `sol_set_return_data`, and
+/-- Dynamic side-condition bundle only for `sol_sha256`, `sol_set_return_data`, and
     `sol_invoke_signed_c`, gated by `programUsesSyscall`. -/
 structure HostSyscallExtraWitness (p : Program) (ec : FuncCert) (hs : List FuncCert)
     (priv : Ptr → Prop) (x : Input) : Prop where
@@ -491,7 +490,7 @@ theorem hostSafe_of_checkHostSafePure {p : Program} {ec : FuncCert} {hs : List F
     {priv : Ptr → Prop} {x : Input} (hPure : checkHostSafePure p = true) :
     HostSafePriv p ec hs priv x :=
   hostSafePriv_of_pureLogSyscalls hPure
-/-- **MAIN THEOREM 1 (`syscallPreservesRodata_of_checkHostSafe`)**: discharges
+/-- Discharges
     `SyscallPreservesRodata p x` from `checkHostSafe p = true` + `HostSyscallExtraWitness`. -/
 theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}
@@ -514,7 +513,7 @@ theorem syscallPreservesRodata_of_checkHostSafe {fcert : FrameLayoutCert} {p : P
   · exact hExtra.sha256Rodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
   · exact rodataMirror_pureSyscall (Or.inr (Or.inr (Or.inr rfl))) hCall hMir
   · exact hExtra.cpiRodata (programUsesSyscall_of_reach hr) f dst args ss ir env rv mem' env' hr hCall hMir
-/-- **MAIN THEOREM 2 (`hostSafe_of_checkHostSafe`)**: discharges `HostSafePriv p ec hs priv x`
+/-- Discharges `HostSafePriv p ec hs priv x`
     from `checkHostSafe p = true` + `HostSyscallExtraWitness`. -/
 theorem hostSafe_of_checkHostSafe {fcert : FrameLayoutCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}

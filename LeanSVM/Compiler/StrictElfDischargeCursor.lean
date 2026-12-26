@@ -1,7 +1,7 @@
-/- LeanSVM.Compiler.StrictElfDischargeCursor (`lean-svm#73`, `lean-svm#173`):
+/- LeanSVM.Compiler.StrictElfDischargeCursor
    The certificate of one program: the cell replay of the lowering (`LowerProgramReplay`), the optimizer and
    machine replays, the ELF read-back and hash, the frame layout and the spill check, and what they prove together.
-   Zero `Lean.Environment`. -/
+   No `Lean.Environment`. -/
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.LowerProgramReplay
 import LeanSVM.Compiler.HostSafeCert
@@ -93,7 +93,7 @@ def toCompileResult (c : FullCursorReplayCertificate) : CertifiedCompileResult :
    c.lowerReplay.target, c.optReplay.optProg, c.optReplay.cert, c.machineReplay.entryReplay.fc,
    c.machineReplay.helperReplays.map (·.fc), c.machineReplay.whole, c.elfBytes, true, true,
    c.optReplay.cert.entryTrace.length, true, some c.toLowerEvidence, true⟩
-/-- Exact ELF + SHA-256 `ArtifactBinding` from `FullCursorReplayCertificate`. -/
+/-- ELF + SHA-256 `ArtifactBinding` from `FullCursorReplayCertificate`. -/
 theorem toArtifactBinding (c : FullCursorReplayCertificate) :
     ArtifactBinding ⟨c.elfBytes, c.expectedSha256Hex, c.elfReplay.textChunk.bytes⟩
       c.machineReplay.whole c.optReplay.optProg.rodata :=
@@ -309,10 +309,9 @@ theorem FullCursorReplayCertificate.toChainRefines (c : FullCursorReplayCertific
         simp only [hBeq, Bool.false_eq_true, ↓reduceIte]
       exact mkRun s x errCode post hExec hRun)
 
-/-- **CLEAN AUDITOR-FACING BRIDGE (`FullCursorReplayCertificate.toChainRefines_of_tcb`)**:
-    Discharges `LeanSVM.Svm.ChainRefines` using ONLY `c.checkAsmBridge = true`, CPI privacy,
-    and the explicit `NamedFrontendTcb` record (facts-as-data, ZERO `computeRegFacts`,
-    ZERO `computeNarrowFacts`). -/
+/-- Discharges `LeanSVM.Svm.ChainRefines` using only `c.checkAsmBridge = true`, CPI privacy,
+    and the explicit `NamedFrontendTcb` record (the facts are data: neither `computeRegFacts` nor
+    `computeNarrowFacts` runs). -/
 theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint) (cpiTcb : VerifyCpiHandler → Prop)
     (hAsm : c.checkAsmBridge = true)
@@ -480,9 +479,10 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
    fun _ _ _ _ _ => .inl (syscallPreservesRodata_of_checkHostSafePure (by decide)),
    fun _ _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide),
    fun _ _ _ _ _ _ _ _ _ => CellClean.of_no_alloc (by decide)⟩
-/-- Zero-premise compiler-discharged `LeanSVM.Svm.ChainRefines` witness for `okEntry`: composes `witnessFullCursorCert` (`LowerProgramReplay
+/-- `LeanSVM.Svm.ChainRefines` without premises, discharged by the compiler, for `okEntry`: composes
+    `witnessFullCursorCert` (`LowerProgramReplay
     .cell` + `OptProgramReplay` + `MachineReplay` + `ElfReplay` + `SpillProgCert`) through `assemble_sound` into the compiler-validator-free `ChainRefines`
-    statement with ZERO `hOk`/`hErr` refinement premises. -/
+    statement with no `hOk`/`hErr` refinement premises. -/
 theorem witness_ok_chainRefines :
     LeanSVM.Svm.ChainRefines cursorWitnessElf cursorWitnessText.bytes ByteArray.empty 0
       (fun cpi => cpi = defaultCpiHandler) okEntry :=
