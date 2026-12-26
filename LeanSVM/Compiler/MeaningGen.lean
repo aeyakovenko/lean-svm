@@ -696,7 +696,8 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
     let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
     pure (s!"{svm}{act} {" ".intercalate (xs.map (·.1))} >>= fun x{x} =>\n{t}",
-      (s!"refine {lib}node_answer (by decide) _root_.rfl ({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
+      (s!"refine {lib}node_answer (by decide) _root_.rfl " ++
+        s!"({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
         s!"({lib}{name}_call {" ".intercalate (List.replicate xs.length "_")}) {argList (xs.map (·.2))} (fun x{x} _ => ?_)") :: q)
   | .letBind v (.externCall sym [.var p])
       (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do

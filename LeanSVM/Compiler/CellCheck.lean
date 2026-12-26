@@ -115,7 +115,8 @@ private def observed : SvmStep UInt64 → Option (UInt64 × (UInt64 → UInt8) �
 
 private theorem create_twin {m1 m2 : UInt64 → UInt8} {a b c d rc : UInt64} {s s' t : SvmState} (twin : Twin m1 m2 s t)
     (seeds : (c == 0 || b > MAX_PDA_SEEDS || (b != 0 && (a == 0 || a.toNat % 8 != 0))) = false →
-      decodeSignerSeedGroup t.mem a b.toNat = decodeSignerSeedGroup s.mem a b.toNat ∧ t.readBytes c 32 = s.readBytes c 32)
+      decodeSignerSeedGroup t.mem a b.toNat = decodeSignerSeedGroup s.mem a b.toNat ∧
+        t.readBytes c 32 = s.readBytes c 32)
     (run : sysCreateProgramAddress a b c d s = .ok rc s') :
     ∃ t', sysCreateProgramAddress a b c d t = .ok rc t' ∧ Twin m1 m2 s' t' := by
   unfold sysCreateProgramAddress at run ⊢
@@ -145,7 +146,8 @@ private theorem create_twin {m1 m2 : UInt64 → UInt8} {a b c d rc : UInt64} {s 
 
 private theorem find_twin {m1 m2 : UInt64 → UInt8} {a b c d e rc : UInt64} {s s' t : SvmState} (twin : Twin m1 m2 s t)
     (seeds : (c == 0 || b > MAX_PDA_SEEDS || (b != 0 && (a == 0 || a.toNat % 8 != 0))) = false →
-      decodeSignerSeedGroup t.mem a b.toNat = decodeSignerSeedGroup s.mem a b.toNat ∧ t.readBytes c 32 = s.readBytes c 32)
+      decodeSignerSeedGroup t.mem a b.toNat = decodeSignerSeedGroup s.mem a b.toNat ∧
+        t.readBytes c 32 = s.readBytes c 32)
     (run : sysTryFindProgramAddress a b c d e s = .ok rc s') :
     ∃ t', sysTryFindProgramAddress a b c d e t = .ok rc t' ∧ Twin m1 m2 s' t' := by
   unfold sysTryFindProgramAddress at run ⊢
@@ -551,7 +553,8 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
       have irReach := reach_to_irReach reach.toReach
       have allowed := syscall_sym_mem_of_hasOnlySyscallsIn host irReach
       obtain ⟨_, run', _⟩ := host_twin allowed (m2 := mem)
-        (fun pda => calls _ _ _ _ _ _ _ _ _ _ _ reach (fun a h => priv a (active a h)) pda mem (fun a ha => agree a ha)) run
+        (fun pda => calls _ _ _ _ _ _ _ _ _ _ _ reach (fun a h => priv a (active a h)) pda mem
+          (fun a ha => agree a ha)) run
       rw [run'] at none_
       cases none_
   obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, active⟩ :=
@@ -562,7 +565,8 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
   have dirty := ReachD.dirty_subset_private (fun _ _ _ _ _ _ _ r => (admissible.frame _ _ _ _ _ _ _ r).2.2.2.2.2.1)
     reach
   obtain ⟨mem'', run', same⟩ := host_twin allowed (m2 := c.st.mem) (fun pda passes =>
-    have reads := calls _ _ _ _ _ _ _ _ _ _ _ reach (fun a h => dirty a (active a h)) pda mem (fun a ha => agree a ha) passes
+    have reads := calls _ _ _ _ _ _ _ _ _ _ _ reach (fun a h => dirty a (active a h)) pda mem
+      (fun a ha => agree a ha) passes
     ⟨reads.1.symm, reads.2.symm⟩) run
   refine ⟨mem'', run', fun a ha => ?_, fun a ha => ?_⟩
   · rcases same a with e | ⟨old, new⟩

@@ -77,7 +77,7 @@ private theorem writeU64_away (s : SvmState) (w a v : UInt64) (h : Away w 8 a) :
 private theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away w 1 a) :
     (s.writeU8 w v).mem a = s.mem a := by
   have ne : a ≠ w := by simpa using h.ne (k := 0) (by decide)
-  exact if_neg (by simpa using ne)
+  exact ite_eq_right (by simpa using ne)
 
 private theorem writeBytes_away (s : SvmState) (w a : UInt64) (bs : List UInt8) {n : Nat} (le : bs.length ≤ n)
     (h : Away w n a) : (s.writeBytes w bs).mem a = s.mem a := by

@@ -1561,13 +1561,13 @@ theorem neverErr0_sysCreateProgramAddress (a b c d : UInt64) : NeverErr0 (sysCre
   have bad : Err.invalidInstructionData ≠ 0 := by decide
   unfold sysCreateProgramAddress at h
   by_cases h1 : (c == 0 || decide (b > MAX_PDA_SEEDS) || (b != 0 && a == 0)) = true
-  · rw [if_pos h1] at h
+  · rw [ite_eq_left h1] at h
     exact code_of_err h bad
-  rw [if_neg h1] at h
+  rw [ite_eq_right h1] at h
   by_cases h2 : (b != 0 && a.toNat % 8 != 0) = true
-  · rw [if_pos h2] at h
+  · rw [ite_eq_left h2] at h
     exact code_of_err h bad
-  rw [if_neg h2] at h
+  rw [ite_eq_right h2] at h
   cases hd : decodeSignerSeedGroup s.mem a b.toNat with
   | none =>
     rw [hd] at h
@@ -1577,13 +1577,13 @@ theorem neverErr0_sysCreateProgramAddress (a b c d : UInt64) : NeverErr0 (sysCre
     dsimp only at h
     generalize Sha256.hash (bytes ++ s.readBytes c 32 ++ pdaMarkerBytes) = digest at h
     by_cases h3 : LeanSVM.Ed25519.isOffCurveBytes digest = true
-    · rw [if_pos h3] at h
+    · rw [ite_eq_left h3] at h
       by_cases h4 : (d == 0) = true
-      · rw [if_pos h4] at h
+      · rw [ite_eq_left h4] at h
         exact code_of_err h bad
-      · rw [if_neg h4] at h
+      · rw [ite_eq_right h4] at h
         exact not_err_of_ok h
-    · rw [if_neg h3] at h
+    · rw [ite_eq_right h3] at h
       exact not_err_of_ok h
 
 theorem neverErr0_sysTryFindProgramAddress (a b c d f : UInt64) :
@@ -1592,9 +1592,9 @@ theorem neverErr0_sysTryFindProgramAddress (a b c d f : UInt64) :
   have bad : Err.invalidInstructionData ≠ 0 := by decide
   unfold sysTryFindProgramAddress at h
   by_cases h1 : (c == 0 || decide (b > MAX_PDA_SEEDS) || (b != 0 && (a == 0 || a.toNat % 8 != 0))) = true
-  · rw [if_pos h1] at h
+  · rw [ite_eq_left h1] at h
     exact code_of_err h bad
-  rw [if_neg h1] at h
+  rw [ite_eq_right h1] at h
   cases hd : decodeSignerSeedGroup s.mem a b.toNat with
   | none =>
     rw [hd] at h
@@ -1603,9 +1603,9 @@ theorem neverErr0_sysTryFindProgramAddress (a b c d f : UInt64) :
     rw [hd] at h
     dsimp only at h
     by_cases h2 : (b == MAX_PDA_SEEDS) = true
-    · rw [if_pos h2] at h
+    · rw [ite_eq_left h2] at h
       exact not_err_of_ok h
-    rw [if_neg h2] at h
+    rw [ite_eq_right h2] at h
     unfold tryFindPdaDecoded at h
     dsimp only at h
     generalize tryFindPda bytes (s.readBytes c 32) = found at h

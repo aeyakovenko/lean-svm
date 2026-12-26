@@ -11,7 +11,8 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.WitnessCommon
 
 open LeanSVM SBPF Verify Compiler Proofs CompileProofs LowerProofs ProgramRefinement
-open SpillReachability CertifiedAdmissibility HostSafeCert LowerSyscallFraming RuntimeFrameSafety LeanSVM.Verify.MemBytes
+open SpillReachability CertifiedAdmissibility HostSafeCert LowerSyscallFraming RuntimeFrameSafety
+open LeanSVM.Verify.MemBytes
 open LowerObservation ExecutionContract ProgramCallRefinement ProgramMachine LowerReachEndToEnd
 
 /-- The largest immediate or offset a scan follows. -/
