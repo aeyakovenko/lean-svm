@@ -117,6 +117,9 @@ for d in "$ret.tailEntry" "$ret.failEntry"; do
   fi
 done
 refused "$ret" "$ret.catchEntry" "unsupported recovery from a hardware syscall error"
+# The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
+passes "$ret" "$ret.rentEntry" certifiedElf_so
+refused "$ret" "$ret.rentRefusedEntry" "syscall pointer arguments are not ones the witness scans can prove"
 # A helper with a loop: the older path could not do it, so it must be read back.
 passes "$mod" "$mod.miniMatcherEntry" certifiedElf_so
 if grep -q "read-back not available" "$work/$mod.miniMatcherEntry.log"; then
