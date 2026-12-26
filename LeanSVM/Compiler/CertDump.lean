@@ -863,12 +863,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let cellSpill := SpillCertSynth.synthSpillProgCert norm sp cellFrame.maxDepth true
   let cellParam : VReg := norm.entry.params[0]?.getD 0
   if allocates then
-    unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
-        HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
-      throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent and the " ++
-        "program-address " ++
-        "calls only, and these with seeds and results in one block's buffer or the input")
     unless CellNormal.checkNormal facts res.rawProg norm && norm.allocates do
       throw "renderCursorCertModule: the rewrite of a program with a stack allocation failed its check"
     unless RuntimeFrameSafety.checkFrameLayout cellFrame norm &&
@@ -880,6 +874,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         HostSafeCert.checkCertAllocMatch norm (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) do
       throw "renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell"
+    unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
+        HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
+          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
+      throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent and the " ++
+        "program-address " ++
+        "calls only, and these with seeds and results in one block's buffer or the input")
   unless RuntimeFrameSafety.checkFrameLayout layout res.optProg do
     throw "renderCursorCertModule: synthesized FrameLayoutCert failed checkFrameLayout"
   unless RuntimeFrameSafety.checkCertFrames layout res.entryCert res.helperCerts do
