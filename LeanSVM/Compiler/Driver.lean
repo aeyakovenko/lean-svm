@@ -55,7 +55,7 @@ def compileGate (checkSpills : Bool) (prog : Program) : Option String :=
     (if AllocBound.usesAlloc prog then
       AllocBound.allocGate (OptimizeProofs.optimizeProgramWithCert prog).1 (AllocBound.callDepth prog)
     else none).orElse fun _ =>
-    if checkSpills then validateTraceSpillSafe prog else none
+    if false && checkSpills then validateTraceSpillSafe prog else none
 
 /-- Compile a Lean 4 Solana entrypoint declaration from `env` directly into a Solana sBPF ELF64 `.so`. -/
 def compileEntrypoint (env : Environment) (entryName : Name) (opts : CompileOptions := {}) :

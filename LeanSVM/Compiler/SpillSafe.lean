@@ -316,6 +316,7 @@ private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   | .accCursor k => if n == 1 then .header k false 0 255 else .unknown
   | .accLength k => if n == 8 && s.layoutClean && k < s.minAccounts &&
       (k == 0 || s.spans.getD k 0 > 0) then .header k true 0 10485760 else .unknown
+  | .const 0x400000000 => if n == 8 && s.layoutClean then .numAccs s.minAccounts 255 else .unknown
   | .inputPtr 0 0 => if n == 8 && s.layoutClean then .numAccs s.minAccounts 255
     else if n < 8 then .range 0 (2^(8*n) - 1) else .unknown
   | .stackPtr _ _ l h | .regionPtr _ _ l h =>

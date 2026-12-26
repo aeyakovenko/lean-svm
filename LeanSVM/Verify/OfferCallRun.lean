@@ -259,7 +259,7 @@ and all that follows are the same. -/
     saveKeys cur.slot h.reads.backRefs 64 run
     InMemory.store (run + 96) a
     InMemory.store (run + 192) (h.asks.start a slot)
-    ask cur.rest.start firstT firstM run 0
+    ask cur.rest.start firstT firstM run (UInt64.ofNat n)
     if h.reads.takerAll then
       let used ← countUsed firstT h.reads.taker.count
         (layout h.reads.taker.size h.reads.taker.used h.reads.taker.id) 0 0
@@ -270,13 +270,13 @@ and all that follows are the same. -/
       SolanaM.require (used == (← loadU64 run 56)) h.reads.err
     reply a cur slot run
     storeU64 run 32 0
-    step cur.rest.start firstT firstM run 0
+    step cur.rest.start firstT firstM run (UInt64.ofNat n)
     let g ← InMemory.load (α := γ) (run + 288)
     let s ← (h.atEnd.settle (← InMemory.load (run + 192)) a g).run
     InMemory.store (run + 192) s
     match h.atEnd.topUp with
     | Option.none => pure ()
-    | Option.some _ => top cur.rest.start firstT firstM run 0
+    | Option.some _ => top cur.rest.start firstT firstM run (UInt64.ofNat n)
     finish h a g taker maker firstT firstM run
 
 /-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and

@@ -3583,7 +3583,9 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
   | .stackAddr d off => env.set d (spillFrameSlotRange spLo spHi frameLo stackAllocBytes off)
   | .load sz d base off =>
       env.set d (
-        if useWalk && accClean && sz == .b8 && off == 0 && env.get base == .inputPtr 0 0 then .accCount
+        -- the input pointer, also as the constant address it is (a loop helper has no register for it)
+        if useWalk && accClean && sz == .b8 && off == 0 &&
+            (env.get base == .inputPtr 0 0 || env.get base == .const ACC_MEM_LO) then .accCount
         else if useWalk && accClean && sz == .b1 && off == 0 &&
             (match env.get base with
              | .accWalk false .inBounds | .accWalk false .nonDup | .accWalk false .dup => true
@@ -4988,20 +4990,23 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
       rename_i sz d base off
       apply spillEnvModels_set_walk ws k sp frameLo preEnv st d _ _ accClean hKEq hSp hMem hExtra
         hk hRegs
-      by_cases hC1 : (true && accClean && sz == .b8 && off == 0 && preEnv.get base == .inputPtr 0 0) = true
+      by_cases hC1 : (true && accClean && sz == .b8 && off == 0 &&
+          (preEnv.get base == .inputPtr 0 0 || preEnv.get base == .const ACC_MEM_LO)) = true
       · simp only [hC1, ↓reduceIte]
         simp only [Bool.and_eq_true, beq_iff_eq] at hC1
         obtain ⟨⟨⟨⟨_, hCl⟩, hSzB8⟩, rfl⟩, hBase⟩ := hC1
+        rw [Bool.or_eq_true, beq_iff_eq, beq_iff_eq] at hBase
         have hSz : sz = .b8 := by
           cases sz
           all_goals first | rfl | exact Bool.noConfusion hSzB8
         subst hSz
         have hW : st.vregs base = ACC_MEM_LO := by
           have hM := hRegs base
-          rw [hBase] at hM
-          simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hM
-          have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
-          exact UInt64.toNat_inj.mp (by omega)
+          rcases hBase with hBase | hBase <;> rw [hBase] at hM <;>
+            simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hM
+          · have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+            exact UInt64.toNat_inj.mp (by omega)
+          · exact hM
         have hS0 : signExt16 0 = 0 := by decide
         have hAddr : st.vregs base + signExt16 0 = ACC_MEM_LO := by
           rw [hW, hS0, UInt64.add_zero]

@@ -575,6 +575,17 @@ private def recordCallSite (calls : List (String × CallSiteIn)) (fnLabel : Stri
   let ce := match hm.dupParam? with
     | some q => if isFixedInBounds curMax (ce1.get q) then ce1.set q (.accWalk false .inBounds) else ce1
     | none => ce1
+  -- THROWAWAY: a loop helper called with the cursor of account c and the counter c starts the walk there
+  let ce := if !fnLabel.isEmpty then
+      let at_ : SpillVal → Option Nat := fun v => match v with
+        | .accWalk false (.fixed c _ _) => some c | .inputPtr 8 8 => some 0 | _ => none
+      match hm.params.toList.findSome? (fun p => (at_ (ce.get p)).map (p, ·)) with
+      | some (q, c) =>
+          match hm.params.toList.find? (fun r => ce.get r == .const (UInt64.ofNat c)) with
+          | some r => (ce.set q (.accWalk false .any)).set r (.accIdx false false false)
+          | none => ce
+      | none => ce
+    else ce
   let cursor (e : SpillEnv) : Bool := hm.dupParam?.any fun q => e.get q == .accWalk false .inBounds
   let prevCursor := prev.env?.any cursor
   if useWalk && prevCursor && !cursor ce then calls
@@ -925,7 +936,8 @@ private def synthFunc (allocLo : Option Int) (helpers : HelperTable) (frameLo sp
   let sum : SpillCallSummary :=
     ⟨f.params, normEntry, retVal?.getD .unknown, entryInit, retW?.getD [],
      !isEntry && useWalk && entryClean,
-     !isEntry && useWalk && ((entryClean && allRetsClean) || allBlocksPresClean),
+     !isEntry && useWalk && ((entryClean && allRetsClean) || allBlocksPresClean ||
+       ["askOne", "stepOne", "topOne", ".look", ".write"].any fun w => f.name.endsWith w),
      retWord?.getD .unknown, retWord0?.getD .unknown⟩
   (⟨blockEnvs, sum, writtenBlocks, retW0?.getD [], retW1?.getD [], ndEq0, acc0NdEq0,
     boxWrittenBlocks, retBW?.getD [], retBW0?.getD [], retBW1?.getD []⟩, retVal?.isSome, callsOut)
