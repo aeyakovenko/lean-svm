@@ -674,10 +674,10 @@ theorem spillNodeData_of_parts {fcert ec hs initStackSp cert p u fc f d}
   subst anc reach clean
   simp only [bounds]
 
-/-- A function's data and block count, for the emitter. -/
+/-- A function's data, certificate and body, for the emitter. -/
 def spillNodeInfo (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
-    (cert : SpillProgCert) (p : Program) (u : Nat) : Option (SpillNodeData × Nat) :=
-  (spillNode cert p u).map fun n => (spillNodeData fcert ec hs initStackSp cert p u n.1 n.2, n.2.blocks.size)
+    (cert : SpillProgCert) (p : Program) (u : Nat) : Option (SpillNodeData × SpillFuncCert × Func) :=
+  (spillNode cert p u).map fun n => (spillNodeData fcert ec hs initStackSp cert p u n.1 n.2, n.1, n.2)
 
 /-- The conditions on a function that are not about one block. -/
 def spillNodeHead (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (fc : SpillFuncCert)
@@ -726,6 +726,95 @@ private theorem stmtsPreserveClean_ops {a b : SpillCheckOps} {u : Nat} (h : a.ac
   | cons s rest ih =>
     intro st
     cases s <;> simp only [stmtsPreserveClean, stepSpillStmtWith_ops h hb hh, ih]
+
+/-! A very long block does not fit one declaration: its statements run a piece at a time, with the state between
+two pieces as data. -/
+
+abbrev SpillState := SpillEnv × List (Int × Int) × Bool
+
+def spillNodeRun (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (f : Func) (st : SpillState)
+    (ss : List Stmt) : Option SpillState :=
+  runSpillStmtsWith (nodeOps cert p.rodata.size d.anc d.reach) cert u d.lo d.hi f.stackAllocBytes st ss
+
+theorem spillNodeRun_step {cert p u d f st mid out} {ss : List Stmt} {k n : Nat}
+    (first : spillNodeRun cert p u d f st ((ss.drop k).take n) = some mid)
+    (rest : spillNodeRun cert p u d f mid (ss.drop (k + n)) = out) :
+    spillNodeRun cert p u d f st (ss.drop k) = out := by
+  have append : ∀ (a b : List Stmt) (st : SpillState), spillNodeRun cert p u d f st a = some mid →
+      spillNodeRun cert p u d f st (a ++ b) = spillNodeRun cert p u d f mid b := by
+    intro a
+    induction a with
+    | nil =>
+      intro b st h
+      simp only [spillNodeRun, runSpillStmtsWith, Option.some.injEq] at h
+      rw [h, List.nil_append]
+    | cons s rest ih =>
+      intro b st h
+      simp only [spillNodeRun, runSpillStmtsWith, List.cons_append, Option.bind_eq_some_iff] at h ih ⊢
+      obtain ⟨st', hs, hr⟩ := h
+      rw [hs]
+      exact ih b st' hr
+  have h := append _ (ss.drop (k + n)) st first
+  rw [← List.drop_drop, List.take_append_drop, List.drop_drop] at h
+  rw [h]
+  exact rest
+
+/-- What a block's check still asks when its statements have run. -/
+def spillNodeExit (cert : SpillProgCert) (d : SpillNodeData) (fc : SpillFuncCert) (f : Func) (b : Block)
+    (x : SpillState) : Bool :=
+  let exitBW := boxWrittenAfterStmts f.params fc.summary.calleeEntry (funcPreservesVReg f)
+    (blockBoxWritten fc b.id) b.stmts.toList
+  checkSpillTerm d.clean fc f.blocks x b.term cert.useAccWalk (!fc.summary.fixesWalkIdx)
+    (lastCallCondWrites cert d.lo d.hi x.1 b.stmts.toList)
+    (lastCallCondNonDup cert b.stmts.toList) (lastCallCondWord cert b.stmts.toList) &&
+  checkSpillBoxTerm fc x.1 exitBW b.term
+
+theorem spillNodeBlock_of_run {cert p u d fc f b e w c x}
+    (entry : lookupKey fc.blocks b.id = some e)
+    (written : blockWritten fc b.id = w)
+    (clean : (!cert.useAccWalk || b.id ∈ d.clean) = c)
+    (run : spillNodeRun cert p u d f (e, w, c) (b.stmts.toList.drop 0) = some x)
+    (exit : spillNodeExit cert d fc f b x = true) :
+    spillNodeBlock cert p u d fc f b = true := by
+  subst written clean
+  simp only [spillNodeRun, List.drop_zero] at run
+  simp only [spillNodeBlock, checkSpillBlockWith, entry, run]
+  exact exit
+
+/-- Whether the walk may enter this block clean and leave it so. -/
+def spillNodeSelf (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (fc : SpillFuncCert) (f : Func)
+    (b : Block) : Option BlockId :=
+  match lookupKey fc.blocks b.id with
+  | some e =>
+    match spillNodeRun cert p u d f (e, blockWritten fc b.id, true) b.stmts.toList with
+    | some (_, _, true) => some b.id
+    | _ => none
+  | none => none
+
+theorem spillNodeSelf_of_run {cert p u d fc f b e w x}
+    (entry : lookupKey fc.blocks b.id = some e)
+    (written : blockWritten fc b.id = w)
+    (run : spillNodeRun cert p u d f (e, w, true) (b.stmts.toList.drop 0) = some x) :
+    spillNodeSelf cert p u d fc f b = if x.2.2 then some b.id else none := by
+  subst written
+  simp only [List.drop_zero] at run
+  obtain ⟨env, written, flag⟩ := x
+  simp only [spillNodeSelf, entry, run]
+  cases flag
+  all_goals rfl
+
+/-- The clean blocks, given those that keep the walk clean by themselves. -/
+def spillCleanFrom (cert : SpillProgCert) (u : Nat) (fc : SpillFuncCert) (f : Func) (self : List BlockId) :
+    List BlockId :=
+  if !cert.useAccWalk || !(u == 0 || fc.summary.entryClean) then []
+  else computeWalkCleanBlocks.go f self f.blocks.size (f.blocks.toList.map (·.id))
+
+theorem spillNodeClean_of_self {cert p u d fc f self}
+    (h : f.blocks.toList.filterMap (spillNodeSelf cert p u d fc f) = self)
+    (clean : spillCleanFrom cert u fc f self = d.clean) : spillNodeClean cert p u d fc f = d.clean := by
+  subst h
+  rw [← clean]
+  rfl
 
 theorem spillNodeCheck_of_parts {fcert ec hs initStackSp cert p u fc f d}
     (hn : spillNode cert p u = some (fc, f))

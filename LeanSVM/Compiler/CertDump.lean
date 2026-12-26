@@ -257,24 +257,138 @@ private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth 
 
 /-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
 private def spillChunkBlocks : Nat := 4
+/-- A block with more statements than this runs in pieces of `spillPieceStmts`, each a declaration. -/
+private def spillLongBlock : Nat := 48
+private def spillPieceStmts : Nat := 16
+
+/-- The blocks in groups: a long block alone, the others `spillChunkBlocks` together. `(first, count, long)`. -/
+private def spillGroups (blocks : List Block) : List (Nat × Nat × Bool) := Id.run do
+  let mut out : Array (Nat × Nat × Bool) := #[]
+  let mut first := 0
+  let mut count := 0
+  let mut i := 0
+  for b in blocks do
+    if spillLongBlock < b.stmts.size then
+      if count != 0 then out := out.push (first, count, false)
+      out := out.push (i, 1, true)
+      first := i + 1
+      count := 0
+    else
+      count := count + 1
+      if count == spillChunkBlocks then
+        out := out.push (first, count, false)
+        first := i + 1
+        count := 0
+    i := i + 1
+  if count != 0 then out := out.push (first, count, false)
+  return out.toList
+
+/-- A long block's run in pieces, ending in `{tag}Run_0` from the state `start`. Returns the text and the last
+    state's name. -/
+private def renderSpillRun (tag args blk : String) (cert : SpillReachability.SpillProgCert) (p : Program) (u : Nat)
+    (data : SpillReachability.SpillNodeData) (f : Func) (b : Block)
+    (start : SpillReachability.SpillState) : String × Bool := Id.run do
+  let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let stmts := b.stmts.toList
+  let pieces := (stmts.length + spillPieceStmts - 1) / spillPieceStmts
+  let mut states : Array SpillReachability.SpillState := #[start]
+  let mut st := start
+  for k in List.range pieces do
+    match SpillReachability.spillNodeRun cert p u data f st ((stmts.drop (k * spillPieceStmts)).take spillPieceStmts) with
+    | some next =>
+      st := next
+      states := states.push next
+    | none => return ("-- the run of this block fails\n", false)
+  let stmtsText := s!"{blk}.stmts.toList"
+  let mut out := ""
+  for k in List.range (pieces + 1) do
+    out := out ++ s!"def {tag}St_{k} : {r}SpillState :=\n  " ++ fmtCompact 2 (reprStr states[k]!) ++ "\n"
+  for k in List.range pieces do
+    out := out ++ s!"theorem {tag}Piece_{k} : {r}spillNodeRun {args} {tag}St_{k}\n" ++
+      s!"    (({stmtsText}.drop {k * spillPieceStmts}).take {spillPieceStmts}) = _root_.Option.some {tag}St_{k + 1} := by kernel_rfl\n"
+  out := out ++ s!"theorem {tag}Run_{pieces} : {r}spillNodeRun {args} {tag}St_{pieces}\n" ++
+    s!"    ({stmtsText}.drop {pieces * spillPieceStmts}) = _root_.Option.some {tag}St_{pieces} := by kernel_rfl\n"
+  for k in (List.range pieces).reverse do
+    out := out ++ s!"theorem {tag}Run_{k} : {r}spillNodeRun {args} {tag}St_{k}\n" ++
+      s!"    ({stmtsText}.drop {k * spillPieceStmts}) = _root_.Option.some {tag}St_{pieces} :=\n" ++
+      s!"  {r}spillNodeRun_step (n := {spillPieceStmts}) {tag}Piece_{k} {tag}Run_{k + 1}\n"
+  return (out, states[pieces]!.2.2)
 
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
 private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
-    (blocks : Nat) : String :=
+    (certV : SpillReachability.SpillProgCert) (p : Program) (fc : SpillReachability.SpillFuncCert) (f : Func) :
+    String :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let ch := "_root_.LeanSVM.Compiler.CertChunk."
   let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
   let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
   let d := s!"{name}Data_{u}"
-  let node := s!"{name}Fc_{u}.1 {name}Fc_{u}.2"
-  let chunks := (blocks - 1) / spillChunkBlocks
-  let part (k : Nat) : String :=
-    let dropped := s!"({name}Fc_{u}.2.blocks.toList.drop {k * spillChunkBlocks})"
-    let these := if k < chunks then s!"({dropped}.take {spillChunkBlocks})" else dropped
-    s!"theorem {name}Blocks_{u}_{k} : {these}.all\n" ++
-    s!"    ({r}spillNodeBlock {cert} {prog} {u}\n    {d} {node}) = true := by decide +kernel\n"
-  let joined := (List.range chunks).foldr (init := s!"{name}Blocks_{u}_{chunks}") fun k rest =>
-    s!"(_root_.LeanSVM.Compiler.CertChunk.all_drop_step {k * spillChunkBlocks} {spillChunkBlocks}\n" ++
-    s!"    {name}Blocks_{u}_{k} {rest})"
+  let fcName := s!"{name}Fc_{u}.1"
+  let fName := s!"{name}Fc_{u}.2"
+  let node := s!"{fcName} {fName}"
+  let blocks := f.blocks.toList
+  let groups := spillGroups blocks
+  let anyLong := groups.any (·.2.2)
+  let runArgs := s!"{cert} {prog} {u} {d} {fName}"
+  let blkName (i : Nat) := s!"({fName}.blocks.toList[{i}]!)"
+  let range (g : Nat × Nat × Bool) := s!"(({fName}.blocks.toList.drop {g.1}).take {g.2.1})"
+  -- A long block: its two runs, then what the block check and the clean blocks need of them.
+  let longText (i : Nat) : String :=
+    match blocks[i]? with
+    | none => ""
+    | some b =>
+      match SpillReachability.lookupKey fc.blocks b.id with
+      | none => "-- block without an entry state\n"
+      | some e =>
+        let w := SpillReachability.blockWritten fc b.id
+        let c := !certV.useAccWalk || decide (b.id ∈ data.clean)
+        let tag := s!"{name}Check_{u}_{i}_"
+        let (checkRun, _) := renderSpillRun tag runArgs (blkName i) certV p u data f b (e, w, c)
+        let pieces := (b.stmts.size + spillPieceStmts - 1) / spillPieceStmts
+        let common := s!"(e := {tag}St_0.1) (w := {tag}St_0.2.1)"
+        checkRun ++
+        s!"theorem {tag}Exit : {r}spillNodeExit {cert} {d} {node} {blkName i}\n" ++
+        s!"    {tag}St_{pieces} = true := by decide +kernel\n" ++
+        s!"theorem {tag}Block : {r}spillNodeBlock {cert} {prog} {u}\n    {d} {node} {blkName i} = true :=\n" ++
+        s!"  {r}spillNodeBlock_of_run {common} (c := {tag}St_0.2.2) (by kernel_rfl) (by kernel_rfl)\n" ++
+        s!"    (by kernel_rfl) {tag}Run_0 {tag}Exit\n" ++
+        (let tag2 := s!"{name}Clean_{u}_{i}_"
+         let (cleanRun, flag) := renderSpillRun tag2 runArgs (blkName i) certV p u data f b (e, w, true)
+         let value := if flag then s!"_root_.Option.some {blkName i}.id" else "_root_.Option.none"
+         cleanRun ++
+         s!"theorem {tag2}Self : {r}spillNodeSelf {cert} {prog} {u}\n    {d} {node} {blkName i} = {value} :=\n" ++
+         s!"  {r}spillNodeSelf_of_run (e := {tag2}St_0.1) (w := {tag2}St_0.2.1) (by kernel_rfl) (by kernel_rfl)\n" ++
+         s!"    {tag2}Run_0\n")
+  let blockThm (g : Nat × Nat × Bool) (k : Nat) : String :=
+    s!"theorem {name}Blocks_{u}_{k} : {range g}.all\n" ++
+    s!"    ({r}spillNodeBlock {cert} {prog} {u}\n    {d} {node}) = true :=\n" ++
+    (if g.2.2 then s!"  {ch}all_take_one {g.1} (by decide +kernel) {name}Check_{u}_{g.1}_Block\n"
+     else "  by decide +kernel\n")
+  let longs := "".intercalate (groups.filterMap fun g => if g.2.2 then some (longText g.1) else none)
+  -- The clean blocks: one decision, or with a long block a group at a time.
+  let cleanThm : String :=
+    if !anyLong then
+      s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean := by decide +kernel\n"
+    else
+      let self := s!"({r}spillNodeSelf {cert} {prog} {u} {d} {node})"
+      let value (g : Nat × Nat × Bool) : List BlockId :=
+        ((blocks.drop g.1).take g.2.1).filterMap (SpillReachability.spillNodeSelf certV p u data fc f)
+      let parts := "".intercalate (groups.zipIdx.map fun (g, k) =>
+        s!"theorem {name}Selves_{u}_{k} : {range g}.filterMap {self}\n    = {reprStr (value g)} := " ++
+        (if g.2.2 then
+          s!"by\n  rw [{ch}filterMap_take_one {g.1} (by decide +kernel), {name}Clean_{u}_{g.1}_Self]\n  kernel_rfl\n"
+        else "by decide +kernel\n"))
+      let last := blocks.length
+      let selfAll := reprStr (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
+      parts ++
+      s!"theorem {name}SelfRest_{u} : ({fName}.blocks.toList.drop {last}).filterMap {self} = [] := by decide +kernel\n" ++
+      s!"theorem {name}SelfAll_{u} : {fName}.blocks.toList.filterMap {self} = {selfAll} :=\n  " ++
+      (groups.zipIdx.foldr (init := s!"{name}SelfRest_{u}") fun (g, k) rest =>
+        s!"({ch}filterMap_drop_step {g.1} {g.2.1} {name}Selves_{u}_{k}\n    {rest})") ++ "\n" ++
+      s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean :=\n" ++
+      s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
+  let allText := groups.zipIdx.foldr (init := s!"{name}Rest_{u}") fun (g, k) rest =>
+    s!"({ch}all_drop_step {g.1} {g.2.1}\n    {name}Blocks_{u}_{k} {rest})"
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
   s!"def {name}Fc_{u} := ({r}spillNode {cert} {prog} {u}).get {name}Some_{u}\n" ++
   s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n" ++
@@ -283,14 +397,16 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
   s!"theorem {name}DataAnc_{u} : {r}ancSpillIntervals {prog} {frame} {ec}\n    {hs} {u} = {d}.anc := by decide +kernel\n" ++
   s!"theorem {name}DataReach_{u} : {r}allReachSpillIntervalsFor {prog} {frame} {ec}\n" ++
   s!"    {hs} {u} = {d}.reach := by decide +kernel\n" ++
-  s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean := by decide +kernel\n" ++
+  longs ++ cleanThm ++
   s!"theorem {name}DataEq_{u} : {r}spillNodeData {all} {u}\n    {node} = {d} :=\n" ++
   s!"  {r}spillNodeData_of_parts {name}DataBounds_{u} {name}DataAnc_{u} {name}DataReach_{u} {name}DataClean_{u}\n" ++
   s!"theorem {name}Func_{u} : {r}spillNodeHead {cert} {prog} {u}\n    {d} {node} = true := by decide +kernel\n" ++
-  "".intercalate ((List.range (chunks + 1)).map part) ++
+  "".intercalate (groups.zipIdx.map fun (g, k) => blockThm g k) ++
+  s!"theorem {name}Rest_{u} : ({fName}.blocks.toList.drop {blocks.length}).all\n" ++
+  s!"    ({r}spillNodeBlock {cert} {prog} {u}\n    {d} {node}) = true := by decide +kernel\n" ++
   s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true :=\n" ++
   s!"  {r}spillNodeCheck_of_parts (_root_.Option.some_get {name}Some_{u}).symm {name}DataEq_{u}\n" ++
-  s!"    {name}Func_{u}\n    {joined}\n"
+  s!"    {name}Func_{u}\n    {allText}\n"
 
 /-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
     declaration's time limit. -/
@@ -318,7 +434,8 @@ private def renderCellFields (param : VReg) : String :=
 /-- `checkSpillProgFrame` for one program, a function per declaration
     (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. -/
 private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : Nat) (allocates : Bool)
-    (data : Nat → Option (SpillReachability.SpillNodeData × Nat)) (p : Program) : String :=
+    (data : Nat → Option (SpillReachability.SpillNodeData × SpillReachability.SpillFuncCert × Func))
+    (certV : SpillReachability.SpillProgCert) (p : Program) : String :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
   let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
   let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
@@ -326,8 +443,9 @@ private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : 
   let called (i : Nat) : Bool := !(SpillReachability.depthsOfNode p maxDepth (i + 1)).isEmpty
   let node (u : Nat) : String :=
     match data u with
-    | some (d, blocks) =>
-      if spillChunkBlocks * 2 < blocks then renderSpillParts name frame ec hs cert prog u d blocks
+    | some (d, fc, f) =>
+      if spillChunkBlocks * 2 < f.blocks.size || f.blocks.any (spillLongBlock < ·.stmts.size) then
+        renderSpillParts name frame ec hs cert prog u d certV p fc f
       else s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
     | none => s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
   let helper (i : Nat) : String :=
@@ -1006,12 +1124,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)" "cellSpill" "normProg"
         cellFrame.maxDepth true
         (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) norm ++
+          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) cellSpill norm ++
       renderCellFields cellParam
     else "") ++
     renderSpillChecks "certSpill" "frameCert" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))"
       "spillCert" "optReplay.optProg" layout.maxDepth allocates
-      (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg) res.optProg ++
+      (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg)
+      spillCert res.optProg ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++

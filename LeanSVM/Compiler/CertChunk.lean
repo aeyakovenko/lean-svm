@@ -23,6 +23,24 @@ theorem all_drop_step {α : Type} {p : α → Bool} {l : List α} (k n : Nat)
   rw [← List.take_append_drop n (l.drop k), List.drop_drop]
   exact all_append_true h t
 
+theorem all_take_one {α : Type} [Inhabited α] {p : α → Bool} {l : List α} (i : Nat) (hi : i < l.length)
+    (h : p l[i]! = true) : ((l.drop i).take 1).all p = true := by
+  rw [List.drop_eq_getElem_cons hi]
+  rw [getElem!_pos l i hi] at h
+  simp only [List.take_succ_cons, List.take_zero, List.all_cons, List.all_nil, h, Bool.and_self]
+
+theorem filterMap_drop_step {α β : Type} {f : α → Option β} {l : List α} {a b : List β} (k n : Nat)
+    (h : ((l.drop k).take n).filterMap f = a) (t : (l.drop (k + n)).filterMap f = b) :
+    (l.drop k).filterMap f = a ++ b := by
+  rw [← List.take_append_drop n (l.drop k), List.drop_drop, List.filterMap_append, h, t]
+
+theorem filterMap_take_one {α β : Type} [Inhabited α] {f : α → Option β} {l : List α} (i : Nat)
+    (hi : i < l.length) : ((l.drop i).take 1).filterMap f = (f l[i]!).toList := by
+  rw [List.drop_eq_getElem_cons hi, getElem!_pos l i hi]
+  rw [List.take_succ_cons, List.take_zero, List.filterMap_cons, List.filterMap_nil]
+  cases f l[i]
+  all_goals rfl
+
 /-- Byte arrays are equal when their lists are. The kernel compares the lists in one pass.
     Its comparison of arrays indexes a list for each element. -/
 theorem byteArray_eq_of_toList {a b : ByteArray} (h : a.data.toList = b.data.toList) : a = b := by
