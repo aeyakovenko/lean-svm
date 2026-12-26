@@ -1042,7 +1042,7 @@ private theorem cell_refuses_node {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
       | some res => simp [hcall] at htrap
     rw [← host, syscall_rebase sym _ mc.mem mc.host ic.env.stackSp hnode.2, hnone]
     rfl
-  refine ⟨0, ?_⟩
+  refine ⟨0, ⟨sym, evalCallArgs ic.st rs, ic.st.mem, ic.env⟩, ?_⟩
   unfold runCursor
   rw [here]
   simp only [runIRBlocks.runIRStmts, refused]
@@ -1090,8 +1090,8 @@ theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
     (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
     (zero : loadBytes x.initMem stackCell .b8 = 0) (clean : CellClean ctx.target x)
     (hext : checkExternNodes ctx = true) (href : SourceRefuses ctx.source ctx.rodata x) :
-    ∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
-      x.hostState = .refused := by
+    ∃ fuel call, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp
+      x.rodataBase x.hostState = .refused call := by
   obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
   have hs : Refusing ctx.source ctx.rodata (.running (.letBind v (.externCall sym args) body) e kont mach) :=
     ⟨_, _, _, _, _, _, _, rfl, htrap⟩

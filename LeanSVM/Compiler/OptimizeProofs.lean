@@ -923,7 +923,7 @@ theorem checkBlocksCFG_edge_arity (params : Array VReg) (blocks : List Block)
 private def StmtsAlike {σ : Type} (R : IRState → IRState → Prop) :
     IRStmtsEnd σ → IRStmtsEnd σ → Prop
   | .ok st1 env1, .ok st2 env2 => env1 = env2 ∧ R st1 st2
-  | .refused, .refused => True
+  | .refused a, .refused b => a = b
   | .stuck, .stuck => True
   | _, _ => False
 
@@ -1215,7 +1215,7 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
           cases hRun2 : runIRBlocks.runIRStmts P sys k
             (b1.stmts.toList.filter (dceKeepStmtList live.contains)) st2 env <;>
           simp only [hRun1, hRun2, StmtsAlike] at hStmtsSim
-        case refused.refused => rfl
+        case refused.refused => cases hStmtsSim; rfl
         case stuck.stuck => rfl
         case ok.ok st1a env1 st2a env2 =>
           obtain ⟨rfl, hAgreeA⟩ := hStmtsSim
@@ -2259,6 +2259,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           cases hS2 : runIRBlocks.runIRStmts P sys k b2.stmts.toList st2 env <;>
           simp only [hS1, hS2, StmtsAlike] at hAll <;> rw [hS1] at hRun
         case refused.refused =>
+          cases hAll
           subst hRun
           exact ⟨k + 1, by unfold runIRBlocks; rw [hf2]; dsimp only; rw [hS2]⟩
         case stuck.stuck => exact absurd hRun.symm ho
@@ -2336,6 +2337,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           cases hS2 : runIRBlocks.runIRStmts P sys k b2.stmts.toList st2 env <;>
           simp only [hS1, hS2, StmtsAlike] at hAll <;> rw [hS2] at hRun
         case refused.refused =>
+          cases hAll
           subst hRun
           exact ⟨k + 1, by unfold runIRBlocks; rw [hf1]; dsimp only; rw [hStmtsEq, hS1]⟩
         case stuck.stuck => exact absurd hRun.symm ho
@@ -3303,6 +3305,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
             cases hS2 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st2 env <;>
             simp only [hS1, hS2, StmtsAlike] at hAll <;> rw [hS1] at hRun
           case refused.refused =>
+            cases hAll
             subst hRun
             exact ⟨k + 1, by unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]⟩
           case stuck.stuck => exact absurd hRun.symm ho
@@ -3592,6 +3595,7 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
             cases hS2 : runIRBlocks.runIRStmts P sys k b1.stmts.toList st2 env <;>
             simp only [hS1, hS2, StmtsAlike] at hAll <;> rw [hS2] at hRun
           case refused.refused =>
+            cases hAll
             subst hRun
             exact ⟨k + 1, by unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS1]⟩
           case stuck.stuck => exact absurd hRun.symm ho

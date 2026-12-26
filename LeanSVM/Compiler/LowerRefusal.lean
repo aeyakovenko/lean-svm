@@ -73,7 +73,7 @@ theorem monoStepN_prefix_refusing {m : MonoProgram} {ro : MonoRodata} {a mid s :
 /-- The rest of a block from a cursor, with endings. -/
 def runCursor (p : Program) (fuel : Nat) (c : IRCursor) : IREnd SvmMeta :=
   match runIRBlocks.runIRStmts p solanaSyscallSem fuel c.stmts c.st c.env with
-  | .refused => .refused
+  | .refused call => .refused call
   | .stuck => .stuck
   | .ok irst1 env1 =>
     match findBlock? c.func.blocks.toList c.bid with
@@ -93,7 +93,7 @@ def runCursor (p : Program) (fuel : Nat) (c : IRCursor) : IREnd SvmMeta :=
           else .stuck
 
 /-- The IR run from this cursor ends at a refused syscall. -/
-def Refuses (p : Program) (c : IRCursor) : Prop := ∃ n, runCursor p n c = .refused
+def Refuses (p : Program) (c : IRCursor) : Prop := ∃ n call, runCursor p n c = .refused call
 
 theorem runBlocks_succ (p : Program) (f : Func) (n : Nat) (bid : BlockId) (st : IRState)
     (env : SvmMeta) (blk : Block) (h : findBlock? f.blocks.toList bid = some blk) :
@@ -135,14 +135,17 @@ private theorem runStmts_plain (p : Program) (n : Nat) (s : Stmt) (rest : List S
 
 /-- A refusal is kept when the fuel grows. -/
 private theorem runCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IRCursor}
-    (h : runCursor p n c = .refused) : runCursor p N c = .refused := by
+    {call : RefusedCall SvmMeta} (h : runCursor p n c = .refused call) : runCursor p N c = .refused call := by
   have hMono := runIRBlocks_fuel_mono p solanaSyscallSem n N hle
   unfold runCursor at h ⊢
   cases hS : runIRBlocks.runIRStmts p solanaSyscallSem n c.stmts c.st c.env with
   | stuck =>
     rw [hS] at h
     cases h
-  | refused => rw [hMono.2 _ _ _ .refused (by simp) hS]
+  | refused call' =>
+    rw [hS] at h
+    rw [hMono.2 _ _ _ (.refused call') (by simp) hS]
+    exact h
   | ok irst1 env1 =>
     rw [hS] at h
     rw [hMono.2 _ _ _ (.ok irst1 env1) (by simp) hS]
@@ -175,21 +178,21 @@ private theorem runCursor_mono (p : Program) {n N : Nat} (hle : n ≤ N) {c : IR
           dsimp only at h ⊢
           by_cases hSz : (args.size == tb.params.size) = true
           · simp only [hSz, ite_true] at h ⊢
-            exact hMono.1 _ _ _ _ .refused (by simp) h
+            exact hMono.1 _ _ _ _ (.refused call) (by simp) h
           · simp only [hSz] at h
             cases h
 
 /-- One segment back: what refuses after it refused before it. -/
 theorem step_refuses {p : Program} {c c' : IRCursor} (h : IRStep p c c') (hc : Refuses p c') :
     Refuses p c := by
-  obtain ⟨n, hn⟩ := hc
+  obtain ⟨n, call, hn⟩ := hc
   cases h with
   | plain hs hp hE =>
-    refine ⟨n, Eq.trans ?_ hn⟩
+    refine ⟨n, call, Eq.trans ?_ hn⟩
     refine runCursor_congr p n c _ rfl rfl ?_
     rw [hs, runStmts_plain p n _ _ _ _ _ hp hE]
   | syscall hs hC =>
-    refine ⟨n, Eq.trans ?_ hn⟩
+    refine ⟨n, call, Eq.trans ?_ hn⟩
     refine runCursor_congr p n c _ rfl rfl ?_
     rw [hs]
     simp only [runIRBlocks.runIRStmts, hC]
@@ -202,7 +205,7 @@ theorem step_refuses {p : Program} {c c' : IRCursor} (h : IRStep p c c') (hc : R
     rw [← hBlk, runIRBlocks_halted_iff] at hk
     have hk2 := (runIRBlocks_fuel_mono p solanaSyscallSem (k + 1) (max (k + 1) n)
       (Nat.le_max_left _ _)).1 hf 0 _ c.env (.halted rv mem2 env2) (by simp) hk
-    refine ⟨max (k + 1) n, Eq.trans ?_ (runCursor_mono p (Nat.le_max_right (k + 1) n) hn)⟩
+    refine ⟨max (k + 1) n, call, Eq.trans ?_ (runCursor_mono p (Nat.le_max_right (k + 1) n) hn)⟩
     refine runCursor_congr p (max (k + 1) n) c _ rfl rfl ?_
     rw [hs]
     simp only [runIRBlocks.runIRStmts, hH, hSz, ite_true, hk2]
@@ -217,12 +220,12 @@ theorem step_refuses {p : Program} {c c' : IRCursor} (h : IRStep p c c') (hc : R
     rw [← hBlk, runIRBlocks_haltedTagWord_iff] at hk
     have hk2 := (runIRBlocks_fuel_mono p solanaSyscallSem (k + 1) (max (k + 1) n)
       (Nat.le_max_left _ _)).1 hf 0 _ c.env (.haltedTagWord ra rb mem2 env2) (by simp) hk
-    refine ⟨max (k + 1) n, Eq.trans ?_ (runCursor_mono p (Nat.le_max_right (k + 1) n) hn)⟩
+    refine ⟨max (k + 1) n, call, Eq.trans ?_ (runCursor_mono p (Nat.le_max_right (k + 1) n) hn)⟩
     refine runCursor_congr p (max (k + 1) n) c _ rfl rfl ?_
     rw [hs]
     simp only [runIRBlocks.runIRStmts, hH, hSz, ite_true, hk2]
   | jump hs hB hT hF hSz =>
-    refine ⟨n + 1, ?_⟩
+    refine ⟨n + 1, call, ?_⟩
     unfold runCursor
     rw [hs, runIRStmts_nil]
     simp only [hB, hT, hF, hSz, ite_true]
@@ -242,12 +245,12 @@ theorem stack_refuses {p : Program} {c : IRCursor} {cs : List IRCursor}
   | cons c1 cs ih =>
     obtain ⟨⟨s, rest, lbl, args, hf, blk0, h1, hcl, h2, h3, h4, h5⟩, hg2⟩ := hg
     refine ih hg2 ?_
-    obtain ⟨n, hn⟩ := segs_refuses h5 hc
+    obtain ⟨n, call, hn⟩ := segs_refuses h5 hc
     have hrun : runIRBlocks p solanaSyscallSem hf (n + 1) 0
         (initFuncIRState hf (args.toList.map c1.st.vregs) c1.st.mem (c1.st.stackPtr + 4096)
-          c1.st.rodataBase c1.st.rodataBytes) c1.env = .refused :=
+          c1.st.rodataBase c1.st.rodataBytes) c1.env = .refused call :=
       (runBlocks_succ p hf n 0 _ _ blk0 h4).trans hn
-    refine ⟨n + 1, ?_⟩
+    refine ⟨n + 1, call, ?_⟩
     unfold runCursor
     rw [h1]
     cases s
@@ -259,10 +262,10 @@ theorem stack_refuses {p : Program} {c : IRCursor} {cs : List IRCursor}
 /-- A refused entry cursor is a refused run of the program. -/
 theorem refuses_entry (p : Program) (x : Input) (blk : Block)
     (hB : findBlock? p.entry.blocks.toList 0 = some blk) (h : Refuses p (initCursor p x blk)) :
-    ∃ fuel, runIRProg p solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
-      x.hostState = .refused := by
-  obtain ⟨n, hn⟩ := h
-  refine ⟨n + 1, ?_⟩
+    ∃ fuel call, runIRProg p solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused call := by
+  obtain ⟨n, call, hn⟩ := h
+  refine ⟨n + 1, call, ?_⟩
   unfold runIRProg
   rw [runBlocks_succ p p.entry n 0 _ _ blk hB]
   exact hn

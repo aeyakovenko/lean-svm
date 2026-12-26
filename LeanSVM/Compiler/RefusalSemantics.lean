@@ -12,17 +12,25 @@ namespace LeanSVM.Compiler.ProgramRefinement
 
 open LeanSVM.Compiler LeanSVM.Compiler.LowerProofs
 
+/-- The host call that refused: its name and arguments, and the memory and environment it was made in. An
+    optimizer keeps it, so a theorem about a transformed program can say which call refused. -/
+structure RefusedCall (σ : Type) where
+  sym : String
+  args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64
+  mem : UInt64 → UInt8
+  env : σ
+
 /-- How a run of an IR function ends. `stuck` is every other failure, fuel included. -/
 inductive IREnd (σ : Type) where
   | halted (retVal : UInt64) (mem : UInt64 → UInt8) (env : σ)
-  | refused
+  | refused (call : RefusedCall σ)
   | stuck
   | haltedTagWord (tag word : UInt64) (mem : UInt64 → UInt8) (env : σ)
 
 /-- How a statement list ends. -/
 inductive IRStmtsEnd (σ : Type) where
   | ok (irst : IRState) (env : σ)
-  | refused
+  | refused (call : RefusedCall σ)
   | stuck
 
 def runIRBlocks {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (f : Func) :
@@ -33,7 +41,7 @@ def runIRBlocks {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (f : Func) 
     | none => .stuck
     | some blk =>
       match runIRStmts prog sys fuel blk.stmts.toList irst env with
-      | .refused => .refused
+      | .refused c => .refused c
       | .stuck => .stuck
       | .ok irst1 env1 =>
         match evalIRTerm blk.term irst1 with
@@ -55,7 +63,7 @@ where
       match s with
       | .syscall dst? sym args =>
         match sys.call sym (evalCallArgs irst args) irst.mem env with
-        | none => .refused
+        | none => .refused ⟨sym, evalCallArgs irst args, irst.mem, env⟩
         | some (rv, mem', env') =>
           let irst1 := irst.setMem mem'
           let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
@@ -68,7 +76,7 @@ where
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
               irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match runIRBlocks prog sys hf fuel 0 calleeSt env with
-            | .refused => .refused
+            | .refused c => .refused c
             | .stuck => .stuck
             | .haltedTagWord .. => .stuck
             | .halted rv mem' env' =>
@@ -84,7 +92,7 @@ where
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
               irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match runIRBlocks prog sys hf fuel 0 calleeSt env with
-            | .refused => .refused
+            | .refused c => .refused c
             | .stuck => .stuck
             | .halted .. => .stuck
             | .haltedTagWord a b mem' env' =>
@@ -105,12 +113,12 @@ def runIRProg {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
 def IREnd.outcome {σ : Type} : IREnd σ → IRProgOutcome σ
   | .halted rv mem env => .halted rv mem env
   | .haltedTagWord t w mem env => .haltedTagWord t w mem env
-  | .refused => .stuck
+  | .refused _ => .stuck
   | .stuck => .stuck
 
 def IRStmtsEnd.toOption {σ : Type} : IRStmtsEnd σ → Option (IRState × σ)
   | .ok st env => some (st, env)
-  | .refused => none
+  | .refused _ => none
   | .stuck => none
 
 theorem runIRStmts_nil {σ : Type} (prog : Program) (sys : IRSyscallSem σ)
@@ -315,9 +323,9 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
         rw [hF] at h; dsimp only at h ⊢
         cases hS : runIRBlocks.runIRStmts prog sys n blk.stmts.toList irst env with
         | stuck => rw [hS] at h; exact absurd h.symm ho
-        | refused =>
+        | refused c =>
           rw [hS] at h
-          rw [(ih m' hm').2 _ _ _ .refused (by simp) hS]; exact h
+          rw [(ih m' hm').2 _ _ _ (.refused c) (by simp) hS]; exact h
         | ok irst1 env1 =>
           rw [hS] at h
           rw [(ih m' hm').2 _ _ _ (.ok irst1 env1) (by simp) hS]
@@ -363,9 +371,9 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
                 (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                   irst.rodataBase irst.rodataBytes) env with
             | stuck => rw [hRun] at h; exact absurd h.symm ho
-            | refused =>
+            | refused c =>
               rw [hRun] at h
-              rw [hBlocks _ _ _ _ .refused (by simp) hRun]; exact h
+              rw [hBlocks _ _ _ _ (.refused c) (by simp) hRun]; exact h
             | halted rv mem' env' =>
               rw [hRun] at h
               rw [hBlocks _ _ _ _ (.halted rv mem' env') (by simp) hRun]
@@ -388,9 +396,9 @@ theorem runIRBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscallSem �
                 (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
                   irst.rodataBase irst.rodataBytes) env with
             | stuck => rw [hRun] at h; exact absurd h.symm ho
-            | refused =>
+            | refused c =>
               rw [hRun] at h
-              rw [hBlocks _ _ _ _ .refused (by simp) hRun]; exact h
+              rw [hBlocks _ _ _ _ (.refused c) (by simp) hRun]; exact h
             | halted rv mem' env' =>
               rw [hRun] at h
               rw [hBlocks _ _ _ _ (.halted rv mem' env') (by simp) hRun]; exact h
