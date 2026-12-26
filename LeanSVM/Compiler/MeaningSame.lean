@@ -1401,6 +1401,111 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
     unless mine.expr == other.expr do return none
     return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
 
+/-- The arguments of the block that a jump goes to. -/
+def Jump.args (j : Jump) : MetaM (Array Expr) := do
+  let l := (← sides j.goal).1
+  return ((bindParts? l).elim l (·.1)).getAppArgs
+
+/-- `e`, written with the arguments `as` of a jump, with the arguments `as'` of another. -/
+def withArgs (as as' : Array Expr) (e : Expr) : Expr :=
+  let differ := (as.zip as').filter fun (a, a') => a != a' && a.hasFVar && !a.isAppOf ``Decidable
+  e.replace fun t => (differ.find? (·.1 == t)).map (·.2)
+
+/-- The jump `g` with all that is known there. -/
+def jumpOf (g : MVarId) : SameM Jump := g.withContext do
+  let known ← conditions
+  return ⟨g, known, ← settle known (← sides g).2⟩
+
+/-- A condition on the arguments that is known at every jump, and is true at some and false at others. For each jump
+the condition with its arguments, and what is known about it. -/
+def tellsApart? (jumps : Array Jump) : SameM (Option (Array Fact)) := do
+  let args ← jumps.mapM fun j => j.goal.withContext j.args
+  for base in jumps, as in args do
+    for fact in base.known do
+      unless as.any fun a => a.hasFVar && (fact.cond.find? (· == a)).isSome do continue
+      let facts ← (jumps.zip args).mapM fun (j, as') => j.goal.withContext do
+        let c := withArgs as as' fact.cond
+        let ctx ← getLCtx
+        if mentions (!ctx.contains ·) c then return none
+        if let some f := j.known.find? (·.cond == c) then return some f
+        let r ← normal c
+        if r.expr.isTrue then return some ⟨c, true, ← r.getProof⟩
+        if r.expr.isFalse then return some ⟨c, false, ← r.getProof⟩
+        return none
+      if facts.all (·.isSome) then
+        let facts := facts.filterMap id
+        if facts.any (·.holds) && facts.any (!·.holds) then return some facts
+  return none
+
+/-- The sources of two jumps, of which `yes` knows a condition and `no` the opposite, as one `if` on it. -/
+def asBranches? (yes no : Jump) (c c' : Fact) : SameM (Option (Simp.Result × Simp.Result)) := do
+  let as ← yes.goal.withContext yes.args
+  let as' ← no.goal.withContext no.args
+  let (r, r') := (yes.source.expr, no.source.expr)
+  let one (j : Jump) (f : Fact) (x y : Expr) : SameM (Option Simp.Result) := j.goal.withContext do
+    let ctx ← getLCtx
+    if mentions (!ctx.contains ·) x || mentions (!ctx.contains ·) y then return none
+    let some inst ← synthInstance? (mkApp (mkConst ``Decidable) f.cond) | return none
+    let α ← inferType x
+    let rule := if f.holds then ``ite_known_true else ``ite_known_false
+    let h ← app rule #[α, f.cond, inst, x, y, f.proof]
+    return some (← j.source.mkEqTrans { expr := ← app ``ite #[α, f.cond, inst, x, y], proof? := ← mkEqSymm h })
+  let some a ← one yes c r (withArgs as' as r') | return none
+  let some b ← one no c' (withArgs as as' r) r' | return none
+  return some (a, b)
+
+/-- The jumps to a join point as few statements that they follow from, one if possible. -/
+partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
+  -- A jump stays as it is until it is clear with which source it is joined.
+  let withSource (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Array (MVarId × Simp.Result)) :=
+    js.mapM fun j => j.goal.withContext do
+      let r ← rewrite j
+      let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
+      return (m.mvarId!, r)
+  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+    let goals ← withSource js rewrite
+    let some g ← merge? (← read).normal (← read).blocks (goals.map (·.1)) | return none
+    for j in js, (m, r) in goals do j.goal.withContext do
+      j.goal.assign (← match r.proof? with
+        | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
+        | none => pure (.mvar m))
+    return some #[g]
+  if let some gs ← joined? jumps fun j => return j.source then return gs
+  if jumps.size < 2 then return jumps.map (·.goal)
+  -- One of the sources may be further along.
+  if let some gs ← joined? jumps fun j => do j.source.mkEqTrans (← normal j.source.expr) then return gs
+  -- What only some of the jumps know can have made the sources different.
+  let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
+    j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
+  if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
+    if let some gs ← joined? jumps fun j => do
+      settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
+  -- One of them can be a special case of another.
+  let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
+  for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
+    let rewritten ← tryCatchRuntimeEx (jumps.mapM fun j => withCurrHeartbeats (asInstance? general j))
+      fun _ => return #[none]
+    if rewritten.all (·.isSome) then
+      if let some gs ← joined? jumps fun j => do
+        let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
+        return (rewritten[i]?.join).getD j.source then return gs
+  -- Some can be in one branch of the source, and some in the other.
+  if let some facts ← tellsApart? jumps then
+    let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
+      let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
+      gs.mapM fun g => return (← g.intros).2
+    let gs := (← side true) ++ (← side false)
+    if h : gs.size = 2 then
+      let yes ← jumpOf gs[0]
+      let no ← jumpOf gs[1]
+      if let some facts ← tellsApart? #[yes, no] then
+        if h : facts.size = 2 then
+          if facts[0].holds then
+            if let some (a, b) ← asBranches? yes no facts[0] facts[1] then
+              if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
+    return gs
+  return jumps.map (·.goal)
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -1548,46 +1653,7 @@ elab_rules : tactic
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← withCurrHeartbeats do
-          let one (g : MVarId) : Same.SameM (Array MVarId) := return #[(← (← Same.asLemma g).intros).2]
-          -- A jump stays as it is until it is clear with which source it is joined.
-          let withSource (rewrite : Same.Jump → Same.SameM Simp.Result) : Same.SameM (Array (MVarId × Simp.Result)) :=
-            jumps.mapM fun j => j.goal.withContext do
-              let r ← rewrite j
-              let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← Same.sides j.goal).1 r.expr) (← j.goal.getTag)
-              return (m.mvarId!, r)
-          let settle (goals : Array (MVarId × Simp.Result)) : Same.SameM Unit :=
-            for j in jumps, (m, r) in goals do j.goal.withContext do
-              let proof ← match r.proof? with
-                | some h => mkEqTrans (.mvar m) (← mkEqSymm h)
-                | none => pure (.mvar m)
-              j.goal.assign proof
-          let joined? (goals : Array (MVarId × Simp.Result)) : Same.SameM (Option (Array MVarId)) := do
-            let some g ← Same.merge? (← read).normal (← read).blocks (goals.map (·.1)) | return none
-            settle goals
-            return some (← one g)
-          let goals ← withSource fun j => return j.source
-          if let some gs ← joined? goals then return gs
-          -- One of the sources may be further along.
-          let goals ← withSource fun j => do j.source.mkEqTrans (← Same.normal j.source.expr)
-          if let some gs ← joined? goals then return gs
-          -- What only some of the jumps know can have made the sources different.
-          let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
-            j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
-          if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
-            let less ← withSource fun j => do
-              Same.settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← Same.sides j.goal).2
-            if let some gs ← joined? less then return gs
-          -- One of them can be a special case of another.
-          let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← Same.sides j.goal).2.numObjs)
-          for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-            let rewritten ← tryCatchRuntimeEx (jumps.mapM fun j => withCurrHeartbeats (Same.asInstance? general j))
-              fun _ => return #[none]
-            if rewritten.all (·.isSome) then
-              let goals ← withSource fun j => do
-                let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
-                return (rewritten[i]?.join).getD j.source
-              if let some gs ← joined? goals then return gs
-          return jumps.map (·.goal)
+          (← Same.join jumps).mapM fun g => return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
