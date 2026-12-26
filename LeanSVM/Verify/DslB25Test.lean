@@ -308,9 +308,6 @@ private theorem sysInvokeSignedC_ok_empty (ixPtr infosPtr seedsPtr seedsLen : UI
     (hHand : u.cpiHandler u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
       u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) = (0, u.mem))
-    (hMode : (cpiModeOf u (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
-      u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) == .committed) = false)
     (hTx : (u.txDataAllocated + 0 < u.txDataAllocated ||
       u.txDataAllocated + 0 > MAX_TX_DATA_ALLOC) = false) :
     ∃ t, sysInvokeSignedC ixPtr infosPtr 0 seedsPtr seedsLen u = .ok 0 t := by
@@ -331,7 +328,7 @@ private theorem sysInvokeSignedC_ok_empty (ixPtr infosPtr seedsPtr seedsLen : UI
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
       u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) [] = 0 := rfl
   rw [hNotBad]
-  simp only [hPriv, hAcc, hBase, hHand, hMode, hAct, hDl, hGrow, hTx,
+  simp only [hPriv, hAcc, hBase, hHand, hAct, hDl, hGrow, hTx,
     Bool.not_true, Bool.or_self, Bool.false_and, Bool.false_eq_true, Option.isSome_none,
     ↓reduceIte, show ((0 : UInt64) != 0) = false by decide]
   exact ⟨_, rfl⟩
@@ -399,7 +396,7 @@ theorem boundCpi_positive_with_decoded_signer_seeds :
       rw [hSeedsOk, hML]
       rfl
     obtain ⟨t, hSys⟩ := sysInvokeSignedC_ok_empty buf (buf + 40)
-      (STACK_MEM_HI - 16) 1 u0 (by decide) hPrivOk rfl rfl rfl (by decide)
+      (STACK_MEM_HI - 16) 1 u0 (by decide) hPrivOk rfl rfl (by decide)
     refine ⟨t, ?_⟩
     simp only [callArgs, List.length_nil]
     rw [show (UInt64.ofNat 0 : UInt64) = 0 from rfl,

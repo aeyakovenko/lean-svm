@@ -5228,7 +5228,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
         (∀ s ∈ blk.stmts.toList, stmtImmWellFormed s = true) ∧
         (∀ e ∈ blk.term.edges, ∃ tb, findBlock? f.blocks.toList e.1 = some tb ∧ e.2.size = tb.params.size)) := by
     intro f hf
-    unfold checkBlocksCFG checkBlocksCFGWith at hf
+    rw [checkBlocksCFG_eq] at hf; unfold checkBlocksCFGWith at hf
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hf
     rcases hf with ⟨⟨⟨⟨hpsz, _⟩, _⟩, hblk0⟩, hall⟩
     refine ⟨hpsz, hblk0, fun blk hblk => ?_⟩
@@ -5529,7 +5529,7 @@ theorem sub32_binOp_to_add32_imm_sound (a cr : UInt64) (i32 : Int32)
     is ever defined twice anywhere in the function! -/
 theorem checkFuncSSA_sound (params : Array VReg) (blocks : List Block)
     (h : checkFuncSSA params blocks = true) :
-    listNoDup (collectAllDefVRegs params blocks) = true := h
+    listNoDup (collectAllDefVRegs params blocks) = true := checkFuncSSA_eq params blocks ▸ h
 
 /-- **THEOREM (Post-Peephole SIMD-0174 Safety: Zero `SUB64_IMM`/`SUB32_IMM` in Validated Binaries)**:
     Whenever `checkSbpfProgram insns = true` (mandatory gate in `Driver.compileEntrypoint`),

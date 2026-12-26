@@ -25,6 +25,7 @@ import LeanSVM.Compiler.Sha256Witness
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
+import LeanSVM.Compiler.SpillCertPrune
 import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Compiler.StrictElfDischargeCursor
@@ -250,7 +251,7 @@ private partial def shareSource (idx : Nat) (path : List Nat) (c : MonoCode) :
     defs.push s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := {text}")
   return name
 
-private def renderMonoProg (p : MonoProgram) : String × CodeNames :=
+def renderMonoProg (p : MonoProgram) : String × CodeNames :=
   let one (x : MonoDecl × Nat) : StateM (CodeNames × Array String) String := do
     let body ← shareSource x.2 [] x.1.body
     pure s!"⟨{reprStr x.1.name}, {reprStr x.1.params}, {body}⟩"
@@ -503,7 +504,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let nf := LowerNarrowMask.computeNarrowFacts res.rawProg
   let bundle := inferCursorAuto rf ctx layout
   let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
-  let spillCert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
+  let spillCert := SpillCertPrune.pruneSpillCert res.optProg
+    (fun c => SpillReachability.checkSpillProgFrame bundle.frame res.entryCert res.helperCerts sp c res.optProg)
+    (SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true)
   let entrySpec := FuncCertSpec.ofFuncCert res.entryCert
   let helperSpecs := res.helperCerts.map FuncCertSpec.ofFuncCert
   let hOffs := helperOffsets entrySpec helperSpecs
