@@ -101,9 +101,9 @@ private theorem contract_guard [GuardCode] (C : Clear) {x : Input} {s : SvmState
   cpiBaselineNone := h.cpiBaselineNone
   stackZero := h.stackZero
   modelStackStart := h.modelStackStart
-  callerOrigLensValid :=
-    let ⟨specs, ixLen, valid, lens⟩ := h.callerOrigLensValid
-    ⟨specs, ixLen, valid.of_mem_eq (show _ = s.mem from rfl), lens⟩
+  callerSlotsValid :=
+    let ⟨specs, ixLen, valid, records⟩ := h.callerSlotsValid
+    ⟨specs, ixLen, valid.of_mem_eq (show _ = s.mem from rfl), records⟩
 
 /-- A state whose call is refused only goes to the trapped state. -/
 private theorem stuck {m : MonoProgram} {ro : MonoRodata} {v sym args body e k mc s}

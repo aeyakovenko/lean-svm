@@ -8788,7 +8788,7 @@ theorem sysInvokeSignedC_noInfos_mem {ix infos seeds n rc : UInt64} {s t : SvmSt
     List.sublist_nil.mp (h ▸ cpiActiveInfos_sublist s.mem inv)
   simp only [none_ _ (show (decodeCpiInvocation s.mem ix infos 0 seeds n s.callerProgramId s.txDataAllocated
     s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens).infos = [] from rfl), List.filterMap_nil, List.any_nil, Bool.false_eq_true,
+    s.callerSlots).infos = [] from rfl), List.filterMap_nil, List.any_nil, Bool.false_eq_true,
     ↓reduceIte]
 
 /-- Any syscall accepted by `syscallPreservesAccClean` preserves all memory at or above `ACC_MEM_LO`. -/

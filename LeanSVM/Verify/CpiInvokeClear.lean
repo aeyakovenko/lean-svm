@@ -271,7 +271,7 @@ theorem invoke_unread {priv : Ptr → Prop} {s u : SvmState} {reserve : UInt64} 
   · obtain ⟨k, o, l, d, _⟩ := infos info h
     exact ⟨rfl, rfl, k, o, l, d⟩
   · obtain ⟨k, o, l, d⟩ := slots cs h
-    exact ⟨k, fun _ _ => ⟨rfl, rfl, o, l, d⟩⟩
+    exact ⟨k, fun _ _ => ⟨fun _ _ => ⟨rfl, rfl⟩, o, l, d⟩⟩
 
 variable [GuardCode] in
 /-- **The one lemma for a program's call**: under the handler that fails every call reading anything private,

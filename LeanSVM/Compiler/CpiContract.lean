@@ -105,14 +105,12 @@ theorem decodeInfos_agree {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m�
 
 /-- **`invEq`**: both memories decode the same call. -/
 theorem invocation_agree {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (seen : CallSeen priv env a m₁)
-    (agree : MemAgreeOutside priv m₁ m₂)
-    (slots : decodeCpiCallerSlots m₁ env.callerSlotOrigDataLens =
-      decodeCpiCallerSlots m₂ env.callerSlotOrigDataLens) : invocation m₁ env a = invocation m₂ env a := by
+    (agree : MemAgreeOutside priv m₁ m₂) : invocation m₁ env a = invocation m₂ env a := by
   have word : ∀ off : UInt64, off.toNat + 8 ≤ 40 → memReadU64 m₁ (a.1 + off) = memReadU64 m₂ (a.1 + off) :=
     fun off h => eqU64 agree (vsh off 8 seen.header (by omega))
   have first : memReadU64 m₁ a.1 = memReadU64 m₂ a.1 := eqU64 agree (vsh0 8 seen.header (by omega))
   simp only [invocation, decodeCpiInvocation, first, word 8 (by decide), word 16 (by decide),
-    word 24 (by decide), word 32 (by decide), decodeInfos_agree agree a.2.1 _ seen.infoArray, slots]
+    word 24 (by decide), word 32 (by decide), decodeInfos_agree agree a.2.1 _ seen.infoArray]
 
 /-- **`inputsVisible`**. -/
 theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat)
@@ -120,13 +118,13 @@ theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : �
     CpiInputsVisible priv m₁ m₂ (invocation m₁ env a) := by
   have metas := eqDecodeCpiMetas agree seen.metas
   have none : (invocation m₁ env a).seedsLen = 0 := seen.unsigned
-  have signed : ∀ (idx : Nat) (info : CpiAccountInfo), Account info →
+  have signed : ∀ (idx : Nat) (info : CpiAccountInfo), SpanVis priv info.keyPtr 32 →
+      SpanVis priv (info.lamportsPtr - 72) 8 →
       cpiCalleeIsSigner m₁ (invocation m₁ env a) idx info = cpiCalleeIsSigner m₂ (invocation m₁ env a) idx info ∧
       cpiCalleeIsWritable m₁ (invocation m₁ env a) idx info = cpiCalleeIsWritable m₂ (invocation m₁ env a) idx info := by
-    intro idx info acc
-    have spans := account_spans low acc
+    intro idx info keySpan flags
     have header : ∀ off : UInt64, off.toNat < 8 → m₁ (info.lamportsPtr - 72 + off) = m₂ (info.lamportsPtr - 72 + off) :=
-      fun off h => eqAt off agree spans.2.2.2.2 h
+      fun off h => eqAt off agree flags h
     have privileges : cpiCallerPrivileges (invocation m₁ env a).callerSlotPrivileges m₁ info =
         cpiCallerPrivileges (invocation m₁ env a).callerSlotPrivileges m₂ info := by
       have at1 : info.lamportsPtr - 71 = info.lamportsPtr - 72 + 1 := by
@@ -137,7 +135,7 @@ theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : �
       rw [at1, at2, header 1 (by decide), header 2 (by decide)]
     have keyEq : ∀ k ∈ decodeCpiMetas m₁ (invocation m₁ env a).metasPtr (invocation m₁ env a).metasLen.toNat,
         memEq32 m₁ info.keyPtr k.pubkeyPtr = memEq32 m₂ info.keyPtr k.pubkeyPtr :=
-      fun k hk => eq32 agree spans.1 (seen.metaKeys k hk)
+      fun k hk => eq32 agree keySpan (seen.metaKeys k hk)
     have seeds : ∀ m : Memory, cpiSignedBySeeds m (invocation m₁ env a).callerProgramId info.keyPtr
         (invocation m₁ env a).seedsPtr (invocation m₁ env a).seedsLen = false := fun m => by
       unfold cpiSignedBySeeds
@@ -170,12 +168,13 @@ theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : �
   refine ⟨seen.program, seen.data, seen.metas, seen.metaKeys, fun idx info h => ?_, fun cs h => ?_⟩
   · have acc := seen.infos info h
     have spans := account_spans low acc
-    exact ⟨(signed idx info acc).1, (signed idx info acc).2, spans.1, spans.2.1,
-      vsh0 8 spans.2.2.1 (by omega), spans.2.2.2.1⟩
+    have flags := signed idx info spans.1 spans.2.2.2.2
+    exact ⟨flags.1, flags.2, spans.1, spans.2.1, vsh0 8 spans.2.2.1 (by omega), spans.2.2.2.1⟩
   · have acc := seen.slots cs h
     have spans := account_spans low acc
-    exact ⟨spans.1, fun _ idx => ⟨(signed idx cs.info acc).1, (signed idx cs.info acc).2, spans.2.1,
-      vsh0 8 spans.2.2.1 (by omega), spans.2.2.2.1⟩⟩
+    exact ⟨spans.1, fun _ idx => ⟨fun k hk =>
+      signed idx { cs.info with keyPtr := k.pubkeyPtr } (seen.metaKeys k hk) spans.2.2.2.2,
+      spans.2.1, vsh0 8 spans.2.2.1 (by omega), spans.2.2.2.1⟩⟩
 
 /-! ## The hard fields -/
 
@@ -299,8 +298,9 @@ theorem privileges_valid_agree :
       (invocation m₁ env a).infos.find? (fun i => memEq32 m₂ i.keyPtr k.pubkeyPtr) :=
     find_same _ fun i hi => eq32 agree (account_spans low (seen.infos i hi)).1 key
   have looked : cpiCallerSlotLookup m₁ (invocation m₁ env a) k.pubkeyPtr =
-      cpiCallerSlotLookup m₂ (invocation m₁ env a) k.pubkeyPtr :=
-    find_same _ fun cs hcs => eq32 agree (account_spans low (seen.slots cs hcs)).1 key
+      cpiCallerSlotLookup m₂ (invocation m₁ env a) k.pubkeyPtr := by
+    unfold cpiCallerSlotLookup
+    rw [eqReadBytes agree key]
   have seeds : ∀ (m : Memory) (p : UInt64), cpiSignedBySeeds m (invocation m₁ env a).callerProgramId p
       (invocation m₁ env a).seedsPtr 0 = false := fun m p => by
     unfold cpiSignedBySeeds
@@ -327,7 +327,13 @@ private theorem active_account {i : CpiAccountInfo} (h : i ∈ cpiActiveInfos m�
 /-- **`infosValidEq`**. -/
 theorem infos_valid_agree :
     cpiAccountInfosValid m₁ (invocation m₁ env a) = cpiAccountInfosValid m₂ (invocation m₁ env a) := by
-  simp only [cpiAccountInfosValid, active_agree low seen agree]
+  have keyed : (cpiActiveInfos m₂ (invocation m₁ env a)).all (cpiInfoKeyed m₁ (invocation m₁ env a)) =
+      (cpiActiveInfos m₂ (invocation m₁ env a)).all (cpiInfoKeyed m₂ (invocation m₁ env a)) := by
+    refine all_same _ fun i hi => ?_
+    have acc := active_account seen (active_agree low seen agree ▸ hi)
+    unfold cpiInfoKeyed
+    rw [eqReadBytes agree (account_spans low acc).1]
+  simp only [cpiAccountInfosValid, active_agree low seen agree, keyed]
 
 private theorem allows_agree {i : CpiAccountInfo} (acc : Account i) :
     cpiMetaAllowsWrite m₁ (invocation m₁ env a) i = cpiMetaAllowsWrite m₂ (invocation m₁ env a) i := by
@@ -460,64 +466,14 @@ theorem returned_agree {n₁ n₂ : Memory} (committed : MemAgreeOutside priv n�
 
 end Fields
 
-/-! ## The walk over the caller's serialized accounts
-
-The model finds the caller's accounts by walking the input memory as it is at the call. Both memories find the
-same ones if the walk stays in the input. -/
-
-/-- Every slot the walk visits lies in the account input. -/
-def WalkSeen (m : Memory) (origLens : UInt64 → Option UInt64) : Nat → UInt64 → Prop
-  | 0, _ => True
-  | k + 1, p => ACC_MEM_LO.toNat ≤ p.toNat ∧ p.toNat + 96 ≤ 2 ^ 64 ∧
-      if m p == ABI.nonDupMarker then
-        WalkSeen m origLens k (p + ((((origLens p).getD (memReadU64 m (p + ABI.accDataLenOffset))) +
-          ABI.accStrideRoundAdd) &&& ABI.align8Mask))
-      else WalkSeen m origLens k (p + 8)
-
-theorem walk_agree (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {m₁ m₂ : Memory}
-    (agree : MemAgreeOutside priv m₁ m₂) (origLens : UInt64 → Option UInt64) (n : Nat) (p : UInt64)
-    (walk : WalkSeen m₁ origLens n p) :
-    decodeCpiCallerSlotsLoop m₁ p n origLens = decodeCpiCallerSlotsLoop m₂ p n origLens := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ k ih =>
-    obtain ⟨lo, hi, rest⟩ := walk
-    have slot : SpanVis priv p 96 := input_span low lo hi
-    have marker : m₁ p = m₂ p := agree p (by
-      have := slot 0 (by omega)
-      simpa using this)
-    have byte : ∀ off : UInt64, off.toNat < 96 → m₁ (p + off) = m₂ (p + off) :=
-      fun off h => eqAt off agree slot h
-    have len : memReadU64 m₁ (p + ABI.accDataLenOffset) = memReadU64 m₂ (p + ABI.accDataLenOffset) :=
-      eqU64 agree (vsh ABI.accDataLenOffset 8 slot (by
-        have : ABI.accDataLenOffset.toNat = 80 := rfl
-        omega))
-    have signer : m₁ (p + ABI.accIsSignerOffset) = m₂ (p + ABI.accIsSignerOffset) := byte _ (by decide)
-    have writable : m₁ (p + ABI.accIsWritableOffset) = m₂ (p + ABI.accIsWritableOffset) := byte _ (by decide)
-    have executable : m₁ (p + ABI.accIsExecutableOffset) = m₂ (p + ABI.accIsExecutableOffset) :=
-      byte _ (by decide)
-    simp only [decodeCpiCallerSlotsLoop, ← marker, ← len, ← signer, ← writable, ← executable]
-    split at rest
-    · next h => simp only [h, ↓reduceIte, ih _ rest]
-    · next h => simp only [h, Bool.false_eq_true, ↓reduceIte, ih _ rest]
-
-theorem slots_agree (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {m₁ m₂ : Memory}
-    (agree : MemAgreeOutside priv m₁ m₂) (origLens : UInt64 → Option UInt64)
-    (walk : WalkSeen m₁ origLens (memReadU64 m₁ ACC_MEM_LO).toNat (ACC_MEM_LO + 8)) :
-    decodeCpiCallerSlots m₁ origLens = decodeCpiCallerSlots m₂ origLens := by
-  have count : memReadU64 m₁ ACC_MEM_LO = memReadU64 m₂ ACC_MEM_LO :=
-    eqU64 agree (input_span low (Nat.le_refl _) (by decide))
-  simp only [decodeCpiCallerSlots, ← count, walk_agree low agree origLens _ _ walk]
-
 /-! ## The contract -/
 
-/-- **The contract of a call whose arguments are not private**, up to two facts that are about the program's
-input memory at the call and not about `priv`: the walk stays in the input, and the lengths after the call do. -/
+/-- **The contract of a call whose arguments are not private**, up to one fact that is about the program's input
+memory at the call and not about `priv`: the lengths after the call stay in the input. -/
 theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {env : SvmMeta} {a : Args}
     {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m₁ m₂)
     (handler : RuntimeCpiPrivacy.HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (seen : CallSeen priv env a m₁)
-    (walk : WalkSeen m₁ env.callerSlotOrigDataLens (memReadU64 m₁ ACC_MEM_LO).toNat (ACC_MEM_LO + 8))
     (short : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
         (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
       ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
@@ -525,7 +481,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
           MAX_ACCOUNT_DATA_LEN.toNat) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
-    invocation_agree seen agree (slots_agree low agree _ walk)
+    invocation_agree seen agree
   have records : ∀ i ∈ (invocation m₁ env a).infos, SpanVis priv i.infoPtr 56 := by
     intro i h
     have mem : ∀ (n : Nat) (p : UInt64), SpanVis priv p (56 * n) → ∀ i ∈ decodeCpiInfos m₁ p n,

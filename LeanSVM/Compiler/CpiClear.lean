@@ -80,13 +80,13 @@ theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
       s.cpiHandler s.mem (invocation s.mem s.toMeta (a, b, c, d, e))) :
     sysInvokeSignedC a b c d e { s with cpiHandler := g } = setHandler g (sysInvokeSignedC a b c d e s) := by
   change g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens) =
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots) =
     s.cpiHandler s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens) at same
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots) at same
   unfold sysInvokeSignedC
   dsimp only
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
-    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at same ⊢
+    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots = inv at same ⊢
   have hmode : cpiModeOf { s with cpiHandler := g } inv = cpiModeOf s inv := rfl
   have hcode : cpiRefusalCode { s with cpiHandler := g } inv = cpiRefusalCode s inv := by
     unfold cpiRefusalCode
@@ -100,13 +100,13 @@ private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
     (fails : (g s.mem (invocation s.mem s.toMeta (a, b, c, d, e))).1 = G.code) :
     ∃ t, sysInvokeSignedC a b c d e { s with cpiHandler := g } = .err G.code t := by
   change (g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens)).1
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots)).1
     = G.code at fails
   unfold sysInvokeSignedC
   rw [ite_eq_right (show ¬ (a == 0 || (c != 0 && b == 0) || c > 255) = true from taken)]
   dsimp only
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
-    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at fails ⊢
+    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots = inv at fails ⊢
   have nonzero : ((g s.mem inv).1 != 0) = true := by
     rw [fails]
     exact bne_iff_ne.mpr G.ne
@@ -865,11 +865,11 @@ theorem unread_stable {priv : Ptr → Prop} (m₁ m₂ : UInt64 → UInt8) (inv 
       · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
         exact ⟨rfl, rfl, k, o, l, d⟩
       · obtain ⟨k, exec⟩ := slots cs h
-        exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+        exact ⟨k, fun e idx => let ⟨_, o, l, d⟩ := exec e idx; ⟨fun _ _ => ⟨rfl, rfl⟩, o, l, d⟩⟩
       · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
         exact ⟨rfl, rfl, k, o, l, d⟩
       · obtain ⟨k, exec⟩ := slots cs h
-        exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+        exact ⟨k, fun e idx => let ⟨_, o, l, d⟩ := exec e idx; ⟨fun _ _ => ⟨rfl, rfl⟩, o, l, d⟩⟩
   · exact both.2
   · exact both.1
 
