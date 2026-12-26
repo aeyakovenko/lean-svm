@@ -14,7 +14,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.CpiInvokeClear
 
 open LeanSVM MathSpecs AccountFrameAuto DispatchAuto
-open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiHandlerFree
+open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Compiler.CpiClear LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.RuntimeCpiPrivacy
 
 /-- The step with the handler of its state replaced. -/
