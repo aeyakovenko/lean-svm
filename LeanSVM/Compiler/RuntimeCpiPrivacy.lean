@@ -92,13 +92,9 @@ private theorem eqResolveCpiMetaInfos {priv : Ptr → Prop} {m₁ m₂ : Memory}
         simp only [List.find?, eq32 hm (hI info List.mem_cons_self) (hM m List.mem_cons_self)]
         cases memEq32 m₂ info.keyPtr m.pubkeyPtr with
         | false => exact ihr fun x hx => hI x (List.mem_cons_of_mem _ hx) | true => rfl
-    have hSlot : callerSlots.find? (fun cs => cs.isExecutable && memEq32 m₁ cs.info.keyPtr m.pubkeyPtr) =
-        callerSlots.find? (fun cs => cs.isExecutable && memEq32 m₂ cs.info.keyPtr m.pubkeyPtr) := by
-      clear ih hFind
-      induction callerSlots with | nil => rfl | cons cs rest ihr =>
-        simp only [List.find?, eq32 hm (hS cs List.mem_cons_self) (hM m List.mem_cons_self)]
-        cases cs.isExecutable && memEq32 m₂ cs.info.keyPtr m.pubkeyPtr with
-        | false => exact ihr fun x hx => hS x (List.mem_cons_of_mem _ hx) | true => rfl
+    have hSlot : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes m₁ m.pubkeyPtr 32) =
+        callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes m₂ m.pubkeyPtr 32) := by
+      rw [eqReadBytes hm (hM m List.mem_cons_self)]
     simp only [resolveCpiMetaInfos, hFind, hSlot, ih fun x hx => hM x (List.mem_cons_of_mem _ hx)]
 private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountInfo}
     {metas : List CpiAccountMeta} {callerSlots : List CpiCallerSlot}
@@ -120,7 +116,7 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
           (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) (ih hr x)
     | none =>
       simp only [hf] at h
-      cases hs : callerSlots.find? (fun cs => cs.isExecutable && memEq32 mem cs.info.keyPtr m.pubkeyPtr) with
+      cases hs : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
       | none => simp [hs] at h
       | some cs =>
         simp only [hs, Option.map_some] at h
@@ -130,7 +126,7 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
           have hCs := List.mem_of_find?_eq_some hs
           have hEx : cs.isExecutable = true :=
             ((Bool.and_eq_true _ _).mp (List.find?_some (p := fun cs : CpiCallerSlot =>
-              cs.isExecutable && memEq32 mem cs.info.keyPtr m.pubkeyPtr) hs)).1
+              cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) hs)).1
           exact fun x hx => (List.mem_cons.mp hx).elim
             (fun e => Or.inr ⟨cs, hCs, hEx, e⟩) (ih hr x)
 theorem eqResolveDefaultCpiInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv : CpiInvocation}
@@ -621,7 +617,7 @@ theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {in
     refine List.filter_congr fun m hmem => ?_
     have hKey : SpanVis priv m.pubkeyPtr 32 := hKeys m (hMetas ▸ hmem)
     have hLookup : cpiCallerSlotLookup m₁ inv m.pubkeyPtr = cpiCallerSlotLookup m₂ inv m.pubkeyPtr :=
-      find?_eq_of_mem _ fun cs hcs => eq32 hm (hSlots cs hcs).1 hKey
+      by unfold cpiCallerSlotLookup; rw [eqReadBytes hm hKey]
     simp only [cpiIsExecutableKey, hLookup]
   have hActive : cpiActiveInfos m₁ inv = cpiActiveInfos m₂ inv := by
     unfold cpiActiveInfos

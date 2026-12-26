@@ -1160,7 +1160,7 @@ theorem nonSigner_cpi_requires_pda_and_offCurve
     (hFind : inv.infos.find? (fun i => memEq32 mem i.keyPtr m.pubkeyPtr) = some info)
     (_hNotSig : info.isSigner = false)
     (hCaller : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false)
-    (hSlotCaller : ∀ cs ∈ inv.callerSlots, memEq32 mem cs.info.keyPtr m.pubkeyPtr = true →
+    (hSlotCaller : ∀ cs ∈ inv.callerSlots, (cs.key == memReadBytes mem m.pubkeyPtr 32) = true →
       (cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info).1 = false) :
     cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true ∧
     ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr) := by
@@ -1199,17 +1199,14 @@ theorem nonSigner_cpi_requires_pda_and_offCurve
               simp only [hmSig, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hmOk
               have hCsProp := list_find?_eq_some (by simpa [cpiCallerSlotLookup] using hCs)
               have hCsNoSig := hSlotCaller cs hCsProp.1 hCsProp.2
-              have hCsSeeds : cpiSignedBySeeds mem inv.callerProgramId cs.info.keyPtr
+              have hCsSeeds : cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr
                   inv.seedsPtr inv.seedsLen = true := by
                 rcases Bool.or_eq_true _ _ |>.mp hmOk.2 with hC | hS
                 · rw [hCsNoSig] at hC
                   cases hC
                 · exact hS
               have hInfoKey := (list_find?_eq_some hFind).2
-              have hSameKey : memEq32 mem cs.info.keyPtr info.keyPtr = true :=
-                memEq32_trans mem cs.info.keyPtr m.pubkeyPtr info.keyPtr hCsProp.2
-                  (memEq32_symm mem info.keyPtr m.pubkeyPtr hInfoKey)
-              exact cpiSignedBySeeds_congr_key hSameKey hCsSeeds
+              exact cpiSignedBySeeds_congr_key (memEq32_symm mem info.keyPtr m.pubkeyPtr hInfoKey) hCsSeeds
         exact ⟨hSeeds, cpiSignedBySeeds_implies_offCurve hSeeds⟩
 
 /-- **Callee-Signer Corollary (`nonSigner_cpiCalleeIsSigner_requires_pda_and_offCurve`)**:
@@ -1252,7 +1249,7 @@ theorem nonSigner_cpi_meta_requires_offCurve
     (hAllNotSig : ∀ info ∈ inv.infos, memEq32 mem info.keyPtr m.pubkeyPtr = true → info.isSigner = false)
     (hAllCaller : ∀ info ∈ inv.infos, memEq32 mem info.keyPtr m.pubkeyPtr = true →
       (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false)
-    (hAllSlotCaller : ∀ cs ∈ inv.callerSlots, memEq32 mem cs.info.keyPtr m.pubkeyPtr = true →
+    (hAllSlotCaller : ∀ cs ∈ inv.callerSlots, (cs.key == memReadBytes mem m.pubkeyPtr 32) = true →
       (cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info).1 = false) :
     ConcreteIsOffCurvePda (memReadPubkey mem m.pubkeyPtr) := by
   have hMetasNe0 : (inv.metasLen == 0) = false := by
@@ -1298,16 +1295,13 @@ theorem nonSigner_cpi_meta_requires_offCurve
             simp only [hmSig, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hmOk
             have hCsProp := list_find?_eq_some (by simpa [cpiCallerSlotLookup] using hCs)
             have hCsNoSig := hAllSlotCaller cs hCsProp.1 hCsProp.2
-            have hCsSeeds : cpiSignedBySeeds mem inv.callerProgramId cs.info.keyPtr
+            have hCsSeeds : cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr
                 inv.seedsPtr inv.seedsLen = true := by
               rcases Bool.or_eq_true _ _ |>.mp hmOk.2 with hC | hS
               · rw [hCsNoSig] at hC
                 cases hC
               · exact hS
-            have hOff := cpiSignedBySeeds_implies_offCurve hCsSeeds
-            have hPkEq : memReadPubkey mem cs.info.keyPtr = memReadPubkey mem m.pubkeyPtr :=
-              (memEq32_iff_readPubkey { SvmState.empty with mem := mem } cs.info.keyPtr m.pubkeyPtr).mp hCsProp.2
-            rwa [← hPkEq]
+            exact cpiSignedBySeeds_implies_offCurve hCsSeeds
 
 /-! #### Kernel-Checked Standard Ed25519 Test Vectors (ZERO axioms!) -/
 

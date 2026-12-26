@@ -185,6 +185,10 @@ structure CpiCallerSlot where
 def cpiSlotAt (slots : List CpiCallerSlot) (lamportsPtr : UInt64) : Option CpiCallerSlot :=
   slots.find? (fun cs => cs.info.lamportsPtr == lamportsPtr)
 
+/-- The length the account serialized at `slotPtr` was serialized with. -/
+def cpiOrigLen (slots : List CpiCallerSlot) (slotPtr : UInt64) : Option UInt64 :=
+  (cpiSlotAt slots (slotPtr + ABI.accLamportsOffset)).map (·.info.dataLen)
+
 /-- Solana `#[repr(C)]` 24-byte `Rent` sysvar fields. The defaults are what mainnet's sysvar held on
     2026-12-25 (`2575`, `1.0`, `50`: 754475 lamports for 165 bytes). The cluster changes these values, so
     no theorem should rest on them; state a theorem over any `rent`. -/
