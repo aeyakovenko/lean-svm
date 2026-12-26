@@ -8006,12 +8006,12 @@ theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
     | none =>
       have : ¬ 4 < args.size := fun lt => by rw [Array.getElem?_eq_getElem lt] at ha; cases ha
       show (if h : 4 < args.size then ir.vregs args[4] else 0) = 0
-      rw [dif_neg this]
+      rw [dite_eq_right this]
     | some r =>
       have lt : 4 < args.size := (Array.getElem?_eq_some_iff.mp ha).1
       have at_ : args[4] = r := (Array.getElem?_eq_some_iff.mp ha).2
       show (if h : 4 < args.size then ir.vregs args[4] else 0) = 0
-      rw [dif_pos lt, at_]
+      rw [dite_eq_left lt, at_]
       rw [ha] at unsigned
       simp only [Option.map_some, Option.getD_some] at unsigned
       have model : (preEnv.get r).Models (ir.stackPtr.toNat : Int) scert.frameLo (ir.vregs r) :=
@@ -8030,7 +8030,7 @@ theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
       simp only [Option.map_some, Option.getD_some] at buffer
       rw [evalCallArgs_fst ir ha] at inside
       have span := (Bool.and_eq_true _ _ |>.mp (stepSpillStmtWith_syscall_keeps hStep some)).2
-      simp only [syscallKeepsCell, ha, Option.map_some, Option.getD_some] at span
+      simp only [ha, Option.map_some, Option.getD_some] at span
       refine with_envModels_reg_val hMod r (P := False) fun k' hReg => ?_
       cases hv : spillAddr (preEnv.get r)
       all_goals rw [hv] at buffer
