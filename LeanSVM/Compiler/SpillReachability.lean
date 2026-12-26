@@ -657,6 +657,23 @@ def spillNodeData (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
   let reach := allReachSpillIntervalsFor p fcert ec hs u
   ⟨b.1, b.2, anc, reach, computeWalkCleanBlocks (nodeOps cert p.rodata.size anc reach) cert u b.1 b.2 fc f⟩
 
+/-- The blocks a walk may enter clean, from the function's spill intervals. -/
+def spillNodeClean (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (fc : SpillFuncCert)
+    (f : Func) : List BlockId :=
+  computeWalkCleanBlocks (nodeOps cert p.rodata.size d.anc d.reach) cert u d.lo d.hi fc f
+
+/-- A function's data, one component per declaration. -/
+theorem spillNodeData_of_parts {fcert ec hs initStackSp cert p u fc f d}
+    (bounds : nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u) = (d.lo, d.hi))
+    (anc : ancSpillIntervals p fcert ec hs u = d.anc)
+    (reach : allReachSpillIntervalsFor p fcert ec hs u = d.reach)
+    (clean : spillNodeClean cert p u d fc f = d.clean) :
+    spillNodeData fcert ec hs initStackSp cert p u fc f = d := by
+  cases d
+  simp only [spillNodeData, spillNodeClean] at anc reach clean bounds ⊢
+  subst anc reach clean
+  simp only [bounds]
+
 /-- A function's data and block count, for the emitter. -/
 def spillNodeInfo (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
     (cert : SpillProgCert) (p : Program) (u : Nat) : Option (SpillNodeData × Nat) :=
