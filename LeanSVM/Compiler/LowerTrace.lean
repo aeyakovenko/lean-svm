@@ -2645,6 +2645,14 @@ private def boundVars : Nat → MonoCode → List MonoVar
     | .jp _ _ _ body => boundVars n body
     | _ => []
 
+/-! Sets of variables as bit sets over a dense numbering, for `pruneVarMaps`. -/
+
+private def bitsMem (s : ByteArray) (k : Nat) : Bool :=
+  s.get! (k / 8) &&& ((1 : UInt8) <<< (k % 8).toUInt8) != 0
+
+private def bitsSet (s : ByteArray) (k : Nat) : ByteArray :=
+  s.set! (k / 8) (s.get! (k / 8) ||| ((1 : UInt8) <<< (k % 8).toUInt8))
+
 /-- Keep in each node's variable map only what the node or a later one reads. The maps otherwise
     hold every variable ever bound, and the node checks compare them, which costs the kernel the
     square of their length per node. Untrusted: the checker judges the result like any certificate.
@@ -2656,43 +2664,90 @@ private def pruneVarMaps (source : MonoProgram) (root : Nat) (helpers : Array He
     | .jp j ps _ _ => some (j, ps)
     | _ => none
   -- Where a node goes on: its successors, and where a call that it starts comes back to.
-  let next := nodes.map fun n =>
+  -- `finish` gives every node as a successor to each helper return: those nodes read one set, the
+  -- union of all.
+  let all := List.range nodes.size
+  let returns := nodes.map fun n => n.succs.length == nodes.size && n.succs == all
+  let next := nodes.map fun n => if n.succs.length == nodes.size && n.succs == all then [] else
     n.succs ++ n.succs.flatMap fun s => ((nodes[s]?.bind (·.kont.site)).map (·.1)).toList
-  let mut need : Array (List MonoVar) := nodes.map fun n => headVars 16 n.srcCode
+  -- The sets are bit sets: Core has thousands of nodes with long maps, and lists are quadratic there.
+  let initial := nodes.map fun n => headVars 16 n.srcCode
+  let callees : Array (List MonoVar) := nodes.map fun n =>
+    match n.srcCode with
+    | .letBind _ (.app fn _) _ => ((findDecl source fn).map (·.params)).getD []
+    | _ => []
+  let number (m : Std.HashMap MonoVar Nat) (vs : List MonoVar) :=
+    vs.foldl (fun m v => if m.contains v then m else m.insert v m.size) m
+  let idx := params.foldl (fun m p => number m p.2) <| nodes.foldl (init := ∅) fun m n =>
+    number (number (number (number m (n.varMap.map (·.1))) (headVars 16 n.srcCode))
+      (boundVars 16 n.srcCode)) (callees[n.id]?.getD [])
+  let width := idx.size + 1
+  let empty : ByteArray := ⟨Array.replicate (idx.size / 8 + 1) 0⟩
+  let keysOf := nodes.map fun n => n.varMap.foldl (fun s p => bitsSet s (idx.getD p.1 0)) empty
+  -- Who reads a set. A node reads the sets of all joins in its scope, and Core has thousands in
+  -- scope, so the scopes are sets of their own: one per tail of a `jpMap`, numbered after the nodes,
+  -- holding what the joins of that tail need. Nodes mostly extend each other's scopes.
+  let (readers, sets) := Id.run do
+    let mut readers : Array (List Nat) := Array.replicate nodes.size []
+    let mut scopes : Std.HashMap (Nat × Nat) Nat := ∅
+    let union := readers.size
+    readers := readers.push ((List.range nodes.size).filter fun i => returns[i]?.getD false)
+    if !(readers[union]?.getD []).isEmpty then
+      for i in [0:nodes.size] do
+        readers := readers.modify i (union :: ·)
+    for h : i in [0:nodes.size] do
+      for s in next[i]?.getD [] do
+        readers := readers.modify s fun l => if l.head? == some i then l else i :: l
+      -- `0` stands for the empty scope (set 0 is a node's).
+      let mut outer := 0
+      for (_, t) in (nodes[i]).jpMap.reverse do
+        match scopes[(t, outer)]? with
+        | some w => outer := w
+        | none =>
+          let w := readers.size
+          readers := (readers.push []).modify t (w :: ·)
+          if outer != 0 then readers := readers.modify outer (w :: ·)
+          scopes := scopes.insert (t, outer) w
+          outer := w
+      if outer != 0 then readers := readers.modify outer (i :: ·)
+    return (readers, readers.size)
+  -- Each variable is added to each set at most once; `todo` holds the additions, as
+  -- `node * width + variable`, that are still to be passed on.
+  let add (st : Array ByteArray × Array Nat) (i k : Nat) : Array ByteArray × Array Nat :=
+    match st.1[i]? with
+    | some s =>
+      if bitsMem s k then st else (st.1.modify i (bitsSet · k), st.2.push (i * width + k))
+    | none => st
+  let addAll (st : Array ByteArray × Array Nat) (i : Nat) (vs : List MonoVar) :=
+    vs.foldl (fun st v => add st i (idx.getD v 0)) st
+  let mut st : Array ByteArray × Array Nat := (Array.replicate sets empty, #[])
+  for h : i in [0:nodes.size] do
+    st := addAll st i (initial[i]?.getD [])
   for n in nodes do
     for (j, t) in n.jpMap do
-      need := need.modify t fun old => ((params.lookup j).getD [] ++ old).eraseDups
+      st := addAll st t ((params.lookup j).getD [])
     -- An inlined call's check asks for all the callee's parameters at its first node.
-    let callee := match n.srcCode with
-      | .letBind _ (.app fn _) _ => ((findDecl source fn).map (·.params)).getD []
-      | _ => []
     for t in next[n.id]?.getD [] do
-      need := need.modify t fun old => (callee ++ boundVars 16 n.srcCode ++ old).eraseDups
-  -- Successors mostly have larger ids, so passes from the last node down settle quickly.
-  let mut changed := true
-  for _ in [0:nodes.size] do
-    if !changed then break
-    changed := false
-    for i in (List.range nodes.size).reverse do
-      if let some n := nodes[i]? then
-        let keys := n.varMap.map (·.1)
-        let old := need[i]!
-        let later := (next[i]?.getD [] ++ n.jpMap.map (·.2)).flatMap fun s => need[s]!.filter keys.contains
-        let new := (old ++ later).eraseDups
-        if new.length != old.length then
-          need := need.set! i new
-          changed := true
-        -- A helper call's check asks the node that it comes back to to keep the caller's entries.
-        if n.rule == .helperCall then
-          for t in next[i]?.getD [] do
-            let kept := need[t]!
-            let more := (kept ++ new.filter keys.contains).eraseDups
-            if more.length != kept.length then
-              need := need.set! t more
-              changed := true
+      st := addAll (addAll st t (callees[n.id]?.getD [])) t (boundVars 16 n.srcCode)
+  for _ in [0:sets * width] do
+    let some item := st.2.back? | break
+    st := (st.1, st.2.pop)
+    let i := item / width
+    let k := item % width
+    for r in readers[i]?.getD [] do
+      -- A scope keeps everything: its readers select.
+      if (keysOf[r]?.map (bitsMem · k)).getD true then
+        st := add st r k
+    -- A helper call's check asks the node that it comes back to to keep the caller's entries.
+    if (nodes[i]?.map (·.rule == .helperCall)).getD false &&
+        (keysOf[i]?.map (bitsMem · k)).getD false then
+      for t in next[i]?.getD [] do
+        st := add st t k
+  let need := st.1
   let entries := root :: helpers.toList.map (·.entryNode)
   return nodes.mapIdx fun i n =>
-    if entries.contains i then n else { n with varMap := n.varMap.filter fun p => need[i]!.contains p.1 }
+    if entries.contains i then n
+    else { n with varMap := n.varMap.filter fun p => bitsMem need[i]! (idx.getD p.1 0) }
 
 /-- Replay the extracted source against the final program using precomputed facts. -/
 def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFactsCert)
