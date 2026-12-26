@@ -61,7 +61,13 @@ theorem CallsClear.answered {C : Clear} {p : Program} {x : Input} (h : CallsClea
 
 /-- Under the guarded handler an answered call is clear: the others are refused. -/
 theorem answeredClear_guard (C : Clear) (p : Program) (x : Input) : AnsweredClear C p (guardInput C x) := by
-  sorry
+  intro blk c _ reach dst sym args rest _ answered
+  obtain ⟨c0, rfl, _⟩ := unguard_reach (first := initCursor p x blk) reach
+  cases run : solanaSyscallSem.call sym (evalCallArgs c0.st args) c0.st.mem (guardHost C c0.env) with
+  | none => exact absurd run answered
+  | some r =>
+    have clear := clear_of_call (host := c0.env) run
+    exact clear
 
 /-! ## What a program owes -/
 
@@ -123,29 +129,15 @@ def noInvokeFunc (f : Func) : Bool := f.blocks.toList.all fun b => b.stmts.toLis
 def noInvoke (p : Program) : Bool := noInvokeFunc p.entry && p.helpers.toList.all noInvokeFunc
 
 theorem callsClear_of_noInvoke (C : Clear) {p : Program} (h : noInvoke p = true) (x : Input) : CallsClear C p x := by
-  sorry
-
-mutual
-def noInvokeCode : MonoCode → Bool
-  | .letBind _ rhs body =>
-    (match rhs with
-      | .externCall sym _ => sym != "sol_invoke_signed_c"
-      | _ => true) && noInvokeCode body
-  | .jp _ _ jb body => noInvokeCode jb && noInvokeCode body
-  | .cases _ alts dflt => noInvokeAlts alts && noInvokeDflt dflt
-  | _ => true
-
-def noInvokeAlts : List (Nat × List MonoVar × MonoCode) → Bool
-  | [] => true
-  | (_, _, b) :: rest => noInvokeCode b && noInvokeAlts rest
-
-def noInvokeDflt : Option MonoCode → Bool
-  | none => true
-  | some b => noInvokeCode b
-end
-
-theorem sourceCallsClear_of_noInvoke (C : Clear) {m : MonoProgram} (ro : MonoRodata)
-    (h : (m.decls.all fun d => noInvokeCode d.body) = true) (x : Input) : SourceCallsClear C m ro x := by
-  sorry
+  intro blk c entry reach dst sym args rest head invoke
+  obtain ⟨f, inFunc, b, hb, inBlock⟩ := reach_stmts entry reach _ (head ▸ List.mem_cons_self)
+  have func : noInvokeFunc f = true := by
+    simp only [noInvoke, Bool.and_eq_true, List.all_eq_true] at h
+    rcases List.mem_cons.1 inFunc with rfl | helper
+    · exact h.1
+    · exact h.2 f helper
+  have stmt := List.all_eq_true.1 (List.all_eq_true.1 func b hb) _ inBlock
+  subst invoke
+  simp [noInvokeStmt] at stmt
 
 end LeanSVM.Compiler.CpiSafe

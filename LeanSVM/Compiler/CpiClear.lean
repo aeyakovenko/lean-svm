@@ -302,9 +302,25 @@ private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arit
       .enterTagWord (c := guardCursor C c) reached head helper entry,
       fun h => back (enterTagWord_refuses (c := guardCursor C c) head helper size entry h)⟩
 
+/-- Every statement that the run has ahead of it, at any cursor, is in a block of the program. -/
+theorem reach_stmts {p : Program} {x : Input} {blk : Block} {c : IRCursor}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (reach : CursorReach p (initCursor p x blk) c) :
+    ∀ s ∈ c.stmts, ∃ f ∈ p.entry :: p.helpers.toList, ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList := by
+  have inside : InProg p c := by
+    induction reach with
+    | first => exact inProg_block (p := p) List.mem_cons_self entry
+    | step _ s ih => exact inProg_step ih s
+    | enter _ _ helper entry _ =>
+      exact inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry
+    | enterTagWord _ _ helper entry _ =>
+      exact inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry
+  intro s h
+  obtain ⟨inFunc, b, hb, sub⟩ := inside
+  exact ⟨c.func, inFunc, b, hb, sub s h⟩
+
 /-! ## Back to the run without the guard -/
 
-private theorem clear_of_call {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
+theorem clear_of_call {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
     {r : UInt64 × (UInt64 → UInt8) × SvmMeta} (run : solanaSyscallSem.call sym a mem (guardHost C host) = some r) :
     ClearCall C sym a mem host := by
   refine Classical.byContradiction fun unclear => ?_
@@ -365,7 +381,8 @@ private theorem unguard_segs {C : Clear} {p : Program} {h : Handler} {a b : IRCu
 
 end
 
-private theorem unguard_reach {C : Clear} {p : Program} {first d : IRCursor}
+/-- What the guarded run reaches, the run reaches. -/
+theorem unguard_reach {C : Clear} {p : Program} {first d : IRCursor}
     (reach : CursorReach p (guardCursor C first) d) : ∃ c, d = guardCursor C c ∧ CursorReach p first c := by
   suffices done : d.env.cpiHandler = guardHandler C first.env.cpiHandler ∧
       CursorReach p first (withHandler first.env.cpiHandler d) from
