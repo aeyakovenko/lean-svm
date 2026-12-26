@@ -211,26 +211,15 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
         · exact LowerControl.checkJmpZeroFacts_step
             (fun hloc hflow hk => by simpa only [LowerABIEndToEnd.abiK, abiScopedK, hloc, hflow.1] using hk)
             hcode hz0 hrA hhere
-        · obtain ⟨⟨hjmp, hsafe⟩, hpend⟩ := by
+        · obtain ⟨hjmp, hpend⟩ := by
             simpa only [Bool.and_eq_true] using hj
           refine LowerControl.checkJmpFacts_step
             (fun {s x ic k ks cs tb tgt irArgs} hhl hflow hat hfind hstep hk => ?_)
             hcode hjmp hrA hhere
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu := hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic.st.vregs sg.out)) rfl).symm
-      · obtain ⟨⟨hjmp, hsafe⟩, hcsafe⟩ := by
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
+      · obtain ⟨hjmp, hcsafe⟩ := by
           simpa only [Bool.and_eq_true] using hjc
         refine LowerControl.checkJmpConstFacts_step
           (fun {blk idx ic0 d w rest k0} hba hge hlt hget hat hstep hk => ?_)
@@ -239,7 +228,7 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
           hcode hjmp hrA hhere
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨hout, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : idx - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -249,23 +238,10 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
             have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
             simpa only [heq] using hp
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          rw [hsg] at hout
-          have hmem : Stmt.constImm d w ∈ blk.stmts.toList.drop n.irLoc.stmtIdx := by
-            have hidx : (blk.stmts.toList.drop n.irLoc.stmtIdx)[idx - n.irLoc.stmtIdx]? =
-                some (.constImm d w) := by
-              rw [List.getElem?_drop]
-              have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
-              simpa only [heq] using hget
-            exact List.mem_of_getElem? hidx
-          have hne : d ≠ sg.out := by
-            have hd := List.all_eq_true.mp hout _ hmem
-            simpa using hd
-          simp [IRState.setVReg, hne.symm]
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨_, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : blk.stmts.size - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -278,19 +254,7 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
             simpa only [heq] using hp
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu : n.irLoc.func? ctx.target = some ic0.func := by
-              simpa [IRLoc.func?] using hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic0.st.vregs sg.out)) rfl).symm
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
 private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
@@ -322,7 +286,7 @@ private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
   | base hfr _ _ =>
     have hknil : k = [] := List.length_eq_zero_iff.mp (Frames.length hfr)
     subst k
-    have hcs := (LowerHelperABI.abi_empty hfr).2
+    have hcs := (LowerHelperABI.abi_empty (ic := ic) hfr).2
     subst cs
     have hp : StateRel ctx n [] x ms ic [] :=
       ⟨code, env, [], mc, hms, hc, hkont ▸ KontRel.nil, hd, hf, hb, hblk,
@@ -1047,10 +1011,10 @@ private def mixUnitBody : MonoCode :=
     (some (.letBind 12 (.ctor 0 []) (.letBind 13 (.ctor 0 [.var 12, .erased]) (.ret 13))))
 
 private def mixUnitHelper : Func :=
-  { name := "mixUnit", labelPrefix := "mixUnit", isEntry := false, params := #[0, 1],
+  { name := "mixUnit", labelPrefix := "mixUnit", isEntry := false, params := #[0],
     blocks := #[⟨0, #[], #[], .brCmpImm .eq 0 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 2 0, .store .b8 1 0 2, .constImm 3 0], .ret 3⟩,
-      ⟨2, #[], #[.constImm 4 0, .store .b8 1 0 4, .constImm 5 0], .ret 5⟩] }
+      ⟨1, #[], #[.constImm 2 0, .constImm 3 0], .retTagWord 3 2⟩,
+      ⟨2, #[], #[.constImm 4 0, .constImm 5 0], .retTagWord 5 4⟩] }
 
 private def directEntry : MonoCode :=
   .letBind 1 (.app `mixUnit [.var 0])
@@ -1061,10 +1025,9 @@ def directWitnessSrc : MonoProgram :=
   ⟨`entry, [⟨`entry, [0], directEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
 
 def directWitnessIR : Program :=
-  { entry := { name := "entry", params := #[0], stackAllocBytes := 16, blocks := #[
-      ⟨0, #[], #[.stackAddr 1 (-16), .call (some 2) "mixUnit" #[0, 1]],
-        .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.loadStack .b8 3 (-8)], .ret 3⟩] },
+  { entry := { name := "entry", params := #[0], blocks := #[
+      ⟨0, #[], #[.callTagWord 2 5 "mixUnit" #[0]], .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
+      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.mov 3 5], .ret 3⟩] },
     helpers := #[mixUnitHelper], rodata := ByteArray.empty }
 
 def directWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
@@ -1186,10 +1149,9 @@ def cursorWitnessSrc : MonoProgram :=
   ⟨`entry, [⟨`entry, [0], cursorEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
 
 def cursorWitnessIR (allocOff : Int16 := -8) : Program :=
-  { entry := { name := "entry", params := #[0], stackAllocBytes := 24, blocks := #[
-      ⟨0, #[], #[.stackAddr 6 allocOff, .stackAddr 1 (-24), .call (some 2) "mixUnit" #[0, 1]],
-        .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.loadStack .b8 3 (-16)], .ret 3⟩] },
+  { entry := { name := "entry", params := #[0], stackAllocBytes := 8, blocks := #[
+      ⟨0, #[], #[.stackAddr 6 allocOff, .callTagWord 2 5 "mixUnit" #[0]], .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
+      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.mov 3 5], .ret 3⟩] },
     helpers := #[mixUnitHelper], rodata := ByteArray.empty }
 
 def cursorWitnessCert : LowerCert :=
