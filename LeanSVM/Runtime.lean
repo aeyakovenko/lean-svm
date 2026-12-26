@@ -1214,9 +1214,8 @@ theorem balanced_lamports_nat (origMem proposedMem : UInt64 → UInt8)
   simp only [beq_iff_eq] at accepted
   exact accepted.symm
 
-/-- Resolve each `SolAccountMeta` in `ms` against `infos` by 32-byte pubkey equality
-    (`memEq32 mem info.keyPtr m.pubkeyPtr`), falling back to executable caller slots in
-    `callerSlots` when no `SolAccountInfo` is supplied (`Agave cpi.rs:1034-1041`). -/
+/-- Resolve each `SolAccountMeta` in `ms` by 32-byte pubkey equality. A program account is the recorded one, and an
+    info for it is ignored (`Agave cpi.rs`); any other is the first of `infos` with that key. -/
 def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
     (ms : List CpiAccountMeta) (callerSlots : List CpiCallerSlot := []) :
     Option (List CpiAccountInfo) :=
@@ -1224,12 +1223,9 @@ def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
   | [] => some []
   | m :: ms' =>
     let found :=
-      match infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-      | some info => some info
-      | none =>
-        (callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map
-            fun cs => { cs.info with keyPtr := m.pubkeyPtr }
+      match callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
+      | some cs => some { cs.info with keyPtr := m.pubkeyPtr }
+      | none => infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr)
     match found with
     | none => none
     | some info =>
