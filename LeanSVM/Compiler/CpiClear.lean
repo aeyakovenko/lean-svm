@@ -419,6 +419,79 @@ theorem reach_stmts {p : Program} {x : Input} {blk : Block} {c : IRCursor}
   obtain ⟨inFunc, b, hb, sub⟩ := inside
   exact ⟨c.func, inFunc, b, hb, sub s h⟩
 
+/-! ## The certificate's reachability -/
+
+/-- A block or a rest of one that `IRReach` covers is at a cursor of the run. `hostSafe` speaks of `IRReach`
+    (through `ReachD`), `CallsClear` of cursors. -/
+def AtCursor (p : Program) (x : Input) (blk : Block) (f : Func) (st : IRState) (env : SvmMeta) :
+    CertifiedAdmissibility.Location → Prop
+  | .block bid => ∀ b, findBlock? f.blocks.toList bid = some b →
+      CursorReach p (initCursor p x blk) { func := f, bid := bid, stmts := b.stmts.toList, st := st, env := env }
+  | .stmts ss => ∃ bid,
+      CursorReach p (initCursor p x blk) { func := f, bid := bid, stmts := ss, st := st, env := env }
+
+omit [GuardCode] in
+private theorem callee_ends {p : Program} {hf : Func} {fuel : Nat} {st : IRState} {env : SvmMeta}
+    {o : IRProgOutcome SvmMeta} (some_ : o ≠ .stuck)
+    (run : evalIRProgBlocks p solanaSyscallSem hf fuel 0 st env = o) :
+    ∃ b ce, findBlock? hf.blocks.toList 0 = some b ∧
+      IRSegs p { func := hf, bid := 0, stmts := b.stmts.toList, st := st, env := env } ce ∧ ce.Ends o := by
+  cases fuel with
+  | zero =>
+    rw [evalIRProgBlocks] at run
+    exact absurd run.symm some_
+  | succ n =>
+    cases found : findBlock? hf.blocks.toList 0 with
+    | none =>
+      rw [evalIRProgBlocks, found] at run
+      exact absurd run.symm some_
+    | some b =>
+      rw [evalBlocks_succ p hf n 0 st env b found] at run
+      obtain ⟨ce, segs, ends⟩ := cursor_sound p n _ o some_ run
+      exact ⟨b, ce, rfl, segs, ends⟩
+
+omit [GuardCode] in
+theorem irReach_cursor {p : Program} {x : Input} {blk : Block}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) {f : Func} {loc : CertifiedAdmissibility.Location}
+    {st : IRState} {env : SvmMeta} (reach : SpillReachability.IRReach p x f loc st env) :
+    AtCursor p x blk f st env loc := by
+  induction reach with
+  | entry =>
+    intro b found
+    cases entry.symm.trans found
+    exact .first
+  | body _ found ih => exact ⟨_, ih _ found⟩
+  | @plain f s ss ir env ir' _ run ih =>
+    obtain ⟨bid, at'⟩ := ih
+    have plain : isPlainStmt s = true := by
+      cases s <;> first | rfl | (simp [LowerProofs.evalIRStmt] at run)
+    exact ⟨bid, .step at' (.plain (c := ⟨f, bid, s :: ss, ir, env⟩) rfl plain run)⟩
+  | @syscall f dst sym args ss ir env rv mem' env' _ run ih =>
+    obtain ⟨bid, at'⟩ := ih
+    exact ⟨bid, .step at' (.syscall (c := ⟨f, bid, _, ir, env⟩) rfl run)⟩
+  | @callee f dst name args ss ir env hf _ found size ih =>
+    obtain ⟨bid, at'⟩ := ih
+    intro b entry'
+    exact .enter (c := ⟨f, bid, _, ir, env⟩) at' rfl found entry'
+  | @resume f dst name args ss ir env hf fuel rv mem' env' _ found size run ih =>
+    obtain ⟨bid, at'⟩ := ih
+    obtain ⟨b, ce, entry', segs, ends⟩ := callee_ends (by simp) run
+    exact ⟨bid, .step at' (.call (c := ⟨f, bid, _, ir, env⟩) rfl found (beq_iff_eq.2 size) entry' segs ends)⟩
+  | @calleeTagWord f t w name args ss ir env hf _ found size ih =>
+    obtain ⟨bid, at'⟩ := ih
+    intro b entry'
+    exact .enterTagWord (c := ⟨f, bid, _, ir, env⟩) at' rfl found entry'
+  | @resumeTagWord f t w name args ss ir env hf fuel a b mem' env' _ found size run ih =>
+    obtain ⟨bid, at'⟩ := ih
+    obtain ⟨blk0, ce, entry', segs, ends⟩ := callee_ends (by simp) run
+    exact ⟨bid, .step at' (.callTagWord (c := ⟨f, bid, _, ir, env⟩) rfl found (beq_iff_eq.2 size) entry' segs ends)⟩
+  | @jump f bid ir env b fuel ir' env' tgt args tb _ found run term target size ih =>
+    intro tb' target'
+    cases target.symm.trans target'
+    have at' := (ih b found).segs
+      (stmts_sound p fuel (fun k _ => cursor_sound p k) b.stmts.toList ir env ir' env' f bid run)
+    exact .step at' (.jump (c := ⟨f, bid, [], ir', env'⟩) rfl found term target (beq_iff_eq.2 size))
+
 /-! ## Back to the run without the guard -/
 
 theorem clear_of_call {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
