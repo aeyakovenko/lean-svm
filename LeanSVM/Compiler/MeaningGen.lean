@@ -105,6 +105,23 @@ private partial def Value.abstract (name : String) : Value → Value
   | .record tag fields _ => .record tag (fields.zipIdx.map fun (f, i) => f.abstract s!"{name}_{i}") none
   | x => x
 
+/-- From this length on a term is not written twice. -/
+private def long (t : String) : Bool := 200 ≤ t.utf8ByteSize
+
+/-- The value with a name in place of each long integer or `Bool`, and the `let`s that bind the
+names. A condition stays: it compares terms that are bound here if they are long. -/
+private partial def Value.bindLong (name : String) : Value → Value × List String :=
+  let bind (t type : String) (mk : String → Value) (x : Value) : Value × List String :=
+    if long t then (mk name, [s!"let {name} : {type} := {t}"]) else (x, [])
+  fun x => match x with
+  | .word t => bind t "_root_.UInt64" .word x
+  | .narrow bits t => bind t s!"_root_.UInt{bits}" (.narrow bits) x
+  | .bool t => bind t "_root_.Bool" .bool x
+  | .record tag fields whole =>
+    let parts := fields.zipIdx.map fun (f, i) => f.bindLong s!"{name}_{i}"
+    (.record tag (parts.map (·.1)) whole, parts.flatMap (·.2))
+  | x => (x, [])
+
 /-- The binders of the variables of such a value, and what a call writes for them. A condition comes with
 its `Decidable` instance. -/
 private partial def Value.vars : Value → List (String × List String)
@@ -634,12 +651,6 @@ private partial def uses (v : MonoVar) : MonoCode → Nat
   | .ret r => if r == v then 1 else 0
   | .unreach => 0
 
-/-- Whether a term applies anything: text that copies of would multiply. -/
-private def compound (t : String) : Bool :=
-  let name := t.all fun c => c.isAlphanum || c == '_' || c == '(' || c == ')'
-  let literal := t.startsWith "(" && (t.drop 1).front.isDigit
-  !name && !literal
-
 private def storeWidth (fn : Lean.Name) : Option Nat :=
   [(`LeanSVM.rawStoreU8, 8), (`LeanSVM.rawStoreU16, 16), (`LeanSVM.rawStoreU32, 32),
     (`LeanSVM.rawStoreU64, 64)].lookup fn
@@ -975,7 +986,7 @@ private partial def build (parent : String) (path : List Nat) (env : Env) (v : M
   unless vars.length == args.length && 2 ≤ args.length do
     fail s!"a constructor {tag} with {args.length} fields"
   let bs ← vars.mapM (bound env)
-  step parent path env v (.record tag (bs.map (·.value)) none)
+  stepNamed parent path env v (.record tag (bs.map (·.value)) none)
     s!"node_ctor {argList (bs.map (·.proof))}" b
 
 /-- A call whose result is not matched at once. -/
@@ -1018,7 +1029,12 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
           pure (app, [s!"exact {tail}"])
       else
         let some shape := o.sig.result | fail s!"the result of {fn}"
-        stepNamed parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList proofs}" b
+        -- Each field of a returned structure repeats the call.
+        let (term, lets) := if long app && (shape matches .record ..) && (← get).measure.isSome then
+            (s!"r{v}", [s!"let r{v} : {shape.type} := {app}"])
+          else (s!"({app})", [])
+        let (t, p) ← stepNamed parent path env v (shape.value term) s!"node_app {proof} {argList proofs}" b
+        pure (String.join (lets.map (· ++ "\n")) ++ t, lets ++ p)
     | none =>
       if let ([.var a, .var w, .var st], .ret r) := (args, b) then
         if let some bits := storeWidth fn then
@@ -1060,17 +1076,23 @@ private partial def step (parent : String) (path : List Nat) (env : Env) (v : Mo
   pure (t, s!"refine {lib}{rule} ?_" :: p)
 
 /-- `step` for a value that the generator computed. A value is text, so writing it at each place
-that reads it grows the file exponentially. A value read twice, or a structure that a call returns
-(each field repeats the call), is passed to a block of its own instead: there it has a name, and the
-text is written once. -/
+that reads it can grow the file exponentially. A long value that is read twice, and a long
+structure, goes into a block of its own, where it is a variable and its text is written once. In a
+loop with a measure it is bound by a `let` instead: a block's variables are opaque, and the end of
+the loop needs to see how the counter moved. -/
 private partial def stepNamed (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
     (rule : String) (b : MonoCode) : ReadM (String × List String) := do
-  let repeated := match x with
-    | .record .. => x.leaves.any compound
-    | _ => 2 ≤ uses v b && x.leaves.any compound
-  unless repeated do return ← step parent path env v x rule b
-  let (t, p) ← enter parent (path ++ [0]) ((v, local' x) :: env) b
-  pure (t, s!"refine {lib}{rule} ?_" :: p)
+  let several := match x with
+    | .record .. => true
+    | _ => 2 ≤ uses v b
+  let (bound, lets) := if several then x.bindLong s!"n{v}" else (x, [])
+  if lets.isEmpty then step parent path env v x rule b
+  else if (← get).measure.isSome then
+    let (t, p) ← step parent path env v bound rule b
+    pure (String.join (lets.map (· ++ "\n")) ++ t, lets ++ p)
+  else
+    let (t, p) ← enter parent (path ++ [0]) ((v, local' x) :: env) b
+    pure (t, s!"refine {lib}{rule} ?_" :: p)
 
 /-- A block of its own after each load, store or call, so that no proof is deeper than a few nodes. -/
 private partial def enter (parent : String) (path : List Nat) (env : Env) (code : MonoCode) :
