@@ -61,6 +61,7 @@ def Rejected (a : Args) : Prop := (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a
 def ClearCall (C : Clear) (sym : String) (a : Args) (mem : UInt64 → UInt8) (host : SvmMeta) : Prop :=
   sym = "sol_invoke_signed_c" → ¬ Rejected a → C mem (invocation mem host a)
 
+omit [GuardCode] in
 private theorem rejected_err {a : Args} (h : Rejected a) (s : SvmState) :
     sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 s = .err 1 s := by
   unfold sysInvokeSignedC Rejected at *
@@ -72,6 +73,7 @@ def setHandler (g : Handler) : SvmStep UInt64 → SvmStep UInt64
   | .ok rc s => .ok rc { s with cpiHandler := g }
   | .err c s => .err c { s with cpiHandler := g }
 
+omit [GuardCode] in
 /-- The call asks its handler once, about the memory and the decoded call. -/
 theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
     (same : g s.mem (invocation s.mem s.toMeta (a, b, c, d, e)) =
@@ -119,6 +121,7 @@ private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
   · exact ⟨_, by rw [code]⟩
   exact ⟨_, by rw [fails]⟩
 
+omit [GuardCode] in
 private theorem invoke_keeps {a b c d e : UInt64} {s t : SvmState} {rc : UInt64}
     (run : sysInvokeSignedC a b c d e s = .ok rc t) : t.cpiHandler = s.cpiHandler := by
   unfold sysInvokeSignedC at run
@@ -128,6 +131,7 @@ private theorem invoke_keeps {a b c d e : UInt64} {s t : SvmState} {rc : UInt64}
     | (cases run; done)
     | (injection run with _ h; subst h; rfl)
 
+omit [GuardCode] in
 /-- No host call changes the handler. -/
 theorem call_keeps {sym : String} {a : Args} {mem mem' : UInt64 → UInt8} {host host' : SvmMeta} {r : UInt64}
     (run : solanaSyscallSem.call sym a mem host = some (r, mem', host')) : host'.cpiHandler = host.cpiHandler := by
@@ -223,6 +227,7 @@ private theorem refuses_unclear {C : Clear} {p : Program} {c : IRCursor} {dst sy
   unfold runCursor guardCursor
   simp only [head, runIRBlocks.runIRStmts, call_unclear unclear]
 
+omit [GuardCode] in
 /-- A refusal in the callee of a `call` refuses the caller. -/
 private theorem enter_refuses {p : Program} {c : IRCursor} {dst name args rest} {hf : Func} {blk : Block}
     (head : c.stmts = .call dst name args :: rest) (helper : findHelper? p.helpers.toList name = some hf)
@@ -236,6 +241,7 @@ private theorem enter_refuses {p : Program} {c : IRCursor} {dst name args rest} 
   unfold runCursor
   simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
 
+omit [GuardCode] in
 private theorem enterTagWord_refuses {p : Program} {c : IRCursor} {tag word name args rest} {hf : Func}
     {blk : Block} (head : c.stmts = .callTagWord tag word name args :: rest)
     (helper : findHelper? p.helpers.toList name = some hf) (size : (args.size == hf.params.size) = true)
@@ -292,17 +298,20 @@ end
 private def InProg (p : Program) (c : IRCursor) : Prop :=
   c.func ∈ p.entry :: p.helpers.toList ∧ ∃ b ∈ c.func.blocks.toList, ∀ s ∈ c.stmts, s ∈ b.stmts.toList
 
+omit [GuardCode] in
 private theorem inProg_block {p : Program} {f : Func} {bid : BlockId} {blk : Block} {st : IRState} {env : SvmMeta}
     (inside : f ∈ p.entry :: p.helpers.toList) (found : findBlock? f.blocks.toList bid = some blk) :
     InProg p { func := f, bid := bid, stmts := blk.stmts.toList, st := st, env := env } :=
   ⟨inside, blk, List.mem_of_find?_eq_some found, fun _ h => h⟩
 
+omit [GuardCode] in
 private theorem inProg_tail {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {st : IRState}
     {env : SvmMeta} (h : InProg p c) (head : c.stmts = s :: rest) :
     InProg p { c with stmts := rest, st := st, env := env } := by
   obtain ⟨inside, b, hb, sub⟩ := h
   exact ⟨inside, b, hb, fun t ht => sub t (head ▸ List.mem_cons_of_mem _ ht)⟩
 
+omit [GuardCode] in
 private theorem inProg_step {p : Program} {c c' : IRCursor} (h : InProg p c) (s : IRStep p c c') : InProg p c' := by
   cases s with
   | plain head => exact inProg_tail (st := _) (env := c.env) h head
@@ -311,6 +320,7 @@ private theorem inProg_step {p : Program} {c c' : IRCursor} (h : InProg p c) (s 
   | callTagWord head => exact inProg_tail (st := _) (env := _) h head
   | jump _ _ _ target => exact inProg_block h.1 target
 
+omit [GuardCode] in
 private theorem sized {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {name : String}
     {args : Array VReg} {hf : Func} (arity : CellCheck.checkArity p = true) (h : InProg p c)
     (head : c.stmts = s :: rest) (helper : findHelper? p.helpers.toList name = some hf)
@@ -346,6 +356,8 @@ private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arit
       .enterTagWord (c := guardCursor C c) reached head helper entry,
       fun h => back (enterTagWord_refuses (c := guardCursor C c) head helper size entry h)⟩
 
+omit [GuardCode] in
+omit [GuardCode] in
 /-- Every statement that the run has ahead of it, at any cursor, is in a block of the program. -/
 theorem reach_stmts {p : Program} {x : Input} {blk : Block} {c : IRCursor}
     (entry : findBlock? p.entry.blocks.toList 0 = some blk) (reach : CursorReach p (initCursor p x blk) c) :
@@ -706,6 +718,7 @@ theorem guard_respects {C : Clear} {priv : Ptr → Prop} {h : Handler} {r : Runt
 def Unread (priv : Ptr → Prop) : Clear := fun m inv =>
   RuntimeCpiPrivacy.CpiInputsVisible priv m m inv ∧ ∀ info ∈ inv.infos, RuntimeCpiPrivacy.SpanVis priv info.infoPtr 56
 
+omit [GuardCode] in
 private theorem metas_agree {priv : Ptr → Prop} {m₁ m₂ : UInt64 → UInt8} (agree : MemAgreeOutside priv m₁ m₂)
     (p : UInt64) (n : Nat) (seen : RuntimeCpiPrivacy.SpanVis priv p (n * 16)) :
     decodeCpiMetas m₁ p n = decodeCpiMetas m₂ p n := by
@@ -723,6 +736,7 @@ private theorem metas_agree {priv : Ptr → Prop} {m₁ m₂ : UInt64 → UInt8}
       omega))
     simp only [decodeCpiMetas, word, w, sg, rest]
 
+omit [GuardCode] in
 /-- `Unread` does not depend on private bytes, so `guard_respects` applies to it. -/
 theorem unread_stable {priv : Ptr → Prop} (m₁ m₂ : UInt64 → UInt8) (inv : CpiInvocation)
     (agree : MemAgreeOutside priv m₁ m₂) (visible : RuntimeCpiPrivacy.CpiInputsVisible priv m₁ m₂ inv) :
