@@ -250,7 +250,7 @@ private partial def shareSource (idx : Nat) (path : List Nat) (c : MonoCode) :
     defs.push s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := {text}")
   return name
 
-private def renderMonoProg (p : MonoProgram) : String × CodeNames :=
+def renderMonoProg (p : MonoProgram) : String × CodeNames :=
   let one (x : MonoDecl × Nat) : StateM (CodeNames × Array String) String := do
     let body ← shareSource x.2 [] x.1.body
     pure s!"⟨{reprStr x.1.name}, {reprStr x.1.params}, {body}⟩"

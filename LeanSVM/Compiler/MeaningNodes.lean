@@ -370,8 +370,10 @@ theorem half_lt {b : UInt64} (h : ¬b = 0) : (b >>> 1).toNat < b.toNat := by
 
 /-- The match on a structure of one constructor. -/
 theorem node_record {v : MonoVar} {tag : Nat} {ps : List MonoVar} {xs : List MonoVal} {l' : Vars}
+    {others : List (Nat × List MonoVar × MonoCode)}
     {r : Option (MonoVal × MonoMach)} (hv : look l v = some (.ctor tag xs)) (hb : bindL l ps xs = some l')
-    (h : denote m ro call B l' J mc = r) : denote m ro call (.cases v [(tag, ps, B)] none) l J mc = r := by
+    (h : denote m ro call B l' J mc = r) :
+    denote m ro call (.cases v ((tag, ps, B) :: others) none) l J mc = r := by
   simp only [denote, denoteR, R.out, hv, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, hb]
   exact h
 
@@ -406,12 +408,6 @@ theorem flag_bool (b : Bool) : flag (some (.scalar (boolW b))) = some b := by
   · rfl
   · rfl
 
-theorem flag_look {o : Option MonoVal} {b : Bool} (h : flag o = some b) :
-    ∃ x, o = some x ∧ flag (some x) = some b := by
-  cases o with
-  | none => cases h
-  | some x => exact ⟨x, rfl, h⟩
-
 /-- The `Bool` that a function of the table takes from its argument. -/
 def isTrue (x : MonoVal) : Bool := flag (some x) == some true
 
@@ -422,38 +418,37 @@ theorem isTrue_of {x : MonoVal} {b : Bool} (h : flag (some x) = some b) : isTrue
   · rfl
 
 /-- The case that a match on such a value takes. -/
-theorem flag_alts {o : Option MonoVal} {b : Bool} (h : flag o = some b) :
-    ∃ x, o = some x ∧ scrutinee x = some ((boolW b).toNat, []) := by
-  obtain ⟨x, rfl, hx⟩ := flag_look h
-  refine ⟨x, rfl, ?_⟩
-  simp only [flag, Option.bind_some] at hx
-  split at hx
+theorem scrutinee_of {x : MonoVal} {b : Bool} (h : flag (some x) = some b) :
+    scrutinee x = some ((boolW b).toNat, []) := by
+  simp only [flag, Option.bind_some] at h
+  split at h
   · rename_i e
-    cases hx
+    cases h
     exact e
   · rename_i e
-    cases hx
+    cases h
     exact e
-  · cases hx
+  · cases h
 
-theorem node_ifFlag {v : MonoVar} {b : Bool} {g1 g0 : SolanaM α} (hv : flag (look l v) = some b)
+theorem node_ifFlag {v : MonoVar} {x : MonoVal} {b : Bool} {g1 g0 : SolanaM α} (hx : look l v = some x)
+    (hb : flag (some x) = some b)
     (h1 : b = true → denote m ro call B1 l J mc = liftStep enc g1 mc)
     (h0 : ¬b = true → denote m ro call B0 l J mc = liftStep enc g0 mc) :
     denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc
       = liftStep enc (if b = true then g1 else g0) mc := by
-  obtain ⟨x, hx, hs⟩ := flag_alts hv
+  have hs := scrutinee_of hb
   simp only [denote, denoteR, R.out, hx, hs, alts_bool]
   cases b
   · exact h0 Bool.false_ne_true
   · exact h1 rfl
 
-theorem node_ifFlagPure {β : Type} {f : β → MonoVal} {v : MonoVar} {b : Bool} {g1 g0 : β}
-    (hv : flag (look l v) = some b)
+theorem node_ifFlagPure {β : Type} {f : β → MonoVal} {v : MonoVar} {x : MonoVal} {b : Bool} {g1 g0 : β}
+    (hx : look l v = some x) (hb : flag (some x) = some b)
     (h1 : b = true → denote m ro call B1 l J mc = pureStep f g1 mc)
     (h0 : ¬b = true → denote m ro call B0 l J mc = pureStep f g0 mc) :
     denote m ro call (.cases v [(0, [], B0), (1, [], B1)] none) l J mc
       = pureStep f (if b = true then g1 else g0) mc := by
-  obtain ⟨x, hx, hs⟩ := flag_alts hv
+  have hs := scrutinee_of hb
   simp only [denote, denoteR, R.out, hx, hs, alts_bool]
   cases b
   · exact h0 Bool.false_ne_true
@@ -467,6 +462,13 @@ def joinOf (m : MonoProgram) (ro : MonoRodata) (call : Calls) (l : Vars) (ps : L
   match bindL l ps args with
   | some l' => denoteR m ro call jb l' J mc
   | none => none
+
+/-- The code of a join point under the name it has as a block. The two are compared alone: together with the
+variables the unifier runs the code. -/
+theorem join_code {code code' : MonoCode} {J : Jps} {r : Option (MonoVal × MonoMach)} (hc : code = code')
+    (h : denote m ro call code' l J mc = r) : R.out (fun mc => denoteR m ro call code l J mc) mc = r := by
+  subst hc
+  exact h
 
 theorem node_jp {j : MonoVar} {ps : List MonoVar} {jb : MonoCode} {r : Option (MonoVal × MonoMach)}
     (h : ∀ g, g = joinOf m ro call l ps jb J → denote m ro call B l ((j, g) :: J) mc = r) :
@@ -534,6 +536,39 @@ theorem node_bindRet {v x y : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {
   refine bind_liftStep (fun w mc' => ?_) pass
   simp only [denote, denoteR, R.out, hk, scrutinee, denoteAlts, beq_self_eq_true, ↓reduceIte, bindL]
   exact h w mc'
+
+/-- A call whose whole result is passed to a join point, which passes on its error. -/
+theorem node_callJmp {v j : MonoVar} {fn : Lean.Name} {args as : List MonoAtom} {xs : List MonoVal}
+    {β : Type} {enc' : β → MonoVal} {act : SolanaM β} {f : β → SolanaM α} {g : List MonoVal → R}
+    (hc : applyFn m ro call fn xs = liftStep enc' act) (ha : atoms l args = some xs) (hj : lookupJ J j = some g)
+    (h : ∀ w mc', ∃ ys, atoms ((v, .ctor 0 [enc' w, .erased]) :: l) as = some ys ∧
+      (g ys).out mc' = liftStep enc (f w) mc')
+    (he : ∀ c mc', ∃ ys, atoms ((v, .ctor 1 [.scalar c, .erased]) :: l) as = some ys ∧
+      (g ys).out mc' = some (.ctor 1 [.scalar c, .erased], mc')) :
+    denote m ro call (.letBind v (.app fn args) (.jmp j as)) l J mc = liftStep enc (SolanaM.bind act f) mc := by
+  have hr : denoteRhs m ro call l (.app fn args) = liftStep enc' act := by
+    rw [rhs_app]
+    simp only [ha]
+    exact hc
+  have pass : ∀ (c : UInt64) mc', denote m ro call (.jmp j as) ((v, .ctor 1 [.scalar c, .erased]) :: l) J mc'
+      = some (.ctor 1 [.scalar c, .erased], mc') := fun c mc' => by
+    obtain ⟨ys, hy, hg⟩ := he c mc'
+    exact node_jmp hj hy hg
+  rw [denote_let hr (fun _ c mc' _ => pass c mc')]
+  refine bind_liftStep (fun w mc' => ?_) pass
+  obtain ⟨ys, hy, hg⟩ := h w mc'
+  exact node_jmp hj hy hg
+
+/-- What such a join point does with an error. -/
+theorem join_error {ps : List MonoVar} {args : List MonoVal} {l' : Vars} {r x y z : MonoVar} {c : UInt64}
+    {A : Nat × List MonoVar × MonoCode} (hb : bindL l ps args = some l')
+    (hr : look l' r = some (.ctor 1 [.scalar c, .erased])) (h : A.1 = 0 ∧ x ≠ y) :
+    (joinOf m ro call l ps (.cases r [A, (1, [x, y], .letBind z (.ctor 1 [.var x, .var y]) (.ret z))] none) J
+      args).out mc = some (.ctor 1 [.scalar c, .erased], mc) := by
+  obtain ⟨tag, qs, B⟩ := A
+  obtain ⟨rfl, hxy⟩ := h
+  simp [joinOf, hb, denoteR, denoteRhsR, evalRhs, evalAtoms, evalAtom, R.out, R.bind, hr, scrutinee, denoteAlts, bindL,
+    look, hxy, Out.erase]
 
 /-- A failure with a given code as the function's result. -/
 theorem node_fail {w a st : MonoVar} {c : UInt64} (ha : look l a = some (.scalar c))
