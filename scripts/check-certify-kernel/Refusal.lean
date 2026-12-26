@@ -14,9 +14,9 @@ open LeanSVM.Svm.CertSyscallProg LeanSVM.Compiler.EntrypointSemantics LeanSVM.Co
 theorem corr : SourceCorrespondenceOrRefusesOn RuntimeInputContract refusingReturnDataEntry monoProg monoRodata := by
   intro x s hi hP code post run
   obtain ⟨px, mem, sp, pr, ro, host⟩ := x
-  obtain ⟨hmem, hsp, hhost⟩ := hi
+  obtain ⟨hmem, hhost⟩ := hi
   have ptr : px = ACC_MEM_LO := hP.ptrEq
-  subst hmem hsp hhost ptr
+  subst hmem hhost ptr
   dsimp only [SolanaM.runEntry, refusingReturnDataEntry, rawLoadU64, setReturnData, Bind.bind, SolanaM.bind] at run
   cases first : (s.readU64 ACC_MEM_LO == 0)
   case true =>
@@ -62,8 +62,6 @@ theorem neverErr0 : FrontendDischarge.NeverErr0 (refusingReturnDataEntry ACC_MEM
 
 theorem frontendTcb : NamedFrontendTcb fullCert refusingReturnDataEntry where
   sourceCorrespondence := fun x s hi hP => corr x s hi hP.1
-  boundaryAddrs h := absurd h (by decide +kernel)
-  extraSyscalls h := absurd h (by decide +kernel)
   errNonZero _ s code post _ _ h := neverErr0 s code post h
 
 /-- No premise is left: on the bytes of the ELF, the refusing path has no successful run. -/
