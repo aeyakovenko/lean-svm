@@ -25,6 +25,16 @@ open EntrypointSemantics
 def NeverErr0 {α : Type} (m : SolanaM α) : Prop :=
   ∀ (s : SvmState) (e : UInt64) (s' : SvmState), m s = .err e s' → e ≠ 0
 
+/-- The same action but for its result has the same errors. -/
+theorem NeverErr0.of_dropped {α : Type} {g : SolanaM α} {f : SolanaM Unit}
+    (h : (g >>= fun _ => SolanaM.pure ()) = (f >>= fun _ => SolanaM.pure ())) (hg : NeverErr0 g) : NeverErr0 f := by
+  intro s e s' hf
+  have hs := congrFun h s
+  change SolanaM.bind _ _ _ = SolanaM.bind _ _ _ at hs
+  simp only [SolanaM.bind, hf] at hs
+  cases hgs : g s <;> rw [hgs] at hs <;> cases hs
+  exact hg _ _ _ hgs
+
 theorem NeverErr0.bind {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
     (hm : NeverErr0 m) (hf : ∀ a, NeverErr0 (f a)) : NeverErr0 (SolanaM.bind m f) := by
   intro s e s' h

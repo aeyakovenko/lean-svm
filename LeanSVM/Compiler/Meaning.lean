@@ -1317,8 +1317,7 @@ theorem entry_runs_code (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : Ca
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
     (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
-    (enc : Unit → MonoVal)
-    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
+    (hT : ∀ mc, ∃ enc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
     (x : Input) (s : SvmState) (hIn : InputRep x s) (hP : P x s) (code : UInt64) (s' : SvmState)
     (hRun : SolanaM.runEntry (f x.ptr) s = (code, s')) :
     (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
@@ -1335,12 +1334,13 @@ theorem entry_runs_code (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : Ca
   have hs : SvmState.ofMemMeta x.initMem x.hostState = s := by
     rw [hIn.1, hIn.2]
     exact SvmState.ofMemMeta_toMeta s
+  obtain ⟨enc, hT⟩ := hT ⟨x.initMem, x.hostState⟩
   have finish : ∀ v mc' y, liftStep enc (f ACC_MEM_LO) ⟨x.initMem, x.hostState⟩
       = some (v, mc') → entryCode v = some y.retCode → y.finalMem = mc'.mem → y.finalHost = mc'.host →
       MonoHalts m ro x y ∨
         (∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c ∧ noRefusal m ≠ true) := by
     intro v mc' y h hv hm hh
-    obtain ⟨o, ho, hg, hn⟩ := hc m.entry [.scalar ACC_MEM_LO] _ _ ((hT _).trans h) _ hd _ hbind
+    obtain ⟨o, ho, hg, hn⟩ := hc m.entry [.scalar ACC_MEM_LO] _ _ (hT.trans h) _ hd _ hbind
     cases o with
     | done v₀ mc₀ =>
       cases ho
@@ -1401,25 +1401,36 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
     (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
-    (enc : Unit → MonoVal)
-    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
+    (hT : ∀ mc, ∃ enc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
     (x : Input) (s : SvmState) (hIn : InputRep x s) (hP : P x s) (code : UInt64) (s' : SvmState)
     (hRun : SolanaM.runEntry (f x.ptr) s = (code, s')) :
     (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
       (code ≠ 0 ∧ SourceRefuses m ro x ∧ noRefusal m ≠ true) :=
-  (entry_runs_code m ro T hc f param body hd P hPtr enc hT x s hIn hP code s' hRun).imp_right
+  (entry_runs_code m ro T hc f param body hd P hPtr hT x s hIn hP code s' hRun).imp_right
     fun ⟨nz, ⟨_, _, _, refused⟩, answers⟩ => ⟨nz, refused.refuses, answers⟩
+
+/-- Two actions that are the same once their results are dropped end in the same way. -/
+theorem lift_dropped {α : Type} {enc : α → MonoVal} {g : SolanaM α} {f : SolanaM Unit}
+    (h : (g >>= fun _ => SolanaM.pure ()) = (f >>= fun _ => SolanaM.pure ())) (mc : MonoMach) :
+    ∃ enc', liftStep enc g mc = liftStep enc' f mc := by
+  have hs := congrFun h (SvmState.ofMemMeta mc.mem mc.host)
+  change SolanaM.bind _ _ _ = SolanaM.bind _ _ _ at hs
+  simp only [SolanaM.bind] at hs
+  unfold liftStep
+  cases hg : g (SvmState.ofMemMeta mc.mem mc.host) <;> cases hf : f (SvmState.ofMemMeta mc.mem mc.host) <;>
+    rw [hg, hf] at hs <;> cases hs
+  · exact ⟨fun _ => enc _, rfl⟩
+  · exact ⟨fun _ => .erased, rfl⟩
 
 /-- From the entry's equation to what the certificate asks of the source. -/
 theorem sourceCorrespondenceOrRefuses (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
     (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
-    (enc : Unit → MonoVal)
-    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc) :
+    (hT : ∀ mc, ∃ enc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc) :
     SourceCorrespondenceOrRefusesOn P f m ro := by
   intro x s hIn hP code s' hRun
-  rcases entry_runs m ro T hc f param body hd P hPtr enc hT x s hIn hP code s' hRun with h | ⟨h, r, _⟩
+  rcases entry_runs m ro T hc f param body hd P hPtr hT x s hIn hP code s' hRun with h | ⟨h, r, _⟩
   · exact Or.inl h
   · exact Or.inr ⟨h, r⟩
 
@@ -1428,11 +1439,10 @@ theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)
     (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
     (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
-    (enc : Unit → MonoVal)
-    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
+    (hT : ∀ mc, ∃ enc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc)
     (hn : noRefusal m = true) : SourceCorrespondenceOn P f m ro := by
   intro x s hIn hP code s' hRun
-  rcases entry_runs m ro T hc f param body hd P hPtr enc hT x s hIn hP code s' hRun with h | ⟨_, _, h⟩
+  rcases entry_runs m ro T hc f param body hd P hPtr hT x s hIn hP code s' hRun with h | ⟨_, _, h⟩
   · exact h
   · exact absurd hn h
 

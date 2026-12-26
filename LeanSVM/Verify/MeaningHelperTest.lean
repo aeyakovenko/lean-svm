@@ -222,4 +222,15 @@ def rentEntry (input : Ptr) : SolanaM Unit := do
   let r ← rentRate a
   note r
 
+@[noinline] def put (input x : UInt64) : SolanaM Unit := storeU64 input 8 x
+
+/-- Successes that the compiler returns in two ways, as each of the two functions does. -/
+def twoWaysEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  if a = 1 then put input a
+  else if a = 2 then
+    let r ← rentRate a
+    SolanaM.require (r != 0) 5
+  else note a
+
 end LeanSVM.Verify.MeaningHelperTest

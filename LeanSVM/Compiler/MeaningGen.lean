@@ -1422,7 +1422,7 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
           result := if next.differs then some .ignored else start.result }
   unless settled do .error s!"the join points of {f.name}"
   let differs := st.differs
-  if differs && (isEntry || measure.isSome) then .error s!"successes of {f.name} return `()` in two ways"
+  if differs && measure.isSome then .error s!"successes of {f.name} return `()` in two ways"
   let s := { s with result := st.result }
   let enc := (s.result.map resultEnc).getD (unitEnc st.unit)
   let freeWords := (f.params.zipIdx.filter fun (_, i) => i < s.words)
@@ -1457,7 +1457,10 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   let runValue := match inRange checks with
     | some c => s!"if {c} then {runValue} else fun _ => _root_.Option.none"
     | none => runValue
-  let source := if isEntry then
+  let source := if isEntry && differs then
+      s!"theorem meaningEntry_source \{β : Type} (k : {svm}SolanaM β) :\n" ++
+      s!"    ({fn} {svm}ACC_MEM_LO >>= fun _ => k) = (_root_.{entry} {svm}ACC_MEM_LO >>= fun _ => k) := by\n"
+    else if isEntry then
       -- The entry is compared with the source at the address where the input is.
       s!"theorem meaningEntry_source : {fn} {svm}ACC_MEM_LO = _root_.{entry} {svm}ACC_MEM_LO := by\n"
     else
@@ -1632,9 +1635,10 @@ private def closingText (m : MonoProgram) (entry : String) (st : State) (read : 
       "monoRodata :=\n" ++
     s!"  {lib}{proof} monoProg monoRodata ({lib}table meaningFns) meaningFns_ok\n" ++
     s!"    _root_.{entry} {param} (monoProg.decls[{entryIndex}]'(by decide)).body _root_.rfl P hP\n" ++
-    s!"    {entryOwn.enc} (fun mc =>\n" ++
-    s!"      _root_.congrArg (fun a => {lib}liftStep {entryOwn.enc} a mc)\n" ++
-    s!"        meaningEntry_source){last}\n\n"
+    (if entryOwn.differs then s!"    (fun mc => {lib}lift_dropped (meaningEntry_source _) mc){last}\n\n" else
+      s!"    (fun mc => ⟨{entryOwn.enc},\n" ++
+      s!"      _root_.congrArg (fun a => {lib}liftStep {entryOwn.enc} a mc)\n" ++
+      s!"        meaningEntry_source⟩){last}\n\n")
   return s!"theorem meaningFns_ok : {lib}CallsOk monoProg monoRodata ({lib}table meaningFns) :=\n" ++
     s!"  {lib}table_ok monoProg monoRodata meaningFns fun f hf => by\n" ++
     s!"    simp only [meaningFns, _root_.List.mem_cons] at hf\n" ++
@@ -1642,8 +1646,10 @@ private def closingText (m : MonoProgram) (entry : String) (st : State) (read : 
     s!"    · cases h\n\n" ++
     s!"theorem neverErr0 : _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0\n" ++
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
-    s!"  rw [← meaningEntry_source]\n" ++
-    s!"  exact {entryOwn.fnName}_codes _\n\n" ++
+    (if entryOwn.differs then
+      s!"  exact _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0.of_dropped (meaningEntry_source _) " ++
+        s!"({entryOwn.fnName}_codes _)\n\n"
+    else s!"  rw [← meaningEntry_source]\n  exact {entryOwn.fnName}_codes _\n\n") ++
     correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
       "sourceCorrespondenceOrRefuses" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.
