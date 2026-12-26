@@ -2682,6 +2682,14 @@ private def pruneVarMaps (source : MonoProgram) (root : Nat) (helpers : Array He
         if new.length != old.length then
           need := need.set! i new
           changed := true
+        -- A helper call's check asks the node that it comes back to to keep the caller's entries.
+        if n.rule == .helperCall then
+          for t in next[i]?.getD [] do
+            let kept := need[t]!
+            let more := (kept ++ new.filter keys.contains).eraseDups
+            if more.length != kept.length then
+              need := need.set! t more
+              changed := true
   let entries := root :: helpers.toList.map (·.entryNode)
   return nodes.mapIdx fun i n =>
     if entries.contains i then n else { n with varMap := n.varMap.filter fun p => need[i]!.contains p.1 }
