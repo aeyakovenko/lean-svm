@@ -91,7 +91,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
 @[inline, dsl_unroll] def checkRefs : List (UInt64 × Fin n) → UInt64 → Ptr → Ptr → SolanaM Unit
   | [], _, _, _ => pure ()
   | (off, _) :: rest, at_, data, run => do
-    SolanaM.require (← pubkeyEq (data + off) (← loadU64 run at_)) Err.invalidAccountData
+    SolanaM.require (← pubkeyEq (data + off) (← inputAddr (← loadU64 run at_) 32)) Err.invalidAccountData
     checkRefs rest (at_ + 8) data run
 
 @[inline, dsl_unroll] def findRecord (w : Walk n len la lr α γ δ ρ) (acc first : Ptr) (id : UInt64) : SolanaM Ptr := do
@@ -106,7 +106,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
     SolanaM Unit := do
   let acc : AccountView ← inputAddr acc (88 + w.passed.minSize)
   AccountView.requireNonDup acc w.errDup
-  checkPassed w.passed acc (← loadU64 run 48)
+  checkPassed w.passed acc (← inputAddr (← loadU64 run 48) 32)
   let data ← inputAddr (AccountView.dataPtr acc) w.passed.minSize
   checkRefs w.backRefs 56 data run
   let id ← loadU64 data w.table.accId

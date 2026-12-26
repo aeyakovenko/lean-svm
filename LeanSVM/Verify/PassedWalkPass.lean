@@ -35,6 +35,9 @@ structure Entry (w : Walk n len la lr α γ δ ρ) (x : Query.Inputs (Fin n)) (e
   records : Records w s head T
   pid : readPubkey s pidPtr = x.pid
   refs : ∀ r ∈ w.backRefs, readPubkey s (AccountView.keyPtr (slot r.2)) = x.key r.2
+  pidIn : 0x400000000 ≤ pidPtr.toNat ∧ pidPtr.toNat + 32 < 2 ^ 64
+  refsIn : ∀ r ∈ w.backRefs, 0x400000000 ≤ (AccountView.keyPtr (slot r.2)).toNat ∧
+    (AccountView.keyPtr (slot r.2)).toNat + 32 < 2 ^ 64
 
 /-- Storing the last id changes that word of the block only. -/
 theorem Block.newLast {t : SvmState} {run : Ptr} {S : State} {last pidPtr : UInt64} {keys : List Ptr}
@@ -105,6 +108,9 @@ theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEnt
     rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]
   rw [pidLoad] at loadPid
   cases loadPid
+  obtain ⟨q2, s0, insidePid, tail2⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail2
+  obtain ⟨e0, e1⟩ := inputAddr_inv insidePid
+  rw [e0, e1] at tail2
   obtain ⟨_, s3, checked, tail3⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail2
   obtain ⟨same, lamports, writable, owner, atLeast, exactSize, tag⟩ :=
     checkPassed_ok reads keep.pid w.passed small (fun off v h => by rw [least]; exact tagFits off v h) checked

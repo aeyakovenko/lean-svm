@@ -124,7 +124,7 @@ theorem passed_facts (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.lengt
   rw [split] at walks
   obtain ⟨marker, reads, _⟩ := walks
   have uMem : Mem b (fun j => (b.acct j).data) u := Mem.start uFrame
-  refine ⟨⟨marker, fun nd => ?_, reads, fun nd => ?_, ⟨uMem.window hFull, inside⟩, ?_, fun r _ => ?_⟩, fun nd => ?_⟩
+  refine ⟨⟨marker, fun nd => ?_, reads, fun nd => ?_, ⟨uMem.window hFull, inside⟩, ?_, fun r _ => ?_, ?_, fun r _ => ?_⟩, fun nd => ?_⟩
   · have info := b.slot_info (passed_full (pid := pid) bounds lt nd)
     rw [passed_get lt]
     exact ⟨info.1, Nat.lt_of_le_of_lt (Nat.le_add_right _ _) info.2.1⟩
@@ -133,6 +133,19 @@ theorem passed_facts (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.lengt
     exact win
   · exact dec.key .program trivial
   · exact dec.key (.account r.2) trivial
+  · have info := b.slot_info hFull
+    have after := b.disj_progId hFull
+    have pid : cur.pid = b.progIdPtr := rfl
+    have acc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    rw [pid]
+    omega
+  · have full := prefixFull r.2
+    have info := b.slot_info full
+    have acc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have key : (AccountView.keyPtr (cur.slot r.2)).toNat = (b.slotPtr (prefixIndex n count r.2).val).toNat + 8 :=
+      u64_add_toNat_noWrap (show (b.slotPtr (prefixIndex n count r.2).val).toNat + 8 < 2 ^ 64 by omega)
+    rw [key]
+    omega
   · have info := b.slot_info (passed_full (pid := pid) bounds lt nd)
     have high : (b.slotPtr (n + k)).toNat + (88 : UInt64).toNat < 2 ^ 64 :=
       Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)) info.2.1

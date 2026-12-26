@@ -64,19 +64,24 @@ theorem checkRefs_runs {data run : Ptr} {s : SvmState} (slot : Fin n → Ptr) :
       (∀ (k : Nat) (lt : k < refs.length), s.readU64 (run + (at_ + UInt64.ofNat (8 * k))) =
         AccountView.keyPtr (slot refs[k].2)) →
       (∀ r ∈ refs, readPubkey s (data + r.1) = readPubkey s (AccountView.keyPtr (slot r.2))) →
+      (∀ r ∈ refs, 0x400000000 ≤ (AccountView.keyPtr (slot r.2)).toNat ∧
+        (AccountView.keyPtr (slot r.2)).toNat + 32 < 2 ^ 64) →
       checkRefs refs at_ data run s = .ok () s
-  | [], _, _, _ => rfl
-  | (off, i) :: rest, at_, keys, same => by
+  | [], _, _, _, _ => rfl
+  | (off, i) :: rest, at_, keys, same, inside => by
     rw [checkRefs]
     have first := keys 0 (by simp)
     rw [show UInt64.ofNat (8 * 0) = 0 from rfl, UInt64.add_zero] at first
     refine then_runs (TxForward.fwd_loadU64 run at_ s).run ?_
     rw [first]
+    have here := inside (off, i) (List.mem_cons_self ..)
+    refine then_runs (inputAddr_ok (p := AccountView.keyPtr (slot i)) (room := 32) here.1 (by decide) here.2 s) ?_
     change (pubkeyEq (data + off) (AccountView.keyPtr (slot i)) >>= fun b =>
       SolanaM.require b Err.invalidAccountData >>= fun _ => checkRefs rest (at_ + 8) data run) s = .ok () s
     refine keys_run (p := data + off) (q := AccountView.keyPtr (slot i)) (same (off, i) (List.mem_cons_self ..))
       (require_runs rfl ?_)
     refine checkRefs_runs slot rest (at_ + 8) (fun k lt => ?_) (fun r m => same r (List.mem_cons_of_mem _ m))
+      (fun r m => inside r (List.mem_cons_of_mem _ m))
     have here := keys (k + 1) (by simpa using lt)
     have shift : at_ + UInt64.ofNat (8 * (k + 1)) = at_ + 8 + UInt64.ofNat (8 * k) := by
       rw [Nat.mul_add, Nat.add_comm, UInt64.ofNat_add, ← UInt64.add_assoc]
@@ -206,6 +211,7 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
   refine then_runs checks.1 ?_
   refine then_runs (s' := t) (a := ()) (by rw [keep.marker, ok.full]; rfl) ?_
   refine then_runs (s' := t) (a := pidPtr) (by rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]) ?_
+  refine then_runs (inputAddr_ok (p := pidPtr) (room := 32) keep.pidIn.1 (by decide) keep.pidIn.2 t) ?_
   refine then_runs (checkPassed_runs reads keep.pid w.passed ok.lamports ok.writable ok.owner ok.least ok.exact_
     fun off v h => ⟨ok.tag off v h, by
       have := tagFits off v h
@@ -218,7 +224,7 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
     rw [show UInt64.ofNat (56 + 8 * k) = 56 + UInt64.ofNat (8 * k) by rw [UInt64.ofNat_add]; rfl] at here
     rw [here, List.getElem_map]
   refine then_runs checks.2 ?_
-  refine then_runs (checkRefs_runs slot w.backRefs 56 keys fun r mem => ?_) ?_
+  refine then_runs (checkRefs_runs slot w.backRefs 56 keys (fun r mem => ?_) keep.refsIn) ?_
   · have fits := refFits r mem
     rw [reads.field r.1 (by change r.1.toNat + 32 ≤ (UInt64.ofNat e.acct.data.size).toNat; omega), keep.refs r mem]
     exact ok.refs r mem
