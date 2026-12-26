@@ -313,7 +313,7 @@ private def renderCellFields (param : VReg) : String :=
     ("hFrames", s!"{c}RuntimeFrameSafety.checkCertFrames cellFrame {ec}\n    {hs} = true", "by decide +kernel"),
     ("hParams", s!"normProg.entry.params = #[{param}]", "by kernel_rfl"),
     ("hEnv", "cellSpill.entry.summary.calleeEntry =\n    { entries := [(" ++ s!"{param}" ++
-      s!", {c}SpillTransfer.SpillVal.inputPtr 0 0)] }}", "by kernel_rfl"),
+      s!", .inputPtr 0 0)] }", "by kernel_rfl"),
     ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
@@ -663,7 +663,7 @@ private def renderOptChain (name raw opt trace : String) (steps : Nat) : List St
 
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
     theorems of the others need, `chunks` and `side` are theorems that need nothing but `base`, `rest` uses
-    them. -/
+    them. The first of `side` is far dearer than any other. -/
 structure CertParts where
   header : String
   base : String
