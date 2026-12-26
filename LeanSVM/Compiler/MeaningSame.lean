@@ -256,6 +256,10 @@ theorem ite_cond_congr {α : Type} {c d : Prop} [ic : Decidable c] [id : Decidab
   subst h
   congr
 
+theorem ite_app {α β : Type} {c : Prop} [Decidable c] {f g : α → β} {a b : α} :
+    (if c then f a else g b) = (if c then f else g) (if c then a else b) := by
+  split <;> rfl
+
 theorem ite_arms {α : Type} {c : Prop} [Decidable c] {x x' y y' : α} (hx : x = x') (hy : y = y') :
     (if c then x else y) = if c then x' else y' := by
   rw [hx, hy]
@@ -324,22 +328,53 @@ private def bindLike (e m k : Expr) (α? : Option Expr := none) : MetaM Expr := 
 private def pureArg? (e : Expr) : Option Expr :=
   if e.isAppOfArity ``Pure.pure 4 || e.isAppOfArity ``SolanaM.pure 2 then some e.appArg! else none
 
+/-- `r`, to which `e` was rewritten, with a proof also if both are the same by definition. The kernel then compares
+only what this step has changed. Otherwise it would compare what stands around it as well, by computing. -/
+def stated (e : Expr) (r : Simp.Result) : MetaM Simp.Result := do
+  if r.proof?.isSome || r.expr == e then return r
+  return { r with proof? := ← mkExpectedTypeHint (← mkEqRefl r.expr) (← mkEq e r.expr) }
+
 /-- Reduces a match whose values are all constructors or literals. A pair that is not known yet would
-otherwise be copied to every place where a part of it is used. -/
-def reduceKnown? (e : Expr) : MetaM (Option Expr) := do
+otherwise be copied to every place where a part of it is used.
+
+The proof is about variables in place of the fields and the arms. Between two large terms the kernel could unfold
+the wrong side. -/
+def reduceKnown? (e : Expr) : MetaM (Option Simp.Result) := do
   let some info ← matchMatcherApp? e | return none
   for d in info.discrs do
     let d := d.consumeMData
     unless (← isConstructorApp d) || (← getOfNatValue? d ``UInt64).isSome do return none
   match ← reduceMatcher? e with
-  | .reduced e' => return some e'
+  | .reduced e' =>
+    let mut fields := #[]
+    for d in info.discrs do
+      if let some c ← isConstructorApp? d.consumeMData then
+        fields := fields ++ d.consumeMData.getAppArgs.extract c.numParams (c.numParams + c.numFields)
+    let values := fields ++ info.alts
+    let types ← values.mapM inferType
+    let proof? ← observing? <| withLocalDeclsDND (types.map (`x, ·)) fun xs => do
+      let mut left := xs.toList
+      let mut discrs := #[]
+      for d in info.discrs do
+        let d := d.consumeMData
+        if let some c ← isConstructorApp? d then
+          let params := d.getAppArgs.extract 0 c.numParams
+          discrs := discrs.push (mkAppN d.getAppFn (params ++ left.toArray.extract 0 c.numFields))
+          left := left.drop c.numFields
+        else discrs := discrs.push d
+      let general := { info with discrs, alts := left.toArray }.toExpr
+      let .reduced general' ← reduceMatcher? general | failure
+      let proof ← mkLambdaFVars xs (← mkExpectedTypeHint (← mkEqRefl general') (← mkEq general general'))
+      check proof
+      return mkAppN proof values
+    return some { expr := e', proof? }
   | _ => return none
 
 /-- `e`, a bind, with the outcome `r` of rewriting its first action `m`. -/
 private def bindAfter (e m k : Expr) (r : Simp.Result) : MetaM Simp.Result := do
   let n := e.getAppNumArgs
   let whole ← bindLike e r.expr k
-  let some h := r.proof? | return { expr := whole }
+  let some h := (← stated m r).proof? | return { expr := whole }
   let h ← mkExpectedTypeHint h (← mkEq m r.expr)
   return { expr := whole, proof? := ← app ``bind_congr #[e.getArg! (n - 4), e.getArg! (n - 3), m, r.expr, h, k] }
 
@@ -349,7 +384,7 @@ partial def head (value : Expr → MetaM Simp.Result) (e : Expr) : MetaM Simp.Re
   let e := e.consumeMData.headBeta
   let within (d : Expr) (put : Expr → Expr) : MetaM Simp.Result := do
     let r ← value d
-    let some h := r.proof? | return { expr := put r.expr }
+    let some h := (← stated d r).proof? | return { expr := put r.expr }
     let f ← withLocalDeclD `d (← inferType d) fun x => mkLambdaFVars #[x] (put x)
     return { expr := put r.expr, proof? := ← mkCongrArg f (← mkExpectedTypeHint h (← mkEq d r.expr)) }
   if let .letE _ t v b _ := e then
@@ -385,8 +420,8 @@ partial def head (value : Expr → MetaM Simp.Result) (e : Expr) : MetaM Simp.Re
   if let some info ← matchMatcherApp? e then
     if h : info.discrs.size = 1 then
       let r ← within info.discrs[0] fun d => { info with discrs := #[d] }.toExpr
-      if let some e' ← reduceKnown? r.expr then return ← r.mkEqTrans (← head value e')
-    else if let some e' ← reduceKnown? e then return ← head value e'
+      if let some r' ← reduceKnown? r.expr then return ← (← r.mkEqTrans r').mkEqTrans (← head value r'.expr)
+    else if let some r ← reduceKnown? e then return ← r.mkEqTrans (← head value r.expr)
     -- A match on an `if`: the `if` goes outside.
     if h : info.discrs.size = 1 then
       let d := info.discrs[0].consumeMData
@@ -493,11 +528,37 @@ partial def split (e : Expr) : MetaM Simp.Result := do
           discard <| isDefEq x (← synthInstance (← instantiateMVars (← inferType x)))
       let r : Simp.Result := { expr := ← instantiateMVars rhs, proof? := ← instantiateMVars (mkAppN thm xs) }
       return ← r.mkEqTrans (← split r.expr)
+  -- The arms of a value are brought to their form by themselves, each only once.
+  unless a[0]!.isAppOf ``SolanaM do return { expr := e }
   let x ← split a[3]!
   let y ← split a[4]!
   if x.expr == a[3]! && y.expr == a[4]! then return { expr := e }
   let proof ← app ``ite_arms #[none, a[1]!, a[2]!, a[3]!, x.expr, a[4]!, y.expr, ← x.getProof, ← y.getProof]
   return { expr := ← app ``ite #[a[0]!, a[1]!, a[2]!, x.expr, y.expr], proof? := proof }
+
+/-- An `if` between two values of a structure as one value, with the `if` in its fields. Then a match on it goes on,
+whether the condition is known or not. -/
+def structOf? (e : Expr) : MetaM (Option Simp.Result) := do
+  let a := e.getAppArgs
+  let (some x, some y) := (← isConstructorApp? a[3]!, ← isConstructorApp? a[4]!) | return none
+  unless x.name == y.name && x.numFields > 0 && isStructure (← getEnv) x.induct do return none
+  let n := x.numParams
+  let (xs, ys) := (a[3]!.getAppArgs, a[4]!.getAppArgs)
+  let f := mkAppN a[3]!.getAppFn (xs.extract 0 n)
+  unless xs.size == ys.size && f == mkAppN a[4]!.getAppFn (ys.extract 0 n) do return none
+  let arms (u v : Expr) : MetaM Expr := app ``ite #[none, a[1]!, a[2]!, u, v]
+  let mut (g, h) := (f, f)
+  let mut out := f
+  let mut proof ← mkAppOptM ``ite_self #[none, a[1]!, a[2]!, f]
+  for u in xs.extract n xs.size, v in ys.extract n ys.size do
+    unless (← whnfR (← inferType g)).isArrow do return none
+    let step ← app ``ite_app #[none, none, a[1]!, a[2]!, g, h, u, v]
+    let (w, same) ← if u == v then pure (u, ← mkAppOptM ``ite_self #[none, a[1]!, a[2]!, u]) else do
+      let w ← arms u v
+      pure (w, ← mkEqRefl w)
+    proof ← mkEqTrans step (← mkCongr proof same)
+    (g, h, out) := (.app g u, .app h v, .app out w)
+  return some { expr := out, proof? := proof }
 
 /-- Does not go below what is not decided yet: the arms of a match or `if` on an unknown value, and what
 follows an operation. The walk comes there with less left open. -/
@@ -505,7 +566,7 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
   let below (d : Expr) (put : Expr → MetaM Expr) (settled : Expr → MetaM Bool) : SimpM Simp.Step := do
     let r ← Simp.simp d
     let e' := (← put r.expr).headBeta
-    let whole : Simp.Result ← match r.proof? with
+    let whole : Simp.Result ← match (← stated d r).proof? with
       | none => pure { expr := e' }
       | some h =>
         let f ← withLocalDeclD `d (← inferType d) fun x => do mkLambdaFVars #[x] (← put x)
@@ -544,9 +605,11 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
       -- A value is copied to where it is used, so all of it is brought to its form first.
       let x ← Simp.simp a[3]!
       let y ← Simp.simp a[4]!
-      if x.expr == a[3]! && y.expr == a[4]! then return .done { expr := e }
-      let proof ← app ``ite_arms #[none, a[1]!, a[2]!, a[3]!, x.expr, a[4]!, y.expr, ← x.getProof, ← y.getProof]
-      return .done { expr := ← app ``ite #[a[0]!, a[1]!, a[2]!, x.expr, y.expr], proof? := proof }
+      let whole : Simp.Result ← if x.expr == a[3]! && y.expr == a[4]! then pure { expr := e } else
+        let proof ← app ``ite_arms #[none, a[1]!, a[2]!, a[3]!, x.expr, a[4]!, y.expr, ← x.getProof, ← y.getProof]
+        pure { expr := ← app ``ite #[a[0]!, a[1]!, a[2]!, x.expr, y.expr], proof? := proof }
+      if let some r ← structOf? whole.expr then return .visit (← whole.mkEqTrans r)
+      return .done whole
     let h ← r.getProof
     let h ← mkExpectedTypeHint h (← mkEq a[1]! r.expr)
     -- The rules about conditions are stated with the usual instances.
@@ -557,7 +620,7 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
     return .visit { expr := ← app ``ite #[a[0]!, r.expr, inst, a[3]!, a[4]!], proof? := proof }
   if let some info ← matchMatcherApp? e then
     if h : info.discrs.size = 1 then
-      if let some e' ← reduceKnown? e then return .visit { expr := e' }
+      if let some r ← reduceKnown? e then return .visit r
       return ← below info.discrs[0] (fun d => return { info with discrs := #[d] }.toExpr) fun d => do
         return (← reduceKnown? ({ info with discrs := #[d] }.toExpr)).isSome
   return .continue
@@ -565,9 +628,15 @@ def stopEarly (e : Expr) : SimpM Simp.Step := do
 /-- `e` in the form in which it is compared, as far as it is reached. -/
 def Env.normal (env : Env) (e : Expr) : MetaM Simp.Result := do
   let methods := Simp.mkDefaultMethodsCore env.simprocs
+  let explicit (e : Expr) : Simp.Step → MetaM Simp.Step
+    | .done r => return .done (← stated e r)
+    | .visit r => return .visit (← stated e r)
+    | .continue (some r) => return .continue (some (← stated e r))
+    | step => return step
+  let methods := { methods with post := fun e => do explicit e (← methods.post e) }
   let methods := { methods with pre := fun e => do
-    match ← stopEarly e with
-    | .continue none => methods.pre e
+    match ← explicit e (← stopEarly e) with
+    | .continue none => explicit e (← methods.pre e)
     | .done r =>
       -- A rule may be about the whole, such as the theorem about a call whose result is dropped.
       match ← methods.post r.expr with
@@ -608,6 +677,10 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
   if let some h := r.proof? then proof ← mkEqTrans proof (← mkEqSymm h)
   g.assign proof
   return g'.mvarId!
+
+/-- Whether `p` holds of a variable in `e`. `Expr.hasAnyFVar` looks at a shared part once for each use. -/
+def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
+  (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
 /-- The name of the equation for a value that a variable stands for. -/
 def valueName : Name := `value
@@ -682,7 +755,17 @@ def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
       for d in ← getLCtx do
         if !d.isImplementationDetail && (← isProp d.type) then
           if ((← instantiateMVars d.type).find? (· == e)).isSome then about := about.push d.fvarId
-      return (← g.generalizeHyp #[{ expr := e, hName? := some valueName }] about).2.2
+      -- `generalize` would compare every part with `e` by computing.
+      let (moved, g) ← g.revert about
+      g.withContext do
+        let t ← instantiateMVars (← g.getType)
+        let α ← inferType e
+        let statement ← withLocalDeclD `x α fun x => do
+          withLocalDeclD valueName (← mkEq e x) fun h => do
+            mkForallFVars #[x, h] (t.replace fun s => if s == e then some x else none)
+        let m ← mkFreshExprSyntheticOpaqueMVar statement (← g.getTag)
+        g.assign (mkApp2 m e (← mkEqRefl e))
+        return (← (← m.mvarId!.introNP 2).2.introNP moved.size).2
   return g
 
 mutual
@@ -816,7 +899,7 @@ abbrev GenM := StateRefT Gen MetaM
 partial def generalize (common : FVarId → Bool) (es : Array Expr) : GenM Expr := do
   let e := es[0]!.consumeMData
   let es := es.map (·.consumeMData)
-  let here := !e.hasAnyFVar (fun x => !common x)
+  let here := !mentions (!common ·) e
   if here && es.all (· == e) then return e
   if let some x := (← get).seen[es]? then return x
   let fresh : GenM Expr := do
@@ -935,7 +1018,7 @@ partial def Paths.of (common : FVarId → Bool) (known : Array (Array (Expr × E
   if jumps.size < 2 then return .same jumps
   for (t, _, _) in known[jumps[0]!]! do
     let c := t.not?.getD t
-    if c.hasExprMVar || c.hasAnyFVar (!common ·) then continue
+    if c.hasExprMVar || mentions (!common ·) c then continue
     let sides := jumps.filterMap fun i => known[i]!.findSome? fun (p, h, _) =>
       if p == c then some (i, true, h) else if p.not? == some c then some (i, false, h) else none
     unless sides.size == jumps.size && sides.any (·.2.1) && sides.any (!·.2.1) do continue
@@ -949,7 +1032,7 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
     Paths → OptionT MetaM (Expr × Array (Nat × Expr))
   | .same jumps => do
     let e := es[jumps[0]!]!
-    guard (jumps.all (es[·]! == e) && !e.hasExprMVar && !e.hasAnyFVar (!common ·))
+    guard (jumps.all (es[·]! == e) && !e.hasExprMVar && !mentions (!common ·) e)
     return (e, ← jumps.mapM fun i => return (i, ← goals[i]!.withContext (mkEqRefl e)))
   | .cond c inst sides yes no => do
     let (a, as) ← yes.value goals common es
@@ -1014,7 +1097,7 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     let mut assumed := #[]
     for (t, h, n) in known[0]! do
       let p := t.replace fun e => (vars.find? (·.1[0]! == e)).map (·.2)
-      if p.hasAnyFVar (!common ·) then continue
+      if mentions (!common ·) p then continue
       let proofs := (known.extract 1).mapIdx fun i facts =>
         let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
         (facts.find? (·.1 == t)).map (·.2.1)
@@ -1115,7 +1198,7 @@ elab_rules : tactic
       kept := e.getUsedConstants.foldl (·.insert ·) kept
     let own := (sourceDefs env kept (← Same.sides g).2).filter fun n => !kept.contains n && !copies.contains n
     let defs := own ++ copies
-    let stx ← `(tactic| simp (config := { failIfUnchanged := false }) only [
+    let stx ← `(tactic| simp (config := { failIfUnchanged := false, implicitDefEqProofs := false }) only [
       UInt64.add_zero, UInt64.zero_add, src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind, dite_eq_ite,
       ite_band, ite_bor, ite_beq, ite_bxor, ite_bnot, ite_andP, ite_not, ite_iteBool,
       ite_iteProp, bool_and, bool_or, bool_not, bool_beq, eq_self, ne_eq, bne, ge_iff_le,
@@ -1132,11 +1215,18 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.or_zero, UInt64.zero_or, ABI.nonDupMarker, mulPower, divPower, modPower])
+      UInt64.or_zero, UInt64.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero,
+      ABI.nonDupMarker, mulPower, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
     let mut thms := ctx.simpTheorems
     let some first := thms[0]? | throwError "svm_same: no rules"
-    let withDefs ← defs.foldlM (fun (t : SimpTheorems) d => t.addDeclToUnfold d) first
+    -- A definition is unfolded with its equation as the proof. Left to find out that both are the same, the kernel
+    -- can unfold what the definition is applied to.
+    let withDefs ← defs.foldlM (init := first) fun (t : SimpTheorems) d => do
+      let t' ← t.addDeclToUnfold d
+      unless t'.isDeclToUnfold d && !(t'.toUnfoldThms.contains d) && !(← isReducible d) do return t'
+      let some equation ← getUnfoldEqnFor? d (nonRec := true) | return t'
+      t.addConst equation
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
