@@ -281,10 +281,12 @@ theorem namedFrontendTcb_of_path (c : FullCursorReplayCertificate) (dispatch : E
       let out := expected s.mem s.toMeta
       SolanaM.runEntry (dispatch ACC_MEM_LO) s = (out.retCode, { s with mem := out.finalMem }))
     (hErrNz : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
-      RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
+      RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0)
+    (free : CellInvoke.Free c.lowerReplay.target := by decide +kernel) :
     NamedFrontendTcb c dispatch :=
   { sourceCorrespondence := (sourceCorrespondence_of_path c dispatch expected hHost hPath hRun).orRefuses
-    errNonZero := fun x s errCode post hRic _ hErr => hErrNz x s errCode post hRic hErr }
+    errNonZero := fun x s errCode post hRic _ hErr => hErrNz x s errCode post hRic hErr
+    cellCalls := fun _ _ _ _ _ => CellInvoke.of_free free }
 
 end LeanSVM.Compiler.SourceSimKit
 

@@ -20,7 +20,7 @@ open ProgramRefinement ProgramMachine HostSafeCert RuntimeHostSafety LowerSyscal
 
 /-- **What the cell asks of the calls to other programs.** At every one that `p` reaches from `x`, the handler keeps
 the stack cell private, and a call answered on a memory that differs in the cell only reads nothing of the cell. A
-program without such calls has this trivially (`of_noInvoke`). -/
+program without such calls has this trivially (`of_free`). -/
 def CellCalls (p : Program) (x : Input) : Prop :=
   p.allocates = true → ∀ blk c dst args rest, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst "sol_invoke_signed_c" args :: rest →
@@ -71,9 +71,16 @@ theorem reach_stmts {p : Program} {x : Input} {blk : Block} {c : IRCursor}
   obtain ⟨inFunc, b, hb, sub⟩ := inside
   exact ⟨c.func, inFunc, b, hb, sub s h⟩
 
-theorem of_noInvoke {p : Program} {x : Input} (none : programUsesSyscall p "sol_invoke_signed_c" = false) :
-    CellCalls p x := by
-  intro _ blk c dst args rest found reach head
+/-- A program whose frames keep no cell, or that calls no other program, has nothing to show. -/
+def Free (p : Program) : Prop := p.allocates = false ∨ programUsesSyscall p "sol_invoke_signed_c" = false
+
+instance (p : Program) : Decidable (Free p) := by unfold Free; infer_instance
+
+theorem of_free {p : Program} {x : Input} (free : Free p) : CellCalls p x := by
+  intro allocates blk c dst args rest found reach head
+  rcases free with free | none
+  · rw [allocates] at free
+    cases free
   obtain ⟨f, inFunc, b, hb, inBlock⟩ := reach_stmts found reach _ (head ▸ List.mem_cons_self)
   have used : programUsesSyscall p "sol_invoke_signed_c" = true :=
     List.any_eq_true.2 ⟨f, inFunc, List.any_eq_true.2 ⟨b, hb, List.any_eq_true.2 ⟨_, inBlock, beq_self_eq_true _⟩⟩⟩

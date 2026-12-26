@@ -127,11 +127,13 @@ theorem namedFrontendTcb_of_safeEntry {c : FullCursorReplayCertificate} {f : Ent
     (hSafe : SafeEntry c.lowerReplay.monoProg c.lowerReplay.rodata param body (fun _ => True) f)
     (hEntry : findDecl c.lowerReplay.monoProg c.lowerReplay.monoProg.entry =
       some ⟨c.lowerReplay.monoProg.entry, [param], body⟩)
-    (hErr : NeverErr0 (f ACC_MEM_LO)) :
+    (hErr : NeverErr0 (f ACC_MEM_LO))
+    (free : CellInvoke.Free c.lowerReplay.target := by decide +kernel) :
     NamedFrontendTcb c f :=
   { sourceCorrespondence :=
       (hSafe.sourceCorrespondence hEntry (fun _ _ hP => hP.1.ptrEq) (fun _ _ _ _ => trivial)).orRefuses
-    errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
+    errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h
+    cellCalls := fun _ _ _ _ _ => CellInvoke.of_free free }
 
 end LeanSVM.Compiler.FrontendDischarge
 

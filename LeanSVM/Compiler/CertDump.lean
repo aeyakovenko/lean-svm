@@ -1229,11 +1229,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    sysRodataOk :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ ",\n" ++
     (if allocates then
-      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound =>\n" ++
+      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound calls =>\n" ++
       "      _root_.LeanSVM.Compiler.CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
-      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound }\n\n"
+      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound calls }\n\n"
     else
-      "    cellClean := fun _ _ _ _ _ _ _ _ _ =>\n" ++
+      "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++

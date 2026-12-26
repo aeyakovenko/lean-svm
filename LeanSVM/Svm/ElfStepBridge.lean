@@ -174,7 +174,11 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         privEq := rfl
         rodata := mirror
         roBound := roBound
-        cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc }
+        cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc
+        cellCalls := tcb.cellCalls x' s contract' rfl (solana.seesOnlyTheCall (Compiler.LowerStackCell.CellByte true) fun a cell => by
+          have low : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
+          have := cell.2.2
+          omega) }
     have entryRun' : SolanaM.runEntry (entry x'.ptr) s = (rc, post) := entryRun
     have contractAbi := StrictElfDischarge.runtimeInputContract_abiObservation contract'
     have ha := c.toRuntimeAdmissibility contract' input

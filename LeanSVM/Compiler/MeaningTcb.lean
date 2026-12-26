@@ -21,9 +21,11 @@ theorem namedFrontendTcb_of_correspondence {c : FullCursorReplayCertificate} {f 
     (hCorr : SourceCorrespondenceOrRefusesOn
       (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       f c.lowerReplay.monoProg c.lowerReplay.rodata)
-    (hErr : NeverErr0 (f ACC_MEM_LO)) :
+    (hErr : NeverErr0 (f ACC_MEM_LO))
+    (free : CellInvoke.Free c.lowerReplay.target := by decide +kernel) :
     NamedFrontendTcb c f where
   sourceCorrespondence := hCorr
   errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h
+  cellCalls := fun _ _ _ _ _ => CellInvoke.of_free free
 
 end LeanSVM.Compiler.Meaning
