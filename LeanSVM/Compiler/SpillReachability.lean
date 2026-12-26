@@ -572,17 +572,26 @@ def spillNodeCheck (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert
     checkSpillFuncWith (frameOps fcert ec hs cert p) cert u b.1 b.2 fc f
 
 /-- The conditions on the program that are not about one function. -/
-def spillProgHead (fcert : FrameLayoutCert) (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
+def spillProgHeadBase (fcert : FrameLayoutCert) (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
   (cert.allocLo.isSome == p.allocates) &&
   (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop fcert.maxDepth : Int) ∧
     cert.frameLo ≤ 0x200001000 + lo ∧
-    initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int)) &&
-    AllocBound.checkAllocBound p fcert.maxDepth) &&
+    initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int))) &&
   decide (cert.frameLo ≤ 0x300000000) &&
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
   cert.entry.summary.calleeEntry.stackSlots.all (fun sl => !sl.2.isCallerBox) &&
   cert.entry.summary.calleeEntry.boxSlots.all (fun bs => !bs.2.2.isCallerBox)
+
+/-- The program-wide conditions: the cheap ones, and the bound on the buffers, which a large program proves in
+steps (`AllocBound.checkAllocBound_of_fixpoint`). -/
+def spillProgHead (fcert : FrameLayoutCert) (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
+  spillProgHeadBase fcert initStackSp cert p &&
+  (cert.allocLo.isNone || AllocBound.checkAllocBound p fcert.maxDepth)
+
+theorem spillProgHead_of_bound {fcert initStackSp cert p} (h : spillProgHeadBase fcert initStackSp cert p = true)
+    (bound : AllocBound.checkAllocBound p fcert.maxDepth = true) : spillProgHead fcert initStackSp cert p = true := by
+  simp only [spillProgHead, h, bound, Bool.or_true, Bool.and_self]
 
 theorem checkSpillProgFrame_of_nodes {fcert ec hs initStackSp cert p}
     (hHead : spillProgHead fcert initStackSp cert p = true)
@@ -591,9 +600,23 @@ theorem checkSpillProgFrame_of_nodes {fcert ec hs initStackSp cert p}
       depthsOfNode p fcert.maxDepth (i + 1) = [] ∨ spillNodeCheck fcert ec hs initStackSp cert p (i + 1) = true) :
     checkSpillProgFrame fcert ec hs initStackSp cert p = true := by
   unfold checkSpillProgFrame checkSpillProgWith
-  simp only [spillProgHead] at hHead
-  simp only [Bool.and_eq_true] at hHead ⊢
-  refine ⟨⟨hHead, hEntry⟩, ?_⟩
+  have hAlloc : (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop fcert.maxDepth : Int) ∧
+      cert.frameLo ≤ 0x200001000 + lo ∧
+      initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int)) &&
+      AllocBound.checkAllocBound p fcert.maxDepth) = true := by
+    simp only [spillProgHead, spillProgHeadBase, Bool.and_eq_true] at hHead
+    obtain ⟨⟨⟨⟨⟨⟨⟨-, room⟩, -⟩, -⟩, -⟩, -⟩, -⟩, bound⟩ := hHead
+    cases h : cert.allocLo with
+    | none => rfl
+    | some lo =>
+      rw [h] at room bound
+      simp only [Option.isNone_some, Bool.false_or] at bound
+      simp only [Option.all_some, Bool.and_eq_true] at room ⊢
+      exact ⟨room, bound⟩
+  simp only [spillProgHead, spillProgHeadBase, Bool.and_eq_true] at hHead
+  obtain ⟨⟨⟨⟨⟨⟨⟨a, -⟩, c⟩, d⟩, e⟩, f⟩, g⟩, -⟩ := hHead
+  simp only [Bool.and_eq_true]
+  refine ⟨⟨⟨⟨⟨⟨⟨⟨a, by simpa only [Bool.and_eq_true] using hAlloc⟩, c⟩, d⟩, e⟩, f⟩, g⟩, hEntry⟩, ?_⟩
   rw [List.all_eq_true]
   intro i hi
   have hi' : i < p.helpers.size := List.mem_range.mp hi
@@ -608,6 +631,122 @@ theorem checkSpillProgFrame_of_nodes {fcert ec hs initStackSp cert p}
       cases hl : lookupKey cert.helpers p.helpers[i].labelPrefix with
       | none => simp [hl] at h
       | some hfc => simpa [hl] using h
+
+/-! A large function's check does not fit one declaration either: it is decided in parts, with what all its blocks
+use computed once. -/
+
+structure SpillNodeData where
+  lo : Int
+  hi : Int
+  anc : List (Int × Int)
+  reach : List (Int × Int)
+  clean : List BlockId
+  deriving DecidableEq, Repr
+
+/-- `frameOps` at one function, with the spill intervals given. -/
+private def nodeOps (cert : SpillProgCert) (rodataSize : Nat) (anc reach : List (Int × Int)) : SpillCheckOps :=
+  { acc := fun _ lo hi sa e w s => regionAccess cert.allocLo lo hi e s ||
+      checkSpillAccessFrame lo hi cert.frameLo sa rodataSize anc reach e w s
+    boxSpills := fun _ => some (anc, reach)
+    host := fun _ lo hi w q n => sysvarPtrOk cert.allocLo lo hi anc reach w q n }
+
+def spillNodeData (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
+    (cert : SpillProgCert) (p : Program) (u : Nat) (fc : SpillFuncCert) (f : Func) : SpillNodeData :=
+  let b := nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u)
+  let anc := ancSpillIntervals p fcert ec hs u
+  let reach := allReachSpillIntervalsFor p fcert ec hs u
+  ⟨b.1, b.2, anc, reach, computeWalkCleanBlocks (nodeOps cert p.rodata.size anc reach) cert u b.1 b.2 fc f⟩
+
+/-- A function's data and block count, for the emitter. -/
+def spillNodeInfo (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
+    (cert : SpillProgCert) (p : Program) (u : Nat) : Option (SpillNodeData × Nat) :=
+  (spillNode cert p u).map fun n => (spillNodeData fcert ec hs initStackSp cert p u n.1 n.2, n.2.blocks.size)
+
+/-- The conditions on a function that are not about one block. -/
+def spillNodeHead (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (fc : SpillFuncCert)
+    (f : Func) : Bool :=
+  decide (fc.summary.calleeParams = f.params) &&
+  writtenLe fc.summary.calleeInit (blockWritten fc 0) &&
+  (fc.summary.calleeWrites ++ fc.calleeWritesEq0 ++ fc.calleeWritesNe0).all (fun iv => decide (iv.2 ≤ -4096)) &&
+  (!cert.useAccWalk || !(u == 0 || fc.summary.entryClean) || 0 ∈ d.clean) &&
+  (!cert.useAccWalk || !fc.summary.preservesAccClean ||
+    (u != 0 && (fc.summary.entryClean ||
+      funcPreservesClean (nodeOps cert p.rodata.size d.anc d.reach) cert u d.lo d.hi fc f))) &&
+  (!cert.useAccWalk || fc.nonDupParamsEq0.isEmpty ||
+    (listNodup f.params.toList &&
+      fc.nonDupParamsEq0.all fun i => match f.params[i]? with
+        | some p => funcPreservesVReg f p
+        | none => false)) &&
+  boxWritesValid f fc &&
+  (match lookupKey fc.blocks 0 with | some e => fc.summary.calleeEntry.le e | none => false)
+
+def spillNodeBlock (cert : SpillProgCert) (p : Program) (u : Nat) (d : SpillNodeData) (fc : SpillFuncCert)
+    (f : Func) (b : Block) : Bool :=
+  checkSpillBlockWith (nodeOps cert p.rodata.size d.anc d.reach) cert u d.lo d.hi d.clean fc f b
+
+private theorem stepSpillStmtWith_ops {a b : SpillCheckOps} {u : Nat} (h : a.acc u = b.acc u)
+    (hb : a.boxSpills u = b.boxSpills u) (hh : a.host u = b.host u) (cert : SpillProgCert) (lo hi : Int) (sa : Nat)
+    (st : SpillEnv × List (Int × Int) × Bool) (s : Stmt) :
+    stepSpillStmtWith a cert u lo hi sa st s = stepSpillStmtWith b cert u lo hi sa st s := by
+  cases s <;> simp only [stepSpillStmtWith, stepSpillCallWith, SpillCheckOps.boxCtx, h, hb, hh] <;> rfl
+
+private theorem runSpillStmtsWith_ops {a b : SpillCheckOps} {u : Nat} (h : a.acc u = b.acc u)
+    (hb : a.boxSpills u = b.boxSpills u) (hh : a.host u = b.host u) (cert : SpillProgCert) (lo hi : Int) (sa : Nat)
+    (ss : List Stmt) : ∀ st : SpillEnv × List (Int × Int) × Bool,
+    runSpillStmtsWith a cert u lo hi sa st ss = runSpillStmtsWith b cert u lo hi sa st ss := by
+  induction ss with
+  | nil => intro st; rfl
+  | cons s rest ih =>
+    intro st
+    simp only [runSpillStmtsWith, stepSpillStmtWith_ops h hb hh, ih]
+
+private theorem stmtsPreserveClean_ops {a b : SpillCheckOps} {u : Nat} (h : a.acc u = b.acc u)
+    (hb : a.boxSpills u = b.boxSpills u) (hh : a.host u = b.host u) (cert : SpillProgCert) (lo hi : Int) (sa : Nat)
+    (ss : List Stmt) : ∀ st : SpillEnv × List (Int × Int),
+    stmtsPreserveClean a cert u lo hi sa st ss = stmtsPreserveClean b cert u lo hi sa st ss := by
+  induction ss with
+  | nil => intro st; rfl
+  | cons s rest ih =>
+    intro st
+    cases s <;> simp only [stmtsPreserveClean, stepSpillStmtWith_ops h hb hh, ih]
+
+theorem spillNodeCheck_of_parts {fcert ec hs initStackSp cert p u fc f d}
+    (hn : spillNode cert p u = some (fc, f))
+    (hd : spillNodeData fcert ec hs initStackSp cert p u fc f = d)
+    (hHead : spillNodeHead cert p u d fc f = true)
+    (hBlocks : f.blocks.toList.all (spillNodeBlock cert p u d fc f) = true) :
+    spillNodeCheck fcert ec hs initStackSp cert p u = true := by
+  simp only [spillNodeCheck, hn]
+  subst hd
+  have h : (frameOps fcert ec hs cert p).acc u =
+      (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)).acc u := rfl
+  have hb : (frameOps fcert ec hs cert p).boxSpills u =
+      (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)).boxSpills u := rfl
+  have hh : (frameOps fcert ec hs cert p).host u =
+      (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)).host u := rfl
+  have hc : ∀ lo hi, computeWalkCleanBlocks (frameOps fcert ec hs cert p) cert u lo hi fc f
+      = computeWalkCleanBlocks (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)) cert u lo hi fc f := by
+    intro lo hi
+    simp only [computeWalkCleanBlocks, runSpillStmtsWith_ops h hb hh]
+  have hp : ∀ lo hi, funcPreservesClean (frameOps fcert ec hs cert p) cert u lo hi fc f
+      = funcPreservesClean (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)) cert u lo hi fc f := by
+    intro lo hi
+    simp only [funcPreservesClean, stmtsPreserveClean_ops h hb hh]
+  have hk : ∀ lo hi clean, checkSpillBlockWith (frameOps fcert ec hs cert p) cert u lo hi clean fc f
+      = checkSpillBlockWith (nodeOps cert p.rodata.size (ancSpillIntervals p fcert ec hs u)
+        (allReachSpillIntervalsFor p fcert ec hs u)) cert u lo hi clean fc f := by
+    intro lo hi clean
+    funext blk
+    simp only [checkSpillBlockWith, runSpillStmtsWith_ops h hb hh]
+  unfold spillNodeBlock at hBlocks
+  simp only [spillNodeHead, spillNodeData] at hHead hBlocks
+  simp only [checkSpillFuncWith, hc, hp, hk, Bool.and_eq_true] at hHead ⊢
+  exact ⟨hHead, hBlocks⟩
 
 /-! ### 2. Call-Graph Reachability, Transfer, Terminator, and Evaluator Soundness -/
 private theorem retState_fields (ir : IRState) (dst? : Option VReg) (rv : UInt64) (mem' : UInt64 → UInt8) :

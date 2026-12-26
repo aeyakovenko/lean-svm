@@ -229,21 +229,87 @@ private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert
   wrapLines 4 116 ("[" ++ ", ".intercalate (helpers.map fun (h, i) => s!"({reprStr h.1}, {name}Fn_{i + 1})") ++ "]") ++
   s!"\n  useAccWalk := {reprStr c.useAccWalk}\n  allocLo := {reprStr c.allocLo}\n\n"
 
+/-- Rounds of `computeAllocCert` that one declaration evaluates. -/
+private def allocStepRounds : Nat := 1
+
+/-- `checkAllocBound` in steps (`AllocBound.checkAllocBound_of_fixpoint`), as theorem `name`. -/
+private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth : Nat) : String := Id.run do
+  let a := "_root_.LeanSVM.Compiler.AllocBound."
+  let cap := AllocBound.room maxDepth + 1
+  let start : AllocBound.AllocCert := ⟨#[], []⟩
+  let lit (c : AllocBound.AllocCert) := fmtCompact 2 s!"⟨{reprStr c.entry}, {reprStr c.helpers}⟩"
+  let def_ (i : Nat) (c : AllocBound.AllocCert) := s!"def {name}Cert_{i} : {a}AllocCert :=\n  {lit c}\n\n"
+  let mut c := start
+  let mut steps := 0
+  let mut out := def_ 0 start
+  while AllocBound.round p cap c != c && steps * allocStepRounds ≤ AllocBound.blockCount p do
+    c := AllocBound.rounds p cap allocStepRounds c
+    out := out ++ def_ (steps + 1) c ++
+      s!"theorem {name}Step_{steps} : {a}rounds {prog} ({a}room {depth} + 1) {allocStepRounds} {name}Cert_{steps}\n" ++
+      s!"    = {name}Cert_{steps + 1} := by decide +kernel\n\n"
+    steps := steps + 1
+  let joined := (List.range steps).foldl (init := "rfl")
+    fun acc i => s!"({a}rounds_trans {acc} {name}Step_{i})"
+  return out ++
+    s!"theorem {name} : {a}checkAllocBound {prog} {depth} = true :=\n" ++
+    s!"  {a}checkAllocBound_of_fixpoint (k := {(List.range steps).foldl (fun n _ => n + allocStepRounds) 0})\n" ++
+    s!"    (c := {name}Cert_{steps}) (by decide +kernel)\n    {wrapLines 4 116 joined}\n" ++
+    "    (by decide +kernel) (by decide +kernel)\n\n"
+
+/-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
+private def spillChunkBlocks : Nat := 16
+
+/-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
+private def renderSpillParts (name all cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
+    (blocks : Nat) : String :=
+  let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let d := s!"{name}Data_{u}"
+  let node := s!"{name}Fc_{u}.1 {name}Fc_{u}.2"
+  let chunks := (blocks - 1) / spillChunkBlocks
+  let part (k : Nat) : String :=
+    let dropped := s!"({name}Fc_{u}.2.blocks.toList.drop {k * spillChunkBlocks})"
+    let these := if k < chunks then s!"({dropped}.take {spillChunkBlocks})" else dropped
+    s!"theorem {name}Blocks_{u}_{k} : {these}.all\n" ++
+    s!"    ({r}spillNodeBlock {cert} {prog} {u}\n    {d} {node}) = true := by decide +kernel\n"
+  let joined := (List.range chunks).foldr (init := s!"{name}Blocks_{u}_{chunks}") fun k rest =>
+    s!"(_root_.LeanSVM.Compiler.CertChunk.all_drop_step {k * spillChunkBlocks} {spillChunkBlocks}\n" ++
+    s!"    {name}Blocks_{u}_{k} {rest})"
+  s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
+  s!"def {name}Fc_{u} := ({r}spillNode {cert} {prog} {u}).get {name}Some_{u}\n" ++
+  s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n" ++
+  s!"theorem {name}DataEq_{u} : {r}spillNodeData {all} {u}\n    {node} = {d} := by decide +kernel\n" ++
+  s!"theorem {name}Func_{u} : {r}spillNodeHead {cert} {prog} {u}\n    {d} {node} = true := by decide +kernel\n" ++
+  "".intercalate ((List.range (chunks + 1)).map part) ++
+  s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true :=\n" ++
+  s!"  {r}spillNodeCheck_of_parts (_root_.Option.some_get {name}Some_{u}).symm {name}DataEq_{u}\n" ++
+  s!"    {name}Func_{u}\n    {joined}\n"
+
 /-- `checkSpillProgFrame` for one program, a function per declaration
     (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. -/
-private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : Nat) (p : Program) : String :=
+private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : Nat) (allocates : Bool)
+    (data : Nat → Option (SpillReachability.SpillNodeData × Nat)) (p : Program) : String :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
   let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
   let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
   let n := p.helpers.size
   let called (i : Nat) : Bool := !(SpillReachability.depthsOfNode p maxDepth (i + 1)).isEmpty
   let node (u : Nat) : String :=
-    s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
+    match data u with
+    | some (d, blocks) =>
+      if spillChunkBlocks * 2 < blocks then renderSpillParts name all cert prog u d blocks
+      else s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
+    | none => s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
   let helper (i : Nat) : String :=
     if called i then s!"  | {i}, _ => Or.inr {name}Node_{i + 1}\n"
     else s!"  | {i}, _ => Or.inl (by decide +kernel)\n"
-  s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
-  s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n" ++
+  (if allocates then
+    renderAllocBound s!"{name}Alloc" prog s!"{frame}.maxDepth" p maxDepth ++
+    s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+    s!"    {sp} {cert} {prog} = true :=\n" ++
+    s!"  {r}spillProgHead_of_bound (by decide +kernel) {name}Alloc\n\n"
+  else
+    s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+    s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n") ++
   "".intercalate ((0 :: ((List.range n).filter called).map (· + 1)).map node) ++
   s!"theorem {name}Size : {prog}.helpers.size = {n} := by decide +kernel\n" ++
   s!"theorem {name} : {r}checkSpillProgFrame {all} = true :=\n" ++
@@ -907,7 +973,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       renderSpillCert "cellSpill" cellSpill ++
       renderSpillChecks "cellSpillCheck" "cellFrame" "(_root_.LeanSVM.Compiler.CellCheck.noSpill normProg.entry)"
         "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)" "cellSpill" "normProg"
-        cellFrame.maxDepth norm ++
+        cellFrame.maxDepth true
+        (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
+          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) norm ++
       "def rawCellCheck : _root_.LeanSVM.Compiler.CellCheck.RawCellCheck rawProg where\n" ++
       "  norm := normProg\n" ++
       "  facts := cellFacts\n" ++
@@ -926,7 +994,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "  hCerts := by decide +kernel\n\n"
     else "") ++
     renderSpillChecks "certSpill" "frameCert" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))"
-      "spillCert" "optReplay.optProg" layout.maxDepth res.optProg ++
+      "spillCert" "optReplay.optProg" layout.maxDepth allocates
+      (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg) res.optProg ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
