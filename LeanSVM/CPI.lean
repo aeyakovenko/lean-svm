@@ -3,7 +3,7 @@
   Zero-heap, stack-allocated Solana Cross-Program Invocation (`sol_invoke_signed_c`)
   for SPL Token, SPL Token-2022, and the Solana System Program.
 
-  Exact C ABI layouts verified against Agave `solana-program-runtime 3.1.3`:
+  C ABI layouts, checked against Agave (which version and features: `AUDIT.md`):
   - `SolInstruction`  (40 bytes): `[program_id_addr, accounts_addr, accounts_len, data_addr, data_len]`
   - `SolAccountMeta`  (16 bytes): `[pubkey_addr, is_writable:u8, is_signer:u8, pad:6]`
   - `SolAccountInfo`  (56 bytes): `[key, lamports, data_len, data, owner, rent_epoch, is_signer, is_writable, exec, pad:5]`

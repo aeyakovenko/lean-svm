@@ -33,6 +33,10 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
 | The runtime's checks at the end of an instruction (lengths, owners) pass | `LengthsOk` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
 
+Where the sources say Agave without a version, they mean 4.3.2, the crates in `svm-runner/Cargo.lock`, with the
+features active on mainnet as `litesvm` 0.18.2 lists them on 2026-10-26: `syscall_parameter_address_restrictions` on;
+`virtual_address_space_adjustments`, `account_data_direct_mapping` and `raise_cpi_nesting_limit_to_8` off.
+
 A program's own theorems may assume more, and name it:
 
 - `TokenProgramRule` ([`Verify/TokenRule.lean`](LeanSVM/Verify/TokenRule.lean)): a classic SPL token account changes
