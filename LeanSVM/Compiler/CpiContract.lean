@@ -518,9 +518,11 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
     (handler : RuntimeCpiPrivacy.HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (seen : CallSeen priv env a m₁)
     (walk : WalkSeen m₁ env.callerSlotOrigDataLens (memReadU64 m₁ ACC_MEM_LO).toNat (ACC_MEM_LO + 8))
-    (short : ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
-      (memReadU64 (cpiMemory m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a)) (i.lamportsPtr + 8)).toNat ≤
-        MAX_ACCOUNT_DATA_LEN.toNat) :
+    (short : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
+        (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
+      ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
+        (memReadU64 (cpiMemory m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a)) (i.lamportsPtr + 8)).toNat ≤
+          MAX_ACCOUNT_DATA_LEN.toNat) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
     invocation_agree seen agree (slots_agree low agree _ walk)
@@ -559,7 +561,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
       balancedEq := balanced_agree low seen agree proposed
       dataLensEq := data_lengths_agree low seen agree proposed records
       dataIncEq := data_increase_agree low seen agree proposed records
-      returnedEq := returned_agree low seen agree committed short
+      returnedEq := fun checked => returned_agree low seen agree committed (short checked)
       windowsEq := windows
       windowsDisjoint := fun w h => ?_ }
   rw [← windows] at h
