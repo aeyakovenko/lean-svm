@@ -26,8 +26,8 @@ open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerRefusal LeanSVM.Compil
 open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.StackHostFree LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerScratchObs
-open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.LowerCursorScratch LeanSVM.Compiler.ProgramEndToEnd
-open LeanSVM.Compiler.LowerCursorDisplaced LeanSVM.Compiler.LowerStackAlloc LeanSVM.Compiler.LowerFactsReplay
+open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.ProgramEndToEnd
+open LeanSVM.Compiler.LowerStackAlloc LeanSVM.Compiler.LowerFactsReplay
 open LeanSVM.Compiler.LowerProofs (IRState)
 open LeanSVM.Compiler.LowerCertificate (calleeInit)
 
