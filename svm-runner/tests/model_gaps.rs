@@ -440,3 +440,18 @@ fn a_renamed_signer_does_not_sign_for_another_key() {
         Err(TransactionError::InstructionError(0, InstructionError::PrivilegeEscalation))
     );
 }
+
+#[test]
+fn a_length_in_the_info_is_the_callers_resize() {
+    let length = |n: u64| n.to_le_bytes().to_vec();
+    // Also for an account that the call only reads: the caller resizes it, by its own rights.
+    assert_eq!(after_tampering("sendShorterReadonly", "reportLength", 1), Ok((length(4), 8)));
+    // The callee gets the account and resizes it: then both length words say what it left. The caller's right to
+    // resize is by its owner before the call, though it wrote the new owner itself.
+    assert_eq!(after_tampering("sendShorterAndGive", "growCallee", 1), Ok((vec![], 16)));
+    // A caller that does not own the account may not.
+    assert_eq!(
+        on_account("sendShorter", "reportLength", CALLEE, vec![0; 8]),
+        Err(InstructionError::ExternalAccountDataModified)
+    );
+}

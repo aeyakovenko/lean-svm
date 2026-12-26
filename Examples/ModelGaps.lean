@@ -306,6 +306,22 @@ account (8 bytes), the callee. -/
 def sendShorter (input : Ptr) : SolanaM Unit := sendLength 4 input
 def sendLonger (input : Ptr) : SolanaM Unit := sendLength 16 input
 
+/-- `sendShorter`, and gives the account to the callee (`[8; 32]`) in the same call. -/
+def sendShorterAndGive (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  rawStoreU64 (account + ABI.accOwnerOffset) 0x0808080808080808
+  rawStoreU64 (account + ABI.accOwnerOffset + 8) 0x0808080808080808
+  rawStoreU64 (account + ABI.accOwnerOffset + 16) 0x0808080808080808
+  rawStoreU64 (account + ABI.accOwnerOffset + 24) 0x0808080808080808
+  callWith account callee 1 fun _ infos => storeU64 infos 16 4
+
+/-- `sendShorter` with a read-only meta. -/
+def sendShorterReadonly (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  callWith account callee 1 fun metas infos => do
+    storeU8 metas 8 0
+    storeU64 infos 16 4
+
 /-- Writes a new length to the info and to the input, calls, and puts the old one back. Accounts: the program's account,
 the callee. -/
 @[always_inline, inline] private def resizeAndCall (len : UInt64) (input : Ptr) : SolanaM Unit := do
