@@ -26,6 +26,15 @@ structure Pubkey where
   w3 : UInt64
   deriving DecidableEq, Repr, BEq, Inhabited
 
+/-- Serialize a 64-bit little-endian integer into 8 bytes. -/
+def u64ToLeBytes (v : UInt64) : List UInt8 :=
+  [v.toUInt8, (v >>> 8).toUInt8, (v >>> 16).toUInt8, (v >>> 24).toUInt8,
+   (v >>> 32).toUInt8, (v >>> 40).toUInt8, (v >>> 48).toUInt8, (v >>> 56).toUInt8]
+
+/-- Serialize a 32-byte `Pubkey` into 32 little-endian bytes. -/
+def pubkeyToBytes (pk : Pubkey) : List UInt8 :=
+  u64ToLeBytes pk.w0 ++ u64ToLeBytes pk.w1 ++ u64ToLeBytes pk.w2 ++ u64ToLeBytes pk.w3
+
 /-- All-zero 32-byte Pubkey (also canonical System Program ID `11111111111111111111111111111111`). -/
 def Pubkey.zero : Pubkey := ⟨0, 0, 0, 0⟩
 
