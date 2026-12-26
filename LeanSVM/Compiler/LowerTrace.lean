@@ -140,7 +140,7 @@ private def passesToApp (dst : MonoVar) : Nat → MonoCode → Bool
     joined inline returns. Helper error payloads materialize before their output-slot stores. -/
 private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
     (narrowFacts : LowerNarrowMask.NarrowFactsCert)
-    (narrowOuts : List LowerNarrowMask.OutSlotSummary) (vars : VarMap) (loc : IRLoc)
+ (vars : VarMap) (loc : IRLoc)
     (dst : MonoVar) (rhs : MonoRhs)
     (body : MonoCode) (jpMap : List (MonoVar × Nat)) (kont : KontMode) (depth : Option Nat)
     (isUnitFallible : Bool := false) (wantsBool : Bool := true) :
@@ -166,7 +166,7 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
       if !staticError || loc.helperLabel?.isSome then
         if let some r := consumerReg? vars dst body blk ss then
           let fs := LowerRegFacts.atLoc p regFacts loc ++
-            LowerNarrowMask.regFactsAtLocNarrowWith narrowOuts p narrowFacts loc
+            LowerNarrowMask.regFactsAtLocNarrow p narrowFacts loc
           if LowerRegFacts.RegFact.eqImm r c ∈ fs then
             return (.val, .reg r, loc)
       return (.val, rep, loc)
@@ -222,7 +222,7 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
     if let some a := LowerMemory.access? ctx n then
       if fn == a.name then return (.mem, a.rep, advance loc 1)
     let fs := LowerRegFacts.atLoc p regFacts loc ++
-      LowerNarrowMask.regFactsAtLocNarrowWith narrowOuts p narrowFacts loc
+      LowerNarrowMask.regFactsAtLocNarrow p narrowFacts loc
     let candidates := LowerScalar.planWithFacts true fs vars fn args ++
       LowerScalar.planWithFacts false fs vars fn args
     let fitsSlice : (LowerScalar.Shape × VReg × VReg) → Bool := fun (sh, a, b) =>
@@ -377,7 +377,6 @@ structure ReplayState where
   pruneJoins : Bool := true
   regFacts : LowerRegFacts.RegFactsCert := []
   narrowFacts : LowerNarrowMask.NarrowFactsCert := []
-  narrowOuts : List LowerNarrowMask.OutSlotSummary := []
   inlineResumes : List (Nat × IRLoc) := []
   boolResumes : List Nat := []
   noScalarJoinLocs : List IRLoc := []
@@ -2084,7 +2083,7 @@ def replay (source : MonoProgram) (p : Program) :
       let wantsBool := match kont.site with
         | some (rid, _) => curSt.boolResumes.contains rid
         | none => true
-      let (rule, rep, next) ← binding p curSt.regFacts curSt.narrowFacts curSt.narrowOuts
+      let (rule, rep, next) ← binding p curSt.regFacts curSt.narrowFacts
         vars loc dst rhs body jpMap kont depth isUnitFallible wantsBool
       let continueBinding (rule : LowerRule) (rep : VarRep) (next : IRLoc) : ReplayM Nat := do
         let id ← node code loc vars rule kont jpMap depth reuse
@@ -2449,12 +2448,11 @@ def replay (source : MonoProgram) (p : Program) :
       let isBasicRealJmp := LowerControl.checkJmp ctx n j args
       let isBasicZeroJmp := !isBasicRealJmp && LowerControl.checkJmpZero ctx n j args
       let narrowCert := (← get).narrowFacts
-      let narrowOuts := (← get).narrowOuts
       let (isRealJmp, isAnyJmp) :=
         if isBasicRealJmp then (true, true)
         else if isBasicZeroJmp then (false, true)
         else
-          let narrowFs := LowerNarrowMask.regFactsAtLocNarrowWith narrowOuts p narrowCert loc
+          let narrowFs := LowerNarrowMask.regFactsAtLocNarrow p narrowCert loc
           if LowerControl.checkJmpFacts narrowFs ctx n j args ||
               LowerControl.checkJmpConstFacts narrowFs ctx n j args then (true, true)
           else (false, LowerControl.checkJmpZeroFacts narrowFs ctx n j args)
@@ -2714,7 +2712,6 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
             pruneJoins := prune
             regFacts := rf
             narrowFacts := nf
-            narrowOuts := LowerNarrowMask.helperOutSummaries p nf
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
@@ -2744,7 +2741,6 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
             pruneJoins := prune
             regFacts := replayRegFacts p
             narrowFacts := narrow
-            narrowOuts := LowerNarrowMask.helperOutSummaries p narrow
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
@@ -2778,7 +2774,6 @@ def joinSearchAttempts (entry : Lean.Name) (p : Program) (m : MonoProgram)
       pruneJoins := prune
       regFacts := facts
       narrowFacts := narrow
-      narrowOuts := LowerNarrowMask.helperOutSummaries p narrow
     }
   return st.joinAttempts
 

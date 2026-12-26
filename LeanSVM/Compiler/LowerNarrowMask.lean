@@ -245,24 +245,7 @@ def keepStackStore8 (off : Int16) (fs : List NarrowFact) : List NarrowFact :=
     | .ptrSlot _ _ => false
     | _ => true
 
-/-- Verified helper out-slot postcondition `(helperLabel, outParamIdx, mask)`. -/
-abbrev OutSlotSummary := String × Nat × UInt64
-
-def regUnmodified (f : Func) (r : VReg) : Bool :=
-  f.blocks.toList.all fun b =>
-    !b.params.toList.contains r &&
-      b.stmts.toList.all fun s => !s.defRegs.contains r
-
-def callOutSlotFacts (outs : List OutSlotSummary) (fs : List NarrowFact)
-    (lbl : String) (args : Array VReg) : List NarrowFact :=
-  outs.flatMap fun (l, outIdx, m) =>
-    if l == lbl then
-      match args.toList[outIdx]? with
-      | none => []
-      | some ar => (stackBaseOffs fs ar).map fun off => .stackSlot off m
-    else []
-
-def transferNarrowStmtWith (outs : List OutSlotSummary) (fs : List NarrowFact)
+def transferNarrowStmt (fs : List NarrowFact)
     (s : Stmt) : List NarrowFact :=
   let kept := killDefsNarrow s.defRegs fs
   match s with
@@ -293,8 +276,8 @@ def transferNarrowStmtWith (outs : List OutSlotSummary) (fs : List NarrowFact)
     killMemNarrow d fs
   | .alloc d _ =>
     killMemNarrow (some d) fs
-  | .call d lbl args =>
-    killMemNarrow d fs ++ callOutSlotFacts outs fs lbl args
+  | .call d _ _ =>
+    killMemNarrow d fs
   | .callTagWord t w _ _ => killDefsNarrow [t, w] (killMemNarrow none fs)
   | .binImm .and64 d _ imm =>
     kept ++ narrowAndFacts d (fun m => signExt32 imm == m)
@@ -310,15 +293,9 @@ def transferNarrowStmtWith (outs : List OutSlotSummary) (fs : List NarrowFact)
     if op.is32 then kept ++ [.reg (.masked d 0xffffffff)] else kept
   | _ => kept
 
-def transferNarrowStmt (fs : List NarrowFact) (s : Stmt) : List NarrowFact :=
-  transferNarrowStmtWith [] fs s
-
-def transferNarrowBlockWith (outs : List OutSlotSummary) (fs : List NarrowFact)
+def transferNarrowBlock (fs : List NarrowFact)
     (ss : List Stmt) : List NarrowFact :=
-  ss.foldl (transferNarrowStmtWith outs) fs
-
-def transferNarrowBlock (fs : List NarrowFact) (ss : List Stmt) : List NarrowFact :=
-  transferNarrowBlockWith [] fs ss
+  ss.foldl (transferNarrowStmt) fs
 
 private theorem signExt16_eq_ofInt (o : Int16) : signExt16 o = UInt64.ofInt o.toInt := by
   apply UInt64.toNat_inj.mp
@@ -704,10 +681,10 @@ private theorem evalIRStmt_mem_eq_nonStore (s : Stmt) (st st' : IRState)
   | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp [evalIRStmt] at he
 
-theorem transferNarrowWith_sound {outs : List OutSlotSummary}
+theorem transferNarrow_sound
     {fs : List NarrowFact} {s : Stmt} {st st' : IRState}
     (h : NarrowFactsHold fs st) (he : evalIRStmt s st = some st') :
-    NarrowFactsHold (transferNarrowStmtWith outs fs s) st' := by
+    NarrowFactsHold (transferNarrowStmt fs s) st' := by
   have hsp : st'.stackPtr = st.stackPtr := evalIRStmt_stackPtr_eq s st st' he
   have hvr : ∀ r, r ∉ s.defRegs → st'.vregs r = st.vregs r :=
     fun r hn => evalIRStmt_vreg_of_defReg_ne s st st' r hn he
@@ -931,11 +908,6 @@ theorem transferNarrowWith_sound {outs : List OutSlotSummary}
                BinOp.is32, ↓reduceIte] using evalAlu32_masked _ _ _)
       | exact hk
 
-theorem transferNarrow_sound {fs : List NarrowFact} {s : Stmt} {st st' : IRState}
-    (h : NarrowFactsHold fs st) (he : evalIRStmt s st = some st') :
-    NarrowFactsHold (transferNarrowStmt fs s) st' :=
-  transferNarrowWith_sound h he
-
 /-- Edge transfer for terminators, including `isBit` + `br.eq 0` false-edge -> `eqImm r 1`. -/
 structure NarrowEdge where
   target : BlockId
@@ -1094,72 +1066,7 @@ def entryNarrowFacts (cert : NarrowFactsCert) (f : Func) (bid : BlockId) : List 
 def useReachNarrow (cert : NarrowFactsCert) (f : Func) : Bool :=
   useReachFor (!cert.isEmpty) f
 
-def checkHelperOutSummary (outs : List OutSlotSummary) (cert : NarrowFactsCert)
-    (f : Func) (outIdx : Nat) (m : UInt64) : Bool :=
-  let reach := reachableSet f
-  let ur := useReachNarrow cert f
-  listNoDup f.params.toList &&
-    match f.params.toList[outIdx]? with
-    | none => false
-    | some outReg =>
-      regUnmodified f outReg &&
-        f.blocks.toList.all fun b =>
-          (ur && !(reach[b.id]?.getD false)) ||
-          match b.term with
-          | .ret _ =>
-            hasPtrSlotMask
-              (transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList)
-              outReg m
-          | _ => true
-
-def proposeOutSummaries (p : Program) (cert : NarrowFactsCert) : List OutSlotSummary :=
-  p.helpers.toList.filterMap fun f =>
-    if f.params.isEmpty || !listNoDup f.params.toList then none
-    else
-      let reach := reachableSet f
-      let outIdx := f.params.size - 1
-      match f.params.toList[outIdx]? with
-      | none => none
-      | some outReg =>
-        if !regUnmodified f outReg then none
-        else
-          let retBlocks := f.blocks.toList.filter fun b =>
-            (reach[b.id]?.getD false) &&
-            match b.term with | .ret _ => true | _ => false
-          if retBlocks.isEmpty then none
-          else
-            let mask? := strongestMask fun m =>
-              retBlocks.all fun b =>
-                hasPtrSlotMask
-                  (transferNarrowBlockWith [] (entryNarrowFacts cert f b.id) b.stmts.toList)
-                  outReg m
-            mask?.map fun m => (f.labelPrefix, outIdx, m)
-
-def helperOutSummaries (p : Program) (cert : NarrowFactsCert) : List OutSlotSummary :=
-  let raw := proposeOutSummaries p cert
-  if raw.all fun (lbl, outIdx, m) =>
-      match ProgramRefinement.findHelper? p.helpers.toList lbl with
-      | some hf => checkHelperOutSummary raw cert hf outIdx m
-      | none => false then raw else []
-
-theorem helperOutSummaries_valid (p : Program) (cert : NarrowFactsCert) :
-    ∀ s ∈ helperOutSummaries p cert,
-      ∃ hf, ProgramRefinement.findHelper? p.helpers.toList s.1 = some hf ∧
-        checkHelperOutSummary (helperOutSummaries p cert) cert hf s.2.1 s.2.2 = true := by
-  unfold helperOutSummaries
-  dsimp only
-  split
-  next h =>
-    intro s hs
-    have h1 := List.all_eq_true.mp h s hs
-    cases hf : ProgramRefinement.findHelper? p.helpers.toList s.1 with
-    | none => simp [hf] at h1
-    | some f => exact ⟨f, rfl, by simpa [hf] using h1⟩
-  next =>
-    intro s hs
-    cases hs
-
-def atLocNarrowWith (outs : List OutSlotSummary) (p : Program) (cert : NarrowFactsCert)
+def atLocNarrow (p : Program) (cert : NarrowFactsCert)
     (loc : IRLoc) : List NarrowFact :=
   match loc.func? p with
   | none => []
@@ -1167,44 +1074,32 @@ def atLocNarrowWith (outs : List OutSlotSummary) (p : Program) (cert : NarrowFac
     match findBlock? f.blocks.toList loc.blockId with
     | none => []
     | some b =>
-      transferNarrowBlockWith outs (entryNarrowFacts cert f loc.blockId)
+      transferNarrowBlock (entryNarrowFacts cert f loc.blockId)
         (b.stmts.toList.take loc.stmtIdx)
 
-def atLocNarrow (p : Program) (cert : NarrowFactsCert) (loc : IRLoc) : List NarrowFact :=
-  atLocNarrowWith (helperOutSummaries p cert) p cert loc
-
-def regFactsAtLocNarrowWith (outs : List OutSlotSummary) (p : Program) (cert : NarrowFactsCert)
+def regFactsAtLocNarrow (p : Program) (cert : NarrowFactsCert)
     (loc : IRLoc) : List RegFact :=
-  narrowToRegFacts (atLocNarrowWith outs p cert loc)
-
-def regFactsAtLocNarrow (p : Program) (cert : NarrowFactsCert) (loc : IRLoc) : List RegFact :=
   narrowToRegFacts (atLocNarrow p cert loc)
 
 abbrev NarrowCallSite := String × Array VReg × List NarrowFact
 
-def scanNarrowCallsWith (outs : List OutSlotSummary) (fs : List NarrowFact) :
+def scanNarrowCalls (fs : List NarrowFact) :
     List Stmt → List NarrowCallSite
   | [] => []
   | s :: ss =>
-    let tail := scanNarrowCallsWith outs (transferNarrowStmtWith outs fs s) ss
+    let tail := scanNarrowCalls (transferNarrowStmt fs s) ss
     match callee? s with
     | some (l, a) => (l, a, fs) :: tail
     | none => tail
 
-def scanNarrowCalls (fs : List NarrowFact) : List Stmt → List NarrowCallSite :=
-  scanNarrowCallsWith [] fs
-
-def narrowSitesWith (outs : List OutSlotSummary) (p : Program) (C : NarrowFactsCert) :
+def narrowSites (p : Program) (C : NarrowFactsCert) :
     List NarrowCallSite :=
   (p.entry :: p.helpers.toList).flatMap fun f =>
     let reach := reachableSet f
     let ur := useReachNarrow C f
     f.blocks.toList.flatMap fun b =>
       if ur && !(reach[b.id]?.getD false) then []
-      else scanNarrowCallsWith outs (entryNarrowFacts C f b.id) b.stmts.toList
-
-def narrowSites (p : Program) (C : NarrowFactsCert) : List NarrowCallSite :=
-  narrowSitesWith (helperOutSummaries p C) p C
+      else scanNarrowCalls (entryNarrowFacts C f b.id) b.stmts.toList
 
 def narrowCallsTo (S : List NarrowCallSite) (f : Func) : List NarrowCallSite :=
   S.filter (·.1 == f.labelPrefix)
@@ -1243,12 +1138,12 @@ def checkHelperEntryNarrow (S : List NarrowCallSite) (C : NarrowFactsCert) (f : 
     | .packSlot ptr off m => supportsPackSlotNarrow (narrowCallsTo S f) f ptr off m
     | _ => false
 
-def checkNarrowFuncWith (outs : List OutSlotSummary) (cert : NarrowFactsCert) (f : Func) : Bool :=
+def checkNarrowFunc (cert : NarrowFactsCert) (f : Func) : Bool :=
   let reach := reachableSet f
   let ur := useReachNarrow cert f
   f.blocks.toList.all fun b =>
     (ur && !(reach[b.id]?.getD false)) ||
-    let after := transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList
+    let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
     (narrowEdges after b.term).all fun e =>
       match findBlock? f.blocks.toList e.target with
       | none => true
@@ -1256,22 +1151,18 @@ def checkNarrowFuncWith (outs : List OutSlotSummary) (cert : NarrowFactsCert) (f
         let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
         (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact
 
-def checkNarrowFunc (cert : NarrowFactsCert) (f : Func) : Bool :=
-  checkNarrowFuncWith [] cert f
-
 def checkNarrowFacts (p : Program) (cert : NarrowFactsCert) : Bool :=
-  let outs := helperOutSummaries p cert
-  let sites := narrowSitesWith outs p cert
-  ((entryNarrowFacts cert p.entry 0).isEmpty && checkNarrowFuncWith outs cert p.entry) &&
+  let sites := narrowSites p cert
+  ((entryNarrowFacts cert p.entry 0).isEmpty && checkNarrowFunc cert p.entry) &&
     p.helpers.toList.all fun f =>
-      checkNarrowFuncWith outs cert f && checkHelperEntryNarrow sites cert f
+      checkNarrowFunc cert f && checkHelperEntryNarrow sites cert f
 
 /-! ## Untrusted fast worklist solver (independently validated by `checkNarrowFacts`) -/
 
 private def uniqueNarrowFacts (fs : List NarrowFact) : List NarrowFact :=
   fs.foldl (fun acc f => if acc.contains f then acc else f :: acc) [] |>.reverse
 
-private def scanAndTransferNarrowAux (outs : List OutSlotSummary) (fs : List NarrowFact)
+private def scanAndTransferNarrowAux (fs : List NarrowFact)
     (acc : List NarrowCallSite) :
     List Stmt → List NarrowFact × List NarrowCallSite
   | [] => (fs, acc.reverse)
@@ -1279,11 +1170,11 @@ private def scanAndTransferNarrowAux (outs : List OutSlotSummary) (fs : List Nar
     let acc' := match callee? s with
       | some (l, a) => (l, a, fs) :: acc
       | none => acc
-    scanAndTransferNarrowAux outs (transferNarrowStmtWith outs fs s) acc' rest
+    scanAndTransferNarrowAux (transferNarrowStmt fs s) acc' rest
 
-private def scanAndTransferNarrow (outs : List OutSlotSummary) (fs0 : List NarrowFact)
+private def scanAndTransferNarrow (fs0 : List NarrowFact)
     (ss : List Stmt) : List NarrowFact × List NarrowCallSite :=
-  scanAndTransferNarrowAux outs fs0 [] ss
+  scanAndTransferNarrowAux fs0 [] ss
 
 private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact :=
   match ins with
@@ -1532,7 +1423,7 @@ private def pushNarrowQ (inQ : Array Bool) (back : List Nat) (bid : Nat) :
   if inQ[bid]?.getD false then (inQ, back)
   else (inQ.set! bid true, bid :: back)
 
-private def drainNarrowQ (outs : List OutSlotSummary)
+private def drainNarrowQ
     (blocks : Array (Option Block)) (keepRegs : Option (Array Bool)) (loadSlots : List Int16) :
     Nat → List Nat → List Nat → Array Bool → Array Bool → Array (List NarrowFact) →
     Array Bool × Array (List NarrowFact)
@@ -1549,7 +1440,7 @@ private def drainNarrowQ (outs : List OutSlotSummary)
       let inQ0 := inQ.set! bid false
       match blocks[bid]? with
       | some (some b) =>
-        let after := transferNarrowBlockWith outs (ent[bid]?.getD []) b.stmts.toList
+        let after := transferNarrowBlock (ent[bid]?.getD []) b.stmts.toList
         let (inQ1, back1, visited1, ent1) := (narrowEdges after b.term).foldl
           (fun (iq, bk, vis, cur) edge =>
             if edge.target == 0 then (iq, bk, vis, cur)
@@ -1573,10 +1464,10 @@ private def drainNarrowQ (outs : List OutSlotSummary)
                   else (iq, bk, vis, cur)
             | _ => (iq, bk, vis, cur))
           (inQ0, back', visited, ent)
-        drainNarrowQ outs blocks keepRegs loadSlots fuel front' back1 inQ1 visited1 ent1
-      | _ => drainNarrowQ outs blocks keepRegs loadSlots fuel front' back' inQ0 visited ent
+        drainNarrowQ blocks keepRegs loadSlots fuel front' back1 inQ1 visited1 ent1
+      | _ => drainNarrowQ blocks keepRegs loadSlots fuel front' back' inQ0 visited ent
 
-private def solveFuncNarrow (outs : List OutSlotSummary) (f : Func)
+private def solveFuncNarrow (f : Func)
     (blocks : Array (Option Block)) (keepRegs : Option (Array Bool))
     (bb0Facts : List NarrowFact) : Array (List NarrowFact) :=
   let sz := blocks.size
@@ -1585,26 +1476,26 @@ private def solveFuncNarrow (outs : List OutSlotSummary) (f : Func)
   let vis0 := (Array.replicate sz false).set! 0 true
   let inQ0 := (Array.replicate sz false).set! 0 true
   let fuel := max 64 (sz * 12)
-  (drainNarrowQ outs blocks keepRegs loadSlots fuel [0] [] inQ0 vis0 ent0).2
+  (drainNarrowQ blocks keepRegs loadSlots fuel [0] [] inQ0 vis0 ent0).2
 
 private def findLabelIdxAux (lbl : String) : Nat → List Func → Option Nat
   | _, [] => none
   | idx, f :: rest =>
     if f.labelPrefix == lbl then some idx else findLabelIdxAux lbl (idx + 1) rest
 
-private def scanFuncCallsNarrow (outs : List OutSlotSummary) (funcs : List Func) (f : Func)
+private def scanFuncCallsNarrow (funcs : List Func) (f : Func)
     (ent : Array (List NarrowFact)) : List (Nat × NarrowCallSite) :=
   let reach := reachableSet f
   f.blocks.toList.foldl (fun calls b =>
     if !(reach[b.id]?.getD false) then calls
     else
-      let (_, cs) := scanAndTransferNarrow outs (ent[b.id]?.getD []) b.stmts.toList
+      let (_, cs) := scanAndTransferNarrow (ent[b.id]?.getD []) b.stmts.toList
       cs.foldl (fun acc site =>
         match findLabelIdxAux site.1 0 funcs with
         | some ci => (ci, site) :: acc
         | none => acc) calls) []
 
-private def bb0IncomingNarrow (outs : List OutSlotSummary) (f : Func)
+private def bb0IncomingNarrow (f : Func)
     (blocks : Array (Option Block)) (ent : Array (List NarrowFact)) : List (List NarrowFact) :=
   let reach := reachableSet f
   match blocks[0]? with
@@ -1612,17 +1503,17 @@ private def bb0IncomingNarrow (outs : List OutSlotSummary) (f : Func)
     f.blocks.toList.foldl (fun acc pred =>
       if !(reach[pred.id]?.getD false) then acc
       else
-        let after := transferNarrowBlockWith outs (ent[pred.id]?.getD []) pred.stmts.toList
+        let after := transferNarrowBlock (ent[pred.id]?.getD []) pred.stmts.toList
         (narrowEdges after pred.term).foldl (fun acc0 edge =>
           if edge.target == 0 then
             paramNarrowFacts (after ++ edge.extra) b0.params edge.args :: acc0
           else acc0) acc) []
   | _ => []
 
-private def computeHelperBb0Narrow (outs : List OutSlotSummary) (f : Func)
+private def computeHelperBb0Narrow (f : Func)
     (blocks : Array (Option Block)) (ent : Array (List NarrowFact))
     (incomingSites : List NarrowCallSite) (packLoads : List (VReg × Int16)) : List NarrowFact :=
-  let ins := bb0IncomingNarrow outs f blocks ent
+  let ins := bb0IncomingNarrow f blocks ent
   let regEntry := f.params.toList.flatMap fun r =>
     (strongestMask fun m =>
       supportsMaskNarrow incomingSites f r m &&
@@ -1647,7 +1538,7 @@ private def entriesToCert (funcs : Array Func) (entries : Array (Array (List Nar
         let fs := ent[b.id]?.getD []
         if fs.isEmpty then none else some ((f.name, b.id), fs)
 
-private def interprocNarrowLoop (outs : List OutSlotSummary) (funcs : Array Func)
+private def interprocNarrowLoop (funcs : Array Func)
     (blocksArr : Array (Array (Option Block))) (keepsArr : Array (Option (Array Bool)))
     (packLoadsArr : Array (List (VReg × Int16))) :
     Nat → Array (Array (List NarrowFact)) → Array (Array (List NarrowFact))
@@ -1657,7 +1548,7 @@ private def interprocNarrowLoop (outs : List OutSlotSummary) (funcs : Array Func
     let allCalls := (List.range funcs.size).flatMap fun fi =>
       match funcs[fi]? with
       | none => []
-      | some f => scanFuncCallsNarrow outs funcList f (entries[fi]?.getD #[])
+      | some f => scanFuncCallsNarrow funcList f (entries[fi]?.getD #[])
     let callsByFunc := allCalls.foldl
       (fun (arr : Array (List NarrowCallSite)) (ci, site) =>
         arr.set! ci (site :: arr[ci]?.getD []))
@@ -1671,14 +1562,14 @@ private def interprocNarrowLoop (outs : List OutSlotSummary) (funcs : Array Func
         let oldBb0 := curFi[0]?.getD []
         let blocksFi := blocksArr[fi]?.getD #[]
         let keepsFi := keepsArr[fi]?.getD none
-        let newBb0 := computeHelperBb0Narrow outs f blocksFi curFi
+        let newBb0 := computeHelperBb0Narrow f blocksFi curFi
           (callsByFunc[fi]?.getD []) (packLoadsArr[fi]?.getD [])
         if newBb0 != oldBb0 then
-          let solved := solveFuncNarrow outs f blocksFi keepsFi newBb0
+          let solved := solveFuncNarrow f blocksFi keepsFi newBb0
           (cur.set! fi solved, true)
         else (cur, ch)) (entries, false)
     if changed then
-      interprocNarrowLoop outs funcs blocksArr keepsArr packLoadsArr fuel nextEntries
+      interprocNarrowLoop funcs blocksArr keepsArr packLoadsArr fuel nextEntries
     else nextEntries
 
 def inferNarrowFacts (p : Program) : NarrowFactsCert :=
@@ -1691,15 +1582,8 @@ def inferNarrowFacts (p : Program) : NarrowFactsCert :=
     match funcs[fi]? with
     | none => #[]
     | some f =>
-      solveFuncNarrow [] f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none) []).toArray
-  let outs0 := helperOutSummaries p (entriesToCert funcs init0)
-  let initEntries := if outs0.isEmpty then init0
-    else ((List.range funcs.size).map fun fi =>
-      match funcs[fi]? with
-      | none => #[]
-      | some f =>
-        solveFuncNarrow outs0 f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none) []).toArray
-  let final := interprocNarrowLoop outs0 funcs blocksArr keepsArr packLoadsArr 6 initEntries
+      solveFuncNarrow f (blocksArr[fi]?.getD #[]) (keepsArr[fi]?.getD none) []).toArray
+  let final := interprocNarrowLoop funcs blocksArr keepsArr packLoadsArr 6 init0
   entriesToCert funcs final
 
 def computeNarrowFacts (p : Program) : NarrowFactsCert :=
@@ -1708,27 +1592,22 @@ def computeNarrowFacts (p : Program) : NarrowFactsCert :=
 
 /-! ## Operational soundness and `StackSegs` preservation -/
 
-theorem scanNarrowWith_mem {outs : List OutSlotSummary} {xs : List Stmt} {i : Nat} {s l a rest}
+theorem scanNarrow_mem {xs : List Stmt} {i : Nat} {s l a rest}
     (fs : List NarrowFact) (hc : callee? s = some (l, a)) (hd : xs.drop i = s :: rest) :
-    (l, a, transferNarrowBlockWith outs fs (xs.take i)) ∈ scanNarrowCallsWith outs fs xs := by
+    (l, a, transferNarrowBlock fs (xs.take i)) ∈ scanNarrowCalls fs xs := by
   induction i generalizing xs fs with
   | zero =>
     simp only [List.drop_zero] at hd
-    simp [hd, scanNarrowCallsWith, transferNarrowBlockWith, hc]
+    simp [hd, scanNarrowCalls, transferNarrowBlock, hc]
   | succ i ih =>
     cases xs with
     | nil => simp at hd
     | cons s xs =>
-      have ht := ih (transferNarrowStmtWith outs fs s) (xs := xs) hd
-      simp only [transferNarrowBlockWith, scanNarrowCallsWith, List.take_succ_cons, List.foldl_cons]
+      have ht := ih (transferNarrowStmt fs s) (xs := xs) hd
+      simp only [transferNarrowBlock, scanNarrowCalls, List.take_succ_cons, List.foldl_cons]
       split
       · exact List.mem_cons_of_mem _ ht
       · exact ht
-
-theorem scanNarrow_mem {xs : List Stmt} {i : Nat} {s l a rest} (fs : List NarrowFact)
-    (hc : callee? s = some (l, a)) (hd : xs.drop i = s :: rest) :
-    (l, a, transferNarrowBlock fs (xs.take i)) ∈ scanNarrowCalls fs xs :=
-  scanNarrowWith_mem fs hc hd
 
 theorem narrowCallArg_mask_sound {c : IRCursor} {fs : List NarrowFact} {a : Array VReg} {i m}
     (hh : NarrowFactsHold fs c.st) (ha : narrowArgOK i m a fs = true) (hi : i < a.toList.length) :
@@ -1827,33 +1706,17 @@ theorem calleeInit_narrow_packSlot {c : IRCursor} {f : Func} {b : Block} {a : Ar
   | _ => simp at hcheck
 
 def CursorNarrowFactsOk (p : Program) (cert : NarrowFactsCert) (c : IRCursor) : Prop :=
-  let outs := helperOutSummaries p cert
-  (c.func ∈ p.entry :: p.helpers.toList ∧ checkNarrowFuncWith outs cert c.func = true ∧
+  (c.func ∈ p.entry :: p.helpers.toList ∧ checkNarrowFunc cert c.func = true ∧
     (useReachNarrow cert c.func = true → (reachableSet c.func)[c.bid]?.getD false = true)) ∧
   ∃ b i,
     findBlock? c.func.blocks.toList c.bid = some b ∧
     c.stmts = b.stmts.toList.drop i ∧ i ≤ b.stmts.size ∧
     NarrowFactsHold
-      (transferNarrowBlockWith outs (entryNarrowFacts cert c.func c.bid) (b.stmts.toList.take i))
+      (transferNarrowBlock (entryNarrowFacts cert c.func c.bid) (b.stmts.toList.take i))
       c.st
 
-def StackLinkOk (p : Program) : List IRCursor → Prop
-  | [] => True
-  | [_] => True
-  | ce :: c :: cs =>
-    (∃ s lbl args rest, c.stmts = s :: rest ∧ callee? s = some (lbl, args) ∧
-      ProgramRefinement.findHelper? p.helpers.toList lbl = some ce.func ∧
-      (args.size == ce.func.params.size) = true ∧
-      ∀ (i : Nat) (outReg ar : VReg),
-        ce.func.params.toList[i]? = some outReg →
-        args.toList[i]? = some ar →
-        listNoDup ce.func.params.toList = true →
-        regUnmodified ce.func outReg = true →
-        ce.st.vregs outReg = c.st.vregs ar) ∧
-    StackLinkOk p (c :: cs)
-
 def StackNarrowFactsOk (p : Program) (cert : NarrowFactsCert) (cs : List IRCursor) : Prop :=
-  (∀ c ∈ cs, CursorNarrowFactsOk p cert c) ∧ StackLinkOk p cs
+  ∀ c ∈ cs, CursorNarrowFactsOk p cert c
 
 theorem cursor_atLocNarrow {p cert loc c} (h : CursorNarrowFactsOk p cert c)
     (hf : loc.func? p = some c.func) (hb : c.bid = loc.blockId)
@@ -1866,7 +1729,7 @@ theorem cursor_atLocNarrow {p cert loc c} (h : CursorNarrowFactsOk p cert c)
   have hd := List.drop_eq_drop_iff.mp (hdrop.symm.trans hs)
   have ht : blk.stmts.toList.take i = blk.stmts.toList.take loc.stmtIdx :=
     List.take_eq_take_iff.mpr hd
-  simpa [atLocNarrow, atLocNarrowWith, hf, ← hb, hblk, ht] using hh
+  simpa [atLocNarrow, atLocNarrow, hf, ← hb, hblk, ht] using hh
 
 theorem cursor_regFactsAtLocNarrow {p cert loc c} (h : CursorNarrowFactsOk p cert c)
     (hf : loc.func? p = some c.func) (hb : c.bid = loc.blockId)
@@ -1875,22 +1738,16 @@ theorem cursor_regFactsAtLocNarrow {p cert loc c} (h : CursorNarrowFactsOk p cer
     FactsHold (regFactsAtLocNarrow p cert loc) c.st :=
   narrowToRegFacts_sound (cursor_atLocNarrow h hf hb hblk hs)
 
-theorem prefixNarrowWith_step {outs : List OutSlotSummary} {xs : List Stmt} {i : Nat} {s rest}
+theorem prefixNarrow_step {xs : List Stmt} {i : Nat} {s rest}
     (h : xs.drop i = s :: rest) (fs : List NarrowFact) :
-    transferNarrowBlockWith outs fs (xs.take (i + 1)) =
-      transferNarrowStmtWith outs (transferNarrowBlockWith outs fs (xs.take i)) s := by
-  simp [List.take_add, h, transferNarrowBlockWith, List.foldl_append]
-
-theorem prefixNarrow_step {xs : List Stmt} {i : Nat} {s rest} (h : xs.drop i = s :: rest)
-    (fs : List NarrowFact) :
     transferNarrowBlock fs (xs.take (i + 1)) =
-      transferNarrowStmt (transferNarrowBlock fs (xs.take i)) s :=
-  prefixNarrowWith_step h fs
+      transferNarrowStmt (transferNarrowBlock fs (xs.take i)) s := by
+  simp [List.take_add, h, transferNarrowBlock, List.foldl_append]
 
 theorem cursorNarrow_stmt {p cert c s rest st'} (h : CursorNarrowFactsOk p cert c)
     (hs : c.stmts = s :: rest)
     (htransfer : ∀ fs, NarrowFactsHold fs c.st →
-      NarrowFactsHold (transferNarrowStmtWith (helperOutSummaries p cert) fs s) st') :
+      NarrowFactsHold (transferNarrowStmt fs s) st') :
     CursorNarrowFactsOk p cert { c with stmts := rest, st := st' } := by
   obtain ⟨hc, b, i, hb, hdrop, _, hh⟩ := h
   have hd : b.stmts.toList.drop i = s :: rest := hdrop.symm.trans hs
@@ -1898,7 +1755,7 @@ theorem cursorNarrow_stmt {p cert c s rest st'} (h : CursorNarrowFactsOk p cert 
   simp only [List.length_drop, Array.length_toList, List.length_cons] at hlen
   refine ⟨hc, b, i + 1, hb, ?_, by omega, ?_⟩
   · simp [List.drop_add_one_eq_tail_drop, hd]
-  · rw [prefixNarrowWith_step hd]
+  · rw [prefixNarrow_step hd]
     exact htransfer _ hh
 
 private theorem narrowEdge_target_mem {fs : List NarrowFact} {t : Term} {e : NarrowEdge}
@@ -1936,17 +1793,17 @@ theorem cursorNarrow_jump {p cert c blk tb tgt args} (h : CursorNarrowFactsOk p 
   rw [List.take_of_length_le hlen] at hh
   obtain ⟨hmem, hid⟩ := findBlock_mem hb
   have hh' : NarrowFactsHold
-      (transferNarrowBlockWith (helperOutSummaries p cert)
+      (transferNarrowBlock
         (entryNarrowFacts cert c.func blk.id) blk.stmts.toList) c.st := by
     simpa [hid] using hh
   obtain ⟨edge, hedge, htarget, hargs, hextra⟩ := narrowEdge_sound hh' he
   have hchk := List.all_eq_true.mp hc.2.1 blk hmem
-  have hv : (narrowEdges (transferNarrowBlockWith (helperOutSummaries p cert)
+  have hv : (narrowEdges (transferNarrowBlock
       (entryNarrowFacts cert c.func blk.id) blk.stmts.toList) blk.term).all (fun e =>
         match findBlock? c.func.blocks.toList e.target with
         | none => true
         | some tb =>
-          let out := paramNarrowFacts (transferNarrowBlockWith (helperOutSummaries p cert)
+          let out := paramNarrowFacts (transferNarrowBlock
             (entryNarrowFacts cert c.func blk.id) blk.stmts.toList ++ e.extra) tb.params e.args
           (entryNarrowFacts cert c.func e.target).all fun fact => entailsNarrowFact out fact) = true := by
     rcases Bool.or_eq_true_iff.mp hchk with hskip | hedges
@@ -1967,24 +1824,6 @@ theorem cursorNarrow_jump {p cert c blk tb tgt args} (h : CursorNarrowFactsOk p 
     exact ht' ▸ useReachFor_step hur hmem hr0 hedge' (ht' ▸ ht)
   · intro fact hfact
     exact entailsNarrowFact_sound hout (List.all_eq_true.mp hv fact hfact)
-
-private theorem regUnmodified_stmt_ne {f : Func} {b : Block} {s : Stmt} {r : VReg}
-    (hu : regUnmodified f r = true) (hb : b ∈ f.blocks.toList) (hs : s ∈ b.stmts.toList) :
-    r ∉ s.defRegs := by
-  have h1 := List.all_eq_true.mp hu b hb
-  obtain ⟨_, hstmts⟩ := Bool.and_eq_true_iff.mp h1
-  have h2 := List.all_eq_true.mp hstmts s hs
-  simpa using h2
-
-private theorem regUnmodified_param_not_mem {f : Func} {b : Block} {r : VReg}
-    (hu : regUnmodified f r = true) (hb : b ∈ f.blocks.toList) :
-    r ∉ b.params.toList := by
-  have h1 := List.all_eq_true.mp hu b hb
-  obtain ⟨hp, _⟩ := Bool.and_eq_true_iff.mp h1
-  intro hmem
-  have hc : b.params.toList.contains r = true := List.contains_iff_mem.mpr hmem
-  rw [hc] at hp
-  cases hp
 
 private theorem bindParallelVals_vreg_not_mem (st : IRState) (bs : List (VReg × UInt64)) (r : VReg)
     (hnot : ∀ p ∈ bs, p.1 ≠ r) :
@@ -2014,151 +1853,6 @@ private theorem hostResult_vreg_ne (st : IRState) (d : Option VReg) (rv : UInt64
     have hne' : dr ≠ r := fun he => hne (congrArg some he)
     simp [hostResult, IRState.setVReg, hne'.symm]
 
-private theorem IRStep_func_eq {p c c'} (step : IRStep p c c') : c'.func = c.func := by
-  cases step
-  all_goals rfl
-
-private theorem IRSegs_func_eq {p c c'} (segs : IRSegs p c c') : c'.func = c.func :=
-  @IRSegs.rec p
-    (fun c c' _ => c'.func = c.func)
-    (fun c c' _ => c'.func = c.func)
-    (fun _ _ _ => rfl)
-    (fun _ _ => rfl)
-    (fun _ _ _ _ _ _ _ => rfl)
-    (fun _ _ _ _ _ _ _ => rfl)
-    (fun _ _ _ _ _ => rfl)
-    (fun _ => rfl)
-    (fun _ _ ih1 ih2 => ih2.trans ih1)
-    c c' segs
-
-private theorem IRStep_preserves_unmodified {p cert c c' r} (step : IRStep p c c')
-    (h : CursorNarrowFactsOk p cert c) (hu : regUnmodified c.func r = true) :
-    c'.st.vregs r = c.st.vregs r := by
-  obtain ⟨_, b, i, hb, hdrop, _, _⟩ := h
-  have hbm := (findBlock_mem hb).1
-  cases step with
-  | @plain _ s _ _ hs _ he =>
-    have hmem : s ∈ b.stmts.toList := by
-      have hd : b.stmts.toList.drop i = s :: _ := hdrop.symm.trans hs
-      exact List.mem_of_mem_drop (hd ▸ List.mem_cons_self)
-    exact evalIRStmt_vreg_of_defReg_ne _ _ _ r (regUnmodified_stmt_ne hu hbm hmem) he
-  | @syscall _ d sym args _ _ _ _ hs _ =>
-    have hmem : Stmt.syscall d sym args ∈ b.stmts.toList := by
-      have hd : b.stmts.toList.drop i = Stmt.syscall d sym args :: _ := hdrop.symm.trans hs
-      exact List.mem_of_mem_drop (hd ▸ List.mem_cons_self)
-    exact hostResult_vreg_ne _ _ _ _ r (by simpa [Stmt.defRegs, eq_comm] using regUnmodified_stmt_ne hu hbm hmem)
-  | @call _ d lbl args _ _ _ _ _ _ _ hs _ _ _ _ _ =>
-    have hmem : Stmt.call d lbl args ∈ b.stmts.toList := by
-      have hd : b.stmts.toList.drop i = Stmt.call d lbl args :: _ := hdrop.symm.trans hs
-      exact List.mem_of_mem_drop (hd ▸ List.mem_cons_self)
-    exact hostResult_vreg_ne _ _ _ _ r (by simpa [Stmt.defRegs, eq_comm] using regUnmodified_stmt_ne hu hbm hmem)
-  | @callTagWord _ t w lbl args _ _ _ _ _ _ _ _ hs _ _ _ _ _ =>
-    have hmem : Stmt.callTagWord t w lbl args ∈ b.stmts.toList := by
-      have hd : b.stmts.toList.drop i = Stmt.callTagWord t w lbl args :: _ := hdrop.symm.trans hs
-      exact List.mem_of_mem_drop (hd ▸ List.mem_cons_self)
-    have hne := regUnmodified_stmt_ne hu hbm hmem
-    simp only [Stmt.defRegs, List.mem_cons, List.not_mem_nil, or_false, not_or] at hne
-    simp only [IRState.setVReg_ne _ _ _ _ hne.2, IRState.setVReg_ne _ _ _ _ hne.1]
-    rfl
-  | jump _ _ _ ht _ =>
-    exact bindBlockParams_vreg_not_mem _ _ _ r (regUnmodified_param_not_mem hu (findBlock_mem ht).1)
-
-private theorem callOutSlotFacts_sound {p : Program} {cert : NarrowFactsCert}
-    {c ce : IRCursor} {d : Option VReg} {lbl : String} {args : Array VReg}
-    {rv : UInt64} {mem' : UInt64 → UInt8} {env' : CompileProofs.SvmMeta} {fs : List NarrowFact}
-    (hfs : NarrowFactsHold fs c.st)
-    (hce : CursorNarrowFactsOk p cert ce)
-    (hret : ce.Ret rv mem' env')
-    (hfunc : ProgramRefinement.findHelper? p.helpers.toList lbl = some ce.func)
-    (hunmod : ∀ (i : Nat) (outReg ar : VReg),
-      ce.func.params.toList[i]? = some outReg →
-      args.toList[i]? = some ar →
-      listNoDup ce.func.params.toList = true →
-      regUnmodified ce.func outReg = true →
-      ce.st.vregs outReg = c.st.vregs ar) :
-    NarrowFactsHold (callOutSlotFacts (helperOutSummaries p cert) fs lbl args)
-      (hostResult c.st d rv mem') := by
-  intro f hf
-  obtain ⟨sum, hsum, hf'⟩ := List.mem_flatMap.mp hf
-  rcases sum with ⟨l, outIdx, m⟩
-  dsimp only at hf'
-  split at hf'
-  next hl =>
-    have hl' : l = lbl := eq_of_beq hl
-    subst hl'
-    cases ha : args.toList[outIdx]? with
-    | none => simp [ha] at hf'
-    | some ar =>
-      simp only [ha] at hf'
-      obtain ⟨off, hoff, rfl⟩ := List.mem_map.mp hf'
-      obtain ⟨bf, hbf, hbfmap⟩ := List.mem_filterMap.mp hoff
-      cases bf with
-      | stackBase r' off' =>
-        dsimp only at hbfmap
-        split at hbfmap
-        next hr' =>
-          injection hbfmap with hbfmap
-          subst hbfmap
-          have hr : r' = ar := eq_of_beq hr'
-          subst hr
-          have hbase : c.st.vregs r' = c.st.stackPtr + signExt16 off' := hfs _ hbf
-          obtain ⟨hf0, hfind0, hchk⟩ := helperOutSummaries_valid p cert _ hsum
-          have hfeq : hf0 = ce.func := Option.some.inj (hfind0.symm.trans hfunc)
-          subst hfeq
-          obtain ⟨hnodup, hchk2⟩ := Bool.and_eq_true_iff.mp hchk
-          cases hp : ce.func.params.toList[outIdx]? with
-          | none => simp [hp] at hchk2
-          | some outReg =>
-            simp only [hp, Bool.and_eq_true, List.all_eq_true] at hchk2
-            obtain ⟨hu, hblks⟩ := hchk2
-            obtain ⟨hceStmts, rblk, hrfind, hreval, hrmem, _⟩ := hret
-            obtain ⟨hrmemBlk, hrid⟩ := findBlock_mem hrfind
-            have hrb0 := hblks rblk hrmemBlk
-            cases hterm : rblk.term with
-            | ret rvReg =>
-              obtain ⟨⟨_, _, hreachCe⟩, cblk, ci, hcfind, hcdrop, _, hchold⟩ := hce
-              have hcbeq : cblk = rblk := Option.some.inj (hcfind.symm.trans hrfind)
-              subst cblk
-              have hrb : hasPtrSlotMask (transferNarrowBlockWith (helperOutSummaries p cert)
-                  (entryNarrowFacts cert ce.func rblk.id) rblk.stmts.toList) outReg m = true := by
-                rcases Bool.or_eq_true_iff.mp hrb0 with hskip | hok
-                · obtain ⟨hur, hnot⟩ := Bool.and_eq_true_iff.mp hskip
-                  have hrc := hreachCe hur
-                  rw [hrid, hrc] at hnot
-                  cases hnot
-                · simpa [hterm] using hok
-              have hclen : rblk.stmts.toList.length ≤ ci :=
-                List.drop_eq_nil_iff.mp (hcdrop.symm.trans hceStmts)
-              rw [List.take_of_length_le hclen] at hchold
-              have hchold' : NarrowFactsHold
-                  (transferNarrowBlockWith (helperOutSummaries p cert)
-                    (entryNarrowFacts cert ce.func rblk.id) rblk.stmts.toList) ce.st := by
-                simpa [hrid] using hchold
-              have hptr := hasPtrSlotMask_sound hchold' hrb
-              have hvEq : ce.st.vregs outReg = c.st.vregs r' :=
-                hunmod outIdx outReg r' hp ha hnodup hu
-              have hmemHost : (hostResult c.st d rv mem').mem = mem' := by
-                cases d
-                all_goals rfl
-              have hspHost : (hostResult c.st d rv mem').stackPtr = c.st.stackPtr := by
-                cases d
-                all_goals rfl
-              change loadBytes (hostResult c.st d rv mem').mem
-                  ((hostResult c.st d rv mem').stackPtr + signExt16 off') .b8 &&& m =
-                loadBytes (hostResult c.st d rv mem').mem
-                  ((hostResult c.st d rv mem').stackPtr + signExt16 off') .b8
-              rw [hmemHost, hspHost, ← hrmem, ← hbase, ← hvEq]
-              exact hptr
-            | jmp _ _ | unreach | retTagWord _ _ =>
-              simp [hterm, evalIRTerm] at hreval
-            | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ =>
-              simp only [hterm, evalIRTerm] at hreval
-              split at hreval
-              all_goals cases hreval
-        next => simp at hbfmap
-      | _ => simp at hbfmap
-  next => cases hf'
-
 theorem checkHelperEntryNarrow_sound {p C c s l a rest f} (b : Block)
     (h : CursorNarrowFactsOk p C c) (hs : c.stmts = s :: rest) (hc : callee? s = some (l, a))
     (hf : ProgramRefinement.findHelper? p.helpers.toList l = some f)
@@ -2169,10 +1863,10 @@ theorem checkHelperEntryNarrow_sound {p C c s l a rest f} (b : Block)
   obtain ⟨hm, hid⟩ := findBlock_mem hb
   have hl : f.labelPrefix = l := by simpa using List.find?_some hf
   subst l
-  let fs := transferNarrowBlockWith (helperOutSummaries p C)
+  let fs := transferNarrowBlock
     (entryNarrowFacts C c.func c.bid) (blk.stmts.toList.take i)
   have ht : (f.labelPrefix, a, fs) ∈ narrowCallsTo (narrowSites p C) f := by
-    simp only [narrowCallsTo, narrowSites, narrowSitesWith]
+    simp only [narrowCallsTo, narrowSites, narrowSites]
     refine List.mem_filter.mpr ⟨List.mem_flatMap.mpr ⟨_, hmem,
       List.mem_flatMap.mpr ⟨_, hm, ?_⟩⟩, by simp⟩
     split
@@ -2183,7 +1877,7 @@ theorem checkHelperEntryNarrow_sound {p C c s l a rest f} (b : Block)
       cases hnot
     next =>
       rw [hid]
-      exact scanNarrowWith_mem _ hc (hd.symm.trans hs)
+      exact scanNarrow_mem _ hc (hd.symm.trans hs)
   intro fact hfact
   have ok := List.all_eq_true.mp hk fact hfact
   cases fact with
@@ -2203,186 +1897,67 @@ theorem checkHelperEntryNarrow_sound {p C c s l a rest f} (b : Block)
   | _ => contradiction
 
 theorem cursorNarrow_entry {p cert f blk st env} (hm : f ∈ p.entry :: p.helpers.toList)
-    (hc : checkNarrowFuncWith (helperOutSummaries p cert) cert f = true)
+    (hc : checkNarrowFunc cert f = true)
     (hb : findBlock? f.blocks.toList 0 = some blk)
     (he : NarrowFactsHold (entryNarrowFacts cert f 0) st) :
     CursorNarrowFactsOk p cert ⟨f, 0, blk.stmts.toList, st, env⟩ :=
   ⟨⟨hm, hc, fun hu => useReachFor_zero hu⟩, blk, 0, hb, rfl, Nat.zero_le _, he⟩
 
-private theorem calleeInit_param_eq (c : IRCursor) (f : Func) (b : Block) (a : Array VReg)
-    (hz : (a.size == f.params.size) = true) (hnd : listNoDup f.params.toList = true)
-    (i : Nat) (outReg ar : VReg)
-    (hp : f.params.toList[i]? = some outReg) (ha : a.toList[i]? = some ar) :
-    (calleeInit c f b a).st.vregs outReg = c.st.vregs ar := by
-  have hi : i < f.params.toList.length := (List.getElem?_eq_some_iff.mp hp).1
-  have hout : f.params.toList[i] = outReg := (List.getElem?_eq_some_iff.mp hp).2
-  have har : a.toList[i]'(List.getElem?_eq_some_iff.mp ha).1 = ar :=
-    (List.getElem?_eq_some_iff.mp ha).2
-  have hlen : f.params.toList.length = (a.toList.map c.st.vregs).length := by
-    simp [eq_of_beq hz]
-  simp only [calleeInit, ProgramRefinement.initFuncIRState]
-  rw [← hout, bindParallelVals_vregs_mem_nodup _ _ _ hlen hnd _ hi]
-  simp [List.getElem_map, har]
-
-private theorem IRStep_preserves_both {p cert c c'} (hc : checkNarrowFacts p cert = true)
-    (step : IRStep p c c') :
-    CursorNarrowFactsOk p cert c →
-      CursorNarrowFactsOk p cert c' ∧
-        ∀ r, regUnmodified c.func r = true → c'.st.vregs r = c.st.vregs r :=
-  @IRStep.rec p
-    (fun c c' _ =>
-      CursorNarrowFactsOk p cert c →
-        CursorNarrowFactsOk p cert c' ∧
-          ∀ r, regUnmodified c.func r = true → c'.st.vregs r = c.st.vregs r)
-    (fun c c' _ =>
-      CursorNarrowFactsOk p cert c →
-        CursorNarrowFactsOk p cert c' ∧
-          ∀ r, regUnmodified c.func r = true → c'.st.vregs r = c.st.vregs r)
-    (fun {_ _ _ _} hs hpl he h =>
-      ⟨cursorNarrow_stmt h hs (fun _ hh => transferNarrowWith_sound hh he),
-       fun _ hu => IRStep_preserves_unmodified (.plain hs hpl he) h hu⟩)
-    (fun {_ _ _ _ _ _ _ _} hs hcall h =>
-      ⟨cursorNarrow_stmt h hs (fun _ hh => hostNarrow_sound hh),
-       fun _ hu => IRStep_preserves_unmodified (.syscall hs hcall) h hu⟩)
-    (fun {c _ _ args _ hf blk0 ce _ _ _} hs hfind hsize hb hsegs hret ihSegs h =>
-      have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hfind)
-      have hparts := Bool.and_eq_true_iff.mp hfunc
-      have hce0 : CursorNarrowFactsOk p cert (calleeInit c hf blk0 args) :=
-        cursorNarrow_entry (List.mem_cons_of_mem _ (findHelper_mem hfind)) hparts.1 hb
-          (checkHelperEntryNarrow_sound blk0 h hs rfl hfind hsize hparts.2)
-      have hcePair := ihSegs hce0
-      have hfeq : ce.func = hf := IRSegs_func_eq hsegs
-      ⟨cursorNarrow_stmt h hs (fun _ hh =>
-        appendNarrow_sound (hostNarrow_sound hh)
-          (callOutSlotFacts_sound hh hcePair.1 hret (hfeq ▸ hfind)
-            (fun i outReg ar hp ha hnd hu =>
-              (hcePair.2 outReg (hfeq ▸ hu)).trans
-                (calleeInit_param_eq c hf blk0 args hsize (hfeq ▸ hnd) i outReg ar
-                  (hfeq ▸ hp) ha)))),
-       fun _ hu => IRStep_preserves_unmodified (.call hs hfind hsize hb hsegs hret) h hu⟩)
-    (fun {_ _ _ _ _ _ _ _ _ _ _ _ _} hs hfind hsize hb hsegs hret _ h =>
-      ⟨cursorNarrow_stmt h hs (fun _ hh => tagWordNarrow_sound hh),
-       fun _ hu => IRStep_preserves_unmodified (.callTagWord hs hfind hsize hb hsegs hret) h hu⟩)
-    (fun {_ _ _ _ _} hs hb he ht hsz h =>
-      ⟨cursorNarrow_jump h hs hb he ht,
-       fun _ hu => IRStep_preserves_unmodified (.jump hs hb he ht hsz) h hu⟩)
-    (fun _ h => ⟨h, fun _ _ => rfl⟩)
-    (fun {_ _ _} hstep _ ihStep ihRest h =>
-      have h1 := ihStep h
-      have h2 := ihRest h1.1
-      have hf := IRStep_func_eq hstep
-      ⟨h2.1, fun r hu => (h2.2 r (hf ▸ hu)).trans (h1.2 r hu)⟩)
-    c c' step
-
 theorem IRStep_preserves_narrowFacts {p cert c c'} (hc : checkNarrowFacts p cert = true)
-    (step : IRStep p c c') (h : CursorNarrowFactsOk p cert c) :
-    CursorNarrowFactsOk p cert c' :=
-  (IRStep_preserves_both hc step h).1
+    (step : IRStep p c c') : CursorNarrowFactsOk p cert c → CursorNarrowFactsOk p cert c' :=
+  @IRStep.rec p
+    (fun c c' _ => CursorNarrowFactsOk p cert c → CursorNarrowFactsOk p cert c')
+    (fun c c' _ => CursorNarrowFactsOk p cert c → CursorNarrowFactsOk p cert c')
+    (fun {_ _ _ _} hs _ he h => cursorNarrow_stmt h hs (fun _ hh => transferNarrow_sound hh he))
+    (fun {_ _ _ _ _ _ _ _} hs _ h => cursorNarrow_stmt h hs (fun _ hh => hostNarrow_sound hh))
+    (fun {_ _ _ _ _ _ _ _ _ _ _} hs _ _ _ _ _ _ h => cursorNarrow_stmt h hs (fun _ hh => hostNarrow_sound hh))
+    (fun {_ _ _ _ _ _ _ _ _ _ _ _ _} hs _ _ _ _ _ _ h => cursorNarrow_stmt h hs (fun _ hh => tagWordNarrow_sound hh))
+    (fun {_ _ _ _ _} hs hb he ht _ h => cursorNarrow_jump h hs hb he ht)
+    (fun _ h => h)
+    (fun {_ _ _} _ _ ihStep ihRest h => ihRest (ihStep h))
+    c c' step
 
 theorem StackStep_preserves_narrowFacts {p cert a b} (hc : checkNarrowFacts p cert = true)
     (step : StackStep p a b) (h : StackNarrowFactsOk p cert a) :
     StackNarrowFactsOk p cert b := by
-  obtain ⟨hcur, hlink⟩ := h
+  have helper : ∀ {c cs lbl hf blk0 s args rest}, (∀ x ∈ c :: cs, CursorNarrowFactsOk p cert x) →
+      c.stmts = s :: rest → callee? s = some (lbl, args) →
+      ProgramRefinement.findHelper? p.helpers.toList lbl = some hf → (args.size == hf.params.size) = true →
+      findBlock? hf.blocks.toList 0 = some blk0 →
+      CursorNarrowFactsOk p cert (calleeInit c hf blk0 args) := by
+    intro c cs lbl hf blk0 s args rest hcur hs hcl hfind hsize hb
+    have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hfind)
+    obtain ⟨hedge, hcheck⟩ := Bool.and_eq_true_iff.mp hfunc
+    exact cursorNarrow_entry (List.mem_cons_of_mem _ (findHelper_mem hfind)) hedge hb
+      (checkHelperEntryNarrow_sound blk0 (hcur _ List.mem_cons_self) hs hcl hfind hsize hcheck)
   cases step with
   | @«local» c c' cs step =>
-    refine ⟨?_, ?_⟩
-    · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hm
-      · exact IRStep_preserves_narrowFacts hc step (hcur _ List.mem_cons_self)
-      · exact hcur _ (List.mem_cons_of_mem _ hm)
-    · cases cs with
-      | nil => simp [StackLinkOk]
-      | cons caller rest =>
-        obtain ⟨⟨s, lbl, args, rstmts, hcs, hcl, hfind, hsize, hunm⟩, htail⟩ := hlink
-        have hfeq := IRStep_func_eq step
-        refine ⟨⟨s, lbl, args, rstmts, hcs, hcl, hfeq.symm ▸ hfind, hfeq.symm ▸ hsize, ?_⟩, htail⟩
-        intro i outReg ar hp ha hnd hu
-        have hstepV := IRStep_preserves_unmodified step (hcur _ List.mem_cons_self) (hfeq ▸ hu)
-        have hprev := hunm i outReg ar (hfeq ▸ hp) ha (hfeq ▸ hnd) (hfeq ▸ hu)
-        exact hstepV.trans hprev
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hm
+    · exact IRStep_preserves_narrowFacts hc step (h _ List.mem_cons_self)
+    · exact h _ (List.mem_cons_of_mem _ hm)
   | @push c cs d lbl args rest hf blk0 hs hfind hsize hb =>
-    refine ⟨?_, ?_⟩
-    · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hm
-      · have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hfind)
-        obtain ⟨hedge, hcheck⟩ := Bool.and_eq_true_iff.mp hfunc
-        exact cursorNarrow_entry (List.mem_cons_of_mem _ (findHelper_mem hfind)) hedge hb
-          (checkHelperEntryNarrow_sound blk0 (hcur _ List.mem_cons_self) hs rfl hfind hsize hcheck)
-      · exact hcur _ hm
-    · refine ⟨⟨_, lbl, args, rest, hs, rfl, hfind, hsize, ?_⟩, hlink⟩
-      intro i outReg ar hp ha hnd _
-      exact calleeInit_param_eq c hf blk0 args hsize hnd i outReg ar hp ha
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hm
+    · exact helper h hs rfl hfind hsize hb
+    · exact h _ hm
   | @pushTagWord c cs tg wd lbl args rest hf blk0 hs hfind hsize hb =>
-    refine ⟨?_, ?_⟩
-    · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hm
-      · have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hfind)
-        obtain ⟨hedge, hcheck⟩ := Bool.and_eq_true_iff.mp hfunc
-        exact cursorNarrow_entry (List.mem_cons_of_mem _ (findHelper_mem hfind)) hedge hb
-          (checkHelperEntryNarrow_sound blk0 (hcur _ List.mem_cons_self) hs rfl hfind hsize hcheck)
-      · exact hcur _ hm
-    · refine ⟨⟨_, lbl, args, rest, hs, rfl, hfind, hsize, ?_⟩, hlink⟩
-      intro i outReg ar hp ha hnd _
-      exact calleeInit_param_eq c hf blk0 args hsize hnd i outReg ar hp ha
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hm
+    · exact helper h hs rfl hfind hsize hb
+    · exact h _ hm
   | @pop ce c cs d lbl args rest rv mem' env' hs hret =>
-    obtain ⟨⟨s', lbl', args', rest', hs', hcl, hfind, hsize, hunm⟩, htail⟩ := hlink
-    have hceq := hs.symm.trans hs'
-    injection hceq with hcall hrest
-    subst s' rest'
-    simp only [callee?, Option.some.injEq, Prod.mk.injEq] at hcl
-    obtain ⟨rfl, rfl⟩ := hcl
-    refine ⟨?_, ?_⟩
-    · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hm
-      · exact cursorNarrow_stmt (hcur _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
-          (fun fs hh => appendNarrow_sound (hostNarrow_sound hh)
-            (callOutSlotFacts_sound hh (hcur _ List.mem_cons_self) hret hfind hunm))
-      · exact hcur _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
-    · cases cs with
-      | nil => simp [StackLinkOk]
-      | cons caller tail =>
-        obtain ⟨⟨sc, lblc, argsc, rsc, hsc, hclc, hfindc, hsizec, hunmc⟩, htail2⟩ := htail
-        refine ⟨⟨sc, lblc, argsc, rsc, hsc, hclc, hfindc, hsizec, ?_⟩, htail2⟩
-        intro i outReg ar hp ha hnd hu
-        have hcOk := hcur c (List.mem_cons_of_mem _ List.mem_cons_self)
-        obtain ⟨_, b, bi, hb, hdrop, _, _⟩ := hcOk
-        have hbm := (findBlock_mem hb).1
-        have hmem : Stmt.call d lbl args ∈ b.stmts.toList := by
-          have hd' : b.stmts.toList.drop bi = Stmt.call d lbl args :: _ := hdrop.symm.trans hs
-          exact List.mem_of_mem_drop (hd' ▸ List.mem_cons_self)
-        have hne : d ≠ some outReg := by simpa [Stmt.defRegs, eq_comm] using regUnmodified_stmt_ne hu hbm hmem
-        have hv : (callRet c d rest rv mem' env').st.vregs outReg = c.st.vregs outReg :=
-          hostResult_vreg_ne c.st d rv mem' outReg hne
-        exact hv.trans (hunmc i outReg ar hp ha hnd hu)
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hm
+    · exact cursorNarrow_stmt (h _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
+        (fun _ hh => hostNarrow_sound hh)
+    · exact h _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
   | @popTagWord ce c cs tg wd lbl args rest va vb mem' env' hs hret =>
-    obtain ⟨⟨s', lbl', args', rest', hs', hcl, hfind, hsize, hunm⟩, htail⟩ := hlink
-    have hceq := hs.symm.trans hs'
-    injection hceq with hcall hrest
-    subst s' rest'
-    simp only [callee?, Option.some.injEq, Prod.mk.injEq] at hcl
-    obtain ⟨rfl, rfl⟩ := hcl
-    refine ⟨?_, ?_⟩
-    · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hm
-      · exact cursorNarrow_stmt (hcur _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
-          (fun _ hh => tagWordNarrow_sound hh)
-      · exact hcur _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
-    · cases cs with
-      | nil => simp [StackLinkOk]
-      | cons caller tail =>
-        obtain ⟨⟨sc, lblc, argsc, rsc, hsc, hclc, hfindc, hsizec, hunmc⟩, htail2⟩ := htail
-        refine ⟨⟨sc, lblc, argsc, rsc, hsc, hclc, hfindc, hsizec, ?_⟩, htail2⟩
-        intro i outReg ar hp ha hnd hu
-        have hcOk := hcur c (List.mem_cons_of_mem _ List.mem_cons_self)
-        obtain ⟨_, b, bi, hb, hdrop, _, _⟩ := hcOk
-        have hbm := (findBlock_mem hb).1
-        have hmem : Stmt.callTagWord tg wd lbl args ∈ b.stmts.toList := by
-          have hd' : b.stmts.toList.drop bi = Stmt.callTagWord tg wd lbl args :: _ := hdrop.symm.trans hs
-          exact List.mem_of_mem_drop (hd' ▸ List.mem_cons_self)
-        have hne := regUnmodified_stmt_ne hu hbm hmem
-        have hv : (callRetTagWord c tg wd rest va vb mem' env').st.vregs outReg = c.st.vregs outReg :=
-          tagWordResult_vreg_ne c.st tg wd va vb mem' outReg hne
-        exact hv.trans (hunmc i outReg ar hp ha hnd hu)
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hm
+    · exact cursorNarrow_stmt (h _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
+        (fun _ hh => tagWordNarrow_sound hh)
+    · exact h _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
 
 theorem StackSegs_preserves_narrowFacts {p cert a b} (hc : checkNarrowFacts p cert = true)
     (steps : StackSegs p a b) (h : StackNarrowFactsOk p cert a) :
@@ -2392,9 +1967,9 @@ theorem StackSegs_preserves_narrowFacts {p cert a b} (hc : checkNarrowFacts p ce
   | step hs _ ih => exact ih (StackStep_preserves_narrowFacts hc hs h)
 
 theorem emptyNarrow_checked (p : Program) : checkNarrowFacts p [] = true := by
-  have hf : ∀ outs f, checkNarrowFuncWith outs [] f = true := by
-    intro outs f
-    simp only [checkNarrowFuncWith, useReachNarrow, useReachFor, List.isEmpty_nil, Bool.not_true,
+  have hf : ∀ f, checkNarrowFunc [] f = true := by
+    intro f
+    simp only [checkNarrowFunc, useReachNarrow, useReachFor, List.isEmpty_nil, Bool.not_true,
       Bool.false_and, Bool.false_or, entryNarrowFacts, LowerRegFacts.lookupBlock, List.find?_nil, Option.map_none,
       Option.getD_none,
       List.all_eq_true]
@@ -2448,7 +2023,7 @@ theorem narrow_lift_entry {K ctx}
     (h : EntryRelWith K ctx) : EntryRelWith (withNarrowFacts K) ctx := by
   intro x code env k mc hm
   obtain ⟨blk, hb, n, hn, hr⟩ := h x code env k mc hm
-  refine ⟨blk, hb, n, hn, withNarrowFacts_rel.mpr ⟨hr, ?_, by simp [StackLinkOk]⟩⟩
+  refine ⟨blk, hb, n, hn, withNarrowFacts_rel.mpr ⟨hr, ?_⟩⟩
   intro c hm
   have he : c = initCursor ctx.target x blk := List.mem_singleton.mp hm
   subst c

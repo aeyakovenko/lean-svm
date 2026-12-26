@@ -379,16 +379,11 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
 private def renderLowerChecks (ctx : LowerCtx)
     (nf : LowerNarrowMask.NarrowFactsCert) : String × List String × String :=
   let c := "_root_.LeanSVM.Compiler."
-  let outs := LowerNarrowMask.helperOutSummaries ctx.target nf
   let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
-  let pred (o : String) :=
-    s!"{c}LowerStackCell.checkCellNode {o}\n" ++
+  let pred :=
+    s!"{c}LowerStackCell.checkCellNode\n" ++
     s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
-  (s!"def outSummaries : _root_.List {c}LowerNarrowMask.OutSlotSummary := {reprStr outs}\n\n" ++
-  s!"theorem outSummaries_eq :\n" ++
-  s!"    {c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert = outSummaries := by\n" ++
-  "  kernel_rfl\n\n" ++
-  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "outSummaries"}\n\n",
+  (s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred}\n\n",
   (List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
   s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
@@ -398,8 +393,7 @@ private def renderLowerChecks (ctx : LowerCtx)
       s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
-  s!"    ({pred s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
-  "  rw [outSummaries_eq]\n  exact nodesOk\n\n")
+  s!"    ({pred}) = true := nodesOk\n\n")
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -766,7 +760,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     helperParts "CheckedRegHelper" "regPart" "regFactsCert" (rc ++ "checkFunc")
       (s!"{rc}checkHelperEntry ({rc}sites rawProg regFactsCert)") ++
     helperParts "CheckedNarrowHelper" "narrowPart" "narrowFactsCert"
-      (s!"{nc}checkNarrowFuncWith ({nc}helperOutSummaries rawProg narrowFactsCert)")
+      s!"{nc}checkNarrowFunc"
       (s!"{nc}checkHelperEntryNarrow ({nc}narrowSites rawProg narrowFactsCert)") ++
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++

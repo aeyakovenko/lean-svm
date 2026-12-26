@@ -85,10 +85,10 @@ structure LowerProgramReplay where
   hRoot : checkRootBindingABI monoProg rodata target cert = true
   hLinks : checkNodeLinksABI ⟨monoProg, rodata, target, cert⟩ = true
   entryReplay : LowerFunctionReplay cert
-    (LowerStackCell.checkCellNode (helperOutSummaries target narrowFacts.cert)
+    (LowerStackCell.checkCellNode
       regFacts.cert narrowFacts.cert ⟨monoProg, rodata, target, cert⟩)
   helperReplays : List (LowerFunctionReplay cert
-    (LowerStackCell.checkCellNode (helperOutSummaries target narrowFacts.cert)
+    (LowerStackCell.checkCellNode
       regFacts.cert narrowFacts.cert ⟨monoProg, rodata, target, cert⟩))
   hEntryLabel : entryReplay.label? = none
   hCoverage : checkNodeCoverage cert (none :: helperReplays.map (·.label?)) = true
@@ -137,18 +137,18 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
 
 private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
-    (h : checkNarrowNodeCertWith (helperOutSummaries ctx.target nf.cert) nf.cert ctx n = true) :
+    (h : checkNarrowNodeCert nf.cert ctx n = true) :
     NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
   intro ks x ms ic cs hr _
   obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hr
   obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
   have hrA0 := hrA
   obtain ⟨_, _, _, _, _, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _⟩ := hrA0
-  have hhere : FactsHold (regFactsAtLocNarrowWith (helperOutSummaries ctx.target nf.cert)
+  have hhere : FactsHold (regFactsAtLocNarrow
       ctx.target nf.cert n.irLoc) ic.st :=
-    cursor_regFactsAtLocNarrow (hnf.1 ic List.mem_cons_self) hf hb hblk hstmts
+    cursor_regFactsAtLocNarrow (hnf ic List.mem_cons_self) hf hb hblk hstmts
   apply lift_step_cert (rf := rf) (nf := nf) hrf hnf
-  unfold checkNarrowNodeCertWith at h
+  unfold checkNarrowNodeCert at h
   split at h
   · contradiction
   dsimp only at h
@@ -262,10 +262,10 @@ private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
 private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (hkind : checkFunctionKinds ctx.target = true) (hn : n ∈ ctx.cert.nodes.toList)
-    (h : checkABICoreFactsCertWith (helperOutSummaries ctx.target nf.cert)
+    (h : checkABICoreFactsCert
       rf.cert nf.cert ctx n = true) :
     NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
-  unfold checkABICoreFactsCertWith at h
+  unfold checkABICoreFactsCert at h
   obtain hstd | hnarr := Bool.or_eq_true_iff.mp h
   · obtain hold | hret := Bool.or_eq_true_iff.mp hstd
     · obtain ho | hf := Bool.or_eq_true_iff.mp hold
@@ -334,7 +334,7 @@ private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (hkind : checkFunctionKinds ctx.target = true) (hscratch : checkNoScratch ctx = true)
     (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
-    (h : checkCellNode (helperOutSummaries ctx.target nf.cert) rf.cert nf.cert ctx n = true) :
+    (h : checkCellNode rf.cert nf.cert ctx n = true) :
     NodeStep rf.cert nf.cert ctx x n := by
   obtain alloc | rest := Bool.or_eq_true_iff.mp h
   · exact node_alloc rf nf alloc
@@ -455,12 +455,12 @@ private def witnessCtx : LowerCtx :=
 
 private theorem witnessEntry_nodes_valid :
     (funcNodes cellWitnessCert none).all
-      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+      (LowerStackCell.checkCellNode
         witnessRegFacts.cert witnessNarrowFacts.cert witnessCtx) = true := by decide
 
 private theorem witnessHelper_nodes_valid :
     (funcNodes cellWitnessCert (some "mixUnit")).all
-      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+      (LowerStackCell.checkCellNode
         witnessRegFacts.cert witnessNarrowFacts.cert witnessCtx) = true := by decide
 
 /-- A replay composing the entry and `mixUnit` independently. -/
@@ -489,12 +489,12 @@ private def externalFactsNarrowFacts : CheckedNarrowFacts cellWitnessIR :=
 
 private theorem externalFactsEntry_nodes_valid :
     (funcNodes cellWitnessCert none).all
-      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR externalFactsNarrowFacts.cert)
+      (LowerStackCell.checkCellNode
         externalFactsRegFacts.cert externalFactsNarrowFacts.cert witnessCtx) = true := by decide
 
 private theorem externalFactsHelper_nodes_valid :
     (funcNodes cellWitnessCert (some "mixUnit")).all
-      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR externalFactsNarrowFacts.cert)
+      (LowerStackCell.checkCellNode
         externalFactsRegFacts.cert externalFactsNarrowFacts.cert witnessCtx) = true := by decide
 
 /-- A replay with externally supplied empty fact tables, not `computeRegFacts` or `computeNarrowFacts`. -/
@@ -513,7 +513,7 @@ def externalFactsReplay : LowerProgramReplay :=
 /-- A corrupted helper return representation is rejected. -/
 theorem negative_corrupted_cert_rejected :
     (funcNodes (cellWitnessCert (.reg 0)) (some "mixUnit")).all
-      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+      (LowerStackCell.checkCellNode
         witnessRegFacts.cert witnessNarrowFacts.cert ⟨cellWitnessSrc, [], cellWitnessIR, cellWitnessCert (.reg 0)⟩)
       = false := by decide
 

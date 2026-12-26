@@ -141,7 +141,7 @@ def strictFailedNodes (p : Program) (ev : LowerEvidence) :
   let nf := LowerNarrowMask.computeNarrowFacts p
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, p, ev.lowerCert⟩
   ev.lowerCert.nodes.toList.filterMap fun n =>
-    if LowerStackCell.checkCellNode (LowerNarrowMask.helperOutSummaries p nf) rf nf ctx n then none
+    if LowerStackCell.checkCellNode rf nf ctx n then none
     else some (n.id, n.rule)
 
 /-- Read-only independent validators, also usable on deliberately mutated diagnostic fixtures. -/

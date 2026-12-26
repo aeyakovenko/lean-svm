@@ -400,16 +400,16 @@ def isExtern : MonoCode → Bool
 
 /-- A node is either an `alloc`, or takes no buffer: then a load or store has the memory shape and a syscall the
 syscall shape, which give the IR operands, and a checked simulation. -/
-def checkCellNode (outs : List OutSlotSummary) (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
     (n : LowerNode) : Bool :=
   checkAllocCell rf ctx n ||
     (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
-      (checkABICoreFactsCertWith outs rf nf ctx n || checkSafeSyscallABI ctx n))
+      (checkABICoreFactsCert rf nf ctx n || checkSafeSyscallABI ctx n))
 
 def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
   checkFunctionKinds ctx.target && checkNoScratch ctx &&
-    ctx.cert.nodes.toList.all (checkCellNode (helperOutSummaries ctx.target nf) rf nf ctx)
+    ctx.cert.nodes.toList.all (checkCellNode rf nf ctx)
 
 /-- The relation the certificate's facts give: the ABI frames, and the facts hold on the IR stack. -/
 abbrev cellK (rf : RegFactsCert) (nf : NarrowFactsCert) : KontSpec :=

@@ -23,27 +23,21 @@ independently kernel-checked pieces and composes them with ordinary lemmas.
 
 1. Reify `target`, `regFacts` and `narrowFacts` as Lean literals.
 2. Blocks: `checkFunc cert f = true` by `certify_reg_func K`, and
-   `checkNarrowFuncWith outs cert f = true` by `certify_narrow_func K`. Both cut
+   `checkNarrowFunc cert f = true` by `certify_narrow_func K`. Both cut
    `f.blocks.toList` into `K`-block chunks. `certify_block_chunks K` does the same for any goal
    `l.all p = true` (for example the per-function node lists of `LowerProgramReplay`).
-3. Out-slot summaries: prove `helperOutSummaries target narrowFacts = outs` once for a literal
-   `outs` with `helperOutSummaries_eq_of_checks`, where each summary is discharged by
-   `outSummaryOk_of_helper` and `certify_out_summary K`. All narrow block checks then mention
-   the literal `outs` instead of re-running the summary solver in every chunk.
-4. Helper entries: `checkHelperEntry_of_isEmpty` when the helper has no entry facts, otherwise
+3. Helper entries: `checkHelperEntry_of_isEmpty` when the helper has no entry facts, otherwise
    `checkHelperEntry_of_sites` against a literal call-site list (`sites_of_parts` splits that
    equation per function). The narrow versions are `checkHelperEntryNarrow_of_isEmpty`,
-   `checkHelperEntryNarrow_of_sites` and `narrowSitesWith_of_parts`.
+   `checkHelperEntryNarrow_of_sites` and `narrowSites_of_parts`.
    Call sites depend on `reachableSet f`, the most expensive single reduction for a large
    function. Prove `reachableSet f = reach` once per function for a literal `reach` and reuse
    it through `useReachFor_of_reach`, `funcSites_of_reach` and `funcNarrowSites_of_reach`.
-5. Assemble with `CheckedRegFacts.ofParts` and `CheckedNarrowFacts.ofPartsOuts`
-   (helpers via `CheckedNarrowHelper.ofOuts`), then feed both into `LowerProgramReplay`.
+4. Assemble with `CheckedRegFacts.ofParts` and `CheckedNarrowFacts.ofParts`, then feed both into `LowerProgramReplay`.
 
 Blocks that are unreachable and fail their edge check are handled by `checkFunc_of_reach` and
-`checkNarrowFuncWith_of_reach`, which take the reachability vector as a literal.
-Not chunked: `proposeOutSummaries p cert = outs` is one reduction over the helpers only (it
-runs `reachableSet` on each helper), and `reachableSet f = reach` is one reduction per function.
+`checkNarrowFunc_of_reach`, which take the reachability vector as a literal.
+Not chunked: `reachableSet f = reach` is one reduction per function.
 The block checks never evaluate `reachableSet`. It is needed only for call-site lists, that
 is for helpers that carry entry facts, and it dominates the cost of that path.
 `LowerFactsChunksExample` is the runnable end-to-end example.
@@ -243,26 +237,20 @@ theorem sites_of_parts {p : Program} {C : RegFactsCert} {sE sH : List CallSite}
 /-! ### Narrow facts: blocks, reachability, helper entries, call sites -/
 
 /-- Chunk composition for narrow-mask block checks. -/
-theorem checkNarrowBlocks_append {outs : List OutSlotSummary} {cert : NarrowFactsCert}
+theorem checkNarrowBlocks_append {cert : NarrowFactsCert}
     {f : Func} {xs ys : List Block}
-    (hx : xs.all (checkNarrowBlockWith outs cert f) = true)
-    (hy : ys.all (checkNarrowBlockWith outs cert f) = true) :
-    (xs ++ ys).all (checkNarrowBlockWith outs cert f) = true :=
+    (hx : xs.all (checkNarrowBlock cert f) = true)
+    (hy : ys.all (checkNarrowBlock cert f) = true) :
+    (xs ++ ys).all (checkNarrowBlock cert f) = true :=
   all_append_of hx hy
 
-/-- List-level bridge for the summary-free checker `checkNarrowFunc`. -/
-theorem checkNarrowFunc_of_listAll {cert : NarrowFactsCert} {f : Func}
-    (h : f.blocks.toList.all (checkNarrowBlockWith [] cert f) = true) :
-    checkNarrowFunc cert f = true :=
-  checkNarrowFuncWith_of_listAll h
-
 /-- Reach-aware narrow function check against a literal reachability vector and flag. -/
-theorem checkNarrowFuncWith_of_reach {outs : List OutSlotSummary} {cert : NarrowFactsCert}
+theorem checkNarrowFunc_of_reach {cert : NarrowFactsCert}
     {f : Func} {reach : Array Bool} {ur : Bool}
     (hReach : reachableSet f = reach) (hUr : useReachNarrow cert f = ur)
     (h : f.blocks.toList.all
-      (fun b => (ur && !(reach[b.id]?.getD false)) || checkNarrowBlockWith outs cert f b) = true) :
-    checkNarrowFuncWith outs cert f = true := by
+      (fun b => (ur && !(reach[b.id]?.getD false)) || checkNarrowBlock cert f b) = true) :
+    checkNarrowFunc cert f = true := by
   subst hReach hUr
   exact h
 
@@ -275,135 +263,45 @@ theorem checkHelperEntryNarrow_of_isEmpty {S : List NarrowCallSite} {cert : Narr
   rfl
 
 /-- Narrow helper-entry check against a literal call-site list `S`. -/
-theorem checkHelperEntryNarrow_of_sites {outs : List OutSlotSummary} {p : Program}
+theorem checkHelperEntryNarrow_of_sites {p : Program}
     {cert : NarrowFactsCert} {S : List NarrowCallSite} {f : Func}
-    (hS : narrowSitesWith outs p cert = S) (h : checkHelperEntryNarrow S cert f = true) :
-    checkHelperEntryNarrow (narrowSitesWith outs p cert) cert f = true := by
+    (hS : narrowSites p cert = S) (h : checkHelperEntryNarrow S cert f = true) :
+    checkHelperEntryNarrow (narrowSites p cert) cert f = true := by
   subst hS
   exact h
 
-/-- Narrow call sites contributed by one function (the per-function body of `narrowSitesWith`). -/
-def funcNarrowSites (outs : List OutSlotSummary) (C : NarrowFactsCert) (f : Func) :
+/-- Narrow call sites contributed by one function (the per-function body of `narrowSites`). -/
+def funcNarrowSites (C : NarrowFactsCert) (f : Func) :
     List NarrowCallSite :=
   let reach := reachableSet f
   let ur := useReachNarrow C f
   f.blocks.toList.flatMap fun b =>
     if ur && !(reach[b.id]?.getD false) then []
-    else scanNarrowCallsWith outs (entryNarrowFacts C f b.id) b.stmts.toList
+    else scanNarrowCalls (entryNarrowFacts C f b.id) b.stmts.toList
 
 /-- One function's narrow call sites against a literal reachability vector and flag. -/
-theorem funcNarrowSites_of_reach {outs : List OutSlotSummary} {C : NarrowFactsCert} {f : Func}
+theorem funcNarrowSites_of_reach {C : NarrowFactsCert} {f : Func}
     {reach : Array Bool} {ur : Bool} {S : List NarrowCallSite}
     (hReach : reachableSet f = reach) (hUr : useReachNarrow C f = ur)
     (h : (f.blocks.toList.flatMap fun b =>
       if ur && !(reach[b.id]?.getD false) then []
-      else scanNarrowCallsWith outs (entryNarrowFacts C f b.id) b.stmts.toList) = S) :
-    funcNarrowSites outs C f = S := by
+      else scanNarrowCalls (entryNarrowFacts C f b.id) b.stmts.toList) = S) :
+    funcNarrowSites C f = S := by
   subst hReach hUr
   exact h
 
-/-- Per-function split of the `narrowSitesWith outs p C = S` equation. -/
-theorem narrowSitesWith_of_parts {outs : List OutSlotSummary} {p : Program}
+/-- Per-function split of the `narrowSites p C = S` equation. -/
+theorem narrowSites_of_parts {p : Program}
     {C : NarrowFactsCert} {sE sH : List NarrowCallSite}
-    (hE : funcNarrowSites outs C p.entry = sE)
-    (hH : p.helpers.toList.flatMap (funcNarrowSites outs C) = sH) :
-    narrowSitesWith outs p C = sE ++ sH := by
+    (hE : funcNarrowSites C p.entry = sE)
+    (hH : p.helpers.toList.flatMap (funcNarrowSites C) = sH) :
+    narrowSites p C = sE ++ sH := by
   subst hE hH
   exact List.flatMap_cons
 
 /-! ### Out-slot summaries -/
 
-/-- Return-block obligation of `checkHelperOutSummary` for one block. -/
-def checkOutSummaryBlock (outs : List OutSlotSummary) (cert : NarrowFactsCert) (f : Func)
-    (outReg : VReg) (m : UInt64) (b : Block) : Bool :=
-  match b.term with
-  | .ret _ =>
-    hasPtrSlotMask (transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList)
-      outReg m
-  | _ => true
-
-/-- Block-level composition of one helper out-slot summary check. -/
-theorem checkHelperOutSummary_of_blocks {outs : List OutSlotSummary} {cert : NarrowFactsCert}
-    {f : Func} {outIdx : Nat} {m : UInt64} {outReg : VReg}
-    (hNoDup : listNoDup f.params.toList = true)
-    (hParam : f.params.toList[outIdx]? = some outReg)
-    (hUnmod : regUnmodified f outReg = true)
-    (hBlocks : f.blocks.toList.all (checkOutSummaryBlock outs cert f outReg m) = true) :
-    checkHelperOutSummary outs cert f outIdx m = true := by
-  unfold checkHelperOutSummary
-  simp only [hParam, hUnmod, Bool.true_and, Bool.and_eq_true]
-  exact ⟨hNoDup, List.all_eq_true.mpr fun b hb =>
-    Bool.or_eq_true_iff.mpr (Or.inr (List.all_eq_true.mp hBlocks b hb))⟩
-
-/-- Validity of one proposed summary `s` against the full proposal `raw`. -/
-def outSummaryOk (p : Program) (raw : List OutSlotSummary) (cert : NarrowFactsCert)
-    (s : OutSlotSummary) : Bool :=
-  match ProgramRefinement.findHelper? p.helpers.toList s.1 with
-  | some hf => checkHelperOutSummary raw cert hf s.2.1 s.2.2
-  | none => false
-
-/-- One summary is valid once its helper is resolved and its summary check holds. -/
-theorem outSummaryOk_of_helper {p : Program} {raw : List OutSlotSummary} {cert : NarrowFactsCert}
-    {s : OutSlotSummary} {hf : Func}
-    (hFind : ProgramRefinement.findHelper? p.helpers.toList s.1 = some hf)
-    (h : checkHelperOutSummary raw cert hf s.2.1 s.2.2 = true) :
-    outSummaryOk p raw cert s = true := by
-  unfold outSummaryOk
-  rw [hFind]
-  exact h
-
-/-- Pins `helperOutSummaries p cert` to a literal `raw` from the proposal equation and one
-    validity check per summary. -/
-theorem helperOutSummaries_eq_of_checks {p : Program} {cert : NarrowFactsCert}
-    {raw : List OutSlotSummary} (hRaw : proposeOutSummaries p cert = raw)
-    (hAll : raw.all (outSummaryOk p raw cert) = true) :
-    helperOutSummaries p cert = raw := by
-  subst hRaw
-  unfold helperOutSummaries
-  dsimp only
-  split
-  · rfl
-  · rename_i hNot
-    exact absurd hAll hNot
-
 /-! ### Assembly against literal out-slot summaries -/
-
-/-- Narrow helper certificate whose checks mention a literal `outs` instead of
-    `helperOutSummaries p cert`. -/
-def CheckedNarrowHelper.ofOuts {p : Program} {cert : NarrowFactsCert}
-    {outs : List OutSlotSummary} (hOuts : helperOutSummaries p cert = outs) (f : Func)
-    (hFunc : checkNarrowFuncWith outs cert f = true)
-    (hEntry : checkHelperEntryNarrow (narrowSitesWith outs p cert) cert f = true) :
-    CheckedNarrowHelper p cert where
-  func := f
-  hFunc := hOuts ▸ hFunc
-  hEntry := by
-    subst hOuts
-    exact hEntry
-
-@[simp] theorem CheckedNarrowHelper.ofOuts_func {p : Program} {cert : NarrowFactsCert}
-    {outs : List OutSlotSummary} (hOuts : helperOutSummaries p cert = outs) (f : Func)
-    (hFunc : checkNarrowFuncWith outs cert f = true)
-    (hEntry : checkHelperEntryNarrow (narrowSitesWith outs p cert) cert f = true) :
-    (CheckedNarrowHelper.ofOuts hOuts f hFunc hEntry).func = f := rfl
-
-/-- `CheckedNarrowFacts.ofParts` with the entry function checked against a literal `outs`. -/
-def CheckedNarrowFacts.ofPartsOuts (p : Program) (cert : NarrowFactsCert)
-    {outs : List OutSlotSummary} (hOuts : helperOutSummaries p cert = outs)
-    (hEntryEmpty : (entryNarrowFacts cert p.entry 0).isEmpty = true)
-    (hEntryFunc : checkNarrowFuncWith outs cert p.entry = true)
-    (helpers : List (CheckedNarrowHelper p cert))
-    (hHelpers : helpers.map (·.func) = p.helpers.toList) : CheckedNarrowFacts p :=
-  CheckedNarrowFacts.ofParts p cert hEntryEmpty (hOuts ▸ hEntryFunc) helpers hHelpers
-
-@[simp] theorem CheckedNarrowFacts.ofPartsOuts_cert (p : Program) (cert : NarrowFactsCert)
-    {outs : List OutSlotSummary} (hOuts : helperOutSummaries p cert = outs)
-    (hEntryEmpty : (entryNarrowFacts cert p.entry 0).isEmpty = true)
-    (hEntryFunc : checkNarrowFuncWith outs cert p.entry = true)
-    (helpers : List (CheckedNarrowHelper p cert))
-    (hHelpers : helpers.map (·.func) = p.helpers.toList) :
-    (CheckedNarrowFacts.ofPartsOuts p cert hOuts hEntryEmpty hEntryFunc helpers hHelpers).cert =
-      cert := rfl
 
 /-! ### Function-level wrapper tactics -/
 
@@ -411,16 +309,10 @@ def CheckedNarrowFacts.ofPartsOuts (p : Program) (cert : NarrowFactsCert)
 macro "certify_reg_func " k:num : tactic =>
   `(tactic| exact checkFunc_of_listAll (by certify_block_chunks $k))
 
-/-- `certify_narrow_func K` proves `checkNarrowFuncWith outs cert f = true` in `K`-block
+/-- `certify_narrow_func K` proves `checkNarrowFunc cert f = true` in `K`-block
     chunks. -/
 macro "certify_narrow_func " k:num : tactic =>
-  `(tactic| exact checkNarrowFuncWith_of_listAll (by certify_block_chunks $k))
-
-/-- `certify_out_summary K` proves `checkHelperOutSummary outs cert f outIdx m = true`, with
-    the return-block obligations cut into `K`-block chunks. -/
-macro "certify_out_summary " k:num : tactic =>
-  `(tactic| exact checkHelperOutSummary_of_blocks (by decide +kernel) (Eq.refl _)
-      (by decide +kernel) (by certify_block_chunks $k))
+  `(tactic| exact checkNarrowFunc_of_listAll (by certify_block_chunks $k))
 
 end LeanSVM.Compiler.LowerFactsChunks
 

@@ -141,10 +141,10 @@ theorem CheckedRegFacts.lift_entry {K ctx} (cf : CheckedRegFacts ctx.target)
 
 /-! ### Per-Block and Per-Function Narrow-Mask Replay (`CheckedNarrowFacts`) -/
 
-/-- Single-block narrow-mask edge validation predicate factored out of `checkNarrowFuncWith`. -/
-def checkNarrowBlockWith (outs : List OutSlotSummary) (cert : NarrowFactsCert)
+/-- Single-block narrow-mask edge validation predicate factored out of `checkNarrowFunc`. -/
+def checkNarrowBlock (cert : NarrowFactsCert)
     (f : Func) (b : Block) : Bool :=
-  let after := transferNarrowBlockWith outs (entryNarrowFacts cert f b.id) b.stmts.toList
+  let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
   (narrowEdges after b.term).all fun e =>
     match findBlock? f.blocks.toList e.target with
     | none => true
@@ -152,30 +152,30 @@ def checkNarrowBlockWith (outs : List OutSlotSummary) (cert : NarrowFactsCert)
       let out := paramNarrowFacts (after ++ e.extra) tb.params e.args
       (entryNarrowFacts cert f e.target).all fun fact => entailsNarrowFact out fact
 
-/-- Composing per-block narrow-mask checks discharges `checkNarrowFuncWith`. -/
-theorem checkNarrowFuncWith_of_blocks {outs : List OutSlotSummary} {cert : NarrowFactsCert}
-    {f : Func} (h : ∀ b ∈ f.blocks.toList, checkNarrowBlockWith outs cert f b = true) :
-    checkNarrowFuncWith outs cert f = true :=
+/-- Composing per-block narrow-mask checks discharges `checkNarrowFunc`. -/
+theorem checkNarrowFunc_of_blocks {cert : NarrowFactsCert}
+    {f : Func} (h : ∀ b ∈ f.blocks.toList, checkNarrowBlock cert f b = true) :
+    checkNarrowFunc cert f = true :=
   List.all_eq_true.mpr fun b hb => Bool.or_eq_true_iff.mpr (Or.inr (h b hb))
 
-/-- List-level bridge from `all (checkNarrowBlockWith outs cert f)` to `checkNarrowFuncWith outs cert f`. -/
-theorem checkNarrowFuncWith_of_listAll {outs : List OutSlotSummary} {cert : NarrowFactsCert}
-    {f : Func} (h : f.blocks.toList.all (checkNarrowBlockWith outs cert f) = true) :
-    checkNarrowFuncWith outs cert f = true :=
-  checkNarrowFuncWith_of_blocks (fun b hb => List.all_eq_true.mp h b hb)
+/-- List-level bridge from `all (checkNarrowBlock cert f)` to `checkNarrowFunc cert f`. -/
+theorem checkNarrowFunc_of_listAll {cert : NarrowFactsCert}
+    {f : Func} (h : f.blocks.toList.all (checkNarrowBlock cert f) = true) :
+    checkNarrowFunc cert f = true :=
+  checkNarrowFunc_of_blocks (fun b hb => List.all_eq_true.mp h b hb)
 
 /-- List-step helper to assemble a function's narrow-mask block checks one block at a time. -/
-theorem checkNarrowBlocks_cons {outs : List OutSlotSummary} {cert : NarrowFactsCert}
+theorem checkNarrowBlocks_cons {cert : NarrowFactsCert}
     {f : Func} {b : Block} {bs : List Block}
-    (hb : checkNarrowBlockWith outs cert f b = true)
-    (hbs : bs.all (checkNarrowBlockWith outs cert f) = true) :
-    (b :: bs).all (checkNarrowBlockWith outs cert f) = true := by
+    (hb : checkNarrowBlock cert f b = true)
+    (hbs : bs.all (checkNarrowBlock cert f) = true) :
+    (b :: bs).all (checkNarrowBlock cert f) = true := by
   simp only [List.all_cons, hb, hbs, Bool.and_self]
 
 /-- Per-helper narrow-mask certificate bundling intra-procedural and call-site entry checks. -/
 structure CheckedNarrowHelper (p : Program) (cert : NarrowFactsCert) where
   func : Func
-  hFunc : checkNarrowFuncWith (helperOutSummaries p cert) cert func = true
+  hFunc : checkNarrowFunc cert func = true
   hEntry : checkHelperEntryNarrow (narrowSites p cert) cert func = true
 
 /-- Supplied narrow-mask table bundled with its `checkNarrowFacts = true` certificate. -/
@@ -187,7 +187,7 @@ structure CheckedNarrowFacts (p : Program) where
 theorem CheckedNarrowFacts.all_sound {p : Program} {cert : NarrowFactsCert}
     (hs : List (CheckedNarrowHelper p cert)) :
     (hs.map (·.func)).all
-      (fun f => checkNarrowFuncWith (helperOutSummaries p cert) cert f &&
+      (fun f => checkNarrowFunc cert f &&
         checkHelperEntryNarrow (narrowSites p cert) cert f) = true := by
   induction hs with
   | nil => rfl
@@ -197,7 +197,7 @@ theorem CheckedNarrowFacts.all_sound {p : Program} {cert : NarrowFactsCert}
 /-- Assemble `CheckedNarrowFacts` from independently checked entry and helper proofs. -/
 def CheckedNarrowFacts.ofParts (p : Program) (cert : NarrowFactsCert)
     (hEntryEmpty : (entryNarrowFacts cert p.entry 0).isEmpty = true)
-    (hEntryFunc : checkNarrowFuncWith (helperOutSummaries p cert) cert p.entry = true)
+    (hEntryFunc : checkNarrowFunc cert p.entry = true)
     (helpers : List (CheckedNarrowHelper p cert))
     (hHelpers : helpers.map (·.func) = p.helpers.toList) : CheckedNarrowFacts p where
   cert := cert
@@ -213,7 +213,7 @@ theorem CheckedNarrowFacts.entry_ok {p : Program} (cf : CheckedNarrowFacts p)
     {x : LowerObservation.Input} {blk : Block}
     (hb : findBlock? p.entry.blocks.toList 0 = some blk) :
     StackNarrowFactsOk p cf.cert [initCursor p x blk] := by
-  refine ⟨?_, by simp [StackLinkOk]⟩
+  refine ?_
   intro c hm
   have he : c = initCursor p x blk := List.mem_singleton.mp hm
   subst c
@@ -339,19 +339,19 @@ theorem witness_regFacts_sound {x : LowerObservation.Input} {blk : Block} {cs : 
   witnessCheckedRegFacts.sound hb steps
 
 private theorem witnessEntry_narrow_b0 :
-    checkNarrowBlockWith (helperOutSummaries witnessProg witnessNarrowCert)
+    checkNarrowBlock
       witnessNarrowCert witnessEntry witnessEntry.blocks[0] = true := by decide
 private theorem witnessEntry_narrow_b1 :
-    checkNarrowBlockWith (helperOutSummaries witnessProg witnessNarrowCert)
+    checkNarrowBlock
       witnessNarrowCert witnessEntry witnessEntry.blocks[1] = true := by decide
 private theorem witnessHelper_narrow_b0 :
-    checkNarrowBlockWith (helperOutSummaries witnessProg witnessNarrowCert)
+    checkNarrowBlock
       witnessNarrowCert witnessHelper witnessHelper.blocks[0] = true := by decide
 private theorem witnessHelper_narrow_b1 :
-    checkNarrowBlockWith (helperOutSummaries witnessProg witnessNarrowCert)
+    checkNarrowBlock
       witnessNarrowCert witnessHelper witnessHelper.blocks[1] = true := by decide
 private theorem witnessHelper_narrow_b2 :
-    checkNarrowBlockWith (helperOutSummaries witnessProg witnessNarrowCert)
+    checkNarrowBlock
       witnessNarrowCert witnessHelper witnessHelper.blocks[2] = true := by decide
 private theorem witnessHelper_narrow_entry :
     checkHelperEntryNarrow (narrowSites witnessProg witnessNarrowCert)
@@ -360,11 +360,11 @@ private theorem witnessHelper_narrow_entry :
 /-- Composed `CheckedNarrowFacts` witness assembled from per-block and per-function checks. -/
 def witnessCheckedNarrowFacts : CheckedNarrowFacts witnessProg :=
   CheckedNarrowFacts.ofParts witnessProg witnessNarrowCert (by decide)
-    (checkNarrowFuncWith_of_listAll
+    (checkNarrowFunc_of_listAll
       (checkNarrowBlocks_cons witnessEntry_narrow_b0
         (checkNarrowBlocks_cons witnessEntry_narrow_b1 rfl)))
     [⟨witnessHelper,
-      checkNarrowFuncWith_of_listAll
+      checkNarrowFunc_of_listAll
         (checkNarrowBlocks_cons witnessHelper_narrow_b0
           (checkNarrowBlocks_cons witnessHelper_narrow_b1
             (checkNarrowBlocks_cons witnessHelper_narrow_b2 rfl))),

@@ -33,22 +33,22 @@ def checkJmpConstABISafe (ctx : LowerCtx) (n : LowerNode) : Bool :=
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + off }
 
 /-- Narrow-fact node checker for arg-pack / join masks and constant-equivalent register jumps. -/
-def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
+def checkNarrowNodeCert (nf : NarrowFactsCert)
     (ctx : LowerCtx) (n : LowerNode) : Bool :=
   if nf.isEmpty then false else
   match n.rule with
   | .val =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
+    let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
     LowerValue.checkReuseWithFacts fs ctx n
   | .scalar =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
+    let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
     LowerWidenZeroStep.checkWidenZeroStepWithFacts fs ctx n ||
       ScalarLift.checkFactsWithFactList fs false ctx n ||
       ScalarLift.checkFactsWithFactList fs true ctx n
   | .control =>
     match n.srcCode with
     | .jmp j args =>
-      let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
+      let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
       LowerControl.checkJmpZeroFacts fs ctx n j args ||
         (LowerControl.checkJmpFacts fs ctx n j args &&
           pendingNotAt ctx n.kont.site n.irLoc) ||
@@ -56,12 +56,9 @@ def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
           checkJmpConstABISafe ctx n)
     | _ => false
   | .inline =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
+    let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
     InlineLift.checkJoinedStepReturnFacts fs ctx n
   | _ => false
-
-def checkNarrowNodeCert (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkNarrowNodeCertWith (helperOutSummaries ctx.target nf) nf ctx n
 
 def checkNarrowNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCert (computeNarrowFacts ctx.target) ctx n
@@ -106,7 +103,7 @@ def validateLowerNodeABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   validateLowerNodeABICert (computeRegFacts ctx.target) (computeNarrowFacts ctx.target) ctx n
 
 /-- Complete syntax dispatcher using precomputed `ABITables` and out-slot summaries. -/
-def validateLowerNodeABICertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
+def validateLowerNodeABICertWithTbl (tbl : ABITables)
     (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   (match n.rule with
   | .val => LowerValue.checkValue ctx n || LowerValue.checkReuseCert rf ctx n
@@ -139,11 +136,11 @@ def validateLowerNodeABICertWithTbl (tbl : ABITables) (outs : List OutSlotSummar
     checkFallibleReturnWithFactsMode tbl.modes (atLoc ctx.target rf n.irLoc) ctx n ||
       checkScalarizedOkReturnWith tbl ctx n (atLoc ctx.target rf n.irLoc)
   | .arithDiamond => LowerArithmetic.checkArithmeticDiamond ctx n) ||
-  checkNarrowNodeCertWith outs nf ctx n
+  checkNarrowNodeCert nf ctx n
 
 theorem validateLowerNodeABICertWithTbl_build (rf : RegFactsCert) (nf : NarrowFactsCert)
     (ctx : LowerCtx) (n : LowerNode) :
-    validateLowerNodeABICertWithTbl (buildABITables ctx) (helperOutSummaries ctx.target nf)
+    validateLowerNodeABICertWithTbl (buildABITables ctx)
       rf nf ctx n = validateLowerNodeABICert rf nf ctx n := by
   unfold validateLowerNodeABICertWithTbl validateLowerNodeABICert checkNarrowNodeCert
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
@@ -868,7 +865,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
   have hrA0 := hrA
   obtain ⟨_, _, _, _, _, _, _, _, hf, hb, ⟨blk, hblk, hstmts⟩, _⟩ := hrA0
   have hhere : FactsHold (regFactsAtLocNarrow ctx.target (computeNarrowFacts ctx.target) n.irLoc)
-      ic.st := cursor_regFactsAtLocNarrow (hnf.1 ic List.mem_cons_self) hf hb hblk hstmts
+      ic.st := cursor_regFactsAtLocNarrow (hnf ic List.mem_cons_self) hf hb hblk hstmts
   have liftStep :
       ((∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
@@ -892,7 +889,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
         ⟨withFacts_rel.mpr ⟨hr', StackSegs_preserves_facts (compute_checked ctx.target) hseg hrf⟩,
          StackSegs_preserves_narrowFacts (computeNarrow_checked ctx.target) hseg hnf⟩⟩
   apply liftStep
-  unfold checkNarrowNode checkNarrowNodeCert checkNarrowNodeCertWith at h
+  unfold checkNarrowNode checkNarrowNodeCert at h
   split at h
   · contradiction
   dsimp only at h
@@ -964,7 +961,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
           exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
-def checkABICoreFactsCertWith (outs : List OutSlotSummary) (rf : RegFactsCert)
+def checkABICoreFactsCert (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) : Bool :=
   match policy with
@@ -976,9 +973,9 @@ def checkABICoreFactsCertWith (outs : List OutSlotSummary) (rf : RegFactsCert)
          checkFallibleReturnLiftFacts fs ctx n ||
          InlineLift.checkBoolJoinedStepReturn ctx n fs ||
          (checkBaseABI ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
-      checkNarrowNodeCertWith outs nf ctx n
+      checkNarrowNodeCert nf ctx n
 
-def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
+def checkABICoreFactsCertWithTbl (tbl : ABITables)
     (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) : Bool :=
   match policy with
@@ -991,21 +988,17 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
          checkFallibleReturnLiftFactsWith tbl fs ctx n ||
          InlineLift.checkBoolJoinedStepReturn ctx n fs ||
          (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
-      checkNarrowNodeCertWith outs nf ctx n
+      checkNarrowNodeCert nf ctx n
 
-theorem checkABICoreFactsCertWithTbl_build (outs : List OutSlotSummary) (rf : RegFactsCert)
+theorem checkABICoreFactsCertWithTbl_build (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) :
-    checkABICoreFactsCertWithTbl (buildABITables ctx) outs rf nf ctx n policy =
-      checkABICoreFactsCertWith outs rf nf ctx n policy := by
-  unfold checkABICoreFactsCertWithTbl checkABICoreFactsCertWith
+    checkABICoreFactsCertWithTbl (buildABITables ctx) rf nf ctx n policy =
+      checkABICoreFactsCert rf nf ctx n policy := by
+  unfold checkABICoreFactsCertWithTbl checkABICoreFactsCert
   simp only [checkABICoreWith_build,
     checkScalarizedOkReturnWith_build, checkFallibleReturnLiftFactsWith_build,
     checkBaseABIWith_build]
-
-def checkABICoreFactsCert (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
-    (policy : ObservationPolicy := .exactHost) : Bool :=
-  checkABICoreFactsCertWith (helperOutSummaries ctx.target nf) rf nf ctx n policy
 
 def checkABICoreFacts (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) : Bool :=
@@ -1015,7 +1008,7 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
     (hkind : checkFunctionKinds ctx.target = true) (hn : n ∈ ctx.cert.nodes.toList)
     (h : checkABICoreFacts ctx n = true) :
     NodeSimulationWith certifiedNarrowK (ABIInvariant ctx) ctx n := by
-  unfold checkABICoreFacts checkABICoreFactsCert checkABICoreFactsCertWith at h
+  unfold checkABICoreFacts checkABICoreFactsCert at h
   obtain hstd | hnarr := Bool.or_eq_true_iff.mp h
   · apply narrow_lift_simulation (computeNarrow_checked ctx.target)
     obtain hold | hret := Bool.or_eq_true_iff.mp hstd
