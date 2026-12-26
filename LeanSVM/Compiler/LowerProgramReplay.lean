@@ -372,8 +372,8 @@ theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay) (x : Input)
     (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hext : checkExternNodes r.ctx = true) (href : SourceRefuses r.monoProg r.rodata x) :
-    ∃ fuel, ProgramRefinement.runIRProg r.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem x.initStackSp
-      x.rodataBase x.hostState = .refused := by
+    ∃ fuel call, ProgramRefinement.runIRProg r.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem
+      x.initStackSp x.rodataBase x.hostState = .refused call := by
   have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
     simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
   have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)

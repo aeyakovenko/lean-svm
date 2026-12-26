@@ -78,7 +78,7 @@ def BlocksTrap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) (k
     (∀ a, D a → x.privateRegion a) →
     BlockStateRel fc (need fc b) ir.stackPtr D ir s →
     BlocksAdmissible p hs x k f fc depth S retD D bid ir s.host →
-    runIRBlocks p solanaSyscallSem f k bid ir s.host = .refused →
+    ∀ call, runIRBlocks p solanaSyscallSem f k bid ir s.host = .refused call →
     Traps W p.rodata s
 
 /-- A callee that refuses traps the machine inside the call. -/
@@ -104,7 +104,7 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           ir.rodataBase ir.rodataBytes) s.host)
     (he : runIRBlocks p solanaSyscallSem hf fuel 0
       (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
-        ir.rodataBase ir.rodataBytes) s.host = .refused) :
+        ir.rodataBase ir.rodataBytes) s.host = .refused call) :
     Traps (certifiedInsns p ec hs) p.rodata s := by
   let W := certifiedInsns p ec hs
   let ci := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
@@ -203,7 +203,7 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
     (by simpa only [bodyPc, hb0id, beq_self_eq_true, ↓reduceIte] using hbodypc) hbodydepth
     hActCal hPrivCal
     (by simpa only [need, hb0id, beq_self_eq_true, ↓reduceIte] using hbodyrel)
-    (by simpa only [hbodyhost, hch, hcisp] using hcSafe) (by simpa only [hbodyhost, hch] using he)
+    (by simpa only [hbodyhost, hch, hcisp] using hcSafe) _ (by simpa only [hbodyhost, hch] using he)
   rw [hcode, Placed_append, Placed_append] at hp
   have hrun1 := runsTo_runInsns W p.rodata _ s hp.1.1 hr.2.2.2.2.2.2 (argMoves_safe _ _)
   have hpc1 := hphase.2.2.2.2.2.2.2
@@ -241,7 +241,8 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
     (had : StatementsAdmissible p hs x fuel fc depth S
       (fun hf hc retCal Dcal st env => BlocksAdmissible p hs x fuel hf hc (depth + 1)
         ((sp, fcBase fc, fcTotal fc) :: S) retCal Dcal 0 st env) cont D ss ir s.host)
-    (he : runIRBlocks.runIRStmts p solanaSyscallSem fuel ss ir s.host = .refused) :
+    {call : RefusedCall SvmMeta}
+    (he : runIRBlocks.runIRStmts p solanaSyscallSem fuel ss ir s.host = .refused call) :
     Traps (certifiedInsns p ec hs) p.rodata s := by
   induction checked generalizing cnt D ir s with
   | nil live =>
@@ -254,7 +255,7 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
     have step (ir1 : IRState) (env1 : Host)
         (hOne : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel [stmt] ir s.host =
           some (ir1, env1))
-        (heRest : runIRBlocks.runIRStmts p solanaSyscallSem fuel rest ir1 env1 = .refused)
+        (heRest : runIRBlocks.runIRStmts p solanaSyscallSem fuel rest ir1 env1 = .refused call)
         (had1 : StatementsAdmissible p hs x fuel fc depth S
           (fun hf hc retCal Dcal st env => BlocksAdmissible p hs x fuel hf hc (depth + 1)
             ((sp, fcBase fc, fcTotal fc) :: S) retCal Dcal 0 st env)
@@ -321,7 +322,7 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
               ir.rodataBase ir.rodataBytes) s.host with
         | stuck => simp only [hcall] at he
                    cases he
-        | refused =>
+        | refused call' =>
           exact local_trap p ec hs fc x fuel depth S D D' name args mid _ _ cnt ir s hf hv ih
             hsim.2.1 hat.1.1.1.2
             (fun a hm => ProgramCallRefinement.used_mem_liveBefore (.callTagWord t w name args) mid a hm)
@@ -348,7 +349,7 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
               ir.rodataBase ir.rodataBytes) s.host with
         | stuck => simp only [hcall] at he
                    cases he
-        | refused =>
+        | refused call' =>
           have hat : checkCallRefinementAt p fc mid (.call d name args) = true :=
             (Bool.and_eq_true_iff.mp head).2
           simp only [checkCallRefinementAt, Bool.and_eq_true, List.all_eq_true] at hat
@@ -373,10 +374,10 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
     (hv : validateMachineProgram p ec hs = true) (k : Nat) : BlocksTrap p ec hs x k := by
   induction k with
   | zero =>
-    intro f fc o depth S retD D bid b ir s ready hb hp hd hAct hPriv hr ha he
+    intro f fc o depth S retD D bid b ir s ready hb hp hd hAct hPriv hr ha call he
     simp [runIRBlocks] at he
   | succ k ih =>
-    intro f fc o depth S retD D bid b ir s ready hb hp hd hAct hPriv hr ha he
+    intro f fc o depth S retD D bid b ir s ready hb hp hd hAct hPriv hr ha call he
     have hbcert : findBlock? fc.func.blocks.toList bid = some b := (ready.source bid).symm.trans hb
     have hbmem := List.mem_of_find?_eq_some hbcert
     obtain ⟨c, L, hplaced, hlen, hchecked, hsub, hterm, hedge, hnozero⟩ := ready.blocks b hbmem
@@ -386,7 +387,7 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
     cases hstmts : runIRBlocks.runIRStmts p solanaSyscallSem k b.stmts.toList ir s.host with
     | stuck => simp only [hstmts] at he
                cases he
-    | refused =>
+    | refused call' =>
       exact mixed_trap p ec hs fc x k depth S ir.stackPtr _ hv (blocks_sim p ec hs x hv k) ih
         b.stmts.toList (blockLiveOut fc b) L hchecked c D ir s
         (by simpa only [hp, blockCode] using hplaced)
@@ -436,7 +437,7 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
               (ih f fc o depth S retD D' tgt tb (bindBlockParams tb.params args ir') next ready
                 htarget hpcnext (by rw [hfnext, hframes, hd]) (hspB.symm ▸ hAct') hPriv' hrelnext
                 (by simpa only [hhnext, hhost] using hCont.2 tgt args ht tb htarget harity)
-                (by simpa only [hhnext, hhost] using he))
+                call (by simpa only [hhnext, hhost] using he))
           · simp [harity] at he
 
 /-- A run that reaches a trap has no halting run: the run is deterministic and a trapped
@@ -462,12 +463,12 @@ theorem Traps.not_halts {W : Array Insn} {ro : ByteArray} {s : MachineState}
 theorem validateMachineProgram_refused
     (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input)
     (hv : validateMachineProgram p ec hs = true) (ha : MachineAdmissible p ec hs x)
-    (hi : ∃ fuel, runIRProg p solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
-      x.hostState = .refused) :
+    (hi : ∃ fuel call, runIRProg p solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused call) :
     ∀ z, ¬ MachineHalts (certifiedInsns p ec hs) p.rodata x z := by
-  obtain ⟨fuel, hi⟩ := hi
+  obtain ⟨fuel, call, hi⟩ := hi
   let ir := initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata
-  change runIRBlocks p solanaSyscallSem p.entry fuel 0 ir x.hostState = .refused at hi
+  change runIRBlocks p solanaSyscallSem p.entry fuel 0 ir x.hostState = .refused call at hi
   have ready := ready_entry p ec hs hv
   have hpos : fuel ≠ 0 := by
     intro h0
@@ -523,7 +524,7 @@ theorem validateMachineProgram_refused
     ready hb (by simpa only [bodyPc, hbid, beq_self_eq_true, ↓reduceIte, Nat.zero_add] using hpc)
     (by rw [hframes]
         rfl) hAct0 hPriv0 hrel
-    (by simpa only [hhost, initState, hsp] using had) (by simpa only [hhost, initState] using hi)
+    (by simpa only [hhost, initState, hsp] using had) _ (by simpa only [hhost, initState] using hi)
   have hall : Traps (certifiedInsns p ec hs) p.rodata (initState x) :=
     Traps.prepend ⟨n, hn⟩ htrap
   rintro z ⟨s0, sN, hin, ⟨m, hm⟩, hout⟩

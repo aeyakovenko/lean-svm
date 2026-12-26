@@ -24,17 +24,17 @@ open LeanSVM.Compiler.CertifiedEmission LeanSVM.Compiler.LowerProgramReplay
 theorem noMachineHalts_of_irRefused (c : FullCursorReplayCertificate) {x : Input}
     (ha : RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
       (c.machineReplay.helperReplays.map (·.fc)) x)
-    (hraw : ∃ fuel, ProgramRefinement.runIRProg c.lowerReplay.target solanaSyscallSem fuel x.ptr x.initMem
-      x.initStackSp x.rodataBase x.hostState = .refused) :
+    (hraw : ∃ fuel call, ProgramRefinement.runIRProg c.lowerReplay.target solanaSyscallSem fuel x.ptr x.initMem
+      x.initStackSp x.rodataBase x.hostState = .refused call) :
     ∀ z, ¬ MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
-  obtain ⟨fuel, hraw⟩ := hraw
+  obtain ⟨fuel, call, hraw⟩ := hraw
   have hopt := validateOptProgram_endings solanaSyscallSem solanaSyscallSem_memsetSpec
     _ _ _ (c.hOptLink ▸ c.optReplay.validate)
-  obtain ⟨fuel', hrun⟩ := hopt.1 fuel _ _ _ _ _ .refused (by simp) hraw
+  obtain ⟨fuel', hrun⟩ := hopt.1 fuel _ _ _ _ _ (.refused call) (by simp) hraw
   have hm := validateMachineProgram_refused c.optReplay.optProg c.machineReplay.entryReplay.fc
     (c.machineReplay.helperReplays.map (·.fc)) x
     (c.hMachLink ▸ c.machineReplay.validateMachineProgram) (machineAdmissible_of_runtime ha)
-    ⟨fuel', hrun⟩
+    ⟨fuel', call, hrun⟩
   intro z hz
   refine hm z ?_
   rwa [show certifiedInsns c.optReplay.optProg c.machineReplay.entryReplay.fc
