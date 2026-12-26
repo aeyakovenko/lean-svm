@@ -542,7 +542,7 @@ def fullCert : FullCursorReplayCertificate :=
     fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
     hostSafe :=
     fun _ _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
-    cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
+    cellClean := fun _ _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
 theorem chainRefines_of_tcb

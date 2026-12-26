@@ -24,36 +24,15 @@ open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSource
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.EntrypointSemantics
-open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract
+open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CellInvoke
 open LeanSVM.Compiler.Meaning (SourceRefusesWith refusal)
 open LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.SBPF
 open LeanSVM.Compiler.OptimizeProofs LeanSVM.Compiler.LowerProgramReplay LeanSVM.Verify
 
 /-! ## What a call may be shown -/
 
-/-- What the decoded call points to is outside `priv`, and the accounts it names lie in the account input. The call's
-    header and its info array are not here: their addresses are arguments, and the static check has them. -/
-structure Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop where
-  program : SpanVis priv inv.progKeyPtr 32
-  data : SpanVis priv inv.dataPtr inv.dataLen.toNat
-  metas : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16)
-  metaKeys : ∀ k ∈ decodeCpiMetas m inv.metasPtr inv.metasLen.toNat, SpanVis priv k.pubkeyPtr 32
-  infos : ∀ i ∈ inv.infos, Account i
-  recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
-  slots : ∀ cs ∈ inv.callerSlots, Slot cs
-
 /-- `Seen` for a program: the private bytes and the stack cell that the lowering may differ on. -/
 def seenBy (priv : Ptr → Prop) (p : Program) : Clear := Seen fun a => priv a ∨ CellByte p.allocates a
-
-/-- A call that is clear of a region is clear of every part of it. -/
-theorem Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
-    (seen : Seen priv m inv) : Seen part m inv := by
-  have vis : ∀ {p n}, SpanVis priv p n → SpanVis part p n := fun h off lt no => h off lt (sub _ no)
-  exact { seen with
-    program := vis seen.program
-    data := vis seen.data
-    metas := vis seen.metas
-    metaKeys := fun k hk => vis (seen.metaKeys k hk) }
 
 /-- Every account of a clear call has a record, and the record has the room the account may grow by. -/
 theorem Seen.room {priv : Ptr → Prop} {m : UInt64 → UInt8} {inv : CpiInvocation} (seen : Seen priv m inv) :
@@ -102,6 +81,63 @@ theorem answeredClear_guard (C : Clear) (p : Program) (x : Input) : AnsweredClea
   | some r =>
     have clear := clear_of_call (host := c0.env) run
     exact clear
+
+/-- Under the guard the handler keeps the stack cell private if it did before: `Seen` says nothing of the cell, and a
+call that is not seen fails without reading memory. -/
+private theorem guard_respects [GuardCode] {priv : Ptr → Prop} {p : Program} {h : CpiHandler}
+    {r : CpiReturnDataHandler} (allocates : p.allocates = true) (respects : HostRespectsPrivate (CellByte true) h r) :
+    HostRespectsPrivate (CellByte true) (guardHandler (seenBy priv p) h) r := by
+  refine ⟨fun m₁ m₂ inv agree visible => ?_, respects.retData⟩
+  have one : MemAgreeOutside (CellByte p.allocates) m₁ m₂ := allocates.symm ▸ agree
+  have two : MemAgreeOutside (CellByte p.allocates) m₂ m₁ := fun a no => (one a no).symm
+  have both : seenBy priv p m₁ inv ↔ seenBy priv p m₂ inv :=
+    ⟨seenBy_stable rfl m₁ m₂ inv one, seenBy_stable rfl m₂ m₁ inv two⟩
+  by_cases seen : seenBy priv p m₁ inv
+  · simp only [guardHandler, seen, both.1 seen, ↓reduceIte]
+    exact respects.cpi m₁ m₂ inv agree visible
+  · simp only [guardHandler, seen, mt both.2 seen, ↓reduceIte]
+    exact ⟨trivial, agree⟩
+
+/-- A call that the host answers is not one that the syscall refuses on its arguments. -/
+private theorem not_rejected {a : Args} {mem mem' : UInt64 → UInt8} {host env' : SvmMeta} {rv : UInt64}
+    (run : solanaSyscallSem.call "sol_invoke_signed_c" a mem host = some (rv, mem', env')) : ¬ Rejected a := by
+  intro rejected
+  change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+    | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+    | .err _ _ => none) = _ at run
+  have refused : sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) =
+      .err 1 (SvmState.ofMemMeta mem host) := by
+    unfold sysInvokeSignedC Rejected at *
+    rw [ite_eq_left rejected]
+  rw [refused] at run
+  cases run
+
+/-- Under the guarded handler a call that is answered on any memory reads nothing of the cell there. -/
+theorem cellCalls_guard [GuardCode] (priv : Ptr → Prop) (p : Program) {x : Input}
+    (respects : HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
+    (baseline : x.hostState.cpiBaselineMem = none) :
+    CellInvoke.CellCalls p (guardInput (seenBy priv p) x) := by
+  intro allocates blk c dst args rest _ reach _
+  refine ⟨guard_respects allocates respects, baseline, fun mem agree answered => ⟨mem, agree, ?_⟩⟩
+  obtain ⟨c0, rfl, _⟩ := unguard_reach (first := initCursor p x blk) reach
+  cases run : solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs c0.st args) mem
+      (guardHost (seenBy priv p) c0.env) with
+  | none => exact absurd run answered
+  | some r =>
+    have clear : seenBy priv p mem (LowerSyscallFraming.invocation mem c0.env (evalCallArgs c0.st args)) :=
+      clear_of_call (host := c0.env) run rfl (not_rejected run)
+    exact clear.mono fun a cell => .inr (allocates.symm ▸ cell)
+
+/-- If every call that `p` reaches from `x` is clear of a region that holds the cell, the cell has what it asks. -/
+theorem cellCalls_of_callsClear {priv : Ptr → Prop} {p : Program} {x : Input}
+    (cell : ∀ a, CellByte true a → priv a) (clear : CallsClear (Seen priv) p x)
+    (respects : HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
+    (baseline : x.hostState.cpiBaselineMem = none) : CellInvoke.CellCalls p x := by
+  intro _ blk c dst args rest entry reach head
+  refine ⟨respects, baseline, fun mem _ answered => ⟨c.st.mem, fun _ _ => rfl, ?_⟩⟩
+  cases run : solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs c.st args) mem c.env with
+  | none => exact absurd run answered
+  | some r => exact (clear blk c entry reach _ _ _ _ head rfl (not_rejected run)).mono cell
 
 /-! ## What a program owes -/
 
@@ -256,6 +292,7 @@ theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) 
     (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
     (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
     (priv : Ptr → Prop)
+    (respects : HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
     (clear : SourceCallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     CallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.target x ∧
       CallsClear (seenBy priv c.lowerReplay.target) c.optReplay.optProg x := by
@@ -264,6 +301,7 @@ theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) 
   have clean : CellClean c.lowerReplay.target (guardInput C x) :=
     c.cellClean (guardInput C x) _ contract'.serializedValid contract'.ptrEq contract'.inputRep.1
       contract'.stackZero stack rodata roBound
+      (hC ▸ cellCalls_guard priv c.lowerReplay.target respects contract.cpiBaselineNone)
   have start : x.hostState.stackSp = stackCell := stackStart_of contract.inputRep.2 contract.modelStackStart
   have zero : Proofs.loadBytes x.initMem stackCell .b8 = 0 := contract.stackZero
   have opt := validateOptProgram_endings solanaSyscallSem solanaSyscallSem_memsetSpec

@@ -550,7 +550,6 @@ private def renderCellFields (param : VReg) : String :=
     ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc cellFrame {ec}\n    {hs}\n    " ++
       s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
-    ("hNoCpi", s!"{c}HostSafeCert.programUsesSyscall normProg \"sol_invoke_signed_c\" = false", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
   "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
   "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
@@ -1314,11 +1313,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    sysRodataOk :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ ",\n" ++
     (if allocates then
-      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound =>\n" ++
+      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound calls =>\n" ++
       "      _root_.LeanSVM.Compiler.CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
-      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound }\n\n"
+      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound calls }\n\n"
     else
-      "    cellClean := fun _ _ _ _ _ _ _ _ _ =>\n" ++
+      "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++

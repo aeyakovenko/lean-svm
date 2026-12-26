@@ -122,7 +122,7 @@ private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :
 theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
     (tcb : NamedFrontendTcb c entry)
-    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry)
+    (calls : NoInvoke c ∨ Calls c entry)
     (independent : StartIndependent (certRodataBase c) c.optReplay.optProg.rodata entry) :
     CertifiedElf c.elfBytes entry := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
@@ -172,15 +172,20 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
       refine overlayRodata_mirror _ _ _ ?_
       have : STACK_MEM_LO.toNat ≤ 2 ^ 64 := by decide
       omega
+    have respects := solana.seesOnlyTheCall (Compiler.LowerStackCell.CellByte true) fun a cell => by
+      have low : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
+      have := cell.2.2
+      omega
     have input : CursorRuntimeInput c x' :=
       { spEq := rfl
         privEq := rfl
         rodata := mirror
         roBound := roBound
-        cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc }
+        cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc
+        cellCalls := cellCalls_of_certificate c entry tcb hExt calls x' s contract' rfl mirror roBound respects }
     have entryRun' : SolanaM.runEntry (entry x'.ptr) s = (rc, post) := entryRun
     have contractAbi := StrictElfDischarge.runtimeInputContract_abiObservation contract'
-    have ha := c.toRuntimeAdmissibility contract' input (invokeSafe_of_certificate c entry tcb hExt calls x' s contract' rfl mirror roBound rfl)
+    have ha := c.toRuntimeAdmissibility contract' input (invokeSafe_of_certificate c entry tcb hExt calls x' s contract' rfl mirror roBound respects rfl)
     have clean := c.clean_of_contract contract' input
     have start := LowerStackCell.stackStart_of contract'.inputRep.2 contract'.modelStackStart
     have assembled := fun z => assemble_sound _ _ _
@@ -289,7 +294,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
 theorem certifiedElf_of_noRodata (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
     (hNoRo : c.optReplay.optProg.rodata.data.size = 0) (tcb : NamedFrontendTcb c entry)
-    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry) :
+    (calls : NoInvoke c ∨ Calls c entry) :
     CertifiedElf c.elfBytes entry := by
   refine certifiedElf_of_certificate c entry hAsm hExt tcb calls ?_
   have empty : c.optReplay.optProg.rodata = ByteArray.empty := ByteArray.ext (Array.eq_empty_of_size_eq_zero hNoRo)

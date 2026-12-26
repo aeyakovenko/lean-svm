@@ -42,6 +42,9 @@ structure CalleeFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entryp
     SourceCorrespondenceOn CalleeDomain dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
   errNonZero : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
     CalleeDomain x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
+  /-- A program entered by a call calls no further program, or has no `alloc`. -/
+  noCalls : CellInvoke.Free c.lowerReplay.target := by
+    decide +kernel
   sysRodataOk : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
     x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat →
     SyscallRodataOk c.spillCert c.optReplay.optProg x
@@ -118,7 +121,8 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
           change HostRespectsPrivate (cursorSpillPriv c.optReplay.optProg c.frame
             c.machineReplay x.initStackSp) inner (fun _ _ => none)
           rw [hSp]
-          exact hCpiPriv inner hCpi }
+          exact hCpiPriv inner hCpi
+        cellCalls := CellInvoke.of_free hTcb.noCalls }
     have hDom : CalleeDomain x' s := ⟨hRic', hSp⟩
     have hAbi := calleeDomain_abiObservation hDom
     have ha := runtimeAdmissibility_of_layout c.hFrameLayout c.hCertFrames c.hSpillProgFrame
@@ -140,7 +144,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
       exact loadBytes_calleeMem_stackCell _ _ _ _ _ (hRo ▸ hIn'.roBound)
     have hAbiRic := hAbi.1
     have clean := c.cellClean (abiObservationInput x') s hAbiRic.serializedValid hAbiRic.ptrEq hAbiRic.inputRep.1
-      zero hIn'.spEq hIn'.rodata hIn'.roBound
+      zero hIn'.spEq hIn'.rodata hIn'.roBound hIn'.cellCalls
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ := c.machineHalts_of_admissible ha clean
       (LowerStackCell.stackStart_of hRic'.inputRep.2 hRic'.modelStackStart) zero
       (hTcb.sourceCorrespondence _ s hAbiRic.inputRep hAbi rc post hRun)
@@ -170,7 +174,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
 theorem toChainRefinesWithCallee_of_tcb (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint) (cpiTcb : VerifyCpiHandler → Prop)
     (hAsm : c.checkAsmBridge = true)
-    (noInvoke : LeanSVM.Compiler.HostSafeCert.programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false)
+    (noInvoke : LeanSVM.Compiler.StrictElfDischargeCursor.NoInvoke c)
     (hCpiPriv : ∀ cpi, cpiTcb cpi →
       HostRespectsPrivate
         (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp)

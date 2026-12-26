@@ -80,6 +80,28 @@ theorem slot_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UI
   · rw [UInt64.add_assoc]; rfl
   · omega
 
+/-- What the decoded call points to is outside `priv`, and the accounts it names lie in the account input. The call's
+    header and its info array are not here: their addresses are arguments, and the static check has them. -/
+structure _root_.LeanSVM.Compiler.CpiSafe.Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop where
+  program : SpanVis priv inv.progKeyPtr 32
+  data : SpanVis priv inv.dataPtr inv.dataLen.toNat
+  metas : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16)
+  metaKeys : ∀ k ∈ decodeCpiMetas m inv.metasPtr inv.metasLen.toNat, SpanVis priv k.pubkeyPtr 32
+  infos : ∀ i ∈ inv.infos, Account i
+  recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
+  slots : ∀ cs ∈ inv.callerSlots, Slot cs
+
+/-- A call that is clear of a region is clear of every part of it. -/
+theorem _root_.LeanSVM.Compiler.CpiSafe.Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
+    (seen : LeanSVM.Compiler.CpiSafe.Seen priv m inv) :
+    LeanSVM.Compiler.CpiSafe.Seen part m inv := by
+  have vis : ∀ {p n}, SpanVis priv p n → SpanVis part p n := fun h off lt no => h off lt (sub _ no)
+  exact { seen with
+    program := vis seen.program
+    data := vis seen.data
+    metas := vis seen.metas
+    metaKeys := fun k hk => vis (seen.metaKeys k hk) }
+
 /-- What the program built lies outside `priv`, and the accounts lie in the input. One memory. -/
 structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory) : Prop where
   header : SpanVis priv a.1 40

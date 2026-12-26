@@ -139,7 +139,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     "  decide +kernel\n" ++
     "theorem certNoRodata : fullCert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel\n\n" ++
     "theorem certCalls : " ++
-    s!"{c}HostSafeCert.programUsesSyscall fullCert.optReplay.optProg \"sol_invoke_signed_c\" = false ∨\n" ++
+    s!"{c}StrictElfDischargeCursor.NoInvoke fullCert ∨\n" ++
     s!"    {c}CpiSafe.Calls fullCert _root_.{entry} :=\n" ++
     (if calls then
       "  .inr {\n" ++

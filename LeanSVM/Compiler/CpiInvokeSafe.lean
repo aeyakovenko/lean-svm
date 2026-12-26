@@ -313,31 +313,60 @@ structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop wh
   correspondence : CorrespondenceWithCode entry c.lowerReplay.monoProg c.lowerReplay.rodata
   runsSame : RunsSameGuarded (fun _ => Seen cpiPriv) entry
 
-/-- `InvokeSafe` of the program of a certificate, at a top-level input. -/
-theorem invokeSafe_of_certificate (c : FullCursorReplayCertificate) (entry : Entrypoint)
-    (tcb : NamedFrontendTcb c entry) (externs : checkExternNodes c.lowerReplay.ctx = true)
-    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry)
+private theorem seenBy_cell (c : FullCursorReplayCertificate) (_allocates : c.optReplay.optProg.allocates = true) :
+    seenBy cpiPriv c.lowerReplay.target = Seen cpiPriv := by
+  unfold seenBy
+  congr 1
+  funext a
+  exact propext ⟨fun h => h.elim id fun cell => .inr ⟨rfl, cell.2.1, cell.2.2⟩, .inl⟩
+
+/-- The calls of both programs of a certificate are clear of `cpiPriv`, at a top-level input. -/
+private theorem callsClear_of_certificate (c : FullCursorReplayCertificate) (entry : Entrypoint)
+    (tcb : NamedFrontendTcb c entry) (externs : checkExternNodes c.lowerReplay.ctx = true) (calls : Calls c entry)
     (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp)
     (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
     (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (respects : RuntimeHostSafety.HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    CallsClear (Seen cpiPriv) c.lowerReplay.target x ∧ CallsClear (Seen cpiPriv) c.optReplay.optProg x := by
+  have region := seenBy_cell c calls.allocates
+  have source : SourceCallsClear (Seen cpiPriv) c.lowerReplay.monoProg c.lowerReplay.rodata x :=
+    sourceCallsClear_of_runsSame calls.correspondence calls.runsSame x s contract stack
+  have clear := callsClear_of_source c entry tcb externs calls.arity calls.arityOpt x s contract stack rodata
+    roBound cpiPriv respects (region ▸ source)
+  rwa [region] at clear
+
+/-- What the stack cell asks of the calls, at a top-level input. -/
+theorem cellCalls_of_certificate (c : FullCursorReplayCertificate) (entry : Entrypoint)
+    (tcb : NamedFrontendTcb c entry) (externs : checkExternNodes c.lowerReplay.ctx = true)
+    (calls : NoInvoke c ∨ Calls c entry)
+    (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp)
+    (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
+    (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (respects : RuntimeHostSafety.HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    CellInvoke.CellCalls c.lowerReplay.target x := by
+  rcases calls with none_ | calls
+  · exact CellInvoke.of_free (.inr none_.2)
+  exact cellCalls_of_callsClear (priv := cpiPriv) (fun _ cell => .inr cell)
+    (callsClear_of_certificate c entry tcb externs calls x s contract stack rodata roBound respects).1
+    respects contract.cpiBaselineNone
+
+/-- `InvokeSafe` of the program of a certificate, at a top-level input. -/
+theorem invokeSafe_of_certificate (c : FullCursorReplayCertificate) (entry : Entrypoint)
+    (tcb : NamedFrontendTcb c entry) (externs : checkExternNodes c.lowerReplay.ctx = true)
+    (calls : NoInvoke c ∨ Calls c entry)
+    (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp)
+    (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
+    (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (respects : RuntimeHostSafety.HostRespectsPrivate (CellByte true) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
     (priv : x.privateRegion = cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp) :
     InvokeSafe c.optReplay.optProg c.machineReplay.entryReplay.fc (c.machineReplay.helperReplays.map (·.fc)) x := by
   rcases calls with none_ | calls
-  · exact invokeSafe_of_noInvoke none_
+  · exact invokeSafe_of_noInvoke none_.1
   have layout := c.hFrameLayout
   simp only [RuntimeFrameSafety.checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at layout
   have bounds := sbpfInitStackSp_frame_bounds layout.1.1.2 layout.1.1.1
   have maxBytes := (checkFrameLayout_max c.hFrameLayout).2
-  have region : seenBy cpiPriv c.lowerReplay.target = Seen cpiPriv := by
-    unfold seenBy
-    congr 1
-    funext a
-    exact propext ⟨fun h => h.elim id fun cell => .inr ⟨rfl, cell.2.1, cell.2.2⟩, .inl⟩
-  have source : SourceCallsClear (Seen cpiPriv) c.lowerReplay.monoProg c.lowerReplay.rodata x :=
-    sourceCallsClear_of_runsSame calls.correspondence calls.runsSame x s contract stack
-  have clear := (callsClear_of_source c entry tcb externs calls.arity calls.arityOpt x s contract stack rodata
-    roBound cpiPriv (region ▸ source)).2
-  rw [region] at clear
+  have clear := (callsClear_of_certificate c entry tcb externs calls x s contract stack rodata roBound respects).2
   obtain ⟨walk?, hWalk, hInit⟩ := StrictElfDischarge.exists_initSpill (p := c.optReplay.optProg) (scert := c.spillCert)
     (x := x) c.hSpillEntryParams c.hSpillEntryEnv contract.serializedValid contract.ptrEq contract.inputRep.1
   refine invokeSafe_of_callsClear walk? hWalk c.hFrameLayout c.hCertFrames (stack ▸ bounds.1) (stack ▸ bounds.2)

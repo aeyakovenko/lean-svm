@@ -265,7 +265,7 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
    by decide, 0, rfl, rfl,
    fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
    fun _ _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
-   fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide)⟩
+   fun _ _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide)⟩
 
 /-! ## 3. `ChainRefines` -/
 

@@ -27,7 +27,7 @@ open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerRefusal LeanSVM.Compil
 open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.StackHostFree LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerScratchObs
-open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.ProgramEndToEnd
+open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.CellInvoke LeanSVM.Compiler.ProgramEndToEnd
 open LeanSVM.Compiler.LowerStackAlloc LeanSVM.Compiler.LowerFactsReplay
 open LeanSVM.Compiler.LowerProofs (IRState)
 open LeanSVM.Compiler.LowerCertificate (calleeInit)
@@ -329,32 +329,6 @@ end
 
 /-! ### Every cursor that the run reaches -/
 
-/-- The cursor is in a function of the program, at a suffix of one of its blocks. -/
-private def InProg (p : Program) (c : IRCursor) : Prop :=
-  c.func ∈ p.entry :: p.helpers.toList ∧ ∃ b ∈ c.func.blocks.toList, ∀ s ∈ c.stmts, s ∈ b.stmts.toList
-
-omit [GuardCode] in
-private theorem inProg_block {p : Program} {f : Func} {bid : BlockId} {blk : Block} {st : IRState} {env : SvmMeta}
-    (inside : f ∈ p.entry :: p.helpers.toList) (found : findBlock? f.blocks.toList bid = some blk) :
-    InProg p { func := f, bid := bid, stmts := blk.stmts.toList, st := st, env := env } :=
-  ⟨inside, blk, List.mem_of_find?_eq_some found, fun _ h => h⟩
-
-omit [GuardCode] in
-private theorem inProg_tail {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {st : IRState}
-    {env : SvmMeta} (h : InProg p c) (head : c.stmts = s :: rest) :
-    InProg p { c with stmts := rest, st := st, env := env } := by
-  obtain ⟨inside, b, hb, sub⟩ := h
-  exact ⟨inside, b, hb, fun t ht => sub t (head ▸ List.mem_cons_of_mem _ ht)⟩
-
-omit [GuardCode] in
-private theorem inProg_step {p : Program} {c c' : IRCursor} (h : InProg p c) (s : IRStep p c c') : InProg p c' := by
-  cases s with
-  | plain head => exact inProg_tail (st := _) (env := c.env) h head
-  | syscall head => exact inProg_tail (st := _) (env := _) h head
-  | call head => exact inProg_tail (st := _) (env := _) h head
-  | callTagWord head => exact inProg_tail (st := _) (env := _) h head
-  | jump _ _ _ target => exact inProg_block h.1 target
-
 omit [GuardCode] in
 private theorem sized {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {name : String}
     {args : Array VReg} {hf : Func} (arity : CellCheck.checkArity p = true) (h : InProg p c)
@@ -401,24 +375,6 @@ private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arit
     rcases ih with guarded | culprit
     · exact .inl (.enterTagWord (c := guardCursor C c) guarded head helper entry)
     · exact .inr culprit
-
-omit [GuardCode] in
-omit [GuardCode] in
-/-- Every statement that the run has ahead of it, at any cursor, is in a block of the program. -/
-theorem reach_stmts {p : Program} {x : Input} {blk : Block} {c : IRCursor}
-    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (reach : CursorReach p (initCursor p x blk) c) :
-    ∀ s ∈ c.stmts, ∃ f ∈ p.entry :: p.helpers.toList, ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList := by
-  have inside : InProg p c := by
-    induction reach with
-    | first => exact inProg_block (p := p) List.mem_cons_self entry
-    | step _ s ih => exact inProg_step ih s
-    | enter _ _ helper entry _ =>
-      exact inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry
-    | enterTagWord _ _ helper entry _ =>
-      exact inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry
-  intro s h
-  obtain ⟨inFunc, b, hb, sub⟩ := inside
-  exact ⟨c.func, inFunc, b, hb, sub s h⟩
 
 /-! ## The certificate's reachability -/
 
