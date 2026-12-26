@@ -810,9 +810,9 @@ def scanCalls (fs : List RegFact) : List Stmt → List CallSite
   | [] => []
   | s :: ss =>
     let tail := scanCalls (transferStmt fs s) ss
-    match s with
-    | .call _ l a => (l, a, fs) :: tail
-    | _ => tail
+    match callee? s with
+    | some (l, a) => (l, a, fs) :: tail
+    | none => tail
 
 private def indexBlocks (f : Func) : Array (Option Block) :=
   let maxId := f.blocks.toList.foldl (fun sz b => max sz b.id) 0
@@ -962,9 +962,9 @@ private def scanAndTransferAux (fs : List RegFact) (acc : List CallSite) :
     List Stmt → List RegFact × List CallSite
   | [] => (fs, acc.reverse)
   | s :: rest =>
-    let acc' := match s with
-      | .call _ l a => (l, a, fs) :: acc
-      | _ => acc
+    let acc' := match callee? s with
+      | some (l, a) => (l, a, fs) :: acc
+      | none => acc
     scanAndTransferAux (transferStmt fs s) acc' rest
 
 private def scanAndTransfer (fs0 : List RegFact) (ss : List Stmt) :
@@ -1372,7 +1372,7 @@ private def inferRegFactsFast (p : Program) (budget : Option Nat := none) : RegF
       let rawCallees := rpo.foldl (fun acc b =>
         b.stmts.toList.foldl (fun acc2 s =>
           match s with
-          | .call _ l _ =>
+          | .call _ l _ | .callTagWord _ _ l _ =>
             match lookupLabel labelTbl l with
             | some ci => (ci, ()) :: acc2
             | none => acc2
@@ -1424,20 +1424,22 @@ theorem findHelper_mem {fs : List Func} {lbl f}
     (h : ProgramRefinement.findHelper? fs lbl = some f) : f ∈ fs := by
   exact List.mem_of_find?_eq_some h
 
-theorem scan_mem {xs : List Stmt} {i : Nat} {d l a rest} (fs : List RegFact)
-    (hd : xs.drop i = .call d l a :: rest) :
+theorem scan_mem {xs : List Stmt} {i : Nat} {s l a rest} (fs : List RegFact)
+    (hc : callee? s = some (l, a)) (hd : xs.drop i = s :: rest) :
     (l, a, transferBlock fs (xs.take i)) ∈ scanCalls fs xs := by
   induction i generalizing xs fs with
   | zero =>
     simp only [List.drop_zero] at hd
-    simp [hd, scanCalls, transferBlock]
+    simp [hd, scanCalls, transferBlock, hc]
   | succ i ih =>
     cases xs with
     | nil => simp at hd
     | cons s xs =>
       have ht := ih (transferStmt fs s) (xs := xs) hd
-      cases s
-      all_goals first | exact ht | exact List.mem_cons_of_mem _ ht
+      simp only [transferBlock, scanCalls, List.take_succ_cons, List.foldl_cons]
+      split
+      · exact List.mem_cons_of_mem _ ht
+      · exact ht
 
 theorem callArg_mask_sound {c : IRCursor} {fs : List RegFact} {a : Array VReg} {i m}
     (hh : FactsHold fs c.st) (ha : argOK i m a fs = true) (hi : i < a.toList.length) :
@@ -1629,8 +1631,8 @@ theorem IRStep_preserves_facts {p cert c c'} (step : IRStep p c c')
     exact cursor_stmt h hs (fun _ hh => callTagWord_sound hh)
   | jump hs hb he ht _ => exact cursor_jump h hs hb he ht
 
-theorem checkHelperEntry_sound {p C c d l a rest f} (b : Block)
-    (h : CursorFactsOk p C c) (hs : c.stmts = .call d l a :: rest)
+theorem checkHelperEntry_sound {p C c s l a rest f} (b : Block)
+    (h : CursorFactsOk p C c) (hs : c.stmts = s :: rest) (hc : callee? s = some (l, a))
     (hf : ProgramRefinement.findHelper? p.helpers.toList l = some f)
     (hz : (a.size == f.params.size) = true)
     (hk : checkHelperEntry (sites p C) C f = true) :
@@ -1652,7 +1654,7 @@ theorem checkHelperEntry_sound {p C c d l a rest f} (b : Block)
       cases hnot
     next =>
       rw [hid]
-      exact scan_mem _ (hd.symm.trans hs)
+      exact scan_mem _ hc (hd.symm.trans hs)
   intro fact hfact
   have ok := List.all_eq_true.mp hk fact hfact
   cases fact with
@@ -1686,8 +1688,22 @@ theorem StackStep_preserves_facts {p cert a b} (hc : checkRegFacts p cert = true
     · have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hf)
       obtain ⟨hedge, hcheck⟩ := Bool.and_eq_true_iff.mp hfunc
       exact cursor_entry (List.mem_cons_of_mem _ (findHelper_mem hf)) hedge hb
-        (checkHelperEntry_sound blk0 (h _ List.mem_cons_self) hs hf hsize hcheck)
+        (checkHelperEntry_sound blk0 (h _ List.mem_cons_self) hs rfl hf hsize hcheck)
     · exact h _ hm
+  | @pushTagWord _ _ _ _ _ _ _ _ blk0 hs hf hsize hb =>
+    intro c hc'
+    rcases List.mem_cons.mp hc' with rfl | hm
+    · have hfunc := List.all_eq_true.mp (Bool.and_eq_true_iff.mp hc).2 _ (findHelper_mem hf)
+      obtain ⟨hedge, hcheck⟩ := Bool.and_eq_true_iff.mp hfunc
+      exact cursor_entry (List.mem_cons_of_mem _ (findHelper_mem hf)) hedge hb
+        (checkHelperEntry_sound blk0 (h _ List.mem_cons_self) hs rfl hf hsize hcheck)
+    · exact h _ hm
+  | popTagWord hs hret =>
+    intro c hc'
+    rcases List.mem_cons.mp hc' with rfl | hm
+    · exact cursor_stmt (h _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
+        (fun _ hh => callTagWord_sound hh)
+    · exact h _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
   | pop hs hret =>
     intro c hc'
     rcases List.mem_cons.mp hc' with rfl | hm
