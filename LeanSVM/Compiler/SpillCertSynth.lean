@@ -430,6 +430,27 @@ private def computeLoopHeaders (f : Func) : List BlockId :=
   blks.filterMap fun b =>
     if b.id ∈ backTargets && canReach blks b.id (termSuccs b.term) then some b.id else none
 
+/-- Depth-first search from the entry; a block is put in front of `out` when it is finished,
+    so `out` ends up in reverse postorder. -/
+private def reversePostorderGo (succs : Std.HashMap BlockId (List BlockId)) :
+    Nat → List (BlockId × List BlockId) → Std.HashSet BlockId → List BlockId → List BlockId
+  | 0, _, _, out => out
+  | _ + 1, [], _, out => out
+  | n + 1, (b, []) :: stack, seen, out => reversePostorderGo succs n stack seen (b :: out)
+  | n + 1, (b, t :: ts) :: stack, seen, out =>
+      if seen.contains t then reversePostorderGo succs n ((b, ts) :: stack) seen out
+      else reversePostorderGo succs n ((t, succs.getD t []) :: (b, ts) :: stack) (seen.insert t) out
+
+/-- The blocks the entry reaches, each before its successors except along back edges. -/
+private def reversePostorder (blks : List Block) : List Block :=
+  let succs : Std.HashMap BlockId (List BlockId) :=
+    blks.foldl (fun m b => m.insert b.id (termSuccs b.term)) ∅
+  let byId : Std.HashMap BlockId Block := blks.foldl (fun m b => m.insert b.id b) ∅
+  -- one step per block finished and per edge looked at
+  let order := reversePostorderGo succs (3 * blks.length + 8) [(0, succs.getD 0 [])]
+    ((∅ : Std.HashSet BlockId).insert 0) []
+  order.filterMap (byId[·]?)
+
 private def stripWalkStep (e : SpillEnv) : SpillEnv :=
   let m := entryMap e.entries
   normEnv ⟨e.entries.filter fun p => !(m.getD p.1 .unknown).isWalkStep, [], [], []⟩
@@ -694,14 +715,16 @@ private def synthCondWord (helpers : HelperTable) (useWalk : Bool) (ss : List St
 private def synthBoxWrittenBlocks (f : Func) (normEntry : SpillEnv)
     (stMap : List (BlockId × BlockAcc)) : List (BlockId × List BoxWrite) :=
   let blks := f.blocks.toList
+  let order := reversePostorder blks
   let pres := funcPreservesVReg f
-  let total := min (f.blocks.size * 4 + 4) 48
+  -- a guard only: in this order the sweeps stop changing long before
+  let total := f.blocks.size * 4 + 256
   let rec go (n : Nat) (bwMap : List (BlockId × Option (List BoxWrite))) :
       List (BlockId × Option (List BoxWrite)) :=
     match n with
     | 0 => bwMap
     | n' + 1 =>
-        let (nextMap, changed) := blks.foldl (fun (acc : List (BlockId × Option (List BoxWrite)) × Bool) b =>
+        let (nextMap, changed) := order.foldl (fun (acc : List (BlockId × Option (List BoxWrite)) × Bool) b =>
           match (lookupAssoc stMap b.id {}).env?, lookupAssoc acc.1 b.id none with
           | some _, some bw0 =>
               let exitBW := boxWrittenAfterStmts f.params normEntry pres bw0 b.stmts.toList
@@ -725,38 +748,54 @@ private def synthFunc (allocLo : Option Int) (helpers : HelperTable) (frameLo sp
   let blks := f.blocks.toList
   let initMap : List (BlockId × BlockAcc) :=
     [(0, ⟨some (normEnv entryEnv), some entryInit, !useWalk || isEntry || entryClean⟩)]
-  let total := min (f.blocks.size * 6 + 8) 96
-  let rec go (n : Nat) (stMap : List (BlockId × BlockAcc)) : List (BlockId × BlockAcc) :=
+  let order := reversePostorder blks
+  -- a loop header is widened once its entry has changed this often
+  let early := min (f.blocks.size * 6 + 8) 96
+  let widenAfter := early - early / 3
+  -- the blocks whose entry changed since they were last visited, and the changes per block
+  let edge (st : List (BlockId × BlockAcc) × Std.HashSet BlockId × Std.HashMap BlockId Nat)
+      (srcEnv : SpillEnv) (srcW : List (Int × Int)) (srcClean : Bool) (tgt : BlockId) (args : Array VReg) :
+      List (BlockId × BlockAcc) × Std.HashSet BlockId × Std.HashMap BlockId Nat :=
+    let widen := widenAfter ≤ st.2.2.getD tgt 0
+    let (nextMap, changed) := updateEdge loopHeaders blks useWalk widen (st.1, false) srcEnv srcW srcClean tgt args
+    if changed then (nextMap, st.2.1.insert tgt, st.2.2.insert tgt (st.2.2.getD tgt 0 + 1))
+    else st
+  let visit (st : List (BlockId × BlockAcc) × Std.HashSet BlockId × Std.HashMap BlockId Nat) (b : Block) :
+      List (BlockId × BlockAcc) × Std.HashSet BlockId × Std.HashMap BlockId Nat :=
+    if !st.2.1.contains b.id then st else
+    let st := (st.1, st.2.1.erase b.id, st.2.2)
+    let ba := lookupAssoc st.1 b.id {}
+    match ba.env? with
+    | none => st
+    | some e => match (stepSynthStmts allocLo helpers frameLo spLo spHi f.stackAllocBytes useWalk false false
+          (e, ba.written?.getD [], ba.clean) [] b.stmts.toList).1 with
+      | none => st
+      | some exitSt =>
+        let condW := synthCondWrites helpers spLo spHi exitSt.1 b.stmts.toList
+        let condND := synthCondNonDup helpers b.stmts.toList
+        let condWord := synthCondWord helpers useWalk b.stmts.toList
+        match b.term with
+        | .jmp tgt args =>
+            edge st exitSt.1 exitSt.2.1 exitSt.2.2 tgt args
+        | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
+            let eT := applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 b.term true useWalk)
+              condND b.term true useWalk) condWord b.term true
+            let eF := applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 b.term false useWalk)
+              condND b.term false useWalk) condWord b.term false
+            let wT := applyCondWrites exitSt.2.1 condW b.term true
+            let wF := applyCondWrites exitSt.2.1 condW b.term false
+            let st1 := edge st eT wT exitSt.2.2 tB tA
+            edge st1 eF wF exitSt.2.2 eB eA
+        | .ret _ | .retTagWord _ _ | .unreach => st
+  -- Sweeps in reverse postorder over the blocks that changed, until none is left. Widening ends
+  -- the loops; the bound on the sweeps is a guard, and reaching it is reported.
+  let rec go (n : Nat) (st : List (BlockId × BlockAcc) × Std.HashSet BlockId × Std.HashMap BlockId Nat) :
+      List (BlockId × BlockAcc) :=
+    if st.2.1.isEmpty then st.1 else
     match n with
-    | 0 => stMap
-    | n' + 1 =>
-        let widen := n' < total / 3
-        let (nextMap, changed) := blks.foldl (fun acc b =>
-          let ba := lookupAssoc acc.1 b.id {}
-          match ba.env? with
-          | none => acc
-          | some e => match (stepSynthStmts allocLo helpers frameLo spLo spHi f.stackAllocBytes useWalk false false
-                (e, ba.written?.getD [], ba.clean) [] b.stmts.toList).1 with
-            | none => acc
-            | some exitSt =>
-                let condW := synthCondWrites helpers spLo spHi exitSt.1 b.stmts.toList
-                let condND := synthCondNonDup helpers b.stmts.toList
-                let condWord := synthCondWord helpers useWalk b.stmts.toList
-                match b.term with
-                | .jmp tgt args =>
-                    updateEdge loopHeaders blks useWalk widen acc exitSt.1 exitSt.2.1 exitSt.2.2 tgt args
-                | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
-                    let eT := applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 b.term true useWalk)
-                      condND b.term true useWalk) condWord b.term true
-                    let eF := applyCondWord (applyCondNonDup (spillRefineBranch exitSt.1 b.term false useWalk)
-                      condND b.term false useWalk) condWord b.term false
-                    let wT := applyCondWrites exitSt.2.1 condW b.term true
-                    let wF := applyCondWrites exitSt.2.1 condW b.term false
-                    let acc1 := updateEdge loopHeaders blks useWalk widen acc eT wT exitSt.2.2 tB tA
-                    updateEdge loopHeaders blks useWalk widen acc1 eF wF exitSt.2.2 eB eA
-                | .ret _ | .retTagWord _ _ | .unreach => acc) (stMap, false)
-        if !changed then nextMap else go n' nextMap
-  let finalMap := go total initMap
+    | 0 => dbgTrace s!"synthSpillProgCert: no fixpoint in {f.name}" fun _ => st.1
+    | n' + 1 => go n' (order.foldl visit st)
+  let finalMap := go (f.blocks.size * 4 + 256) (initMap, (∅ : Std.HashSet BlockId).insert 0, ∅)
   let normEntry := normEnv entryEnv
   let canBoxW := !isEntry && listNodup f.params.toList
   let boxWrittenBlocks := if canBoxW then synthBoxWrittenBlocks f normEntry finalMap else []
