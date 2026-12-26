@@ -55,6 +55,19 @@ theorem Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m
     metas := vis seen.metas
     metaKeys := fun k hk => vis (seen.metaKeys k hk) }
 
+/-- Every account of a clear call has a record, and the record has the room the account may grow by. -/
+theorem Seen.room {priv : Ptr → Prop} {m : UInt64 → UInt8} {inv : CpiInvocation} (seen : Seen priv m inv) :
+    ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs ∧
+      i.lamportsPtr.toNat + 16 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64 := by
+  intro i hi
+  obtain ⟨cs, found⟩ := seen.recorded i hi
+  have same : cs.info.lamportsPtr = i.lamportsPtr := by
+    have := List.find?_some found
+    simpa using this
+  have room := (seen.slots cs (List.mem_of_find?_eq_some found)).room
+  rw [same] at room
+  exact ⟨cs, found, room⟩
+
 /-- The bytes of the stack cell do not decide `seenBy`: it looks only at the decoded call and at bytes outside the
 private region, the cell among them. -/
 theorem seenBy_stable {priv : Ptr → Prop} {p : Program} {C : Clear} (h : seenBy priv p = C) (m₁ m₂ : UInt64 → UInt8)
