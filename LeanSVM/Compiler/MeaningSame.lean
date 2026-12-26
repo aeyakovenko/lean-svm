@@ -575,17 +575,17 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     return .done { expr := e }
   return (← Simp.main e ctx {} { pre, post }).1
 
-/-- The known branches of `e`, an `if`, down to what it does first. What comes later stays as it is written: jumps to one
-join point know different things, and what they have in common has to be seen there. -/
+/-- The known branches of `e`, an `if`, down to what it does first. What comes later stays as it is written: jumps
+to one join point know different things, and what they have in common has to be seen there. -/
 partial def takeFirst (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
   unless e.isAppOfArity ``ite 5 do return { expr := e }
   let a := e.getAppArgs
   let r ← withLocalDeclsDND #[(`x, a[0]!), (`y, a[0]!)] fun xs => do
-    let r ← takeBranches facts (mkAppN e.getAppFn (a.extract 0 3 ++ xs))
+    let e := mkAppN e.getAppFn (a.extract 0 3 ++ xs)
+    let r ← takeBranches facts e
     let arms := a.extract 3 5
     return { expr := r.expr.replaceFVars xs arms, proof? := ← r.proof?.mapM fun h => do
-      return mkAppN (← mkLambdaFVars xs (← mkExpectedTypeHint h (← mkEq (mkAppN e.getAppFn (a.extract 0 3 ++ xs)) r.expr)))
-        arms : Simp.Result }
+      return mkAppN (← mkLambdaFVars xs (← mkExpectedTypeHint h (← mkEq e r.expr))) arms : Simp.Result }
   if r.expr.isAppOfArity ``ite 5 then return r
   r.mkEqTrans (← takeFirst facts r.expr)
 
@@ -664,6 +664,22 @@ def field? (defs : NameSet) (e : Expr) : MetaM (Option Expr) := do
   let some (.defnInfo d) := (← getEnv).find? d | return none
   return some (onwards ((d.value.instantiateLevelParams d.levelParams us).beta s.getAppArgs))
 
+/-- Whether `e` is a structure with functions as fields, such as a `Query`: a description of what to do, of which only
+the fields that are asked for matter. The others can be large, such as its model without memory. -/
+def isDescription (e : Expr) : MetaM Bool := do
+  let .const n _ := e.getAppFn | return false
+  let env ← getEnv
+  let some info := env.find? n | return false
+  unless e.getAppNumArgs == info.type.getNumHeadForalls do return false
+  let .const s _ := info.type.getForallBody.getAppFn | return false
+  unless isStructure env s && !isClass env s do return false
+  let ctor := getStructureCtor env s
+  let rec anyFunction : Nat → Expr → Bool
+    | 0, .forallE _ t b _ => t.isForall || anyFunction 0 b
+    | k + 1, .forallE _ _ b _ => anyFunction k b
+    | _, _ => false
+  return anyFunction ctor.numParams ctor.type
+
 /-- Does not go below what is not decided yet: the arms of a match or `if` on an unknown value, and what
 follows an operation. The walk comes there with less left open. -/
 def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Step := do
@@ -693,6 +709,7 @@ def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Ste
     let rest : Simp.Result := { expr := .app f k'.expr, proof? := ← k'.proof?.mapM (mkCongrArg f ·) }
     return .done (← result.mkEqTrans rest)
   if let some e' ← field? defs e then return .visit { expr := e' }
+  if ← isDescription e then return .done { expr := e }
   if let some e' ← otherMonad? e then return .visit { expr := e' }
   if e.isAppOfArity ``Decidable.decide 2 then
     -- The instance can be about a constant that is unfolded by now, so the usual one is put in its place.
@@ -1257,8 +1274,8 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
       return (i, ← mkEqTrans here below)
     return (e, proofs)
 
-/-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where they
-pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
+/-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
+they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
 def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (common : FVarId → Bool)
     (es ms : Array Expr) (y : Expr) : MetaM (Option (Expr × Array Expr)) := do
   for e in es, m in ms do
