@@ -111,29 +111,31 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
   | cons m ms ih =>
     unfold resolveCpiMetaInfos at h
     dsimp only at h
-    cases hf : infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-    | some i =>
-      simp only [hf] at h
+    cases hs : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
+    | some cs =>
+      simp only [hs] at h
       cases hr : resolveCpiMetaInfos mem infos ms callerSlots with | none => simp [hr] at h | some rest =>
         simp only [hr, Option.some.injEq] at h
         subst h
+        have hCs := List.mem_of_find?_eq_some hs
+        have hEx : cs.isExecutable = true :=
+          ((Bool.and_eq_true _ _).mp (List.find?_some (p := fun cs : CpiCallerSlot =>
+            cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) hs)).1
         exact fun x hx => (List.mem_cons.mp hx).elim
-          (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
+          (fun e => Or.inr ⟨cs, hCs, hEx, m, List.mem_cons_self, e⟩)
+          (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
     | none =>
-      simp only [hf] at h
-      cases hs : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
-      | none => simp [hs] at h
-      | some cs =>
-        simp only [hs, Option.map_some] at h
+      simp only [hs] at h
+      cases hf : infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
+      | none => simp [hf] at h
+      | some i =>
+        simp only [hf] at h
         cases hr : resolveCpiMetaInfos mem infos ms callerSlots with | none => simp [hr] at h | some rest =>
           simp only [hr, Option.some.injEq] at h
           subst h
-          have hCs := List.mem_of_find?_eq_some hs
-          have hEx : cs.isExecutable = true :=
-            ((Bool.and_eq_true _ _).mp (List.find?_some (p := fun cs : CpiCallerSlot =>
-              cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) hs)).1
           exact fun x hx => (List.mem_cons.mp hx).elim
-            (fun e => Or.inr ⟨cs, hCs, hEx, _, List.mem_cons_self, e⟩) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
+            (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf))
+            (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
 theorem eqResolveDefaultCpiInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv : CpiInvocation}
     (hm : MemAgreeOutside priv m₁ m₂) (hMP : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16))
     (hMK : ∀ m ∈ decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat, SpanVis priv m.pubkeyPtr 32)

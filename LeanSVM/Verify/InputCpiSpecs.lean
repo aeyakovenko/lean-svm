@@ -1106,7 +1106,8 @@ theorem writeMeta_ok_spec (metaPtr : Ptr) (acc : AccountView) (w sg : UInt8) (s 
     s'.callerProgramId = s.callerProgramId ∧ s'.txDataAllocated = s.txDataAllocated ∧
     s'.readU64 metaPtr = AccountView.keyPtr acc ∧ s'.mem (metaPtr + 8) = w ∧ s'.mem (metaPtr + 9) = sg ∧
     (∀ x : UInt64, ¬ inSpanNat metaPtr 10 x → s'.mem x = s.mem x) := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  replace h := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   simp only [Bind.bind, SolanaM.bind] at h; cases h
   have h8 : (8 : UInt64).toNat = 8 := rfl; have h9 : (9 : UInt64).toNat = 9 := rfl
   have hp8 : (metaPtr + 8).toNat = metaPtr.toNat + 8 := by rw [u64_add_toNat_noWrap (by omega), h8]
