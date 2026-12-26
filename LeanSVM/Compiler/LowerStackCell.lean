@@ -8,6 +8,7 @@
 -/
 import LeanSVM.Compiler.LowerABIEndToEnd
 import LeanSVM.Compiler.LowerFactsReplay
+import LeanSVM.Compiler.LowerRefusal
 
 set_option autoImplicit false
 
@@ -324,6 +325,12 @@ structure CellClean (p : Program) (x : Input) : Prop where
     solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = some (rv, mem', env') →
     ∃ mem'', solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = some (rv, mem'', env') ∧
       MemAgreeOutside CellByte mem'' mem' ∧ ∀ a, CellByte a → mem'' a = c.st.mem a
+  /-- A host call refused with other bytes in the cell is refused here too. -/
+  refusals : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
+    CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst sym args :: rest →
+    MemAgreeOutside CellByte c.st.mem mem →
+    solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = none →
+    solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none
 
 /-! ## 3. The node checks -/
 
@@ -793,6 +800,33 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
           (hb.trans down)
         exact ⟨last, z, down.trans hrun, hret, ho⟩
 
+/-- The relation at the first node. -/
+private theorem entry_rel {ctx : LowerCtx} {x : Input} {rf : RegFactsCert} {nf : NarrowFactsCert} {n : LowerNode}
+    {blk : Block} {code : MonoCode} {env : MonoEnv} {k : MonoKont} {mc : MonoMach}
+    (initial : mc.mem = x.initMem ∧ mc.host = x.hostState) (start : x.hostState.stackSp = stackCell)
+    (zero : loadBytes x.initMem stackCell .b8 = 0)
+    (hr : StateRelWith (cellK rf nf) ctx n [] (noPriv x) (.running code env k mc)
+      (initCursor ctx.target (noPriv x) blk) []) :
+    NodeRel rf nf ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
+  have ⟨_, _, _, _, eq, hc, _⟩ := hr
+  cases eq
+  have same : patch (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
+    have : (initCursor ctx.target (noPriv x) blk).st.mem = mc.mem := by
+      rw [initial.1]
+      exact bindParallelVals_mem ..
+    rw [this]
+    exact patch_eq fun _ _ => rfl
+  have cursor : (initCursor ctx.target (noPriv x) blk).env = mc.host := by
+    rw [initial.2]
+    rfl
+  refine ⟨env, k, mc, by rw [hc], ?_, ?_, ?_⟩
+  · rw [same, cursor, ← hc]
+    exact hr
+  · have : (initCursor ctx.target (noPriv x) blk).st.mem = x.initMem := bindParallelVals_mem ..
+    rw [this, zero, initial.2, start]
+    rfl
+  · rw [cursor]
+
 /-- The source program refines the IR with the cell as the only private memory. -/
 theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
     (nf : CheckedNarrowFacts ctx.target)
@@ -827,28 +861,169 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
     have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
-    have rel : NodeRel rf.cert nf.cert ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
-      have ⟨_, _, _, _, eq, hc, _⟩ := hr
-      cases eq
-      have same : patch (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
-        have : (initCursor ctx.target (noPriv x) blk).st.mem = mc.mem := by
-          rw [initial.1]
-          exact bindParallelVals_mem ..
-        rw [this]
-        exact patch_eq fun _ _ => rfl
-      have cursor : (initCursor ctx.target (noPriv x) blk).env = mc.host := by
-        rw [initial.2]
-        rfl
-      refine ⟨env, k, mc, by rw [hc], ?_, ?_, ?_⟩
-      · rw [same, cursor, ← hc]
-        exact hr
-      · have : (initCursor ctx.target (noPriv x) blk).st.mem = x.initMem := bindParallelVals_mem ..
-        rw [this, zero, initial.2, start]
-        rfl
-      · rw [cursor]
-    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm rel
+    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm (entry_rel initial start zero hr)
       trivial (.refl _)
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
+
+/-! ## 7. A refused run (#173) -/
+
+open LowerRefusal
+
+/-- The statement a checked host call lowers to, and its arguments. -/
+private theorem syscall_at {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor} {f : Func} {b blk : Block}
+    {env : MonoEnv} {dst : MonoVar} {sym : String} {args : List MonoAtom} {body : MonoCode}
+    (sys : OrdinaryLift.Effects.checkSyscall ctx n = true)
+    (hcode : n.srcCode = .letBind dst (.externCall sym args) body)
+    (hv : ∀ p ∈ n.varMap, ∃ v, env.vars p.1 = some v ∧ p.2.Matches ic.st v)
+    (hf : n.irLoc.func? ctx.target = some f) (hb : findBlock? f.blocks.toList n.irLoc.blockId = some b)
+    (hf' : n.irLoc.func? ctx.target = some ic.func) (hbid : ic.bid = n.irLoc.blockId)
+    (hblk : findBlock? ic.func.blocks.toList ic.bid = some blk)
+    (hstmts : ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx) :
+    ∃ d rs rest, ic.stmts = .syscall d sym rs :: rest ∧
+      ∃ xs, evalAtoms env args = some xs ∧ sysArgs xs = some (evalCallArgs ic.st rs) := by
+  unfold OrdinaryLift.Effects.checkSyscall at sys
+  simp only [Bool.and_eq_true, hcode] at sys
+  obtain ⟨_, _, sys⟩ := sys
+  split at sys
+  next dst' sym' args' body' j d irSym rs he hsucc hsys =>
+    cases he
+    split at sys
+    next => cases sys
+    next s hs =>
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at sys
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hsym⟩, hlen'⟩, hargs⟩, _⟩, _⟩ := sys
+      subst irSym
+      obtain ⟨heval, hlen⟩ := OrdinaryLift.Effects.arguments_eval hv hargs
+      unfold LowerEffects.syscall? at hsys
+      simp only [hf, hb, Bind.bind, Option.bind] at hsys
+      have here := stmts_drop hf hb hf' hbid hblk hstmts
+      split at hsys
+      next d' sym'' rs' rest heq =>
+        cases hsys
+        have hl : rs'.toList.length ≤ 5 := by omega
+        refine ⟨_, _, _, here.trans heq, _, heval, ?_⟩
+        rw [OrdinaryLift.Effects.packed ic.st rs'.toList hl, Array.toArray_toList]
+      next => cases hsys
+  next => cases sys
+
+/-- At a node whose source state refuses a host call, the IR refuses it too. -/
+private theorem cell_refuses_node {ctx : LowerCtx} {x : Input} {blk0 : Block} {rf : RegFactsCert}
+    {nf : NarrowFactsCert} {n : LowerNode} (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
+    (clean : CellClean ctx.target x) (hn : n ∈ ctx.cert.nodes.toList) (hext : checkExternNodes ctx = true)
+    {ks ms ic cs} (reached : CursorReach ctx.target (initCursor ctx.target x blk0) ic)
+    (hr : NodeRel rf nf ctx x n ks ms ic cs) (href : Refusing ctx.source ctx.rodata ms) :
+    Refuses ctx.target ic := by
+  obtain ⟨env, k, mc, hms, hsr, _, host⟩ := hr
+  obtain ⟨dst, sym, args, body, env', k', mc', hat, htrap⟩ := href
+  subst ms
+  injection hat with hcode he hk hmc
+  subst he hk hmc
+  obtain ⟨hrRF, _⟩ := withNarrowFactsCert_rel.mp hsr
+  obtain ⟨hrC, _⟩ := withRegFactsCert_rel.mp hrRF
+  have hnode := List.all_eq_true.mp hext n hn
+  rw [hcode] at hnode
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hnode
+  obtain ⟨_, _, _, _, hms, _, _, _, hf, hbid, ⟨blk, hblk, hstmts⟩, hm0, _, _, _, hv, _⟩ := hrC
+  cases hms
+  obtain ⟨d, rs, rest, here, xs, hxs, ht⟩ :=
+    syscall_at hnode.1 hcode hv hf (hbid ▸ hblk) hf hbid hblk hstmts
+  have agree : MemAgreeOutside CellByte ic.st.mem mc.mem := fun a ha => by
+    have h := hm0 a id
+    simp only [patch, ite_eq_right ha] at h
+    exact h.symm
+  have refused : solanaSyscallSem.call sym (evalCallArgs ic.st rs) ic.st.mem ic.env = none := by
+    refine clean.refusals blk0 ic d sym rs rest mc.mem entry reached here agree ?_
+    have hnone : solanaSyscallSem.call sym (evalCallArgs ic.st rs) mc.mem mc.host = none := by
+      simp only [evalRhs, hxs, ht] at htrap
+      cases hcall : solanaSyscallSem.call sym (evalCallArgs ic.st rs) mc.mem mc.host with
+      | none => rfl
+      | some res => simp [hcall] at htrap
+    rw [← host, syscall_rebase sym _ mc.mem mc.host ic.env.stackSp hnode.2, hnone]
+    rfl
+  refine ⟨0, ?_⟩
+  unfold runCursor
+  rw [here]
+  simp only [runIRBlocks.runIRStmts, refused]
+
+private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {rf : RegFactsCert}
+    {nf : NarrowFactsCert} (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
+    (hsim : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf nf ctx x n) (clean : CellClean ctx.target x)
+    (hext : checkExternNodes ctx = true) :
+    ∀ k ms s n ks ic cs, MonoStepN ctx.source ctx.rodata k ms s → Refusing ctx.source ctx.rodata s →
+      n ∈ ctx.cert.nodes.toList → NodeRel rf nf ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
+      IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) → Refuses ctx.target (bottom ic cs) := by
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro ms s n ks ic cs hsteps href hn hr hg hb
+    have reached := CursorReach.of_good cs ic hg hb
+    cases hsteps with
+    | zero => exact stack_refuses hg (cell_refuses_node entry clean hn hext reached hr href)
+    | @succ k' _ mid _ hs hrest =>
+      have stops : ∀ o, mid = o → (∀ code env k mc, o ≠ .running code env k mc) → False := by
+        intro o ho no
+        subst ho
+        cases hrest with
+        | zero =>
+          obtain ⟨_, _, _, _, _, _, _, hat, _⟩ := href
+          exact no _ _ _ _ hat
+        | succ h _ =>
+          cases h <;> exact no _ _ _ _ rfl
+      cases mid with
+      | halted o => exact (stops _ rfl fun _ _ _ _ h => nomatch h).elim
+      | trapped => exact (stops _ rfl fun _ _ _ _ h => nomatch h).elim
+      | running code env kont mc =>
+        obtain ⟨_, hnext⟩ := hsim n hn blk0 ks ms ic cs entry reached hr
+        obtain ⟨j, _, n', ks', ic', cs', hn', hseg, hr'⟩ := hnext code env kont mc hs
+        have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
+        obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
+        have down := hbot ic cs ic' cs' rfl rfl
+        exact segs_refuses down (ih k' (Nat.lt_succ_self k') _ s n' ks' ic' cs' hrest href hmem hr' hg'
+          (hb.trans down))
+
+/-- A source run that reaches a refused host call is a refused IR run, with the cell as the only private memory. -/
+theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
+    (nf : CheckedNarrowFacts ctx.target)
+    (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
+    (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
+    (zero : loadBytes x.initMem stackCell .b8 = 0) (clean : CellClean ctx.target x)
+    (hext : checkExternNodes ctx = true) (href : SourceRefuses ctx.source ctx.rodata x) :
+    ∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused := by
+  obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
+  have hs : Refusing ctx.source ctx.rodata (.running (.letBind v (.externCall sym args) body) e kont mach) :=
+    ⟨_, _, _, _, _, _, _, rfl, htrap⟩
+  generalize (MonoState.running (.letBind v (.externCall sym args) body) e kont mach) = s at hstar hs
+  generalize hinit : MonoState.init ctx.source x = s0 at hstar
+  cases s0 with
+  | halted o =>
+    unfold MonoState.init at hinit
+    split at hinit
+    · split at hinit
+      all_goals cases hinit
+    · cases hinit
+  | trapped =>
+    cases hstar with
+    | refl =>
+      obtain ⟨_, _, _, _, _, _, _, hat, _⟩ := hs
+      cases hat
+    | step h _ => cases h
+  | running code env k mc =>
+    have initial : mc.mem = x.initMem ∧ mc.host = x.hostState := by
+      unfold MonoState.init at hinit
+      split at hinit
+      · split at hinit
+        all_goals cases hinit
+        all_goals exact ⟨rfl, rfl⟩
+      · cases hinit
+    have entry : EntryRelWith (cellK rf.cert nf.cert) ctx :=
+      nf.lift_entry (rf.lift_entry (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
+    obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
+    have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
+    obtain ⟨steps, hsteps⟩ := monoStepN_of_star hstar
+    exact refuses_entry ctx.target x blk hb
+      (cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
+        (entry_rel initial start zero hr) trivial (.refl _))
 
 end LeanSVM.Compiler.LowerStackCell
 
