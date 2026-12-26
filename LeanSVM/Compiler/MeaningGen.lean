@@ -684,6 +684,20 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let xs ← [a, b].mapM (word env)
     endsWith ".erased" s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}"
       s!"{lib}node_returnData {argList (xs.map (·.2))}"
+  | .letBind v (.externCall sym args@(_ :: _ :: _))
+      (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
+    let some (act, name) := [("sol_create_program_address", "sysCreateProgramAddress", "createAddress"),
+      ("sol_try_find_program_address", "sysTryFindProgramAddress", "findAddress")].lookup sym
+      | fail s!"the syscall {sym}"
+    unless v' == v && r == v && s == v do fail s!"{sym} in another shape"
+    let some vars := args.mapM (fun a => match a with | .var p => some p | _ => none)
+      | fail s!"{sym} with an erased argument"
+    let xs ← vars.mapM (word env)
+    let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
+    pure (s!"{svm}{act} {" ".intercalate (xs.map (·.1))} >>= fun x{x} =>\n{t}",
+      (s!"refine {lib}node_answer (by decide) _root_.rfl ({lib}{name}_refusal {" ".intercalate (List.replicate xs.length "_")}) " ++
+        s!"({lib}{name}_call {" ".intercalate (List.replicate xs.length "_")}) {argList (xs.map (·.2))} (fun x{x} _ => ?_)") :: q)
   | .letBind v (.externCall sym [.var p])
       (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
     let some (act, name) := [("sol_get_clock_sysvar", "sysGetClock", "clock"),

@@ -21,7 +21,8 @@ def checkExternSupported (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match n.srcCode with
     | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_" ||
-        sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar"
+        sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" ||
+        sym == "sol_create_program_address" || sym == "sol_try_find_program_address"
     | _ => true
 
 private theorem frameSpillPrivate_below_acc {p : Program} {fcert : FrameLayoutCert} {ec : FuncCert}
