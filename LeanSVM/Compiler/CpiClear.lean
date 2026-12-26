@@ -220,75 +220,109 @@ def ClearAt (C : Clear) (c : IRCursor) : Prop :=
   ∀ dst sym args rest, c.stmts = .syscall dst sym args :: rest →
     ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
 
-private theorem refuses_unclear {C : Clear} {p : Program} {c : IRCursor} {dst sym args rest}
+/-- The IR run from this cursor ends at this refused call. -/
+def RefusedAt (p : Program) (c : IRCursor) (call : RefusedCall SvmMeta) : Prop := ∃ n, runCursor p n c = .refused call
+
+/-- The IR run from this cursor ends at a refused call that is not clear. -/
+def Culprit (C : Clear) (p : Program) (c : IRCursor) : Prop :=
+  ∃ call, RefusedAt p c call ∧ ¬ ClearCall C call.sym call.args call.mem call.env
+
+omit [GuardCode] in
+private theorem refusedAt_unique {p : Program} {c : IRCursor} {a b : RefusedCall SvmMeta} (ha : RefusedAt p c a)
+    (hb : RefusedAt p c b) : a = b := by
+  obtain ⟨n, ha⟩ := ha
+  obtain ⟨m, hb⟩ := hb
+  have first := runCursor_mono p (Nat.le_max_left n m) ha
+  rw [runCursor_mono p (Nat.le_max_right n m) hb] at first
+  injection first with same
+  exact same.symm
+
+omit [GuardCode] in
+/-- A call that the host refuses at the cursor is the refused call of the run from it. -/
+private theorem refusedAt_call {p : Program} {c : IRCursor} {dst sym args rest}
     (head : c.stmts = .syscall dst sym args :: rest)
-    (unclear : ¬ ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env) : Refuses p (guardCursor C c) := by
-  refine ⟨0, ⟨sym, evalCallArgs c.st args, c.st.mem, guardHost C c.env⟩, ?_⟩
-  unfold runCursor guardCursor
-  simp only [head, runIRBlocks.runIRStmts, call_unclear unclear]
+    (none : solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none) :
+    RefusedAt p c ⟨sym, evalCallArgs c.st args, c.st.mem, c.env⟩ := by
+  refine ⟨0, ?_⟩
+  unfold runCursor
+  simp only [head, runIRBlocks.runIRStmts, none]
+
+private theorem culprit_unclear {C : Clear} {p : Program} {c : IRCursor} {dst sym args rest}
+    (head : c.stmts = .syscall dst sym args :: rest)
+    (unclear : ¬ ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env) : Culprit C p (guardCursor C c) :=
+  ⟨_, refusedAt_call (c := guardCursor C c) head (call_unclear unclear), unclear⟩
 
 omit [GuardCode] in
 /-- A refusal in the callee of a `call` refuses the caller. -/
 private theorem enter_refuses {p : Program} {c : IRCursor} {dst name args rest} {hf : Func} {blk : Block}
+    {call : RefusedCall SvmMeta}
     (head : c.stmts = .call dst name args :: rest) (helper : findHelper? p.helpers.toList name = some hf)
     (size : (args.size == hf.params.size) = true) (entry : findBlock? hf.blocks.toList 0 = some blk)
-    (refused : Refuses p (calleeInit c hf blk args)) : Refuses p c := by
-  obtain ⟨n, call, hn⟩ := refused
+    (refused : RefusedAt p (calleeInit c hf blk args) call) : RefusedAt p c call := by
+  obtain ⟨n, hn⟩ := refused
   have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
       (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
         c.st.rodataBytes) c.env = .refused call := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
-  refine ⟨n + 1, call, ?_⟩
+  refine ⟨n + 1, ?_⟩
   unfold runCursor
   simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
 
 omit [GuardCode] in
 private theorem enterTagWord_refuses {p : Program} {c : IRCursor} {tag word name args rest} {hf : Func}
-    {blk : Block} (head : c.stmts = .callTagWord tag word name args :: rest)
+    {blk : Block} {call : RefusedCall SvmMeta} (head : c.stmts = .callTagWord tag word name args :: rest)
     (helper : findHelper? p.helpers.toList name = some hf) (size : (args.size == hf.params.size) = true)
-    (entry : findBlock? hf.blocks.toList 0 = some blk) (refused : Refuses p (calleeInit c hf blk args)) :
-    Refuses p c := by
-  obtain ⟨n, call, hn⟩ := refused
+    (entry : findBlock? hf.blocks.toList 0 = some blk) (refused : RefusedAt p (calleeInit c hf blk args) call) :
+    RefusedAt p c call := by
+  obtain ⟨n, hn⟩ := refused
   have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
       (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
         c.st.rodataBytes) c.env = .refused call := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
-  refine ⟨n + 1, call, ?_⟩
+  refine ⟨n + 1, ?_⟩
   unfold runCursor
   simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
 
+omit [GuardCode] in
+private theorem culprit_step {C : Clear} {p : Program} {c c' : IRCursor} (s : IRStep p c c')
+    (h : Culprit C p c') : Culprit C p c :=
+  let ⟨call, at', unclear⟩ := h
+  ⟨call, step_refused_call s at', unclear⟩
+
 mutual
 
-/-- A step of the run from a cursor: the guarded run takes the same step, or is refused. -/
+/-- A step of the run from a cursor: the guarded run takes the same step, or ends at a call that is not clear. -/
 private theorem guard_step {C : Clear} {p : Program} {c c' : IRCursor} :
-    IRStep p c c' → IRStep p (guardCursor C c) (guardCursor C c') ∨ Refuses p (guardCursor C c)
+    IRStep p c c' → IRStep p (guardCursor C c) (guardCursor C c') ∨ Culprit C p (guardCursor C c)
   | .plain head plain run => .inl (.plain (c := guardCursor C c) head plain run)
   | .syscall (dst? := dst) (sym := sym) (args := args) head run => by
     by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
     · have guarded := call_guard clear
       rw [run] at guarded
       exact .inl (.syscall (c := guardCursor C c) head guarded)
-    · exact .inr (refuses_unclear head clear)
+    · exact .inr (culprit_unclear head clear)
   | .call head helper size entry segs ret =>
     match guard_segs segs with
     | .inl guarded =>
       .inl (.call (c := guardCursor C c) head helper size entry guarded
         ⟨ret.1, ret.2.imp fun _ h => ⟨h.1, h.2.1, h.2.2.1, congrArg (guardHost C) h.2.2.2⟩⟩)
-    | .inr refused => .inr (enter_refuses (c := guardCursor C c) head helper size entry refused)
+    | .inr ⟨call, refused, unclear⟩ =>
+      .inr ⟨call, enter_refuses (c := guardCursor C c) head helper size entry refused, unclear⟩
   | .callTagWord head helper size entry segs ret =>
     match guard_segs segs with
     | .inl guarded =>
       .inl (.callTagWord (c := guardCursor C c) head helper size entry guarded
         ⟨ret.1, ret.2.imp fun _ h => ⟨h.1, h.2.1, h.2.2.1, congrArg (guardHost C) h.2.2.2⟩⟩)
-    | .inr refused => .inr (enterTagWord_refuses (c := guardCursor C c) head helper size entry refused)
+    | .inr ⟨call, refused, unclear⟩ =>
+      .inr ⟨call, enterTagWord_refuses (c := guardCursor C c) head helper size entry refused, unclear⟩
   | .jump done found term target size => .inl (.jump (c := guardCursor C c) done found term target size)
 
 private theorem guard_segs {C : Clear} {p : Program} {a b : IRCursor} :
-    IRSegs p a b → IRSegs p (guardCursor C a) (guardCursor C b) ∨ Refuses p (guardCursor C a)
+    IRSegs p a b → IRSegs p (guardCursor C a) (guardCursor C b) ∨ Culprit C p (guardCursor C a)
   | .refl _ => .inl (.refl _)
   | .step s r =>
     match guard_step s, guard_segs r with
     | .inr refused, _ => .inr refused
     | .inl s', .inl r' => .inl (.step s' r')
-    | .inl s', .inr refused => .inr (step_refuses s' refused)
+    | .inl s', .inr refused => .inr (culprit_step s' refused)
 
 end
 
@@ -331,30 +365,41 @@ private theorem sized {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt}
     s (sub _ (head ▸ List.mem_cons_self))
   rcases isCall with ⟨dst, rfl⟩ | ⟨t, w, rfl⟩ <;> simpa only [helper] using this
 
-/-- While the guarded run is not refused from the start, it reaches what the run reaches. -/
-private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arity : CellCheck.checkArity p = true)
-    (start : InProg p first) (runs : ¬ Refuses p (guardCursor C first)) (reach : CursorReach p first c) :
-    InProg p c ∧ CursorReach p (guardCursor C first) (guardCursor C c) ∧
-      (Refuses p (guardCursor C c) → Refuses p (guardCursor C first)) := by
+omit [GuardCode] in
+/-- A refused call of the run from a reached cursor is one of the run from the first. -/
+private theorem reach_back {p : Program} {first c : IRCursor} (arity : CellCheck.checkArity p = true)
+    (start : InProg p first) (reach : CursorReach p first c) :
+    InProg p c ∧ ∀ call, RefusedAt p c call → RefusedAt p first call := by
   induction reach with
-  | first => exact ⟨start, .first, id⟩
-  | step _ s ih =>
-    obtain ⟨inside, reached, back⟩ := ih
-    rcases guard_step (C := C) s with s' | refused
-    · exact ⟨inProg_step inside s, .step reached s', fun h => back (step_refuses s' h)⟩
-    · exact absurd (back refused) runs
+  | first => exact ⟨start, fun _ h => h⟩
+  | step _ s ih => exact ⟨inProg_step ih.1 s, fun call h => ih.2 call (step_refused_call s h)⟩
+  | enter _ head helper entry ih =>
+    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry, fun call h =>
+      ih.2 call (enter_refuses head helper (sized arity ih.1 head helper (.inl ⟨_, rfl⟩)) entry h)⟩
+  | enterTagWord _ head helper entry ih =>
+    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry, fun call h =>
+      ih.2 call (enterTagWord_refuses head helper (sized arity ih.1 head helper (.inr ⟨_, _, rfl⟩)) entry h)⟩
+
+/-- The guarded run reaches what the run reaches, or ends at a call that is not clear. -/
+private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arity : CellCheck.checkArity p = true)
+    (start : InProg p first) (reach : CursorReach p first c) :
+    CursorReach p (guardCursor C first) (guardCursor C c) ∨ Culprit C p (guardCursor C first) := by
+  induction reach with
+  | first => exact .inl .first
+  | step reached s ih =>
+    rcases ih with guarded | culprit
+    · rcases guard_step (C := C) s with s' | ⟨call, refused, unclear⟩
+      · exact .inl (.step guarded s')
+      · exact .inr ⟨call, (reach_back (first := guardCursor C first) arity start guarded).2 call refused, unclear⟩
+    · exact .inr culprit
   | @enter c dst name args rest hf blk _ head helper entry ih =>
-    obtain ⟨inside, reached, back⟩ := ih
-    have size := sized arity inside head helper (.inl ⟨dst, rfl⟩)
-    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry,
-      .enter (c := guardCursor C c) reached head helper entry,
-      fun h => back (enter_refuses (c := guardCursor C c) head helper size entry h)⟩
+    rcases ih with guarded | culprit
+    · exact .inl (.enter (c := guardCursor C c) guarded head helper entry)
+    · exact .inr culprit
   | @enterTagWord c tag word name args rest hf blk _ head helper entry ih =>
-    obtain ⟨inside, reached, back⟩ := ih
-    have size := sized arity inside head helper (.inr ⟨tag, word, rfl⟩)
-    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry,
-      .enterTagWord (c := guardCursor C c) reached head helper entry,
-      fun h => back (enterTagWord_refuses (c := guardCursor C c) head helper size entry h)⟩
+    rcases ih with guarded | culprit
+    · exact .inl (.enterTagWord (c := guardCursor C c) guarded head helper entry)
+    · exact .inr culprit
 
 omit [GuardCode] in
 omit [GuardCode] in
@@ -451,74 +496,69 @@ theorem unguard_reach {C : Clear} {p : Program} {first d : IRCursor}
   | enter _ head helper entry ih => exact ⟨ih.1, .enter (c := withHandler _ _) ih.2 head helper entry⟩
   | enterTagWord _ head helper entry ih => exact ⟨ih.1, .enterTagWord (c := withHandler _ _) ih.2 head helper entry⟩
 
-/-! ## The stack cell's premise at the guarded input -/
+/-! ## The guarded input -/
 
 noncomputable def guardInput (C : Clear) (x : Input) : Input := { x with hostState := guardHost C x.hostState }
 
-/-- `CellClean` is kept by the guard, if the stack cell does not decide whether a reached call is clear. So the
-    refinement's premises on the input hold at the guarded input too (the others do not mention the handler). -/
-theorem cellClean_guard {C : Clear} {p : Program} {x : Input} (clean : CellClean p x)
-    (cellFree : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
-      CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst sym args :: rest →
-      MemAgreeOutside (CellByte p.allocates) c.st.mem mem →
-      (ClearCall C sym (evalCallArgs c.st args) mem c.env ↔
-        ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env)) :
-    CellClean p (guardInput C x) := by
-  have back : ∀ blk d, CursorReach p (initCursor p (guardInput C x) blk) d →
-      ∃ c, d = guardCursor C c ∧ CursorReach p (initCursor p x blk) c :=
-    fun blk d reach => unguard_reach (C := C) (first := initCursor p x blk) reach
-  refine ⟨fun alloc blk d s rest found reach head other => ?_,
-    fun blk d dst sym args rest mem found reach head agree rv mem' env' run => ?_,
-    fun blk d dst sym args rest mem found reach head agree stops => ?_⟩
-  · obtain ⟨c, rfl, plain⟩ := back blk d reach
-    exact clean.statements alloc blk c s rest found plain head other
-  · obtain ⟨c, rfl, plain⟩ := back blk d reach
-    change solanaSyscallSem.call sym (evalCallArgs c.st args) mem (guardHost C c.env) = _ at run
-    have clear := clear_of_call run
-    rw [call_guard clear] at run
-    obtain ⟨⟨rv0, mem0, env0⟩, host, eq⟩ := Option.map_eq_some_iff.1 run
-    cases eq
-    obtain ⟨mem'', own, outside, kept⟩ := clean.syscalls blk c dst sym args rest mem found plain head agree
-      _ _ _ host
-    have ownClear := (cellFree blk c dst sym args rest mem found plain head agree).1 clear
-    refine ⟨mem'', ?_, outside, kept⟩
-    change solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem (guardHost C c.env) = _
-    rw [call_guard ownClear, own]
-    rfl
-  · obtain ⟨c, rfl, plain⟩ := back blk d reach
-    change solanaSyscallSem.call sym (evalCallArgs c.st args) mem (guardHost C c.env) = none at stops
-    change solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem (guardHost C c.env) = none
-    by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
-    · have other := (cellFree blk c dst sym args rest mem found plain head agree).2 clear
-      rw [call_guard other] at stops
-      rw [call_guard clear, clean.refusals blk c dst sym args rest mem found plain head agree
-        (Option.map_eq_none_iff.1 stops)]
-      rfl
-    · exact call_unclear clear
-
 /-! ## The transport -/
+
+/-- If no refused call of the guarded run is unclear, every cursor of the run is clear. -/
+private theorem clear_of_guard {C : Clear} {p : Program} {x : Input} {blk : Block}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (arity : CellCheck.checkArity p = true)
+    (none : ¬ Culprit C p (guardCursor C (initCursor p x blk))) :
+    ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c := by
+  intro c reach dst sym args rest head
+  have start : InProg p (initCursor p x blk) := inProg_block (p := p) List.mem_cons_self entry
+  have guarded := (guard_reach (C := C) arity start reach).resolve_right none
+  refine Classical.byContradiction fun unclear => ?_
+  obtain ⟨call, refused, notClear⟩ := culprit_unclear (p := p) head unclear
+  exact none ⟨call, (reach_back (first := guardCursor C (initCursor p x blk)) arity start guarded).2 call refused, notClear⟩
 
 /-- **An IR run that halts under the guarded handler meets no call outside `C`**, without the guard. -/
 theorem clear_of_halts {C : Clear} {p : Program} {x : Input} {z : LowerObservation.Output} {blk : Block}
     (entry : findBlock? p.entry.blocks.toList 0 = some blk) (arity : CellCheck.checkArity p = true)
     (halts : IRHalts p (guardInput C x) z) :
     ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c := by
-  intro c reach dst sym args rest head
-  have runs : ¬ Refuses p (guardCursor C (initCursor p x blk)) := by
-    intro refused
-    obtain ⟨n, call, hn⟩ := refuses_entry p (guardInput C x) blk entry refused
-    obtain ⟨m, hm⟩ := halts
-    have long := (runIRBlocks_fuel_mono p solanaSyscallSem n (max n m) (Nat.le_max_left _ _)).1
-      _ _ _ _ (.refused call) (by simp) hn
-    have also := evalIRProg_fuel_mono p solanaSyscallSem (Nat.le_max_right n m) hm
-    unfold evalIRProg at also
-    rw [← runIRBlocks_outcome, long] at also
-    cases also
-  obtain ⟨_, reached, back⟩ := guard_reach arity
-    (inProg_block (p := p) List.mem_cons_self entry) runs reach
-  by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
-  · exact clear
-  · exact absurd (back (refuses_unclear head clear)) runs
+  refine clear_of_guard entry arity fun ⟨call, ⟨n, hn⟩, _⟩ => ?_
+  obtain ⟨n, call', hn⟩ := refuses_entry p (guardInput C x) blk entry ⟨n, call, hn⟩
+  obtain ⟨m, hm⟩ := halts
+  have long := (runIRBlocks_fuel_mono p solanaSyscallSem n (max n m) (Nat.le_max_left _ _)).1
+    _ _ _ _ (.refused call') (by simp) hn
+  have also := evalIRProg_fuel_mono p solanaSyscallSem (Nat.le_max_right n m) hm
+  unfold evalIRProg at also
+  rw [← runIRBlocks_outcome, long] at also
+  cases also
+
+/-- The same when the guarded run ends at a refused call that is clear: it is the only one. -/
+theorem clear_of_refused {C : Clear} {p : Program} {x : Input} {blk : Block} {call : RefusedCall SvmMeta}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (arity : CellCheck.checkArity p = true)
+    (refused : RefusedAt p (guardCursor C (initCursor p x blk)) call)
+    (clear : ClearCall C call.sym call.args call.mem call.env) :
+    ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c :=
+  clear_of_guard entry arity fun ⟨_, other, unclear⟩ => unclear (refusedAt_unique other refused ▸ clear)
+
+omit [GuardCode] in
+/-- A refused run of the program is a refused run from its entry cursor, with the same call. -/
+theorem refused_entry_iff {p : Program} {x : Input} {blk : Block} {call : RefusedCall SvmMeta}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) :
+    (∃ fuel, runIRProg p solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase x.hostState = .refused call) ↔
+      RefusedAt p (initCursor p x blk) call := by
+  constructor
+  · rintro ⟨fuel, run⟩
+    cases fuel with
+    | zero =>
+      unfold runIRProg at run
+      rw [runIRBlocks.eq_1] at run
+      cases run
+    | succ n =>
+      unfold runIRProg at run
+      rw [runBlocks_succ p p.entry n 0 _ _ blk entry] at run
+      exact ⟨n, run⟩
+  · rintro ⟨n, run⟩
+    refine ⟨n + 1, ?_⟩
+    unfold runIRProg
+    rw [runBlocks_succ p p.entry n 0 _ _ blk entry]
+    exact run
 
 /-! ## The source run -/
 
@@ -775,28 +815,25 @@ theorem ir_clear_of_source_clear {C : Clear} {priv : Input → Ptr → Prop} {m 
   obtain ⟨z, run, _⟩ := guarded _ (halts_guard clear halts)
   exact ⟨refines y halts, clear_of_halts entry arity run⟩
 
-/-- The same for a source run that ends at a refused host call: the IR run at `x` reaches a call that the host
-    itself refuses, the call is clear, and the same cursor is reached under the guarded handler, so every call that
-    succeeded on the way to it was clear. `robust` asks the source calls to stay clear when the stack cell differs.
-    `nodes` and `cellClean` are hypotheses of the refinement, asked here at the guarded input. -/
+/-- The same for a source run that ends at a refused host call: the guarded IR run is refused at a call that is
+    clear. `cellFree` says that the stack cell does not decide whether a reached call is clear. `nodes` and
+    `cellClean` are hypotheses of the refinement, asked here at the guarded input. -/
 theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.LowerCtx} {x : Input}
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (root : LowerABIEndToEnd.checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
     (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx (guardInput C x) n)
     (start : x.hostState.stackSp = stackCell) (zero : loadBytes x.initMem stackCell .b8 = 0)
     (cellClean : CellClean ctx.target (guardInput C x)) (externs : checkExternNodes ctx = true)
-    (robust : ∀ v sym args body e kont mach xs t,
-      MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x)
-        (.running (.letBind v (.externCall sym args) body) e kont mach) →
-      evalAtoms e args = some xs → sysArgs xs = some t →
-      ∀ mem, MemAgreeOutside (CellByte ctx.target.allocates) mem mach.mem → ClearCall C sym t mem mach.host)
+    (arity : CellCheck.checkArity ctx.target = true)
+    (cellFree : ∀ blk c dst sym args rest mem, findBlock? ctx.target.entry.blocks.toList 0 = some blk →
+      CursorReach ctx.target (initCursor ctx.target x blk) c → c.stmts = .syscall dst sym args :: rest →
+      MemAgreeOutside (CellByte ctx.target.allocates) c.st.mem mem →
+      (ClearCall C sym (evalCallArgs c.st args) mem c.env ↔
+        ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env))
     (clear : SourceCallsClear C ctx.source ctx.rodata x) (refuses : SourceRefuses ctx.source ctx.rodata x) :
-    ∃ blk c dst sym args rest, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧
-      CursorReach ctx.target (initCursor ctx.target x blk) c ∧
-      CursorReach ctx.target (guardCursor C (initCursor ctx.target x blk)) (guardCursor C c) ∧
-      c.stmts = .syscall dst sym args :: rest ∧
-      solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none ∧
-      ClearAt C c := by
+    ∃ blk call, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧
+      RefusedAt ctx.target (guardCursor C (initCursor ctx.target x blk)) call ∧
+      ClearCall C call.sym call.args call.mem call.env := by
   obtain ⟨v, sym, args, body, e, kont, mach, run, trap⟩ := refuses
   have callClear := clear _ run
   have guardedRun := source_run run clear
@@ -812,33 +849,29 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
     reached, head, argsEq, agree, env, stops⟩ :=
     refused_with_cell (x := guardInput C x) rf nf root nodes start zero cellClean externs guardedRun refusing
   cases same
-  have envClear : ClearCall C sym t c.st.mem mach.host :=
-    robust v sym args body e kont mach xs t run atoms scalars _ agree
   have reachedGuard : CursorReach ctx.target (guardCursor C (initCursor ctx.target x blk)) c := reached
   obtain ⟨c0, rfl, plain⟩ := unguard_reach reachedGuard
-  have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
-    intro invoke taken
-    have h := envClear invoke (argsEq ▸ taken)
-    have envEq : guardHost C c0.env = { guardMach C mach |>.host with stackSp := (guardCursor C c0).env.stackSp } := env
-    have inv : invocation c0.st.mem c0.env t = invocation c0.st.mem mach.host t := by
-      change invocation c0.st.mem (guardHost C c0.env) t = _
-      rw [envEq]
-      rfl
-    change evalCallArgs c0.st rs = t at argsEq
-    rw [argsEq, inv]
-    exact h
-  have refused : solanaSyscallSem.call sym (evalCallArgs c0.st rs) c0.st.mem c0.env = none := by
-    have h : solanaSyscallSem.call sym t c0.st.mem (guardHost C c0.env) = none := stops
-    change evalCallArgs c0.st rs = t at argsEq
-    rw [← argsEq, call_guard at0] at h
-    exact Option.map_eq_none_iff.1 h
-  refine ⟨blk, c0, d, sym, rs, rest, found, plain, reached, head, refused, ?_⟩
-  intro d' sym'' args'' rest' head'
   change c0.stmts = _ at head
-  rw [head] at head'
-  injection head' with first _
-  injection first with _ symEq argsEq'
-  subst symEq argsEq'
-  exact at0
+  change evalCallArgs c0.st rs = t at argsEq
+  have envEq : guardHost C c0.env = { guardMach C mach |>.host with stackSp := (guardCursor C c0).env.stackSp } := env
+  have inv : ∀ mem, invocation mem c0.env t = invocation mem mach.host t := fun mem => by
+    change invocation mem (guardHost C c0.env) t = _
+    rw [envEq]
+    rfl
+  have atSource : ClearCall C sym t mach.mem c0.env := by
+    intro invoke taken
+    rw [inv]
+    exact callClear sym args xs t rfl atoms scalars invoke taken
+  have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
+    refine (cellFree blk c0 d sym rs rest mach.mem found plain head agree).1 ?_
+    rw [argsEq]
+    exact atSource
+  have none : solanaSyscallSem.call sym t c0.st.mem (guardHost C c0.env) = .none := stops
+  refine ⟨blk, _, found, (reach_back arity (inProg_block (p := ctx.target) List.mem_cons_self found) reached).2 _
+    (refusedAt_call (c := guardCursor C c0) head ?_), ?_⟩
+  · change solanaSyscallSem.call sym (evalCallArgs c0.st rs) c0.st.mem (guardHost C c0.env) = .none
+    rw [argsEq]
+    exact none
+  · exact at0
 
 end LeanSVM.Compiler.CpiClear

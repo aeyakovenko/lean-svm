@@ -2,6 +2,7 @@ import LeanSVM.Compiler.CpiClear
 import LeanSVM.Compiler.CpiContract
 import LeanSVM.Compiler.EndToEndRefusal
 import LeanSVM.Compiler.Meaning
+import LeanSVM.Compiler.CertifiedIR
 
 /-!
 # What the certificate takes about calls to other programs (`lean-svm#173`), statements
@@ -25,7 +26,8 @@ open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract
 open LeanSVM.Compiler.Meaning (SourceRefusesWith refusal)
-open LeanSVM.Compiler.StrictElfDischargeCursor
+open LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.SBPF
+open LeanSVM.Compiler.OptimizeProofs LeanSVM.Compiler.LowerProgramReplay LeanSVM.Verify
 
 /-! ## What a call may be shown -/
 
@@ -230,16 +232,58 @@ theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m :
 /--
 Order, so there is no circle: source (under the guard) -> lowered and optimized IR, by the refinements, at the
 guarded input -> `CallsClear` at the input itself. The step from the optimized IR to the ELF comes after this and
-takes `CallsClear` from here; nothing here uses it.
+takes `CallsClear` from here; nothing here uses it. `cellFree`: the stack cell does not decide whether a reached call
+is clear.
 -/
 theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) (tcb : NamedFrontendTcb c f)
     (externs : checkExternNodes c.lowerReplay.ctx = true)
+    (arity : CellCheck.checkArity c.lowerReplay.target = true)
+    (arityOpt : CellCheck.checkArity c.optReplay.optProg = true)
     (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp)
-    (priv : Ptr → Prop) (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat)
+    (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
+    (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (priv : Ptr → Prop)
+    (cellFree : ∀ blk d dst sym args rest mem, findBlock? c.lowerReplay.target.entry.blocks.toList 0 = some blk →
+      CursorReach c.lowerReplay.target (initCursor c.lowerReplay.target x blk) d →
+      d.stmts = .syscall dst sym args :: rest →
+      MemAgreeOutside (CellByte c.lowerReplay.target.allocates) d.st.mem mem →
+      (ClearCall (seenBy priv c.lowerReplay.target) sym (evalCallArgs d.st args) mem d.env ↔
+        ClearCall (seenBy priv c.lowerReplay.target) sym (evalCallArgs d.st args) d.st.mem d.env))
     (clear : SourceCallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     CallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.target x ∧
       CallsClear (seenBy priv c.lowerReplay.target) c.optReplay.optProg x := by
-  sorry
+  generalize hC : seenBy priv c.lowerReplay.target = C at cellFree clear ⊢
+  have contract' := contract_guard C contract
+  have clean : CellClean c.lowerReplay.target (guardInput C x) :=
+    c.cellClean (guardInput C x) _ contract'.serializedValid contract'.ptrEq contract'.inputRep.1
+      contract'.stackZero stack rodata roBound
+  have start : x.hostState.stackSp = stackCell := stackStart_of contract.inputRep.2 contract.modelStackStart
+  have zero : Proofs.loadBytes x.initMem stackCell .b8 = 0 := contract.stackZero
+  have opt := validateOptProgram_endings solanaSyscallSem solanaSyscallSem_memsetSpec
+    _ _ _ (c.hOptLink ▸ c.optReplay.validate)
+  rcases tcb.sourceCorrespondence x s contract.inputRep ⟨contract, stack⟩ _ _ rfl with ⟨y, halts, _⟩ | ⟨_, refuses⟩
+  · obtain ⟨z, run, _⟩ := c.lowerReplay.cell_sound (guardInput C x) clean start zero _ (halts_guard clear halts)
+    have runOpt := (CertifiedIR.IRHalts.opt_of_raw (c.hOptLink ▸ c.optReplay.validate) run).1
+    exact ⟨fun blk d entry reach => clear_of_halts entry arity run d reach,
+      fun blk d entry reach => clear_of_halts entry arityOpt runOpt d reach⟩
+  · have hcov : checkNodeCoverage c.lowerReplay.cert
+        ((c.lowerReplay.entryReplay :: c.lowerReplay.helperReplays).map (·.label?)) = true := by
+      simpa only [List.map_cons, c.lowerReplay.hEntryLabel] using c.lowerReplay.hCoverage
+    have hall := List.all_eq_true.mp
+      (LowerProgramReplay.all_nodes_of_replays (c.lowerReplay.entryReplay :: c.lowerReplay.helperReplays) hcov)
+    obtain ⟨blk, call, found, refused, clearCall⟩ :=
+      ir_refused_clear_of_source_clear (ctx := c.lowerReplay.ctx) c.lowerReplay.regFacts c.lowerReplay.narrowFacts
+        c.lowerReplay.hRoot
+        (fun n hn => checkCellNode_sound c.lowerReplay.ctx n (guardInput C x) c.lowerReplay.regFacts
+          c.lowerReplay.narrowFacts c.lowerReplay.hKinds clean (hall n hn))
+        start zero clean externs arity cellFree clear refuses
+    refine ⟨fun blk' d entry reach => ?_, fun blk' d entry reach => ?_⟩
+    · cases found.symm.trans entry
+      exact clear_of_refused entry arity refused clearCall d reach
+    · obtain ⟨fuel, run⟩ := (refused_entry_iff (x := guardInput C x) found).2 refused
+      obtain ⟨fuel', runOpt⟩ := opt.1 fuel _ _ _ _ _ (.refused call) (by simp) run
+      exact clear_of_refused (C := C) (x := x) entry arityOpt ((refused_entry_iff (x := guardInput C x) entry).1 ⟨fuel', runOpt⟩)
+        clearCall d reach
 
 /-! ## A program without calls to other programs -/
 
