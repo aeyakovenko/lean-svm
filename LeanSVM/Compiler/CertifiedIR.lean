@@ -5,10 +5,10 @@ import LeanSVM.Compiler.LowerIRBridge
 import LeanSVM.Verify.Hygiene
 
 /-!
-Step 31: certified optimized-IR refinement for Solana entrypoints.
+Certified optimized-IR refinement for Solana entrypoints.
 Composes source correspondence and lowering refinement with optimizer
 soundness, machine-program soundness, and the certified-image checker.
-No new execution semantics is introduced.
+It adds no execution semantics.
 -/
 
 namespace LeanSVM.Compiler.CertifiedIR
@@ -72,8 +72,7 @@ theorem entrypoint_to_optIR_refines {f : Entrypoint} {monoProg : MonoProgram}
     fields of the certified compile result `r`. The three result-field
     hypotheses identify those fields with the standalone `elfBytes`,
     `optProg`, and `certifiedInsns optProg ec hs` used in the conclusion.
-    Step 32 can supply the instruction identification from certified
-    emission once `compileEntrypointCertified` is wired in. -/
+    Certified emission gives that identification of the instructions. -/
 theorem entrypoint_to_certifiedImage_refines {f : Entrypoint}
     {monoProg : MonoProgram} {ro : MonoRodata}
     {rawProg optProg : Program} {optCert : OptProgramCert}

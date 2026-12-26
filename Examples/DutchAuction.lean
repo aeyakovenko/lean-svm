@@ -1,14 +1,14 @@
 /-
   Examples.DutchAuction
   On-chain Solana NFT Dutch Auction written in Lean 4 with kernel-checked price-bound
-  and monotonic-decay theorems!
+  and monotonic-decay theorems.
 
   Features:
   - Linear declining price from `startPrice` to `reservePrice` over `[startSlot, endSlot]`
     driven by live Solana `Clock.slot` (`sol_get_clock_sysvar`)
   - Supports both SPL Token and SPL Token-2022 NFTs (1-of-1 `amount = 1, decimals = 0`)
   - PDA-controlled NFT escrow vault (`["auct", auction_key, bump]`)
-  - Atomic SOL payment via `SystemProgram::Transfer` CPI + PDA-signed NFT delivery!
+  - Atomic SOL payment via `SystemProgram::Transfer` CPI + PDA-signed NFT delivery.
 
   Auction Account Layout (144 bytes):
     [0]        status       : u8  (0=Uninit, 1=Active, 2=Settled, 3=Cancelled)
@@ -200,9 +200,9 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else
     SolanaM.fail Err.invalidInstructionData
 
-/-! ### Formal Verification Theorems (Kernel-Checked, 0 `sorry`) -/
+/-! ### Theorems -/
 
-/-- Formal theorem: Dutch auction price is ALWAYS bounded within `[reservePrice, startPrice]`. -/
+/-- Dutch auction price is always bounded within `[reservePrice, startPrice]`. -/
 theorem dutchPrice_bounded (startP reserveP startS endS curS : Nat)
     (hp : reserveP ≤ startP) (hs : startS < endS) :
     reserveP ≤ dutchPriceNat startP reserveP startS endS curS ∧
@@ -220,7 +220,7 @@ theorem dutchPrice_bounded (startP reserveP startS endS curS : Nat)
         simpa [Nat.mul_comm] using h1
       exact ⟨by omega, Nat.sub_le _ _⟩
 
-/-- Formal theorem: Dutch auction price is monotonically non-increasing in slot (`s1 ≤ s2 → price s2 ≤ price s1`). -/
+/-- Dutch auction price is monotonically non-increasing in slot (`s1 ≤ s2 → price s2 ≤ price s1`). -/
 theorem dutchPrice_monotone (startP reserveP startS endS s1 s2 : Nat)
     (hp : reserveP ≤ startP) (hs : startS < endS) (hle : s1 ≤ s2) :
     dutchPriceNat startP reserveP startS endS s2 ≤ dutchPriceNat startP reserveP startS endS s1 := by

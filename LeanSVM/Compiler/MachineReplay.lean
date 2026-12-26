@@ -248,8 +248,7 @@ theorem MachineReplay.validateProgramRefinement (r : MachineReplay) :
       r.hEntryFunc ▸ r.entryReplay.hBlocksEquiv⟩, r.hEntryFunc ▸ r.entryReplay.hStack⟩⟩,
     hHelperLen⟩, hMeta⟩, hEntryRef⟩, hHelpersRef⟩
 
-/-- **MAIN COMPOSITION THEOREM (`MachineReplay.validateMachineProgram`)**:
-    Algebraically composes entry and helper `FunctionReplay`s into
+/-- Composes entry and helper `FunctionReplay`s into
     `ProgramEndToEnd.validateMachineProgram = true` without unfolding all functions
     in one monolithic kernel reduction. -/
 theorem MachineReplay.validateMachineProgram (r : MachineReplay) :
@@ -306,7 +305,7 @@ theorem certifiedInsns_eq_foldl (prog : Program) (entryReplay : FunctionReplay)
   rw [← hHelpersFunc, ← hEntryFunc, entryReplay.emission_eq]
   exact foldl_emission_eq helperReplays _
 
-/-- Exact certified emission equality: `certifiedInsns` equals the sequential concatenation
+/-- Certified emission equality: `certifiedInsns` equals the sequential concatenation
     of each replayed function's certificate-emitted code. -/
 theorem MachineReplay.emission_eq (r : MachineReplay) :
     certifiedInsns r.prog r.entryReplay.fc (r.helperReplays.map (·.fc)) =

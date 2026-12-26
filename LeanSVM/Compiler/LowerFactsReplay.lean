@@ -46,6 +46,91 @@ theorem checkRegBlocks_cons {cert : RegFactsCert} {f : Func} {b : Block} {bs : L
     (b :: bs).all (checkRegBlock cert f) = true := by
   simp only [List.all_cons, hb, hbs, Bool.and_self]
 
+/-! ### One function, and one group of its blocks, at a time
+
+A declaration has a time limit and the fact certificate and the call sites are those of the whole program. A
+function is checked against the entries of its own name, its reachable blocks are stated once, and its blocks
+are taken in groups. -/
+
+/-- A certificate that is the concatenation of parts keyed by function name is looked up in the parts of the
+    name alone. -/
+theorem lookupBlock_of_parts {α : Type} (parts : List (String × List ((String × BlockId) × α)))
+    (hk : parts.all (fun q => q.2.all fun e => e.1.1 == q.1) = true) {name : String}
+    {loc : List ((String × BlockId) × α)} (hl : (parts.filter (·.1 == name)).flatMap (·.2) = loc)
+    (bid : BlockId) : lookupBlock (parts.flatMap (·.2)) name bid = lookupBlock loc name bid := by
+  subst hl
+  unfold lookupBlock
+  congr 1
+  induction parts with
+  | nil => rfl
+  | cons q rest ih =>
+    rw [List.all_cons, Bool.and_eq_true] at hk
+    rw [List.flatMap_cons, List.find?_append, List.filter_cons]
+    by_cases hq : q.1 = name
+    · rw [ite_eq_left (beq_iff_eq.mpr hq), List.flatMap_cons, List.find?_append, ih hk.2]
+    · rw [ite_eq_right (mt beq_iff_eq.mp hq), ← ih hk.2]
+      have hn : q.2.find? (fun entry => Nat.beq bid entry.1.2 && name == entry.1.1) = none := by
+        refine List.find?_eq_none.mpr fun e he h => hq ?_
+        rw [Bool.and_eq_true] at h
+        exact (beq_iff_eq.mp (List.all_eq_true.mp hk.1 e he)).symm.trans (beq_iff_eq.mp h.2).symm
+      rw [hn, Option.none_or]
+
+theorem all_of_group {α : Type} {l : List α} {p : α → Bool} {s : Nat} (h : (l.take s).all p = true)
+    (rest : (l.drop s).all p = true) : l.all p = true := by
+  rw [← List.take_append_drop s l, List.all_append, h, rest]
+  rfl
+
+theorem flatMap_of_group {α β : Type} {l : List α} {g : α → List β} {s : Nat} {x y : List β}
+    (h : (l.take s).flatMap g = x) (rest : (l.drop s).flatMap g = y) : l.flatMap g = x ++ y := by
+  rw [← List.take_append_drop s l, List.flatMap_append, h, rest]
+
+/-- One block of `checkFunc`, with the reachable blocks given. -/
+def regBlockOk (cert : RegFactsCert) (f : Func) (reach : Array Bool) (ur : Bool) (b : Block) : Bool :=
+  (ur && !(reach[b.id]?.getD false)) || checkRegBlock cert f b
+
+theorem checkFunc_of_parts {cert loc : RegFactsCert} {f : Func} {reach : Array Bool} {ur : Bool}
+    (hr : reachableSet f = reach) (hu : useReach cert f = ur)
+    (hl : ∀ bid, entryFacts cert f bid = entryFacts loc f bid)
+    (h : f.blocks.toList.all (regBlockOk loc f reach ur) = true) : checkFunc cert f = true := by
+  have hb : regBlockOk loc f reach ur = fun b =>
+      (ur && !(reach[b.id]?.getD false)) || checkRegBlock cert f b := by
+    funext b
+    simp only [regBlockOk, checkRegBlock, hl]
+  subst hr hu
+  rw [hb] at h
+  exact h
+
+/-- The call sites of one block, as `sites` lists them. -/
+def blockSites (cert : RegFactsCert) (f : Func) (reach : Array Bool) (ur : Bool) (b : Block) :
+    List CallSite :=
+  if ur && !(reach[b.id]?.getD false) then [] else scanCalls (entryFacts cert f b.id) b.stmts.toList
+
+/-- The call sites of one function. -/
+structure RegSitesPart (cert : RegFactsCert) where
+  func : Func
+  list : List CallSite
+  h : func.blocks.toList.flatMap (blockSites cert func (reachableSet func) (useReach cert func)) = list
+
+theorem regSitesPart_of_parts {cert loc : RegFactsCert} {f : Func} {reach : Array Bool} {ur : Bool}
+    {list : List CallSite} (hr : reachableSet f = reach) (hu : useReach cert f = ur)
+    (hl : ∀ bid, entryFacts cert f bid = entryFacts loc f bid)
+    (h : f.blocks.toList.flatMap (blockSites loc f reach ur) = list) :
+    f.blocks.toList.flatMap (blockSites cert f (reachableSet f) (useReach cert f)) = list := by
+  have hb : blockSites cert f reach ur = blockSites loc f reach ur := by
+    funext b
+    simp only [blockSites, hl]
+  rw [hr, hu, hb, h]
+
+theorem sites_of_parts {p : Program} {cert : RegFactsCert} (parts : List (RegSitesPart cert))
+    (h : parts.map (·.func) = p.entry :: p.helpers.toList) :
+    sites p cert = parts.flatMap (·.list) := by
+  show (p.entry :: p.helpers.toList).flatMap
+    (fun f => f.blocks.toList.flatMap (blockSites cert f (reachableSet f) (useReach cert f))) = _
+  rw [← h, List.flatMap_map]
+  congr 1
+  funext q
+  exact q.h
+
 /-- Per-helper register-fact certificate bundling intra-procedural and call-site entry checks. -/
 structure CheckedRegHelper (p : Program) (cert : RegFactsCert) where
   func : Func
@@ -171,6 +256,55 @@ theorem checkNarrowBlocks_cons {cert : NarrowFactsCert}
     (hbs : bs.all (checkNarrowBlock cert f) = true) :
     (b :: bs).all (checkNarrowBlock cert f) = true := by
   simp only [List.all_cons, hb, hbs, Bool.and_self]
+
+/-- One block of `checkNarrowFunc`, with the reachable blocks given. -/
+def narrowBlockOk (cert : NarrowFactsCert) (f : Func) (reach : Array Bool) (ur : Bool) (b : Block) : Bool :=
+  (ur && !(reach[b.id]?.getD false)) || checkNarrowBlock cert f b
+
+theorem checkNarrowFunc_of_parts {cert loc : NarrowFactsCert} {f : Func} {reach : Array Bool} {ur : Bool}
+    (hr : reachableSet f = reach) (hu : useReachNarrow cert f = ur)
+    (hl : ∀ bid, entryNarrowFacts cert f bid = entryNarrowFacts loc f bid)
+    (h : f.blocks.toList.all (narrowBlockOk loc f reach ur) = true) : checkNarrowFunc cert f = true := by
+  have hb : narrowBlockOk loc f reach ur = fun b =>
+      (ur && !(reach[b.id]?.getD false)) || checkNarrowBlock cert f b := by
+    funext b
+    simp only [narrowBlockOk, checkNarrowBlock, hl]
+  subst hr hu
+  rw [hb] at h
+  exact h
+
+/-- The call sites of one block, as `narrowSites` lists them. -/
+def narrowBlockSites (cert : NarrowFactsCert) (f : Func) (reach : Array Bool) (ur : Bool) (b : Block) :
+    List NarrowCallSite :=
+  if ur && !(reach[b.id]?.getD false) then []
+  else scanNarrowCalls (entryNarrowFacts cert f b.id) b.stmts.toList
+
+/-- The call sites of one function, with their narrow facts. -/
+structure NarrowSitesPart (cert : NarrowFactsCert) where
+  func : Func
+  list : List NarrowCallSite
+  h : func.blocks.toList.flatMap
+    (narrowBlockSites cert func (reachableSet func) (useReachNarrow cert func)) = list
+
+theorem narrowSitesPart_of_parts {cert loc : NarrowFactsCert} {f : Func} {reach : Array Bool} {ur : Bool}
+    {list : List NarrowCallSite} (hr : reachableSet f = reach) (hu : useReachNarrow cert f = ur)
+    (hl : ∀ bid, entryNarrowFacts cert f bid = entryNarrowFacts loc f bid)
+    (h : f.blocks.toList.flatMap (narrowBlockSites loc f reach ur) = list) :
+    f.blocks.toList.flatMap (narrowBlockSites cert f (reachableSet f) (useReachNarrow cert f)) = list := by
+  have hb : narrowBlockSites cert f reach ur = narrowBlockSites loc f reach ur := by
+    funext b
+    simp only [narrowBlockSites, hl]
+  rw [hr, hu, hb, h]
+
+theorem narrowSites_of_parts {p : Program} {cert : NarrowFactsCert} (parts : List (NarrowSitesPart cert))
+    (h : parts.map (·.func) = p.entry :: p.helpers.toList) :
+    narrowSites p cert = parts.flatMap (·.list) := by
+  show (p.entry :: p.helpers.toList).flatMap (fun f => f.blocks.toList.flatMap
+    (narrowBlockSites cert f (reachableSet f) (useReachNarrow cert f))) = _
+  rw [← h, List.flatMap_map]
+  congr 1
+  funext q
+  exact q.h
 
 /-- Per-helper narrow-mask certificate bundling intra-procedural and call-site entry checks. -/
 structure CheckedNarrowHelper (p : Program) (cert : NarrowFactsCert) where

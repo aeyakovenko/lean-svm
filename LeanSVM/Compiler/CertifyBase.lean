@@ -1,15 +1,15 @@
 /-
   LeanSVM.Compiler.Certify
   Certified end-to-end compilation driver wiring `LeanSVM.Compiler.ProgramRefinement.validateProgramRefinement`
-  directly to the **actually emitted** sBPF v3 ELF64 `.so` artifact!
+  directly to the emitted sBPF v3 ELF64 `.so` file.
 
   Key soundness invariant:
   Unlike `Driver.compileEntrypoint` (which applies `SBPF.peepholeOptimize` after
   `validateProgramRefinement` for maximum CU/size optimization), `compileEntrypointCertified`
-  (and `lake exe lean-svm build ... --certify` / `lake exe lean-svm certify`) **skips the
-  unverified whole-pass `SBPF.peepholeOptimize` rewrite** so the shipped `elfBytes` and `insns`
-  ARE bit-for-bit identical to the certified `prePeepholeInsns` / `prePeepholeElf` covered by
-  `validateProgramRefinement` and `EquivAsymmetricSvm.checkProgramBytesLoaded`!
+  (and `lake exe lean-svm build ... --certify` / `lake exe lean-svm certify`) skips the
+  unverified whole-pass `SBPF.peepholeOptimize` rewrite, so the shipped `elfBytes` and `insns`
+  are bit-for-bit identical to the certified `prePeepholeInsns` / `prePeepholeElf` covered by
+  `validateProgramRefinement` and `EquivAsymmetricSvm.checkProgramBytesLoaded`.
 
   Explicit TCB boundaries for `compileEntrypointCertified`:
   - **Certified (removed from TCB)**:
@@ -178,7 +178,7 @@ theorem validateTranslation_valid {entryName : Name} {optProg : Program}
     lets the runtime evaluate the two concurrently (`compileEntrypointCertifiedCorePar`). -/
 def certifyLoweredProgram (entryName : Name) (prog : Program) :
     Except String CertifiedCompileResult := do
-  -- Stage 1b: Post-Lowering Structural & ABI Certification (`certifyLoweredProg`)
+  -- Stage 1b: structure and ABI of the lowered IR (`certifyLoweredProg`)
   let lowerValid := certifyLoweredProg prog
   if !lowerValid then
     let bad := (prog.entry :: prog.helpers.toList).findSome? fun f =>
@@ -222,7 +222,7 @@ def certifyLoweredProgram (entryName : Name) (prog : Program) :
   let helperCount := optProg.helpers.size
   let (elfBytes, _) ← SBPF.emitElf allInsns optProg.rodata
   -- Re-assemble the certified instruction stream independently of `emitElf` (whose own
-  -- `AssembledText` is NOT trusted) and check the ELF's executable segment and `.text` section
+  -- `AssembledText` is not trusted) and check the ELF's executable segment and `.text` section
   -- byte-for-byte against it (rodata lives at VA `0x8` when present, see `SBPF.emitElf`).
   let text ← SBPF.assemble allInsns (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size
   (verifyCertifiedRodata elfBytes text.bytes optProg prog.rodataTables).mapError
@@ -357,13 +357,12 @@ open LeanSVM.Compiler
 open LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.SBPF
 
-/-- **THEOREM (`Driver.compileEntrypoint` Bit-for-Bit Deterministic / Reproducible Builds)**:
-    Because the ENTIRE `lean-svm` pipeline (`Lower → Optimize → Validate → RegAlloc →
-    validateProgramRefinement → CodeGen → Peephole → ValidateSbpf → ELF`) is 100% pure,
-    ANY two compilations of the same `(env, entryName)` — even with different debug/dump
-    `CompileOptions` (`opts1`, `opts2`) — either BOTH fail identically or produce **BIT-FOR-BIT
-    IDENTICAL `elfBytes`, `insns`, `insnCount`, `textBytes`, `rodataBytes`, `stackBytes`,
-    `spillCount`, `helperCount`, and `elfSize`**! -/
+/-- Builds are reproducible: because the whole `lean-svm` pipeline (`Lower → Optimize → Validate → RegAlloc →
+    validateProgramRefinement → CodeGen → Peephole → ValidateSbpf → ELF`) is pure,
+    any two compilations of the same `(env, entryName)` — even with different debug/dump
+    `CompileOptions` (`opts1`, `opts2`) — either both fail identically or produce bit-for-bit
+    identical `elfBytes`, `insns`, `insnCount`, `textBytes`, `rodataBytes`, `stackBytes`,
+    `spillCount`, `helperCount`, and `elfSize`. -/
 theorem compileEntrypoint_deterministic (env : Lean.Environment) (entryName : Lean.Name)
     (opts1 opts2 : CompileOptions) (r1 r2 : CompileResult)
     (h1 : compileEntrypoint env entryName opts1 = .ok r1)
@@ -443,14 +442,13 @@ theorem compileEntrypoint_deterministic (env : Lean.Environment) (entryName : Le
                   cases h2
                   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **THEOREM (`compileEntrypointCertified` Enforces All 3 Kernel-Verified Certificates)**:
-    Whenever `compileEntrypointCertified env entryName opts = .ok r`:
+/-- Whenever `compileEntrypointCertified env entryName opts = .ok r`:
     1. `OptimizeProofs.certifyLoweredProg r.rawProg = true` (post-lowering IR/ABI well-formedness),
     2. `OptimizeProofs.validateOptProgram r.rawProg r.optProg r.optCert = true` (whole-program SSA optimizer),
     3. `ProgramRefinement.validateProgramRefinement r.optProg r.entryCert r.helperCerts = true`
        (RegAlloc + sBPF v3 CodeGen), and
     4. `r.rawProg` and `r.optProg` are **bidirectionally semantically equivalent** under
-       `CompileProofs.solanaSyscallSem` (`evalIRProg`)! -/
+       `CompileProofs.solanaSyscallSem` (`evalIRProg`). -/
 theorem compileEntrypointCertifiedCore_facts
     (env : Lean.Environment) (entryName : Lean.Name)
     (r : CertifiedCompileResult)

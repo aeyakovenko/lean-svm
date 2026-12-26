@@ -2,7 +2,7 @@ import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Verify.Hygiene
 
 /-!
-# Step 29: Certified ELF images
+# Certified ELF images
 
 Bind the shipped bytes to the certified instruction stream and constant pool. The existing
 assembler resolves labels and rodata addresses. The existing ELF readback checks the strict
@@ -11,14 +11,14 @@ with the complete builder output fixes every byte, including the rodata section 
 string table that the load-segment readback alone does not fully constrain.
 
 This certificate concerns the compiler's ELF profile. It does not assert acceptance by an
-external loader or execution semantics. No second ELF parser is introduced here.
+external loader or execution semantics. It uses no second ELF parser.
 -/
 
 namespace LeanSVM.Compiler.CertifiedElf
 
 open CertifiedEmission
 
-/-- Exact image correspondence for the compiler's strict ELF profile.
+/-- Image correspondence for the compiler's strict ELF profile.
 
 `text` binds the executable segment and named `.text` section to the assembled instructions,
 with the same rodata base address used by certified compilation.

@@ -1,5 +1,5 @@
 /-
-  Step 30: correspondence between executable SolanaM entrypoints and Mono semantics.
+  Correspondence between executable SolanaM entrypoints and Mono semantics.
   The representation relations describe runtime observations independently of compilation.
   All execution witnesses are symbolic kernel proofs over arbitrary initial states.
 -/

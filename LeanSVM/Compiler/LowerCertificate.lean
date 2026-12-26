@@ -1,14 +1,13 @@
 /-
   LeanSVM.Compiler.LowerCertificate
-  Step 6 of the compiler-verification chain (`aeyakovenko/lean-svm#69`): shared compositional
-  lowering-certificate data structures (`VarRep`, `VarMap`, `IRLoc`, `LowerRule`, `LowerNode`,
+  Shared compositional lowering-certificate data structures (`VarRep`, `VarMap`, `IRLoc`, `LowerRule`, `LowerNode`,
   `HelperBinding`, `LowerCert`, `LowerCtx`), the state-correspondence relation `StateRel`
   (parameterized by an explicit call-frame stack `KontRel`, an IR cursor stack and a join-point
   correspondence `JpEnvRel`), the per-node obligation `NodeSimulation`, the executable link checker
   `checkNodeLinks` with its soundness theorem, the balanced IR stack execution `StackSegs`
   (lifted to `IRSegs` through `IRStep.call`), and the graph-composition theorem
   `simulation_compose` which turns per-node simulations into `LowerRefines`, together with an
-  end-to-end non-vacuity witness. Steps 7-20 plug in per-rule checkers via `RuleSound`.
+  end-to-end non-vacuity witness. The checker of each rule plugs in through `RuleSound`.
 -/
 import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerSource
@@ -111,7 +110,7 @@ inductive LowerRule where
   | zeroFold | inline | helperCall | helperRet | fallibleRet | arithDiamond
   deriving DecidableEq, Repr
 
-/-- Exact resume-node index and source destination of an exposed inline frame. -/
+/-- Resume-node index and source destination of an exposed inline frame. -/
 abbrev InlineSite := Option (Nat × MonoVar)
 
 /-- Finite continuation shape, independent of the hardware call depth. -/
@@ -1158,7 +1157,7 @@ def StepSimWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) : Prop :=
 /-- Per-step simulation with the existing continuation protocol. -/
 abbrev StepSim := StepSimWith PlainK
 
-/-- Definitionally `StepSim`, retaining the legacy head for `.toFor` field notation. -/
+/-- Definitionally `StepSim`, keeping this head for `.toFor` field notation. -/
 def NodeSimulation (ctx : LowerCtx) (n : LowerNode) : Prop :=
   ∀ (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor),
     StateRel ctx n ks x ms ic cs →
@@ -1208,7 +1207,7 @@ theorem NodeSimulationWith.of_rule {K : KontSpec} {P : Input → MonoState → P
   obtain ⟨j, hj, rest⟩ := h2 c e k m hm
   exact ⟨j, ctx.succsOf_mono hj rfl ha, rest⟩
 
-/-- Backwards-compatible invariant-aware scalar simulation. -/
+/-- Scalar simulation with an invariant. -/
 abbrev NodeSimulationFor := NodeSimulationWith PlainK
 
 theorem NodeSimulation.toFor {ctx : LowerCtx} {n : LowerNode}
@@ -1219,7 +1218,7 @@ theorem NodeSimulation.toFor {ctx : LowerCtx} {n : LowerNode}
 def RuleSoundWith (K : KontSpec) (check : LowerCtx → LowerNode → Bool) : Prop :=
   ∀ ctx n, check ctx n = true → StepSimWith K ctx n
 
-/-- Backwards-compatible rule soundness. -/
+/-- Rule soundness. -/
 abbrev RuleSound (check : LowerCtx → LowerNode → Bool) : Prop :=
   ∀ ctx n, check ctx n = true → NodeSimulation ctx n
 
@@ -1439,7 +1438,7 @@ def EntryRelWith (K : KontSpec) (ctx : LowerCtx) : Prop :=
       ∃ n, ctx.cert.nodes[ctx.cert.entry]? = some n ∧
         StateRelWith K ctx n [] x (.running code env k mc) (initCursor ctx.target x blk) []
 
-/-- Backwards-compatible scalar entry correspondence. -/
+/-- Scalar entry correspondence. -/
 abbrev EntryRel := EntryRelWith PlainK
 
 /-- Key theorem: a valid certificate whose entry relates the initial states and whose every node

@@ -3,7 +3,7 @@
   Multi-SPL Token & SPL Token-2022 Constant-Product AMM (x * y = k) written in Lean 4
   with kernel-checked constant-product & reserve-safety proofs.
 
-  Supports ANY combination of SPL Token and SPL Token-2022 mints in the same pool
+  Supports any combination of SPL Token and SPL Token-2022 mints in the same pool
   (e.g., SPL Token A <-> SPL Token-2022 B) via `transfer_checked` CPI + PDA vault signing.
 
   Pool Account State Layout (120 bytes):
@@ -272,11 +272,11 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else
     SolanaM.fail Err.invalidInstructionData
 
-/-! ### Formal Verification Theorems (Kernel-Checked, 0 `sorry`) -/
+/-! ### Theorems -/
 
-/-- Formal theorem: Constant-product invariant preservation (`k' >= k`)!
+/-- Constant-product invariant preservation (`k' >= k`).
     For any positive reserves `x, y`, input `dx`, and fee `feeBps <= 10000`,
-    executing a swap NEVER decreases the invariant `k = x * y`. -/
+    executing a swap never decreases the invariant `k = x * y`. -/
 theorem amm_swap_preserves_k (x y dx feeBps : Nat) (hfee : feeBps ≤ 10000) :
     let out := calcSwapOut x y dx feeBps
     (x + dx) * (y - out) ≥ x * y := by
@@ -302,7 +302,7 @@ theorem amm_swap_preserves_k (x y dx feeBps : Nat) (hfee : feeBps ≤ 10000) :
       Nat.mul_le_mul_right (y - out) (by omega)
     omega
 
-/-- Formal theorem: Reserve safety — a swap NEVER drains a positive pool reserve to zero (`out < y`). -/
+/-- Reserve safety — a swap never drains a positive pool reserve to zero (`out < y`). -/
 theorem amm_swap_never_drains_reserve (x y dx feeBps : Nat) (hx : x > 0) (hy : y > 0) :
     calcSwapOut x y dx feeBps < y := by
   dsimp only [calcSwapOut]

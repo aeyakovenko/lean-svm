@@ -77,7 +77,7 @@ namespace AccountView
 
 /-- Advance cursor past this account to the next account (or `ix_data_len` after the last account).
     Handles both duplicate (`dup != 0xFF`, 8-byte stride) and non-duplicate accounts
-    (`((data_len + 10343) & ~7)` stride). Outlined once per binary for minimal `.so` size! -/
+    (`((data_len + 10343) & ~7)` stride). Outlined once per binary, to keep the `.so` small. -/
 @[noinline] def nextCursor (acc : AccountView) : SolanaM Ptr := do
   let dup ← rawLoadU8 acc
   if dup == ABI.nonDupMarker then
@@ -94,7 +94,7 @@ namespace AccountView
 
 /-- Resolve an account slot that may legitimately alias an earlier non-duplicate account `prevAcc`
     at account index `prevIdx`: returns `acc` if `[acc + 0] == 0xFF`, returns `prevAcc` if
-    `[acc + 0] == prevIdx`, and rejects every other duplicate index cleanly! -/
+    `[acc + 0] == prevIdx`, and rejects every other duplicate index. -/
 @[inline] def resolveDup (acc : AccountView) (prevIdx : UInt8) (prevAcc : AccountView)
     (err : UInt64 := Err.invalidAccountData) : SolanaM AccountView := do
   let d ← rawLoadU8 acc
@@ -104,7 +104,7 @@ namespace AccountView
 
 end AccountView
 
-/-! ### Inline 32-Byte Pubkey Equality & Copy (Zero Syscall, Unrolled 4x u64) -/
+/-! ### Inline 32-Byte Pubkey Equality & Copy (no syscall, four `u64` words) -/
 
 /-- Compare two 32-byte Pubkeys at `p1` and `p2` using 4 unrolled `u64` loads.
     Avoids syscall overhead (~100 CUs) and runs in ~12 instructions (~12 CUs). Outlined once per binary. -/
@@ -304,7 +304,7 @@ decreasing_by
   let ixPtr := after + 8
   return (a0, a1, a2, a3, a4, a5, a6, a7, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen)
 
-/-- Fast-path parser for 9-account programs (e.g. Multi-SPL / Token-2022 AMM Swap with dual token programs!). -/
+/-- Fast-path parser for 9-account programs (e.g. Multi-SPL / Token-2022 AMM Swap with dual token programs). -/
 @[inline] def parse9 (input : Ptr) :
     SolanaM (AccountView × AccountView × AccountView × AccountView × AccountView × AccountView × AccountView × AccountView × AccountView × ByteSlice × Ptr) := do
   let n ← numAccounts input
@@ -324,8 +324,8 @@ decreasing_by
   let ixPtr := after + 8
   return (a0, a1, a2, a3, a4, a5, a6, a7, a8, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen)
 
-/-- Zero-overhead account-skip helper for programs that only need the first `K` accounts
-    and then read `ixData` dynamically without parsing all accounts up front! -/
+/-- Account-skip helper for programs that only need the first `K` accounts
+    and then read `ixData` dynamically without parsing all accounts first. -/
 @[inline] def parseIxOnly (input : Ptr) : SolanaM (UInt64 × AccountView × ByteSlice × Ptr) := do
   let n ← numAccounts input
   let a0 := firstAccount input
@@ -335,7 +335,7 @@ decreasing_by
   return (n, a0, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen)
 
 /-- Strict non-duplicate parsers (`parseStrict1..parseStrict8`): enforce `[a_i + 0] == 0xFF` on
-    EVERY returned account `a_0..a_{k-1}`, eliminating 8-byte duplicate-stub header overreads! -/
+    every returned account `a_0..a_{k-1}`, eliminating 8-byte duplicate-stub header overreads. -/
 @[inline] def parseStrict1 (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData) :
     SolanaM (AccountView × ByteSlice × Ptr) := do
   let (a0, ix, pid) ← parse1 input
@@ -398,7 +398,7 @@ decreasing_by
 
 end Input
 
-/-! ### Formal Agave ABI Parser Soundness Theorems (`SvmState.mem`) -/
+/-! ### Soundness of the parsers for the Agave ABI (`SvmState.mem`) -/
 
 theorem AccountView.requireNonDup_ok_iff (acc : AccountView) (err : UInt64) (s s' : SvmState) :
     AccountView.requireNonDup acc err s = .ok () s' ↔
@@ -437,7 +437,7 @@ theorem AccountView.resolveDup_ok_iff (acc : AccountView) (prevIdx : UInt8) (pre
       simp [h1, h2, h2b, SolanaM.bind, SolanaM.fail]
 
 /-- Soundness of `resolveDup`: if `prevAcc` is already verified non-duplicate, the resolved
-    `AccountView` is ALWAYS non-duplicate (`s.mem res = ABI.nonDupMarker`, zero dup-stub risk!). -/
+    `AccountView` is always non-duplicate (`s.mem res = ABI.nonDupMarker`, no duplicate-stub risk). -/
 theorem AccountView.resolveDup_preserves_nonDup (acc : AccountView) (prevIdx : UInt8)
     (prevAcc : AccountView) (err : UInt64) (s s' : SvmState) (res : AccountView)
     (hPrev : s.mem prevAcc = ABI.nonDupMarker)
@@ -449,7 +449,7 @@ theorem AccountView.resolveDup_preserves_nonDup (acc : AccountView) (prevIdx : U
   · exact h1
   · exact hPrev
 
-/-- Exact Agave ABI stride specification of `AccountView.nextCursor`:
+/-- Agave ABI stride specification of `AccountView.nextCursor`:
     never mutates state (`s' = s`), advances by `8` on a duplicate stub, and advances by
     `((dataLen + 10343) &&& ~7)` on a full non-duplicate account. -/
 theorem AccountView.nextCursor_exact (acc : AccountView) (s : SvmState) :
@@ -620,7 +620,7 @@ private theorem parse8_preserves (input : Ptr) (s s' : SvmState)
 
 /-- Pure-read ABI soundness for `parseStrict1..parseStrict8`:
     every strict parser preserves `SvmState` (`s' = s`), enforces `numAccounts ≥ k`, and
-    guarantees `s.mem a_i = ABI.nonDupMarker` (`0xFF`) for EVERY returned `AccountView`! -/
+    guarantees `s.mem a_i = ABI.nonDupMarker` (`0xFF`) for every returned `AccountView`. -/
 theorem Input.parseStrict1_sound (input : Ptr) (dupErr : UInt64) (s s' : SvmState)
     (a0 : AccountView) (ix : ByteSlice) (pid : Ptr)
     (h : Input.parseStrict1 input dupErr s = .ok (a0, ix, pid) s') :
@@ -763,7 +763,7 @@ theorem Input.parseStrict8_sound (input : Ptr) (dupErr : UInt64) (s s' : SvmStat
   simp [Pure.pure, SolanaM.pure] at h1; obtain ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, _, _⟩, rfl⟩ := h1
   exact ⟨rfl, hn, m0, m1, m2, m3, m4, m5, m6, m7⟩
 
-/-! ### Checked Arithmetic Helpers (Zero Overflow Bugs!) -/
+/-! ### Checked Arithmetic Helpers (overflow is an error) -/
 
 /-- Checked `UInt64` addition: fails with `Err.arithmeticOverflow` on wraparound. -/
 @[inline] def checkedAdd64 (a b : UInt64) : SolanaM UInt64 := do

@@ -26,7 +26,7 @@ namespace LeanSVM.Compiler
 open Lean
 open Lean.Compiler.LCNF
 
-/-- Exact multi-register layout of a zero-allocation unboxed LCNF type.
+/-- Multi-register layout of a zero-allocation unboxed LCNF type.
     Every type crossing a register boundary (join point, tail-recursive loop, or outlined helper)
     is assigned a `ValLayout` determining the exact number of `VReg`s (`ValLayout.width`) and how
     values are flattened/reconstructed without ever dropping fields. -/
@@ -53,7 +53,7 @@ def ValLayout.widths : List ValLayout → Nat
   | x :: xs => x.width + ValLayout.widths xs
 end
 
-/-- Compile-time unboxed representation of any LCNF value (ZERO heap objects!). -/
+/-- Compile-time unboxed representation of any LCNF value (no heap objects). -/
 inductive Val where
   | erased
   | reg (v : VReg)
@@ -66,7 +66,7 @@ inductive Val where
   | ctorVal (tag : Nat) (fields : Array Val)
   /-- Dynamically-tagged unboxed constructor (e.g., `SvmStep` / `Option` / `Except` across a branch merge).
       Lives purely in virtual registers: `tag` + unboxed `payloads` regs, with optional per-ctor
-      `ValLayout` metadata for reconstructing nested non-scalar payloads! -/
+      `ValLayout` metadata for reconstructing nested non-scalar payloads. -/
   | dynCtor (tag : VReg) (payloads : Array VReg)
       (ctorLayouts? : Option (Array (Array ValLayout)) := none)
   /-- Compile-time static function reference (e.g. `BEq` instance or 0-arg helper reference)
@@ -205,7 +205,7 @@ structure EscSummary where
   /-- `(k, lo, hi)`: bytes `[lo, hi)` relative to value parameter `k` the helper may READ
       (`uninitZeroWords`; a superset of nothing else: writes are not listed). -/
   reads      : Array (Nat × Int × Int) := #[]
-  /-- `(k, lo, hi)`: bytes `[lo, hi)` relative to value parameter `k` the helper writes on EVERY
+  /-- `(k, lo, hi)`: bytes `[lo, hi)` relative to value parameter `k` the helper writes on every
       return path (byte-precise inside `[0, 4096)`). -/
   mustWrites : Array (Nat × Int × Int) := #[]
   deriving Inhabited
@@ -464,7 +464,7 @@ def emitCheckedNatLit (n : Nat) : LowerM VReg :=
 
 mutual
 /-- Materialize a strictly scalar `Val` as a single `VReg`.
-    Soundness invariant: NEVER silently drops payload fields from a multi-slot constructor or struct! -/
+    Soundness invariant: never silently drops payload fields from a multi-slot constructor or struct. -/
 def valToReg : Val → LowerM VReg
   | .reg r => return r
   | .natLit n => emitCheckedNatLit n
@@ -588,8 +588,8 @@ private def isCtor (env : Environment) (name : Name) : Bool :=
   | some (.ctorInfo _) => true
   | _ => false
 
-/-- Check if an LCNF type is a zero-cost erased type (`Unit`, `PUnit`, `SvmState`, `lcErased`).
-    NOTE: `lcAny` is NEVER erased (it represents an unspecialized/polymorphic runtime value). -/
+/-- Check if an LCNF type is an erased type (`Unit`, `PUnit`, `SvmState`, `lcErased`).
+    NOTE: `lcAny` is never erased (it represents an unspecialized/polymorphic runtime value). -/
 private def isErasedType (ty : Expr) : Bool :=
   match ty.consumeMData.getAppFn with
   | .const n _ =>
@@ -836,7 +836,7 @@ private def exprNatLit? (e : Expr) : Option Nat :=
 /-- Compute the exact multi-register `ValLayout` of any monomorphic LCNF type `ty` in `env`.
     Returns `none` for unrepresentable types (recursive inductives, closures, heap types like
     `String`/`Array`, indexed families, dependent runtime fields, or widths `> maxLayoutRegs`)
-    so register boundaries NEVER silently truncate multi-register values to 1 register! -/
+    so register boundaries never silently truncate multi-register values to 1 register. -/
 partial def computeLayout? (env : Environment) (ty : Expr)
     (visited : Std.HashSet Name := {}) (fuel : Nat := 16) : Option ValLayout :=
   if fuel == 0 then none
@@ -851,7 +851,7 @@ partial def computeLayout? (env : Environment) (ty : Expr)
         if n == ``Unit || n == ``PUnit || n == ``LeanSVM.SvmState || n == `lcErased then
           some .erased
         else if n == `lcAny then
-          -- Polymorphic/unspecialized boxed object in Mono LCNF: cannot assume 1 scalar register!
+          -- Polymorphic/unspecialized boxed object in Mono LCNF: cannot assume 1 scalar register.
           none
         else if n == ``UInt64 || n == ``UInt32 || n == ``UInt16 || n == ``UInt8 ||
                 n == ``USize || n == ``Bool || n == ``Nat || n == ``Char then
@@ -861,7 +861,7 @@ partial def computeLayout? (env : Environment) (ty : Expr)
           -- reject them instead of silently treating them as unsigned 64-bit scalars.
           none
         else if n == ``BitVec then
-          -- Only allow concrete machine-width unsigned `BitVec` (8/16/32/64); reject `w > 64` or unsupported widths!
+          -- Only allow concrete machine-width unsigned `BitVec` (8/16/32/64); reject `w > 64` or unsupported widths.
           match ty.getAppArgs[0]? with
           | some wExpr =>
             match exprNatLit? wExpr with
@@ -992,7 +992,7 @@ def padRegsTo (rs : Array VReg) (n : Nat) : LowerM (Array VReg) :=
 
 mutual
 /-- Flatten a `Val` into exactly `layout.width` virtual registers according to `layout`.
-    Soundness invariant: NEVER silently drops any non-erased field or payload! -/
+    Soundness invariant: never silently drops any non-erased field or payload. -/
 def packValToLayout (v : Val) (layout : ValLayout) : LowerM (Array VReg) := do
   match layout with
   | .erased =>
@@ -1101,7 +1101,7 @@ private def ensureNonZeroErrReg (r : VReg) : LowerM VReg := do
     return outReg
 
 /-- Materialize an error code `Val` into a strictly non-zero `VReg` so `SolanaM.fail` /
-    `SvmStep.err` can NEVER exit `0` (Solana SUCCESS). -/
+    `SvmStep.err` can never exit `0` (Solana SUCCESS). -/
 private def ensureNonZeroErrVal (v : Val) : LowerM VReg := do
   match v with
   | .natLit n =>
@@ -1127,7 +1127,7 @@ private def lowerEntryReturn (v : Val) : LowerM Unit := do
     let r ← emitConst 0
     setTerm (.ret r)
   | .ctorVal 1 fields =>
-    -- `SvmStep.err code st` -> return strictly non-zero `code`!
+    -- `SvmStep.err code st` -> return strictly non-zero `code`.
     let codeVal := fields.getD 0 .erased
     let r ← ensureNonZeroErrVal codeVal
     setTerm (.ret r)
@@ -1382,7 +1382,7 @@ def lowerSaturatingSub (a b : Val) : LowerM Val := do
 /-- Lower total Lean `div`/`mod` (`x / 0 = 0`, `x % 0 = x`) so dynamic zero divisors never
     raise sBPF `DivisionByZero`. For `.div32`/`.mod32`, masks `b` (and `a` on the zero-mod path)
     to 32 bits so high bits cannot bypass the zero guard; `VRange` folds away the mask and guard
-    whenever operands are statically known to be 32-bit / nonzero! -/
+    whenever operands are statically known to be 32-bit / nonzero. -/
 def lowerDivModScalar (op : BinOp) (a b : Val) : LowerM Val := do
   let isDiv := match op with | .div64 | .div32 => true | _ => false
   let mask32IfNeeded (r : VReg) : LowerM VReg := do
@@ -1527,8 +1527,8 @@ def lowerClampScalar (v : Val) (maxVal : UInt64) : LowerM Val := do
 
 /-- Explicit allowlist of Lean 4 builtin scalar `BEq` / `DecidableEq` instances whose `bne`
     semantics are guaranteed identical to raw 64-bit unsigned register inequality (`cmp .ne`).
-    Any custom `BEq` instance MUST NOT be in this list so `bne` lowers through the actual
-    `BEq.beq` implementation instead of ignoring custom equality! -/
+    Any custom `BEq` instance must not be in this list so `bne` lowers through the actual
+    `BEq.beq` implementation instead of ignoring custom equality. -/
 def isBuiltinScalarBEq (nm : Name) : Bool :=
   let (base, _) := stripRedArg nm
   base == ``Nat.beq || base == ``Bool.beq ||
@@ -1873,7 +1873,7 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``Bool.decEq | ``Bool.beq | ``instDecidableEqBool =>
     some <$> lowerCmpScalar .eq (nonErased.getD 0 .erased) (nonErased.getD 1 .erased)
   | ``Decidable.decide | ``instDecidableNot =>
-    -- In mono LCNF, `Decidable` is represented as `Bool` (0 or 1)!
+    -- In mono LCNF, `Decidable` is represented as `Bool` (0 or 1).
     if baseName == ``instDecidableNot then
       let r ← valToReg (nonErased.getD 0 .erased)
       let dst ← freshVReg
@@ -1890,8 +1890,8 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
     | .fnRef nm => if isBuiltinScalarBEq nm then return some (.fnRef nm) else return none
     | _ => return none
   | ``bne =>
-    -- ONLY lower `bne` directly to raw register `cmp .ne` when the `BEq` instance argument
-    -- is provably a builtin scalar `BEq` instance! Custom `BEq` instances return `none` so
+    -- only lower `bne` directly to raw register `cmp .ne` when the `BEq` instance argument
+    -- is provably a builtin scalar `BEq` instance. Custom `BEq` instances return `none` so
     -- `lowerCode` inlines `bne` and invokes the actual custom `BEq.beq` implementation.
     let instVal := if isRedArg then vals.getD 0 .erased else vals.getD 1 .erased
     let isBuiltin := match instVal with
@@ -2071,7 +2071,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
 
 private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
   -- Small hot SDK helpers (`nextCursor`, `pubkeyEq`, `pubkeyCopy`) inline when used <= 4 times
-  -- for maximum CU speed on tight programs, and outline when used > 4 times for tiny `.so` size!
+  -- for fewer CUs in tight programs, and outline when used more than 4 times for a smaller `.so`.
   let isSmallHot :=
     n == `LeanSVM.AccountView.nextCursor ||
     n == `LeanSVM.pubkeyEq ||
@@ -2143,7 +2143,7 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
     | .alt _ _ body _ | .default body | .ctorAlt _ body _ => containsSyscall body
   | _ => false
 
-/-- Primitives whose return value is a syscall status, a boolean, or an error code (NEVER a
+/-- Primitives whose return value is a syscall status, a boolean, or an error code (never a
     derived `stackAlloc` pointer). Loads, stores, `sysMemcpy`, and `sysSetReturnData` move
     memory contents and are modeled separately by `codeMayEscapeStackAlloc`. -/
 private def isNonPointerPropagatingPrim (baseName : Name) : Bool :=
@@ -2286,7 +2286,7 @@ private partial def lcnfStackEsc (env : Environment) (c : Code .pure) (st : Lcnf
           pure (if st.ownFrame then st else { st with foreign := st.foreign.insert d.fvarId })
         else if baseName == ``LeanSVM.rawLoadU8 || baseName == ``LeanSVM.rawLoadU16 ||
             baseName == ``LeanSVM.rawLoadU32 || baseName == ``LeanSVM.rawLoadU64 then
-          -- Loads are NOT tainted here: laundering a frame pointer through frame memory and back
+          -- Loads are not tainted here: laundering a frame pointer through frame memory and back
           -- (store + load) is left to the word-precise IR gate, which then falls back to inlining
           -- (allocation granularity would conflate e.g. PDA-seed pointers and account views
           -- that share one CPI scratch allocation).
@@ -3017,7 +3017,7 @@ private structure DfState where
   allocDirty : Std.HashSet VReg := {}
   frameDirty : Bool := false
   callRet    : Std.HashMap VReg DfPts := {}
-  /-- Registers that are NOT certainly frame pointers when direct (loaded, returned, joined with
+  /-- Registers that are not certainly frame pointers when direct (loaded, returned, joined with
       such): a direct value stored through one may land outside the frame. -/
   notSure    : Std.HashSet VReg := {}
   /-- `(buffer, r10 offset, byte size)` of every `stackAlloc` buffer. -/
@@ -3412,8 +3412,8 @@ private def computeDirectFrame (f : Func)
         for d in s.defRegs do st := st.joinPt d #[.any]
   return st
 
-/-- Interval, symbolic, scaled-pointer, and flow-sensitive memory facts for `EscAbs` (Grok R52
-    `Cx65` & Grok R66 struct-reload soundness). A pass-budget overrun pins only what was still
+/-- Interval, symbolic, scaled-pointer, and flow-sensitive memory facts for `EscAbs`.
+    A pass-budget overrun pins only what was still
     moving in the last pass (registers, edge refinements, memory words) at unknown and closes
     again, so a proven `stackAlloc` buffer is not discarded because some other value failed to
     converge (lean-svm#61). If it still moves after three such rounds, the function gets no facts
@@ -4006,7 +4006,7 @@ private def fail (st : EscAbs) (why : String) : EscAbs :=
     unproved access through a `direct` `stackAlloc`-buffer pointer, whether or not the entry makes
     outlined calls: compiler slots and slots shared by exclusive branches lie next to the buffers
     in a call-free frame too, so a stored and reloaded pointer the facts lost track of must not
-    be accepted (Qwen4 Cluster C hunt, `probeSel9Reload`, `probeMemcpyReload`). -/
+    be accepted. -/
 private def failLayout (st : EscAbs) (why : String) (definite : Bool := false)
     (culprit : Option Name := none) (direct : Bool := false) : EscAbs :=
   if st.layoutOnly then
@@ -4061,7 +4061,7 @@ private def exactContent (st : EscAbs) (off : Int) (n : Nat) : Nat :=
   | some ws => ws.foldl (fun acc w => acc ||| st.words.getD w 0) st.localAny
   | none => st.allFrame
 
-/-- Values loadable in ONE hop (at an unknown offset) through a pointer with provenance `b`. -/
+/-- Values loadable in one hop (at an unknown offset) through a pointer with provenance `b`. -/
 private def hop (st : EscAbs) (b : Nat) : EscAbs × Nat := Id.run do
   let mut st := st
   let mut r := 0
@@ -4156,7 +4156,7 @@ private def load (st : EscAbs) (b : Nat) (localSpan? : Option (Int × Nat))
 
 /-- Store sources `m` through a pointer with provenance `b` (offsets as in `load`). Storing own
     frame sources anywhere but provably frame-local memory is an escape. A store is provably
-    frame-local ONLY at an exact offset inside `[-frameSize, 0)` (Grok R45 F1): every outlined
+    frame-local only at an exact offset inside `[-frameSize, 0)`: every outlined
     call frame sits at the caller's `r10 + 4096`, so `x - k` with a dynamic (or out-of-frame) `k`
     may write the CALLER's frame, where an own frame pointer outlives this frame and any other
     stored source is relayed through unattributable memory (`unknownSt`, the summary's
@@ -4228,7 +4228,7 @@ private def accessUnknown (st : EscAbs) (b : Nat) (why : String) (culprit : Opti
     if b &&& (1 <<< i) != 0 then st := st.recordAcc i none
   return st
 
-/-- Frame-access check (Grok R52 `Cx65` & Grok R66 struct-reload soundness): checks a pointer
+/-- Frame-access check of a pointer
     access of `n?` bytes at `base + off`, forwarding symbolic `.param` / `.slot` accesses and
     rejecting unproved frame accesses. A value that may be any of several bases (`alts`,
     lean-svm#53) is checked against every one of them: one `stackAlloc` base that cannot contain
@@ -4342,7 +4342,7 @@ private structure InitInfo where
   mustWrites : Array (Nat × Int × Int) := #[]
 
 /-- The read / must-write summary of an outlined helper
-    (lean-svm#48, Grok R52 follow-up). `SolanaM` serves every `stackAlloc` from fresh stack memory
+    (lean-svm#48). `SolanaM` serves every `stackAlloc` from fresh stack memory
     (zero, never written: the cursor only descends and every access stays inside its buffer),
     while an sBPF call frame is reused by every call at the same depth, so a byte read before this
     invocation wrote it would differ. A forward must-written analysis (byte-precise, `r10`-relative,
@@ -6254,7 +6254,7 @@ private def inlineRetryTag : String := "[lean-svm inline-retry: "
 /-- Smart compiler-driven outlining decision:
     Automatically outlines shared helpers (`calls >= 2 && (size >= 18 || containsSyscall)`)
     and large handlers (`size >= 48`) into 1-CU sBPF `call` frames WITHOUT `@[noinline]`,
-    NEVER auto-outlining any helper (`SolanaM Unit` or value-returning) whose `stackAlloc`-derived
+    never auto-outlining any helper (`SolanaM Unit` or value-returning) whose `stackAlloc`-derived
     pointers may escape its frame (`mayEscape`, i.e. `codeMayEscapeStackAlloc`). -/
 private def shouldAutoOutline (env : Environment) (callCounts : Std.HashMap Name Nat) (d : Decl .pure)
     (mayEscape : Code .pure → Bool) : Bool :=
@@ -6409,9 +6409,9 @@ private def markTrapErrVar (fid : FVarId) (origin : Name) : LowerM Unit :=
 
 /-- Item-3 bookkeeping for `let decl := value` (lean-svm#48): mark `decl` when its value may
     carry a hardware-syscall `SvmStep.err` (a trap-capable intrinsic, a call into a declaration
-    that may invoke one, or ANY value built from a marked variable: a copy, a projection, a
+    that may invoke one, or any value built from a marked variable: a copy, a projection, a
     constructor wrapping it, or the result of a helper/function receiving it, e.g. an identity
-    `SvmStep` wrapper (Grok R45 F2)), and mark callee parameters receiving marked arguments (so a
+    `SvmStep` wrapper), and mark callee parameters receiving marked arguments (so a
     helper that branches on its `SvmStep` argument is checked too). -/
 private def noteTrapErrLet (decl : LetDecl .pure) : LowerM Unit := do
   let st ← get
@@ -6583,7 +6583,7 @@ private structure TrapTaintSt where
     applications, join-point arguments, fields of non-`SvmStep` `cases`, `.ok` payloads whose type
     may hold an `SvmStep` (`typeMayHoldSvmStep`), and into the parameters of called declarations
     (recursively; budget exhaustion fails closed). Join points are walked after their
-    continuation, so every `jmp` has been seen first (Grok R45 F2). -/
+    continuation, so every `jmp` has been seen first. -/
 private partial def trapTaintRecovers (env : Environment) (c : Code .pure) : StateM TrapTaintSt Bool := do
   match c with
   | .let d k =>
@@ -6779,7 +6779,7 @@ partial def lowerCode
                     if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
               | .extern _ => pure ()
             | none => pure ()
-            -- Static zero-allocation dispatch for known function references (e.g. custom `BEq` in `bne`)!
+            -- Static zero-allocation dispatch for known function references (e.g. custom `BEq` in `bne`).
             lowerCode (.let { decl with value := .const fnName [] args } k) envMap jpMap onReturn (fuel - 1) isDirectEntryRet
             return ()
           | _ =>
@@ -6819,7 +6819,7 @@ partial def lowerCode
             else
               pure (.ctorVal tag fields)
           else
-            -- 3. Check for tail-recursive self-call inside a recursive loop!
+            -- 3. Check for tail-recursive self-call inside a recursive loop.
             match lookupDecl? env declName with
             | some recDecl =>
               match recDecl.value with
@@ -6844,7 +6844,7 @@ partial def lowerCode
             match recLoop?, k with
             | some (_, loopBlk, _, paramLayouts), .return retFid =>
               if retFid == decl.fvarId then
-                -- TAIL CALL! Jump straight back to `loopBlk` with multi-register flattened args (0 call, 0 stack!)
+                -- Tail call: jump straight back to `loopBlk` with multi-register flattened args (0 call, 0 stack)
                 let mut jmpArgs : Array VReg := #[]
                 for idx in [0:paramLayouts.size] do
                   let v := argVals.getD idx .erased
@@ -6862,7 +6862,7 @@ partial def lowerCode
                 match calleeDecl.value with
                 | .code calleeBody =>
                   -- 0-arg reference to a parameterized helper (e.g. `let _x := customBeq` inside a `BEq` instance):
-                  -- bind as a static `.fnRef` instead of silently padding missing args with `.erased`!
+                  -- bind as a static `.fnRef` instead of silently padding missing args with `.erased`.
                   let svmParamN := countSvmStateParams env calleeDecl.params
                   if svmParamN > 1 then
                     let msg := s!"helper '{declName}' has multiple live SvmState" ++
@@ -6946,7 +6946,7 @@ partial def lowerCode
                           let pr ← freshVReg
                           hParams := hParams.push pr
                           hValRegs := hValRegs.push pr
-                        -- Unpack flat `hValRegs` back into multi-register `Val`s for every parameter!
+                        -- Unpack flat `hValRegs` back into multi-register `Val`s for every parameter.
                         let mut hEnv : Std.HashMap FVarId Val := {}
                         let mut hPos : Nat := 0
                         for idx in [0:calleeDecl.params.size] do
@@ -7065,7 +7065,7 @@ partial def lowerCode
                     for idx in [0:calleeDecl.params.size] do
                       callArgs := callArgs ++ (← packValToLayout (argVals.getD idx .erased) paramLayouts[idx]!)
                     if isSvmUnit && !codeMayFail env calleeBody {} 32 (helperMayForwardStep env calleeDecl) then
-                      -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
+                      -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, no error check.
                       emit (.call none fnLabel callArgs)
                       pure (.ctorVal 0 #[.erased, .erased])
                     else if isFallibleSvm then
@@ -7126,7 +7126,7 @@ partial def lowerCode
                   -- Check if `calleeDecl` is self-recursive (e.g. `LeanSVM.Input.skipAccounts`)
                   let isSelfRec := containsConst calleeBody declName
                   if isSelfRec then
-                    -- Lower recursive helper as a tight in-place loop with full multi-register layouts!
+                    -- Lower recursive helper as a tight in-place loop with full multi-register layouts.
                     let mut pRegs : Array VReg := #[]
                     let mut pLayouts : Array ValLayout := #[]
                     let mut initArgs : Array VReg := #[]
@@ -7151,7 +7151,7 @@ partial def lowerCode
                     setTerm (.jmp loopBlk initArgs)
                     switchBlock loopBlk
                     -- Push active loop & lower body; if continuation `k` is trivial `return decl.fvarId`,
-                    -- forward directly to `onReturn`! Otherwise join using exact `retLayout`!
+                    -- forward directly to `onReturn`. Otherwise join using exact `retLayout`.
                     -- In tail position the enclosing loops stay jumpable (this loop's result IS theirs);
                     -- in NON-tail position only this loop is (lean-svm#48 tail-call hijack).
                     let isDirectTailRet := match k with | .return retFid => retFid == decl.fvarId | _ => false
@@ -7216,7 +7216,7 @@ partial def lowerCode
                       match joinLayout? with
                       | some retLayout =>
                         -- Join all return paths of `calleeBody` into a single `afterBlk(afterRegs)`
-                        -- so continuation `k` is lowered EXACTLY ONCE (O(N) instead of O(2^N))!
+                        -- so continuation `k` is lowered exactly once (O(N) instead of O(2^N)).
                         let mut afterRegs : Array VReg := #[]
                         for _ in [0:retLayout.width] do
                           afterRegs := afterRegs.push (← freshVReg)
@@ -7232,7 +7232,7 @@ partial def lowerCode
                         lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
                         return ()
                       | none =>
-                        -- Compound struct-returning helper (e.g. `Input.parse*`): CPS inline so SROA eliminates struct!
+                        -- Compound struct-returning helper (e.g. `Input.parse*`): CPS inline so SROA eliminates struct.
                         -- The continuation `k` belongs to the CALLER: lower it in the caller's context.
                         setInlineCtx nonTailCtx
                         lowerCode calleeBody calleeEnv {} (fun rv => do
@@ -7254,7 +7254,7 @@ partial def lowerCode
     throw "local closures (`Code.fun`) are not supported in zero-allocation sBPF; mark helpers `@[inline]` or top-level"
 
   | .jp jpDecl k =>
-    -- Lower join point `jpDecl` as a first-class SSA basic block with multi-register block parameters!
+    -- Lower join point `jpDecl` as a first-class SSA basic block with multi-register block parameters.
     let mut pRegs : Array VReg := #[]
     let mut pLayouts : Array ValLayout := #[]
     let mut jpEnv := envMap
@@ -7275,7 +7275,7 @@ partial def lowerCode
       { blockId := jpBlk, paramRegs := pRegs, paramLayouts := pLayouts,
         paramFVars := jpDecl.params.map (·.fvarId)
         entryErrNormalizer := jpDecl.params[0]?.any (fun p => isEntryErrNormalizer p.fvarId jpDecl.value) }
-    -- Lower `k` first so all incoming `jmp jpBlk args` edges exist before lowering `jpDecl.value`!
+    -- Lower `k` first so all incoming `jmp jpBlk args` edges exist before lowering `jpDecl.value`.
     lowerCode k envMap jpMap' onReturn (fuel - 1) isDirectEntryRet
     let savedBlk := (← get).curBlock
     switchBlock jpBlk
@@ -7334,7 +7334,7 @@ partial def lowerCode
         lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet
 
     match discrVal with
-    -- Case 1: Compile-time known constructor (ZERO instructions emitted! Folded completely!)
+    -- Case 1: Compile-time known constructor (no instructions emitted)
     | .ctorVal knownTag fields =>
       let matched? := cs.alts.find? fun alt =>
         match alt with
@@ -7348,7 +7348,7 @@ partial def lowerCode
         | some dflt => lowerAlt dflt #[]
         | none => setTerm .unreach
 
-    -- Case 2: Compile-time known 1-constructor struct (ZERO instructions!)
+    -- Case 2: Compile-time known 1-constructor struct (no instructions)
     | .structVal fields =>
       if cs.alts.size > 0 then lowerAlt cs.alts[0]! fields
       else setTerm .unreach
@@ -7454,7 +7454,7 @@ where
     else if explicit.size == 1 && default?.isNone then
       lowerOne explicit[0]!.2
     else if explicit.size == 2 && default?.isNone then
-      -- Fast 2-way branch (e.g., `Bool` or `SvmStep`) with scoped stack high-water-mark reuse!
+      -- Two-way branch (e.g., `Bool` or `SvmStep`) with scoped stack high-water-mark reuse.
       let (tag0, alt0) := explicit[0]!
       let (_, alt1) := explicit[1]!
       let savedStack := (← get).stackAllocBytes
@@ -7476,7 +7476,7 @@ where
         stackAllocBytes := max stack0 stack1
       }
     else
-      -- Multi-way switch chain with scoped stack reuse across mutually exclusive arms!
+      -- Multi-way switch chain with scoped stack reuse across mutually exclusive arms.
       let savedStack := (← get).stackAllocBytes
       let mut maxStack := savedStack
       let mut curIdx := 0
@@ -7621,7 +7621,7 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
   let action : LowerM Func := do
     let entryBlk ← newBlock #[]
     switchBlock entryBlk
-    -- Bind entrypoint parameters: param 0 is `input : Ptr` (in sBPF `r1`), param 1 (if `SolanaM`) is erased `SvmState`!
+    -- Bind entrypoint parameters: param 0 is `input : Ptr` (in sBPF `r1`), param 1 (if `SolanaM`) is erased `SvmState`.
     let mut envMap : Std.HashMap FVarId Val := {}
     let mut irParams : Array VReg := #[]
     for idx in [0:decl.params.size] do
