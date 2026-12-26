@@ -29,6 +29,19 @@ structure CallerSlotCert (s : SvmState) (accs : List SerializedAccSpec) (ixLen :
   exec : (!mustBeNonExec || !((accs[k]'lt).isExecutable != 0)) = true
   table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs
 
+/-- The record does not depend on the owners and balances that a reread takes from memory. -/
+theorem callerSlotsOfSpecs_reread (t : SvmState) (input : Ptr) (accs : List SerializedAccSpec) :
+    callerSlotsOfSpecs input (rereadSpecs t input accs) = callerSlotsOfSpecs input accs := by
+  unfold callerSlotsOfSpecs
+  rw [rereadSpecs_length]
+  congr 1
+  funext i
+  rw [accPtr_rereadSpecs, show (rereadSpecs t input accs)[i]? = accs[i]?.map (fun a =>
+      { a with owner := readPubkey t (AccountView.ownerPtr (accPtr input accs i))
+               lamports := t.readU64 (accPtr input accs i + ABI.accLamportsOffset) })
+    from List.getElem?_mapIdx]
+  cases accs[i]? <;> rfl
+
 namespace CallerSlotCert
 
 /-- The slot is CPI-consistent at every state that kept the layout bytes and the original-length
@@ -44,17 +57,6 @@ theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
   rw [accPtr_rereadSpecs, rereadSpecs_getElem] at hs
   unfold ValidAccSlot at hs
   simp only [c.nonDup, Bool.false_eq_true, ↓reduceIte] at hs
-  have same : callerSlotsOfSpecs ACC_MEM_LO (rereadSpecs s' ACC_MEM_LO accs) =
-      callerSlotsOfSpecs ACC_MEM_LO accs := by
-    unfold callerSlotsOfSpecs
-    rw [rereadSpecs_length]
-    congr 1
-    funext i
-    rw [accPtr_rereadSpecs, show (rereadSpecs s' ACC_MEM_LO accs)[i]? = accs[i]?.map (fun a =>
-        { a with owner := readPubkey s' (AccountView.ownerPtr (accPtr ACC_MEM_LO accs i))
-                 lamports := s'.readU64 (accPtr ACC_MEM_LO accs i + ABI.accLamportsOffset) })
-      from List.getElem?_mapIdx]
-    cases accs[i]? <;> rfl
   have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv hk
     (by simpa only [rereadSpecs_getElem] using c.nonDup)
     (fun j hj hd => by
@@ -62,7 +64,7 @@ theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
       exact c.uniq j hj hd)
     (by rw [accPtr_rereadSpecs]
         exact (congrArg (fun v => !m || !(v != 0)) hs.2.2.2.1).trans c.exec)
-    (hLens.trans (c.table.trans same.symm))
+    (hLens.trans (c.table.trans (callerSlotsOfSpecs_reread s' ACC_MEM_LO accs).symm))
   rwa [accPtr_rereadSpecs] at h
 
 theorem consistent (c : CallerSlotCert s accs ixLen k m) :

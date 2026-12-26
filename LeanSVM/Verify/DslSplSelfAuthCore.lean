@@ -471,10 +471,10 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     · have hInvPriv : (L.call.inv u).callerSlotPrivileges = sA.callerSlotPrivileges := wire.privileges
       rw [wire.infos, hInvPriv]
       simp only [expectedCpiInfosList, expectedCpiInfo, List.all_cons, List.all_nil, Bool.and_true]
-      exact (Bool.and_eq_true _ _).mpr ⟨(hCallerA src (by simp [views])).2.2,
-        (Bool.and_eq_true _ _).mpr ⟨(hCallerA mint (by simp [views])).2.2,
-        (Bool.and_eq_true _ _).mpr ⟨(hCallerA dst (by simp [views])).2.2,
-          (hCallerA src (by simp [views])).2.2⟩⟩⟩
+      exact (Bool.and_eq_true _ _).mpr ⟨(hCallerA src (by simp [views])).2.2.1,
+        (Bool.and_eq_true _ _).mpr ⟨(hCallerA mint (by simp [views])).2.2.1,
+        (Bool.and_eq_true _ _).mpr ⟨(hCallerA dst (by simp [views])).2.2.1,
+          (hCallerA src (by simp [views])).2.2.1⟩⟩⟩
   have hExpEq : ∀ a p, AccPtrOk a → expectedCpiInfo sA p a = expectedCpiInfo s0 p a := fun a p ma => by
     have hH := accHeader_eq_of_above ma.1 ma.2 hAbvAcc
     simp only [expectedCpiInfo, hH.1, hH.2.1, hH.2.2]

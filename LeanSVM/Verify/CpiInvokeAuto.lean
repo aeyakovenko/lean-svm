@@ -63,24 +63,6 @@ private theorem list_find?_true {α : Type} {p : α → Bool} :
       cases h
       exact hc
 
-private theorem callerSlotLookup_key (mem : Ptr → UInt8) (inv : CpiInvocation) (pk : Ptr)
-    {cs : CpiCallerSlot} (h : cpiCallerSlotLookup mem inv pk = some cs) :
-    memReadPubkey mem cs.info.keyPtr = memReadPubkey mem pk := by
-  unfold cpiCallerSlotLookup at h
-  generalize inv.callerSlots = slots at h
-  induction slots with
-  | nil => cases h
-  | cons c rest ih =>
-    simp only [List.find?] at h
-    cases hc : memEq32 mem c.info.keyPtr pk with
-    | false =>
-      rw [hc] at h
-      exact ih h
-    | true =>
-      rw [hc] at h
-      cases h
-      exact (memEq32_iff_memReadPubkey mem cs.info.keyPtr pk).mp hc
-
 theorem resolveMeta {mem : Ptr → UInt8} {inv : CpiInvocation} {i : Nat} {m : CpiAccountMeta}
     (valid : cpiPrivilegesValid mem inv = true)
     (atIndex : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]? = some m)
@@ -115,9 +97,8 @@ theorem resolveMeta {mem : Ptr → UInt8} {inv : CpiInvocation} {i : Nat} {m : C
       · exact absurd hNil hNotEmp
       · simp only [hCsLookup] at hBodyM
         obtain ⟨_, hWBody, hSBody⟩ := hBodyM
-        have hCsKey := callerSlotLookup_key mem inv m.pubkeyPtr hCsLookup
-        have hEqKey32 : memEq32 mem cs.info.keyPtr info.keyPtr = true :=
-          (memEq32_iff_memReadPubkey mem cs.info.keyPtr info.keyPtr).mpr (hCsKey.trans key.symm)
+        have hEqKey32 : memEq32 mem m.pubkeyPtr info.keyPtr = true :=
+          (memEq32_iff_memReadPubkey mem m.pubkeyPtr info.keyPtr).mpr key.symm
         have writable (w : m.isWritable = true) :
             (cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 = true := by
           rw [hPrivEq]
@@ -3564,14 +3545,12 @@ theorem CpiInvokeSpec.privileges_of_views {s u : SvmState} {call : CpiCallArgs}
         · exact absurd hNil hNotEmp
         · have hLookupM : cpiCallerSlotLookup u.mem (call.inv u)
               (expectedCpiMeta acc w sg).pubkeyPtr = some cs := by
+            have bytes : memReadBytes u.mem (expectedCpiMeta acc w sg).pubkeyPtr 32 =
+                memReadBytes u.mem v.keyPtr 32 := by
+              change memReadBytes u.mem acc.keyPtr 32 = _
+              rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, hKeyAccV]
             unfold cpiCallerSlotLookup at hLookupV ⊢
-            have hFn : (fun (c : CpiCallerSlot) => memEq32 u.mem c.info.keyPtr acc.keyPtr) =
-                (fun c => memEq32 u.mem c.info.keyPtr v.keyPtr) := by
-              funext c
-              exact Bool.eq_iff_iff.mpr ((memEq32_iff_memReadPubkey u.mem c.info.keyPtr acc.keyPtr).trans
-                (by rw [hKeyAccV, ← memEq32_iff_memReadPubkey u.mem c.info.keyPtr v.keyPtr]))
-            change ((call.inv u).callerSlots.find? (fun c => memEq32 u.mem c.info.keyPtr acc.keyPtr)) = some cs
-            rw [hFn]
+            rw [bytes]
             exact hLookupV
           have hInfoSome : (List.find? (fun info => memEq32 u.mem info.keyPtr
               (expectedCpiMeta acc w sg).pubkeyPtr) (expectedCpiInfosList s call.infosPtr views)).isSome = true := by
@@ -3594,24 +3573,23 @@ theorem CpiInvokeSpec.privileges_of_views {s u : SvmState} {call : CpiCallArgs}
               simp [hW, hNe']
           have hSig : (!(expectedCpiMeta acc w sg).isSigner ||
               (cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem cs.info).1 ||
-              cpiSignedBySeeds u.mem (call.inv u).callerProgramId cs.info.keyPtr
+              cpiSignedBySeeds u.mem (call.inv u).callerProgramId (expectedCpiMeta acc w sg).pubkeyPtr
                 (call.inv u).seedsPtr (call.inv u).seedsLen) = true := by
             by_cases hsg : sg = 0
             · simp [expectedCpiMeta, hsg]
-            · have hCsKey := callerSlotLookup_key u.mem (call.inv u) v.keyPtr hLookupV
-              have hEqV : memEq32 u.mem v.keyPtr cs.info.keyPtr = true :=
-                (memEq32_iff_memReadPubkey u.mem v.keyPtr cs.info.keyPtr).mpr hCsKey.symm
-              rcases chk.2.2 hsg with hs | hpda
+            · rcases chk.2.2 hsg with hs | hpda
               · have hS : (cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem cs.info).1 = true := by
                   rw [← hPrivCs]
                   change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s ipV v)).1 = true
                   rw [wire.privileges, hCpiPriv, hs]
                 simp [hS]
-              · have hSeedsCs : cpiSignedBySeeds u.mem (call.inv u).callerProgramId cs.info.keyPtr
-                    (call.inv u).seedsPtr (call.inv u).seedsLen = true := by
-                  rw [← cpiSignedBySeeds_congr_key hEqV]
+              · have hEqV : memEq32 u.mem (expectedCpiMeta acc w sg).pubkeyPtr v.keyPtr = true :=
+                  (memEq32_iff_memReadPubkey u.mem acc.keyPtr v.keyPtr).mpr hKeyAccV
+                have hSeeds : cpiSignedBySeeds u.mem (call.inv u).callerProgramId
+                    (expectedCpiMeta acc w sg).pubkeyPtr (call.inv u).seedsPtr (call.inv u).seedsLen = true := by
+                  rw [cpiSignedBySeeds_congr_key hEqV]
                   exact hpda
-                simp [hSeedsCs]
+                simp [hSeeds]
           simp only [hLookupM, hInfoSome, Bool.or_true, Bool.true_and]
           exact Bool.and_eq_true_iff.mpr ⟨hWrt, hSig⟩
       · simp only [↓reduceIte, res]
@@ -4630,7 +4608,8 @@ theorem exec_forward {s u : SvmState} {call : CpiCallArgs} {program : AccountVie
     (budget : let inv := call.inv u
       let used := u.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
       u.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
-    (callerSlots : ∀ a ∈ views, CallerAccount s a) :
+    (callerSlots : ∀ a ∈ views, CallerAccount s a)
+    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
     ∃ t, (do
         let rc ← sysInvokeSignedC call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen
         SolanaM.require (rc == 0) (err rc)) u = .ok () t ∧
@@ -4658,7 +4637,11 @@ theorem exec_forward {s u : SvmState} {call : CpiCallArgs} {program : AccountVie
   have hPinned : cpiAccountInfosValid u.mem (call.inv u) = true := by
     have hInfos := wire.infos
     have hPrivEq : (call.inv u).callerSlotPrivileges = s.callerSlotPrivileges := wire.privileges
-    refine cpiAccountInfosValid_of_all u.mem (call.inv u) ?_ ?_
+    have keyed : (call.inv u).infos.all (cpiInfoKeyed u.mem (call.inv u)) = true := by
+      rw [hInfos]
+      exact expectedCpiInfosList_keyed call.infosPtr views wire.origDataLens
+        (fun x hx => wire.above x (Nat.le_trans hi hx)) callerSlots
+    refine cpiAccountInfosValid_of_all u.mem (call.inv u) ?_ ?_ keyed
     · rw [hInfos]
       clear wire hInfos hPrivEq priv dataLens baseOk callee balanced budget
         ixPtrNz infosPtrNz viewsBound ilenNat vn ilenLe iPtrNz' vlt h255
@@ -4677,7 +4660,7 @@ theorem exec_forward {s u : SvmState} {call : CpiCallArgs} {program : AccountVie
       | nil => rfl
       | cons a rest ih =>
         simp only [expectedCpiInfosList, expectedCpiInfo, List.all_cons, Bool.and_eq_true]
-        exact ⟨(callerSlots a List.mem_cons_self).2.2,
+        exact ⟨(callerSlots a List.mem_cons_self).2.2.1,
           ih (fun v hv => callerSlots v (List.mem_cons_of_mem _ hv)) (ip + 56)⟩
   obtain ⟨t, ht⟩ := AgaveAuto.invoke_ok ixPtrNz iPtrNz' ilenLe priv hPinned
     dataLens baseOk
@@ -4728,7 +4711,7 @@ theorem of_wire_forward {lo : Ptr} {reserve : Nat} {s u : SvmState} {call : CpiC
     dsimp only
     rw [txU]
     exact hBudget
-  obtain ⟨t, hSys, ok⟩ := exec_forward (callerSlots := callerSlots) (err := err)
+  obtain ⟨t, hSys, ok⟩ := exec_forward (callerSlots := callerSlots) (err := err) (hi := hi)
     wire ixPtrNz infosPtrNz viewsCount hPriv hDL
     baseOk hCallee hCommit hBudgetU
   have hFrame : StepFrame (writableByte call u) reserve s t := by

@@ -12,6 +12,7 @@ structure CalleeEntry (s : SvmState) (specs : List SerializedAccSpec) (width : U
   privileges : ∀ j (hj : j < specs.length),
     s.callerSlotPrivileges (accPtr ACC_MEM_LO specs j + ABI.accLamportsOffset) =
       some (specs[j].isSigner != 0, specs[j].isWritable != 0)
+  table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs
 
 namespace CalleeEntry
 
@@ -25,7 +26,15 @@ theorem of_marshal {pid mem inv inner linked ret} {resolved : List CpiAccountInf
   have valid := marshalCpiCalleeState_valid_input run
   have layout := CalleeSlots.of_marshal run res keys valid
   have ⟨base, slots⟩ := marshalCpiCalleeStateWith_baseline run
-  refine ⟨layout, base, slots, fun k hk => ?_⟩
+  have table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO (cpiCalleeAccSpecs mem inv) := by
+    have unfolded := run
+    unfold marshalCpiCalleeStateWith at unfolded
+    split at unfolded
+    · simp only [Option.some.injEq] at unfolded
+      subst unfolded
+      rfl
+    · cases unfolded
+  refine ⟨layout, base, slots, fun k hk => ?_, table⟩
   let ss := cpiCalleeAccSpecs mem inv
   let p (i : Nat) := accPtr ACC_MEM_LO ss i + ABI.accLamportsOffset
   have nz : p k ≠ 0 := by
@@ -87,7 +96,7 @@ theorem baseline : TransferBaseline s := by
 
 theorem caller (lt : j < specs.length) : CallerAccount s (a j) := by
   have span := (slot_bounds h.valid lt (h.full _ lt)).1.2
-  refine ⟨?_, by omega, ?_⟩
+  refine ⟨?_, by omega, ?_, callerRecorded_of_table h.valid h.table lt (h.full _ lt)⟩
   · rw [h.valid.accPtr_toNat (Nat.le_of_lt lt)]
     omega
   · rw [h.privileges _ lt]

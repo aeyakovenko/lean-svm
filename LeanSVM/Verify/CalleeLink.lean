@@ -3082,11 +3082,110 @@ def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAcco
     isSigner    := s.mem (acc + ABI.accIsSignerOffset) != 0
     isWritable  := s.mem (acc + ABI.accIsWritableOffset) != 0 }
 
-/-- A CPI account is an input-memory header and belongs to the installed caller slot table. -/
+/-- What the runtime recorded of `acc` at serialization agrees with its memory now: the record at its lamports
+holds its key, and its length word is at most 10 KiB over the recorded length (`InvalidRealloc`). A state that records
+no accounts asks nothing. -/
+def CallerRecorded (s : SvmState) (acc : AccountView) : Prop :=
+  match cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) with
+  | some cs => cs.key = memReadBytes s.mem acc.keyPtr 32 ∧
+      (s.readU64 (acc + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
+  | none => s.callerSlots = []
+
+theorem CallerRecorded.length {s : SvmState} {acc : AccountView} (h : CallerRecorded s acc) {cs : CpiCallerSlot}
+    (found : cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) = some cs) :
+    (s.readU64 (acc + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+  unfold CallerRecorded at h
+  rw [found] at h
+  exact h.2
+
+/-- A state with the same record, key bytes and length word keeps the agreement. -/
+theorem CallerRecorded.of_eq {s t : SvmState} {acc : AccountView} (h : CallerRecorded s acc)
+    (slots : t.callerSlots = s.callerSlots)
+    (keys : memReadBytes t.mem acc.keyPtr 32 = memReadBytes s.mem acc.keyPtr 32)
+    (len : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset)) :
+    CallerRecorded t acc := by
+  unfold CallerRecorded at h ⊢
+  rw [slots, keys, len]
+  exact h
+
+/-- A state with the same record and the same 88 header bytes of `acc` keeps the agreement. -/
+theorem CallerRecorded.of_header {s t : SvmState} {acc : AccountView} (h : CallerRecorded s acc)
+    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
+    CallerRecorded t acc := by
+  have h8 : (ABI.accKeyOffset : UInt64).toNat = 8 := rfl
+  have h80 : (ABI.accDataLenOffset : UInt64).toNat = 80 := rfl
+  have keyAt : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := by
+    unfold AccountView.keyPtr
+    rw [u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+  have lenAt : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := by
+    rw [u64_add_toNat_noWrap (by rw [h80]; omega), h80]
+  refine h.of_eq slots ?_ ?_
+  · rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by rw [keyAt]; omega)
+      fun x hx => by
+        unfold inSpan at hx
+        rw [keyAt, show (32 : UInt64).toNat = 32 from rfl] at hx
+        exact same x (by omega) (by omega))
+  · exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by rw [lenAt]; omega) fun x hx => by
+      unfold inSpan at hx
+      rw [lenAt, show (8 : UInt64).toNat = 8 from rfl] at hx
+      exact same x (by omega) (by omega)
+
+/-- Every account of a serialized input agrees with the record. -/
+theorem callerRecorded_of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
+    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false) :
+    CallerRecorded s (accPtr input specs k) := by
+  unfold CallerRecorded
+  rw [table, hv.cpiSlotAt_accPtr hk nd]
+  have slot := hv.slotsValid k hk
+  unfold ValidAccSlot at slot
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
+  obtain ⟨-, -, -, -, key, -, -, len, -⟩ := slot
+  refine ⟨?_, ?_⟩
+  · rw [memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact (congrArg pubkeyToBytes key).symm
+  · rw [len]
+    exact Nat.le_add_right _ _
+
+/-- A CPI account is an input-memory header and belongs to the installed caller slot table, with a length Solana accepts. -/
 def CallerAccount (s : SvmState) (acc : AccountView) : Prop :=
   ACC_MEM_LO.toNat ≤ acc.toNat ∧ acc.toNat + 88 ≤ 2 ^ 64 ∧
     (!(s.callerSlotPrivileges 0).isSome ||
-      (s.callerSlotPrivileges (acc + ABI.accLamportsOffset)).isSome) = true
+      (s.callerSlotPrivileges (acc + ABI.accLamportsOffset)).isSome) = true ∧
+    CallerRecorded s acc
+
+/-- The `SolAccountInfo` of a recorded account passes the key check in every memory that agrees above the stack. -/
+theorem expectedCpiInfo_keyed {s : SvmState} {mem : Ptr → UInt8} {inv : CpiInvocation} {p acc : UInt64}
+    (h : CallerAccount s acc) (slots : inv.callerSlots = s.callerSlots)
+    (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) :
+    cpiInfoKeyed mem inv (expectedCpiInfo s p acc) = true := by
+  obtain ⟨lo, fits, -, recorded⟩ := h
+  have h8 : (ABI.accKeyOffset : UInt64).toNat = 8 := rfl
+  have keyAt : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := by
+    unfold AccountView.keyPtr
+    rw [u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+  have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have bytes : memReadBytes mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
+      (by rw [keyAt]; omega) fun x hx => agree x (by unfold inSpan at hx; omega))
+  unfold cpiInfoKeyed
+  unfold CallerRecorded at recorded
+  change (match cpiSlotAt inv.callerSlots (acc + ABI.accLamportsOffset) with
+    | some cs => cs.key == memReadBytes mem (AccountView.keyPtr acc) 32
+    | none => inv.callerSlots.isEmpty) = true
+  rw [slots, bytes]
+  cases found : cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) with
+  | none =>
+    rw [found] at recorded
+    change s.callerSlots.isEmpty = true
+    rw [recorded]
+    rfl
+  | some cs =>
+    rw [found] at recorded
+    exact beq_iff_eq.mpr recorded.1
 
 theorem expectedCpiInfo_pinned (s : SvmState) (p acc : UInt64)
     (h : CallerAccount s acc) : cpiAccountInfoPinned (expectedCpiInfo s p acc) = true := by
@@ -3148,14 +3247,26 @@ theorem expectedCpiInfosList_length (s : SvmState) (p : Ptr) (views : List Accou
   | nil => rfl
   | cons _ rest ih => simp [expectedCpiInfosList, ih (p + 56)]
 
+theorem expectedCpiInfosList_keyed {s : SvmState} {mem : Ptr → UInt8} {inv : CpiInvocation} (p : Ptr)
+    (views : List AccountView) (slots : inv.callerSlots = s.callerSlots)
+    (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) (caller : ∀ a ∈ views, CallerAccount s a) :
+    (expectedCpiInfosList s p views).all (cpiInfoKeyed mem inv) = true := by
+  induction views generalizing p with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [expectedCpiInfosList, List.all_cons, Bool.and_eq_true]
+    exact ⟨expectedCpiInfo_keyed (caller a (by simp)) slots agree,
+      ih (p + 56) (fun v hv => caller v (by simp [hv]))⟩
+
 theorem expectedCpiInfosList_valid (s : SvmState) (inv : CpiInvocation) (p : Ptr)
     (views : List AccountView) (infos : inv.infos = expectedCpiInfosList s p views)
     (priv : inv.callerSlotPrivileges = s.callerSlotPrivileges)
-    (slots : ∀ a ∈ views, CallerAccount s a) (keyed : inv.infos.all (cpiInfoKeyed s.mem inv) = true) :
+    (slots : ∀ a ∈ views, CallerAccount s a) (recorded : inv.callerSlots = s.callerSlots) :
     cpiAccountInfosValid s.mem inv = true := by
-  refine cpiAccountInfosValid_of_all s.mem inv ?_ ?_ keyed
+  refine cpiAccountInfosValid_of_all s.mem inv ?_ ?_
+    (by rw [infos]; exact expectedCpiInfosList_keyed p views recorded (fun _ _ => rfl) slots)
   · rw [infos]
-    clear infos priv keyed
+    clear infos priv recorded
     induction views generalizing p with
     | nil => rfl
     | cons a rest ih =>
@@ -3163,12 +3274,12 @@ theorem expectedCpiInfosList_valid (s : SvmState) (inv : CpiInvocation) (p : Ptr
       exact ⟨expectedCpiInfo_pinned s p a (slots a (by simp)),
         ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
   · rw [infos, priv]
-    clear infos priv keyed
+    clear infos priv recorded
     induction views generalizing p with
     | nil => rfl
     | cons a rest ih =>
       simp only [expectedCpiInfosList, List.all_cons, Bool.and_eq_true]
-      exact ⟨(slots a (by simp)).2.2, ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
+      exact ⟨(slots a (by simp)).2.2.1, ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
 
 theorem decodeCpiMetas_congr {m1 m2 : UInt64 → UInt8} :
     ∀ (p : Ptr) (n : Nat),

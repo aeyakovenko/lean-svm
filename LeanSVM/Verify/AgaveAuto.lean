@@ -430,6 +430,16 @@ theorem CallerSlotConsistent.to_match {s u : SvmState} {acc : AccountView} {must
       unfold cpiCallerPrivileges
       rw [hKeyEq, hLamEq]
 
+/-- Consistency reads the recorded table and memory at or above `STACK_MEM_HI` only. -/
+theorem CallerSlotConsistent.of_agree {s t : SvmState} {acc : AccountView} {m : Bool}
+    (h : CallerSlotConsistent s acc m) (slots : t.callerSlots = s.callerSlots)
+    (mem : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x) : CallerSlotConsistent t acc m := by
+  rcases h with empty | ⟨cs, found, ex, key, lam, at_, same⟩
+  · exact .inl (slots.trans empty)
+  have kept := same t.mem mem
+  refine .inr ⟨cs, by rw [slots, kept]; exact found, ex, key, lam, by rw [slots]; exact at_, fun m' hm => ?_⟩
+  exact (same m' fun x hx => (hm x hx).trans (mem x hx)).trans kept.symm
+
 /-- A caller-consistent account passes the key check of its own `SolAccountInfo`. -/
 theorem CallerSlotConsistent.keyed {s : SvmState} {acc : AccountView} {mustBeNonExec : Bool}
     {inv : CpiInvocation} {info : CpiAccountInfo} {mem : Ptr → UInt8}

@@ -45,7 +45,7 @@ theorem runtimeInputContract_abiObservation {x : Input} {s : SvmState}
       omega
     · exact h.observableAccounts addr hOld,
     h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.stackZero,
-    h.modelStackStart, h.callerOrigLensValid⟩
+    h.modelStackStart, h.callerSlotsValid⟩
 
 /-- Computable check that a function or program contains no `.syscall` statements. -/
 def noSyscallsFunc (f : Func) : Bool :=
@@ -627,15 +627,13 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
     (hPay : payload ≠ []) :
     ∃ s', sysInvokeSignedC ixPtr 0 0 0 0 (SvmState.ofMemMeta mem env) = .ok 0 s' ∧
       s'.toMeta.returnData = payload := by
-  have hSlots : decodeCpiCallerSlots mem env.callerSlots = [] := by
-    simp [decodeCpiCallerSlots, hNum0]
   have hR0 : memReadU64 mem ixPtr = 0 := by
     simpa only [UInt64.add_zero] using RuntimeHostSafety.zeroIx_readU64 hZero 0 (by decide)
   let inv0 : CpiInvocation :=
     { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0,
       infos := [], seedsPtr := 0, seedsLen := 0, callerProgramId := env.callerProgramId,
       txDataAllocated := 0, callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := [], callerSlots := env.callerSlots, slot := env.slot,
+      callerSlots := env.callerSlots, slot := env.slot,
       epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
       leaderScheduleEpoch := env.leaderScheduleEpoch,
       unixTimestamp := env.unixTimestamp, rent := env.rent }
@@ -646,7 +644,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
       RuntimeHostSafety.zeroIx_readU64 hZero 16 (by decide),
       RuntimeHostSafety.zeroIx_readU64 hZero 24 (by decide),
       RuntimeHostSafety.zeroIx_readU64 hZero 32 (by decide),
-      UInt64.toNat_zero, decodeCpiInfos, hSlots, hTx]
+      UInt64.toNat_zero, decodeCpiInfos, hTx]
     rfl
   have hEmp : payload.isEmpty = false := by
     cases payload with

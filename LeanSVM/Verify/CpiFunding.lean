@@ -1,6 +1,7 @@
 import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.AccountFunding
 import LeanSVM.Verify.CpiSlotEffect
+import LeanSVM.Verify.CpiCallerReread
 
 /-! Transport caller balances into a linked invocation, once for any number of accounts. -/
 set_option autoImplicit false
@@ -20,7 +21,13 @@ theorem callerKey (nd : b.nonDup i = true) : accKey s (b.slotPtr i.val) = b.key 
 
 theorem callerAccount (nd : b.nonDup i = true) : CallerAccount s (b.slotPtr i.val) := by
   obtain ⟨lo, hi, _⟩ := b.slot_info nd
-  refine ⟨lo, by omega, ?_⟩
+  have lt : i.val < b.specs.length :=
+    (txAccSpecs_length c ms sg).symm ▸ Nat.lt_of_lt_of_le i.isLt b.hLen
+  have recorded := callerRecorded_of_table (validSerializedInput_reread b.validInput inv.hdr)
+    (inv.cfg.lengths.trans (callerSlotsOfSpecs_reread s ACC_MEM_LO b.specs).symm)
+    (k := i.val) (rereadSpecs_length.symm ▸ lt) (by rw [rereadSpecs_getElem]; exact b.hNonDup i nd)
+  rw [accPtr_rereadSpecs] at recorded
+  refine ⟨lo, by omega, ?_, recorded⟩
   have priv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges := inv.cfg.privileges
   rw [priv, b.bundle_callerSlotPrivileges_at nd]
   simp

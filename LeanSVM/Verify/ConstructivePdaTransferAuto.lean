@@ -98,13 +98,7 @@ end Keeps
 theorem callerSlotConsistent_of_above {s t : SvmState} {acc : AccountView} {m : Bool}
     (h : AgaveAuto.CallerSlotConsistent s acc m) (lens : t.callerSlots = s.callerSlots)
     (mem : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x) : AgaveAuto.CallerSlotConsistent t acc m := by
-  have up (mem' : UInt64 → UInt8) (hm : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem' x = t.mem x) :
-      ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem' x = s.mem x := fun x hx => (hm x hx).trans (mem x hx)
-  unfold AgaveAuto.CallerSlotConsistent at h ⊢
-  rw [lens]
-  rcases h with ⟨_, all⟩ | ⟨cs, _, ex, key, lam, all⟩
-  · exact .inl ⟨all t.mem mem, fun m' hm => all m' (up m' hm)⟩
-  · exact .inr ⟨cs, all t.mem mem, ex, key, lam, fun m' hm => all m' (up m' hm)⟩
+  exact h.of_agree lens mem
 
 /-- A stack-only plain step keeps the whole SPL CPI metadata contract. -/
 theorem tailMeta_of_stackStep {s t : SvmState} (p : PlainStep s t) (mem : MemStackOr s t (fun _ => False)) :

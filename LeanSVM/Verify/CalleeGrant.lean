@@ -61,19 +61,19 @@ theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
     (w ≠ 0 → cpiMetaAllowsWrite u.mem inv a = true) ∧
       (sg ≠ 0 → cpiMetaAllowsSign u.mem inv a = true) := by
   let inv := call.inv u
-  have slots : inv.callerSlots = decodeCpiCallerSlots u.mem v.callerSlots := by
+  have slots : inv.callerSlots = v.callerSlots := by
     rw [← wire.origDataLens]
     rfl
   have agree := fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [← wire.metas] at entry
   have good := granted priv res entry info (by
-    rcases slot with none | ⟨cs, _, _, key, lam, same⟩
-    · exact Or.inl (slots.trans (none.2 u.mem agree))
+    rcases slot with none | ⟨cs, found, _, key, lam, _, same⟩
+    · exact Or.inl (slots.trans none)
     right
     refine ⟨cs, ?_, key, lam⟩
     unfold cpiCallerSlotLookup
-    rw [slots]
-    exact same u.mem agree)
+    rw [slots, same u.mem agree]
+    exact found)
   have nz : inv.metasLen ≠ 0 := by
     have h := (List.getElem?_eq_some_iff.mp info).choose
     rw [resolveCpiInfos_length res] at h

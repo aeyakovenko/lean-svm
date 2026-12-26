@@ -178,16 +178,13 @@ theorem admitted {q : SignedInvoke} {s u t : SvmState} (site : q.Bindings C b s)
         have hFound : resolveCpiInfo u.mem ((q.call s).inv u) m.pubkeyPtr = some info0 := by
           simpa [cpiMetaInfo, idx] using resolved0
         exact (cpi_find_some_mem_and_key _ _ _ _ hFound).2
-      have hFn : (fun (c : CpiCallerSlot) => memEq32 u.mem c.info.keyPtr m.pubkeyPtr) =
-          (fun c => memEq32 u.mem c.info.keyPtr info0.keyPtr) := by
-        funext c
-        exact Bool.eq_iff_iff.mpr ((memEq32_iff_memReadPubkey u.mem c.info.keyPtr m.pubkeyPtr).trans
-          (by rw [← hKeyEq, ← memEq32_iff_memReadPubkey u.mem c.info.keyPtr info0.keyPtr]))
+      have bytes : memReadBytes u.mem m.pubkeyPtr 32 = memReadBytes u.mem info0.keyPtr 32 := by
+        rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, hKeyEq]
       rcases slot0 with hNil | ⟨cs, hCs, hEx, hPriv⟩
       · exact Or.inl hNil
       · refine Or.inr ⟨cs, ?_, hEx, hPriv⟩
         unfold cpiCallerSlotLookup at hCs ⊢
-        rw [hFn]
+        rw [bytes]
         exact hCs)
   obtain ⟨auth, outer⟩ := site.authority u wire info resolved
   have seeds := (rights.signer signer).resolve_left (by

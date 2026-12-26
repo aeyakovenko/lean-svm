@@ -80,7 +80,9 @@ theorem callerAccount (S : LocalTxSetup c metas signers ix progId) (i : Fin meta
   have hI := S.slots.slot_info (S.nonDup i)
   refine ⟨hI.1, by
     have bound := hI.2.1
-    omega, ?_⟩
+    omega, ?_, callerRecorded_of_table S.slots.validInput rfl
+      (show i.val < S.slots.specs.length from (txAccSpecs_length c metas signers).symm ▸ i.isLt)
+      (S.slots.hNonDup i (S.nonDup i))⟩
   have known := S.slots.bundle_callerSlotPrivileges_at (S.nonDup i)
   rw [known]
   simp

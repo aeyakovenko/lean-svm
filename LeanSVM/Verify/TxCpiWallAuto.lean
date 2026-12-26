@@ -39,7 +39,7 @@ theorem cpi_wall {ip ap al sp sl rc : UInt64} {s t : SvmState}
   | false => exact absurd (keep hw) hx
   | true =>
     obtain ⟨info, hmem, hacc⟩ := List.any_eq_true.mp hw
-    refine ⟨info, hmem, List.all_eq_true.mp (Bool.and_eq_true_iff.mp valid).1 info hmem, ?_⟩
+    refine ⟨info, hmem, List.all_eq_true.mp (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1 info hmem, ?_⟩
     unfold cpiAccountWritable cpiWriteWindowOf at hacc
     cases hm : cpiMetaAllowsWrite s.mem inv info with
     | false => simp [hm] at hacc
@@ -440,7 +440,7 @@ private theorem cpi_writable_slot_prep
         (txAccSpecs_nonDup_key_ne c ms sg htk hk (hUniq t ht) htnd hnd)
   have hMeta : cpiMetaInfo s.mem (call.inv s) idx = some info := by
     unfold cpiMetaInfo
-    rw [hM0, Option.bind_some, resolveCpiInfo_eq_match, hFind]
+    rw [hM0, Option.bind_some, resolveCpiInfo_of_find hFind]
   obtain ⟨info', hM', hMSpec⟩ := resolveMeta hOk.privileges hM0 (.inr ⟨info, hMeta⟩) fun info' hi' => by
     rw [hMeta] at hi'
     cases hi'

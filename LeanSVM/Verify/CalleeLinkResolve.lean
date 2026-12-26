@@ -308,6 +308,20 @@ private theorem find?_filter_map_exec (mem : UInt64 → UInt8) (slots : List Cpi
       | true => rfl
       | false => exact ih
 
+/-- A key that a passed `SolAccountInfo` carries resolves to the first such info. -/
+theorem resolveCpiInfo_of_find {mem : UInt64 → UInt8} {inv : CpiInvocation} {pkPtr : UInt64}
+    {info : CpiAccountInfo} (found : inv.infos.find? (fun i => memEq32 mem i.keyPtr pkPtr) = some info) :
+    resolveCpiInfo mem inv pkPtr = some info := by
+  unfold resolveCpiInfo resolveKey cpiInfoPool
+  have hp : ∀ i : CpiAccountInfo,
+      (@BEq.beq Pubkey instBEqOfDecidableEq (cpiInfoKey mem i) (memReadPubkey mem pkPtr)) =
+        memEq32 mem i.keyPtr pkPtr := fun i => by
+    apply Bool.eq_iff_iff.mpr
+    have h1 := memEq32_iff_readPubkey { SvmState.empty with mem := mem } i.keyPtr pkPtr
+    exact decide_eq_true_iff.trans h1.symm
+  rw [List.find?_append, find?_pred_eq_memEq32 mem pkPtr _ hp, found]
+  rfl
+
 theorem resolveCpiInfo_eq_match (mem : UInt64 → UInt8) (inv : CpiInvocation) (pkPtr : UInt64)
     (shown : cpiExecKeysShown mem inv) :
     resolveCpiInfo mem inv pkPtr =

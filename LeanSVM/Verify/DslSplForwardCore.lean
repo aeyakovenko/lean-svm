@@ -278,10 +278,10 @@ private theorem transfer_accInfosValid_4 {sA u : SvmState} {inv : CpiInvocation}
     intro i hi
     rcases mem_expectedCpiInfosList_4 sA ip src mint dst auth hi with
       ⟨rfl, ha⟩ | ⟨rfl, ha⟩ | ⟨rfl, ha⟩ | ⟨rfl, ha⟩
-    · exact (hCaller src ha).2.2
-    · exact (hCaller mint ha).2.2
-    · exact (hCaller dst ha).2.2
-    · exact (hCaller auth ha).2.2
+    · exact (hCaller src ha).2.2.1
+    · exact (hCaller mint ha).2.2.1
+    · exact (hCaller dst ha).2.2.1
+    · exact (hCaller auth ha).2.2.1
 
 /-- A write to the two balances leaves the lamports of every account passed. -/
 theorem transfer_lamportsBalanced {s0 sA u : SvmState} {inv : CpiInvocation} {prop : UInt64 → UInt8}

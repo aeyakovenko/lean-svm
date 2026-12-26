@@ -383,7 +383,7 @@ theorem owned_transfer {token src mint dst auth : Nat} {amount : UInt64} {dec : 
   have cert {j m} (c : CallerSlotCert s specs width j m) :
       AgaveAuto.CallerSlotConsistent { s with mem := v.mem, cpiHandler := defaultCpiHandler } (addr j) m :=
     c.of_memStackOr rfl frame (OwnedData.notHeader valid)
-  refine SplTransport.transfer_after_writes checks rfl rfl rfl rfl ?_
+  refine SplTransport.transfer_after_writes checks rfl rfl rfl rfl rfl ?_
     (cert source) (cert coin) (cert dest) (cert signer) ?_ ?_ ?_ ?_ ?_
   · intro _
     have active : s.cpiBaselineMem.isSome = true := by simp [base]
@@ -449,14 +449,16 @@ theorem data_commit {views : List AccountView}
     (nd : (resolved.map (cpiInfoKey mem)).Nodup) (geom : CpiSlotsGeom resolved views)
     (len : ∀ i (hi : i < resolved.length),
       resolved[i].dataLen = memReadU64 mem (resolved[i].lamportsPtr + 8) ∧
-      resolved[i].dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
+      resolved[i].dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+    (recorded : ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
+      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
     let prop := commitCpiCalleeWritable mem inv v
     cpiDataLensValid mem prop inv (cpiActiveInfos mem inv) = true ∧
     cpiLamportsBalanced mem prop inv = true ∧
     cpiTotalDataIncrease mem prop inv (cpiActiveInfos mem inv) = 0 := by
   have kept := committed_headers valid frame res nd
   obtain ⟨lens, ok, _⟩ := agave_commit_checks_ok (cs' := v) res all nd geom len
-    (fun i hi _ => ⟨(kept i hi).1, (kept i hi).2.1⟩)
+    (fun i hi _ => ⟨(kept i hi).1, (kept i hi).2.1⟩) recorded
   refine ⟨cpiDataLensValid_active _ _ _ lens, ok, cpiTotalDataIncrease_eq_zero_of_pointwise _ ?_⟩
   intro info member write
   have inside := cpiActiveInfos_mem member
@@ -616,12 +618,9 @@ theorem resolved_active {resolved : List CpiAccountInfo} (res : resolveCpiInfos 
   replace key := of_decide_eq_true key
   rw [← key] at got
   change resolveCpiInfo mem inv resolved[i].keyPtr = _ at got
-  rw [resolveCpiInfo_eq_match] at got
-  split at got
-  · rename_i found
-    exact found.trans got
-  · rename_i empty
-    exact absurd (List.find?_eq_none.mp empty _ passed) (by simp [memEq32_self])
+  cases found : inv.infos.find? (fun info => memEq32 mem info.keyPtr resolved[i].keyPtr) with
+  | some info => exact (resolveCpiInfo_of_find found).symm.trans got
+  | none => exact absurd (List.find?_eq_none.mp found _ passed) (by simp [memEq32_self])
 
 /-- A writable resolved account owned by the callee. All reads concern the original data span. -/
 structure OwnedSlot (call : CpiCallArgs) (s t : SvmState) (a : CpiAccountInfo) : Prop where

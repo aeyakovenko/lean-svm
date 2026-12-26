@@ -160,12 +160,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
           unfold overlayRodata
           rw [ite_eq_right (by omega)]
         modelStackStart := (elfStart_stackSp _ _ _).trans rfl
-        callerOrigLensValid := ⟨_, _, valid, fun k hk hNd => by
-          have lens : x.hostState.callerSlots =
-              callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c₀ metas signers) := rfl
-          have ptr : x.ptr = ACC_MEM_LO := rfl
-          rw [ptr, lens, valid.origDataLensOfSpecs_accPtr hk hNd]
-          rfl⟩ }
+        callerSlotsValid := ⟨_, _, valid, rfl⟩ }
     refine ⟨contract, fun entryRun => ?_⟩
     let priv := cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp
     let x' : Input := { x with privateRegion := priv }
