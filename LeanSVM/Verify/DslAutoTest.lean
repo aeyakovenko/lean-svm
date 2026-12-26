@@ -69,6 +69,18 @@ def stamp (now : UInt64) : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 (Bool × U
 example (now : UInt64) : (stamp now).toUpdateN.Safe := by dsl_safe stamp now
 example (now : UInt64) : (stamp now).toUpdateN.Bounded := by dsl_bounded stamp now
 
+/-- A read built from the handler's own queries: `dsl_bounded` unfolds them. -/
+def ownWord : Query (Fin 3) 1 UInt64 := Query.word 0 8
+
+def ownPair : Query (Fin 3) 1 (Bool × UInt64 × UInt64) := do
+  let a ← ownWord
+  return (true, a, a)
+
+def built : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 (Bool × UInt64 × UInt64) UInt64 :=
+  { one with read := ownPair }
+
+example : built.toUpdateN.Bounded := by dsl_bounded built
+
 /-- A write to an account that the handler does not declare writable. -/
 def readOnly : DslMultiWrite.VerifiedHandlerN 1 (Fin 1) 1 Unit Unit where
   targets  := fun _ => 0
