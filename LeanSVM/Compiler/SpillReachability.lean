@@ -6813,7 +6813,7 @@ theorem frameSpillPrivate_subset_backendPrivate {p fcert ec hs initStackSp a}
   have hSpNat := sp_4096_toNat (sp := initStackSp) (d := d) (by omega)
   exact inFrameSpill_subset_backendPrivate (by omega) (by omega) (by omega) hSpill
 /-- The frame spills are below the stack pointer of the deepest frame. -/
-private theorem frameSpillPrivate_bounds {p fcert ec hs initStackSp a}
+theorem frameSpillPrivate_bounds {p fcert ec hs initStackSp a}
     (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ initStackSp.toNat)
     (hSpHi : initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)

@@ -45,6 +45,16 @@ structure Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation
 /-- `Seen` for a program: the private bytes and the stack cell that the lowering may differ on. -/
 def seenBy (priv : Ptr → Prop) (p : Program) : Clear := Seen fun a => priv a ∨ CellByte p.allocates a
 
+/-- A call that is clear of a region is clear of every part of it. -/
+theorem Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
+    (seen : Seen priv m inv) : Seen part m inv := by
+  have vis : ∀ {p n}, SpanVis priv p n → SpanVis part p n := fun h off lt no => h off lt (sub _ no)
+  exact { seen with
+    program := vis seen.program
+    data := vis seen.data
+    metas := vis seen.metas
+    metaKeys := fun k hk => vis (seen.metaKeys k hk) }
+
 /-- The bytes of the stack cell do not decide `seenBy`: it looks only at the decoded call and at bytes outside the
 private region, the cell among them. -/
 theorem seenBy_stable {priv : Ptr → Prop} {p : Program} {C : Clear} (h : seenBy priv p = C) (m₁ m₂ : UInt64 → UInt8)
