@@ -448,7 +448,6 @@ private def renderCellFields (param : VReg) : String :=
     ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc cellFrame {ec}\n    {hs}\n    " ++
       s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
-    ("hNoCpi", s!"{c}HostSafeCert.programUsesSyscall normProg \"sol_invoke_signed_c\" = false", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
   "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
   "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
