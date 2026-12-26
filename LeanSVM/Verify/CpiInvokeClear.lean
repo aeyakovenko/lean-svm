@@ -17,8 +17,6 @@ open LeanSVM MathSpecs AccountFrameAuto DispatchAuto
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Compiler.CpiClear LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.RuntimeCpiPrivacy
 
-variable [GuardCode]
-
 /-- The step with the handler of its state replaced. -/
 def withCpi {α : Type} (g : Handler) : SvmStep α → SvmStep α
   | .ok a t => .ok a { t with cpiHandler := g }
@@ -105,6 +103,7 @@ theorem stackAlloc_blind (size : UInt64) : Blind (stackAlloc size) := by
   unfold stackAlloc rawStackAlloc
   rfl
 
+variable [GuardCode] in
 /-- **Under the guarded handler `invokeSigned` runs the same**, if the call it builds is clear. -/
 theorem invokeSigned_guard {C : Clear} (reserve : UInt64) (program : AccountView) (ix : ByteSlice)
     (entries : List MetaEntry) (views : List AccountView) (groups count : Ptr) (s : SvmState)
@@ -274,6 +273,7 @@ theorem invoke_unread {priv : Ptr → Prop} {s u : SvmState} {reserve : UInt64} 
   · obtain ⟨k, o, l, d⟩ := slots cs h
     exact ⟨k, fun _ _ => ⟨rfl, rfl, o, l, d⟩⟩
 
+variable [GuardCode] in
 /-- **The one lemma for a program's call**: under the handler that fails every call reading anything private,
     `invokeSigned` runs as without it. The premises are about where the buffer, the input and the data lie. -/
 theorem invokeSigned_private {priv : Ptr → Prop} {s : SvmState} {reserve : UInt64} {program : AccountView}
