@@ -327,6 +327,40 @@ abbrev StrictCursorDischargeSpec (c : FullCursorReplayCertificate)
     (progId : Pubkey) (dispatch : Entrypoint) : Prop :=
   StrictCursorDischargeSpecOn RuntimeInputContract c hRegFacts hNarrowFacts progId dispatch
 
+/-- From a lowered refinement to the machine run: whatever the lowering check, with `priv` the source private
+region it leaves. -/
+theorem FullCursorReplayCertificate.machineHalts_of_lowered (c : FullCursorReplayCertificate)
+    {x : Input} {post : SvmState} {rc : UInt64} {priv : Input → Ptr → Prop}
+    (ha : RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
+      (c.machineReplay.helperReplays.map (·.fc)) x)
+    (hl : LowerRefinesCursorAt priv c.lowerReplay.monoProg c.lowerReplay.rodata c.lowerReplay.target
+      (abiObservationInput x))
+    (hsub : ∀ addr, priv (abiObservationInput x) addr → (abiObservationInput x).privateRegion addr)
+    (hRun : ∃ y, MonoHalts c.lowerReplay.monoProg c.lowerReplay.rodata (abiObservationInput x) y ∧
+      OutputRep (abiObservationInput x) y rc post) :
+    ∃ z, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z ∧
+      z.retCode = rc ∧ observeHost z.finalHost = observeHost post.toMeta ∧
+      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
+      (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
+      (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) := by
+  let xa := abiObservationInput x
+  obtain ⟨y, hy, hrep⟩ := hRun
+  obtain ⟨z, hz, hobs⟩ := compose_validated_lower_and_machine_cursor_obs (spillPriv := fun _ => x.privateRegion) hl
+    (c.hOptLink ▸ c.optReplay.validate) (c.hMachLink ▸ c.machineReplay.validateMachineProgram)
+    (machineAdmissible_of_runtime ha) hy
+  have hz' : MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
+    rwa [show c.machineReplay.whole = certifiedInsns c.optReplay.optProg c.machineReplay.entryReplay.fc
+      (c.machineReplay.helperReplays.map (·.fc)) from c.hMachLink ▸ c.machineReplay.hWhole]
+  have hsep : ∀ addr, ¬ xa.privateRegion addr →
+      ¬ CombinedPrivate priv (fun _ => x.privateRegion) xa addr :=
+    fun addr hv hp => hp.elim (fun h => hv (hsub addr h)) (fun h => hv (Or.inr h))
+  have hout : CursorObsEq xa ⟨rc, post.mem, post.toMeta⟩ z :=
+    (ObsEq.cursor ⟨hrep.1.symm, hrep.2.1.symm, MemAgreeOutside.symm hrep.2.2⟩).trans
+      ⟨hobs.1, hobs.2.1, fun addr hv => hobs.2.2 addr (hsep addr hv)⟩
+  exact ⟨z, hz', hout.1.symm, hout.2.1.symm,
+    fun addr had => (hout.2.2 addr (abiObservationInput_account_visible ha addr had)).symm,
+    machineHalts_fault_free hz', fun other ho => machineHalts_deterministic _ _ _ _ _ ho hz'⟩
+
 /-- Refinement step from `RuntimeAdmissibility` and one source run, independent of which
     input contract produced them (shared by top-level and CPI-callee entry). -/
 theorem FullCursorReplayCertificate.machineHalts_of_admissible (c : FullCursorReplayCertificate)
@@ -341,26 +375,11 @@ theorem FullCursorReplayCertificate.machineHalts_of_admissible (c : FullCursorRe
       z.retCode = rc ∧ observeHost z.finalHost = observeHost post.toMeta ∧
       (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
       (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
-      (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) := by
-  let xa := abiObservationInput x
-  obtain ⟨y, hy, hrep⟩ := hRun
-  have hl := c.lowerReplay.cursor_sound_checked (lowerPrivate c.lowerReplay.ctx) xa
-    hObs.scratch hObs.access hObs.frontier hObs.clock
-  obtain ⟨z, hz, hobs⟩ := compose_validated_lower_and_machine_cursor_obs (spillPriv := fun _ => x.privateRegion) hl
-    (c.hOptLink ▸ c.optReplay.validate) (c.hMachLink ▸ c.machineReplay.validateMachineProgram)
-    (machineAdmissible_of_runtime ha) hy
-  have hz' : MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z := by
-    rwa [show c.machineReplay.whole = certifiedInsns c.optReplay.optProg c.machineReplay.entryReplay.fc
-      (c.machineReplay.helperReplays.map (·.fc)) from c.hMachLink ▸ c.machineReplay.hWhole]
-  have hsep : ∀ addr, ¬ xa.privateRegion addr →
-      ¬ CombinedPrivate (lowerPrivate c.lowerReplay.ctx) (fun _ => x.privateRegion) xa addr :=
-    fun addr hv hp => hp.elim (fun h => hv (Or.inl (hObs.privSub addr h).1.2)) (fun h => hv (Or.inr h))
-  have hout : CursorObsEq xa ⟨rc, post.mem, post.toMeta⟩ z :=
-    (ObsEq.cursor ⟨hrep.1.symm, hrep.2.1.symm, MemAgreeOutside.symm hrep.2.2⟩).trans
-      ⟨hobs.1, hobs.2.1, fun addr hv => hobs.2.2 addr (hsep addr hv)⟩
-  exact ⟨z, hz', hout.1.symm, hout.2.1.symm,
-    fun addr had => (hout.2.2 addr (abiObservationInput_account_visible ha addr had)).symm,
-    machineHalts_fault_free hz', fun other ho => machineHalts_deterministic _ _ _ _ _ ho hz'⟩
+      (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) :=
+  c.machineHalts_of_lowered ha
+    (c.lowerReplay.cursor_sound_checked (lowerPrivate c.lowerReplay.ctx) (abiObservationInput x)
+      hObs.scratch hObs.access hObs.frontier hObs.clock)
+    (fun addr h => Or.inl (hObs.privSub addr h).1.2) hRun
 
 /-- Core refinement step taking `CursorObligationsCert` directly (supports alloc-free
     discharge without `MonoTrackable`). -/
