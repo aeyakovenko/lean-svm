@@ -656,6 +656,14 @@ private def inferLoopSums (params : Array VReg) (prevEnv cand : SpillEnv) : List
               let sc := c1'.toNat - c1.toNat
               some (.sum p1 p2 sc (c1.toNat + h2.toNat * sc))
             else none
+        -- the same with a start offset that is a range: it is shifted by the step, the count falls by one
+        | .range l1 h1, .range _ h2, .range l1' h1', .range _ h2' =>
+            -- only once: the range stays a range after the join, so this arm would match again, with a larger total
+            if 0 ≤ l1 && l1 < l1' && h1' - h1 == l1' - l1 && h2' + 1 == h2 &&
+                !prevEnv.affRels.any (fun | .sum a b _ _ => a == p1 && b == p2 | _ => false) then
+              let sc := (l1' - l1).toNat
+              some (.sum p1 p2 sc (h1.toNat + h2.toNat * sc))
+            else none
         | _, _, _, _ => none
 
 private def updateEdge (loopHeaders : List BlockId) (blocks : List Block) (useWalk widen : Bool)
