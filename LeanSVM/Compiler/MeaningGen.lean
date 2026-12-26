@@ -864,8 +864,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let guardArg := if premise.isSome && (jumpsGuarded || selfInside) then " hg" else ""
     let facts := String.join (inside.map fun f => s!" {hypName known' f}") ++ guardArg
     let outer := (jumps jb).map fun k => s!" hj{k}"
-    let look := s!" (by simp [{lib}look, _root_.LeanSVM.Compiler.LowerSemantics.litVal, *])"
-    let looks := String.join <| taken.map fun x => String.join (x.facts.map (s!" {·}")) ++ look
+    -- Where the variable of a parameter or of `env` stands is known: `simp` would try everything in the context.
+    let looks := String.join <| ← (i.reads.zip taken).mapM fun (v, x) => do
+      let look ← if ps.contains v then pure "_root_.rfl" else pure (← bound env v).proof
+      pure (String.join (x.facts.map (s!" {·}")) ++ s!" ({look})")
     let shift := (jumps b).filter (· != j) |>.map fun k =>
       s!"replace hj{k} := {lib}join_cons (g := g{j}) hj{k} (show (({j} : _root_.Nat) == {k}) = false by decide)"
     modify fun s => { s with joins := s.joins.filter (·.1 != j) }
