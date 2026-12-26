@@ -25,6 +25,8 @@ open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerRefusal LeanSVM.Compil
 open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.CpiHandlerFree LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerScratchObs
+open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.LowerCursorScratch LeanSVM.Compiler.ProgramEndToEnd
+open LeanSVM.Compiler.LowerCursorDisplaced LeanSVM.Compiler.LowerStackAlloc LeanSVM.Compiler.LowerFactsReplay
 open LeanSVM.Compiler.LowerProofs (IRState)
 open LeanSVM.Compiler.LowerCertificate (calleeInit)
 
@@ -519,5 +521,49 @@ theorem ir_clear_of_source_clear {C : Clear} {priv : Input → Ptr → Prop} {m 
       ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c := by
   obtain ⟨z, run, _⟩ := guarded _ (halts_guard clear halts)
   exact ⟨refines y halts, clear_of_halts entry arity run⟩
+
+/-- The same for a source run that ends at a refused host call. Under the guarded handler the IR run refuses that
+    very call, and the call is clear: so the refusal is the host's, not the guard's, and every call before it
+    succeeded under the guard, so was clear (`call_unclear`). The hypotheses on the input are those of the
+    refinement, asked at the guarded input. -/
+theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.LowerCtx} {x : Input}
+    (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
+    (root : LowerABIEndToEnd.checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
+    (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx (guardInput C x) n)
+    (start : x.hostState.stackSp = stackCell) (zero : loadBytes x.initMem stackCell .b8 = 0)
+    (cellClean : CellClean ctx.target (guardInput C x)) (externs : checkExternNodes ctx = true)
+    (stable : ∀ a m₁ m₂ h, MemAgreeOutside (CellByte ctx.target.allocates) m₁ m₂ →
+      C m₁ (invocation m₁ h a) → C m₂ (invocation m₂ h a))
+    (clear : SourceCallsClear C ctx.source ctx.rodata x) (refuses : SourceRefuses ctx.source ctx.rodata x) :
+    ∃ blk c dst sym args rest, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧
+      CursorReach ctx.target (initCursor ctx.target (guardInput C x) blk) c ∧
+      c.stmts = .syscall dst sym args :: rest ∧
+      solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none ∧
+      ClearAt C c := by
+  obtain ⟨v, sym, args, body, e, kont, mach, run, trap⟩ := refuses
+  have callClear := clear _ run
+  have guardedRun := source_run run clear
+  have start' : MonoState.init ctx.source (guardInput C x) = guardState C (MonoState.init ctx.source x) := by
+    unfold MonoState.init
+    repeat' split
+    all_goals simp_all [guardState, guardMach, guardInput]
+  have refusing : Refusing ctx.source ctx.rodata
+      (.running (.letBind v (.externCall sym args) body) e kont (guardMach C mach)) :=
+    ⟨_, _, _, _, _, _, _, rfl, by rw [rhs_guard _ _ _ _ _ callClear, trap]; rfl⟩
+  rw [← start'] at guardedRun
+  obtain ⟨_, blk, found, v', sym', args', body', e', kont', mach', xs, t, c, d, rs, rest, same, atoms, scalars,
+    reached, head, argsEq, agree, env, none⟩ :=
+    refused_with_cell (x := guardInput C x) rf nf root nodes start zero cellClean externs guardedRun refusing
+  cases same
+  have source : ClearCall C sym t mach.mem mach.host := callClear sym args xs t rfl atoms scalars
+  refine ⟨blk, c, d, sym, rs, rest, found, reached, head, argsEq ▸ none, ?_⟩
+  intro d' sym'' args'' rest' head'
+  rw [head] at head'
+  injection head' with first _
+  injection first with _ symEq argsEq'
+  subst symEq argsEq'
+  intro invoke
+  rw [argsEq, env]
+  exact stable t mach.mem c.st.mem mach.host (fun a ha => (agree a ha).symm) (source invoke)
 
 end LeanSVM.Compiler.CpiClear
