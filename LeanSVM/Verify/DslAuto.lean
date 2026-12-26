@@ -4,6 +4,7 @@ import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.DslWritesExt
+import LeanSVM.Verify.DslIxSysvar
 
 /-!
 # Short proofs about DSL handlers
@@ -25,6 +26,23 @@ If `dsl_safe` or `dsl_bounded` fails, use the handler's `safe` or `bounded` theo
 namespace LeanSVM.Verify
 
 open LeanSVM.Verify.Query
+
+open Lean Meta Elab Tactic in
+/-- Unfold the program's own queries: every definition outside the SDK whose value is a `Query`. A handler's read is
+usually built from a few of them, and their reads are what `Bounded` is about. -/
+elab "dsl_unfold_queries" : tactic => do
+  for _ in [0:64] do
+    let goal ← getMainGoal
+    let type ← instantiateMVars (← goal.getType)
+    let env ← getEnv
+    let found ← type.getUsedConstants.filterM fun name => do
+      if name.getRoot == `LeanSVM then return false
+      let some info := env.find? name | return false
+      unless info.hasValue do return false
+      forallTelescopeReducing info.type fun _ result => return result.getAppFn.isConstOf ``Query
+    if found.isEmpty then return
+    let unfolded ← deltaExpand type found.contains
+    replaceMainGoal [← goal.replaceTargetDefEq (← Core.betaReduce unfolded)]
 
 /-- Membership in a literal list, with an unknown part of the element. -/
 scoped macro "dsl_mem" : tactic =>
@@ -135,19 +153,27 @@ theorem fits_of_specs {ι : Type} {specs : List (ι × VerifiedHandler.AccountSp
     (mem : (i, spec) ∈ specs) (wide : 0 < w) (inside : off.toNat + w ≤ spec.minSize.toNat) :
     Query.Fits x i off w := (sat _ mem).fits wide inside
 
+/-- A read left over is inside the declared size of a spec. -/
+scoped macro "dsl_in_spec " sat:term : tactic =>
+  `(tactic| (
+    show LeanSVM.Verify.Query.Fits _ _ _ _
+    apply fits_of_specs $sat
+    case mem => dsl_mem
+    all_goals decide))
+
 /-- `Bounded` of a handler: the specs are well formed and every read is inside a declared size. -/
 scoped syntax (name := dsl_boundedTac) "dsl_bounded " ident (ppSpace colGt term:max)* : tactic
 scoped macro_rules
   | `(tactic| dsl_bounded $h:ident $args*) =>
   `(tactic| (
-    refine ($h $args*).bounded ?wf (fun x _ sat _ => ?read)
+    refine ($h $args*).bounded ?wf (fun x _ $(Lean.mkIdent `sat):ident _ => ?read)
     case wf => dsl_each decide
     case read =>
-      svm_query_bounds [$h]
-      all_goals
-        show LeanSVM.Verify.Query.Fits _ _ _ _
-        apply fits_of_specs sat
-        case mem => dsl_mem
-        all_goals decide))
+      first
+      | (svm_query_bounds [$h]; all_goals dsl_in_spec $(Lean.mkIdent `sat))
+      | (try dsimp only [$h:ident]
+         dsl_unfold_queries
+         svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
+         all_goals dsl_in_spec $(Lean.mkIdent `sat))))
 
 end LeanSVM.Verify
