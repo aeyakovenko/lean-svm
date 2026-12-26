@@ -345,7 +345,7 @@ at `off` of its data. A shorter account is not read. -/
   else Pure.pure false
 
 /-- Walk `rem` entries from `cur` for the first account that passes `ownedField`. -/
-@[specialize] def findOwnedRun (owner value : Ptr) (off minSize missing dupErr : UInt64) (cur : AccountView)
+@[specialize off minSize missing dupErr] def findOwnedRun (owner value : Ptr) (off minSize missing dupErr : UInt64) (cur : AccountView)
     (rem : UInt64) : SolanaM AccountView :=
   if h : rem = 0 then SolanaM.fail missing
   else
