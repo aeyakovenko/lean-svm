@@ -33,8 +33,11 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
   dataIncEq : cpiTotalDataIncrease m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
       (cpiActiveInfos m₁ (invocation m₁ env a)) =
     cpiTotalDataIncrease m₂ (pOf env m₁ m₂ a) (invocation m₁ env a) (cpiActiveInfos m₂ (invocation m₁ env a))
-  /-- What the record of the call shows of the accounts afterwards, with their new lengths. -/
-  returnedEq : (cpiActiveInfos m₁ (invocation m₁ env a)).map
+  /-- What the record of the call shows of the accounts afterwards, with their new lengths. Only a call whose
+  length checks passed is recorded, so only for such a call. -/
+  returnedEq : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
+      (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
+    (cpiActiveInfos m₁ (invocation m₁ env a)).map
       (cpiSnapshotLeft (cpiMemory m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a))) =
     (cpiActiveInfos m₂ (invocation m₁ env a)).map
       (cpiSnapshotLeft (cpiMemory m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)))
@@ -729,7 +732,7 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
       rw [hc.handler.retData irMem machMem (invocation irMem env a) hAgPriv hc.inputsVisible])
     (by
       rw [← hInvEq]
-      exact cpiCallOf_agree hAgPriv hc.returnedEq hc.inputsVisible)
+      exact cpiCallOf_agree hAgPriv (hc.returnedEq hR1.lengths) hc.inputsVisible)
   dsimp only at h1 h2 hObs
   rw [h1] at hCall
   cases hCall
@@ -1080,7 +1083,10 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
   · simp only [pOf, ← hInv]; exact h.balancedEq.symm
   · simp only [pOf, ← hInv]; exact h.dataLensEq.symm
   · simp only [pOf, ← hInv]; exact h.dataIncEq.symm
-  · simp only [pOf, ← hInv]; exact h.returnedEq.symm
+  · intro checked
+    have before := h.dataLensEq
+    simp only [pOf, ← hInv] at checked before ⊢
+    exact (h.returnedEq (before.trans checked)).symm
   · simp only [pOf, ← hInv]; exact h.windowsEq.symm
   · intro w hw
     simp only [pOf, ← hInv] at hw
@@ -1489,7 +1495,7 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       dataIncEq := by
         rw [hInv0]
         simp [inv0, cpiTotalDataIncrease, cpiActiveInfos],
-      returnedEq := by
+      returnedEq := fun _ => by
         rw [hInv0]
         simp [inv0, cpiActiveInfos],
       windowsEq := by
