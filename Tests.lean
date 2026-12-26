@@ -132,3 +132,8 @@ import LeanSVM.Verify.QueryFindPassedTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.TransactionHandlerWorksTest
 import LeanSVM.Verify.DslUnrollAttrTest
+import LeanSVM.Compiler.AllocBoundTest
+import LeanSVM.Compiler.LowerStackCellTest
+import LeanSVM.Compiler.SpillAllocTest
+import LeanSVM.Compiler.SpillSafeRegionTest
+import LeanSVM.Verify.CreateTokenHandlerTest

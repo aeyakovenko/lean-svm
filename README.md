@@ -134,11 +134,6 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
   holder of its key can use it again, starting without data.
 - [`LeanSVM/SBPF/`](LeanSVM/SBPF/) — Native sBPF v3 ISA encoder, Murmur3-32 hasher, disassembler, peephole & value-tracking optimizer, and ELF64 `.so` linker
 - [`LeanSVM/Compiler/`](LeanSVM/Compiler/) — `IR`, `Lower`, `Optimize`, `RegAlloc`, **`Validate`**, `CodeGen`, `Driver`, **`Certify`**, **`Proofs`**, **`LowerProofs`**, **`OptimizeProofs`**, **`OptimizeForwardProofs`**, **`OptimizeEndToEnd`**, **`ProgramRefinement`**, and **`CompileProofs`** (0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`)
-  - **Large fact tables (`CheckedRegFacts` / `CheckedNarrowFacts`)**: certify them block by block with
-    [`LowerFactsChunks.lean`](LeanSVM/Compiler/LowerFactsChunks.lean) (`certify_block_chunks K`,
-    `certify_reg_func K`, `certify_narrow_func K`).
-    Tables and call-site lists are untrusted literals, and each `K`-block chunk is its own
-    kernel-checked `decide +kernel` goal feeding `LowerProgramReplay.cell_sound`.
 - [`.agents/skills/lean-svm-verification/SKILL.md`](.agents/skills/lean-svm-verification/SKILL.md) — Reusable agent & developer formal verification skill covering the 13-step ROI-ordered Solana verification methodology, anti-circularity & proof-hygiene rules, K=4 adversarial minority-leader bounds, the `svm_struct`/`svm_accounts`/Typed DSL howto (`references/`), and Section 5's modular proof architecture & build-reuse guide for proving fast at scale
 - [`Examples/`](Examples/) — Solana example programs and compiler regressions
 - [`svm-runner/`](svm-runner/) — Minimal-dependency LiteSVM (`0.18.2` / Agave `4.x`, sBPF v3) end-to-end test & Rust comparison benchmark runner

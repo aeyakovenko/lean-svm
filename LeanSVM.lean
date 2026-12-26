@@ -41,11 +41,9 @@ import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Compiler.LowerTraceSelfTest
-import LeanSVM.Compiler.CertificateSHA256Replay
 import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerProgramReplay
-import LeanSVM.Compiler.LowerFactsChunks
 import LeanSVM.Compiler.AllocBound
 import LeanSVM.Compiler.AllocCheck
 import LeanSVM.Compiler.RuntimeFrameSafety
@@ -68,7 +66,6 @@ import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.MeaningTcb
-import LeanSVM.Compiler.SyscallErrorTrap
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.DataLenBoundsVC
