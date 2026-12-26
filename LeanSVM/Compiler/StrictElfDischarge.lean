@@ -986,12 +986,12 @@ theorem cpiHostWitness_hostSafe :
       have hB := hPrivB hp
       omega
   have hOrigEnv : env.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
-    rw [hEnvEq, hContract.inputRep.2.2]
+    rw [hEnvEq, hContract.inputRep.2]
     rfl
   have hOrigS : ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
       (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO specs k)).getD (specs[k]'hk).dataLen =
         (specs[k]'hk).dataLen := by
-    rw [hContract.inputRep.2.2] at hOrig
+    rw [hContract.inputRep.2] at hOrig
     exact hOrig
   obtain ⟨hSlotsEq, hSlotsBd⟩ := callerSlots_of_valid hv hOrigS hIrS hAgAcc
   rw [← hOrigEnv] at hSlotsEq hSlotsBd

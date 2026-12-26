@@ -312,7 +312,7 @@ theorem error_outcome :
         (initState errorInput)).status ≠ .trapped) := by
   obtain ⟨z, hz, hc, hh, hm, _⟩ := validated_fault_free_outcome error_correspondence
     LowerEndToEnd.pair_error_checked error_optimizer_checked error_machine_checked error_runtime
-    (show InputRep errorInput errorState from ⟨rfl, rfl, rfl⟩) (show
+    (show InputRep errorInput errorState from ⟨rfl, rfl⟩) (show
       SolanaM.runEntry (errorEntry errorInput.ptr) errorState = (7, errorState) from rfl)
   exact ⟨z, hz, hc, hh, hm, machineHalts_fault_free hz⟩
 

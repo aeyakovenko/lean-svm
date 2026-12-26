@@ -279,7 +279,7 @@ theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
   refine ⟨expected x.initMem x.hostState, (hPath x hP.1.ptrEq).toStar, ?_⟩
   have hOutEq : expected x.initMem x.hostState = expected s.mem s.toMeta := by
-    rw [hi.1, hi.2.2]
+    rw [hi.1, hi.2]
   rw [hOutEq]
   exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
 
@@ -289,10 +289,6 @@ theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch
     `SafePath` and `SolanaM.runEntry` equivalence. -/
 theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint)
-    (hFast : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
-      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
-      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = true)
-    (hNoAlloc : monoProgHasNoStackAlloc c.lowerReplay.monoProg = true)
     (hNoExtra : c.cursorBundle.loads.extraSyscallSyms = [])
     (hNoExt : checkNoExternNodes c.lowerReplay.ctx = true)
     (expected : (UInt64 → UInt8) → CompileProofs.SvmMeta → Output)
@@ -307,8 +303,6 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
       RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
     NamedFrontendTcb c dispatch :=
   { sourceCorrespondence := (sourceCorrespondence_of_path c dispatch expected hHost hPath hRun).orRefuses
-    monoTrackable := fun h => Bool.noConfusion (h.symm.trans hFast)
-    srcBumpReady := fun h => Bool.noConfusion (h.symm.trans hNoAlloc)
     boundaryAddrs := fun _ x _ hRic _ st hst => by
       have hSafe := (hPath x hRic.ptrEq).all_safe
         (fun _ h => nomatch h) (safe_halted _) st hst

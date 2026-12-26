@@ -144,10 +144,6 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
     (hSafe : SafeEntry c.lowerReplay.monoProg c.lowerReplay.rodata param body (fun _ => True) f)
     (hEntry : findDecl c.lowerReplay.monoProg c.lowerReplay.monoProg.entry =
       some ⟨c.lowerReplay.monoProg.entry, [param], body⟩)
-    (hFast : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
-      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
-      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = true)
-    (hNoAlloc : monoProgHasNoStackAlloc c.lowerReplay.monoProg = true)
     (hSyms : c.cursorBundle.loads.extraSyscallSyms.all (· == "sol_set_return_data") = true)
     (hErr : NeverErr0 (f ACC_MEM_LO)) :
     NamedFrontendTcb c f := by
@@ -159,7 +155,7 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
         (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s) := by
       have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
         simp only [machOf, MonoMach.mk.injEq]
-        exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
+        exact ⟨hR.inputRep.1, hR.inputRep.2⟩
       rw [← hM, ← hR.ptrEq]
       unfold MonoState.init
       rw [hEntry]
@@ -173,8 +169,6 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
   refine
     { sourceCorrespondence := hCorr.orRefuses
       boundaryAddrs := fun _ x s hR _ st hst => ?_
-      monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
-      srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)
       extraSyscalls := fun _ _ x s hR hSp st hst => ?_
       errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
   · have h := hAll x s hR st hst
@@ -190,8 +184,9 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
     simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at hL
     have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
     have hNoAC : checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx = true := by
-      simp only [Bool.and_eq_true] at hFast
-      exact hFast.1.1
+      have h := c.hNoStackSites
+      simp only [checkNoStackSites, Bool.and_eq_true] at h
+      exact h.1.1
     have hEmpty : ∀ n ∈ c.lowerReplay.ctx.cert.nodes.toList,
         displacedClockOff? c.lowerReplay.ctx n = none := by
       intro n hn

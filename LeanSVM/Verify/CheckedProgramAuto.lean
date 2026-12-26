@@ -187,7 +187,7 @@ theorem constant_checked_refines_nonvacuous
     sourceCorr := CertifiedEndToEnd.constant_correspondence
     lowerCond := Or.inl CertifiedEndToEnd.constant_frontend.1
     runtimeAdm := hAdm
-    inputRep := ⟨rfl, rfl, rfl⟩ }
+    inputRep := ⟨rfl, rfl⟩ }
   exact checked_refines_dispatch_ok constantCheckedArtifact obs rfl
 
 end LeanSVM.Verify.CheckedProgramAuto

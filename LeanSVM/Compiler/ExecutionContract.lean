@@ -32,7 +32,7 @@ theorem RuntimeInputContract.with_cpiReturnDataHandler {x : Input} {s : SvmState
   obtain ⟨specsO, ixLenO, hvO, hOrigO⟩ := h.callerOrigLensValid
   have hvO' := validSerializedInput_of_mem_eq (s1 := s) (s2 := s') rfl hvO
   refine
-    { inputRep := ⟨h.inputRep.1, h.inputRep.2.1, rfl⟩
+    { inputRep := ⟨h.inputRep.1, rfl⟩
       ptrEq := h.ptrEq
       stackGeometry := h.stackGeometry
       observableAccounts := h.observableAccounts
@@ -41,14 +41,14 @@ theorem RuntimeInputContract.with_cpiReturnDataHandler {x : Input} {s : SvmState
       cpiBaselineNone := by
         have hEq : x'.hostState.cpiBaselineMem = x.hostState.cpiBaselineMem := by
           change s.cpiBaselineMem = x.hostState.cpiBaselineMem
-          exact congrArg SvmMeta.cpiBaselineMem h.inputRep.2.2.symm
+          exact congrArg SvmMeta.cpiBaselineMem h.inputRep.2.symm
         rw [hEq]
         exact h.cpiBaselineNone
       stackZero := h.stackZero
       callerOrigLensValid := ⟨specsO, ixLenO, hvO', fun k hk hNd => by
         have hEq : x'.hostState.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens := by
           change s.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens
-          exact congrArg SvmMeta.callerSlotOrigDataLens h.inputRep.2.2.symm
+          exact congrArg SvmMeta.callerSlotOrigDataLens h.inputRep.2.symm
         rw [hEq]
         exact hOrigO k hk hNd⟩ }
 

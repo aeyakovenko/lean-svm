@@ -476,7 +476,7 @@ theorem sourceCorrespondence_of_clockEntry {c : FullCursorReplayCertificate} {f 
     intro x s hR hSp
     have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
       simp only [machOf, MonoMach.mk.injEq]
-      exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
+      exact ⟨hR.inputRep.1, hR.inputRep.2⟩
     have hs : setSp s sbpfInitStackSp = s := setSp_self (hR.inputRep.2.1.symm.trans hSp)
     refine ⟨?_, hs ▸ hSafe s⟩
     rw [← hM, ← hR.ptrEq]
@@ -528,7 +528,7 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
     intro x s hR hSp
     have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
       simp only [machOf, MonoMach.mk.injEq]
-      exact ⟨hR.inputRep.1, hR.inputRep.2.2⟩
+      exact ⟨hR.inputRep.1, hR.inputRep.2⟩
     have hs : setSp s sbpfInitStackSp = s := setSp_self (hR.inputRep.2.1.symm.trans hSp)
     refine ⟨?_, hs ▸ hSafe s⟩
     rw [← hM, ← hR.ptrEq]
@@ -617,29 +617,9 @@ theorem namedFrontendTcb_of_clockEntry {c : FullCursorReplayCertificate} {f : En
         unfold checkNodeSteps at hSteps
         rw [hNC] at hSteps
         simp at hSteps
-  have hTrack : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-      MonoTrackable c.lowerReplay.ctx x := by
-    intro x s hR hSp code env k mc hst
-    obtain ⟨hT, _⟩ := hAll x s hR hSp (.running code env k mc) hst
-    obtain ⟨rfl, ⟨nid, hr, _⟩, _⟩ := hT code env k mc rfl
-    exact ⟨nid, [], hr⟩
-  have hBump : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-      ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-        (MonoState.init c.lowerReplay.monoProg x) st → SrcBumpReady c.cursorBundle.clock x st := by
-    intro x s hR hSp st hst code env k mc hms
-    subst hms
-    obtain ⟨hT, _⟩ := hAll x s hR hSp _ hst
-    obtain ⟨rfl, ⟨nid, hr, _⟩, _⟩ := hT code env k mc rfl
-    obtain ⟨n, nf, hn, _, hf, hsp, _, _⟩ := reachable_frontier_inv_with hF hr code env [] mc rfl
-    have hB := (node_checks hC hn hf).2.1
-    simp only [checkBump, decide_eq_true_eq] at hB
-    rw [hsp, hSp]
-    exact hB
   exact
     { sourceCorrespondence := hSrc.orRefuses
       boundaryAddrs := fun _ => hBoundary
-      monoTrackable := fun _ => hTrack
-      srcBumpReady := fun _ => hBump
       extraSyscalls := fun _ h => absurd hSyms h
       errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
 

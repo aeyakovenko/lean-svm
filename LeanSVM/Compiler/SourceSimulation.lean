@@ -27,7 +27,7 @@ def MachRel (mc : MonoMach) (s : SvmState) : Prop :=
 /-- Extract `MachRel` for the initial machine state from `EntrypointSemantics.InputRep`. -/
 theorem MachRel.of_inputRep {x : Input} {s : SvmState} (h : InputRep x s) :
     MachRel ⟨x.initMem, x.hostState⟩ s :=
-  ⟨h.1, h.2.2⟩
+  ⟨h.1, h.2⟩
 
 /-- Reconstructing `SvmState` from a related `MonoMach` recovers `s` identically. -/
 theorem MachRel.ofMemMeta_eq {mc : MonoMach} {s : SvmState} (h : MachRel mc s) :

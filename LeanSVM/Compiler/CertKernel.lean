@@ -30,7 +30,7 @@ import LeanSVM.Compiler.MeaningGen
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.ClockDischarge
-import LeanSVM.Svm.ElfStepNoAlloc
+import LeanSVM.Svm.ElfStepBridge
 
 set_option autoImplicit false
 
@@ -97,12 +97,11 @@ private def clockSafety (entry ds : String) (param : Nat) : String :=
 def targetName (certified : Bool) : String :=
   if certified then "certifiedElf_so" else "chainRefines_so"
 
-/-- Whether `certify` states `CertifiedElf`: no stack buffer and no `.rodata`, so that the program's
-result does not depend on where the stack starts. -/
+/-- Whether `certify` states `CertifiedElf`: no `.rodata`, so that the program's result does not depend on whether
+`.rodata` is in memory. -/
 def statesCertifiedElf (res : CertifiedCompileResult) : Bool :=
   match res.lowerEvidence? with
-  | some ev => StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg &&
-      res.optProg.rodata.size == 0 && LeanSVM.Compiler.StartShiftNoAlloc.checkStartFree ev.monoProg
+  | some _ => res.optProg.rodata.size == 0
   | none => false
 
 /-- The section appended inside the generated namespace. -/
@@ -139,14 +138,13 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   (if meaning.isSome then
     s!"  {c}Meaning.namedFrontendTcb_of_correspondence (c := fullCert)\n" ++
     "    (meaningCorrespondenceOrRefuses _ (fun _ _ h => h.1.ptrEq)) (by decide +kernel)\n" ++
-    "    (by decide +kernel) (by decide +kernel) neverErr0\n\n"
+    "    neverErr0\n\n"
   else if clock then
     s!"  {c}ClockDischarge.namedFrontendTcb_of_clockEntry (c := fullCert)\n" ++
     "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) neverErr0\n\n"
   else
     s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
-    "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) " ++
-      "neverErr0\n\n") ++
+    "    frontendSafe _root_.rfl (by decide +kernel) neverErr0\n\n") ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
@@ -154,9 +152,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   (if certified then
     "theorem certifiedElf_so :\n" ++
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
-    "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noAlloc fullCert\n" ++
-    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n" ++
-    s!"    {if refusing then "frontendCorr" else "frontendCorr.orRefuses"} (by decide +kernel) neverErr0\n\n"
+    "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noRodata fullCert\n" ++
+    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
@@ -295,7 +292,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     | .error why => some why
   let imports := imports ++
     "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++
-    "import LeanSVM.Svm.ElfStepNoAlloc\n"
+    "import LeanSVM.Svm.ElfStepBridge\n"
   let tail := rest ++
     dischargeSection entryStr defs param so clock (statesCertifiedElf res) meaning ++ footer
   let count := min jobs parts.chunks.length

@@ -155,13 +155,13 @@ theorem checked_correspondence :
   · rename_i h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
     refine ⟨⟨Err.arithmeticOverflow, x.initMem, x.hostState⟩, checked_mono_overflow x (hv.trans h), ?_⟩
-    exact OutputRep.of_exact rfl hi.2.2 hi.1
+    exact OutputRep.of_exact rfl hi.2 hi.1
   · rename_i h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
     refine ⟨⟨0, storeBytes x.initMem x.ptr .b8 (s.readU64 x.ptr + 1), x.hostState⟩, ?_, ?_⟩
     · have hm := checked_mono_increment x (by simpa [hv] using h)
       simpa only [CertifiedIR.and_mask64, hv] using hm
-    · apply OutputRep.of_exact rfl hi.2.2
+    · apply OutputRep.of_exact rfl hi.2
       rw [svmState_writeU64_eq_storeBytes, hi.1]
 
 /-- Extracted unary scalar success source. -/
@@ -179,7 +179,7 @@ theorem constant_correspondence :
   intro x s hi code s' hr
   rw [constOkEntry_run] at hr
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
-  exact ⟨⟨0, x.initMem, x.hostState⟩, constant_mono_halts x, OutputRep.of_exact rfl hi.2.2 hi.1⟩
+  exact ⟨⟨0, x.initMem, x.hostState⟩, constant_mono_halts x, OutputRep.of_exact rfl hi.2 hi.1⟩
 
 /-- Kernel checks for the source replay and optimizer chain of the real checked counter. -/
 theorem checked_frontend :

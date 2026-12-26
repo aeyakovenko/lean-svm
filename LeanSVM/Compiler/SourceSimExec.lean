@@ -331,7 +331,7 @@ private theorem init_eq {m : MonoProgram} {param : MonoVar} {body : MonoCode}
       .running body (MonoEnv.empty.bind param (.scalar ACC_MEM_LO)) [] (machOf s) := by
   have hM : (⟨x.initMem, x.hostState⟩ : MonoMach) = machOf s := by
     simp only [machOf, MonoMach.mk.injEq]
-    exact ⟨hIn.1, hIn.2.2⟩
+    exact ⟨hIn.1, hIn.2⟩
   rw [← hM, ← hPtr]
   unfold MonoState.init
   rw [hEntry]

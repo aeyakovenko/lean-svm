@@ -40,15 +40,6 @@ theorem _root_.LeanSVM.Svm.CalleeInputContract.serializedValid {x : Input} {s : 
 structure CalleeFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypoint) : Prop where
   sourceCorrespondence :
     SourceCorrespondenceOn CalleeDomain dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
-  monoTrackable :
-    (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
-      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
-      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = false →
-    ∀ (x : Input) (s : SvmState), CalleeDomain x s → MonoTrackable c.lowerReplay.ctx x
-  srcBumpReady : monoProgHasNoStackAlloc c.lowerReplay.monoProg = false →
-    ∀ (x : Input) (s : SvmState), CalleeDomain x s →
-    ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
-      (MonoState.init c.lowerReplay.monoProg x) st → SrcBumpReady c.cursorBundle.clock x st
   boundaryAddrs : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
     ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
       (MonoState.init c.lowerReplay.monoProg x) st →
@@ -97,7 +88,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
     obtain ⟨pid, mem, inv, inner, linked, cs, hMar, hsEq, hRic, hSp, hRo, hMir, hCpi⟩ := hExec
     let x' : Input := { x with privateRegion := priv }
     have hRic' : CalleeInputContract x' s := hRic.with_privateRegion priv c.cursorSpillPriv_below_acc
-    have hHostEq : x.hostState = s.toMeta := hRic.inputRep.2.2
+    have hHostEq : x.hostState = s.toMeta := hRic.inputRep.2
     have hCpiEq : x'.hostState.cpiHandler = inner := by
       change x.hostState.cpiHandler = inner
       rw [hHostEq, hsEq]
@@ -128,8 +119,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
       hRic'.ptrEq hRic'.inputRep.1 hIn'.spEq hIn'.privEq hIn'.rodata hIn'.roBound hIn'.cpiPriv
       (hTcb.syscallPreservesRodata x' s hDom hIn'.roBound)
       (hTcb.hostSafe x' s hDom hIn'.privEq hIn'.cpiPriv)
-    have hObs := cursorObligationsCert_of_frontend c (x := abiObservationInput x') hAbi.1.inputRep.host_stackSp hAbi.2
-      (fun h => hTcb.monoTrackable h _ s hAbi) (fun h => hTcb.srcBumpReady h _ s hAbi)
+    have hObs := cursorObligationsCert_of_frontend c (x := abiObservationInput x') hAbi.2
       (fun _ => hTcb.boundaryAddrs _ s hAbi) (fun _ h => hTcb.extraSyscalls h _ s hAbi)
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ := c.machineHalts_of_admissible ha hObs
       (hTcb.sourceCorrespondence _ s hAbi.1.inputRep hAbi rc post hRun)
