@@ -308,3 +308,81 @@ fn a_nested_call_takes_lamports_from_an_account_the_callee_does_not_own() {
         assert_eq!(svm.get_account(&target).unwrap().lamports, 1_001_000_000);
     }
 }
+
+// lean-svm#173: the runtime's rules at a call, on an input that the caller has changed. Each case states what LiteSVM
+// does; the `#guard`s of `Examples.ModelGaps` state what the model does, and mark with OPEN where the two differ.
+
+/// Runs `entry` on writable accounts of 8 bytes that the program owns, with `callee_entry` at `[8; 32]`, listed last.
+/// Returns the return data and the length of the last of the accounts.
+fn after_tampering(entry: &str, callee_entry: &str, accounts: u8) -> Result<(Vec<u8>, usize), InstructionError> {
+    let program = Address::new_from_array(PROGRAM);
+    let callee = Address::new_from_array(CALLEE);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked(entry)).unwrap();
+    svm.add_program(callee, &compile_unchecked(callee_entry)).unwrap();
+    let keys: Vec<Address> = (1..=accounts).map(|i| Address::new_from_array([i; 32])).collect();
+    let mut metas = Vec::new();
+    for key in &keys {
+        put(&mut svm, *key, program, 1_000_000_000, vec![0; 8]);
+        metas.push(AccountMeta::new(*key, false));
+    }
+    metas.push(AccountMeta::new_readonly(callee, false));
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: metas,
+    };
+    match send(&mut svm, &payer, ix) {
+        Ok(data) => Ok((data, svm.get_account(keys.last().unwrap()).unwrap().data.len())),
+        Err(TransactionError::InstructionError(0, err)) => Err(err),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_call_may_name_an_executable_account_writable() {
+    let program = Address::new_from_array(PROGRAM);
+    let callee = Address::new_from_array(CALLEE);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked("writableExecutable")).unwrap();
+    svm.add_program(callee, &compile_unchecked("idle")).unwrap();
+    assert!(svm.get_account(&callee).unwrap().executable);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![AccountMeta::new(callee, false)],
+    };
+    assert_eq!(send(&mut svm, &payer, ix).map(|_| ()), Ok(()));
+}
+
+#[test]
+fn the_callee_gets_the_length_that_the_info_says() {
+    // The length word of the input still says 8, so the account keeps 8 bytes.
+    let length = |n: u64| n.to_le_bytes().to_vec();
+    assert_eq!(after_tampering("sendShorter", "reportLength", 1), Ok((length(4), 8)));
+    assert_eq!(after_tampering("sendLonger", "reportLength", 1), Ok((length(16), 8)));
+}
+
+#[test]
+fn a_length_raised_before_a_call_has_the_same_limit() {
+    assert_eq!(after_tampering("raiseToLimit", "idle", 1), Ok((vec![], 8)));
+    assert_eq!(after_tampering("raiseOverLimit", "idle", 1), Err(InstructionError::InvalidRealloc));
+    assert_eq!(after_tampering("growAndPassOn", "idle", 1), Ok((vec![], 5000)));
+}
+
+#[test]
+fn a_call_knows_accounts_by_the_runtimes_record() {
+    assert_eq!(after_tampering("renameKey", "idle", 1), Err(InstructionError::MissingAccount));
+    assert_eq!(after_tampering("overwriteMarker", "idle", 3), Ok((vec![], 8)));
+    assert_eq!(after_tampering("overwriteCount", "idle", 2), Ok((vec![], 8)));
+    assert_eq!(after_tampering("markExecutable", "idle", 1), Err(InstructionError::MissingAccount));
+}
+
+#[test]
+fn a_call_takes_the_first_info_of_a_key() {
+    assert_eq!(after_tampering("trueInfoFirst", "idle", 1), Ok((vec![], 8)));
+    assert_eq!(
+        after_tampering("copiedInfoFirst", "idle", 1),
+        Err(InstructionError::ProgramFailedToComplete)
+    );
+}

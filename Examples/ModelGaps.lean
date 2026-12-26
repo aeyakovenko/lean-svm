@@ -267,6 +267,101 @@ def payByCallListedTwice (input : Ptr) : SolanaM Unit := do
   let rc ← sysInvokeSignedC buf infos 4 0 0
   SolanaM.require (rc == 0) rc
 
+/-! ### #173: the runtime's rules at a call, on an input that the caller has changed -/
+
+/-- A callee that returns the length of its account. -/
+def reportLength (input : Ptr) : SolanaM Unit := do
+  let (account, _, _) ← Input.parse1 input
+  let out ← stackAlloc 8
+  storeU64 out 0 (← AccountView.dataLen account)
+  setReturnData out 8
+
+/-- Calls `callee` with one writable meta for `account` and `count` infos. `before` changes what is to be sent: it gets
+the metas and the infos, which hold `account` twice. -/
+@[always_inline, inline] private def callWith (account callee : AccountView) (count : UInt64)
+    (before : Ptr → Ptr → SolanaM Unit) : SolanaM Unit := do
+  let buf ← stackAlloc 184
+  let metas := buf + 40
+  let infos := buf + 56
+  let out := buf + 176
+  CPI.writeMeta metas account 1 0
+  CPI.writeAccountInfo infos account
+  CPI.writeAccountInfo (infos + 56) account
+  CPI.writeInstruction buf (AccountView.keyPtr callee) metas 1 out 0
+  before metas infos
+  let rc ← sysInvokeSignedC buf infos count 0 0
+  SolanaM.require (rc == 0) rc
+
+/-- The meta of an executable account is writable. Accounts: the callee. -/
+def writableExecutable (input : Ptr) : SolanaM Unit := do
+  let (callee, _, _) ← Input.parse1 input
+  callWith callee callee 0 fun _ _ => pure ()
+
+/-- Sends `len` as the length of the account, and leaves the length word of its input alone. Accounts: the program's
+account (8 bytes), the callee. -/
+@[always_inline, inline] private def sendLength (len : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  callWith account callee 1 fun _ infos => storeU64 infos 16 len
+
+def sendShorter (input : Ptr) : SolanaM Unit := sendLength 4 input
+def sendLonger (input : Ptr) : SolanaM Unit := sendLength 16 input
+
+/-- Writes a new length to the info and to the input, calls, and puts the old one back. Accounts: the program's account,
+the callee. -/
+@[always_inline, inline] private def resizeAndCall (len : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let old ← AccountView.dataLen account
+  callWith account callee 1 fun _ infos => do
+    storeU64 infos 16 len
+    rawStoreU64 (account + ABI.accDataLenOffset) len
+  rawStoreU64 (account + ABI.accDataLenOffset) old
+
+def raiseToLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10248 input
+def raiseOverLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10249 input
+
+/-- Grows its account to 5000 bytes and passes it on. Accounts: the program's account (8 bytes), the callee. -/
+def growAndPassOn (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  rawStoreU64 (account + ABI.accDataLenOffset) 5000
+  callWith account callee 1 fun _ _ => pure ()
+
+/-- Writes another key over its account's key and names the account by it. Accounts: an account, the callee. -/
+def renameKey (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  rawStoreU64 (account + ABI.accKeyOffset) 0x0505050505050505
+  callWith account callee 1 fun _ _ => pure ()
+
+/-- Writes over the marker of the second account and calls on the third. Accounts: any, any, an account, the callee. -/
+def overwriteMarker (input : Ptr) : SolanaM Unit := do
+  let (_, middle, account, callee, _, _) ← Input.parse4 input
+  storeU8 middle 0 0
+  callWith account callee 1 fun _ _ => pure ()
+
+/-- Says in its input that it has one account and calls on the second. Accounts: any, an account, the callee. -/
+def overwriteCount (input : Ptr) : SolanaM Unit := do
+  let (_, account, callee, _, _) ← Input.parse3 input
+  rawStoreU64 input 1
+  callWith account callee 1 fun _ _ => pure ()
+
+/-- Marks its account executable and calls with a read-only meta and no info for it. Accounts: an account, the
+callee. -/
+def markExecutable (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  storeU8 account ABI.accIsExecutableOffset 1
+  callWith account callee 0 fun metas _ => storeU8 metas 8 0
+
+/-- Two infos with the same key; the lamports of the one at `bad` are a copy on the stack. Accounts: an account, the
+callee. -/
+@[always_inline, inline] private def twoInfos (bad : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, callee, _, _) ← Input.parse2 input
+  let copy ← stackAlloc 16
+  storeU64 copy 0 (← loadU64 (account + ABI.accLamportsOffset) 0)
+  storeU64 copy 8 (← AccountView.dataLen account)
+  callWith account callee 2 fun _ infos => storeU64 infos (bad * 56 + 8) copy
+
+def trueInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 1 input
+def copiedInfoFirst (input : Ptr) : SolanaM Unit := twoInfos 0 input
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -473,5 +568,39 @@ private def endAccepted (tx : HarnessTx) (handler : Ptr → SolanaM Unit) : Bool
 #guard endAccepted (ownTx [0, 0]) disown
 #guard !endAccepted (ownTx [0x12, 0x34]) disownThenCall
 #guard !endAccepted (ownTx [0, 0, 0, 0, 0, 0, 0, 0]) growAroundCall
+
+/-! ### #173: the same programs in the model -/
+
+/-- The callee answers success and changes nothing: the guards are about what the call itself accepts. -/
+private def agree : VerifyCpiHandler := fun mem _ => (0, mem)
+
+private def account (owner : Pubkey) (key : UInt8) : HarnessAcc :=
+  { key := testPubkey key, owner := owner, lamports := 1000000000, data := bytesOfList (List.replicate 8 0),
+    isWritable := true }
+
+private def callTx (accounts : List HarnessAcc) : HarnessTx :=
+  { programId := program, accounts := accounts ++ [{ key := calleeId, executable := true }], cpiHandler := agree }
+
+private def own : HarnessTx := callTx [account program 1]
+
+-- OPEN: Solana runs this one.
+#guard !({ programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
+           cpiHandler := agree : HarnessTx }).succeeds writableExecutable
+-- OPEN: Solana runs these two.
+#guard !own.succeeds sendShorter
+#guard !own.succeeds sendLonger
+#guard own.succeeds raiseToLimit
+-- OPEN: Solana refuses this one.
+#guard own.succeeds raiseOverLimit
+#guard own.succeeds growAndPassOn
+-- OPEN: Solana refuses this one.
+#guard own.succeeds renameKey
+-- OPEN: Solana runs these two.
+#guard !(callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
+#guard !(callTx [account program 2, account program 1]).succeeds overwriteCount
+-- OPEN: Solana refuses this one.
+#guard own.succeeds markExecutable
+#guard own.succeeds trueInfoFirst
+#guard !own.succeeds copiedInfoFirst
 
 end Examples.ModelGaps
