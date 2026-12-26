@@ -501,9 +501,12 @@ private def before : UInt64 → UInt8 := fun a => if a == 1008 || a == 2000 then
 #guard cpiDataLensValid before (fun _ => 0) lengthCells [other]
 #guard !cpiDataLensValid before (fun a => if a == 4008 then 1 else 0) lengthCells [other]
 
--- #237: the entry's length must be the account's also for one passed read-only. Here the account is empty.
-#guard cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [other]
-#guard !cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [{ other with dataLen := 8 }]
+-- #237: the entry's length must be the account's also for one passed read-only, unless the caller may resize it
+-- (`cpiCallerMayResize`). Here the account is empty, and in `foreign` another program owns it.
+private def foreign : CpiInvocation := { lengthCells with callerProgramId := List.replicate 32 5 }
+#guard cpiDataLensValid (fun _ => 0) (fun _ => 0) foreign [other]
+#guard !cpiDataLensValid (fun _ => 0) (fun _ => 0) foreign [{ other with dataLen := 8 }]
+#guard cpiDataLensValid (fun _ => 0) (fun _ => 0) lengthCells [{ other with dataLen := 8 }]
 
 -- #193: a linked callee may come back with an account under a third owner, whatever it holds: here it starts with
 -- 8 bytes and the byte at 3000, in its owner, changes. (`assignByCall` is too slow to run here. LiteSVM runs it.)
@@ -625,9 +628,8 @@ private def own : HarnessTx := callTx [account program 1]
 -- OPEN: Solana runs this one.
 #guard !({ programId := program, accounts := [{ key := calleeId, executable := true, isWritable := true }],
            cpiHandler := agree : HarnessTx }).succeeds writableExecutable
--- OPEN: Solana runs these two.
-#guard !own.succeeds sendShorter
-#guard !own.succeeds sendLonger
+#guard own.succeeds sendShorter
+#guard own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
 #guard !own.succeeds raiseOverLimit
 #guard own.succeeds growAndPassOn
