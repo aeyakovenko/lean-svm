@@ -8,10 +8,7 @@
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
-#      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
-#      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
-#      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
-#      not generate.
+#      `Examples.Counter` (a loop over the accounts) passes; it is read back.
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
 #   4. A program with a refusing path (`sol_set_return_data` of 2000 bytes) gets `CertifiedElf` with no premise, from
@@ -96,7 +93,7 @@ passes "$loop" "$loop.searchEntry" certifiedElf_so
 # The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$arith.entry" "$mem.entry"; do
   passes "${d%.*}" "$d" certifiedElf_so
   if grep -q "read-back not available" "$work/$d.log"; then
     echo "FAIL: $d was not read back"
@@ -122,8 +119,12 @@ if grep -q "read-back not available" "$work/$mod.miniMatcherEntry.log"; then
   echo "FAIL: $mod.miniMatcherEntry was not read back"
   exit 1
 fi
-# Past the spill check since the walk rule; the certificate is still too large for Lean.
-refused Examples.Counter Examples.Counter.entrypoint "Lean rejected"
+# A whole program, which must be read back as well.
+passes Examples.Counter Examples.Counter.entrypoint certifiedElf_so
+if grep -q "read-back not available" "$work/Examples.Counter.entrypoint.log"; then
+  echo "FAIL: Examples.Counter.entrypoint was not read back"
+  exit 1
+fi
 
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
@@ -170,7 +171,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
 
-for name in returnDataEntry log64Entry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
+for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"

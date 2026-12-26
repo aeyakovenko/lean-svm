@@ -612,33 +612,44 @@ def lookupSymFacts (m : List (BlockId × List SymFact)) (bid : BlockId) : List S
   | some (_, fs) => fs
   | none => []
 
-/-- Pure, total translation validator for `Optimize.forwardOptPass` given candidate per-block
-    symbolic-fact map `factMap` and reachable-block set `reach`. -/
-def checkForwardOptStep (f f' : Func)
-    (factMap : List (BlockId × List SymFact)) (reach : List BlockId) : Bool :=
+/-- `checkForwardOptStep` with the set of reached blocks as a function. -/
+def checkForwardOptStepWith (reach : BlockId → Bool) (f f' : Func)
+    (factMap : List (BlockId × List SymFact)) : Bool :=
   (f.params == f'.params) &&
   checkBlocksCFG f.params f.blocks.toList &&
   checkBlocksCFG f'.params f'.blocks.toList &&
   (f.blocks.size == f'.blocks.size) &&
-  reach.contains 0 &&
+  reach 0 &&
   (lookupSymFacts factMap 0).isEmpty &&
   (List.zip f.blocks.toList f'.blocks.toList).all fun (b, b') =>
     (b.id == b'.id) &&
     (b.params == b'.params) &&
-    if !reach.contains b.id then true
+    if !reach b.id then true
     else
       match checkForwardStmts (lookupSymFacts factMap b.id) [] b.stmts.toList b'.stmts.toList with
       | none => false
       | some endFacts =>
         checkForwardTerm endFacts b.term b'.term &&
         b'.term.edges.all fun (tgt, args) =>
-          reach.contains tgt &&
+          reach tgt &&
           match findBlock? f.blocks.toList tgt with
           | some tb =>
             listNoDup tb.params.toList &&
             (tb.params.size == args.size) &&
             (lookupSymFacts factMap tgt).all (checkSymFactEdgeOne endFacts tb.params.toList args.toList)
           | none => false
+
+/-- Pure, total translation validator for `Optimize.forwardOptPass` given candidate per-block
+    symbolic-fact map `factMap` and reachable-block set `reach`. -/
+def checkForwardOptStep (f f' : Func)
+    (factMap : List (BlockId × List SymFact)) (reach : List BlockId) : Bool :=
+  checkForwardOptStepWith (natMask reach).testBit f f' factMap
+
+theorem checkForwardOptStep_eq (f f' : Func)
+    (factMap : List (BlockId × List SymFact)) (reach : List BlockId) :
+    checkForwardOptStep f f' factMap reach =
+      checkForwardOptStepWith (fun b => reach.contains b) f f' factMap := by
+  rw [checkForwardOptStep, testBit_natMask]
 
 /-! ### Soundness Lemmas for `SymFact`, `MemFact`, and `checkForwardOptStep` -/
 
@@ -2590,7 +2601,7 @@ theorem checkForwardOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset :
     (f f' : Func) (factMap : List (BlockId × List SymFact)) (reach : List BlockId)
     (hCheck : checkForwardOptStep f f' factMap reach = true) :
     FuncSameProgEquiv sys f f' := by
-  unfold checkForwardOptStep at hCheck
+  rw [checkForwardOptStep_eq] at hCheck; unfold checkForwardOptStepWith at hCheck
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hCheck
   rcases hCheck with ⟨⟨⟨⟨⟨⟨hPar, hCfg1⟩, hCfg2⟩, hSz⟩, h0Reach⟩, h0Empty⟩, hBlks⟩
   have hLen : f.blocks.toList.length = f'.blocks.toList.length := by simpa using hSz
@@ -3090,9 +3101,11 @@ theorem validateFuncOptTrace_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
     have hStepPar : s.before.params.size = s.after.params.size := by
       unfold validateOptStepWithCert at hStep
       cases hk : s.kind <;> rw [hk] at hStep <;> cases c <;> simp at hStep
-      · unfold checkForwardOptStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1.1
+      · rw [checkForwardOptStep_eq] at hStep; unfold checkForwardOptStepWith at hStep
+        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1.1
       · unfold checkJumpThreadStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
-      · unfold checkDceStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
+      · rw [checkDceStep_eq] at hStep; unfold checkDceStepWith at hStep
+        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
       · unfold checkCfgCleanupStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · unfold checkSwitchDispatchStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
     exact ⟨hL1.trans (hL2.trans hLRest), (congrArg Array.size hP).trans (hStepPar.trans hPRest),

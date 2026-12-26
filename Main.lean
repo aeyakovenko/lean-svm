@@ -26,6 +26,7 @@ private def usage : String :=
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
+  "  lean-svm read-back <ModuleName> <EntrypointDecl> <out.lean>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
@@ -65,6 +66,11 @@ def main (args : List String) : IO UInt32 := do
     return if allOk then 0 else 1
   | ["--oracle"] | ["oracle"] =>
     runOracleStdinLoop (← IO.getStdin)
+  | ["read-back", modStr, declStr, out] =>
+    initSearchPath (← findSysroot)
+    searchPathRef.modify ((".lake" : System.FilePath) / "build" / "lib" / "lean" :: ·)
+    let env ← importModules #[{ module := parseName modStr }] {}
+    CertKernel.writeReadBack env modStr (parseName declStr) out
   | "certify" :: modStr :: declStr :: rawFlags =>
     let requireBounds := rawFlags.contains "--require-read-bounds"
     let flags := rawFlags.filter (· != "--require-read-bounds")

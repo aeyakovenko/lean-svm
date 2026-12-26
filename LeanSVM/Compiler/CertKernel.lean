@@ -248,7 +248,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   -- Read the lowered code back where that is supported. The rest keeps the symbolic run.
   let readBack : Except String String :=
     if !LeanSVM.Compiler.LowerReachEndToEnd.checkNoPrivate ctx then .error "compiler-made stack slots"
-    else MeaningGen.render ev.monoProg entryStr (defs.map toString) (meaningSig env)
+    else MeaningGen.render ev.monoProg entryStr (meaningSig env)
   let meaning := readBack.toOption
   let imports := if meaning.isSome then "import LeanSVM.Compiler.MeaningTcb\n" else ""
   let whyNot := match readBack with
@@ -430,6 +430,32 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     IO.println ((outs.getLast?.map (·.stdout)).getD "")
     IO.println s!"axioms: {axs}"
     IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
+    return 0
+
+/-- Writes the read-back of each function of a program to `out`, for `scripts/check-read-back.sh`, which
+    lets Lean check it. The lines `-- function <name>` and `-- calls <names>` start the text of a
+    function. The functions that are not read are printed with the reason. This also covers programs
+    that `certify` refuses. -/
+def writeReadBack (env : Environment) (targetMod : String) (entry : Name) (out : System.FilePath) :
+    IO UInt32 := do
+  let read : Except String (MonoProgram × List MeaningGen.FunctionText) := do
+    let (m, _) ← LowerExtract.extractForLower env entry
+    return (m, ← MeaningGen.renderEach m (toString entry) (meaningSig env))
+  match read with
+  | .error e =>
+    IO.eprintln s!"read-back FAIL ({entry}): {e}"
+    return 1
+  | .ok (m, functions) =>
+    let texts := functions.filterMap fun f => f.text.toOption.map fun text =>
+      s!"-- function {f.name}\n-- calls {" ".intercalate (f.calls.map toString)}\n{text}"
+    for f in functions do
+      if let .error why := f.text then IO.println s!"not read {f.name}: {why}"
+    IO.FS.writeFile out <|
+      s!"import LeanSVM.Compiler.MeaningTcb\nimport LeanSVM.Compiler.FrontendDischarge\nimport {targetMod}\n" ++
+      "set_option autoImplicit false\nnoncomputable section\nnamespace ReadBack\n\n" ++
+      (CertDump.renderMonoProg m).1 ++ "\n\n" ++
+      "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata := []\n\n" ++
+      String.join texts ++ "end ReadBack\n"
     return 0
 
 end LeanSVM.Compiler.CertKernel

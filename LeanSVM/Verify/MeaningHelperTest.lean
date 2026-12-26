@@ -165,4 +165,34 @@ def roundedEntry (input : Ptr) : SolanaM Unit := do
   let q ← rounded input 3
   note q
 
+/-- A structure through a join point, with a `Bool` that is a literal from one jump and computed by the
+other. -/
+structure Quote where
+  price : UInt64
+  size : UInt64
+  ok : Bool
+
+def quoteEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  let q : Quote ← if a < b then do
+      note a
+      pure ⟨a, b, true⟩
+    else pure ⟨b, a + 1, b == 7⟩
+  note q.price
+  if q.ok then note q.size
+  note (q.price + q.size)
+
+@[noinline] def small (x : UInt64) : SolanaM Unit := do
+  if x = 7 then SolanaM.fail 3
+  note x
+
+/-- The whole result of a call that may fail goes through a join point, which passes on the error. -/
+def eitherEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let b ← loadU64 (input + 8)
+  if a < 100 then small b else small (a + 5)
+  note a
+  note (b + a)
+
 end LeanSVM.Verify.MeaningHelperTest
