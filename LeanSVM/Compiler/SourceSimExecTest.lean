@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.SourceSimExecTest (`lean-svm#127`):
   `svm_safe_exec` on a multi-helper program lowered by the production extractor: both
-  `sourceCorrespondence` and `boundaryAddrs` come from one `SafeEntry` proof.
+  `sourceCorrespondence` comes from one `SafeEntry` proof.
 -/
 import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.LowerExtract
@@ -77,14 +77,6 @@ private abbrev Dom (x : Input) (s : SvmState) : Prop :=
 
 theorem handler_sourceCorrespondence : SourceCorrespondenceOn Dom handler mono [] :=
   handler_safe.sourceCorrespondence mono_entry (fun _ _ h => h.1.ptrEq) (fun _ _ _ _ => trivial)
-
-theorem handler_boundaryAddrs (bcert : BoundaryLoadCert) (ctx : LowerCtx)
-    (hNoExt : checkNoExternNodes ctx = true) (x : Input) (s : SvmState)
-    (hR : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
-    ∀ st, MonoStepStar mono [] (MonoState.init mono x) st →
-      BoundaryAddrsInAccountMem bcert ctx x st :=
-  handler_safe.boundaryAddrs (P := Dom) mono_entry (fun _ _ h => h.1.ptrEq)
-    (fun _ _ _ _ => trivial) bcert ctx hNoExt x s hR.inputRep ⟨hR, hSp⟩
 
 /-! ## Arithmetic, narrow-width and standard-wrapper coverage -/
 

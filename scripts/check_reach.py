@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every module that build-and-test.sh, check-replay.sh or an svm-runner test compiles is built by a plain
+"""Every module that build-and-test.sh, check-certify-examples.sh or an svm-runner test compiles is built by a plain
 `lake build`. Otherwise those tests stop on a clean checkout, or run against an old object file."""
 import pathlib
 import re
@@ -21,7 +21,7 @@ while todo:
         reached.add(module)
         todo += IMPORT.findall(path(module).read_text())
 
-users = [ROOT / "scripts/build-and-test.sh", ROOT / "scripts/check-replay.sh"]
+users = [ROOT / "scripts/build-and-test.sh", ROOT / "scripts/check-certify-examples.sh"]
 users += sorted((ROOT / "svm-runner").glob("tests/*.rs")) + sorted((ROOT / "svm-runner").glob("src/**/*.rs"))
 missing = 0
 for user in users:

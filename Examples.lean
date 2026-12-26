@@ -16,6 +16,8 @@ import Examples.HelperWalkReplay
 import Examples.PdaReturnData
 import Examples.Blake3Secp256k1
 import Examples.Issue60Regression
+import Examples.BoolAcrossCall
+import Examples.CallSeven
 import Examples.JoinConstantReplay
 import Examples.RecordJoinProgramReplay
 import Examples.RecordJoinReplay
@@ -24,3 +26,4 @@ import Examples.WalkSpillRegression
 import Examples.DslCertGate
 import Examples.ZeroFillRepro
 import Examples.ModelGaps
+import Examples.TwoResultEscape

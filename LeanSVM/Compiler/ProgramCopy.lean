@@ -57,6 +57,9 @@ def copyStmt : Stmt → Stmt
   | .syscall dst? sym args => .syscall (dst?.map fresh) (copyString sym) (copyRegs args)
   | .call dst? fnLabel args => .call (dst?.map fresh) (copyString fnLabel) (copyRegs args)
   | .rodataLoad sz dst idx roOff nElems => .rodataLoad sz (fresh dst) idx roOff nElems
+  | .alloc dst size => .alloc (fresh dst) size
+  | .callTagWord tag word fnLabel args =>
+    .callTagWord (fresh tag) (fresh word) (copyString fnLabel) (copyRegs args)
 
 theorem option_map_fresh (o : Option VReg) : o.map fresh = o := by
   cases o with
@@ -76,6 +79,7 @@ def copyTerm : Term → Term
     .brCmpImm op lhs imm tBlk (copyRegs tArgs) eBlk (copyRegs eArgs)
   | .ret val => .ret (fresh val)
   | .unreach => .unreach
+  | .retTagWord tag word => .retTagWord (fresh tag) (fresh word)
 
 theorem copyTerm_eq (t : Term) : copyTerm t = t := by
   cases t

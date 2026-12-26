@@ -6,6 +6,7 @@
 
   Every test compiles purely in the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`).
 -/
+import LeanSVM.Compiler.DataLenBoundsInfer
 import LeanSVM.Compiler.DataLenBoundsSound
 import LeanSVM.Compiler.DataLenBoundsNeutral
 import LeanSVM.Compiler.DataLenBoundsSynth
@@ -758,6 +759,37 @@ theorem folded_guarded_certified : (synthDataLenBoundsCert (foldedProg 96)).isSo
 /-- One byte past the guard (`data[1..9)`) is not. -/
 theorem folded_past_guard_rejected : (synthDataLenBoundsCert (foldedProg 97)).isSome = false := by
   decide
+
+/-! ### A callee that returns a tag and a word (lean-svm#173) -/
+
+/-- The callee reads `data[0..8)` of account 0 and returns it as the word; the entry guards `data_len >= 8`. -/
+def twoWordProg (off : Int16) (entryLoad : List Stmt) : Program where
+  entry := {
+    name := "two_word_handler"
+    params := #[0]
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 1 0 88], term := .brCmpImm .ult 1 8 1 #[] 2 #[] },
+      { id := 1, stmts := #[.constImm 2 1], term := .ret 2 },
+      { id := 2, stmts := (.callTagWord 3 4 "fn_1_" #[0] :: entryLoad).toArray, term := .ret 3 }
+    ]
+  }
+  helpers := #[{
+    name := "two_word"
+    labelPrefix := "fn_1_"
+    isEntry := false
+    params := #[0]
+    blocks := #[{ id := 0, stmts := #[.load .b8 1 0 off, .constImm 2 0], term := .retTagWord 2 1 }]
+  }]
+  rodata := ByteArray.empty
+
+/-- info: true -/
+#guard_msgs in #eval (inferDataLenBoundsCert (twoWordProg 96 [])).isSome
+/- The callee reads one byte past the guard. -/
+/-- info: false -/
+#guard_msgs in #eval (inferDataLenBoundsCert (twoWordProg 97 [])).isSome
+/- Nothing is claimed about the word, so the entry may not read at it. -/
+/-- info: false -/
+#guard_msgs in #eval (inferDataLenBoundsCert (twoWordProg 96 [.binOp .add64 5 0 4, .load .b8 6 5 96])).isSome
 
 end LeanSVM.Compiler.DataLenBounds.Tests
 

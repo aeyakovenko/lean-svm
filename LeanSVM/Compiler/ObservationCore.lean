@@ -86,21 +86,21 @@ open LeanSVM.Compiler.ProgramRefinement
 /-- Executable source entrypoints take the serialized input pointer. -/
 abbrev Entrypoint := Ptr → SolanaM Unit
 
-/-- Runtime inputs agree on memory, stack pointer, and host metadata.
-    Rodata placement and the observation's private region are independent parameters. -/
+/-- Runtime inputs agree on memory and host metadata. `x.initStackSp` is the machine's frame pointer and `s.stackSp`
+    the model's `stackAlloc` pointer; they are independent. So are rodata placement and the private region. -/
 def InputRep (x : Input) (s : SvmState) : Prop :=
-  x.initMem = s.mem ∧ x.initStackSp = s.stackSp ∧ x.hostState = s.toMeta
+  x.initMem = s.mem ∧ x.hostState = s.toMeta
 
-/-- The two stack pointers of a represented input are the same. -/
-theorem InputRep.host_stackSp {x : Input} {s : SvmState} (h : InputRep x s) : x.hostState.stackSp = x.initStackSp := by
-  rw [h.2.2, h.2.1]
+/-- The host's stack pointer of a represented input is the model's. -/
+theorem InputRep.host_stackSp {x : Input} {s : SvmState} (h : InputRep x s) : x.hostState.stackSp = s.stackSp := by
+  rw [h.2]
   rfl
 
 /-- Runtime snapshots represent inputs for any rodata placement and private region. -/
 theorem InputRep.ofSvmState (ptr : Ptr) (s : SvmState) (rodataBase : UInt64)
-    (privateRegion : UInt64 → Prop) :
-    InputRep (Input.ofSvmState ptr s s.stackSp rodataBase privateRegion) s :=
-  ⟨rfl, rfl, rfl⟩
+    (privateRegion : UInt64 → Prop) {sp : UInt64} :
+    InputRep (Input.ofSvmState ptr s sp rodataBase privateRegion) s :=
+  ⟨rfl, rfl⟩
 
 /-- Relocating immutable data does not change the represented runtime input. -/
 theorem InputRep.with_rodataBase {x : Input} {s : SvmState}

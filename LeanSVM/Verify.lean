@@ -154,14 +154,10 @@ import LeanSVM.Verify.ReadBytesInverse
 import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.SlotFrameAuto
 import LeanSVM.Verify.TokenTransferAuto
-import LeanSVM.Verify.CertifiedProgramAutoCore
-import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.DispatchFrameTactic
 import LeanSVM.Verify.CpiStageTactic
 import LeanSVM.Verify.AccountHeaderTactic
-import LeanSVM.Verify.CheckedProgramAutoCore
-import LeanSVM.Verify.CheckedProgramAuto
 import LeanSVM.Verify.CpiAgaveParity
 import LeanSVM.Verify.CpiCallerFrame
 import LeanSVM.Verify.CpiCallerReread
@@ -183,8 +179,6 @@ import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.TxCpiWallAuto
 import LeanSVM.Verify.CheckedDispatchPrelude
 import LeanSVM.Verify.CheckedDispatch
-import LeanSVM.Verify.HandlerCertified
-import LeanSVM.Verify.StrictInput
 import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.AccountFunding

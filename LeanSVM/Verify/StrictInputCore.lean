@@ -3,8 +3,7 @@ import LeanSVM.Verify.CheckedDispatchPrelude
 
 /-!
 Core alias rejection and `StrictInput.Prefix` without compiler or certificate imports
-(`lean-svm#124`). Keeps `LeanSVM.Program` free of `HandlerCertified` /
-`CheckedDispatch` / `Compiler.*` transitive imports.
+(`lean-svm#124`). Keeps `LeanSVM.Program` free of `Compiler.*` transitive imports.
 -/
 set_option autoImplicit false
 

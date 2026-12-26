@@ -46,7 +46,7 @@ def propagateTerm (blocks : List Block) (blk : Block) (env1 : DataLenEnv)
     match (if tOk then pushEdge (envMap, wl) tBlk tArgs tEnv else some (envMap, wl)) with
     | none => none
     | some st1 => if eOk then pushEdge st1 eBlk eArgs eEnv else some st1
-  | .ret _ | .unreach => some (envMap, wl)
+  | .ret _ | .unreach | .retTagWord _ _ => some (envMap, wl)
 
 /-- Bounded worklist abstract interpreter synthesizing a `FuncDataLenCert` for one function. -/
 private def synthFuncWorklist (numSlots curRank : Nat) (helpers : List Func)

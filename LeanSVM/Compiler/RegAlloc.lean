@@ -148,12 +148,20 @@ def orderBlocksRPO (f : Func) : Array Block := Id.run do
       rpo := rpo.push blk
   return rpo
 
+/-- The registers that carry the arguments of a call, in order. A syscall reads the first five; a
+    local call may fill `r6` and `r7` too. The VM saves those two after the argument moves, so a
+    call with six or seven arguments overwrites the caller's own `r6` and `r7`. -/
+def argRegList : List SBPF.Reg :=
+  [SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5, SBPF.Reg.r6, SBPF.Reg.r7]
+
 private structure LiveInterval where
   vreg         : VReg
   startPos     : Nat
   endPos       : Nat
   useCount     : Nat
   crossesCall  : Bool
+  /-- The largest argument count above five among the calls crossed, else `0`. -/
+  argClobber   : Nat := 0
   preferReg?   : Option SBPF.Reg := none
   coalesceSrc? : Option VReg := none
   forbidR5     : Bool := false
@@ -212,7 +220,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       for u in s.usedRegs do
         useCounts := bumpUse useCounts u w
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defs := defs.insert d
         -- Coalescing hint: 2-address ALU `dst = op lhs, ...` prefers `lhs`'s register!
         match s with
@@ -280,6 +288,8 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
   let mut firstDef : Std.HashMap VReg Nat := {}
   let mut lastUse  : Std.HashMap VReg Nat := {}
   let mut callPositions : Array Nat := #[]
+  -- Calls with more than five arguments: position and argument count.
+  let mut wideCalls : Array (Nat × Nat) := #[]
   let mut pos : Nat := 1
 
   let recStart (m : Std.HashMap VReg Nat) (v : VReg) (p : Nat) : Std.HashMap VReg Nat :=
@@ -310,7 +320,11 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
         lastUse := recEnd lastUse u pos
       if s.isCallLike then
         callPositions := callPositions.push pos
-      if let some d := s.defReg? then
+        match s with
+        | .call _ _ args | .callTagWord _ _ _ args =>
+          if args.size > 5 then wideCalls := wideCalls.push (pos, args.size)
+        | _ => pure ()
+      for d in s.defRegs do
         firstDef := recStart firstDef d pos
         lastUse  := recEnd lastUse d pos
       pos := pos + 1
@@ -321,9 +335,9 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       lastUse := recEnd lastUse v bEnd
     pos := pos + 1
 
-  let argRegs := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
+  let argRegs := argRegList.toArray
   let mut paramPref : Std.HashMap VReg SBPF.Reg := {}
-  for idx in [0:min f.params.size 5] do
+  for idx in [0:min f.params.size 7] do
     paramPref := paramPref.insert f.params[idx]! argRegs[idx]!
   -- Caller-side call/syscall argument register preferences (`args[i] → argRegs[i]`):
   -- eliminates argument-shuffling `mov` chains before local calls and syscalls!
@@ -331,7 +345,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
     for s in blk.stmts do
       match s with
       | .call _ _ args | .syscall _ _ args =>
-        for idx in [0:min args.size 5] do
+        for idx in [0:min args.size 7] do
           let av := args[idx]!
           if !paramPref.contains av then
             paramPref := paramPref.insert av argRegs[idx]!
@@ -370,6 +384,8 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       endPos := uPos
       useCount := useCounts.getD v 1
       crossesCall := crosses
+      argClobber := wideCalls.foldl (init := 0) fun n (p, k) =>
+        if dPos < p && p < uPos then max n k else n
       preferReg? := pref?
       coalesceSrc? := coalesceHints.get? v
     }
@@ -404,7 +420,7 @@ private def runLinearScan (intervals : Array LiveInterval)
     activeSpills := stillSpilled
 
     let basePool : Array SBPF.Reg :=
-      if iv.crossesCall then calleeRegs
+      if iv.crossesCall then calleeRegs.filter (fun r => !(argRegList.take iv.argClobber).contains r)
       else if iv.forbidR5 then callerRegs.filter (fun r => r != SBPF.Reg.r5) ++ calleeRegs
       else callerRegs ++ calleeRegs
 
@@ -496,7 +512,7 @@ private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
       match s with
       | .constImm d v => constVals := constVals.insert d v
@@ -515,7 +531,7 @@ private def termEdges (t : Term) : List (BlockId × Array VReg) :=
   | .br _ t ta e ea => [(t, ta), (e, ea)]
   | .brCmp _ _ _ t ta e ea => [(t, ta), (e, ea)]
   | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
-  | .ret _ | .unreach => []
+  | .ret _ | .unreach | .retTagWord _ _ => []
 
 /-- Direct operand uses of a terminator (excluding edge arguments). Exact local mirror of
     `Validate.Term.directUses`. -/
@@ -527,6 +543,7 @@ private def termDirectUses (t : Term) : Array VReg :=
   | .brCmpImm _ l _ _ _ _ _ => #[l]
   | .ret v => #[v]
   | .unreach => #[]
+  | .retTagWord t w => #[t, w]
 
 /-- Exact replica of the `liveOut` half of `Validate.computeLivenessCert`: the validator seeds every
     block liveOut with its outgoing edge args (the interval liveness above does not), so the
@@ -548,7 +565,7 @@ private def computeValidatorLiveOut (f : Func) (blocks : Array Block) :
     for s in blk.stmts do
       for u in s.usedRegs do
         if !defs.contains u then uses := uses.insert u
-      if let some d := s.defReg? then defs := defs.insert d
+      for d in s.defRegs do defs := defs.insert d
     for u in blk.term.usedRegs do
       if !defs.contains u then uses := uses.insert u
     blkParams := blkParams.insert blk.id ps
@@ -643,10 +660,10 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
 
 /-- Set-version of the `liveBefore` recursion inside `Validate.checkStmtsBackward`. -/
 private def r5LiveBefore (live : Std.HashSet VReg) (s : Stmt) : Std.HashSet VReg :=
-  let defReg? := s.defReg?
-  let kept := live.filter (fun u => some u != defReg?)
+  let defs := s.defRegs
+  let kept := live.filter (fun u => !defs.contains u)
   let added := s.usedRegs.toList.foldl
-    (fun acc u => if !live.contains u || some u == defReg? then acc.insert u else acc)
+    (fun acc u => if !live.contains u || defs.contains u then acc.insert u else acc)
     ({ } : Std.HashSet VReg)
   kept.union added
 
@@ -662,13 +679,9 @@ private def r5BlockForbid (blk : Block) (vLiveOut : Std.HashMap BlockId (Std.Has
   let mut forbRev : Array (Std.HashSet VReg) := #[]
   for si in (List.range blk.stmts.size).reverse do
     let s := blk.stmts[si]!
-    let defReg? := s.defReg?
     let forb : Std.HashSet VReg :=
       match s with
-      | .binOp _ _ l _ | .cmp _ _ l _ =>
-        match defReg? with
-        | some d => ((live.filter (fun u => u != d)).insert l).insert d
-        | none => live.insert l
+      | .binOp _ d l _ | .cmp _ d l _ => ((live.filter (fun u => u != d)).insert l).insert d
       | .store _ b _ _ => live.insert b
       | .rodataLoad _ d _ _ _ => live.filter (fun u => u != d)
       | _ => {}

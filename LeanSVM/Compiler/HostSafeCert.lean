@@ -38,18 +38,18 @@ theorem programUsesSyscall_of_reach {p : Program} {x : Input} {f dst sym args ss
 def stmtWriteVReg? : Stmt → Option VReg
   | .constImm d _ | .constRodata d _ | .mov d _ | .binOp _ d _ _ | .binImm _ d _ _
   | .neg64 d _ | .cmp _ d _ _ | .load _ d _ _ | .loadStack _ d _ | .stackAddr d _
-  | .rodataLoad _ d _ _ _ => some d
+  | .rodataLoad _ d _ _ _ | .alloc d _ => some d
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => none
   | .syscall dst _ _ | .call dst _ _ => dst
+  | .callTagWord .. => none -- writes two registers; callers handle it on its own
 def killVReg (m : List (VReg × Int16)) (d : VReg) : List (VReg × Int16) := m.filter (fun kv => kv.1 != d)
 def stepStackAddrs (m : List (VReg × Int16)) (s : Stmt) : List (VReg × Int16) :=
   match s with
   | .stackAddr d off => (d, off) :: killVReg m d
+  | .callTagWord t w _ _ => killVReg (killVReg m t) w
   | .mov d src => match m.lookup src with | some off => (d, off) :: killVReg m d | none => killVReg m d
   | _ => match stmtWriteVReg? s with | some d => killVReg m d | none => m
 def foldStackAddrs (ss : List Stmt) (m : List (VReg × Int16)) : List (VReg × Int16) := ss.foldl stepStackAddrs m
-def sysvarSlotBytes? (sym : String) : Option Nat :=
-  if sym == "sol_get_clock_sysvar" then some 40 else if sym == "sol_get_rent_sysvar" then some 24 else none
 def inLocalAllocSlot (f : Func) (off : Int16) (n : Nat) : Bool :=
   decide (-(f.stackAllocBytes : Int) ≤ off.toInt ∧ off.toInt + (n : Int) ≤ 0)
 def checkStmtsClockRent (f : Func) : List (VReg × Int16) → List Stmt → Bool
@@ -73,6 +73,10 @@ def checkCertAllocMatch (p : Program) (ec : FuncCert) (hs : List FuncCert) : Boo
 def checkHostSafePure (p : Program) : Bool := hasOnlySyscallsIn pureNoMemSyscalls p
 def checkHostSafeStatic (p : Program) : Bool :=
   hasOnlySyscallsIn staticHostSyscalls p && checkClockRentInFrame p
+/-- A program with `alloc` and the same host calls. Where the clock and the rent are written, the spill check has
+checked (`sysvarPtrOk`), so there is no test of the pointers here. -/
+def checkHostSafeAlloc (p : Program) : Bool :=
+  p.allocates && hasOnlySyscallsIn staticHostSyscalls p
 def checkHostSafe (p : Program) : Bool :=
   hasOnlySyscallsIn supportedHostSyscalls p && checkClockRentInFrame p
 /-! ## 3. Soundness of Stack-Address Tracking & Frame Bounds -/
@@ -162,6 +166,11 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
         exact hok src off hSrc
       · simp only [beq_false_of_ne hrd] at hlk
         exact stackAddrsOk_setVReg_kill hok r off' hlk
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    exact stackAddrsOk_setVReg_kill (ir := ir.setMem (storeBytes ir.mem stackCell .b8
+      (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size))) (fun r off hlk => hok r off hlk)
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | rodataLoad _ _ _ _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
@@ -180,7 +189,7 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact fun r off hlk => hok r off hlk
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 private theorem checkStmtsClockRent_append {f : Func} :
@@ -219,6 +228,15 @@ theorem irReach_stackAddrs {p : Program} {x : Input} {f : Func} {loc : Location}
     rw [show foldStackAddrs (pre ++ [.call dst name args]) [] =
       stepStackAddrs (foldStackAddrs pre []) (.call dst name args) from List.foldl_append ..]
     exact stackAddrsOk_retState hOk
+  | calleeTagWord _ _ _ _ => trivial
+  | @resumeTagWord _ t w name args _ _ _ _ _ a b mem' _ _ _ _ _ ih =>
+    obtain ⟨b0, hb, pre, hEq, hOk⟩ := ih
+    refine ⟨b0, hb, pre ++ [.callTagWord t w name args],
+      by simp only [List.append_assoc, List.singleton_append, hEq], ?_⟩
+    rw [show foldStackAddrs (pre ++ [.callTagWord t w name args]) [] =
+      stepStackAddrs (foldStackAddrs pre []) (.callTagWord t w name args) from List.foldl_append ..]
+    exact stackAddrsOk_retState (dst := some w) (rv := b) (mem' := mem')
+      (stackAddrsOk_retState (dst := some t) (rv := a) (mem' := mem') hOk)
 theorem stackSlot_ptr_bounds {sp : Ptr} {allocBytes maxFrameBytes n : Nat} {off : Int16}
     (hAllocLe : allocBytes ≤ maxFrameBytes) (hMaxF : maxFrameBytes ≤ 4096)
     (hSpLo : STACK_MEM_LO.toNat + maxFrameBytes ≤ sp.toNat)
@@ -256,7 +274,12 @@ theorem reach_allocBytes_eq {p : Program} {ec : FuncCert} {hs : List FuncCert}
     rcases hMatch.2 _ (List.mem_of_find?_eq_some hFind) _ hHcMem with hNe | hEq
     · exact absurd hName hNe
     · exact hEq
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord _ hFind _ hHcMem hName _ =>
+    rcases hMatch.2 _ (List.mem_of_find?_eq_some hFind) _ hHcMem with hNe | hEq
+    · exact absurd hName hNe
+    · exact hEq
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih
+  | resumeTagWord _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
 private theorem retState_sp_hs (ir : IRState) (dst : Option VReg) (rv : UInt64) (m : Memory) :
     (retState ir dst rv m).stackPtr = ir.stackPtr := by
   cases dst
@@ -300,11 +323,33 @@ theorem irReach_stackPtr_ge {fcert : FrameLayoutCert} {p : Program} {x : Input}
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
       exact ⟨⟨d, r, hDR, hFL, (retState_sp_hs ..).trans hSp⟩,
         fun s hs => hLoc s (List.mem_cons_of_mem _ hs)⟩
+    | resumeTagWord _ _ _ _ ih =>
+      obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
+      exact ⟨⟨d, r, hDR, hFL, hSp⟩, fun s hs => hLoc s (List.mem_cons_of_mem _ hs)⟩
     | jump _ _ hStmts _ _ _ ih =>
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, _⟩ := ih
       exact ⟨⟨d, r, hDR, hFL, ((bindBlockParams_sp_hs ..).trans
         (evalIRProgStmts_sp _ _ _ _ _ _ _ _ hStmts)).trans hSp⟩, trivial⟩
     | @callee _ _ name _ _ _ _ hf _ hFind _ ih =>
+      obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
+      obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
+      have hHfMem := List.mem_of_find?_eq_some hFind
+      have hNameEq : hf.labelPrefix = name := by
+        simp only [findHelper?, List.find?_eq_some_iff_append] at hFind
+        exact beq_iff_eq.mp hFind.1
+      obtain ⟨r', hLk, hFL'⟩ := hHelpers hf hHfMem
+      have hStmts : checkStmtsCalls fcert.helperRanks r b.stmts.toList = true := by
+        unfold checkFuncLayout at hFL
+        simp only [Bool.and_eq_true, List.all_eq_true] at hFL
+        exact hFL.2 b hbMem
+      have hLt : r' < r := by
+        have hCall := List.all_eq_true.mp hStmts _ hsMem
+        simp only [← hNameEq, hLk, decide_eq_true_eq] at hCall
+        exact hCall
+      refine ⟨⟨d + 1, r', by omega, hFL', ?_⟩, trivial⟩
+      rw [initFuncIRState, bindParallelVals_sp_hs, hSp, UInt64.ofNat_add,
+        show UInt64.ofNat 1 = 1 from rfl, UInt64.mul_add, UInt64.mul_one, UInt64.add_assoc]
+    | @calleeTagWord _ _ _ name _ _ _ _ hf _ hFind _ ih =>
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
       obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
       have hHfMem := List.mem_of_find?_eq_some hFind
@@ -581,6 +626,55 @@ theorem hostSafe_of_checkHostSafeStatic {fcert : FrameLayoutCert} {p : Program}
     (HostSyscallExtraWitness.ofStatic
       (hNo "sol_sha256" (by decide)) (hNo "sol_set_return_data" (by decide))
       (hNo "sol_invoke_signed_c" (by decide)))
+theorem syscallRodataOk_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
+    {ec : FuncCert} {hs : List FuncCert} {initStackSp : Int} {x : Input}
+    (hAlloc : checkHostSafeAlloc p = true)
+    (hProg : checkSpillProgFrame fcert ec hs initStackSp scert p = true) : SyscallRodataOk scert p x := by
+  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
+  exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1,
+    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr⟩
+/-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
+theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
+    {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}
+    (hAlloc : checkHostSafeAlloc p = true)
+    (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hInit : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
+      scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0) :
+    HostSafePriv p ec hs priv x := by
+  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
+  intro f fc d saved dst sym args ss D ir env hr _ _ machMem _ _
+  have allowed := syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 (reach_to_irReach hr.toReach)
+  have some := checkSpillProgFrame_allocLo hProg hAlloc.1
+  have apart : ∀ n, sysvarSlotBytes? sym = .some n →
+      (evalCallArgs ir args).1.toNat + n ≤ 2 ^ 64 ∧
+      BufferSeparated (evalCallArgs ir args).1 n (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) := by
+    intro n len
+    obtain ⟨_, below, away⟩ := reach_syscall_writes_apart walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit
+      hZero some hr len
+    have cell : stackCell.toNat = 8590196728 := by decide
+    refine ⟨by omega, fun a inside => ?_⟩
+    have at_ : (evalCallArgs ir args).1 + UInt64.ofNat (a.toNat - (evalCallArgs ir args).1.toNat) = a := by
+      have := a.toNat_lt
+      have lo := inside.1
+      apply UInt64.toNat_inj.mp
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt
+        (show a.toNat - (evalCallArgs ir args).1.toNat < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+      omega
+    have := away (a.toNat - (evalCallArgs ir args).1.toNat) (by have := inside.1; have := inside.2; omega)
+    rwa [at_] at this
+  simp only [staticHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at allowed
+  rcases allowed with rfl | rfl | rfl | rfl
+  · trivial
+  · trivial
+  · exact fun _ _ _ => apart 40 rfl
+  · exact fun _ _ _ => apart 24 rfl
 end LeanSVM.Compiler.HostSafeCert
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do

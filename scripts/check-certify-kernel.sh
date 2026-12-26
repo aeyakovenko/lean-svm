@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
-#      Programs without stack buffers and `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
+#      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
 #      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
-#      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
-#      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
+#      (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
+#      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
 #      `Examples.Counter` (a loop over the accounts) passes; it is read back.
@@ -15,13 +15,13 @@
 #      its dumped certificate and the hand proof in `check-certify-kernel/Refusal.lean`.
 #   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
-#      offsets 0 and 32 from the entry frame and from a helper frame.
+#      offsets 0 and 32 in the entry function and in a helper.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest \
-  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepNoAlloc Examples.Counter Examples.ShadowCert \
+  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro
 
 bin=.lake/build/bin/lean-svm
@@ -76,7 +76,7 @@ refused() {
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
-passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
+passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
 scale=LeanSVM.Svm.CertScaleProg
 passes "$scale" "$scale.branches16Entry" certifiedElf_so
 # DSL layers, the SDK's account walk and key comparison, stores: the lowered code read back as a function.
@@ -100,7 +100,7 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
     exit 1
   fi
 done
-refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
+passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
 # program that goes on after the syscall's error, which the machine does not.
@@ -171,7 +171,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "the kernel rejects"
 
-for name in returnDataEntry log64Entry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
+for name in returnDataEntry log64Entry sha256Entry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"

@@ -19,7 +19,7 @@
       compiler, certified or not, because its native replacement body is
       invisible to the sBPF compiler and to the certifier.
 -/
-import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Harness
 import LeanSVM.Verify.Hygiene
 
@@ -629,6 +629,7 @@ private def irOutcome (prog : Program) (tx : HarnessTx) :
   match evalIRProg prog solanaSyscallSem 100000 inputPtr s0.mem 0x200001000 0
       s0.toMeta with
   | .halted rv mem _ => some (rv, mem)
+  | .haltedTagWord .. => none -- the entry cannot end with two words
   | .stuck => none
 
 /-- The entrypoint must certify, keep at least `minHelpers` helpers, and its

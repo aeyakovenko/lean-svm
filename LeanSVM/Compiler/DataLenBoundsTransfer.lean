@@ -656,7 +656,28 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     subst hChk
     subst hEval
     exact ⟨trivial, dataLenEnv_setReg_sound hEnv trivial, rfl, rfl, DataLenLayout.HeadersAgree.refl _ _⟩
-  | syscall _ _ _ | call _ _ _ =>
+  | alloc d size =>
+    simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
+    simp only [evalIRStmt, Option.some.injEq] at hEval
+    subst hChk
+    subst hEval
+    have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+    have hHa : layout.HeadersAgree st.mem (storeBytes st.mem stackCell .b8
+        (evalBinImm .add64 (loadBytes st.mem stackCell .b8) size)) :=
+      slot_headers_agree_of_disj (by rw [hCell]; decide) (Or.inl (by
+        have := layout.hInputGe
+        simp only [hCell, rodataStride]
+        omega)) (Or.inl (by
+        have := layout.hInputGe
+        have := layout.hIxGe
+        simp only [hCell, rodataStride]
+        omega)) fun s _ => by
+        have hGe := s.hGeLo
+        simp only [hCell, rodataStride]
+        exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
+    exact ⟨trivial, dataLenEnv_setReg_sound (dataLenEnv_setMem_of_headersAgree hEnv hHa) trivial,
+      rfl, rfl, hHa⟩
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp [evalIRStmt] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

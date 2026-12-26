@@ -131,11 +131,10 @@ Run `#audit_check` / `#audit_report` in `<Prog>/Check.lean`:
 - Enforces **1-to-1 `Witnessed` pairing** (`Foo` ↔ `FooNV` / `FooWitness` in the same namespace) and rejects syntactic tautologies (`∃ n, n = n`, `n ≤ n`, `True ∨ ...`, `∀`-wrapped) and vacuous premises (`x ≠ x →`, `0 = 1 →`, `a = 1 ∧ a = 2 →`).
 - Checks axioms strictly `[propext, Classical.choice, Quot.sound]` and reports exact `Impl`, `ProgImpl`, `Audit`, `SvmAud`, `Proofs`, and `Abi` code LOC.
 
-### 2.5 Environment-Independent Certified-ELF Discharge
-Always use the **zero-`Lean.Environment`** replay-certificate stack (NEVER introduce legacy `StrictElfArtifact` or `Lean.Environment` dependencies):
-- `CheckedArtifact expectedSize expectedSha256Hex` + `FullReplayCertificate` / `FullCursorReplayCertificate` + `LowerReachEndToEnd.checkedCursorRuntimeObligations_of_replay` + `svm_source_sim` (`SourceSimulationGen`).
-- `verifyCertifiedElfBytes_assembled` (`LeanSVM.SBPF.ElfReadback`) proves ELF64 sBPF v3 readback universally without per-binary OOM.
-- `LeanSVM.Svm.Chain.ChainRefines` states the top-level binary-to-source theorem without pulling compiler validators into the audited surface.
+### 2.5 The theorem about the ELF
+A program carries no text and no proof for it. `lake exe lean-svm certify <Module> <entry> --kernel-proof` writes and
+kernel-checks `CertifiedElf` for the `.so` (programs without calls to other programs); `build --certify` only runs the
+checks. `LeanSVM.Svm.Chain.ChainRefines` states the older binary-to-source theorem.
 
 ### 2.6 Keeping Certification Tractable (`--certify`)
 A join point is the code after an `if`, `match` or `←` with branches; what differs between the arms is passed to it.
@@ -203,16 +202,16 @@ Work top-to-bottom. **Steps 1–6** catch the vast majority of mainnet exploits;
 | **Core** | **1. Dispatch & admin surface** | Every opcode enumerated; unknown/short input rejects; privileged ops key-gated or dead when admin key is zero. | `Handler`, `OpContractAuto` |
 | **Core** | **2. Authorization** | Every write to user-owned state requires owner's signature (or explicit permissionless spec condition like unhealthy liquidation / stale wind-down). | `AccountSpec`, `requireSigner_spec`, `serializeTx_isSigner_iff` |
 | **Core** | **3. Account validation & binding** | Owner, magic/discriminator, exact size (`==`), canonical PDA bump & seeds, `has_one` links, mint/vault/token-program pinning, writable non-aliasing. | `AccountSpec`, `ValidSerializedInput`, `PdaListDistinct`, `IsOffCurvePda` |
-| **Core** | **4. CPI safety** | Callee program ID pinned; PDA signer seeds match authority; source/dest/amount bound to validated accounts; untrusted callees cannot touch our accounts. | `SplTransferCall`, `BoundCpiSpecExt`, `SplTransferAuto`, `CpiDecodeTactic`, `CpiStageTactic` |
-| **Core** | **5. Arithmetic & rounding** | Zero overflow/underflow/div-by-zero/truncation; every rounding favors protocol (`mulDiv64` / `mulDiv64Ceil`). | `MathAuto`, `UInt64ArithAuto`, `SharePoolTactic` |
+| **Core** | **4. CPI safety** | Callee program ID pinned; PDA signer seeds match authority; source/dest/amount bound to validated accounts; untrusted callees cannot touch our accounts. | `SplTransferCall`, `BoundCpiSpecExt`, `SplTransferAuto`, `CpiStageTactic` |
+| **Core** | **5. Arithmetic & rounding** | Zero overflow/underflow/div-by-zero/truncation; every rounding favors protocol (`mulDiv64` / `mulDiv64Ceil`). | `MathAuto`, `UInt64ArithAuto` |
 | **Core** | **6. Per-handler conservation (prices free)** | `Δ(splBalance vaultTok) = Δ(internal accounting)` and solvency (`C+I+R+S+F ≤ V`) hold with prices unconstrained. | `Handler.ran_transfer`, `VaultLedgerTrace`, `WritesWithin` |
 | **Safety** | **7. Account lifecycle** | Init-once (from dirty memory); close drains the lamports, sets the data length to 0 and gives the account back to the System program (no same-tx revival). | `Handler.closes`, `CPI.zeroWords_exact` |
-| **Safety** | **8. Oracle authenticity** | Feed owner & ID pinned; staleness, confidence, and clamp (`maxMoveBps`) enforced; stale oracle blocks risky ops while permitting exits. | `OracleBoundsTactic`, `getClockSlot_spec` |
+| **Safety** | **8. Oracle authenticity** | Feed owner & ID pinned; staleness, confidence, and clamp (`maxMoveBps`) enforced; stale oracle blocks risky ops while permitting exits. | `getClockSlot_spec` |
 | **Safety** | **9. Trace-level invariants** | Solvency vs real `ChainAcct.splAmount` & non-signer authorization hold across arbitrary interleaved txs, slot ticks, oracle updates, and unsolicited donations (`V ≤ splAmount`). | `LeanSVM.Svm.Spec` (`Reach.preserves_inv`) |
-| **User / Live** | **10. Non-signer loss bounds** | Without owner's signature, claim drops ONLY via spec mechanisms (PnL, funding, unhealthy liquidation, pro-rata ADL); idle-user & cross-market non-interference. | `SeparationFrameTactic`, `MonoTransportTactic`, `ReadsWithin` |
-| **User / Live** | **11. Signed-tx economic bounds** | Signed trade respects declared limits; share mint/redeem favors vault (`immediate cash-out ≥ amt − fee`); insurance fronting bounded. | `SharePoolAuto`, `SharePoolMath`, `QueueDrainAuto` |
+| **User / Live** | **10. Non-signer loss bounds** | Without owner's signature, claim drops ONLY via spec mechanisms (PnL, funding, unhealthy liquidation, pro-rata ADL); idle-user & cross-market non-interference. | `ReadsWithin` |
+| **User / Live** | **11. Signed-tx economic bounds** | Signed trade respects declared limits; share mint/redeem favors vault (`immediate cash-out ≥ amt − fee`); insurance fronting bounded. | `SharePoolAuto`, `SharePoolMath` |
 | **User / Live** | **12. Liveness & DoS** | Single-signer exit succeeds with bounded CUs/accounts in any honest-leader slot; censorship cannot poison or expire later exits. | `ConstructiveChainAuto`, `defaultCpiHandler_*_succeeds` |
-| **Binary** | **13. Binary-level assurance** | Certified sBPF v3 `.so` (`lean-svm certify` + `build --certify`), `ChainRefines` / `FullCursorReplayCertificate`, pinned `.so` SHA-256 + LiteSVM suite. | `LeanSVM.Svm.Chain`, `CheckedProgramAuto`, `SourceSimulationGen` |
+| **Binary** | **13. Binary-level assurance** | Certified sBPF v3 `.so` (`lean-svm certify` + `build --certify`), `CertifiedElf`, pinned `.so` SHA-256 + LiteSVM suite. | `LeanSVM.Svm.ElfStep`, `LeanSVM.Svm.Chain`, `SourceSimulationGen` |
 
 **Adversarial Minority Leader Model (`K = 4` Slots):** Safety theorems (Steps 1–9) hold automatically across passing time (`TransactionStep.timePasses`) and arbitrary instructions of other programs (`EntryStep.other`). For DeFi protocols also prove: (a) **K-slot oracle blackout bound** (`maxMoveBps` compounded over `K + 1 = 5` slots, `mmBps + maxMoveBps ≤ imBps`, `liqFeeBps ≤ mmBps` ⇒ `shortfall = 0`), (b) **toxic-flow edge bound** over `maxFeedAge + K`, and (c) **censorship-resilient liveness** (exit succeeds in any honest-leader slot).
 
@@ -220,12 +219,10 @@ Work top-to-bottom. **Steps 1–6** catch the vast majority of mainnet exploits;
 
 ## 5. Supporting `LeanSVM.Verify` Proof Toolkit
 
-When proving protocol math, multi-tx traces, or bridging existing non-DSL handlers before DSL migration, organize proofs around **four battle-tested frameworks** and reuse upstream `LeanSVM.Verify.*` kits (never hand-roll byte-framing walls):
-
-1. **Two-Tier Refinement (`Compiled ⊑ AbstractStep`):** Prove per-opcode refinement ONCE onto a typed `AbstractWorld` (faithful to real committed bytes — never ghost stubs), prove protocol math purely on `AbstractStep` in small leaves, and lift to arbitrary compiled `AccountDb` traces in 1 line (`OpContractAuto`, `MultiProgSim`, `CpiChainStepAuto`).
-2. **Separation Logic & Reflective Framing (`SeparationFrameTactic`):** `AcctPred`/`owns*`/`ModifiesOnly`/`FrameOn`/`svm_acct_frame`, plus `checkSortedDisjoint_sound` / `svm_layout_disjoint` (12 fields = all 132 pairs in ~40 hb via `rfl`).
-3. **Monotonicity & Frozen-Field Transport (`MonoTransportTactic`):** `FrozenAcross`/`MonoNatAcross`/`PersistentAcross` + `svm_mono_bfs` (~66 hb for 6-hop conjunctive transport).
-4. **Rely-Guarantee Multi-Program CPI (`RGModule` / `CpiChainStepAuto`):** Purely operational `Rely_i` (never circularly mentioning `Inv_i`), pairwise `Guar_j ⊆ Rely_i`, composed via `rg_n_compose`.
+When proving protocol math, multi-tx traces, or bridging existing non-DSL handlers before DSL migration, reuse the
+upstream `LeanSVM.Verify.*` kits below (never hand-roll byte-framing walls). Prove protocol math on a small typed model
+of the committed bytes (never ghost stubs) and lift it to the compiled traces once
+(`OpContractAuto`, `MultiProgSim`, `CpiChainStepAuto`).
 
 ### High-Leverage `LeanSVM.Verify.*` Kit Map
 *(Full symbol reference: [`references/api-cheatsheet.md`](references/api-cheatsheet.md) and topic guides in `references/`.)*
@@ -236,10 +233,10 @@ When proving protocol math, multi-tx traces, or bridging existing non-DSL handle
 | **Symbolic execution & frames** | `SymExec` (`svm_symexec +split`, `svm_frame_close`), `HandlerStepAuto` (`svm_peel_body`), `AccountFrameAuto` (`StepFrame`, `svm_step_compose`), `MultiAccountFrameAuto`, `Specs` (`mvcgen`) — [account-frame-auto.md](references/account-frame-auto.md), [handler-step-auto.md](references/handler-step-auto.md) |
 | **Loops & struct arrays** | `LoopAuto` (`svm_loop_{eqs,frame,check,inv,fwd}`), `TypedArrayAuto` (`ArrayLayout`, `StructArrayLens`) — [loop-auto.md](references/loop-auto.md), [typed-array-auto.md](references/typed-array-auto.md) |
 | **Tx commit & multi-op dispatch** | `TxCommitAuto` (`svm_commit_wire`), `TxEnv`/`DispatchAuto` (`svm_peel_prefix`, `svm_wire_handler`), `OpContractAuto`, `HandlerWireAuto` — [tx-commit-auto.md](references/tx-commit-auto.md), [dispatch-auto.md](references/dispatch-auto.md), [handler-wire-auto.md](references/handler-wire-auto.md) |
-| **SPL / CPI / Token-2022** | `SplTransferAuto` (distinct/self/delegated/wSOL + Token-2022 TLV guards), `CpiInvokeAuto`, `CpiStageTactic`, `CpiDecodeTactic`, `CpiCommitAuto`, `ConstructivePdaTransferAuto`, `Token2022Specs` — [spl-transfer-auto.md](references/spl-transfer-auto.md), [cpi-invoke-auto.md](references/cpi-invoke-auto.md) |
-| **Arithmetic, share pools & oracles** | `MathAuto` (`u64_arith`, `mulDiv64_lift`), `UInt64ArithAuto` (`svm_u64_norm`, `svm_u64_arith`), `SharePoolAuto`/`SharePoolTactic`/`SharePoolMath`, `QueueDrainAuto`, `OracleBoundsTactic` — [u64-arith-auto.md](references/u64-arith-auto.md), [share-pool-math.md](references/share-pool-math.md) |
+| **SPL / CPI / Token-2022** | `SplTransferAuto` (distinct/self/delegated/wSOL + Token-2022 TLV guards), `CpiInvokeAuto`, `CpiStageTactic`, `CpiCommitAuto`, `ConstructivePdaTransferAuto`, `Token2022Specs` — [spl-transfer-auto.md](references/spl-transfer-auto.md), [cpi-invoke-auto.md](references/cpi-invoke-auto.md) |
+| **Arithmetic, share pools & oracles** | `MathAuto` (`u64_arith`, `mulDiv64_lift`), `UInt64ArithAuto` (`svm_u64_norm`, `svm_u64_arith`), `SharePoolAuto`/`SharePoolMath` — [u64-arith-auto.md](references/u64-arith-auto.md), [share-pool-math.md](references/share-pool-math.md) |
 | **Forward execution & multi-program traces** | `ConstructiveChainAuto` (`svm_chain_fwd`), `CpiChainStepAuto` — [constructive-auto.md](references/constructive-auto.md), [constructive-chain-auto.md](references/constructive-chain-auto.md), [cpi-chain-step-auto.md](references/cpi-chain-step-auto.md) |
-| **Hygiene & certified ELF** | `Hygiene` (`auditNamespace`, `auditRecordLinkage`), `CheckedProgramAuto`, `SourceSimulationGen` (`svm_source_sim`) |
+| **Hygiene & certified ELF** | `Hygiene` (`auditNamespace`, `auditRecordLinkage`), `SourceSimulationGen` (`svm_source_sim`) |
 
 *Rule:* If a generic boilerplate pattern repeats across `≥ 2` proofs and no kit covers it yet, lift the generic abstraction upstream into `lean-svm` (0 consumer identifiers) instead of duplicating it downstream.
 

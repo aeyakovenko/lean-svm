@@ -149,7 +149,7 @@ private theorem wit_run (pass : Bool) (n : UInt64)
     exact ⟨_, rfl, rfl⟩
   let s := serializeCalleeWithRodata 0 ByteArray.empty cs
   have hExec : CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s
-      (Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)) :=
+      (Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 (fun _ => False)) :=
     CalleeChainExecSpec.of_marshal (cpiTcb := fun h => h = defaultCpiHandler) hMar
       (show (0 : UInt64).toNat + ByteArray.empty.size ≤ ACC_MEM_LO.toNat by decide)
       rfl (fun _ => False) (fun _ h => h.elim)
@@ -213,7 +213,7 @@ theorem signerGate_cpi_reject :
 
 private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64}
     (h : readInputEntry input s = .err code post) : code ≠ 0 := by
-  dsimp only [readInputEntry, Input.numAccounts, rawStackAlloc, rawLoadU64, SolanaM.fail,
+  dsimp only [readInputEntry, Input.numAccounts, rawLoadU64, SolanaM.fail,
     Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at h
   split at h
   · cases h
@@ -223,21 +223,13 @@ private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64
 
 private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := (readInput_sourceCorr_on _).orRefuses
-  monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).track
-  srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).bump
-  boundaryAddrs := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).acc
-  extraSyscalls := fun _ _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq h.inputRep.host_stackSp hSp).extra
   errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
 
 private theorem readInput_calleeTcb :
     CalleeFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := readInput_sourceCorr_on _
-  monoTrackable := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).track
-  srcBumpReady := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).bump
-  boundaryAddrs := fun x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).acc
-  extraSyscalls := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.1.inputRep.host_stackSp h.2).extra
   errNonZero := fun _ _ _ _ _ h => readInput_errNz h
-  syscallPreservesRodata := fun _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide)
+  sysRodataOk := fun _ _ _ _ => .inl (syscallPreservesRodata_of_checkHostSafePure (by decide))
   hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)
 
 /-- Zero-premise discharge of BOTH entry paths of the input-reading ELF from the single

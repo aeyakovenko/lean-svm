@@ -669,9 +669,7 @@ def checkStructJoinOkSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       tagP = arm.hdr.tagParam ∧ errP = arm.hdr.errParam ∧
       repMatchesMap im okRep' arm.okRep = true ∧
       (dst, want) ∈ t.varMap ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ arm.tr ∧ sg.out ≠ arm.hdr.tagParam ∧ ∀ r ∈ arm.hdr.valParams, sg.out ≠ r)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want))
   | _, _, _ => false
 
 def checkStructJoinOkReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -693,10 +691,7 @@ def checkStructJoinErrSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       tagP = arm.hdr.tagParam ∧ errP = arm.hdr.errParam ∧
       (dst, want) ∈ t.varMap ∧
       (∀ p ∈ t.varMap, p.1 = dst → p.2 = want) ∧
-      allPendingNotAt ctx n.kont.site n.irLoc (arm.pads.length + 2) = true ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        (∀ r ∈ arm.pads, sg.out ≠ r) ∧ sg.out ≠ arm.tr ∧
-        sg.out ≠ arm.hdr.tagParam ∧ ∀ r ∈ arm.hdr.valParams, sg.out ≠ r)
+      allPendingNotAt ctx n.kont.site n.irLoc (arm.pads.length + 2) = true)
   | _, _, _ => false
 
 /-- Parsed erased/unit-payload 2-register joined-step return:
@@ -891,9 +886,7 @@ def checkUnitJoinedReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
       (((dst, wantStatic) ∈ t.varMap ∧ ∀ p ∈ t.varMap, p.1 = dst → p.2 = wantStatic) ∨
         ((dst, wantJoined) ∈ t.varMap ∧ ∀ p ∈ t.varMap, p.1 = dst → p.2 = wantJoined) ∨
         ((dst, wantAny) ∈ t.varMap ∧ ∀ p ∈ t.varMap, p.1 = dst → p.2 = wantAny)) ∧
-      allPendingNotAt ctx n.kont.site n.irLoc 3 = true ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ arm.p ∧ sg.out ≠ arm.tr ∧ sg.out ≠ arm.tagReg ∧ sg.out ≠ arm.payloadReg)
+      allPendingNotAt ctx n.kont.site n.irLoc 3 = true)
   | _, _, _ => false
 
 theorem checkUnitJoinedReturn_sound (ctx : LowerCtx) (n : LowerNode)
@@ -912,7 +905,7 @@ theorem checkUnitJoinedReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     all_goals try contradiction
     rename_i arm harm
-    obtain ⟨hj, hloc, hneTP, hdstChoice, hpendAll, hsafe⟩ := of_decide_eq_true h
+    obtain ⟨hj, hloc, hneTP, hdstChoice, hpendAll⟩ := of_decide_eq_true h
     obtain ⟨hrepEq, hpay, f, blk0, tb, hf0, hb0, hss, hterm, htb, hparams⟩ :=
       unitJoinedArm?_spec harm
     intro ks x ms ic cs hrel _
@@ -983,11 +976,7 @@ theorem checkUnitJoinedReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨h1, h2, h3, h4⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid1, mid0, LowerProofs.bindBlockParams, bindParallelVals, hparams,
-              IRState.setVReg, h1, h2, h3, h4]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -1153,8 +1142,7 @@ def checkFlatJoinReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
       repMatchesMap im rep' rep = true ∧
       (dst, rep') ∈ t.varMap ∧
       (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep') ∧
-      pendingNotAt ctx n.kont.site n.irLoc = true ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList, ∀ r ∈ arm.params, sg.out ≠ r)
+      pendingNotAt ctx n.kont.site n.irLoc = true)
   | _, _, _ => false
 
 theorem checkFlatJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
@@ -1179,7 +1167,7 @@ theorem checkFlatJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     all_goals try contradiction
     rename_i im him
-    obtain ⟨hj, hloc, hrm, _, hdst, hguard, hsafe⟩ := of_decide_eq_true h
+    obtain ⟨hj, hloc, hrm, _, hdst, hguard⟩ := of_decide_eq_true h
     obtain ⟨_, hcons, hlen, hnd, f, blk0, tb, hf0, hb0, hidx, hterm, htb, hparams⟩ :=
       flatJoinArm?_spec harm
     intro ks x ms ic cs hrel _
@@ -1228,15 +1216,7 @@ theorem checkFlatJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            have hout : out.st.vregs sg.out = ic.st.vregs sg.out := by
-              apply bindParallelVals_vregs_not_mem
-              intro r w hrw he
-              have hmem := (List.of_mem_zip hrw).1
-              rw [hparams] at hmem
-              exact hsafe sg (by simp [hsg]) r hmem he.symm
-            exact hout.symm
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -1301,7 +1281,7 @@ theorem checkStructJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at hsyn
     all_goals try contradiction
     rename_i im him
-    obtain ⟨hj, hloc, htagEq, herrEq, hrm, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
+    obtain ⟨hj, hloc, htagEq, herrEq, hrm, _, hdst⟩ := of_decide_eq_true hsyn
     subst htagEq
     subst herrEq
     obtain ⟨hrepEq, htrNotIn, hcons, hlen, f, blk0, tb, hf0, hb0, hss, hterm, htb,
@@ -1363,20 +1343,7 @@ theorem checkStructJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨h1, h2, h3⟩ := hsafe sg (by simp [hsg])
-            have hmid : mid.st.vregs sg.out = ic.st.vregs sg.out := by
-              simp [mid, IRState.setVReg, h1]
-            have hout : out.st.vregs sg.out = mid.st.vregs sg.out := by
-              apply bindParallelVals_vregs_not_mem
-              intro r v hr he
-              have hmem := (List.of_mem_zip hr).1
-              rw [hparams] at hmem
-              rcases List.mem_cons.mp hmem with rfl | hmem'
-              · exact h2 he.symm
-              · exact h3 r hmem' he.symm
-            exact (hout.trans hmid).symm
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -1424,7 +1391,7 @@ theorem checkStructJoinErrSyntax_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     all_goals try contradiction
     rename_i tagP okRep' errP hwant
-    obtain ⟨hj, hloc, htagEq, herrEq, _, hdst, hpendAll, hsafe⟩ := of_decide_eq_true h
+    obtain ⟨hj, hloc, htagEq, herrEq, _, hdst, hpendAll⟩ := of_decide_eq_true h
     subst htagEq
     subst herrEq
     obtain ⟨hrepEq, haPads, haTr, hargsLen, ⟨restArgs, hargsEq⟩, f, blk0, tb, hf0, hb0, hpc,
@@ -1492,22 +1459,7 @@ theorem checkStructJoinErrSyntax_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨hpads, htr, htag, hvals⟩ := hsafe sg (by simp [hsg])
-            have hmid : mid.st.vregs sg.out = ic.st.vregs sg.out := by
-              simp only [mid, IRState.setVReg, beq_iff_eq, htr, ite_false]
-              exact execConstZeroList_vreg_not_mem ic.st arm.pads sg.out
-                (fun hm => hpads sg.out hm rfl)
-            have hout : out.st.vregs sg.out = mid.st.vregs sg.out := by
-              apply bindParallelVals_vregs_not_mem
-              intro r v hr he
-              have hmem := (List.of_mem_zip hr).1
-              rw [hparams] at hmem
-              rcases List.mem_cons.mp hmem with rfl | hmem'
-              · exact htag he.symm
-              · exact hvals r hmem' he.symm
-            exact (hout.trans hmid).symm
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]

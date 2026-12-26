@@ -353,8 +353,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
 
 /-! ### Clean-Room Compiler Soundness Regression Tests (Verified on Every `lake build`) -/
 
-/-- Outlined `@[noinline]` helper that attempts to return a `stackAlloc` pointer into its own
-    sBPF call frame. Must be REJECTED by the compiler! -/
+/-- Outlined `@[noinline]` helper that returns a `stackAlloc` pointer: the buffer outlives its frame. -/
 @[noinline] def escapingStackHelper (x : UInt64) : SolanaM Ptr := do
   let buf ← stackAlloc 16
   storeU64 buf 0 x
@@ -368,8 +367,7 @@ def escapingStackEntry (input : Ptr) : SolanaM Unit := do
   let v2 ← loadU64 p2 0
   AccountView.writeDataU64 outAcc 0 (v1 + v2)
 
-/-- Outlined `@[noinline]` fallible helper returning a `stackAlloc`-derived pointer with offset
-    arithmetic (`buf + 8`). Must be REJECTED by the compiler! -/
+/-- The same from a fallible helper, with offset arithmetic (`buf + 8`). -/
 @[noinline] def escapingStackOffsetHelper (x : UInt64) : SolanaM Ptr := do
   SolanaM.require (x != 0) Err.invalidArgument
   let buf ← stackAlloc 16
@@ -427,26 +425,106 @@ def rentEntrypoint (_input : Ptr) : SolanaM Unit := do
   let rc ← sysGetRent buf
   SolanaM.require (rc == 0) rc
 
+/-! Out of a buffer's bounds: refused without `--certify` too. -/
+
+@[noinline] def boundsMk40 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 40
+  storeU64 buf 0 x
+  pure buf
+
+@[noinline] def boundsMk16 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 x
+  pure buf
+
+@[noinline] def boundsMk8 (x : UInt64) : SolanaM Ptr := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 x
+  pure buf
+
+def boundsStore (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let buf ← stackAlloc 40
+  storeU64 buf 40 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 buf 0)
+
+def boundsReturnedLoad (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let p ← boundsMk40 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 40)
+
+def boundsReturnedVar (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  let p ← boundsMk16 1
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p ix.len)
+
+def boundsReturnedMemset (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let p ← boundsMk40 1
+  memset p 0 48
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 0)
+
+def boundsReturnedCpi (_input : Ptr) : SolanaM Unit := do
+  let d ← boundsMk16 1
+  let rc ← sysInvokeSignedC d 0 0 0 0
+  SolanaM.require (rc == 0) Err.invalidArgument
+
+/-- A returned pointer stored into memory would lose its buffer's size. -/
+@[noinline] def boundsStash (d : Ptr) (x : UInt64) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  storeU64 buf 0 x
+  storeU64 d 0 buf
+
+def boundsStashed (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let d ← stackAlloc 8
+  boundsStash d 1
+  let p ← loadU64 d 0
+  AccountView.writeDataU64 outAcc 0 (← loadU64 p 16)
+
+/-- A slice of 16 bytes over a returned 8-byte buffer. -/
+def boundsSlice (input : Ptr) : SolanaM Unit := do
+  let (outAcc, _, _) ← Input.parse1 input
+  let t ← boundsMk8 1
+  let d ← stackAlloc 16
+  storeU64 d 0 t
+  storeU64 d 8 16
+  let rc ← keccak256 d 1 (AccountView.dataPtr outAcc)
+  SolanaM.require (rc == 0) Err.invalidArgument
+
+/-- A CPI instruction whose 16 bytes of data lie in a returned 8-byte buffer. -/
+def boundsCpiData (input : Ptr) : SolanaM Unit := do
+  let (_, ix, _) ← Input.parse1 input
+  let data ← boundsMk8 ix.len
+  let pid ← stackAlloc 32
+  let d ← stackAlloc 40
+  storeU64 d 0 pid
+  storeU64 d 8 pid
+  storeU64 d 16 0
+  storeU64 d 24 data
+  storeU64 d 32 16
+  let rc ← sysInvokeSignedC d 0 0 0 0
+  SolanaM.require (rc == 0) Err.invalidArgument
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
   let env ← getEnv
-  -- 1. Returning a `stackAlloc` pointer from an `@[noinline]` helper MUST fail compilation
-  --    specifically due to the escaping `stackAlloc` soundness gate.
+  for n in [``boundsStore, ``boundsReturnedLoad, ``boundsReturnedVar, ``boundsReturnedMemset, ``boundsReturnedCpi,
+      ``boundsStashed, ``boundsSlice, ``boundsCpiData] do
+    match LeanSVM.Compiler.compileEntrypoint env n with
+    | .ok _ => throwError s!"REGRESSION: {n} compiled"
+    | .error e =>
+      unless (e.splitOn "stackAlloc-derived pointer").length > 1 do
+        throwError s!"REGRESSION: {n} refused for another reason: {e}"
+  -- 1. The helper returns its buffer, which stays taken until the instruction ends (lean-svm#173).
   match LeanSVM.Compiler.compileEntrypointCertified env ``escapingStackEntry with
-  | .ok _ =>
-    throwError "REGRESSION: escapingStackEntry (returning stackAlloc Ptr from @[noinline] helper) unexpectedly passed --certify!"
-  | .error e =>
-    if (e.splitOn "stackAlloc-derived pointer").length <= 1 then
-      throwError s!"REGRESSION: escapingStackEntry failed for unexpected reason: {e}"
-  -- 2. Returning a `stackAlloc + 8` pointer from a fallible `@[noinline]` helper MUST fail compilation
-  --    specifically due to the escaping `stackAlloc` soundness gate.
+  | .ok _ => pure ()
+  | .error e => throwError s!"REGRESSION: escapingStackEntry failed --certify: {e}"
+  -- 2. A returned pointer into the middle of a buffer is as good: the whole buffer stays taken.
   match LeanSVM.Compiler.compileEntrypointCertified env ``escapingStackOffsetEntry with
-  | .ok _ =>
-    throwError "REGRESSION: escapingStackOffsetEntry (returning stackAlloc+8 Ptr from fallible @[noinline] helper) unexpectedly passed --certify!"
-  | .error e =>
-    if (e.splitOn "stackAlloc-derived pointer").length <= 1 then
-      throwError s!"REGRESSION: escapingStackOffsetEntry failed for unexpected reason: {e}"
+  | .ok _ => pure ()
+  | .error e => throwError s!"REGRESSION: escapingStackOffsetEntry failed --certify: {e}"
   -- 3. Non-`@[noinline]` helper returning `stackAlloc` pointer MUST be inlined and pass `--certify`.
   match LeanSVM.Compiler.compileEntrypointCertified env ``inlinedStackEntry with
   | .ok _ => pure ()
@@ -497,11 +575,7 @@ run_cmd do
   | .ok certRent =>
     if !certRent.lowerValid || !certRent.optValid || !certRent.refinementValid then
       throwError "REGRESSION: rentEntrypoint did not satisfy lowerValid ∧ optValid ∧ refinementValid!"
-    match certRent.lowerEvidence? with
-    | some ev =>
-      if !ev.cursorScratch then
-        throwError "REGRESSION: rentEntrypoint expected cursorScratch = true lowering evidence!"
-    | none =>
+    if certRent.lowerEvidence?.isNone then
       throwError "REGRESSION: rentEntrypoint did not produce lowerEvidence?!"
     let hasRentCall := certRent.insns.any fun i =>
       match i with

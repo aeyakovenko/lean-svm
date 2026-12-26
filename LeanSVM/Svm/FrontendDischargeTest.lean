@@ -24,8 +24,7 @@ theorem miniMatcher_chainRefines :
       miniMatcherEntry :=
   RealBytesChainTest.chainRefines_of_tcb
     (namedFrontendTcb_of_safeEntry (c := RealBytesChainTest.fullCert)
-      SourceSimExecChainTest.miniMatcher_safe rfl (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) rfl miniMatcher_neverErr0)
+      SourceSimExecChainTest.miniMatcher_safe rfl miniMatcher_neverErr0)
     fun x s h hs => (SourceSimExec.SafeEntry.sourceCorrespondence
       (P := fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       SourceSimExecChainTest.miniMatcher_safe rfl (fun _ _ h => h.1.ptrEq)
@@ -42,8 +41,7 @@ theorem helperFixture_chainRefines :
       (fun cpi => cpi = defaultCpiHandler) helperCertFixtureEntry :=
   CertDumpHelperTest.chainRefines_of_tcb
     (namedFrontendTcb_of_safeEntry (c := CertDumpHelperTest.fullCert)
-      SourceSimExecChainTest.helperFixture_safe rfl (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) rfl helperFixture_neverErr0)
+      SourceSimExecChainTest.helperFixture_safe rfl helperFixture_neverErr0)
     fun x s h hs => (SourceSimExec.SafeEntry.sourceCorrespondence
       (P := fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       SourceSimExecChainTest.helperFixture_safe rfl (fun _ _ h => h.1.ptrEq)

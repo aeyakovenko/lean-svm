@@ -3,7 +3,7 @@
   Certification time regression: a `Bool` returned by a helper call crosses 20 nested join points.
   The replay search first takes each of these slots for a plain word. It has to remember the right kind:
   when every enclosing join replayed its continuation again, the time doubled per join, about 18 s at
-  16 joins, 74 s at 18 and four times that here. `scripts/check-replay.sh` certifies it under a time limit.
+  16 joins, 74 s at 18 and four times that here. `scripts/check-certify-examples.sh` certifies it under a time limit.
 -/
 import LeanSVM
 

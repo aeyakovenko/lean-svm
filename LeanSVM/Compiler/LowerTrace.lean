@@ -6,6 +6,7 @@ import LeanSVM.Compiler.Lower
 import LeanSVM.Compiler.LowerExtract
 import LeanSVM.Compiler.LowerStackAlloc
 import LeanSVM.Compiler.LowerABIEndToEnd
+import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
 
@@ -16,7 +17,6 @@ structure LowerEvidence where
   monoProg : LowerSource.MonoProgram
   rodata : LowerSemantics.MonoRodata
   lowerCert : LowerCertificate.LowerCert
-  cursorScratch : Bool := false
 
 namespace LowerTrace
 
@@ -96,12 +96,12 @@ private def consumerReg? (vars : VarMap) (dst : MonoVar) (body : MonoCode) (blk 
     | .letBind _ (.app _ args) _ => some args
     | _ => none
   let regs ← match ss with
-    | .syscall _ _ regs :: _ | .call _ _ regs :: _ => some regs.toList
+    | .syscall _ _ regs :: _ | .call _ _ regs :: _ | .callTagWord _ _ _ regs :: _ => some regs.toList
     | .load _ _ base 0 :: _ => some [base]
     | .store _ base 0 value :: _ => some [base, value]
     | _ => none
   let args := match ss with
-    | .call _ _ _ :: _ => args.filter (fun a => match atomRep vars a with
+    | .call _ _ _ :: _ | .callTagWord _ _ _ _ :: _ => args.filter (fun a => match atomRep vars a with
         | .ok .erased => false
         | _ => true)
     | _ => args
@@ -190,15 +190,15 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           rest.any fun
             | .store _ _ _ v => v == r
             | .storeStack _ _ v => v == r
-            | .call _ _ rs => rs.toList.contains r
+            | .call _ _ rs | .callTagWord _ _ _ rs => rs.toList.contains r
             | _ => false
-        let isFallibleUnitStore := isUnitFallible && match rest, blk.term with
-          | [.store .b8 _ _ src, .constImm tr 0], .ret tr' => tag == 0 && src == r && tr == tr'
+        let isFallibleUnitRet := isUnitFallible && match rest, blk.term with
+          | [.constImm tr 0], .retTagWord tr' src => tag == 0 && src == r && tr == tr'
           | _, _ => false
         let isFallibleUnitJoin := !wantsBool && match rest, blk.term with
           | [.constImm tr 0], .jmp _ args => tag == 0 && args == #[tr, r]
           | _, _ => false
-        if w == UInt64.ofNat tag && appUseOk && !isFallibleUnitStore && !isFallibleUnitJoin &&
+        if w == UInt64.ofNat tag && appUseOk && !isFallibleUnitRet && !isFallibleUnitJoin &&
             !(loc.helperLabel?.isNone && rest.isEmpty && blk.term == .ret r) then
           return (.layout, .boolReg r, advance loc 1)
     return (.layout, rep, loc)
@@ -210,9 +210,10 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
     if fn == `LeanSVM.rawStackAlloc then
       let fs := LowerRegFacts.atLoc p regFacts loc
       match args, ss with
-      | [sizeAtom, stateAtom], .stackAddr dst _ :: _ =>
+      | [sizeAtom, stateAtom], .alloc dst size :: _ =>
         if LowerStackAlloc.allocErased vars stateAtom &&
-            (LowerStackAlloc.allocSize? fs vars sizeAtom).isSome then
+            (LowerStackAlloc.allocSize? fs vars sizeAtom).map LowerStackAlloc.sourceAlign8 ==
+              some (Proofs.signExt32 size) then
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
@@ -695,14 +696,12 @@ private def finish (st : ReplayState) : ReplayState := Id.run do
   return { st with nodes := nodes.map fun n =>
     if n.anyNode && n.kont matches .direct _ then { n with succs := [] } else n }
 
-/-- The hidden output pointer receives a payload immediately before each constant return tag. -/
-private def taggedHelper (hf : Func) (ptr : VReg) (extra : Nat) : Bool :=
-  hf.blocks.any (fun b => match b.term with | .ret _ => true | _ => false) &&
+/-- Every exit returns two result words, and the statement before it sets the tag to 0 or 1. -/
+private def taggedHelper (hf : Func) : Bool :=
+  hf.blocks.any (fun b => match b.term with | .retTagWord .. => true | _ => false) &&
     hf.blocks.all (fun b => match b.term with
-      | .ret r => match b.stmts.toList.reverse with
-        | .constImm tag t :: .store .b8 base off _ :: _ =>
-          tag == r && base == ptr && (t == 0 || t == 1) &&
-            off.toInt == Int.ofNat (8 * extra) + (if t == 1 then 8 else 0)
+      | .retTagWord r _ => match b.stmts.toList.reverse with
+        | .constImm tag t :: _ => tag == r && (t == 0 || t == 1)
         | _ => false
       | _ => true)
 
@@ -795,18 +794,16 @@ private def hasAnyUnitAnyOkReturn (nodes : Array LowerNode) (label : String) : B
     | .ret v => n.varMap.lookup? v >>= LowerHelpers.okPayload? == some .unitAny
     | _ => false
 
-/-- Recognize both the callee's hidden-slot ABI and the caller's exact error-word reload. -/
+/-- Recognize both the callee's tagged returns and the caller's read of the error word. -/
 private def fallibleCall (p : Program) (loc : IRLoc) (blk : Block)
-    (call : LowerHelperABI.CallSyntax) (pack : LowerHelperABI.Pack) (hf : Func) (ptr : VReg) : Bool := Id.run do
-  unless taggedHelper hf ptr pack.stores.length && call.args.toList.getLast? == some pack.ptr do
-    return false
+    (call : LowerHelperABI.CallSyntax) (hf : Func) : Bool := Id.run do
+  unless taggedHelper hf do return false
   let some f := loc.func? p | return false
-  let some tag := call.dst | return false
+  let .tagWord tag word := call.result | return false
   let .brCmpImm .eq actual 0 _ _ err _ := blk.term | return false
   let some eb := LowerEdgeFast.findBlockArr f.blocks err | return false
-  let some (Stmt.loadStack .b8 _ off) := eb.stmts[0]? | return false
-  return tag == actual && blk.stmts.size == loc.stmtIdx + pack.stores.length + 2 &&
-    off.toInt == pack.base.toInt + Int.ofNat (8 * pack.stores.length) + 8
+  let some (Stmt.mov _ src) := eb.stmts[0]? | return false
+  return tag == actual && src == word && blk.stmts.size == loc.stmtIdx + call.prelude.length + 1
 
 /-- True when a callee body returns a tag-0 SvmStep carrying a nullary Bool constructor (`tag ≤ 1`). -/
 private def hasBoolCtorReturn (bools okVars : List MonoVar) : Nat → MonoCode → Bool
@@ -1555,23 +1552,24 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     else "replay ABI arguments"
   if let some call := LowerHelperABI.callSyntax? ctx probe then
     if helperMatchesFn call.label then
-      if let some pack := call.pack then
+      let twoWords := match call.result with
+        | .tagWord .. => true
+        | .word _ => false
+      if call.pack.isSome || twoWords then
         let abiCall : ReplayM Nat := do
           let hf ← requireSome "missing replay ABI helper"
             (ProgramRefinement.findHelper? p.helpers.toList call.label)
           let cb ← blockAtM p ⟨some call.label, 0, 0⟩
           let zeros ← requireSome "invalid replay zero prefix" (zeroPrefix? hf cb.stmts.toList)
-          let ptr ← requireSome "missing replay pack parameter" hf.params.toList.getLast?
-          let unpacked ← requireSome "invalid replay unpack prefix"
-            (LowerHelperABI.unpackPrefix? ptr pack.stores.length 0 (cb.stmts.toList.drop zeros.length))
-          let packed := !pack.stores.isEmpty
-          let fallible := fallibleCall p loc blk call pack hf ptr
-          let payloadOff := pack.base.toInt + Int.ofNat (8 * pack.stores.length)
-          let sourceRegs := if packed then
-              call.args.toList.take 4 ++ pack.stores.map Prod.snd
-            else call.args.toList.dropLast
-          let calleeRegs := if packed then hf.params.toList.take 4 ++ unpacked
-            else hf.params.toList.dropLast
+          let stored := call.pack.elim 0 (fun pack => pack.stores.length)
+          let (sourceRegs, calleeRegs) ← match call.pack with
+            | none => pure (call.args.toList, hf.params.toList)
+            | some pack => do
+              let ptr ← requireSome "missing replay pack parameter" hf.params.toList.getLast?
+              let unpacked ← requireSome "invalid replay unpack prefix"
+                (LowerHelperABI.unpackPrefix? ptr stored 0 (cb.stmts.toList.drop zeros.length))
+              pure (call.args.toList.take 4 ++ pack.stores.map Prod.snd, hf.params.toList.take 4 ++ unpacked)
+          let fallible := fallibleCall p loc blk call hf
           let rs ← requireSome argsRefusal
             (LowerHelpers.Support.argumentReps vars args sourceRegs)
           let hs ← requireSome "replay ABI parameter arity"
@@ -1579,7 +1577,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
           let cm ← requireSome "replay ABI parameters"
             (LowerHelpers.Support.bindReps [] decl.params hs)
           let cm := cm.reverse
-          let rule := if packed then LowerRule.argPack else .helperCall
+          let rule := if call.pack.isSome then LowerRule.argPack else .helperCall
           let id ← node code loc vars rule kont jpMap depth reuse
           -- Reserve resumes before replaying the callee so its ABI mode is visible.
           let saved := vars.filter (fun q => q.1 != dst)
@@ -1587,16 +1585,16 @@ private def replayUserApp (source : MonoProgram) (p : Program)
           if fallible then
             let .brCmpImm .eq _ 0 ok _ err _ := blk.term | throw "missing replay tagged branch"
             let eb ← blockAtM p ⟨loc.helperLabel?, err, 0⟩
-            let some (Stmt.loadStack .b8 er _) := eb.stmts[0]? | throw "missing replay error reload"
+            let some (Stmt.mov er _) := eb.stmts[0]? | throw "missing replay error word"
             let ob ← blockAtM p ⟨loc.helperLabel?, ok, 0⟩
-            let (value, start, isUnit) := match ob.stmts[0]? with
-              | some (Stmt.loadStack .b8 r off) =>
-                if off.toInt == payloadOff then
+            let (value, start, isUnit) := match call.result, ob.stmts[0]? with
+              | .tagWord _ word, some (Stmt.mov r src) =>
+                if src == word then
                   let rep := if hasBoolCtorReturn [] [] 512 decl.body then
                       VarRep.boolReg r else VarRep.reg r
                   (rep, 1, false)
                 else (.erased, 0, true)
-              | _ => (.erased, 0, true)
+              | _, _ => (.erased, 0, true)
             if isUnit then
               modify fun st => { st with unitFallibleLabels := call.label :: st.unitFallibleLabels }
             let oi ← node body ⟨loc.helperLabel?, ok, start⟩
@@ -1605,16 +1603,17 @@ private def replayUserApp (source : MonoProgram) (p : Program)
               ((dst, .ctorTag 1 [.reg er, .erased]) :: saved) .control kont jpMap depth
             resumes := [oi, ei]
           else
-            let rd ← requireSome "missing replay packed destination" call.dst
-            let ri ← node body (advance loc (pack.stores.length + 2))
+            let .word dst? := call.result | throw "two-word call of a helper without tagged returns"
+            let rd ← requireSome "missing replay packed destination" dst?
+            let ri ← node body (advance loc (call.prelude.length + 1))
               ((dst, .reg rd) :: saved) .control kont jpMap depth
             resumes := [ri]
-          let callee ← node decl.body ⟨some call.label, 0, zeros.length + pack.stores.length⟩ cm .control
+          let callee ← node decl.body ⟨some call.label, 0, zeros.length + stored⟩ cm .control
             (.direct none) [] (depth.map (· + 1))
           link id (callee :: resumes)
           modify fun st => { st with helpers := st.helpers.push ⟨fn, call.label, callee⟩ }
           let _ ← withFreshJpScope (recur decl.body
-            ⟨some call.label, 0, zeros.length + pack.stores.length⟩ cm []
+            ⟨some call.label, 0, zeros.length + stored⟩ cm []
             (.direct none) (depth.map (· + 1)) (some callee))
           if fallible then
             if let [oi, _] := resumes then
@@ -1847,7 +1846,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
       if afterTags.length < ahead.length &&
           (match afterTags with
             | .stackAddr .. :: rest => (LowerHelperABI.storesCall? rest).isSome
-            | .call .. :: _ => true
+            | .call .. :: _ | .callTagWord .. :: _ => true
             | _ => false) &&
           args.any (fun a => match atomRep vars a with | .ok (.ctorTag ..) => true | _ => false)
       then stepRefusal else msg
@@ -2724,11 +2723,9 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackAlloc.checkStackAllocNodeCert st.regFacts ctx n ||
-              LowerCursorDisplaced.checkDisplacedClockCert st.regFacts ctx n ||
-              LowerCursorDisplacedBranched.checkBranchedClockCert st.regFacts ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
-        if allocOk then .ok ⟨m, ro, cert, false⟩
+        if allocOk then .ok ⟨m, ro, cert⟩
         else .error "replay stack allocation rejected"
     | _ => .error "replay entry must be unary"
 
@@ -2756,11 +2753,9 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackAlloc.checkStackAllocNodeCert st.regFacts ctx n ||
-              LowerCursorDisplaced.checkDisplacedClockCert st.regFacts ctx n ||
-              LowerCursorDisplacedBranched.checkBranchedClockCert st.regFacts ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
-        if allocOk then .ok ⟨m, ro, cert, false⟩
+        if allocOk then .ok ⟨m, ro, cert⟩
         else .error "replay stack allocation rejected"
     | _ => .error "replay entry must be unary"
 
@@ -2787,64 +2782,36 @@ def joinSearchAttempts (entry : Lean.Name) (p : Program) (m : MonoProgram)
     }
   return st.joinAttempts
 
-/-- Programs with `rawStackAlloc` nodes always require the cursor-scratch validator, so checking it
-    first avoids a redundant exact-host `validateLowerProgramABI` pass. -/
-def prefersCursorScratch (ev : LowerEvidence) : Bool :=
-  ev.lowerCert.nodes.any fun n =>
-    match n.srcCode with
-    | .letBind _ (.app `LeanSVM.rawStackAlloc _) _ => true
-    | _ => false
-
 /-- Replay only the supplied final program, then run the independent whole-program checker.
     No node state exists during production lowering or any of its abandoned retries. -/
 def emit (env : Lean.Environment) (entry : Lean.Name) (p : Program) : Except String LowerEvidence := do
   let (m, ro) ← LowerExtract.extractForLower env entry
   let ev ← emitRaw entry p m ro
-  if prefersCursorScratch ev then
-    if LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else throw "replayed lowering certificate rejected"
-  else
-    if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else if LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else throw "replayed lowering certificate rejected"
+  if LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else throw "replayed lowering certificate rejected"
 
 /-- Fast `emit` computing `computeRegFacts` and `computeNarrowFacts` once and sharing them
-    between `emitRawWith` and the independent ABI / cursor-scratch validator. -/
+    between `emitRawWith` and the independent checker. -/
 def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
     Except String LowerEvidence := do
   let (m, ro) ← LowerExtract.extractForLower env entry
   let rf := LowerRegFacts.computeRegFacts p
   let nf := LowerNarrowMask.computeNarrowFacts p
   let ev ← emitRawWith rf nf entry p m ro
-  if prefersCursorScratch ev then
-    if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else throw "replayed lowering certificate rejected"
-  else
-    if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else throw "replayed lowering certificate rejected"
+  if LowerStackCell.validateCellWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else throw "replayed lowering certificate rejected"
 
 @[csimp] theorem emit_eq_fast : emit = emitFast := by
   funext env entry p
-  unfold emit emitFast
+  unfold emit emitFast LowerStackCell.validateCell
   dsimp only
-  simp only [emitRaw_eq_with,
-    LowerABIEndToEnd.validateLowerProgramABI_exact_eq,
-    LowerABIEndToEnd.validateLowerProgramABICursorScratch_with_eq]
+  simp only [emitRaw_eq_with, LowerABIEndToEnd.validateLowerProgramABI_exact_eq]
   cases LowerExtract.extractForLower env entry with
   | error _ => rfl
   | ok pair =>
@@ -2853,13 +2820,11 @@ def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
     | error _ => rfl
     | ok _ => rfl
 
-/-- Successful emission always passes the independent checker under its recorded policy. -/
+/-- Successful emission always passes one of the two independent checkers. -/
 theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
     (ev : LowerEvidence) (h : emit env entry p = .ok ev) :
-    (if ev.cursorScratch then
-      LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert
-    else
-      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert) = true := by
+    LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert = true ∨
+      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert = true := by
   unfold emit at h
   cases hx : LowerExtract.extractForLower env entry with
   | error msg => simp [hx, bind, Except.bind] at h
@@ -2870,20 +2835,12 @@ theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
     | ok raw =>
       simp only [hr] at h
       split at h
+      · cases h
+        exact .inl ‹_›
       · split at h
         · cases h
-          simpa using ‹_›
-        · split at h
-          · cases h
-            simpa using ‹_›
-          · cases h
-      · split at h
+          exact .inr ‹_›
         · cases h
-          simpa using ‹_›
-        · split at h
-          · cases h
-            simpa using ‹_›
-          · cases h
 
 /-- Raw replay preserves its supplied source and rodata. -/
 theorem emitRaw_extracted (entry : Lean.Name) (p : Program) (m : MonoProgram)
@@ -2916,25 +2873,17 @@ theorem emit_extracted (env : Lean.Environment) (entry : Lean.Name) (p : Program
     | error msg => simp [hr] at h
     | ok raw =>
       simp only [hr] at h
-      split at h
-      · split at h
+      have same : ev = raw := by
+        split at h
         · cases h
-          obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-          simp [hm, hro]
+          rfl
         · split at h
           · cases h
-            obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-            simp [hm, hro]
+            rfl
           · cases h
-      · split at h
-        · cases h
-          obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-          simp [hm, hro]
-        · split at h
-          · cases h
-            obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-            simp [hm, hro]
-          · cases h
+      subst same
+      obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro _ hr
+      simp [hm, hro]
 
 end LowerTrace
 

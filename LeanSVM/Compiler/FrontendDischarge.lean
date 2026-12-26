@@ -6,7 +6,7 @@
 
   - `SafeEntry` (tactic `svm_safe_exec`) gives `sourceCorrespondence` and `boundaryAddrs`.
   - `NeverErr0` (tactic `svm_never_err0`) gives `errNonZero`.
-  - `monoTrackable`, `srcBumpReady` and `extraSyscalls` are vacuous under decidable checks.
+  - `extraSyscalls` is vacuous under decidable checks.
 -/
 import LeanSVM.Compiler.SourceSimExecTac
 
@@ -127,20 +127,10 @@ theorem namedFrontendTcb_of_safeEntry {c : FullCursorReplayCertificate} {f : Ent
     (hSafe : SafeEntry c.lowerReplay.monoProg c.lowerReplay.rodata param body (fun _ => True) f)
     (hEntry : findDecl c.lowerReplay.monoProg c.lowerReplay.monoProg.entry =
       some ⟨c.lowerReplay.monoProg.entry, [param], body⟩)
-    (hNoExt : checkNoExternNodes c.lowerReplay.ctx = true)
-    (hFast : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
-      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
-      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = true)
-    (hNoAlloc : monoProgHasNoStackAlloc c.lowerReplay.monoProg = true)
-    (hNoExtra : c.cursorBundle.loads.extraSyscallSyms = [])
     (hErr : NeverErr0 (f ACC_MEM_LO)) :
     NamedFrontendTcb c f :=
-  have hFront := SafeEntry.frontendObligations (c := c) hSafe hEntry hNoExt (fun _ _ _ _ => trivial)
-  { sourceCorrespondence := hFront.1.orRefuses
-    boundaryAddrs := fun _ => hFront.2
-    monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
-    srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)
-    extraSyscalls := fun _ h => absurd hNoExtra h
+  { sourceCorrespondence :=
+      (hSafe.sourceCorrespondence hEntry (fun _ _ hP => hP.1.ptrEq) (fun _ _ _ _ => trivial)).orRefuses
     errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
 
 end LeanSVM.Compiler.FrontendDischarge

@@ -192,13 +192,19 @@ theorem solanaSyscallSem_hp (sym : String) (a : Args) (m m' : Memory) (e e' : Ho
     · cases h
   · cases h
 
+/-- The host state of a finished run, whichever way it returned. -/
+private def outcomeHost? {σ : Type} : IRProgOutcome σ → Option σ
+  | .halted _ _ e => some e
+  | .haltedTagWord _ _ _ e => some e
+  | .stuck => none
+
 private theorem evalIRProg_hp (p : Program) (fuel : Nat) :
-    (∀ f bid ir env rv m' e', evalIRProgBlocks p solanaSyscallSem f fuel bid ir env = .halted rv m' e' →
-      HostHandlersPreserved env e') ∧
+    (∀ f bid ir env o, evalIRProgBlocks p solanaSyscallSem f fuel bid ir env = o →
+      ∀ e', outcomeHost? o = some e' → HostHandlersPreserved env e') ∧
     (∀ ss ir env ir' e', evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel ss ir env = some (ir', e') →
       HostHandlersPreserved env e') := by
-  have hS : ∀ n, (∀ f bid ir env rv m' e', evalIRProgBlocks p solanaSyscallSem f n bid ir env = .halted rv m' e' →
-      HostHandlersPreserved env e') →
+  have hS : ∀ n, (∀ f bid ir env o, evalIRProgBlocks p solanaSyscallSem f n bid ir env = o →
+      ∀ e', outcomeHost? o = some e' → HostHandlersPreserved env e') →
       ∀ ss ir env ir' e', evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n ss ir env = some (ir', e') →
         HostHandlersPreserved env e' := by
     intro n ihB ss
@@ -223,48 +229,64 @@ private theorem evalIRProg_hp (p : Program) (fuel : Nat) :
         · rename_i hf _
           split at h
           · split at h
-            · cases h
-            · rename_i rv m1 e1 hc
-              exact hp_tr (ihB hf 0 _ env rv m1 e1 hc) (iht _ _ _ _ h)
+            all_goals first | (cases h; done) | skip
+            rename_i rv m1 e1 hc
+            exact hp_tr (ihB hf 0 _ env _ hc _ rfl) (iht _ _ _ _ h)
+          · cases h
+      case callTagWord _ _ _ _ =>
+        simp only [evalIRProgBlocks.evalIRProgStmts] at h
+        split at h
+        · cases h
+        · rename_i hf _
+          split at h
+          · split at h
+            all_goals first | (cases h; done) | skip
+            rename_i a b m1 e1 hc
+            exact hp_tr (ihB hf 0 _ env _ hc _ rfl) (iht _ _ _ _ h)
           · cases h
       all_goals simp only [evalIRProgBlocks.evalIRProgStmts] at h
       all_goals split at h
       all_goals try cases h
       all_goals exact iht _ _ _ _ h
   induction fuel with
-  | zero => exact ⟨fun _ _ _ _ _ _ _ h => by simp [evalIRProgBlocks] at h,
-      hS 0 fun _ _ _ _ _ _ _ h => by simp [evalIRProgBlocks] at h⟩
+  | zero =>
+    have h0 : ∀ f bid ir env o, evalIRProgBlocks p solanaSyscallSem f 0 bid ir env = o →
+        ∀ e', outcomeHost? o = some e' → HostHandlersPreserved env e' := fun _ _ _ _ o h _ he => by
+      simp only [evalIRProgBlocks] at h
+      subst h
+      cases he
+    exact ⟨h0, hS 0 h0⟩
   | succ k ih =>
-    have hK : ∀ f bid ir env rv m' e',
-        evalIRProgBlocks p solanaSyscallSem f (k + 1) bid ir env = .halted rv m' e' →
-          HostHandlersPreserved env e' := by
-      intro f bid ir env rv m' e' h
+    have hK : ∀ f bid ir env o, evalIRProgBlocks p solanaSyscallSem f (k + 1) bid ir env = o →
+        ∀ e', outcomeHost? o = some e' → HostHandlersPreserved env e' := by
+      intro f bid ir env o h e' he
       simp only [evalIRProgBlocks] at h
       split at h
-      · cases h
+      · subst h; cases he
       · rename_i b _
         split at h
-        · cases h
+        · subst h; cases he
         · rename_i ir1 e1 hs
           have h1 := ih.2 b.stmts.toList ir env ir1 e1 hs
           split at h
-          · cases h
-            exact h1
-          · cases h
+          all_goals first
+            | (subst h; cases he; done)
+            | (subst h; cases he; exact h1)
+            | skip
+          split at h
+          · subst h; cases he
           · split at h
-            · cases h
-            · split at h
-              · exact hp_tr h1 (ih.1 f _ _ e1 rv m' e' h)
-              · cases h
+            · exact hp_tr h1 (ih.1 f _ _ e1 _ h _ he)
+            · subst h; cases he
     exact ⟨hK, hS (k + 1) hK⟩
 
 theorem reach_host_handlers {p ec hs x f fc d saved loc ir env}
     (hr : Reach p ec hs x f fc d saved loc ir env) : HostHandlersPreserved x.hostState env := by
   induction hr with
   | entry => exact hp_rfl _
-  | body _ _ ih | plain _ _ ih | callee _ _ _ _ _ ih => exact ih
+  | body _ _ ih | plain _ _ ih | callee _ _ _ _ _ ih | calleeTagWord _ _ _ _ _ ih => exact ih
   | syscall _ hc ih => exact hp_tr ih (solanaSyscallSem_hp _ _ _ _ _ _ _ hc)
-  | resume _ _ _ hc ih => exact hp_tr ih ((evalIRProg_hp p _).1 _ _ _ _ _ _ _ hc)
+  | resume _ _ _ hc ih | resumeTagWord _ _ _ hc ih => exact hp_tr ih ((evalIRProg_hp p _).1 _ _ _ _ _ hc _ rfl)
   | jump _ _ hs _ _ _ ih => exact hp_tr ih ((evalIRProg_hp p _).2 _ _ _ _ _ hs)
 
 end LeanSVM.Compiler.RuntimeHostHandlers

@@ -553,6 +553,9 @@ inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop
   | call {c dst lbl args rest rv mem host} :
       c.stmts = .call dst lbl args :: rest →
       InlineFuture p c { c with stmts := rest, st := hostResult c.st dst rv mem, env := host }
+  | callTagWord {c t w lbl args rest a b mem host} :
+      c.stmts = .callTagWord t w lbl args :: rest →
+      InlineFuture p c { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host }
   | trans {a b c} : InlineFuture p a b → InlineFuture p b c → InlineFuture p a c
 
 theorem InlineFuture.of_segs {p a b} (h : IRSegs p a b) : InlineFuture p a b :=
@@ -576,6 +579,10 @@ inductive InlineFutureTo (p : Program) (resume : IRLoc) : IRCursor → IRCursor 
       ¬ resume.AtCursor p c → c.stmts = .call dst lbl args :: rest →
       InlineFutureTo p resume c
         { c with stmts := rest, st := hostResult c.st dst rv mem, env := host }
+  | callTagWord {c t w lbl args rest a b mem host} :
+      ¬ resume.AtCursor p c → c.stmts = .callTagWord t w lbl args :: rest →
+      InlineFutureTo p resume c
+        { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host }
   | trans {a b c} : InlineFutureTo p resume a b → InlineFutureTo p resume b c →
       InlineFutureTo p resume a c
 
@@ -586,6 +593,7 @@ theorem InlineFutureTo.toFuture {p resume a b} (h : InlineFutureTo p resume a b)
   | refl c => exact .refl c
   | step _ hs _ ih => exact .step hs ih
   | call _ hs => exact .call hs
+  | callTagWord _ hs => exact .callTagWord hs
   | trans _ _ ih ih' => exact .trans ih ih'
 
 /-- Once the matching cursor is reached, even transitive execution cannot step past it. -/
@@ -595,6 +603,7 @@ theorem InlineFutureTo.eq_of_atResume {p resume a b} (h : InlineFutureTo p resum
   | refl => rfl
   | step hn _ _ => exact False.elim (hn ha)
   | call hn _ => exact False.elim (hn ha)
+  | callTagWord hn _ => exact False.elim (hn ha)
   | trans _ _ ih ih' =>
     have hb := ih ha
     have hc := ih' (hb ▸ ha)
@@ -699,6 +708,14 @@ theorem GuardedFuture.call_checked {ctx site loc c dst lbl args rest rv mem host
     GuardedFuture ctx site c
       { c with stmts := rest, st := hostResult c.st dst rv mem, env := host } :=
   .call (pendingNotAt_sound hn hloc) hs
+
+/-- A call with two result words is one opaque step of a suspended caller. -/
+theorem GuardedFuture.callTagWord {ctx site c t w lbl args rest a b mem host}
+    (hn : ∀ l, Pending ctx site l → ¬ l.AtCursor ctx.target c)
+    (hs : c.stmts = .callTagWord t w lbl args :: rest) :
+    GuardedFuture ctx site c
+      { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host } :=
+  ⟨.callTagWord hs, fun l hl => .callTagWord (hn l hl) hs⟩
 
 /-- Saved captures are required only up to the matching inline resume location. -/
 def InlineSavedTo (ctx : LowerCtx) (resume : IRLoc) (c : IRCursor) (r : VarRep) (v : MonoVal) : Prop :=
@@ -881,17 +898,28 @@ def callRet (c : IRCursor) (dst? : Option VReg) (rest : List Stmt) (rv : UInt64)
     (m : UInt64 → UInt8) (e : SvmMeta) : IRCursor :=
   { c with stmts := rest, st := hostResult c.st dst? rv m, env := e }
 
-/-- Caller `c` is at a `.call` whose callee, started from its initial cursor, reached `ce`. -/
-def CallsInto (p : Program) (c ce : IRCursor) (dst? : Option VReg) (rest : List Stmt) : Prop :=
-  ∃ lbl args hf blk0, c.stmts = .call dst? lbl args :: rest ∧
+/-- The callee label and arguments of a call statement, of either kind. -/
+def callee? : Stmt → Option (String × Array VReg)
+  | .call _ lbl args => some (lbl, args)
+  | .callTagWord _ _ lbl args => some (lbl, args)
+  | _ => none
+
+/-- Caller `c` is at the call `s` whose callee, started from its initial cursor, reached `ce`. -/
+def CallsInto (p : Program) (c ce : IRCursor) (s : Stmt) (rest : List Stmt) : Prop :=
+  ∃ lbl args hf blk0, c.stmts = s :: rest ∧ callee? s = some (lbl, args) ∧
     findHelper? p.helpers.toList lbl = some hf ∧ (args.size == hf.params.size) = true ∧
     findBlock? hf.blocks.toList 0 = some blk0 ∧ IRSegs p (calleeInit c hf blk0 args) ce
+
+/-- The caller after a `callTagWord` whose callee returned the words `a` and `b`. -/
+def callRetTagWord (c : IRCursor) (t w : VReg) (rest : List Stmt) (a b : UInt64)
+    (m : UInt64 → UInt8) (e : SvmMeta) : IRCursor :=
+  { c with stmts := rest, st := ((c.st.setMem m).setVReg t a).setVReg w b, env := e }
 
 /-- Invariant of an IR stack: every callee cursor is reachable from its caller's call. -/
 def StackGood (p : Program) : List IRCursor → Prop
   | [] => True
   | [_] => True
-  | ce :: c :: cs => (∃ dst? rest, CallsInto p c ce dst? rest) ∧ StackGood p (c :: cs)
+  | ce :: c :: cs => (∃ s rest, CallsInto p c ce s rest) ∧ StackGood p (c :: cs)
 
 /-- One stack step: a local segment of the current cursor, entering a callee, or returning. -/
 inductive StackStep (p : Program) : List IRCursor → List IRCursor → Prop
@@ -906,6 +934,15 @@ inductive StackStep (p : Program) : List IRCursor → List IRCursor → Prop
       {args : Array VReg} {rest : List Stmt} {rv : UInt64} {m : UInt64 → UInt8} {e : SvmMeta} :
       c.stmts = .call dst? lbl args :: rest → ce.Ret rv m e →
       StackStep p (ce :: c :: cs) (callRet c dst? rest rv m e :: cs)
+  | pushTagWord {c : IRCursor} {cs : List IRCursor} {t w : VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {hf : Func} {blk0 : Block} :
+      c.stmts = .callTagWord t w lbl args :: rest → findHelper? p.helpers.toList lbl = some hf →
+      (args.size == hf.params.size) = true → findBlock? hf.blocks.toList 0 = some blk0 →
+      StackStep p (c :: cs) (calleeInit c hf blk0 args :: c :: cs)
+  | popTagWord {ce c : IRCursor} {cs : List IRCursor} {t w : VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {a b : UInt64} {m : UInt64 → UInt8} {e : SvmMeta} :
+      c.stmts = .callTagWord t w lbl args :: rest → ce.RetTagWord a b m e →
+      StackStep p (ce :: c :: cs) (callRetTagWord c t w rest a b m e :: cs)
 
 /-- Reflexive-transitive closure of `StackStep`. -/
 inductive StackSegs (p : Program) : List IRCursor → List IRCursor → Prop
@@ -931,6 +968,8 @@ theorem StackStep.right_cons {p : Program} {s s' : List IRCursor} (h : StackStep
   | «local» _ => exact ⟨_, _, rfl⟩
   | push _ _ _ _ => exact ⟨_, _, rfl⟩
   | pop _ _ => exact ⟨_, _, rfl⟩
+  | pushTagWord _ _ _ _ => exact ⟨_, _, rfl⟩
+  | popTagWord _ _ => exact ⟨_, _, rfl⟩
 
 /-- A stack step preserves `StackGood` and induces an `IRSegs` between bottom cursors. -/
 theorem StackStep.good_bottom {p : Program} {s s' : List IRCursor} (h : StackStep p s s')
@@ -944,8 +983,8 @@ theorem StackStep.good_bottom {p : Program} {s s' : List IRCursor} (h : StackSte
     · cases cs with
       | nil => exact True.intro
       | cons c1 cs1 =>
-        obtain ⟨⟨dst?, rest, lbl, args, hf, blk0, h1, h2, h3, h4, h5⟩, hg2⟩ := hg
-        exact ⟨⟨dst?, rest, lbl, args, hf, blk0, h1, h2, h3, h4, h5.trans (IRSegs.single hst)⟩,
+        obtain ⟨⟨s, rest, lbl, args, hf, blk0, h1, hc, h2, h3, h4, h5⟩, hg2⟩ := hg
+        exact ⟨⟨s, rest, lbl, args, hf, blk0, h1, hc, h2, h3, h4, h5.trans (IRSegs.single hst)⟩,
           hg2⟩
     · intro c0 cs0 c1 cs1 e1 e2
       cases e1
@@ -955,29 +994,59 @@ theorem StackStep.good_bottom {p : Program} {s s' : List IRCursor} (h : StackSte
       | cons _ _ => exact IRSegs.refl _
   | push hs hH hSz hB =>
     rename_i c cs dst? lbl args rest hf blk0
-    refine ⟨⟨⟨dst?, rest, lbl, args, hf, blk0, hs, hH, hSz, hB, IRSegs.refl _⟩, hg⟩, ?_⟩
+    refine ⟨⟨⟨_, rest, lbl, args, hf, blk0, hs, rfl, hH, hSz, hB, IRSegs.refl _⟩, hg⟩, ?_⟩
     intro c0 cs0 c1 cs1 e1 e2
     cases e1
     cases e2
     exact IRSegs.refl _
   | pop hs hRet =>
     rename_i ce c cs dst? lbl args rest rv m e
-    obtain ⟨⟨dst2?, rest2, lbl2, args2, hf, blk0, h1, h2, h3, h4, h5⟩, hg2⟩ := hg
+    obtain ⟨⟨s2, rest2, lbl2, args2, hf, blk0, h1, hcl, h2, h3, h4, h5⟩, hg2⟩ := hg
     rw [hs] at h1
     injection h1 with h1a h1b
-    injection h1a with ha hb hc
-    subst ha
-    subst hb
-    subst hc
+    subst s2
     subst h1b
+    simp only [callee?, Option.some.injEq, Prod.mk.injEq] at hcl
+    obtain ⟨rfl, rfl⟩ := hcl
     have hCall : IRStep p c (callRet c dst? rest rv m e) :=
       IRStep.call (c := c) hs h2 h3 h4 h5 hRet
     refine ⟨?_, ?_⟩
     · cases cs with
       | nil => exact True.intro
       | cons c1 cs1 =>
-        obtain ⟨⟨dst3?, rest3, lbl3, args3, hf3, blk3, k1, k2, k3, k4, k5⟩, hg3⟩ := hg2
-        exact ⟨⟨dst3?, rest3, lbl3, args3, hf3, blk3, k1, k2, k3, k4,
+        obtain ⟨⟨s3, rest3, lbl3, args3, hf3, blk3, k1, kc, k2, k3, k4, k5⟩, hg3⟩ := hg2
+        exact ⟨⟨s3, rest3, lbl3, args3, hf3, blk3, k1, kc, k2, k3, k4,
+          k5.trans (IRSegs.single hCall)⟩, hg3⟩
+    · intro c0 cs0 c1 cs1 e1 e2
+      cases e1
+      cases e2
+      cases cs with
+      | nil => exact IRSegs.single hCall
+      | cons _ _ => exact IRSegs.refl _
+  | pushTagWord hs hH hSz hB =>
+    rename_i c cs t w lbl args rest hf blk0
+    refine ⟨⟨⟨_, rest, lbl, args, hf, blk0, hs, rfl, hH, hSz, hB, IRSegs.refl _⟩, hg⟩, ?_⟩
+    intro c0 cs0 c1 cs1 e1 e2
+    cases e1
+    cases e2
+    exact IRSegs.refl _
+  | popTagWord hs hRet =>
+    rename_i ce c cs t w lbl args rest a b m e
+    obtain ⟨⟨s2, rest2, lbl2, args2, hf, blk0, h1, hcl, h2, h3, h4, h5⟩, hg2⟩ := hg
+    rw [hs] at h1
+    injection h1 with h1a h1b
+    subst s2
+    subst h1b
+    simp only [callee?, Option.some.injEq, Prod.mk.injEq] at hcl
+    obtain ⟨rfl, rfl⟩ := hcl
+    have hCall : IRStep p c (callRetTagWord c t w rest a b m e) :=
+      IRStep.callTagWord (c := c) hs h2 h3 h4 h5 hRet
+    refine ⟨?_, ?_⟩
+    · cases cs with
+      | nil => exact True.intro
+      | cons c1 cs1 =>
+        obtain ⟨⟨s3, rest3, lbl3, args3, hf3, blk3, k1, kc, k2, k3, k4, k5⟩, hg3⟩ := hg2
+        exact ⟨⟨s3, rest3, lbl3, args3, hf3, blk3, k1, kc, k2, k3, k4,
           k5.trans (IRSegs.single hCall)⟩, hg3⟩
     · intro c0 cs0 c1 cs1 e1 e2
       cases e1

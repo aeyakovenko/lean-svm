@@ -305,12 +305,12 @@ theorem run_toNat {size : Nat} (le : size ≤ 4096) :
     rw [align8Mask_toNat, UInt64.toNat_add, val]
     change (size + 7) % 2 ^ 64 / 8 * 8 = _
     rw [Nat.mod_eq_of_lt (by omega)]
-  have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
-  have top : (STACK_MEM_HI - 40).toNat = 12884901848 := by decide
+  have hi : STACK_MEM_HI.toNat = 8590196728 := rfl
+  have top : (STACK_MEM_HI - 40).toNat = 8590196688 := by decide
   have le' : (UInt64.ofNat size + 7) &&& 0xFFFFFFFFFFFFFFF8 ≤ STACK_MEM_HI - 40 := by
     rw [UInt64.le_iff_toNat_le, al, top]
     omega
-  have val' : run.toNat = 12884901848 - (size + 7) / 8 * 8 := by
+  have val' : run.toNat = 8590196688 - (size + 7) / 8 * 8 := by
     rw [UInt64.toNat_sub_of_le _ _ le', top, al]
   omega
 
@@ -355,7 +355,7 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
     Changes { w with stackSp := run } s (inSpanNat run (stackSize h)) ∧
       Framed h s slot pidPtr ixPtr count run a time := by
   intro s
-  have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
+  have hi : STACK_MEM_HI.toNat = 8590196728 := rfl
   obtain ⟨big, eight⟩ := stackSize_ge h
   have le4096 : stackSize h ≤ 4096 := Nat.le_trans (Nat.le_add_right _ _) fits.stack
   have fit : run.toNat + stackSize h < 2 ^ 64 := by omega
@@ -610,7 +610,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       AskRep h C room s s ⟨⟨a, [], h.asks.start a time⟩, 0, 0, 0⟩ := by
   intro b cur run C s
   let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-  have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
+  have hi : STACK_MEM_HI.toNat = 8590196728 := rfl
   have stackFits := fits.stack
   have runAt := run_toNat (size := stackSize h + room) stackFits
   change run.toNat + _ + 40 ≤ _ ∧ _ at runAt

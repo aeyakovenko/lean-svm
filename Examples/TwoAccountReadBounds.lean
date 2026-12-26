@@ -11,8 +11,11 @@
   The `...Oob` / `...Short` variants differ from these only in one offset or guard, and are
   rejected.
 
+  `nestedCalls` calls helpers two deep.
+
   Two existing examples are pinned too: `DslCertGate.certGatePythV2` (reads account 1 data,
-  writes account 0 data) and `ClockReplay.clockEntrypoint` (helper calls two deep).
+  writes account 0 data) and `ClockReplay.clockEntrypoint` (refused: it writes a sysvar into a
+  stack buffer, `lean-svm#265`).
 -/
 import Examples.ClockReplay
 import Examples.DslCertGate
@@ -89,12 +92,21 @@ def ixToThirdShort (input : Ptr) : SolanaM Unit := do
   SolanaM.require ((← AccountView.dataLen a2) ≥ 8) Err.invalidAccountData
   storeU64 (AccountView.dataPtr a2) 0 v
 
+@[noinline] def logValue (n : UInt64) : SolanaM Unit := log64 n 0 0 0 0
+
+@[noinline] def logNext (n : UInt64) : SolanaM Unit := logValue (n + 1)
+
+/-- `logValue` is called here and by the helper `logNext`. -/
+def nestedCalls (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  if n == 1 then logValue n else logNext n
+
 open Lean Elab Command in
 run_cmd do
   for (src, dst) in [(``bumpBoth, `bumpBothProg), (``bumpBothOob, `bumpBothOobProg),
       (``copyAcross, `copyAcrossProg), (``copyAcrossShort, `copyAcrossShortProg),
       (``Examples.DslCertGate.certGatePythV2, `pythProg),
-      (``Examples.ClockReplay.clockEntrypoint, `clockProg),
+      (``Examples.ClockReplay.clockEntrypoint, `clockProg), (``nestedCalls, `nestedCallsProg),
       (``ixToThird, `ixToThirdProg), (``ixToThirdShort, `ixToThirdShortProg)] do
     match diagnoseStrict (← getEnv) src {} with
     | .error err => throwError "compiling {src} failed: {repr err}"
@@ -158,10 +170,15 @@ theorem certGatePythV2_certified :
   decide +kernel
 
 /-- A helper calling a helper: the inner contract has the lower rank. -/
-theorem clock_certified :
-    (certifyReadBounds clockProg).map (fun c =>
+theorem nestedCalls_certified :
+    (certifyReadBounds nestedCallsProg).map (fun c =>
         (c.entry.rank, c.helpers.map (fun p => (p.1, p.2.rank)))) =
       some (8, [("fn_1_", 7), ("fn_1_", 6), ("fn_0_", 7)]) := by
+  decide +kernel
+
+/-- A write through a stack buffer is not covered yet (`lean-svm#265`), so the program that reads
+`Clock` into one is refused. -/
+theorem clock_rejected : certifyReadBounds clockProg = none := by
   decide +kernel
 
 theorem certGatePythV2_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)

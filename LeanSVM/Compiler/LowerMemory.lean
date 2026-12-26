@@ -143,7 +143,7 @@ theorem store_agree {P : UInt64 → Prop} {m₁ m₂ : UInt64 → UInt8}
   cases w
   all_goals simp only [storeBytes]
   all_goals repeat first | apply hw | exact h p hp
-private theorem operand_value {m : VarMap} {env : MonoEnv} {st : IRState}
+theorem operand_value {m : VarMap} {env : MonoEnv} {st : IRState}
     (hv : ∀ p ∈ m, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
     {p : MonoAtom} {r : VReg} (h : ValueRel m p (.reg r)) :
     evalAtom env p = some (.scalar (st.vregs r)) := by

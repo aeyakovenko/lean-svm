@@ -1,6 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerForm
-import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
@@ -8,8 +7,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslCheckedResultTest
 
-From a certified binary to the chain (`lean-svm#132`): `depositEntry` compiles and certifies, `deposit_certified` speaks
-of the binary that comes out, and on concrete accounts a deposit commits and a deposit of 0 is refused.
+A clock-and-result program (`lean-svm#132`): `depositEntry` compiles and certifies, and on concrete accounts a deposit
+commits and a deposit of 0 is refused.
 -/
 
 set_option autoImplicit false
@@ -19,8 +18,7 @@ namespace LeanSVM.Verify.DslCheckedResultTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.ConstructiveChainAuto
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslArith LeanSVM.Verify.DslGenericEntry
 open LeanSVM.Svm.WitnessKit
-open LeanSVM.Verify.CertifiedProgramAuto LeanSVM.Compiler LeanSVM.Compiler.ProgramMachine
-open LeanSVM.Compiler.EntrypointSemantics
+open LeanSVM.Compiler
 def VAULT_MAGIC : UInt64 := 0x434845434B454431
 def ERR_ZERO    : UInt64 := 0x4101
 
@@ -49,22 +47,6 @@ def deposit (_ : UInt64) : Handler 1 (Fin 2) 8 (UInt64 × UInt64) UInt64 where
 
 def depositEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry deposit getClockSlot Err.invalidAccountData input
-
-/-- A deposit that succeeds in the model, run by the certified binary `art`: the machine halts with 0, and its memory
-    commits to the same chain. `obs` is what the loader and the runtime owe to the binary. -/
-theorem deposit_certified {env entry opts sz hex} (art : StrictElfArtifact env entry opts sz hex)
-    {lowerPriv : LowerObservation.Input → Ptr → Prop} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} {x : LowerObservation.Input} {post : SvmState} (ptr : x.ptr = ACC_MEM_LO)
-    (obs : CursorScratchRuntimeObligations art depositEntry lowerPriv x
-      (serializeTxWithCpiSp c ms sg ix pid defaultCpiHandler STACK_MEM_HI))
-    (ok : depositEntry ACC_MEM_LO (serializeTxWithCpiSp c ms sg ix pid defaultCpiHandler STACK_MEM_HI) = .ok () post)
-    (fit : CommitSlotsInAccMem c ms sg post) :
-    ∃ z, MachineHalts art.result.insns art.result.optProg.rodata x z ∧ z.retCode = 0 ∧
-      commitTx c ms sg (machineSvmState z) = commitTx c ms sg post := by
-  obtain ⟨_, z, -, -, -, -, halts, zero, same, -⟩ := lift_chain_txn_to_certified_elf art ptr obs ok fit
-  refine ⟨z, halts, zero, same.trans ?_⟩
-  unfold executeChainTxnWithCpiSp
-  rw [ok]
 
 /-! ### Two transactions on concrete accounts -/
 

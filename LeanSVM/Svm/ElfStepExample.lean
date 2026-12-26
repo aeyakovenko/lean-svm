@@ -1,4 +1,4 @@
-import LeanSVM.Svm.ElfStepNoAlloc
+import LeanSVM.Svm.ElfStepBridge
 import LeanSVM.Svm.FrontendDischargeTest
 import LeanSVM.Verify.ChainLiveness
 
@@ -107,15 +107,11 @@ abbrev cert := CertDumpHelperTest.fullCert
 
 private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertFixtureEntry :=
   FrontendDischarge.namedFrontendTcb_of_safeEntry (c := cert) SourceSimExecChainTest.helperFixture_safe rfl
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     FrontendDischargeTest.helperFixture_neverErr0
 
 theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
-  certifiedElf_of_noAlloc cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)
+  certifiedElf_of_noRodata cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)
     (by decide +kernel) tcb
-    (SourceSimExec.SafeEntry.sourceCorrespondence SourceSimExecChainTest.helperFixture_safe rfl
-      (fun _ _ h => h.ptrEq) (fun _ _ _ _ => trivial)).orRefuses
-    (by decide +kernel) FrontendDischargeTest.helperFixture_neverErr0
 
 /-- **The promise for the bytes of the ELF.** -/
 theorem elf_addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :

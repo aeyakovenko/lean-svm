@@ -314,14 +314,11 @@ def nodeSiteWithFacts? (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Op
 def nodeSite? (ctx : LowerCtx) (n : LowerNode) : Option Site :=
   nodeSiteWithFacts? (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ctx n
 
-/-- Live representations, captured join environments and hidden helper result pointers
-must survive the one register written by `stackAddr`. -/
+/-- Live representations and captured join environments must survive the one register written by
+`stackAddr`. -/
 def NodePreserves (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (site : Site) : Prop :=
   s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 } ∧ Flow n s ∧
   (∀ q ∈ s.jpMap, q ∈ n.jpMap) ∧ jpProtected ctx site.dst s.jpMap ∧
-  (match modeOf ctx n.irLoc.helperLabel? with
-    | none => True
-    | some sg => sg.out ≠ site.dst) ∧
   (dst, .ctorTag 0 [.reg site.dst, .erased]) ∈ s.varMap ∧
   ∀ p ∈ s.varMap, if p.1 = dst then p.2 = .ctorTag 0 [.reg site.dst, .erased]
     else p ∈ n.varMap ∧ avoids site.dst p.2 = true
@@ -329,8 +326,7 @@ def NodePreserves (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (site : Sit
 instance (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (site : Site) :
     Decidable (NodePreserves ctx n s dst site) := by
   unfold NodePreserves
-  split
-  all_goals infer_instance
+  infer_instance
 
 /-- Byte width of a memory access size. -/
 def memSizeBytes : MemSize → Nat
@@ -347,7 +343,7 @@ def helperPtrUsesBounded (hf : Func) (ptr : VReg) (bound : Int) : Bool :=
     !b.term.directUses.contains ptr &&
     b.term.edges.all (fun e => !e.2.toList.contains ptr) &&
     b.stmts.toList.all fun stmt =>
-      stmt.defReg? != some ptr &&
+      !stmt.defRegs.contains ptr &&
       if !stmt.usedRegs.toList.contains ptr then true
       else match stmt with
         | .load w dst base off =>
@@ -361,7 +357,7 @@ def vregSinglePackDefUse (f : Func) (d : VReg) : Bool :=
   !f.params.toList.contains d &&
   let bs := f.blocks.toList
   let allStmts := bs.flatMap (fun b => b.stmts.toList)
-  let defs := (allStmts.filter (fun st => st.defReg? == some d)).length
+  let defs := (allStmts.filter (fun st => st.defRegs.contains d)).length
   let uses := (allStmts.filter (fun st => st.usedRegs.toList.contains d)).length
   let noTerm := bs.all fun b =>
     !b.params.toList.contains d &&
@@ -1208,7 +1204,7 @@ def CertifiedReg (f : Func) (alloc : AllocResult) (v : VReg) : Prop :=
   v ∈ f.params.toList ∨ ∃ b ∈ alloc.orderedBlocks.toList,
     v ∈ b.params.toList ∨ v ∈ b.term.directUses ∨
     (∃ edge ∈ b.term.edges, v ∈ edge.2.toList) ∨
-    ∃ stmt ∈ b.stmts.toList, stmt.defReg? = some v ∨ v ∈ stmt.usedRegs.toList
+    ∃ stmt ∈ b.stmts.toList, v ∈ stmt.defRegs ∨ v ∈ stmt.usedRegs.toList
 
 private theorem certified_spill_bound {f : Func} {alloc : AllocResult}
     {inCert outCert : List (BlockId × List VReg)}

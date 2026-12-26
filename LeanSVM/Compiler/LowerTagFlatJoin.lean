@@ -108,9 +108,7 @@ def checkTagFlatReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
       (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep') ∧
       pendingNotAt ctx n.kont.site n.irLoc = true ∧
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 } = true ∧
-      pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, arm.tgt, 0⟩ = true ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ arm.tr ∧ sg.out ≠ arm.tag ∧ ∀ r ∈ arm.params, sg.out ≠ r)
+      pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, arm.tgt, 0⟩ = true)
   | _, _, _ => false
 
 theorem checkTagFlatReturn_sound (ctx : LowerCtx) (n : LowerNode)
@@ -135,7 +133,7 @@ theorem checkTagFlatReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     all_goals try contradiction
     rename_i im him
-    obtain ⟨hj, hloc, hrm, _, hdst, hguard, hguardMid, hguardJoin, hsafe⟩ := of_decide_eq_true h
+    obtain ⟨hj, hloc, hrm, _, hdst, hguard, hguardMid, hguardJoin⟩ := of_decide_eq_true h
     obtain ⟨htrNotIn, hlen, hnd, f, blk0, tb, nb, hf0, hb0, hss, hterm, htb, hparams,
       htbStmts, htbTerm, hnb, hnbParams⟩ :=
       tagFlatArm?_spec harm
@@ -211,20 +209,7 @@ theorem checkTagFlatReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) fin t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨h1, h2, h3⟩ := hsafe sg (by simp [hsg])
-            have hmid : mid.st.vregs sg.out = ic.st.vregs sg.out := by
-              simp [mid, IRState.setVReg, h1]
-            have hout : out.st.vregs sg.out = mid.st.vregs sg.out := by
-              apply bindParallelVals_vregs_not_mem
-              intro r w hrw he
-              have hm := (List.of_mem_zip hrw).1
-              rw [hparams] at hm
-              rcases List.mem_cons.mp hm with rfl | hm'
-              · exact h2 he.symm
-              · exact h3 r hm' he.symm
-            exact (hout.trans hmid).symm
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]

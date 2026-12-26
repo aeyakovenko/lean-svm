@@ -2088,8 +2088,7 @@ end SolanaM
     Compile-time constant `size` folds into a single `mov64 r, r10; add64 r, -off` pair.
     Zero heap usage!
     NOTE: Models each call as a fresh disjoint frame-local buffer (`s.stackSp - aligned`);
-    `Lower.lean` enforces consistency by rejecting `rawStackAlloc` inside inlined tail-recursive loops
-    (while outlined helpers receive a fresh sBPF call frame per call). -/
+    `certify` enforces consistency by refusing an allocation on a loop (`Compiler.AllocBound`). -/
 @[noinline] def rawStackAlloc (size : UInt64) (s : SvmState) : SvmStep Ptr :=
   let aligned := (size + 7) &&& 0xFFFFFFFFFFFFFFF8
   let nextSp := s.stackSp - aligned

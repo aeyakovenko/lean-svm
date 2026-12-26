@@ -3,6 +3,8 @@ set -euo pipefail
 
 echo "=== 0. Every module that the tests compile is built by lake build ==="
 python3 -B scripts/check_reach.py
+python3 -B scripts/check_docs.py
+python3 -B scripts/check_tactics.py
 
 echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build
@@ -31,7 +33,7 @@ lake exe lean-svm build Examples.Lending      Examples.Lending.entrypoint      -
 lake exe lean-svm build Examples.DutchAuction Examples.DutchAuction.entrypoint -o build/dutch_auction.so
 lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -o build/bonding_curve.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
-./scripts/check-replay.sh
+./scripts/check-certify-examples.sh
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
 lake exe lean-svm build LeanSVM.Verify.DslCheckedResultTest LeanSVM.Verify.DslCheckedResultTest.depositEntry -o build/dsl_deposit.so --certify

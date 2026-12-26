@@ -10,14 +10,15 @@ import LeanSVM.Verify.CpiStaging
 import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.DispatchFrameTactic
-import LeanSVM.Verify.CertifiedProgramAutoCore
+import LeanSVM.Compiler.RuntimeContractCore
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 namespace LeanSVM.Verify.CpiStageTactic
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.CpiStaging
 open LeanSVM.Verify.MultiAccountFrameAuto LeanSVM.Verify.DispatchFrameTactic
-open LeanSVM.Verify.CertifiedProgramAuto LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.MathSpecs
+open LeanSVM.Compiler.ExecutionContract (AccMemEq)
 open LeanSVM.Verify.AccountFrameAuto (StepFrame)
 
 /-! ### 1. Stack-Confined Staging Actions (`ScratchConfined`) & PDA-Signer Combinators -/

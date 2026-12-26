@@ -69,29 +69,6 @@ theorem rodataMirror_pureSyscall {sym : String} {a : UInt64 × UInt64 × UInt64 
       cases hCall
       exact hMir
 
-theorem rodataMirror_rent_above_stack {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
-    {mem mem' : UInt64 → UInt8} {env env' : Host} {rv base : UInt64} {ro : ByteArray}
-    (hCall : CompileProofs.solanaSyscallSem.call "sol_get_rent_sysvar" a mem env = some (rv, mem', env'))
-    (hRo : base.toNat + ro.size ≤ STACK_MEM_LO.toNat) (hPtr : a.1 = 0 ∨ STACK_MEM_LO.toNat ≤ a.1.toNat)
-    (hMir : RodataMirror mem base ro) : RodataMirror mem' base ro := by
-  by_cases h0 : a.1 = 0
-  · simp only [CompileProofs.solanaSyscallSem, sysGetRent, h0, beq_self_eq_true, ↓reduceIte] at hCall
-    cases hCall
-    exact hMir
-  · have hLo : STACK_MEM_LO.toNat ≤ a.1.toNat := hPtr.elim (fun h => absurd h h0) id
-    by_cases hBad : a.1.toNat ≥ ACC_MEM_LO.toNat ∨ a.1.toNat % 8 ≠ 0
-    · simp only [CompileProofs.solanaSyscallSem, sysGetRent_abort a.1 _ hBad] at hCall
-      cases hCall
-    · have hLt : a.1.toNat < ACC_MEM_LO.toNat := Nat.lt_of_not_ge fun h => hBad (Or.inl h)
-      have hMod : a.1.toNat % 8 = 0 := Classical.byContradiction fun h => hBad (Or.inr h)
-      simp only [CompileProofs.solanaSyscallSem, sysGetRent, beq_false_of_ne h0,
-        decide_eq_false (Nat.not_le.mpr hLt), hMod, bne_self_eq_false, Bool.or_self,
-        Bool.false_eq_true, ↓reduceIte] at hCall
-      cases hCall
-      have hAccEq : ACC_MEM_LO.toNat = 0x400000000 := rfl
-      have hLen : (SvmState.ofMemMeta mem env).rent.toBytes.length = 24 := rfl
-      exact rodataMirror_writeBytes_above_stack (SvmState.ofMemMeta mem env) a.1 base _ ro hMir hRo hLo (by omega)
-
 theorem syscallPreservesRodata_of_pureSyscalls {p : Program} {x : Input}
     (hOnly : hasOnlySyscallsIn
       ["sol_log_64_", "sol_log_compute_units_", "sol_log_", "sol_set_return_data"] p = true) :
@@ -162,7 +139,14 @@ theorem reach_saved_bounds {cert p ec hs x f fc d saved loc ir env}
     · exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hr', ih.1⟩
     · obtain ⟨d', hd', hSp', hTot'⟩ := ih.2 fr hTail
       exact ⟨d', Nat.lt_succ_of_lt hd', hSp', hTot'⟩
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord hr' _ _ hFcMem _ ih =>
+    refine ⟨hParts.2 _ hFcMem, fun fr hMem => ?_⟩
+    rcases List.mem_cons.mp hMem with rfl | hTail
+    · exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hr', ih.1⟩
+    · obtain ⟨d', hd', hSp', hTot'⟩ := ih.2 fr hTail
+      exact ⟨d', Nat.lt_succ_of_lt hd', hSp', hTot'⟩
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih
+  | resumeTagWord _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
 
 theorem bufferSeparated_activeAndSaved_of_frameSlot {cert p ec hs x f fc d saved loc ir env}
     (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true)

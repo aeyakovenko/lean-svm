@@ -9,7 +9,7 @@ namespace LeanSVM.Svm.RealBytesChainCertData
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay
 open LowerFactsReplay OptimizeReplay CertifiedEmission MachineReplay MachineReplayFast ElfReplay
-open CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd SpillReachability
+open CertificateSHA256 CertificateSHA256Chunks SpillReachability
 open StrictElfDischargeCursor HostSafeCert LeanSVM.Svm.RealBytesChainData
 
 def optCert : OptimizeProofs.OptProgramCert :=
@@ -358,86 +358,7 @@ def wholeInsns : Array Insn :=
     idx := 0 } 2, .exit, .label "bb2", .alu64Imm (.mov) {
     idx := 0 } 1, .exit]
 
-def cursorBundle : CursorReplayBundle :=
-  {
-    frame := {
-      maxDepth := 0, maxFrameBytes := 4096, entryRank := 0, helperRanks := [] }, alloc := {
-      nodes := #[{
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }, {
-        delta := 0, retDelta? := none }], constU64 := [] }, clock := {
-      buf1Off := -56, buf2Off := -96, maxSrcBump := 0, minSpillBase := 4096 }, loads := {
-      allowedLoadNodes := [1, 8, 15, 19], allowedShaNodes := [], extraSyscallSyms := [],
-      allowedStackLoadNodes := [], allowedStackShaNodes := [] } }
+def frameCert : RuntimeFrameSafety.FrameLayoutCert := ⟨0, 4096, 0, []⟩
 
 def spillCert : SpillProgCert :=
   {
