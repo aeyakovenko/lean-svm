@@ -55,6 +55,8 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
       • Join-point continuation inlining (O(N) code size)
       • Tail-recursive functions → zero-call CFG loops
       • Call-site-count smart auto-outlining into 1-CU sBPF `call` functions
+      • A call passes at most seven argument words: a helper with more is inlined, and a `@[noinline]`
+        one is a compile error (pass a pointer to a stack buffer instead)
       • High-water-mark stack frame reuse
    │
    ▼  LeanSVM.Compiler.Optimize (fixed-point SSA pipeline)
@@ -134,9 +136,9 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 - [`LeanSVM/Compiler/`](LeanSVM/Compiler/) — `IR`, `Lower`, `Optimize`, `RegAlloc`, **`Validate`**, `CodeGen`, `Driver`, **`Certify`**, **`Proofs`**, **`LowerProofs`**, **`OptimizeProofs`**, **`OptimizeForwardProofs`**, **`OptimizeEndToEnd`**, **`ProgramRefinement`**, and **`CompileProofs`** (0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`)
   - **Large fact tables (`CheckedRegFacts` / `CheckedNarrowFacts`)**: certify them block by block with
     [`LowerFactsChunks.lean`](LeanSVM/Compiler/LowerFactsChunks.lean) (`certify_block_chunks K`,
-    `certify_reg_func K`, `certify_narrow_func K`). Tables
-    and call-site lists are untrusted literals, and each `K`-block chunk is its own kernel-checked
-    `decide +kernel` goal feeding `LowerProgramReplay.cell_sound`.
+    `certify_reg_func K`, `certify_narrow_func K`).
+    Tables and call-site lists are untrusted literals, and each `K`-block chunk is its own
+    kernel-checked `decide +kernel` goal feeding `LowerProgramReplay.cell_sound`.
 - [`.agents/skills/lean-svm-verification/SKILL.md`](.agents/skills/lean-svm-verification/SKILL.md) — Reusable agent & developer formal verification skill covering the 13-step ROI-ordered Solana verification methodology, anti-circularity & proof-hygiene rules, K=4 adversarial minority-leader bounds, the `svm_struct`/`svm_accounts`/Typed DSL howto (`references/`), and Section 5's modular proof architecture & build-reuse guide for proving fast at scale
 - [`Examples/`](Examples/) — Solana example programs and compiler regressions
 - [`svm-runner/`](svm-runner/) — Minimal-dependency LiteSVM (`0.18.2` / Agave `4.x`, sBPF v3) end-to-end test & Rust comparison benchmark runner
