@@ -163,9 +163,10 @@ private def factGroupSize : Nat := 32
 private def renderBlockGroups (name blocks : String) (count : Nat) (join : String)
     (group : Nat → String → String → String) : String × String :=
   let n := (count + factGroupSize - 1) / factGroupSize
-  let offset (k : Nat) := "(0" ++ "".intercalate (List.replicate k s!" + {factGroupSize}") ++ ")"
+  let after (k : Nat) := "".intercalate (List.replicate k "(") ++ blocks ++
+    "".intercalate (List.replicate k s!".drop {factGroupSize})")
   let thms := (List.range n).map fun k =>
-    group k s!"{name}_{k}" s!"(({blocks}.drop {offset k}).take {factGroupSize})"
+    group k s!"{name}_{k}" s!"({after k}.take {factGroupSize})"
   let term := (List.range n).foldr (init := "(by kernel_rfl)") fun k rest =>
     s!"({join} {name}_{k}\n    {rest})"
   ("".intercalate thms, term)
@@ -213,7 +214,7 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
       "(by kernel_rfl) bid)\n\n"
     let args := s!"{cert}_fn_{j} {F} reach_{j} {ur}"
     let (checks, checkTerm) := renderBlockGroups s!"{tag}Checks_{j}" blocks f.blocks.size
-      s!"{fr}all_drop_of_group" fun _ name group =>
+      s!"{fr}all_of_group" fun _ name group =>
         s!"theorem {name} : {group}.all\n    ({fr}{blockOk} {args}) = true := by decide +kernel\n"
     let funcThm :=
       s!"theorem {tag}PartFunc_{j} : {checkFunc} {cert} {F} = true :=\n" ++
@@ -221,7 +222,7 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     let groups := (List.range ((f.blocks.size + factGroupSize - 1) / factGroupSize)).map fun k =>
       ((f.blocks.toList.drop (k * factGroupSize)).take factGroupSize).flatMap (sitesOf f reach ur)
     let (siteThms, siteTerm) := renderBlockGroups s!"{tag}SitesEq_{j}" blocks f.blocks.size
-      s!"{fr}flatMap_drop_of_group" fun k name group =>
+      s!"{fr}flatMap_of_group" fun k name group =>
         s!"def {tag}Sites_{j}_{k} : _root_.List {siteType} :=\n  " ++
           fmtCompact 2 (reprStr (groups.getD k [])) ++ "\n" ++
         s!"theorem {name} : {group}.flatMap\n    ({fr}{if tag == "reg" then "blockSites" else "narrowBlockSites"} {args}) = {tag}Sites_{j}_{k} := " ++
