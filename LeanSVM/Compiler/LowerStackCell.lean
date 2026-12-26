@@ -295,9 +295,14 @@ theorem CursorReach.of_good {p : Program} {first : IRCursor} :
     ∀ (cs : List IRCursor) (c : IRCursor), StackGood p (c :: cs) → IRSegs p first (bottom c cs) →
       CursorReach p first c
   | [], _, _, h => CursorReach.segs .first h
-  | c1 :: cs, c, ⟨⟨_, _, _, _, _, _, hs, hh, _, hb, hseg⟩, hg⟩, h => by
+  | c1 :: cs, c, ⟨⟨stmt, _, _, _, _, _, hs, hcl, hh, _, hb, hseg⟩, hg⟩, h => by
     have r1 : CursorReach p first c1 := CursorReach.of_good cs c1 hg h
-    exact CursorReach.segs (.enter r1 hs hh hb) hseg
+    refine CursorReach.segs ?_ hseg
+    cases stmt
+    all_goals simp only [LowerCertificate.callee?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hcl
+    all_goals obtain ⟨rfl, rfl⟩ := hcl
+    · exact .enter r1 hs hh hb
+    · exact .enterTagWord r1 hs hh hb
 
 theorem good_segs {p : Program} {s s' : List IRCursor} (h : StackSegs p s s') :
     ∀ first c cs c' cs', s = c :: cs → s' = c' :: cs' → StackGood p s → IRSegs p first (bottom c cs) →
@@ -655,7 +660,7 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
   subst hms
   obtain ⟨dst, sizeAtom, stateAtom, body, j, r, size, s, bytes, hcode, hsucc, hstmt, hnode, hbytes, hdecl,
     herased, hbody, hsize, hpres, hpend⟩ := alloc_unpack rf.cert h
-  obtain ⟨hloc, hflow, hjps, hjprot, hout, hresult, hvars⟩ := hpres
+  obtain ⟨hloc, hflow, hjps, hjprot, hresult, hvars⟩ := hpres
   obtain ⟨_, _, _, _, eq, _, hk, hd, hf, hbid, ⟨blk, hblk, hstmts⟩, hm, _, hsp, hro, hv, hj⟩ := hr
   cases eq
   have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := patch_agrees_of_rel hm
@@ -687,16 +692,12 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
   have guarded : GuardedFuture ctx n.kont.site ic ic' :=
     GuardedFuture.single_checked hpend ⟨hf, hbid, blk, hblk, hstmts⟩
       (.plain (alloc_head hstmt hf hbid hblk hstmts) rfl rfl)
-  have kept : LowerHelperABI.stable (LowerHelperABI.modeOf ctx n.irLoc.helperLabel?) ic.st ic'.st := by
-    intro sg hsg
-    rw [hsg] at hout
-    simp [ic', IRState.setVReg, IRState.setMem, hout]
   have frames : abiK ctx s (noPriv x) ic' k ks cs := by
     have label : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by simp [hloc]
     change ABIFramesScoped ctx (noPriv x) (LowerHelperABI.modeOf ctx s.irLoc.helperLabel?) ic'
       s.irLoc.helperLabel? s.kont k ks cs
     rw [label, hflow.1]
-    exact ABIFramesScoped.transport hk.1.1 guarded kept
+    exact ABIFramesScoped.transport hk.1.1 guarded
   have mem' : patch ic'.st.mem mc.mem = ic'.st.mem := by
     refine patch_eq fun a ha => ?_
     show mc.mem a = storeBytes ic.st.mem stackCell .b8 total a

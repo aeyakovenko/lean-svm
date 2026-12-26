@@ -84,9 +84,6 @@ def checkClockTs (ctx : LowerCtx) (n s : LowerNode) (shape : BranchedClockShape)
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 1⟩ &&
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 2⟩ &&
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 3⟩ &&
-    (match modeOf ctx n.irLoc.helperLabel? with
-      | none => true
-      | some sg => sg.out != r.rC && sg.out != r.rP && sg.out != r.rTs) &&
     decide (jpProtected ctx r.rC s.jpMap) && decide (jpProtected ctx r.rP s.jpMap) &&
     decide (jpProtected ctx r.rTs s.jpMap)
   | _, _ => false
@@ -107,7 +104,6 @@ structure ClockTsOk (ctx : LowerCtx) (n s : LowerNode) (shape : BranchedClockSha
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 1⟩ = true ∧
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 2⟩ = true ∧
     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 3⟩ = true ∧
-    (∀ sg, modeOf ctx n.irLoc.helperLabel? = some sg → sg.out ≠ r.rC ∧ sg.out ≠ r.rP ∧ sg.out ≠ r.rTs) ∧
     jpProtected ctx r.rC s.jpMap ∧ jpProtected ctx r.rP s.jpMap ∧ jpProtected ctx r.rTs s.jpMap
 
 theorem ClockTsOk.regs_none {ctx n s shape ir} (h : ClockTsOk ctx n s shape ir)
@@ -139,7 +135,6 @@ theorem checkClockTs_spec {ctx n s shape ir} (h : checkClockTs ctx n s shape ir 
     obtain ⟨h, hj3⟩ := h
     obtain ⟨h, hj2⟩ := h
     obtain ⟨h, hj1⟩ := h
-    obtain ⟨h, hout⟩ := h
     obtain ⟨h, hp3⟩ := h
     obtain ⟨h, hp2⟩ := h
     obtain ⟨h, hp1⟩ := h
@@ -171,10 +166,7 @@ theorem checkClockTs_spec {ctx n s shape ir} (h : checkClockTs ctx n s shape ir 
         target := fun hr' => by
           rw [hir] at hr'
           cases hr'
-          refine ⟨hrc, hp1, hp2, hp3, fun sg hsg => ?_, hj1, hj2, hj3⟩
-          rw [hsg] at hout
-          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hout
-          exact ⟨hout.1.1, hout.1.2, hout.2⟩ }
+          exact ⟨hrc, hp1, hp2, hp3, hj1, hj2, hj3⟩ }
   next => cases h
 
 /-! ## 3. Frame facts of the second read -/
@@ -203,25 +195,13 @@ theorem tsState_matches {r? : Option ClockTsRegs} {rep : VarRep} {v : MonoVal} {
     simp only [tsAvoids, Bool.and_eq_true] at hav
     exact matches_write _ _ _ _ _ hav.2 (matches_write _ _ _ _ _ hav.1.2 (matches_write _ _ _ _ _ hav.1.1 hm))
 
-theorem tsState_stable {ctx n s shape ir} (h : ClockTsOk ctx n s shape ir) {a st : IRState} (b ts : UInt64)
-    (hs : stable (modeOf ctx n.irLoc.helperLabel?) a st) :
-    stable (modeOf ctx n.irLoc.helperLabel?) a (tsState ir.ts? b ts st) := by
-  intro sg hsg
-  refine (hs sg hsg).trans ?_
-  cases hr : ir.ts? with
-  | none => rfl
-  | some r =>
-    obtain ⟨_, _, _, _, hout, _⟩ := h.target hr
-    obtain ⟨h1, h2, h3⟩ := hout sg hsg
-    simp [tsState, IRState.setVReg, h1, h2, h3]
-
 theorem tsState_jp {ctx n s shape ir} (h : ClockTsOk ctx n s shape ir) {jps : List (MonoVar × MonoJp)}
     {st : IRState} (b ts : UInt64) (hj : JpEnvRel ctx s.jpMap jps st) :
     JpEnvRel ctx s.jpMap jps (tsState ir.ts? b ts st) := by
   cases hr : ir.ts? with
   | none => exact hj
   | some r =>
-    obtain ⟨_, _, _, _, _, h1, h2, h3⟩ := h.target hr
+    obtain ⟨_, _, _, _, h1, h2, h3⟩ := h.target hr
     exact jp_write h3 (jp_write h2 (jp_write h1 hj _) _) _
 
 theorem ClockTsOk.not_bound {ctx n s shape ir} (h : ClockTsOk ctx n s shape ir) {v : MonoVar}

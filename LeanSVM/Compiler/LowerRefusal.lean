@@ -227,7 +227,7 @@ theorem stack_refuses {p : Program} {c : IRCursor} {cs : List IRCursor}
   induction cs generalizing c with
   | nil => exact hc
   | cons c1 cs ih =>
-    obtain ⟨⟨dst?, rest, lbl, args, hf, blk0, h1, h2, h3, h4, h5⟩, hg2⟩ := hg
+    obtain ⟨⟨s, rest, lbl, args, hf, blk0, h1, hcl, h2, h3, h4, h5⟩, hg2⟩ := hg
     refine ih hg2 ?_
     obtain ⟨n, hn⟩ := segs_refuses h5 hc
     have hrun : runIRBlocks p solanaSyscallSem hf (n + 1) 0
@@ -237,7 +237,11 @@ theorem stack_refuses {p : Program} {c : IRCursor} {cs : List IRCursor}
     refine ⟨n + 1, ?_⟩
     unfold runCursor
     rw [h1]
-    simp only [runIRBlocks.runIRStmts, h2, h3, ite_true, hrun]
+    cases s
+    all_goals simp only [LowerCertificate.callee?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hcl
+    all_goals
+      obtain ⟨rfl, rfl⟩ := hcl
+      simp only [runIRBlocks.runIRStmts, h2, h3, ite_true, hrun]
 
 /-- A refused entry cursor is a refused run of the program. -/
 theorem refuses_entry (p : Program) (x : Input) (blk : Block)

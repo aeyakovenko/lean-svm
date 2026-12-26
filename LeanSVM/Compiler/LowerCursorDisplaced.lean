@@ -569,10 +569,6 @@ def checkDisplacedClockCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode)
         match r? with
         | none => true
         | some r => decide (jpProtected ctx r s.jpMap)
-      let optOut (r? : Option VReg) (out : VReg) : Bool :=
-        match r? with
-        | none => true
-        | some r => out != r
       checkStackAllocProg ctx.target f site (.stackAddr rPtr off) &&
       decide (off.toInt + (align8 40 : Int) ≤ -16) &&
       (allocSize? fs n.varMap shape.sizeAtom == some 40) &&
@@ -592,9 +588,6 @@ def checkDisplacedClockCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode)
       pendingNotAt ctx n.kont.site n.irLoc &&
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 } &&
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 2 } &&
-      (match modeOf ctx n.irLoc.helperLabel? with
-        | none => true
-        | some sg => sg.out != rPtr && sg.out != rSlot && optOut dRc sg.out) &&
       decide (jpProtected ctx rPtr s.jpMap) &&
       decide (jpProtected ctx rSlot s.jpMap) &&
       optJp dRc &&
@@ -1086,7 +1079,6 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           obtain ⟨hleft, hjpRc⟩ := hleft
           obtain ⟨hleft, hjpSlot⟩ := hleft
           obtain ⟨hleft, hjpPtr⟩ := hleft
-          obtain ⟨hleft, houtGuard⟩ := hleft
           obtain ⟨hleft, hpend2⟩ := hleft
           obtain ⟨hleft, hpend1⟩ := hleft
           obtain ⟨hleft, hpend0⟩ := hleft
@@ -1246,23 +1238,6 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               ⟨by simpa [IRLoc.func?] using hf, hb, blk, hblk, hdrop2.symm⟩ hstep3
           have hgf : GuardedFuture ctx n.kont.site ic ic3 :=
             hgf1.trans (hgf2.trans hgf3)
-          have hstable : stable (modeOf ctx n.irLoc.helperLabel?)
-              ic.st ic3.st := by
-            intro sg hsg
-            rw [hsg] at houtGuard
-            simp only [Bool.and_eq_true, bne_iff_ne] at houtGuard
-            obtain ⟨⟨hnePtr, hneSlot⟩, hneRc⟩ := houtGuard
-            have h3 : ic3.st.vregs sg.out = ic2.st.vregs sg.out := by
-              simp [ic3, IRState.setVReg, hneSlot]
-            have h2 : ic2.st.vregs sg.out = ic1.st.vregs sg.out := by
-              cases dRc with
-              | none => rfl
-              | some dr =>
-                have hneDr : sg.out ≠ dr := by simpa using hneRc
-                simp [ic2, hostResult, IRState.setVReg, IRState.setMem, hneDr]
-            have h1 : ic1.st.vregs sg.out = ic.st.vregs sg.out := by
-              simp [ic1, IRState.setVReg, hnePtr]
-            rw [h3, h2, h1]
           have hframes : LowerABIEndToEnd.abiK ctx s { x with privateRegion := priv x }
               ic3 k ks cs := by
             have hlbl : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by
@@ -1271,7 +1246,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               (modeOf ctx s.irLoc.helperLabel?) ic3 s.irLoc.helperLabel?
               s.kont k ks cs
             rw [hlbl, hsFlow.1]
-            exact ABIFramesScoped.transport hk.1 hgf hstable
+            exact ABIFramesScoped.transport hk.1 hgf
           have hfacts :=
             StackSegs_preserves_facts (compute_checked ctx.target)
               (StackSegs.of_segs hseg cs) hk.2

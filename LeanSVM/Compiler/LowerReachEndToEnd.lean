@@ -38,7 +38,7 @@ private theorem sysArgs_len3 {xs : List MonoVal} {ca} (hLen : xs.length = 3)
   rcases v3 with _ | _ | _ | _
   all_goals try cases hSys
   exact ⟨_, _, _, rfl, rfl⟩
-/-- No certificate node reserves an out-slot word or a clock buffer. -/
+/-- No certificate node reserves a pack word or a clock buffer. -/
 def checkNoPrivate (ctx : LowerCtx) : Bool :=
   LowerABIEndToEnd.checkNoScratch ctx && ctx.cert.nodes.toList.all fun n => (displacedClockOff? ctx n).isNone
 
@@ -48,7 +48,7 @@ theorem lowerPrivate_empty {ctx : LowerCtx} (h : checkNoPrivate ctx = true) (x :
   have hNoClock : ∀ n ∈ ctx.cert.nodes.toList, displacedClockOff? ctx n = none := fun n hn =>
     Option.isNone_iff_eq_none.mp (List.all_eq_true.mp hClock n hn)
   have hNoWord : ∀ n ∈ ctx.cert.nodes.toList, ∀ call m, callSyntax? ctx n = some call →
-      siteMode? ctx n = some m → reservedOffsets call m = [] := by
+      siteMode? ctx n = some m → reservedOffsets call = [] := by
     intro n hn call m hc hm
     have hNode := List.all_eq_true.mp hAbi n hn
     simpa [hc, hm] using hNode

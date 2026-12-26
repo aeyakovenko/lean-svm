@@ -8,7 +8,7 @@ ABI whole-program composition with explicit reachable scratch ownership.
 The ABI path currently supports value actions, layouts, scalar operations, observable memory,
 scalar helper calls and returns, packed calls, fallible calls, tagged returns, entry returns,
 control flow, zero folds, arithmetic diamonds, immutable rodata, memset, and log64.
-Inline source frames retain the surrounding hardware ABI stack and its hidden output pointer.
+Inline source frames retain the surrounding hardware ABI stack.
 Programs accepted by the legacy validator retain that complete validation path.
 This module is a verified partial implementation of roadmap Steps 58–65.
 -/
@@ -729,7 +729,7 @@ inductive ABIFramesWith
     (jcap : LowerCtx → IRLoc → IRCursor → List (MonoVar × Nat) → List (MonoVar × MonoJp) → Prop)
     (ctx : LowerCtx) (x : Input) :
     Mode → IRCursor → Option String → KontMode → MonoKont → List CallFrameRel → List IRCursor → Prop
-  | base {m ic label k ks cs} : Frames ctx x m ic.st k ks cs → DirectKont ctx k →
+  | base {m ic label k ks cs} : Frames ctx x m k ks cs → DirectKont ctx k →
       scalarizedOkLabel ctx label = false →
       ABIFramesWith cap jcap ctx x m ic label (.direct none) k ks cs
   | inline {m ic label j dst body env k ks cs t} :
@@ -750,7 +750,6 @@ inductive ABIFramesWith
       ScalarWait ctx x dst body env fr caller ks.length →
       ctx.cert.nodes[fr.retNode]? = some t →
       (∀ l, Pending ctx t.kont.site l → ¬ l.AtCursor ctx.target caller) →
-      (∀ sg r, modeOf ctx t.irLoc.helperLabel? = some sg → fr.dst? = some r → sg.out ≠ r) →
       ABIFramesWith cap jcap ctx x (modeOf ctx t.irLoc.helperLabel?) caller t.irLoc.helperLabel?
         t.kont k ks cs →
       ABIFramesWith cap jcap ctx x m ic label (.direct none) (.call dst body env :: k)
@@ -762,7 +761,6 @@ inductive ABIFramesWith
         (scalarizedOkUnitLabel ctx label) (scalarizedOkUnitAnyLabel ctx label) →
       ctx.cert.nodes[fr.retNode]? = some t →
       (∀ l, Pending ctx t.kont.site l → ¬ l.AtCursor ctx.target caller) →
-      (∀ sg r, modeOf ctx t.irLoc.helperLabel? = some sg → fr.dst? = some r → sg.out ≠ r) →
       ABIFramesWith cap jcap ctx x (modeOf ctx t.irLoc.helperLabel?) caller t.irLoc.helperLabel?
         t.kont k ks cs →
       ABIFramesWith cap jcap ctx x m ic label (.direct none) (.call dst body env :: k)
@@ -770,11 +768,6 @@ inductive ABIFramesWith
   | fallibleCall {m ic label dst body env k fr ks caller cs parent sg errNode ok err callerKont} :
       m = some sg → suspendedLabel ctx label = true → scalarizedOkLabel ctx label = false →
       FallibleWaitFor ctx x dst body env fr caller ks.length parent sg errNode ok err →
-      (∃ ptr,
-        caller.stmts.head?.bind (fun st => match st with
-          | .call _ _ args => args.toList.getLast?
-          | _ => none) = some ptr ∧
-        ic.st.vregs sg.out = caller.st.vregs ptr) →
       ok.kont = callerKont → err.kont = callerKont →
       (∀ l, Pending ctx callerKont.site l → ¬ l.AtCursor ctx.target caller) →
       (∀ l, Pending ctx callerKont.site l →
@@ -822,43 +815,38 @@ abbrev fallibleCall := @ABIFramesWith.fallibleCall InlineSavedTo JpSavedTo
 end ABIFramesScoped
 
 theorem ABIFramesScoped.transport {ctx x m ic ic' label km k ks cs}
-    (h : ABIFramesScoped ctx x m ic label km k ks cs) (hr : GuardedFuture ctx km.site ic ic')
-    (hs : stable m ic.st ic'.st) : ABIFramesScoped ctx x m ic' label km k ks cs := by
+    (h : ABIFramesScoped ctx x m ic label km k ks cs) (hr : GuardedFuture ctx km.site ic ic') :
+    ABIFramesScoped ctx x m ic' label km k ks cs := by
   induction h generalizing ic' with
-  | base hk hd ho => exact .base (Frames.transport hk hs) hd ho
+  | base hk hd ho => exact .base hk hd ho
   | inline ht hb hj hd hv _ ih =>
-    refine .inline ht hb (hj.transport (hr.2 _ (.head ht))) hd ?_ (ih (hr.pop ht) hs)
+    refine .inline ht hb (hj.transport (hr.2 _ (.head ht))) hd ?_ (ih (hr.pop ht))
     intro p hp hn
     obtain ⟨v, he, hm⟩ := hv p hp hn
     exact ⟨v, he, hm.transport (hr.2 _ (.head ht))⟩
-  | lift _ ih => exact .lift (ih hr hs)
-  | tail hd _ ih => exact .tail hd (ih hr hs)
-  | scalarCall hm hl ho hw ht hg hp hk _ => exact .scalarCall hm hl ho hw ht hg hp hk
-  | okCall hm hl hw ht hg hp hk _ => exact .okCall hm hl hw ht hg hp hk
-  | fallibleCall hm hl ho hw hp hok herr hg0 hg1 hgOk hgErr hk _ =>
-    refine .fallibleCall hm hl ho hw ?_ hok herr hg0 hg1 hgOk hgErr hk
-    obtain ⟨ptr, hptr, hv⟩ := hp
-    exact ⟨ptr, hptr, (hs _ hm).symm.trans hv⟩
+  | lift _ ih => exact .lift (ih hr)
+  | tail hd _ ih => exact .tail hd (ih hr)
+  | scalarCall hm hl ho hw ht hg hk _ => exact .scalarCall hm hl ho hw ht hg hk
+  | okCall hm hl hw ht hg hk _ => exact .okCall hm hl hw ht hg hk
+  | fallibleCall hm hl ho hw hok herr hg0 hg1 hgOk hgErr hk _ =>
+    exact .fallibleCall hm hl ho hw hok herr hg0 hg1 hgOk hgErr hk
 
 theorem ABIFrames.transport {ctx x m ic ic' label km k ks cs}
-    (h : ABIFrames ctx x m ic label km k ks cs) (hr : InlineFuture ctx.target ic ic')
-    (hs : stable m ic.st ic'.st) :
+    (h : ABIFrames ctx x m ic label km k ks cs) (hr : InlineFuture ctx.target ic ic') :
     ABIFrames ctx x m ic' label km k ks cs := by
   induction h generalizing ic' with
-  | base hk hd ho => exact .base (Frames.transport hk hs) hd ho
+  | base hk hd ho => exact .base hk hd ho
   | inline ht hb hj hd hv _ ih =>
-    refine .inline ht hb hj hd ?_ (ih hr hs)
+    refine .inline ht hb hj hd ?_ (ih hr)
     intro p hp hn
     obtain ⟨v, he, hm⟩ := hv p hp hn
     exact ⟨v, he, fun c hc => hm c (.trans hr hc)⟩
-  | lift _ ih => exact .lift (ih hr hs)
-  | tail hd _ ih => exact .tail hd (ih hr hs)
-  | scalarCall hm hl ho hw ht hg hp hk _ => exact .scalarCall hm hl ho hw ht hg hp hk
-  | okCall hm hl hw ht hg hp hk _ => exact .okCall hm hl hw ht hg hp hk
-  | fallibleCall hm hl ho hw hp hok herr hg0 hg1 hgOk hgErr hk _ =>
-    refine .fallibleCall hm hl ho hw ?_ hok herr hg0 hg1 hgOk hgErr hk
-    obtain ⟨ptr, hptr, hv⟩ := hp
-    exact ⟨ptr, hptr, (hs _ hm).symm.trans hv⟩
+  | lift _ ih => exact .lift (ih hr)
+  | tail hd _ ih => exact .tail hd (ih hr)
+  | scalarCall hm hl ho hw ht hg hk _ => exact .scalarCall hm hl ho hw ht hg hk
+  | okCall hm hl hw ht hg hk _ => exact .okCall hm hl hw ht hg hk
+  | fallibleCall hm hl ho hw hok herr hg0 hg1 hgOk hgErr hk _ =>
+    exact .fallibleCall hm hl ho hw hok herr hg0 hg1 hgOk hgErr hk
 
 theorem ABIFramesWith.start {cap jcap ctx x m ic label km k ks cs}
     (hsite : km.site = none) (h : ABIFramesWith cap jcap ctx x m ic label (.direct none) k ks cs) :
@@ -903,9 +891,9 @@ theorem ABIFramesScoped.length_le {ctx x m ic label km k ks cs}
   | inline _ _ _ _ _ _ ih => exact Nat.le_trans ih (Nat.le_succ _)
   | lift _ ih => exact ih
   | tail _ _ ih => exact Nat.le_trans ih (Nat.le_succ _)
-  | scalarCall _ _ _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
-  | okCall _ _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
-  | fallibleCall _ _ _ _ _ _ _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
+  | scalarCall _ _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
+  | okCall _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
+  | fallibleCall _ _ _ _ _ _ _ _ _ _ _ ih => exact Nat.succ_le_succ ih
 
 theorem abi_empty : EmptyOK abiK := by
   intro ctx n x ic ks cs hk

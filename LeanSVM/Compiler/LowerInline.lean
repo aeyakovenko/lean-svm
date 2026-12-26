@@ -191,6 +191,10 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
     rw [he] at hs
     exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
       hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
+  | callTagWord he =>
+    rw [he] at hs
+    exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ (hs _ List.mem_cons_self),
+      hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
   | trans _ _ ih1 ih2 =>
     obtain ⟨hv1, hf1, hs1⟩ := ih1 hf hs
     obtain ⟨hv2, hf2, hs2⟩ := ih2 hf1 hs1
@@ -488,6 +492,16 @@ theorem future_preservesTo {ctx : LowerCtx} {resume : IRLoc} {f : Func} {rb : Bl
     rw [hs] at hm hne
     obtain ⟨hd, hin⟩ := scope_cons_step hblock hstopLe hreg hm hne
     exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
+  | @callTagWord a t w lbl args rest va vb mem host hn hs =>
+    have hne : (a.bid, a.stmts) ≠ (resume.blockId, rb.stmts.toList.drop resume.stmtIdx) := by
+      intro he
+      have hb : a.bid = resume.blockId := congrArg Prod.fst he
+      have ht : a.stmts = rb.stmts.toList.drop resume.stmtIdx := congrArg Prod.snd he
+      exact hn ⟨hf ▸ hfun, hb, rb, by simpa [hf, hb] using hblock, ht⟩
+    rw [hs] at hm hne
+    obtain ⟨hd, hin⟩ := scope_cons_step hblock hstopLe hreg hm hne
+    have hne' : r ≠ t ∧ r ≠ w := by simpa [Stmt.defRegs, eq_comm, not_or] using hd
+    exact ⟨by simp [IRState.setVReg, IRState.setMem, hne'.1, hne'.2], hf, hin⟩
   | trans _ _ ih ih' =>
     obtain ⟨he, hf', hm'⟩ := ih hf hm
     obtain ⟨he', hf'', hm''⟩ := ih' hf' hm'
