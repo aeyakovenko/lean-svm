@@ -18,7 +18,7 @@ abbrev CpiHandler := RuntimeCpiPrivacy.CpiHandler
 abbrev CpiReturnDataHandler := RuntimeCpiPrivacy.CpiReturnDataHandler
 abbrev HostRespectsPrivate := RuntimeCpiPrivacy.HostRespectsPrivate
 abbrev cpiProp (env : Host) (m : Memory) (inv : CpiInvocation) : Memory := (env.cpiHandler m inv).2
-private abbrev pOf (env : Host) (m₁ m₂ : Memory) (a : Args) : Memory := cpiProp env m₂ (invocation m₁ env a)
+abbrev pOf (env : Host) (m₁ m₂ : Memory) (a : Args) : Memory := cpiProp env m₂ (invocation m₁ env a)
 structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁ m₂ : Memory) : Prop where
   handler : HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler
   baselineNone : env.cpiBaselineMem = none
