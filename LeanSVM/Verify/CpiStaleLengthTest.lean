@@ -1,10 +1,10 @@
 /-
-# A call with a stale data length
+# A call with a stale data length keeps the length the caller set
 
-A program fills in a `SolAccountInfo`, changes the length of the account, and calls with the old
-information. For an account of the calling program the VM lets this call SUCCEED: the callee sees the
-length in the information and the caller keeps the length it set (LiteSVM). The model does the same, for an
-answered call and for a linked callee.
+A program fills in a `SolAccountInfo`, changes the length of its own account, and calls with the old
+information. Solana lets the call succeed: the callee sees the length in the information, and when it
+returns that length the caller keeps the one it set (LiteSVM). The model does the same, for an answered
+call and for a linked callee.
 -/
 import LeanSVM.CPI
 import LeanSVM.Verify.CalleeLink
