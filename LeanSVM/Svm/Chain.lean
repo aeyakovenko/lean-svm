@@ -160,9 +160,8 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
     (rodataBase : UInt64) (rodataBytes : ByteArray)
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (progId : Pubkey) (cpi : VerifyCpiHandler)
-    (initSp : UInt64) (privateRegion : UInt64 → Prop)
+    (privateRegion : UInt64 → Prop)
     (hRoLow : rodataBase.toNat + rodataBytes.size ≤ STACK_MEM_LO.toNat)
-    (hSp : 0 < initSp.toNat ∧ initSp.toNat ≤ STACK_MEM_HI.toNat ∧ initSp.toNat % 8 = 0)
     (hMaxAccs : metas.length ≤ 255)
     (hDataSmall : ∀ m ∈ metas,
       (c.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64)
@@ -170,8 +169,8 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
       ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c metas signers) + 8 + ix.size + 32 <
         2 ^ 64)
     (hPriv : ∀ addr : UInt64, privateRegion addr → addr.toNat < ACC_MEM_LO.toNat) :
-    let s := serializeTxWithRodata rodataBase rodataBytes c metas signers ix progId cpi initSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase privateRegion
+    let s := serializeTxWithRodata rodataBase rodataBytes c metas signers ix progId cpi STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp rodataBase privateRegion
     RuntimeInputContract x s ∧ RodataMirror x.initMem rodataBase rodataBytes := by
   intro s x
   have hRoDisj : rodataBase.toNat + rodataBytes.size ≤ ACC_MEM_LO.toNat :=
@@ -191,21 +190,22 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
     rw [ite_eq_right (by omega)]
     rfl
   have hvBase := ExecutionContract.serializeTxWithCpiSp_valid_input
-    c metas signers ix progId cpi initSp hMaxAccs hDataSmall hNoWrap
+    c metas signers ix progId cpi STACK_MEM_HI hMaxAccs hDataSmall hNoWrap
   have hAccEq : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat →
-      s.mem addr = (ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi initSp).mem addr :=
+      s.mem addr = (ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi STACK_MEM_HI).mem addr :=
     fun addr hAcc => overlayRodata_above_accLo rodataBase rodataBytes _ hRoDisj hAcc
   have hv := validSerializedInput_of_accMemEq hAccEq hvBase
   have hAccLoLt : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
   refine ⟨
     { inputRep := EntrypointSemantics.InputRep.ofSvmState ACC_MEM_LO s rodataBase privateRegion
       ptrEq := rfl
-      stackGeometry := hSp
+      stackGeometry := sbpfInitStackSp_geometry
       observableAccounts := hPriv
       cleanReturnData := ⟨rfl, rfl, rfl⟩
       supportedHostOps := ExecutionContract.solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
       stackZero := hZero
+      modelStackStart := rfl
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         fun k hk hNd => by
           have hPtr : x.ptr = ACC_MEM_LO := rfl
@@ -220,7 +220,7 @@ def ChainExecSpec (rodataBytes : ByteArray) (rodataBase : UInt64)
     (cpiTcb : VerifyCpiHandler → Prop) (s : SvmState) (x : Input) : Prop :=
   ∃ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (cpi : VerifyCpiHandler),
-    s = serializeTxWithRodata rodataBase rodataBytes c metas signers ix progId cpi sbpfInitStackSp ∧
+    s = serializeTxWithRodata rodataBase rodataBytes c metas signers ix progId cpi STACK_MEM_HI ∧
     RuntimeInputContract x s ∧
     x.initStackSp = sbpfInitStackSp ∧
     x.rodataBase = rodataBase ∧
@@ -368,9 +368,9 @@ private theorem trivial_chain_witness
     (hCpi : cpiTcb defaultCpiHandler) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithRodata rodataBase rodataBytes emptyChain [] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
+      defaultCpiHandler STACK_MEM_HI
     let priv : UInt64 → Prop := fun addr => addr = sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp rodataBase priv
     ChainRefines elfBytes asm.bytes rodataBytes rodataBase cpiTcb (fun _ => pure ()) ∧
     ChainExecSpec rodataBytes rodataBase cpiTcb s x ∧
     RawOutcome asm.bytes rodataBytes x 0 s ∧
@@ -397,8 +397,8 @@ private theorem trivial_chain_witness
         cases hDisp)
   have ⟨hRic, hMir⟩ :=
     RuntimeInputContract.of_serializeTxWithRodata rodataBase rodataBytes emptyChain [] []
-      ByteArray.empty progId defaultCpiHandler sbpfInitStackSp priv hRoDisj
-      (by decide) (by decide) (fun _ hm => by cases hm) (by decide)
+      ByteArray.empty progId defaultCpiHandler priv hRoDisj
+      (by decide) (fun _ hm => by cases hm) (by decide)
       (fun addr hP => by
         rw [hP]
         decide)
@@ -421,9 +421,9 @@ private theorem trivial_elfValid :
 theorem chainRefines_nonvacuous_witness (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithRodata 0 ByteArray.empty emptyChain [] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
+      defaultCpiHandler STACK_MEM_HI
     let priv : UInt64 → Prop := fun addr => addr = sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     ChainRefines trivialElf trivialAsm.bytes ByteArray.empty 0 (fun _ => True)
       (fun _ => pure ()) ∧
     ChainExecSpec ByteArray.empty 0 (fun _ => True) s x ∧
@@ -450,9 +450,9 @@ private theorem sampleRodata_elfValid :
 theorem chainRefines_nonzero_rodata_witness (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithRodata 8 sampleRodataBytes emptyChain [] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
+      defaultCpiHandler STACK_MEM_HI
     let priv : UInt64 → Prop := fun addr => addr = sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 8 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 8 priv
     let cpiTcb : VerifyCpiHandler → Prop := fun cpi => cpi = defaultCpiHandler
     verifyCertifiedElfBytes sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes = .ok () ∧
     ChainRefines sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes 8 cpiTcb

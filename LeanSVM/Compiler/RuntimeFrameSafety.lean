@@ -91,10 +91,9 @@ private theorem signExt16_neg_toNat (off : Int16) (hLo : -(4096 : Int) ≤ off.t
   omega
 
 /-- Every spill byte of a frame inside `[STACK_MEM_LO + total, STACK_MEM_HI]` lies in `backendPrivate`. -/
-theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
-    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
-    backendPrivate a := by
+theorem inFrameSpill_bounds {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < sp.toNat := by
   obtain ⟨off, k, hoLo, hoHi, hk, rfl⟩ := hSpill
   have hSE := signExt16_neg_toNat off (by omega) (by omega)
   let d := (-off.toInt).toNat
@@ -109,6 +108,13 @@ theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a :
     rw [UInt64.toNat_add, hMid, UInt64.toNat_ofNat', hkMod]
     exact Nat.mod_eq_of_lt (by omega)
   exact ⟨by omega, by omega⟩
+
+theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
+    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    backendPrivate a :=
+  have bounds := inFrameSpill_bounds hLo hTot hSpill
+  ⟨bounds.1, Nat.lt_of_lt_of_le bounds.2 hHi⟩
 
 /-! ### 3. Universal `Reach` Stack-Pointer, Depth & Frame-Disjointness Theorems -/
 
@@ -410,22 +416,6 @@ theorem frame_of_layout {cert p ec hs x}
   exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd (Nat.lt_of_lt_of_le hMaxD (Nat.sub_le _ _)), hNW, hLo, hHi,
     fun a ha => hPriv a (hBP a ha), hDisj⟩
 
-/-! ### 3b. Exact M9 ↔ M10 Bridge (`ExecutionContract` → `frame_of_layout`) -/
-
-/-- Zero-gap bridge from M9's `ExecutionContract.RuntimeInputContract` to M10's `FrameSafe`:
-    transfers `s.stackSp` bounds across `InputRep` directly into `frame_of_layout`. -/
-theorem frameSafe_of_runtimeInputContract {cert : FrameLayoutCert} {p : Program}
-    {ec : FuncCert} {hs : List FuncCert} {x : Input} {s : SvmState}
-    (hContract : ExecutionContract.RuntimeInputContract x s)
-    (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true)
-    (hSpLo : STACK_MEM_LO.toNat + cert.maxFrameBytes ≤ s.stackSp.toNat)
-    (hSpHi : s.stackSp.toNat + 4096 * cert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hPriv : ∀ a, backendPrivate a → x.privateRegion a) :
-    FrameSafe p ec hs x := by
-  have hSpEq : x.initStackSp = s.stackSp := hContract.inputRep.2.1
-  rw [← hSpEq] at hSpLo hSpHi
-  exact frame_of_layout hLay hCert hSpLo hSpHi hPriv
-
 /-- End-to-end M9 + M10 bridge for any Agave-serialized transaction initialized at sBPF v3's
     base stack pointer `sbpfInitStackSp = STACK_MEM_LO + 4096`: simultaneously discharges
     `RuntimeInputContract` and `FrameSafe` with zero stack-pointer gap. -/
@@ -443,8 +433,8 @@ theorem contract_and_frameSafe_of_serializeTxWithCpiSp
         2 ^ 64)
     (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true) :
     let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi
-      ExecutionContract.sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase backendPrivate
+      STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s ExecutionContract.sbpfInitStackSp rodataBase backendPrivate
     ExecutionContract.RuntimeInputContract x s ∧ FrameSafe p ec hs x := by
   intro s x
   have hPrivAcc : ∀ addr : UInt64, backendPrivate addr → addr.toNat < ACC_MEM_LO.toNat := by
@@ -457,8 +447,7 @@ theorem contract_and_frameSafe_of_serializeTxWithCpiSp
       ExecutionContract.sbpfInitStackSp_geometry hMaxAccs hDataSmall hNoWrap hPrivAcc
   obtain ⟨hMaxD, hMaxF, _, _⟩ := checkFrameLayout_parts hLay
   have hBounds := ExecutionContract.sbpfInitStackSp_frame_bounds hMaxF hMaxD
-  exact ⟨hContract, frameSafe_of_runtimeInputContract hContract hLay hCert hBounds.1 hBounds.2
-    (fun _ h => h)⟩
+  exact ⟨hContract, frame_of_layout hLay hCert hBounds.1 hBounds.2 (fun _ h => h)⟩
 
 /-! ### 4. Concrete Multi-Function Witness (Depth 2) & Cyclic Rejection -/
 

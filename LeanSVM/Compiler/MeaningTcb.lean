@@ -24,16 +24,10 @@ theorem namedFrontendTcb_of_correspondence {c : FullCursorReplayCertificate} {f 
       (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
       f c.lowerReplay.monoProg c.lowerReplay.rodata)
     (hNoPriv : checkNoPrivate c.lowerReplay.ctx = true)
-    (hFast : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
-      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
-      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = true)
-    (hNoAlloc : monoProgHasNoStackAlloc c.lowerReplay.monoProg = true)
     (hErr : NeverErr0 (f ACC_MEM_LO)) :
     NamedFrontendTcb c f where
   sourceCorrespondence := hCorr
   boundaryAddrs := fun h => absurd (hNoPriv.symm.trans h) (by decide)
-  monoTrackable := fun h => absurd (hFast.symm.trans h) (by decide)
-  srcBumpReady := fun h => absurd (hNoAlloc.symm.trans h) (by decide)
   extraSyscalls := fun h => absurd (hNoPriv.symm.trans h) (by decide)
   errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h
 

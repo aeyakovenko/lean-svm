@@ -68,7 +68,7 @@ theorem sourceCorrespondence_of_runEntry
     SourceCorrespondence f m ro := by
   intro x s hi rc post hr
   have he : SvmState.ofMemMeta x.initMem x.hostState = s := by
-    rw [hi.1, hi.2.2, SvmState.ofMemMeta_toMeta]
+    rw [hi.1, hi.2, SvmState.ofMemMeta_toMeta]
   have hm := hmono x
   rw [he, ← hlean, hr] at hm
   exact ⟨_, hm, OutputRep.of_exact rfl rfl rfl⟩
@@ -86,7 +86,7 @@ theorem sourceCorrespondence_of_runEntry_refines
     SourceCorrespondence f m ro := by
   intro x s hi rc post hr
   have he : SvmState.ofMemMeta x.initMem x.hostState = s := by
-    rw [hi.1, hi.2.2, SvmState.ofMemMeta_toMeta]
+    rw [hi.1, hi.2, SvmState.ofMemMeta_toMeta]
   obtain ⟨y, hy, ho⟩ := hmono x
   rw [he, ← hlean, hr] at ho
   exact ⟨y, hy, (OutputRep.of_exact rfl rfl rfl).transport ho⟩

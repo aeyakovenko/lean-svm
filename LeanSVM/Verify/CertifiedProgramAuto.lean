@@ -32,7 +32,7 @@ theorem inputRep_and_runtimeAdmissibility_nonvacuous
       privateRegion := fun _ => False }
     InputRep x s ∧ RuntimeAdmissibility errorProgram errorCert [] x := by
   dsimp only
-  refine ⟨⟨rfl, rfl, rfl⟩, ?_⟩
+  refine ⟨⟨rfl, rfl⟩, ?_⟩
   apply RuntimeAdmissibility.ofGlobal
   · change (STACK_MEM_LO + 4096).toNat % 8 = 0
     decide

@@ -43,12 +43,14 @@ structure CalleeInputContract (x : Input) (s : SvmState) : Prop where
   inputRep : InputRep x s
   ptrEq : x.ptr = ACC_MEM_LO
   stackGeometry :
-    0 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ s.stackSp.toNat % 8 = 0
+    0 < x.initStackSp.toNat ∧ x.initStackSp.toNat ≤ STACK_MEM_HI.toNat ∧ x.initStackSp.toNat % 8 = 0
   observableAccounts : ∀ addr : UInt64, x.privateRegion addr → addr.toNat < ACC_MEM_LO.toNat
   cleanReturnData : s.returnData = [] ∧ s.returnDataProgramId = [] ∧ s.cpiTrace = []
   supportedHostOps :
     ∀ sym : String, sym ∉ supportedHostSyscalls →
       ∀ args mem md, CompileProofs.solanaSyscallSem.call sym args mem md = none
+  /-- The model's `stackAlloc` starts at the top of the stack region. -/
+  modelStackStart : s.stackSp = STACK_MEM_HI
   callerOrigLensValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
       ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
@@ -59,19 +61,19 @@ structure CalleeInputContract (x : Input) (s : SvmState) : Prop where
 theorem CalleeInputContract.of_runtime {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :
     CalleeInputContract x s :=
   ⟨h.inputRep, h.ptrEq, h.stackGeometry, h.observableAccounts, h.cleanReturnData,
-    h.supportedHostOps, h.callerOrigLensValid⟩
+    h.supportedHostOps, h.modelStackStart, h.callerOrigLensValid⟩
 
 theorem CalleeInputContract.with_privateRegion {x : Input} {s : SvmState}
     (h : CalleeInputContract x s) (priv : UInt64 → Prop)
     (hPriv : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat) :
     CalleeInputContract { x with privateRegion := priv } s :=
   ⟨h.inputRep.with_privateRegion priv, h.ptrEq, h.stackGeometry, hPriv, h.cleanReturnData,
-    h.supportedHostOps, h.callerOrigLensValid⟩
+    h.supportedHostOps, h.modelStackStart, h.callerOrigLensValid⟩
 
-/-- A marshaled callee state at the sBPF v3 entry stack pointer with `.rodata` overlaid. -/
+/-- A marshaled callee state at the model's stack start with `.rodata` overlaid. -/
 def serializeCalleeWithRodata (rodataBase : UInt64) (rodataBytes : ByteArray)
     (cs : SvmState) : SvmState :=
-  { cs with mem := overlayRodata rodataBase rodataBytes cs.mem, stackSp := sbpfInitStackSp }
+  { cs with mem := overlayRodata rodataBase rodataBytes cs.mem, stackSp := STACK_MEM_HI }
 
 /-- Admissible CPI-callee execution context: `s` is the marshaled account list of the CPI
     `(callerMem, inv)` targeting `calleeId`, and `cpiTcb` constrains the callee's own handler. -/
@@ -153,7 +155,7 @@ theorem CalleeChainExecSpec.of_marshal
     (hPriv : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat) :
     let s := serializeCalleeWithRodata rodataBase rodataBytes cs
     CalleeChainExecSpec rodataBytes rodataBase cpiTcb s
-      (Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase priv) := by
+      (Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp rodataBase priv) := by
   intro s
   have hFields : cs.returnData = [] ∧ cs.returnDataProgramId = [] ∧ cs.cpiTrace = [] ∧
       cs.callerSlotOrigDataLens =
@@ -180,6 +182,7 @@ theorem CalleeChainExecSpec.of_marshal
       observableAccounts := hPriv
       cleanReturnData := ⟨hFields.1, hFields.2.1, hFields.2.2.1⟩
       supportedHostOps := solanaSyscallSem_unsupported_none
+      modelStackStart := rfl
       callerOrigLensValid := ⟨_, _, hv, fun k hk hNd => by
         change (cs.callerSlotOrigDataLens
           (accPtr ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) k)).getD _ = _

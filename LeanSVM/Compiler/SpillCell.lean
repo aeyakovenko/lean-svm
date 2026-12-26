@@ -63,16 +63,6 @@ theorem cellSpan_away {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n :
   unfold Away
   omega
 
-private theorem writeU8_away (s : SvmState) (w a : UInt64) (b : UInt8) (h : Away w 1 a) :
-    (s.writeU8 w b).mem a = s.mem a := by
-  rw [CompileProofs.svmState_writeU8_eq_storeBytes]
-  exact storeBytes_eq_outside _ _ .b1 _ a fun _ hj => h.ne hj
-
-private theorem writeU32_away (s : SvmState) (w a : UInt64) (v : UInt32) (h : Away w 4 a) :
-    (s.writeU32 w v).mem a = s.mem a := by
-  rw [CompileProofs.svmState_writeU32_eq_storeBytes]
-  exact storeBytes_eq_outside _ _ .b4 _ a fun _ hj => h.ne hj
-
 private theorem writeU64_away (s : SvmState) (w a v : UInt64) (h : Away w 8 a) :
     (s.writeU64 w v).mem a = s.mem a := by
   rw [CompileProofs.svmState_writeU64_eq_storeBytes]
@@ -91,32 +81,6 @@ private theorem overlay_off {w a : UInt64} {n m : Nat} (le : m ≤ n) (h : Away 
   rw [UInt64.toNat_sub]
   rcases h with h | ⟨noWrap, out⟩ <;> omega
 
-private theorem memcpy_away (dst src len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
-    (h : Away dst n a) (run : sysMemcpy dst src len s = .ok () s') : s'.mem a = s.mem a := by
-  unfold sysMemcpy at run
-  split at run
-  · cases run
-  split at run
-  · cases run
-    exact ite_eq_right (overlay_off le h)
-  cases run
-  have loop : ∀ m (st : SvmState), m ≤ len.toNat → (sysMemcpy.loop dst src len m st).mem a = st.mem a := by
-    intro m
-    induction m with
-    | zero => intros; rfl
-    | succ m ih =>
-      intro st hm
-      rw [sysMemcpy.loop, ih _ (by omega)]
-      have size := len.toNat_lt
-      have off : (len.toNat - (m + 1)).toUInt64 = UInt64.ofNat (len.toNat - (m + 1)) := rfl
-      have ne : a ≠ dst + (len.toNat - (m + 1)).toUInt64 := off ▸ h.ne (by omega)
-      rw [CompileProofs.svmState_writeU8_eq_storeBytes]
-      exact storeBytes_eq_outside _ _ .b1 _ a fun j hj => by
-        have : j = 0 := by have : j < 1 := hj; omega
-        subst this
-        simpa using ne
-  exact loop _ _ (Nat.le_refl _)
-
 private theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat} (le : len.toNat ≤ n)
     (h : Away dst n a) (run : sysMemset dst val len s = .ok () s') : s'.mem a = s.mem a := by
   unfold sysMemset at run
@@ -124,15 +88,6 @@ private theorem memset_away (dst val len a : UInt64) (s s' : SvmState) {n : Nat}
   · cases run
   cases run
   exact ite_eq_right (overlay_off le h)
-
-private theorem hash_away {cond : Bool} {s : SvmState} {dst a : UInt64} {digest : List UInt8} {rc : UInt64}
-    {s' : SvmState} (len : digest.length = 32) (h : Away dst 32 a)
-    (run : (if cond then SvmStep.err Err.invalidArgument s else SvmStep.ok 0 (s.writeBytes dst digest)) =
-      SvmStep.ok rc s') : s'.mem a = s.mem a := by
-  split at run
-  · cases run
-  · cases run
-    exact writeBytes_away _ _ _ _ (Nat.le_of_eq len) h
 
 private theorem unit_some {st : SvmStep Unit} {rv : UInt64} {mem' : UInt64 → UInt8} {env' : CompileProofs.SvmMeta}
     (h : (match st with | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', env')) :
@@ -310,8 +265,8 @@ theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : 
       | cases he; rfl
       | cases he
 
-/-- The host calls a program with `alloc` may make, each with every span it writes below the cell. A call that is not
-listed is refused; CPI is one of them. -/
+/-- The host calls a program with `alloc` may make: those that read nothing through a pointer, each with every span it
+writes below the cell. A call that is not listed is refused. -/
 def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
   let a (i : Nat) := (args[i]?.map env.get).getD .unknown
   let upTo (i : Nat) (check : Nat → Bool) : Bool :=
@@ -320,16 +275,11 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
     | .range _ h | .bits _ h _ _ => decide (0 ≤ h) && check h.toNat
     | _ => false
   match sym with
-  | "sol_log_" | "sol_log_64_" | "sol_log_compute_units_" | "sol_set_return_data" => true
-  | "sol_memcpy_" | "sol_memset_" => upTo 2 fun n => cellSpan spHi (a 0) n
-  | "sol_memcmp_" => cellSpan spHi (a 3) 4
-  | "sol_sha256" | "sol_keccak256" | "sol_blake3" => cellSpan spHi (a 2) 32
-  | "sol_secp256k1_recover" => cellSpan spHi (a 3) 64
+  | "sol_log_64_" | "sol_log_compute_units_" => true
+  | "sol_memset_" => upTo 2 fun n => cellSpan spHi (a 0) n
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
   | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
-  | "sol_create_program_address" => cellSpan spHi (a 3) 32
-  | "sol_try_find_program_address" => cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1
   | _ => false
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
@@ -381,68 +331,16 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
   have e5 : (evalCallArgs ir args).2.2.2.2 = w 4 := rfl
   unfold syscallKeepsCell at hOk
   split at hOk
-  · simp only [CompileProofs.solanaSyscallSem, sysLog] at hSys
-    cases hSys
-    rfl
   · simp only [CompileProofs.solanaSyscallSem, sysLog64] at hSys
     cases hSys
     rfl
   · simp only [CompileProofs.solanaSyscallSem, sysLogComputeUnits] at hSys
     cases hSys
     rfl
-  · simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨s', hR, rfl⟩ := unit_some hSys
-    unfold sysSetReturnData at hR
-    split at hR
-    · cases hR
-    · cases hR
-      rfl
-  · obtain ⟨n, le, ok⟩ := bounded 2 _ hOk
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨s', hR, rfl⟩ := unit_some hSys
-    exact memcpy_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
   · obtain ⟨n, le, ok⟩ := bounded 2 _ hOk
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨s', hR, rfl⟩ := unit_some hSys
     exact memset_away _ _ _ _ _ _ (e3 ▸ le) (e1 ▸ away 0 n ok) hR
-  · simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨s', hR, rfl⟩ := unit_some hSys
-    unfold sysMemcmp at hR
-    split at hR
-    · cases hR
-    · cases hR
-      exact writeU32_away _ _ _ _ (e4 ▸ away 3 4 hOk)
-  · simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysSha256 at hR
-    exact hash_away (Sha256.hash_length _) (e3 ▸ away 2 32 hOk) hR
-  · simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysKeccak256 at hR
-    exact hash_away (Keccak256.hash_length _) (e3 ▸ away 2 32 hOk) hR
-  · simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysBlake3 at hR
-    exact hash_away (Blake3.hash_length _) (e3 ▸ away 2 32 hOk) hR
-  · have out := e4 ▸ away 3 64 hOk
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysSecp256k1Recover at hR
-    split at hR
-    · cases hR
-    split at hR
-    · cases hR
-      rfl
-    dsimp only at hR
-    split at hR
-    · split at hR
-      · rename_i size
-        cases hR
-        refine writeBytes_away _ _ _ _ (Nat.le_of_eq ?_) out
-        exact (Array.length_toList ..).trans (beq_iff_eq.mp size)
-      · cases hR
-        rfl
-    · split at hR <;> (cases hR; rfl)
   · have out := e1 ▸ away 0 40 hOk
     have part : ∀ d : Nat, d + 8 ≤ 40 → Away ((evalCallArgs ir args).1 + UInt64.ofNat d) 8 a := by
       intro d hd
@@ -503,57 +401,6 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
     rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (pad32_length _)) (e3 ▸ away 2 32 id),
       writeBytes_away _ _ _ _ (n := n) (by simp only [List.length_take]; omega) (e1 ▸ away 0 n data)]
     rfl
-  · have out := e4 ▸ away 3 32 hOk
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysCreateProgramAddress at hR
-    split at hR
-    · cases hR
-    split at hR
-    · cases hR
-    split at hR
-    · cases hR
-    dsimp only at hR
-    split at hR
-    · split at hR
-      · cases hR
-      · cases hR
-        exact writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) out
-    · cases hR
-      rfl
-  · rw [Bool.and_eq_true] at hOk
-    have address := e4 ▸ away 3 32 hOk.1
-    have bumpAt := e5 ▸ away 4 1 hOk.2
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
-    unfold sysTryFindProgramAddress at hR
-    split at hR
-    · cases hR
-    split at hR
-    · cases hR
-    split at hR
-    · cases hR
-      rfl
-    rename_i seedBytes _ _
-    unfold tryFindPdaDecoded at hR
-    dsimp only at hR
-    cases found : tryFindPda seedBytes
-        ((SvmState.ofMemMeta ir.mem md).readBytes (evalCallArgs ir args).2.2.1 32) with
-    | none =>
-      rw [found] at hR
-      simp only [applyPdaResult] at hR
-      cases hR
-      rfl
-    | some db =>
-      rcases db with ⟨digest, bump⟩
-      rw [found] at hR
-      simp only [applyPdaResult] at hR
-      split at hR
-      · cases hR
-      cases hR
-      have len : digest.length = 32 := (tryFindPdaLoop_some_spec _ _ 255 (Nat.le_refl _) found).2.2.2.1
-      rw [writeBytes_away _ _ _ _ (Nat.le_of_eq len) address, writeU8_away _ _ _ _ bumpAt]
-      rfl
   · cases hOk
 
 /-- The bound of `checkAllocBound` at a reached `alloc`, with the floor the gate asks for, is what the transfer of the

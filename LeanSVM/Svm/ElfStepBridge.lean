@@ -5,8 +5,8 @@ import LeanSVM.Compiler.EndToEndRefusal
 /-!
 # `CertifiedElf` from a compiler certificate (`lean-svm#173`)
 
-From a compiler certificate and its front-end record, with `StartIndependent` (proved for programs without stack
-buffers in `ElfStepNoAlloc`).
+From a compiler certificate and its front-end record, with `StartIndependent`, which is free for programs without
+`.rodata` (`certifiedElf_of_noRodata`).
 The same proof as `FullCursorReplayCertificate.toChainRefines_of_tcb`, started on the model's own state, for every
 handler of calls that sees only the call, and keeping the calls that the certificate proves.
 -/
@@ -20,9 +20,15 @@ open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanS
 open LeanSVM.Compiler.EndToEndRefusal LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.CertifiedAdmissibility
 open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor LeanSVM.Compiler.LowerReachEndToEnd
 
-/-- The model's start as the ELF has it: the sBPF v3 entry stack pointer, and `.rodata` in memory. -/
+/-- The model's start as the ELF has it: `.rodata` in memory. -/
 def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
-  { s with mem := overlayRodata rodataBase rodata s.mem, stackSp := sbpfInitStackSp }
+  { s with mem := overlayRodata rodataBase rodata s.mem }
+
+private theorem elfStart_toMeta (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
+    (elfStart rodataBase rodata s).toMeta = s.toMeta := rfl
+
+private theorem elfStart_stackSp (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) :
+    (elfStart rodataBase rodata s).stackSp = s.stackSp := rfl
 
 /-- Two runs end alike: both refuse, or both succeed with the same account memory and calls. -/
 def SameResult : SvmStep Unit → SvmStep Unit → Prop
@@ -30,9 +36,9 @@ def SameResult : SvmStep Unit → SvmStep Unit → Prop
   | .err _ _, .err _ _ => True
   | _, _ => False
 
-/-- Where the stack starts and `.rodata` being in memory change neither whether the program succeeds nor, on success,
-its account memory and calls (the codes of two errors are not compared). The one fact about the program that the
-certificate does not give yet, and `ElfStepNoAlloc` proves it without stack buffers. -/
+/-- `.rodata` being in memory changes neither whether the program succeeds nor, on success, its account memory and
+calls (the codes of two errors are not compared). The one fact about the program that the certificate does not give
+yet. -/
 def StartIndependent (rodataBase : UInt64) (rodata : ByteArray) (entry : Ptr → SolanaM Unit) : Prop :=
   ∀ c metas signers data progId cpi linked returns, SolanaFacts progId cpi linked returns c metas signers data →
     SameResult (entry ACC_MEM_LO (instrStart c metas signers data progId cpi linked returns))
@@ -109,7 +115,7 @@ private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :
     initMem := overlayRodata (certRodataBase c) c.optReplay.optProg.rodata s.mem
     initStackSp := sbpfInitStackSp
     rodataBase := certRodataBase c
-    hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
+    hostState := s.toMeta }
 
 theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
@@ -134,7 +140,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
       validSerializedInput_of_accMemEq above (serializeTx_valid_input c₀ metas signers data progId
         solana.bounds.1 solana.bounds.2.1 solana.bounds.2.2)
     have contract : RuntimeInputContract x s :=
-      { inputRep := ⟨rfl, rfl, rfl⟩
+      { inputRep := ⟨rfl, (elfStart_toMeta _ _ _).symm⟩
         ptrEq := rfl
         stackGeometry := sbpfInitStackSp_geometry
         observableAccounts := fun _ h => h.elim
@@ -153,6 +159,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
           change overlayRodata _ _ (serializeMem c₀ metas signers data progId) _ = _
           unfold overlayRodata
           rw [ite_eq_right (by omega)]
+        modelStackStart := (elfStart_stackSp _ _ _).trans rfl
         callerOrigLensValid := ⟨_, _, valid, fun k hk hNd => by
           have lens : x.hostState.callerSlotOrigDataLens =
               origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c₀ metas signers) := rfl
@@ -279,6 +286,26 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         exact nonzero
       · exact (none z halts).elim
 
+/-- What `certify --kernel-proof` states for a program without `.rodata`. -/
+theorem certifiedElf_of_noRodata (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
+    (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
+    (hNoRo : c.optReplay.optProg.rodata.data.size = 0) (tcb : NamedFrontendTcb c entry) :
+    CertifiedElf c.elfBytes entry := by
+  refine certifiedElf_of_certificate c entry hAsm hExt tcb ?_
+  have empty : c.optReplay.optProg.rodata = ByteArray.empty := ByteArray.ext (Array.eq_empty_of_size_eq_zero hNoRo)
+  have base : certRodataBase c = 0 := by
+    unfold certRodataBase
+    rw [empty]
+    rfl
+  intro c₀ metas signers data progId cpi linked returns _
+  have same : ∀ s : SvmState, elfStart 0 ByteArray.empty s = s := fun s => by
+    have mem : overlayRodata 0 ByteArray.empty s.mem = s.mem := funext fun addr => by simp [overlayRodata]
+    simp only [elfStart, mem]
+  rw [base, empty, same]
+  cases entry ACC_MEM_LO (instrStart c₀ metas signers data progId cpi linked returns) with
+  | ok u post => exact ⟨fun _ _ => rfl, rfl⟩
+  | err e post => trivial
+
 /-- The handler that the model starts with sees only the call. -/
 theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler (fun _ _ => none) :=
   fun priv _ => RuntimeCpiPrivacy.defaultCpiHandler_respects_private priv
@@ -286,4 +313,5 @@ theorem defaultCpiHandler_sees_only_the_call : SeesOnlyTheCall defaultCpiHandler
 end LeanSVM.Svm
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.certifiedElf_of_certificate"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.certifiedElf_of_noRodata"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.defaultCpiHandler_sees_only_the_call"

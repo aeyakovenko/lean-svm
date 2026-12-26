@@ -63,7 +63,7 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
   inputRep : InputRep x s
   ptrEq : x.ptr = ACC_MEM_LO
   stackGeometry :
-    0 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧ s.stackSp.toNat % 8 = 0
+    0 < x.initStackSp.toNat ∧ x.initStackSp.toNat ≤ STACK_MEM_HI.toNat ∧ x.initStackSp.toNat % 8 = 0
   observableAccounts : ∀ addr : UInt64, x.privateRegion addr → addr.toNat < ACC_MEM_LO.toNat
   cleanReturnData : s.returnData = [] ∧ s.returnDataProgramId = [] ∧ s.cpiTrace = []
   supportedHostOps :
@@ -77,6 +77,8 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
   stacks are zero-filled at the start (`src/mem_pool.rs:105-108`), again when put back (`:44-60`), and a new one is
   zero-filled when the pool is empty (`:125-129`). -/
   stackZero : Proofs.loadBytes x.initMem stackCell .b8 = 0
+  /-- The model's `stackAlloc` starts at the top of the stack region. -/
+  modelStackStart : s.stackSp = STACK_MEM_HI
   callerOrigLensValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
       ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
@@ -103,6 +105,7 @@ theorem RuntimeInputContract.with_privateRegion {x : Input} {s : SvmState}
   supportedHostOps := h.supportedHostOps
   cpiBaselineNone := h.cpiBaselineNone
   stackZero := h.stackZero
+  modelStackStart := h.modelStackStart
   callerOrigLensValid := h.callerOrigLensValid
 
 /-- Every input satisfying `RuntimeInputContract` has an 8-byte aligned input pointer. -/
@@ -133,6 +136,10 @@ theorem RuntimeInputContract.output_observes_accounts_and_returnData
 
 /-- Canonical sBPF v3 base stack pointer for depth-0 entry frames (`STACK_MEM_LO + 4096`). -/
 def sbpfInitStackSp : UInt64 := STACK_MEM_LO + 4096
+
+/-- The count of `stackAlloc` is kept right after the stack region, so the compiled code allocates where the model's
+start, `STACK_MEM_HI`, does. -/
+theorem stackCell_eq_STACK_MEM_HI : stackCell = STACK_MEM_HI := rfl
 
 /-- `sbpfInitStackSp` satisfies `RuntimeInputContract.stackGeometry`. -/
 theorem sbpfInitStackSp_geometry :
@@ -215,8 +222,8 @@ private theorem callerOrigLens_of_serialize {s : SvmState} {accs : List Serializ
   rw [hLens, hv.origDataLensOfSpecs_accPtr hk hNd]
   rfl
 
-/-- Any Agave-serialized transaction from `serializeTxWithCpiSp` with an admissible initial stack
-    pointer `initSp` satisfies `RuntimeInputContract`. -/
+/-- Any Agave-serialized transaction from `serializeTxWithCpiSp` at the model's stack start satisfies
+    `RuntimeInputContract` with any admissible frame pointer `initSp`. -/
 theorem RuntimeInputContract.of_serializeTxWithCpiSp
     (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (progId : Pubkey)
@@ -230,10 +237,10 @@ theorem RuntimeInputContract.of_serializeTxWithCpiSp
       ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c metas signers) + 8 + ix.size + 32 <
         2 ^ 64)
     (hPriv : ∀ addr : UInt64, privateRegion addr → addr.toNat < ACC_MEM_LO.toNat) :
-    let s := serializeTxWithCpiSp c metas signers ix progId cpi initSp
-    RuntimeInputContract (Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase privateRegion) s := by
+    let s := serializeTxWithCpiSp c metas signers ix progId cpi STACK_MEM_HI
+    RuntimeInputContract (Input.ofSvmState ACC_MEM_LO s initSp rodataBase privateRegion) s := by
   intro s
-  have hv := serializeTxWithCpiSp_valid_input c metas signers ix progId cpi initSp
+  have hv := serializeTxWithCpiSp_valid_input c metas signers ix progId cpi STACK_MEM_HI
     hMaxAccs hDataSmall hNoWrap
   refine
     { inputRep := InputRep.ofSvmState ACC_MEM_LO s rodataBase privateRegion
@@ -244,6 +251,7 @@ theorem RuntimeInputContract.of_serializeTxWithCpiSp
       supportedHostOps := solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
       stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
+      modelStackStart := rfl
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         callerOrigLens_of_serialize hv rfl⟩ }
 
@@ -272,10 +280,10 @@ theorem RuntimeInputContract.of_serializeTx
       supportedHostOps := solanaSyscallSem_unsupported_none
       cpiBaselineNone := rfl
       stackZero := loadBytes_serializeMem_stackCell _ _ _ _ _
+      modelStackStart := rfl
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         callerOrigLens_of_serialize hv rfl⟩ }
-  have hSp : s.stackSp = STACK_MEM_HI := rfl
-  rw [hSp]
+  show 0 < STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat ≤ STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat % 8 = 0
   decide
 
 /-! ## 2. Account-Memory Agreement (`AccMemEq`) & Machine State Snapshot -/

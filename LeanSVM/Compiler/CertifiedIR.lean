@@ -306,7 +306,7 @@ theorem counter_correspondence : SourceCorrespondence counterEntry counterMono [
   refine OutputRep.of_exact rfl ?_ ?_
   · have hMeta : (s.writeU8 x.ptr ((s.mem x.ptr) + 1)).toMeta = s.toMeta := rfl
     rw [hMeta]
-    exact hInput.2.2
+    exact hInput.2
   · rw [hMemStore, hInput.1]
     unfold counterMem storeBytes writeByte
     rw [hByte]

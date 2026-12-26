@@ -3,7 +3,7 @@
    The hand proof `corr` goes, and this becomes a plain `certify --kernel-proof` run, once the generator proves
    `SourceCorrespondenceOrRefusesOn`. -/
 import Cert_refusing
-import LeanSVM.Svm.ElfStepNoAlloc
+import LeanSVM.Svm.ElfStepBridge
 
 set_option autoImplicit false
 
@@ -62,15 +62,13 @@ theorem neverErr0 : FrontendDischarge.NeverErr0 (refusingReturnDataEntry ACC_MEM
 
 theorem frontendTcb : NamedFrontendTcb fullCert refusingReturnDataEntry where
   sourceCorrespondence := fun x s hi hP => corr x s hi hP.1
-  monoTrackable h := absurd h (by decide +kernel)
-  srcBumpReady h := absurd h (by decide +kernel)
   boundaryAddrs h := absurd h (by decide +kernel)
   extraSyscalls h := absurd h (by decide +kernel)
   errNonZero _ s code post _ _ h := neverErr0 s code post h
 
 /-- No premise is left: on the bytes of the ELF, the refusing path has no successful run. -/
 theorem certifiedElf_refusing : LeanSVM.Svm.CertifiedElf fullCert.elfBytes refusingReturnDataEntry :=
-  LeanSVM.Svm.certifiedElf_of_noAlloc fullCert refusingReturnDataEntry (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) frontendTcb corr (by decide +kernel) neverErr0
+  LeanSVM.Svm.certifiedElf_of_noRodata fullCert refusingReturnDataEntry (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) frontendTcb
 
 #print axioms certifiedElf_refusing

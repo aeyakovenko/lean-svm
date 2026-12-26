@@ -1752,13 +1752,13 @@ theorem validateLowerProgramABI_sound (m : MonoProgram) (ro : MonoRodata) (p : P
   exact validateLowerProgramABI_sound_at m ro p cert priv x h (hscratch x) (haccess x)
 
 /-- Scratch-aware cursor relation layered with `StackNarrowFactsOk` (orthogonal to `LowerCursorDisplaced`). -/
-private def NarrowScratchRel (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
+def NarrowScratchRel (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
     (ks : List CallFrameRel) (x : Input) (ms : MonoState)
     (ic : IRCursor) (cs : List IRCursor) : Prop :=
   LowerCursorDisplaced.ScratchRel priv ctx n ks x ms ic cs ∧
     StackNarrowFactsOk ctx.target (computeNarrowFacts ctx.target) (ic :: cs)
 
-private def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
+def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
     (ready : Input → MonoState → Prop := Cursor.AllocationReady ctx) : Prop :=
   ∀ ks x ms ic cs, NarrowScratchRel priv ctx n ks x ms ic cs →
     LowerCursorDisplaced.BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
@@ -1776,7 +1776,7 @@ private def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           NarrowScratchRel priv ctx n' ks' x mid' ic' cs'))
 
-private theorem lift_scratch_narrow {priv ctx n}
+theorem lift_scratch_narrow {priv ctx n}
     (h : LowerCursorDisplaced.ScratchNodeSim priv ctx n) :
     NarrowScratchNodeSim priv ctx n := by
   intro ks x ms ic cs ⟨hsr, hnf⟩ habi hready hclock
@@ -1792,7 +1792,7 @@ private theorem lift_scratch_narrow {priv ctx n}
     exact ⟨kMid, mid', hpos, hmulti, j, hj, n', ks', ic', cs', hnode, hseg, hsr',
       StackSegs_preserves_narrowFacts (computeNarrow_checked ctx.target) hseg hnf⟩
 
-private theorem narrow_scratch_ordinary {priv ctx n}
+theorem narrow_scratch_ordinary {priv ctx n}
     (hsim : NodeSimulationWith certifiedNarrowK (ABIInvariant ctx) ctx n)
     (hn : n ∈ ctx.cert.nodes.toList)
     (hsafe : LowerStackAlloc.Cursor.SafeCode n.srcCode) :

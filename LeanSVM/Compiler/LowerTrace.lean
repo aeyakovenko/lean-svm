@@ -6,6 +6,7 @@ import LeanSVM.Compiler.Lower
 import LeanSVM.Compiler.LowerExtract
 import LeanSVM.Compiler.LowerStackAlloc
 import LeanSVM.Compiler.LowerABIEndToEnd
+import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
 
@@ -210,9 +211,10 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
     if fn == `LeanSVM.rawStackAlloc then
       let fs := LowerRegFacts.atLoc p regFacts loc
       match args, ss with
-      | [sizeAtom, stateAtom], .stackAddr dst _ :: _ =>
+      | [sizeAtom, stateAtom], .alloc dst size :: _ =>
         if LowerStackAlloc.allocErased vars stateAtom &&
-            (LowerStackAlloc.allocSize? fs vars sizeAtom).isSome then
+            (LowerStackAlloc.allocSize? fs vars sizeAtom).map LowerStackAlloc.sourceAlign8 ==
+              some (Proofs.signExt32 size) then
           return (.mem, .ctorTag 0 [.reg dst, .erased], advance loc 1)
         else throw "unsupported replay stack allocation"
       | _, _ => throw "unsupported replay stack allocation"
@@ -2638,9 +2640,7 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackAlloc.checkStackAllocNodeCert st.regFacts ctx n ||
-              LowerCursorDisplaced.checkDisplacedClockCert st.regFacts ctx n ||
-              LowerCursorDisplacedBranched.checkBranchedClockCert st.regFacts ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
         if allocOk then .ok ⟨m, ro, cert, false⟩
         else .error "replay stack allocation rejected"
@@ -2670,9 +2670,7 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
-            LowerStackAlloc.checkStackAllocNodeCert st.regFacts ctx n ||
-              LowerCursorDisplaced.checkDisplacedClockCert st.regFacts ctx n ||
-              LowerCursorDisplacedBranched.checkBranchedClockCert st.regFacts ctx n
+            LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
         if allocOk then .ok ⟨m, ro, cert, false⟩
         else .error "replay stack allocation rejected"
