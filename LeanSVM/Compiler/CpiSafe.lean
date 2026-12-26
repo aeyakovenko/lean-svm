@@ -73,22 +73,12 @@ theorem answeredClear_guard (C : Clear) (p : Program) (x : Input) : AnsweredClea
 
 /-! ## What a program owes -/
 
-/-- The guard with its own error code: `C`'s calls go to `h`, the others fail with `n`. -/
-noncomputable def guardCode (n : UInt64) (C : Clear) (h : Handler) : Handler := by
-  classical exact fun m inv => if C m inv then h m inv else (n, m)
-
-/-- The step with the handler of its state replaced. -/
-def onHandler {α : Type} (g : Handler) : SvmStep α → SvmStep α
-  | .ok a t => .ok a { t with cpiHandler := g }
-  | .err c t => .err c { t with cpiHandler := g }
-
 /-- **The program's obligation.** On every input of the runtime contract the entry runs the same under the guarded
     handler, whatever the guard's code. -/
 def RunsSameGuarded (C : Input → Clear) (f : Entrypoint) : Prop :=
-  ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-    ∀ n : UInt64, n ≠ 0 →
-      f ACC_MEM_LO { s with cpiHandler := guardCode n (C x) s.cpiHandler } =
-        onHandler (guardCode n (C x) s.cpiHandler) (f ACC_MEM_LO s)
+  ∀ (x : Input) (s : SvmState), RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp → ∀ [GuardCode],
+    f ACC_MEM_LO { s with cpiHandler := guardHandler (C x) s.cpiHandler } =
+      setHandler (guardHandler (C x) s.cpiHandler) (f ACC_MEM_LO s)
 
 /-- The source correspondence with the code of a refusal, as `Meaning.entry_runs_code` gives it. -/
 def CorrespondenceWithCode (f : Entrypoint) (m : MonoProgram) (ro : MonoRodata) : Prop :=
@@ -96,12 +86,6 @@ def CorrespondenceWithCode (f : Entrypoint) (m : MonoProgram) (ro : MonoRodata) 
     ∀ (code : UInt64) (s' : SvmState), SolanaM.runEntry (f x.ptr) s = (code, s') →
       (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
         (code ≠ 0 ∧ ∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c)
-
-private theorem guardCode_eq {n : UInt64} (hn : n ≠ 0) (C : Clear) (h : Handler) :
-    guardCode n C h = @guardHandler ⟨n, hn⟩ C h := by
-  funext m inv
-  unfold guardCode guardHandler
-  split <;> simp_all
 
 private theorem contract_guard [GuardCode] (C : Clear) {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :
     RuntimeInputContract (guardInput C x) { s with cpiHandler := guardHandler C s.cpiHandler } where
@@ -176,8 +160,7 @@ theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m :
   simp only [guardState] at guarded
   have contract' := contract_guard (C x) contract
   have rep : InputRep (guardInput (C x) x) _ := contract'.inputRep
-  have runs := same x s contract stack n hn
-  rw [guardCode_eq hn] at runs
+  have runs := same x s contract stack
   have entry := corr (guardInput (C x) x) _ rep contract' stack
   rw [show (guardInput (C x) x).ptr = ACC_MEM_LO from contract'.ptrEq] at entry
   rcases entry _ _ rfl with ⟨y, halts, _⟩ | ⟨_, c, s₁, answer, v', sym', args', body', e', k', mc', reach', trap',
@@ -223,7 +206,7 @@ theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m :
       cases runs
     | err c' t' =>
       rw [run] at runs
-      simp only [onHandler] at runs
+      simp only [setHandler] at runs
       injection runs with codeEq _
       exact other t' (codeEq ▸ run)
 

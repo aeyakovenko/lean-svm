@@ -69,7 +69,7 @@ private theorem rejected_err {a : Args} (h : Rejected a) (s : SvmState) :
 
 /-! ## The host call -/
 
-def setHandler (g : Handler) : SvmStep UInt64 → SvmStep UInt64
+def setHandler {α : Type} (g : Handler) : SvmStep α → SvmStep α
   | .ok rc s => .ok rc { s with cpiHandler := g }
   | .err c s => .err c { s with cpiHandler := g }
 
