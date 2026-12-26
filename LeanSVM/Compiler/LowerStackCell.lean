@@ -1067,6 +1067,19 @@ theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
       (cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
         (entry_rel initial start zero hr) trivial (.refl _))
 
+/-! ## Whole-program check (what `--certify` runs) -/
+
+/-- Checked facts, the whole-program preamble and `checkCellNodes`. Sound by `validateCell_sound`. -/
+def validateCellWith (rf : RegFactsCert) (nf : NarrowFactsCert) (m : MonoProgram) (ro : MonoRodata) (p : Program)
+    (cert : LowerCert) : Bool :=
+  let ctx : LowerCtx := ⟨m, ro, p, cert⟩
+  checkRegFacts p rf && checkNarrowFacts p nf && checkMonoProgram m && checkProgramCFG p &&
+    OptimizeProofs.certifyLoweredProg p && checkRodataCert p p.rodataTables && checkRootBindingABI m ro p cert &&
+    LowerHelperABI.checkNodeLinksABI ctx && checkCellNodes rf nf ctx
+
+def validateCell (m : MonoProgram) (ro : MonoRodata) (p : Program) (cert : LowerCert) : Bool :=
+  validateCellWith (computeRegFacts p) (computeNarrowFacts p) m ro p cert
+
 end LeanSVM.Compiler.LowerStackCell
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerStackCell."

@@ -113,7 +113,7 @@ structure CursorRuntimeInput (c : FullCursorReplayCertificate) (x : Input) : Pro
 
 namespace FullCursorReplayCertificate
 def toLowerEvidence (c : FullCursorReplayCertificate) : LowerEvidence :=
-  ⟨c.lowerReplay.monoProg, c.lowerReplay.rodata, c.lowerReplay.cert, true⟩
+  ⟨c.lowerReplay.monoProg, c.lowerReplay.rodata, c.lowerReplay.cert⟩
 def toCompileResult (c : FullCursorReplayCertificate) : CertifiedCompileResult :=
   ⟨⟨c.optReplay.optProg.entry.name, c.elfBytes, c.machineReplay.whole, c.elfReplay.textChunk.endPc,
     c.elfReplay.textChunk.bytes.size, c.optReplay.optProg.rodata.size,

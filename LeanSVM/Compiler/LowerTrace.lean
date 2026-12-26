@@ -17,7 +17,6 @@ structure LowerEvidence where
   monoProg : LowerSource.MonoProgram
   rodata : LowerSemantics.MonoRodata
   lowerCert : LowerCertificate.LowerCert
-  cursorScratch : Bool := false
 
 namespace LowerTrace
 
@@ -2642,7 +2641,7 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
             LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
-        if allocOk then .ok ⟨m, ro, cert, false⟩
+        if allocOk then .ok ⟨m, ro, cert⟩
         else .error "replay stack allocation rejected"
     | _ => .error "replay entry must be unary"
 
@@ -2672,7 +2671,7 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
           | .mem, .letBind _ (.app `LeanSVM.rawStackAlloc _) _ =>
             LowerStackCell.checkAllocCell st.regFacts ctx n
           | _, _ => true
-        if allocOk then .ok ⟨m, ro, cert, false⟩
+        if allocOk then .ok ⟨m, ro, cert⟩
         else .error "replay stack allocation rejected"
     | _ => .error "replay entry must be unary"
 
@@ -2699,64 +2698,36 @@ def joinSearchAttempts (entry : Lean.Name) (p : Program) (m : MonoProgram)
     }
   return st.joinAttempts
 
-/-- Programs with `rawStackAlloc` nodes always require the cursor-scratch validator, so checking it
-    first avoids a redundant exact-host `validateLowerProgramABI` pass. -/
-def prefersCursorScratch (ev : LowerEvidence) : Bool :=
-  ev.lowerCert.nodes.any fun n =>
-    match n.srcCode with
-    | .letBind _ (.app `LeanSVM.rawStackAlloc _) _ => true
-    | _ => false
-
 /-- Replay only the supplied final program, then run the independent whole-program checker.
     No node state exists during production lowering or any of its abandoned retries. -/
 def emit (env : Lean.Environment) (entry : Lean.Name) (p : Program) : Except String LowerEvidence := do
   let (m, ro) ← LowerExtract.extractForLower env entry
   let ev ← emitRaw entry p m ro
-  if prefersCursorScratch ev then
-    if LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else throw "replayed lowering certificate rejected"
-  else
-    if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else if LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else throw "replayed lowering certificate rejected"
+  if LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else throw "replayed lowering certificate rejected"
 
 /-- Fast `emit` computing `computeRegFacts` and `computeNarrowFacts` once and sharing them
-    between `emitRawWith` and the independent ABI / cursor-scratch validator. -/
+    between `emitRawWith` and the independent checker. -/
 def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
     Except String LowerEvidence := do
   let (m, ro) ← LowerExtract.extractForLower env entry
   let rf := LowerRegFacts.computeRegFacts p
   let nf := LowerNarrowMask.computeNarrowFacts p
   let ev ← emitRawWith rf nf entry p m ro
-  if prefersCursorScratch ev then
-    if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else throw "replayed lowering certificate rejected"
-  else
-    if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := false }
-    else if LowerABIEndToEnd.validateLowerProgramABICursorScratchWith rf nf
-        ev.monoProg ev.rodata p ev.lowerCert then
-      return { ev with cursorScratch := true }
-    else throw "replayed lowering certificate rejected"
+  if LowerStackCell.validateCellWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
+    return ev
+  else throw "replayed lowering certificate rejected"
 
 @[csimp] theorem emit_eq_fast : emit = emitFast := by
   funext env entry p
-  unfold emit emitFast
+  unfold emit emitFast LowerStackCell.validateCell
   dsimp only
-  simp only [emitRaw_eq_with,
-    LowerABIEndToEnd.validateLowerProgramABI_exact_eq,
-    LowerABIEndToEnd.validateLowerProgramABICursorScratch_with_eq]
+  simp only [emitRaw_eq_with, LowerABIEndToEnd.validateLowerProgramABI_exact_eq]
   cases LowerExtract.extractForLower env entry with
   | error _ => rfl
   | ok pair =>
@@ -2765,13 +2736,11 @@ def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
     | error _ => rfl
     | ok _ => rfl
 
-/-- Successful emission always passes the independent checker under its recorded policy. -/
+/-- Successful emission always passes one of the two independent checkers. -/
 theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
     (ev : LowerEvidence) (h : emit env entry p = .ok ev) :
-    (if ev.cursorScratch then
-      LowerABIEndToEnd.validateLowerProgramABICursorScratch ev.monoProg ev.rodata p ev.lowerCert
-    else
-      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert) = true := by
+    LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert = true ∨
+      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert = true := by
   unfold emit at h
   cases hx : LowerExtract.extractForLower env entry with
   | error msg => simp [hx, bind, Except.bind] at h
@@ -2782,20 +2751,12 @@ theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
     | ok raw =>
       simp only [hr] at h
       split at h
+      · cases h
+        exact .inl ‹_›
       · split at h
         · cases h
-          simpa using ‹_›
-        · split at h
-          · cases h
-            simpa using ‹_›
-          · cases h
-      · split at h
+          exact .inr ‹_›
         · cases h
-          simpa using ‹_›
-        · split at h
-          · cases h
-            simpa using ‹_›
-          · cases h
 
 /-- Raw replay preserves its supplied source and rodata. -/
 theorem emitRaw_extracted (entry : Lean.Name) (p : Program) (m : MonoProgram)
@@ -2828,25 +2789,17 @@ theorem emit_extracted (env : Lean.Environment) (entry : Lean.Name) (p : Program
     | error msg => simp [hr] at h
     | ok raw =>
       simp only [hr] at h
-      split at h
-      · split at h
+      have same : ev = raw := by
+        split at h
         · cases h
-          obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-          simp [hm, hro]
+          rfl
         · split at h
           · cases h
-            obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-            simp [hm, hro]
+            rfl
           · cases h
-      · split at h
-        · cases h
-          obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-          simp [hm, hro]
-        · split at h
-          · cases h
-            obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro raw hr
-            simp [hm, hro]
-          · cases h
+      subst same
+      obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro _ hr
+      simp [hm, hro]
 
 end LowerTrace
 
