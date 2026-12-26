@@ -1320,19 +1320,23 @@ private def give (own : List Own) (level : String) (n : Lean.Name) : String :=
       let binders := names o.sig.params ws ++ (if o.self then ["hm"] else [])
       let lambda := if binders.isEmpty then "" else s!"fun {" ".intercalate binders} => "
       let entry := s!"meaningFn{o.index}Entry"
+      let below := s!"show 2 ^ 65 * {o.height}"
       let bound := match o.measure with
-        | some m => s!"have := _root_.UInt64.toNat_lt {m.term fun i => ws[i]?.getD "_"}; "
-        | none => ""
+        | some m =>
+          let term := m.term fun i => ws[i]?.getD "_"
+          s!"{below} + ({term}).toNat < {level}; have := _root_.UInt64.toNat_lt {term}; "
+        | none => s!"{below} < {level}; "
       let args := s!"[{", ".intercalate (heldArgs o.sig.params ws ++
         (if o.sig.monadic then [".erased"] else []))}]"
       let call := s!"{lib}apply_table monoProg monoRodata meaningFns {entry} ({level}) {args} _root_.rfl " ++
-        s!"_root_.rfl _root_.rfl (by dsimp only [{entry}]; {bound}omega) hc"
+        s!"_root_.rfl _root_.rfl (by {bound}omega) hc"
       -- The table's entry checks that the words of narrow arguments are in range.
       let call := if (patterns o.sig.params ws).2.2.isEmpty then call else
         let flags := (o.sig.params.zip ws).flatMap fun
-          | (.bool, t) => [s!"{lib}isTrue_of h{t}", s!"h{t}"]
+          | (.bool, t) => [lib ++ "boolW_ne_zero", s!"{lib}isTrue_of h{t}", s!"h{t}"]
           | _ => []
-        s!"({call}).trans (by simp [{", ".intercalate ([entry, lib ++ "boolW_ne_zero"] ++ flags)}])"
+        s!"({call}).trans (by show (if _ then _ else _) = _; " ++
+          s!"simp [{", ".intercalate flags.eraseDups}])"
       -- A function's call of itself is stated with its source.
       if o.self then s!"({lambda}by rw [← meaningFn{o.index}_source]; exact {call})"
       else s!"({lambda}{call})"
@@ -1516,58 +1520,25 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   st := { st with own := st.own.filter (!·.self) ++ [own] }
   return { st, text, sources, copies }
 
-/-- What came of one function of a program: its text, or why it is not read. -/
-structure FunctionText where
-  name : Lean.Name
-  text : Except String String
-  /-- The functions that it calls. -/
-  calls : List Lean.Name
-
-/-- Each function of the program for itself, callees first, to see how far the read-back gets. A function
-is left out as well if one that it calls is. -/
-def renderEach (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
-    Except String (List FunctionText) := do
-  let some d := m.decls.head? | .error "no declaration"
-  let mut done : Read := {}
-  let mut out : List FunctionText := []
-  for (f, height) in ← order m.decls [] d [] do
-    let used := calls (m.decls.map (·.name)) f.body
-    let missing := used.filter fun n =>
-      out.any fun o => o.name == n && !o.text.isOk
-    let now := if missing.isEmpty then readFunction m entry sig { done with text := "" } f height
-      else .error s!"it calls {", ".intercalate (missing.map toString)}"
-    out := out ++ [⟨f.name, now.map (·.text), used⟩]
-    if let .ok next := now then done := next
-  return out
-
-/-- The declarations that replace `svm_safe_exec`: `meaningCorrespondence` states that the lowered
-program `monoProg` computes what `entry` does. `sig` gives what each function of the program
-is in the source. -/
-def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
-    Except String String := do
-  let some d := m.decls.head? | .error "no declaration"
-  unless d.name == m.entry do .error "the entry is not the first declaration"
-  let [_] := d.params | .error "lowered entry does not take a single pointer"
-  let todo ← order m.decls [] d []
-  let mut read : Read := {}
-  for (f, height) in todo do
-    read ← readFunction m entry sig read f height
-  let st := read.st
-  let mut text := read.text
-  -- The table, and each entry against it.
+/-- The table of the functions `read`, callees first, and of those of the SDK. -/
+private def tableText (m : MonoProgram) (read : List MonoDecl) : String :=
   let sdkUsed := m.decls.filter isKnown
   let sdkEntry (n : Lean.Name) : String :=
     if n == `LeanSVM.AccountView.nextCursor then s!"{lib}nextFn"
     else if n == `LeanSVM.Input.skipAccounts then s!"{lib}skipFn"
     else s!"({lib}pubkeyEqFn monoProg monoRodata)"
-  let entries := todo.map (fun x => s!"meaningFn{m.decls.findIdx (·.name == x.1.name)}Entry") ++
+  let entries := read.map (fun f => s!"meaningFn{m.decls.findIdx (·.name == f.name)}Entry") ++
     sdkUsed.map (sdkEntry ·.name)
-  text := text ++
-    s!"def meaningFns : _root_.List {lib}Fn :=\n  [{", ".intercalate entries}]\n\n" ++
-    s!"theorem meaningPrims : {lib}Prims monoProg :=\n" ++
-    "  ⟨_root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl⟩\n\n"
+  s!"def meaningFns : _root_.List {lib}Fn :=\n  [{", ".intercalate entries}]\n\n" ++
+  s!"theorem meaningPrims : {lib}Prims monoProg :=\n" ++
+  "  ⟨_root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl, _root_.rfl⟩\n\n"
+
+/-- One theorem for each of the functions `read`: its code computes what the table says. -/
+private def soundTexts (m : MonoProgram) (st : State) (read : List MonoDecl) :
+    Except String (List String) := do
   let mut done : List Own := []
-  for (f, height) in todo do
+  let mut texts := []
+  for f in read do
     let isEntry := f.name == m.entry
     let some own := st.own.find? (·.name == f.name) | .error "function"
     let s := own.sig
@@ -1576,7 +1547,7 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
     let (pats, ints, checks) := patterns s.params ws
     let seen := done ++ (if own.measure.isSome then [{ own with self := true }] else [])
     let used := calls (known seen) f.body
-    let level := s!"2 ^ 65 * {height}" ++
+    let level := s!"2 ^ 65 * {own.height}" ++
       (own.measure.map fun m => s!" + ({m.term fun i => s!"a{i}"}).toNat").getD ""
     let givens := String.join <| used.map (s!"\n      {give seen level ·}")
     let pattern := s!"[{", ".intercalate (pats ++
@@ -1588,7 +1559,7 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
       | _ => (xs ++ [t], n + (shape.pattern w).2.2.length)
     let proof := s!"({fn}_lowered call{String.join (given.map (s!" {·}"))}" ++
       s!"{givens}\n      mc)"
-    text := text ++
+    texts := texts ++ [
       s!"theorem {fn}_sound : {lib}Fn.Sound monoProg monoRodata meaningFns {fn}Entry := by\n" ++
       s!"  refine ⟨_root_.rfl, fun args l mc r call hc hl h => ?_⟩\n" ++
       s!"  match args, h with\n" ++
@@ -1597,20 +1568,27 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
       s!"    replace hc : {lib}Agree meaningFns call ({level}) := hc\n" ++
       (match inRange checks with
         | none => s!"    exact {proof}.trans h\n\n"
-        | some _c =>
+        | some c =>
           let parts := checks.zipIdx.map fun (_, i) => s!"h{i}"
           -- From the words of the table's entry to the integers of the theorem about the code.
-          s!"    dsimp only [{fn}Entry] at h\n" ++
+          s!"    change (if {c} then _ else _ : {lib}M) _ = _ at h\n" ++
           s!"    split at h\n    case isFalse => cases h\n    case isTrue hr =>\n" ++
           (if parts.length = 1 then s!"      have {parts.head!} := hr\n"
            else s!"      obtain ⟨{", ".intercalate parts}⟩ := hr\n") ++
           let widths := (checks.zip parts).filter fun ((t, _), _) => !t.startsWith s!"{lib}flag"
           if widths.isEmpty then s!"      exact {proof}.trans h\n\n" else
           s!"      refine _root_.Eq.trans ?_ (({proof}).trans h)\n" ++
-          s!"      simp only [{", ".intercalate (widths.map (s!"← {·.2}"))}]\n      try rfl\n\n")
+          s!"      simp only [{", ".intercalate (widths.map (s!"← {·.2}"))}]\n      try rfl\n\n")]
     done := done ++ [own]
+  return texts
+
+/-- What the certificate uses, from the theorems of `soundTexts` for the whole program `read`. -/
+private def closingText (m : MonoProgram) (entry : String) (st : State) (read : List MonoDecl) :
+    Except String String := do
+  let some d := m.decls.head? | .error "no declaration"
+  let sdkUsed := m.decls.filter isKnown
   let has (n : Lean.Name) := sdkUsed.any (·.name == n)
-  let cases := todo.map (fun x => s!"meaningFn{m.decls.findIdx (·.name == x.1.name)}_sound") ++
+  let cases := read.map (fun f => s!"meaningFn{m.decls.findIdx (·.name == f.name)}_sound") ++
     sdkUsed.map (fun d =>
       if d.name == `LeanSVM.AccountView.nextCursor then
         s!"({lib}next_sound monoProg monoRodata meaningPrims _ _root_.rfl)"
@@ -1635,8 +1613,7 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
     s!"    {entryOwn.enc} (fun mc =>\n" ++
     s!"      _root_.congrArg (fun a => {lib}liftStep {entryOwn.enc} a mc)\n" ++
     s!"        meaningEntry_source){last}\n\n"
-  .ok <| text ++
-    s!"theorem meaningFns_ok : {lib}CallsOk monoProg monoRodata ({lib}table meaningFns) :=\n" ++
+  return s!"theorem meaningFns_ok : {lib}CallsOk monoProg monoRodata ({lib}table meaningFns) :=\n" ++
     s!"  {lib}table_ok monoProg monoRodata meaningFns fun f hf => by\n" ++
     s!"    simp only [meaningFns, _root_.List.mem_cons] at hf\n" ++
     s!"    rcases hf with {rcases}\n" ++ proofs ++
@@ -1651,5 +1628,56 @@ def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
     (if LeanSVM.Compiler.Meaning.noRefusal m then
       correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " (by decide +kernel)"
     else "")
+
+/-- What came of one function of a program: its text, or why it is not read. -/
+structure FunctionText where
+  name : Lean.Name
+  text : Except String String
+  /-- The functions that it calls. -/
+  calls : List Lean.Name
+
+/-- The text after two lines that say whose it is, for `scripts/check-read-back.sh`. -/
+def FunctionText.marked (f : FunctionText) : String :=
+  match f.text with
+  | .ok text => s!"-- function {f.name}\n-- calls {" ".intercalate (f.calls.map toString)}\n{text}"
+  | .error _ => ""
+
+/-- Each function of the program for itself, callees first, to see how far the read-back gets. A function
+is left out as well if one that it calls is. Then the text of what follows from those that are read; it is
+that of `render` if all are. -/
+def renderEach (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
+    Except String (List FunctionText × String) := do
+  let some d := m.decls.head? | .error "no declaration"
+  let mut done : Read := {}
+  let mut out : List FunctionText := []
+  for (f, height) in ← order m.decls [] d [] do
+    let used := calls (m.decls.map (·.name)) f.body
+    let missing := used.filter fun n =>
+      out.any fun o => o.name == n && !o.text.isOk
+    let now := if missing.isEmpty then readFunction m entry sig { done with text := "" } f height
+      else .error s!"it calls {", ".intercalate (missing.map toString)}"
+    out := out ++ [⟨f.name, now.map (·.text), used⟩]
+    if let .ok next := now then done := next
+  let read := out.filter (·.text.isOk)
+  let decls := read.filterMap fun o => m.decls.find? (·.name == o.name)
+  let sounds := (read.zip (← soundTexts m done.st decls)).map fun (o, t) => { o with text := .ok t }
+  let closing ← if read.length == out.length then closingText m entry done.st decls else pure ""
+  return (out, tableText m decls ++ String.join (sounds.map (·.marked)) ++ closing)
+
+/-- The declarations that replace `svm_safe_exec`: `meaningCorrespondence` states that the lowered
+program `monoProg` computes what `entry` does. `sig` gives what each function of the program
+is in the source. -/
+def render (m : MonoProgram) (entry : String) (sig : Lean.Name → Option Sig) :
+    Except String String := do
+  let some d := m.decls.head? | .error "no declaration"
+  unless d.name == m.entry do .error "the entry is not the first declaration"
+  let [_] := d.params | .error "lowered entry does not take a single pointer"
+  let todo ← order m.decls [] d []
+  let mut read : Read := {}
+  for (f, height) in todo do
+    read ← readFunction m entry sig read f height
+  let st := read.st
+  let todo := todo.map (·.1)
+  return read.text ++ tableText m todo ++ String.join (← soundTexts m st todo) ++ (← closingText m entry st todo)
 
 end LeanSVM.Compiler.MeaningGen

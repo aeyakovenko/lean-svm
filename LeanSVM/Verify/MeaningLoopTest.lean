@@ -116,6 +116,38 @@ decreasing_by
 @[noinline] def stampEach (base off n : UInt64) : SolanaM Unit :=
   StepLoop.steps (fun j => stamp base j off) 0 n
 
+/-- Two words, as a structure. -/
+structure Pair where
+  (low high : UInt64)
+
+/-- A structure as an argument, beside the counter. -/
+@[noinline] def fold (p : Pair) (bit : UInt64) : UInt64 :=
+  if _h : bit > 0 then fold ⟨p.high + bit, p.low⟩ (bit / 2) else p.low ^^^ p.high
+termination_by bit.toNat
+decreasing_by
+  have h0 : 0 < bit.toNat := UInt64.lt_iff_toNat_lt.mp _h
+  rw [UInt64.toNat_div]
+  exact Nat.div_lt_self h0 (by decide)
+
+/-- A structure and a narrow integer beside the counter: the table's entry checks the range. -/
+@[noinline] def pairs (base bit : UInt64) (tag : UInt8) (p : Pair) : SolanaM Pair := do
+  if _h : bit = 0 then return p
+  else
+    let x ← loadU64 base
+    pairs base (bit >>> 1) tag ⟨p.low + x, p.high ^^^ tag.toUInt64⟩
+termination_by bit.toNat
+decreasing_by
+  have h0 : bit.toNat ≠ 0 := fun e => _h (UInt64.toNat_inj.mp e)
+  rw [UInt64.toNat_shiftRight]
+  simp only [UInt64.reduceToNat, Nat.reduceMod, Nat.shiftRight_eq_div_pow, Nat.pow_one]
+  omega
+
+def pairsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input
+  let tag ← loadU8 (input + 8)
+  let p ← pairs input n tag ⟨n, 1⟩
+  storeU64 input 16 (fold p n)
+
 /-- Every shape: a bound read from the input, halving, down to zero, and a recursive call inside a join. -/
 def loopsEntry (input : Ptr) : SolanaM Unit := do
   let n ← loadU64 input

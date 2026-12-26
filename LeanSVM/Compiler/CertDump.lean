@@ -513,6 +513,15 @@ structure CertParts where
 def CertParts.whole (p : CertParts) : String :=
   p.header ++ p.base ++ "\n".intercalate p.chunks ++ "\n\n" ++ p.rest
 
+/-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
+def importLines (targetMod : String) (allocates : Bool) : String :=
+  s!"import {targetMod}\n" ++
+  "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
+  "import LeanSVM.Compiler.CertChunk\n" ++
+  "import LeanSVM.Compiler.MachineReplayFast\n" ++
+  "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
+  (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
+
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
     Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
     certificate BEFORE returning `.ok` (fail-closed). -/
@@ -709,12 +718,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
     s!"   ELF size: {res.elfBytes.size} B, SHA-256: {shaHex} -/\n" ++
-    s!"import {targetMod}\n" ++
-    "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
-    "import LeanSVM.Compiler.CertChunk\n" ++
-    "import LeanSVM.Compiler.MachineReplayFast\n" ++
-    "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
-    (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "") ++
+    importLines targetMod allocates ++
     (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
     "set_option autoImplicit false\n\n" ++
     "-- The kernel checks every theorem below and nothing here is run.\n" ++
