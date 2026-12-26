@@ -36,15 +36,15 @@ theorem _root_.LeanSVM.Svm.CalleeInputContract.serializedValid {x : Input} {s : 
   ⟨specs, ixLen, hv⟩
 
 /-- Front-end and host TCB over the callee input domain: the fields of `NamedFrontendTcb` plus
-    the certificate's `syscallPreservesRodata` and `hostSafe`. -/
+    the certificate's `sysRodataOk` and `hostSafe`. -/
 structure CalleeFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypoint) : Prop where
   sourceCorrespondence :
     SourceCorrespondenceOn CalleeDomain dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
   errNonZero : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
     CalleeDomain x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
-  syscallPreservesRodata : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
+  sysRodataOk : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
     x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat →
-    SyscallPreservesRodata c.optReplay.optProg x
+    SyscallRodataOk c.spillCert c.optReplay.optProg x
   hostSafe : ∀ (x : Input) (s : SvmState), CalleeDomain x s →
     x.privateRegion =
       cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp →
@@ -131,7 +131,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
         rw [(marshalCpiCalleeStateWith_elim hMar).2.1]
         exact loadBytes_calleeMem_stackCell _ _ _ _ _ (hRo ▸ hIn'.roBound))
       hIn'.roBound hIn'.cpiPriv
-      (.inl (hTcb.syscallPreservesRodata x' s hDom hIn'.roBound))
+      (hTcb.sysRodataOk x' s hDom hIn'.roBound)
       (hTcb.hostSafe x' s hDom hIn'.privEq hIn'.cpiPriv)
     have zero : Proofs.loadBytes x'.initMem stackCell .b8 = 0 := by
       rw [show x'.initMem = s.mem from hRic'.inputRep.1, hsEq]

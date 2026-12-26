@@ -226,13 +226,10 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
-  if res.rawProg.allocates then
-    throw "unsupported program with a stack allocation"
   unless ReturnDataDischarge.checkExternSupported ctx do
-    throw ("unsupported syscall: without a stack allocation the front-end discharge covers " ++
-      "set_return_data, sha256 and log_64 only")
-  -- `sol_log_64_` takes no pointer.
-  if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
+    throw "unsupported syscall: the certificate covers set_return_data, sha256, log_64, clock and rent only"
+  -- `sol_log_64_` takes no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
+  if !res.rawProg.allocates && res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
       | .syscall _ sym _ => sym != "sol_log_64_"
       | _ => false) then
     unless ReturnDataWitness.checkReturnDataArgs res.optProg ||

@@ -56,10 +56,11 @@ structure FullCursorReplayCertificate where
   entryParam : VReg
   hSpillEntryParams : optReplay.optProg.entry.params = #[entryParam]
   hSpillEntryEnv : spillCert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] }
-  syscallPreservesRodata : ∀ (x : Input) (s : SvmState),
+  /-- The host calls keep `.rodata`, or are ones whose pointers the spill check has seen. -/
+  sysRodataOk : ∀ (x : Input) (s : SvmState),
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat →
-    SyscallPreservesRodata optReplay.optProg x
+    SyscallRodataOk spillCert optReplay.optProg x
   hostSafe : ∀ (x : Input) (s : SvmState),
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     x.privateRegion = cursorSpillPriv optReplay.optProg frame machineReplay x.initStackSp →
@@ -107,7 +108,7 @@ theorem toRuntimeAdmissibility (c : FullCursorReplayCertificate) {x : Input} {s 
       (c.machineReplay.helperReplays.map (·.fc)) x :=
   runtimeAdmissibility_of_frameSpill c.hFrameLayout c.hCertFrames c.hSpillProgFrame
     c.hSpillEntryParams c.hSpillEntryEnv hContract hIn.spEq hIn.privEq hIn.rodata hIn.roBound
-    hIn.cpiPriv (.inl (c.syscallPreservesRodata x s hContract hIn.spEq hIn.roBound))
+    hIn.cpiPriv (c.sysRodataOk x s hContract hIn.spEq hIn.roBound)
     (c.hostSafe x s hContract hIn.spEq hIn.privEq hIn.cpiPriv)
 /-- Every per-frame spill-private address of a valid `FullCursorReplayCertificate` lies strictly
     below `ACC_MEM_LO`. -/
@@ -478,7 +479,7 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false, .unknown, .unknown⟩ },
     [], false, none⟩,
    by decide, 0, rfl, rfl,
-   fun _ _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide),
+   fun _ _ _ _ _ => .inl (syscallPreservesRodata_of_checkHostSafePure (by decide)),
    fun _ _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide),
    fun _ _ _ _ _ _ _ _ _ => CellClean.of_no_alloc (by decide)⟩
 /-- Zero-premise compiler-discharged `LeanSVM.Svm.ChainRefines` witness for `okEntry`: composes `witnessFullCursorCert` (`LowerProgramReplay

@@ -492,6 +492,25 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
     cellClean_of_admissible admissible rfl k.hArity k.hAllocates host.2
   exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals⟩ allocates k.hAllocates
 
+/-- `HostSafePriv` of the emitted program of a program with `alloc`, at a top-level input. -/
+theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fcert : FrameLayoutCert}
+    {scert : SpillProgCert} {entryParam : VReg} {x : Input} {s : SvmState}
+    (alloc : checkHostSafeAlloc p = true) (lay : checkFrameLayout fcert p = true)
+    (certs : checkCertFrames fcert ec hs = true)
+    (spill : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
+    (params : p.entry.params = #[entryParam])
+    (env : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
+    (contract : RuntimeInputContract x s) (spEq : x.initStackSp = sbpfInitStackSp)
+    (priv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp) :
+    HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x := by
+  have l := lay
+  simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at l
+  have bounds := sbpfInitStackSp_frame_bounds l.1.1.2 l.1.1.1
+  obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := p) (scert := scert) (x := x) params env
+    contract.serializedValid contract.ptrEq contract.inputRep.1
+  exact hostSafe_of_checkHostSafeAlloc alloc walk? hWalk lay certs (spEq ▸ bounds.1) (spEq ▸ bounds.2)
+    (spEq ▸ spill) priv hInit (fun _ => contract.stackZero)
+
 end LeanSVM.Compiler.CellCheck
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.CellCheck."

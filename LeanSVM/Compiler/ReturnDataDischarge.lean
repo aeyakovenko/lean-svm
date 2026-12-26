@@ -16,11 +16,12 @@ open EntrypointSemantics LowerCertificate LowerReachEndToEnd ExecutionContract P
 open StrictElfDischargeCursor SourceSimKit SourceSimExec FrontendDischarge LowerReachSafety
 open RuntimeFrameSafety LowerHelperABI LowerCursorDisplaced SpillReachability
 
-/-- Every syscall node of the lowered program is `sol_set_return_data`, `sol_sha256` or `sol_log_64_`. -/
+/-- Every syscall node of the lowered program is one the certificate has a host-safety argument for. -/
 def checkExternSupported (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match n.srcCode with
-    | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_"
+    | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256" || sym == "sol_log_64_" ||
+        sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar"
     | _ => true
 
 private theorem frameSpillPrivate_below_acc {p : Program} {fcert : FrameLayoutCert} {ec : FuncCert}

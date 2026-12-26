@@ -229,7 +229,7 @@ private theorem readInput_calleeTcb :
     CalleeFrontendTcb readInputFullCursorCert readInputEntry where
   sourceCorrespondence := readInput_sourceCorr_on _
   errNonZero := fun _ _ _ _ _ h => readInput_errNz h
-  syscallPreservesRodata := fun _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide)
+  sysRodataOk := fun _ _ _ _ => .inl (syscallPreservesRodata_of_checkHostSafePure (by decide))
   hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)
 
 /-- Zero-premise discharge of BOTH entry paths of the input-reading ELF from the single

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
-#      Programs without stack buffers and `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
+#      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
 #      `returnDataEntry` (`sol_set_return_data`), `log64Entry` (`sol_log_64_`), `sha256Entry` and `clockSlotAndTsEntry`
-#      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
-#      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
+#      (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
+#      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
@@ -18,7 +18,7 @@
 #      its dumped certificate and the hand proof in `check-certify-kernel/Refusal.lean`.
 #   5. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
-#      offsets 0 and 32 from the entry frame and from a helper frame.
+#      offsets 0 and 32 in the entry function and in a helper.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
@@ -79,7 +79,7 @@ refused() {
 passes "$sys" "$sys.returnDataEntry" certifiedElf_so
 passes "$sys" "$sys.sha256Entry" certifiedElf_so
 passes "$sys" "$sys.log64Entry" certifiedElf_so
-passes "$sys" "$sys.clockSlotAndTsEntry" chainRefines_so
+passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
 scale=LeanSVM.Svm.CertScaleProg
 passes "$scale" "$scale.branches16Entry" certifiedElf_so
 # DSL layers, the SDK's account walk and key comparison, stores: the lowered code read back as a function.
@@ -103,7 +103,7 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
     exit 1
   fi
 done
-refused "$sys" "$sys.clockHelperEntry" "replayed lowering certificate rejected"
+passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
 # program that goes on after the syscall's error, which the machine does not.

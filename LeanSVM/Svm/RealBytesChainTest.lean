@@ -90,8 +90,8 @@ def fullCert : FullCursorReplayCertificate :=
     entryParam := 0,
     hSpillEntryParams := rfl,
     hSpillEntryEnv := rfl,
-    syscallPreservesRodata :=
-      fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
+    sysRodataOk :=
+      fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
     hostSafe :=
       fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
     cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
