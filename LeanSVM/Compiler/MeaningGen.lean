@@ -1029,12 +1029,7 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
           pure (app, [s!"exact {tail}"])
       else
         let some shape := o.sig.result | fail s!"the result of {fn}"
-        -- Each field of a returned structure repeats the call.
-        let (term, lets) := if long app && (shape matches .record ..) && (← get).measure.isSome then
-            (s!"r{v}", [s!"let r{v} : {shape.type} := {app}"])
-          else (s!"({app})", [])
-        let (t, p) ← stepNamed parent path env v (shape.value term) s!"node_app {proof} {argList proofs}" b
-        pure (String.join (lets.map (· ++ "\n")) ++ t, lets ++ p)
+        stepNamed parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList proofs}" b
     | none =>
       if let ([.var a, .var w, .var st], .ret r) := (args, b) then
         if let some bits := storeWidth fn then
