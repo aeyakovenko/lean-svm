@@ -143,6 +143,47 @@ def isValidLeanIdent (s : String) : Bool :=
 private def fmtCompact (baseCol : Nat) (s : String) : String :=
   wrapLines baseCol 116 (collapseSpaces (shortenPrefixes s))
 
+/-- `optCert` with every function body and every step under a name of its own: Lean's time limit is per
+    declaration, and one literal of the whole trace passes it. A body that several steps share is written once. -/
+private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run do
+  let mut defs : Array String := #[]
+  let mut funcs : Std.HashMap String String := ∅
+  let mut steps := 0
+  let func (f : Func) (defs : Array String) (funcs : Std.HashMap String String) :
+      String × Array String × Std.HashMap String String :=
+    let text := fmtCompact 2 (reprStr f)
+    match funcs[text]? with
+    | some name => (name, defs, funcs)
+    | none =>
+      let name := s!"optFn_{funcs.size}"
+      (name, defs.push s!"def {name} : _root_.LeanSVM.Compiler.Func :=\n{text}\n\n", funcs.insert text name)
+  let mut traces : Array String := #[]
+  for trace in c.entryTrace :: c.helperTraces do
+    let mut names : Array String := #[]
+    for (st, cert) in trace do
+      let (before, d, fs) := func st.before defs funcs
+      let (after, d, fs) := func st.after d fs
+      defs := d
+      funcs := fs
+      let name := s!"optStep_{steps}"
+      steps := steps + 1
+      defs := defs.push (s!"def {name} : _root_.LeanSVM.Compiler.OptStep × " ++
+        "_root_.LeanSVM.Compiler.OptimizeProofs.OptStepCert :=\n" ++
+        s!"  ⟨⟨{fmtCompact 4 (reprStr st.kind)}, {before}, {after}⟩,\n  {fmtCompact 4 (reprStr cert)}⟩\n\n")
+      names := names.push name
+    traces := traces.push (wrapLines 4 116 ("[" ++ ", ".intercalate names.toList ++ "]"))
+  let mut helpers : Array String := #[]
+  for f in c.optHelpers do
+    let (name, d, fs) := func f defs funcs
+    defs := d
+    funcs := fs
+    helpers := helpers.push name
+  return "".intercalate defs.toList ++
+    "def optCert : _root_.LeanSVM.Compiler.OptimizeProofs.OptProgramCert where\n" ++
+    s!"  entryTrace :=\n    {traces[0]!}\n" ++
+    "  optHelpers :=\n    " ++ wrapLines 4 116 ("#[" ++ ", ".intercalate helpers.toList ++ "]") ++ "\n" ++
+    "  helperTraces :=\n    " ++ wrapLines 4 116 ("[" ++ ", ".intercalate (traces.toList.drop 1) ++ "]") ++ "\n\n"
+
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
     if c == target then some []
@@ -555,8 +596,12 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let helperLowerDefs := (List.range res.rawProg.helpers.size).map fun i =>
     let lbl := res.rawProg.helpers[i]!.labelPrefix
     s!"  ⟨_root_.Option.some {reprStr lbl}, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩"
-  let helperRegParts := (List.range res.rawProg.helpers.size).map fun i =>
-    s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩"
+  -- One helper per declaration, for the same reason.
+  let helperParts (kind name cert : String) := "".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+    s!"def {name}_{i} : _root_.LeanSVM.Compiler.LowerFactsReplay.{kind} rawProg {cert} :=\n" ++
+    s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩\n\n")
+  let partNames (name : String) :=
+    wrapLines 4 116 ("[" ++ ", ".intercalate ((List.range res.rawProg.helpers.size).map (s!"{name}_{·}")) ++ "]")
   let entryOpt := renderOptChain "optEntry" "rawProg.entry" "optProg.entry" "optCert.entryTrace"
     res.optCert.entryTrace.length
   let helperOpt := (List.range res.optCert.helperTraces.length).map fun i =>
@@ -670,8 +715,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     ++ "\n\n" ++
     "def narrowFactsCert : _root_.LeanSVM.Compiler.LowerNarrowMask.NarrowFactsCert :=\n" ++ fmtCompact 2
     (reprStr nf) ++ "\n\n" ++
-    "def optCert : _root_.LeanSVM.Compiler.OptimizeProofs.OptProgramCert :=\n" ++ fmtCompact 2 (reprStr
-    res.optCert) ++ "\n\n" ++
+    renderOptCert res.optCert ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\n{renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
@@ -697,14 +741,16 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
        ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
          s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
   let factsDefs :=
+    helperParts "CheckedRegHelper" "regPart" "regFactsCert" ++
+    helperParts "CheckedNarrowHelper" "narrowPart" "narrowFactsCert" ++
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
-    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] (by kernel_rfl)\n\n" ++
+    "    " ++ partNames "regPart" ++ " (by kernel_rfl)\n\n" ++
     "def checkedNarrowFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
-    "    [" ++ String.intercalate ",\n" helperRegParts ++ "] (by kernel_rfl)\n\n" ++
+    "    " ++ partNames "narrowPart" ++ " (by kernel_rfl)\n\n" ++
     lowerPre
   let replayDefs :=
     lowerPost ++
