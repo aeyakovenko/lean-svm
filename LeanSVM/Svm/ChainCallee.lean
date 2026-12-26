@@ -51,11 +51,9 @@ structure CalleeInputContract (x : Input) (s : SvmState) : Prop where
       ∀ args mem md, CompileProofs.solanaSyscallSem.call sym args mem md = none
   /-- The model's `stackAlloc` starts at the top of the stack region. -/
   modelStackStart : s.stackSp = STACK_MEM_HI
-  callerOrigLensValid :
+  callerSlotsValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
-      ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
-        (x.hostState.callerSlotOrigDataLens (accPtr x.ptr specs k)).getD (specs[k]'hk).dataLen =
-          (specs[k]'hk).dataLen
+      x.hostState.callerSlots = callerSlotsOfSpecs x.ptr specs
 
 /-- Every top-level input is also admissible for the weaker callee contract. -/
 theorem CalleeInputContract.of_runtime {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :

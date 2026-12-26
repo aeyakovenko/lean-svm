@@ -204,7 +204,7 @@ def buildPrivInv (r : PrivReq) : MemFn × CpiInvocation :=
           dataPtr := dp, ownerPtr := op, isSigner := sl.isSigner, isWritable := sl.isWritable }
       infosRev := info :: infosRev
       privRev := (lp, sl.isSigner, sl.isWritable) :: privRev
-      slotsRev := { info, isExecutable := sl.isExecutable } :: slotsRev
+      slotsRev := { info, isExecutable := sl.isExecutable, key := pubkeyToBytes pk } :: slotsRev
       slotKeysRev := (sl.keySeed, pk) :: slotKeysRev
       idx := idx + 1
     let infos := infosRev.reverse
