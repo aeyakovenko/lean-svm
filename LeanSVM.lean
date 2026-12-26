@@ -33,7 +33,6 @@ import LeanSVM.Compiler.OptimizeForwardProofs
 import LeanSVM.Compiler.OptimizeEndToEnd
 import LeanSVM.Compiler.LowerRefusal
 import LeanSVM.Compiler.ProgramRefusal
-import LeanSVM.Compiler.ProgramCallTagWord
 import LeanSVM.Compiler.SourceRefuses
 import LeanSVM.Compiler.EndToEndRefusal
 import LeanSVM.Compiler.LowerObservation

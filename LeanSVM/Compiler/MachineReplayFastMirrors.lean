@@ -567,6 +567,18 @@ theorem liveOkB_eq_L (nargs : Nat) (alloc : AllocResult) (ls : List (VReg × Loc
   unfold liveOkB liveOkBL
   simp only [vregLocValid_eq_L base total alloc ls h, getLoc_eq_L alloc ls h]
 
+def tagWordLiveOkBL (nargs : Nat) (ls : List (VReg × Loc)) (base total : Nat)
+    (liveAfter : List VReg) (t w : VReg) : Bool :=
+  liveAfter.all fun u =>
+    vregLocValidL base total ls u &&
+      (u == t || u == w || locPreservedAcrossCall nargs (getLocL ls u))
+
+theorem tagWordLiveOkB_eq_L (nargs : Nat) (alloc : AllocResult) (ls : List (VReg × Loc))
+    (h : ∀ v, alloc.locs.get? v = ls.lookup v) (base total : Nat) (la : List VReg) (t w : VReg) :
+    tagWordLiveOkB nargs alloc base total la t w = tagWordLiveOkBL nargs ls base total la t w := by
+  unfold tagWordLiveOkB tagWordLiveOkBL
+  simp only [vregLocValid_eq_L base total alloc ls h, getLoc_eq_L alloc ls h]
+
 def dstOkBL (ls : List (VReg × Loc)) (base total : Nat) (liveAfter : List VReg)
     (d? : Option VReg) : Bool :=
   match d? with
@@ -603,6 +615,15 @@ def checkCallRefinementAtL (p : Program) (base total : Nat) (ls : List (VReg × 
     args.toList.all (vregLocValidL base total ls) &&
     liveOkBL args.size ls base total liveAfter d? &&
     dstOkBL ls base total liveAfter d?
+  | .callTagWord t w tgt args =>
+    decide (args.size ≤ 7) && decide (t ≠ w) &&
+    (match findHelper? p.helpers.toList tgt with
+     | some hf => args.size == hf.params.size
+     | none => false) &&
+    args.toList.all (vregLocValidL base total ls) &&
+    tagWordLiveOkBL args.size ls base total liveAfter t w &&
+    dstOkBL ls base total liveAfter (some t) &&
+    dstOkBL ls base total liveAfter (some w)
   | _ => false
 
 theorem checkCallRefinementAt_eq_L (p : Program) (fc : FuncCert) (ls : List (VReg × Loc))
@@ -610,7 +631,8 @@ theorem checkCallRefinementAt_eq_L (p : Program) (fc : FuncCert) (ls : List (VRe
     checkCallRefinementAt p fc la s =
       checkCallRefinementAtL p (callBase fc) (callTotal fc) ls la s := by
   cases s
-  all_goals simp only [checkCallRefinementAt, checkCallRefinementAtL,
+  all_goals simp only [checkCallRefinementAt, checkCallRefinementAtL, checkTagWordCallAt,
+    tagWordLiveOkB_eq_L _ fc.alloc ls h,
     vregLocValid_fn_eq_L _ _ fc.alloc ls h, liveOkB_eq_L _ fc.alloc ls h, dstOkB_eq_L fc.alloc ls h]
   all_goals try rfl
 
