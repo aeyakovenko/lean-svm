@@ -16,9 +16,8 @@ import LeanSVM.Input
 
 namespace LeanSVM.CPI
 
-/-- Refuses a program account that is to be passed writable. The runtime does not write such an account back to
-    the caller after the call, so the caller's memory would not show what the callee did. -/
-@[inline] def requireWritableData (acc : AccountView) (writable : UInt8) : SolanaM Unit :=
+/-- Solana ignores what a call writes to a program account; we refuse it before the call. -/
+@[inline] def requireNotProgram (acc : AccountView) (writable : UInt8) : SolanaM Unit :=
   if writable == 0 then pure ()
   else do
     let isExe ← rawLoadU8 (acc + ABI.accIsExecutableOffset)
@@ -26,7 +25,7 @@ namespace LeanSVM.CPI
 
 /-- Write one 16-byte `SolAccountMeta` into `metaPtr`. -/
 @[inline] def writeMeta (metaPtr : Ptr) (acc : AccountView) (writable signer : UInt8) : SolanaM Unit := do
-  requireWritableData acc writable
+  requireNotProgram acc writable
   storeU64 metaPtr 0 (AccountView.keyPtr acc)
   storeU8  metaPtr 8 writable
   storeU8  metaPtr 9 signer
