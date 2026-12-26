@@ -303,7 +303,9 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let sides := min sideModules parts.side.length
   let numberedSide := parts.side.zipIdx
   let sideMods := (List.range sides).map fun k =>
-    let thms := numberedSide.filterMap fun (t, i) => if i % sides == k then some t else none
+    -- The first theorem block has a module to itself, and the others share the rest round robin.
+    let home (i : Nat) := if i == 0 then 0 else 1 + (i - 1) % (sides - 1)
+    let thms := numberedSide.filterMap fun (t, i) => if home i == k then some t else none
     (s!"{modName}_side{k}",
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
