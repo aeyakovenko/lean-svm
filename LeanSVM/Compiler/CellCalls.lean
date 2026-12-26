@@ -19,8 +19,8 @@ open LeanSVM.Compiler.Proofs CertifiedAdmissibility
 open ProgramRefinement ProgramMachine HostSafeCert RuntimeHostSafety LowerSyscallFraming
 
 /-- **What the cell asks of the calls to other programs.** At every one that `p` reaches from `x`, the handler keeps
-the stack cell private, and a call answered on a memory that differs in the cell only reads nothing of the cell. A
-program without such calls has this trivially (`of_free`). -/
+the stack cell private, and a call that is answered on some memory differing in the cell only reads nothing of the cell
+on one such memory. A program without such calls has this trivially (`of_free`). -/
 def CellCalls (p : Program) (x : Input) : Prop :=
   p.allocates = true → ∀ blk c dst args rest, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst "sol_invoke_signed_c" args :: rest →
@@ -28,7 +28,8 @@ def CellCalls (p : Program) (x : Input) : Prop :=
       x.hostState.cpiBaselineMem = none ∧
       ∀ mem, MemAgreeOutside (CellByte true) c.st.mem mem →
         solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs c.st args) mem c.env ≠ none →
-        CpiSafe.Seen (CellByte true) mem (invocation mem c.env (evalCallArgs c.st args))
+        ∃ m, MemAgreeOutside (CellByte true) c.st.mem m ∧
+          CpiSafe.Seen (CellByte true) m (invocation m c.env (evalCallArgs c.st args))
 
 /-! ### Every cursor that the run reaches -/
 

@@ -387,16 +387,21 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
     (agree : MemAgreeOutside (CellByte true) m₂ m₁)
     (handler : RuntimeHostSafety.HostRespectsPrivate (CellByte true) env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (header : RuntimeCpiPrivacy.SpanVis (CellByte true) a.1 40)
-    (count : a.2.2.1 = 0) (unsigned : a.2.2.2.2 = 0)
-    (seen : CpiSafe.Seen (CellByte true) m₂ (LowerSyscallFraming.invocation m₂ env a))
+    (count : a.2.2.1 = 0) (unsigned : a.2.2.2.2 = 0) {m : UInt64 → UInt8} (near : MemAgreeOutside (CellByte true) m m₂)
+    (shown : CpiSafe.Seen (CellByte true) m (LowerSyscallFraming.invocation m env a))
     (run : solanaSyscallSem.call "sol_invoke_signed_c" a m₂ env = some (rv, mem', env')) :
     ∃ mem'', solanaSyscallSem.call "sol_invoke_signed_c" a m₁ env = some (rv, mem'', env') ∧
       MemAgreeOutside (CellByte true) mem'' mem' ∧ ∀ q, CellByte true q → mem'' q = m₁ q := by
+  have array : RuntimeCpiPrivacy.SpanVis (CellByte true) a.2.1 (56 * a.2.2.1.toNat) := fun off h => by
+    rw [count] at h
+    exact absurd h (Nat.not_lt_zero _)
+  have same : LowerSyscallFraming.invocation m env a = LowerSyscallFraming.invocation m₂ env a :=
+    CpiContract.invocation_agree header array near
+  have seen : CpiSafe.Seen (CellByte true) m₂ (LowerSyscallFraming.invocation m₂ env a) :=
+    same ▸ { shown with metaKeys := fun k hk => shown.metaKeys k (eqDecodeCpiMetas near shown.metas ▸ hk) }
   have whole : CpiContract.CallSeen (CellByte true) env a m₂ :=
     { header := header
-      infoArray := fun off h => by
-        rw [count] at h
-        exact absurd h (Nat.not_lt_zero _)
+      infoArray := array
       unsigned := unsigned
       program := seen.program
       data := seen.data
@@ -617,10 +622,10 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
     have same := kept _ _ _ _ _ _ _ _ reach
     rw [same.1, same.2.1] at handler
     replace baseline := same.2.2 baseline
-    refine invoke_twin (fun q no => (agree₂ q no).symm.trans (agree₁ q no)) handler baseline
-      (fun i small => allocates ▸ off.1 i small) count unsigned (seen m₂ agree₂ ?_) run
-    rw [run]
-    exact Option.some_ne_none _
+    obtain ⟨m, near, shown⟩ := seen m₂ agree₂ (by rw [run]; exact Option.some_ne_none _)
+    exact invoke_twin (fun q no => (agree₂ q no).symm.trans (agree₁ q no)) handler baseline
+      (fun i small => allocates ▸ off.1 i small) count unsigned (fun q no => (near q no).symm.trans (agree₂ q no))
+      shown run
   refine ⟨fun _ => disjoint, fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_,
     fun blk c dst sym args rest mem found h head agree none_ => ?_, fun blk c dst args rest found h head => ?_⟩
   rotate_left
