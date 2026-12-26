@@ -295,7 +295,7 @@ def transferNarrowStmtWith (outs : List OutSlotSummary) (fs : List NarrowFact)
     killMemNarrow (some d) fs
   | .call d lbl args =>
     killMemNarrow d fs ++ callOutSlotFacts outs fs lbl args
-  | .callTagWord .. => []
+  | .callTagWord t w _ _ => killDefsNarrow [t, w] (killMemNarrow none fs)
   | .binImm .and64 d _ imm =>
     kept ++ narrowAndFacts d (fun m => signExt32 imm == m)
   | .binImm op d _ _ =>
@@ -636,6 +636,17 @@ theorem hostNarrow_sound {fs : List NarrowFact} {st : IRState} {d rv mem}
       simp [hostResult, IRState.setVReg, hd, IRState.setMem]
   · cases d
     all_goals rfl
+
+/-- A call with two result words keeps the facts that are about neither memory nor the two registers. -/
+theorem tagWordNarrow_sound {fs : List NarrowFact} {st : IRState} {t w : VReg} {a b : UInt64}
+    {mem : UInt64 → UInt8} (h : NarrowFactsHold fs st) :
+    NarrowFactsHold (killDefsNarrow [t, w] (killMemNarrow none fs))
+      (((st.setMem mem).setVReg t a).setVReg w b) := by
+  have hm : NarrowFactsHold (killMemNarrow none fs) (st.setMem mem) :=
+    killMemNarrow_sound h (fun _ _ => rfl) rfl
+  refine killDefsNarrow_sound hm (fun r hr => ?_) rfl rfl
+  simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hr
+  simp only [IRState.setVReg_ne _ _ _ _ hr.2, IRState.setVReg_ne _ _ _ _ hr.1]
 
 theorem evalIRStmt_stackPtr_eq (s : Stmt) (st st' : IRState) (he : evalIRStmt s st = some st') :
     st'.stackPtr = st.stackPtr := by
@@ -2089,7 +2100,7 @@ private theorem IRStep_preserves_both {p cert c c'} (hc : checkNarrowFacts p cer
                   (hfeq ▸ hp) ha)))),
        fun _ hu => IRStep_preserves_unmodified (.call hs hfind hsize hb hsegs hret) h hu⟩)
     (fun {_ _ _ _ _ _ _ _ _ _ _ _ _} hs hfind hsize hb hsegs hret _ h =>
-      ⟨cursorNarrow_stmt h hs (fun _ _ fact hf => by simp [transferNarrowStmtWith] at hf),
+      ⟨cursorNarrow_stmt h hs (fun _ hh => tagWordNarrow_sound hh),
        fun _ hu => IRStep_preserves_unmodified (.callTagWord hs hfind hsize hb hsegs hret) h hu⟩)
     (fun {_ _ _ _ _} hs hb he ht hsz h =>
       ⟨cursorNarrow_jump h hs hb he ht,
@@ -2193,7 +2204,7 @@ theorem StackStep_preserves_narrowFacts {p cert a b} (hc : checkNarrowFacts p ce
     · intro x hx
       rcases List.mem_cons.mp hx with rfl | hm
       · exact cursorNarrow_stmt (hcur _ (List.mem_cons_of_mem _ List.mem_cons_self)) hs
-          (fun _ _ fact hf => by simp [transferNarrowStmtWith] at hf)
+          (fun _ hh => tagWordNarrow_sound hh)
       · exact hcur _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hm))
     · cases cs with
       | nil => simp [StackLinkOk]
