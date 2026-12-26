@@ -51,24 +51,22 @@ structure CalleeInputContract (x : Input) (s : SvmState) : Prop where
       ∀ args mem md, CompileProofs.solanaSyscallSem.call sym args mem md = none
   /-- The model's `stackAlloc` starts at the top of the stack region. -/
   modelStackStart : s.stackSp = STACK_MEM_HI
-  callerOrigLensValid :
+  callerSlotsValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
-      ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
-        (x.hostState.callerSlotOrigDataLens (accPtr x.ptr specs k)).getD (specs[k]'hk).dataLen =
-          (specs[k]'hk).dataLen
+      x.hostState.callerSlots = callerSlotsOfSpecs x.ptr specs
 
 /-- Every top-level input is also admissible for the weaker callee contract. -/
 theorem CalleeInputContract.of_runtime {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :
     CalleeInputContract x s :=
   ⟨h.inputRep, h.ptrEq, h.stackGeometry, h.observableAccounts, h.cleanReturnData,
-    h.supportedHostOps, h.modelStackStart, h.callerOrigLensValid⟩
+    h.supportedHostOps, h.modelStackStart, h.callerSlotsValid⟩
 
 theorem CalleeInputContract.with_privateRegion {x : Input} {s : SvmState}
     (h : CalleeInputContract x s) (priv : UInt64 → Prop)
     (hPriv : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat) :
     CalleeInputContract { x with privateRegion := priv } s :=
   ⟨h.inputRep.with_privateRegion priv, h.ptrEq, h.stackGeometry, hPriv, h.cleanReturnData,
-    h.supportedHostOps, h.modelStackStart, h.callerOrigLensValid⟩
+    h.supportedHostOps, h.modelStackStart, h.callerSlotsValid⟩
 
 /-- A marshaled callee state at the model's stack start with `.rodata` overlaid. -/
 def serializeCalleeWithRodata (rodataBase : UInt64) (rodataBytes : ByteArray)
@@ -158,8 +156,8 @@ theorem CalleeChainExecSpec.of_marshal
       (Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp rodataBase priv) := by
   intro s
   have hFields : cs.returnData = [] ∧ cs.returnDataProgramId = [] ∧ cs.cpiTrace = [] ∧
-      cs.callerSlotOrigDataLens =
-        origDataLensOfSpecs ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) := by
+      cs.callerSlots =
+        callerSlotsOfSpecs ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) := by
     have h := hMar
     unfold marshalCpiCalleeStateWith at h
     cases hb : cpiCalleeMarshalBoundsBool callerMem inv with
@@ -183,11 +181,7 @@ theorem CalleeChainExecSpec.of_marshal
       cleanReturnData := ⟨hFields.1, hFields.2.1, hFields.2.2.1⟩
       supportedHostOps := solanaSyscallSem_unsupported_none
       modelStackStart := rfl
-      callerOrigLensValid := ⟨_, _, hv, fun k hk hNd => by
-        change (cs.callerSlotOrigDataLens
-          (accPtr ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) k)).getD _ = _
-        rw [hFields.2.2.2, hv.origDataLensOfSpecs_accPtr hk hNd]
-        rfl⟩ }
+      callerSlotsValid := ⟨_, _, hv, hFields.2.2.2⟩ }
 
 /-! ### Caller-side writeback transport -/
 
