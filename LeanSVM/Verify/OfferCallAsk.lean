@@ -307,7 +307,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     have := cl.refs k lt
     rwa [UInt64.ofNat_add, show UInt64.ofNat 64 = 64 from rfl] at this
   refine Matches.bind (refs_matches (fun j => C.b.slotPtr (C.decl j)) C.x (e := e) h.reads.backRefs refSlot
-    (fun r mem => ?_)) ?_
+    (fun r mem => ?_) (fun r _ => key_in C (need.static.declFull r.2))) ?_
   · have off := need.backRefs r mem
     refine ⟨reads.field r.1 ?_, ?_⟩
     · change r.1.toNat + 32 ≤ _

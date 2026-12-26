@@ -201,6 +201,15 @@ theorem slot_room {j : Fin ms.length} (full : C.b.nonDup j = true) :
   have : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   omega
 
+/-- The address of an account's key. -/
+theorem key_in {j : Fin ms.length} (full : C.b.nonDup j = true) :
+    0x400000000 ≤ (AccountView.keyPtr (C.b.slotPtr j)).toNat ∧
+      (AccountView.keyPtr (C.b.slotPtr j)).toNat + 32 < 2 ^ 64 := by
+  obtain ⟨low, high⟩ := slot_room C full
+  have at_ : (AccountView.keyPtr (C.b.slotPtr j)).toNat = (C.b.slotPtr j).toNat + 8 :=
+    u64_add_toNat_noWrap (show (C.b.slotPtr j.val).toNat + 8 < 2 ^ 64 by omega)
+  omega
+
 theorem slot_check {j : Fin ms.length} (full : C.b.nonDup j = true) (m : UInt64)
     (le : m.toNat ≤ (C.b.acct j).data.size) (s : SvmState) :
     inputAddr (C.b.slotPtr j) (88 + m) s = .ok (C.b.slotPtr j) s := by
@@ -247,7 +256,7 @@ theorem ix_check (static : Static h C) (off k : Nat) (le : off + k ≤ C.x.ix.si
   exact inputAddr_ok (by omega) (by omega) (by omega) s
 
 theorem pid_check (static : Static h C) (s : SvmState) : inputAddr C.pidPtr 32 s = .ok C.pidPtr s :=
-  inputAddr_ok static.pidLow (by decide) static.pidFit s
+  inputAddr_ok (p := C.pidPtr) (room := 32) static.pidLow (by decide) static.pidFit s
 
 /-- Facts that no piece between the set-up and the end changes. -/
 structure Fixed (room : Nat) (s : SvmState) : Prop where

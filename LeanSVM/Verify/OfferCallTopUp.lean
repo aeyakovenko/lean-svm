@@ -231,7 +231,6 @@ theorem TopOnly.wrote {s' : SvmState} {j : Fin ms.length} {size : Nat}
     (only : TopOnly σ s s' (C.b.dataPtr j) C.run size) (is : size = (C.b.acct j).data.size) : Rep.Wrote σ C j s s' :=
   ⟨only.same, is ▸ only.mem⟩
 
-omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- The leg of market number `q`, as the loop reads it. -/
 theorem legAt_run (X : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length) :
     legAt h C.run (UInt64.ofNat q) s = .ok (h.legOf C.x q) s := by
@@ -302,7 +301,9 @@ theorem topBody_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : 
     exact ⟨(), s, rfl, R⟩
   | true =>
     have yes : (h.reads.size (h.legOf C.x q) != 0) = true := traded
-    simp only [yes, Bool.not_true, Bool.false_eq_true, ite_false, ite_true, dataChk]
+    simp only [yes, Bool.not_true, Bool.false_eq_true, ite_false, ite_true]
+    change Matches ((inputAddr (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.market.minSize >>= _) s) _ _
+    rw [CheckedDispatch.bind_ok dataChk]
     change Matches ((loadU64 (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.taker.accId >>= _) s) _ _
     rw [CheckedDispatch.bind_ok (idAt_run R F lt)]
     have first := topOne_run h u false (t := h.reads.taker) (h.idOf C.x.rest[q]) d.state R.taker.2
