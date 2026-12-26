@@ -271,11 +271,12 @@ theorem retStore_refines (alloc : AllocResult) (base total : Nat) (outer : UInt6
     (hSpill : ∀ a, inFrameSpill irst.stackPtr base total a → mst2.mem a = ms0.mem a)
     (hSp : irst.stackPtr = ms0.regs Reg.r10) (hSp2 : mst2.regs Reg.r10 = ms0.regs Reg.r10)
     (hRo : irst.rodataBase = mst2.rodataBase)
-    (hCS : ∀ r, isCalleeSavedReg r = true → mst2.regs r = ms0.regs r)
+    (nargs : Nat)
+    (hCS : ∀ r, isCalleeSavedReg r = true → r ∉ argRegList.take nargs → mst2.regs r = ms0.regs r)
     (hR0 : mst2.regs Reg.r0 = rv)
     (hPre : ∀ u ∈ liveAfter, some u ≠ d? → irst.vregs u = readLoc ms0 (getLoc alloc u))
     (hValid : ∀ u ∈ liveAfter, vregLocValid base total alloc u = true)
-    (hCall : ∀ u ∈ liveAfter, some u ≠ d? → locPreservedAcrossCall (getLoc alloc u) = true)
+    (hCall : ∀ u ∈ liveAfter, some u ≠ d? → locPreservedAcrossCall nargs (getLoc alloc u) = true)
     (hDst : ∀ d, d? = some d → vregLocValid base total alloc d = true ∧
       (∀ v, getLoc alloc d ≠ .imm v) ∧
       ∀ u ∈ liveAfter, u ≠ d → locsConflict (getLoc alloc d) (getLoc alloc u) = false) :
@@ -290,7 +291,9 @@ theorem retStore_refines (alloc : AllocResult) (base total : Nat) (outer : UInt6
     cases hloc : getLoc alloc u with
     | reg r =>
       rw [hloc] at hPres
-      exact (hCS r hPres).symm
+      simp only [locPreservedAcrossCall, Bool.and_eq_true, Bool.not_eq_true',
+        List.contains_eq_mem, decide_eq_false_iff_not] at hPres
+      exact (hCS r hPres.1 hPres.2).symm
     | imm v => rfl
     | stack off =>
       rw [hloc] at hW
@@ -319,9 +322,6 @@ theorem retStore_refines (alloc : AllocResult) (base total : Nat) (outer : UInt6
 def argMoves (alloc : AllocResult) (args : Array VReg) : List SBPF.Insn :=
   (emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[]).toList
 
-/-- Argument registers `r1..r5`. -/
-def argRegList : List Reg := [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
-
 theorem argMoves_safe (alloc : AllocResult) (args : Array VReg) :
     ∀ i ∈ argMoves alloc args, SafeInsn i = true := by
   intro i hi
@@ -338,13 +338,14 @@ theorem argMoves_phase (alloc : AllocResult) (base total : Nat) (outer : UInt64 
     (liveBefore : List VReg) (args : Array VReg) (insns : Array SBPF.Insn)
     (ms : MachineState) (irst : IRState) (hRun : ms.status = .running)
     (hRef : IRRefinesMachSpill alloc base total outer liveBefore irst (toMach ms))
-    (hLen : args.size ≤ 5)
+    (hLen : args.size ≤ 7)
     (hArgsIn : ∀ a ∈ args.toList, a ∈ liveBefore ∧ vregLocValid base total alloc a = true) :
     (∀ (i : Nat) (hi : i < args.size) (r : Reg), argRegList[i]? = some r →
       (runInsns insns ms (argMoves alloc args)).regs r = irst.vregs args[i]) ∧
     (runInsns insns ms (argMoves alloc args)).mem = ms.mem ∧
     (runInsns insns ms (argMoves alloc args)).rodataBase = ms.rodataBase ∧
     (∀ r, r = Reg.r6 ∨ r = Reg.r7 ∨ r = Reg.r8 ∨ r = Reg.r9 ∨ r = Reg.r10 →
+      r ∉ argRegList.take args.size →
       (runInsns insns ms (argMoves alloc args)).regs r = ms.regs r) ∧
     (runInsns insns ms (argMoves alloc args)).host = ms.host ∧
     (runInsns insns ms (argMoves alloc args)).frames = ms.frames ∧
@@ -369,8 +370,8 @@ theorem argMoves_phase (alloc : AllocResult) (base total : Nat) (outer : UInt64 
   · have h3 := hC.2.2.1
     rw [← hEq] at h3
     exact h3
-  · intro r hr
-    have h4 := hC.2.2.2 r hr
+  · intro r hr hNotArg
+    have h4 := hC.2.2.2 r hr (by simpa using hNotArg)
     rw [← hEq] at h4
     exact h4
 
@@ -383,10 +384,10 @@ def callBase (fc : FuncCert) : Nat := alignedBaseStack fc.func.stackAllocBytes
 def callTotal (fc : FuncCert) : Nat := fc.alloc.totalStackBytes
 
 /-- Every live-after vreg is allocated and survives a call (callee-saved, spilled, immediate). -/
-def liveOkB (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
+def liveOkB (nargs : Nat) (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
     (d? : Option VReg) : Bool :=
   liveAfter.all fun u =>
-    vregLocValid base total alloc u && (some u == d? || locPreservedAcrossCall (getLoc alloc u))
+    vregLocValid base total alloc u && (some u == d? || locPreservedAcrossCall nargs (getLoc alloc u))
 
 /-- Destination allocated, never rematerialized, and non-interfering with live-after vregs. -/
 def dstOkB (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
@@ -400,10 +401,10 @@ def dstOkB (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
      | _ => true) &&
     liveAfter.all fun u => u == d || !locsConflict (getLoc alloc d) (getLoc alloc u)
 
-theorem liveOkB_sound (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
-    (d? : Option VReg) (h : liveOkB alloc base total liveAfter d? = true) :
+theorem liveOkB_sound (nargs : Nat) (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
+    (d? : Option VReg) (h : liveOkB nargs alloc base total liveAfter d? = true) :
     (∀ u ∈ liveAfter, vregLocValid base total alloc u = true) ∧
-    (∀ u ∈ liveAfter, some u ≠ d? → locPreservedAcrossCall (getLoc alloc u) = true) := by
+    (∀ u ∈ liveAfter, some u ≠ d? → locPreservedAcrossCall nargs (getLoc alloc u) = true) := by
   unfold liveOkB at h
   rw [List.all_eq_true] at h
   refine ⟨fun u hu => (Bool.and_eq_true_iff.mp (h u hu)).1, fun u hu hne => ?_⟩
@@ -433,19 +434,19 @@ theorem dstOkB_sound (alloc : AllocResult) (base total : Nat) (liveAfter : List 
 theorem used_mem_liveBefore (s : Stmt) (liveAfter : List VReg) (u : VReg)
     (hu : u ∈ s.usedRegs.toList) : u ∈ liveBeforeStmt s liveAfter := by
   unfold liveBeforeStmt
-  by_cases hDef : some u = s.defReg?
+  by_cases hDef : u ∈ s.defRegs
   · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by simp [hDef]⟩)
   · by_cases hIn : liveAfter.contains u
     · exact List.mem_append_left _ (List.mem_filter.mpr
-        ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+        ⟨List.contains_iff_mem.mp hIn, by simp [hDef]⟩)
     · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by
         simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
         exact Or.inl hIn⟩)
 
 theorem liveAfter_mem_liveBefore (s : Stmt) (liveAfter : List VReg) (u : VReg)
-    (hu : u ∈ liveAfter) (hne : some u ≠ s.defReg?) : u ∈ liveBeforeStmt s liveAfter := by
+    (hu : u ∈ liveAfter) (hne : u ∉ s.defRegs) : u ∈ liveBeforeStmt s liveAfter := by
   unfold liveBeforeStmt
-  exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, beq_false_of_ne hne]⟩)
+  exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [hne]⟩)
 
 /-! ## `emitStmt` bridge -/
 
@@ -465,30 +466,28 @@ theorem movesLoop (alloc : AllocResult) (args : Array VReg) :
   unfold callArgMoves
   simp only [Std.Legacy.Range.forIn_eq_forIn_range']
   show forIn _ _ _ = _
-  rw [forLoop_push (fun i => (Loc.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!,
-    getLoc alloc args[i]!))]
+  rw [forLoop_push (fun i => (Loc.reg argRegList.toArray[i]!, getLoc alloc args[i]!))]
   apply Array.ext_getElem?
   intro i
   simp [callArgMoveArray]
-  by_cases h : i < min args.size 5
-  · have h5 : i < 5 := by omega
+  by_cases h : i < min args.size 7
+  · have h7 : i < argRegList.length := Nat.lt_of_lt_of_le h (Nat.min_le_right _ _)
     have hA : i < args.size := by omega
-    have hz : ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5].zip args.toList)[i]? =
-        some ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5][i]'(by simpa using h5), args[i]) := by
+    have hz : (argRegList.zip args.toList)[i]? = some (argRegList[i], args[i]) := by
       rw [List.getElem?_eq_some_iff]
       refine ⟨?_, ?_⟩
-      · simp [List.length_zip]
-        omega
+      · rw [List.length_zip, Array.length_toList]
+        exact Nat.lt_min.mpr ⟨h7, hA⟩
       · simp
     rw [hz, List.getElem?_range' (by omega)]
-    simp [getElem!_pos, hA, h5]
-  · have h1 : (List.range' 0 (min args.size 5))[i]? = none := by
+    simp [getElem!_pos, hA, h7]
+  · have h1 : (List.range' 0 (min args.size 7))[i]? = none := by
       rw [List.getElem?_eq_none_iff]
       simp
       omega
-    have h2 : ([Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5].zip args.toList)[i]? = none := by
-      rw [List.getElem?_eq_none_iff]
-      simp [List.length_zip]
+    have h2 : (argRegList.zip args.toList)[i]? = none := by
+      rw [List.getElem?_eq_none_iff, List.length_zip, Array.length_toList]
+      show min 7 args.size ≤ i
       omega
     rw [h1, h2]
     rfl
@@ -625,7 +624,7 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
     (args : Array VReg) (hAr : emittedSyscallArity? sym = some args.size)
     (hLen : args.size ≤ 5)
     (hArgsV : ∀ a ∈ args.toList, vregLocValid (callBase fc) (callTotal fc) fc.alloc a = true)
-    (hLive : liveOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true)
+    (hLive : liveOkB args.size fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true)
     (hDst : dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true) :
     SyscallSim fc liveAfter d? sym args := by
   refine ⟨hAr, ?_⟩
@@ -635,7 +634,7 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
   have hM : solanaSyscallSem.call sym (evalCallArgs irst args) ms.mem ms.host =
       some (rv, mem2, env') := hM0
   have hPh := argMoves_phase fc.alloc (callBase fc) (callTotal fc) outer
-    (liveBeforeStmt (.syscall d? sym args) liveAfter) args insns ms irst hRun hRef hLen
+    (liveBeforeStmt (.syscall d? sym args) liveAfter) args insns ms irst hRun hRef (by omega)
     (fun a ha => ⟨used_mem_liveBefore _ _ a ha, hArgsV a ha⟩)
   obtain ⟨hArgV, hMem1, hRo1, hCS1, hHost1, hFr1, hRun1, hPc1⟩ := hPh
   have hAg := solanaSyscallSem_depends_only_on_arity sym args.size hAr _ _
@@ -649,7 +648,7 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
           (runInsns insns ms (argMoves fc.alloc args)).regs r } := by
     simp only [stepAt, callSyscall]
     rw [hMem1, hHost1, hAg, hM]
-  obtain ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ hLive
+  obtain ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ _ hLive
   have hDst' := dstOkB_sound _ _ _ _ _ hDst
   have hSt3 := runInsns_safe insns (retStore fc.alloc d?) (retStore_safe fc.alloc d?)
     (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callSyscall sym))
@@ -659,7 +658,7 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
   refine ⟨?_, ?_, hSt3.2.2.2.1, ?_⟩
   · rw [hSt3.1]
     refine retStore_refines fc.alloc (callBase fc) (callTotal fc) outer liveAfter d? irst
-      (toMach ms) _ rv mem' ?_ ?_ hRef.sp_eq ?_ ?_ ?_ ?_ ?_ hLiveV hLiveC hDst'
+      (toMach ms) _ rv mem' ?_ ?_ hRef.sp_eq ?_ ?_ args.size ?_ ?_ ?_ hLiveV hLiveC hDst'
     · rw [hCall]
       exact hAgree
     · intro a ha
@@ -669,16 +668,17 @@ theorem syscallSim_of (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
       simp only [toMach, show (Reg.r10 == Reg.r0) = false from by decide, Bool.false_eq_true,
         ↓reduceIte]
       exact hCS1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+        (fun h => absurd (List.mem_of_mem_take h) (by decide))
     · rw [hCall]
       exact hRef.rodata_eq.trans hRo1.symm
-    · intro r hr
+    · intro r hr hNotArg
       rw [hCall]
       simp only [toMach, callee_ne_r0 r hr, Bool.false_eq_true, ↓reduceIte]
-      exact hCS1 r (callee_to_r6_r10 r hr)
+      exact hCS1 r (callee_to_r6_r10 r hr) hNotArg
     · rw [hCall]
       simp only [toMach, beq_self_eq_true, ↓reduceIte]
     · intro u hu hne
-      exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu hne)
+      exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
   · rw [hSt3.2.1, hCall]
   · rw [hSt3.2.2.1, hCall]
     exact hFr1
@@ -787,7 +787,8 @@ theorem log64_spillFrame (S F : UInt64 → Prop) (a b c d e : UInt64) (md : SvmM
 
 /-! ## Local helper call simulation -/
 
-/-- Frame pushed by the emitted `callLocal`: caller's `r6..r10` and the return PC. -/
+/-- Frame pushed by the emitted `callLocal`: `r6..r10` as the argument moves left them, and the
+    return PC. -/
 def pushedFrame (ms : MachineState) (retPc : Nat) : CallFrame :=
   { r6 := ms.regs Reg.r6, r7 := ms.regs Reg.r7, r8 := ms.regs Reg.r8, r9 := ms.regs Reg.r9,
     r10 := ms.regs Reg.r10, retPc := retPc }
@@ -799,7 +800,7 @@ def pushedFrame (ms : MachineState) (retPc : Nat) : CallFrame :=
 def LocalCallSim (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
     (tgt : String) (args : Array VReg) : Prop :=
   (∃ hf, findHelper? p.helpers.toList tgt = some hf ∧ args.size = hf.params.size) ∧
-  args.size ≤ 5 ∧
+  args.size ≤ 7 ∧
   ∀ (insns : Array SBPF.Insn) (ms : MachineState) (outer postOuter : UInt64 → Prop)
     (irst : IRState) (hf : Func) (rv : UInt64) (mem' : UInt64 → UInt8) (env' : Host)
     (fuel tpc : Nat),
@@ -815,7 +816,8 @@ def LocalCallSim (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Opt
     let ms1 := stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)
     (ms1.pc = tpc ∧ ms1.status = .running ∧ ms1.regs Reg.r10 = irst.stackPtr + 4096 ∧
       ms1.mem = ms.mem ∧ ms1.host = ms.host ∧ ms1.rodataBase = ms.rodataBase ∧
-      ms1.frames = pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
+      ms1.frames = pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
       ∀ (i : Nat) (hi : i < args.size) (r : Reg), argRegList[i]? = some r →
         ms1.regs r = irst.vregs args[i]) ∧
     ∀ (n : Nat),
@@ -839,7 +841,7 @@ def LocalCallSim (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Opt
 /-- The argument moves and the `call` of a local call enter the callee. This half of
     `LocalCallSim` needs no result of the callee's run. -/
 theorem localCall_entry (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
-    (tgt : String) (args : Array VReg) (hLen : args.size ≤ 5)
+    (tgt : String) (args : Array VReg) (hLen : args.size ≤ 7)
     (hArgsV : ∀ a ∈ args.toList, vregLocValid (callBase fc) (callTotal fc) fc.alloc a = true)
     (insns : Array SBPF.Insn) (ms : MachineState) (outer : UInt64 → Prop) (irst : IRState)
     (tpc : Nat) (hRun : ms.status = .running) (hDepth : ms.frames.length + 1 < maxCallDepth)
@@ -849,7 +851,8 @@ theorem localCall_entry (fc : FuncCert) (liveAfter : List VReg) (d? : Option VRe
     let ms1 := stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)
     ms1.pc = tpc ∧ ms1.status = .running ∧ ms1.regs Reg.r10 = irst.stackPtr + 4096 ∧
       ms1.mem = ms.mem ∧ ms1.host = ms.host ∧ ms1.rodataBase = ms.rodataBase ∧
-      ms1.frames = pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
+      ms1.frames = pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
       ∀ (i : Nat) (hi : i < args.size) (r : Reg), argRegList[i]? = some r →
         ms1.regs r = irst.vregs args[i] := by
   have hPh := argMoves_phase fc.alloc (callBase fc) (callTotal fc) outer
@@ -864,14 +867,12 @@ theorem localCall_entry (fc : FuncCert) (liveAfter : List VReg) (d? : Option VRe
         ((runInsns insns ms (argMoves fc.alloc args)).pc + 1) tpc := by
     simp only [stepAt, hNot, ↓reduceIte, hLab]
   have hR10 := hCS1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+    (fun h => absurd (List.mem_of_mem_take h) (by decide))
   have hFrM : (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)).frames =
-      pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames := by
+      pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames := by
     rw [hCall]
     simp only [pushFrame, pushedFrame, hFr1, hPc1]
-    rw [hCS1 Reg.r6 (Or.inl rfl), hCS1 Reg.r7 (Or.inr (Or.inl rfl)),
-      hCS1 Reg.r8 (Or.inr (Or.inr (Or.inl rfl))),
-      hCS1 Reg.r9 (Or.inr (Or.inr (Or.inr (Or.inl rfl))))]
-    rw [hR10]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hCall]
     rfl
@@ -893,16 +894,16 @@ theorem localCall_entry (fc : FuncCert) (liveAfter : List VReg) (d? : Option VRe
     have hr10 : (r == Reg.r10) = false := by
       have hmem : r ∈ argRegList := List.mem_of_getElem? hr
       simp only [argRegList, List.mem_cons, List.not_mem_nil, or_false] at hmem
-      rcases hmem with rfl | rfl | rfl | rfl | rfl
+      rcases hmem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
       all_goals decide
     simp only [pushFrame, hr10, Bool.false_eq_true, ↓reduceIte]
     exact hArgV i hi r hr
 theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d? : Option VReg)
     (tgt : String) (args : Array VReg) (hf0 : Func)
     (hFind : findHelper? p.helpers.toList tgt = some hf0) (hAr : args.size = hf0.params.size)
-    (hLen : args.size ≤ 5)
+    (hLen : args.size ≤ 7)
     (hArgsV : ∀ a ∈ args.toList, vregLocValid (callBase fc) (callTotal fc) fc.alloc a = true)
-    (hLive : liveOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true)
+    (hLive : liveOkB args.size fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true)
     (hDst : dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? = true) :
     LocalCallSim p fc liveAfter d? tgt args := by
   refine ⟨⟨hf0, hFind, hAr⟩, hLen, ?_⟩
@@ -918,17 +919,15 @@ theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d
       pushFrame (runInsns insns ms (argMoves fc.alloc args))
         ((runInsns insns ms (argMoves fc.alloc args)).pc + 1) tpc := by
     simp only [stepAt, hNot, ↓reduceIte, hLab]
-  obtain ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ hLive
+  obtain ⟨hLiveV, hLiveC⟩ := liveOkB_sound _ _ _ _ _ _ hLive
   have hDst' := dstOkB_sound _ _ _ _ _ hDst
   have hR10 := hCS1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+    (fun h => absurd (List.mem_of_mem_take h) (by decide))
   have hFrM : (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)).frames =
-      pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames := by
+      pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames := by
     rw [hCall]
     simp only [pushFrame, pushedFrame, hFr1, hPc1]
-    rw [hCS1 Reg.r6 (Or.inl rfl), hCS1 Reg.r7 (Or.inr (Or.inl rfl)),
-      hCS1 Reg.r8 (Or.inr (Or.inr (Or.inl rfl))),
-      hCS1 Reg.r9 (Or.inr (Or.inr (Or.inr (Or.inl rfl))))]
-    rw [hR10]
   refine ⟨localCall_entry fc liveAfter d? tgt args hLen hArgsV insns ms outer irst tpc
     hRun hDepth hLab hRef, ?_⟩
   · intro n hSt hExit hFr hR0 hHost hRo hMemC hSpill
@@ -936,7 +935,8 @@ theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d
       (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)) = sC
       at hSt hExit hFr hR0 hHost hRo hMemC hSpill ⊢
     have hExitEq : stepAt insns sC .exit =
-        popFrame sC (pushedFrame ms (ms.pc + (argMoves fc.alloc args).length + 1)) ms.frames := by
+        popFrame sC (pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+          (ms.pc + (argMoves fc.alloc args).length + 1)) ms.frames := by
       simp only [stepAt]
       rw [hFr, hFrM]
     have hSt3 := runInsns_safe insns (retStore fc.alloc d?) (retStore_safe fc.alloc d?)
@@ -947,29 +947,335 @@ theorem localCallSim_of (p : Program) (fc : FuncCert) (liveAfter : List VReg) (d
     · rw [hSt3.1]
       refine retStore_refines fc.alloc (callBase fc) (callTotal fc)
         postOuter liveAfter d? irst (toMach ms) _ rv mem'
-        ?_ ?_ hRef.sp_eq ?_ ?_ ?_ ?_ ?_ hLiveV hLiveC hDst'
+        ?_ ?_ hRef.sp_eq ?_ ?_ args.size ?_ ?_ ?_ hLiveV hLiveC hDst'
       · rw [hExitEq]
         exact hMemC
       · intro a ha
         rw [hExitEq]
         exact hSpill a ha
       · rw [hExitEq]
-        simp only [toMach, popFrame, pushedFrame, beq_self_eq_true, ↓reduceIte]
-        simp (config := {decide := true}) [Reg.r10]
+        simp (config := {decide := true}) [toMach, popFrame, pushedFrame, hR10]
       · rw [hExitEq]
         exact hRef.rodata_eq.trans hRo.symm
-      · intro r hr
+      · intro r hr hNotArg
         rw [hExitEq]
+        have hKeep := hCS1 r (callee_to_r6_r10 r hr) hNotArg
         rcases calleeSaved_cases r hr with rfl | rfl | rfl | rfl
-        all_goals simp (config := {decide := true}) [toMach, popFrame, pushedFrame]
+        all_goals simpa (config := {decide := true}) [toMach, popFrame, pushedFrame] using hKeep
       · rw [hExitEq]
         simp (config := {decide := true}) [toMach, popFrame, hR0]
       · intro u hu hne
-        exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu hne)
+        exact hRef.live_eq u (liveAfter_mem_liveBefore _ _ u hu (by simpa [Stmt.defRegs, eq_comm] using hne))
     · rw [hSt3.2.2.1, hExitEq]
       rfl
     · rw [hSt3.2.1, hExitEq]
       exact hHost
+
+local instance : LawfulBEq Loc := locLawfulBEq
+
+/-! ## Storing the two results -/
+
+/-- The IR state after the callee ended with `tag` and `word` over the memory `mem'`. -/
+def tagWordState (irst : IRState) (t w : VReg) (tag word : UInt64) (mem' : UInt64 → UInt8) :
+    IRState :=
+  ((irst.setMem mem').setVReg t tag).setVReg w word
+
+/-- The emitted stores of `r0` to `t` and of `r1` to `w`. -/
+def tagWordStore (alloc : AllocResult) (t w : VReg) : List SBPF.Insn :=
+  if getLoc alloc t == .reg Reg.r1 then
+    (storeVReg alloc w Reg.r1 #[]).toList ++ (storeVReg alloc t Reg.r0 #[]).toList
+  else
+    (storeVReg alloc t Reg.r0 #[]).toList ++ (storeVReg alloc w Reg.r1 #[]).toList
+
+theorem tagWordStore_safe (alloc : AllocResult) (t w : VReg) :
+    ∀ i ∈ tagWordStore alloc t w, SafeInsn i = true := by
+  intro i hi
+  unfold tagWordStore at hi
+  split at hi
+  all_goals
+    rcases List.mem_append.mp hi with h | h
+    all_goals exact storeVReg_safe _ _ _ i (Array.mem_toList_iff.mp h)
+
+theorem emitStmt_callTagWord_toList (f : Func) (alloc : AllocResult) (t w : VReg) (tgt : String)
+    (args : Array VReg) (c : Nat) :
+    (emitStmt f alloc (.callTagWord t w tgt args) c #[]).1.toList =
+      argMoves alloc args ++ [.callLocal tgt] ++ tagWordStore alloc t w := by
+  unfold emitStmt emitStmtWith tagWordStore
+  dsimp only
+  rw [movesLoop]
+  unfold argMoves
+  generalize emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[] = X
+  split
+  · rw [storeVReg_append alloc t Reg.r0 (storeVReg _ _ _ _), storeVReg_append alloc w Reg.r1 (X.push _)]
+    simp
+  · rw [storeVReg_append alloc w Reg.r1 (storeVReg _ _ _ _), storeVReg_append alloc t Reg.r0 (X.push _)]
+    simp
+
+/-- A store to a location that is not `r` leaves `r` alone. -/
+theorem storeVReg_keeps (alloc : AllocResult) (d : VReg) (src r : Reg) (mst : MachState)
+    (hNot : getLoc alloc d ≠ .reg r) :
+    (execStraight (storeVReg alloc d src #[]).toList mst).regs r = mst.regs r := by
+  cases hloc : getLoc alloc d with
+  | reg x =>
+    have hx : r ≠ x := fun h => hNot (by rw [hloc, h])
+    by_cases h : x = src
+    · simp [storeVReg, hloc, h, execStraight_nil]
+    · simp [storeVReg, hloc, h, execStraight_cons, execStraight_nil, execInsn, MachState.setReg, hx]
+  | stack off => simp [storeVReg, hloc, execStraight_cons, execStraight_nil, execInsn, MachState.setMem]
+  | imm v => simp [storeVReg, hloc, execStraight_nil]
+
+private theorem setVReg_comm (st : IRState) (a b : VReg) (x y : UInt64) (h : a ≠ b) :
+    (st.setVReg a x).setVReg b y = (st.setVReg b y).setVReg a x := by
+  simp only [IRState.setVReg, IRState.mk.injEq, and_true]
+  funext v
+  by_cases hb : v = b
+  · subst hb
+    simp [Ne.symm h]
+  · simp [hb]
+
+/-- Two stores one after the other, the first of which leaves the second source alone. -/
+private theorem twoStores (alloc : AllocResult) (base total : Nat) (outer : UInt64 → Prop)
+    (liveAfter : List VReg) (d1 d2 : VReg) (src1 src2 : Reg) (v1 v2 : UInt64) (irst : IRState)
+    (mst : MachState)
+    (hMem : MemAgreeOutside (fun a => outer a ∨ inFrameSpill irst.stackPtr base total a)
+      irst.mem mst.mem)
+    (hSp : irst.stackPtr = mst.regs Reg.r10) (hRo : irst.rodataBase = mst.rodataBase)
+    (h1 : mst.regs src1 = v1) (h2 : mst.regs src2 = v2)
+    (hKeep : getLoc alloc d1 ≠ .reg src2)
+    (hLive : ∀ u ∈ liveAfter, u ≠ d1 → u ≠ d2 → irst.vregs u = readLoc mst (getLoc alloc u))
+    (hW1 : locWellFormed base total (getLoc alloc d1) = true)
+    (hW2 : locWellFormed base total (getLoc alloc d2) = true)
+    (hI1 : ∀ v, getLoc alloc d1 ≠ .imm v) (hI2 : ∀ v, getLoc alloc d2 ≠ .imm v)
+    (hC1 : ∀ u ∈ liveAfter, u ≠ d1 → locsConflict (getLoc alloc d1) (getLoc alloc u) = false)
+    (hC2 : ∀ u ∈ liveAfter, u ≠ d2 → locsConflict (getLoc alloc d2) (getLoc alloc u) = false) :
+    IRRefinesMachSpill alloc base total outer liveAfter ((irst.setVReg d1 v1).setVReg d2 v2)
+      (execStraight ((storeVReg alloc d1 src1 #[]).toList ++ (storeVReg alloc d2 src2 #[]).toList)
+        mst) := by
+  have hFirst := storeVReg_refines_setVReg_spill alloc base total outer
+    (liveAfter.filter (· != d2)) d1 src1 v1 irst mst hMem hSp hRo h1
+    (fun u hu hud => by
+      obtain ⟨hu', hu2⟩ := List.mem_filter.mp hu
+      exact hLive u hu' hud (by simpa using hu2))
+    hW1 hI1 (fun u hu hud => hC1 u (List.mem_filter.mp hu).1 hud)
+  rw [execStraight_append]
+  refine storeVReg_refines_setVReg_spill alloc base total outer liveAfter d2 src2 v2
+    (irst.setVReg d1 v1) _ hFirst.mem_agree hFirst.sp_eq hFirst.rodata_eq
+    ((storeVReg_keeps alloc d1 src1 src2 mst hKeep).trans h2)
+    (fun u hu hud => hFirst.live_eq u (List.mem_filter.mpr ⟨hu, by simpa using hud⟩))
+    hW2 hI2 hC2
+
+/-- The callee's two results are in `r0` and `r1`, and every value that stays live is where it was:
+    the two stores give the state after the call. -/
+theorem tagWordStore_refines (alloc : AllocResult) (base total : Nat) (outer : UInt64 → Prop)
+    (liveAfter : List VReg) (t w : VReg) (irst : IRState) (mst : MachState) (tag word : UInt64)
+    (mem' : UInt64 → UInt8) (hne : t ≠ w)
+    (hMem : MemAgreeOutside (fun a => outer a ∨ inFrameSpill irst.stackPtr base total a)
+      mem' mst.mem)
+    (hSp : irst.stackPtr = mst.regs Reg.r10) (hRo : irst.rodataBase = mst.rodataBase)
+    (h0 : mst.regs Reg.r0 = tag) (h1 : mst.regs Reg.r1 = word)
+    (hLive : ∀ u ∈ liveAfter, u ≠ t → u ≠ w → irst.vregs u = readLoc mst (getLoc alloc u))
+    (hWt : locWellFormed base total (getLoc alloc t) = true)
+    (hWw : locWellFormed base total (getLoc alloc w) = true)
+    (hIt : ∀ v, getLoc alloc t ≠ .imm v) (hIw : ∀ v, getLoc alloc w ≠ .imm v)
+    (hCt : ∀ u ∈ liveAfter, u ≠ t → locsConflict (getLoc alloc t) (getLoc alloc u) = false)
+    (hCw : ∀ u ∈ liveAfter, u ≠ w → locsConflict (getLoc alloc w) (getLoc alloc u) = false) :
+    IRRefinesMachSpill alloc base total outer liveAfter (tagWordState irst t w tag word mem')
+      (execStraight (tagWordStore alloc t w) mst) := by
+  unfold tagWordState tagWordStore
+  split
+  · rename_i ht
+    have ht' : getLoc alloc t = .reg Reg.r1 := eq_of_beq ht
+    have hw0 : getLoc alloc w ≠ .reg Reg.r0 := by
+      intro h
+      rw [h] at hWw
+      exact absurd hWw (by simp only [locWellFormed]; decide)
+    rw [setVReg_comm _ t w tag word hne]
+    exact twoStores alloc base total outer liveAfter w t Reg.r1 Reg.r0 word tag (irst.setMem mem')
+      mst hMem hSp hRo h1 h0 hw0 (fun u hu a b => hLive u hu b a) hWw hWt hIw hIt
+      hCw hCt
+  · rename_i ht
+    have ht' : getLoc alloc t ≠ .reg Reg.r1 := fun h => ht (by rw [h]; rfl)
+    exact twoStores alloc base total outer liveAfter t w Reg.r0 Reg.r1 tag word (irst.setMem mem')
+      mst hMem hSp hRo h0 h1 ht' hLive hWt hWw hIt hIw hCt hCw
+
+/-! ## The call -/
+
+/-- `LocalCallSim` for a callee that ends with a tag and a word: the callee's `exit` is reached with
+    the tag in `r0` and the word in `r1`. -/
+def LocalTagWordCallSim (p : Program) (fc : FuncCert) (liveAfter : List VReg) (t w : VReg)
+    (tgt : String) (args : Array VReg) : Prop :=
+  (∃ hf, findHelper? p.helpers.toList tgt = some hf ∧ args.size = hf.params.size) ∧
+  args.size ≤ 7 ∧
+  ∀ (insns : Array SBPF.Insn) (ms : MachineState) (outer postOuter : UInt64 → Prop)
+    (irst : IRState) (hf : Func) (tag word : UInt64) (mem' : UInt64 → UInt8) (env' : Host)
+    (fuel tpc : Nat),
+    ms.status = .running →
+    ms.frames.length + 1 < maxCallDepth →
+    findLabelIdx insns tgt = some tpc →
+    findHelper? p.helpers.toList tgt = some hf →
+    IRRefinesMachSpill fc.alloc (callBase fc) (callTotal fc) outer
+      (liveBeforeStmt (.callTagWord t w tgt args) liveAfter) irst (toMach ms) →
+    evalIRProgBlocks p solanaSyscallSem hf fuel 0
+      (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+        irst.rodataBase irst.rodataBytes) ms.host = .haltedTagWord tag word mem' env' →
+    let ms1 := stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)
+    (ms1.pc = tpc ∧ ms1.status = .running ∧ ms1.regs Reg.r10 = irst.stackPtr + 4096 ∧
+      ms1.mem = ms.mem ∧ ms1.host = ms.host ∧ ms1.rodataBase = ms.rodataBase ∧
+      ms1.frames = pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1) :: ms.frames ∧
+      ∀ (i : Nat) (hi : i < args.size) (r : Reg), argRegList[i]? = some r →
+        ms1.regs r = irst.vregs args[i]) ∧
+    ∀ (n : Nat),
+      (machineRun insns p.rodata n ms1).status = .running →
+      insns[(machineRun insns p.rodata n ms1).pc]? = some .exit →
+      (machineRun insns p.rodata n ms1).frames = ms1.frames →
+      (machineRun insns p.rodata n ms1).regs Reg.r0 = tag →
+      (machineRun insns p.rodata n ms1).regs Reg.r1 = word →
+      (machineRun insns p.rodata n ms1).host = env' →
+      (machineRun insns p.rodata n ms1).rodataBase = ms.rodataBase →
+      MemAgreeOutside (fun a => postOuter a ∨
+        inFrameSpill irst.stackPtr (callBase fc) (callTotal fc) a) mem'
+        (machineRun insns p.rodata n ms1).mem →
+      (∀ a, inFrameSpill irst.stackPtr (callBase fc) (callTotal fc) a →
+        (machineRun insns p.rodata n ms1).mem a = ms.mem a) →
+      let ms3 := runInsns insns (stepAt insns (machineRun insns p.rodata n ms1) .exit)
+        (tagWordStore fc.alloc t w)
+      IRRefinesMachSpill fc.alloc (callBase fc) (callTotal fc)
+        postOuter liveAfter (tagWordState irst t w tag word mem') (toMach ms3) ∧
+      ms3.frames = ms.frames ∧ ms3.host = env' ∧ ms3.status = .running
+
+/-- Every value that stays live is allocated and survives the call. -/
+def tagWordLiveOkB (nargs : Nat) (alloc : AllocResult) (base total : Nat) (liveAfter : List VReg)
+    (t w : VReg) : Bool :=
+  liveAfter.all fun u =>
+    vregLocValid base total alloc u &&
+      (u == t || u == w || locPreservedAcrossCall nargs (getLoc alloc u))
+
+/-- The computable check of a call with two result words, for one live-after set. -/
+def checkTagWordCallAt (p : Program) (fc : FuncCert) (liveAfter : List VReg) (t w : VReg)
+    (tgt : String) (args : Array VReg) : Bool :=
+  decide (args.size ≤ 7) && decide (t ≠ w) &&
+  (match findHelper? p.helpers.toList tgt with
+   | some hf => args.size == hf.params.size
+   | none => false) &&
+  args.toList.all (vregLocValid (callBase fc) (callTotal fc) fc.alloc) &&
+  tagWordLiveOkB args.size fc.alloc (callBase fc) (callTotal fc) liveAfter t w &&
+  dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter (some t) &&
+  dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter (some w)
+
+theorem checkTagWordCallAt_sound (p : Program) (fc : FuncCert) (liveAfter : List VReg)
+    (t w : VReg) (tgt : String) (args : Array VReg)
+    (h : checkTagWordCallAt p fc liveAfter t w tgt args = true) :
+    LocalTagWordCallSim p fc liveAfter t w tgt args := by
+  simp only [checkTagWordCallAt, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨hLen, hne⟩, hArity⟩, hArgs⟩, hLive⟩, hDt⟩, hDw⟩ := h
+  have hArgsV := List.all_eq_true.mp hArgs
+  have hHelper : ∃ hf, findHelper? p.helpers.toList tgt = some hf ∧ args.size = hf.params.size := by
+    split at hArity
+    · rename_i hf hFind
+      exact ⟨hf, hFind, eq_of_beq hArity⟩
+    · cases hArity
+  unfold tagWordLiveOkB at hLive
+  rw [List.all_eq_true] at hLive
+  have hLiveV : ∀ u ∈ liveAfter, vregLocValid (callBase fc) (callTotal fc) fc.alloc u = true :=
+    fun u hu => (Bool.and_eq_true_iff.mp (hLive u hu)).1
+  have hLiveC : ∀ u ∈ liveAfter, u ≠ t → u ≠ w →
+      locPreservedAcrossCall args.size (getLoc fc.alloc u) = true := by
+    intro u hu hut huw
+    have h2 := (Bool.and_eq_true_iff.mp (hLive u hu)).2
+    simpa [hut, huw] using h2
+  have hDt' := dstOkB_sound _ _ _ _ _ hDt t rfl
+  have hDw' := dstOkB_sound _ _ _ _ _ hDw w rfl
+  refine ⟨hHelper, hLen, ?_⟩
+  intro insns ms outer postOuter irst hf tag word mem' env' fuel tpc hRun hDepth hLab _ hRef _
+  have hKept : ∀ u ∈ liveAfter, u ≠ t → u ≠ w →
+      u ∈ liveBeforeStmt (.callTagWord t w tgt args) liveAfter := fun u hu hut huw =>
+    liveAfter_mem_liveBefore _ _ u hu (by simp [Stmt.defRegs, hut, huw])
+  have hRefCall : IRRefinesMachSpill fc.alloc (callBase fc) (callTotal fc) outer
+      (liveBeforeStmt (.call none tgt args)
+        (liveAfter.filter (fun u => u != t && u != w))) irst (toMach ms) := by
+    refine hRef.mono (fun v hv => ?_)
+    have hv' : v ∈ args.toList ∨ v ∈ liveAfter.filter (fun u => u != t && u != w) := by
+      simp only [liveBeforeStmt, Stmt.defRegs, Stmt.usedRegs, List.mem_append, List.mem_filter] at hv
+      rcases hv with h | h
+      all_goals simp_all
+    rcases hv' with h | h
+    · exact used_mem_liveBefore _ _ v h
+    · obtain ⟨hu, hn⟩ := List.mem_filter.mp h
+      simp only [Bool.and_eq_true, bne_iff_ne] at hn
+      exact hKept v hu hn.1 hn.2
+  have hEntry := localCall_entry fc (liveAfter.filter (fun u => u != t && u != w)) none tgt args
+    hLen hArgsV insns ms outer irst tpc hRun hDepth hLab hRefCall
+  have hPh := argMoves_phase fc.alloc (callBase fc) (callTotal fc) outer
+    (liveBeforeStmt (.callTagWord t w tgt args) liveAfter) args insns ms irst hRun hRef hLen
+    (fun a ha => ⟨used_mem_liveBefore _ _ a ha, hArgsV a ha⟩)
+  obtain ⟨_, _, _, hCS1, _, _, _, _⟩ := hPh
+  have hR10 := hCS1 Reg.r10 (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+    (fun h => absurd (List.mem_of_mem_take h) (by decide))
+  refine ⟨hEntry, ?_⟩
+  intro n hSt hExit hFr h0 h1 hHost hRo hMemC hSpill
+  have hFrM := hEntry.2.2.2.2.2.2.1
+  generalize machineRun insns p.rodata n
+    (stepAt insns (runInsns insns ms (argMoves fc.alloc args)) (.callLocal tgt)) = sC
+    at hSt hExit hFr h0 h1 hHost hRo hMemC hSpill ⊢
+  have hExitEq : stepAt insns sC .exit =
+      popFrame sC (pushedFrame (runInsns insns ms (argMoves fc.alloc args))
+        (ms.pc + (argMoves fc.alloc args).length + 1)) ms.frames := by
+    simp only [stepAt]
+    rw [hFr, hFrM]
+  have hSt3 := runInsns_safe insns (tagWordStore fc.alloc t w) (tagWordStore_safe fc.alloc t w)
+    (stepAt insns sC .exit) (by
+      rw [hExitEq]
+      exact hSt)
+  refine ⟨?_, ?_, ?_, hSt3.2.2.2.1⟩
+  · rw [hSt3.1]
+    refine tagWordStore_refines fc.alloc (callBase fc) (callTotal fc) postOuter liveAfter t w irst _
+      tag word mem' hne ?_ ?_ ?_ ?_ ?_ ?_
+      (vregLocValid_sound _ _ _ t hDt'.1).1 (vregLocValid_sound _ _ _ w hDw'.1).1
+      hDt'.2.1 hDw'.2.1 hDt'.2.2 hDw'.2.2
+    · rw [hExitEq]
+      exact hMemC
+    · rw [hExitEq]
+      simp (config := {decide := true}) [toMach, popFrame, pushedFrame, hR10, hRef.sp_eq]
+    · rw [hExitEq]
+      exact hRef.rodata_eq.trans hRo.symm
+    · rw [hExitEq]
+      simp (config := {decide := true}) [toMach, popFrame, h0]
+    · rw [hExitEq]
+      simp (config := {decide := true}) [toMach, popFrame, h1]
+    · intro u hu hut huw
+      rw [hRef.live_eq u (hKept u hu hut huw)]
+      have hPres := hLiveC u hu hut huw
+      have hW := (vregLocValid_sound _ _ _ u (hLiveV u hu)).1
+      cases hloc : getLoc fc.alloc u with
+      | reg r =>
+        rw [hloc] at hPres
+        simp only [locPreservedAcrossCall, Bool.and_eq_true, Bool.not_eq_true',
+          List.contains_eq_mem, decide_eq_false_iff_not] at hPres
+        have hKeep := hCS1 r (callee_to_r6_r10 r hPres.1) hPres.2
+        rw [hExitEq]
+        rcases calleeSaved_cases r hPres.1 with rfl | rfl | rfl | rfl
+        all_goals simpa (config := {decide := true}) [readLoc, toMach, popFrame, pushedFrame]
+          using hKeep.symm
+      | imm v => rfl
+      | stack off =>
+        rw [hloc] at hW
+        have hB := (locWellFormed_sound (callBase fc) (callTotal fc)).2.1 off hW
+        have hSp : (toMach (stepAt insns sC .exit)).regs Reg.r10 = (toMach ms).regs Reg.r10 := by
+          rw [hExitEq]
+          simp (config := {decide := true}) [toMach, popFrame, pushedFrame, hR10]
+        simp only [readLoc]
+        rw [hSp]
+        apply loadBytes_eq_of_mem_agree
+        intro k hk
+        rw [hExitEq]
+        refine (hSpill _ ?_).symm
+        refine ⟨off, k, hB.2.1, hB.1, hk, ?_⟩
+        rw [hRef.sp_eq]
+  · rw [hSt3.2.2.1, hExitEq]
+    rfl
+  · rw [hSt3.2.1, hExitEq]
+    exact hHost
 
 /-! ## `CallSimulationAt`, the checker, and its soundness -/
 
@@ -979,6 +1285,7 @@ def CallSimulationAt (p : Program) (fc : FuncCert) (liveAfter : List VReg) (s : 
   match s with
   | .syscall d? sym args => SyscallSim fc liveAfter d? sym args
   | .call d? tgt args => LocalCallSim p fc liveAfter d? tgt args
+  | .callTagWord t w tgt args => LocalTagWordCallSim p fc liveAfter t w tgt args
   | _ => False
 
 /-- Computable check for a fixed live-after set. -/
@@ -987,16 +1294,17 @@ def checkCallRefinementAt (p : Program) (fc : FuncCert) (liveAfter : List VReg) 
   | .syscall d? sym args =>
     emittedSyscallArity? sym == some args.size && decide (args.size ≤ 5) &&
     args.toList.all (vregLocValid (callBase fc) (callTotal fc) fc.alloc) &&
-    liveOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? &&
+    liveOkB args.size fc.alloc (callBase fc) (callTotal fc) liveAfter d? &&
     dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d?
   | .call d? tgt args =>
-    decide (args.size ≤ 5) &&
+    decide (args.size ≤ 7) &&
     (match findHelper? p.helpers.toList tgt with
      | some hf => args.size == hf.params.size
      | none => false) &&
     args.toList.all (vregLocValid (callBase fc) (callTotal fc) fc.alloc) &&
-    liveOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d? &&
+    liveOkB args.size fc.alloc (callBase fc) (callTotal fc) liveAfter d? &&
     dstOkB fc.alloc (callBase fc) (callTotal fc) liveAfter d?
+  | .callTagWord t w tgt args => checkTagWordCallAt p fc liveAfter t w tgt args
   | _ => false
 
 theorem checkCallRefinementAt_sound (p : Program) (fc : FuncCert) (liveAfter : List VReg)
@@ -1019,6 +1327,7 @@ theorem checkCallRefinementAt_sound (p : Program) (fc : FuncCert) (liveAfter : L
       rw [hH] at hFind
       exact localCallSim_of p fc liveAfter d? tgt args hf hH (beq_iff_eq.mp hFind) hLen hArgs
         hLive hDst
+  | callTagWord t w tgt args => exact checkTagWordCallAt_sound p fc liveAfter t w tgt args h
   | _ => simp [checkCallRefinementAt] at h
 
 /-! ## Live-after sets derived from the certificate -/
@@ -1161,12 +1470,78 @@ theorem w1R2Live : callLiveAfters (wCertOf w1Stmt [(0, [2])]) w1Stmt = [[2, 0]] 
 theorem w1RejectLiveR2 : checkCallRefinement wProg (wCertOf w1Stmt [(0, [2])]) w1Stmt = false := by
   unfold checkCallRefinement
   rw [w1R2Live]
-  have hL : ∀ st, liveOkB (wCertOf st [(0, [2])]).alloc 0 0 [2, 0] none = false := by
+  have hL : ∀ st, liveOkB 5 (wCertOf st [(0, [2])]).alloc 0 0 [2, 0] none = false := by
     intro st
     simp only [liveOkB, List.all_cons, List.all_nil, wCertOf_valid _ _ 2 (by omega),
       wCertOf_getLoc _ _ 2 (by omega)]
     simp [wLoc, locPreservedAcrossCall, isCalleeSavedReg, Reg.r2]
   simp [checkCallRefinementAt, w1Stmt, wBase, wTotal, hL]
+
+-- Witness 2: a call with seven argument words. They overwrite `r6` and `r7`, so a value that
+-- lives across the call must sit elsewhere.
+
+def w7Stmt : Stmt := .call none "h" #[1, 2, 3, 4, 5, 1, 2]
+
+def w7Prog : Program :=
+  { wProg with helpers := #[{ name := "h", labelPrefix := "h", params := #[1, 2, 3, 4, 5, 6, 7], blocks := #[] }] }
+
+def w7Alloc (keep : Reg) : AllocResult :=
+  { wAlloc with locs := wAlloc.locs.insert 0 (.reg keep) }
+
+def w7Cert (keep : Reg) : FuncCert :=
+  let c := wCertOf w7Stmt [(0, [0])]
+  { c with alloc := { c.alloc with locs := (w7Alloc keep).locs } }
+
+theorem w7Live (keep : Reg) : callLiveAfters (w7Cert keep) w7Stmt = [[0]] := by
+  have h : callLiveAfters (w7Cert keep) w7Stmt = callLiveAfters (w7Cert Reg.r8) w7Stmt := rfl
+  rw [h]
+  simp [callLiveAfters, lookupLive, Term.directUses, w7Stmt]
+  decide
+
+theorem w7Get (keep : Reg) (v : Nat) (hv : v ≤ 5) :
+    (w7Alloc keep).locs.get? v = some (if v = 0 then .reg keep else wLoc v) := by
+  have h := wAlloc_get? v hv
+  simp only [Std.HashMap.get?_eq_getElem?] at h
+  unfold w7Alloc
+  simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_insert, h]
+  cases v <;> simp
+
+theorem w7Check : checkCallRefinement w7Prog (w7Cert Reg.r8) w7Stmt = true := by
+  have hValid : ∀ v : Nat, v ≤ 5 → vregLocValid 0 0 (w7Alloc Reg.r8) v = true := by
+    intro v hv
+    unfold vregLocValid
+    rw [w7Get _ v hv]
+    rcases (by omega : v = 0 ∨ v = 1 ∨ v = 2 ∨ v = 3 ∨ v = 4 ∨ v = 5) with
+      rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals decide
+  have hGet : getLoc (w7Alloc Reg.r8) 0 = .reg Reg.r8 :=
+    getLoc_of_get? _ 0 _ (w7Get Reg.r8 0 (by omega))
+  have hB : callBase (w7Cert Reg.r8) = 0 := wBase w7Stmt [(0, [0])]
+  have hT : callTotal (w7Cert Reg.r8) = 0 := by simp [callTotal, w7Cert, wCertOf, wAlloc]
+  have hA : ∀ v, getLoc (w7Cert Reg.r8).alloc v = getLoc (w7Alloc Reg.r8) v := fun _ => rfl
+  have hV : ∀ b t v, vregLocValid b t (w7Cert Reg.r8).alloc v =
+      vregLocValid b t (w7Alloc Reg.r8) v := fun _ _ _ => rfl
+  unfold checkCallRefinement
+  rw [w7Live]
+  simp only [List.all_cons, List.all_nil, Bool.and_true, w7Stmt, checkCallRefinementAt, liveOkB,
+    dstOkB, hA, hV, hB, hT, hValid 0 (by omega), hValid 1 (by omega), hValid 2 (by omega),
+    hValid 3 (by omega), hValid 4 (by omega), hValid 5 (by omega), hGet]
+  decide
+
+/-- The same call with the live value in `r6`, which the sixth argument overwrites. -/
+theorem w7RejectLiveR6 : checkCallRefinement w7Prog (w7Cert Reg.r6) w7Stmt = false := by
+  have hGet : getLoc (w7Alloc Reg.r6) 0 = .reg Reg.r6 :=
+    getLoc_of_get? _ 0 _ (w7Get Reg.r6 0 (by omega))
+  have hA : getLoc (w7Cert Reg.r6).alloc 0 = .reg Reg.r6 := hGet
+  have hL : ∀ base total, liveOkB 7 (w7Cert Reg.r6).alloc base total [0] none = false := by
+    intro base total
+    simp only [liveOkB, List.all_cons, List.all_nil, hA]
+    rw [show locPreservedAcrossCall 7 (.reg Reg.r6) = false from by decide]
+    simp
+  unfold checkCallRefinement
+  rw [w7Live]
+  have h7 : (#[1, 2, 3, 4, 5, 1, 2] : Array VReg).size = 7 := rfl
+  simp [w7Stmt, checkCallRefinementAt, h7, hL]
 
 /-- Rejection 3: `sol_memmove_` has no `solanaSyscallSem` semantics (it traps), so it is
     not in `emittedSyscallArity?` and a three-argument call is rejected. -/
@@ -1195,7 +1570,7 @@ def w1Irst : IRState :=
 theorem w1Ref : IRRefinesMachSpill w1Cert.alloc (callBase w1Cert) (callTotal w1Cert)
     (fun _ => False) (liveBeforeStmt w1Stmt [0]) w1Irst (toMach w1Ms) := by
   refine ⟨fun a _ => rfl, rfl, rfl, fun v hv => ?_⟩
-  simp only [w1Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defReg?] at hv
+  simp only [w1Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defRegs] at hv
   simp at hv
   rcases hv with rfl | rfl | rfl | rfl | rfl | rfl
   all_goals simp only [w1Cert]
@@ -1312,7 +1687,7 @@ def n2Irst : IRState :=
 theorem n2Ref : IRRefinesMachSpill n2Cert.alloc (callBase n2Cert) (callTotal n2Cert)
     (fun _ => False) (liveBeforeStmt n2Stmt [0, 1]) n2Irst (toMach n2Ms) := by
   refine ⟨fun a _ => rfl, rfl, rfl, fun v hv => ?_⟩
-  simp only [n2Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defReg?] at hv
+  simp only [n2Stmt, liveBeforeStmt, Stmt.usedRegs, Stmt.defRegs] at hv
   simp at hv
   subst hv
   rw [getLoc_of_get? _ _ _ n2Get0']

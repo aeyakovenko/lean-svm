@@ -87,7 +87,7 @@ theorem constErrMono_halts (x : Input) :
 private theorem unchanged_output_rep {x : Input} {s : SvmState}
     (hInput : InputRep x s) (code : UInt64) :
     OutputRep x ⟨code, x.initMem, x.hostState⟩ code s :=
-  OutputRep.of_exact rfl hInput.2.2 hInput.1
+  OutputRep.of_exact rfl hInput.2 hInput.1
 
 /-- Non-vacuity witness: constant success corresponds for every represented runtime input.
     No choice of pointer, memory, host metadata, or rodata base is required. -/

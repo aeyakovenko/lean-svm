@@ -32,7 +32,7 @@ theorem inputRep_and_runtimeAdmissibility_nonvacuous
       privateRegion := fun _ => False }
     InputRep x s ∧ RuntimeAdmissibility errorProgram errorCert [] x := by
   dsimp only
-  refine ⟨⟨rfl, rfl, rfl⟩, ?_⟩
+  refine ⟨⟨rfl, rfl⟩, ?_⟩
   apply RuntimeAdmissibility.ofGlobal
   · change (STACK_MEM_LO + 4096).toNat % 8 = 0
     decide
@@ -75,6 +75,7 @@ theorem inputRep_and_runtimeAdmissibility_nonvacuous
   · intro f fc d saved dst sym args ss ir env hr
     rcases (error_reach hr).2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  · decide +kernel
 
 end LeanSVM.Verify.CertifiedProgramAuto
 

@@ -155,13 +155,13 @@ theorem checked_correspondence :
   · rename_i h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
     refine ⟨⟨Err.arithmeticOverflow, x.initMem, x.hostState⟩, checked_mono_overflow x (hv.trans h), ?_⟩
-    exact OutputRep.of_exact rfl hi.2.2 hi.1
+    exact OutputRep.of_exact rfl hi.2 hi.1
   · rename_i h
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
     refine ⟨⟨0, storeBytes x.initMem x.ptr .b8 (s.readU64 x.ptr + 1), x.hostState⟩, ?_, ?_⟩
     · have hm := checked_mono_increment x (by simpa [hv] using h)
       simpa only [CertifiedIR.and_mask64, hv] using hm
-    · apply OutputRep.of_exact rfl hi.2.2
+    · apply OutputRep.of_exact rfl hi.2
       rw [svmState_writeU64_eq_storeBytes, hi.1]
 
 /-- Extracted unary scalar success source. -/
@@ -179,7 +179,7 @@ theorem constant_correspondence :
   intro x s hi code s' hr
   rw [constOkEntry_run] at hr
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj hr.symm
-  exact ⟨⟨0, x.initMem, x.hostState⟩, constant_mono_halts x, OutputRep.of_exact rfl hi.2.2 hi.1⟩
+  exact ⟨⟨0, x.initMem, x.hostState⟩, constant_mono_halts x, OutputRep.of_exact rfl hi.2 hi.1⟩
 
 /-- Kernel checks for the source replay and optimizer chain of the real checked counter. -/
 theorem checked_frontend :
@@ -256,7 +256,7 @@ theorem constant_compile_refines (env : Lean.Environment) (opts : CompileOptions
 open ProgramBlockRefinement LowerProofs
 
 private def ordinary : Stmt → Bool
-  | .call .. | .syscall .. | .rodataLoad .. => false
+  | .call .. | .callTagWord .. | .syscall .. | .rodataLoad .. => false
   | _ => true
 
 private theorem ordinary_call (s : Stmt) (h : ordinary s = true) : callLike s = false := by
@@ -285,7 +285,8 @@ private theorem ordinary_eval_cons (p : Program) (fuel : Nat) (s : Stmt) (ss : L
   all_goals simp only [Option.bind_none, Option.bind_some]
   all_goals rfl
 
-private theorem ordinary_statements (p : Program) (hs : List FuncCert) (x : Input)
+private theorem ordinary_statements (p : Program) (hNoAlloc : p.allocates = false) (hs : List FuncCert)
+    (x : Input)
     (_hx : x.privateRegion = fun _ => False) (fuel : Nat) (fc : FuncCert) (depth : Nat)
     (S : ProgramEndToEnd.Saved)
     (hActEmpty : ∀ (ir0 : IRState) a, ¬ ProgramEndToEnd.ActiveAndSaved fc ir0.stackPtr S a)
@@ -303,11 +304,10 @@ private theorem ordinary_statements (p : Program) (hs : List FuncCert) (x : Inpu
     obtain ⟨hh, ht⟩ := Bool.and_eq_true_iff.mp (by simpa only [List.all_cons] using h)
     rw [statements_plain p hs x fuel fc depth S safe cont D s rest ir env (ordinary_call s hh)]
     constructor
-    · by_cases hSt : stmtIsStore s = true
-      · simp only [stmtAccessSafe, hSt, ↓reduceIte]
-        exact ordinary_disjoint _ (hActEmpty ir) s hh ir
-      · simp only [stmtAccessSafe, Bool.eq_false_iff.mpr hSt, Bool.false_eq_true, ↓reduceIte]
-        exact ordinary_disjoint _ hD s hh ir
+    · refine stmtAccessSafe.of_noCell (fun a h => absurd (hNoAlloc.symm.trans h.1) (by decide)) ?_
+      split
+      · exact ordinary_disjoint _ (hActEmpty ir) s hh ir
+      · exact ordinary_disjoint _ hD s hh ir
     · intro ir' he
       apply ih ht _ ir'
       · intro D' ir'' env'' heRest hD''
@@ -349,7 +349,8 @@ private theorem ordinary_admissible (p : Program) (ec : FuncCert) (hs : List Fun
     (hx : x.privateRegion = fun _ => False) (hsp : 4096 ≤ x.initStackSp.toNat)
     (hb : fcBase ec = 0) (ht : fcTotal ec = 0)
     (ho : ∀ b ∈ p.entry.blocks.toList, b.stmts.toList.all ordinary = true)
-    (hm : RodataMirror x.initMem x.rodataBase p.rodata) : MachineAdmissible p ec hs x := by
+    (hm : RodataMirror x.initMem x.rodataBase p.rodata) (hNoAlloc : p.allocates = false := by decide +kernel) :
+    MachineAdmissible p ec hs x := by
   refine ⟨hm, ?_⟩
   have blocks (fuel : Nat) (D : UInt64 → Prop) (hD : ∀ a, D a → False)
       (bid : BlockId) (ir : IRState) (env : Host) (hptr : ir.stackPtr = x.initStackSp) :
@@ -368,7 +369,7 @@ private theorem ordinary_admissible (p : Program) (ec : FuncCert) (hs : List Fun
       · intro b hfind
         have hmem : b ∈ p.entry.blocks.toList := List.mem_of_find?_eq_some hfind
         have hplain := ho b hmem
-        apply ordinary_statements p hs x hx fuel _ 0 _ (fun ir0 => empty_active ec hb ht ir0.stackPtr)
+        apply ordinary_statements p hNoAlloc hs x hx fuel _ 0 _ (fun ir0 => empty_active ec hb ht ir0.stackPtr)
           _ _ _ hplain D ir env _ hD
         intro D' ir' env' he hD'
         refine ⟨fun _ _ a ha => False.elim (hD' a ha), fun tgt args _ tb _ _ => ?_⟩

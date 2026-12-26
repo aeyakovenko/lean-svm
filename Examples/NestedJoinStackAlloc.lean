@@ -92,6 +92,31 @@ def handlerTwoSizes (input : Ptr) : SolanaM Unit := do
 def entrypointTwoSizes (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
   SolanaM.runEntry (handlerTwoSizes input) s
 
+/-! An allocation on every turn of a loop has no bound and is refused, in the loop body or in a helper it calls. -/
+
+partial def fillLoop (i : UInt64) : SolanaM Unit := do
+  if i == 0 then return ()
+  let buf ← stackAlloc 40
+  storeU64 buf 0 i
+  setReturnData buf 8
+  fillLoop (i - 1)
+
+def entrypointLoop (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
+  SolanaM.runEntry (do fillLoop (← loadU64 input 8)) s
+
+@[noinline] def fillOnce (i : UInt64) : SolanaM Unit := do
+  let buf ← stackAlloc 40
+  storeU64 buf 0 i
+  setReturnData buf 8
+
+partial def helperLoop (i : UInt64) : SolanaM Unit := do
+  if i == 0 then return ()
+  fillOnce i
+  helperLoop (i - 1)
+
+def entrypointHelperLoop (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
+  SolanaM.runEntry (do helperLoop (← loadU64 input 8)) s
+
 open Lean Elab Command LeanSVM.Compiler in
 run_cmd do
   let env ← getEnv
@@ -105,5 +130,12 @@ run_cmd do
   | .error e =>
     unless (e.splitOn "compile-time constant byte size").length > 1 do
       throwError s!"two-size stackAlloc rejected for another reason: {e}"
+  for nm in [``entrypointLoop, ``entrypointHelperLoop] do
+    match compileEntrypoint env nm with
+    | .ok _ => throwError s!"{nm}: an allocation on a loop must be rejected"
+    | .error e =>
+      unless (e.splitOn "allocates on a loop (lean-svm#258)").length > 1 do
+        throwError s!"{nm}: rejected for another reason: {e}"
+      logInfo m!"{nm}: {e}"
 
 end Examples.NestedJoinStackAlloc

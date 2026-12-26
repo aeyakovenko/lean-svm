@@ -184,11 +184,11 @@ def emitRodataScale (sz : MemSize) (d : Reg) (acc : Array Insn) : Array Insn :=
   | .b1 => acc
   | _ => acc.push (.alu64Imm .lsh d (Int32.ofNat (rodataShift sz)))
 
-/-- Parallel-move list marshaling the first five `args` of a call/syscall into `r1..r5`. -/
+/-- Parallel-move list marshaling the `args` of a call or syscall into `argRegList`. -/
 def callArgMoves (alloc : AllocResult) (args : Array VReg) : Array (Loc × Loc) := Id.run do
-  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 5)
-  for i in [0:min args.size 5] do
-    ms := ms.push (.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!, getLoc alloc args[i]!)
+  let mut ms : Array (Loc × Loc) := Array.emptyWithCapacity (min args.size 7)
+  for i in [0:min args.size 7] do
+    ms := ms.push (.reg argRegList.toArray[i]!, getLoc alloc args[i]!)
   return ms
 
 /-- Parameterized sBPF instruction emitter for a single IR statement, shared by `emitStmt`
@@ -350,6 +350,19 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
     (o1.push (.stx sz Reg.r10 vr off), cmpCounter)
   | .storeStackImm sz off imm =>
     (out.push (.stImm sz Reg.r10 off imm), cmpCounter)
+  | .alloc dst size =>
+    -- Only `r0` is free here (`r5` may hold a vreg). The new count goes in `r0`, the cell's address in `pr`.
+    let bump (pr : Reg) (acc : Array Insn) : Array Insn :=
+      (emitConst64 pr stackCell acc).push (.ldx .b8 Reg.r0 pr 0) |>.push (.alu64Imm .add Reg.r0 size)
+        |>.push (.stx .b8 pr Reg.r0 0) |>.push (.alu64Reg .sub pr Reg.r0)
+    match getL dst with
+    | .reg dr => (bump dr out, cmpCounter)
+    | .stack soff =>
+      -- borrow `r1`, keeping its value in the result's own slot
+      let o1 := bump Reg.r1 (out.push (.stx .b8 Reg.r10 Reg.r1 soff))
+      (o1.push (.alu64Reg .mov Reg.r0 Reg.r1) |>.push (.ldx .b8 Reg.r1 Reg.r10 soff)
+        |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
+    | .imm _ => (out, cmpCounter)
   | .stackAddr dst stackOff =>
     match getL dst with
     | .reg dr =>
@@ -374,6 +387,14 @@ def emitStmtWith (f : Func) (getL : VReg → Loc)
       match dst? with
       | some d => storeV d Reg.r0 o2
       | none => o2
+    (o3, cmpCounter)
+  | .callTagWord t w fnLabel args =>
+    let o1 := emitParallelLocMoves (callArgs args) Reg.r0 Reg.r5 out
+    let o2 := o1.push (.callLocal fnLabel)
+    -- `r0` holds the tag and `r1` the word. If the tag goes to `r1`, the word is stored first.
+    let o3 :=
+      if getL t == .reg Reg.r1 then storeV t Reg.r0 (storeV w Reg.r1 o2)
+      else storeV w Reg.r1 (storeV t Reg.r0 o2)
     (o3, cmpCounter)
   | .rodataLoad sz dst idx roOff _ =>
     -- lean-svm#47: `addr = (idx <<< log2 stride) + (rodataBase + roOff)`, then one unguarded `ldx`.
@@ -409,10 +430,10 @@ def emitHeadWith (f : Func) (getL : VReg → Loc)
 
   out := out.push (.label (blkLabel f blk.id))
 
-  -- Entry block: move incoming `r1..r5` into allocated parameter locations in parallel!
+  -- Entry block: move incoming `r1..r7` into allocated parameter locations in parallel!
   if blk.id == 0 && !f.params.isEmpty then
-    let argRegs := #[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]
-    let n := min f.params.size 5
+    let argRegs := argRegList.toArray
+    let n := min f.params.size 7
     let mut pMoves : Array (Loc × Loc) := Array.emptyWithCapacity n
     for i in [0:n] do
       pMoves := pMoves.push (getL f.params[i]!, .reg argRegs[i]!)
@@ -439,6 +460,10 @@ def emitTermWith (f : Func) (getL : VReg → Loc)
     out := o2.push .exit
   | .unreach =>
     out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
+  | .retTagWord t w =>
+    -- no vreg lives in `r0`, so writing it first cannot lose the word
+    out := (emitSingleLocMove (.reg Reg.r1) (getL w) Reg.r5
+      (emitSingleLocMove (.reg Reg.r0) (getL t) Reg.r5 out)).push .exit
   | .jmp tgt args =>
     out := emitEdgeMovesWith getL findBlk tgt args out
     if nextBlkId? != some tgt then

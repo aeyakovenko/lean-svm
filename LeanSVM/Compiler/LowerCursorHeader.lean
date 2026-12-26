@@ -30,7 +30,6 @@ def scalarHeaderView (n s : LowerNode) (dst : MonoVar) : LowerNode :=
 def checkRecursiveScalarHeaderCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   (n.rule == .inline) &&
     pendingNotAt ctx n.kont.site n.irLoc &&
-    OrdinaryLift.checkJumpSafe ctx n &&
     decide (SafeCode n.srcCode) &&
     match n.srcCode, n.succs with
     | .letBind dst _ _, [j] =>
@@ -67,12 +66,12 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n' ks' x
             (.running code' env' k' mc') ic' cs') := by
   simp only [checkRecursiveScalarHeaderCert, Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨_, hguard⟩, hsafe⟩, _⟩, h⟩ := h
+  obtain ⟨⟨⟨_, hguard⟩, _⟩, h⟩ := h
   split at h
   next dst rhs body j hcode hsucc =>
     split at h
@@ -108,22 +107,12 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
             .jump hempty hb0 (by simp [ht, evalIRTerm]) hh' (by simpa using hsize.symm)
           have hjump := IRSegs.single hstep
           have hv' := header_values hv hparams hn hp hkeys
-          have hstable : stable (modeOf ctx n.irLoc.helperLabel?) ic.st out.st := by
-            intro sg hsg
-            have hh2 := hsafe
-            simp only [OrdinaryLift.checkJumpSafe, hsg, hfunc] at hh2
-            have hn2 := of_decide_eq_true
-              (List.all_eq_true.mp hh2 hdr (List.mem_of_find?_eq_some hh'))
-            apply Eq.symm
-            apply bindParallelVals_vregs_not_mem
-            intro r v hr he2
-            exact hn2 (he2 ▸ (List.of_mem_zip hr).1)
           have hkAbi : LowerABIEndToEnd.abiK ctx (scalarHeaderView n s dst) x out k ks cs := by
             change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) out
               s.irLoc.helperLabel? s.kont k ks cs
             rw [hlabel]
             have hk' := ABIFramesScoped.transport hk.1
-              (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep) hstable
+              (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep)
             rw [hmode] at hk'
             cases hsk : s.kont with
             | direct site =>
@@ -161,7 +150,7 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
                 ∃ ic' z, IRSegs ctx.target out ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
                   ObsEq x y z) ∧
               (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-                ∃ j' ∈ (scalarHeaderView n s dst).succs, ∃ n' ks' ic' cs',
+                ∃ j' ∈ ctx.succsOf (scalarHeaderView n s dst), ∃ n' ks' ic' cs',
                   ctx.cert.nodes[j']? = some n' ∧
                   StackSegs ctx.target (out :: cs) (ic' :: cs') ∧
                   StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n' ks' x
@@ -176,7 +165,7 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
                     ∃ ic' z, IRSegs ctx.target out ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
                       ObsEq x y z) ∧
                   (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-                    ∃ j' ∈ (scalarHeaderView n s dst).succs, ∃ n' ks' ic' cs',
+                    ∃ j' ∈ ctx.succsOf (scalarHeaderView n s dst), ∃ n' ks' ic' cs',
                       ctx.cert.nodes[j']? = some n' ∧
                       StackSegs ctx.target (out :: cs) (ic' :: cs') ∧
                       StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x
@@ -201,7 +190,8 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
             exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
           · intro c e k' m hm'
             obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb2 c e k' m hm'
-            exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+            exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+              (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
         · contradiction
       · contradiction
     · contradiction
@@ -218,7 +208,7 @@ theorem recursiveScalarHeaderCert_sim {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           LowerScratchObs.CursorObsEqOutside priv x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') := by
   have hsafe : SafeCode n.srcCode := by

@@ -225,6 +225,10 @@ theorem error_reach {x f fc d saved loc ir env}
   | resume hr hf ha he ih =>
     rcases ih.2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  | calleeTagWord hr hf ha hc hn ih => cases hc
+  | resumeTagWord hr hf ha he ih =>
+    rcases ih.2.2.2.2.2 with hloc | hloc
+    all_goals cases hloc
   | jump hr hb he hj ht ha ih =>
     obtain ⟨rfl, rfl, rfl, rfl, hsp, hloc⟩ := ih
     change _ = 0 at hloc
@@ -281,6 +285,7 @@ theorem error_runtime : RuntimeAdmissibility errorProgram errorCert [] errorInpu
   · intro f fc d saved dst sym args ss ir env hr
     rcases (error_reach hr).2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  · decide +kernel
 
 def errorEntry : Entrypoint := fun _ => SolanaM.fail 7
 
@@ -307,7 +312,7 @@ theorem error_outcome :
         (initState errorInput)).status ≠ .trapped) := by
   obtain ⟨z, hz, hc, hh, hm, _⟩ := validated_fault_free_outcome error_correspondence
     LowerEndToEnd.pair_error_checked error_optimizer_checked error_machine_checked error_runtime
-    (show InputRep errorInput errorState from ⟨rfl, rfl, rfl⟩) (show
+    (show InputRep errorInput errorState from ⟨rfl, rfl⟩) (show
       SolanaM.runEntry (errorEntry errorInput.ptr) errorState = (7, errorState) from rfl)
   exact ⟨z, hz, hc, hh, hm, machineHalts_fault_free hz⟩
 

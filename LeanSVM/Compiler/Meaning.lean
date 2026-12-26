@@ -1268,8 +1268,7 @@ theorem entry_runs (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk
     rw [hd]
     rfl
   have hs : SvmState.ofMemMeta x.initMem x.hostState = s := by
-    obtain ⟨h1, h2, h3⟩ := hIn
-    rw [h1, h3]
+    rw [hIn.1, hIn.2]
     exact SvmState.ofMemMeta_toMeta s
   have finish : ∀ v mc' y, liftStep enc (f ACC_MEM_LO) ⟨x.initMem, x.hostState⟩
       = some (v, mc') → entryCode v = some y.retCode → y.finalMem = mc'.mem → y.finalHost = mc'.host →

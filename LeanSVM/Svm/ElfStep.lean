@@ -9,7 +9,7 @@ import LeanSVM.Verify.PromiseHistory
 Statements only. `ElfStep` is one step of the chain in which the program's part is run by the raw machine on the ELF's
 bytes. It mentions no Lean program. `CertifiedElf` ties the two for one instruction, and the `…Statement` definitions
 are the general theorems that carry every promise over `EntryStep`, `Reached`, `Attempt` and `CalleeRan` to the ELF.
-`lean-svm certify --kernel-proof` states `CertifiedElf` (`ElfStepBridge`, `ElfStepNoAlloc`).
+`lean-svm certify --kernel-proof` states `CertifiedElf` (`ElfStepBridge`).
 -/
 
 set_option autoImplicit false
@@ -48,13 +48,13 @@ def instrStart (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (dat
     linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
 
 /-- What the runtime gives the ELF for the same instruction: the model's start, with `.rodata` mapped and the sBPF v3
-entry stack pointer. -/
+entry frame pointer. -/
 def elfInput (so : ByteArray) (s : SvmState) : Input :=
   { ptr := ACC_MEM_LO
     initMem := overlayRodata (elfRodataBase so) (elfRodata so) s.mem
     initStackSp := sbpfInitStackSp
     rodataBase := elfRodataBase so
-    hostState := { s.toMeta with stackSp := sbpfInitStackSp } }
+    hostState := s.toMeta }
 
 /-- A check of the Solana runtime that `EntryStep` does not make: no account grew by more than 10240 bytes. A
 read-only account cannot grow at all. -/

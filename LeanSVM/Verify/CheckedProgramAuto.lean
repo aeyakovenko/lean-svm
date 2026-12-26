@@ -96,6 +96,10 @@ private theorem constant_reach {x f fc d saved loc ir env}
   | resume hr hf ha he ih =>
     rcases ih.2.2.2.2.2 with hloc | hloc
     all_goals cases hloc
+  | calleeTagWord hr hf ha hc hn ih => cases hc
+  | resumeTagWord hr hf ha he ih =>
+    rcases ih.2.2.2.2.2 with hloc | hloc
+    all_goals cases hloc
   | jump hr hb he hj ht ha ih =>
     obtain ⟨rfl, rfl, rfl, rfl, hsp, hloc⟩ := ih
     change _ = 0 at hloc
@@ -177,12 +181,13 @@ theorem constant_checked_refines_nonvacuous
     · intro f fc d saved dst sym args ss ir env hr
       rcases (constant_reach hr).2.2.2.2.2 with hloc | hloc
       all_goals cases hloc
+    · decide +kernel
   have obs : DirectRuntimeObligations constantCheckedArtifact constOkEntry
       LowerScratchObs.EmptyPrivate x s := {
     sourceCorr := CertifiedEndToEnd.constant_correspondence
     lowerCond := Or.inl CertifiedEndToEnd.constant_frontend.1
     runtimeAdm := hAdm
-    inputRep := ⟨rfl, rfl, rfl⟩ }
+    inputRep := ⟨rfl, rfl⟩ }
   exact checked_refines_dispatch_ok constantCheckedArtifact obs rfl
 
 end LeanSVM.Verify.CheckedProgramAuto

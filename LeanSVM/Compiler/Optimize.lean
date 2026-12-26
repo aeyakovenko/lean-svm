@@ -239,6 +239,7 @@ private def substStmt (am : Std.HashMap VReg VReg) : Stmt → Stmt
   | .storeStack sz off v   => .storeStack sz off (resolveAlias am v)
   | .syscall d? s args     => .syscall d? s (args.map (resolveAlias am))
   | .call d? s args        => .call d? s (args.map (resolveAlias am))
+  | .callTagWord t w s args => .callTagWord t w s (args.map (resolveAlias am))
   | s                      => s
 
 /-- Substitute register aliases in a terminator. -/
@@ -249,6 +250,7 @@ private def substTerm (am : Std.HashMap VReg VReg) : Term → Term
   | .brCmpImm op l imm t ta e ea => .brCmpImm op (resolveAlias am l) imm t (ta.map (resolveAlias am)) e (ea.map (resolveAlias am))
   | .ret v                       => .ret (resolveAlias am v)
   | .unreach                     => .unreach
+  | .retTagWord t w              => .retTagWord (resolveAlias am t) (resolveAlias am w)
 
 /-- Forward pass: copy propagation, constant folding, strength reduction, address-offset &
     direct `r10` stack folding, `storeImm` folding, local CSE, and compare-branch fusion. -/
@@ -276,7 +278,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
       defBlockId := defBlockId.insert bp blk.id
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
         defBlockId := defBlockId.insert d blk.id
   let isUniqueDef (v : VReg) : Bool := defCount.getD v 0 == 1
@@ -811,7 +813,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
         | .storeStack .b8 soff sval =>
           localStackLoads := localStackLoads.insert (soff.toInt, memSizeTag .b8) sval
         | _ => pure ()
-      | .storeStackImm _ _ _ =>
+      | .storeStackImm _ _ _ | .alloc _ _ =>
         localLoads := {}
         localStackLoads := {}
       | .syscall none sym args =>
@@ -841,7 +843,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
                   else .storeImm msz dst moff mimm
                 outStmts := outStmts.push stStmt
           | _, _ => pure ()
-      | .call _ _ _ | .syscall _ _ _ =>
+      | .call _ _ _ | .callTagWord _ _ _ _ | .syscall _ _ _ =>
         localLoads := {}
         localStackLoads := {}
       | _ => pure ()
@@ -946,9 +948,7 @@ private def forwardOptPass (f : Func) : Func × Bool := Id.run do
 def dceKeepStmt (used : Std.HashSet VReg) (s : Stmt) : Bool :=
   if s.hasSideEffect then true
   else
-    match s.defReg? with
-    | some d => used.contains d
-    | none => true
+    s.defRegs.isEmpty || s.defRegs.any used.contains
 
 /-- Pure DCE block statement filter used by `dcePass`. -/
 def dceFilterStmts (used : Std.HashSet VReg) (stmts : Array Stmt) : Array Stmt :=
@@ -969,7 +969,7 @@ private def dcePass (f : Func) : Func × Bool := Id.run do
     progress := false
     for blk in f.blocks do
       for s in blk.stmts do
-        if let some d := s.defReg? then
+        for d in s.defRegs do
           if used.contains d then
             for r in s.usedRegs do
               if !used.contains r then
@@ -1271,7 +1271,7 @@ private def jumpThreadPass (f : Func) : Func × Bool := Id.run do
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
       for u in s.usedRegs do
         useBlocks := useBlocks.insert u ((useBlocks.getD u {}).insert blk.id)
@@ -1401,13 +1401,15 @@ def optimizeFunc (f : Func) : Func :=
 
 /-! ### Interprocedural Dead Helper Elimination (`removeDeadHelpers`) -/
 
-/-- All helper labels directly called by `Stmt.call` inside `f`. -/
+/-- The helper a statement calls. -/
+def Stmt.calledLabel : Stmt → Option String
+  | .call _ lbl _ | .callTagWord _ _ lbl _ => some lbl
+  | _ => none
+
+/-- All helper labels directly called inside `f`. -/
 def Func.calledLabels (f : Func) : List String :=
   f.blocks.toList.flatMap fun blk =>
-    blk.stmts.toList.filterMap fun s =>
-      match s with
-      | .call _ lbl _ => some lbl
-      | _ => none
+    blk.stmts.toList.filterMap Stmt.calledLabel
 
 /-- Deduplicated append of `xs` into `acc`. -/
 def addUniqueLabels (acc : List String) (xs : List String) : List String :=

@@ -193,7 +193,7 @@ def edgeLits (f : Func) (b : Block) (i : Nat) : Option (List Bool) :=
     match pair.2[i]? with
     | none => none
     | some arg =>
-      match pair.1.stmts.toList.reverse.find? (fun s => s.defReg? == some arg) with
+      match pair.1.stmts.toList.reverse.find? (fun s => s.defRegs.contains arg) with
       | some (.constImm _ v) => some (v == 0)
       | _ => none
 
@@ -329,6 +329,7 @@ private theorem jmp_run {ctx : LowerCtx} {n s : LowerNode} {ic : IRCursor}
       | brCmpImm _ _ _ _ _ _ _ => simp [hterm] at hrest
       | ret _ => simp [hterm] at hrest
       | unreach => simp [hterm] at hrest
+      | retTagWord _ _ => simp [hterm] at hrest
 
 /-- An accepted zero-fold node steps the source `cases` and the IR `jmp` together. -/
 theorem checkZeroFold_sound : RuleSound checkZeroFold := by
@@ -404,7 +405,7 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         subst hbb
                         obtain ⟨tgt, tb, _, _, htb, hsil, hseg⟩ :=
                           jmp_run hf hblk hstmts hblock hjmp
-                        refine ⟨j, by simp [hsucc], s, ks,
+                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks,
                           { ic with bid := tgt, stmts := tb.stmts.toList, st := ic.st }, cs,
                           hn, StackSegs.of_segs hseg cs, ?_⟩
                         refine ⟨body, env, k, mc, rfl, hsrc.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_, ?_, hm, hh,

@@ -933,7 +933,7 @@ theorem entrypoint_swap_dir0_spl_v2
   have nd10 : b.nonDup tokOutSlot = true := rfl
   have hStack0 : MathSpecs.StackRoom b.sPre 850 := by
     have hEq : b.sPre.stackSp = STACK_MEM_HI := rfl
-    have hHi : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hHi : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     exact ⟨by rw [hEq, hHi]; omega, StepFrame.sPre_stackHi⟩
   have hRoom8 : 8 ≤ b.sPre.stackSp.toNat := by
     have h := hStack0.1; omega

@@ -67,7 +67,7 @@ def compileEntrypointCertifiedWithPar (mode : CertificationMode)
   | .ok prog =>
     let priv := prog.privateCopy
     ParGuard.guardedPar
-      (fun _ => if mode.checkStaticSpills then validateTraceSpillSafe priv else checkCallGraph priv)
+      (fun _ => compileGate mode.checkStaticSpills priv)
       (fun _ => (certifyLoweredProgram entry prog).bind (certifyModeStages mode env entry opts))
 
 /-- Compiled code runs the overlapped form. The specification and its theorems are unchanged. -/
@@ -83,7 +83,7 @@ def compileEntrypointCertifiedWithPar (mode : CertificationMode)
     dsimp only
     rw [ParGuard.guardedPar_eq, ProgramCopy.privateCopy_eq]
     unfold ParGuard.guarded
-    cases (if mode.checkStaticSpills then validateTraceSpillSafe prog else checkCallGraph prog) with
+    cases compileGate mode.checkStaticSpills prog with
     | some err => rfl
     | none => rfl
 

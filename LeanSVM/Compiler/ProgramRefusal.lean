@@ -40,14 +40,14 @@ theorem syscall_trap (p : Program) (fc : FuncCert) (S : Saved)
     (hp : Placed W s.pc (stmtCode fc (.syscall d sym args) cnt))
     (hr : BlockStateRel fc (liveBeforeStmt (.syscall d sym args) live) ir.stackPtr D ir s)
     (he : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem s.host = none)
-    (hs : SyscallAdmissible (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args) :
+    {cell : UInt64 → Prop} (hs : SyscallAdmissible cell (ActiveAndSaved fc ir.stackPtr S) D D' ir s.host sym args) :
     Traps W ro s := by
   have hsim : SyscallSim fc live d sym args := (checked_call p fc _ live rfl hcheck).2
   have hat : checkCallRefinementAt p fc live (.syscall d sym args) = true :=
     (Bool.and_eq_true_iff.mp hcheck).2
   simp only [checkCallRefinementAt, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hat.1.1.1.2
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef (by omega)
     (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
   let a := runInsns W s (argMoves fc.alloc args)
   have hcall : solanaSyscallSem.call sym (a.regs .r1, a.regs .r2, a.regs .r3,
@@ -83,13 +83,16 @@ def BlocksTrap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) (k
 
 /-- A callee that refuses traps the machine inside the call. -/
 theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncCert)
-    (x : Input) (fuel depth : Nat) (S : Saved) (D D' : UInt64 → Prop) (d : Option VReg)
-    (name : String) (args : Array VReg) (live : List VReg) (cnt : Nat) (ir : IRState)
-    (s : MachineState) (hf : Func)
+    (x : Input) (fuel depth : Nat) (S : Saved) (D D' : UInt64 → Prop)
+    (name : String) (args : Array VReg) (live : List VReg) (stmt : Stmt) (tail : List Insn)
+    (cnt : Nat) (ir : IRState) (s : MachineState) (hf : Func)
     (hv : validateMachineProgram p ec hs = true) (ih : BlocksTrap p ec hs x fuel)
-    (hcheck : checkStatement p fc (.call d name args) live = true)
-    (hp : Placed (certifiedInsns p ec hs) s.pc (stmtCode fc (.call d name args) cnt))
-    (hr : BlockStateRel fc (liveBeforeStmt (.call d name args) live) ir.stackPtr D ir s)
+    (hlen7 : args.size ≤ 7)
+    (hargs : ∀ a ∈ args.toList, vregLocValid (fcBase fc) (fcTotal fc) fc.alloc a = true)
+    (hused : ∀ a ∈ args.toList, a ∈ liveBeforeStmt stmt live)
+    (hcode : stmtCode fc stmt cnt = argMoves fc.alloc args ++ [.callLocal name] ++ tail)
+    (hp : Placed (certifiedInsns p ec hs) s.pc (stmtCode fc stmt cnt))
+    (hr : BlockStateRel fc (liveBeforeStmt stmt live) ir.stackPtr D ir s)
     (hAct : ∀ a, ActiveAndSaved fc ir.stackPtr S a → D a)
     (hPriv : ∀ a, D a → x.privateRegion a)
     (hd : s.frames.length = depth)
@@ -118,15 +121,16 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
     | zero => exact False.elim (hpos rfl)
     | succ fuel => exact hcSafe.1
   have hdepth : s.frames.length + 1 < ProgramMachine.maxCallDepth := hd ▸ hca.2.1
-  have hsim : LocalCallSim p fc live d name args := (checked_call p fc _ live rfl hcheck).2
-  have hat : checkCallRefinementAt p fc live (.call d name args) = true :=
-    (Bool.and_eq_true_iff.mp hcheck).2
-  simp only [checkCallRefinementAt, Bool.and_eq_true, List.all_eq_true] at hat
   have hphase := argMoves_phase fc.alloc (fcBase fc) (fcTotal fc) D
-    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hsim.2.1
-    (fun a hm => ⟨ProgramCallRefinement.used_mem_liveBefore _ live a hm, hat.1.1.2 a hm⟩)
-  have hentry := localCall_entry fc live d name args hsim.2.1 hat.1.1.2
-    W s D ir o hr.2.2.2.2.2.2 hdepth hlabel hr.toRef
+    _ args W s ir hr.2.2.2.2.2.2 hr.toRef hlen7
+    (fun a hm => ⟨hused a hm, hargs a hm⟩)
+  have hentry := localCall_entry fc [] none name args hlen7 hargs
+    W s D ir o hr.2.2.2.2.2.2 hdepth hlabel (hr.toRef.mono (fun v hv => by
+      have hv' : v ∈ args.toList := by
+        simp only [liveBeforeStmt, Stmt.defRegs, Stmt.usedRegs, List.mem_append, List.mem_filter,
+          List.not_mem_nil, false_and] at hv
+        exact (hv.resolve_left id).1
+      exact hused v hv'))
   let c := stepAt W (runInsns W s (argMoves fc.alloc args)) (.callLocal name)
   obtain ⟨hcpc, hcst, hcsp, hcm, hch, hcro, hcf, hcargs⟩ := hentry
   change c.pc = o at hcpc
@@ -135,8 +139,9 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
   change c.mem = s.mem at hcm
   change c.host = s.host at hch
   change c.rodataBase = s.rodataBase at hcro
-  change c.frames = pushedFrame s (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
-  have harglen := hsim.2.1
+  change c.frames = pushedFrame (runInsns W s (argMoves fc.alloc args))
+    (s.pc + (argMoves fc.alloc args).length + 1) :: s.frames at hcf
+  have harglen := hlen7
   have hpro : checkHelperPrologue hc = true := by
     simpa only [helper_not_entry p ec hs hv name hf hh, Bool.false_eq_true, ↓reduceIte] using ready.prologue
   have hnd := (checkParameters_sound hc (checkHelperPrologue_parameters hc hpro)).2.1
@@ -199,8 +204,6 @@ theorem local_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
     hActCal hPrivCal
     (by simpa only [need, hb0id, beq_self_eq_true, ↓reduceIte] using hbodyrel)
     (by simpa only [hbodyhost, hch, hcisp] using hcSafe) (by simpa only [hbodyhost, hch] using he)
-  have hcode : stmtCode fc (.call d name args) cnt =
-      argMoves fc.alloc args ++ [.callLocal name] ++ retStore fc.alloc d := emitStmt_call_toList _ _ _ _ _ _
   rw [hcode, Placed_append, Placed_append] at hp
   have hrun1 := runsTo_runInsns W p.rodata _ s hp.1.1 hr.2.2.2.2.2.2 (argMoves_safe _ _)
   have hpc1 := hphase.2.2.2.2.2.2.2
@@ -293,7 +296,7 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
         obtain ⟨D', hSyscAdm, hTail⟩ := had
         cases hcall : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem s.host with
         | none =>
-          exact syscall_trap p fc S D D' d sym args mid cnt _ p.rodata ir s head hp.1
+          exact syscall_trap p fc S D D' d sym args mid cnt _ p.rodata ir s head hp.1 (cell := cellOf p)
             (hr.1.symm ▸ hr) hcall (hr.1.symm ▸ hSyscAdm)
         | some result =>
           obtain ⟨rv, mem, env⟩ := result
@@ -303,6 +306,37 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
           simp only [hcall, evalIRProgStmts_nil]
           cases d
           all_goals rfl
+      case callTagWord t w name args =>
+        have hsim : LocalTagWordCallSim p fc mid t w name args := (checked_call p fc _ mid rfl head).2
+        have hat : checkCallRefinementAt p fc mid (.callTagWord t w name args) = true :=
+          (Bool.and_eq_true_iff.mp head).2
+        simp only [checkCallRefinementAt, checkTagWordCallAt, Bool.and_eq_true,
+          List.all_eq_true] at hat
+        obtain ⟨hf, hh, harity⟩ := hsim.1
+        obtain ⟨D', hAct', hPriv', hSub', hCallAdm⟩ := had
+        have hsafe := hCallAdm hf hh harity
+        simp only [runIRBlocks.runIRStmts, hh, harity, beq_self_eq_true, ↓reduceIte] at he
+        cases hcall : runIRBlocks p solanaSyscallSem hf fuel 0
+            (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+              ir.rodataBase ir.rodataBytes) s.host with
+        | stuck => simp only [hcall] at he
+                   cases he
+        | refused =>
+          exact local_trap p ec hs fc x fuel depth S D D' name args mid _ _ cnt ir s hf hv ih
+            hsim.2.1 hat.1.1.1.2
+            (fun a hm => ProgramCallRefinement.used_mem_liveBefore (.callTagWord t w name args) mid a hm)
+            (emitStmt_callTagWord_toList _ _ _ _ _ _ _) hp.1 (hr.1.symm ▸ hr) (hr.1.symm ▸ hAct)
+            hPriv hd hh harity (by simpa only [hr.1] using hsafe.1) hcall
+        | halted rv mem env => simp only [hcall] at he
+                               cases he
+        | haltedTagWord rv word mem env =>
+          simp only [hcall] at he
+          have hhalt := (runIRBlocks_haltedTagWord_iff p solanaSyscallSem hf fuel 0 _ s.host rv word mem
+            env).mpr hcall
+          refine step (tagWordState ir t w rv word mem) env ?_ he ⟨D', hAct', hPriv', hSub', hCallAdm⟩
+          rw [evalIRProgStmts_cons_eq]
+          simp only [hh, harity, beq_self_eq_true, ↓reduceIte, hhalt, evalIRProgStmts_nil]
+          rfl
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -315,9 +349,16 @@ theorem mixed_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : Func
         | stuck => simp only [hcall] at he
                    cases he
         | refused =>
-          exact local_trap p ec hs fc x fuel depth S D D' d name args mid cnt ir s hf hv ih
-            head hp.1 (hr.1.symm ▸ hr) (hr.1.symm ▸ hAct) hPriv hd
+          have hat : checkCallRefinementAt p fc mid (.call d name args) = true :=
+            (Bool.and_eq_true_iff.mp head).2
+          simp only [checkCallRefinementAt, Bool.and_eq_true, List.all_eq_true] at hat
+          exact local_trap p ec hs fc x fuel depth S D D' name args mid _ _ cnt ir s hf hv ih
+            hsim.2.1 hat.1.1.2
+            (fun a hm => ProgramCallRefinement.used_mem_liveBefore (.call d name args) mid a hm)
+            (emitStmt_call_toList _ _ _ _ _ _) hp.1 (hr.1.symm ▸ hr) (hr.1.symm ▸ hAct) hPriv hd
             hh harity (by simpa only [hr.1] using hsafe.1) hcall
+        | haltedTagWord a b mem env => simp only [hcall] at he
+                                       cases he
         | halted rv mem env =>
           simp only [hcall] at he
           have hhalt := (runIRBlocks_halted_iff p solanaSyscallSem hf fuel 0 _ s.host rv mem env).mpr hcall
@@ -369,6 +410,8 @@ theorem blocks_trap (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Inpu
                 cases he
       | ret rv => simp only [ht] at he
                   cases he
+      | retTagWord a b => simp only [ht] at he
+                          cases he
       | jump tgt args =>
         simp only [ht] at he
         cases htarget : findBlock? f.blocks.toList tgt with

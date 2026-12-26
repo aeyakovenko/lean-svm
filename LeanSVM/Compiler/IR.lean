@@ -140,6 +140,10 @@ namespace BinOp
     | .rsh32  => some (a.toUInt32 >>> (b.toUInt32 &&& 31)).toUInt64
 end BinOp
 
+/-- The last word of the VM's stack region: how many bytes below it `stackAlloc` has taken. The VM zeroes the
+region, so it starts at 0. -/
+def stackCell : UInt64 := 0x20003FFF8
+
 /-- SSA IR statement. -/
 inductive Stmt where
   | constImm (dst : VReg) (val : UInt64)
@@ -164,6 +168,12 @@ inductive Stmt where
       `idx ≥ nElems`. `CodeGen` emits an unguarded `ldx`, so `Lower` always dominates it by an
       explicit `idx < nElems` branch. -/
   | rodataLoad (sz : SBPF.MemSize) (dst idx : VReg) (roOff : UInt32) (nElems : Nat)
+  /-- `stackAlloc` (lean-svm#173): add `size` to the count of bytes taken, kept in `stackCell`, and set `dst` to the
+      address that far below the cell. Nothing gives the bytes back. -/
+  | alloc (dst : VReg) (size : Int32)
+  /-- A call to a helper that ends in `retTagWord` (lean-svm#173): `tag` gets the callee's `r0`, then `word`
+      its `r1`. -/
+  | callTagWord (tag word : VReg) (fnLabel : String) (args : Array VReg)
   deriving Repr, BEq, Inhabited
 
 /-- SSA basic block terminator (supports block parameters for zero-overhead SSA). -/
@@ -174,6 +184,8 @@ inductive Term where
   | brCmpImm (op : CmpOp) (lhs : VReg) (imm : Int32) (tBlk : BlockId) (tArgs : Array VReg) (eBlk : BlockId) (eArgs : Array VReg)
   | ret (val : VReg)
   | unreach
+  /-- A helper returning two words: `tag` in `r0`, `word` in `r1`. Both are read before either is written. -/
+  | retTagWord (tag word : VReg)
   deriving Repr, BEq, Inhabited
 
 structure Block where
@@ -271,24 +283,35 @@ structure Program where
 
 /-! ### Statement / Terminator Queries -/
 
-def Stmt.defReg? : Stmt → Option VReg
-  | .constImm d _          => some d
-  | .constRodata d _       => some d
-  | .mov d _               => some d
-  | .binOp _ d _ _         => some d
-  | .binImm _ d _ _        => some d
-  | .neg64 d _             => some d
-  | .cmp _ d _ _           => some d
-  | .load _ d _ _          => some d
-  | .loadStack _ d _       => some d
-  | .store ..              => none
-  | .storeImm ..           => none
-  | .storeStack ..         => none
-  | .storeStackImm ..      => none
-  | .stackAddr d _         => some d
-  | .syscall d? _ _        => d?
-  | .call d? _ _           => d?
-  | .rodataLoad _ d _ _ _  => some d
+def Stmt.isAlloc : Stmt → Bool
+  | .alloc .. => true
+  | _ => false
+
+def Program.allocates (p : Program) : Bool :=
+  -- Over lists, so that the kernel can run it.
+  (p.entry :: p.helpers.toList).any fun f => f.blocks.toList.any fun b => b.stmts.toList.any Stmt.isAlloc
+
+/-- The registers a statement writes. -/
+def Stmt.defRegs : Stmt → List VReg
+  | .constImm d _          => [d]
+  | .constRodata d _       => [d]
+  | .mov d _               => [d]
+  | .binOp _ d _ _         => [d]
+  | .binImm _ d _ _        => [d]
+  | .neg64 d _             => [d]
+  | .cmp _ d _ _           => [d]
+  | .load _ d _ _          => [d]
+  | .loadStack _ d _       => [d]
+  | .store ..              => []
+  | .storeImm ..           => []
+  | .storeStack ..         => []
+  | .storeStackImm ..      => []
+  | .stackAddr d _         => [d]
+  | .syscall d? _ _        => d?.toList
+  | .call d? _ _           => d?.toList
+  | .rodataLoad _ d _ _ _  => [d]
+  | .callTagWord t w _ _   => [t, w]
+  | .alloc d _             => [d]
 
 def Stmt.hasSideEffect : Stmt → Bool
   | .binOp op _ _ _   => op.mayTrap
@@ -300,12 +323,19 @@ def Stmt.hasSideEffect : Stmt → Bool
   | .storeStackImm .. => true
   | .syscall ..       => true
   | .call ..          => true
+  | .callTagWord ..   => true
   | .rodataLoad ..    => true -- unguarded `ldx` in `CodeGen`: never dropped or speculated
+  | .alloc ..         => true
   | _                 => false
 
 def Stmt.isCallLike : Stmt → Bool
-  | .syscall .. | .call .. => true
+  | .syscall .. | .call .. | .callTagWord .. => true
   | _ => false
+
+/-- The number of argument words a call passes, `0` for every other statement. -/
+def Stmt.callArgCount : Stmt → Nat
+  | .syscall _ _ args | .call _ _ args | .callTagWord _ _ _ args => args.size
+  | _ => 0
 
 def Stmt.usedRegs : Stmt → Array VReg
   | .constImm _ _          => #[]
@@ -325,6 +355,8 @@ def Stmt.usedRegs : Stmt → Array VReg
   | .syscall _ _ args      => args
   | .call _ _ args         => args
   | .rodataLoad _ _ i _ _  => #[i]
+  | .alloc _ _             => #[]
+  | .callTagWord _ _ _ args => args
 
 def Term.usedRegs : Term → Array VReg
   | .jmp _ args                     => args
@@ -333,6 +365,7 @@ def Term.usedRegs : Term → Array VReg
   | .brCmpImm _ l _ _ ta _ ea       => #[l] ++ ta ++ ea
   | .ret v                          => #[v]
   | .unreach                        => #[]
+  | .retTagWord t w                 => #[t, w]
 
 def Term.succs : Term → Array BlockId
   | .jmp t _               => #[t]
@@ -341,6 +374,7 @@ def Term.succs : Term → Array BlockId
   | .brCmpImm _ _ _ t _ e _=> #[t, e]
   | .ret _                 => #[]
   | .unreach               => #[]
+  | .retTagWord _ _        => #[]
 
 /-! ### IR Pretty Printer (`--dump-ir`) -/
 
@@ -362,10 +396,12 @@ def formatStmt : Stmt → String
   | .storeStack sz off v   => s!"  store.{repr sz} [r10 + {off}], v{v}"
   | .storeStackImm sz off i=> s!"  storeImm.{repr sz} [r10 + {off}], {i}"
   | .stackAddr d off       => s!"  v{d} = r10 + {off}"
+  | .alloc d size          => s!"  v{d} = alloc {size}"
   | .syscall none s a      => s!"  syscall {s}({fmtVRegs a})"
   | .syscall (some d) s a  => s!"  v{d} = syscall {s}({fmtVRegs a})"
   | .call none s a         => s!"  call {s}({fmtVRegs a})"
   | .call (some d) s a     => s!"  v{d} = call {s}({fmtVRegs a})"
+  | .callTagWord t w s a   => s!"  v{t}, v{w} = call {s}({fmtVRegs a})"
   | .rodataLoad sz d i off n => s!"  v{d} = rodata.{repr sz} [.rodata+{off} + v{i}*{rodataStride sz}] (n={n})"
 
 def formatTerm : Term → String
@@ -376,6 +412,7 @@ def formatTerm : Term → String
   | .brCmpImm op l imm t ta e ea =>
     s!"  br.{repr op} v{l}, {imm}, bb{t}({fmtVRegs ta}), bb{e}({fmtVRegs ea})"
   | .ret v                => s!"  ret v{v}"
+  | .retTagWord t w       => s!"  ret v{t}, v{w}"
   | .unreach              => "  unreachable"
 
 def formatFunc (f : Func) : String :=

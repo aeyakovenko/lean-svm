@@ -158,6 +158,9 @@ def operandCode (alloc : AllocResult) : Term → List Insn
   | .ret v =>
     let (vr, code) := loadVReg alloc v .r0 #[]
     (if vr == Reg.r0 then code else code.push (.alu64Reg .mov .r0 vr)).toList
+  | .retTagWord t w =>
+    (emitSingleLocMove (.reg .r1) (getLoc alloc w) .r5
+      (emitSingleLocMove (.reg .r0) (getLoc alloc t) .r5 #[])).toList
   | _ => []
 
 /-- Observe a real conditional machine step in a two-way local label layout. -/
@@ -192,6 +195,8 @@ def observeTerm (alloc : AllocResult) (t : Term) (s : MachineState) : IRTermResu
     if branchTaken s1 (.jccImm op.toJmpCond (loadVReg alloc l .r0 #[]).1 imm "$edge")
     then .jump tb ta else .jump eb ea
   | .ret _ => .ret ((stepAt #[] s1 .exit).regs .r0)
+  | .retTagWord _ _ =>
+    .retTagWord ((stepAt #[] s1 .exit).regs .r0) ((stepAt #[] s1 .exit).regs .r1)
   | .unreach => .trap
 
 /-- Checks operands, successor arities, destinations, scratch safety, and symbolic labels. -/
@@ -251,6 +256,44 @@ private theorem exit_r0 (s : MachineState) : (stepAt #[] s .exit).regs .r0 = s.r
   | cons fr rest =>
     simp [stepAt, hf, popFrame, Reg.r0, Reg.r6, Reg.r7, Reg.r8, Reg.r9, Reg.r10]
 
+private theorem exit_r1 (s : MachineState) : (stepAt #[] s .exit).regs .r1 = s.regs .r1 := by
+  cases hf : s.frames with
+  | nil => simp [stepAt, hf]
+  | cons fr rest =>
+    simp [stepAt, hf, popFrame, Reg.r1, Reg.r6, Reg.r7, Reg.r8, Reg.r9, Reg.r10]
+
+/-- The exit code of `retTagWord` leaves the tag in `r0` and the word in `r1`, and keeps the memory. -/
+private theorem retTagWord_values (alloc : AllocResult) (t w : VReg) (m : MachState)
+    (hw : getLoc alloc w ≠ .reg .r0) :
+    let m' := execStraight (operandCode alloc (.retTagWord t w)) m
+    m'.regs .r0 = readLoc m (getLoc alloc t) ∧ m'.regs .r1 = readLoc m (getLoc alloc w) ∧
+      m'.mem = m.mem := by
+  have h1 := emitSingleLocMove_full_sound (.reg .r0) (getLoc alloc t) .r5 m
+    (fun _ h => by cases h) (by decide) (by decide)
+  have h2 := emitSingleLocMove_full_sound (.reg .r1) (getLoc alloc w) .r5
+    (execStraight (emitSingleLocMove (.reg .r0) (getLoc alloc t) .r5 #[]).toList m)
+    (fun _ h => by cases h) (by decide) (by decide)
+  have hcode : operandCode alloc (.retTagWord t w) =
+      (emitSingleLocMove (.reg .r0) (getLoc alloc t) .r5 #[]).toList ++
+        (emitSingleLocMove (.reg .r1) (getLoc alloc w) .r5 #[]).toList := by
+    simp only [operandCode]
+    rw [emitSingleLocMove_append, Array.toList_append]
+  simp only [hcode, execStraight_append]
+  generalize hm1 : execStraight (emitSingleLocMove (.reg .r0) (getLoc alloc t) .r5 #[]).toList m = m1
+    at h1 h2 ⊢
+  obtain ⟨hv1, h10, _, hr1, hmem1⟩ := h1
+  obtain ⟨hv2, _, _, hr2, hmem2⟩ := h2
+  have hmem1' : m1.mem = m.mem := funext fun a => hmem1 a (fun _ h => by cases h)
+  have hsrc : readLoc m1 (getLoc alloc w) = readLoc m (getLoc alloc w) := by
+    cases hl : getLoc alloc w with
+    | imm _ => rfl
+    | stack off => simp only [readLoc, hmem1', h10]
+    | reg r =>
+      exact hr1 r (fun h => by simp [moveUsesMemTmpR5] at h)
+        (fun h => hw (hl.trans (by rw [← h])))
+  refine ⟨?_, hv2.trans hsrc, (funext fun a => hmem2 a (fun _ h => by cases h)).trans hmem1'⟩
+  exact (hr2 .r0 (fun h => by simp [moveUsesMemTmpR5] at h) (by decide)).trans hv1
+
 private theorem ret_value (alloc : AllocResult) (v : VReg) (m : MachState) :
     (execStraight (operandCode alloc (.ret v)) m).regs .r0 = readLoc m (getLoc alloc v) := by
   have h := loadVReg_sound alloc v .r0 m
@@ -291,6 +334,18 @@ private theorem checked_control (fc : FuncCert) (b : Block)
   cases ht : b.term with
   | jmp tgt args => rfl
   | unreach => rfl
+  | retTagWord t w =>
+    have ht' := hVal t (by simp [ht, Term.usedRegs])
+    have hw' := hVal w (by simp [ht, Term.usedRegs])
+    have h0 : getLoc fc.alloc w ≠ .reg .r0 :=
+      (vregLocValid_sound _ _ _ _ (h.1.1.1.1 w
+        (h.1.1.1.2 w (by simp [ht, Term.usedRegs])))).2.1
+    have hvals := retTagWord_values fc.alloc t w (dataState s) h0
+    simp only [observeTerm, exit_r0, exit_r1, evalIRTerm]
+    change IRTermResult.retTagWord ((dataState (runMoves _ s)).regs .r0)
+      ((dataState (runMoves _ s)).regs .r1) = _
+    rw [ht] at hd
+    rw [hd, hvals.1, hvals.2.1, ht', hw']
   | ret v =>
     have hv := hVal v (by simp [ht, Term.usedRegs])
     simp only [observeTerm, exit_r0, evalIRTerm]
@@ -397,6 +452,7 @@ private theorem checked_prefix (fc : FuncCert) (b : Block)
   | jmp _ _ => exact hRef
   | ret v => simp [ht, evalIRTerm] at hTerm
   | unreach => simp [ht, evalIRTerm] at hTerm
+  | retTagWord t w => simp [ht, evalIRTerm] at hTerm
   | br c _ _ _ _ => exact hLoad c
   | brCmpImm _ l _ _ _ _ _ => exact hLoad l
   | brCmp _ l r _ _ _ _ =>
@@ -726,7 +782,7 @@ def EmittedChecksAt (fc : FuncCert) (code : Array Insn)
   checkPath code (code.size + 1) tpc (operandCode fc.alloc b.term) dpc = true ∧
   (termArms b.term).all (checkArmAt fc code b dpc) = true ∧
   (match b.term with
-   | .ret _ => decide (code[dpc]? = some .exit)
+   | .ret _ | .retTagWord _ _ => decide (code[dpc]? = some .exit)
    | .unreach => false
    | _ => true) = true ∧
   code.toList.take tpc = marked.toList.take tpc
@@ -745,7 +801,7 @@ def EmittedChecks (fc : FuncCert) (b : Block) : Prop :=
   checkPath code (code.size + 1) (termPc fc b) (operandCode fc.alloc b.term) (dispatchPc fc b) = true ∧
   (termArms b.term).all (checkArm fc b) = true ∧
   (match b.term with
-   | .ret _ => decide (code[dispatchPc fc b]? = some .exit)
+   | .ret _ | .retTagWord _ _ => decide (code[dispatchPc fc b]? = some .exit)
    | .unreach => false
    | _ => true) = true ∧
   code.toList.take (termPc fc b) = (markedCode fc b).toList.take (termPc fc b)
@@ -782,6 +838,7 @@ private theorem selected_choice (alloc : AllocResult) (t : Term) (s : MachineSta
     exact ⟨true, by simp [termArms], by simp [termTest]⟩
   case ret v => contradiction
   case unreach => contradiction
+  case retTagWord => contradiction
   all_goals
     split at ho
     · rename_i he
@@ -855,6 +912,18 @@ def EdgeSimulation (fc : FuncCert) (b : Block) : Prop :=
         (∀ fr rest, s.frames = fr :: rest → z = popFrame pre fr rest ∧
           z.pc = fr.retPc ∧ z.frames = rest ∧ z.status = .running ∧
           z.regs .r6 = fr.r6 ∧ z.regs .r7 = fr.r7 ∧ z.regs .r8 = fr.r8 ∧
+          z.regs .r9 = fr.r9 ∧ z.regs .r10 = fr.r10)) ∧
+    (∀ t w, b.term = .retTagWord t w →
+      ∃ fuel pre z, runEdge fc fuel s = pre ∧ pre.status = .running ∧
+        (generateFuncCodeWithAlloc fc.func fc.alloc)[pre.pc]? = some .exit ∧
+        pre.frames = s.frames ∧ pre.host = s.host ∧ pre.regs .r0 = irst.vregs t ∧
+        pre.regs .r1 = irst.vregs w ∧
+        runEdge fc (fuel + 1) s = z ∧ z = stepAt (generateFuncCodeWithAlloc fc.func fc.alloc) pre .exit ∧
+        z.regs .r0 = irst.vregs t ∧ z.regs .r1 = irst.vregs w ∧ z.mem = s.mem ∧ z.host = s.host ∧
+        (s.frames = [] → z.status = .halted ∧ z.pc = pre.pc ∧ z.frames = []) ∧
+        (∀ fr rest, s.frames = fr :: rest → z = popFrame pre fr rest ∧
+          z.pc = fr.retPc ∧ z.frames = rest ∧ z.status = .running ∧
+          z.regs .r6 = fr.r6 ∧ z.regs .r7 = fr.r7 ∧ z.regs .r8 = fr.r8 ∧
           z.regs .r9 = fr.r9 ∧ z.regs .r10 = fr.r10))
 
 /-- All conclusions are about `machineRun` on `generateFuncCodeWithAlloc`, from `termPc`.
@@ -874,7 +943,7 @@ theorem checkEdgeRefinement_sound (fc : FuncCert) (b : Block)
   have heq : dataState sp = dataState (runMoves (operandCode fc.alloc b.term) s) := by
     rw [runMoves_data _ _ hmoves]
     exact hdp
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · intro tgt args hterm
     obtain ⟨choice, hmem, htest⟩ := selected_choice fc.alloc b.term s tgt args (hc.trans hterm)
     have hprefixRef := checked_prefix fc b hd irst s outer tgt args hterm hRef
@@ -921,6 +990,45 @@ theorem checkEdgeRefinement_sound (fc : FuncCert) (b : Block)
       have he : z = popFrame sp fr rest := by simp [z, stepAt, hfp, hf]
       rw [he]
       exact ⟨rfl, rfl, rfl, hsp, rfl, rfl, rfl, rfl, rfl⟩
+  · intro t w htw
+    have hfetch : code[sp.pc]? = some .exit := by
+      rw [hpp]
+      simpa only [htw, decide_eq_true_eq] using hret
+    have hval : sp.regs .r0 = irst.vregs t ∧ sp.regs .r1 = irst.vregs w := by
+      have hvalue := hc
+      simp only [htw, observeTerm, evalIRTerm, exit_r0, exit_r1,
+        IRTermResult.retTagWord.injEq] at hvalue
+      exact ⟨(congrArg (fun m => m.regs .r0) heq).trans
+          (by simpa only [htw, dataState] using hvalue.1),
+        (congrArg (fun m => m.regs .r1) heq).trans
+          (by simpa only [htw, dataState] using hvalue.2)⟩
+    let z := stepAt code sp .exit
+    have hrz : runEdge fc (np + 1) s = z := by
+      change machineRun code ByteArray.empty (np + 1) s = z
+      rw [machineRun_succ, hrp, fetched_step code sp .exit hsp hfetch]
+    have hw0 : getLoc fc.alloc w ≠ .reg .r0 := by
+      have h := hd
+      simp only [checkDataRefinement, Bool.and_eq_true, List.all_eq_true,
+        List.contains_eq_mem, decide_eq_true_eq] at h
+      exact (vregLocValid_sound _ _ _ _ (h.1.1.1.1 w
+        (h.1.1.1.2 w (by simp [htw, Term.usedRegs])))).2.1
+    have hmem : sp.mem = s.mem := by
+      have hm := congrArg MachState.mem hdp
+      exact hm.trans (by
+        simpa only [htw, dataState] using (retTagWord_values fc.alloc t w (dataState s) hw0).2.2)
+    have hz0 : z.regs .r0 = irst.vregs t := (exit_r0 sp).trans hval.1
+    have hz1 : z.regs .r1 = irst.vregs w := (exit_r1 sp).trans hval.2
+    refine ⟨np, sp, z, hrp, hsp, hfetch, hfp, hhp, hval.1, hval.2, hrz, rfl, hz0, hz1, ?_, ?_, ?_, ?_⟩
+    · cases hf : sp.frames
+      all_goals simpa [z, stepAt, hf, popFrame] using hmem
+    · cases hf : sp.frames
+      all_goals simpa [z, stepAt, hf, popFrame] using hhp
+    · intro hf
+      simp [z, stepAt, hfp, hf]
+    · intro fr rest hf
+      have he : z = popFrame sp fr rest := by simp [z, stepAt, hfp, hf]
+      rw [he]
+      exact ⟨rfl, rfl, rfl, hsp, rfl, rfl, rfl, rfl, rfl⟩
 
 def prologueCode (fc : FuncCert) : List Insn :=
   (emitParallelLocMoves (entryPrologueMoveArray fc.alloc fc.func.params.toList) .r0 .r5 #[]).toList
@@ -936,7 +1044,7 @@ def checkEntryPrologue (fc : FuncCert) : Bool :=
 theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
     (live : List VReg) (irst : IRState) (s : MachineState)
     (hCheck : checkEntryPrologue fc = true) (hp : s.pc = 0) (hs : s.status = .running)
-    (hLen : fc.func.params.toList.length ≤ 5) (hND : listNoDup fc.func.params.toList = true)
+    (hLen : fc.func.params.toList.length ≤ 7) (hND : listNoDup fc.func.params.toList = true)
     (hValid : ∀ p ∈ fc.func.params.toList,
       vregLocValid (alignedBaseStack fc.func.stackAllocBytes) fc.alloc.totalStackBytes fc.alloc p = true ∧
       ∀ v, getLoc fc.alloc p ≠ .imm v)
@@ -947,8 +1055,8 @@ theorem entryPrologue_refines (fc : FuncCert) (outer : UInt64 → Prop)
       irst.mem s.mem)
     (hSp : irst.stackPtr = s.regs .r10) (hRo : irst.rodataBase = s.rodataBase)
     (hArgs : ∀ i (hi : i < fc.func.params.toList.length),
-      irst.vregs fc.func.params.toList[i] = s.regs ([Reg.r1, .r2, .r3, .r4, .r5][i]'(by
-        simp only [List.length_cons, List.length_nil] at *
+      irst.vregs fc.func.params.toList[i] = s.regs (argRegList[i]'(by
+        simp only [argRegList, List.length_cons, List.length_nil] at *
         omega))) :
     ∃ fuel z, runEdge fc fuel s = z ∧ z.pc = 1 + (prologueCode fc).length ∧
       z.status = .running ∧ z.frames = s.frames ∧ z.host = s.host ∧

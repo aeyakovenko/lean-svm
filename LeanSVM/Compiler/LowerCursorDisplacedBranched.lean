@@ -158,11 +158,6 @@ def checkBranchedClockWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerN
         pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 4 }
       else true) &&
       pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ir.okBid, 0⟩ &&
-      (match modeOf ctx n.irLoc.helperLabel? with
-        | none => true
-        | some sg =>
-          sg.out != ir.rPtr && sg.out != ir.rRc && optNe ir.rZeroImm? sg.out &&
-          sg.out != ir.rCmp && sg.out != ir.rSlot) &&
       decide (jpProtected ctx ir.rPtr s.jpMap) &&
       decide (jpProtected ctx ir.rRc s.jpMap) &&
       optJp ctx ir.rZeroImm? s.jpMap &&
@@ -714,11 +709,11 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
        (∃ kMid mid', 0 < kMid ∧ MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x mid' ic' cs')) := by
   unfold checkBranchedClockCert checkBranchedClockWithFacts at h
@@ -751,7 +746,6 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           obtain ⟨hL, hjpZero⟩ := hL
           obtain ⟨hL, hjpRc⟩ := hL
           obtain ⟨hL, hjpPtr⟩ := hL
-          obtain ⟨hL, houtGuard⟩ := hL
           obtain ⟨hL, hpendOk⟩ := hL
           obtain ⟨hL, hpend4⟩ := hL
           obtain ⟨hL, hpend3⟩ := hL
@@ -1103,28 +1097,12 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           have hsegAndGuard : IRSegs ctx.target ic icEnd ∧ GuardedFuture ctx n.kont.site ic icEnd :=
             ⟨hsegMid.1.trans htail.1, hsegMid.2.trans htail.2⟩
           obtain ⟨hseg, hgf⟩ := hsegAndGuard
-          have hstableMid : stable (modeOf ctx n.irLoc.helperLabel?) ic.st icMid.st := by
-            intro sg hsg
-            rw [hsg] at houtGuard
-            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at houtGuard
-            obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := houtGuard
-            cases hzi : ir.rZeroImm? with
-            | some rZ =>
-              rw [hzi] at h3
-              have h3' : sg.out ≠ rZ := by simpa [optNe] using h3
-              simp [icMid, st5, st4, st3, hzi, hst2Eq, st1, IRState.setVReg, IRState.setMem,
-                h5, h4, h3', h2, h1]
-            | none =>
-              simp [icMid, st5, st4, st3, hzi, hst2Eq, st1, IRState.setVReg, IRState.setMem,
-                h5, h4, h2, h1]
-          have hstable : stable (modeOf ctx n.irLoc.helperLabel?) ic.st icEnd.st :=
-            tsState_stable htsOk b s1.unixTimestamp hstableMid
           have hframes : LowerABIEndToEnd.abiK ctx s { x with privateRegion := priv x } icEnd k ks cs := by
             have hlbl : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by simp [hsLoc]
             change ABIFramesScoped ctx { x with privateRegion := priv x }
               (modeOf ctx s.irLoc.helperLabel?) icEnd s.irLoc.helperLabel? s.kont k ks cs
             rw [hlbl, hsFlow.1]
-            exact ABIFramesScoped.transport hk.1 hgf hstable
+            exact ABIFramesScoped.transport hk.1 hgf
           have hfacts : StackFactsOk ctx.target (computeRegFacts ctx.target) (icEnd :: cs) :=
             StackSegs_preserves_facts (compute_checked ctx.target) (StackSegs.of_segs hseg cs) hk.2
           have hjpEnd : JpEnvRel ctx s.jpMap env.jps st6 := by
@@ -1297,7 +1275,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               exact .succ (.casesTake (by
                 simp [casesTarget, selectAlt, e5, e4, e3, MonoEnv.bind, okVal, hfind2, bindAll])) hTailN
             refine ⟨kTail + 5, .running shape.body e10 k mc2, by omega, hprefix,
-              j, by simp, s, ks, icEnd, cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
+              j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, icEnd, cs, hnode,
+                StackSegs.of_segs hseg cs, ?_⟩
             have he9Jps : e10.jps = env.jps := by
               refine (tsEnv_jps _ _ _ _).trans ?_
               cases hu : shape.use

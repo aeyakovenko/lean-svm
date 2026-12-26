@@ -41,7 +41,7 @@ open LeanSVM.Compiler.ProgramRefinement
 /-- Decidable check that a single lowered `Func` satisfies all structural, SSA, ABI, and
     stack-frame invariants required before optimization and code generation. -/
 def checkLoweredFunc (helpers : List Func) (isEntry : Bool) (f : Func) : Bool :=
-  (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 5) &&
+  (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 7) &&
   f.stackAllocBytes ≤ 4096 &&
   checkBlocksCFG f.params f.blocks.toList &&
   (match findBlock? f.blocks.toList 0 with
@@ -53,7 +53,7 @@ def checkLoweredFunc (helpers : List Func) (isEntry : Bool) (f : Func) : Bool :=
       match s with
       | .syscall _ _ args => args.size ≤ 5
       | .call _ lbl args =>
-        args.size ≤ 5 &&
+        args.size ≤ 7 &&
         match findHelper? helpers lbl with
         | some hf => args.size == hf.params.size
         | none => false
@@ -70,7 +70,7 @@ def certifyLoweredProg (prog : Program) : Bool :=
     Whenever `certifyLoweredProg prog = true`:
     1. `prog` passes `checkProgramCFG` (unique block IDs, strict SSA unique-def, exact edge arities,
        legal shift & non-zero div/mod immediates, unique helper labels, all calls resolve).
-    2. Entry takes `≤ 1` parameter (`input : Ptr`), every helper takes `≤ 5` parameters, every
+    2. Entry takes `≤ 1` parameter (`input : Ptr`), every helper takes `≤ 7` parameters, every
        function's user stack allocation is `≤ 4096` bytes, block `0` exists with empty block
        parameters and has no incoming back-edges.
     3. Every `.syscall` passes `≤ 5` arguments and every `.call` matches its helper's exact arity. -/
@@ -80,7 +80,7 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
     prog.entry.stackAllocBytes ≤ 4096 ∧
     (∃ b0, findBlock? prog.entry.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true) ∧
     (∀ hf ∈ prog.helpers.toList,
-      hf.params.size ≤ 5 ∧
+      hf.params.size ≤ 7 ∧
       hf.stackAllocBytes ≤ 4096 ∧
       checkBlocksCFG hf.params hf.blocks.toList = true ∧
       (∃ b0, findBlock? hf.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true)) ∧
@@ -89,12 +89,12 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
       (∀ s ∈ blk.stmts.toList,
         (∀ d? sym args, s = .syscall d? sym args → args.size ≤ 5) ∧
         (∀ d? lbl args, s = .call d? lbl args →
-          args.size ≤ 5 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
+          args.size ≤ 7 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
   unfold certifyLoweredProg at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
   rcases h with ⟨⟨hCfg, hEntry⟩, hHelpers⟩
   have extractFunc : ∀ isEntry (f : Func), checkLoweredFunc prog.helpers.toList isEntry f = true →
-      (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 5) ∧
+      (if isEntry then f.params.size ≤ 1 else f.params.size ≤ 7) ∧
       f.stackAllocBytes ≤ 4096 ∧
       checkBlocksCFG f.params f.blocks.toList = true ∧
       (∃ b0, findBlock? f.blocks.toList 0 = some b0 ∧ b0.params.isEmpty = true) ∧
@@ -103,7 +103,7 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
         (∀ s ∈ blk.stmts.toList,
           (∀ d? sym args, s = .syscall d? sym args → args.size ≤ 5) ∧
           (∀ d? lbl args, s = .call d? lbl args →
-            args.size ≤ 5 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
+            args.size ≤ 7 ∧ ∃ hf, findHelper? prog.helpers.toList lbl = some hf ∧ args.size = hf.params.size))) := by
     intro isEntry f hf
     unfold checkLoweredFunc at hf
     simp only [Bool.and_eq_true, List.all_eq_true] at hf
@@ -203,15 +203,15 @@ private theorem findHelper_of_reachable (prog : Program) (lbl : String)
 private theorem callReachable_of_stmt_mem (prog : Program) (f : Func)
     (hf : f = prog.entry ∨ (f ∈ prog.helpers.toList ∧ CallReachable prog f.labelPrefix))
     (blk : Block) (hblk : blk ∈ f.blocks.toList)
-    (d? : Option VReg) (lbl : String) (args : Array VReg)
-    (hs : Stmt.call d? lbl args ∈ blk.stmts.toList) :
+    (lbl : String) (s : Stmt) (hs : s ∈ blk.stmts.toList)
+    (hl : s.calledLabel = some lbl) :
     CallReachable prog lbl := by
   have hCalled : lbl ∈ f.calledLabels := by
     unfold Func.calledLabels
     rw [List.mem_flatMap]
     refine ⟨blk, hblk, ?_⟩
     rw [List.mem_filterMap]
-    exact ⟨.call d? lbl args, hs, rfl⟩
+    exact ⟨s, hs, hl⟩
   rcases hf with rfl | ⟨hMem, hReach⟩
   · exact CallReachable.direct lbl hCalled
   · exact CallReachable.step f lbl hMem hReach hCalled
@@ -253,7 +253,7 @@ private theorem runIRBlocks_removeDeadHelpers {σ : Type} (prog : Program) (sys 
             | some res => exact ihs hRestSub _ _
           | call dst? fnLabel args =>
             dsimp only
-            have hReach := callReachable_of_stmt_mem prog f hf blk hBlkMem dst? fnLabel args hsMem
+            have hReach := callReachable_of_stmt_mem prog f hf blk hBlkMem fnLabel _ hsMem rfl
             rw [findHelper_of_reachable prog fnLabel hReach]
             cases hCal : findHelper? prog.helpers.toList fnLabel with
             | none => rfl
@@ -271,10 +271,33 @@ private theorem runIRBlocks_removeDeadHelpers {σ : Type} (prog : Program) (sys 
                 | stuck => rfl
                 | refused => rfl
                 | halted rv mem' env' => exact ihs hRestSub _ _
+                | haltedTagWord => rfl
+              · rfl
+          | callTagWord t w fnLabel args =>
+            dsimp only
+            have hReach := callReachable_of_stmt_mem prog f hf blk hBlkMem fnLabel _ hsMem rfl
+            rw [findHelper_of_reachable prog fnLabel hReach]
+            cases hCal : findHelper? prog.helpers.toList fnLabel with
+            | none => rfl
+            | some cal =>
+              dsimp only
+              split
+              · have hCalMem : cal ∈ prog.helpers.toList := List.mem_of_find?_eq_some hCal
+                have hCalLbl : cal.labelPrefix = fnLabel :=
+                  beq_iff_eq.mp (List.find?_some (p := fun h : Func => h.labelPrefix == fnLabel) hCal)
+                have hCalReach : CallReachable prog cal.labelPrefix := hCalLbl.symm ▸ hReach
+                rw [ih cal (Or.inr ⟨hCalMem, hCalReach⟩) 0 _ e]
+                cases runIRBlocks prog sys cal k 0
+                  (initFuncIRState cal (args.toList.map st.vregs) st.mem (st.stackPtr + 4096)
+                      st.rodataBase st.rodataBytes) e with
+                | stuck => rfl
+                | refused => rfl
+                | halted rv mem' env' => rfl
+                | haltedTagWord a b mem' env' => exact ihs hRestSub _ _
               · rfl
           | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
           | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+          | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
             dsimp only
             cases evalIRStmt _ st with
             | none => rfl
@@ -287,6 +310,7 @@ private theorem runIRBlocks_removeDeadHelpers {σ : Type} (prog : Program) (sys 
         dsimp only
         cases evalIRTerm blk.term irst1 with
         | ret v => rfl
+        | retTagWord t w => rfl
         | trap => rfl
         | jump tgt args =>
           dsimp only
@@ -429,6 +453,63 @@ theorem lift_sameProg_to_interproc_forward {σ : Type} (sys : IRSyscallSem σ)
                   simp only [hAr2, ↓reduceIte]
                   rw [(runIRBlocks_fuel_mono P2 sys fB _ (Nat.le_max_left ..)).1 h2 0 _ e0 _ (by simp) hfB]
                   exact (runIRBlocks_fuel_mono P2 sys fC _ (Nat.le_max_right ..)).2 rest _ _ r hr hfC
+                | haltedTagWord a b mem1 env1 =>
+                  rw [hRun1] at hss
+                  rcases ih h1 0 _ e0 _ (by simp) hRun1 with ⟨fA, hfA⟩
+                  rcases hSim12 P2 fA (args.toList.map s0.vregs) s0.mem (s0.stackPtr + 4096)
+                      s0.rodataBase s0.rodataBytes e0 _ (by simp) hfA with ⟨fB, hfB⟩
+                  refine ⟨fB, ?_⟩
+                  unfold runIRBlocks.runIRStmts; dsimp only
+                  rw [hF2]; dsimp only
+                  simp only [hAr2, ↓reduceIte]
+                  rw [hfB]; exact hss
+          | callTagWord t w lbl args =>
+            dsimp only at hss
+            cases hF1 : findHelper? P1.helpers.toList lbl with
+            | none => rw [hF1] at hss; exact absurd hss.symm hr
+            | some h1 =>
+              rw [hF1] at hss; dsimp only at hss
+              rcases hHelpers lbl h1 hF1 with ⟨h2, hF2, hParEq, hSim12⟩
+              split at hss
+              case isFalse => exact absurd hss.symm hr
+              case isTrue hAr1 =>
+                have hAr2 : (args.size == h2.params.size) = true := by rw [hParEq]; exact hAr1
+                cases hRun1 : runIRBlocks P1 sys h1 k 0
+                    (initFuncIRState h1 (args.toList.map s0.vregs) s0.mem (s0.stackPtr + 4096)
+                        s0.rodataBase s0.rodataBytes) e0 with
+                | stuck => rw [hRun1] at hss; exact absurd hss.symm hr
+                | refused =>
+                  rw [hRun1] at hss
+                  rcases ih h1 0 _ e0 _ (by simp) hRun1 with ⟨fA, hfA⟩
+                  rcases hSim12 P2 fA (args.toList.map s0.vregs) s0.mem (s0.stackPtr + 4096)
+                      s0.rodataBase s0.rodataBytes e0 _ (by simp) hfA with ⟨fB, hfB⟩
+                  refine ⟨fB, ?_⟩
+                  unfold runIRBlocks.runIRStmts; dsimp only
+                  rw [hF2]; dsimp only
+                  simp only [hAr2, ↓reduceIte]
+                  rw [hfB]; exact hss
+                | halted rv1 mem1 env1 =>
+                  rw [hRun1] at hss
+                  rcases ih h1 0 _ e0 _ (by simp) hRun1 with ⟨fA, hfA⟩
+                  rcases hSim12 P2 fA (args.toList.map s0.vregs) s0.mem (s0.stackPtr + 4096)
+                      s0.rodataBase s0.rodataBytes e0 _ (by simp) hfA with ⟨fB, hfB⟩
+                  refine ⟨fB, ?_⟩
+                  unfold runIRBlocks.runIRStmts; dsimp only
+                  rw [hF2]; dsimp only
+                  simp only [hAr2, ↓reduceIte]
+                  rw [hfB]; exact hss
+                | haltedTagWord a b mem1 env1 =>
+                  rw [hRun1] at hss; dsimp only at hss
+                  rcases ih h1 0 _ e0 _ (by simp) hRun1 with ⟨fA, hfA⟩
+                  rcases hSim12 P2 fA (args.toList.map s0.vregs) s0.mem (s0.stackPtr + 4096)
+                      s0.rodataBase s0.rodataBytes e0 _ (by simp) hfA with ⟨fB, hfB⟩
+                  rcases ihr _ _ r hr hss with ⟨fC, hfC⟩
+                  refine ⟨max fB fC, ?_⟩
+                  unfold runIRBlocks.runIRStmts; dsimp only
+                  rw [hF2]; dsimp only
+                  simp only [hAr2, ↓reduceIte]
+                  rw [(runIRBlocks_fuel_mono P2 sys fB _ (Nat.le_max_left ..)).1 h2 0 _ e0 _ (by simp) hfB]
+                  exact (runIRBlocks_fuel_mono P2 sys fC _ (Nat.le_max_right ..)).2 rest _ _ r hr hfC
           | _ =>
             dsimp only at hss
             cases hE : evalIRStmt _ s0 with
@@ -453,6 +534,9 @@ theorem lift_sameProg_to_interproc_forward {σ : Type} (sys : IRSyscallSem σ)
           rcases hStLift _ _ _ _ (by simp) hSt with ⟨fSt, hfSt⟩
           cases hT : evalIRTerm blk.term st1 with
           | ret v =>
+            rw [hT] at h
+            exact ⟨fSt + 1, by unfold runIRBlocks; rw [hFind]; dsimp only; rw [hfSt]; dsimp only; rw [hT]; exact h⟩
+          | retTagWord t w =>
             rw [hT] at h
             exact ⟨fSt + 1, by unfold runIRBlocks; rw [hFind]; dsimp only; rw [hfSt]; dsimp only; rw [hT]; exact h⟩
           | trap => rw [hT] at h; exact absurd h.symm ho
@@ -496,9 +580,7 @@ def VRegsAgreeOutside (dead : List VReg) (st1 st2 : IRState) : Prop :=
 /-- List-based DCE keep predicate matching `Optimize.dceKeepStmt`. -/
 def dceKeepStmtList (live : List VReg) (s : Stmt) : Bool :=
   if s.hasSideEffect then true
-  else match s.defReg? with
-    | some d => live.contains d
-    | none => true
+  else s.defRegs.isEmpty || s.defRegs.any live.contains
 
 /-- Filter edge arguments according to target block parameters that are in `live`. -/
 def filterArgsByLive (live : List VReg) : List VReg → List VReg → List VReg
@@ -537,15 +619,15 @@ def checkDceStep (f f' : Func) (live : List VReg) : Bool :=
 
 private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEffect = false)
     (st : IRState) :
-    ∃ v, (match s.defReg? with | some d => evalIRStmt s st = some (st.setVReg d v) | none => False) := by
+    ∃ d v, s.defRegs = [d] ∧ evalIRStmt s st = some (st.setVReg d v) := by
   cases s with
-  | constImm d val => exact ⟨val, rfl⟩
-  | constRodata d off => exact ⟨st.rodataBase + off.toUInt64, rfl⟩
-  | mov d src => exact ⟨st.vregs src, rfl⟩
+  | constImm d val => exact ⟨d, val, rfl, rfl⟩
+  | constRodata d off => exact ⟨d, st.rodataBase + off.toUInt64, rfl, rfl⟩
+  | mov d src => exact ⟨d, st.vregs src, rfl, rfl⟩
   | binOp op d l r =>
     simp only [Stmt.hasSideEffect] at hNoSE
-    refine ⟨evalBinOp op (st.vregs l) (st.vregs r), ?_⟩
-    unfold evalIRStmt Stmt.defReg?
+    refine ⟨d, evalBinOp op (st.vregs l) (st.vregs r), rfl, ?_⟩
+    unfold evalIRStmt
     have h1 : (op == .div64 || op == .mod64) = false := by
       cases op <;> simp [BinOp.mayTrap] at hNoSE <;> rfl
     have h2 : (op == .div32 || op == .mod32) = false := by
@@ -553,8 +635,8 @@ private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEff
     simp [h1, h2]
   | binImm op d l imm =>
     simp only [Stmt.hasSideEffect, Bool.and_eq_false_iff] at hNoSE
-    refine ⟨evalBinImm op (st.vregs l) imm, ?_⟩
-    unfold evalIRStmt Stmt.defReg?
+    refine ⟨d, evalBinImm op (st.vregs l) imm, rfl, ?_⟩
+    unfold evalIRStmt
     rcases hNoSE with hNotTrap | hNe0
     · have h1 : (op == .div64 || op == .mod64) = false := by
         cases op <;> simp [BinOp.mayTrap] at hNotTrap <;> rfl
@@ -578,13 +660,13 @@ private theorem evalIRStmt_pure_of_noSideEffect (s : Stmt) (hNoSE : s.hasSideEff
         have hbv : imm.toBitVec = 0 := congrArg UInt32.toBitVec hz
         exact Int32.toBitVec_inj.mp hbv)
       simp [beq_false_of_ne hseNe, beq_false_of_ne hu32Ne]
-  | neg64 d src => exact ⟨0 - st.vregs src, rfl⟩
-  | cmp op d l r => exact ⟨if op.evalU64 (st.vregs l) (st.vregs r) then 1 else 0, rfl⟩
-  | stackAddr d off => exact ⟨st.stackPtr + signExt16 off, rfl⟩
+  | neg64 d src => exact ⟨d, 0 - st.vregs src, rfl, rfl⟩
+  | cmp op d l r => exact ⟨d, if op.evalU64 (st.vregs l) (st.vregs r) then 1 else 0, rfl, rfl⟩
+  | stackAddr d off => exact ⟨d, st.stackPtr + signExt16 off, rfl, rfl⟩
   | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | storeStack _ _ _ | storeStackImm _ _ _
-  | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
     simp [Stmt.hasSideEffect] at hNoSE
-  | loadStack sz d off => exact ⟨loadBytes st.mem (st.stackPtr + signExt16 off) sz, rfl⟩
+  | loadStack sz d off => exact ⟨d, loadBytes st.mem (st.stackPtr + signExt16 off) sz, rfl, rfl⟩
 
 private theorem evalIRStmt_agreeOn (live : List VReg) (s : Stmt) (st1 st2 : IRState)
     (hAgree : VRegsAgreeOn live st1 st2)
@@ -652,7 +734,13 @@ private theorem evalIRStmt_agreeOn (live : List VReg) (s : Stmt) (st1 st2 : IRSt
     simp only [evalIRStmt, hMem, hSp]; exact hSetMem _
   | stackAddr d off =>
     simp only [evalIRStmt, hSp]; exact hSetVReg d _
-  | syscall _ _ _ | call _ _ _ => trivial
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ => trivial
+  | alloc d size =>
+    simp only [evalIRStmt, hMem]
+    refine ⟨rfl, hSp, hRo, fun u hu => ?_⟩
+    by_cases h : u = d
+    · subst h; simp
+    · simp only [IRState.setVReg_ne _ d u _ h]; exact hVr u hu
   | rodataLoad sz d idx roOff n =>
     have hi : st1.vregs idx = st2.vregs idx := hVr idx (hUses idx (by simp [Stmt.usedRegs]))
     simp only [evalIRStmt, hi, hRo.2]
@@ -855,26 +943,21 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
       | true => rw [hSE] at hKeep; simp at hKeep
       | false =>
         rw [hSE] at hKeep; simp only [Bool.false_eq_true, ↓reduceIte] at hKeep
-        have ⟨v, hv⟩ := evalIRStmt_pure_of_noSideEffect s hSE st1
-        cases hDef : s.defReg? with
-        | none => rw [hDef] at hKeep; cases hKeep
-        | some d =>
-          rw [hDef] at hKeep hv
-          dsimp only at hKeep hv
-          have hdNotLive : d ∉ live := fun hmem => by
-            have := List.contains_iff_mem.mpr hmem; rw [hKeep] at this; cases this
-          have hAgree1 : VRegsAgreeOn live (st1.setVReg d v) st2 :=
-            ⟨hAgree.1, hAgree.2.1, hAgree.2.2.1, fun u hu => by
-              have hne : u ≠ d := fun heq => hdNotLive (heq ▸ hu)
-              rw [IRState.setVReg_ne _ _ _ _ hne]; exact hAgree.2.2.2 u hu⟩
-          have hStep : runIRBlocks.runIRStmts P sys k (s :: rest) st1 env =
-              runIRBlocks.runIRStmts P sys k rest (st1.setVReg d v) env := by
-            cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
-              (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
-          have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
-            simp only [List.filter_cons, dceKeepStmtList, hSE, hDef, hKeep, Bool.false_eq_true, ↓reduceIte]
-          rw [hStep, hFilt]
-          exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
+        have ⟨d, v, hDef, hv⟩ := evalIRStmt_pure_of_noSideEffect s hSE st1
+        rw [hDef] at hKeep
+        have hdNotLive : d ∉ live := fun hmem => by simp [hmem] at hKeep
+        have hAgree1 : VRegsAgreeOn live (st1.setVReg d v) st2 :=
+          ⟨hAgree.1, hAgree.2.1, hAgree.2.2.1, fun u hu => by
+            have hne : u ≠ d := fun heq => hdNotLive (heq ▸ hu)
+            rw [IRState.setVReg_ne _ _ _ _ hne]; exact hAgree.2.2.2 u hu⟩
+        have hStep : runIRBlocks.runIRStmts P sys k (s :: rest) st1 env =
+            runIRBlocks.runIRStmts P sys k rest (st1.setVReg d v) env := by
+          cases s <;> simp [Stmt.hasSideEffect] at hSE <;>
+            (conv => lhs; unfold runIRBlocks.runIRStmts) <;> dsimp only <;> rw [hv]
+        have hFilt : (s :: rest).filter (dceKeepStmtList live) = rest.filter (dceKeepStmtList live) := by
+          simp [dceKeepStmtList, hSE, hDef, hdNotLive]
+        rw [hStep, hFilt]
+        exact ih (st1.setVReg d v) st2 env hAgree1 hRestUses
     | true =>
       have hFilt : (s :: rest).filter (dceKeepStmtList live) = s :: rest.filter (dceKeepStmtList live) := by
         simp [hKeep]
@@ -950,10 +1033,47 @@ private theorem runIRStmts_dce_sim {σ : Type} (P : Program) (sys : IRSyscallSem
               cases dst? with
               | none => exact ih _ _ env1 (hAgreeAfter rv mem1) hRestUses
               | some d => exact ih _ _ env1 (hAgreeAfter rv mem1) hRestUses
+            | haltedTagWord a b mem1 env1 => trivial
+          · trivial
+      | callTagWord t w lbl args =>
+        have hArgMap : args.toList.map st1.vregs = args.toList.map st2.vregs := by
+          apply List.map_congr_left
+          intro u hu; exact hAgree.2.2.2 u (hsUses u (by simpa [Stmt.usedRegs] using hu))
+        have hInitEq : ∀ hf : Func,
+            initFuncIRState hf (args.toList.map st1.vregs) st1.mem (st1.stackPtr + 4096) st1.rodataBase
+              st1.rodataBytes =
+            initFuncIRState hf (args.toList.map st2.vregs) st2.mem (st2.stackPtr + 4096) st2.rodataBase
+              st2.rodataBytes := fun hf => by
+          rw [hArgMap, hAgree.1, hAgree.2.1, hAgree.2.2.1.1, hAgree.2.2.1.2]
+        have hAfter : ∀ (a b : UInt64) (mem1 : UInt64 → UInt8),
+            VRegsAgreeOn live
+              (((st1.setMem mem1).setVReg t a).setVReg w b)
+              (((st2.setMem mem1).setVReg t a).setVReg w b) := by
+          intro a b mem1
+          refine ⟨rfl, hAgree.2.1, hAgree.2.2.1, fun u hu => ?_⟩
+          by_cases hw : u = w
+          · subst hw; simp
+          by_cases ht : u = t
+          · subst ht; simp [hw]
+          · simp [hw, ht, hAgree.2.2.2 u hu]
+        unfold runIRBlocks.runIRStmts; dsimp only
+        cases hF : findHelper? P.helpers.toList lbl with
+        | none => trivial
+        | some hf =>
+          dsimp only
+          split
+          · rw [← hInitEq hf]
+            cases hRun : runIRBlocks P sys hf k 0
+                (initFuncIRState hf (args.toList.map st1.vregs) st1.mem (st1.stackPtr + 4096)
+                    st1.rodataBase st1.rodataBytes) env with
+            | refused => trivial
+            | stuck => trivial
+            | halted rv mem1 env1 => trivial
+            | haltedTagWord a b mem1 env1 => exact ih _ _ env1 (hAfter a b mem1) hRestUses
           · trivial
       | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
       | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-      | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+      | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
         have hAg := evalIRStmt_agreeOn live _ st1 st2 hAgree hsUses
         unfold runIRBlocks.runIRStmts; dsimp only
         cases h1 : evalIRStmt _ st1 with
@@ -977,6 +1097,7 @@ private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VRe
     match evalIRTerm t st1, evalIRTerm (filterTermByLive blocks live t) st2 with
     | .ret v1, .ret v2 => v1 = v2
     | .trap, .trap => True
+    | .retTagWord a1 b1, .retTagWord a2 b2 => a1 = a2 ∧ b1 = b2
     | .jump tgt1 a1, .jump tgt2 a2 =>
         tgt1 = tgt2 ∧
         (tgt1, a1) ∈ t.edges ∧
@@ -986,6 +1107,10 @@ private theorem evalIRTerm_filterLive_sim (blocks : List Block) (live : List VRe
              | none => a1
     | _, _ => False := by
   cases t with
+  | retTagWord a b =>
+    have ha : st1.vregs a = st2.vregs a := hAgree.2.2.2 a (hUses a (by simp [filterTermByLive, Term.usedRegs]))
+    have hb : st1.vregs b = st2.vregs b := hAgree.2.2.2 b (hUses b (by simp [filterTermByLive, Term.usedRegs]))
+    simp [filterTermByLive, evalIRTerm, ha, hb]
   | ret v =>
     have hv : st1.vregs v = st2.vregs v := hAgree.2.2.2 v (hUses v (by simp [filterTermByLive, Term.usedRegs]))
     simp [filterTermByLive, evalIRTerm, hv]
@@ -1088,20 +1213,25 @@ theorem checkDceStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Func) (li
           have hTermSim := evalIRTerm_filterLive_sim f.blocks.toList live b1.term st1a st2a hAgreeA hTUses'
           rw [hBTerm]
           cases hT1 : evalIRTerm b1.term st1a with
+          | retTagWord a b =>
+            rw [hT1] at hTermSim
+            cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
+            | retTagWord c d => rw [hT2] at hTermSim; obtain ⟨rfl, rfl⟩ := hTermSim; rw [hAgreeA.1]
+            | ret _ | trap | jump _ _ => rw [hT2] at hTermSim; cases hTermSim
           | ret v1 =>
             rw [hT1] at hTermSim
             cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
             | ret v2 => rw [hT2] at hTermSim; rw [hTermSim, hAgreeA.1]
-            | trap | jump _ _ => rw [hT2] at hTermSim; cases hTermSim
+            | trap | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | trap =>
             rw [hT1] at hTermSim
             cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
             | trap => rfl
-            | ret _ | jump _ _ => rw [hT2] at hTermSim; cases hTermSim
+            | ret _ | jump _ _ | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
           | jump tgt1 a1 =>
             rw [hT1] at hTermSim
             cases hT2 : evalIRTerm (filterTermByLive f.blocks.toList live b1.term) st2a with
-            | ret _ | trap => rw [hT2] at hTermSim; cases hTermSim
+            | ret _ | trap | retTagWord _ _ => rw [hT2] at hTermSim; cases hTermSim
             | jump tgt2 a2 =>
               rw [hT2] at hTermSim
               rcases hTermSim with ⟨rfl, hEdge1, ha2Live, ha2Eq⟩
@@ -1160,7 +1290,7 @@ def computeDceLive (f : Func) : List VReg := Id.run do
     let mut progress := false
     for blk in f.blocks do
       for s in blk.stmts do
-        if let some d := s.defReg? then
+        for d in s.defRegs do
           if used.contains d then
             for r in s.usedRegs do
               if !used.contains r then
@@ -1237,7 +1367,13 @@ private theorem evalIRStmt_agreeOutside (dead : List VReg) (s : Stmt) (st1 st2 :
     simp only [evalIRStmt, hMem, hSp]; exact hSetMem _
   | stackAddr d off =>
     simp only [evalIRStmt, hSp]; exact hSetVReg d _
-  | syscall _ _ _ | call _ _ _ => trivial
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ => trivial
+  | alloc d size =>
+    simp only [evalIRStmt, hMem]
+    refine ⟨rfl, hSp, hRo, fun u hu => ?_⟩
+    by_cases h : u = d
+    · subst h; simp
+    · simp only [IRState.setVReg_ne _ d u _ h]; exact hVr u hu
   | rodataLoad sz d idx roOff n =>
     have hi : st1.vregs idx = st2.vregs idx := hVr idx (hUses idx (by simp [Stmt.usedRegs]))
     simp only [evalIRStmt, hi, hRo.2]
@@ -1338,10 +1474,47 @@ private theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSysca
             cases dst? with
             | none => exact ih _ _ env1 (hAfter rv mem1) hRestUses
             | some d => exact ih _ _ env1 (hAfter rv mem1) hRestUses
+          | haltedTagWord a b mem1 env1 => trivial
+        · trivial
+    | callTagWord t w lbl args =>
+      have hArgMap : args.toList.map st1.vregs = args.toList.map st2.vregs := by
+        apply List.map_congr_left
+        intro u hu; exact hAgree.2.2.2 u (hsUses u (by simpa [Stmt.usedRegs] using hu))
+      have hInitEq : ∀ hf : Func,
+          initFuncIRState hf (args.toList.map st1.vregs) st1.mem (st1.stackPtr + 4096) st1.rodataBase
+            st1.rodataBytes =
+          initFuncIRState hf (args.toList.map st2.vregs) st2.mem (st2.stackPtr + 4096) st2.rodataBase
+            st2.rodataBytes := fun hf => by
+        rw [hArgMap, hAgree.1, hAgree.2.1, hAgree.2.2.1.1, hAgree.2.2.1.2]
+      have hAfter : ∀ (a b : UInt64) (mem1 : UInt64 → UInt8),
+          VRegsAgreeOutside dead
+            (((st1.setMem mem1).setVReg t a).setVReg w b)
+            (((st2.setMem mem1).setVReg t a).setVReg w b) := by
+        intro a b mem1
+        refine ⟨rfl, hAgree.2.1, hAgree.2.2.1, fun u hu => ?_⟩
+        by_cases hw : u = w
+        · subst hw; simp
+        by_cases ht : u = t
+        · subst ht; simp [hw]
+        · simp [hw, ht, hAgree.2.2.2 u hu]
+      unfold runIRBlocks.runIRStmts; dsimp only
+      cases hF : findHelper? P.helpers.toList lbl with
+      | none => trivial
+      | some hf =>
+        dsimp only
+        split
+        · rw [← hInitEq hf]
+          cases hRun : runIRBlocks P sys hf k 0
+              (initFuncIRState hf (args.toList.map st1.vregs) st1.mem (st1.stackPtr + 4096)
+                  st1.rodataBase st1.rodataBytes) env with
+          | refused => trivial
+          | stuck => trivial
+          | halted rv mem1 env1 => trivial
+          | haltedTagWord a b mem1 env1 => exact ih _ _ env1 (hAfter a b mem1) hRestUses
         · trivial
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
     | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
       have hAg := evalIRStmt_agreeOutside dead _ st1 st2 hAgree hsUses
       unfold runIRBlocks.runIRStmts; dsimp only
       cases h1 : evalIRStmt _ st1 with
@@ -1492,6 +1665,7 @@ def checkFwdChain (bs1 bs2 : List Block) (dead : List VReg) :
 def checkCfgTerm (bs1 bs2 : List Block) (dead : List VReg) (t1 t2 : Term) : Bool :=
   match t1, t2 with
   | .ret v1, .ret v2 => v1 == v2 && !dead.contains v1
+  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2 && !dead.contains t1 && !dead.contains w1
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
     checkFwdChain bs1 bs2 dead 16 tgt1 a1 tgt2 a2
@@ -1508,6 +1682,11 @@ def checkCfgTerm (bs1 bs2 : List Block) (dead : List VReg) (t1 t2 : Term) : Bool
     checkFwdChain bs1 bs2 dead 16 t1 ta1 t2 ta2 &&
     checkFwdChain bs1 bs2 dead 16 e1 ea1 e2 ea2
   | _, _ => false
+
+example : checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 2) = false ∧
+    checkCfgTerm [] [] [1] (.retTagWord 0 1) (.retTagWord 0 1) = false := by
+  decide
 
 /-- Pure, total translation validator for `Optimize.cfgCleanupPass` given candidate `dead : List VReg`. -/
 def checkCfgCleanupStep (f f' : Func) (dead : List VReg) : Bool :=
@@ -1543,6 +1722,7 @@ private theorem eval_constRetBlock {σ : Type} (P : Program) (sys : IRSyscallSem
         cases s with
         | constImm d v =>
           cases hTm : b.term with
+          | retTagWord _ _ => rw [hSt, hTm] at hConst; dsimp only at hConst; cases hConst
           | ret rv =>
             rw [hSt, hTm] at hConst; dsimp only at hConst
             split at hConst
@@ -1557,8 +1737,8 @@ private theorem eval_constRetBlock {σ : Type} (P : Program) (sys : IRSyscallSem
             rw [hSt, hTm] at hConst; dsimp only at hConst; cases hConst
         | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
         | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-        | storeStackImm _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _
-        | rodataLoad _ _ _ _ _ =>
+        | storeStackImm _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _
+        | rodataLoad _ _ _ _ _ | alloc _ _ =>
           rw [hSt] at hConst; dsimp only at hConst; cases hConst
   · cases hConst
 
@@ -1574,6 +1754,7 @@ private theorem eval_varRetBlock {σ : Type} (P : Program) (sys : IRSyscallSem �
     simp only [Bool.and_eq_true, Array.isEmpty_iff_size_eq_zero] at hPE
     have hSt : b.stmts.toList = [] := List.eq_nil_of_length_eq_zero (by simpa using hPE.2)
     cases hTm : b.term with
+    | retTagWord _ _ => rw [hTm] at hVar; cases hVar
     | ret r =>
       rw [hTm] at hVar; cases hVar
       unfold runIRBlocks; rw [hFind]; dsimp only; rw [hSt]
@@ -1602,6 +1783,7 @@ private theorem eval_sharedRetBlock {σ : Type} (P : Program) (sys : IRSyscallSe
     | cons _ _ => rw [hPL] at hPT; cases hPT
     | nil =>
       cases hTm : b.term with
+      | retTagWord _ _ => rw [hPL, hTm] at hPT; cases hPT
       | ret r =>
         rw [hPL, hTm] at hPT
         have hpr : p = r := beq_iff_eq.mp hPT
@@ -1766,6 +1948,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
         | some bk =>
           rw [hf1] at hCh hRun; dsimp only at hCh hRun
           cases hTm : bk.term with
+          | retTagWord _ _ => rw [hTm] at hCh; cases hCh
           | jmp nxt nArgs =>
             rw [hTm] at hCh
             simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at hCh
@@ -1935,6 +2118,7 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
         | some bk =>
           rw [hf1] at hCh; dsimp only at hCh
           cases hTm : bk.term with
+          | retTagWord _ _ => rw [hTm] at hCh; cases hCh
           | jmp nxt nArgs =>
             rw [hTm] at hCh
             simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true] at hCh
@@ -1975,12 +2159,22 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       VRegsAgreeOutside dead st1 st2 →
       match evalIRTerm t1 st1, evalIRTerm t2 st2 with
       | .ret v1, .ret v2 => v1 = v2
+      | .retTagWord t1 w1, .retTagWord t2 w2 => t1 = t2 ∧ w1 = w2
       | .trap, .trap => True
       | .jump tgt1 a1, .jump tgt2 a2 =>
           checkFwdChain f.blocks.toList f'.blocks.toList dead 16 tgt1 a1 tgt2 a2 = true
       | _, _ => False := by
     intro t1 t2 st1 st2 hT hAg
     cases t1 with
+    | retTagWord x1 y1 =>
+      cases t2 with
+      | retTagWord x2 y2 =>
+        unfold checkCfgTerm at hT
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hT
+        obtain ⟨⟨⟨rfl, rfl⟩, hx⟩, hy⟩ := hT
+        exact ⟨hAg.2.2.2 x1 (fun hm => by have := List.contains_iff_mem.mpr hm; rw [hx] at this; cases this),
+          hAg.2.2.2 y1 (fun hm => by have := List.contains_iff_mem.mpr hm; rw [hy] at this; cases this)⟩
+      | _ => cases hT
     | jmp tgt1 a1 =>
       cases t2 with
       | jmp tgt2 a2 => exact hT
@@ -2063,6 +2257,14 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           dsimp only at hRun
           have hTS := hTermSim b1.term b2.term st1a st2a hTmCheck hAgA
           cases hT1 : evalIRTerm b1.term st1a with
+          | retTagWord x1 y1 =>
+            rw [hT1] at hRun hTS; subst hRun
+            cases hT2 : evalIRTerm b2.term st2a with
+            | retTagWord x2 y2 =>
+              rw [hT2] at hTS; obtain ⟨rfl, rfl⟩ := hTS
+              refine ⟨k + 1, ?_⟩
+              unfold runIRBlocks; rw [hf2]; dsimp only; rw [hS2]; dsimp only; rw [hT2, hAgA.1]
+            | ret _ | trap | jump _ _ => rw [hT2] at hTS; cases hTS
           | ret v1 =>
             rw [hT1] at hRun hTS; subst hRun
             cases hT2 : evalIRTerm b2.term st2a with
@@ -2070,12 +2272,12 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
               rw [hT2] at hTS
               refine ⟨k + 1, ?_⟩
               unfold runIRBlocks; rw [hf2]; dsimp only; rw [hS2]; dsimp only; rw [hT2, hTS, hAgA.1]
-            | trap | jump _ _ => rw [hT2] at hTS; cases hTS
+            | trap | jump _ _ | retTagWord _ _ => rw [hT2] at hTS; cases hTS
           | trap => rw [hT1] at hRun; exact absurd hRun.symm ho
           | jump tgt1 a1 =>
             rw [hT1] at hRun hTS; dsimp only at hRun
             cases hT2 : evalIRTerm b2.term st2a with
-            | ret _ | trap => rw [hT2] at hTS; cases hTS
+            | ret _ | trap | retTagWord _ _ => rw [hT2] at hTS; cases hTS
             | jump tgt2 a2 =>
               rw [hT2] at hTS
               have hVsMap : (∀ u ∈ a1.toList, u ∉ dead) → a1.toList.map st1a.vregs = a1.toList.map st2a.vregs := by
@@ -2132,6 +2334,14 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           dsimp only at hRun
           have hTS := hTermSim b1.term b2.term st1a st2a hTmCheck hAgA
           cases hT2 : evalIRTerm b2.term st2a with
+          | retTagWord x1 y1 =>
+            rw [hT2] at hRun hTS; subst hRun
+            cases hT1 : evalIRTerm b1.term st1a with
+            | retTagWord x2 y2 =>
+              rw [hT1] at hTS; obtain ⟨rfl, rfl⟩ := hTS
+              refine ⟨k + 1, ?_⟩
+              unfold runIRBlocks; rw [hf1]; dsimp only; rw [hStmtsEq, hS1]; dsimp only; rw [hT1, hAgA.1]
+            | ret _ | trap | jump _ _ => rw [hT1] at hTS; cases hTS
           | ret v2 =>
             rw [hT2] at hRun hTS; subst hRun
             cases hT1 : evalIRTerm b1.term st1a with
@@ -2139,12 +2349,12 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
               rw [hT1] at hTS
               refine ⟨k + 1, ?_⟩
               unfold runIRBlocks; rw [hf1]; dsimp only; rw [hStmtsEq, hS1]; dsimp only; rw [hT1, hTS, hAgA.1]
-            | trap | jump _ _ => rw [hT1] at hTS; cases hTS
+            | trap | jump _ _ | retTagWord _ _ => rw [hT1] at hTS; cases hTS
           | trap => rw [hT2] at hRun; exact absurd hRun.symm ho
           | jump tgt2 a2 =>
             rw [hT2] at hRun hTS; dsimp only at hRun
             cases hT1 : evalIRTerm b1.term st1a with
-            | ret _ | trap => rw [hT1] at hTS; cases hTS
+            | ret _ | trap | retTagWord _ _ => rw [hT1] at hTS; cases hTS
             | jump tgt1 a1 =>
               rw [hT1] at hTS
               have hVsMap : (∀ u ∈ a1.toList, u ∉ dead) → a1.toList.map st1a.vregs = a1.toList.map st2a.vregs := by
@@ -2218,9 +2428,9 @@ def stepConstsStmt (cs : List (VReg × UInt64)) (s : Stmt) : List (VReg × UInt6
   match s with
   | .constImm d v => (d, v) :: cs.filter (fun p => p.1 != d)
   | _ =>
-    match s.defReg? with
-    | some d => cs.filter (fun p => p.1 != d)
-    | none => cs
+    match s.defRegs with
+    | [] => cs
+    | ds => cs.filter (fun p => !ds.contains p.1)
 
 /-- Abstract transfer of constant facts through a statement list. -/
 def stepConstsStmts (cs : List (VReg × UInt64)) (ss : List Stmt) : List (VReg × UInt64) :=
@@ -2275,6 +2485,7 @@ def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     (blkId : BlockId) (t1 t2 : Term) : Bool :=
   match t1, t2 with
   | .ret v1, .ret v2 => v1 == v2
+  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
     checkJtEdge blocks endCs dParams tgt1 a1 tgt2 a2
@@ -2302,6 +2513,11 @@ def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     checkJtEdge blocks endCs dParams t1 ta1 t2 ta2 &&
     checkJtEdge blocks endCs dParams e1 ea1 e2 ea2
   | _, _ => false
+
+example : checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 1 1) = false ∧
+    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.ret 0) = false := by
+  decide
 
 /-- Pure, total translation validator for `Optimize.jumpThreadPass` given candidate per-block
     constant invariant `constMap` and dispatch-parameter list `dParams`. -/
@@ -2341,10 +2557,10 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     (hSat : StSatisfiesConsts cs st) (hStep : evalIRStmt s st = some st') :
     StSatisfiesConsts (stepConstsStmt cs s) st' := by
   have hFilter : ∀ (d : VReg) (val : UInt64),
-      StSatisfiesConsts (cs.filter (fun p => p.1 != d)) (st.setVReg d val) := by
+      StSatisfiesConsts (cs.filter (fun p => ![d].contains p.1)) (st.setVReg d val) := by
     intro d val p hp
     have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-    have hne : p.1 ≠ d := bne_iff_ne.mp hpNe
+    have hne : p.1 ≠ d := by simpa using hpNe
     rw [IRState.setVReg_ne _ _ _ _ hne]
     exact hSat p hpMem
   cases s with
@@ -2353,7 +2569,7 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     intro p hp
     rcases List.mem_cons.mp hp with rfl | hpRest
     · simp
-    · exact hFilter d val p hpRest
+    · exact hFilter d val p (by simpa using hpRest)
   | constRodata d off =>
     unfold evalIRStmt at hStep; cases hStep; exact hFilter d _
   | mov d src =>
@@ -2390,8 +2606,10 @@ private theorem stepConstsStmt_sound (s : Stmt) (cs : List (VReg × UInt64)) (st
     unfold evalIRStmt at hStep; cases hStep; exact hSat
   | storeStackImm sz off imm =>
     unfold evalIRStmt at hStep; cases hStep; exact hSat
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     unfold evalIRStmt at hStep; cases hStep
+  | alloc d size =>
+    unfold evalIRStmt at hStep; cases hStep; exact hFilter d _
   | rodataLoad sz d idx roOff n =>
     unfold evalIRStmt at hStep
     cases hStep
@@ -2423,9 +2641,33 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
           have hSat1 : StSatisfiesConsts (stepConstsStmt cs (.syscall (some d) sym args)) ((st.setMem mem1).setVReg d rv) := by
             intro p hp
             have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-            rw [IRState.setVReg_ne _ _ _ _ (bne_iff_ne.mp hpNe)]
+            rw [IRState.setVReg_ne _ _ _ _ (by simpa [Stmt.defRegs] using hpNe)]
             exact hSat p hpMem
           exact ih _ _ env1 hSat1 hRun
+    | callTagWord t w lbl args =>
+      dsimp only at hRun
+      cases hF : findHelper? P.helpers.toList lbl with
+      | none => rw [hF] at hRun; cases hRun
+      | some hf =>
+        rw [hF] at hRun; dsimp only at hRun
+        split at hRun
+        · cases hR : runIRBlocks P sys hf k 0
+              (initFuncIRState hf (args.toList.map st.vregs) st.mem (st.stackPtr + 4096)
+                  st.rodataBase st.rodataBytes) env with
+          | stuck => rw [hR] at hRun; cases hRun
+          | refused => rw [hR] at hRun; cases hRun
+          | halted rv mem1 env1 => rw [hR] at hRun; cases hRun
+          | haltedTagWord a b mem1 env1 =>
+            rw [hR] at hRun; dsimp only at hRun
+            have hSat1 : StSatisfiesConsts (stepConstsStmt cs (.callTagWord t w lbl args))
+                (((st.setMem mem1).setVReg t a).setVReg w b) := by
+              intro p hp
+              have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
+              have hne : p.1 ≠ t ∧ p.1 ≠ w := by simpa [Stmt.defRegs] using hpNe
+              rw [IRState.setVReg_ne _ _ _ _ hne.2, IRState.setVReg_ne _ _ _ _ hne.1]
+              exact hSat p hpMem
+            exact ih _ _ env1 hSat1 hRun
+        · cases hRun
     | call dst? lbl args =>
       dsimp only at hRun
       cases hF : findHelper? P.helpers.toList lbl with
@@ -2438,6 +2680,7 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
                   st.rodataBase st.rodataBytes) env with
           | stuck => rw [hR] at hRun; cases hRun
           | refused => rw [hR] at hRun; cases hRun
+          | haltedTagWord a b mem1 env1 => rw [hR] at hRun; cases hRun
           | halted rv mem1 env1 =>
             rw [hR] at hRun; dsimp only at hRun
             cases dst? with
@@ -2448,13 +2691,13 @@ private theorem stepConstsStmts_runIRStmts {σ : Type} (P : Program) (sys : IRSy
               have hSat1 : StSatisfiesConsts (stepConstsStmt cs (.call (some d) lbl args)) ((st.setMem mem1).setVReg d rv) := by
                 intro p hp
                 have ⟨hpMem, hpNe⟩ := List.mem_filter.mp hp
-                rw [IRState.setVReg_ne _ _ _ _ (bne_iff_ne.mp hpNe)]
+                rw [IRState.setVReg_ne _ _ _ _ (by simpa [Stmt.defRegs] using hpNe)]
                 exact hSat p hpMem
               exact ih _ _ env1 hSat1 hRun
         · cases hRun
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _ | cmp _ _ _ _
     | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _ | storeStack _ _ _
-    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ =>
+    | storeStackImm _ _ _ | stackAddr _ _ | rodataLoad _ _ _ _ _ | alloc _ _ =>
       dsimp only at hRun
       cases hS : evalIRStmt _ st with
       | none => rw [hS] at hRun; cases hRun
@@ -2560,6 +2803,7 @@ private theorem eval_dispatchBlock {σ : Type} (P : Program) (sys : IRSyscallSem
       | cons _ _ => simp [hPL] at hDisp
       | nil =>
         cases hTm : b.term with
+        | retTagWord _ _ => rw [hPL, hTm] at hDisp; cases hDisp
         | brCmpImm op0 l0 imm0 t0 ta0 e0 ea0 =>
           rw [hPL, hTm] at hDisp; dsimp only at hDisp
           split at hDisp
@@ -3084,6 +3328,21 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                   exact (runIRBlocks_fuel_mono P sys fuel2 fMax (Nat.le_max_right ..)).1 f' t2 _ env1 o ho hF2
                 · exact absurd hF2.symm ho
             cases hTm1 : b1.term with
+            | retTagWord x1 y1 =>
+              rw [hTm1] at hJT hRun hTU
+              cases hTm2 : b2.term with
+              | retTagWord x2 y2 =>
+                rw [hTm2] at hJT; unfold checkJtTerm at hJT; dsimp only at hJT
+                simp only [Bool.and_eq_true, beq_iff_eq] at hJT
+                obtain ⟨rfl, rfl⟩ := hJT
+                unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
+                have hX : st1a.vregs x1 = st2a.vregs x1 := hAgA.2.2.2 x1 (hTU x1 (by simp [Term.usedRegs]))
+                have hY : st1a.vregs y1 = st2a.vregs y1 := hAgA.2.2.2 y1 (hTU y1 (by simp [Term.usedRegs]))
+                refine ⟨k + 1, ?_⟩
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only
+                rw [hTm2]; unfold evalIRTerm; dsimp only
+                rw [hX, hY, hAgA.1]
+              | _ => rw [hTm2] at hJT; cases hJT
             | ret v1 =>
               rw [hTm1] at hJT hRun hTU
               cases hTm2 : b2.term with
@@ -3093,7 +3352,8 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                 unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
                 have hVal : st1a.vregs v1 = st2a.vregs v1 := hAgA.2.2.2 v1 (hTU v1 (by simp [Term.usedRegs]))
                 refine ⟨k + 1, ?_⟩
-                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only; rw [hTm2]; unfold evalIRTerm; dsimp only
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only
+                rw [hTm2]; unfold evalIRTerm; dsimp only
                 rw [hVal, hAgA.1]
               | _ => rw [hTm2] at hJT; cases hJT
             | unreach => rw [hTm1] at hRun; unfold evalIRTerm at hRun; exact absurd hRun.symm ho
@@ -3357,6 +3617,20 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                   exact (runIRBlocks_fuel_mono P sys fuel1 fMax (Nat.le_max_right ..)).1 f t1 _ env1 o ho hF1
                 · exact absurd hF1.symm ho
             cases hTm1 : b1.term with
+            | retTagWord x1 y1 =>
+              rw [hTm1] at hJT hTU
+              cases hTm2 : b2.term with
+              | retTagWord x2 y2 =>
+                rw [hTm2] at hJT hRun; unfold checkJtTerm at hJT; dsimp only at hJT
+                simp only [Bool.and_eq_true, beq_iff_eq] at hJT
+                obtain ⟨rfl, rfl⟩ := hJT
+                unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
+                have hX : st1a.vregs x1 = st2a.vregs x1 := hAgA.2.2.2 x1 (hTU x1 (by simp [Term.usedRegs]))
+                have hY : st1a.vregs y1 = st2a.vregs y1 := hAgA.2.2.2 y1 (hTU y1 (by simp [Term.usedRegs]))
+                refine ⟨k + 1, ?_⟩
+                unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS1]; dsimp only; rw [hTm1]; unfold evalIRTerm; dsimp only
+                rw [hX, hY, hAgA.1]
+              | _ => rw [hTm2] at hJT; cases hJT
             | ret v1 =>
               rw [hTm1] at hJT hTU
               cases hTm2 : b2.term with
@@ -3624,7 +3898,7 @@ def computeJumpThreadCert (f : Func) :
     for bp in blk.params do
       defCount := defCount.insert bp (defCount.getD bp 0 + 1)
     for s in blk.stmts do
-      if let some d := s.defReg? then
+      for d in s.defRegs do
         defCount := defCount.insert d (defCount.getD d 0 + 1)
   let mut singleDefConsts : List (VReg × UInt64) := []
   for blk in f.blocks do

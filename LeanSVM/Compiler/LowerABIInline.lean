@@ -39,28 +39,17 @@ theorem controlZero_sound {ctx n} (h : checkControlZero ctx n = true) : NodeSimu
     exact OrdinaryLift.Control.checkJmpZero_sound hc (by simpa only [hc] using h)
   | _ => simp [hc] at h
 
-/-- Control edges retain every live ABI output pointer through parallel binding. -/
+/-- A control edge leaves no resume pending behind it. -/
 def checkControlABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkControlZero ctx n ||
-    ((OrdinaryLift.Control.checkControl ctx n && OrdinaryLift.checkJumpSafe ctx n) &&
-      pendingNotAt ctx n.kont.site n.irLoc)
-
-def checkControlABIWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkControlZero ctx n ||
-    ((OrdinaryLift.Control.checkControl ctx n && OrdinaryLift.checkJumpSafeWith tbl ctx n) &&
-      pendingNotAt ctx n.kont.site n.irLoc)
-
-theorem checkControlABIWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkControlABIWith (buildABITables ctx) ctx n = checkControlABI ctx n := by
-  simp only [checkControlABIWith, checkControlABI, OrdinaryLift.checkJumpSafeWith_build]
+    (OrdinaryLift.Control.checkControl ctx n && pendingNotAt ctx n.kont.site n.irLoc)
 
 theorem checkControlABI_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkControlABI ctx n = true) : NodeSimulationABI ctx n := by
   obtain hz | h := Bool.or_eq_true_iff.mp h
   · exact controlZero_sound hz
-  · obtain ⟨h, hg⟩ := Bool.and_eq_true_iff.mp h
-    obtain ⟨hc, hs⟩ := Bool.and_eq_true_iff.mp h
-    letI : OrdinaryLift.JumpGuard ctx n := ⟨hs, hg⟩
+  · obtain ⟨hc, hg⟩ := Bool.and_eq_true_iff.mp h
+    letI : OrdinaryLift.JumpGuard ctx n := ⟨hg⟩
     exact ordinary_simulation (OrdinaryLift.Control.checkControl_sound ctx n hc)
 
 /-- Entry/helper kinds make resolved function identity determine its optional label. -/
@@ -121,8 +110,8 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
   obtain ⟨h, hscalar⟩ := Bool.and_eq_true_iff.mp hABI
   have hscalarFacts := of_decide_eq_true hscalar
   have hscalar' := hscalarFacts.1
-  simp only [LowerHelpers.checkHelperReturn, LowerHelpers.canonicalReturnCoverage_iff, Bool.and_eq_true,
-    List.all_eq_true] at h
+  simp only [LowerHelpers.checkHelperReturn, Bool.and_eq_true,
+    ] at h
   obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
@@ -138,7 +127,7 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb,
       ⟨blk, hblk, hstmts⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
-    change Frames ctx x (modeOf ctx n.irLoc.helperLabel?) ic.st k ks cs at hk
+    change Frames ctx x (modeOf ctx n.irLoc.helperLabel?) k ks cs at hk
     rw [hscalar'] at hk
     obtain ⟨ce, rv, heval, hseg, hret⟩ := scalarReturn_run hsite ic blk hf hb hblk hstmts hv
     subst ms
@@ -156,26 +145,20 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
         rw [heval] at he
         cases he
         cases hk with
-        | @cons m st dst body e0 k fr ks caller cs parent hw _ hkont =>
+        | @cons m dst body e0 k fr ks caller cs parent hw hkont =>
           change ScalarWait ctx x dst code' e0 fr caller ks.length ∧
-            (IRLoc.mk parent caller.bid 0).func? ctx.target = some caller.func ∧
-            (∀ sg r, modeOf ctx parent = some sg → fr.dst? = some r → sg.out ≠ r) at hw
-          obtain ⟨hw, hparent, hout⟩ := hw
+            (IRLoc.mk parent caller.bid 0).func? ctx.target = some caller.func at hw
+          obtain ⟨hw, hparent⟩ := hw
           obtain ⟨lbl, args, rest, s, hcall, hs, hbody, hfunc, hb', hrest,
             hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
           have hlabel : s.irLoc.helperLabel? = parent := resolved_label hkind hfunc hparent
-          have hj : fr.retNode ∈ n.succs := by
+          have hj : fr.retNode ∈ ctx.succsOf n := by
             have hlt := Array.getElem?_eq_some_iff.mp hs
-            exact List.contains_iff_mem.mp (hedges fr.retNode (List.mem_range.mpr hlt.1))
+            exact ctx.mem_succsOf_any hedges hlt.1
           have hkret : LowerHelperABI.abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
-            change Frames ctx x (modeOf ctx s.irLoc.helperLabel?) _ k' ks cs
+            change Frames ctx x (modeOf ctx s.irLoc.helperLabel?) k' ks cs
             rw [hlabel]
-            apply Frames.transport hkont
-            intro sg hsg
-            cases hr : fr.dst? with
-            | none => rfl
-            | some rd =>
-              simp [callRet, hostResult, IRState.setVReg, IRState.setMem, hout sg rd hsg hr]
+            exact hkont
           refine ⟨fr.retNode, hj, s, ks, callRet caller fr.dst? rest rv ic.st.mem ic.env, cs,
             hs, (StackSegs.of_segs hseg _).trans (.step (.pop hcall hret) (.refl _)), ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, hkret, hdepth, hfunc, hb'.symm,
@@ -282,7 +265,8 @@ theorem base_simulation {ctx n} (h : checkBaseABI ctx n = true)
         simp only [hsrc, Bool.and_eq_true] at hguard
         have htPair : t.kont = .direct none ∧
             scalarizedOkLabel ctx t.irLoc.helperLabel? = false := by
-          have hg := List.all_eq_true.mp hguard.1 j hj
+          have hg := List.all_eq_true.mp hguard.1 j
+            (ctx.mem_succs_of_not_any hj (by simp only [LowerNode.anyNode, hsrc]))
           simpa only [ht, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] using hg
         refine ⟨htPair.1, ?_, htPair.2⟩
         rw [hsrc] at hstep
@@ -308,9 +292,9 @@ theorem base_simulation {ctx n} (h : checkBaseABI ctx n = true)
     change ABIFramesScoped ctx x _ _ t.irLoc.helperLabel? t.kont _ _ _
     rw [hfacts.1]
     exact ABIFramesScoped.base hk' hfacts.2.1 hfacts.2.2
-  | scalarCall _ hl _ _ _ _ _ _ => simp [hl] at hlabel
-  | okCall _ hl _ _ _ _ _ => simp [hl] at hlabel
-  | fallibleCall _ hl _ _ _ _ _ _ _ _ _ _ => simp [hl] at hlabel
+  | scalarCall _ hl _ _ _ _ _ => simp [hl] at hlabel
+  | okCall _ hl _ _ _ _ => simp [hl] at hlabel
+  | fallibleCall _ hl _ _ _ _ _ _ _ _ _ => simp [hl] at hlabel
 
 /-- Pop either an ordinary scalar frame or a frame that suspended local recursion. -/
 private theorem scalar_frames_pop {ctx x ic label dst body env k ks cs}
@@ -322,28 +306,26 @@ private theorem scalar_frames_pop {ctx x ic label dst body env k ks cs}
       ScalarWait ctx x dst body env fr caller ks'.length ∧
       ctx.cert.nodes[fr.retNode]? = some t ∧
       (∀ l, Pending ctx t.kont.site l → ¬ l.AtCursor ctx.target caller) ∧
-      (∀ sg r, modeOf ctx t.irLoc.helperLabel? = some sg → fr.dst? = some r → sg.out ≠ r) ∧
       ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) caller
         t.irLoc.helperLabel? t.kont k ks' cs' := by
   cases h with
   | base hk hdirect hok =>
     cases hk with
-    | @cons _ _ _ _ _ _ fr ks caller cs parent hw _ hrest =>
-      obtain ⟨hw, hparent, hout⟩ := hw
+    | @cons _ _ _ _ _ fr ks caller cs parent hw hrest =>
+      obtain ⟨hw, hparent⟩ := hw
       obtain ⟨lbl, args, rest, t, hcall, ht, hb, hf, hwait⟩ := hw
       have hl := resolved_label hkind hf hparent
-      refine ⟨fr, ks, caller, cs, t, rfl, rfl, ?_, ht, ?_, ?_, ?_⟩
+      refine ⟨fr, ks, caller, cs, t, rfl, rfl, ?_, ht, ?_, ?_⟩
       · exact ⟨lbl, args, rest, t, hcall, ht, hb, hf, hwait⟩
       · rw [(hdirect dst body env (List.mem_cons_self ..) fr.retNode t ht hb).1]
         intro l hl
         cases hl
-      · simpa [hl] using hout
       · rw [(hdirect dst body env (List.mem_cons_self ..) fr.retNode t ht hb).1, hl]
         refine .base hrest (fun d b e hm => hdirect d b e (List.mem_cons_of_mem _ hm)) ?_
         simpa [hl] using (hdirect dst body env (List.mem_cons_self ..) fr.retNode t ht hb).2
-  | scalarCall _ _ _ hw ht hg hp hrest => exact ⟨_, _, _, _, _, rfl, rfl, hw, ht, hg, hp, hrest⟩
-  | okCall _ hl _ _ _ _ _ => simp [hok] at hl
-  | fallibleCall hm _ _ _ _ _ _ _ _ _ _ _ => cases hm
+  | scalarCall _ _ _ hw ht hg hrest => exact ⟨_, _, _, _, _, rfl, rfl, hw, ht, hg, hrest⟩
+  | okCall _ hl _ _ _ _ => simp [hok] at hl
+  | fallibleCall hm _ _ _ _ _ _ _ _ _ _ => cases hm
 
 /-- Scalar returns restore the saved continuation, including suspended loop frames. -/
 def checkScalarReturnLift (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -364,8 +346,8 @@ theorem checkScalarReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
   obtain ⟨h, hscalar⟩ := Bool.and_eq_true_iff.mp hABI
   have hscalarFacts := of_decide_eq_true hscalar
   have hscalar' := hscalarFacts.1
-  simp only [LowerHelpers.checkHelperReturn, LowerHelpers.canonicalReturnCoverage_iff, Bool.and_eq_true,
-    List.all_eq_true] at h
+  simp only [LowerHelpers.checkHelperReturn, Bool.and_eq_true,
+    ] at h
   obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
@@ -401,22 +383,17 @@ theorem checkScalarReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
       | @retFrame _ _ dst _ e0 _ _ _ he =>
         rw [heval] at he
         cases he
-        obtain ⟨fr, ks, caller, cs, s, rfl, rfl, hw, hs, hguard, hout, hkont⟩ :=
+        obtain ⟨fr, ks, caller, cs, s, rfl, rfl, hw, hs, hguard, hkont⟩ :=
           scalar_frames_pop hkind hscalarFacts.2 hk
         obtain ⟨lbl, args, rest, s', hcall, hs', hbody, hfunc, hb', hrest,
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
-        have hj : fr.retNode ∈ n.succs := by
+        have hj : fr.retNode ∈ ctx.succsOf n := by
           have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact List.contains_iff_mem.mp (hedges fr.retNode (List.mem_range.mpr hlt.1))
+          exact ctx.mem_succsOf_any hedges hlt.1
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ic.st.mem ic.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
-          apply ABIFramesScoped.transport hkont (.call hguard hcall)
-          intro sg hsg
-          cases hr : fr.dst? with
-          | none => rfl
-          | some rd =>
-            simp [hostResult, IRState.setVReg, IRState.setMem, hout sg rd hsg hr]
+          exact ABIFramesScoped.transport hkont (.call hguard hcall)
         refine ⟨fr.retNode, hj, s, ks, callRet caller fr.dst? rest rv ic.st.mem ic.env, cs,
           hs, (StackSegs.of_segs hseg _).trans (.step (.pop hcall hret) (.refl _)), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hkret, hdepth, hfunc, hb'.symm,
@@ -482,7 +459,7 @@ theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
   obtain ⟨hf, hmode⟩ := Bool.and_eq_true_iff.mp h
@@ -504,65 +481,57 @@ theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx
       cases hk with
       | base hfr hdirect _ =>
         cases hfr with
-        | @cons _ _ _ _ _ _ fr ks' caller cs' parent hw hout hrest =>
+        | @cons _ _ _ _ _ fr ks' caller cs' parent hw hrest =>
           obtain ⟨errNode, ok, err, hwf⟩ := hw
-          refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, hout sg rfl, ?_⟩
-          intro s j resume blk tag reload t off mem host lbl args v _ hs hpar hbody
-            _ _ _ _ _ _ _ hst
+          refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+          intro s j resume blk tag word reload t mem host lbl args v _ hs hpar hbody _ _ _ _ _ _
           have htop := hdirect dst body e (List.mem_cons_self ..) j s hs hbody
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _
             s.irLoc.helperLabel? s.kont k ks' cs'
           rw [htop.1, hpar]
-          refine .base (Frames.transport hrest hst)
-            (fun d b ev hmem => hdirect d b ev (List.mem_cons_of_mem _ hmem)) ?_
+          refine .base hrest (fun d b ev hmem => hdirect d b ev (List.mem_cons_of_mem _ hmem)) ?_
           simpa [hpar] using htop.2
-      | scalarCall hnone _ _ _ _ _ _ _ => cases hnone
-      | okCall hnone _ _ _ _ _ _ => cases hnone
+      | scalarCall hnone _ _ _ _ _ _ => cases hnone
+      | okCall hnone _ _ _ _ _ => cases hnone
       | @fallibleCall _ _ _ _ _ _ _ fr ks' caller cs' parent sg' errNode ok err callerKont
-          hsg _ _ hwf hout hokKont herrKont hg0 hg1 hgOk hgErr hrest =>
+          hsg _ _ hwf hokKont herrKont hg0 hg1 hgOk hgErr hrest =>
         cases hsg
-        refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, hout, ?_⟩
-        intro s j resume blk tag reload t off mem host lbl args v hchoice hs hpar _
-          hcall hblk hbr hres hresP hresHead hloadVal hst
-        let cr : IRCursor := callRet caller (some tag) [] (UInt64.ofNat t) mem host
-        let mid : IRCursor :=
-          { caller with bid := s.irLoc.blockId, stmts := resume.stmts.toList
-                        st := (caller.st.setMem mem).setVReg tag (UInt64.ofNat t)
-                        env := host }
+        refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+        intro s j resume blk tag word reload t mem host lbl args v hchoice hs hpar _
+          hcall hblk hbr hres hresP hresHead
+        let cr : IRCursor := callRetTagWord caller tag word [] (UInt64.ofNat t) v mem host
+        let mid : IRCursor := { cr with bid := s.irLoc.blockId, stmts := resume.stmts.toList }
         let cf : IRCursor :=
-          { caller with bid := s.irLoc.blockId, stmts := resume.stmts.toList.tail
-                        st := ((caller.st.setMem mem).setVReg tag (UInt64.ofNat t)).setVReg reload v
-                        env := host }
+          { mid with stmts := resume.stmts.toList.tail, st := mid.st.setVReg reload v }
         have hgCall : GuardedFuture ctx callerKont.site caller cr :=
-          GuardedFuture.call hg0 hcall
+          GuardedFuture.callTagWord hg0 hcall
         have hjumpStep : IRStep ctx.target cr mid := by
           have hstep := IRStep.jump (p := ctx.target) (c := cr) (blk := blk) (tb := resume)
             (args := #[]) rfl hblk hbr hres (by simp [hresP])
-          simpa [cr, mid, callRet, hostResult, LowerProofs.bindBlockParams, hresP,
-            bindParallelVals] using hstep
+          simpa [cr, mid, callRetTagWord, LowerProofs.bindBlockParams, hresP, bindParallelVals] using hstep
         have hgJump : GuardedFuture ctx callerKont.site cr mid :=
           GuardedFuture.single (fun l hl => hg1 l hl cr rfl rfl rfl) hjumpStep
-        have hhead : resume.stmts.toList = .loadStack .b8 reload off :: resume.stmts.toList.tail := by
+        have hhead : resume.stmts.toList = .mov reload word :: resume.stmts.toList.tail := by
           obtain ⟨rest, hr⟩ := List.head?_eq_some_iff.mp hresHead
           simp [hr]
-        have hloadStep : IRStep ctx.target mid cf :=
-          IRStep.plain hhead rfl (by simp [mid, evalIRStmt, IRState.setVReg, IRState.setMem, hloadVal])
+        have hmovStep : IRStep ctx.target mid cf :=
+          IRStep.plain hhead rfl (by simp [mid, cr, callRetTagWord, evalIRStmt, IRState.setVReg])
         have hskont : s.kont = callerKont := by
           rcases hchoice with rfl | rfl
           · exact hokKont
           · exact herrKont
-        have hgLoad : GuardedFuture ctx callerKont.site mid cf := by
-          apply GuardedFuture.single _ hloadStep
+        have hgMov : GuardedFuture ctx callerKont.site mid cf := by
+          apply GuardedFuture.single _ hmovStep
           intro l hl
           rcases hchoice with rfl | rfl
           · exact hgOk l hl resume mid rfl rfl hres rfl
           · exact hgErr l hl resume mid rfl rfl hres rfl
         have hfut : GuardedFuture ctx callerKont.site caller cf :=
-          (hgCall.trans hgJump).trans hgLoad
+          (hgCall.trans hgJump).trans hgMov
         change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) cf
           s.irLoc.helperLabel? s.kont k ks' cs'
         rw [hskont, hpar]
-        exact ABIFramesScoped.transport hrest hfut hst
+        exact ABIFramesScoped.transport hrest hfut
   · refine checkUnitReturn_sound_with (K := abiK) ctx n hu ?_ ?_ ks x ms ic cs hr hp.1
     · intro x ic ks cs sg hm hk
       change ABIFramesScoped ctx x (modeOf ctx n.irLoc.helperLabel?) ic n.irLoc.helperLabel?
@@ -577,41 +546,37 @@ theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx
       cases hk with
       | base hfr hdirect _ =>
         cases hfr with
-        | @cons _ _ _ _ _ _ fr ks' caller cs' parent hw hout hrest =>
+        | @cons _ _ _ _ _ fr ks' caller cs' parent hw hrest =>
           obtain ⟨errNode, ok, err, hwf⟩ := hw
-          refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, hout sg rfl, ?_⟩
-          intro blk okBlk tag mem host lbl args hok hpar hbody _ _ _ _ _ hst
+          refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+          intro blk okBlk tag word mem host lbl args v hok hpar hbody _ _ _ _ _
           have htop := hdirect dst body e (List.mem_cons_self ..) fr.retNode ok hok hbody
           change ABIFramesScoped ctx x (modeOf ctx ok.irLoc.helperLabel?) _
             ok.irLoc.helperLabel? ok.kont k ks' cs'
           rw [htop.1, hpar]
-          refine .base (Frames.transport hrest hst)
-            (fun d b ev hmem => hdirect d b ev (List.mem_cons_of_mem _ hmem)) ?_
+          refine .base hrest (fun d b ev hmem => hdirect d b ev (List.mem_cons_of_mem _ hmem)) ?_
           simpa [hpar] using htop.2
-      | scalarCall hnone _ _ _ _ _ _ _ => cases hnone
-      | okCall hnone _ _ _ _ _ _ => cases hnone
+      | scalarCall hnone _ _ _ _ _ _ => cases hnone
+      | okCall hnone _ _ _ _ _ => cases hnone
       | @fallibleCall _ _ _ _ _ _ _ fr ks' caller cs' parent sg' errNode ok err callerKont
-          hsg _ _ hwf hout hokKont _ hg0 hg1 _ _ hrest =>
+          hsg _ _ hwf hokKont _ hg0 hg1 _ _ hrest =>
         cases hsg
-        refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, hout, ?_⟩
-        intro blk okBlk tag mem host lbl args _ hpar _ hcall hblk hbr hokBlk hokP hst
-        let cr : IRCursor := callRet caller (some tag) [] 0 mem host
-        let cf : IRCursor :=
-          { caller with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList
-                        st := (caller.st.setMem mem).setVReg tag 0, env := host }
+        refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+        intro blk okBlk tag word mem host lbl args v _ hpar _ hcall hblk hbr hokBlk hokP
+        let cr : IRCursor := callRetTagWord caller tag word [] 0 v mem host
+        let cf : IRCursor := { cr with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList }
         have hgCall : GuardedFuture ctx callerKont.site caller cr :=
-          GuardedFuture.call hg0 hcall
+          GuardedFuture.callTagWord hg0 hcall
         have hjumpStep : IRStep ctx.target cr cf := by
           have hstep := IRStep.jump (p := ctx.target) (c := cr) (blk := blk) (tb := okBlk)
             (args := #[]) rfl hblk hbr hokBlk (by simp [hokP])
-          simpa [cr, cf, callRet, hostResult, LowerProofs.bindBlockParams, hokP,
-            bindParallelVals] using hstep
+          simpa [cr, cf, callRetTagWord, LowerProofs.bindBlockParams, hokP, bindParallelVals] using hstep
         have hgJump : GuardedFuture ctx callerKont.site cr cf :=
           GuardedFuture.single (fun l hl => hg1 l hl cr rfl rfl rfl) hjumpStep
         change ABIFramesScoped ctx x (modeOf ctx ok.irLoc.helperLabel?) cf
           ok.irLoc.helperLabel? ok.kont k ks' cs'
         rw [hokKont, hpar]
-        exact ABIFramesScoped.transport hrest (hgCall.trans hgJump) hst
+        exact ABIFramesScoped.transport hrest (hgCall.trans hgJump)
 
 theorem checkFallibleReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkFallibleReturnLift ctx n = true) : NodeSimulationABI ctx n :=
@@ -676,7 +641,7 @@ def checkScalarizedOkReturn (ctx : LowerCtx) (n : LowerNode) (facts : List RegFa
   decide (n.kont = .direct none ∧ modeOf ctx n.irLoc.helperLabel? = none) &&
     scalarizedOkLabel ctx n.irLoc.helperLabel? &&
     (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-    canonicalReturnCoverage ctx.cert.nodes.size n.succs && (scalarizedOkReturn? ctx n facts).isSome
+    n.anyNode && (scalarizedOkReturn? ctx n facts).isSome
 
 def scalarizedOkReturnWith? (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
     (facts : List RegFact := []) : Option (MonoVar × VReg × Option (VReg × UInt64)) := do
@@ -727,7 +692,7 @@ def checkScalarizedOkReturnWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNod
   decide (n.kont = .direct none ∧ tbl.modeOf n.irLoc.helperLabel? = none) &&
     tbl.scalarizedOkLabel n.irLoc.helperLabel? &&
     (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-    canonicalReturnCoverage ctx.cert.nodes.size n.succs &&
+    n.anyNode &&
     (scalarizedOkReturnWith? tbl ctx n facts).isSome
 
 theorem checkScalarizedOkReturnWith_build (ctx : LowerCtx) (n : LowerNode)
@@ -916,11 +881,11 @@ theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : 
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
-  simp only [checkScalarizedOkReturn, LowerHelpers.canonicalReturnCoverage_iff, Bool.and_eq_true,
-    decide_eq_true_eq, List.all_eq_true] at h
+  simp only [checkScalarizedOkReturn, Bool.and_eq_true,
+    decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨hmode, hscalar⟩, hok⟩, hdepth⟩, hedges⟩, hsite⟩ := h
   obtain ⟨⟨v, r, act⟩, hsite⟩ := Option.isSome_iff_exists.mp hsite
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
@@ -955,23 +920,18 @@ theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : 
       cases he
       cases hk with
       | base _ _ ho => simp [hok] at ho
-      | scalarCall _ _ ho _ _ _ _ _ => simp [hok] at ho
-      | fallibleCall _ _ ho _ _ _ _ _ _ _ _ _ => simp [hok] at ho
-      | @okCall _ _ _ _ _ _ _ fr ks caller cs s _ _ hw hs hguard hout hkont =>
+      | scalarCall _ _ ho _ _ _ _ => simp [hok] at ho
+      | fallibleCall _ _ ho _ _ _ _ _ _ _ _ => simp [hok] at ho
+      | @okCall _ _ _ _ _ _ _ fr ks caller cs s _ _ hw hs hguard hkont =>
         obtain ⟨lbl, args, rest, s', hcall, hs', hbody, hfunc, hb', hrest,
           hstack, hro', hvars, hjps, hdepth, hdst, hprotected⟩ := hw
         cases Option.some.inj (hs.symm.trans hs')
-        have hj : fr.retNode ∈ n.succs := by
+        have hj : fr.retNode ∈ ctx.succsOf n := by
           have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact List.contains_iff_mem.mp (hedges fr.retNode (List.mem_range.mpr hlt.1))
+          exact ctx.mem_succsOf_any hedges hlt.1
         have hkret : abiK ctx s x (callRet caller fr.dst? rest rv ce.st.mem ce.env) k' ks cs := by
           change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k' ks cs
-          apply ABIFramesScoped.transport hkont (.call hguard hcall)
-          intro sg hsg
-          cases hr : fr.dst? with
-          | none => rfl
-          | some rd =>
-            simp [hostResult, IRState.setVReg, IRState.setMem, hout sg rd hsg hr]
+          exact ABIFramesScoped.transport hkont (.call hguard hcall)
         refine ⟨fr.retNode, hj, s, ks, callRet caller fr.dst? rest rv ce.st.mem ce.env, cs,
           hs, (StackSegs.of_segs hseg _).trans (.step (.pop hcall hret) (.refl _)), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hkret, hdepth, hfunc, hb'.symm,
@@ -1160,7 +1120,7 @@ theorem checkDirect_sound : RuleSound checkDirect := by
         · intro code' env' k' mc' hstep
           cases hstep with
           | retFrame hx =>
-            refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+            refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, (by simpa only [abiK, abiScopedK, hloc] using hrest), hdepth,
               hloc ▸ hf, hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, ?_, ?_⟩
             · intro p hp
@@ -1232,7 +1192,7 @@ theorem checkInlineBody_sound : RuleSound checkInlineBody := by
       | letVal he => cases hcall.symm.trans he
       | letCall he =>
         cases hcall.symm.trans he
-        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
           hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
         · change ABIFramesScoped ctx x _ _ s.irLoc.helperLabel? s.kont _ _ _
@@ -1257,7 +1217,7 @@ theorem checkInlineBody_sound : RuleSound checkInlineBody := by
 
 /-- The preheader consumes no source step. Its first value or join-point binder supplies that step. -/
 def checkRecursiveHeader (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  pendingNotAt ctx n.kont.site n.irLoc && (OrdinaryLift.checkJumpSafe ctx n && n.rule == .inline &&
+  pendingNotAt ctx n.kont.site n.irLoc && (n.rule == .inline &&
     match n.srcCode, n.succs with
   | .letBind dst _ _, [j] => Id.run do
     let some s := ctx.cert.nodes[j]? | return false
@@ -1295,7 +1255,6 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
   intro ctx n h
   obtain ⟨hguard, h⟩ := Bool.and_eq_true_iff.mp h
   obtain ⟨hprefix, h⟩ := Bool.and_eq_true_iff.mp h
-  have hsafe := (Bool.and_eq_true_iff.mp hprefix).1
   split at h
   next dst rhs body j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
@@ -1346,18 +1305,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
         ?_, hen, ?_, ?_, hv', ?_⟩
       · change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) out s.irLoc.helperLabel? s.kont k ks cs
         rw [hlabel]
-        have hstable : stable (modeOf ctx n.irLoc.helperLabel?) ic.st out.st := by
-          intro sg hsg
-          have hh := hsafe
-          simp only [OrdinaryLift.checkJumpSafe, hsg, hfunc] at hh
-          have hn := of_decide_eq_true
-            (List.all_eq_true.mp hh hdr (List.mem_of_find?_eq_some hh'))
-          apply Eq.symm
-          apply bindParallelVals_vregs_not_mem
-          intro r v hr he
-          exact hn (he ▸ (List.of_mem_zip hr).1)
         have hk' := ABIFramesScoped.transport hk
-          (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep) hstable
+          (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep)
         rw [hmode] at hk'
         cases hsk : s.kont with
         | direct site =>
@@ -1385,7 +1334,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next jVar jps jb body j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
     split at h
@@ -1435,18 +1385,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
         ?_, hen, ?_, ?_, hv', ?_⟩
       · change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) out s.irLoc.helperLabel? s.kont k ks cs
         rw [hlabel]
-        have hstable : stable (modeOf ctx n.irLoc.helperLabel?) ic.st out.st := by
-          intro sg hsg
-          have hh := hsafe
-          simp only [OrdinaryLift.checkJumpSafe, hsg, hfunc] at hh
-          have hn := of_decide_eq_true
-            (List.all_eq_true.mp hh hdr (List.mem_of_find?_eq_some hh'))
-          apply Eq.symm
-          apply bindParallelVals_vregs_not_mem
-          intro r v hr he
-          exact hn (he ▸ (List.of_mem_zip hr).1)
         have hk' := ABIFramesScoped.transport hk
-          (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep) hstable
+          (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hstep)
         rw [hmode] at hk'
         cases hsk : s.kont with
         | direct site =>
@@ -1474,7 +1414,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 def checkJumpValue (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -1533,7 +1474,7 @@ theorem checkJumpValue_sound : RuleSound checkJumpValue := by
       refine ⟨code, env, k, mc, he, hc, ?_, hd, hfunc, rfl, ⟨hdr, hh', rfl⟩,
         hm, hen, hsp, hro, hv, hj⟩
       exact ABIFramesScoped.transport hk
-        (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hjumpStep) (fun _ _ => rfl)
+        (.single_checked hguard ⟨hfunc, hbid, blk, hb0, hstmts⟩ hjumpStep)
     obtain ⟨ha, hb⟩ := checkValueABI_sound ctx _ hval ks x ms out cs hr' hinv
     constructor
     · intro y hy
@@ -1541,12 +1482,13 @@ theorem checkJumpValue_sound : RuleSound checkJumpValue := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 def checkInlineLoopEntryWith (cap : LowerCtx → LowerNode → LowerNode → VarRep → Bool)
     (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  OrdinaryLift.checkJumpSafe ctx n && n.rule == .inline && match n.srcCode, n.succs with
+  n.rule == .inline && match n.srcCode, n.succs with
   | .letBind dst (.app fn args) cont, [j] => Id.run do
     let some decl := findDecl ctx.source fn | return false
     let some s := ctx.cert.nodes[j]? | return false
@@ -1586,7 +1528,6 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
   obtain ⟨h, hguard⟩ := Bool.and_eq_true_iff.mp h
   unfold checkInlineLoopEntryWith at h
   obtain ⟨hprefix, h⟩ := Bool.and_eq_true_iff.mp h
-  have hsafe := (Bool.and_eq_true_iff.mp hprefix).1
   split at h
   next dst fn args cont j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
@@ -1649,7 +1590,7 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -1670,17 +1611,8 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
               exact ⟨v, he, savedTo_sound hsave hm hf hb ⟨blk, hblk0, hstmts⟩⟩
             · rw [hflow.1]
               exact hk
-          apply ABIFramesScoped.transport hentry
+          exact ABIFramesScoped.transport hentry
             (.single_checked (by simpa only [hmode, KontMode.site] using hguard) ⟨hf, hb, blk, hblk0, hstmts⟩ hjump)
-          intro sg hsg
-          have hs := hsafe
-          simp only [OrdinaryLift.checkJumpSafe, hsg, hf] at hs
-          have hn := of_decide_eq_true
-            (List.all_eq_true.mp hs hdrBlk (List.mem_of_find?_eq_some htarget))
-          apply Eq.symm
-          apply bindParallelVals_vregs_not_mem
-          intro r v hr he
-          exact hn (he ▸ (List.of_mem_zip hr).1)
         · intro d hs
           exact hd d (hdepthS.symm.trans hs)
         · show s.irLoc.func? ctx.target = some ic.func
@@ -1724,7 +1656,7 @@ theorem checkInline_sound : RuleSound checkInline := by
   · exact checkJumpValue_sound ctx n h
 
 def checkTailCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  pendingNotAt ctx n.kont.site n.irLoc && (OrdinaryLift.checkJumpSafe ctx n && n.rule == .inline &&
+  pendingNotAt ctx n.kont.site n.irLoc && (n.rule == .inline &&
     match n.srcCode, n.succs with
   | .letBind dst (.app fn args) cont, [j] => Id.run do
     let some decl := findDecl ctx.source fn | return false
@@ -1752,7 +1684,6 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
   intro ctx n h
   obtain ⟨hguard, h⟩ := Bool.and_eq_true_iff.mp h
   obtain ⟨hprefix, h⟩ := Bool.and_eq_true_iff.mp h
-  have hsafe := (Bool.and_eq_true_iff.mp hprefix).1
   split at h
   next dst fn args cont j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
@@ -1811,23 +1742,14 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
         · change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont _ _ _
           rw [hmode', hslabel]
           have htrans := ABIFramesScoped.transport hk
-            (.single_checked hguard ⟨hf, hb, blk, hblk0, hstmts⟩ hjump) (by
-              intro sg hsg
-              have hs := hsafe
-              simp only [OrdinaryLift.checkJumpSafe, hsg, hf] at hs
-              have hn := of_decide_eq_true
-                (List.all_eq_true.mp hs hdrBlk (List.mem_of_find?_eq_some htarget))
-              apply Eq.symm
-              apply bindParallelVals_vregs_not_mem
-              intro r v hr he
-              exact hn (he ▸ (List.of_mem_zip hr).1))
+            (.single_checked hguard ⟨hf, hb, blk, hblk0, hstmts⟩ hjump)
           cases hnk : n.kont with
           | direct j0 =>
             simp only [hnk, beq_iff_eq] at hkontOk
@@ -1875,8 +1797,11 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
   rw [hm] at hk
   cases hk with
   | lift h =>
-    exact base ks x ms ic cs
+    obtain ⟨h1, h2⟩ := base ks x ms ic cs
       ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ hp
+    refine ⟨h1, fun c e k' m hm' => ?_⟩
+    obtain ⟨j, hj, rest⟩ := h2 c e k' m hm'
+    exact ⟨j, ctx.succsOf_mono hj rfl fun h => (LowerNode.anyNode_direct hm).symm.trans h, rest⟩
   | @tail _ _ _ _ _ dst e0 k _ _ hdmem h =>
     simp only [checkUnwind] at hu
     split at hu
@@ -1892,7 +1817,7 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
       · intro code' env' k' mc' hstep
         cases hstep with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
           refine ⟨_, _, _, _, rfl, hs.symm, ?_, ?_, ?_, ?_, ?_,
             hmem, hen, hsp, hro, ?_, ?_⟩
           · change ABIFramesScoped ctx x _ _ t.irLoc.helperLabel? t.kont _ _ _
@@ -1934,52 +1859,13 @@ def checkJoinedStepReturnSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       args = #[tr, payload] ∧ tb.params = #[tagReg, payloadReg] ∧
       t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ ∧
       (rep = .joinedStep tagReg payloadReg ∨ rep = .ctorTag tag [.reg payloadReg, .erased]) ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep))
   | _, _ => false
 
 /-- Joined returns guard both departures against the complete pending chain. -/
 def checkJoinedStepReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkJoinedStepReturnSyntax ctx n && pendingNotAt ctx n.kont.site n.irLoc &&
     pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-def checkJoinedStepReturnSyntaxWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match n.kont, n.srcCode with
-  | .direct (some (j, dst)), .ret v => Id.run do
-    let some t := ctx.cert.nodes[j]? | return false
-    let some (.ctorTag tag [.reg payload, .erased]) := n.varMap.lookup? v | return false
-    let some rep := t.varMap.lookup? dst | return false
-    let some f := n.irLoc.func? ctx.target | return false
-    let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
-    let [.constImm tr imm] := b.stmts.toList.drop n.irLoc.stmtIdx | return false
-    let .jmp target args := b.term | return false
-    let some tb := findBlock? f.blocks.toList target | return false
-    let [tagReg, payloadReg] := tb.params.toList | return false
-    return decide (j ∈ n.succs ∧ (tag = 0 ∨ tag = 1) ∧
-      imm = (if tag = 0 then 0 else 1) ∧ tr ≠ payload ∧ tagReg ≠ payloadReg ∧
-      args = #[tr, payload] ∧ tb.params = #[tagReg, payloadReg] ∧
-      t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ ∧
-      (rep = .joinedStep tagReg payloadReg ∨ rep = .ctorTag tag [.reg payloadReg, .erased]) ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-      ∀ sg ∈ (tbl.modeOf n.irLoc.helperLabel?).toList,
-        sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
-  | _, _ => false
-
-theorem checkJoinedStepReturnSyntaxWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkJoinedStepReturnSyntaxWith (buildABITables ctx) ctx n =
-      checkJoinedStepReturnSyntax ctx n := by
-  unfold checkJoinedStepReturnSyntaxWith checkJoinedStepReturnSyntax
-  simp only [ABITables.modeOf_build]
-
-def checkJoinedStepReturnWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkJoinedStepReturnSyntaxWith tbl ctx n && pendingNotAt ctx n.kont.site n.irLoc &&
-    pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-theorem checkJoinedStepReturnWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkJoinedStepReturnWith (buildABITables ctx) ctx n = checkJoinedStepReturn ctx n := by
-  simp only [checkJoinedStepReturnWith, checkJoinedStepReturn,
-    checkJoinedStepReturnSyntaxWith_build]
 
 theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
   intro ctx n h
@@ -2017,7 +1903,7 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
     split at h
     all_goals try contradiction
     rename_i tagReg payloadReg hps
-    obtain ⟨hj, htag, rfl, hne, hregs, rfl, hparams, hloc, hrep, hdst, hsafe⟩ := of_decide_eq_true h
+    obtain ⟨hj, htag, rfl, hne, hregs, rfl, hparams, hloc, hrep, hdst⟩ := of_decide_eq_true h
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
       hmem, hen, hsp, hro, hv, hjp⟩ := hrel
@@ -2068,16 +1954,12 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨htr, htag, hpay⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg,
-              htr, htag, hpay]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -2233,63 +2115,12 @@ def checkJoinedStepReturnFactsSyntax (fs : List RegFact) (ctx : LowerCtx) (n : L
       (rep = .joinedStep tagReg payloadReg ∨
         rep = .ctorTag tag [.reg payloadReg, .erased] ∨
         rep = .joinedStruct tagReg (.boolReg payloadReg) payloadReg) ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep))
   | _, _ => false
 
 def checkJoinedStepReturnFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkJoinedStepReturnFactsSyntax fs ctx n && pendingNotAt ctx n.kont.site n.irLoc &&
     pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-def checkJoinedStepReturnFactsSyntaxWith (tbl : ABITables) (fs : List RegFact)
-    (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match n.kont, n.srcCode with
-  | .direct (some (j, dst)), .ret v => Id.run do
-    let some t := ctx.cert.nodes[j]? | return false
-    let some (.ctorTag tag [payRep, .erased]) := n.varMap.lookup? v | return false
-    let some rep := t.varMap.lookup? dst | return false
-    let some f := n.irLoc.func? ctx.target | return false
-    let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
-    let [.constImm tr imm] := b.stmts.toList.drop n.irLoc.stmtIdx | return false
-    let .jmp target args := b.term | return false
-    let [tagArg, payload] := args.toList | return false
-    let some tb := findBlock? f.blocks.toList target | return false
-    let [tagReg, payloadReg] := tb.params.toList | return false
-    let isBoolStruct := rep == .joinedStruct tagReg (.boolReg payloadReg) payloadReg
-    let payOk :=
-      if isBoolStruct && tag == 0 then payloadMatchesBoolReg fs payRep payload
-      else payloadMatchesReg fs payRep payload
-    return payOk && decide (j ∈ n.succs ∧ (tag = 0 ∨ tag = 1) ∧
-      imm = (if tag = 0 then 0 else 1) ∧ tagArg = tr ∧ tr ≠ payload ∧ tagReg ≠ payloadReg ∧
-      args = #[tr, payload] ∧ tb.params = #[tagReg, payloadReg] ∧
-      t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ ∧
-      (rep = .joinedStep tagReg payloadReg ∨
-        rep = .ctorTag tag [.reg payloadReg, .erased] ∨
-        rep = .joinedStruct tagReg (.boolReg payloadReg) payloadReg) ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-      ∀ sg ∈ (tbl.modeOf n.irLoc.helperLabel?).toList,
-        sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
-  | _, _ => false
-
-theorem checkJoinedStepReturnFactsSyntaxWith_build (fs : List RegFact) (ctx : LowerCtx)
-    (n : LowerNode) :
-    checkJoinedStepReturnFactsSyntaxWith (buildABITables ctx) fs ctx n =
-      checkJoinedStepReturnFactsSyntax fs ctx n := by
-  unfold checkJoinedStepReturnFactsSyntaxWith checkJoinedStepReturnFactsSyntax
-  simp only [ABITables.modeOf_build]
-
-def checkJoinedStepReturnFactsWith (tbl : ABITables) (fs : List RegFact)
-    (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkJoinedStepReturnFactsSyntaxWith tbl fs ctx n && pendingNotAt ctx n.kont.site n.irLoc &&
-    pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-theorem checkJoinedStepReturnFactsWith_build (fs : List RegFact) (ctx : LowerCtx)
-    (n : LowerNode) :
-    checkJoinedStepReturnFactsWith (buildABITables ctx) fs ctx n =
-      checkJoinedStepReturnFacts fs ctx n := by
-  simp only [checkJoinedStepReturnFactsWith, checkJoinedStepReturnFacts,
-    checkJoinedStepReturnFactsSyntaxWith_build]
 
 theorem checkJoinedStepReturnFacts_step {fs ctx n ks x ms ic cs}
     (h : checkJoinedStepReturnFacts fs ctx n = true)
@@ -2298,7 +2129,7 @@ theorem checkJoinedStepReturnFacts_step {fs ctx n ks x ms ic cs}
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ i ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[i]? = some n' ∧
+      ∃ i ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[i]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith abiScopedK ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   unfold checkJoinedStepReturnFacts at h
@@ -2339,7 +2170,7 @@ theorem checkJoinedStepReturnFacts_step {fs ctx n ks x ms ic cs}
     all_goals try contradiction
     rename_i tagReg payloadReg hps
     obtain ⟨hpay, hdec⟩ := Bool.and_eq_true_iff.mp h
-    obtain ⟨hj, htag, rfl, htagArg, hne, hregs, hargsEq, hparams, hloc, hrep, hdst, hsafe⟩ :=
+    obtain ⟨hj, htag, rfl, htagArg, hne, hregs, hargsEq, hparams, hloc, hrep, hdst⟩ :=
       of_decide_eq_true hdec
     subst tagArg
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
@@ -2390,17 +2221,13 @@ theorem checkJoinedStepReturnFacts_step {fs ctx n ks x ms ic cs}
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel?
               t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨htr, htag', hpay'⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg,
-              htr, htag', hpay']
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -2550,9 +2377,7 @@ def checkBoolJoinedStepReturnSyntax (ctx : LowerCtx) (n : LowerNode)
       args = #[tr, payload] ∧ tb.params = #[tagReg, payloadReg] ∧
       t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ ∧
       rep = .ctorTag tag [.boolReg payloadReg, .erased] ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep))
   | _, _ => false
 
 /-- Joined returns guard both departures against the complete pending chain. -/
@@ -2560,50 +2385,6 @@ def checkBoolJoinedStepReturn (ctx : LowerCtx) (n : LowerNode)
     (facts : List RegFact := []) : Bool :=
   checkBoolJoinedStepReturnSyntax ctx n facts && pendingNotAt ctx n.kont.site n.irLoc &&
     pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-def checkBoolJoinedStepReturnSyntaxWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
-    (facts : List RegFact := []) : Bool :=
-  match n.kont, n.srcCode with
-  | .direct (some (j, dst)), .ret v => Id.run do
-    let some t := ctx.cert.nodes[j]? | return false
-    let some (.ctorTag tag [payRep, .erased]) := n.varMap.lookup? v | return false
-    let some rep := t.varMap.lookup? dst | return false
-    let some f := n.irLoc.func? ctx.target | return false
-    let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
-    let [.constImm tr imm] := b.stmts.toList.drop n.irLoc.stmtIdx | return false
-    let .jmp target args := b.term | return false
-    let [tagArg, payload] := args.toList | return false
-    let some tb := findBlock? f.blocks.toList target | return false
-    let [tagReg, payloadReg] := tb.params.toList | return false
-    return checkPayloadReturn true facts payRep payload &&
-      decide (j ∈ n.succs ∧ (tag = 0 ∨ tag = 1) ∧
-        imm = (if tag = 0 then 0 else 1) ∧ tagArg = tr ∧ tr ≠ payload ∧ tagReg ≠ payloadReg ∧
-        args = #[tr, payload] ∧ tb.params = #[tagReg, payloadReg] ∧
-        t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ ∧
-        rep = .ctorTag tag [.boolReg payloadReg, .erased] ∧
-        (∀ p ∈ t.varMap, p.1 = dst → p.2 = rep) ∧
-        ∀ sg ∈ (tbl.modeOf n.irLoc.helperLabel?).toList,
-          sg.out ≠ tr ∧ sg.out ≠ tagReg ∧ sg.out ≠ payloadReg)
-  | _, _ => false
-
-theorem checkBoolJoinedStepReturnSyntaxWith_build (ctx : LowerCtx) (n : LowerNode)
-    (facts : List RegFact := []) :
-    checkBoolJoinedStepReturnSyntaxWith (buildABITables ctx) ctx n facts =
-      checkBoolJoinedStepReturnSyntax ctx n facts := by
-  unfold checkBoolJoinedStepReturnSyntaxWith checkBoolJoinedStepReturnSyntax
-  simp only [ABITables.modeOf_build]
-
-def checkBoolJoinedStepReturnWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
-    (facts : List RegFact := []) : Bool :=
-  checkBoolJoinedStepReturnSyntaxWith tbl ctx n facts && pendingNotAt ctx n.kont.site n.irLoc &&
-    pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }
-
-theorem checkBoolJoinedStepReturnWith_build (ctx : LowerCtx) (n : LowerNode)
-    (facts : List RegFact := []) :
-    checkBoolJoinedStepReturnWith (buildABITables ctx) ctx n facts =
-      checkBoolJoinedStepReturn ctx n facts := by
-  simp only [checkBoolJoinedStepReturnWith, checkBoolJoinedStepReturn,
-    checkBoolJoinedStepReturnSyntaxWith_build]
 
 theorem boolJoinedReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : List RegFact)
     (h : checkBoolJoinedStepReturn ctx n facts = true)
@@ -2613,7 +2394,7 @@ theorem boolJoinedReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : Li
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
   unfold checkBoolJoinedStepReturn at h
@@ -2654,7 +2435,7 @@ theorem boolJoinedReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : Li
     all_goals try contradiction
     rename_i tagReg payloadReg hps
     obtain ⟨hpay, h⟩ := Bool.and_eq_true_iff.mp h
-    obtain ⟨hj, _htag, rfl, _htagArg, hne, hregs, rfl, hparams, hloc, hrep, hdst, hsafe⟩ :=
+    obtain ⟨hj, _htag, rfl, _htagArg, hne, hregs, rfl, hparams, hloc, hrep, hdst⟩ :=
       of_decide_eq_true h
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
       hmem, hen, hsp, hro, hv, hjp⟩ := hrel
@@ -2705,16 +2486,12 @@ theorem boolJoinedReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : Li
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨htr, htag, hpay⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg,
-              htr, htag, hpay]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -2763,37 +2540,46 @@ def checkBase (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkScalarizedOkReturn ctx n ||
     (checkJoinedStepReturn ctx n || LowerPairJoinReturn.checkPairJoinReturn ctx n ||
       LowerStructJoinReturn.checkStructJoinReturn ctx n || checkDirect ctx n) ||
-    checkScalarReturnLift ctx {n with rule := .helperRet} ||
-    checkFallibleReturnLift ctx {n with rule := .fallibleRet} ||
+    (n.anyNode && (checkScalarReturnLift ctx {n with rule := .helperRet} ||
+      checkFallibleReturnLift ctx {n with rule := .fallibleRet})) ||
     (checkBaseABI ctx n &&
       (LowerReturn.checkReturn ctx {n with rule := .ret} ||
-        checkHelperReturnABI ctx {n with rule := .helperRet} ||
-        checkFallibleReturn ctx {n with rule := .fallibleRet}))
+        (n.anyNode && (checkHelperReturnABI ctx {n with rule := .helperRet} ||
+          checkFallibleReturn ctx {n with rule := .fallibleRet}))))
 
 theorem checkBase_sound (ctx : LowerCtx) (n : LowerNode)
     (hkind : checkFunctionKinds ctx.target = true) (h : checkBase ctx n = true) :
     NodeSimulation ctx n := by
   obtain h0 | hb := Bool.or_eq_true_iff.mp h
-  · obtain h1 | hfl := Bool.or_eq_true_iff.mp h0
-    · obtain hnew | hsl := Bool.or_eq_true_iff.mp h1
-      · obtain hok | hd := Bool.or_eq_true_iff.mp hnew
-        · exact checkScalarizedOkReturn_sound ctx n hok
-        · obtain hjp | hd := Bool.or_eq_true_iff.mp hd
-          · obtain hjp0 | hsj := Bool.or_eq_true_iff.mp hjp
-            · obtain hj | hp := Bool.or_eq_true_iff.mp hjp0
-              · exact checkJoinedStepReturn_sound ctx n hj
-              · exact LowerPairJoinReturn.checkPairJoinReturn_sound ctx n hp
-            · exact LowerStructJoinReturn.checkStructJoinReturn_sound ctx n hsj
-          · exact checkDirect_sound ctx n hd
-      · exact checkScalarReturnLift_sound ctx {n with rule := .helperRet} hkind hsl
-    · exact checkFallibleReturnLift_sound ctx {n with rule := .fallibleRet} hfl
+  · obtain hnew | hsl := Bool.or_eq_true_iff.mp h0
+    · obtain hok | hd := Bool.or_eq_true_iff.mp hnew
+      · exact checkScalarizedOkReturn_sound ctx n hok
+      · obtain hjp | hd := Bool.or_eq_true_iff.mp hd
+        · obtain hjp0 | hsj := Bool.or_eq_true_iff.mp hjp
+          · obtain hj | hp := Bool.or_eq_true_iff.mp hjp0
+            · exact checkJoinedStepReturn_sound ctx n hj
+            · exact LowerPairJoinReturn.checkPairJoinReturn_sound ctx n hp
+          · exact LowerStructJoinReturn.checkStructJoinReturn_sound ctx n hsj
+        · exact checkDirect_sound ctx n hd
+    · obtain ⟨hany, hsl⟩ := Bool.and_eq_true_iff.mp hsl
+      obtain hsl | hfl := Bool.or_eq_true_iff.mp hsl
+      · exact NodeSimulationWith.of_rule (checkScalarReturnLift_sound ctx {n with rule := .helperRet} hkind hsl)
+          (fun _ => hany) fun _ _ _ _ _ h => h
+      · exact NodeSimulationWith.of_rule (checkFallibleReturnLift_sound ctx {n with rule := .fallibleRet} hfl)
+          (fun _ => hany) fun _ _ _ _ _ h => h
   · obtain ⟨hg, hb⟩ := Bool.and_eq_true_iff.mp hb
     apply base_simulation hg
-    rcases Bool.or_eq_true_iff.mp hb with hab | hf
-    · obtain ha | hb := Bool.or_eq_true_iff.mp hab
-      · exact checkReturnABI_sound ctx {n with rule := .ret} ha
-      · exact checkHelperReturnABI_sound ctx {n with rule := .helperRet} hkind hb
-    · exact scratch_simulation (checkFallibleReturn_sound ctx {n with rule := .fallibleRet} hf)
+    rcases Bool.or_eq_true_iff.mp hb with ha | hb
+    · exact NodeSimulationWith.of_rule (checkReturnABI_sound ctx {n with rule := .ret} ha) (ha := fun h => by
+        rw [LowerNode.anyNode_of_rule_false (n := { n with rule := .ret }) (by rfl)] at h
+        contradiction) (hrel := fun _ _ _ _ _ h => h)
+    · obtain ⟨hany, hb⟩ := Bool.and_eq_true_iff.mp hb
+      obtain hb | hf := Bool.or_eq_true_iff.mp hb
+      · exact NodeSimulationWith.of_rule (checkHelperReturnABI_sound ctx {n with rule := .helperRet} hkind hb)
+          (fun _ => hany) fun _ _ _ _ _ h => h
+      · exact NodeSimulationWith.of_rule
+          (scratch_simulation (checkFallibleReturn_sound ctx {n with rule := .fallibleRet} hf))
+          (fun _ => hany) fun _ _ _ _ _ h => h
 
 def checkInlineRet (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .inline && match n.kont with
@@ -2802,33 +2588,33 @@ def checkInlineRet (ctx : LowerCtx) (n : LowerNode) : Bool :=
 
 def checkBaseWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkScalarizedOkReturnWith tbl ctx n ||
-    (checkJoinedStepReturnWith tbl ctx n || LowerPairJoinReturn.checkPairJoinReturn ctx n ||
+    (checkJoinedStepReturn ctx n || LowerPairJoinReturn.checkPairJoinReturn ctx n ||
       LowerStructJoinReturn.checkStructJoinReturn ctx n || checkDirect ctx n) ||
-    checkScalarReturnLiftWith tbl ctx {n with rule := .helperRet} ||
-    checkFallibleReturnLiftWith tbl ctx {n with rule := .fallibleRet} ||
+    (n.anyNode && (checkScalarReturnLiftWith tbl ctx {n with rule := .helperRet} ||
+      checkFallibleReturnLiftWith tbl ctx {n with rule := .fallibleRet})) ||
     (checkBaseABIWith tbl ctx n &&
       (LowerReturn.checkReturn ctx {n with rule := .ret} ||
-        checkHelperReturnABIWith tbl ctx {n with rule := .helperRet} ||
-        checkFallibleReturnWith tbl.modes ctx {n with rule := .fallibleRet}))
+        (n.anyNode && (checkHelperReturnABIWith tbl ctx {n with rule := .helperRet} ||
+          checkFallibleReturnWith tbl.modes ctx {n with rule := .fallibleRet}))))
 
 theorem checkBaseWith_build (ctx : LowerCtx) (n : LowerNode) :
     checkBaseWith (buildABITables ctx) ctx n = checkBase ctx n := by
   unfold checkBaseWith checkBase
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
-  simp only [hmodes, checkScalarizedOkReturnWith_build, checkJoinedStepReturnWith_build,
+  simp only [hmodes, checkScalarizedOkReturnWith_build,
     checkScalarReturnLiftWith_build, checkFallibleReturnLiftWith_build,
     checkBaseABIWith_build, checkHelperReturnABIWith_build,
     checkFallibleReturnWith_buildModeTable]
 
 def checkInlineRetWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .inline && match n.kont with
-  | .direct _ => checkJoinedStepReturnWith tbl ctx n || checkDirect ctx n
+  | .direct _ => checkJoinedStepReturn ctx n || checkDirect ctx n
   | .loop i ds => checkUnwind ctx n ds && checkBaseWith tbl ctx {n with kont := .direct i}
 
 theorem checkInlineRetWith_build (ctx : LowerCtx) (n : LowerNode) :
     checkInlineRetWith (buildABITables ctx) ctx n = checkInlineRet ctx n := by
   unfold checkInlineRetWith checkInlineRet
-  simp only [checkJoinedStepReturnWith_build, checkBaseWith_build]
+  simp only [checkBaseWith_build]
 
 theorem checkInlineRet_sound (ctx : LowerCtx) (n : LowerNode)
     (hkind : checkFunctionKinds ctx.target = true) (h : checkInlineRet ctx n = true) :
@@ -2852,9 +2638,9 @@ theorem checkInlineLoopExit_sound (ctx : LowerCtx) (n : LowerNode)
 
 /-- ABI transport retains saved captures along the entire recursive execution. -/
 theorem inlineLoop_preserves_suspended_caller {ctx x m a b label km k ks cs}
-    (h : ABIFrames ctx x m a label km k ks cs) (hr : InlineFuture ctx.target a b)
-    (hs : LowerHelperABI.stable m a.st b.st) : ABIFrames ctx x m b label km k ks cs :=
-  h.transport hr hs
+    (h : ABIFrames ctx x m a label km k ks cs) (hr : InlineFuture ctx.target a b) :
+    ABIFrames ctx x m b label km k ks cs :=
+  h.transport hr
 
 end InlineLift
 
@@ -2904,7 +2690,7 @@ theorem checkInlineBody_sound : RuleSound checkInlineBody := by
       | letVal he => cases hcall.symm.trans he
       | letCall he =>
         cases hcall.symm.trans he
-        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
           hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
         · change ABIFramesScoped ctx x _ _ s.irLoc.helperLabel? s.kont _ _ _
@@ -2943,7 +2729,6 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
   obtain ⟨h, hguard⟩ := Bool.and_eq_true_iff.mp h
   unfold InlineLift.checkInlineLoopEntryWith at h
   obtain ⟨hprefix, h⟩ := Bool.and_eq_true_iff.mp h
-  have hsafe := (Bool.and_eq_true_iff.mp hprefix).1
   split at h
   next dst fn args cont j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
@@ -3006,7 +2791,7 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -3027,17 +2812,8 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
               exact ⟨v, he, savedTo_sound hsave hm hf hb ⟨blk, hblk0, hstmts⟩⟩
             · rw [hflow.1]
               exact hk
-          apply ABIFramesScoped.transport hentry
+          exact ABIFramesScoped.transport hentry
             (.single_checked (by simpa only [hmode, KontMode.site] using hguard) ⟨hf, hb, blk, hblk0, hstmts⟩ hjump)
-          intro sg hsg
-          have hs := hsafe
-          simp only [OrdinaryLift.checkJumpSafe, hsg, hf] at hs
-          have hn := of_decide_eq_true
-            (List.all_eq_true.mp hs hdrBlk (List.mem_of_find?_eq_some htarget))
-          apply Eq.symm
-          apply bindParallelVals_vregs_not_mem
-          intro r v hr he
-          exact hn (he ▸ (List.of_mem_zip hr).1)
         · intro d hs
           exact hd d (hdepthS.symm.trans hs)
         · show s.irLoc.func? ctx.target = some ic.func
@@ -3089,7 +2865,7 @@ theorem checkDirect_sound : RuleSound checkDirect := by
         · intro code' env' k' mc' hstep
           cases hstep with
           | retFrame hx =>
-            refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+            refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, (by simpa only [abiScopedK, hloc] using hrest), hdepth,
               hloc ▸ hf, hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, ?_, ?_⟩
             · intro p hp

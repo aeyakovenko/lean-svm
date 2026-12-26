@@ -28,7 +28,7 @@ theorem edgeMoveArray_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
   simp only [getLoc_eq_L alloc ls h]
 
 def entryPrologueMoveArrayL (ls : List (VReg × Loc)) (params : List VReg) : Array (Loc × Loc) :=
-  (List.zip params [Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5]).toArray.map
+  (List.zip params argRegList).toArray.map
     (fun (p, r) => (getLocL ls p, .reg r))
 
 theorem entryPrologueMoveArray_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
@@ -47,7 +47,7 @@ theorem prologueCode_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
 
 def checkParametersL (f : Func) (total : Nat) (ls : List (VReg × Loc)) : Bool :=
   let base := alignedBaseStack f.stackAllocBytes
-  decide (f.params.size ≤ 5) && listNoDup f.params.toList &&
+  decide (f.params.size ≤ 7) && listNoDup f.params.toList &&
   pairwiseDisjointLocsL ls f.params.toList &&
   f.params.toList.all (fun v =>
     vregLocValidL base total ls v &&
@@ -120,13 +120,16 @@ def operandCodeL (ls : List (VReg × Loc)) : Term → List Insn
   | .ret v =>
     let (vr, code) := loadVRegL ls v .r0 #[]
     (if vr == Reg.r0 then code else code.push (.alu64Reg .mov .r0 vr)).toList
+  | .retTagWord t w =>
+    (emitSingleLocMove (.reg .r1) (getLocL ls w) .r5
+      (emitSingleLocMove (.reg .r0) (getLocL ls t) .r5 #[])).toList
   | _ => []
 
 theorem operandCode_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (t : Term) :
     operandCode alloc t = operandCodeL ls t := by
   cases t
-  all_goals simp only [operandCode, operandCodeL, loadVReg_eq_L alloc ls h]
+  all_goals simp only [operandCode, operandCodeL, loadVReg_eq_L alloc ls h, getLoc_eq_L alloc ls h]
   all_goals rfl
 
 def targetChecksBoolL (base total : Nat) (inCert outCert : List (BlockId × List VReg))
@@ -369,7 +372,7 @@ def emittedChecksAtL (f : Func) (orderedBlocks : Array Block) (ls : List (VReg �
   checkPath code (code.size + 1) tpc opCode dpc &&
   (termArms b.term).all (checkArmAtL f ls code b dpc) &&
   (match b.term with
-   | .ret _ => decide (code[dpc]? = some .exit)
+   | .ret _ | .retTagWord _ _ => decide (code[dpc]? = some .exit)
    | .unreach => false
    | _ => true) &&
   decide (code.toList.take tpc = marked.toList.take tpc)

@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.LowerABIEndToEnd
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerRefusal
+import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -27,6 +28,8 @@ open LowerRegFacts LowerNarrowMask LowerFactsReplay
 inductive LowerReplayMode where
   | direct
   | cursorScratch
+  /-- Programs with stack buffers (#173): the stack cell is the only private memory. -/
+  | cell
   deriving DecidableEq, Repr
 
 /-- Per-node lowering predicate selected by `LowerReplayMode`, matching the exact node check
@@ -39,6 +42,8 @@ def replayNodePred (mode : LowerReplayMode) (tbl : ABITables) (outs : List OutSl
         checkABICoreFactsCertWithTbl tbl outs rf nf ctx n
   | .cursorScratch =>
       checkCursorScratchNodeCertWithTbl tbl outs rf nf ctx n
+  | .cell =>
+      LowerStackCell.checkCellNode outs rf nf ctx n
 
 /-- Certificate nodes belonging to the function identified by `label?` (`none` = entry). -/
 def funcNodes (cert : LowerCert) (label? : Option String) : List LowerNode :=
@@ -153,7 +158,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x
             (.running code' env' k' mc') ic' cs')) :
@@ -161,7 +166,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith (certifiedCertK rf.cert nf.cert) ctx n' ks' x
           (.running code' env' k' mc') ic' cs') := by
@@ -211,26 +216,15 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
         · exact LowerControl.checkJmpZeroFacts_step
             (fun hloc hflow hk => by simpa only [LowerABIEndToEnd.abiK, abiScopedK, hloc, hflow.1] using hk)
             hcode hz0 hrA hhere
-        · obtain ⟨⟨hjmp, hsafe⟩, hpend⟩ := by
+        · obtain ⟨hjmp, hpend⟩ := by
             simpa only [Bool.and_eq_true] using hj
           refine LowerControl.checkJmpFacts_step
             (fun {s x ic k ks cs tb tgt irArgs} hhl hflow hat hfind hstep hk => ?_)
             hcode hjmp hrA hhere
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu := hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic.st.vregs sg.out)) rfl).symm
-      · obtain ⟨⟨hjmp, hsafe⟩, hcsafe⟩ := by
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
+      · obtain ⟨hjmp, hcsafe⟩ := by
           simpa only [Bool.and_eq_true] using hjc
         refine LowerControl.checkJmpConstFacts_step
           (fun {blk idx ic0 d w rest k0} hba hge hlt hget hat hstep hk => ?_)
@@ -239,7 +233,7 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
           hcode hjmp hrA hhere
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨hout, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : idx - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -249,23 +243,10 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
             have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
             simpa only [heq] using hp
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          rw [hsg] at hout
-          have hmem : Stmt.constImm d w ∈ blk.stmts.toList.drop n.irLoc.stmtIdx := by
-            have hidx : (blk.stmts.toList.drop n.irLoc.stmtIdx)[idx - n.irLoc.stmtIdx]? =
-                some (.constImm d w) := by
-              rw [List.getElem?_drop]
-              have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
-              simpa only [heq] using hget
-            exact List.mem_of_getElem? hidx
-          have hne : d ≠ sg.out := by
-            have hd := List.all_eq_true.mp hout _ hmem
-            simpa using hd
-          simp [IRState.setVReg, hne.symm]
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨_, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : blk.stmts.size - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -278,19 +259,7 @@ private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
             simpa only [heq] using hp
           unfold LowerABIEndToEnd.abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu : n.irLoc.func? ctx.target = some ic0.func := by
-              simpa [IRLoc.func?] using hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic0.st.vregs sg.out)) rfl).symm
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
 private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
@@ -322,7 +291,7 @@ private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
   | base hfr _ _ =>
     have hknil : k = [] := List.length_eq_zero_iff.mp (Frames.length hfr)
     subst k
-    have hcs := (LowerHelperABI.abi_empty hfr).2
+    have hcs := (LowerHelperABI.abi_empty (ic := ic) hfr).2
     subst cs
     have hp : StateRel ctx n [] x ms ic [] :=
       ⟨code, env, [], mc, hms, hc, hkont ▸ KontRel.nil, hd, hf, hb, hblk,
@@ -564,11 +533,11 @@ private def CertScratchNodeSim (rf : RegFactsCert) (nf : NarrowFactsCert)
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside priv x y z) ∧
     ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           CertScratchRel rf nf priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
      (∃ kMid mid', 0 < kMid ∧ LowerCursorDisplaced.MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           CertScratchRel rf nf priv ctx n' ks' x mid' ic' cs'))
 
@@ -583,11 +552,11 @@ private theorem lift_scratch_cert {priv ctx n} {rf : CheckedRegFacts ctx.target}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
        (∃ kMid mid', 0 < kMid ∧ LowerCursorDisplaced.MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             LowerCursorDisplaced.ScratchRel priv ctx n' ks' x mid' ic' cs'))) :
     CertScratchNodeSim rf.cert nf.cert priv ctx n := by
@@ -799,6 +768,45 @@ private theorem cert_scratch_compose (priv : Input → Ptr → Prop) (ctx : Lowe
       (.running code env k mc) y n [] x _ [] hsteps hm
       ⟨LowerCursorDisplaced.scratchRel_of_exact hrC, hrf, hnf⟩ True.intro habi hready hclock
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
+
+/-! ### Programs with stack buffers (#173) -/
+
+open LowerStackCell LowerStackAlloc.Cursor Proofs in
+private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
+    (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
+    (hkind : checkFunctionKinds ctx.target = true) (hscratch : checkNoScratch ctx = true)
+    (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
+    (h : checkCellNode (helperOutSummaries ctx.target nf.cert) rf.cert nf.cert ctx n = true) :
+    NodeStep rf.cert nf.cert ctx x n := by
+  obtain alloc | rest := Bool.or_eq_true_iff.mp h
+  · exact node_alloc rf nf alloc
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
+  obtain ⟨⟨⟨safe, hmem⟩, hext⟩, hsim⟩ := rest
+  refine node_ordinary ?_ clean (by simpa using safe) (by simpa using hmem) (by simpa using hext)
+  obtain core | sys := Bool.or_eq_true_iff.mp hsim
+  · intro ks y ms ic cs hr he
+    exact checkABICoreFactsCert_sound ctx n rf nf hkind hn core ks y ms ic cs hr
+      ⟨checkNoScratch_sound hscratch y ms, LowerMemory.loadsOutsidePrivate_no_private y he ms⟩
+  · apply nf.lift_simulation
+    apply rf.lift_simulation
+    intro ks y ms ic cs hr he
+    refine OrdinaryLift.Effects.checkSyscall_sound_framed (Bool.and_eq_true_iff.mp sys).1 y ks ms ic cs ?_ hr
+    intro _ _ _ _ _ _ mc _ _ _ mem _ mem2 _ _ _ hm hcall
+    have same : mc.mem = mem2 := funext fun a => hm a (he a)
+    exact ⟨mem, same ▸ hcall, fun _ _ => rfl⟩
+
+/-- A replayed program with stack buffers refines its IR; the stack cell is the only private memory. The source run
+must not let a statement or a syscall read the cell (`CellClean`), and starts with an empty stack. -/
+theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
+    (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
+    (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt LowerStackCell.cellPriv r.monoProg r.rodata r.target x := by
+  have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
+    simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
+  have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
+  exact LowerStackCell.replay_with_cell (ctx := r.ctx) r.regFacts r.narrowFacts r.hRoot
+    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
+    start zero
 
 /-! ### Refused runs (#173) -/
 
@@ -1047,10 +1055,10 @@ private def mixUnitBody : MonoCode :=
     (some (.letBind 12 (.ctor 0 []) (.letBind 13 (.ctor 0 [.var 12, .erased]) (.ret 13))))
 
 private def mixUnitHelper : Func :=
-  { name := "mixUnit", labelPrefix := "mixUnit", isEntry := false, params := #[0, 1],
+  { name := "mixUnit", labelPrefix := "mixUnit", isEntry := false, params := #[0],
     blocks := #[⟨0, #[], #[], .brCmpImm .eq 0 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 2 0, .store .b8 1 0 2, .constImm 3 0], .ret 3⟩,
-      ⟨2, #[], #[.constImm 4 0, .store .b8 1 0 4, .constImm 5 0], .ret 5⟩] }
+      ⟨1, #[], #[.constImm 2 0, .constImm 3 0], .retTagWord 3 2⟩,
+      ⟨2, #[], #[.constImm 4 0, .constImm 5 0], .retTagWord 5 4⟩] }
 
 private def directEntry : MonoCode :=
   .letBind 1 (.app `mixUnit [.var 0])
@@ -1061,10 +1069,9 @@ def directWitnessSrc : MonoProgram :=
   ⟨`entry, [⟨`entry, [0], directEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
 
 def directWitnessIR : Program :=
-  { entry := { name := "entry", params := #[0], stackAllocBytes := 16, blocks := #[
-      ⟨0, #[], #[.stackAddr 1 (-16), .call (some 2) "mixUnit" #[0, 1]],
-        .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.loadStack .b8 3 (-8)], .ret 3⟩] },
+  { entry := { name := "entry", params := #[0], blocks := #[
+      ⟨0, #[], #[.callTagWord 2 5 "mixUnit" #[0]], .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
+      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.mov 3 5], .ret 3⟩] },
     helpers := #[mixUnitHelper], rodata := ByteArray.empty }
 
 def directWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
@@ -1186,10 +1193,9 @@ def cursorWitnessSrc : MonoProgram :=
   ⟨`entry, [⟨`entry, [0], cursorEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
 
 def cursorWitnessIR (allocOff : Int16 := -8) : Program :=
-  { entry := { name := "entry", params := #[0], stackAllocBytes := 24, blocks := #[
-      ⟨0, #[], #[.stackAddr 6 allocOff, .stackAddr 1 (-24), .call (some 2) "mixUnit" #[0, 1]],
-        .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
-      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.loadStack .b8 3 (-16)], .ret 3⟩] },
+  { entry := { name := "entry", params := #[0], stackAllocBytes := 8, blocks := #[
+      ⟨0, #[], #[.stackAddr 6 allocOff, .callTagWord 2 5 "mixUnit" #[0]], .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
+      ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.mov 3 5], .ret 3⟩] },
     helpers := #[mixUnitHelper], rodata := ByteArray.empty }
 
 def cursorWitnessCert : LowerCert :=

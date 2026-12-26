@@ -38,13 +38,15 @@ theorem programUsesSyscall_of_reach {p : Program} {x : Input} {f dst sym args ss
 def stmtWriteVReg? : Stmt → Option VReg
   | .constImm d _ | .constRodata d _ | .mov d _ | .binOp _ d _ _ | .binImm _ d _ _
   | .neg64 d _ | .cmp _ d _ _ | .load _ d _ _ | .loadStack _ d _ | .stackAddr d _
-  | .rodataLoad _ d _ _ _ => some d
+  | .rodataLoad _ d _ _ _ | .alloc d _ => some d
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => none
   | .syscall dst _ _ | .call dst _ _ => dst
+  | .callTagWord .. => none -- writes two registers; callers handle it on its own
 def killVReg (m : List (VReg × Int16)) (d : VReg) : List (VReg × Int16) := m.filter (fun kv => kv.1 != d)
 def stepStackAddrs (m : List (VReg × Int16)) (s : Stmt) : List (VReg × Int16) :=
   match s with
   | .stackAddr d off => (d, off) :: killVReg m d
+  | .callTagWord t w _ _ => killVReg (killVReg m t) w
   | .mov d src => match m.lookup src with | some off => (d, off) :: killVReg m d | none => killVReg m d
   | _ => match stmtWriteVReg? s with | some d => killVReg m d | none => m
 def foldStackAddrs (ss : List Stmt) (m : List (VReg × Int16)) : List (VReg × Int16) := ss.foldl stepStackAddrs m
@@ -162,6 +164,11 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
         exact hok src off hSrc
       · simp only [beq_false_of_ne hrd] at hlk
         exact stackAddrsOk_setVReg_kill hok r off' hlk
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    exact stackAddrsOk_setVReg_kill (ir := ir.setMem (storeBytes ir.mem stackCell .b8
+      (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size))) (fun r off hlk => hok r off hlk)
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | rodataLoad _ _ _ _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
@@ -180,7 +187,7 @@ private theorem stackAddrsOk_evalIRStmt {m : List (VReg × Int16)} {s : Stmt} {i
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact fun r off hlk => hok r off hlk
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 private theorem checkStmtsClockRent_append {f : Func} :
@@ -219,6 +226,15 @@ theorem irReach_stackAddrs {p : Program} {x : Input} {f : Func} {loc : Location}
     rw [show foldStackAddrs (pre ++ [.call dst name args]) [] =
       stepStackAddrs (foldStackAddrs pre []) (.call dst name args) from List.foldl_append ..]
     exact stackAddrsOk_retState hOk
+  | calleeTagWord _ _ _ _ => trivial
+  | @resumeTagWord _ t w name args _ _ _ _ _ a b mem' _ _ _ _ _ ih =>
+    obtain ⟨b0, hb, pre, hEq, hOk⟩ := ih
+    refine ⟨b0, hb, pre ++ [.callTagWord t w name args],
+      by simp only [List.append_assoc, List.singleton_append, hEq], ?_⟩
+    rw [show foldStackAddrs (pre ++ [.callTagWord t w name args]) [] =
+      stepStackAddrs (foldStackAddrs pre []) (.callTagWord t w name args) from List.foldl_append ..]
+    exact stackAddrsOk_retState (dst := some w) (rv := b) (mem' := mem')
+      (stackAddrsOk_retState (dst := some t) (rv := a) (mem' := mem') hOk)
 theorem stackSlot_ptr_bounds {sp : Ptr} {allocBytes maxFrameBytes n : Nat} {off : Int16}
     (hAllocLe : allocBytes ≤ maxFrameBytes) (hMaxF : maxFrameBytes ≤ 4096)
     (hSpLo : STACK_MEM_LO.toNat + maxFrameBytes ≤ sp.toNat)
@@ -256,7 +272,12 @@ theorem reach_allocBytes_eq {p : Program} {ec : FuncCert} {hs : List FuncCert}
     rcases hMatch.2 _ (List.mem_of_find?_eq_some hFind) _ hHcMem with hNe | hEq
     · exact absurd hName hNe
     · exact hEq
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord _ hFind _ hHcMem hName _ =>
+    rcases hMatch.2 _ (List.mem_of_find?_eq_some hFind) _ hHcMem with hNe | hEq
+    · exact absurd hName hNe
+    · exact hEq
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih
+  | resumeTagWord _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
 private theorem retState_sp_hs (ir : IRState) (dst : Option VReg) (rv : UInt64) (m : Memory) :
     (retState ir dst rv m).stackPtr = ir.stackPtr := by
   cases dst
@@ -300,11 +321,33 @@ theorem irReach_stackPtr_ge {fcert : FrameLayoutCert} {p : Program} {x : Input}
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
       exact ⟨⟨d, r, hDR, hFL, (retState_sp_hs ..).trans hSp⟩,
         fun s hs => hLoc s (List.mem_cons_of_mem _ hs)⟩
+    | resumeTagWord _ _ _ _ ih =>
+      obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
+      exact ⟨⟨d, r, hDR, hFL, hSp⟩, fun s hs => hLoc s (List.mem_cons_of_mem _ hs)⟩
     | jump _ _ hStmts _ _ _ ih =>
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, _⟩ := ih
       exact ⟨⟨d, r, hDR, hFL, ((bindBlockParams_sp_hs ..).trans
         (evalIRProgStmts_sp _ _ _ _ _ _ _ _ hStmts)).trans hSp⟩, trivial⟩
     | @callee _ _ name _ _ _ _ hf _ hFind _ ih =>
+      obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
+      obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
+      have hHfMem := List.mem_of_find?_eq_some hFind
+      have hNameEq : hf.labelPrefix = name := by
+        simp only [findHelper?, List.find?_eq_some_iff_append] at hFind
+        exact beq_iff_eq.mp hFind.1
+      obtain ⟨r', hLk, hFL'⟩ := hHelpers hf hHfMem
+      have hStmts : checkStmtsCalls fcert.helperRanks r b.stmts.toList = true := by
+        unfold checkFuncLayout at hFL
+        simp only [Bool.and_eq_true, List.all_eq_true] at hFL
+        exact hFL.2 b hbMem
+      have hLt : r' < r := by
+        have hCall := List.all_eq_true.mp hStmts _ hsMem
+        simp only [← hNameEq, hLk, decide_eq_true_eq] at hCall
+        exact hCall
+      refine ⟨⟨d + 1, r', by omega, hFL', ?_⟩, trivial⟩
+      rw [initFuncIRState, bindParallelVals_sp_hs, hSp, UInt64.ofNat_add,
+        show UInt64.ofNat 1 = 1 from rfl, UInt64.mul_add, UInt64.mul_one, UInt64.add_assoc]
+    | @calleeTagWord _ _ _ name _ _ _ _ hf _ hFind _ ih =>
       obtain ⟨⟨d, r, hDR, hFL, hSp⟩, hLoc⟩ := ih
       obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
       have hHfMem := List.mem_of_find?_eq_some hFind

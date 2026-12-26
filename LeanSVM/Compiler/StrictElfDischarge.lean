@@ -45,7 +45,8 @@ theorem runtimeInputContract_abiObservation {x : Input} {s : SvmState}
     · have hGap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
       omega
     · exact h.observableAccounts addr hOld,
-    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.callerOrigLensValid⟩
+    h.cleanReturnData, h.supportedHostOps, h.cpiBaselineNone, h.stackZero,
+    h.modelStackStart, h.callerOrigLensValid⟩
 
 /-- Computable check that a function or program contains no `.syscall` statements. -/
 def noSyscallsFunc (f : Func) : Bool :=
@@ -94,6 +95,7 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
     (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) (hSp : x.initStackSp = sbpfInitStackSp)
     (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
     (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
+    (hZero : scert.allocLo.isSome = true → Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
     (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
       x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
@@ -124,7 +126,7 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
     hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hPtr ▸ ⟨by decide, by decide⟩)
   obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
     (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
-    hInitSpill hRodata hRoBound hSysRo
+    hInitSpill hZero hRodata hRoBound hSysRo
   exact
     { aligned := hSp ▸ sbpfInitStackSp_geometry.2.2,
       stack_lo := by
@@ -139,7 +141,10 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
       rodata := hRodata,
       frame := hFrame,
       access := hAccess,
-      host := reach_host_spillFrame_priv hPriv hCpiPriv hHost }
+      host := (reach_host_spillFrame_priv hPriv hCpiPriv hHost).withCell
+        fun _ _ _ _ _ _ _ _ _ _ _ hr _ _ _ _ run =>
+          SpillReachability.reach_syscall_keeps_cell walk? hWalk hLay hCert (hSp ▸ hBounds.1) (hSp ▸ hBounds.2)
+            (hSp ▸ hProg) hPriv hInitSpill hZero hr run }
 
 /-- Shared M10 (`FrameSafe`), M11b (`AccessSafe` via `reach_access_disjoint_frameSpills`),
     and M12 (`HostSafe`) discharge into `RuntimeAdmissibility`. -/
@@ -160,7 +165,7 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
     (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
     RuntimeAdmissibility p ec hs x :=
   runtimeAdmissibility_of_layout hLay hCert hProg hParams hEnv hContract.serializedValid
-    hContract.ptrEq hContract.inputRep.1 hSp hPriv hRodata hRoBound hCpiPriv hSysRo hHost
+    hContract.ptrEq hContract.inputRep.1 hSp hPriv hRodata (fun _ => hContract.stackZero) hRoBound hCpiPriv hSysRo hHost
 
 /-- Static/computable replay certificate bundling M7c (`LowerProgramReplay`), M7a (`OptProgramReplay`),
     M6 (`MachineReplay`), M8 (`ElfReplay` + `SHA256Trace`), M10 (`FrameLayoutCert`),
@@ -463,8 +468,8 @@ def witnessFullCert : FullReplayCertificate :=
     hFrameLayout := by decide, hCertFrames := by decide,
     spillCert := ⟨0x200000000,
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
-      [], false⟩,
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false, .unknown, .unknown⟩ },
+      [], false, none⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
     syscallPreservesRodata := fun _ _ _ _ _ => noSyscalls_preservesRodata (by decide),
@@ -481,10 +486,10 @@ theorem witness_strict_discharge (progId : Pubkey) :
 theorem witness_concrete_tx_halts (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
+      STACK_MEM_HI
     let priv := directSpillPriv witnessFullCert.optReplay.optProg witnessFullCert.frameCert
       witnessFullCert.machineReplay sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     ∃ (a : LoadedArtifact) (z : Output),
       a.elfBytes = witnessElf ∧ ArtifactBinding a witnessInsns ByteArray.empty ∧
       MachineHalts witnessInsns ByteArray.empty x z ∧ z.retCode = 0 ∧ z.finalHost = s.toMeta ∧
@@ -582,10 +587,10 @@ theorem cpiHostWitness_priv_nonempty :
 theorem cpiHostWitness_reachable (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0
+      STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0
       (frameSpillPrivate cpiHostWitnessProg cpiHostWitnessFrameCert cpiHostWitnessFuncCert []
-        s.stackSp)
+        sbpfInitStackSp)
     ∃ ir env, Reach cpiHostWitnessProg cpiHostWitnessFuncCert [] x cpiHostWitnessFunc
       cpiHostWitnessFuncCert 0 []
       (.stmts [.syscall (some 2) "sol_invoke_signed_c" #[3, 1, 1, 1, 1]]) ir env := by
@@ -702,7 +707,7 @@ private theorem cpiHostWitness_reach {x : Input} (hSp : x.initStackSp = sbpfInit
     f = cpiHostWitnessFunc ∧ CpiWitnessInv x ir env loc := by
   induction hr with
   | entry => exact ⟨rfl, hSp, rfl, fun _ _ => rfl⟩
-  | callee _ hh _ _ _ ih | resume _ hh _ _ ih =>
+  | callee _ hh _ _ _ ih | resume _ hh _ _ ih | calleeTagWord _ hh _ _ _ ih | resumeTagWord _ hh _ _ ih =>
     rcases ih with ⟨rfl, _⟩
     simp [cpiHostWitnessProg, findHelper?] at hh
   | body _ hb ih =>
@@ -985,12 +990,12 @@ theorem cpiHostWitness_hostSafe :
       have hB := hPrivB hp
       omega
   have hOrigEnv : env.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
-    rw [hEnvEq, hContract.inputRep.2.2]
+    rw [hEnvEq, hContract.inputRep.2]
     rfl
   have hOrigS : ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
       (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO specs k)).getD (specs[k]'hk).dataLen =
         (specs[k]'hk).dataLen := by
-    rw [hContract.inputRep.2.2] at hOrig
+    rw [hContract.inputRep.2] at hOrig
     exact hOrig
   obtain ⟨hSlotsEq, hSlotsBd⟩ := callerSlots_of_valid hv hOrigS hIrS hAgAcc
   rw [← hOrigEnv] at hSlotsEq hSlotsBd
@@ -1003,12 +1008,14 @@ theorem cpiHostWitness_hostSafe :
 private theorem irStmts_plain {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {s : Stmt} {rest : List Stmt} {ir ir' : IRState} {env : σ}
     (h1 : ∀ d sym a, s ≠ .syscall d sym a) (h2 : ∀ d l a, s ≠ .call d l a)
+    (h3 : ∀ t w l a, s ≠ .callTagWord t w l a)
     (he : evalIRStmt s ir = some ir') :
     evalIRProgBlocks.evalIRProgStmts p sys fuel (s :: rest) ir env =
       evalIRProgBlocks.evalIRProgStmts p sys fuel rest ir' env := by
   cases s
   all_goals try exact absurd rfl (h1 _ _ _)
   all_goals try exact absurd rfl (h2 _ _ _)
+  all_goals try exact absurd rfl (h3 _ _ _ _)
   all_goals simp only [evalIRProgBlocks.evalIRProgStmts, he]
 
 private theorem irStmts_nil {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
@@ -1048,8 +1055,10 @@ private theorem cpi_tail_run {p : Program} {sys : IRSyscallSem Host}
       [.stackAddr 3 (-40), .constImm 1 0,
        .syscall (some 2) "sol_invoke_signed_c" #[3, 1, 1, 1, 1]] st5 env =
       some ((st7.setMem mOut).setVReg 2 0, env2) := by
-  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h1,
-      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) h2,
+  rw [irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h1,
+      irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) h2,
       irStmts_sys_some h3, irStmts_nil]
 
 private theorem solanaSyscallSem_invoke_signed_c (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
@@ -1137,7 +1146,8 @@ private theorem irStmts_storeZero8 {σ : Type} {p : Program} {sys : IRSyscallSem
       some (st.setMem (Proofs.storeBytes st.mem (sbpfInitStackSp + Proofs.signExt16 off16) .b8 0)) := by
     simp only [evalIRStmt, hSp, hSig0]
   have hInv := storeZero8_step hk hAcc hZ hOff
-  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
+  exact ⟨_, irStmts_plain (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h)
+        (fun _ _ _ _ h => by cases h) hStep, hInv.1, hInv.2⟩
 
 private theorem irStmts_storeZero5 {σ : Type} {p : Program} {sys : IRSyscallSem σ} {fuel : Nat}
     {rest : List Stmt} {st : IRState} {env : σ}
@@ -1239,11 +1249,11 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
     let emptyChain : Chain := { accts := fun _ => none }
     let okCpi : CpiHandler := fun mem _ => (0, mem)
     let retH : CpiReturnDataHandler := fun mem inv => some (memReadBytes mem inv.progKeyPtr 32, payload)
-    let s0 := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId okCpi sbpfInitStackSp
+    let s0 := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId okCpi STACK_MEM_HI
     let s := { s0 with cpiReturnDataHandler := retH }
     let priv := frameSpillPrivate cpiHostWitnessProg cpiHostWitnessFrameCert cpiHostWitnessFuncCert []
-      s0.stackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+      sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     checkFrameLayout cpiHostWitnessFrameCert cpiHostWitnessProg = true ∧
     checkCertFrames cpiHostWitnessFrameCert cpiHostWitnessFuncCert [] = true ∧
     cpiHostWitnessFuncCert.alloc.spillCount = 1 ∧
@@ -1256,9 +1266,7 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
       env'.returnData = payload := by
   intro emptyChain okCpi retH s0 s priv x
   have hPrivAcc : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat := fun addr hP => by
-    have hSp0 : s0.stackSp = sbpfInitStackSp := rfl
     dsimp only [priv] at hP
-    rw [hSp0] at hP
     exact Nat.lt_trans (frameSpillPrivate_subset_backendPrivate (p := cpiHostWitnessProg) (by decide)
       (by decide) (by decide) (by decide) hP).2 (by decide)
   have hC0 := RuntimeInputContract.of_serializeTxWithCpiSp emptyChain [] [] ByteArray.empty
@@ -1269,7 +1277,7 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
     ⟨fun _ _ _ hm _ => ⟨rfl, hm⟩,
      RuntimeCpiPrivacy.progKeyReturnData_respects_private priv payload⟩
   have hValid := serializeTxWithCpiSp_valid_input emptyChain [] [] ByteArray.empty progId okCpi
-    sbpfInitStackSp (by decide) (fun _ hm => nomatch hm) (by decide)
+    STACK_MEM_HI (by decide) (fun _ hm => nomatch hm) (by decide)
   exact ⟨by decide, by decide, rfl, cpiHostWitness_priv_nonempty.2,
     reach_host_spillFrame_priv rfl hResp
       (cpiHostWitness_hostSafe x s hContract rfl rfl hResp),
@@ -1304,8 +1312,8 @@ def evilMatcherFuncCert : FuncCert :=
 def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
-    [], false⟩
+      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
+    [], false, none⟩
 
 theorem evilMatcher_rejected_legacy :
     checkSpillProg { evilMatcherSpillCert with frameLo := 0x300000000 } evilMatcherProg = false := by
@@ -1334,7 +1342,7 @@ theorem evilMatcher_access_and_frame {x : Input} {s : SvmState}
         x.rodataBase evilMatcherProg.rodata) :=
     initEntry_models rfl rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
   exact reach_access_disjoint_frameSpills (by decide) (by decide) hB.1 hB.2
-    (hSp ▸ evilMatcher_accepted_frame) hPriv hInit hMir hRo
+    (hSp ▸ evilMatcher_accepted_frame) hPriv hInit (fun _ => hContract.stackZero) hMir hRo
     (noSyscalls_preservesRodata (by decide))
 
 private theorem evilMatcher_slot_outside_priv {m : Nat} (hm : m ≤ 16) :
@@ -1353,10 +1361,10 @@ private theorem evilMatcher_slot_outside_priv {m : Nat} (hm : m ≤ 16) :
 theorem evilMatcher_abi_slot_reachable (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId defaultCpiHandler
-      sbpfInitStackSp
+      STACK_MEM_HI
     let priv := frameSpillPrivate evilMatcherProg evilMatcherFrameCert evilMatcherFuncCert []
       sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
     ¬ priv (sbpfInitStackSp - 8) ∧ ¬ priv (sbpfInitStackSp - 16) ∧
     priv (sbpfInitStackSp - 24) ∧
     ∃ ir env, Reach evilMatcherProg evilMatcherFuncCert [] x evilMatcherFunc
@@ -1401,7 +1409,16 @@ private theorem syscallInit_reach_inv {x : Input} {f fc d saved loc ir env}
     (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) := by
   induction hr with
   | entry => exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih
+  | jump _ _ _ _ _ _ ih => exact ih
+  | calleeTagWord hPre _ _ _ _ ih =>
+    have hB := reach_head hPre
+    rcases ih with ⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨rfl, _⟩
+    all_goals
+      obtain ⟨b, hb, hs⟩ := hB
+      simp only [syscallInitEntry, siblingSpillB, syscallInitHelperA, List.mem_singleton] at hb
+      subst hb
+      simp at hs
   | callee hPre hFind _ hMem hName ih =>
     have hB := reach_head hPre
     rcases ih with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩
@@ -1528,7 +1545,7 @@ def evilWalkSpillCert : SpillProgCert :=
             (5, .accIdx true false true), (1, .accCount)] }),
           (10, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .atEnd),
             (5, .accIdx true false false), (1, .accCount)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ } }
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ } }
 private def evilWalkBadEntry : Func :=
   { evilWalkEntry with
     blocks := evilWalkEntry.blocks.set! 4
@@ -1560,6 +1577,8 @@ private theorem evilWalk_reach_inv {f fc d saved loc ir env x}
   | entry => exact ⟨rfl, rfl, rfl, rfl, trivial⟩
   | callee _ hFind _ _ _ _ => cases hFind
   | resume _ hFind _ _ _ => cases hFind
+  | calleeTagWord _ hFind _ _ _ _ => cases hFind
+  | resumeTagWord _ hFind _ _ _ => cases hFind
   | jump _ _ _ _ _ _ ih =>
     rcases ih with ⟨rfl, rfl, rfl, rfl, _⟩
     exact ⟨rfl, rfl, rfl, rfl, trivial⟩
@@ -1691,10 +1710,10 @@ def helperLoopSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
     entry :=
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
     helpers := [("fn_0_",
       { blocks := evilWalkSpillCert.entry.blocks,
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ })] }
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false, .unknown, .unknown⟩ })] }
 theorem helperLoop_check :
     checkSpillProgFrame helperLoopFrameCert helperLoopEntryCert helperLoopHelperCerts
       (sbpfInitStackSp.toNat : Int) helperLoopSpillCert helperLoopProg = true := by
@@ -1742,20 +1761,20 @@ def stepHelperSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
     entry :=
       { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
-        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false, .unknown, .unknown⟩ },
     helpers := [
       ("fn_1_",
         { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
             (5, { entries := [(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)] }),
             (6, { entries := [(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)] }),
             (10, { entries := [(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)] })],
-          summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ }),
+          summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false, .unknown, .unknown⟩ }),
       ("fn_2_",
         { blocks := [(0, { entries := [(20, .accWalk false .inBounds)] }),
             (1, { entries := [(20, .accWalk false .nonDup)] }),
             (2, { entries := [(20, .accWalk false .dup)] })],
           summary := ⟨#[20], { entries := [(20, .accWalk false .inBounds)] },
-            .accWalk true .any, [], [], true, true⟩ })] }
+            .accWalk true .any, [], [], true, true, .unknown, .unknown⟩ })] }
 theorem stepHelperLoop_check :
     checkSpillProgFrame stepHelperFrameCert stepHelperEntryCert stepHelperHelperCerts
       (sbpfInitStackSp.toNat : Int) stepHelperSpillCert stepHelperProg = true ∧
@@ -1784,14 +1803,14 @@ theorem stepHelperLoop_exec_2accts :
     let emptyChain : Chain := { accts := fun _ => none }
     let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
     let ix := ByteArray.mk #[1, 2, 3]
-    let s := serializeTxWithCpiSp emptyChain metas [] ix Pubkey.zero defaultCpiHandler sbpfInitStackSp
+    let s := serializeTxWithCpiSp emptyChain metas [] ix Pubkey.zero defaultCpiHandler STACK_MEM_HI
     ValidSerializedInput s ACC_MEM_LO (txAccSpecs emptyChain metas []) 3 ∧
     evalIRProgBlocks stepHelperProg CompileProofs.solanaSyscallSem stepHelperProg.entry 20 0
       (initFuncIRState stepHelperProg.entry [ACC_MEM_LO] s.mem sbpfInitStackSp 0 ByteArray.empty)
       s.toMeta = .halted 3 s.mem s.toMeta := by
   intro emptyChain metas ix s
   refine ⟨serializeTxWithCpiSp_valid_input emptyChain metas [] ix Pubkey.zero defaultCpiHandler
-      sbpfInitStackSp (by decide)
+      STACK_MEM_HI (by decide)
       (fun m _ => by
         simp [emptyChain, Chain.acctOrEmpty]
         decide) (by decide), ?_⟩
@@ -1800,7 +1819,7 @@ theorem stepHelperLoop_runtimeAdmissibility_concrete (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
     let ix := ByteArray.mk #[1, 2, 3]
-    let s := serializeTxWithCpiSp emptyChain metas [] ix progId defaultCpiHandler sbpfInitStackSp
+    let s := serializeTxWithCpiSp emptyChain metas [] ix progId defaultCpiHandler STACK_MEM_HI
     let priv := frameSpillPrivate stepHelperProg stepHelperFrameCert
       stepHelperEntryCert stepHelperHelperCerts sbpfInitStackSp
     let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv

@@ -34,7 +34,7 @@ def targeted (f : Func) (bid : BlockId) : Bool :=
 The current block's already executed prefix is excluded unless an edge can reenter it. -/
 def preserved (f : Func) (r : VReg) : Bool :=
   f.blocks.toList.all (fun b => !targeted f b.id ||
-    (decide (r ∉ b.params.toList) && b.stmts.toList.all (fun s => decide (s.defReg? ≠ some r))))
+    (decide (r ∉ b.params.toList) && b.stmts.toList.all (fun s => decide (r ∉ s.defRegs))))
 
 mutual
 /-- Every register read by a saved representation must pass the same frame check. -/
@@ -100,7 +100,7 @@ def savedReg (ctx : LowerCtx) (n : LowerNode) (r : VReg) : Bool :=
   match n.irLoc.func? ctx.target with
   | some f => match findBlock? f.blocks.toList n.irLoc.blockId with
     | some b => preserved f r &&
-      (b.stmts.toList.drop n.irLoc.stmtIdx).all (fun s => decide (s.defReg? ≠ some r))
+      (b.stmts.toList.drop n.irLoc.stmtIdx).all (fun s => decide (r ∉ s.defRegs))
     | none => false
   | none => false
 
@@ -131,6 +131,7 @@ private theorem jump_target {t : Term} {st : IRState} {bid args}
     all_goals simp [Term.succs]
   | ret r => contradiction
   | unreach => contradiction
+  | retTagWord _ _ => contradiction
 
 theorem hostResult_preserves {st : IRState} {dst : Option VReg} {r rv mem}
     (h : dst ≠ some r) : (hostResult st dst rv mem).vregs r = st.vregs r := by
@@ -141,7 +142,7 @@ theorem hostResult_preserves {st : IRState} {dst : Option VReg} {r rv mem}
 
 private theorem preserved_block {f : Func} {r : VReg} (h : preserved f r = true)
     {bid : BlockId} {b : Block} (hb : findBlock? f.blocks.toList bid = some b) (ht : targeted f bid = true) :
-    r ∉ b.params.toList ∧ ∀ s ∈ b.stmts.toList, s.defReg? ≠ some r := by
+    r ∉ b.params.toList ∧ ∀ s ∈ b.stmts.toList, r ∉ s.defRegs := by
   have hm := List.mem_of_find?_eq_some hb
   have hh := List.all_eq_true.mp h b hm
   have hid : b.id = bid := by simpa [findBlock?] using List.find?_some hb
@@ -150,13 +151,13 @@ private theorem preserved_block {f : Func} {r : VReg} (h : preserved f r = true)
 
 private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
     (h : InlineFuture p a b) (hf : preserved a.func r = true)
-    (hs : ∀ s ∈ a.stmts, s.defReg? ≠ some r) : b.st.vregs r = a.st.vregs r ∧
-      preserved b.func r = true ∧ (∀ s ∈ b.stmts, s.defReg? ≠ some r) := by
+    (hs : ∀ s ∈ a.stmts, r ∉ s.defRegs) : b.st.vregs r = a.st.vregs r ∧
+      preserved b.func r = true ∧ (∀ s ∈ b.stmts, r ∉ s.defRegs) := by
   induction h with
   | refl => exact ⟨rfl, hf, hs⟩
   | @step a mid b hstep htail ih =>
     have hone : mid.st.vregs r = a.st.vregs r ∧ preserved mid.func r = true ∧
-        (∀ s ∈ mid.stmts, s.defReg? ≠ some r) := by
+        (∀ s ∈ mid.stmts, r ∉ s.defRegs) := by
       cases hstep with
       | plain he _ hex =>
         rw [he] at hs
@@ -164,11 +165,15 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | syscall he _ =>
         rw [he] at hs
-        exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+        exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | call he _ _ _ _ _ =>
         rw [he] at hs
-        exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+        exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
+          hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
+      | callTagWord he _ _ _ _ _ =>
+        rw [he] at hs
+        exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ (hs _ List.mem_cons_self),
           hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
       | @jump c blk tb tgt args _ hb he ht _ =>
         have htarget : targeted a.func tgt = true := by
@@ -184,7 +189,11 @@ private theorem future_preserves {p : Program} {a b : IRCursor} {r : VReg}
     exact ⟨hv.trans hone.1, hf', hs'⟩
   | call he =>
     rw [he] at hs
-    exact ⟨hostResult_preserves (hs _ List.mem_cons_self),
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hs _ List.mem_cons_self),
+      hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
+  | callTagWord he =>
+    rw [he] at hs
+    exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ (hs _ List.mem_cons_self),
       hf, fun s hm => hs s (List.mem_cons_of_mem _ hm)⟩
   | trans _ _ ih1 ih2 =>
     obtain ⟨hv1, hf1, hs1⟩ := ih1 hf hs
@@ -248,7 +257,7 @@ def checkBlockStmtsReg (b : Block) (lo : Nat) (hi? : Option Nat) (r : VReg) : Bo
   let slice := match hi? with
     | none => b.stmts.toList.drop lo
     | some hi => (b.stmts.toList.drop lo).take (hi - lo)
-  slice.all fun s => decide (s.defReg? ≠ some r)
+  slice.all fun s => decide (r ∉ s.defRegs)
 
 /-- Independent per-register write-freedom check over the closed block scope. -/
 def checkScopeReg (f : Func) (startBid : BlockId) (startIdx : Nat)
@@ -316,7 +325,7 @@ private theorem scope_cons_step {f : Func} {startBid stopBid : BlockId}
     (hreg : checkScopeReg f startBid startIdx stopBid stopIdx blocks r = true)
     (hin : InScope f startBid startIdx stopBid stopIdx blocks bid (s :: rest))
     (hne : (bid, s :: rest) ≠ (stopBid, rb.stmts.toList.drop stopIdx)) :
-    s.defReg? ≠ some r ∧ InScope f startBid startIdx stopBid stopIdx blocks bid rest := by
+    r ∉ s.defRegs ∧ InScope f startBid startIdx stopBid stopIdx blocks bid rest := by
   obtain ⟨b, hb, i, hile, hdrop, hcase⟩ := hin
   obtain ⟨hilt, _, hnext⟩ := drop_cons_facts hdrop.symm
   have hltSize : i < b.stmts.size := by simpa using hilt
@@ -388,11 +397,15 @@ private theorem scope_step {p : Program} {f : Func} {startBid stopBid : BlockId}
   | syscall he _ =>
     rw [he] at hm hn
     obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
   | call he _ _ _ _ _ =>
     rw [he] at hm hn
     obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
+  | callTagWord he _ _ _ _ _ =>
+    rw [he] at hm hn
+    obtain ⟨hd, hin⟩ := scope_cons_step hstop hstopLe hreg hm hn
+    exact ⟨tagWordResult_vreg_ne _ _ _ _ _ _ _ hd, hf, hin⟩
   | @jump c blk tb tgt args he hb hj ht _ =>
     rw [he] at hm hn
     obtain ⟨blk', hblk', i, hile, hdrop, hcase⟩ := hm
@@ -478,7 +491,17 @@ theorem future_preservesTo {ctx : LowerCtx} {resume : IRLoc} {f : Func} {rb : Bl
       exact hn ⟨hf ▸ hfun, hb, rb, by simpa [hf, hb] using hblock, ht⟩
     rw [hs] at hm hne
     obtain ⟨hd, hin⟩ := scope_cons_step hblock hstopLe hreg hm hne
-    exact ⟨hostResult_preserves hd, hf, hin⟩
+    exact ⟨hostResult_preserves (by simpa [Stmt.defRegs, eq_comm] using hd), hf, hin⟩
+  | @callTagWord a t w lbl args rest va vb mem host hn hs =>
+    have hne : (a.bid, a.stmts) ≠ (resume.blockId, rb.stmts.toList.drop resume.stmtIdx) := by
+      intro he
+      have hb : a.bid = resume.blockId := congrArg Prod.fst he
+      have ht : a.stmts = rb.stmts.toList.drop resume.stmtIdx := congrArg Prod.snd he
+      exact hn ⟨hf ▸ hfun, hb, rb, by simpa [hf, hb] using hblock, ht⟩
+    rw [hs] at hm hne
+    obtain ⟨hd, hin⟩ := scope_cons_step hblock hstopLe hreg hm hne
+    have hne' : r ≠ t ∧ r ≠ w := by simpa [Stmt.defRegs, eq_comm, not_or] using hd
+    exact ⟨by simp [IRState.setVReg, IRState.setMem, hne'.1, hne'.2], hf, hin⟩
   | trans _ _ ih ih' =>
     obtain ⟨he, hf', hm'⟩ := ih hf hm
     obtain ⟨he', hf'', hm''⟩ := ih' hf' hm'
@@ -714,7 +737,7 @@ private def sliceDefRegs (b : Block) (lo : Nat) (hi? : Option Nat) : List VReg :
   let slice := match hi? with
     | none => b.stmts.toList.drop lo
     | some hi => (b.stmts.toList.drop lo).take (hi - lo)
-  slice.filterMap Stmt.defReg?
+  slice.flatMap Stmt.defRegs
 
 private def scopeDefRegsRec (f : Func) (stopBid : BlockId) (stopIdx : Nat) :
     List BlockId → Option (List VReg)
@@ -738,7 +761,7 @@ private theorem sliceDefRegs_check {b : Block} {lo : Nat} {hi? : Option Nat} {r 
   simp only [List.all_eq_true, decide_eq_true_eq]
   intro s hs heq
   apply h
-  exact List.mem_filterMap.mpr ⟨s, hs, heq⟩
+  exact List.mem_flatMap.mpr ⟨s, hs, heq⟩
 
 private theorem scopeDefRegsRec_check {f : Func} (hd : blocksDense f = true)
     {stopBid : BlockId} {stopIdx : Nat} {blocks : List BlockId} {regs : List VReg}
@@ -1020,7 +1043,7 @@ theorem saved_sound {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor}
   intro r hr
   obtain ⟨blk, hblk, hs⟩ := hl
   have hchk : preserved ic.func r = true ∧
-      ∀ s ∈ ic.stmts, s.defReg? ≠ some r := by
+      ∀ s ∈ ic.stmts, r ∉ s.defRegs := by
     simpa only [savedReg, hf, ← hb, hblk, Bool.and_eq_true, List.all_eq_true,
       decide_eq_true_eq, ← hs] using hr
   exact (future_preserves hc hchk.1 hchk.2).1
@@ -1347,7 +1370,7 @@ theorem checkDirect_sound : RuleSound checkDirect := by
         · intro code' env' k' mc' hstep
           cases hstep with
           | retFrame hx =>
-            refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+            refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, hrest, hdepth,
               hloc ▸ hf, hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, ?_, ?_⟩
             · intro p hp
@@ -1419,7 +1442,7 @@ theorem checkInlineBody_sound : RuleSound checkInlineBody := by
       | letVal he => cases hcall.symm.trans he
       | letCall he =>
         cases hcall.symm.trans he
-        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
           hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
         · rw [hmode]
@@ -1856,7 +1879,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next jVar jps jb body j hcode hsucc =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at h
     split at h
@@ -1921,7 +1945,8 @@ theorem checkRecursiveHeader_sound : RuleSound checkRecursiveHeader := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 /-- Fuse an argument-free IR jump with the next source value binding. -/
@@ -1989,7 +2014,8 @@ theorem checkJumpValue_sound : RuleSound checkJumpValue := by
       exact ⟨ic', z, hjump.trans hz, hret, hobs⟩
     · intro c e k m hm
       obtain ⟨j', hj', n', ks', ic', cs', hn', hseg, hrel⟩ := hb c e k m hm
-      exact ⟨j', hj', n', ks', ic', cs', hn', (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
+      exact ⟨j', ctx.succsOf_of_plain hj' rfl rfl, n', ks', ic', cs', hn',
+        (StackSegs.of_segs hjump cs).trans hseg, hrel⟩
   next => contradiction
 
 def checkInlineLoopEntryWith (cap : LowerCtx → LowerNode → LowerNode → VarRep → Bool)
@@ -2083,7 +2109,7 @@ theorem checkInlineLoopEntry_sound : RuleSound checkInlineLoopEntry := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -2215,7 +2241,7 @@ theorem checkTailCall_sound : RuleSound checkTailCall := by
         have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
           (tgt := tgt) (args := irArgs) hstmts0 hblk0
           (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
-        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hnodeS,
           StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
         refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
           ?_, henv, ?_, ?_, ?_, ?_⟩
@@ -2265,8 +2291,11 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
   rw [hm] at hk
   cases hk with
   | lift h =>
-    exact base ks x ms ic cs
+    obtain ⟨h1, h2⟩ := base ks x ms ic cs
       ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩
+    refine ⟨h1, fun c e k' m hm' => ?_⟩
+    obtain ⟨j, hj, rest⟩ := h2 c e k' m hm'
+    exact ⟨j, ctx.succsOf_mono hj rfl fun h => (LowerNode.anyNode_direct hm).symm.trans h, rest⟩
   | @tail _ _ dst e0 k _ _ _ hdmem h =>
     simp only [checkUnwind] at hu
     split at hu
@@ -2282,7 +2311,7 @@ theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : Lis
       · intro code' env' k' mc' hstep
         cases hstep with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, ic, cs, ht, .refl _, ?_⟩
           refine ⟨_, _, _, _, rfl, hs.symm, ?_, ?_, ?_, ?_, ?_,
             hmem, hen, hsp, hro, ?_, ?_⟩
           · rw [htmode, hm]
@@ -2462,7 +2491,7 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · exact hrest.transport (.of_segs hseg)
@@ -2493,7 +2522,7 @@ theorem checkJoinedStepReturn_sound : RuleSound checkJoinedStepReturn := by
 
 def checkBase (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkJoinedStepReturn ctx n || checkDirect ctx n || LowerReturn.checkReturn ctx {n with rule := .ret} ||
-    LowerHelpers.checkHelperReturn ctx {n with rule := .helperRet}
+    (n.anyNode && LowerHelpers.checkHelperReturn ctx {n with rule := .helperRet})
 
 theorem checkBase_sound : RuleSound checkBase := by
   intro ctx n h
@@ -2501,8 +2530,11 @@ theorem checkBase_sound : RuleSound checkBase := by
   rcases h with ((h | h) | h) | h
   · exact checkJoinedStepReturn_sound _ _ h
   · exact checkDirect_sound _ _ h
-  · exact LowerReturn.checkReturn_sound _ {n with rule := .ret} h
-  · exact LowerHelpers.checkHelperReturn_sound _ {n with rule := .helperRet} h
+  · exact NodeSimulation.of_rule (LowerReturn.checkReturn_sound _ {n with rule := .ret} h) fun h => by
+      rw [LowerNode.anyNode_of_rule_false (n := { n with rule := .ret }) (by rfl)] at h
+      contradiction
+  · obtain ⟨hany, h⟩ := Bool.and_eq_true_iff.mp h
+    exact NodeSimulation.of_rule (LowerHelpers.checkHelperReturn_sound _ {n with rule := .helperRet} h) fun _ => hany
 
 def checkInlineRet (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .inline && match n.kont with

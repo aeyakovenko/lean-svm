@@ -50,6 +50,8 @@ import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerProgramReplay
 import LeanSVM.Compiler.LowerFactsChunks
+import LeanSVM.Compiler.AllocBound
+import LeanSVM.Compiler.AllocCheck
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
 import LeanSVM.Compiler.MachineReplay
@@ -76,7 +78,6 @@ import LeanSVM.Compiler.SourceSimExec
 import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
-import LeanSVM.Compiler.ClockDischarge
 import LeanSVM.Compiler.MeaningTcb
 import LeanSVM.Compiler.SyscallErrorTrap
 import LeanSVM.Compiler.StrictElfDischarge

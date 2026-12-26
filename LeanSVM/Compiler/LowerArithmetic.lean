@@ -581,7 +581,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
                 rw [hloc]
                 rfl
               rw [this, hf', hF]
-            refine ⟨j, by simp [hsucc], s, ks, ic', cs, hs, StackSegs.of_segs hsegs cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic', cs, hs, StackSegs.of_segs hsegs cs, ?_⟩
             refine ⟨body, env.bind dst _, k, mc, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, hfs, ?_,
               ⟨jb, ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
             · rw [hloc, hb']

@@ -141,7 +141,7 @@ theorem FullReplayCertificate.toChainRefines (c : FullReplayCertificate)
     let x' : Input := { x with privateRegion := priv }
     have hRic' : RuntimeInputContract x' s :=
       hRic.with_privateRegion priv (FullReplayCertificate.directSpillPriv_below_acc c)
-    have hHostEq : x.hostState = s.toMeta := hRic.inputRep.2.2
+    have hHostEq : x.hostState = s.toMeta := hRic.inputRep.2
     have hCpiEq : x'.hostState.cpiHandler = cpi := by
       change x.hostState.cpiHandler = cpi
       rw [hHostEq, hsEq]

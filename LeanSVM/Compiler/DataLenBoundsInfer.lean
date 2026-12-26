@@ -78,7 +78,8 @@ private def inferFunc (numSlots : Nat) (helpers : List Func) (resolve : CallReso
 /-- Resolve calls made by a function of rank `depth`.  Its callees get rank `depth - 1`. -/
 private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResolver
   | 0, acc, _, _ => acc
-  | depth + 1, acc, .call _ lbl args, env =>
+  | depth + 1, acc, .call _ lbl args, env
+  | depth + 1, acc, .callTagWord _ _ lbl args, env =>
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | none => acc
     | some hf =>

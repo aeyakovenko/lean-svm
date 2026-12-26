@@ -560,26 +560,21 @@ def stmtGen (fc : FuncCert) (s : Stmt) (la : List VReg) : Bool :=
   s.usedRegs.toList.all (vregLocValid (fcBase fc) (fcTotal fc) fc.alloc) &&
   stmtRegSafety fc.alloc s la &&
   la.all (vregLocValid (fcBase fc) (fcTotal fc) fc.alloc) &&
-  (match s.defReg? with
-   | none => true
-   | some d => la.all (fun u => u == d || !locsConflict (getLoc fc.alloc d) (getLoc fc.alloc u)))
+  s.defRegs.all (fun d => la.all (fun u => u == d || !locsConflict (getLoc fc.alloc d) (getLoc fc.alloc u)))
 
 theorem stmtGen_sound (fc : FuncCert) (s : Stmt) (la : List VReg) (h : stmtGen fc s la = true) :
     stmtDstValid (fcBase fc) (fcTotal fc) fc.alloc s = true ∧
     (∀ u ∈ s.usedRegs.toList, vregLocValid (fcBase fc) (fcTotal fc) fc.alloc u = true) ∧
     stmtRegSafety fc.alloc s la = true ∧
     (∀ u ∈ la, vregLocValid (fcBase fc) (fcTotal fc) fc.alloc u = true) ∧
-    (∀ d, s.defReg? = some d → ∀ u ∈ la, u ≠ d →
+    (∀ d, d ∈ s.defRegs → ∀ u ∈ la, u ≠ d →
       locsConflict (getLoc fc.alloc d) (getLoc fc.alloc u) = false) := by
   unfold stmtGen at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
   obtain ⟨⟨⟨⟨hD, hU⟩, hR⟩, hL⟩, hI⟩ := h
   refine ⟨hD, hU, hR, hL, ?_⟩
   intro d hd u hu hne
-  rw [hd] at hI
-  dsimp only at hI
-  simp only [List.all_eq_true] at hI
-  have hu' := hI u hu
+  have hu' := hI d hd u hu
   simp only [Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true'] at hu'
   exact hu'.resolve_left hne
 
@@ -589,6 +584,7 @@ def stmtKind (fc : FuncCert) (s : Stmt) (la : List VReg) : Bool :=
   | .cmp _ _ l r => (liveBeforeStmt s la).contains l && (liveBeforeStmt s la).contains r
   | .syscall .. => false
   | .call .. => false
+  | .callTagWord .. => false
   | .rodataLoad .. => (stmtCode fc s 0).all insnTF
   | .binOp op _ _ _ =>
     isStraightIRStmt s && stmtImmWellFormed s && (op.mayTrap || (stmtCode fc s 0).all insnTF)
@@ -917,11 +913,11 @@ theorem stmt_sim_straight (fc : FuncCert) (s : Stmt) (la : List VReg)
 theorem used_mem_liveBefore (s : Stmt) (la : List VReg) (u : VReg) (hu : u ∈ s.usedRegs.toList) :
     u ∈ liveBeforeStmt s la := by
   unfold liveBeforeStmt
-  by_cases hDef : some u = s.defReg?
+  by_cases hDef : u ∈ s.defRegs
   · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by simp [hDef]⟩)
   · by_cases hIn : la.contains u
     · exact List.mem_append_left _ (List.mem_filter.mpr
-        ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+        ⟨List.contains_iff_mem.mp hIn, by simp [hDef]⟩)
     · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by
         simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
         exact Or.inl hIn⟩)
@@ -958,7 +954,7 @@ theorem stmt_sim_binOp (fc : FuncCert) (op : BinOp) (d l r : VReg) (la : List VR
     hRel hStep hMem ?_
   rcases hKo with hm | hTF0
   · obtain ⟨hD, hU, -, -, -⟩ := stmtGen_sound fc _ la hG
-    have hdstP := stmtDstValid_sound (fcBase fc) (fcTotal fc) fc.alloc (.binOp op d l r) d hD rfl
+    have hdstP := stmtDstValid_sound (fcBase fc) (fcTotal fc) fc.alloc (.binOp op d l r) d hD (List.mem_singleton.mpr rfl)
     have hNI : ∀ v, getLoc fc.alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
     have hrV := vregLocValid_sound (fcBase fc) (fcTotal fc) fc.alloc r
       (hU r (by simp [Stmt.usedRegs]))
@@ -1045,13 +1041,13 @@ theorem stmt_sim_cmp (fc : FuncCert) (op : CmpOp) (d l r : VReg) (la : List VReg
   have hLiveSub : ∀ u ∈ la, u ≠ d → u ∈ liveBeforeStmt (.cmp op d l r) la := by
     intro u hu hne
     unfold liveBeforeStmt
-    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, Stmt.defReg?, hne]⟩)
+    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [Stmt.defRegs, hne]⟩)
   have hUsesV : vregLocValid (fcBase fc) (fcTotal fc) fc.alloc l = true ∧
       vregLocValid (fcBase fc) (fcTotal fc) fc.alloc r = true :=
     ⟨hU l (by simp [Stmt.usedRegs]), hU r (by simp [Stmt.usedRegs])⟩
   have key := cmp_diamond_refines_spill fc.alloc (fcBase fc) (fcTotal fc) priv
     (liveBeforeStmt (.cmp op d l r) la) la op d l r irst (toMach ms) hRel.toRef hLiveSub
-    (fun u hu _ => hL u hu) hIn hD hUsesV hR (fun u hu hne => hI d rfl u hu hne)
+    (fun u hu _ => hL u hu) hIn hD hUsesV hR (fun u hu hne => hI d (List.mem_singleton.mpr rfl) u hu hne)
   rw [hp1] at key
   dsimp only at key
   rw [hp2] at key
@@ -1090,6 +1086,7 @@ theorem stmt_sim (fc : FuncCert) (s : Stmt) (la : List VReg) (hOk : stmtOk fc s 
       ms hPl hpc hRel hStep hMem
   | syscall _ _ _ => simp [stmtKind] at hK
   | call _ _ _ => simp [stmtKind] at hK
+  | callTagWord _ _ _ _ => simp [stmtKind] at hK
   | binOp op d l r =>
     exact stmt_sim_binOp fc op d l r la hG hK cnt insns ro basePc sp priv irst irst' ms hPl hpc
       hRel hStep hMem
@@ -1248,7 +1245,7 @@ theorem wFc_accepts_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBlockRefinement fc wBlk = true := by
   simp (config := {decide := true}) [checkBlockRefinement, blockLiveOut, wBlk, hOut, hB, hT,
     checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
-    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defRegs,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, isStraightIRStmt,
     stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed]
 
@@ -1264,7 +1261,7 @@ theorem wFc_slot_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBlockRefinement fc wBlk = false := by
   simp (config := {decide := true}) [checkBlockRefinement, blockLiveOut, wBlk, hOut, hB, hT,
     checkBody, stmtOk, stmtGen, stmtKind, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
-    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defRegs,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, locWellFormed]
 
 
@@ -1279,7 +1276,7 @@ theorem wFc_reg_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBlockRefinement fc wBlk = false := by
   simp (config := {decide := true}) [checkBlockRefinement, blockLiveOut, wBlk, hOut, hB, hT,
     checkBody, stmtOk, stmtGen, stmtKind, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
-    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defRegs,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, locWellFormed]
 
 
@@ -1343,7 +1340,7 @@ theorem wLive_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBody fc wBlk.stmts.toList (blockLiveOut fc wBlk) = some [] := by
   simp (config := {decide := true}) [blockLiveOut, wBlk, hOut, hB, hT,
     checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
-    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+    vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defRegs,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, isStraightIRStmt,
     stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed]
 
@@ -1453,7 +1450,7 @@ theorem gAccept_core (op : BinOp) (hop : op = .div64 ∨ op = .div32) (fc : Func
   all_goals
     simp (config := {decide := true}) [checkBlockRefinement, blockLiveOut, gBlk, hOut, hB, hT,
       checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv1, hv2, hv3, hg1, hg2, hg3,
-      vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+      vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defRegs,
       stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt,
       isStraightIRStmt, stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed,
       BinOp.mayTrap]

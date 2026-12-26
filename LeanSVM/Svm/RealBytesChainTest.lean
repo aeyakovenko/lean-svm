@@ -384,7 +384,7 @@ private theorem miniMatcher_run_eq (s : SvmState) :
 /-- Fully closed `NamedFrontendTcb` for `miniMatcherEntry` via `SourceSimKit`. -/
 theorem miniMatcher_frontendTcb : NamedFrontendTcb fullCert miniMatcherEntry :=
   namedFrontendTcb_of_allocFree_noExtern fullCert miniMatcherEntry
-    (by decide +kernel) (by decide) rfl (by decide +kernel)
+    rfl (by decide +kernel)
     expectedOutcome expectedOutcome_finalHost miniMatcher_safePath miniMatcher_run_eq
     (fun _ s errCode post _ hErr => by
       dsimp only [miniMatcherEntry, rawLoadU64, Bind.bind, SolanaM.bind] at hErr
@@ -426,11 +426,11 @@ theorem realBytesChain_chainRefines :
 theorem serializeTxWithRodata_empty_eq (c : Chain) (metas : List TxAccMeta)
     (progId : Pubkey) :
     serializeTxWithRodata 0 ByteArray.empty c metas [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp =
-    serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler sbpfInitStackSp := by
+      defaultCpiHandler STACK_MEM_HI =
+    serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler STACK_MEM_HI := by
   have hMem : overlayRodata 0 ByteArray.empty
-      (serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler sbpfInitStackSp).mem =
-      (serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler sbpfInitStackSp).mem :=
+      (serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler STACK_MEM_HI).mem =
+      (serializeTxWithCpiSp c metas [] ByteArray.empty progId defaultCpiHandler STACK_MEM_HI).mem :=
     funext fun a => by simp [overlayRodata]
   dsimp only [serializeTxWithRodata]
   rw [hMem]
@@ -463,8 +463,8 @@ theorem realBytesChain_one_acct_op0_raw_ok (progId acctKey : Pubkey) :
         · simp only [hk, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h }
     let m : TxAccMeta := { key := acctKey, isWritable := true }
     let s := serializeTxWithRodata 0 ByteArray.empty chain [m] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)
+      defaultCpiHandler STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 (fun _ => False)
     let post := s.writeU64 (ACC_MEM_LO + 112) 30
     LeanSVM.Svm.RawOutcome fullCert.elfReplay.textChunk.bytes ByteArray.empty x 0 post ∧
       s.readU64 (ACC_MEM_LO + 112) = 0 ∧ post.readU64 (ACC_MEM_LO + 112) = 30 := by
@@ -492,12 +492,12 @@ theorem realBytesChain_one_acct_op0_raw_ok (progId acctKey : Pubkey) :
       Bool.false_eq_true, ↓reduceIte, ByteArray.size_empty]
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty chain [m] []
-    ByteArray.empty progId defaultCpiHandler sbpfInitStackSp (fun _ => False)
-    (by decide) sbpfInitStackSp_geometry (by simp) hSmall hNW (fun _ h => h.elim)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
+    (by decide) (by simp) hSmall hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input chain [m] [] ByteArray.empty progId
-    defaultCpiHandler sbpfInitStackSp (by simp) hSmall hNW
+    defaultCpiHandler STACK_MEM_HI (by simp) hSmall hNW
   have hS : s = serializeTxWithCpiSp chain [m] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp := serializeTxWithRodata_empty_eq chain [m] progId
+      defaultCpiHandler STACK_MEM_HI := serializeTxWithRodata_empty_eq chain [m] progId
   have hNum : s.readU64 ACC_MEM_LO = 1 := by
     rw [hS, hBase.numAccsEq, hSpecs]
     rfl
@@ -571,8 +571,8 @@ theorem realBytesChain_one_acct_op0_raw_ok (progId acctKey : Pubkey) :
 theorem realBytesChain_zero_accts_raw_rejects (progId : Pubkey) :
     let emptyChain : Chain := { accts := fun _ => none }
     let s := serializeTxWithRodata 0 ByteArray.empty emptyChain [] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)
+      defaultCpiHandler STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 (fun _ => False)
     LeanSVM.Svm.RawOutcome fullCert.elfReplay.textChunk.bytes ByteArray.empty x 1 s := by
   intro emptyChain s x
   have hNW : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs emptyChain [] []) + 8 +
@@ -581,10 +581,10 @@ theorem realBytesChain_zero_accts_raw_rejects (progId : Pubkey) :
       List.length_nil, ByteArray.size_empty]
     decide
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty emptyChain [] []
-    ByteArray.empty progId defaultCpiHandler sbpfInitStackSp (fun _ => False)
-    (by decide) sbpfInitStackSp_geometry (by simp) (by simp) hNW (fun _ h => h.elim)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
+    (by decide) (by simp) (by simp) hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input emptyChain [] [] ByteArray.empty progId
-    defaultCpiHandler sbpfInitStackSp (by simp) (by simp) hNW
+    defaultCpiHandler STACK_MEM_HI (by simp) (by simp) hNW
   have hNum : s.readU64 ACC_MEM_LO = 0 := by
     dsimp only [s]
     rw [serializeTxWithRodata_empty_eq emptyChain [] progId, hBase.numAccsEq]
@@ -634,8 +634,8 @@ theorem realBytesChain_one_acct_reads_in_bounds (progId acctKey : Pubkey) (data 
         · simp only [hk, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h }
     let m : TxAccMeta := { key := acctKey, isWritable := true }
     let s := serializeTxWithRodata 0 ByteArray.empty chain [m] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)
+      defaultCpiHandler STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 (fun _ => False)
     ∃ (specs : List SerializedAccSpec) (hv : ValidSerializedInput s ACC_MEM_LO specs 0)
       (hP : LeanSVM.Svm.PlainAccounts specs 0), specs.length = 1 ∧
       ∀ (b0 : Block) (c : IRCursor),
@@ -680,12 +680,12 @@ theorem realBytesChain_one_acct_reads_in_bounds (progId acctKey : Pubkey) (data 
     simp only [ByteArray.size_empty]
     omega
   have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty chain [m] []
-    ByteArray.empty progId defaultCpiHandler sbpfInitStackSp (fun _ => False)
-    (by decide) sbpfInitStackSp_geometry (by simp) hSmall hNW (fun _ h => h.elim)
+    ByteArray.empty progId defaultCpiHandler (fun _ => False)
+    (by decide) (by simp) hSmall hNW (fun _ h => h.elim)
   have hBase := serializeTxWithCpiSp_valid_input chain [m] [] ByteArray.empty progId
-    defaultCpiHandler sbpfInitStackSp (by simp) hSmall hNW
+    defaultCpiHandler STACK_MEM_HI (by simp) hSmall hNW
   have hS : s = serializeTxWithCpiSp chain [m] [] ByteArray.empty progId
-      defaultCpiHandler sbpfInitStackSp := serializeTxWithRodata_empty_eq chain [m] progId
+      defaultCpiHandler STACK_MEM_HI := serializeTxWithRodata_empty_eq chain [m] progId
   have hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs chain [m] []) 0 := by
     rw [hS]
     exact hBase

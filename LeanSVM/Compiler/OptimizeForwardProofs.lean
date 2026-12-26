@@ -268,6 +268,7 @@ private def evalTermStep {σ : Type} (P : Program) (sys : IRSyscallSem σ) (f : 
     (k : Nat) (t : Term) (st : IRState) (env : σ) : IREnd σ :=
   match evalIRTerm t st with
   | .ret v => .halted v st.mem env
+  | .retTagWord t w => .haltedTagWord t w st.mem env
   | .trap => .stuck
   | .jump tgt args =>
     match findBlock? f.blocks.toList tgt with
@@ -666,6 +667,10 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                 rw [hT] at hRun; subst hRun
                 refine ⟨k + 1, ?_⟩
                 unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS1]; dsimp only; rw [← hEq, hT]
+              | retTagWord _ _ =>
+                rw [hT] at hRun; subst hRun
+                refine ⟨k + 1, ?_⟩
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS1]; dsimp only; rw [← hEq, hT]
               | trap => rw [hT] at hRun; exact absurd hRun.symm ho
               | jump tgt args =>
                 rw [hT] at hRun; dsimp only at hRun
@@ -729,6 +734,7 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                       unfold evalTermStep at hStep2
                       cases hT2 : evalIRTerm b2.term st1 with
                       | ret v => rw [hT2] at hStep2; exact hStep2
+                      | retTagWord _ _ => rw [hT2] at hStep2; exact hStep2
                       | trap => rw [hT2] at hStep2; exact absurd hStep2.symm ho
                       | jump tg2 a2 =>
                         rw [hT2] at hStep2; dsimp only at hStep2 ⊢
@@ -775,6 +781,10 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
               rw [hT] at hRun; subst hRun
               refine ⟨k + 1, ?_⟩
               unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS2]; dsimp only; rw [hT]
+            | retTagWord _ _ =>
+              rw [hT] at hRun; subst hRun
+              refine ⟨k + 1, ?_⟩
+              unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS2]; dsimp only; rw [hT]
             | trap => rw [hT] at hRun; exact absurd hRun.symm ho
             | jump tgt args =>
               rw [hT] at hRun; dsimp only at hRun
@@ -791,6 +801,7 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                   rw [hTm] at hT; unfold evalIRTerm at hT; dsimp only at hT
                   split at hT <;> cases hT <;> simp [Term.edges]
                 | ret v => rw [hTm] at hT; unfold evalIRTerm at hT; cases hT
+                | retTagWord _ _ => rw [hTm] at hT; unfold evalIRTerm at hT; cases hT
                 | unreach => rw [hTm] at hT; unfold evalIRTerm at hT; cases hT
               have hb1Mem : b1 ∈ f.blocks.toList := List.mem_of_find?_eq_some hf1
               rcases checkBlocksCFG_edge_arity f.params f.blocks.toList hCfg1 b1 hb1Mem tgt args hEdge with
@@ -896,6 +907,7 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
                   unfold evalTermStep at hStep1
                   cases hT1 : evalIRTerm b1.term st1 with
                   | ret v => rw [hT1] at hStep1; exact hStep1
+                  | retTagWord _ _ => rw [hT1] at hStep1; exact hStep1
                   | trap => rw [hT1] at hStep1; exact absurd hStep1.symm ho
                   | jump tg1 a1 =>
                     rw [hT1] at hStep1; dsimp only at hStep1 ⊢

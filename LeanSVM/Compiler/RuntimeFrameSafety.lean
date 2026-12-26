@@ -33,10 +33,10 @@ structure FrameLayoutCert where
 /-- Lookup a helper's static call-graph rank by assembly label prefix. -/
 def lookupRank (ranks : List (String × Nat)) (lbl : String) : Option Nat :=
   (ranks.find? (fun p => p.1 == lbl)).map Prod.snd
-/-- Check that every `.call` statement in `ss` targets a ranked helper of strictly lower rank. -/
+/-- Check that every local call in `ss` targets a ranked helper of strictly lower rank. -/
 def checkStmtsCalls (ranks : List (String × Nat)) (callerRank : Nat) (ss : List Stmt) : Bool :=
   ss.all fun s => match s with
-    | .call _ fnLabel _ => match lookupRank ranks fnLabel with
+    | .call _ fnLabel _ | .callTagWord _ _ fnLabel _ => match lookupRank ranks fnLabel with
       | some calleeRank => decide (calleeRank < callerRank)
       | none => false
     | _ => true
@@ -46,7 +46,8 @@ def checkFuncLayout (cert : FrameLayoutCert) (callerRank : Nat) (f : Func) : Boo
   f.blocks.toList.all (fun b => checkStmtsCalls cert.helperRanks callerRank b.stmts.toList)
 /-- Computable Boolean checker for acyclic call-graph rank decrease and frame size bounds. -/
 def checkFrameLayout (cert : FrameLayoutCert) (p : Program) : Bool :=
-  decide (cert.maxDepth < maxCallDepth) && decide (cert.maxFrameBytes ≤ 4096) &&
+  -- The deepest frame the VM allows ends on the stack cell, so it is not used.
+  decide (cert.maxDepth < maxCallDepth - 1) && decide (cert.maxFrameBytes ≤ 4096) &&
   checkFuncLayout cert cert.entryRank p.entry &&
   p.helpers.toList.all fun hf => match lookupRank cert.helperRanks hf.labelPrefix with
     | some r => checkFuncLayout cert r hf
@@ -90,10 +91,9 @@ private theorem signExt16_neg_toNat (off : Int16) (hLo : -(4096 : Int) ≤ off.t
   omega
 
 /-- Every spill byte of a frame inside `[STACK_MEM_LO + total, STACK_MEM_HI]` lies in `backendPrivate`. -/
-theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
-    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
-    backendPrivate a := by
+theorem inFrameSpill_bounds {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < sp.toNat := by
   obtain ⟨off, k, hoLo, hoHi, hk, rfl⟩ := hSpill
   have hSE := signExt16_neg_toNat off (by omega) (by omega)
   let d := (-off.toInt).toNat
@@ -108,6 +108,13 @@ theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a :
     rw [UInt64.toNat_add, hMid, UInt64.toNat_ofNat', hkMod]
     exact Nat.mod_eq_of_lt (by omega)
   exact ⟨by omega, by omega⟩
+
+theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
+    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    backendPrivate a :=
+  have bounds := inFrameSpill_bounds hLo hTot hSpill
+  ⟨bounds.1, Nat.lt_of_lt_of_le bounds.2 hHi⟩
 
 /-! ### 3. Universal `Reach` Stack-Pointer, Depth & Frame-Disjointness Theorems -/
 
@@ -142,10 +149,20 @@ theorem evalIRProgStmts_sp {σ : Type} (p : Program) (sys : IRSyscallSem σ) (fu
       · cases h
       · split at h
         · split at h
-          · cases h
-          · have hStep := ih _ _ h
-            cases dst?
-            all_goals exact hStep
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          cases dst?
+          all_goals exact hStep
+        · cases h
+    | callTagWord t w _ _ =>
+      dsimp only at h
+      split at h
+      · cases h
+      · split at h
+        · split at h
+          all_goals first | (cases h; done) | skip
+          have hStep := ih _ _ h
+          exact hStep
         · cases h
     | _ =>
       dsimp only at h
@@ -186,6 +203,10 @@ theorem reach_stackPtr {p ec hs x f fc d saved loc ir env}
     simp only [initFuncIRState, bindParallelVals_stackPtr, ih]
     exact stackPtr_step x.initStackSp _
   | resume _ _ _ _ ih => exact (retState_stackPtr _ _ _ _).trans ih
+  | calleeTagWord _ _ _ _ _ ih =>
+    simp only [initFuncIRState, bindParallelVals_stackPtr, ih]
+    exact stackPtr_step x.initStackSp _
+  | resumeTagWord _ _ _ _ ih => exact ih
   | jump _ _ he _ _ _ ih =>
     simp only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr]
     exact (evalIRProgStmts_sp _ _ _ _ _ _ _ _ he).trans ih
@@ -195,7 +216,7 @@ private def LocInFunc (f : Func) : Location → Prop
   | .stmts ss => ∀ s ∈ ss, ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList
 
 theorem checkFrameLayout_parts {cert p} (h : checkFrameLayout cert p = true) :
-    cert.maxDepth < maxCallDepth ∧
+    cert.maxDepth < maxCallDepth - 1 ∧
     cert.maxFrameBytes ≤ 4096 ∧
     checkFuncLayout cert cert.entryRank p.entry = true ∧
     ∀ hf ∈ p.helpers.toList, ∃ r, lookupRank cert.helperRanks hf.labelPrefix = some r ∧
@@ -232,6 +253,25 @@ theorem checkFuncLayout_call {cert r f b dst fnLabel args}
     rw [hLook, decide_eq_true_eq] at hStmt
     exact ⟨r', rfl, hStmt⟩
 
+theorem checkFuncLayout_callTagWord {cert r f b t w fnLabel args}
+    (hFunc : checkFuncLayout cert r f = true) (hb : b ∈ f.blocks.toList)
+    (hs : Stmt.callTagWord t w fnLabel args ∈ b.stmts.toList) :
+    ∃ r', lookupRank cert.helperRanks fnLabel = some r' ∧ r' < r := by
+  unfold checkFuncLayout at hFunc
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at hFunc
+  have hBlock := hFunc.2 b hb
+  unfold checkStmtsCalls at hBlock
+  rw [List.all_eq_true] at hBlock
+  have hStmt := hBlock (.callTagWord t w fnLabel args) hs
+  dsimp only at hStmt
+  cases hLook : lookupRank cert.helperRanks fnLabel with
+  | none =>
+    rw [hLook] at hStmt
+    cases hStmt
+  | some r' =>
+    rw [hLook, decide_eq_true_eq] at hStmt
+    exact ⟨r', rfl, hStmt⟩
+
 private theorem reach_rank_inv {cert p ec hs x f fc d saved loc ir env}
     (hLay : checkFrameLayout cert p = true)
     (hr : Reach p ec hs x f fc d saved loc ir env) :
@@ -258,7 +298,19 @@ private theorem reach_rank_inv {cert p ec hs x f fc d saved loc ir env}
     rw [hLblEq, hLook] at hLookH
     cases hLookH
     exact ⟨⟨r', by omega, hFuncH⟩, trivial⟩
-  | resume _ _ _ _ ih => exact ⟨ih.1, fun s hs => ih.2 s (List.mem_cons_of_mem _ hs)⟩
+  | calleeTagWord _ hFind _ _ _ ih =>
+    obtain ⟨⟨r, hDepth, hFunc⟩, hLoc⟩ := ih
+    obtain ⟨b, hbMem, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
+    obtain ⟨r', hLook, hLt⟩ := checkFuncLayout_callTagWord hFunc hbMem hsMem
+    unfold findHelper? at hFind
+    have hHfMem := List.mem_of_find?_eq_some hFind
+    have hBeq := List.find?_some hFind
+    have hLblEq := beq_iff_eq.mp hBeq
+    obtain ⟨rH, hLookH, hFuncH⟩ := hHelpers _ hHfMem
+    rw [hLblEq, hLook] at hLookH
+    cases hLookH
+    exact ⟨⟨r', by omega, hFuncH⟩, trivial⟩
+  | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih => exact ⟨ih.1, fun s hs => ih.2 s (List.mem_cons_of_mem _ hs)⟩
   | jump _ _ _ _ _ _ ih => exact ⟨ih.1, trivial⟩
 
 /-- Static call-graph rank certificate bounds every reachable call depth `d ≤ cert.maxDepth`. -/
@@ -290,7 +342,15 @@ private theorem reach_saved_inv {cert p ec hs x f fc d saved loc ir env}
     | tail _ hTail =>
       obtain ⟨d', hd', hSp, hTot⟩ := ih.2 fr hTail
       exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
-  | resume _ _ _ _ ih => exact ih
+  | calleeTagWord hrCaller _ _ hcMem _ ih =>
+    refine ⟨hCert.2 _ hcMem, ?_⟩
+    intro fr hMem
+    cases hMem with
+    | head => exact ⟨_, Nat.lt_succ_self _, reach_stackPtr hrCaller, ih.1⟩
+    | tail _ hTail =>
+      obtain ⟨d', hd', hSp, hTot⟩ := ih.2 fr hTail
+      exact ⟨d', Nat.lt_succ_of_lt hd', hSp, hTot⟩
+  | resume _ _ _ _ ih | resumeTagWord _ _ _ _ ih => exact ih
   | jump _ _ _ _ _ _ ih => exact ih
 
 /-- Nonwrapping addresses, per-function frame size bounds, backend-private containment,
@@ -326,7 +386,7 @@ theorem reach_frame_disjoint {cert p ec hs x f fc d saved loc ir env}
   have hFrEq : fr.1 = x.initStackSp + UInt64.ofNat (d' * 4096) := by rw [hFrSp, mul_4096_u64]
   rw [hCurEq] at haCur
   rw [hFrEq] at haSaved
-  have hMax64 : d < 64 := Nat.lt_of_le_of_lt hd hMaxD
+  have hMax64 : d < 64 := Nat.lt_of_le_of_lt hd (Nat.lt_of_lt_of_le hMaxD (Nat.sub_le _ _))
   exact inFrameSpill_disjoint_of_distinct_depth x.initStackSp d' d fr.2.1 fr.2.2
     (fcBase fc) (fcTotal fc) hd' hMax64 (by omega) (by omega) a haSaved haCur
 
@@ -350,27 +410,11 @@ theorem frame_of_layout {cert p ec hs x}
     (hPriv : ∀ a, backendPrivate a → x.privateRegion a) :
     FrameSafe p ec hs x := by
   intro f fc d saved loc ir env hr
-  have hMaxD : cert.maxDepth < maxCallDepth := (checkFrameLayout_parts hLay).1
+  have hMaxD : cert.maxDepth < maxCallDepth - 1 := (checkFrameLayout_parts hLay).1
   have hd : d ≤ cert.maxDepth := reach_depth_bound hLay hr
   obtain ⟨hNW, hLo, hHi, hBP, hDisj⟩ := reach_frame_disjoint hLay hCert hSpLo hSpHi hr
-  exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd hMaxD, hNW, hLo, hHi,
+  exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd (Nat.lt_of_lt_of_le hMaxD (Nat.sub_le _ _)), hNW, hLo, hHi,
     fun a ha => hPriv a (hBP a ha), hDisj⟩
-
-/-! ### 3b. Exact M9 ↔ M10 Bridge (`ExecutionContract` → `frame_of_layout`) -/
-
-/-- Zero-gap bridge from M9's `ExecutionContract.RuntimeInputContract` to M10's `FrameSafe`:
-    transfers `s.stackSp` bounds across `InputRep` directly into `frame_of_layout`. -/
-theorem frameSafe_of_runtimeInputContract {cert : FrameLayoutCert} {p : Program}
-    {ec : FuncCert} {hs : List FuncCert} {x : Input} {s : SvmState}
-    (hContract : ExecutionContract.RuntimeInputContract x s)
-    (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true)
-    (hSpLo : STACK_MEM_LO.toNat + cert.maxFrameBytes ≤ s.stackSp.toNat)
-    (hSpHi : s.stackSp.toNat + 4096 * cert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hPriv : ∀ a, backendPrivate a → x.privateRegion a) :
-    FrameSafe p ec hs x := by
-  have hSpEq : x.initStackSp = s.stackSp := hContract.inputRep.2.1
-  rw [← hSpEq] at hSpLo hSpHi
-  exact frame_of_layout hLay hCert hSpLo hSpHi hPriv
 
 /-- End-to-end M9 + M10 bridge for any Agave-serialized transaction initialized at sBPF v3's
     base stack pointer `sbpfInitStackSp = STACK_MEM_LO + 4096`: simultaneously discharges
@@ -389,8 +433,8 @@ theorem contract_and_frameSafe_of_serializeTxWithCpiSp
         2 ^ 64)
     (hLay : checkFrameLayout cert p = true) (hCert : checkCertFrames cert ec hs = true) :
     let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi
-      ExecutionContract.sbpfInitStackSp
-    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase backendPrivate
+      STACK_MEM_HI
+    let x := Input.ofSvmState ACC_MEM_LO s ExecutionContract.sbpfInitStackSp rodataBase backendPrivate
     ExecutionContract.RuntimeInputContract x s ∧ FrameSafe p ec hs x := by
   intro s x
   have hPrivAcc : ∀ addr : UInt64, backendPrivate addr → addr.toNat < ACC_MEM_LO.toNat := by
@@ -403,8 +447,7 @@ theorem contract_and_frameSafe_of_serializeTxWithCpiSp
       ExecutionContract.sbpfInitStackSp_geometry hMaxAccs hDataSmall hNoWrap hPrivAcc
   obtain ⟨hMaxD, hMaxF, _, _⟩ := checkFrameLayout_parts hLay
   have hBounds := ExecutionContract.sbpfInitStackSp_frame_bounds hMaxF hMaxD
-  exact ⟨hContract, frameSafe_of_runtimeInputContract hContract hLay hCert hBounds.1 hBounds.2
-    (fun _ h => h)⟩
+  exact ⟨hContract, frame_of_layout hLay hCert hBounds.1 hBounds.2 (fun _ h => h)⟩
 
 /-! ### 4. Concrete Multi-Function Witness (Depth 2) & Cyclic Rejection -/
 
@@ -465,6 +508,24 @@ theorem cyclicProg_rejected_concrete :
     checkFrameLayout
       { maxDepth := 4, maxFrameBytes := 64, entryRank := 3,
         helperRanks := [("cycA", 2), ("cycB", 1)] } cyclicProg = false := by
+  decide
+
+/-- A helper that calls itself by `callTagWord` is refused too: no rank fits. -/
+theorem selfTagWordCall_rejected :
+    checkFrameLayout
+      { maxDepth := 4, maxFrameBytes := 64, entryRank := 3, helperRanks := [("cycA", 2)] }
+      { cyclicProg with helpers := #[{ cyclicHelperA with
+          blocks := #[{ id := 0, stmts := #[.callTagWord 0 1 "cycA" #[]], term := .retTagWord 0 1 }] }] }
+      = false := by
+  decide
+
+/-- The same certificate passes where the helper calls nothing, so the self-call is what is refused. -/
+theorem noSelfCall_accepted :
+    checkFrameLayout
+      { maxDepth := 4, maxFrameBytes := 64, entryRank := 3, helperRanks := [("cycA", 2)] }
+      { cyclicProg with helpers := #[{ cyclicHelperA with
+          blocks := #[{ id := 0, stmts := #[], term := .retTagWord 0 1 }] }] }
+      = true := by
   decide
 
 /-- Universal rejection: no `FrameLayoutCert` can pass `checkFrameLayout` on `cyclicProg`. -/

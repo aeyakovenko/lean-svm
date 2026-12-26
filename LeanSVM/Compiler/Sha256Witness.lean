@@ -73,6 +73,7 @@ def step (F : Facts) : Stmt → Facts
   | .store .b8 base off val => F.store base off (F.regs.lookup val)
   | .storeImm .b8 base off imm => F.store base off (some (.num (signExt32 imm).toNat))
   | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => { F with words := [] }
+  | .alloc d _ => { F.kill d with words := [] }
   | .syscall dst _ _ =>
     match dst with
     | some d => { F.kill d with words := [] }
@@ -99,6 +100,7 @@ def checkStmts (q : VReg) : Facts → List Stmt → Bool
     let ok := match s with
       | .syscall _ sym args => sym == "sol_sha256" && checkCall F args
       | .call .. => false
+      | .callTagWord .. => false
       | _ => true
     ok && (stmtWriteVReg? s != some q) && checkStmts q (step F s) rest
 
@@ -283,6 +285,15 @@ private theorem ok_step {input : UInt64} {F : Facts} {s : Stmt} {ir ir' : IRStat
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact ok_forget h
+  | alloc d size =>
+    simp only [evalIRStmt, Option.some.injEq] at he
+    subst he
+    refine ⟨fun r v hl => ?_, fun _ _ hl => nomatch hl⟩
+    change (killReg F.regs d).lookup r = some v at hl
+    obtain ⟨hne, hl⟩ := lookup_killReg hl
+    refine ⟨(h.regs r v hl).1, ?_⟩
+    rw [IRState.setVReg_ne _ d r _ hne]
+    exact (h.regs r v hl).2
   | constRodata _ _ | mov _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _
   | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
@@ -297,7 +308,7 @@ private theorem ok_step {input : UInt64} {F : Facts} {s : Stmt} {ir ir' : IRStat
     simp only [Option.some.injEq] at he
     subst he
     exact ok_setReg h
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -331,7 +342,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [IRState.setVReg, beq_false_of_ne hne, Bool.false_eq_true, ↓reduceIte]
   cases s with
   | constImm _ _ | constRodata _ _ | neg64 _ _ | cmp _ _ _ _ | load _ _ _ _ | mov _ _
-  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ =>
+  | loadStack _ _ _ | rodataLoad _ _ _ _ _ | stackAddr _ _ | alloc _ _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     exact key _ _ hq
@@ -348,7 +359,7 @@ private theorem evalIRStmt_keeps {s : Stmt} {ir ir' : IRState} {q : VReg}
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
     rfl
-  | syscall _ _ _ | call _ _ _ =>
+  | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp only [evalIRStmt] at he
     cases he
 
@@ -392,6 +403,10 @@ private theorem progStmts_keeps {p : Program} {fuel : Nat} {q : VReg} (hH : p.he
         | none => rfl
         | some d => exact retState_keeps (ir := ir) (dst := some d) hs
     | call dst name args =>
+      dsimp only at h
+      rw [hH] at h
+      cases h
+    | callTagWord t w name args =>
       dsimp only at h
       rw [hH] at h
       cases h
@@ -462,6 +477,12 @@ private theorem irReach_inv {p : Program} {x : Input} {f : Func} {loc : Location
     rw [hH] at hFind
     cases hFind
   | resume _ hFind _ _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | calleeTagWord _ hFind _ _ =>
+    rw [hH] at hFind
+    cases hFind
+  | resumeTagWord _ hFind _ _ _ =>
     rw [hH] at hFind
     cases hFind
   | jump _ hFind hStmts _ hTb _ ih =>

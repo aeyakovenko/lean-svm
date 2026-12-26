@@ -107,8 +107,7 @@ def checkScalarJoinReturnSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       j ∈ n.succs ∧
       t.irLoc = resumeLoc ∧
       (dst, .reg q) ∈ t.varMap ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = .reg q) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList, sg.out ≠ q)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = .reg q))
   | _, _, _ => false
 
 def checkScalarJoinReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -132,7 +131,7 @@ theorem checkScalarJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at hsyn
     all_goals try contradiction
     rename_i resumeLoc q hjoin
-    obtain ⟨hj, hlocEq, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
+    obtain ⟨hj, hlocEq, _, hdst⟩ := of_decide_eq_true hsyn
     obtain ⟨f, b, target, tb, hf0, hb0, hidx, hterm, htb, hparams, hresEq⟩ := scalarJoin?_spec hjoin
     have hloc : t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ := hlocEq.trans hresEq
     intro ks x ms ic cs hrel _
@@ -176,15 +175,12 @@ theorem checkScalarJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            have hne := hsafe sg (by simp [hsg])
-            simp [out, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg, hne]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]

@@ -57,6 +57,33 @@ abbrev HostSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) :
     (∀ mem, MemAgreeOutside D ir.mem mem →
       solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
       solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none)
+/-- With the stack cell: besides, no reachable host call writes it. -/
+theorem HostSafe.withCell {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} (h : HostSafe p ec hs x)
+    (hc : ∀ f fc d saved dst sym args ss D ir env,
+      ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
+      ∀ mem rv mem' env', solanaSyscallSem.call sym (evalCallArgs ir args) mem env = some (rv, mem', env') →
+        ∀ a, ProgramEndToEnd.cellOf p a → mem' a = mem a) : ∀ f fc d saved dst sym args ss D ir env,
+    ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
+    (∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a) →
+    (∀ a, D a → x.privateRegion a) →
+    (∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a →
+      stmtNextDirty D ir (.syscall dst sym args) a) ∧
+    (∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
+      SpillFrame (stmtNextDirty D ir (.syscall dst sym args))
+        (fun a => ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a ∨ ProgramEndToEnd.cellOf p a)
+        (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env') ∧
+    (∀ mem, MemAgreeOutside D ir.mem mem →
+      solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = none →
+      solanaSyscallSem.call sym (evalCallArgs ir args) mem env = none) := by
+  intro f fc d saved dst sym args ss D ir env hr hAct hPriv
+  obtain ⟨keep, frame, refused⟩ := h f fc d saved dst sym args ss D ir env hr hAct hPriv
+  refine ⟨keep, fun mem rv mem' env' hm => ?_, refused⟩
+  have base := frame mem rv mem' env' hm
+  refine ⟨base.1, fun run mem2 run2 => ?_⟩
+  have out := base.2 run mem2 run2
+  exact ⟨out.1, fun a ha => ha.elim (out.2 a)
+    (hc f fc d saved dst sym args ss D ir env hr mem rv mem2 env' run2 a)⟩
+
 /-! ### 2. Syscall `SpillFrame` Theorems -/
 theorem clock_spillFrame (S F : Ptr → Prop) (a : Args) (md : SvmMeta) (irMem machMem : Memory)
     (rv : UInt64) (mem' : Memory) (env' : Host) (hAgree : MemAgreeOutside S irMem machMem)
@@ -1321,7 +1348,7 @@ private theorem hostWitness_reach {f fc d saved loc ir env}
     f = hostWitnessEntry ∧ WitnessLoc ir loc := by
   induction hr with
   | entry => exact ⟨rfl, Or.inl ⟨rfl, rfl, rfl⟩⟩
-  | callee _ hh _ _ _ ih | resume _ hh _ _ ih =>
+  | callee _ hh _ _ _ ih | resume _ hh _ _ ih | calleeTagWord _ hh _ _ _ ih | resumeTagWord _ hh _ _ ih =>
     rcases ih with ⟨rfl, _⟩
     simp [hostWitnessProg, findHelper?] at hh
   | body _ hb ih =>
@@ -1523,7 +1550,7 @@ private theorem span_outside_backendPrivate {p : Ptr} {n : Nat}
     (hBound : p.toNat + n ≤ STACK_MEM_LO.toNat ∨ ACC_MEM_LO.toNat ≤ p.toNat ∧ p.toNat + n < 2 ^ 64) :
     BytesVisible backendPrivate p n ∧ BufferSeparated p n backendPrivate := by
   have hSL : STACK_MEM_LO.toNat = 0x200000000 := rfl
-  have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
   have hAL : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hBytes : ∀ k (q : UInt64), q.toNat + k ≤ STACK_MEM_LO.toNat ∨
       ACC_MEM_LO.toNat ≤ q.toNat ∧ q.toNat + k < 2 ^ 64 → BytesVisible backendPrivate q k := by
@@ -1609,7 +1636,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
   · exact fun addr ⟨_, hHiP⟩ ⟨j, hj, hEq⟩ => by
       have h16 : (16 : UInt64).toNat = 16 := rfl
       have hAL : ACC_MEM_LO.toNat = 0x400000000 := rfl
-      have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+      have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
       have hJN : j.toUInt64.toNat = j := by
         rw [UInt64.toNat_ofNat']
         exact Nat.mod_eq_of_lt (by omega)
@@ -1635,7 +1662,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
   · refine fun _ => ⟨rfl, (h0Acc 32 (by decide)).1, by decide, (hAcc 32 32 (by decide)).2,
       fun ⟨_, hHi⟩ => ?_⟩
     have h64 : (ACC_MEM_LO + 64 : UInt64).toNat = 0x400000000 + 64 := by decide
-    have hSH : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
   · exact emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx
 
