@@ -415,7 +415,9 @@ def serializeTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
         match specs[i]? with
         | some spec => if spec.isDup then none else some (spec.isSigner != 0, spec.isWritable != 0)
         | none => none
-    callerSlots := callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) }
+    callerSlots := callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers)
+    executableShown := cpiExecutableShown (serializeMem c metas signers ix progId)
+      (callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers)) }
 
 /-! #### Soundness Theorems for `serializeTx`: `ValidSerializedInput` & Signer Unforgeability -/
 

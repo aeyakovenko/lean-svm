@@ -1199,9 +1199,21 @@ theorem balanced_lamports_nat (origMem proposedMem : UInt64 → UInt8)
   simp only [beq_iff_eq] at accepted
   exact accepted.symm
 
-/-- Resolve each `SolAccountMeta` in `ms` against `infos` by 32-byte pubkey equality
-    (`memEq32 mem info.keyPtr m.pubkeyPtr`), falling back to executable caller slots in
-    `callerSlots` when no `SolAccountInfo` is supplied (`Agave cpi.rs:1034-1041`). -/
+/-- What the runtime holds of each program account: the bytes from its owner to the end of its data (owner,
+lamports, length, data), by the address of the owner. -/
+def cpiExecutableShown (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) : List (UInt64 × ByteArray) :=
+  slots.filterMap fun cs =>
+    if cs.isExecutable then
+      some (cs.info.ownerPtr, ⟨(memReadBytes mem cs.info.ownerPtr (48 + cs.info.dataLen.toNat)).toArray⟩)
+    else none
+
+/-- The memory a callee is shown. Agave does not translate the `AccountInfo` of a program account and copies
+nothing of it to the callee (`cpi.rs`), so what the caller wrote over its own input does not reach it. -/
+def cpiShownMem (shown : List (UInt64 × ByteArray)) (mem : UInt64 → UInt8) : UInt64 → UInt8 :=
+  shown.foldr (fun e rest a => if (a - e.1).toNat < e.2.size then e.2.get! (a - e.1).toNat else rest a) mem
+
+/-- Resolve each `SolAccountMeta` in `ms` by 32-byte pubkey equality. A program account is the recorded one, and an
+    info for it is ignored (`Agave cpi.rs`); any other is the first of `infos` with that key. -/
 def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
     (ms : List CpiAccountMeta) (callerSlots : List CpiCallerSlot := []) :
     Option (List CpiAccountInfo) :=
@@ -1209,12 +1221,9 @@ def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
   | [] => some []
   | m :: ms' =>
     let found :=
-      match infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-      | some info => some info
-      | none =>
-        (callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map
-            fun cs => { cs.info with keyPtr := m.pubkeyPtr }
+      match callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
+      | some cs => some { cs.info with keyPtr := m.pubkeyPtr }
+      | none => infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr)
     match found with
     | none => none
     | some info =>
@@ -1675,6 +1684,8 @@ structure SvmState where
   cpiBaselineMem : Option (UInt64 → UInt8) := none
   /-- Non-dup callee slots `(slotPtr, isWritable)` checked by `cpiDirectDiffValid`. -/
   cpiBaselineSlots : List (UInt64 × Bool) := []
+  /-- The program accounts as serialized (`cpiExecutableShown`). -/
+  executableShown : List (UInt64 × ByteArray) := []
   /-- Optional CPI callee return-data semantics `(mem, inv) ↦ Option (programId, data)`.
       Defaults to `fun _ _ => none` (callee sets no return data; any pre-CPI return data is cleared). -/
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) := fun _ _ => none
@@ -3718,7 +3729,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
           s.cpiBaselineSlots then
       .err 1 s
     else
-      let (rc, proposedMem) := s.cpiHandler s.mem inv
+      let (rc, proposedMem) := s.cpiHandler (cpiShownMem s.executableShown s.mem) inv
       if rc != 0 then
         .err rc s
       else if !cpiLamportsBalanced s.mem proposedMem inv then
@@ -3734,7 +3745,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
         else
           let windows := active.filterMap (cpiWriteWindowOf s.mem proposedMem inv · (cpiModeOf s inv))
           let (nextRetData, nextRetProgId) :=
-            match s.cpiReturnDataHandler s.mem inv with
+            match s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem) inv with
             | none => ([], [])
             | some (pid, rdata) =>
               if rdata.isEmpty then ([], []) else (rdata, pid)
@@ -3797,7 +3808,7 @@ theorem sysInvokeSignedC_preserves_non_writable
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
         s.callerSlots
-      let proposedMem := (s.cpiHandler s.mem inv).2
+      let proposedMem := (s.cpiHandler (cpiShownMem s.executableShown s.mem) inv).2
       cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) = false →
       s'.mem a = s.mem a) := by
   unfold sysInvokeSignedC at hstep
@@ -4047,7 +4058,7 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
             s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).progKeyPtr = true
       · simp only [hOwn, ↓reduceIte, Bool.or_true]
         have hMaxLe : cpiWritebackDataLen info.dataLen
-          (memReadU64 (s.cpiHandler s.mem
+          (memReadU64 (s.cpiHandler (cpiShownMem s.executableShown s.mem)
             (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
               s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
               s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
@@ -4061,7 +4072,7 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
             (if cpiModeOf s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                 s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) == CpiWritebackMode.committed then
               cpiWritebackDataLen info.dataLen
-                (memReadU64 (s.cpiHandler s.mem
+                (memReadU64 (s.cpiHandler (cpiShownMem s.executableShown s.mem)
                   (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
                     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
@@ -4086,7 +4097,7 @@ def CpiReturnDataFromCallee
 /-- **THEOREM (`sysInvokeSignedC_returnData_spec` — Agave CPI Return-Data Clearing & Attribution)**:
     When `sysInvokeSignedC` succeeds with `rc = 0`, `s'.cpiReturnDataHandler = s.cpiReturnDataHandler`,
     pre-CPI `s.returnData` / `s.returnDataProgramId` are cleared, and `s'.returnData` /
-    `s'.returnDataProgramId` come strictly from `s.cpiReturnDataHandler s.mem inv`:
+    `s'.returnDataProgramId` come strictly from `s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem) inv`:
     - `none` (or empty payload `[]`) yields `s'.returnData = [] ∧ s'.returnDataProgramId = []`;
     - `some (pid, rdata)` with `rdata ≠ []` yields `s'.returnData = rdata ∧ s'.returnDataProgramId = pid`. -/
 theorem sysInvokeSignedC_returnData_spec
@@ -4097,9 +4108,9 @@ theorem sysInvokeSignedC_returnData_spec
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
       s.callerSlots
     s'.cpiReturnDataHandler = s.cpiReturnDataHandler ∧
-    (s.cpiReturnDataHandler s.mem inv = none →
+    (s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem) inv = none →
       s'.returnData = [] ∧ s'.returnDataProgramId = []) ∧
-    (∀ pid rdata, s.cpiReturnDataHandler s.mem inv = some (pid, rdata) →
+    (∀ pid rdata, s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem) inv = some (pid, rdata) →
       (rdata = [] → s'.returnData = [] ∧ s'.returnDataProgramId = []) ∧
       (rdata ≠ [] → s'.returnData = rdata ∧ s'.returnDataProgramId = pid)) := by
   unfold sysInvokeSignedC at hstep
@@ -4129,13 +4140,13 @@ theorem sysInvokeSignedC_returnData_spec
                   · simp [hEmp]
 
 /-- **THEOREM (`sysInvokeSignedC_clears_stale_returnData`)**:
-    If `s.cpiReturnDataHandler s.mem inv = none` (in particular under the default
+    If `s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem) inv = none` (in particular under the default
     `fun _ _ => none`), any pre-CPI return data in `s` is cleared on CPI commit:
     `s'.returnData = [] ∧ s'.returnDataProgramId = []`. -/
 theorem sysInvokeSignedC_clears_stale_returnData
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState)
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s')
-    (hNone : s.cpiReturnDataHandler s.mem
+    (hNone : s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem)
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
@@ -4155,10 +4166,11 @@ theorem sysInvokeSignedC_returnData_from_callee
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
       s.callerSlots
-    s'.returnData = [] ∨ s'.returnDataProgramId = memReadBytes s.mem inv.progKeyPtr 32 := by
+    s'.returnData = [] ∨
+      s'.returnDataProgramId = memReadBytes (cpiShownMem s.executableShown s.mem) inv.progKeyPtr 32 := by
   have hSpec := sysInvokeSignedC_returnData_spec ixPtr infosPtr infosLen seedsPtr seedsLen s s' hstep
   dsimp only
-  cases hCall : s.cpiReturnDataHandler s.mem
+  cases hCall : s.cpiReturnDataHandler (cpiShownMem s.executableShown s.mem)
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
