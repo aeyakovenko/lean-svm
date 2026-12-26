@@ -386,3 +386,57 @@ fn a_call_takes_the_first_info_of_a_key() {
         Err(InstructionError::ProgramFailedToComplete)
     );
 }
+
+#[test]
+fn a_program_account_stays_writable_unless_the_transaction_runs_it() {
+    let program = Address::new_from_array(PROGRAM);
+    let callee = Address::new_from_array(CALLEE);
+    let loader = Address::from_str_const("BPFLoaderUpgradeab1e11111111111111111111111");
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked("reportWritable")).unwrap();
+    svm.add_program(callee, &compile_unchecked("idle")).unwrap();
+    let mut run = |first: Address, second: Address| {
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![AccountMeta::new(first, false), AccountMeta::new_readonly(second, false)],
+        };
+        svm.expire_blockhash();
+        send(&mut svm, &payer, ix)
+    };
+    // Another program, listed writable.
+    assert_eq!(run(callee, program), Ok(vec![1]));
+    // The program that the transaction runs: write access is taken away before the instruction.
+    assert_eq!(run(program, callee), Ok(vec![0]));
+    // Unless the upgradeable loader is listed too.
+    assert_eq!(run(program, loader), Ok(vec![1]));
+}
+
+#[test]
+fn a_renamed_signer_does_not_sign_for_another_key() {
+    let program = Address::new_from_array(PROGRAM);
+    let callee = Address::new_from_array(CALLEE);
+    let signer = Keypair::new();
+    let other = Address::new_from_array([2; 32]);
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile_unchecked("renameSigner")).unwrap();
+    svm.add_program(callee, &compile_unchecked("idle")).unwrap();
+    put(&mut svm, signer.pubkey(), program, 1_000_000_000, vec![0; 8]);
+    put(&mut svm, other, program, 1_000_000_000, vec![0; 8]);
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(signer.pubkey(), true),
+            AccountMeta::new(other, false),
+            AccountMeta::new_readonly(callee, false),
+        ],
+    };
+    let message = Message::new(&[ix], Some(&payer.pubkey()));
+    let tx = Transaction::new(&[&payer, &signer], message, svm.latest_blockhash());
+    let result = svm.send_transaction(tx).map(|_| ()).map_err(|e| e.err);
+    assert_eq!(
+        result,
+        Err(TransactionError::InstructionError(0, InstructionError::PrivilegeEscalation))
+    );
+}

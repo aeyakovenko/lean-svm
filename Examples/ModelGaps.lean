@@ -331,6 +331,26 @@ def renameKey (input : Ptr) : SolanaM Unit := do
   rawStoreU64 (account + ABI.accKeyOffset) 0x0505050505050505
   callWith account callee 1 fun _ _ => pure ()
 
+/-- Writes the second account's key over the first's, then calls with a meta that signs for it. Accounts: one that
+signs, another, the callee. -/
+def renameSigner (input : Ptr) : SolanaM Unit := do
+  let (signer, other, callee, _, _) ← Input.parse3 input
+  rawStoreU64 (signer + ABI.accKeyOffset) (← rawLoadU64 (other + ABI.accKeyOffset))
+  rawStoreU64 (signer + ABI.accKeyOffset + 8) (← rawLoadU64 (other + ABI.accKeyOffset + 8))
+  rawStoreU64 (signer + ABI.accKeyOffset + 16) (← rawLoadU64 (other + ABI.accKeyOffset + 16))
+  rawStoreU64 (signer + ABI.accKeyOffset + 24) (← rawLoadU64 (other + ABI.accKeyOffset + 24))
+  callWith signer callee 1 fun metas _ => do
+    storeU8 metas 8 0
+    storeU8 metas 9 1
+
+/-- Returns whether the input says that the first account is writable. -/
+def reportWritable (input : Ptr) : SolanaM Unit := do
+  let (account, _, _, _) ← Input.parse2 input
+  let out ← stackAlloc 8
+  storeU64 out 0 0
+  storeU8 out 0 (← rawLoadU8 (account + ABI.accIsWritableOffset))
+  setReturnData out 1
+
 /-- Writes over the marker of the second account and calls on the third. Accounts: any, any, an account, the callee. -/
 def overwriteMarker (input : Ptr) : SolanaM Unit := do
   let (_, middle, account, callee, _, _) ← Input.parse4 input
@@ -598,7 +618,8 @@ private def own : HarnessTx := callTx [account program 1]
 -- OPEN: Solana runs these two.
 #guard !(callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
 #guard !(callTx [account program 2, account program 1]).succeeds overwriteCount
--- OPEN: Solana refuses this one.
+-- OPEN: Solana refuses these two.
+#guard (callTx [{ account program 1 with isSigner := true }, account program 2]).succeeds renameSigner
 #guard own.succeeds markExecutable
 #guard own.succeeds trueInfoFirst
 #guard !own.succeeds copiedInfoFirst
