@@ -596,10 +596,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let helperLowerDefs := (List.range res.rawProg.helpers.size).map fun i =>
     let lbl := res.rawProg.helpers[i]!.labelPrefix
     s!"  ⟨_root_.Option.some {reprStr lbl}, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩"
-  -- One helper per declaration, for the same reason.
-  let helperParts (kind name cert : String) := "".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
-    s!"def {name}_{i} : _root_.LeanSVM.Compiler.LowerFactsReplay.{kind} rawProg {cert} :=\n" ++
-    s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩\n\n")
+  -- One helper per declaration, and each of its two checks a theorem of its own: for a large function they do
+  -- not fit one declaration's time limit together.
+  let rc := "_root_.LeanSVM.Compiler.LowerRegFacts."
+  let nc := "_root_.LeanSVM.Compiler.LowerNarrowMask."
+  let helperParts (kind name cert func entry : String) :=
+    "".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
+      let f := s!"(rawProg.helpers[{i}]!)"
+      s!"theorem {name}Func_{i} : {func} {cert} {f} = true := by decide +kernel\n" ++
+      s!"theorem {name}Entry_{i} : {entry} {cert} {f} = true := by decide +kernel\n" ++
+      s!"def {name}_{i} : _root_.LeanSVM.Compiler.LowerFactsReplay.{kind} rawProg {cert} :=\n" ++
+      s!"  ⟨rawProg.helpers[{i}]!, {name}Func_{i}, {name}Entry_{i}⟩\n\n")
   let partNames (name : String) :=
     wrapLines 4 116 ("[" ++ ", ".intercalate ((List.range res.rawProg.helpers.size).map (s!"{name}_{·}")) ++ "]")
   let entryOpt := renderOptChain "optEntry" "rawProg.entry" "optProg.entry" "optCert.entryTrace"
@@ -741,8 +748,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
        ", ".intercalate ((List.range res.rawProg.helpers.size).map fun i =>
          s!"_root_.Option.some {reprStr res.rawProg.helpers[i]!.labelPrefix}") ++ "])")]
   let factsDefs :=
-    helperParts "CheckedRegHelper" "regPart" "regFactsCert" ++
-    helperParts "CheckedNarrowHelper" "narrowPart" "narrowFactsCert" ++
+    helperParts "CheckedRegHelper" "regPart" "regFactsCert" (rc ++ "checkFunc")
+      (s!"{rc}checkHelperEntry ({rc}sites rawProg regFactsCert)") ++
+    helperParts "CheckedNarrowHelper" "narrowPart" "narrowFactsCert"
+      (s!"{nc}checkNarrowFuncWith ({nc}helperOutSummaries rawProg narrowFactsCert)")
+      (s!"{nc}checkHelperEntryNarrow ({nc}narrowSites rawProg narrowFactsCert)") ++
     "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
     "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
     "+kernel) (by decide +kernel)\n" ++
