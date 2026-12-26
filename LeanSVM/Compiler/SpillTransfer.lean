@@ -5488,7 +5488,7 @@ private def refineLoHi (x y rl rh : Int) : CmpOp → Int × Int
   | .ugt => (max x (rl + 1), y)
   | .uge => (max x rl, y)
   | _    => (x, y)
-def spillRefineVal (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
+def spillRefineCore (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
   match cur with
   | .unknown | .range .. | .const .. =>
     let (x, y) := spillRange cur
@@ -5503,6 +5503,16 @@ def spillRefineVal (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
       .inputPtr (lo - 0x400000000) (hi - 0x400000000)
     else .range lo hi
   | _ => cur
+/-- `spillRefineCore`, and for a walk cursor the same as for an unknown value when the comparison puts it among the
+    input's addresses: what a comparison says about a value does not depend on what was known before. -/
+def spillRefineVal (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
+  match cur with
+  | .accWalk false _ =>
+    match spillRefineCore .unknown rhs op with
+    | .range lo hi => if 0x400000000 ≤ lo then .range lo hi else cur
+    | .inputPtr lo hi => .inputPtr lo hi
+    | _ => cur
+  | _ => spillRefineCore cur rhs op
 def spillRefineVar (env : SpillEnv) (op : CmpOp) (lhs : VReg) (rhs : SpillVal) : SpillEnv :=
   env.setValOnly lhs (spillRefineVal (env.get lhs) rhs op)
 def SpillEnv.mapVals (env : SpillEnv) (f : SpillVal → SpillVal) : SpillEnv :=
@@ -5772,14 +5782,29 @@ theorem spillRefineBranch_callerBox_pres (env : SpillEnv) (t : Term) (taken useW
       exact hf (e.get r)
     · right
       simp [SpillEnv.get, SpillEnv.mapVals, hUnk, SpillVal.isCallerBox]
-  have hRefVal : ∀ cur rhs op, spillRefineVal cur rhs op = cur ∨ (spillRefineVal cur rhs op).isCallerBox = false := by
+  have hCore : ∀ cur rhs op, spillRefineCore cur rhs op = cur ∨ (spillRefineCore cur rhs op).isCallerBox = false := by
     intro cur rhs op
     cases cur
-    all_goals dsimp only [spillRefineVal]
+    all_goals dsimp only [spillRefineCore]
     all_goals try split
     all_goals try split
     all_goals try split
     all_goals first | exact Or.inl rfl | exact Or.inr rfl
+  have hRefVal : ∀ cur rhs op, spillRefineVal cur rhs op = cur ∨ (spillRefineVal cur rhs op).isCallerBox = false := by
+    intro cur rhs op
+    have hAny : (spillRefineCore .unknown rhs op).isCallerBox = false :=
+      (hCore .unknown rhs op).elim (fun h => by rw [h]; rfl) id
+    unfold spillRefineVal
+    split
+    · split
+      · split
+        · rename_i hEq _
+          exact Or.inr (by rw [hEq] at hAny; exact hAny)
+        · exact Or.inl rfl
+      · rename_i hEq
+        exact Or.inr (by rw [hEq] at hAny; exact hAny)
+      · exact Or.inl rfl
+    · exact hCore _ rhs op
   have hBase : P env (spillRefineBase env t taken) := by
     have hSet2 : ∀ {e0 e1} d v, P e0 e1 → (v = e0.get d ∨ v.isCallerBox = false) → P e0 (e1.setValOnly d v) :=
       fun d v h01 hv => ⟨fun r => by
@@ -5979,15 +6004,15 @@ private theorem refineLoHi_sound {x y rl rh : Int} {op : CmpOp} {w z : UInt64}
   all_goals try (have := congrArg UInt64.toNat hCmp
                  omega)
   all_goals omega
-theorem spillRefineVal_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
+theorem spillRefineCore_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
     (hCur : cur.Models sp frameLo w) (hRhs : rhs.Models sp frameLo z)
     (hCmp : op.evalU64 w z = true) :
-    (spillRefineVal cur rhs op).Models sp frameLo w := by
+    (spillRefineCore cur rhs op).Models sp frameLo w := by
   have ⟨hx, hy⟩ := spillRange_models sp frameLo cur w hCur
   have ⟨hrl, hrh⟩ := spillRange_models sp frameLo rhs z hRhs
   have hwLt : w.toNat < 2 ^ 64 := w.toNat_lt
   have hBd := refineLoHi_sound ⟨hx, hy⟩ ⟨hrl, hrh⟩ hCmp
-  unfold spillRefineVal
+  unfold spillRefineCore
   split
   all_goals try exact hCur
   all_goals dsimp only
@@ -6004,6 +6029,22 @@ theorem spillRefineVal_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp
     apply UInt64.toNat_inj.mp
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     omega)
+theorem spillRefineVal_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
+    (hCur : cur.Models sp frameLo w) (hRhs : rhs.Models sp frameLo z)
+    (hCmp : op.evalU64 w z = true) :
+    (spillRefineVal cur rhs op).Models sp frameLo w := by
+  have hAny := spillRefineCore_sound sp frameLo .unknown rhs op w z (by simp [SpillVal.Models, spillAddr]) hRhs hCmp
+  unfold spillRefineVal
+  split
+  · split
+    · split
+      · rename_i hEq _
+        rwa [hEq] at hAny
+      · exact hCur
+    · rename_i hEq
+      rwa [hEq] at hAny
+    · exact hCur
+  · exact spillRefineCore_sound sp frameLo cur rhs op w z hCur hRhs hCmp
 private theorem spillEnvModels_update (sp frameLo : Int) (env : SpillEnv) (st : IRState)
     (d : VReg) (av : SpillVal) (hMod : SpillEnvModels sp frameLo env st)
     (hVal : av.Models sp frameLo (st.vregs d)) :
@@ -6039,20 +6080,20 @@ private theorem spillEnvModels_update_walk (ws : SpillWalkSpec) (k : Nat) (sp fr
   · simp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd),
       Bool.false_eq_true, ↓reduceIte]
     exact hRegs r
-theorem spillRefineVal_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
+theorem spillRefineCore_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
     (hCur : cur.ModelsWalk ws k sp frameLo w) (hRhs : rhs.ModelsWalk ws k sp frameLo z)
     (hCmp : op.evalU64 w z = true) :
-    (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := by
+    (spillRefineCore cur rhs op).ModelsWalk ws k sp frameLo w := by
   have hMod : (cur = .unknown ∨ (∃ l h, cur = .range l h) ∨ (∃ c, cur = .const c)) →
-      (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := by
+      (spillRefineCore cur rhs op).ModelsWalk ws k sp frameLo w := by
     intro hCase
     have ⟨hx, hy⟩ := spillRange_modelsWalk sp frameLo cur w hCur
     have ⟨hrl, hrh⟩ := spillRange_modelsWalk sp frameLo rhs z hRhs
     have hwLt : w.toNat < 2 ^ 64 := w.toNat_lt
     have hBd := refineLoHi_sound ⟨hx, hy⟩ ⟨hrl, hrh⟩ hCmp
     rcases hCase with rfl | ⟨l, h, rfl⟩ | ⟨c, rfl⟩
-    all_goals dsimp only [spillRefineVal]
+    all_goals dsimp only [spillRefineCore]
     all_goals split
     all_goals try omega
     all_goals split
@@ -6071,6 +6112,24 @@ theorem spillRefineVal_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : I
   case range l h => exact hMod (Or.inr (Or.inl ⟨l, h, rfl⟩))
   case const c => exact hMod (Or.inr (Or.inr ⟨c, rfl⟩))
   all_goals exact hCur
+theorem spillRefineVal_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
+    (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
+    (hCur : cur.ModelsWalk ws k sp frameLo w) (hRhs : rhs.ModelsWalk ws k sp frameLo z)
+    (hCmp : op.evalU64 w z = true) :
+    (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := by
+  have hAny := spillRefineCore_sound_walk ws k sp frameLo .unknown rhs op w z
+    (by simp [SpillVal.ModelsWalk, SpillVal.Models, spillAddr]) hRhs hCmp
+  unfold spillRefineVal
+  split
+  · split
+    · split
+      · rename_i hEq _
+        rwa [hEq] at hAny
+      · exact hCur
+    · rename_i hEq
+      rwa [hEq] at hAny
+    · exact hCur
+  · exact spillRefineCore_sound_walk ws k sp frameLo cur rhs op w z hCur hRhs hCmp
 private theorem walk_brCmp_lt {op : CmpOp} {taken : Bool} {k n : Nat}
     (hk : k < 2 ^ 64) (hn : n < 2 ^ 64)
     (hOpB : ((op == .ult && taken) || (op == .uge && !taken)) = true)
