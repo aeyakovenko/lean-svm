@@ -269,7 +269,8 @@ private theorem checkAllocFrontierWith_parts {rf : LowerRegFacts.RegFactsCert}
       checkNodeFrontier layout fcert rf ctx i n nf = true) := by
   unfold checkAllocFrontierWith checkFrontierHead at h
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at h
-  refine ⟨h.1.1, ?_, fun i n nf hn hnf => by simpa [checkFrontierNode, hn, hnf] using h.2 i (Array.getElem?_eq_some_iff.mp hn).1⟩
+  refine ⟨h.1.1, ?_, fun i n nf hn hnf => by
+    simpa [checkFrontierNode, hn, hnf] using h.2 i (Array.getElem?_eq_some_iff.mp hn).1⟩
   cases hE : fcert.nodes[ctx.cert.entry]? with
   | none => simp [hE] at h
   | some fe =>

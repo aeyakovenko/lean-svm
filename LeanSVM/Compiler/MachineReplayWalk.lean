@@ -722,7 +722,7 @@ theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (offset size first : Nat) (st : St) (h : s.orderedBlocks.size ≤ first) :
     blocksFrom s prog whole offset size first st = true := by
   unfold blocksFrom
-  rw [List.drop_of_length_le (by rw [Array.length_toList]; exact h)]
+  rw [List.drop_of_length_le (Array.length_toList ▸ h)]
   rfl
 
 theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array Insn)

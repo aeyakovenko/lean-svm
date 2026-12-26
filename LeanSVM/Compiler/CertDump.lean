@@ -612,7 +612,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       pure
         ("    fun _ _ _ _ _ => " ++
           "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide +kernel)",
-         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure (by decide +kernel)")
+         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure " ++
+         "(by decide +kernel)")
     else if useStatic then
       pure
         ("    fun _ _ _ hSp hRo => " ++
@@ -853,7 +854,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ factsDefs, chunks := chunkThms ++ machThms ++ bundleChecks.1 ++ optThms, rest := replayDefs }
+  return { header, base := dataDefs ++ factsDefs,
+           chunks := chunkThms ++ machThms ++ bundleChecks.1 ++ optThms, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
