@@ -6,7 +6,7 @@
 
   - `SafeEntry` (tactic `svm_safe_exec`) gives `sourceCorrespondence` and `boundaryAddrs`.
   - `NeverErr0` (tactic `svm_never_err0`) gives `errNonZero`.
-  - `monoTrackable`, `srcBumpReady` and `extraSyscalls` are vacuous under decidable checks.
+  - `extraSyscalls` is vacuous under decidable checks.
 -/
 import LeanSVM.Compiler.SourceSimExecTac
 

@@ -103,7 +103,7 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
     exit 1
   fi
 done
-refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
+refused "$sys" "$sys.clockHelperEntry" "replayed lowering certificate rejected"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
 # program that goes on after the syscall's error, which the machine does not.

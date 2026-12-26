@@ -9,8 +9,7 @@
   - Generic `evalRhs` simulation lemmas for `rawLoadU64`, `rawStoreU64`, and `UInt64`
     arithmetic/comparison primitives (`add`, `sub`, `decEq`, `decLe`, `decLt`).
   - `NamedFrontendTcb.ofAllocFreeNoSha`: one-shot allocation-free, zero-SHA frontend TCB
-    constructor discharging `monoTrackable`, `srcBumpReady`, `extraSyscalls`, `boundaryAddrs`,
-    and `sourceCorrespondence` from a single `SafePath` + `SolanaM.runEntry` equivalence.
+    constructor discharging `extraSyscalls`, `boundaryAddrs` and `sourceCorrespondence` from a single `SafePath` + `SolanaM.runEntry` equivalence.
 -/
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Verify.Hygiene
@@ -284,9 +283,8 @@ theorem sourceCorrespondence_of_path (c : FullCursorReplayCertificate) (dispatch
   exact OutputRep.of_exact rfl (hHost s.mem s.toMeta) rfl
 
 /-- One-shot `NamedFrontendTcb` constructor for allocation-free, zero-syscall programs (such as
-    `miniMatcherEntry` and `Percolator.Matcher`). Automatically discharges `monoTrackable`,
-    `srcBumpReady`, `extraSyscalls`, `boundaryAddrs`, and `sourceCorrespondence` from a single
-    `SafePath` and `SolanaM.runEntry` equivalence. -/
+    `miniMatcherEntry` and `Percolator.Matcher`). Automatically discharges `extraSyscalls`,
+    `boundaryAddrs`, and `sourceCorrespondence` from a single `SafePath` and `SolanaM.runEntry` equivalence. -/
 theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint)
     (hNoExtra : c.cursorBundle.loads.extraSyscallSyms = [])
