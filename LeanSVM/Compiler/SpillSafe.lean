@@ -169,7 +169,7 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
       .range (if widen && l < x then 0 else min x l)
         (if widen && h > y then 18446744073709551615 else max y h)
     | _, _ => .unknown
-def spillInput (l h : Int) : Bool := 0x300000000 < 0x400000000 + l && 0x400000000 + h < 0xFFFFFFFF00000000
+def spillInput (l h : Int) : Bool := 0x300000000 < 0x400000000 + l && 0x400000000 + h < 0x10000000000000000
 private def SpillVal.shift (a : SpillVal) (d : Int) : SpillVal :=
   match a with
   | .accOffset k l h =>

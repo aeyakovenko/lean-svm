@@ -15,3 +15,8 @@ name = "Tests"
 name = "lean-svm"
 root = "Main"
 supportInterpreter = true
+
+[[lean_exe]]
+name = "cellreport"
+root = "ReportMain"
+supportInterpreter = true

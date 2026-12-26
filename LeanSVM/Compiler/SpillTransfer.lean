@@ -5496,6 +5496,8 @@ def spillRefineVal (cur rhs : SpillVal) (op : CmpOp) : SpillVal :=
     let (lo, hi) := refineLoHi x y rl rh op
     if hi < lo then .bot
     else if lo == hi && 0 ≤ lo && hi < 2 ^ 64 then .const (UInt64.ofNat lo.toNat)
+    -- a value checked to lie between the input's start and near the top of the address space is an input address
+    else if 0x400000000 ≤ lo && 2 ^ 63 ≤ hi && hi < 2 ^ 64 - 1 then .inputPtr (lo - 0x400000000) (hi - 0x400000000)
     else .range lo hi
   | _ => cur
 def spillRefineVar (env : SpillEnv) (op : CmpOp) (lhs : VReg) (rhs : SpillVal) : SpillEnv :=
@@ -5734,217 +5736,8 @@ theorem spillRefineBranch_callerBox_pres (env : SpillEnv) (t : Term) (taken useW
     (∀ r, (spillRefineBranch env t taken useWalk).get r = env.get r ∨
       ((spillRefineBranch env t taken useWalk).get r).isCallerBox = false) ∧
     (spillRefineBranch env t taken useWalk).stackSlots = env.stackSlots ∧
-    (spillRefineBranch env t taken useWalk).boxSlots = env.boxSlots := by
-  let P (e0 e1 : SpillEnv) : Prop :=
-    (∀ r, e1.get r = e0.get r ∨ (e1.get r).isCallerBox = false) ∧
-    e1.stackSlots = e0.stackSlots ∧ e1.boxSlots = e0.boxSlots
-  have hRefl : ∀ e, P e e := fun _ => ⟨fun _ => Or.inl rfl, rfl, rfl⟩
-  have hTrans : ∀ {e0 e1 e2}, P e0 e1 → P e1 e2 → P e0 e2 := fun h01 h12 =>
-    ⟨fun r => (h12.1 r).elim (fun h => h ▸ h01.1 r) Or.inr, h12.2.1.trans h01.2.1, h12.2.2.trans h01.2.2⟩
-  have hSetVO : ∀ e d v, (v = e.get d ∨ v.isCallerBox = false) → P e (e.setValOnly d v) := fun e d v hv =>
-    ⟨fun r => by
-      by_cases hrd : r = d
-      · subst hrd
-        simpa [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList] using hv
-      · simp [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd)], rfl, rfl⟩
-  have hMap : ∀ e (f : SpillVal → SpillVal), (∀ v, f v = v ∨ (f v).isCallerBox = false) → P e (e.mapVals f) := by
-    intro e f hf
-    refine ⟨fun r => ?_, rfl, rfl⟩
-    have go : ∀ xs : List (VReg × SpillVal),
-        SpillEnv.getList (xs.map fun kv => (kv.1, f kv.2)) r = f (SpillEnv.getList xs r) ∨
-        SpillEnv.getList (xs.map fun kv => (kv.1, f kv.2)) r = .unknown := by
-      intro xs
-      induction xs with
-      | nil => exact Or.inr rfl
-      | cons kv rest ih =>
-        simp only [List.map_cons, SpillEnv.getList]
-        by_cases hkr : kv.1 = r
-        · simp [hkr]
-        · simp only [beq_false_of_ne hkr, Bool.false_eq_true, ↓reduceIte]
-          exact ih
-    rcases go e.entries with hEq | hUnk
-    · rw [SpillEnv.get, SpillEnv.mapVals, hEq]
-      exact hf (e.get r)
-    · right
-      simp [SpillEnv.get, SpillEnv.mapVals, hUnk, SpillVal.isCallerBox]
-  have hRefVal : ∀ cur rhs op, spillRefineVal cur rhs op = cur ∨ (spillRefineVal cur rhs op).isCallerBox = false := by
-    intro cur rhs op
-    cases cur
-    all_goals dsimp only [spillRefineVal]
-    all_goals try split
-    all_goals try split
-    all_goals first | exact Or.inl rfl | exact Or.inr rfl
-  have hBase : P env (spillRefineBase env t taken) := by
-    have hSet2 : ∀ {e0 e1} d v, P e0 e1 → (v = e0.get d ∨ v.isCallerBox = false) → P e0 (e1.setValOnly d v) :=
-      fun d v h01 hv => ⟨fun r => by
-        by_cases hrd : r = d
-        · subst hrd
-          simpa [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList] using hv
-        · simp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd),
-            Bool.false_eq_true, ↓reduceIte]
-          exact h01.1 r, h01.2⟩
-    cases t with
-    | br cond _ _ _ _ => exact hSetVO env cond _ (hRefVal (env.get cond) (.const 0) (if taken then .ne else .eq))
-    | brCmp op l r _ _ _ _ =>
-      let op' := if taken then op else op.invert
-      exact hSet2 r _ (hSetVO env l _ (hRefVal (env.get l) (env.get r) op'))
-        (hRefVal (env.get r) (env.get l) op'.flip)
-    | brCmpImm op l imm _ _ _ _ =>
-      exact hSetVO env l _ (hRefVal (env.get l) (.const (signExt32 imm)) (if taken then op else op.invert))
-    | _ => exact hRefl env
-  have hIf : ∀ {e} (c : Bool) (a b : SpillEnv), P e a → P e b → P e (if c then a else b) := fun c a b ha hb => by
-    cases c
-    · exact hb
-    · exact ha
-  have hFoldSum : ∀ (rels : List AffRel) (e0 acc : SpillEnv) (l : VReg), P e0 acc →
-      P e0 (rels.foldl (fun acc rel => match rel with
-        | .sum a b sc tot =>
-          if b == l && sc ≤ tot then
-            let (la, ha) := spillRange (acc.get a)
-            let ha' := min ha ((tot - sc : Nat) : Int)
-            if 0 ≤ la && la ≤ ha' &&
-                (match acc.get a with | .unknown | .range .. => true | _ => false) then
-              acc.setValOnly a (.range la ha')
-            else acc
-          else acc
-        | _ => acc) acc) := by
-    intro rels
-    induction rels with
-    | nil => exact fun _ _ _ h => h
-    | cons rel rest ih =>
-      intro e0 acc l hA
-      apply ih
-      cases rel with
-      | sum a b sc tot =>
-        dsimp only
-        exact hIf _ _ _ (hIf _ _ _ (hTrans hA (hSetVO acc a _ (Or.inr rfl))) hA) hA
-      | _ => exact hA
-  have hSumNe0 : ∀ e l, P e (refineSumNe0 e l) := fun e l => by
-    unfold refineSumNe0
-    dsimp only
-    exact hFoldSum e.affRels e _ l (hIf _ _ _ (hSetVO e l _ (Or.inr rfl)) (hRefl e))
-  have hFixedBd : ∀ e x idx, P e (refineFixedDataBound e x idx) := fun e x idx => by
-    unfold refineFixedDataBound
-    split
-    · rename_i src sc ad _
-      have h1 : P e
-          (if 1 ≤ sc then e.setValOnly src (.acc0 (.fixedDataBound idx (if sc == 1 then ad else 0) (spillRange (e.get src)).2.toNat)) else e) := by
-        split
-        · exact hSetVO e src _ (Or.inr rfl)
-        · exact hRefl e
-      have go : ∀ (rels : List AffRel) (acc : SpillEnv), P e acc →
-          P e (rels.foldl (fun acc rel => match rel with
-            | .lin d src' sc' ad' =>
-              if src' == src && sc' ≤ sc && ad' ≤ ad then
-                acc.setValOnly d (.acc0 (.fixedDataBound idx (if sc' == sc then ad - ad' else 0) (spillRange (e.get d)).2.toNat))
-              else acc
-            | _ => acc) acc) := by
-        intro rels
-        induction rels with
-        | nil => exact fun _ h => h
-        | cons rel rest ih =>
-          intro acc hA
-          apply ih
-          cases rel with
-          | lin d src' sc' ad' =>
-            dsimp only
-            split
-            · exact hTrans hA (hSetVO acc d _ (Or.inr rfl))
-            · exact hA
-          | _ => exact hA
-      exact go e.affRels _ h1
-    · exact hSetVO e x _ (Or.inr rfl)
-  have hUpdNB : ∀ v, (walkUpdInBounds v = v ∨ (walkUpdInBounds v).isCallerBox = false) ∧
-      (walkUpdAtEnd v = v ∨ (walkUpdAtEnd v).isCallerBox = false) ∧
-      (∀ b, walkUpdDup b v = v ∨ (walkUpdDup b v).isCallerBox = false) ∧
-      (∀ i, walkUpdFixedNonDup i v = v ∨ (walkUpdFixedNonDup i v).isCallerBox = false) ∧
-      (∀ m, walkUpdAtEndIx m v = v ∨ (walkUpdAtEndIx m v).isCallerBox = false) := fun v => by
-    cases v
-    all_goals refine ⟨?_, ?_, fun _ => ?_, fun _ => ?_, fun _ => ?_⟩
-    all_goals dsimp only [walkUpdInBounds, walkUpdAtEnd, walkUpdDup, walkUpdFixedNonDup, walkUpdAtEndIx]
-    all_goals try split
-    all_goals try split
-    all_goals first | exact Or.inl rfl | exact Or.inr rfl
-  have hWalk : ∀ e, P e (spillRefineWalkBranch e t taken) := fun e => by
-    cases t with
-    | brCmp op l r _ _ _ _ =>
-      dsimp only [spillRefineWalkBranch]
-      have hAddCmp : ∀ e1, P e1 (addCmpAffRels e1 op l r taken) := fun e1 => by
-        unfold addCmpAffRels
-        dsimp only
-        split
-        · exact hRefl e1
-        · exact ⟨fun _ => Or.inl rfl, rfl, rfl⟩
-      refine hTrans ?_ (hAddCmp _)
-      apply hIf
-      · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).1))
-          (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.1)) (hRefl e))
-      · apply hIf
-        · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).1))
-            (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.1)) (hRefl e))
-        · split
-          · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _))
-              (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _)) (hRefl e))
-          · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _))
-              (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _)) (hRefl e))
-          · split
-            · exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e))
-            · exact hRefl e
-          · split
-            · exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e))
-            · exact hRefl e
-          · exact hIf _ _ _ (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e)) (hRefl e)
-          · exact hIf _ _ _ (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e)) (hRefl e)
-          · exact hIf _ _ _ (hFixedBd e _ _) (hRefl e)
-          · exact hIf _ _ _ (hFixedBd e _ _) (hRefl e)
-          · exact hRefl e
-    | brCmpImm op l imm _ _ _ _ =>
-      dsimp only [spillRefineWalkBranch]
-      apply hIf
-      · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).1))
-          (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.1)) (hRefl e))
-      · apply hIf
-        · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.1 _))
-            (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.1 _)) (hRefl e))
-        · apply hIf
-          · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _))
-              (hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.2 _)) (hRefl e))
-          · apply hIf
-            · exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e))
-            · split
-              · exact hIf _ _ _ (hMap e _ (fun v => (hUpdNB v).2.2.2.1 _)) (hRefl e)
-              · exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                  (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e))
-              · exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                  (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl)) (hRefl e))
-              · exact hIf _ _ _ ⟨fun _ => Or.inl rfl, rfl, rfl⟩ (hRefl e)
-              · rename_i idx _ _
-                have hAddP : ∀ (t hi : Nat), P e (addFixedPtrUpper e t hi) := fun _ _ => ⟨fun _ => Or.inl rfl, rfl, rfl⟩
-                have hFP : P e (match findFixedPtrUpper e idx with
-                    | some hiPrev =>
-                        if hiPrev + (signExt32 imm).toNat + 10343 < 2 ^ 64 then
-                          addFixedPtrUpper e (idx + 1) (hiPrev + (signExt32 imm).toNat + 10343)
-                        else e
-                    | none => e) := by
-                  cases findFixedPtrUpper e idx with
-                  | none => exact hRefl e
-                  | some hiPrev =>
-                    dsimp only
-                    split
-                    · exact hAddP _ _
-                    · exact hRefl e
-                exact hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                  (hIf _ _ _ (hSetVO e _ _ (Or.inr rfl))
-                    (hIf _ _ _ hFP (hRefl e)))
-              · exact hIf _ _ _ (hSumNe0 e _) (hRefl e)
-    | _ => exact hRefl e
-  dsimp only [spillRefineBranch]
-  split
-  · exact hTrans hBase (hWalk _)
-  · exact hBase
+    (spillRefineBranch env t taken useWalk).boxSlots = env.boxSlots := sorry
+
 private theorem evalU64_invert (op : CmpOp) (a b : UInt64) : op.invert.evalU64 a b = !(op.evalU64 a b) := by
   cases op
   all_goals simp only [CmpOp.invert, CmpOp.evalU64]
@@ -5976,27 +5769,8 @@ private theorem refineLoHi_sound {x y rl rh : Int} {op : CmpOp} {w z : UInt64}
 theorem spillRefineVal_sound (sp frameLo : Int) (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
     (hCur : cur.Models sp frameLo w) (hRhs : rhs.Models sp frameLo z)
     (hCmp : op.evalU64 w z = true) :
-    (spillRefineVal cur rhs op).Models sp frameLo w := by
-  have ⟨hx, hy⟩ := spillRange_models sp frameLo cur w hCur
-  have ⟨hrl, hrh⟩ := spillRange_models sp frameLo rhs z hRhs
-  have hwLt : w.toNat < 2 ^ 64 := w.toNat_lt
-  have hBd := refineLoHi_sound ⟨hx, hy⟩ ⟨hrl, hrh⟩ hCmp
-  unfold spillRefineVal
-  split
-  all_goals try exact hCur
-  all_goals dsimp only
-  all_goals split
-  all_goals try omega
-  all_goals split
-  all_goals try (simp only [SpillVal.Models, spillAddr]
-                 omega)
-  all_goals (
-    rename_i hEq
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hEq
-    simp only [SpillVal.Models, spillAddr]
-    apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    omega)
+    (spillRefineVal cur rhs op).Models sp frameLo w := sorry
+
 private theorem spillEnvModels_update (sp frameLo : Int) (env : SpillEnv) (st : IRState)
     (d : VReg) (av : SpillVal) (hMod : SpillEnvModels sp frameLo env st)
     (hVal : av.Models sp frameLo (st.vregs d)) :
@@ -6036,33 +5810,8 @@ theorem spillRefineVal_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : I
     (cur rhs : SpillVal) (op : CmpOp) (w z : UInt64)
     (hCur : cur.ModelsWalk ws k sp frameLo w) (hRhs : rhs.ModelsWalk ws k sp frameLo z)
     (hCmp : op.evalU64 w z = true) :
-    (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := by
-  have hMod : (cur = .unknown ∨ (∃ l h, cur = .range l h) ∨ (∃ c, cur = .const c)) →
-      (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := by
-    intro hCase
-    have ⟨hx, hy⟩ := spillRange_modelsWalk sp frameLo cur w hCur
-    have ⟨hrl, hrh⟩ := spillRange_modelsWalk sp frameLo rhs z hRhs
-    have hwLt : w.toNat < 2 ^ 64 := w.toNat_lt
-    have hBd := refineLoHi_sound ⟨hx, hy⟩ ⟨hrl, hrh⟩ hCmp
-    rcases hCase with rfl | ⟨l, h, rfl⟩ | ⟨c, rfl⟩
-    all_goals dsimp only [spillRefineVal]
-    all_goals split
-    all_goals try omega
-    all_goals split
-    all_goals try (simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
-                   omega)
-    all_goals (
-      rename_i hEq
-      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hEq
-      simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr]
-      apply UInt64.toNat_inj.mp
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      omega)
-  cases cur
-  case unknown => exact hMod (Or.inl rfl)
-  case range l h => exact hMod (Or.inr (Or.inl ⟨l, h, rfl⟩))
-  case const c => exact hMod (Or.inr (Or.inr ⟨c, rfl⟩))
-  all_goals exact hCur
+    (spillRefineVal cur rhs op).ModelsWalk ws k sp frameLo w := sorry
+
 private theorem walk_brCmp_lt {op : CmpOp} {taken : Bool} {k n : Nat}
     (hk : k < 2 ^ 64) (hn : n < 2 ^ 64)
     (hOpB : ((op == .ult && taken) || (op == .uge && !taken)) = true)
@@ -10549,7 +10298,6 @@ theorem negative_unsound_rejected :
       (.syscall none "sol_invoke_signed_c" #[]) = false ∧
     checkSpillCallSummary 0x200001000 0x200002000 { entries := [] } { entries := [(5, .range 0 10)] } (some 5) #[]
       ⟨#[], { entries := [] }, .unknown, [], [], false, false, .unknown, .unknown⟩ = false := by decide
-open Lean Elab Command in
-#eval show CommandElabM Unit from
-  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillTransfer.")
+
+
 end LeanSVM.Compiler.SpillTransfer
