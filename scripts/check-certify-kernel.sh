@@ -114,8 +114,8 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
   fi
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
-# A call to another program with one account: calls with account infos or signer seeds are not certified yet.
-refused "$sys" "$sys.invokeEntry" "passes account infos or signer seeds"
+# A call to another program with one account and no `calls_clear` lemma.
+refused "$sys" "$sys.invokeEntry" "is not shown to read only memory the program may show"
 # A call with no account and no seed is, from the program's `calls_clear` lemma.
 cpi=LeanSVM.Svm.CertCpiProg
 passes "$cpi" "$cpi.callEntry" certifiedElf_so

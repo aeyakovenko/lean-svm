@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.RuntimeHostSafety
+import LeanSVM.Compiler.SpillCell
 
 /-!
 # `HostMemoryContract` for a call that reads nothing private (`lean-svm#173`), first fields
@@ -38,6 +39,66 @@ input too. -/
 structure Slot (cs : CpiCallerSlot) : Prop where
   account : Account cs.info
   room : cs.info.lamportsPtr.toNat + 16 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64
+
+/-- Recorded accounts do not overlap: all that one record's account may grow to ends before the fields of the next,
+whose owner lies 32 bytes before its lamports (hence the `+ 32`). -/
+def Apart (slots : List CpiCallerSlot) : Prop :=
+  ∀ a ∈ slots, ∀ b ∈ slots, a.info.lamportsPtr = b.info.lamportsPtr ∨
+    a.info.lamportsPtr.toNat + 16 + a.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat + 32
+      ≤ b.info.lamportsPtr.toNat ∨
+    b.info.lamportsPtr.toNat + 16 + b.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat + 32
+      ≤ a.info.lamportsPtr.toNat
+
+/-- **The records of a serialized input are apart.** -/
+theorem apart_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) : Apart (callerSlotsOfSpecs ACC_MEM_LO accs) := by
+  have hNoWrap := hv.noWrap
+  have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hGrow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have lamports : ∀ k (hk : k < accs.length), accs[k].isDup = false →
+      (accPtr ACC_MEM_LO accs k + ABI.accLamportsOffset).toNat = (accPtr ACC_MEM_LO accs k).toNat + 72 := by
+    intro k hk hDup
+    have hL : ABI.accLamportsOffset.toNat = 72 := rfl
+    have slot := hv.slotsValid k hk
+    unfold ValidAccSlot at slot
+    simp only [hDup, Bool.false_eq_true, ↓reduceIte] at slot
+    have bound := (accStride_bounds (accs[k]'hk).dataLen slot.2.2.2.2.2.2.2.2).1
+    have stride : (accs[k]'hk).stride = ((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+      simp [SerializedAccSpec.stride, hDup]
+    rw [← stride] at bound
+    have := accOffsetNat_add_stride_le_total hk
+    have := hv.accPtr_toNat (Nat.le_of_lt hk)
+    rw [UInt64.toNat_add, hL, Nat.mod_eq_of_lt (by omega)]
+  have before : ∀ i j (hi : i < accs.length) (hj : j < accs.length), i < j → accs[i].isDup = false →
+      (accPtr ACC_MEM_LO accs i).toNat + 88 + accs[i].dataLen.toNat + 10240 ≤ (accPtr ACC_MEM_LO accs j).toNat := by
+    intro i j hi hj lt hDup
+    have slot := hv.slotsValid i hi
+    unfold ValidAccSlot at slot
+    simp only [hDup, Bool.false_eq_true, ↓reduceIte] at slot
+    have bound := (accStride_bounds (accs[i]'hi).dataLen slot.2.2.2.2.2.2.2.2).1
+    have stride : (accs[i]'hi).stride = ((accs[i]'hi).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+      simp [SerializedAccSpec.stride, hDup]
+    rw [← stride] at bound
+    have step := accOffsetNat_succ hi
+    have mono := accOffsetNat_mono (accs := accs) (i := i + 1) (j := j) lt (Nat.le_of_lt hj)
+    have := hv.accPtr_toNat (Nat.le_of_lt hi)
+    have := hv.accPtr_toNat (Nat.le_of_lt hj)
+    omega
+  intro a ha b hb
+  obtain ⟨i, hi, dupI, rfl⟩ := mem_callerSlotsOfSpecs.mp ha
+  obtain ⟨j, hj, dupJ, rfl⟩ := mem_callerSlotsOfSpecs.mp hb
+  simp only [callerSlotOfSpec]
+  rcases Nat.lt_trichotomy i j with lt | rfl | gt
+  · have := before i j hi hj lt dupI
+    have := lamports i hi dupI
+    have := lamports j hj dupJ
+    exact .inr (.inl (by omega))
+  · exact .inl rfl
+  · have := before j i hj hi gt dupJ
+    have := lamports i hi dupI
+    have := lamports j hj dupJ
+    exact .inr (.inr (by omega))
 
 /-- **The records of a serialized input are slots.** -/
 theorem slot_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
@@ -91,6 +152,7 @@ structure _root_.LeanSVM.Compiler.CpiSafe.Seen (priv : Ptr → Prop) (m : UInt64
   infos : ∀ i ∈ inv.infos, Account i
   recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
   slots : ∀ cs ∈ inv.callerSlots, Slot cs
+  apart : Apart inv.callerSlots
 
 /-- A call that is clear of a region is clear of every part of it. -/
 theorem _root_.LeanSVM.Compiler.CpiSafe.Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
@@ -117,6 +179,7 @@ structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory)
   /-- Every account passed is one the runtime recorded. -/
   recorded : ∀ i ∈ (invocation m env a).infos, ∃ cs, cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs
   slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs
+  apart : Apart (invocation m env a).callerSlots
 
 variable {priv : Ptr → Prop}
 
@@ -572,9 +635,7 @@ theorem windows_agree {p₁ p₂ : Memory} (props : MemAgreeOutside priv p₁ p�
 
 /-- **`returnedEq`**, the second hard one, for lengths after the call that stay in the input. The record reads each
 account's data with the length in its slot after the call, so a length near `2 ^ 64` reads around into private
-addresses. The checks of a successful call do not exclude that in two cases, both open: a writable account the
-caller does not own, in committed mode, with no recorded original length; and a length slot inside the data
-window of another account (whose declared length the program raised). -/
+addresses. `lengths_fit` gives the premise. -/
 theorem returned_agree {n₁ n₂ : Memory} (committed : MemAgreeOutside priv n₁ n₂)
     (short : ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
       i.lamportsPtr.toNat + 16 + (memReadU64 n₁ (i.lamportsPtr + 8)).toNat ≤ 2 ^ 64) :
@@ -602,21 +663,196 @@ theorem returned_agree {n₁ n₂ : Memory} (committed : MemAgreeOutside priv n�
 
 end Fields
 
+/-! ## The lengths after a call -/
+
+private theorem sameCells {slots : List CpiCallerSlot} {p : UInt64} {x y : CpiCallerSlot}
+    (first : cpiSlotAt slots p = some x) (second : cpiSlotAt slots p = some y) : x = y :=
+  Option.some.inj (first.symm.trans second)
+
+/-- **After a call whose length checks passed, the data of each account ends in the address space.** The length in its
+slot is the one it had, or one the call wrote there for a record of the same account. The info array lies below the
+input, so writing the lengths back to it changes no account. -/
+theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
+    (infos : ∀ i ∈ (invocation m env a).infos, Account i)
+    (recorded : ∀ i ∈ (invocation m env a).infos, ∃ cs,
+      cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs)
+    (slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs)
+    (apart : Apart (invocation m env a).callerSlots)
+    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat)
+    (checked : cpiDataLensValid m p (invocation m env a) (cpiActiveInfos m (invocation m env a)) = true) :
+    ∀ i ∈ cpiActiveInfos m (invocation m env a),
+      i.lamportsPtr.toNat + 16 + (memReadU64 (cpiMemory m p env (invocation m env a)) (i.lamportsPtr + 8)).toNat
+        ≤ 2 ^ 64 := by
+  intro i active
+  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have acc := infos i (cpiActiveInfos_mem active)
+  obtain ⟨cs, slot⟩ := recorded i (cpiActiveInfos_mem active)
+  have member := List.mem_of_find?_eq_some slot
+  have found := slots cs member
+  have same : cs.info.lamportsPtr = i.lamportsPtr := by
+    have := List.find?_some slot
+    simpa using this
+  have room := found.room
+  have iLo := acc.low
+  have iHi := acc.high
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have word : (i.lamportsPtr + 8).toNat = i.lamportsPtr.toNat + 8 := by
+    rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+  -- what the checks say of an account the call may write
+  have written : ∀ k ∈ cpiActiveInfos m (invocation m env a), cpiMetaAllowsWrite m (invocation m env a) k = true →
+      ∀ ck, cpiSlotAt (invocation m env a).callerSlots k.lamportsPtr = some ck →
+      (memReadU64 p (k.lamportsPtr + 8)).toNat ≤ ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ∧
+      (cpiWritebackDataLen k.dataLen (memReadU64 p (k.infoPtr + 16))).toNat ≤
+        ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+    intro k hk write ck slotK
+    have one := List.all_eq_true.1 checked k hk
+    simp only [slotK, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+      decide_eq_true_eq] at one
+    obtain ⟨⟨_, kept⟩, rest⟩ := one
+    have grown : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16)) = true := by
+      cases h : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16))
+      · rw [h] at rest
+        simp at rest
+      · rfl
+    have slotLen : memReadU64 p (k.infoPtr + 16) = memReadU64 p (k.lamportsPtr + 8) := by
+      rw [grown] at rest
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at rest
+      split at rest
+      · exact beq_iff_eq.1 rest
+      · simp only [Bool.and_eq_true] at rest
+        exact beq_iff_eq.1 rest.1.1.2
+    unfold cpiGrowthOk at grown
+    rw [slotK, Bool.or_eq_true, decide_eq_true_eq] at grown
+    simp only [decide_eq_true_eq] at grown
+    have roomK := (slots ck (List.mem_of_find?_eq_some slotK)).room
+    have lowK := (slots ck (List.mem_of_find?_eq_some slotK)).account.low
+    refine ⟨?_, writeback_le kept grown (by omega)⟩
+    rw [← slotLen]
+    rcases grown with no | le
+    · exact Nat.le_trans (UInt64.le_iff_toNat_le.1 no) kept
+    · exact le
+  by_cases hit : ∃ j < 8, ∃ w ∈ cpiWindows m p env (invocation m env a),
+      w.contains (i.lamportsPtr + 8 + UInt64.ofNat j) = true
+  case neg =>
+    have kept : memReadU64 (cpiMemory m p env (invocation m env a)) (i.lamportsPtr + 8) =
+        memReadU64 m (i.lamportsPtr + 8) := by
+      refine eqU64 (priv := fun x => ∀ j < 8, x ≠ i.lamportsPtr + 8 + UInt64.ofNat j) (fun x h => ?_)
+        (fun off lt no => no off lt rfl)
+      obtain ⟨j, lt, rfl⟩ : ∃ j < 8, x = i.lamportsPtr + 8 + UInt64.ofNat j :=
+        Classical.byContradiction fun no => h fun j lt eq => no ⟨j, lt, eq⟩
+      unfold cpiMemory
+      rw [ite_eq_right]
+      intro any
+      obtain ⟨w, hw, contains⟩ := List.any_eq_true.1 any
+      exact hit ⟨j, lt, w, hw, contains⟩
+    have one := List.all_eq_true.1 checked i active
+    simp only [Bool.and_eq_true, beq_iff_eq] at one
+    rw [kept, ← one.1.1]
+    exact iHi
+  obtain ⟨j, lt, w, hw, contains⟩ := hit
+  obtain ⟨k, hk, built⟩ := List.mem_filterMap.1 hw
+  have insideK := cpiActiveInfos_mem hk
+  have accK := infos k insideK
+  obtain ⟨ck, slotK⟩ := recorded k insideK
+  have memberK := List.mem_of_find?_eq_some slotK
+  have sameK : ck.info.lamportsPtr = k.lamportsPtr := by
+    have := List.find?_some slotK
+    simpa using this
+  unfold cpiWriteWindowOf at built
+  split at built
+  · cases built
+  rename_i write
+  have write : cpiMetaAllowsWrite m (invocation m env a) k = true := by simpa using write
+  have facts := written k hk write ck slotK
+  cases built
+  have maxLen : ∀ (owned : Bool), (if owned = true then
+      cpiWritebackDataLen k.dataLen (memReadU64 p (k.infoPtr + 16)) else 0).toNat ≤
+      ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+    intro owned
+    cases owned
+    · exact Nat.zero_le _
+    · exact facts.2
+  obtain ⟨t, small, record⟩ := SpillReachability.decodeCpiInfos_infoPtr m a.2.2.1.toNat a.2.1 k insideK
+  have array : a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat := below.resolve_left (by omega)
+  have at_ : (k.infoPtr + 16).toNat = a.2.1.toNat + 56 * t + 16 := by
+    have sixteen : (16 : UInt64).toNat = 16 := rfl
+    rw [record, UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_ofNat', sixteen]
+    omega
+  have x_ : (i.lamportsPtr + 8 + UInt64.ofNat j).toNat = i.lamportsPtr.toNat + 8 + j := by
+    rw [UInt64.toNat_add, word, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega),
+      Nat.mod_eq_of_lt (by omega)]
+  have kLo := accK.low
+  have kHi := accK.high
+  have roomK := (slots ck memberK).room
+  rw [sameK] at roomK
+  have kOwner : k.ownerPtr.toNat = k.lamportsPtr.toNat - 32 := by
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    have := k.lamportsPtr.toNat_lt
+    rw [accK.owner, UInt64.toNat_sub, h32]
+    omega
+  have kData : k.dataPtr.toNat = k.lamportsPtr.toNat + 16 := by
+    have h16 : (16 : UInt64).toNat = 16 := rfl
+    rw [accK.data, UInt64.toNat_add, h16, Nat.mod_eq_of_lt (by omega)]
+  have kWord : (k.lamportsPtr + 8).toNat = k.lamportsPtr.toNat + 8 := by
+    rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+  have one : k.lamportsPtr = i.lamportsPtr := by
+    refine Classical.byContradiction fun other => ?_
+    have sep := apart cs member ck memberK
+    rw [same, sameK] at sep
+    have sep := sep.resolve_left fun eq => other eq.symm
+    simp only [CpiWriteWindow.contains, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
+      UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, x_, at_, kOwner, kData, kWord, h8,
+      show (32 : UInt64).toNat = 32 from rfl] at contains
+    rcases contains with lamports | ⟨_, fields⟩
+    · omega
+    rcases fields with ((owner | info) | slotWord) | data
+    · omega
+    · omega
+    · omega
+    · have := maxLen (cpiModeOf (SvmState.ofMemMeta m env) (invocation m env a) == .committed ||
+        memEq32 m k.ownerPtr (invocation m env a).progKeyPtr)
+      simp only [Bool.or_eq_true] at this
+      omega
+  have slots_ : ck = cs := sameCells (one ▸ slotK) slot
+  have all : ∀ j' < 8, (cpiWindows m p env (invocation m env a)).any
+      (·.contains (i.lamportsPtr + 8 + UInt64.ofNat j')) = true := by
+    intro j' lt'
+    refine List.any_eq_true.2 ⟨_, hw, ?_⟩
+    have y_ : (i.lamportsPtr + 8 + UInt64.ofNat j').toNat = i.lamportsPtr.toNat + 8 + j' := by
+      rw [UInt64.toNat_add, word, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j' < 2 ^ 64 by omega),
+        Nat.mod_eq_of_lt (by omega)]
+    have kWordAt : (i.lamportsPtr + 8 + UInt64.ofNat j' - (k.lamportsPtr + 8)) < 8 := by
+      rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, y_, kWord, h8, one]
+      omega
+    simp only [CpiWriteWindow.contains, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at contains ⊢
+    rcases contains with lamports | ⟨owned, _⟩
+    · rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, x_, h8, one] at lamports
+      omega
+    · exact .inr ⟨owned, .inl (.inr kWordAt)⟩
+  have taken : memReadU64 (cpiMemory m p env (invocation m env a)) (i.lamportsPtr + 8) =
+      memReadU64 p (i.lamportsPtr + 8) := by
+    refine eqU64 (priv := fun x => ∀ j < 8, x ≠ i.lamportsPtr + 8 + UInt64.ofNat j) (fun x h => ?_)
+      (fun off lt no => no off lt rfl)
+    obtain ⟨j', lt', rfl⟩ : ∃ j' < 8, x = i.lamportsPtr + 8 + UInt64.ofNat j' :=
+      Classical.byContradiction fun no => h fun j' lt' eq => no ⟨j', lt', eq⟩
+    unfold cpiMemory
+    rw [ite_eq_left (all j' lt')]
+  have bound := facts.1
+  rw [one, slots_] at bound
+  rw [taken]
+  rw [same] at room
+  omega
+
 /-! ## The contract -/
 
-/-- **The contract of a call whose arguments are not private**, up to one fact that is about the program's input
-memory at the call and not about `priv`: after the call the data of each account, at its new length, does not
-wrap. -/
+/-- **The contract of a call whose arguments are not private.** The info array lies below the input, which the spill
+check has. -/
 theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {env : SvmMeta} {a : Args}
     {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m₁ m₂)
     (handler : RuntimeCpiPrivacy.HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (seen : CallSeen priv env a m₁)
-    (short : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
-        (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
-      ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
-        i.lamportsPtr.toNat + 16 +
-          (memReadU64 (cpiMemory m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a)) (i.lamportsPtr + 8)).toNat ≤
-          2 ^ 64) :
+    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
     invocation_agree seen.header seen.infoArray agree
@@ -655,7 +891,8 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
       balancedEq := balanced_agree low seen agree proposed
       dataLensEq := data_lengths_agree low seen agree proposed records
       dataIncEq := data_increase_agree low seen agree proposed records
-      returnedEq := fun checked => returned_agree low seen agree committed (short checked)
+      returnedEq := fun checked => returned_agree low seen agree committed
+        (lengths_fit seen.infos seen.recorded seen.slots seen.apart below checked)
       windowsEq := windows
       windowsDisjoint := fun checked w h => ?_ }
   rw [← windows] at h

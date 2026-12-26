@@ -127,7 +127,7 @@ private theorem seen {x : Input} {s t : SvmState} (contract : RuntimeInputContra
   dsimp only
   refine
     { program := ?_, data := empty _ _ ?_, metas := empty _ _ ?_, metaKeys := ?_, infos := ?_,
-      recorded := ?_, slots := ?_ }
+      recorded := ?_, slots := ?_, apart := ?_ }
   · dsimp only
     rw [key]
     exact outside _ (by decide) (by decide)
@@ -149,6 +149,10 @@ private theorem seen {x : Input} {s t : SvmState} (contract : RuntimeInputContra
     rw [slots, recorded]
     rw [contract.ptrEq]
     exact slot_of_valid (contract.ptrEq ▸ valid)
+  · change Apart t.callerSlots
+    rw [slots, recorded]
+    rw [contract.ptrEq]
+    exact apart_of_valid (contract.ptrEq ▸ valid)
 
 @[calls_clear_lemma]
 theorem callEntry_runsSame : RunsSameGuarded (fun _ => Seen cpiPriv) callEntry := by

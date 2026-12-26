@@ -296,11 +296,12 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
     cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1 && spillInBuffer (a 3) && spillInBuffer (a 4)
   | "sol_invoke_signed_c" =>
     cellSpan spHi (a 0) 40 &&
-      (a 2 == .const 0 || upTo 2 fun n => cellSpan spHi (a 1) (56 * n) && spillInBuffer (a 1))
+      (a 2 == .const 0 ||
+        upTo 2 fun n => cellSpan spHi (a 1) (56 * n) && spillInBuffer (a 1) && decide (n ≤ 255))
   | _ => false
 
 /-- The records of the decoded infos array are 56 bytes apart. -/
-private theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
+theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
     ∀ (n : Nat) (p : UInt64) (info : CpiAccountInfo), info ∈ decodeCpiInfos mem p n →
       ∃ k < n, info.infoPtr = p + UInt64.ofNat (56 * k)
   | 0, _, _, h => by cases h
@@ -574,9 +575,9 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
         exact plain
       rw [e3, zero] at hR
       exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
-    · obtain ⟨n, le, both⟩ := bounded 2 (fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1)) array
+    · obtain ⟨n, le, both⟩ := bounded 2 (fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1) && decide (n ≤ 255)) array
       have out : Away (w 1) (56 * (w 2).toNat) a := by
-        rcases away 1 _ (Bool.and_eq_true _ _ |>.mp both).1 with h | ⟨noWrap, out⟩
+        rcases away 1 _ (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp both).1).1 with h | ⟨noWrap, out⟩
         · exact Or.inl (by omega)
         · exact Or.inr ⟨by omega, by omega⟩
       have cell : stackCell.toNat = 8590196728 := by decide
@@ -607,8 +608,13 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
     (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
     (hOk : syscallKeepsCell spHi env "sol_invoke_signed_c" args = true) :
     (∀ i < 56 * (evalCallArgs ir args).2.2.1.toNat, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
-      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).2.1 + UInt64.ofNat i) ∧ ∀ i < 40, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
-      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i := by
+      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).2.1 + UInt64.ofNat i) ∧
+    (∀ i < 40, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
+      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i) ∧
+    ((evalCallArgs ir args).2.2.1.toNat = 0 ∨
+      ∃ n, (evalCallArgs ir args).2.2.1.toNat ≤ n ∧ n ≤ 255 ∧
+        cellSpan spHi ((args[1]?.map env.get).getD .unknown) (56 * n) = true ∧
+        ((args[1]?.map env.get).getD .unknown).Models sp frameLo (evalCallArgs ir args).2.1) := by
   let v (i : Nat) := (args[i]?.map env.get).getD .unknown
   let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
   have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
@@ -623,7 +629,23 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
   have e3 : (evalCallArgs ir args).2.2.1 = w 2 := rfl
   simp only [syscallKeepsCell, Bool.and_eq_true, Bool.or_eq_true] at hOk
   obtain ⟨header, infos⟩ := hOk
-  refine ⟨fun i hi a ha ha' => ?_, fun i hi a ha ha' => ?_⟩
+  refine ⟨fun i hi a ha ha' => ?_, fun i hi a ha ha' => ?_, ?_⟩
+  rotate_left 2
+  · rcases infos with empty | array
+    · have eq : v 2 = .const 0 := beq_iff_eq.mp empty
+      have plain : (v 2).Models sp frameLo (w 2) := (models 2).resolve_right fun op => op.2.1 _ eq
+      rw [eq] at plain
+      exact .inl (by rw [e3, show w 2 = 0 from plain]; rfl)
+    · obtain ⟨n, le, both⟩ := upTo_bound (v := v 2)
+        (check := fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1) && decide (n ≤ 255)) array (models 2)
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at both
+      obtain ⟨⟨ok, _⟩, few⟩ := both
+      by_cases empty : n = 0
+      · exact .inl (by rw [e3]; omega)
+      have plain : (v 1).Models sp frameLo (w 1) := (models 1).resolve_right fun op => by
+        have := op.1 _ _ ok
+        omega
+      exact .inr ⟨n, e3 ▸ le, few, ok, e2 ▸ plain⟩
   · rw [e3] at hi
     rcases infos with empty | array
     · have eq : v 2 = .const 0 := beq_iff_eq.mp empty
@@ -632,8 +654,8 @@ theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : 
       rw [show w 2 = 0 from plain] at hi
       exact absurd hi (Nat.not_lt_zero _)
     · obtain ⟨n, le, both⟩ := upTo_bound (v := v 2)
-        (check := fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1)) array (models 2)
-      have ok := (Bool.and_eq_true _ _ |>.mp both).1
+        (check := fun n => cellSpan spHi (v 1) (56 * n) && spillInBuffer (v 1) && decide (n ≤ 255)) array (models 2)
+      have ok := (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp both).1).1
       have plain : (v 1).Models sp frameLo (w 1) := (models 1).resolve_right fun op => by
         have := op.1 _ _ ok
         omega

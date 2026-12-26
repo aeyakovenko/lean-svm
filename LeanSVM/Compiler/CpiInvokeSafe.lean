@@ -278,20 +278,28 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     · exact h
   obtain ⟨bid, at_⟩ := irReach_cursor entry irReach
   have baseline : env.cpiBaselineMem = none := baseline_reach at_ base
-  have count := head.1
+  have array := head.2.2.2.2.2
   have notRejected : ¬ Rejected (evalCallArgs ir args) := by
-    have := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
-    simp [Rejected, this, count]
+    have header := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
+    have zero : (0 : UInt64).toNat = 0 := rfl
+    have most : (255 : UInt64).toNat = 255 := rfl
+    have some : (evalCallArgs ir args).2.2.1 ≠ 0 →
+        (evalCallArgs ir args).2.2.1.toNat ≤ 255 ∧ (evalCallArgs ir args).2.1 ≠ 0 := fun used => by
+      have nonzero : (evalCallArgs ir args).2.2.1.toNat ≠ 0 := fun h => used (UInt64.toNat_inj.mp h)
+      obtain ⟨few, at_, _⟩ := array.resolve_left nonzero
+      exact ⟨few, fun h => by rw [h] at at_; exact Nat.lt_irrefl _ at_⟩
+    simp only [Rejected, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq,
+      not_or, not_and]
+    refine ⟨⟨header, fun used => (some used).2⟩, fun over => ?_⟩
+    have over := UInt64.lt_iff_toNat_lt.mp over
+    have := (some fun h => by rw [h] at over; exact Nat.not_lt_zero _ over).1
+    omega
   have seen := clear blk _ entry at_ dst _ args ss rfl rfl notRejected
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)
   have part := seen.mono sub
-  have noInfos : (invocation ir.mem env (evalCallArgs ir args)).infos = [] := by
-    change decodeCpiInfos ir.mem _ (evalCallArgs ir args).2.2.1.toNat = []
-    rw [count]
-    rfl
-  refine contract_of_seen low agree handler baseline
-    { header := head.2.2.2
-      infoArray := fun off h => by rw [count] at h; exact absurd h (Nat.not_lt_zero _)
+  exact contract_of_seen low agree handler baseline
+    { header := head.2.2.2.1
+      infoArray := head.2.2.2.2.1
       unsigned := head.2.1
       program := part.program
       data := part.data
@@ -299,10 +307,8 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       metaKeys := part.metaKeys
       infos := part.infos
       recorded := part.recorded
-      slots := part.slots } fun _ i hi => ?_
-  have := cpiActiveInfos_mem hi
-  rw [noInfos] at this
-  cases this
+      slots := part.slots
+      apart := part.apart } (array.imp_right fun x => x.2.2)
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where
