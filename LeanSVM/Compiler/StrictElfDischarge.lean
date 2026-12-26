@@ -94,6 +94,7 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
     (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) (hSp : x.initStackSp = sbpfInitStackSp)
     (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
     (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
+    (hZero : scert.allocLo.isSome = true → Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
     (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
       x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
@@ -124,7 +125,7 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
     hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hPtr ▸ ⟨by decide, by decide⟩)
   obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
     (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
-    hInitSpill hRodata hRoBound hSysRo
+    hInitSpill hZero hRodata hRoBound hSysRo
   exact
     { aligned := hSp ▸ sbpfInitStackSp_geometry.2.2,
       stack_lo := by
@@ -161,7 +162,7 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
     (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
     RuntimeAdmissibility p ec hs x :=
   runtimeAdmissibility_of_layout hLay hCert hProg hParams hEnv hContract.serializedValid
-    hContract.ptrEq hContract.inputRep.1 hSp hPriv hRodata hRoBound hCpiPriv hSysRo hHost
+    hContract.ptrEq hContract.inputRep.1 hSp hPriv hRodata (fun _ => hContract.stackZero) hRoBound hCpiPriv hSysRo hHost
 
 /-- Static/computable replay certificate bundling M7c (`LowerProgramReplay`), M7a (`OptProgramReplay`),
     M6 (`MachineReplay`), M8 (`ElfReplay` + `SHA256Trace`), M10 (`FrameLayoutCert`),
@@ -1340,7 +1341,7 @@ theorem evilMatcher_access_and_frame {x : Input} {s : SvmState}
         x.rodataBase evilMatcherProg.rodata) :=
     initEntry_models rfl rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
   exact reach_access_disjoint_frameSpills (by decide) (by decide) hB.1 hB.2
-    (hSp ▸ evilMatcher_accepted_frame) hPriv hInit hMir hRo
+    (hSp ▸ evilMatcher_accepted_frame) hPriv hInit (fun _ => hContract.stackZero) hMir hRo
     (noSyscalls_preservesRodata (by decide))
 
 private theorem evilMatcher_slot_outside_priv {m : Nat} (hm : m ≤ 16) :

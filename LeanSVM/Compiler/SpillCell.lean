@@ -153,16 +153,19 @@ private theorem u64_some {st : SvmStep UInt64} {rv : UInt64} {mem' : UInt64 → 
     exact ⟨rv, s', rfl, rfl⟩
   | err _ _ => cases h
 
+/-- The `n` bytes through a pointer of kind `p` miss the cell. -/
+def missesCell (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
+  cellSpan spHi p n || match p with
+    | .accWalkOff kind off => decide (0 ≤ off ∧ off + (n : Int) ≤ kind.maxOff)
+    | .callerBox _ bytes _ => decide (n ≤ bytes ∧ spHi ≤ 0x200040000)
+    | .noFrame _ room => decide (n ≤ room)
+    | _ => false
+
 /-- What a load or store of a program with `alloc` must satisfy besides: it stays off the cell. In walk mode also the
 account and caller-box accesses that `checkSpillStmtRange` allows. -/
 def stmtKeepsCell (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv) : Stmt → Bool
   | .load sz _ b o | .store sz b o _ | .storeImm sz b o _ =>
-      let p := spillShiftAddrRange spLo spHi (env.get b) o
-      cellSpan spHi p (rodataStride sz) || match p with
-        | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
-        | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
-        | .noFrame _ room => decide (rodataStride sz ≤ room)
-        | _ => false
+      missesCell spHi (spillShiftAddrRange spLo spHi (env.get b) o) (rodataStride sz)
   | .loadStack sz _ o | .storeStack sz o _ | .storeStackImm sz o _ =>
       cellSpan spHi (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
   | _ => true
@@ -170,16 +173,13 @@ def stmtKeepsCell (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : Spill
 /-- The bytes of an accepted load or store do not contain a byte of the cell. -/
 theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {sz : MemSize}
     (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo w)
-    (hOk : (cellSpan spHi p (rodataStride sz) || match p with
-      | .accWalkOff kind off => decide (0 ≤ off ∧ off + (rodataStride sz : Int) ≤ kind.maxOff)
-      | .callerBox _ bytes _ => decide (rodataStride sz ≤ bytes ∧ spHi ≤ 0x200040000)
-      | .noFrame _ room => decide (rodataStride sz ≤ room)
-      | _ => false) = true)
+    (hOk : missesCell spHi p (rodataStride sz) = true)
     (ha : stackCell.toNat ≤ a.toNat) (ha' : a.toNat < stackCell.toNat + 8) :
     ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
   have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
   have cell : stackCell.toNat = 8590196728 := by decide
   intro k hk
+  unfold missesCell at hOk
   by_cases hNF : ∃ f r, p = .noFrame f r
   · obtain ⟨f, r, rfl⟩ := hNF
     have pos : 0 < rodataStride sz := by cases sz <;> decide
@@ -214,6 +214,65 @@ theorem stmtKeepsCell_ptr {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} 
     exact Or.inr ⟨by omega, by omega⟩
   case noFrame f r => exact absurd ⟨f, r, rfl⟩ hNF
   all_goals cases hOk
+
+/-- A value `syscallKeepsCell` can accept nothing about. The values of the account walk are of this kind, so a register
+that holds one needs no model here. -/
+def Opaque (v : SpillVal) : Prop :=
+  (∀ spHi n, cellSpan spHi v n = true → n = 0) ∧ (∀ n, v ≠ .const n) ∧ (∀ l h, v ≠ .range l h) ∧
+  (∀ l h m c, v ≠ .bits l h m c)
+
+/-- In a run with an account walk, a value either has its plain model or is one nothing is accepted about. -/
+theorem walk_models_or_opaque {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal} {w : UInt64}
+    (h : v.ModelsWalk ws k sp frameLo w) : v.Models sp frameLo w ∨ Opaque v := by
+  cases v
+  case callerBox cl n z =>
+    cases z
+    all_goals first
+      | exact Or.inl h
+      | exact Or.inl h.1
+  all_goals first
+    | exact Or.inl h
+    | exact Or.inr ⟨fun _ _ => (by simp only [cellSpan, spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, beq_iff_eq]; exact fun ok => ok.1.1), (by intro _ e; cases e), (by intro _ _ e; cases e), (by intro _ _ _ _ e; cases e)⟩
+
+/-- `stmtKeepsCell_ptr` in a run with an account walk. -/
+theorem stmtKeepsCell_ptr_walk {ws : SpillWalkSpec} {idx : Nat} {sp spHi frameLo : Int} {p : SpillVal}
+    {w a : UInt64} {sz : MemSize} (hHi : sp ≤ spHi) (hMod : p.ModelsWalk ws idx sp frameLo w)
+    (hOk : missesCell spHi p (rodataStride sz) = true)
+    (ha : stackCell.toNat ≤ a.toNat) (ha' : a.toNat < stackCell.toNat + 8) :
+    ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
+  have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
+  have pos : 0 < rodataStride sz := by cases sz <;> decide
+  have cell : stackCell.toNat = 8590196728 := by decide
+  have other : p.Models sp frameLo w ∨ Opaque p → cellSpan spHi p (rodataStride sz) = true →
+      ∀ k < memSizeNat sz, a ≠ w + UInt64.ofNat k := by
+    intro model span k hk
+    refine Away.ne (n := memSizeNat sz) ?_ hk
+    rw [← stride]
+    exact cellSpan_away hHi (model.resolve_right fun op => by have := op.1 _ _ span; omega) span ha ha'
+  cases p
+  case accWalkOff kind off =>
+    unfold missesCell at hOk
+    rw [Bool.or_eq_true] at hOk
+    rcases hOk with hOk | hOk
+    · exact other (walk_models_or_opaque hMod) hOk
+    · simp only [decide_eq_true_eq] at hOk
+      have bounds := accWalkOff_bounds pos hMod hOk
+      intro k hk
+      refine Away.ne (n := memSizeNat sz) (Or.inr ⟨by omega, Or.inl (by omega)⟩) hk
+  case callerBox cl n z =>
+    have plain : (SpillVal.callerBox cl n z).Models sp frameLo w := by
+      cases z
+      all_goals first
+        | exact hMod
+        | exact hMod.1
+    exact stmtKeepsCell_ptr hHi plain hOk ha ha'
+  case noFrame f r => exact stmtKeepsCell_ptr hHi (show (SpillVal.noFrame f r).Models sp frameLo w from hMod) hOk ha ha'
+  all_goals
+    unfold missesCell at hOk
+    rw [Bool.or_eq_true] at hOk
+    rcases hOk with hOk | hOk
+    · exact other (walk_models_or_opaque hMod) hOk
+    · cases hOk
 
 /-- A statement that is no `alloc` and whose stores miss the cell leaves it alone. -/
 theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : s.isAlloc = false)
@@ -272,25 +331,6 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_create_program_address" => cellSpan spHi (a 3) 32
   | "sol_try_find_program_address" => cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1
   | _ => false
-
-/-- A value `syscallKeepsCell` can accept nothing about. The values of the account walk are of this kind, so a register
-that holds one needs no model here. -/
-def Opaque (v : SpillVal) : Prop :=
-  (∀ spHi n, cellSpan spHi v n = true → n = 0) ∧ (∀ n, v ≠ .const n) ∧ (∀ l h, v ≠ .range l h) ∧
-  (∀ l h m c, v ≠ .bits l h m c)
-
-/-- In a run with an account walk, a value either has its plain model or is one nothing is accepted about. -/
-theorem walk_models_or_opaque {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal} {w : UInt64}
-    (h : v.ModelsWalk ws k sp frameLo w) : v.Models sp frameLo w ∨ Opaque v := by
-  cases v
-  case callerBox cl n z =>
-    cases z
-    all_goals first
-      | exact Or.inl h
-      | exact Or.inl h.1
-  all_goals first
-    | exact Or.inl h
-    | exact Or.inr ⟨fun _ _ => (by simp only [cellSpan, spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, beq_iff_eq]; exact fun ok => ok.1.1), (by intro _ e; cases e), (by intro _ _ e; cases e), (by intro _ _ _ _ e; cases e)⟩
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
 theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
@@ -531,6 +571,21 @@ theorem allocRoom_of_taken {p : Program} {cert : AllocBound.AllocCert} {maxDepth
   simp only [AllocBound.taken, AllocBound.stmtsBytes, AllocBound.stmtBytes, AllocBound.room] at fits
   omega
 
+/-- An `alloc` writes the cell and nothing above it. -/
+theorem evalIRStmt_alloc_mem_above {d : VReg} {size : Int32} {ir ir' : IRState}
+    (he : evalIRStmt (.alloc d size) ir = some ir') (a : UInt64) (above : stackCell.toNat + 8 ≤ a.toNat) :
+    ir'.mem a = ir.mem a := by
+  simp only [evalIRStmt, Option.some.injEq] at he
+  rw [← he]
+  have cell : stackCell.toNat = 8590196728 := by decide
+  show storeBytes ir.mem stackCell .b8 (evalBinImm .add64 (loadBytes ir.mem stackCell .b8) size) a = ir.mem a
+  refine storeBytes_eq_outside _ _ _ _ _ fun k hk eq => ?_
+  have : k < 8 := hk
+  have at_ := congrArg UInt64.toNat eq
+  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega),
+    Nat.mod_eq_of_lt (by omega)] at at_
+  omega
+
 /-! ## The count along a run
 
 `lo` is the floor of the spill certificate: `none` in a program without `alloc`, where nothing here says anything. -/
@@ -555,6 +610,13 @@ def Room (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8) (n : Nat) :
 /-- The count has grown by at most `n`. -/
 def Grew (lo : Option Int) (mem mem' : UInt64 → UInt8) (n : Nat) : Prop :=
   lo.isSome = true → AllocBound.taken mem' ≤ AllocBound.taken mem + n
+
+theorem Grew.after {lo m0 m1 m2 b0 b1} (le : lo.isSome = true → AllocBound.taken m1 + b1 ≤ AllocBound.taken m0 + b0)
+    (grew : Grew lo m1 m2 b1) : Grew lo m0 m2 b0 := by
+  intro some
+  have := le some
+  have := grew some
+  omega
 
 /-- Room for the statements still to run, which are all well formed. -/
 def Fits (p : Program) (maxDepth : Nat) (lo : Option Int) (mem : UInt64 → UInt8) (ss : List Stmt) : Prop :=
@@ -655,5 +717,87 @@ theorem Fits.host {p maxDepth lo dst sym args ss mem mem'}
     rw [same some]
     simp only [bytesOf, AllocBound.stmtsBytes, AllocBound.stmtBytes]
     omega
+
+/-- Entering a helper: there is room for what it may take. -/
+theorem Fits.enter {p maxDepth lo mem s ss name hf i}
+    (fits : Fits p maxDepth lo mem (s :: ss))
+    (call : AllocBound.stmtBytes (AllocBound.computeAllocCert p maxDepth) s =
+      (AllocBound.computeAllocCert p maxDepth).whole name)
+    (find : findHelper? p.helpers.toList name = some hf) :
+    Room maxDepth lo mem ((needOf p maxDepth (i + 1) hf).getD 0 0) := by
+  intro some
+  have fit := (fits some).2
+  simp only [bytesOf, AllocBound.stmtsBytes, call] at fit
+  unfold needOf
+  rw [ite_eq_right (Nat.succ_ne_zero i), (AllocBound.helper_of_find find).2]
+  unfold AllocBound.AllocCert.whole at fit
+  omega
+
+/-- Back from a helper that took at most what its entry may. -/
+theorem Fits.back {p maxDepth lo mem mem' s ss name hf i}
+    (fits : Fits p maxDepth lo mem (s :: ss))
+    (call : AllocBound.stmtBytes (AllocBound.computeAllocCert p maxDepth) s =
+      (AllocBound.computeAllocCert p maxDepth).whole name)
+    (find : findHelper? p.helpers.toList name = some hf)
+    (grew : Grew lo mem mem' ((needOf p maxDepth (i + 1) hf).getD 0 0)) :
+    Fits p maxDepth lo mem' ss ∧ (lo.isSome = true → AllocBound.taken mem' + bytesOf p maxDepth ss ≤
+      AllocBound.taken mem + bytesOf p maxDepth (s :: ss)) := by
+  have le : lo.isSome = true → AllocBound.taken mem' ≤
+      AllocBound.taken mem + (AllocBound.computeAllocCert p maxDepth).whole name := by
+    intro some
+    have := grew some
+    unfold needOf at this
+    rw [ite_eq_right (Nat.succ_ne_zero i), (AllocBound.helper_of_find find).2] at this
+    exact this
+  constructor
+  · intro some
+    obtain ⟨ok, fit⟩ := fits some
+    rw [List.all_cons, Bool.and_eq_true] at ok
+    have := le some
+    simp only [bytesOf, AllocBound.stmtsBytes, call] at fit ⊢
+    exact ⟨ok.2, by omega⟩
+  · intro some
+    have := le some
+    simp only [bytesOf, AllocBound.stmtsBytes, call]
+    omega
+
+/-- At the head of a block: the statements fit, and so does every successor after them. -/
+theorem Room.block {p maxDepth frameLo lo u f bid b mem}
+    (facts : AllocFacts p maxDepth frameLo lo)
+    (node : u = 0 ∧ f = p.entry ∨ u ≠ 0 ∧ f ∈ p.helpers.toList)
+    (find : findBlock? f.blocks.toList bid = some b)
+    (room : Room maxDepth lo mem ((needOf p maxDepth u f).getD bid 0)) :
+    Fits p maxDepth lo mem b.stmts.toList ∧ (lo.isSome = true →
+      bytesOf p maxDepth b.stmts.toList + AllocBound.after (needOf p maxDepth u f) (AllocBound.targets b.term)
+        ≤ (needOf p maxDepth u f).getD bid 0) := by
+  have parts : lo.isSome = true → b.stmts.toList.all (AllocBound.stmtOk p) = true ∧
+      bytesOf p maxDepth b.stmts.toList + AllocBound.after (needOf p maxDepth u f) (AllocBound.targets b.term)
+        ≤ (needOf p maxDepth u f).getD bid 0 := by
+    intro some
+    obtain ⟨l, eq⟩ := Option.isSome_iff_exists.mp some
+    have table := table_of (facts l eq).1 node
+    exact AllocBound.table_block table find
+  refine ⟨fun some => ⟨(parts some).1, ?_⟩, fun some => (parts some).2⟩
+  have := room some
+  have := (parts some).2
+  omega
+
+/-- Along an edge: what the block's statements took and what the successor may take fit what the block may take. -/
+theorem Room.jump {maxDepth lo mem mem1 bytes bid tgt t} {need : Array Nat}
+    (room : Room maxDepth lo mem (need.getD bid 0)) (body : Grew lo mem mem1 bytes)
+    (fit : lo.isSome = true → bytes + AllocBound.after need (AllocBound.targets t) ≤ need.getD bid 0)
+    (succ : tgt ∈ AllocBound.targets t) :
+    Room maxDepth lo mem1 (need.getD tgt 0) ∧ (lo.isSome = true →
+      AllocBound.taken mem1 + need.getD tgt 0 ≤ AllocBound.taken mem + need.getD bid 0) := by
+  have le : lo.isSome = true →
+      AllocBound.taken mem1 + need.getD tgt 0 ≤ AllocBound.taken mem + need.getD bid 0 := fun some => by
+    have := body some
+    have := fit some
+    have := AllocBound.after_target (need := need) succ
+    omega
+  refine ⟨fun some => ?_, le⟩
+  have := le some
+  have := room some
+  omega
 
 end LeanSVM.Compiler.SpillReachability
