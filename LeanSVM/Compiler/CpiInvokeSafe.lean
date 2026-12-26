@@ -306,11 +306,17 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where
+  /-- The call depth is at most the 32 frames that `cpiPriv` covers; a deeper program is refused. -/
   depth : c.frame.maxDepth ≤ callDepthCpi
+  /-- The program has a stack buffer of its own: the certificate of a call without one is not written. -/
   allocates : c.optReplay.optProg.allocates = true
+  /-- Every call inside the lowered program passes as many arguments as its function takes. -/
   arity : CellCheck.checkArity c.lowerReplay.target = true
+  /-- The same for the optimized program. -/
   arityOpt : CellCheck.checkArity c.optReplay.optProg = true
+  /-- The lowered code is read back as the entry; a program that is not read back is refused. -/
   correspondence : CorrespondenceWithCode entry c.lowerReplay.monoProg c.lowerReplay.rodata
+  /-- Every call shows the other program only what it may; otherwise `calls_clear` fails. -/
   runsSame : RunsSameGuarded (fun _ => Seen cpiPriv) entry
 
 private theorem seenBy_cell (c : FullCursorReplayCertificate) (_allocates : c.optReplay.optProg.allocates = true) :

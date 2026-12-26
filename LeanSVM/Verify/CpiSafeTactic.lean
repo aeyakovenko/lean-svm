@@ -14,6 +14,7 @@ macro_rules
     -- The name of the attribute must not get a macro scope.
     let tag := Lean.mkIdent `calls_clear_lemma
     `(tactic| first
-      | (solve_by_elim (maxDepth := 30) using $tag:ident)
+      -- Reducible: a lemma about another program's entry must fail to fit, not be unfolded until the time limit.
+      | (solve_by_elim (transparency := .reducible) (maxDepth := 30) using $tag:ident)
       | fail "certify: a call to another program is not shown to read only memory the program may show. \
           Tag a lemma about this call with @[calls_clear_lemma]. The goal left:")

@@ -81,7 +81,8 @@ theorem slot_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UI
   · omega
 
 /-- What the decoded call points to is outside `priv`, and the accounts it names lie in the account input. The call's
-    header and its info array are not here: their addresses are arguments, and the static check has them. -/
+    header and its info array are not here: their addresses are arguments, and the static check has them. It says nothing
+about the signer seeds, because a call with seeds is refused. -/
 structure _root_.LeanSVM.Compiler.CpiSafe.Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop where
   program : SpanVis priv inv.progKeyPtr 32
   data : SpanVis priv inv.dataPtr inv.dataLen.toNat
