@@ -8,10 +8,10 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslScalarQueryCertTest
 
-Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`) for `lean-svm#148`
-(`lean-svm#128` item `#16`): compiles ALL 5 Percolator `Scalar` / `Query` shapes directly AS IS
-— with NO hand `SolanaM` twin, NO `Scalar.specialize`, and NO `Query.specialize` — via
-zero-boilerplate `dsl_entry`:
+Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`): compiles all 5 Percolator `Scalar` / `Query`
+shapes as they are,
+with no hand-written `SolanaM` twin, no `Scalar.specialize` and no `Query.specialize`, via
+`dsl_entry`:
 1. Shape 1 (Core Withdraw-like): nested `Scalar` do-block with mid-chain `Scalar.require`,
    checked arithmetic, and conditional branch returning a 2-tuple.
 2. Shape 2 (Vault-like): multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
@@ -258,7 +258,7 @@ theorem shape5Entry_eq (input : Ptr) :
   unfold shape5Entry
   exact verifiedBody_eq ..
 
-/-- Non-vacuous pure evaluation witnesses: BOTH succeeding and exact-error rejecting paths
+/-- Non-vacuous pure evaluation witnesses: both succeeding and exact-error rejecting paths
     for all 4 `Scalar` computes (`withdraw`, `vault`, `insurance`, `recordPlan`). -/
 theorem scalar_computes_non_vacuous :
     (withdrawScalarCompute 100 20 50 40).eval = .ok (40, 10) ∧
@@ -321,7 +321,7 @@ theorem shape6_u16_non_vacuous :
     (shape6Handler 0).read.eval (mkQueryInputs (mkWordsBuf 0x0201000000000000 0 0) (mkWordsBuf 0 0 0) (mkArgBuf 0)) =
       .ok 0x0201 := rfl
 
-/-- Concrete non-vacuous witnesses for Shape 4 (`Query.branch`): BOTH arms succeed AND BOTH
+/-- Concrete non-vacuous witnesses for Shape 4 (`Query.branch`): both arms succeed AND both
     arms reject with their exact error codes (`4001`, `4002`). -/
 theorem shape4_query_branch_non_vacuous :
     let xArm0Ok := mkQueryInputs (mkWordsBuf 0 100 0) (mkWordsBuf 0 0 0) (mkArgBuf 40)

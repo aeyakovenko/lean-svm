@@ -1,20 +1,17 @@
 /-
   LeanSVM.Keccak256
-  Pure, zero-dependency, byte-exact Original Keccak-256 implementation in Lean 4
-  for faithful `sol_keccak256` syscall verification in `LeanSVM.Runtime`.
+  Original Keccak-256 on bytes, in Lean 4 with no dependency,
+  for the `sol_keccak256` syscall verification in `LeanSVM.Runtime`.
 
   Cryptographic specification (matching Agave `solana_keccak_hasher` / `sha3::Keccak256`):
   - Sponge over `Keccak-f[1600]` (25 little-endian 64-bit lanes, 24 rounds)
   - Rate `r = 1088` bits (`136` bytes = `17` lanes), capacity `c = 512` bits (`64` bytes = `8` lanes)
-  - **Original Keccak `pad10*1` padding** (domain byte `0x01`, final byte `|= 0x80`,
-    collapsing to `0x81` when `msg.length % 136 = 135`), NOT NIST SHA3-256 (`0x06`)!
+  - Original Keccak `pad10*1` padding (domain byte `0x01`, final byte `|= 0x80`,
+    collapsing to `0x81` when `msg.length % 136 = 135`), not NIST SHA3-256 (`0x06`).
   - 32-byte (`256`-bit) little-endian digest squeezed from lanes `A[0,0]..A[3,0]`.
 
-  Strict GMP-native `Nat` core with streaming lane absorption and explicit continuation
-  forcing reduces all test vectors (including multi-block and exact rate-boundary
-  135/136/137/272-byte inputs) directly in the Lean 4 kernel with ZERO `maxRecDepth` /
-  `maxHeartbeats` bumps, ZERO `sorry`, ZERO `native_decide`, ZERO `bv_decide`,
-  strictly `[propext, Classical.choice, Quot.sound]`.
+  The core works on `Nat`, absorbing lane by lane and forcing continuations, so that the kernel reduces the test
+  vectors, also those of several blocks and at the rate boundary (135, 136, 137, 272 bytes), without raised limits.
 -/
 
 namespace LeanSVM.Keccak256
@@ -282,7 +279,7 @@ def stateToBytes (st : State) : List UInt8 :=
 def hash (msg : List UInt8) : List UInt8 :=
   stateToBytes (absorbStream msg 0 initState)
 
-/-- **THEOREM (`Keccak256.hash_length`)**: Every Keccak-256 digest has exact length 32 bytes. -/
+/-- Every Keccak-256 digest is 32 bytes long. -/
 theorem hash_length (msg : List UInt8) : (hash msg).length = 32 := by
   unfold hash stateToBytes u64ToLeBytes
   rfl
@@ -328,7 +325,7 @@ theorem seqBytes_eq_range (n : Nat) :
   unfold seqBytes
   rw [seqBytes_go_eq, List.append_nil]
 
-/-- **THEOREM (`Keccak256.keccak_empty`)**: Kernel-checked Original Keccak-256 vector `Keccak256("")`. -/
+/-- Kernel-checked Original Keccak-256 vector `Keccak256("")`. -/
 theorem keccak_empty :
     hash [] =
       [0xc5, 0xd2, 0x46, 0x01, 0x86, 0xf7, 0x23, 0x3c,
@@ -337,7 +334,7 @@ theorem keccak_empty :
        0x7b, 0xfa, 0xd8, 0x04, 0x5d, 0x85, 0xa4, 0x70] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_abc`)**: Kernel-checked Original Keccak-256 vector `Keccak256("abc")`. -/
+/-- Kernel-checked Original Keccak-256 vector `Keccak256("abc")`. -/
 theorem keccak_abc :
     hash [0x61, 0x62, 0x63] =
       [0x4e, 0x03, 0x65, 0x7a, 0xea, 0x45, 0xa9, 0x4f,
@@ -346,7 +343,7 @@ theorem keccak_abc :
        0xec, 0x44, 0xf5, 0x8f, 0xa1, 0x2d, 0x6c, 0x45] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_fox`)**: Kernel-checked Original Keccak-256 vector
+/-- Kernel-checked Original Keccak-256 vector
     `Keccak256("The quick brown fox jumps over the lazy dog")`. -/
 theorem keccak_fox :
     hash [0x54, 0x68, 0x65, 0x20, 0x71, 0x75, 0x69, 0x63,
@@ -361,7 +358,7 @@ theorem keccak_fox :
        0x28, 0x95, 0xdf, 0x6c, 0x0b, 0x28, 0xaa, 0x15] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_rate_135`)**: Kernel-checked rate-boundary vector
+/-- Kernel-checked rate-boundary vector
     `Keccak256("a" * 135)` exercising the single-byte `0x01 ||| 0x80 = 0x81` padding edge case. -/
 theorem keccak_rate_135 :
     hash (List.replicate 135 0x61) =
@@ -371,7 +368,7 @@ theorem keccak_rate_135 :
        0xba, 0x4e, 0xf4, 0x54, 0x91, 0x9c, 0xf4, 0x46] := by
   rw [← repeatByte_eq_replicate]; rfl
 
-/-- **THEOREM (`Keccak256.keccak_rate_135_seq`)**: Kernel-checked non-constant rate-boundary vector
+/-- Kernel-checked non-constant rate-boundary vector
     `Keccak256([0x00, 0x01, ..., 0x86])` verifying little-endian lane assembly and `0x81` padding. -/
 theorem keccak_rate_135_seq :
     hash ((List.range 135).map UInt8.ofNat) =
@@ -381,7 +378,7 @@ theorem keccak_rate_135_seq :
        0x5a, 0x59, 0x5b, 0x9c, 0xe9, 0xfa, 0xca, 0x62] := by
   rw [← seqBytes_eq_range]; rfl
 
-/-- **THEOREM (`Keccak256.keccak_rate_136`)**: Kernel-checked exact 1-rate-block vector
+/-- Kernel-checked exact 1-rate-block vector
     `Keccak256("a" * 136)` requiring a full second padding block `[0x01, 0x00*134, 0x80]`. -/
 theorem keccak_rate_136 :
     hash (List.replicate 136 0x61) =
@@ -391,7 +388,7 @@ theorem keccak_rate_136 :
        0xeb, 0xca, 0xeb, 0x4b, 0x60, 0xaa, 0x38, 0x6e] := by
   rw [← repeatByte_eq_replicate]; rfl
 
-/-- **THEOREM (`Keccak256.keccak_rate_137`)**: Kernel-checked 2-block crossing vector
+/-- Kernel-checked 2-block crossing vector
     `Keccak256("a" * 137)`. -/
 theorem keccak_rate_137 :
     hash (List.replicate 137 0x61) =
@@ -401,7 +398,7 @@ theorem keccak_rate_137 :
        0x6e, 0xbc, 0xd4, 0x84, 0xf1, 0x91, 0x5f, 0x39] := by
   rw [← repeatByte_eq_replicate]; rfl
 
-/-- **THEOREM (`Keccak256.keccak_rate_272`)**: Kernel-checked 3-block vector
+/-- Kernel-checked 3-block vector
     `Keccak256("a" * 272)` (2 full data blocks + 1 full padding block). -/
 theorem keccak_rate_272 :
     hash (List.replicate 272 0x61) =
@@ -411,7 +408,7 @@ theorem keccak_rate_272 :
        0x5f, 0xa2, 0xf4, 0x9f, 0xdc, 0x7e, 0x63, 0xc8] := by
   rw [← repeatByte_eq_replicate]; rfl
 
-/-- **THEOREM (`Keccak256.keccak_len2_ab`)**: Kernel-checked Original Keccak-256 vector
+/-- Kernel-checked Original Keccak-256 vector
     `Keccak256("ab")` covering `len % 8 = 2` in `padPartialLane`. -/
 theorem keccak_len2_ab :
     hash [0x61, 0x62] =
@@ -421,7 +418,7 @@ theorem keccak_len2_ab :
        0xa8, 0xcb, 0xf9, 0x24, 0xda, 0x56, 0x51, 0x60] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_len4_abcd`)**: Kernel-checked Original Keccak-256 vector
+/-- Kernel-checked Original Keccak-256 vector
     `Keccak256("abcd")` covering `len % 8 = 4` in `padPartialLane`. -/
 theorem keccak_len4_abcd :
     hash [0x61, 0x62, 0x63, 0x64] =
@@ -431,7 +428,7 @@ theorem keccak_len4_abcd :
        0x7d, 0xaf, 0x87, 0x6d, 0xe1, 0xdb, 0xbf, 0x77] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_len5_abcde`)**: Kernel-checked Original Keccak-256 vector
+/-- Kernel-checked Original Keccak-256 vector
     `Keccak256("abcde")` covering `len % 8 = 5` in `padPartialLane`. -/
 theorem keccak_len5_abcde :
     hash [0x61, 0x62, 0x63, 0x64, 0x65] =
@@ -441,7 +438,7 @@ theorem keccak_len5_abcde :
        0x02, 0x24, 0xbe, 0xdb, 0xe1, 0xa8, 0xa6, 0xeb] := by
   rfl
 
-/-- **THEOREM (`Keccak256.keccak_len6_abcdef`)**: Kernel-checked Original Keccak-256 vector
+/-- Kernel-checked Original Keccak-256 vector
     `Keccak256("abcdef")` covering `len % 8 = 6` in `padPartialLane`. -/
 theorem keccak_len6_abcdef :
     hash [0x61, 0x62, 0x63, 0x64, 0x65, 0x66] =

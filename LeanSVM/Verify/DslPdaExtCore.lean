@@ -5,7 +5,7 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslPdaExtCore
 
 INTERNAL, use `PdaCheck` (`DslPdaCanonical`). The check with a given bump and its execution theorem
-(`requirePdaMatchesExt_exec`, `VerifiedPdaCheckExt`, `lean-svm#137`):
+(`requirePdaMatchesExt_exec`, `VerifiedPdaCheckExt`):
 - Exact `.ok`/`.err` reduction for `requirePdaMatchesExt` (`144B` stack, 0B heap) with `MemStackOr` & `SameMeta`.
 - `VerifiedPdaCheckExt` with `ok_iff`, `err_iff`, `ok_frame`, `oob_rejects`, and `liftPdaCheck`.
 -/
@@ -179,7 +179,7 @@ structure VerifiedPdaCheckExt (ι : Type) where
   expected : Query.Key ι
   err      : UInt64 := Err.invalidSeeds
 
-/-- Lift any legacy `VerifiedPdaCheck` into `VerifiedPdaCheckExt`. -/
+/-- Lift any `VerifiedPdaCheck` into `VerifiedPdaCheckExt`. -/
 def liftPdaCheck {ι : Type} (chk : VerifiedPdaCheck ι) : VerifiedPdaCheckExt ι where
   spec     := liftPdaSeedSpec chk.spec
   expected := chk.expected

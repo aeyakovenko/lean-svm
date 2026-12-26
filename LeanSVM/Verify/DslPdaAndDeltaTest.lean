@@ -5,12 +5,12 @@ import LeanSVM.Compiler.CertifyDriver
 /-!
 # LeanSVM.Verify.DslPdaAndDeltaTest
 
-Non-vacuous positive + negative witnesses and strict 0-heap certification for the
-Issue #128 23:48Z addendum (`LeanSVM.Verify.DslPdaAndDelta`):
-1. **Item #19 (`requirePdaEq`)**: real FIPS 180-4 SHA-256 PDA derivation accept witness +
+Non-vacuous positive + negative witnesses and strict 0-heap certification of
+`LeanSVM.Verify.DslPdaAndDelta`:
+1. `requirePdaEq`: real FIPS 180-4 SHA-256 PDA derivation accept witness +
    1-byte spoofed-key reject witness + `requirePdaEq_ok_frame` account-memory preservation +
    `compileEntrypointCertifiedStrict` (`heap=0B`, `lowerValid=true`).
-2. **Item #12 refinement (`cpiReadBeforeAfter` / `balanceDeltaAcrossCpi`)**: real 170B
+2. `cpiReadBeforeAfter` and `balanceDeltaAcrossCpi`: real 170B
    `ImmutableOwner` Token-2022 ATA `token2022CpiHandler` (`20 -> 30`, measured `delta = 10`)
    via `balanceDeltaAcrossCpi_eq_token2022_transferChecked` + underflow rejection witness.
 -/
@@ -21,7 +21,7 @@ namespace LeanSVM.Verify.DslPdaAndDeltaTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Token2022Cpi LeanSVM.Verify.DslPdaAndDelta
 
-/-! ### 1. Item #19 Witnesses: Real SHA-256 PDA Accept, Spoof Reject, and 0-Heap Strict Cert -/
+/-! ### 1. Witnesses: Real SHA-256 PDA Accept, Spoof Reject, and 0-Heap Strict Cert -/
 
 private def testTag : UInt32 := 0x52455741
 private def testBump : UInt8 := 253
@@ -69,7 +69,7 @@ private theorem pda_preconds (bs : List UInt8) :
   exact ⟨⟨by decide, by decide⟩, by decide, ⟨by decide, by decide⟩,
     ⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
 
-/-- Positive `#19` witness: `requirePdaEq` accepts the exact FIPS 180-4 SHA-256 PDA key, and
+/-- Positive witness: `requirePdaEq` accepts the exact FIPS 180-4 SHA-256 PDA key, and
     `requirePdaEq_ok_frame` proves all account memory above `stackSp` is preserved. -/
 theorem pdaCheck_accepts_derived_key :
     ∃ s', requirePdaEq testPdaSpec testPdaView Err.invalidSeeds goodPdaState = .ok () s' ∧
@@ -87,7 +87,7 @@ theorem pdaCheck_accepts_derived_key :
     requirePdaEq_ok_frame testPdaSpec testPdaView Err.invalidSeeds hRoom hAlign hSeed hProg hPda hOk
   exact ⟨s', hOk, hSlot, hTrace, hFrame⟩
 
-/-- Negative `#19` witness: flipping 1 bit of the PDA key causes `requirePdaEq` to reject! -/
+/-- Negative witness: flipping 1 bit of the PDA key causes `requirePdaEq` to reject. -/
 theorem pdaCheck_rejects_spoofed_key :
     ∀ s', requirePdaEq testPdaSpec testPdaView Err.invalidSeeds badPdaState ≠ .ok () s' := by
   intro s' hOk
@@ -114,7 +114,7 @@ def pdaCheckEntry (input : Ptr) : SolanaM UInt64 := do
   requirePdaEq { tag := 0x52455741, seed := AccountView.keyPtr a0, bump := bump, progId := progId } a1
   pure 0
 
-/-! ### 2. Item #12 Refinement Witnesses: `balanceDeltaAcrossCpi` Over Real 170B Token-2022 ATA -/
+/-! ### 2. Witnesses: `balanceDeltaAcrossCpi` Over Real 170B Token-2022 ATA -/
 
 private def ata170Src : CpiAccountInfo := { Token2022Cpi.fixtureInfo 0 with dataLen := 170 }
 private def ata170Mint : CpiAccountInfo := Token2022Cpi.fixtureInfo 1 82
@@ -149,9 +149,9 @@ private def ata170PreState : SvmState := { SvmState.empty with mem := ata170Mem 
 private def ata170PostState : SvmState :=
   { SvmState.empty with mem := (token2022CpiHandler ata170Mem ata170Inv).2 }
 
-/-- Positive `#12` refinement witness: `balanceDeltaAcrossCpi` measures `delta = 10` on a real
+/-- Positive witness: `balanceDeltaAcrossCpi` measures `delta = 10` on a real
     170B `ImmutableOwner` Token-2022 ATA `TransferChecked` (`20 -> 30`), proved directly via
-    `balanceDeltaAcrossCpi_ok_iff` and `balanceDeltaAcrossCpi_eq_token2022_transferChecked`! -/
+    `balanceDeltaAcrossCpi_ok_iff` and `balanceDeltaAcrossCpi_eq_token2022_transferChecked`. -/
 theorem balanceDeltaAcrossCpi_ata170_exact_10 :
     balanceDeltaAcrossCpi vaultView170 t22TransferCpi Err.insufficientFunds ata170PreState =
       .ok 10 ata170PostState ∧
@@ -186,8 +186,8 @@ theorem balanceDeltaAcrossCpi_ata170_exact_10 :
   exact ⟨hRun, balanceDeltaAcrossCpi_eq_token2022_transferChecked vaultView170 t22TransferCpi
     Err.insufficientFunds 10 hDstPtr h22 hOp rfl hDist hFee hTokOk hRun⟩
 
-/-- Negative `#12` refinement witness: if a CPI decreases the vault balance (`20 -> 15`),
-    `balanceDeltaAcrossCpi` rejects with underflow error! -/
+/-- Negative witness: if a CPI decreases the vault balance (`20 -> 15`),
+    `balanceDeltaAcrossCpi` rejects with underflow error. -/
 theorem balanceDeltaAcrossCpi_underflow_rejects :
     let drainCpi : SolanaM Unit := fun s =>
       .ok () (s.writeU64 (AccountView.dataPtr vaultView170 + 64) 15)

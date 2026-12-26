@@ -2,10 +2,10 @@ import LeanSVM.Compiler.LowerScratchCore
 import LeanSVM.Compiler.CertifiedIR
 
 /-!
-Step 57: compose lowering scratch and machine spill observations.
+Compose lowering scratch and machine spill observations.
 Only memory is quotiented. Return codes and all host metadata remain exact.
 The machine premise uses spill privacy alone.
-This module supplies composition, not the ABI-aware lowering validator of Step 65.
+This module gives the composition only, not an ABI-aware lowering validator.
 -/
 
 namespace LeanSVM.Compiler.LowerScratchObs

@@ -1,6 +1,6 @@
 /-
   LeanSVM.Compiler.ProgramMachine
-  Step 24 of `aeyakovenko/lean-svm#70`: deterministic sBPF v3 machine over symbolic
+  Deterministic sBPF v3 machine over symbolic
   `SBPF.Insn`, observed via `LowerObservation.Input` / `Output`. Straight-line ops agree
   with `Proofs.execInsn` on success and trap on division/modulo by zero. A local `call`
   pushes `(r6, r7, r8, r9, r10, retPc)`, bumps `r10`
@@ -139,7 +139,7 @@ def applyStraight (s : MachineState) (insn : SBPF.Insn) : MachineState :=
   | .ok m' => { s with regs := m'.regs, mem := m'.mem, pc := s.pc + 1, status := .running }
 
 /-- Successful checked steps reuse the total semantics, including
-    `evalIRStmt_refines_emitStmt_spill`, in Steps 25–28. -/
+    `evalIRStmt_refines_emitStmt_spill`, in the simulations built on them. -/
 theorem applyStraight_ok_eq_execInsn (s : MachineState) (insn : SBPF.Insn) (m' : MachState)
     (hOk : Proofs.execInsnChecked insn
       { regs := s.regs, mem := s.mem, rodataBase := s.rodataBase } = .ok m') :
@@ -152,7 +152,7 @@ theorem applyStraight_ok_eq_execInsn (s : MachineState) (insn : SBPF.Insn) (m' :
 /-- sBPF v3 syscalls read the actual `r1..r5`, without zero-filling registers.
     `solanaSyscallSem` ignores unused trailing arguments for runtime arities below five,
     while `sol_log_64_` uses all five (as do the other five-argument syscalls).
-    Step 27 (`checkCallRefinement`) must enforce exact symbol-specific syscall arity,
+    `checkCallRefinement` must enforce exact symbol-specific syscall arity,
     matching `hardwareIntrinsicRuntimeArity`, so IR and machine agree on every live
     syscall argument register. A failed syscall traps. -/
 def callSyscall (s : MachineState) (sym : String) : MachineState :=

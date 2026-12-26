@@ -4,7 +4,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslIxSysvar
 
-Deliverable for `lean-svm#128` Item `#27` — Instructions-Sysvar Introspection
+Introspection of the Instructions sysvar
 (`Sysvar1nstructions1111111111111111111111111`):
 - Canonical `sysvarInstructionsId : Pubkey` and key-pinning guard `requireIxSysvar`.
 - Pure `ByteArray` decoders matching Solana Agave `solana_instructions_sysvar` layout:
@@ -141,7 +141,7 @@ def decodeIxSysvarAccountKey (ba : ByteArray) (e : IxSysvarEntry) (j : Nat) : Pu
 
 /-! ### 3. Bounds Predicates & Atomic-Tx Security Predicates -/
 
-/-- Exact validity bounds ensuring serialized instruction `idx` fits cleanly inside `ba`. -/
+/-- Validity bounds ensuring serialized instruction `idx` fits cleanly inside `ba`. -/
 def IxSysvarEntryFits (ba : ByteArray) (idx : UInt16) : Prop :=
   let sz := (UInt64.ofNat ba.size).toNat
   let off := (ixSysvarEntryOffset ba idx.toNat).toNat
@@ -156,7 +156,7 @@ def IxSysvarEntryFits (ba : ByteArray) (idx : UInt16) : Prop :=
   progOff + 34 + dLen ≤ sz
 
 /-- Atomic-tx / anti-CPI-wrapper predicate: the top-level instruction at `currentIndex`
-    invokes `expectedProg` directly (so this handler is NOT being called via an outer CPI wrapper). -/
+    invokes `expectedProg` directly (so this handler is not being called via an outer CPI wrapper). -/
 def IxSysvarCurrentProgEq (ba : ByteArray) (expectedProg : Pubkey) : Prop :=
   let cur := ixSysvarCurrentIndex ba
   IxSysvarEntryFits ba cur ∧ (decodeIxSysvarEntry ba cur.toNat).programId = expectedProg
@@ -392,7 +392,7 @@ theorem queryIxSysvarEntry_bounded (i : ι) (idx : UInt16) (err : UInt64) (x : Q
     · cases hCk2
   · cases hCk1
 
-/-- Exact pure semantics of `queryIxSysvarEntry`: succeeds iff `IxSysvarEntryFits` holds, returning
+/-- Pure semantics of `queryIxSysvarEntry`: succeeds iff `IxSysvarEntryFits` holds, returning
     the exact `decodeIxSysvarEntry (x.acct i).data idx.toNat`. -/
 theorem queryIxSysvarEntry_eval_ok_iff (i : ι) (idx : UInt16) (err : UInt64)
     (x : Query.Inputs ι) (e : IxSysvarEntry) :

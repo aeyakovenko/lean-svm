@@ -119,8 +119,7 @@ def decodeV3InsnAt (bytes : ByteArray) (slot : Nat) : Except VerifyError (V3Insn
       | some insn => .ok (.core insn, 1)
       | none => decodeV3ExtWord slot w
 
-/-- **THEOREM (`decodeV3InsnAt_extends_raw`)**:
-    `decodeV3InsnAt` strictly extends `decodeInsnAt` on all existing core instructions. -/
+/-- `decodeV3InsnAt` strictly extends `decodeInsnAt` on all existing core instructions. -/
 theorem decodeV3InsnAt_extends_raw (bytes : ByteArray) (slot : Nat) (insn : SBPF.Insn) (nextSlot : Nat)
     (h : decodeInsnAt bytes slot = some (insn, nextSlot)) :
     decodeV3InsnAt bytes slot = .ok (.core insn, nextSlot) := by
@@ -149,7 +148,7 @@ theorem decodeV3InsnAt_extends_raw (bytes : ByteArray) (slot : Nat) (insn : SBPF
         rcases h with ⟨rfl, rfl⟩
         simp
 
-/-! ### Exact Roundtrip Invertibility of V3 Extension Instructions -/
+/-! ### Decoding undoes encoding for the V3 extension instructions -/
 
 theorem decodeV3_neg32 (pre suf : ByteArray) (slot : Nat) (hPre : pre.size = slot * 8)
     (d : Reg) (hd : d.idx < 16) :

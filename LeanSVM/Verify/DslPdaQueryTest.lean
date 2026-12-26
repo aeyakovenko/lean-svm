@@ -4,7 +4,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaQueryTest
 
-Non-vacuous `decide` + `serializeTx` witnesses for declarative `Query`-level PDA checks (`#19`):
+Non-vacuous `decide` + `serializeTx` witnesses for declarative `Query`-level PDA checks:
 1. Real FIPS 180-4 SHA-256 + Ed25519 off-curve PDA check (`pdaMatchesBytes = true` by `decide +kernel`).
 2. End-to-end `serializeTx` + `TxSlotBundle` witness proving `VerifiedPdaCheck.ok_iff` and
    `VerifiedPdaCheck.ok_frame` (including `MemStackOr`) on the real serialized transaction buffer.
@@ -38,7 +38,7 @@ private def demoPdaKey : Pubkey :=
 private def demoSpoofKey : Pubkey :=
   ⟨demoPdaKey.w0 ^^^ 1, demoPdaKey.w1, demoPdaKey.w2, demoPdaKey.w3⟩
 
-/-- Concrete kernel-decided proof that `demoPdaKey` is a genuine off-curve Solana PDA! -/
+/-- Concrete kernel-decided proof that `demoPdaKey` is a genuine off-curve Solana PDA. -/
 theorem demoPdaKey_is_real_offcurve_pda :
     pdaMatchesBytes (demoSeedBytes demoBump) demoProgId demoPdaKey = true ∧
     Ed25519.isOffCurveBytes (pubkeyToBytes demoPdaKey) = true := by
@@ -100,7 +100,7 @@ private theorem demoNonDup (pdaKey : Pubkey) (hNe : demoSeedKey ≠ pdaKey) :
 
 /-- End-to-end `serializeTx` + `VerifiedPdaCheck` ACCEPT witness:
     on the serialized transaction containing the real off-curve PDA `demoPdaKey`,
-    `demoPdaCheck.run` succeeds AND preserves `MemStackOr` + all metadata! -/
+    `demoPdaCheck.run` succeeds AND preserves `MemStackOr` + all metadata. -/
 theorem serializeTx_pdaCheck_accepts :
     let b := mkDemoBundle demoPdaKey demoPdaKey_ne_seed
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }
@@ -123,7 +123,7 @@ theorem serializeTx_pdaCheck_accepts :
   exact ⟨s', hOk, hFrame, hMeta⟩
 
 /-- End-to-end `serializeTx` + `VerifiedPdaCheck` REJECT witness:
-    flipping 1 bit in the PDA account key rejects with `Err.invalidSeeds`! -/
+    flipping 1 bit in the PDA account key rejects with `Err.invalidSeeds`. -/
 theorem serializeTx_pdaCheck_rejects_spoof :
     let b := mkDemoBundle demoSpoofKey demoSpoofKey_ne_seed
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }

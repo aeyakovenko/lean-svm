@@ -4,10 +4,10 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslCpiBind
 
-Deliverable for `lean-svm#128` Item `#26` — Binding CPI Target + Account Metas + Signer Seeds:
+Binding the target, account metas and signer seeds of a CPI:
 - `invokeBoundSigned`: pins the 32-byte target program pubkey (`requirePubkeyEq program targetProg`)
   before marshaling and invoking `CpiInvokeAuto.invokeSigned`.
-- `BoundCpiTrace`: declarative post-state predicate asserting that execution appended **exactly one**
+- `BoundCpiTrace`: declarative post-state predicate asserting that execution appended exactly one
   CPI invocation to `cpiTrace`, targeting the exact 32-byte `targetProg`, with exact `entries`
   account metas, exact `views` infos, exact signer-seeds pointer/count, and valid CPI privileges
   (so any escalated signer is cryptographically authorized by PDA(`seeds`, `callerProgramId`)).
@@ -39,7 +39,7 @@ abbrev BoundMetaEntry := AccountView × UInt8 × UInt8
   invokeSigned reserve program ix entries views groups count
 
 /-- Declarative witness that a CPI transition from `s` to `t` (through marshaled state `u` and
-    call arguments `call`) invoked **only** a single CPI to exact 32-byte `targetProg`, with
+    call arguments `call`) invoked only a single CPI to exact 32-byte `targetProg`, with
     exact `entries` account metas, exact `views` infos, exact signer seeds `(groups, count)`,
     and valid runtime privilege escalation. -/
 structure BoundCpiTrace (targetProg : Pubkey) (program : AccountView) (ix : ByteSlice)
@@ -56,7 +56,7 @@ structure BoundCpiTrace (targetProg : Pubkey) (program : AccountView) (ix : Byte
   onlyThis   : t.cpiTrace = s.cpiTrace ++ [call.inv u]
 
 /-- Extract the exact PDA signer derivation from a `BoundCpiTrace` for any escalated signer meta
-    `(i, m, info)` that was NOT already a caller transaction signer. -/
+    `(i, m, info)` that was not already a caller transaction signer. -/
 theorem BoundCpiTrace.escalated_signer_is_pda
     {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
@@ -72,7 +72,7 @@ theorem BoundCpiTrace.escalated_signer_is_pda
   entry.pda hSg hNotCallerSigner
 
 /-- When the caller supplies a single decoded signer seed group `[expectedSeeds]` (`decodedSignerSeeds
-    = [expectedSeeds]`), any escalated signer MUST be the exact PDA(`expectedSeeds`, `pid`)! -/
+    = [expectedSeeds]`), any escalated signer MUST be the exact PDA(`expectedSeeds`, `pid`). -/
 theorem BoundCpiTrace.escalated_signer_eq_pda
     {targetProg pid : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
@@ -94,7 +94,7 @@ theorem BoundCpiTrace.escalated_signer_eq_pda
   exact ⟨hDer, hCurve⟩
 
 /-- When `s.cpiTrace = []` (fresh transaction entry), `BoundCpiTrace` guarantees `t.cpiTrace`
-    contains literally ONE invocation (to `targetProg`), and zero other CPIs. -/
+    contains literally one invocation (to `targetProg`), and zero other CPIs. -/
 theorem BoundCpiTrace.singleton_trace
     {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
@@ -187,9 +187,9 @@ private theorem readU64_eq_above {s u : SvmState} {p : Ptr}
     u.readU64 p = s.readU64 p :=
   readU64_eq_of_memEqRange hNW fun x hx => hAbove x (Nat.le_trans hLo hx.1)
 
-/-- **True 32-Byte Meta-Key Binding (`BoundCpiTrace.meta_keys_bound`)**:
+/-- True 32-Byte Meta-Key Binding (`BoundCpiTrace.meta_keys_bound`):
     Every decoded `CpiAccountMeta` in the invoked CPI resolves in `u` to the exact 32-byte key
-    `accKey s (entries[i].1)` and exact `(isWritable, isSigner)` flags of `entries[i]`! -/
+    `accKey s (entries[i].1)` and exact `(isWritable, isSigner)` flags of `entries[i]`. -/
 theorem BoundCpiTrace.meta_keys_bound
     {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
@@ -257,10 +257,10 @@ private theorem seedTable_decode_some {s u : SvmState} {p : Ptr} {parts : List B
     exact congrArg (· ++ seedBytes s rest) (SvmState.readBytes_eq_of_mem_eq _ _ _ _ endPtr
       fun x low _ => agree x (Nat.le_trans live low))
 
-/-- **True Signer-Seed Byte Binding (`BoundCpiTrace.decoded_signer_seeds_eq`)**:
+/-- True Signer-Seed Byte Binding (`BoundCpiTrace.decoded_signer_seeds_eq`):
     Given caller-owned `SignerGroup s groups parts` (with `count = 1`, `groups ≠ 0`, valid seed
     slice bounds, and 32B `callerProgramId`), proves DIRECTLY from stack/memory descriptors that
-    the invoked CPI's decoded signer seeds equal `[seedBytes s parts]` — ZERO assumptions! -/
+    the invoked CPI's decoded signer seeds equal `[seedBytes s parts]` — no assumption. -/
 theorem BoundCpiTrace.decoded_signer_seeds_eq
     {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups : Ptr}
@@ -332,10 +332,10 @@ theorem BoundCpiTrace.decoded_signer_seeds_eq
   rw [hNotBadMem]
   simp only [Bool.false_eq_true, ↓reduceIte, memReadU64_eq_readU64, hDecode, List.filterMap, id]
 
-/-- **End-to-End Discharged PDA Signer Binding (`BoundCpiTrace.escalated_signer_eq_pda_of_group`)**:
-    Combines `decoded_signer_seeds_eq` and `SignerGroup.derives` to prove with ZERO seed assumptions
-    that ANY escalated signer meta `(i, m, info)` is signed by the EXACT `seedBytes s parts`
-    under `pid` AND is off-curve (`ConcreteIsOffCurvePda`)! -/
+/-- End-to-End Discharged PDA Signer Binding (`BoundCpiTrace.escalated_signer_eq_pda_of_group`):
+    Combines `decoded_signer_seeds_eq` and `SignerGroup.derives` to prove with no assumption on the seeds
+    that any escalated signer meta `(i, m, info)` is signed by the exact `seedBytes s parts`
+    under `pid` AND is off-curve (`ConcreteIsOffCurvePda`). -/
 theorem BoundCpiTrace.escalated_signer_eq_pda_of_group
     {targetProg pid : Pubkey} {program : AccountView} {ix : ByteSlice}
     {entries : List MetaEntry} {views : List AccountView} {groups : Ptr}
@@ -369,7 +369,7 @@ theorem BoundCpiTrace.escalated_signer_eq_pda_of_group
   rw [b.wire.caller, hPid] at hDer
   exact ⟨hSeeds, hDer.1, hDer.2⟩
 
-/-- **Main Soundness Theorem (`invokeBoundSigned_spec`)**:
+/-- Main Soundness Theorem (`invokeBoundSigned_spec`):
     Any successful execution of `invokeBoundSigned` produces a full `BoundCpiTrace` proving:
     - Exact 32-byte target program pubkey (`targetProg`),
     - Exact account metas (`entries`) and infos (`views`),
@@ -410,7 +410,7 @@ theorem invokeBoundSigned_spec {targetProg : Pubkey} {reserve : UInt64} {s t : S
     onlyThis  := hTrace
   }⟩
 
-/-- **Wrong-Target Rejection Theorem**: if `program`'s 32-byte key differs from `targetProg`,
+/-- Wrong-Target Rejection Theorem: if `program`'s 32-byte key differs from `targetProg`,
     `invokeBoundSigned` immediately rejects with `err` without mutating state or `cpiTrace`. -/
 theorem invokeBoundSigned_rejects_wrong_target {targetProg : Pubkey} {reserve : UInt64}
     {s : SvmState} {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry}

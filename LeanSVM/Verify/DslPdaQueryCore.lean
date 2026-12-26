@@ -5,7 +5,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaQueryCore
 
-Core pure specification and stack-lowering soundness for declarative PDA checks (`lean-svm#128` `#19`):
+Core pure specification and stack-lowering soundness for declarative PDA checks:
 - `pdaMatchesBytes`: pure deterministic `Pubkey::create_program_address` (`Sha256.hash` + `Ed25519.isOffCurveBytes`).
 - `PdaSeedSpec`: 4B LE tag + up to two optional `Query.Key` pubkeys + 1B bump + program ID `Query.Key`.
 - `requirePdaMatches` & `requirePdaMatches_exec`: 0-heap (`112B` stack) lowering via `sol_create_program_address`
@@ -299,7 +299,7 @@ private theorem sysCreateProgramAddress_ok_meta {a b c d rc : UInt64} {s s' : Sv
             exact writeBytes_meta s d dig
 
 /-- Single-source execution reduction for `requirePdaMatches`: exact `.ok`/`.err` semantics
-    for BOTH off-curve matches and on-curve/spoofed rejections, with full `MemStackOr` + metadata. -/
+    for both off-curve matches and on-curve/spoofed rejections, with full `MemStackOr` + metadata. -/
 theorem requirePdaMatches_exec {ι : Type} {l : Nat} (spec : PdaSeedSpec ι) (expected : Query.Key ι)
     (err : UInt64) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (hDec : Query.Decodes l x p s) (hFits : spec.fits x ∧ expected.fits x)

@@ -8,7 +8,7 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPubkeyQueryTest
 
-Regression & strict compiler certification suite for `lean-svm#128` Item `#23` (`DslPubkeyQuery`):
+Regression & strict compiler certification suite for `DslPubkeyQuery`:
 1. `initAdminHandler` — checks that the 32-byte admin pubkey field at offset 8 is `Pubkey.zero`
    (`requirePubkeyFieldIsZero`), reads the new 32-byte admin pubkey from instruction bytes `0..31`
    (`argPubkey 0`), and writes all 32 bytes via `putPubkey 8 newAdmin Writes.nil`.
@@ -17,7 +17,7 @@ Regression & strict compiler certification suite for `lean-svm#128` Item `#23` (
    reads the 32-byte pubkey field (`pubkeyField 0 8`), and updates the `u64` parameter at offset 40.
 3. Concrete non-vacuous witnesses proving accept + reject with exact error codes, `putPubkey`
    roundtrip + frame (`apply_putPubkey_read_self`, `apply_putPubkey_preserves_other_u64`), AND
-   `compileEntrypointCertifiedStrict` (0 heap, `lowerValid = true`) on both compiled entrypoints!
+   `compileEntrypointCertifiedStrict` (0 heap, `lowerValid = true`) on both compiled entrypoints.
 -/
 set_option autoImplicit false
 

@@ -1,7 +1,6 @@
 /-
   LeanSVM.Compiler.LowerSemantics
-  Step 4 of the atomic compiler-verification interface (`aeyakovenko/lean-svm#69`):
-  deterministic small-step operational semantics of the standalone LCNF Mono source AST
+  Deterministic small-step operational semantics of the standalone LCNF Mono source AST
   (`LowerSource`), whole-program halting `MonoHalts`, and the refinement statement `LowerRefines`
   against `IRHalts` / `ObsEq` (`LowerObservation`).
 

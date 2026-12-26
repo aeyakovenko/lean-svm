@@ -6,7 +6,7 @@ import LeanSVM.Verify.QueryByte
 # LeanSVM.Svm.CheckerPosFixtures.DeployedProg
 
 Positive test fixture representing a deployed on-chain program module passed in `extraAllowed`
-to `#audit_check`. Imported ONLY by `LeanSVM.Svm.CheckerTest` (never by `LeanSVM.lean`).
+to `#audit_check`. Imported only by `LeanSVM.Svm.CheckerTest` (never by `LeanSVM.lean`).
 Exercises calls into `LeanSVM.CPI`, `LeanSVM.Runtime`, `LeanSVM.Token2022`, and
 `LeanSVM.Verify.QueryByte` so `CheckerTest` verifies deployed-program runtime reachability and
 honest `SvmAud` accounting while `Audit/` & `Impl/` remain strictly barred from direct imports.

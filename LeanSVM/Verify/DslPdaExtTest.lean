@@ -6,7 +6,7 @@ import LeanSVM.Compiler.CertifyDriver
 /-!
 # LeanSVM.Verify.DslPdaExtTest
 
-Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF certification (`#137`):
+Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF certification:
 1. Real off-curve PDA with 8B `u64Ix` seed (`[tag, mkt, epoch_u64, const_bump]`): `ok_iff`, `ok_frame`,
    spoof `err_iff`, and runtime out-of-bounds `oob_rejects` (short ix rejects at unchanged state `s0`).
 2. Real off-curve PDA with `.u64Const` seed and `.const` bump (`[tag, mkt, u64Const, const_bump]`).
@@ -317,7 +317,7 @@ theorem serializeTx_epochPda_accepts :
   obtain ⟨_, hFrame, hMeta, _⟩ := epochPdaCheck.ok_frame hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs hOk
   exact ⟨s', hOk, hFrame, hMeta⟩
 
-/-- End-to-end `serializeTx` ACCEPT witness for Insurance-pool multi-`u64` + dynamic `.field` bump! -/
+/-- End-to-end `serializeTx` ACCEPT witness for Insurance-pool multi-`u64` + dynamic `.field` bump. -/
 theorem serializeTx_insPda_accepts :
     let b := mkDemoBundle insPdaKey keys_ne_ins 16 1000 (by decide)
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }

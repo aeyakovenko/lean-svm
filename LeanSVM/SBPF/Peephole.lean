@@ -27,7 +27,7 @@ def fitsUInt32 (v : UInt64) : Option Int32 :=
     none
 
 /-- Shrink a single instruction (e.g. `lddw` -> `mov64`/`mov32`, `mul 2^k` -> `lsh k`).
-    Note: `alu32Reg .mov d d` is NOT dropped because 32-bit `mov` zero-extends the lower 32 bits! -/
+    Note: `alu32Reg .mov d d` is not dropped because 32-bit `mov` zero-extends the lower 32 bits. -/
 def shrinkInsn : Insn → Option Insn
   | .alu64Reg .mov d s => if d == s then none else some (.alu64Reg .mov d s)
   | .alu64Imm .add _ 0 => none
@@ -62,8 +62,8 @@ def overwritesRegWithoutReading (r : Reg) : Insn → Bool
 
 /-- Single pass of peephole optimizations on a symbolic sBPF instruction stream. -/
 private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
-  -- Pre-scan labels that immediately point to `.exit` (for jump-to-exit forwarding!)
-  -- and labels whose body is `mov64 r0, rK; exit` (for zero-overhead fallible call checks!).
+  -- Pre-scan labels that immediately point to `.exit` (for jump-to-exit forwarding)
+  -- and labels whose body is `mov64 r0, rK; exit` (for zero-overhead fallible call checks).
   let hasCallLocal : Bool := insns.any fun
     | .callLocal _ => true
     | _ => false
@@ -125,7 +125,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
         match shrunk, nxt, nxt2 with
         -- Zero-overhead fallible call check:
         -- `mov64 rK, r0; jne rK, 0, L; <overwrites rK>` (where `L: mov64 r0, rK; exit`)
-        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`!)
+        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`)
         | .alu64Reg .mov k r0, .jccImm .ne k2 0 tgt, _ =>
           if !hasCallLocal && r0 == Reg.r0 && k == k2 && k != Reg.r0 && overwritesRegWithoutReading k nxt2 then
             if lookupMovExit tgt == some k then
@@ -164,7 +164,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
             changed := true
             i := i + 3
             continue
-        -- Zero-extending copy narrowing on exit: `mov32 x, x; mov64 r0, x; exit` -> `mov32 r0, x; exit`!
+        -- Zero-extending copy narrowing on exit: `mov32 x, x; mov64 r0, x; exit` -> `mov32 r0, x; exit`.
         | .alu32Reg .mov x x1, .alu64Reg .mov d x2, .exit =>
           if (!hasCallLocal || x == Reg.r0) && d == Reg.r0 && x == x1 && x == x2 then
             out := out.push (.alu32Reg .mov Reg.r0 x) |>.push .exit
@@ -173,14 +173,14 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
             i := i + 3
             continue
         -- Zero-extending copy narrowing when source `x` is dead:
-        -- `mov32 x, x; mov64 d, x; nxt` (where `nxt` overwrites `x` without reading `x`) -> `mov32 d, x; nxt`!
+        -- `mov32 x, x; mov64 d, x; nxt` (where `nxt` overwrites `x` without reading `x`) -> `mov32 d, x; nxt`.
         | .alu32Reg .mov x x1, .alu64Reg .mov d x2, _ =>
           if x == x1 && x == x2 && d != x && overwritesRegWithoutReading x nxt2 then
             out := out.push (.alu32Reg .mov d x)
             changed := true
             i := i + 2
             continue
-        -- Branch-over-jump inversion: `jcc cond, L1; ja L2; L1:` -> `jcc (invert cond), L2; L1:`!
+        -- Branch-over-jump inversion: `jcc cond, L1; ja L2; L1:` -> `jcc (invert cond), L2; L1:`.
         | .jccReg cond d s l1, .ja l2, .label l1' =>
           if l1 == l1' then
             if let some inv := cond.invert then
@@ -197,7 +197,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
               continue
         | _, _, _ => pure ()
 
-      -- Jump-to-exit forwarding: `ja exit_lbl` -> `exit`! (Turns `call fn; ja exit` into `call fn; exit`!)
+      -- Jump-to-exit forwarding: `ja exit_lbl` -> `exit`. (Turns `call fn; ja exit` into `call fn; exit`)
       match shrunk with
       | .ja tgt =>
         if exitLabels.contains tgt then
@@ -212,13 +212,13 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
       if i + 1 < n then
         let nxt := insns[i + 1]!
         match shrunk, nxt with
-        -- `ja L` immediately followed by `L:` -> eliminate jump!
+        -- `ja L` immediately followed by `L:` -> eliminate jump.
         | .ja tgt, .label lbl =>
           if tgt == lbl then
             changed := true
             i := i + 1
             continue
-        -- `mov64 rA, rB; ldx rA, [rA+off]` -> `ldx rA, [rB+off]`!
+        -- `mov64 rA, rB; ldx rA, [rA+off]` -> `ldx rA, [rB+off]`.
         | .alu64Reg .mov a b, .ldx sz d s off =>
           if a == d && a == s then
             out := out.push (.ldx sz d b off)
@@ -250,8 +250,8 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
             changed := true
             i := i + 1
             continue
-        -- Store-to-reload forwarding (64-bit exact only; narrower widths zero-extend on load!):
-        -- `stxdw [base+off], rA; ldxdw rB, [base+off]` -> drop reload / `mov64 rB, rA`!
+        -- Store-to-reload forwarding (64-bit exact only; narrower widths zero-extend on load):
+        -- `stxdw [base+off], rA; ldxdw rB, [base+off]` -> drop reload / `mov64 rB, rA`.
         | .stx .b8 b1 s1 off1, .ldx .b8 d2 b2 off2 =>
           if b1 == b2 && off1 == off2 then
             if d2 == s1 then
@@ -286,7 +286,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
             changed := true
             i := i + 2
             continue
-        -- `add64 r, k1; add64 r, k2` -> combine immediates!
+        -- `add64 r, k1; add64 r, k2` -> combine immediates.
         | .alu64Imm .add r1 k1, .alu64Imm .add r2 k2 =>
           if r1 == r2 then
             let sum : Int := k1.toInt + k2.toInt
@@ -305,7 +305,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
       out := out.push shrunk
       i := i + 1
 
-  -- Inject 0-byte `L__r0:` labels directly before `.exit` inside any rewritten `L: mov64 r0, rK; exit`!
+  -- Inject 0-byte `L__r0:` labels directly before `.exit` inside any rewritten `L: mov64 r0, rK; exit`.
   let outWithR0 : Array Insn :=
     if needR0ExitLabels.isEmpty then out
     else Id.run do
@@ -349,7 +349,7 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
 /-- Basic-block register value tracking pass:
     Eliminates redundant constant rematerializations (`mov64/mov32/lddw` of a value
     already in `dst`) and redundant stack-spill reloads (`ldxdw dst, [r10+off]` when
-    `dst` already holds `[r10+off]`) within each straight-line basic block! -/
+    `dst` already holds `[r10+off]`) within each straight-line basic block. -/
 private def bbValueTrackPass (insns : Array Insn) : Array Insn × Bool := Id.run do
   let mut out : Array Insn := Array.emptyWithCapacity insns.size
   let mut changed := false
@@ -374,7 +374,7 @@ private def bbValueTrackPass (insns : Array Insn) : Array Insn × Bool := Id.run
       out := out.push insn
     | .callLocal _ | .callSyscall _ =>
       -- Caller-saved r0..r5 clobbered; conservatively clear all stack slot tracking
-      -- (callee may write via stack out-pointer), preserve `regConst` on callee-saved r6..r9!
+      -- (callee may write via stack out-pointer), preserve `regConst` on callee-saved r6..r9.
       for idx in [0:6] do
         regConst := regConst.set! idx none
       regStack := Array.replicate 11 none

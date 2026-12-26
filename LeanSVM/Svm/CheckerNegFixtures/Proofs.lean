@@ -1,7 +1,7 @@
 /-!
 # LeanSVM.Svm.CheckerNegFixtures.Proofs
 
-Negative test fixture (`Proofs` module) imported ONLY by `LeanSVM.Svm.CheckerNegFixtures.Audit`
+Negative test fixture (`Proofs` module) imported only by `LeanSVM.Svm.CheckerNegFixtures.Audit`
 and `LeanSVM.Svm.CheckerTest` (never by `LeanSVM.lean`).
 -/
 

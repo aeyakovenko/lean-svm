@@ -1,7 +1,7 @@
 /-
-  LeanSVM.Svm.RealBytesChainProg (`lean-svm#127`):
-  Real multi-opcode, looping, clamping, account-writing cursor-scratch Solana entrypoints
-  using the genuine Agave serialized account ABI layout:
+  LeanSVM.Svm.RealBytesChainProg:
+  Multi-opcode, looping, clamping, account-writing cursor-scratch Solana entrypoints
+  using the Agave serialized account ABI layout:
   - `input + 0`  : `numAccounts : UInt64`
   - `input + 88` : Account 0 `dataLen : UInt64` (`slot0 + ABI.accDataLenOffset`)
   - `input + 96` : Account 0 `data[0..7]` (`op : UInt64`)
@@ -9,9 +9,9 @@
   - `input + 112`: Account 0 `data[16..23]` (`out : UInt64`, written back)
 
   Also includes compact fixtures for `CertDump`:
-  - `helperCertFixtureEntry`: calls a `@[noinline]` helper (`helpers.size = 1`) for P1.1
+  - `helperCertFixtureEntry`: calls a `@[noinline]` helper (`helpers.size = 1`) for the
     6-component `HelperReplayChain` verification.
-  - `clockCertFixtureEntry`: calls `getClock` (`sol_get_clock_sysvar`) for P1.2 Tier 2
+  - `clockCertFixtureEntry`: calls `getClock` (`sol_get_clock_sysvar`) for the
     `HostSafeCert` verification.
 -/
 import LeanSVM.Runtime
@@ -64,12 +64,12 @@ def miniMatcherEntry : Ptr → SolanaM Unit := fun input => do
       else
         SolanaM.fail 3
 
-/-- Non-inlined helper used to exercise `CertDump` 6-component `HelperReplayChain` (P1.1). -/
+/-- Non-inlined helper used to exercise `CertDump` 6-component `HelperReplayChain`. -/
 @[noinline]
 def helperAddTen (x : UInt64) : UInt64 :=
   x + 10
 
-/-- Multi-function entrypoint with 1 helper (`optProg.helpers.size = 1`) for `CertDump` P1.1. -/
+/-- Multi-function entrypoint with 1 helper (`optProg.helpers.size = 1`) for `CertDump`. -/
 def helperCertFixtureEntry : Ptr → SolanaM Unit := fun input => do
   let n ← rawLoadU64 input
   if n == 0 then
@@ -84,7 +84,7 @@ def helperCertFixtureEntry : Ptr → SolanaM Unit := fun input => do
       rawStoreU64 (input + 104) out
       pure ()
 
-/-- Tier 2 (`checkHostSafeStatic`) entrypoint calling `sol_get_clock_sysvar` for `CertDump` P1.2. -/
+/-- Tier 2 (`checkHostSafeStatic`) entrypoint calling `sol_get_clock_sysvar` for `CertDump`. -/
 def clockCertFixtureEntry : Ptr → SolanaM Unit := fun input => do
   let n ← rawLoadU64 input
   if n == 0 then

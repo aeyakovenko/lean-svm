@@ -5,19 +5,19 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslFeeds
 
-Deliverable for `lean-svm#128` Item `#25` — Typed External-Feed Decoders for real Solana wire layouts:
-1. **Pyth V2 (`PriceUpdateV2`, `VerificationLevel::Full`, 133B)**: Anchor discriminator
+Typed decoders of external feeds, for the Solana wire layouts:
+1. Pyth V2 (`PriceUpdateV2`, `VerificationLevel::Full`, 133B): Anchor discriminator
    (`0xcdf47e9d6323f122`), `verLevel` (`@ 40`), 32B `feedId` (`@ 41`), `price` i64 (`@ 73`),
    `conf` u64 (`@ 81`), `expo` i32 (`@ 89`), `publishTime` i64 (`@ 93`), `postedSlot` u64 (`@ 125`),
-   with BOTH `postedSlot` freshness AND `publishTime` max-age + future-skew freshness + bps conf guard.
-2. **Chainlink Solana OCR2 `Transmissions` (ring-buffer)**: `version == 2` (`@ 8`), `decimals`
+   with both `postedSlot` freshness AND `publishTime` max-age + future-skew freshness + bps conf guard.
+2. Chainlink Solana OCR2 `Transmissions` (ring-buffer): `version == 2` (`@ 8`), `decimals`
    (`@ 138`), `latestRoundId` u32 (`@ 143`), `liveLength` u32 (`@ 148`), `liveCursor` u32 (`@ 152`),
    48B `Transmission` ring starting at `headerTotal = 200` with latest entry index
    `(liveCursor + liveLength - 1) % liveLength`, reading `slot` (`+0`), `timestamp` (`+8`),
    `answer` i128 (`+16/+24`).
-3. **Switchboard V2 `AggregatorAccountData` (packed, 386B+)** (`roundOpenSlot @ 350`,
-   `mantissaLo @ 366`, `mantissaHi @ 374`, `scale @ 382`) AND **Switchboard On-Demand
-   `PullFeedAccountData` (2392B+, `PRECISION = 18`)** (`resValLo @ 2264`, `resValHi @ 2272`,
+3. Switchboard V2 `AggregatorAccountData` (packed, 386B+) (`roundOpenSlot @ 350`,
+   `mantissaLo @ 366`, `mantissaHi @ 374`, `scale @ 382`) AND Switchboard On-Demand
+   `PullFeedAccountData` (2392B+, `PRECISION = 18`) (`resValLo @ 2264`, `resValHi @ 2272`,
    `resStdLo @ 2280`, `resStdHi @ 2288`, `numSamples @ 2360`, `resSlot @ 2368`).
 -/
 set_option autoImplicit false
