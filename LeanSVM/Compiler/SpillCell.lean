@@ -59,7 +59,6 @@ theorem cellSpan_away {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n :
     all_goals rw [hv] at hMod hWr hNW hBelow
     all_goals simp only [spillInput, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hWr hNW hBelow
     all_goals have _ := w.toNat_lt
-    all_goals have _ : regionTop = 258040 := rfl
     all_goals omega
   unfold Away
   omega

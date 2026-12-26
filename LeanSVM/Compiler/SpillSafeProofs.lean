@@ -43,8 +43,6 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .noFrame floor room => ∀ i : Nat, i < room →
       (w.toNat + i) % 2 ^ 64 < 0x200000000 ∨ 0x400000000 ≤ (w.toNat + i) % 2 ^ 64 ∨
         (0x200001000 + floor ≤ (((w.toNat + i) % 2 ^ 64 : Nat) : Int) ∧ (w.toNat + i) % 2 ^ 64 < 0x20003FFF8)
-  | .bufPtr floor room => frameLo ≤ (w.toNat : Int) ∧ 0x200001000 + floor ≤ (w.toNat : Int) ∧
-      (w.toNat : Int) + (room : Int) ≤ 0x200001000 + regionTop
   | _ => True
 
 /-- Validated serialized-input witness backing loop-invariant account-walk values. -/
@@ -284,14 +282,6 @@ theorem asNoFrame_models (sp frameLo : Int) (a : SpillVal) (w : UInt64) (f : Int
     rename_i hC
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
     simp only [Option.some.injEq, Prod.mk.injEq] at hA
-    obtain ⟨rfl, rfl⟩ := hA
-    simp only [SpillVal.Models, spillAddr] at m
-    have hTop : regionTop = 258040 := rfl
-    intro i hi
-    have := w.toNat_lt
-    rw [Nat.mod_eq_of_lt (by omega)]
-    exact Or.inr (Or.inr ⟨by omega, by omega⟩)
-  · simp only [Option.some.injEq, Prod.mk.injEq] at hA
     obtain ⟨rfl, rfl⟩ := hA
     simp only [SpillVal.Models, spillAddr] at m
     have hTop : regionTop = 258040 := rfl
