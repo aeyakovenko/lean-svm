@@ -692,16 +692,30 @@ def normal (e : Expr) : SameM Simp.Result := do (← read).normal e
 /-- The name of the equation for a value that a variable stands for. -/
 def valueName : Name := `value
 
-/-- The source with a variable put for a value that it has computed again. -/
+/-- `e` with a variable put for a value that is computed again. The value may be an `if` of which the branch is known
+by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do
   let mut out : Simp.Result := { expr := e }
+  let mut known? := none
   for d in ← getLCtx do
     if d.userName.eraseMacroScopes == valueName then
       let some (α, v, x) := (← instantiateMVars d.type).eq? | continue
-      if (out.expr.find? (· == v)).isNone then continue
-      let f ← withLocalDeclD `x α fun y => do
-        mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
-      out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f d.toExpr }
+      let mut equations := #[(v, x, d.toExpr)]
+      if (v.find? (·.isAppOf ``ite)).isSome then
+        let known ← known?.getDM conditions
+        known? := some known
+        let r ← takeBranches known v
+        if r.expr != v then
+          let h ← mkEqTrans (← mkEqSymm (← r.getProof)) d.toExpr
+          -- A value that is a variable or a number itself stands for `x`, and not the other way round.
+          if r.expr.isFVar || r.expr.isAppOf ``OfNat.ofNat then
+            equations := equations.push (x, r.expr, ← mkEqSymm h)
+          else equations := equations.push (r.expr, x, h)
+      for (v, x, h) in equations do
+        if (out.expr.find? (· == v)).isNone then continue
+        let f ← withLocalDeclD `x α fun y => do
+          mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
+        out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f h }
   return out
 
 /-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known. -/
@@ -739,6 +753,13 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
 def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
   (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
+/-- What is known, where a condition that has an `if` itself is in its form under the others. -/
+def settledConditions : SameM (Array Fact) := do
+  let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
+  return plain ++ (← nested.mapM fun f => do
+    let c ← settle plain f.cond
+    return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof })
+
 /-- Two values that are the same up to how they are written. -/
 partial def same (g : MVarId) : SameM Unit := g.withContext do
   let (l, r) ← sides g
@@ -753,7 +774,7 @@ partial def same (g : MVarId) : SameM Unit := g.withContext do
       -- What is known can be about that value as the source writes it.
       return ← g.withContext do
         let (l, r) ← sides g
-        let known ← conditions
+        let known ← settledConditions
         same (← change g (← takeBranches known l) (← settle known r))
     -- The body of a loop. For a word this could compute without end.
     if (← inferType l).isForall then
@@ -763,7 +784,24 @@ partial def same (g : MVarId) : SameM Unit := g.withContext do
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))
       catch _ => pure [g]
-    unless todo.isEmpty do throwTacticEx `svm_same g "values differ"
+    if todo.isEmpty then return
+    -- A condition can stand inside a value on one side and around it on the other, or in what is known.
+    let inner (e : Expr) := e.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
+      ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
+    let some i := inner (← mkEq l r) | throwTacticEx `svm_same g "values differ"
+    let c := i.getArg! 1
+    let branch (positive : Bool) : SameM Expr := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let known ← settledConditions
+      let l' ← settle known l
+      let r' ← settle known r
+      -- Every split has to take an `if` away.
+      if l'.expr == l && r'.expr == r then throwTacticEx `svm_same g "values differ"
+      let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
+      same (← change m.mvarId! l' r')
+      mkLambdaFVars #[h] m
+    let h1 ← branch true
+    let h0 ← branch false
+    g.assign (← app ``walk_cases #[none, c, i.getArg! 2, none, none, h1, h0])
   if l.isApp && r.isApp && l.getAppFn == r.getAppFn && l.getAppNumArgs == r.getAppNumArgs then
     let saved ← show TacticM _ from saveState
     try
@@ -846,7 +884,7 @@ partial def walk (g : MVarId) : SameM Unit := do
       let l' ← normal l
       let g ← change g l' { expr := (← sides g).2 }
       let l := l'.expr
-      let known ← conditions
+      let known ← settledConditions
       let (jump, onto) := match bindParts? l with
         | some (m, _) => (m, fun m => mkAppN l.getAppFn (l.getAppArgs.set! (l.getAppNumArgs - 2) m))
         | none => (l, id)
@@ -890,6 +928,7 @@ partial def walk (g : MVarId) : SameM Unit := do
       modify fun s => { s with opened := s.opened.push (n, g) }
       return
   let l' ← normal l
+  let l' ← l'.mkEqTrans (← foldValues l'.expr)
   let r' ← normal (← sides g).2
   let r' ← r'.mkEqTrans (← foldValues r'.expr)
   let g ← change g l' (← r'.mkEqTrans (← head env.normal r'.expr))
@@ -1113,10 +1152,28 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     let (body, vars) ← computed body vars.vars
     let mut body := body
     let mut vars := vars
-    let known ← goals.zip ctxs |>.mapM fun (g, ctx) => g.withContext do
-      ctx.foldlM (init := #[]) fun out d => do
-        if common d.fvarId || d.isImplementationDetail || !(← isProp d.type) then return out
-        return out.push (← instantiateMVars d.type, d.toExpr, d.userName)
+    let known ← goals.zip ctxs |>.zip types |>.mapM fun ((g, ctx), type) => g.withContext do
+      let mut out := #[]
+      -- What is known about a variable that ends here is known about the value that it stands for.
+      let mut ended : Array (Expr × Expr × Expr) := #[]
+      for d in ctx do
+        if common d.fvarId || d.isImplementationDetail || !(← isProp d.type) then continue
+        let mut t ← instantiateMVars d.type
+        let mut h := d.toExpr
+        if d.userName.eraseMacroScopes == valueName then
+          if let some (_, v, x) := t.eq? then
+            if x.isFVar && !mentions (· == x.fvarId!) type then
+              ended := ended.push (x, v, h)
+              continue
+        for (x, v, e) in ended.reverse do
+          unless mentions (· == x.fvarId!) t do continue
+          let f ← withLocalDeclD `x (← inferType x) fun y => mkLambdaFVars #[y] (t.replaceFVar x y)
+          t := f.beta #[v]
+          h ← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f (← mkEqSymm e)) h) t
+        out := out.push (t, h, d.userName)
+      return out
+    -- An instance goes with its proposition.
+    let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
     let paths ← Paths.of common known (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
@@ -1125,7 +1182,7 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
       let mut kept := #[]
       for (es, x) in vars do
         let α ← inferType x
-        if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || α.isSort || (← isProp α) then
+        if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
         else match ← (paths.value goals common es).run with
           | some (e, proofs) =>
@@ -1158,8 +1215,7 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
       if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
     -- What both have: the source can still have the `if` that chose the value.
     for (es, x) in vars do
-      let α ← inferType x
-      if α.isSort || (← isProp α) then continue
+      unless ← isValue (← inferType x) do continue
       if let some (e, proofs) ← (paths.value goals common es).run then
         if e.isAppOf ``ite then
           assumed := assumed.push (← mkEq e x, (List.range goals.size).toArray.map fun i =>
