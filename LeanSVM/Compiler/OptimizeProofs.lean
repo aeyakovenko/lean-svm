@@ -1665,6 +1665,7 @@ def checkFwdChain (bs1 bs2 : List Block) (dead : List VReg) :
 def checkCfgTerm (bs1 bs2 : List Block) (dead : List VReg) (t1 t2 : Term) : Bool :=
   match t1, t2 with
   | .ret v1, .ret v2 => v1 == v2 && !dead.contains v1
+  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2 && !dead.contains t1 && !dead.contains w1
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
     checkFwdChain bs1 bs2 dead 16 tgt1 a1 tgt2 a2
@@ -1681,6 +1682,11 @@ def checkCfgTerm (bs1 bs2 : List Block) (dead : List VReg) (t1 t2 : Term) : Bool
     checkFwdChain bs1 bs2 dead 16 t1 ta1 t2 ta2 &&
     checkFwdChain bs1 bs2 dead 16 e1 ea1 e2 ea2
   | _, _ => false
+
+example : checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkCfgTerm [] [] [] (.retTagWord 0 1) (.retTagWord 0 2) = false ∧
+    checkCfgTerm [] [] [1] (.retTagWord 0 1) (.retTagWord 0 1) = false := by
+  decide
 
 /-- Pure, total translation validator for `Optimize.cfgCleanupPass` given candidate `dead : List VReg`. -/
 def checkCfgCleanupStep (f f' : Func) (dead : List VReg) : Bool :=
@@ -2153,13 +2159,22 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
       VRegsAgreeOutside dead st1 st2 →
       match evalIRTerm t1 st1, evalIRTerm t2 st2 with
       | .ret v1, .ret v2 => v1 = v2
+      | .retTagWord t1 w1, .retTagWord t2 w2 => t1 = t2 ∧ w1 = w2
       | .trap, .trap => True
       | .jump tgt1 a1, .jump tgt2 a2 =>
           checkFwdChain f.blocks.toList f'.blocks.toList dead 16 tgt1 a1 tgt2 a2 = true
       | _, _ => False := by
     intro t1 t2 st1 st2 hT hAg
     cases t1 with
-    | retTagWord _ _ => cases t2 <;> cases hT
+    | retTagWord x1 y1 =>
+      cases t2 with
+      | retTagWord x2 y2 =>
+        unfold checkCfgTerm at hT
+        simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hT
+        obtain ⟨⟨⟨rfl, rfl⟩, hx⟩, hy⟩ := hT
+        exact ⟨hAg.2.2.2 x1 (fun hm => by have := List.contains_iff_mem.mpr hm; rw [hx] at this; cases this),
+          hAg.2.2.2 y1 (fun hm => by have := List.contains_iff_mem.mpr hm; rw [hy] at this; cases this)⟩
+      | _ => cases hT
     | jmp tgt1 a1 =>
       cases t2 with
       | jmp tgt2 a2 => exact hT
@@ -2242,9 +2257,14 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           dsimp only at hRun
           have hTS := hTermSim b1.term b2.term st1a st2a hTmCheck hAgA
           cases hT1 : evalIRTerm b1.term st1a with
-          | retTagWord _ _ =>
-            rw [hT1] at hRun hTS
-            cases hT2 : evalIRTerm b2.term st2a <;> rw [hT2] at hTS <;> cases hTS
+          | retTagWord x1 y1 =>
+            rw [hT1] at hRun hTS; subst hRun
+            cases hT2 : evalIRTerm b2.term st2a with
+            | retTagWord x2 y2 =>
+              rw [hT2] at hTS; obtain ⟨rfl, rfl⟩ := hTS
+              refine ⟨k + 1, ?_⟩
+              unfold runIRBlocks; rw [hf2]; dsimp only; rw [hS2]; dsimp only; rw [hT2, hAgA.1]
+            | ret _ | trap | jump _ _ => rw [hT2] at hTS; cases hTS
           | ret v1 =>
             rw [hT1] at hRun hTS; subst hRun
             cases hT2 : evalIRTerm b2.term st2a with
@@ -2314,9 +2334,14 @@ theorem checkCfgCleanupStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
           dsimp only at hRun
           have hTS := hTermSim b1.term b2.term st1a st2a hTmCheck hAgA
           cases hT2 : evalIRTerm b2.term st2a with
-          | retTagWord _ _ =>
-            rw [hT2] at hRun hTS
-            cases hT1 : evalIRTerm b1.term st1a <;> rw [hT1] at hTS <;> cases hTS
+          | retTagWord x1 y1 =>
+            rw [hT2] at hRun hTS; subst hRun
+            cases hT1 : evalIRTerm b1.term st1a with
+            | retTagWord x2 y2 =>
+              rw [hT1] at hTS; obtain ⟨rfl, rfl⟩ := hTS
+              refine ⟨k + 1, ?_⟩
+              unfold runIRBlocks; rw [hf1]; dsimp only; rw [hStmtsEq, hS1]; dsimp only; rw [hT1, hAgA.1]
+            | ret _ | trap | jump _ _ => rw [hT1] at hTS; cases hTS
           | ret v2 =>
             rw [hT2] at hRun hTS; subst hRun
             cases hT1 : evalIRTerm b1.term st1a with
@@ -2460,6 +2485,7 @@ def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     (blkId : BlockId) (t1 t2 : Term) : Bool :=
   match t1, t2 with
   | .ret v1, .ret v2 => v1 == v2
+  | .retTagWord t1 w1, .retTagWord t2 w2 => t1 == t2 && w1 == w2
   | .unreach, .unreach => true
   | .jmp tgt1 a1, .jmp tgt2 a2 =>
     checkJtEdge blocks endCs dParams tgt1 a1 tgt2 a2
@@ -2487,6 +2513,11 @@ def checkJtTerm (blocks : List Block) (endCs : List (VReg × UInt64)) (dParams :
     checkJtEdge blocks endCs dParams t1 ta1 t2 ta2 &&
     checkJtEdge blocks endCs dParams e1 ea1 e2 ea2
   | _, _ => false
+
+example : checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 0 1) = true ∧
+    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.retTagWord 1 1) = false ∧
+    checkJtTerm [] [] [] 0 (.retTagWord 0 1) (.ret 0) = false := by
+  decide
 
 /-- Pure, total translation validator for `Optimize.jumpThreadPass` given candidate per-block
     constant invariant `constMap` and dispatch-parameter list `dParams`. -/
@@ -3297,7 +3328,21 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                   exact (runIRBlocks_fuel_mono P sys fuel2 fMax (Nat.le_max_right ..)).1 f' t2 _ env1 o ho hF2
                 · exact absurd hF2.symm ho
             cases hTm1 : b1.term with
-            | retTagWord _ _ => rw [hTm1] at hJT; cases hTm2 : b2.term <;> rw [hTm2] at hJT <;> cases hJT
+            | retTagWord x1 y1 =>
+              rw [hTm1] at hJT hRun hTU
+              cases hTm2 : b2.term with
+              | retTagWord x2 y2 =>
+                rw [hTm2] at hJT; unfold checkJtTerm at hJT; dsimp only at hJT
+                simp only [Bool.and_eq_true, beq_iff_eq] at hJT
+                obtain ⟨rfl, rfl⟩ := hJT
+                unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
+                have hX : st1a.vregs x1 = st2a.vregs x1 := hAgA.2.2.2 x1 (hTU x1 (by simp [Term.usedRegs]))
+                have hY : st1a.vregs y1 = st2a.vregs y1 := hAgA.2.2.2 y1 (hTU y1 (by simp [Term.usedRegs]))
+                refine ⟨k + 1, ?_⟩
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only
+                rw [hTm2]; unfold evalIRTerm; dsimp only
+                rw [hX, hY, hAgA.1]
+              | _ => rw [hTm2] at hJT; cases hJT
             | ret v1 =>
               rw [hTm1] at hJT hRun hTU
               cases hTm2 : b2.term with
@@ -3307,7 +3352,8 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                 unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
                 have hVal : st1a.vregs v1 = st2a.vregs v1 := hAgA.2.2.2 v1 (hTU v1 (by simp [Term.usedRegs]))
                 refine ⟨k + 1, ?_⟩
-                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only; rw [hTm2]; unfold evalIRTerm; dsimp only
+                unfold runIRBlocks; rw [hf2]; dsimp only; rw [← hBS, hS2]; dsimp only
+                rw [hTm2]; unfold evalIRTerm; dsimp only
                 rw [hVal, hAgA.1]
               | _ => rw [hTm2] at hJT; cases hJT
             | unreach => rw [hTm1] at hRun; unfold evalIRTerm at hRun; exact absurd hRun.symm ho
@@ -3571,7 +3617,20 @@ theorem checkJumpThreadStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' : Fu
                   exact (runIRBlocks_fuel_mono P sys fuel1 fMax (Nat.le_max_right ..)).1 f t1 _ env1 o ho hF1
                 · exact absurd hF1.symm ho
             cases hTm1 : b1.term with
-            | retTagWord _ _ => rw [hTm1] at hJT; cases hTm2 : b2.term <;> rw [hTm2] at hJT <;> cases hJT
+            | retTagWord x1 y1 =>
+              rw [hTm1] at hJT hTU
+              cases hTm2 : b2.term with
+              | retTagWord x2 y2 =>
+                rw [hTm2] at hJT hRun; unfold checkJtTerm at hJT; dsimp only at hJT
+                simp only [Bool.and_eq_true, beq_iff_eq] at hJT
+                obtain ⟨rfl, rfl⟩ := hJT
+                unfold evalIRTerm at hRun; dsimp only at hRun; subst hRun
+                have hX : st1a.vregs x1 = st2a.vregs x1 := hAgA.2.2.2 x1 (hTU x1 (by simp [Term.usedRegs]))
+                have hY : st1a.vregs y1 = st2a.vregs y1 := hAgA.2.2.2 y1 (hTU y1 (by simp [Term.usedRegs]))
+                refine ⟨k + 1, ?_⟩
+                unfold runIRBlocks; rw [hf1]; dsimp only; rw [hS1]; dsimp only; rw [hTm1]; unfold evalIRTerm; dsimp only
+                rw [hX, hY, hAgA.1]
+              | _ => rw [hTm2] at hJT; cases hJT
             | ret v1 =>
               rw [hTm1] at hJT hTU
               cases hTm2 : b2.term with
