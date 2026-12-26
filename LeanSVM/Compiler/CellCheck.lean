@@ -673,7 +673,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
   have admissible : RuntimeAdmissibility k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr :=
     runtimeAdmissibility_of_layout k.hLayout k.hFrames k.hSpill k.hParams k.hEnv valid ptr memory spEq rfl
       mirror (fun _ => zero) bound cpiPriv (syscallRodataOk_of_checkAllocSyscalls
-        (by simp only [checkAllocSyscalls, Bool.and_eq_true]; exact host.1) k.hSpill) ?host
+        (by simp only [checkAllocSyscalls, Bool.and_eq_true]; exact host.1) k.hSpill (callsInside_of_noInvoke k.hNoCpi)) ?host
   case host =>
     obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
       valid ptr memory

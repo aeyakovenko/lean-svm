@@ -51,6 +51,13 @@ def checkHostSafeAlloc (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List Func
   checkAllocSyscalls p && (hasOnlySyscallsIn staticHostSyscalls p ||
     PdaWitness.checkPdaArgs (spillSites fcert ec hs initStackSp scert p PdaWitness.isPdaSym) p)
 
+theorem callsInside_of_noInvoke {p : Program} {x : Input}
+    (none : programUsesSyscall p "sol_invoke_signed_c" = false) : CallsInside p x := by
+  intro f dst args ss ir env reach
+  have used := programUsesSyscall_of_reach reach
+  rw [none] at used
+  cases used
+
 theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {initStackSp : Int} {x : Input}
     (hAlloc : checkAllocSyscalls p = true)

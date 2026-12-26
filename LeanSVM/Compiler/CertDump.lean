@@ -983,7 +983,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let witness := if proveWitness then "syscallWitness" else "hSys"
   let allocRodataLine :=
     "    fun _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkAllocSyscalls\n" ++
-    "      (by decide +kernel) certSpill"
+    "      (by decide +kernel) certSpill\n" ++
+    "      (_root_.LeanSVM.Compiler.HostSafeCert.callsInside_of_noInvoke (by decide +kernel))"
   let allocHostLine :=
     "    fun _ _ hRic hSp hPriv _ => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++
     "      certFrameLayout certFrames certSpill\n" ++
