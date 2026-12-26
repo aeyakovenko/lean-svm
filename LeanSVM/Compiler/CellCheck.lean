@@ -719,9 +719,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
           valid ptr memory
         have h := reach_invoke_header walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl hInit
           (fun _ => zero) reach k.hAllocates
-        refine ⟨fun i small cell => h.2.2.1 i small _ cell rfl, fun i small => ?_⟩
-        rw [h.1] at small
-        exact absurd small (Nat.not_lt_zero _)
+        exact ⟨fun i small cell => h.2.2.1 i small _ cell rfl, fun i small cell => h.1 i small _ cell rfl⟩
   exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals, clean.headers⟩ allocates k.hAllocates
 
 /-- `HostSafePriv` of the emitted program of a program with `alloc`, at a top-level input. -/

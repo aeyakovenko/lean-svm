@@ -627,6 +627,214 @@ theorem Rel.disjoint {a a' : IRCursor} (h : Rel a a') {s : Stmt} {rest : List St
 
 end Programs
 
+/-! ## Backward: a run of the rewrite is a run of `raw`
+
+Each rewritten statement and terminator evaluates as the raw one does, so the two runs go step by step both ways. -/
+
+private theorem checkStmts_cons_back {f fend : Facts} {t : Stmt} {ss ts : List Stmt}
+    (h : checkStmts f ss (t :: ts) = some fend) :
+    ∃ s rest, ss = s :: rest ∧ checkStmt f s t = true ∧ checkStmts (f.step s) rest ts = some fend := by
+  cases ss with
+  | nil => cases (checkStmts_nil h).1
+  | cons s rest =>
+    obtain ⟨t', ts', same, one, run⟩ := checkStmts_cons h
+    cases same
+    exact ⟨s, rest, rfl, one, run⟩
+
+private theorem checkStmts_nil_back {f fend : Facts} {ss : List Stmt} (h : checkStmts f ss [] = some fend) :
+    ss = [] ∧ fend = f := by
+  cases ss with
+  | nil => exact ⟨rfl, (checkStmts_nil h).2⟩
+  | cons s rest =>
+    obtain ⟨_, _, same, _⟩ := checkStmts_cons h
+    cases same
+
+/-- `Rel.next`, from the rewritten side. -/
+theorem Rel.next_back {a a' : IRCursor} (h : Rel a a') {t : Stmt} {ts : List Stmt} (head : a'.stmts = t :: ts) :
+    ∃ s rest f, a.stmts = s :: rest ∧ checkStmt f s t = true ∧ FactsHold f a.st ∧
+      ∀ (st' : IRState) (env' : SvmMeta), FactsHold (f.step s) st' →
+        Rel { a with stmts := rest, st := st', env := env' } { a' with stmts := ts, st := st', env := env' } := by
+  obtain ⟨_, _, bid, c, f, fend, A, B, ok, hA, hB, params, facts, run, term, out⟩ := h
+  rw [head] at run
+  obtain ⟨s, rest, e, one, run⟩ := checkStmts_cons_back run
+  exact ⟨s, rest, f, e, one, facts, fun st' env' holds =>
+    ⟨rfl, rfl, bid, c, f.step s, fend, A, B, ok, hA, hB, params, holds, run, term, out⟩⟩
+
+private theorem helper_pair_back : ∀ (facts : List FuncFacts) (fs gs : List Func) {lbl : String} {hg : Func},
+    checkFuncs facts fs gs = true → findHelper? gs lbl = some hg →
+    ∃ c hf, findHelper? fs lbl = some hf ∧ checkFunc c hf hg = true
+  | _, _, [], _, _, _, found => by simp [findHelper?] at found
+  | [], [], _ :: _, _, _, h, _ => by simp [checkFuncs] at h
+  | [], _ :: _, _ :: _, _, _, h, _ => by simp [checkFuncs] at h
+  | _ :: _, [], _ :: _, _, _, h, _ => by simp [checkFuncs] at h
+  | c :: cs, f :: fs, g :: gs, lbl, hg, h, found => by
+    simp only [checkFuncs, Bool.and_eq_true] at h
+    have label : f.labelPrefix = g.labelPrefix := by
+      have := h.1
+      unfold checkFunc at this
+      simp only [Bool.and_eq_true] at this
+      simpa using this.1.1.1.1.1.1.1.2
+    by_cases e : g.labelPrefix = lbl
+    · have : g = hg := by simpa [findHelper?, e] using found
+      subst this
+      exact ⟨c, f, by simp [findHelper?, label, e], h.1⟩
+    · have found' : findHelper? gs lbl = some hg := by simpa [findHelper?, e] using found
+      obtain ⟨c', hf, a, b⟩ := helper_pair_back cs fs gs h.2 found'
+      refine ⟨c', hf, ?_, b⟩
+      have e' : f.labelPrefix ≠ lbl := label ▸ e
+      simpa [findHelper?, e'] using a
+
+section Back
+
+variable {facts : List FuncFacts} {raw norm : Program} (ok : checkNormal facts raw norm = true)
+include ok
+
+theorem Rel.call_back {name : String} {hg : Func} {blk' : Block} {vals : List UInt64} {mem : UInt64 → UInt8}
+    {sp ro : UInt64} {bytes : ByteArray} {env : SvmMeta}
+    (helper : findHelper? norm.helpers.toList name = some hg) (entry : findBlock? hg.blocks.toList 0 = some blk') :
+    ∃ hf blk, findHelper? raw.helpers.toList name = some hf ∧ findBlock? hf.blocks.toList 0 = some blk ∧
+      hg.params = hf.params ∧
+      Rel { func := hf, bid := 0, stmts := blk.stmts.toList, st := initFuncIRState hf vals mem sp ro bytes, env := env }
+        { func := hg, bid := 0, stmts := blk'.stmts.toList, st := initFuncIRState hg vals mem sp ro bytes,
+          env := env } := by
+  unfold checkNormal at ok
+  rw [Bool.and_eq_true] at ok
+  cases facts with
+  | nil => simp at ok
+  | cons c cs =>
+    have helpers := (Bool.and_eq_true _ _ ▸ ok.1 : _ ∧ _).2
+    obtain ⟨c', hf, found, pair⟩ := helper_pair_back cs _ _ helpers helper
+    obtain ⟨params, zero, _, _⟩ := checkFunc_parts pair
+    have same : initFuncIRState hg vals mem sp ro bytes = initFuncIRState hf vals mem sp ro bytes := by
+      simp only [initFuncIRState, params]
+    obtain ⟨A, hA, _, rel⟩ := Rel.enter (env := env) (st := initFuncIRState hf vals mem sp ro bytes) pair entry
+      (FactsHold.of_le_empty zero _)
+    exact ⟨hf, A, found, hA, params.symm, same ▸ rel⟩
+
+theorem Rel.init_back {x : Input} {blk' : Block} (entry : findBlock? norm.entry.blocks.toList 0 = some blk') :
+    ∃ blk, findBlock? raw.entry.blocks.toList 0 = some blk ∧ Rel (initCursor raw x blk) (initCursor norm x blk') := by
+  unfold checkNormal at ok
+  rw [Bool.and_eq_true] at ok
+  obtain ⟨funcs, data⟩ := ok
+  have rodata : norm.rodata = raw.rodata := by
+    have : raw.rodata.data = norm.rodata.data := by simpa using data
+    exact (ByteArray.ext this).symm
+  cases facts with
+  | nil => cases funcs
+  | cons c cs =>
+    have pair := (Bool.and_eq_true _ _ ▸ funcs : _ ∧ _).1
+    obtain ⟨params, zero, _, _⟩ := checkFunc_parts pair
+    have same : (initCursor norm x blk').st = (initCursor raw x blk').st := by
+      simp only [initCursor, initFuncIRState, params, rodata]
+    obtain ⟨A, hA, _, rel⟩ := Rel.enter (env := x.hostState) (st := (initCursor raw x blk').st) pair entry
+      (FactsHold.of_le_empty zero _)
+    refine ⟨A, hA, ?_⟩
+    have : initCursor norm x blk' =
+        IRCursor.mk norm.entry 0 blk'.stmts.toList (initCursor raw x blk').st x.hostState := by
+      rw [← same]
+      rfl
+    rw [this]
+    exact rel
+
+set_option linter.unusedSectionVars false in
+mutual
+
+/-- A step of `norm` is a step of `raw`. -/
+theorem sim_step_back {a a' b' : IRCursor} (h : Rel a a') : IRStep norm a' b' → ∃ b, IRStep raw a b ∧ Rel b b'
+  | .plain (s := t) (st1 := st1) head plain run => by
+    obtain ⟨s, rest, f, e, one, holds, next⟩ := h.next_back head
+    have same : isPlainStmt s = true ∧ evalIRStmt s a.st = some st1 := by
+      rw [h.st] at run
+      rcases checkStmt_sound holds one with rfl | ⟨p, _, eq, _⟩
+      · exact ⟨plain, run⟩
+      · exact ⟨p, eq ▸ run⟩
+    exact ⟨_, .plain e same.1 same.2, next st1 _ (holds.step_plain same.2) |> fun r => h.env.symm ▸ r⟩
+  | .syscall (dst? := dst?) (rv := rv) (mem' := mem') (env' := env') head run => by
+    obtain ⟨s, rest, f, e, one, holds, next⟩ := h.next_back head
+    obtain rfl : _ = s := (checkStmt_sound holds one).resolve_right fun w => by cases w.2.1
+    refine ⟨_, .syscall e (by rw [h.st, h.env] at run; exact run), ?_⟩
+    rw [h.st]
+    refine next _ _ (holds.step_other rfl fun r hr => ?_)
+    cases dst? with
+    | none => rfl
+    | some d => exact setVReg_other (by simpa [Stmt.defRegs] using hr)
+  | .call (dst? := dst?) (args := args) (hf := hg) (blk0 := blk') (rv := rv) (mem' := mem') head helper size entry
+      body done => by
+    obtain ⟨s, rest, f, e, one, holds, next⟩ := h.next_back head
+    obtain rfl : _ = s := (checkStmt_sound holds one).resolve_right fun w => by cases w.2.1
+    obtain ⟨hf, blk, helper', entry', params, rel⟩ := Rel.call_back ok (vals := args.toList.map a'.st.vregs)
+      (mem := a'.st.mem) (sp := a'.st.stackPtr + 4096) (ro := a'.st.rodataBase) (bytes := a'.st.rodataBytes)
+      (env := a'.env) helper entry
+    obtain ⟨ce, body', rel'⟩ := sim_segs_back rel body
+    rw [h.st, h.env] at body'
+    obtain ⟨dstmts', B, found', value, memory, host⟩ := done
+    obtain ⟨c, fc, fend, A, B', _, hA, hB, _, facts', run, term, _⟩ := rel'.code
+    rw [dstmts'] at run
+    obtain ⟨dstmts, rfl⟩ := checkStmts_nil_back run
+    rw [rel'.bid] at found'
+    rw [found'] at hB
+    cases hB
+    have done' : ce.Ret rv mem' _ := ⟨dstmts, A, hA, (rel'.st ▸ (checkTerm_sound facts' term).symm.trans
+      (by rw [← rel'.st]; exact value)), rel'.st ▸ memory, rel'.env.symm.trans host⟩
+    refine ⟨_, .call e helper' (params ▸ size) entry' body' done', ?_⟩
+    rw [h.st]
+    refine next _ _ (holds.step_other rfl fun r hr => ?_)
+    cases dst? with
+    | none => rfl
+    | some d => exact setVReg_other (by simpa [Stmt.defRegs] using hr)
+  | .callTagWord (t := tag) (w := word) (args := args) (hf := hg) (blk0 := blk') (a := x) (b := y) (mem' := mem')
+      head helper size entry body done => by
+    obtain ⟨s, rest, f, e, one, holds, next⟩ := h.next_back head
+    obtain rfl : _ = s := (checkStmt_sound holds one).resolve_right fun w => by cases w.2.1
+    obtain ⟨hf, blk, helper', entry', params, rel⟩ := Rel.call_back ok (vals := args.toList.map a'.st.vregs)
+      (mem := a'.st.mem) (sp := a'.st.stackPtr + 4096) (ro := a'.st.rodataBase) (bytes := a'.st.rodataBytes)
+      (env := a'.env) helper entry
+    obtain ⟨ce, body', rel'⟩ := sim_segs_back rel body
+    rw [h.st, h.env] at body'
+    obtain ⟨dstmts', B, found', value, memory, host⟩ := done
+    obtain ⟨c, fc, fend, A, B', _, hA, hB, _, facts', run, term, _⟩ := rel'.code
+    rw [dstmts'] at run
+    obtain ⟨dstmts, rfl⟩ := checkStmts_nil_back run
+    rw [rel'.bid] at found'
+    rw [found'] at hB
+    cases hB
+    have done' : ce.RetTagWord x y mem' _ := ⟨dstmts, A, hA, (rel'.st ▸ (checkTerm_sound facts' term).symm.trans
+      (by rw [← rel'.st]; exact value)), rel'.st ▸ memory, rel'.env.symm.trans host⟩
+    refine ⟨_, .callTagWord e helper' (params ▸ size) entry' body' done', ?_⟩
+    rw [h.st]
+    exact next _ _ (holds.step_other rfl fun r hr => tagWordResult_vreg_ne _ _ _ _ _ _ r hr)
+  | .jump (blk := B') (tb := tb') (tgt := tgt) (args := args) done found value target size => by
+    obtain ⟨st, env, bid, c, f, fend, A, B, pair, hA, hB, params, facts, run, term, out⟩ := h
+    rw [done] at run
+    obtain ⟨dstmts, rfl⟩ := checkStmts_nil_back run
+    rw [bid] at found
+    rw [found] at hB
+    cases hB
+    rw [st] at value
+    have value' : evalIRTerm A.term a.st = .jump tgt args := (checkTerm_sound facts term).symm.trans value
+    obtain ⟨tb'', target', le⟩ := out tgt (succs_jump value)
+    rw [target] at target'
+    cases target'
+    obtain ⟨A2, hA2, params2, rel⟩ := Rel.enter (env := a.env) (st := LowerProofs.bindBlockParams tb'.params args a.st)
+      pair target (FactsHold.of_le le facts.enter)
+    have step : IRStep raw a { a with bid := tgt, stmts := A2.stmts.toList,
+                                      st := LowerProofs.bindBlockParams A2.params args a.st } :=
+      .jump dstmts hA value' hA2 (params2 ▸ size)
+    refine ⟨_, step, ?_⟩
+    rw [st, env, params2]
+    exact rel
+
+theorem sim_segs_back {a a' b' : IRCursor} (h : Rel a a') : IRSegs norm a' b' → ∃ b, IRSegs raw a b ∧ Rel b b'
+  | .refl _ => ⟨a, .refl _, h⟩
+  | .step one rest => by
+    obtain ⟨m, step, rel⟩ := sim_step_back h one
+    obtain ⟨b, segs, rel'⟩ := sim_segs_back rel rest
+    exact ⟨b, .step step segs, rel'⟩
+
+end
+
+end Back
+
 end LeanSVM.Compiler.CellNormal
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.CellNormal."
