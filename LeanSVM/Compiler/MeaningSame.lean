@@ -646,6 +646,18 @@ partial def same (g : MVarId) : SameM Unit := g.withContext do
       fallback
   else fallback
 
+/-- The source with a variable put for a value that it has computed again. -/
+def foldValues (e : Expr) : MetaM Simp.Result := do
+  let mut out : Simp.Result := { expr := e }
+  for d in ← getLCtx do
+    if d.userName.eraseMacroScopes == valueName then
+      let some (α, v, x) := (← instantiateMVars d.type).eq? | continue
+      if (out.expr.find? (· == v)).isNone then continue
+      let f ← withLocalDeclD `x α fun y => do
+        mkLambdaFVars #[y] (out.expr.replace fun t => if t == v then some y else none)
+      out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f d.toExpr }
+  return out
+
 /-- `g` with variables for the values that the block is called with and that the source has as well, in what is
 known too. Such a value can be large, and it is only passed on. -/
 def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
@@ -723,7 +735,8 @@ partial def walk (g : MVarId) : SameM Unit := do
           let proof ← mkExpectedTypeHint proof (← mkEq l l')
           return ← walk (← change g { expr := l', proof? := proof } { expr := (← sides g).2 })
       let r := (← sides g).2
-      let g ← change g { expr := l } (← settle known r)
+      let r' ← settle known r
+      let g ← change g { expr := l } (← r'.mkEqTrans (← foldValues r'.expr))
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
         | some i => s.jumps.modify i fun (n, flags, gs) => (n, flags, gs.push g)
         | none => s.jumps.push (n, flags, #[g]) }
@@ -734,6 +747,7 @@ partial def walk (g : MVarId) : SameM Unit := do
       return
   let l' ← normal l
   let r' ← normal (← sides g).2
+  let r' ← r'.mkEqTrans (← foldValues r'.expr)
   let g ← change g l' (← r'.mkEqTrans (← head env.normal r'.expr))
   unless l'.expr == l do return ← walk g
   let r := (← sides g).2
@@ -901,6 +915,34 @@ partial def testsOf (env : Environment) (blocks : NameSet) (n : Name) (flags : A
   modify (·.insert (n, flags) ps)
   return ps
 
+/-- Where the jumps come from the two sides of one `if`, their values are the sides of an `if` on its condition,
+and the source may still have that `if`: the equations between these and the variables, with their proofs. -/
+def branches (goals : Array MVarId) (common : FVarId → Bool) (known : Array (Array (Expr × Expr × Name)))
+    (vars : Array (Array Expr × Expr)) : MetaM (Array (Expr × Array Expr × Name)) := do
+  let shared (e : Expr) : Bool := !e.hasExprMVar && !e.hasAnyFVar (!common ·)
+  for (t, _, _) in known[0]! do
+    let c := t.not?.getD t
+    if t.isEq && t.appArg!.isFVar || !shared c then continue
+    let sides := known.filterMap fun facts => facts.findSome? fun (p, h, _) =>
+      if p == c then some (true, h) else if p.not? == some c then some (false, h) else none
+    unless sides.size == known.size && sides.any (·.1) && sides.any (!·.1) do continue
+    let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | continue
+    let mut out := #[]
+    for (es, x) in vars do
+      let α ← inferType x
+      if α.isSort || (← isProp α) then continue
+      let value (side : Bool) : Option Expr := do
+        let of := (es.zip sides).filterMap fun (e, s) => if s.1 == side then some e else none
+        let e ← of[0]?
+        if of.all (· == e) && shared e then some e else none
+      let (some a, some b) := (value true, value false) | continue
+      let whole ← mkAppOptM ``ite #[α, c, inst, a, b]
+      let proofs ← (goals.zip sides).mapM fun (g, side, h) => g.withContext do
+        mkAppOptM (if side then ``if_pos else ``if_neg) #[c, inst, h, α, a, b]
+      out := out.push (← mkEq whole x, proofs, valueName)
+    return out
+  return #[]
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -915,7 +957,7 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     let known ← goals.zip ctxs |>.mapM fun (g, ctx) => g.withContext do
       ctx.foldlM (init := #[]) fun out d => do
         if common d.fvarId || d.isImplementationDetail || !(← isProp d.type) then return out
-        return out.push (← instantiateMVars d.type, d.toExpr)
+        return out.push (← instantiateMVars d.type, d.toExpr, d.userName)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
         if (r.find? (· == x)).isSome && (l.find? (· == x)).isSome then continue
@@ -931,14 +973,15 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
           return none
     let xs := vars.map (·.2)
     let mut assumed := #[]
-    for (t, h) in known[0]! do
+    for (t, h, n) in known[0]! do
       let p := t.replace fun e => (vars.find? (·.1[0]! == e)).map (·.2)
       if p.hasAnyFVar (!common ·) then continue
       let proofs := (known.extract 1).mapIdx fun i facts =>
         let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
-        (facts.find? (·.1 == t)).map (·.2)
-      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id)
-    let body := assumed.foldr (fun (p, _) b => .forallE `hc p b .default) body
+        (facts.find? (·.1 == t)).map (·.2.1)
+      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+    assumed := assumed ++ (← branches goals common known vars)
+    let body := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs body)
     let mut lctx := ctxs[0]!
     for d in ctxs[0]! do
@@ -947,7 +990,7 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
     let m ← mkFreshExprMVarAt lctx insts statement .syntheticOpaque
     for g in goals, i in [0:goals.size] do
       g.withContext do
-        g.assign (← mkExpectedTypeHint (mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2[i]!))) (← g.getType))
+        g.assign (← mkExpectedTypeHint (mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2.1[i]!))) (← g.getType))
     return some m.mvarId!
 
 end Same
