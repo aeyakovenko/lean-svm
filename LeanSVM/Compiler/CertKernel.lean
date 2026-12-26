@@ -137,10 +137,15 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf :=\n" ++
   s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
   (if certified then
+    -- Each premise is a declaration of its own: Lean's time limit is per declaration.
+    "theorem certAsm : fullCert.checkAsmBridge = true := by decide +kernel\n" ++
+    s!"theorem certExtern : {c}LowerRefusal.checkExternNodes fullCert.lowerReplay.ctx = true := by\n" ++
+    "  decide +kernel\n" ++
+    "theorem certNoRodata : fullCert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel\n\n" ++
     "theorem certifiedElf_so :\n" ++
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
     "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noRodata fullCert\n" ++
-    s!"    _root_.{entry} (by decide +kernel) (by decide +kernel) (by decide +kernel) frontendTcb\n\n"
+    s!"    _root_.{entry} certAsm certExtern certNoRodata frontendTcb\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
