@@ -678,8 +678,8 @@ private def tailSites : Nat → MonoCode → List (Lean.Name × MonoVar)
 private def recursiveDests (d : MonoDecl) : List MonoVar :=
   ((tailSites 512 d.body).filter (fun q => q.1 == d.name)).map (·.2) |>.eraseDups
 
-/-- Expand finite loop-unwind alternatives after replay. Helper returns list no successors: the
-    saved hardware frame selects the actual one dynamically (`LowerNode.anyNode`). -/
+/-- Expand finite loop-unwind alternatives after replay. A helper return lists only the loop-unwind
+    alternatives: the saved hardware frame selects the other successor dynamically (`LowerNode.anyNode`). -/
 private def finish (st : ReplayState) : ReplayState := Id.run do
   let mut nodes := st.nodes
   for n in st.nodes do
@@ -693,7 +693,7 @@ private def finish (st : ReplayState) : ReplayState := Id.run do
             nodes := nodes.push
               { n with id := nodes.size, srcCode := .ret d, varMap := [(d, rep)], jpMap := [], succs := succs }
   return { st with nodes := nodes.map fun n =>
-    if n.anyNode then { n with succs := [] } else n }
+    if n.anyNode && n.kont matches .direct _ then { n with succs := [] } else n }
 
 /-- The hidden output pointer receives a payload immediately before each constant return tag. -/
 private def taggedHelper (hf : Func) (ptr : VReg) (extra : Nat) : Bool :=
