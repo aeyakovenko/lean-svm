@@ -85,20 +85,20 @@ private def stepRebase (sp : Handler) : SvmStep UInt64 → SvmStep UInt64
 private theorem stepRebase_eq (sp : Handler) (r : SvmStep UInt64) : stepRebase sp r = withSp sp r := by
   cases r <;> rfl
 
-private theorem writeBytes_stackSp (s : SvmState) (sp : Handler) (p : UInt64) (bs : List UInt8) :
+private theorem writeBytes_handler (s : SvmState) (sp : Handler) (p : UInt64) (bs : List UInt8) :
     ({ s with cpiHandler := sp } : SvmState).writeBytes p bs = { s.writeBytes p bs with cpiHandler := sp } :=
   writeBytes s sp p bs
 
-private theorem hasNullSlice_stackSp (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
+private theorem hasNullSlice_handler (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
     ({ s with cpiHandler := sp } : SvmState).hasNullSlice p n = s.hasNullSlice p n := nullSlice s sp p n
 
-private theorem readBytes_stackSp (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
+private theorem readBytes_handler (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
     ({ s with cpiHandler := sp } : SvmState).readBytes p n = s.readBytes p n := by
   induction n generalizing p with
   | zero => rfl
   | succ n ih => simp only [SvmState.readBytes, SvmState.readU8, ih]
 
-private theorem applyPdaResult_stackSp (d e : UInt64) (sp : Handler) (s : SvmState)
+private theorem applyPdaResult_handler (d e : UInt64) (sp : Handler) (s : SvmState)
     (r : Option (List UInt8 × UInt8)) :
     applyPdaResult d e { s with cpiHandler := sp } r = stepRebase sp (applyPdaResult d e s r) := by
   cases r with
@@ -111,9 +111,9 @@ private theorem applyPdaResult_stackSp (d e : UInt64) (sp : Handler) (s : SvmSta
     · simp only [h, Bool.false_eq_true, ↓reduceIte, stepRebase]
       have hw8 : ({ s with cpiHandler := sp } : SvmState).writeU8 e bump =
           { s.writeU8 e bump with cpiHandler := sp } := rfl
-      rw [hw8, writeBytes_stackSp]
+      rw [hw8, writeBytes_handler]
 
-private theorem tryFindPdaDecoded_stackSp (c d e : UInt64) (sp : Handler) (s : SvmState)
+private theorem tryFindPdaDecoded_handler (c d e : UInt64) (sp : Handler) (s : SvmState)
     (r : Option (List UInt8)) :
     tryFindPdaDecoded c d e { s with cpiHandler := sp } r =
       stepRebase sp (tryFindPdaDecoded c d e s r) := by
@@ -121,10 +121,10 @@ private theorem tryFindPdaDecoded_stackSp (c d e : UInt64) (sp : Handler) (s : S
   | none => rfl
   | some seedBytes =>
     unfold tryFindPdaDecoded
-    rw [readBytes_stackSp s sp c 32]
-    exact applyPdaResult_stackSp d e sp s _
+    rw [readBytes_handler s sp c 32]
+    exact applyPdaResult_handler d e sp s _
 
-private theorem pda_step_stackSp (a b c d e : UInt64) (sp : Handler) (s : SvmState) :
+private theorem pda_step_handler (a b c d e : UInt64) (sp : Handler) (s : SvmState) :
     sysTryFindProgramAddress a b c d e { s with cpiHandler := sp } =
       stepRebase sp (sysTryFindProgramAddress a b c d e s) := by
   unfold sysTryFindProgramAddress
@@ -142,9 +142,9 @@ private theorem pda_step_stackSp (a b c d e : UInt64) (sp : Handler) (s : SvmSta
       by_cases h2 : (b == MAX_PDA_SEEDS) = true
       · simp only [h2, ↓reduceIte, stepRebase]
       · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-        exact tryFindPdaDecoded_stackSp c d e sp s (some seedBytes)
+        exact tryFindPdaDecoded_handler c d e sp s (some seedBytes)
 
-private theorem rent_step_stackSp (p : UInt64) (sp : Handler) (s : SvmState) :
+private theorem rent_step_handler (p : UInt64) (sp : Handler) (s : SvmState) :
     sysGetRent p { s with cpiHandler := sp } = stepRebase sp (sysGetRent p s) := by
   unfold sysGetRent
   by_cases h1 : (p == 0) = true
@@ -154,9 +154,9 @@ private theorem rent_step_stackSp (p : UInt64) (sp : Handler) (s : SvmState) :
     · simp only [h2, ↓reduceIte, stepRebase]
     · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase]
       have hrent : ({ s with cpiHandler := sp } : SvmState).rent = s.rent := rfl
-      rw [hrent, writeBytes_stackSp]
+      rw [hrent, writeBytes_handler]
 
-private theorem getReturnData_step_stackSp (a b c : UInt64) (sp : Handler) (s : SvmState) :
+private theorem getReturnData_step_handler (a b c : UInt64) (sp : Handler) (s : SvmState) :
     sysGetReturnData a b c { s with cpiHandler := sp } =
       stepRebase sp (sysGetReturnData a b c s) := by
   have hrd : ({ s with cpiHandler := sp } : SvmState).returnData = s.returnData := rfl
@@ -171,26 +171,26 @@ private theorem getReturnData_step_stackSp (a b c : UInt64) (sp : Handler) (s : 
     by_cases h2 : (a == 0 || c == 0 ||
         !(a.toNat + min b.toNat s.returnData.length ≤ c.toNat || c.toNat + 32 ≤ a.toNat)) = true
     · simp only [h2, ↓reduceIte, stepRebase]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
+    · simp only [h2, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_handler]
 
-private theorem readSliceVec_stackSp (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
+private theorem readSliceVec_handler (s : SvmState) (sp : Handler) (p : UInt64) (n : Nat) :
     ({ s with cpiHandler := sp } : SvmState).readSliceVec p n = s.readSliceVec p n := by
   induction n generalizing p with
   | zero => rfl
   | succ n ih =>
     have h64 : ∀ a, ({ s with cpiHandler := sp } : SvmState).readU64 a = s.readU64 a := fun _ => rfl
-    simp only [SvmState.readSliceVec, ih, h64, readBytes_stackSp]
+    simp only [SvmState.readSliceVec, ih, h64, readBytes_handler]
 
-private theorem secp256k1_step_stackSp (hashPtr recoveryId sigPtr resultPtr : UInt64) (sp : Handler)
+private theorem secp256k1_step_handler (hashPtr recoveryId sigPtr resultPtr : UInt64) (sp : Handler)
     (s : SvmState) :
     sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr { s with cpiHandler := sp } =
       stepRebase sp (sysSecp256k1Recover hashPtr recoveryId sigPtr resultPtr s) := by
   unfold sysSecp256k1Recover
-  simp only [readBytes_stackSp]
+  simp only [readBytes_handler]
   repeat' split
-  all_goals simp only [stepRebase, writeBytes_stackSp]
+  all_goals simp only [stepRebase, writeBytes_handler]
 
-private theorem createPda_step_stackSp (a b c d : UInt64) (sp : Handler) (s : SvmState) :
+private theorem createPda_step_handler (a b c d : UInt64) (sp : Handler) (s : SvmState) :
     sysCreateProgramAddress a b c d { s with cpiHandler := sp } =
       stepRebase sp (sysCreateProgramAddress a b c d s) := by
   unfold sysCreateProgramAddress
@@ -204,13 +204,13 @@ private theorem createPda_step_stackSp (a b c d : UInt64) (sp : Handler) (s : Sv
       | none => rfl
       | some seedBytes =>
         dsimp only
-        rw [readBytes_stackSp]
+        rw [readBytes_handler]
         cases Ed25519.isOffCurveBytes (Sha256.hash (seedBytes ++ s.readBytes c 32 ++ pdaMarkerBytes)) with
         | false => rfl
         | true =>
           by_cases hd : (d == 0) = true
           · simp only [hd, ↓reduceIte, stepRebase]
-          · simp only [hd, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
+          · simp only [hd, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_handler]
 
 private theorem writeU8 (t : SvmState) (p : UInt64) (v : UInt8) :
     ({ t with cpiHandler := h } : SvmState).writeU8 p v = { t.writeU8 p v with cpiHandler := h } := rfl
@@ -320,14 +320,14 @@ theorem call (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt
   · exact of_step (sysSha256 _ _ _) st sp (sha256 ..)
   · exact of_step (sysKeccak256 _ _ _) st sp (keccak256 ..)
   · exact of_step (sysBlake3 _ _ _) st sp (blake3 ..)
-  · exact of_step (sysSecp256k1Recover _ _ _ _) st sp ((secp256k1_step_stackSp _ _ _ _ _ _).trans (stepRebase_eq ..))
+  · exact of_step (sysSecp256k1Recover _ _ _ _) st sp ((secp256k1_step_handler _ _ _ _ _ _).trans (stepRebase_eq ..))
   · exact of_step (sysGetClock _) st sp (clockGet ..)
-  · exact of_step (sysGetRent _) st sp ((rent_step_stackSp _ _ _).trans (stepRebase_eq ..))
+  · exact of_step (sysGetRent _) st sp ((rent_step_handler _ _ _).trans (stepRebase_eq ..))
   · exact of_unit (sysSetReturnData _ _) st sp (setReturn ..)
-  · exact of_step (sysGetReturnData _ _ _) st sp ((getReturnData_step_stackSp _ _ _ _ _).trans (stepRebase_eq ..))
+  · exact of_step (sysGetReturnData _ _ _) st sp ((getReturnData_step_handler _ _ _ _ _).trans (stepRebase_eq ..))
   · exact of_step (sysCreateProgramAddress _ _ _ _) st sp
-      ((createPda_step_stackSp _ _ _ _ _ _).trans (stepRebase_eq ..))
-  · exact of_step (sysTryFindProgramAddress _ _ _ _ _) st sp ((pda_step_stackSp _ _ _ _ _ _ _).trans (stepRebase_eq ..))
+      ((createPda_step_handler _ _ _ _ _ _).trans (stepRebase_eq ..))
+  · exact of_step (sysTryFindProgramAddress _ _ _ _ _) st sp ((pda_step_handler _ _ _ _ _ _ _).trans (stepRebase_eq ..))
   · exact absurd rfl other
   · rfl
 
