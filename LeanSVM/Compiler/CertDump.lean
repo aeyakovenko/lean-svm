@@ -143,6 +143,21 @@ def isValidLeanIdent (s : String) : Bool :=
 private def fmtCompact (baseCol : Nat) (s : String) : String :=
   wrapLines baseCol 116 (collapseSpaces (shortenPrefixes s))
 
+/-- The cell facts with a definition per function and a large function's block entries in groups: one literal
+    of the whole program does not fit a declaration's time limit. -/
+private def renderCellFacts (facts : List CellNormal.FuncFacts) : String :=
+  let t := "_root_.LeanSVM.Compiler.CellNormal.FuncFacts"
+  let size := 16
+  let func (f : CellNormal.FuncFacts) (i : Nat) : String :=
+    let n := (f.length + size - 1) / size
+    let groups := (List.range n).map fun k =>
+      s!"def cellFacts_{i}_{k} : {t} :=\n  " ++ fmtCompact 2 (reprStr ((f.drop (k * size)).take size)) ++ "\n\n"
+    let whole := if n == 0 then "[]" else " ++ ".intercalate ((List.range n).map (s!"cellFacts_{i}_{·}"))
+    "".intercalate groups ++ s!"def cellFacts_{i} : {t} :=\n  " ++ wrapLines 2 116 whole ++ "\n\n"
+  let names := (List.range facts.length).map (s!"cellFacts_{·}")
+  "".intercalate (facts.zipIdx.map fun (f, i) => func f i) ++
+  s!"def cellFacts : _root_.List {t} :=\n  " ++ wrapLines 2 116 ("[" ++ ", ".intercalate names ++ "]") ++ "\n"
+
 /-- `optCert` with every function body and every step under a name of its own: Lean's time limit is per
     declaration, and one literal of the whole trace passes it. A body that several steps share is written once. -/
 private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run do
@@ -851,8 +866,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
     (if allocates then
       s!"def normProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram norm}\n\n" ++
-      "def cellFacts : _root_.List _root_.LeanSVM.Compiler.CellNormal.FuncFacts :=\n" ++
-      fmtCompact 2 (reprStr facts) ++ "\n" ++
+      renderCellFacts facts ++
       "def cellFrame : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++
       fmtCompact 2 (reprStr cellFrame) ++ "\n" ++
       "def cellSpill : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++
