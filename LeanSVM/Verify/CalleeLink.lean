@@ -1598,34 +1598,34 @@ theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) 
     simp only [Bool.and_eq_true] at hPair
     simp only [List.getElem_map]
     exact ((memEq32_iff_memReadPubkey mem _ _).mp hPair.1.1).symm
-  unfold resolveCpiInfos cpiInfoPool
-  rw [hKeysEq]
-  have hSub : ∀ a ∈ inv.infos, a ∈ inv.infos ++ cpiExecSlotInfos mem inv :=
-    fun a ha => List.mem_append_left _ ha
-  have hAux : ∀ (sub : List CpiAccountInfo), (sub.map (cpiInfoKey mem)).Nodup →
-      (∀ a ∈ sub, a ∈ inv.infos) →
-      resolveKeys (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos mem inv)
-        (sub.map (cpiInfoKey mem)) = some sub := by
-    intro sub hNdSub hSubIn
-    induction sub with
-    | nil => rfl
-    | cons a rest ih =>
-      rw [List.map_cons, List.nodup_cons] at hNdSub
-      have haIn : a ∈ inv.infos := hSubIn a List.mem_cons_self
-      have hFind1 : resolveKey (cpiInfoKey mem) inv.infos (cpiInfoKey mem a) = some a := by
-        have hPos := cpi_resolveKeys_positional_of_nodup (cpiInfoKey mem) inv.infos hNd
-        have haIdx := List.mem_iff_getElem.mp haIn
-        rcases haIdx with ⟨k, hk, rfl⟩
-        have hkMap : k < (inv.infos.map (cpiInfoKey mem)).length := by simp [hk]
-        have hGet := cpi_resolveKeys_getElem (cpiInfoKey mem) inv.infos _ inv.infos hPos k hkMap hk
-        simpa [resolveKey, List.getElem_map] using hGet
-      have hHead : resolveKey (cpiInfoKey mem) (inv.infos ++ cpiExecSlotInfos mem inv)
-          (cpiInfoKey mem a) = some a := by
-        unfold resolveKey at hFind1 ⊢
-        rw [List.find?_append, hFind1]
-        rfl
-      simp [resolveKeys, hHead, ih hNdSub.2 (fun x hx => hSubIn x (List.mem_cons_of_mem a hx))]
-  exact hAux inv.infos hNd (fun _ hx => hx)
+  have found : ∀ a ∈ inv.infos, resolveKey (cpiInfoKey mem) inv.infos (cpiInfoKey mem a) = some a := by
+    intro a haIn
+    have hPos := cpi_resolveKeys_positional_of_nodup (cpiInfoKey mem) inv.infos hNd
+    obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp haIn
+    have hkMap : k < (inv.infos.map (cpiInfoKey mem)).length := by simp [hk]
+    have hGet := cpi_resolveKeys_getElem (cpiInfoKey mem) inv.infos _ inv.infos hPos k hkMap hk
+    simpa [resolveKey, List.getElem_map] using hGet
+  have all : ∀ (ms : List CpiAccountMeta) (sub : List CpiAccountInfo),
+      ms.map (cpiMetaKey mem) = sub.map (cpiInfoKey mem) → (∀ a ∈ sub, a ∈ inv.infos) →
+      resolveCpiMetaInfos mem inv.infos ms inv.callerSlots = some sub := by
+    intro ms
+    induction ms with
+    | nil =>
+      intro sub same _
+      cases sub with
+      | nil => rfl
+      | cons _ _ => cases same
+    | cons m ms ih =>
+      intro sub same among
+      cases sub with
+      | nil => cases same
+      | cons a rest =>
+        rw [List.map_cons, List.map_cons, List.cons.injEq] at same
+        have head : resolveCpiInfo mem inv m.pubkeyPtr = some a := resolveCpiInfo_of_find (by
+          rw [find?_memEq32_eq_resolveKey, show memReadPubkey mem m.pubkeyPtr = cpiInfoKey mem a from same.1]
+          exact found a (among a List.mem_cons_self))
+        rw [resolveCpiMetaInfos_cons, head, ih rest same.2 fun x hx => among x (List.mem_cons_of_mem _ hx)]
+  exact all _ _ hKeysEq fun _ hx => hx
 
 /-- **Backwards Compatibility (`cpiMetasResolveOk_of_cpiMetasMatchInfos_of_nodup`)**:
     Every unique-key positional match under `cpiMetasMatchInfos` automatically satisfies
@@ -2560,7 +2560,7 @@ theorem commitCpiCalleeWritable_eq_of_subset_unique (origMem : UInt64 → UInt8)
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hSlots : inv₂.callerSlots = inv₁.callerSlots)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey origMem info ≠ cpiInfoKey origMem cs)
+      ∀ cs ∈ cpiExecSlotInfos origMem inv₁, cpiInfoKey origMem info ≠ cpiInfoKey origMem cs)
     (hRes1 : resolveCpiInfos origMem inv₁ = some resolved) :
     commitCpiCalleeWritable origMem inv₂ cs' = commitCpiCalleeWritable origMem inv₁ cs' := by
   have hRes2 := resolveCpiInfos_eq_of_subset_unique origMem inv₁ inv₂ resolved

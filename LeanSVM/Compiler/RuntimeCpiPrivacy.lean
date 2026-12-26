@@ -21,8 +21,12 @@ def CpiInputsVisible (priv : Ptr → Prop) (m₁ m₂ : Memory) (inv : CpiInvoca
     cpiCalleeIsWritable m₁ inv idx info = cpiCalleeIsWritable m₂ inv idx info ∧ SpanVis priv info.keyPtr 32 ∧
     SpanVis priv info.ownerPtr 32 ∧ SpanVis priv info.lamportsPtr 8 ∧ SpanVis priv info.dataPtr info.dataLen.toNat) ∧
   (∀ cs ∈ inv.callerSlots, SpanVis priv cs.info.keyPtr 32 ∧
-    (cs.isExecutable = true → ∀ idx, cpiCalleeIsSigner m₁ inv idx cs.info = cpiCalleeIsSigner m₂ inv idx cs.info ∧
-      cpiCalleeIsWritable m₁ inv idx cs.info = cpiCalleeIsWritable m₂ inv idx cs.info ∧
+    (cs.isExecutable = true → ∀ idx,
+      (∀ m ∈ decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat,
+        cpiCalleeIsSigner m₁ inv idx { cs.info with keyPtr := m.pubkeyPtr } =
+          cpiCalleeIsSigner m₂ inv idx { cs.info with keyPtr := m.pubkeyPtr } ∧
+        cpiCalleeIsWritable m₁ inv idx { cs.info with keyPtr := m.pubkeyPtr } =
+          cpiCalleeIsWritable m₂ inv idx { cs.info with keyPtr := m.pubkeyPtr }) ∧
       SpanVis priv cs.info.ownerPtr 32 ∧ SpanVis priv cs.info.lamportsPtr 8 ∧
       SpanVis priv cs.info.dataPtr cs.info.dataLen.toNat))
 def CpiHandlerRespectsPrivate (priv : Ptr → Prop) (h : CpiHandler) : Prop :=
@@ -114,7 +118,7 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
         simp only [hr, Option.some.injEq] at h
         subst h
         exact fun x hx => (List.mem_cons.mp hx).elim
-          (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) ((ih hr x).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
+          (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
     | none =>
       simp only [hf] at h
       cases hs : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
@@ -129,7 +133,7 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
             ((Bool.and_eq_true _ _).mp (List.find?_some (p := fun cs : CpiCallerSlot =>
               cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) hs)).1
           exact fun x hx => (List.mem_cons.mp hx).elim
-            (fun e => Or.inr ⟨cs, hCs, hEx, _, List.mem_cons_self, e⟩) ((ih hr x).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
+            (fun e => Or.inr ⟨cs, hCs, hEx, _, List.mem_cons_self, e⟩) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
 theorem eqResolveDefaultCpiInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv : CpiInvocation}
     (hm : MemAgreeOutside priv m₁ m₂) (hMP : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16))
     (hMK : ∀ m ∈ decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat, SpanVis priv m.pubkeyPtr 32)
@@ -312,8 +316,8 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
     rcases resolveDefaultCpiInfos_mem hRes info hi with hiInfo | ⟨cs, hcs, hex, m, listed, rfl⟩
     · exact hI idx info hiInfo
     · obtain ⟨hKey, hRest⟩ := hS cs hcs
-      obtain ⟨hSg, hWr, hOwn, hLam, hDat⟩ := hRest hex idx
-      exact ⟨hSg, hWr, hMK m listed, hOwn, hLam, hDat⟩
+      obtain ⟨flags, hOwn, hLam, hDat⟩ := hRest hex idx
+      exact ⟨(flags m listed).1, (flags m listed).2, hMK m listed, hOwn, hLam, hDat⟩
   have hW0 := eqU64 hm (vsh0 8 hP)
   have hW1 := eqU64 hm (vsh 8 8 hP)
   have hW2 := eqU64 hm (vsh 16 8 hP)
