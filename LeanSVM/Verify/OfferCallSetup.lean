@@ -557,7 +557,9 @@ theorem data_end (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms.length}
 theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
     (∀ x, inSpanNat b.ixSlice.ptr ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion b x) ∧
     (∀ x, inSpanNat b.progIdPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion b x) ∧
-    b.progIdPtr.toNat + 32 < 2 ^ 64 ∧ b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := by
+    b.progIdPtr.toNat + 32 < 2 ^ 64 ∧ b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 ∧
+    0x400000000 ≤ b.ixSlice.ptr.toNat ∧ b.ixSlice.ptr.toNat + ix.size + 32 < 2 ^ 64 ∧
+    0x400000000 ≤ b.progIdPtr.toNat := by
   have above : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := b.ixSpanValid.1
   have no := b.hB.2.2
   have ixAt : b.ixSlice.ptr.toNat + ix.size + 32 < 2 ^ 64 := by
@@ -585,7 +587,18 @@ theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
     have := data_end b full
     unfold inSpanNat at inside
     omega
-  refine ⟨fun x hx => ?_, fun x hx => ?_, by omega, by omega⟩
+  have low : 0x400000000 ≤ b.ixSlice.ptr.toNat := by
+    have after : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
+      b.validInput.accPtr_toNat (Nat.le_refl _)
+    have no := b.validInput.noWrap
+    have acc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have at_ : b.ixSlice.ptr.toNat = (afterAccsPtr ACC_MEM_LO b.specs).toNat + 8 :=
+      u64_add_toNat_noWrap (show (afterAccsPtr ACC_MEM_LO b.specs).toNat + (8 : UInt64).toNat < 2 ^ 64 by
+        rw [after]
+        change _ + 8 < _
+        omega)
+    omega
+  refine ⟨fun x hx => ?_, fun x hx => ?_, by omega, by omega, low, ixAt, by omega⟩
   · unfold inSpanNat at hx
     exact ⟨by omega, outside x hx.1⟩
   · unfold inSpanNat at hx
@@ -649,7 +662,10 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       ixClear := clear.1
       pidClear := clear.2.1
       pidFit := clear.2.2.1
-      ixFit := clear.2.2.2
+      ixFit := clear.2.2.2.1
+      ixLow := clear.2.2.2.2.1
+      ixEnd := clear.2.2.2.2.2.1
+      pidLow := clear.2.2.2.2.2.2
       ixHigh := b.ixSpanValid.1
       pidHigh := by
         have := (clear.2.1 b.progIdPtr ⟨Nat.le_refl _, by omega⟩).1
@@ -713,7 +729,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     · refine zero (zeroAt h) lr zeroSize (Or.inr (Or.inr ?_))
       unfold zeroAt
       omega
-    · have fit : b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := clear.2.2.2
+    · have fit : b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := clear.2.2.2.1
       refine ⟨fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun i lt => ?_⟩
       rw [readByteArray_size] at lt
       change i < ix.size at lt

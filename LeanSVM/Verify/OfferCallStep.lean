@@ -244,12 +244,21 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
     rw [UInt64.ofNat_add h.reads.legFirst, UInt64.ofNat_mul, UInt64.add_assoc]
   have legRun : legAt h C.run (UInt64.ofNat i) s = .ok (h.legOf C.x i) s := by
     unfold legAt
-    rw [CheckedDispatch.bind_ok ixLoad, legPtr]
+    rw [CheckedDispatch.bind_ok ixLoad, legPtr, CheckedDispatch.bind_ok (ix_check h C fixed.static _ _ ixEnd s)]
     exact view_run h.reads.leg (fixed.ix.sub _ _ ixEnd) (Nat.le_of_eq (by
         rw [ByteArray.size_extract]
         omega))
+  have held := (more dup).1
+  have least : h.reads.market.minSize.toNat ≤ (C.b.acct (C.passed i lt)).data.size := by
+    rw [← (more dup).2]
+    exact rep.sized _ (List.getElem_mem lt)
+  have accChk : inputAddr (C.b.slotPtr (n + i)) (88 + h.reads.market.minSize) s = .ok (C.b.slotPtr (n + i)) s :=
+    slot_check C held _ least s
+  have dataChk : inputAddr (AccountView.dataPtr (C.b.slotPtr (n + i))) h.reads.market.minSize s =
+      .ok (AccountView.dataPtr (C.b.slotPtr (n + i))) s :=
+    data_check C held _ (by have := fits.market.2.2.2; omega) least s
   unfold stepBody
-  rw [CheckedDispatch.bind_ok marked, CheckedDispatch.bind_ok legRun]
+  rw [CheckedDispatch.bind_ok accChk, CheckedDispatch.bind_ok marked, CheckedDispatch.bind_ok legRun]
   unfold OfferCall.stepOne
   by_cases traded : h.traded C.x i = true
   case neg =>
@@ -312,9 +321,13 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
         ¬ inSpanNat (C.b.dataPtr j) dd.size x := fun j dd full size x hx inside => by
     rw [size] at inside
     exact (header_clear C mkFull (keyIn x hx)).2 ⟨j, full, inside⟩
-  rw [CheckedDispatch.bind_ok usedLoad,
+  have ansChk : inputAddr (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la))
+      (UInt64.ofNat la + 1) s =
+      .ok (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la)) s :=
+    part_check C quoterFull _ _ (by omega) s
+  rw [CheckedDispatch.bind_ok dataChk, CheckedDispatch.bind_ok usedLoad,
     CheckedDispatch.bind_ok (TxForward.fwd_require _ _ s usedLess).run,
-    CheckedDispatch.bind_ok ansLoad, CheckedDispatch.bind_ok idLoad]
+    CheckedDispatch.bind_ok ansLoad, ansPtr, CheckedDispatch.bind_ok ansChk, CheckedDispatch.bind_ok idLoad]
   -- the taker's record
   have placedT := placeAt_run h rep.taker.2 takerRoom fits.taker.shape (h.idOf C.x.rest[i]) keyAt keyFit
     (keyApart _ _ tFull dtSize)
@@ -499,7 +512,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
         rw [ByteArray.size_extract]
         omega))
   rw [show AccountView.dataPtr (C.b.slotPtr (n + i)) = C.b.dataPtr (C.passed i lt) from rfl,
-    CheckedDispatch.bind_ok ixLoad2, legPtr, ansPtr]
+    CheckedDispatch.bind_ok ixLoad2, legPtr, CheckedDispatch.bind_ok (ix_check h C fixed.static _ _ ixEnd s2)]
   have above : ∀ (j : Fin ms.length), C.b.nonDup j = true → ∀ (off l : Nat),
       off + l ≤ (C.b.acct j).data.size → (C.b.dataPtr j).toNat + (C.b.acct j).data.size < 2 ^ 64 →
       Above (C.b.dataPtr j + UInt64.ofNat off) l := by

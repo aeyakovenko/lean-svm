@@ -240,11 +240,37 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
   cases full : e.dup with
   | true =>
     rw [askStep_dup h C a e i full]
-    refine step_err (code := h.reads.err) (s' := s) ?_
-    rw [marker, full]
-    rfl
+    rcases inputAddr_cases (C.b.slotPtr (n + i)) (88 + h.reads.market.minSize) s with acc | ⟨code, acc⟩
+    · refine step_ok acc (step_err (code := h.reads.err) (s' := s) ?_)
+      rw [marker, full]
+      rfl
+    · exact step_err acc
   | false =>
   have reads := readsOf full
+  have market := fits.market
+  have inRun := (rep.markets i lt (by
+      rw [he]
+      exact full)).1
+  have acctHere : C.b.acct (C.passed i lt) = e.acct := by
+    have := (rep.fixed.passed i lt).2
+    rw [he] at this
+    exact (this full).2.symm
+  rcases inputAddr_cases (C.b.slotPtr (n + i)) (88 + h.reads.market.minSize) s with accOk | ⟨code, accErr⟩
+  case inr =>
+    have small : ¬ h.reads.market.minSize.toNat ≤ e.acct.data.size := fun le => by
+      have ok : inputAddr (C.b.slotPtr (n + i)) (88 + h.reads.market.minSize) s = .ok (C.b.slotPtr (n + i)) s :=
+        slot_check C inRun _ (by rw [acctHere]; exact le) s
+      rw [ok] at accErr
+      cases accErr
+    rw [askStep_eq h C a e i full]
+    cases ev : (h.reads.market.check (l := len.toNat) none).eval (C.x.extend e) with
+    | ok u =>
+      cases u
+      exact absurd ((AccountSpec.check_eval_ok_iff (l := len.toNat) none h.reads.market (C.x.extend e)).mp ev).minSize_le
+        small
+    | error c => exact step_err accErr
+  case inl =>
+  refine step_ok accOk ?_
   refine step_ok (v := ()) (s' := s) (by
       rw [marker, full]
       rfl) ?_
@@ -252,6 +278,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     rw [← rep.fixed.pidWord]
     rfl
   refine step_ok pidWord ?_
+  refine step_ok (pid_check h C need.static s) ?_
   have passedAt := (rep.fixed.passed i lt).2
   rw [he] at passedAt
   obtain ⟨-, acctIs⟩ := passedAt full
@@ -263,12 +290,15 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
   have small : e.acct.data.size < 2 ^ 64 := by
     have := dataW.fit
     omega
-  have market := fits.market
   rw [askStep_eq h C a e i full]
   refine Matches.bind (passed_matches h C need market.2.1 market.1 reads rep.fixed.pid small) ?_
   rintro _ _ t - ⟨same, least⟩
   rw [same]
   clear same t
+  refine step_ok (data_check C passedFull _ (by have := market.2.2.2; omega) (by
+      change _ ≤ (C.b.acct (C.passed i lt)).data.size
+      rw [acctHere]
+      exact least) s) ?_
   have few := fits.backRefs
   have refSlot : ∀ (k : Nat) (lt : k < h.reads.backRefs.length),
       s.readU64 (C.run + (64 + UInt64.ofNat (8 * k))) =
@@ -455,6 +485,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     rw [Nat.add_one_mul] at this
     have := rep.fixed.ixRoom
     omega
+  refine step_ok (ix_check h C need.static _ _ legIn s3) ?_
   have legRead : ∀ t, Window t C.ixPtr C.x.ix →
       h.reads.leg.run (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll)) t = .ok (h.legOf C.x i) t :=
     fun t ixW => by
@@ -629,7 +660,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     rfl
   have legRun : legAt h C.run (UInt64.ofNat i) s4 = .ok (h.legOf C.x i) s4 := by
     unfold legAt
-    rw [CheckedDispatch.bind_ok ixLoad4, legPtrIs]
+    rw [CheckedDispatch.bind_ok ixLoad4, legPtrIs, CheckedDispatch.bind_ok (ix_check h C need.static _ _ legIn s4)]
     exact legRead s4 ix4
   refine step_ok legRun ?_
   have headSize : 384 + h.asks.headSize ≤ zeroAt h := by omega

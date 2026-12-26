@@ -20,6 +20,7 @@ structure Needs {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (C : Ctx n c ms sg ix pid) : Prop where
   rest : C.x.rest = trailingEntries c ms sg n
+  static : Static h C
   ixHigh : STACK_MEM_HI.toNat ≤ C.ixPtr.toNat
   pidHigh : STACK_MEM_HI.toNat ≤ C.pidPtr.toNat
   pidSmall : C.pidPtr.toNat + 32 ≤ 2 ^ 64
