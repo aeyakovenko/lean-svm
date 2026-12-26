@@ -32,7 +32,9 @@ fn compile_unchecked(entry: &str) -> Vec<u8> {
 
 fn build(entry: &str, flags: &[&str]) -> Vec<u8> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let out = std::env::temp_dir().join(format!("model_gaps_{}_{entry}.so", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = std::env::temp_dir().join(format!("model_gaps_{}_{n}_{entry}.so", std::process::id()));
     let status = Command::new(root.join(".lake/build/bin/lean-svm"))
         .args(["build", "Examples.ModelGaps", &format!("Examples.ModelGaps.{entry}"), "-o"])
         .arg(&out)
