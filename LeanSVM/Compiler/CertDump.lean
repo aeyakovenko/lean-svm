@@ -445,11 +445,16 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
       s!"theorem {name}From_{k} : {w}blocksFrom {args}\n" ++
       s!"    {first} {text states[k]!} = true :=\n" ++
       s!"  {w}blocksFrom_piece {name}Piece_{k} {name}From_{k + 1}\n") ++
-    s!"theorem {name}Frame : {w}checkFrame {spec} optProg wholeInsns\n" ++
-    s!"    {func} {offset} {size} = true := by decide +kernel\n" ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
-    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Frame {name}From_0\n"
-  (thms, join)
+    s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
+    s!"{name}From_0\n"
+  let part (suffix stmt : String) :=
+    s!"theorem {name}{suffix} : {w}{stmt} = true := by decide +kernel"
+  let parts := [part "Code" s!"checkFrameCode {spec} wholeInsns {offset} {size}",
+    part "Refine" s!"checkFrameRefine {spec} optProg {func}",
+    part "Placed" s!"checkFramePlaced wholeInsns {offset} {size}",
+    part "Shape" s!"checkFrameShape {spec} wholeInsns {func} {offset} {size}"]
+  (thms ++ parts, join)
 
 /-- The optimizer replay of one function, a step at a time: the theorems about the steps, which may
     be compiled apart, and the text that joins them into `name : FunctionOptReplay`. -/

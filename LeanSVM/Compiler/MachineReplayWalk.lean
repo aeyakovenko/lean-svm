@@ -664,24 +664,36 @@ theorem walk_append (prog : Program) (whole code : View) (f : Func) (ob : Array 
 def codeAt (whole : Array Insn) (offset size : Nat) : Array Insn :=
   ((whole.toList.drop offset).take size).toArray
 
-/-- What `checkFunctionWalk` checks apart from the blocks, with the function's code read from the
-    whole program. -/
-def checkFrame (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (func : Func)
-    (offset size : Nat) : Bool :=
+/-- The function's code, read from the whole program, is the code generated for it. The lists are
+    compared, not the arrays: the kernel reads an array by index, from the start each time. -/
+def checkFrameCode (s : FuncCertSpec) (whole : Array Insn) (offset size : Nat) : Bool :=
+  decide ((generateFuncCodeL s.func s.orderedBlocks s.locs.reverse).toList
+    = (codeAt whole offset size).toList)
+
+/-- The function refines into its ordered blocks. -/
+def checkFrameRefine (s : FuncCertSpec) (prog : Program) (func : Func) : Bool :=
+  validateFuncRefinementFullL prog.helpers.toList func s.orderedBlocks s.totalStackBytes
+    s.locs.reverse s.inCert s.outCert
+
+/-- The function's code and labels are where the whole program has them. -/
+def checkFramePlaced (whole : Array Insn) (offset size : Nat) : Bool :=
+  let code := codeAt whole offset size
+  checkPlacedWith (View.fast whole).get (View.fast code).get (View.fast code).size offset &&
+  checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset
+
+/-- The rest of what `checkFunctionWalk` checks apart from the blocks. -/
+def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offset size : Nat) :
+    Bool :=
   let code := codeAt whole offset size
   let ob := s.orderedBlocks
   let ls := s.locs.reverse
   let total := s.totalStackBytes
-  decide (generateFuncCodeL s.func ob ls = code) &&
   blocksLookupEquiv s.func.blocks.toList ob.toList &&
   decide (s.func = func) &&
   blocksLookupEquiv s.func.blocks.toList func.blocks.toList &&
-  validateFuncRefinementFullL prog.helpers.toList func ob total ls s.inCert s.outCert &&
   (if func.isEntry then checkEntryPrologueL s.func code ls
    else checkHelperPrologueL s.func total code ls) &&
   checkParametersL s.func total ls &&
-  checkPlacedWith (View.fast whole).get (View.fast code).get (View.fast code).size offset &&
-  checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset &&
   s.func.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
   listNoDup (ob.toList.map (·.id))
 
@@ -727,18 +739,23 @@ theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
 
 theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (func : Func) (offset size : Nat)
-    (hframe : checkFrame s prog whole func offset size = true)
+    (hcode : checkFrameCode s whole offset size = true)
+    (hrefine : checkFrameRefine s prog func = true)
+    (hplace : checkFramePlaced whole offset size = true)
+    (hshape : checkFrameShape s whole func offset size = true)
     (hblocks : blocksFrom s prog whole offset size 0 (#[], 0) = true) :
     s.checkFast prog whole func offset = true := by
   apply checkFast_of_walk
-  unfold checkFrame at hframe
   unfold blocksFrom at hblocks
-  simp only [Bool.and_eq_true] at hframe
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hcode, hequiv⟩, hfunc⟩, hsame⟩, hrefine⟩, hpro⟩, hparams⟩, hplaced⟩,
-    hlabels⟩, hall⟩, hnodup⟩ := hframe
-  have hcode' := of_decide_eq_true hcode
+  unfold checkFramePlaced at hplace
+  unfold checkFrameShape at hshape
+  simp only [Bool.and_eq_true] at hplace hshape
+  obtain ⟨hplaced, hlabels⟩ := hplace
+  obtain ⟨⟨⟨⟨⟨⟨hequiv, hfunc⟩, hsame⟩, hpro⟩, hparams⟩, hall⟩, hnodup⟩ := hshape
+  have hcode' := Array.toList_inj.mp (of_decide_eq_true hcode)
   have hfunc' := of_decide_eq_true hfunc
   subst hfunc'
+  unfold checkFrameRefine at hrefine
   unfold checkFunctionWalk
   simp only [hcode', hequiv, hnodup, decide_true, Bool.and_eq_true]
   repeat' apply And.intro
