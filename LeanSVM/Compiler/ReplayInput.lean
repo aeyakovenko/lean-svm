@@ -44,8 +44,8 @@ private def reserved (ctx : LowerCtx) (x : Input) : Std.HashSet Ptr :=
   Std.HashSet.ofList <| ctx.cert.nodes.toList.flatMap fun n =>
     match callSyntax? ctx n, siteMode? ctx n, n.callDepth? with
     | some c, some m, some d =>
-      if bufferSafe ctx n c m then
-        (reservedOffsets c m).flatMap fun off => (List.range 8).map fun i =>
+      if bufferSafe ctx n c then
+        (reservedOffsets c).flatMap fun off => (List.range 8).map fun i =>
           x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 off + UInt64.ofNat i
       else []
     | _, _, _ => []

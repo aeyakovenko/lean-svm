@@ -52,8 +52,8 @@ def abiNodeSpans (ctx : LowerCtx) (n : LowerNode) : List (Nat × Nat) :=
   if n.callDepth? == some 0 then
     match callSyntax? ctx n, siteMode? ctx n with
     | some call, some m =>
-      if bufferSafe ctx n call m then
-        (bufferOffsets call m).map fun off =>
+      if bufferSafe ctx n call then
+        (bufferOffsets call).map fun off =>
           let lo := (-off.toInt).toNat
           (lo, lo - 8)
       else []

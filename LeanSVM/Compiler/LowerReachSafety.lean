@@ -167,8 +167,8 @@ private theorem signExt16_shift_4096 (off0 : Int16) (hLo : -(4096 : Int) ≤ off
   rw [hExact, UInt64.ofInt_add]
   rfl
 private theorem bufferOffsets_bounds {cert : FrameLayoutCert} {ctx : LowerCtx} {n : LowerNode}
-    {call : CallSyntax} {m : Mode} {off : Int16} (hLay : checkFrameLayout cert ctx.target = true)
-    (hb : bufferSafe ctx n call m = true) (hoff : off ∈ bufferOffsets call m) :
+    {call : CallSyntax} {off : Int16} (hLay : checkFrameLayout cert ctx.target = true)
+    (hb : bufferSafe ctx n call = true) (hoff : off ∈ bufferOffsets call) :
     -(cert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt ≤ -8 := by
   obtain ⟨_, _, hEntry, hHelpers⟩ := checkFrameLayout_parts hLay
   unfold bufferSafe at hb
@@ -179,7 +179,7 @@ private theorem bufferOffsets_bounds {cert : FrameLayoutCert} {ctx : LowerCtx} {
     | none => simp [bufferOffsets, hp] at hoff
     | some pk =>
       simp only [hf, hp, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hb
-      have hSlot := hb.1.2 off hoff
+      have hSlot := hb.2 off hoff
       unfold slotInFrame at hSlot
       have hAlloc : f.stackAllocBytes ≤ cert.maxFrameBytes := by
         unfold IRLoc.func? at hf
@@ -194,8 +194,8 @@ private theorem bufferOffsets_bounds {cert : FrameLayoutCert} {ctx : LowerCtx} {
       have : -(f.stackAllocBytes : Int) ≤ off.toInt := hSlot.2.1
       exact ⟨by omega, by omega⟩
 private theorem bufferOffsets_inFrameSlot {cert : FrameLayoutCert} {ctx : LowerCtx} {n : LowerNode}
-    {call : CallSyntax} {m : Mode} {off : Int16} (hLay : checkFrameLayout cert ctx.target = true)
-    (hb : bufferSafe ctx n call m = true) (hoff : off ∈ bufferOffsets call m)
+    {call : CallSyntax} {off : Int16} (hLay : checkFrameLayout cert ctx.target = true)
+    (hb : bufferSafe ctx n call = true) (hoff : off ∈ bufferOffsets call)
     (sp : Ptr) (i : Nat) (hi : i < 8) :
     inFrameSlot sp cert.maxFrameBytes (sp + signExt16 off + UInt64.ofNat i) :=
   let ⟨h1, h2⟩ := bufferOffsets_bounds hLay hb hoff
@@ -227,7 +227,7 @@ private theorem zeroReservations_inFrameSlot {cert : FrameLayoutCert} {ctx : Low
 private theorem callSyntax_has_call_stmt {ctx : LowerCtx} {n : LowerNode} {call : CallSyntax}
     (hc : callSyntax? ctx n = some call) :
     ∃ f b, n.irLoc.func? ctx.target = some f ∧ b ∈ f.blocks.toList ∧
-      Stmt.call call.dst call.label call.args ∈ b.stmts.toList := by
+      call.stmt ∈ b.stmts.toList := by
   unfold callSyntax? at hc
   cases hf : n.irLoc.func? ctx.target with
   | none => simp [hf] at hc
@@ -239,6 +239,9 @@ private theorem callSyntax_has_call_stmt {ctx : LowerCtx} {n : LowerNode} {call 
       have hbMem := List.mem_of_find?_eq_some hb
       split at hc
       next dst lbl args rest hDrop =>
+        cases hc
+        exact ⟨f, b, rfl, hbMem, List.mem_of_mem_drop (hDrop.symm ▸ List.mem_cons_self)⟩
+      next t w lbl args rest hDrop =>
         cases hc
         exact ⟨f, b, rfl, hbMem, List.mem_of_mem_drop (hDrop.symm ▸ List.mem_cons_self)⟩
       next ptr base rest hDrop =>
@@ -308,8 +311,8 @@ private theorem reach_rank_and_saved {cert : FrameLayoutCert} {p : Program} {ec 
 def abiScratchPrivate (ctx : LowerCtx) (x : Input) (a : Ptr) : Prop :=
   ∃ n ∈ ctx.cert.nodes.toList, ∃ d call m off,
     callSyntax? ctx n = some call ∧ siteMode? ctx n = some m ∧
-    bufferSafe ctx n call m = true ∧ n.callDepth? = some d ∧
-    off ∈ reservedOffsets call m ∧
+    bufferSafe ctx n call = true ∧ n.callDepth? = some d ∧
+    off ∈ reservedOffsets call ∧
     ∃ i < 8, a = (x.initStackSp + UInt64.ofNat (4096 * d)) + signExt16 off + UInt64.ofNat i
 /-- Statically assigned IR displaced 40-byte clock buffers across certificate nodes. -/
 def irClockPrivate (ctx : LowerCtx) (x : Input) (a : Ptr) : Prop :=
@@ -343,8 +346,8 @@ theorem reachable_abiScratch {cert : FrameLayoutCert} {ctx : LowerCtx} {ec : Fun
     {n : LowerNode} {call : CallSyntax} {m : Mode} {off : Int16}
     (hn : n ∈ ctx.cert.nodes.toList) (hd : n.callDepth? = some d)
     (hFn : n.irLoc.func? ctx.target = some f) (hc : callSyntax? ctx n = some call)
-    (hm : siteMode? ctx n = some m) (hb : bufferSafe ctx n call m = true)
-    (hoff : off ∈ reservedOffsets call m) :
+    (hm : siteMode? ctx n = some m) (hb : bufferSafe ctx n call = true)
+    (hoff : off ∈ reservedOffsets call) :
     PrivateWord { x with privateRegion := lowerPrivate ctx x } ir.stackPtr off ∧
     PrivateWord x ir.stackPtr off ∧
     (∀ i < 8, (ir.stackPtr + signExt16 off + UInt64.ofNat i).toNat < ACC_MEM_LO.toNat) ∧
@@ -358,7 +361,11 @@ theorem reachable_abiScratch {cert : FrameLayoutCert} {ctx : LowerCtx} {ec : Fun
   obtain ⟨f', b, hFn', hbMem, hCallStmt⟩ := callSyntax_has_call_stmt hc
   rw [hFn] at hFn'
   cases hFn'
-  obtain ⟨_, _, hLt⟩ := checkFuncLayout_call hFunc hbMem hCallStmt
+  obtain ⟨_, _, hLt⟩ : ∃ r', lookupRank cert.helperRanks call.label = some r' ∧ r' < r := by
+    cases hres : call.result with
+    | word dst => exact checkFuncLayout_call hFunc hbMem (by simpa only [CallSyntax.stmt, hres] using hCallStmt)
+    | tagWord t w =>
+      exact checkFuncLayout_callTagWord hFunc hbMem (by simpa only [CallSyntax.stmt, hres] using hCallStmt)
   have hSlotAt : ∃ dSlot, d ≤ dSlot ∧ dSlot ≤ cert.maxDepth ∧ ∀ i < 8,
       inFrameSlot (x.initStackSp + UInt64.ofNat (4096 * dSlot)) cert.maxFrameBytes
         (ir.stackPtr + signExt16 off + UInt64.ofNat i) := by
@@ -383,8 +390,8 @@ theorem reachable_abiScratch {cert : FrameLayoutCert} {ctx : LowerCtx} {ec : Fun
 def checkCertCallDepths (cert : FrameLayoutCert) (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match callSyntax? ctx n, siteMode? ctx n with
-    | some call, some mode =>
-      if (reservedOffsets call mode).isEmpty then true
+    | some call, some _ =>
+      if (reservedOffsets call).isEmpty then true
       else match n.callDepth? with
         | some d => decide (if call.zeros.isEmpty then d ≤ cert.maxDepth else d + 1 ≤ cert.maxDepth)
         | none => false
@@ -397,8 +404,8 @@ theorem abiScratchPrivate_sub_frameSlotRegion {cert : FrameLayoutCert} {ctx : Lo
   intro a ⟨n, hn, depth, call, m, off, hc, hm, hb, hCD, hoff, i, hi, hEq⟩
   subst hEq
   have hNode := List.all_eq_true.mp hD n hn
-  have hNE : (reservedOffsets call m).isEmpty = false := by
-    cases hEq : reservedOffsets call m with
+  have hNE : (reservedOffsets call).isEmpty = false := by
+    cases hEq : reservedOffsets call with
     | nil => simp [hEq] at hoff
     | cons _ _ => rfl
   simp only [hc, hm, hNE, hCD, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hNode
@@ -428,7 +435,7 @@ theorem abiScratchPrivate_cases {cert : FrameLayoutCert} {ctx : LowerCtx} {x : I
     x.initStackSp.toNat ≤ a.toNat ∨
     ∃ n ∈ ctx.cert.nodes.toList, ∃ call m off,
       n.callDepth? = some 0 ∧ callSyntax? ctx n = some call ∧ siteMode? ctx n = some m ∧
-      bufferSafe ctx n call m = true ∧ off ∈ bufferOffsets call m ∧
+      bufferSafe ctx n call = true ∧ off ∈ bufferOffsets call ∧
       let sLo := (-off.toInt).toNat
       8 ≤ sLo ∧ sLo ≤ cert.maxFrameBytes ∧
       x.initStackSp.toNat - sLo ≤ a.toNat ∧ a.toNat < x.initStackSp.toNat - (sLo - 8) := by
@@ -436,8 +443,8 @@ theorem abiScratchPrivate_cases {cert : FrameLayoutCert} {ctx : LowerCtx} {x : I
   obtain ⟨n, hn, depth, call, m, off, hc, hm, hb, hCD, hoff, i, hi, hEq⟩ := ha
   subst hEq
   have hNode := List.all_eq_true.mp hD n hn
-  have hNE : (reservedOffsets call m).isEmpty = false := by
-    cases hEq : reservedOffsets call m with
+  have hNE : (reservedOffsets call).isEmpty = false := by
+    cases hEq : reservedOffsets call with
     | nil => simp [hEq] at hoff
     | cons _ _ => rfl
   simp only [hc, hm, hNE, hCD, Bool.false_eq_true, ↓reduceIte, decide_eq_true_eq] at hNode
@@ -553,8 +560,8 @@ theorem reachableScratchAt_of_cover {cert : FrameLayoutCert} {ctx : LowerCtx}
     (cover : ∀ a, abiScratchPrivate ctx x a → priv x a) : ReachableScratchAt priv ctx x := by
   intro _ _ code env k mc _ n hn _ depth hdepth _ call m hc hm hb off hoff
   have hNode := List.all_eq_true.mp hD n hn
-  have hNE : (reservedOffsets call m).isEmpty = false := by
-    cases hEq : reservedOffsets call m with
+  have hNE : (reservedOffsets call).isEmpty = false := by
+    cases hEq : reservedOffsets call with
     | nil => simp [hEq] at hoff
     | cons _ _ => rfl
   simp only [hc, hm, hNE, Bool.false_eq_true, ↓reduceIte] at hNode
@@ -619,7 +626,7 @@ theorem witness_m13a_depth1 (mem : UInt64 → UInt8) (host : Host)
   let hc2 := mkWCert witnessHelper2 32
   let ir0 := initFuncIRState witnessEntry [ACC_MEM_LO] mem (STACK_MEM_LO + 4096) 0 ByteArray.empty
   let ir1 := initFuncIRState witnessHelper1 [] ir0.mem (ir0.stackPtr + 4096) ir0.rodataBase ir0.rodataBytes
-  let call : CallSyntax := ⟨some 2, "helper2", #[0], some ⟨0, -16, [(-16, 1)]⟩, [4088]⟩
+  let call : CallSyntax := ⟨.word (some 2), "helper2", #[0], some ⟨0, -16, [(-16, 1)]⟩, [4088]⟩
   have hReach : Reach witnessProg ec [hc1, hc2] (witnessInput mem host) witnessHelper1 hc1 1
       [(STACK_MEM_LO + 4096, fcBase ec, fcTotal ec)] (.stmts witnessHelper1.blocks[0]!.stmts.toList) ir1
         (witnessInput mem host).hostState :=
@@ -636,7 +643,7 @@ theorem witness_m13a_depth1 (mem : UInt64 → UInt8) (host : Host)
     (x := witnessInput mem host) (by decide) (by decide) hLo hHi
     (fun _ ⟨n, hn, _, _, _, hc, _⟩ => absurd hc (hNoClk n hn _))
     (fun _ ⟨_, _, _, _, n, _, _, hn, _, hc, _⟩ => absurd hc (hNoClk n hn _))
-  have hOff : off ∈ reservedOffsets call none := by
+  have hOff : off ∈ reservedOffsets call := by
     rcases hoff with rfl | rfl
     · exact List.mem_cons_self
     · exact List.mem_cons_of_mem _ List.mem_cons_self
@@ -645,7 +652,7 @@ theorem witness_m13a_depth1 (mem : UInt64 → UInt8) (host : Host)
     List.mem_cons_self rfl rfl
     (show callSyntax? witnessCtx witnessCallNode = some call from rfl)
     (show siteMode? witnessCtx witnessCallNode = some none from rfl)
-    (show bufferSafe witnessCtx witnessCallNode call none = true from rfl) hOff
+    (show bufferSafe witnessCtx witnessCallNode call = true from rfl) hOff
   exact ⟨fun a ha => ⟨hObs.2.1 a ha, hObs.2.2.1 a ha⟩, hRes.1, hRes.2.1, hRes.2.2.1,
     hRes.2.2.2 _ List.mem_cons_self,
     reachableScratchAt_of_layout (cert := witnessLayout) (by decide) (by decide) (witnessInput mem host)⟩

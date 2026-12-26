@@ -48,7 +48,7 @@ theorem lowerPrivate_empty {ctx : LowerCtx} (h : checkNoPrivate ctx = true) (x :
   have hNoClock : ∀ n ∈ ctx.cert.nodes.toList, displacedClockOff? ctx n = none := fun n hn =>
     Option.isNone_iff_eq_none.mp (List.all_eq_true.mp hClock n hn)
   have hNoWord : ∀ n ∈ ctx.cert.nodes.toList, ∀ call m, callSyntax? ctx n = some call →
-      siteMode? ctx n = some m → reservedOffsets call m = [] := by
+      siteMode? ctx n = some m → reservedOffsets call = [] := by
     intro n hn call m hc hm
     have hNode := List.all_eq_true.mp hAbi n hn
     simpa [hc, hm] using hNode
