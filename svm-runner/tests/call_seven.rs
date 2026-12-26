@@ -1,4 +1,4 @@
-//! lean-svm#173: calls with six and seven argument words, certified and run on the VM.
+//! lean-svm#173: calls with six, seven and nine argument words, certified and run on the VM.
 use litesvm::LiteSVM;
 use solana_account::Account;
 use solana_address::Address;
@@ -33,7 +33,7 @@ fn mix(mul: u64, words: &[u64]) -> u64 {
 }
 
 #[test]
-fn six_and_seven_argument_words_arrive_in_order() {
+fn argument_words_arrive_in_order_and_a_packed_call_can_fail() {
     let elf = compile();
     let mut svm = LiteSVM::new();
     let program = Address::new_unique();
@@ -43,7 +43,7 @@ fn six_and_seven_argument_words_arrive_in_order() {
     let output = Address::new_unique();
     svm.set_account(output, Account {
         lamports: 10_000_000,
-        data: vec![0; 24],
+        data: vec![0; 32],
         owner: program,
         ..Default::default()
     })
@@ -62,4 +62,20 @@ fn six_and_seven_argument_words_arrive_in_order() {
     assert_eq!(read(0), mix(31, &w[..6]).wrapping_add(w[0]));
     assert_eq!(read(8), mix(37, &w).wrapping_add(w[6]));
     assert_eq!(read(16), mix(41, &[w[6], w[5], w[4], w[3], w[2], w[1]]).wrapping_add(w[0]));
+    let nine = [w[6], w[5], w[4], w[3], w[2], w[1], w[0], w[6], w[0]];
+    assert_eq!(read(24), mix(43, &nine).wrapping_add(w[0]));
+
+    // The nine-argument helper refuses: its error word is the program's error.
+    let mut bad = w;
+    bad[0] = 1;
+    let ix = Instruction {
+        program_id: program,
+        accounts: vec![AccountMeta::new(output, false)],
+        data: bad.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let message = Message::new(&[ix], Some(&payer.pubkey()));
+    let failed = svm
+        .send_transaction(Transaction::new(&[&payer], message, svm.latest_blockhash()))
+        .expect_err("the helper refuses");
+    assert!(format!("{:?}", failed.err).contains("Custom(11)"), "{:?}", failed.err);
 }
