@@ -422,10 +422,7 @@ def checkPairJoinOkSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       j ∈ n.succs ∧
       t.irLoc = ⟨n.irLoc.helperLabel?, arm.hdr.joinBlk, 0⟩ ∧
       (dst, want) ∈ t.varMap ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ arm.tr ∧ sg.out ≠ arm.hdr.tagParam ∧
-        sg.out ≠ arm.hdr.val1Param ∧ sg.out ≠ arm.hdr.val2Param)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want))
   | _, _, _ => false
 
 def checkPairJoinOkReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -444,10 +441,7 @@ def checkPairJoinErrSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
       j ∈ n.succs ∧
       t.irLoc = ⟨n.irLoc.helperLabel?, arm.hdr.joinBlk, 0⟩ ∧
       (dst, want) ∈ t.varMap ∧
-      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want) ∧
-      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList,
-        sg.out ≠ arm.pad ∧ sg.out ≠ arm.tr ∧ sg.out ≠ arm.hdr.tagParam ∧
-        sg.out ≠ arm.hdr.val1Param ∧ sg.out ≠ arm.hdr.val2Param)
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = want))
   | _, _, _ => false
 
 def checkPairJoinErrReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -478,7 +472,7 @@ theorem checkPairJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at hsyn
     all_goals try contradiction
     rename_i arm harm
-    obtain ⟨hj, hloc, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
+    obtain ⟨hj, hloc, _, hdst⟩ := of_decide_eq_true hsyn
     obtain ⟨hrepEq, ha, hb, f, blk0, tb, hf0, hb0, hss, hterm, htb, hparams, hnd⟩ := pairOkArm?_spec harm
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb1, ⟨blk, hblk, hstmts⟩,
@@ -534,11 +528,7 @@ theorem checkPairJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨h1, h2, h3, h4⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg,
-              h1, h2, h3, h4]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
@@ -582,7 +572,7 @@ theorem checkPairJoinErrReturn_sound (ctx : LowerCtx) (n : LowerNode)
     split at hsyn
     all_goals try contradiction
     rename_i arm harm
-    obtain ⟨hj, hloc, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
+    obtain ⟨hj, hloc, _, hdst⟩ := of_decide_eq_true hsyn
     obtain ⟨hrepEq, ha, hpad, f, blk0, tb, hf0, hb0, hss, hterm, htb, hparams, hnd⟩ := pairErrArm?_spec harm
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb1, ⟨blk, hblk, hstmts⟩,
@@ -650,11 +640,7 @@ theorem checkPairJoinErrReturn_sound (ctx : LowerCtx) (n : LowerNode)
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
             rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            obtain ⟨h0', h1, h2, h3, h4⟩ := hsafe sg (by simp [hsg])
-            simp [out, mid1, mid0, LowerProofs.bindBlockParams, bindParallelVals, hparams,
-              IRState.setVReg, h0', h1, h2, h3, h4]
+            exact ABIFramesScoped.transport hrest (hguarded.pop ht)
           · rw [hloc]
             exact hf
           · rw [hloc]
