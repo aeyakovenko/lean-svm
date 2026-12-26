@@ -352,7 +352,7 @@ theorem unwritten {s u t : SvmState} {call : CpiCallArgs} {program : AccountView
       have n72 : (72 : UInt64).toNat = 72 := rfl
       have n80 : (80 : UInt64).toNat = 80 := rfl
       have n88 : (88 : UInt64).toNat = 88 := rfl
-      rcases hAllowed with ⟨_, h⟩ | ⟨_, ((h | h) | h) | h⟩
+      rcases hAllowed with h | ⟨_, ((h | h) | h) | h⟩
       · rw [hLam] at h
         have := span_of_sub_lt (by omega) h
         omega

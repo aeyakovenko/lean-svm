@@ -59,7 +59,8 @@ private theorem transfer_asked (R : Ready b s) (full : b.nonDup j = true)
     inv.infos = [x, y] ∧ (∀ z, s.stackSp.toNat + 184 ≤ z.toNat → u.mem z = s.mem z) ∧ isSystemProgInv u.mem inv ∧
       resolveDefaultCpiInfos u.mem inv = some [x, y] ∧ cpiCalleeIsSigner u.mem inv 0 x = true ∧
       cpiCalleeIsWritable u.mem inv 0 x = true ∧ cpiCalleeIsWritable u.mem inv 1 y = true ∧
-      memReadU64 u.mem (x.infoPtr + 16) = x.dataLen ∧ memReadU64 u.mem (y.infoPtr + 16) = y.dataLen := by
+      memReadU64 u.mem (x.infoPtr + 16) = x.dataLen ∧ memReadU64 u.mem (y.infoPtr + 16) = y.dataLen ∧
+      memEq32 u.mem x.keyPtr y.keyPtr = false := by
   intro inv x y
   have wide : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
@@ -109,7 +110,7 @@ private theorem transfer_asked (R : Ready b s) (full : b.nonDup j = true)
     callee_signer some_ ptr first rfl rfl (.inl ((congrArg Prod.fst rightsP).trans (decide_eq_true (P.sign rfl)))),
     callee_writable some_ ptr first rfl rfl ((congrArg Prod.snd rightsP).trans (P.write rfl).1),
     callee_writable some_ ptr second rfl rfl ((congrArg Prod.snd rightsT).trans (T.write rfl).1),
-    lens x ?_, lens y ?_⟩
+    lens x ?_, lens y ?_, apart⟩
   · rw [infos]
     exact List.mem_cons_self ..
   · rw [infos]
@@ -131,7 +132,8 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
     (valid : cpiPrivilegesValid u.mem ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u) = true) :
     ∃ prop, cpiDataLensValid u.mem prop ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u)
         (cpiActiveInfos u.mem ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u)) = true ∧
-      s.cpiHandler u.mem ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u) = (0, prop) := by
+      s.cpiHandler u.mem ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u) = (0, prop) ∧
+      cpiLamportsBalanced u.mem prop ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u) = true := by
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have wide : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have e8 : (8 : UInt64).toNat = 8 := rfl
@@ -155,7 +157,7 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
   have p80 := ptr_add (b := b.slotPtr i.val) ABI.accDataLenOffset 80 (by omega)
   have t80 := ptr_add (b := b.slotPtr k.val) ABI.accDataLenOffset 80 (by omega)
   have ownerAt := ownerPtr_toNat_of_lt (a := b.slotPtr i.val) (by omega)
-  obtain ⟨infos, above, sys, resolved, signer, writable, writable', len1, len2⟩ :=
+  obtain ⟨infos, above, sys, resolved, signer, writable, writable', len1, len2, keys⟩ :=
     transfer_asked R full system P T differ (by omega) wire valid
   have pointer : ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u).dataPtr = s.stackSp + 184 := wire.dataPtr
   have length : ((layoutOf b s [(i, 1, 1), (k, 1, 0)] 0 0).call.inv u).dataLen = 12 := wire.dataLen
@@ -193,7 +195,46 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
       change (memReadU64 u.mem (b.slotPtr k.val + ABI.accLamportsOffset)).toNat + _ < _
       rw [read _ (by omega) (by omega)]
       exact fits)
-  refine ⟨_, ?_, (policy.1 _ _ (.inl ⟨sys, by simp [op, modelledSystemOps]⟩)).trans answer⟩
+  refine ⟨_, ?_, (policy.1 _ _ (.inl ⟨sys, by simp [op, modelledSystemOps]⟩)).trans answer, ?balance⟩
+  case balance =>
+    have from_ := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _ writable
+    have to_ := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _ writable'
+    have first := mem_cpiActiveInfos_of_writable_head u.mem inv _ _ infos valid from_
+    have second := mem_cpiActiveInfos_of_writable_find? u.mem inv _ valid to_ (by
+      rw [infos, List.find?_cons, keys]
+      dsimp only
+      rw [List.find?_cons, memEq32_self])
+    have apartCells : (b.slotPtr i.val + ABI.accLamportsOffset).toNat + 8 ≤
+          (b.slotPtr k.val + ABI.accLamportsOffset).toNat ∨
+        (b.slotPtr k.val + ABI.accLamportsOffset).toNat + 8 ≤
+          (b.slotPtr i.val + ABI.accLamportsOffset).toNat := by omega
+    have covered : (memReadU64 u.mem (inv.dataPtr + 4)).toNat ≤
+        (memReadU64 u.mem (b.slotPtr i.val + ABI.accLamportsOffset)).toNat := by
+      rw [moved, read _ (by omega) (by omega)]
+      exact enough
+    have room : (memReadU64 u.mem (b.slotPtr k.val + ABI.accLamportsOffset)).toNat +
+        (memReadU64 u.mem (inv.dataPtr + 4)).toNat < 2 ^ 64 := by
+      rw [moved, read _ (by omega) (by omega)]
+      exact fits
+    have cell (q : Ptr) (a : AccountView) : (expectedCpiInfo s q a).lamportsPtr = a + ABI.accLamportsOffset := rfl
+    refine beq_iff_eq.mpr (CpiCommitAuto.cpiLamportsSumDedup_eq_of_transfer _
+      (srcPtr := b.slotPtr i.val + ABI.accLamportsOffset) (dstPtr := b.slotPtr k.val + ABI.accLamportsOffset)
+      (delta := (memReadU64 u.mem (inv.dataPtr + 4)).toNat) (fun same => ?_) ⟨_, first, from_, rfl⟩
+      ⟨_, second, to_, rfl⟩ ?_ ?_ (fun info active _ notFrom notTo => ?_)).symm
+    · have := congrArg UInt64.toNat same
+      omega
+    · simp only [cell]
+      rw [memReadU64_writeU64_disjoint _ _ _ _ (by omega) (by omega) apartCells.symm, memReadU64_writeU64_same,
+        u64_sub_toNat_noWrap covered]
+      omega
+    · simp only [cell]
+      rw [memReadU64_writeU64_same, u64_add_toNat_noWrap room]
+    · have h := cpiActiveInfos_mem active
+      rw [infos] at h
+      rcases List.mem_cons.mp h with rfl | h
+      · exact absurd rfl notFrom
+      · obtain rfl := List.mem_singleton.mp h
+        exact absurd rfl notTo
   have outside (v w : UInt64) (p : Ptr) (off1 : p.toNat + 8 ≤ (b.slotPtr i.val).toNat + 72 ∨
       (b.slotPtr i.val).toNat + 80 ≤ p.toNat) (off2 : p.toNat + 8 ≤ (b.slotPtr k.val).toNat + 72 ∨
       (b.slotPtr k.val).toNat + 80 ≤ p.toNat) (nw : p.toNat + 8 ≤ 2 ^ 64) :

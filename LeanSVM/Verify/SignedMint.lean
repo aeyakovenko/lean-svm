@@ -185,10 +185,12 @@ structure Admitted (next : Ptr → UInt8) : Prop where
     let used := u.txDataAllocated + cpiTotalDataIncrease u.mem next inv (cpiActiveInfos u.mem inv)
     u.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC
 
-theorem Admitted.exec {next} (h : Admitted u call next) (ok : u.cpiHandler u.mem (call.inv u) = (0, next)) :
+theorem Admitted.exec {next} (h : Admitted u call next)
+    (balanced : cpiLamportsBalanced u.mem next (call.inv u) = true)
+    (ok : u.cpiHandler u.mem (call.inv u) = (0, next)) :
     ∃ t, invoke call u = .ok () t ∧ SignedCpiCallSpec call u t := by
   have run := ConstructiveCpiFwd.sysInvokeSignedC_succeeds _ _ _ _ _ u (call.inv u) next h.ix (.inr h.infos)
-    h.count rfl h.priv h.accounts (by simp [h.baseline]) ok (by simp [h.direct]) h.lens h.budget.1 h.budget.2
+    h.count rfl h.priv h.accounts (by simp [h.baseline]) ok balanced h.lens h.budget.1 h.budget.2
   refine ⟨_, ?_, signedCall_of_run run⟩
   exact (bind_ok_iff ..).mpr ⟨_, _, run, rfl⟩
 
@@ -213,6 +215,57 @@ structure MintReady (m d a : CpiAccountInfo) (amount : UInt64) : Prop where
   credit : (u.readU64 (d.dataPtr + 64)).toNat + amount.toNat < 2 ^ 64
   runtime : Admitted u call (update u m d amount)
 
+/-- The accounts the runtime writes back are among those that the metas name. -/
+private theorem resolved_of_named {mem : UInt64 → UInt8} {infos l : List CpiAccountInfo}
+    {callerSlots : List CpiCallerSlot} {info : CpiAccountInfo} {m : CpiAccountMeta} :
+    ∀ {ms : List CpiAccountMeta}, resolveCpiMetaInfos mem infos ms callerSlots = some l → m ∈ ms →
+      infos.find? (fun i => memEq32 mem i.keyPtr m.pubkeyPtr) = some info → info ∈ l := by
+  intro ms
+  induction ms generalizing l with
+  | nil => exact fun _ member => nomatch member
+  | cons x rest ih =>
+    intro resolved member found
+    unfold resolveCpiMetaInfos at resolved
+    dsimp only at resolved
+    split at resolved
+    · cases resolved
+    · rename_i head first
+      split at resolved
+      · cases resolved
+      · rename_i tail later
+        cases resolved
+        rcases List.mem_cons.mp member with rfl | inRest
+        · rw [found] at first
+          cases first
+          exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (ih later inRest found)
+
+private theorem active_resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {l : List CpiAccountInfo}
+    (resolved : resolveDefaultCpiInfos mem inv = some l) {info : CpiAccountInfo}
+    (active : info ∈ cpiActiveInfos mem inv) : info ∈ l := by
+  unfold resolveDefaultCpiInfos at resolved
+  split at resolved
+  · cases resolved
+  unfold cpiActiveInfos at active
+  obtain ⟨⟨i, idx⟩, listed, picked⟩ := List.mem_filterMap.mp active
+  dsimp only at picked
+  split at picked
+  case isFalse => cases picked
+  case isTrue named =>
+  cases picked
+  obtain ⟨m, nonExec, at_⟩ := List.any_eq_true.mp named
+  have decoded : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat := by
+    unfold cpiNonExecMetas at nonExec
+    split at nonExec
+    · cases nonExec
+    · exact (List.mem_filter.mp nonExec).1
+  refine resolved_of_named resolved decoded ?_
+  obtain ⟨bound, hit, before⟩ := List.findIdx?_eq_some_iff_getElem.mp (beq_iff_eq.mp at_)
+  have here : inv.infos[idx] = info := by
+    have := List.mem_zipIdx_iff_getElem?.mp listed
+    exact (List.getElem?_eq_some_iff.mp this).2
+  exact List.find?_eq_some_iff_getElem.mpr ⟨here ▸ hit, idx, bound, here, fun j small => by simpa using before j small⟩
+
 /-- Exact mint supply and destination credit for the actual signed invocation. -/
 theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
     (size : (call.inv u).dataLen = 9) (bytes : memReadBytes u.mem (call.inv u).dataPtr 9 = [7] ++ u64ToLeBytes amount) :
@@ -228,7 +281,45 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
     h.signed h.mintOwner h.destOwner h.sizes.1 h.sizes.2 h.init.1 h.authority.1 h.authority.2 h.init.2 h.destMint
     (amt.symm ▸ h.supply) (amt.symm ▸ h.credit)
   rw [amt, ← h.defaultHandler] at ok
-  obtain ⟨t, run, signed⟩ := h.runtime.exec ok
+  have balanced : cpiLamportsBalanced u.mem (update u m d amount) (call.inv u) = true := by
+    obtain ⟨vs, geo⟩ := h.geom
+    refine beq_iff_eq.mpr (ConstructiveAuto.cpiLamportsSumDedup_eq_of_pointwise _ fun info active writable => ?_).symm
+    have named := active_resolved h.resolve active
+    obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp named
+    change k < 3 at hk
+    refine CpiCommitAuto.memReadU64_eq_of_8bytes fun n small => ?_
+    have views : vs.length = 3 := geo.lenEq.symm
+    have view (j : Nat) (hj : j < 3) := (geo.shape j hj).ptrs
+    have room (j : Nat) (hj : j < 3) := (geo.shape j hj).accNW
+    have at_ : (([m, d, a][k]'hk).lamportsPtr + UInt64.ofNat n).toNat = (vs[k]'(by rw [views]; omega)).toNat + 72 + n := by
+      have := room k hk
+      unfold commitDataRoom at this
+      rw [u64_add_ofNat_toNat_noWrap (by rw [(view k hk).2.1]; omega), (view k hk).2.1]
+    -- the write to the data of account `j` leaves the lamports of account `k`
+    have away (j : Nat) (hj : j < 2) (off : UInt64) (within : off.toNat + 8 ≤ ([m, d, a][j]'(by change j < 3; omega)).dataLen.toNat)
+        (mem : Ptr → UInt8) (v : UInt64) :
+        memWriteU64 mem (([m, d, a][j]'(by change j < 3; omega)).dataPtr + off) v
+            (([m, d, a][k]'hk).lamportsPtr + UInt64.ofNat n) =
+          mem (([m, d, a][k]'hk).lamportsPtr + UInt64.ofNat n) := by
+      have rj := room j (by change j < 3; omega)
+      have rk := room k hk
+      unfold commitDataRoom at rj rk
+      have target : (([m, d, a][j]'(by change j < 3; omega)).dataPtr + off).toNat = (vs[j]'(by rw [views]; omega)).toNat + 88 + off.toNat := by
+        rw [u64_add_toNat_noWrap (by rw [(view j (by change j < 3; omega)).2.2.2.1]; omega), (view j (by change j < 3; omega)).2.2.2.1]
+      refine memWriteU64_outside _ _ _ _ (by rw [target]; omega) fun inside => ?_
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      unfold inSpan at inside
+      rw [at_, target, h8] at inside
+      by_cases same : j = k
+      · subst same
+        omega
+      · have := (geo.disjoint j k (by change j < 3; omega) hk same).1
+        unfold commitDataRoom at this
+        omega
+    change memWriteU64 (memWriteU64 u.mem (m.dataPtr + 36) _) (d.dataPtr + 64) _ _ = _
+    exact (away 1 (by decide) 64 (by simp [h.sizes.2]) _ _).trans
+      (away 0 (by decide) 36 (by simp [h.sizes.1]) _ _)
+  obtain ⟨t, run, signed⟩ := h.runtime.exec balanced ok
   have res : resolveCpiInfos u.mem (call.inv u) = some [m, d, a] := by
     have valid := h.resolve
     unfold resolveDefaultCpiInfos at valid

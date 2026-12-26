@@ -57,13 +57,14 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
 and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate.
 
 This premise says more than these clauses show. `cpi` stands for what the called program does **on Solana**, the
-runtime's rules included: if Solana would fail the call, the premise does not hold for the real program. The model does
-not check by itself that the called program lowers lamports only of accounts it owns (lean-svm#220). -/
+runtime's rules included: if Solana would fail the call, the premise does not hold for the real program. The model
+checks that the lamports of the passed accounts add up (`cpiLamportsBalanced`), not that the called program lowers
+lamports only of accounts it owns. -/
 def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
     (c : Chain) : Prop :=
   ∀ mem inv, Presents mem inv program data accounts c →
     ∃ mem', cpi mem inv = (0, mem') ∧ cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
-      cpiCommittedWritebackOk mem mem' inv = true ∧
+      cpiLamportsBalanced mem mem' inv = true ∧
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat
 
 /-- A called program that changed only data bytes and lamports of the accounts it was given, keeping the sum of the
@@ -78,7 +79,7 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
     (sum : cpiLamportsSumDedup mem mem' inv mem (cpiActiveInfos mem inv) =
       cpiLamportsSumDedup mem mem' inv mem' (cpiActiveInfos mem inv)) :
     cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
-      cpiCommittedWritebackOk mem mem' inv = true ∧
+      cpiLamportsBalanced mem mem' inv = true ∧
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat := by
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
@@ -153,7 +154,7 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
     · simp [entry info member, length info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
     simp [small info member writable, entry info member, length info member]
-  · unfold cpiCommittedWritebackOk
+  · unfold cpiLamportsBalanced
     exact beq_iff_eq.mpr sum
   · rw [CpiInvokeAuto.cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ fun info active _ _ => by
       rw [entry info (cpiActiveInfos_mem active)]
@@ -168,7 +169,7 @@ theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} 
     (small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
     (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x) → mem' x = mem x) :
     cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
-      cpiCommittedWritebackOk mem mem' inv = true ∧
+      cpiLamportsBalanced mem mem' inv = true ∧
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat := by
   have eight : (8 : UInt64).toNat = 8 := rfl
   have kept : ∀ info ∈ inv.infos, memReadU64 mem' info.lamportsPtr = memReadU64 mem info.lamportsPtr :=
@@ -1053,7 +1054,7 @@ theorem invoke_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds
           exact (signs q wire.above wire.caller e among wants).imp_left decide_eq_true)
       obtain ⟨mem', accepted, lengths, committed, budget⟩ :=
         accepts _ wrote q.mem _ presents
-      refine ⟨mem', lengths, ?_, fun _ _ => committed, ?_⟩
+      refine ⟨mem', lengths, ?_, committed, ?_⟩
       · change w.cpiHandler q.mem _ = _
         rw [handler]
         exact accepted

@@ -699,7 +699,7 @@ theorem sysInvokeSignedC_ok0_elim
       s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
       (∀ a : UInt64, s'.mem a =
         if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then proposedMem a else s.mem a) ∧
-      (cpiModeOf s inv == .committed → cpiCommittedWritebackOk s.mem proposedMem inv = true) ∧
+      cpiLamportsBalanced s.mem proposedMem inv = true ∧
       (s.cpiBaselineMem.isSome = true →
         cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
           s.cpiBaselineSlots = true) := by
@@ -751,22 +751,11 @@ theorem sysInvokeSignedC_ok0_elim
               · exact hr
               · exact absurd (by simp [bne_iff_ne, hr]) hRcNe
             subst hRc0
-            by_cases hCom : (cpiModeOf s inv == CpiWritebackMode.committed &&
-                !cpiCommittedWritebackOk s.mem proposedMem inv) = true
+            by_cases hCom : (!cpiLamportsBalanced s.mem proposedMem inv) = true
             · simp only [inv, hCom, ↓reduceIte] at h
               cases h
             · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h
-              have hComOk : cpiModeOf s inv == CpiWritebackMode.committed →
-                  cpiCommittedWritebackOk s.mem proposedMem inv = true := by
-                intro hMode
-                cases hOk : cpiCommittedWritebackOk s.mem proposedMem inv with
-                | true => rfl
-                | false =>
-                  exfalso
-                  have : (cpiModeOf s inv == CpiWritebackMode.committed &&
-                      !cpiCommittedWritebackOk s.mem proposedMem inv) = true := by
-                    simp [hMode, hOk]
-                  exact hCom this
+              have hComOk : cpiLamportsBalanced s.mem proposedMem inv = true := by simpa using hCom
               by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv (cpiActiveInfos s.mem inv)) = true
               · simp only [inv, hDL, ↓reduceIte] at h
                 cases h
@@ -867,11 +856,10 @@ theorem sysInvokeSignedC_swap_handler
           · simp only [hRcNe, ↓reduceIte] at h ⊢
             cases h
           · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
-            by_cases hCom : (cpiModeOf s inv == CpiWritebackMode.committed &&
-                !cpiCommittedWritebackOk s.mem proposedMem inv) = true
-            · simp only [inv, hModeEq, hCom, ↓reduceIte] at h ⊢
+            by_cases hCom : (!cpiLamportsBalanced s.mem proposedMem inv) = true
+            · simp only [inv, hCom, ↓reduceIte] at h ⊢
               cases h
-            · simp only [inv, hModeEq, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
               by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv (cpiActiveInfos s.mem inv)) = true
               · simp only [inv, hDL, ↓reduceIte] at h ⊢
                 cases h
@@ -938,11 +926,10 @@ theorem sysInvokeSignedC_swap_returnDataHandler
           · simp only [hRcNe, ↓reduceIte] at h ⊢
             cases h
           · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
-            by_cases hCom : (cpiModeOf s inv == CpiWritebackMode.committed &&
-                !cpiCommittedWritebackOk s.mem proposedMem inv) = true
-            · simp only [inv, hModeEq, hCom, ↓reduceIte] at h ⊢
+            by_cases hCom : (!cpiLamportsBalanced s.mem proposedMem inv) = true
+            · simp only [inv, hCom, ↓reduceIte] at h ⊢
               cases h
-            · simp only [inv, hModeEq, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h ⊢
               by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv (cpiActiveInfos s.mem inv)) = true
               · simp only [inv, hDL, ↓reduceIte] at h ⊢
                 cases h
@@ -1063,7 +1050,7 @@ theorem cpiAddrWritable_mono_mode (origMem proposedMem : UInt64 → UInt8)
       · have hOwnF : memEq32 origMem info.ownerPtr inv.progKeyPtr = false :=
           Bool.eq_false_iff.mpr hOwn
         simp [hW, hOwnF, CpiWriteWindow.contains, hDirNe, hComEq] at hAcc ⊢
-        exact Or.inl hAcc.2
+        exact Or.inl hAcc
     · have hWF : cpiMetaAllowsWrite origMem inv info = false :=
         Bool.eq_false_iff.mpr hW
       simp [hWF] at hAcc

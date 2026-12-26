@@ -244,8 +244,7 @@ private theorem sysInvokeSignedC_cpiHandler (ixPtr infosPtr infosLen seedsPtr se
         · simp only [h4, ↓reduceIte] at hS
           cases hS
         · simp only [h4] at hS
-          by_cases h5 : (cpiModeOf s inv == .committed &&
-              !cpiCommittedWritebackOk s.mem proposedMem inv) = true
+          by_cases h5 : (!cpiLamportsBalanced s.mem proposedMem inv) = true
           · simp only [inv, h5, ↓reduceIte] at hS
             cases hS
           · simp only [inv, h5] at hS

@@ -315,8 +315,7 @@ structure CpiReady (m prop : Memory) (h : SvmMeta) (a : Args) : Prop where
   infos : cpiAccountInfosValid m (invocation m h a) = true
   baseline : h.cpiBaselineMem = none
   callee : h.cpiHandler m (invocation m h a) = (0, prop)
-  committed : (cpiModeOf (SvmState.ofMemMeta m h) (invocation m h a) == .committed &&
-    !cpiCommittedWritebackOk m prop (invocation m h a)) = false
+  balanced : cpiLamportsBalanced m prop (invocation m h a) = true
   lengths : cpiDataLensValid m prop (invocation m h a) (cpiActiveInfos m (invocation m h a)) = true
   budget :
     (h.txDataAllocated + cpiTotalDataIncrease m prop (invocation m h a) (cpiActiveInfos m (invocation m h a)) <
@@ -339,11 +338,10 @@ theorem invoke_exact (m prop : Memory) (h : SvmMeta) (a : Args) (hr : CpiReady m
   unfold invocation at hc
   rw [hc]
   simp only [bne_self_eq_false, Bool.false_eq_true, ite_false]
-  have hcomm := hr.committed
-  unfold invocation at hcomm
-  simp only [SvmState.ofMemMeta, hr.baseline] at hcomm
-  rw [hcomm]
-  simp only [Bool.false_eq_true, ite_false]
+  have hbal := hr.balanced
+  unfold invocation at hbal
+  rw [hbal]
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false]
   have hl := hr.lengths
   have hb := hr.budget
   unfold invocation at hl hb

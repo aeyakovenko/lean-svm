@@ -3,7 +3,7 @@ import LeanSVM.Verify.PassedCall
 /-!
 # A declared call leaves the runtime's own tables alone
 
-`call_keeps_bytes` and `call_keeps_lamports` ask which programs are linked in the state in which the call is made. That
+`call_keeps_bytes` asks which programs are linked in the state in which the call is made. That
 state has the list the handler had before the call, because `done` has it too (`linked_invokeBoundExt`,
 `linked_invokeBoundPassed`) and the call itself does not change it (`linked_of_step`). The same holds of the data
 lengths of the start of the instruction, with which the runtime finds the accounts of the caller

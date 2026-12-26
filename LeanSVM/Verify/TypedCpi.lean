@@ -878,10 +878,8 @@ theorem systemTransfer_ok_of_model
         info ∈ cpiActiveInfos sPrep.mem inv →
         cpiCalleeIsWritable sPrep.mem inv idx info = true → info.lamportsPtr = acc + ABI.accLamportsOffset →
         (acc + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 →
-        (memEq32 sPrep.mem info.ownerPtr inv.progKeyPtr = true ∨
-          memReadU64 sPrep.mem info.lamportsPtr ≤ memReadU64 proposedMem info.lamportsPtr) →
         ∀ x, inSpan (acc + ABI.accLamportsOffset) 8 x → s'.mem x = proposedMem x := by
-      intro info acc idx hMemI hWI hLP hNW hLamOk x hx
+      intro info acc idx hMemI hWI hLP hNW x hx
       rw [hMem' x]
       have hIn : x - info.lamportsPtr < 8 := by
         rw [hLP]
@@ -889,11 +887,6 @@ theorem systemTransfer_ok_of_model
         exact UInt64.lt_iff_toNat_lt.mpr (by
           rw [u64_sub_toNat_noWrap hx.1]
           omega)
-      have hAllow : (memEq32 sPrep.mem info.ownerPtr inv.progKeyPtr ||
-          decide (memReadU64 sPrep.mem info.lamportsPtr ≤ memReadU64 proposedMem info.lamportsPtr)) = true := by
-        rcases hLamOk with hO | hL
-        · simp [hO]
-        · simp [hL]
       have hAW : cpiAddrWritable sPrep.mem proposedMem inv x (cpiModeOf sPrep inv) = true := by
         unfold cpiAddrWritable
         refine List.any_eq_true.mpr ⟨info, hMemI, ?_⟩
@@ -902,7 +895,7 @@ theorem systemTransfer_ok_of_model
         | direct =>
           have hDirNe : (CpiWritebackMode.direct == CpiWritebackMode.committed) = false := rfl
           simp [cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI,
-            CpiWriteWindow.contains, hIn, hAllow, hDirNe]
+            CpiWriteWindow.contains, hIn, hDirNe]
         | committed =>
           have hComEq : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
           simp [cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI,
@@ -946,13 +939,12 @@ theorem systemTransfer_ok_of_model
     have hFromPost' : s'.readU64 (fromAcc + ABI.accLamportsOffset) =
         s.readU64 (fromAcc + ABI.accLamportsOffset) - lamports := by
       rw [readU64_eq_of_memEqRange (s1 := s') (s2 := { SvmState.empty with mem := proposedMem }) hFLamNW
-        (hInWrt _ fromAcc 0 hFromAct hCW0 rfl hFLamNW (Or.inl hFromOwn))]
+        (hInWrt _ fromAcc 0 hFromAct hCW0 rfl hFLamNW)]
       exact hFromPost
     have hToPost' : s'.readU64 (toAcc + ABI.accLamportsOffset) =
         s.readU64 (toAcc + ABI.accLamportsOffset) + lamports := by
       rw [readU64_eq_of_memEqRange (s1 := s') (s2 := { SvmState.empty with mem := proposedMem }) hTLamNW
-        (hInWrt _ toAcc 1 hToAct hCW1 rfl hTLamNW
-          (Or.inr (by dsimp only; rw [hToPost, hTLamPre]; exact hToLe)))]
+        (hInWrt _ toAcc 1 hToAct hCW1 rfl hTLamNW)]
       exact hToPost
     have hMemStack : MemStackOr s s' (fun x =>
         inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) := by

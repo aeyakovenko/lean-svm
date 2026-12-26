@@ -101,7 +101,7 @@ private theorem reader_accepts (c : Chain) : Accepts reader calleeId [7] [(pda, 
     | nil => rfl
     | cons info rest ih => simp [cpiTotalDataIncrease, readonly info, ih]
   refine ⟨mem, ite_eq_left shown.program, lens, ?_, ?_⟩
-  · unfold cpiCommittedWritebackOk
+  · unfold cpiLamportsBalanced
     simp [sum]
   · rw [increase]
     exact Nat.zero_le _

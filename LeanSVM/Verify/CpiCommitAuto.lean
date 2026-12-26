@@ -33,6 +33,8 @@ namespace LeanSVM.Verify.CpiCommitAuto
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.ConstructiveAuto LeanSVM.Verify.CpiCommitted
 open LeanSVM.Verify.WireAuto.CpiBufAuto
 
+export LeanSVM.Verify.ConstructiveAuto (cpiLamportsSumDedup_eq_of_pointwise)
+
 /-! ### 1. `InfoSlotShape` & `CpiSlotsGeom` Geometry -/
 
 private theorem add_ofNat_eq {b : UInt64} {k n : Nat} (hb : b.toNat + n ≤ 2 ^ 64) (hk : k < n) :
@@ -761,26 +763,6 @@ theorem cpiDirectDiffValid_refl (m : UInt64 → UInt8) (progId : List UInt8)
   · simp [memEqRangeBool_refl]
   · simp [memEqRangeBool_refl, decide_eq_true hLe]
 
-/-- Pointwise lamports preservation on writable CPI infos preserves `cpiLamportsSumDedup`. -/
-theorem cpiLamportsSumDedup_eq_of_pointwise {origMem prop : UInt64 → UInt8}
-    {inv : CpiInvocation} (l : List CpiAccountInfo)
-    (hLam : ∀ info ∈ l, cpiMetaAllowsWrite origMem inv info = true →
-      memReadU64 prop info.lamportsPtr = memReadU64 origMem info.lamportsPtr) :
-    cpiLamportsSumDedup origMem prop inv prop l =
-      cpiLamportsSumDedup origMem prop inv origMem l := by
-  induction l with
-  | nil => rfl
-  | cons info rest ih =>
-    unfold cpiLamportsSumDedup
-    cases hW : cpiMetaAllowsWrite origMem inv info
-    · simp only [Bool.not_false, ↓reduceIte]
-      exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
-    · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      split
-      · exact ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)
-      · rw [hLam info List.mem_cons_self hW,
-          ih (fun x hx hw => hLam x (List.mem_cons_of_mem _ hx) hw)]
-
 /-- Balanced lamport transfer pair conservation for `cpiLamportsSumDedup`:
     if writable slot pointer `srcPtr` is debited by `delta`, distinct writable slot pointer
     `dstPtr` is credited by `delta`, both appear as writable entries in `l`, and every other
@@ -891,7 +873,7 @@ theorem cpiTotalDataIncrease_eq_zero_of_pointwise {origMem prop : UInt64 → UIn
     · simp [hLen info List.mem_cons_self hW]
 
 /-- Canonical fast-path discharge of all three Agave runtime post-CPI commit checks
-    (`cpiDataLensValid`, `cpiCommittedWritebackOk`, and `cpiTotalDataIncrease = 0`) when
+    (`cpiDataLensValid`, `cpiLamportsBalanced`, and `cpiTotalDataIncrease = 0`) when
     `inv.infos = resolved` and the linked callee preserves lamports pointwise and data lengths
     with zero growth. -/
 theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
@@ -911,7 +893,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       cs'.readU64 (slot + ABI.accDataLenOffset) = (resolved[i]'hi).dataLen) :
     let prop := commitCpiCalleeWritable origMem inv cs'
     cpiDataLensValid origMem prop inv inv.infos = true ∧
-    cpiCommittedWritebackOk origMem prop inv = true ∧
+    cpiLamportsBalanced origMem prop inv = true ∧
     cpiTotalDataIncrease origMem prop inv inv.infos = 0 := by
   have hInfoPt : ∀ info ∈ inv.infos, cpiMetaAllowsWrite origMem inv info = true →
       memReadU64 (commitCpiCalleeWritable origMem inv cs') info.lamportsPtr =
@@ -943,7 +925,7 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
       cases memEq32 origMem info.ownerPtr inv.progKeyPtr
       · simp [r2, r3, kept, ← r5]
       · simp [r2, r3, kept, ← r5, decide_eq_true r6]
-  · unfold cpiCommittedWritebackOk
+  · unfold cpiLamportsBalanced
     exact beq_iff_eq.mpr (cpiLamportsSumDedup_eq_of_pointwise (cpiActiveInfos origMem inv)
       (fun info hMem hW => (hInfoPt info (cpiActiveInfos_mem hMem) hW).1)).symm
   · exact cpiTotalDataIncrease_eq_zero_of_pointwise inv.infos

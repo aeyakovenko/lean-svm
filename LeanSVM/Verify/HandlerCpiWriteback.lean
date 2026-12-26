@@ -340,8 +340,7 @@ theorem cpiStep_txAlloc_le {call : CpiCallArgs} {u t : SvmState}
           · simp only [hRcNe, ↓reduceIte] at h
             cases h
           · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h
-            by_cases hCom : (cpiModeOf u inv == .committed &&
-                !cpiCommittedWritebackOk u.mem prop inv) = true
+            by_cases hCom : (!cpiLamportsBalanced u.mem prop inv) = true
             · simp only [inv, hCom, ↓reduceIte] at h
               cases h
             · simp only [inv, hCom, Bool.false_eq_true, ↓reduceIte] at h

@@ -211,9 +211,6 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
               rw [op]
               decide⟩)
       simp only [notNative, Bool.false_eq_true, ↓reduceIte] at answer
-      refine ⟨_, ?_, modelled.trans answer⟩
-      refine lens_valid fun info h => ?_
-      rw [infos] at h
       -- The new bytes lie in the data of the new account.
       have kept (p : Ptr) (fits : p.toNat + 8 ≤ 2 ^ 64)
           (off : p.toNat + 8 ≤ (AccountView.dataPtr (b.slotPtr k.val)).toNat ∨
@@ -269,6 +266,25 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
       have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
       have cap : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
       have apartSlots := DslCreateRecord.slots_apart b different T.full M.full
+      refine ⟨_, ?_, modelled.trans answer, ?balance⟩
+      case balance =>
+        refine beq_iff_eq.mpr (ConstructiveAuto.cpiLamportsSumDedup_eq_of_pointwise _ fun info active _ => ?_).symm
+        have h := cpiActiveInfos_mem active
+        rw [infos] at h
+        rcases List.mem_cons.mp h with rfl | h
+        · change memReadU64 _ (b.slotPtr k.val + ABI.accLamportsOffset) =
+            memReadU64 u.mem (b.slotPtr k.val + ABI.accLamportsOffset)
+          have at72 := ptr_add (b := b.slotPtr k.val) ABI.accLamportsOffset 72 (by omega)
+          have data := dataPtr_toNat_of_lt (a := b.slotPtr k.val) (by omega)
+          exact kept _ (by omega) (by omega) _ _
+        · obtain rfl := List.mem_singleton.mp h
+          change memReadU64 _ (b.slotPtr m.val + ABI.accLamportsOffset) =
+            memReadU64 u.mem (b.slotPtr m.val + ABI.accLamportsOffset)
+          have at72 := ptr_add (b := b.slotPtr m.val) ABI.accLamportsOffset 72 (by omega)
+          have data := dataPtr_toNat_of_lt (a := b.slotPtr k.val) (by omega)
+          exact kept _ (by omega) (by omega) _ _
+      refine lens_valid fun info h => ?_
+      rw [infos] at h
       have step (l : Fin ms.length) (info : Ptr) (size : UInt64) (l_full : b.nonDup l = true)
           (now : memReadU64 u.mem (info + 16) = size)
           (len : s.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) = size) (small : size.toNat ≤ 165)
