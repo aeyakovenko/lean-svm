@@ -145,7 +145,7 @@ private def spoils : Func :=
 /-! The same three answers from the kernel-path check, over the certificate synthesized for each program. -/
 
 private def kernelCheck (p : Program) : Bool :=
-  SpillReachability.checkSpillProg (SpillCertSynth.synthSpillProgCert p) p
+  SpillReachability.checkSpillProg (SpillCertSynth.synthSpillProgCert p (maxDepth := p.helpers.size)) p
 
 /-- info: true -/
 #guard_msgs in #eval kernelCheck (use 1 2)

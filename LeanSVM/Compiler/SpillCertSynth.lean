@@ -978,7 +978,7 @@ private def outerPass (p : Program) (initStackSp : Int) (maxDepth : Nat) (useAcc
 /-- Fixed-point whole-program `SpillProgCert` witness synthesizer. Untrusted: callers validate the
     result with the kernel-proved sound `checkSpillProgFrame` or `checkSpillProg`. -/
 def synthSpillProgCert (p : Program) (initStackSp : Int := 0x200001000)
-    (maxDepth : Nat := p.helpers.size) (useAccWalk : Bool := true) : SpillProgCert :=
+    (maxDepth : Nat) (useAccWalk : Bool := true) : SpillProgCert :=
   let frameLo : Int := 0x200000000
   let entryEnv : SpillEnv := p.entry.params[0]?.elim { entries := [] } fun r0 => { entries := [(r0, .inputPtr 0 0)] }
   let initTable : HelperTable := p.helpers.toList.map fun h =>
