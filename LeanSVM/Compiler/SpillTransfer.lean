@@ -3517,16 +3517,26 @@ def stackSlotsAfterStore (slots : List (Int × SpillVal)) (dst : SpillVal) (sz :
 def boxSlotsAfterStore (slots : List (VReg × Int × SpillVal)) (dst : SpillVal) (sz : MemSize) :
     List (VReg × Int × SpillVal) :=
   if storeDstAboveAccLo dst (rodataStride sz) then slots else []
+/-- PROTOTYPE: `d = root + k` is kept as the slot `(d, -1, ixBound root k)`. -/
+def bufRoot (slots : List (VReg × Int × SpillVal)) (b : VReg) : VReg × Int :=
+  match slots.find? (fun sl => sl.1 == b && sl.2.1 == -1) with
+  | some (_, _, .ixBound r k _ _) => (r, k)
+  | _ => (b, 0)
+
 /-- PROTOTYPE: words of alloc buffers. A slot survives a store to the input, to a frame, or to other bytes of its
     own register; an 8-byte store through an alloc pointer adds one. -/
 def bufSlotsAfterStore (env : SpillEnv) (b : VReg) (o : Int16) (dst : SpillVal) (sz : MemSize)
     (v : Option SpillVal) : List (VReg × Int × SpillVal) :=
   let n : Int := rodataStride sz
   let at' := o.toInt
+  let (root, k) := bufRoot env.boxSlots b
   let elsewhere := storeDstAboveAccLo dst (rodataStride sz) ||
     (match dst with | .stackPtr _ _ _ h => decide (h < 0) | _ => false)
   let kept := if elsewhere then env.boxSlots else
-    env.boxSlots.filter fun sl => sl.1 == b && (decide (at' + n ≤ sl.2.1) || decide (sl.2.1 + 8 ≤ at'))
+    env.boxSlots.filter fun sl =>
+      sl.2.1 == -1 ||
+      (let (r2, k2) := bufRoot env.boxSlots sl.1
+       r2 == root && (decide (k + at' + n ≤ k2 + sl.2.1) || decide (k2 + sl.2.1 + 8 ≤ k + at')))
   match env.get b, v with
   | .regionPtr .., some v =>
       if sz == .b8 && decide (0 ≤ at') && v != .unknown && v.isWalkIdxFree && !v.isCallerBox then
@@ -3561,6 +3571,15 @@ def spillAllocVal (lo : Option Int) (size : Int32) : SpillVal :=
   | some lo => if 0 ≤ size.toInt && lo ≤ top - size.toInt then
       .regionPtr lo top lo (top - size.toInt) else .unknown
   | none => .unknown
+def bufDerive (env : SpillEnv) (op : BinOp) (d l : VReg) (imm : Int32) (e : SpillEnv) : SpillEnv :=
+  match op, env.get l with
+  | .add64, .regionPtr .. =>
+      let (r, k) := bufRoot env.boxSlots l
+      if 0 ≤ imm.toInt && r != d then
+        ⟨e.entries, e.affRels, e.stackSlots, (d, -1, .ixBound r (k + imm.toInt).toNat 0 0) :: e.boxSlots⟩
+      else e
+  | _, _ => e
+
 def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv)
     (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true) (allocLo : Option Int := none) : SpillEnv :=
   match s with
@@ -3571,7 +3590,7 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
       let e := env.set d (spillAllocVal allocLo size)
       { e with stackSlots := e.stackSlots.filter fun sl => decide (spHi + sl.1 + 8 ≤ 0x20003FFF8),
                boxSlots := if spHi ≤ 0x20003FFF8 then e.boxSlots else [] }
-  | .mov d src => env.set d (env.get src)
+  | .mov d src => bufDerive env .add64 d src 0 (env.set d (env.get src))
   | .binOp op d l r =>
       let ptrAdd (p rIdx : VReg) : Option SpillVal :=
         match findPtrUpper env p, env.get rIdx with
@@ -3594,7 +3613,7 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
         ⟨(d, v) :: env.entries, affRelsAfterBinOp env op d l r, env.stackSlots,
           env.boxSlots.filter (·.1 != d)⟩
       else env.set d v
-  | .binImm op d l i =>
+  | .binImm op d l i => bufDerive env op d l i (
       let imm64 := if op.is32 then zeroExt32 i else signExt32 i
       let v :=
         if useWalk && accClean && op == .add64 && env.hasAcc0State false &&
@@ -3605,7 +3624,7 @@ def spillStmtEnvRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : S
       if useWalk then
         ⟨(d, v) :: env.entries, affRelsAfterBinImm env op d l imm64, env.stackSlots,
           env.boxSlots.filter (·.1 != d)⟩
-      else env.set d v
+      else env.set d v)
   | .cmp op d l r =>
       env.set d ((spillCmp op (env.get l) (env.get r)).map (fun b => .const (if b then 1 else 0)) |>.getD (.range 0 1))
   | .stackAddr d off => env.set d (spillFrameSlotRange spLo spHi frameLo stackAllocBytes off)

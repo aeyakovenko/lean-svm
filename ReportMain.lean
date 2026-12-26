@@ -398,7 +398,7 @@ def tally (a : Array String) : String :=
 def dumpF (tag : String) (p : Program) (cert : SpillProgCert) (want : String) : IO Unit := do
   let short (x : String) := ((x.replace "LeanSVM.Compiler." "").replace "SpillTransfer." "" |>.replace "Stmt." "").replace "SBPF.MemSize." "" |>.replace "SpillVal." "" |>.replace "Term." "" |>.replace "\n" " "
   for f in p.helpers.toList do
-    if f.name.endsWith want then
+    if (want.splitOn ",").any (f.name.endsWith ·) then
       let some fc := lookupKey cert.helpers f.labelPrefix | continue
       IO.println s!"DUMP {tag} {f.name} params={f.params}"
       for b in f.blocks.toList do
@@ -669,6 +669,7 @@ def check (tag : String) (n : Program) : IO Unit := do
     let ec := noSpill q.entry
     let hs := q.helpers.toList.map noSpill
     if let some w := (← IO.getEnv "DUMP") then dumpF (tag.take 1).toString q cert w
+    if (← IO.getEnv "DUMPONLY").isSome then return
     if (← IO.getEnv "SUMS").isSome then
       for (l, hfc) in cert.helpers do
         IO.println s!"SUM {tag.take 1} {l} ret={reprStr hfc.summary.calleeRetVal |>.replace "LeanSVM.Compiler.SpillTransfer." ""} entry={reprStr hfc.summary.calleeEntry.entries}"

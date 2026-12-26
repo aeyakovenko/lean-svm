@@ -337,7 +337,7 @@ private def normBoxSlots : List (VReg × Int × SpillVal) → List (VReg × Int)
       if (r, off) ∈ seen then normBoxSlots rest seen
       else
         let tail := normBoxSlots rest ((r, off) :: seen)
-        if off < (0 : Int) || v == .unknown || !v.isWalkIdxFree || v.isCallerBox then tail else (r, off, v) :: tail
+        if (off < (0 : Int) && off != -1) || v == .unknown || !v.isWalkIdxFree || v.isCallerBox then tail else (r, off, v) :: tail
 
 private def normEnv (e : SpillEnv) : SpillEnv :=
   ⟨normEntries e.entries, dedupList e.affRels, normSlots e.stackSlots [], normBoxSlots e.boxSlots []⟩
@@ -359,7 +359,7 @@ private def joinBoxSlots (a b : SpillEnv) (widen : Bool := false) : List (VReg �
     | none => none
     | some bs2 =>
         let v := synthValJoin bs.2.2 bs2.2.2 widen
-        if bs.2.1 < (0 : Int) || v == .unknown || !v.isWalkIdxFree || v.isCallerBox then none
+        if (bs.2.1 < (0 : Int) && bs.2.1 != -1) || v == .unknown || !v.isWalkIdxFree || v.isCallerBox then none
         else some (bs.1, bs.2.1, v)) []
 
 private def joinEnv (a b : SpillEnv) (widen : Bool := false) : SpillEnv :=
