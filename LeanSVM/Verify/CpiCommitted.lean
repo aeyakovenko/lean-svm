@@ -63,25 +63,6 @@ theorem committed_addr_writable {mem prop : Ptr → UInt8} {inv : CpiInvocation}
     (Nat.lt_of_le_of_lt (Nat.add_le_add_right (UInt64.le_iff_toNat_le.mp hLenMax) _) (by decide))
     hIn (UInt64.lt_of_lt_of_le hIn hLenMax)
 
-/-- Committed writeback depends on the writable window, independently of account ownership. -/
-theorem activeWord {call : CpiCallArgs} {u t : SvmState} {info : CpiAccountInfo} {off : UInt64}
-    (run : SignedCpiCallSpec call u t) (mode : cpiModeOf u (call.inv u) = .committed)
-    (active : info ∈ cpiActiveInfos u.mem (call.inv u)) (wr : cpiMetaAllowsWrite u.mem (call.inv u) info = true)
-    (nw : info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
-    (fit : off.toNat + 8 ≤ info.dataLen.toNat) (limit : off.toNat + 8 ≤ MAX_ACCOUNT_DATA_LEN.toNat) :
-    t.readU64 (info.dataPtr + off) = memReadU64 (proposal call u) (info.dataPtr + off) := by
-  rw [← memReadU64_eq_readU64]
-  apply word_eq
-  intro k hk
-  rw [run.writeback, mode, ite_eq_left]
-  have sub : info.dataPtr + off + UInt64.ofNat k - info.dataPtr = off + UInt64.ofNat k := by
-    rw [UInt64.add_assoc, UInt64.add_comm info.dataPtr, UInt64.add_sub_cancel]
-  have lt (len : UInt64) (bound : off.toNat + 8 ≤ len.toNat) :
-      info.dataPtr + off + UInt64.ofNat k - info.dataPtr < len := by
-    rw [sub, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_ofNat']
-    exact Nat.lt_of_le_of_lt (Nat.mod_le ..) (by omega)
-  exact writableByteAt active wr nw (lt _ fit) (lt _ limit)
-
 /-- Every `CpiAccountInfo` in the marshalled info list is the expected info of one of the views. -/
 theorem infoMember {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (views : List AccountView)
     (bound : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat)
@@ -100,77 +81,6 @@ theorem infoMember {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (views : Lis
     · have addr : (p + 56).toNat = p.toNat + 56 := u64_add_toNat_noWrap (by omega)
       obtain ⟨b, hb, fields⟩ := ih (p + 56) (by omega) tail
       exact ⟨b, List.mem_cons_of_mem _ hb, fields⟩
-
-/-- Every view of a key-distinct slot list resolves to its own `expectedCpiInfo`. -/
-theorem resolve_mem {s : SvmState} (views : List AccountView) (p : Ptr)
-    (nodup : (views.map (accKey s)).Nodup) {a : AccountView} (ha : a ∈ views) :
-    ∃ q, resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s p views) (accKey s a) =
-      some (expectedCpiInfo s q a) := by
-  induction views generalizing p with
-  | nil => cases ha
-  | cons b rest ih =>
-    rw [List.map_cons, List.nodup_cons] at nodup
-    rcases List.mem_cons.mp ha with rfl | tl
-    · refine ⟨p, ?_⟩
-      have hb : @BEq.beq Pubkey instBEqOfDecidableEq (cpiInfoKey s.mem (expectedCpiInfo s p a))
-          (accKey s a) = true := @beq_self_eq_true Pubkey instBEqOfDecidableEq _ _
-      unfold resolveKey expectedCpiInfosList List.find?
-      rw [hb]
-    · obtain ⟨q, hq⟩ := ih (p + 56) nodup.2 tl
-      refine ⟨q, ?_⟩
-      have hb : @BEq.beq Pubkey instBEqOfDecidableEq (cpiInfoKey s.mem (expectedCpiInfo s p b))
-          (accKey s a) = false := @beq_false_of_ne Pubkey instBEqOfDecidableEq _ _ _
-        (fun h => nodup.1 (List.mem_map.mpr ⟨a, tl, h.symm⟩))
-      unfold resolveKey at hq ⊢
-      unfold expectedCpiInfosList List.find?
-      rw [hb]
-      exact hq
-
-/-- Committed post-call `UInt64` on a resolved writable view (any owner) equals the callee's proposal. -/
-theorem committed_view_u64 {s u t : SvmState} {call : CpiCallArgs} {program b : AccountView}
-    {ix : LeanSVM.ByteSlice} {entries : List MetaEntry} {views : List AccountView} {reserve i : Nat}
-    {w sg : UInt8} {infoPtr off : Ptr}
-    (spec : CpiForwardSpec s u t call program ix entries views reserve)
-    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (wb : AccWindow b) (windows : ∀ v ∈ views, AccWindow v)
-    (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta b w sg))
-    (found : resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s b) =
-      some (expectedCpiInfo s infoPtr b))
-    (wnz : w ≠ 0) (wrtCaller : SplTokenSpecs.accCallerWritable s b = true)
-    (com : cpiModeOf u (call.inv u) = .committed)
-    (lenMax : s.readU64 (b + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN)
-    (fit : off.toNat + 8 ≤ (s.readU64 (b + ABI.accDataLenOffset)).toNat) :
-    t.readU64 (b.dataPtr + off) = memReadU64 (proposal call u) (b.dataPtr + off) := by
-  have hWrt := spec.ok.writable_view (infoPtr := infoPtr) spec.wire hi wb idx wnz wrtCaller
-  have hFind : ((call.inv u).infos.find? fun j =>
-      memEq32 u.mem j.keyPtr (expectedCpiInfo s infoPtr b).keyPtr) =
-      some (expectedCpiInfo s infoPtr b) :=
-    spec.wire.find_infos_of_resolve hi wb windows found
-  have hActive := mem_cpiActiveInfos_of_writable_find? u.mem (call.inv u)
-    (expectedCpiInfo s infoPtr b) spec.ok.privileges hWrt hFind
-  have maxLen := UInt64.le_iff_toNat_le.mp lenMax
-  exact activeWord (info := expectedCpiInfo s infoPtr b) (off := off) spec.ok com hActive hWrt
-    (Nat.lt_of_le_of_lt (Nat.add_le_add_right maxLen _) (by decide)) fit (Nat.le_trans fit maxLen)
-
-/-- Committed post-call `UInt64` of a writable meta's account data equals the callee proposal, resolving the
-    marshalled `CpiAccountInfo` from the views (`Nodup` keys) and discharging the header windows. -/
-theorem read64
-    {s u t : SvmState} {L : CpiBufLayout} {program b : AccountView}
-    {ix : LeanSVM.ByteSlice} {reserve i : Nat} {w sg : UInt8} {off : Ptr}
-    (spec : CpiForwardSpec s u t L.call program ix L.entries L.views reserve)
-    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (mems : ∀ a ∈ L.views, inAccMem a 88)
-    (nd : (L.views.map (accKey s)).Nodup)
-    (hb : b ∈ L.views)
-    (idx : (expectedCpiMetasList L.entries)[i]? = some (expectedCpiMeta b w sg))
-    (wnz : w ≠ 0)
-    (wrtCaller : SplTokenSpecs.accCallerWritable s b = true)
-    (com : cpiModeOf u (L.call.inv u) = .committed)
-    (lenMax : s.readU64 (b + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN)
-    (fit : off.toNat + 8 ≤ (s.readU64 (b + ABI.accDataLenOffset)).toNat) :
-    t.readU64 (b.dataPtr + off) = memReadU64 (proposal L.call u) (b.dataPtr + off) := by
-  obtain ⟨q, found⟩ := resolve_mem L.views L.call.infosPtr nd hb
-  exact committed_view_u64 spec hi (AccWindow.of_inAccMem88 (mems b hb))
-    (fun v hv => AccWindow.of_inAccMem88 (mems v hv)) idx found wnz wrtCaller com lenMax fit
 
 /-- `CpiInvokeSpec.preserve_account_span` where a view may also be excluded because its CPI meta is
     read-only. -/
