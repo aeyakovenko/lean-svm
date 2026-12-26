@@ -188,7 +188,7 @@ def marshalCpiCalleeStateWith (calleeProgId : Pubkey) (mem : UInt64 → UInt8)
           match specs[i]? with
           | some spec => if spec.isDup then none else some (spec.isSigner != 0, spec.isWritable != 0)
           | none => none
-      callerSlotOrigDataLens := origDataLensOfSpecs ACC_MEM_LO specs
+      callerSlots := callerSlotsOfSpecs ACC_MEM_LO specs
     }
   else
     none

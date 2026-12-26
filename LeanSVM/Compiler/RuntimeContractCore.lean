@@ -79,11 +79,10 @@ structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
   stackZero : Proofs.loadBytes x.initMem stackCell .b8 = 0
   /-- The model's `stackAlloc` starts at the top of the stack region. -/
   modelStackStart : s.stackSp = STACK_MEM_HI
-  callerOrigLensValid :
+  /-- The runtime's record of the accounts is that of the input's own layout. -/
+  callerSlotsValid :
     ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen ∧
-      ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
-        (x.hostState.callerSlotOrigDataLens (accPtr x.ptr specs k)).getD (specs[k]'hk).dataLen =
-          (specs[k]'hk).dataLen
+      x.hostState.callerSlots = callerSlotsOfSpecs x.ptr specs
 
 /-- Every input satisfying `RuntimeInputContract` has a valid serialized input layout. -/
 theorem RuntimeInputContract.serializedValid {x : Input} {s : SvmState}

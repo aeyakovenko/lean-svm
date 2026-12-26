@@ -71,14 +71,19 @@ def accPtr (input : Ptr) (accs : List SerializedAccSpec) (k : Nat) : Ptr :=
 def afterAccsPtr (input : Ptr) (accs : List SerializedAccSpec) : Ptr :=
   accPtr input accs accs.length
 
-/-- Authoritative original serialized data length lookup (`slotPtr ↦ some spec.dataLen`)
-    for non-duplicate slots in `accs` at `input`, preserving exact strides after `realloc`. -/
-def origDataLensOfSpecs (input : Ptr) (accs : List SerializedAccSpec) : UInt64 → Option UInt64 :=
-  fun p =>
-    (List.range accs.length).find? (fun i => p == accPtr input accs i) |>.bind fun i =>
-      match accs[i]? with
-      | some spec => if spec.isDup then none else some spec.dataLen
-      | none => none
+/-- What the runtime records of each account it serializes at `input` (no record for a duplicate). -/
+def callerSlotsOfSpecs (input : Ptr) (accs : List SerializedAccSpec) : List CpiCallerSlot :=
+  (List.range accs.length).filterMap fun i =>
+    accs[i]?.bind fun spec =>
+      if spec.isDup then none else
+        let p := accPtr input accs i
+        some
+          { info :=
+              { infoPtr := p + 64, keyPtr := p + ABI.accKeyOffset, lamportsPtr := p + ABI.accLamportsOffset,
+                dataLen := spec.dataLen, dataPtr := p + ABI.accDataOffset, ownerPtr := p + ABI.accOwnerOffset,
+                isSigner := spec.isSigner != 0, isWritable := spec.isWritable != 0 }
+            isExecutable := spec.isExecutable != 0
+            key := pubkeyToBytes spec.key }
 
 theorem accOffsetNat_succ {accs : List SerializedAccSpec} {k : Nat} (hk : k < accs.length) :
     accOffsetNat accs (k + 1) = accOffsetNat accs k + (accs[k]'hk).stride.toNat := by
