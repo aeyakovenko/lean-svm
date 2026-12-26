@@ -67,8 +67,8 @@ theorem lookupBlock_of_parts {α : Type} (parts : List (String × List ((String 
     rw [List.all_cons, Bool.and_eq_true] at hk
     rw [List.flatMap_cons, List.find?_append, List.filter_cons]
     by_cases hq : q.1 = name
-    · rw [if_pos (beq_iff_eq.mpr hq), List.flatMap_cons, List.find?_append, ih hk.2]
-    · rw [if_neg (mt beq_iff_eq.mp hq), ← ih hk.2]
+    · rw [ite_eq_left (beq_iff_eq.mpr hq), List.flatMap_cons, List.find?_append, ih hk.2]
+    · rw [ite_eq_right (mt beq_iff_eq.mp hq), ← ih hk.2]
       have hn : q.2.find? (fun entry => Nat.beq bid entry.1.2 && name == entry.1.1) = none := by
         refine List.find?_eq_none.mpr fun e he h => hq ?_
         rw [Bool.and_eq_true] at h
