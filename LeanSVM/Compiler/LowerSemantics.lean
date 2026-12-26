@@ -14,8 +14,7 @@
     (no `2^64` wrap): `Nat.*` ops are exact (`Nat.sub` saturates, `n / 0 = 0`, `n % 0 = n`) and
     only `UIntN.ofNat` / `Nat.toUIntN` truncate, modulo `2^N`.
   * `UInt8/16/32/64` arithmetic, bitwise ops, comparisons, shifts (shift count masked by
-    `N - 1`, like Lean) and conversions mirror the exact modular width semantics proven in
-    `LowerProofs` (`lowerBinScalar_lean_widths_exact`, `lowerMaskedShift_lean_widths_exact`).
+    `N - 1`, like Lean) and conversions have Lean's exact modular width semantics.
   * Join points are lexically scoped closures (`MonoJp`): a jump runs the join body in the
     environment captured at its definition, extended with the parameters.
   * The immutable rodata tables are a semantic parameter `MonoRodata` (table id ↦ little-endian
