@@ -1,6 +1,7 @@
 import LeanSVM.Verify.CpiSafeEntry
 import LeanSVM.Verify.CpiSafeRaw
 import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaGivenBump
 
@@ -531,6 +532,46 @@ theorem bound_entryPda_runsSame (C : Input → Clear)
     exact toAfter_guarded (covers x) (sized a slot new) ready
   · rw [call]
     exact toAfterSigned_guarded (covers x) (sized a slot new) ready
+
+/-! ## A close behind the calls -/
+
+/-- Steps without a call, after a step that runs the same under the guard. -/
+theorem guardedAfter_then {n : Nat} {top : Ptr} {p : Query.Cursor (Fin n)} {step next : SolanaM Unit}
+    (first : GuardedAfter C top p step) (blind : Blind next) : GuardedAfter C top p (step >>= fun _ => next) :=
+  fun s standing => by
+    change SolanaM.bind step _ _ = withCpi _ (SolanaM.bind step _ s)
+    unfold SolanaM.bind
+    rw [first s standing]
+    cases step s with
+    | ok a t => exact blind _ t
+    | err c t => rfl
+
+/-- `closeTo`, the step that `Handler.closes` adds behind `after`, makes no call. -/
+theorem closeTo_blind (target dest : AccountView) : Blind (closeTo target dest) := by
+  have lamports : ∀ a, Blind (AccountView.lamports a) := fun _ _ _ => rfl
+  have setLamports : ∀ a v, Blind (AccountView.setLamports a v) := fun a v => by
+    have same : AccountView.setLamports a v = storeU64 (a + ABI.accLamportsOffset) 0 v := by
+      unfold storeU64
+      rw [UInt64.add_zero]
+      rfl
+    rw [same]
+    exact quiet_blind (storeU64_quiet _ _ _)
+  have add : ∀ a b, Blind (checkedAdd64 a b) := fun a b => by
+    unfold checkedAdd64
+    exact quiet_blind ((require_quiet _ _).bind fun _ => Quiet.pure _)
+  have store : ∀ p off v, Blind (storeU64 p off v) := fun p off v => quiet_blind (storeU64_quiet p off v)
+  have pubkey : ∀ p off v, Blind (storePubkeyAt p off v) := fun p off v => by
+    unfold storePubkeyAt
+    exact Blind.bind (store _ _ _) fun _ => Blind.bind (store _ _ _) fun _ =>
+      Blind.bind (store _ _ _) fun _ => store _ _ _
+  unfold closeTo
+  refine Blind.bind (lamports _) fun lam => ?_
+  refine Blind.bind (lamports _) fun held => ?_
+  refine Blind.bind (add held lam) fun total => ?_
+  refine Blind.bind (setLamports _ _) fun _ => ?_
+  refine Blind.bind (setLamports _ _) fun _ => ?_
+  refine Blind.bind (store _ _ _) fun _ => ?_
+  exact pubkey _ _ _
 
 end LeanSVM.Verify.CpiSafePda
 
