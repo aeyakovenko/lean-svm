@@ -56,14 +56,10 @@ import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.SpillTransfer
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Compiler.SpillCertSynth
-import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.Compiler.ElfReplay
 import LeanSVM.Compiler.LowerReachSafety
-import LeanSVM.Compiler.LowerReachAlloc
-import LeanSVM.Compiler.LowerReachClock
-import LeanSVM.Compiler.LowerReachEndToEnd
-import LeanSVM.Compiler.LowerReachEndToEndTest
+import LeanSVM.Compiler.LowerReachBoundary
 import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Compiler.SourceSimulationPrim
 import LeanSVM.Compiler.SourceSimulationControl

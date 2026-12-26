@@ -131,11 +131,10 @@ Run `#audit_check` / `#audit_report` in `<Prog>/Check.lean`:
 - Enforces **1-to-1 `Witnessed` pairing** (`Foo` ↔ `FooNV` / `FooWitness` in the same namespace) and rejects syntactic tautologies (`∃ n, n = n`, `n ≤ n`, `True ∨ ...`, `∀`-wrapped) and vacuous premises (`x ≠ x →`, `0 = 1 →`, `a = 1 ∧ a = 2 →`).
 - Checks axioms strictly `[propext, Classical.choice, Quot.sound]` and reports exact `Impl`, `ProgImpl`, `Audit`, `SvmAud`, `Proofs`, and `Abi` code LOC.
 
-### 2.5 Environment-Independent Certified-ELF Discharge
-Always use the **zero-`Lean.Environment`** replay-certificate stack (NEVER introduce legacy `StrictElfArtifact` or `Lean.Environment` dependencies):
-- `CheckedArtifact expectedSize expectedSha256Hex` + `FullReplayCertificate` / `FullCursorReplayCertificate` + `LowerReachEndToEnd.checkedCursorRuntimeObligations_of_replay` + `svm_source_sim` (`SourceSimulationGen`).
-- `verifyCertifiedElfBytes_assembled` (`LeanSVM.SBPF.ElfReadback`) proves ELF64 sBPF v3 readback universally without per-binary OOM.
-- `LeanSVM.Svm.Chain.ChainRefines` states the top-level binary-to-source theorem without pulling compiler validators into the audited surface.
+### 2.5 The theorem about the ELF
+A program carries no text and no proof for it. `lake exe lean-svm certify <Module> <entry> --kernel-proof` writes and
+kernel-checks `CertifiedElf` for the `.so` (programs without calls to other programs); `build --certify` only runs the
+checks. `LeanSVM.Svm.Chain.ChainRefines` states the older binary-to-source theorem.
 
 ### 2.6 Keeping Certification Tractable (`--certify`)
 A join point is the code after an `if`, `match` or `←` with branches; what differs between the arms is passed to it.
@@ -212,7 +211,7 @@ Work top-to-bottom. **Steps 1–6** catch the vast majority of mainnet exploits;
 | **User / Live** | **10. Non-signer loss bounds** | Without owner's signature, claim drops ONLY via spec mechanisms (PnL, funding, unhealthy liquidation, pro-rata ADL); idle-user & cross-market non-interference. | `SeparationFrameTactic`, `MonoTransportTactic`, `ReadsWithin` |
 | **User / Live** | **11. Signed-tx economic bounds** | Signed trade respects declared limits; share mint/redeem favors vault (`immediate cash-out ≥ amt − fee`); insurance fronting bounded. | `SharePoolAuto`, `SharePoolMath`, `QueueDrainAuto` |
 | **User / Live** | **12. Liveness & DoS** | Single-signer exit succeeds with bounded CUs/accounts in any honest-leader slot; censorship cannot poison or expire later exits. | `ConstructiveChainAuto`, `defaultCpiHandler_*_succeeds` |
-| **Binary** | **13. Binary-level assurance** | Certified sBPF v3 `.so` (`lean-svm certify` + `build --certify`), `ChainRefines` / `FullCursorReplayCertificate`, pinned `.so` SHA-256 + LiteSVM suite. | `LeanSVM.Svm.Chain`, `CheckedProgramAuto`, `SourceSimulationGen` |
+| **Binary** | **13. Binary-level assurance** | Certified sBPF v3 `.so` (`lean-svm certify` + `build --certify`), `CertifiedElf`, pinned `.so` SHA-256 + LiteSVM suite. | `LeanSVM.Svm.ElfStep`, `LeanSVM.Svm.Chain`, `SourceSimulationGen` |
 
 **Adversarial Minority Leader Model (`K = 4` Slots):** Safety theorems (Steps 1–9) hold automatically across passing time (`TransactionStep.timePasses`) and arbitrary instructions of other programs (`EntryStep.other`). For DeFi protocols also prove: (a) **K-slot oracle blackout bound** (`maxMoveBps` compounded over `K + 1 = 5` slots, `mmBps + maxMoveBps ≤ imBps`, `liqFeeBps ≤ mmBps` ⇒ `shortfall = 0`), (b) **toxic-flow edge bound** over `maxFeedAge + K`, and (c) **censorship-resilient liveness** (exit succeeds in any honest-leader slot).
 
@@ -239,7 +238,7 @@ When proving protocol math, multi-tx traces, or bridging existing non-DSL handle
 | **SPL / CPI / Token-2022** | `SplTransferAuto` (distinct/self/delegated/wSOL + Token-2022 TLV guards), `CpiInvokeAuto`, `CpiStageTactic`, `CpiDecodeTactic`, `CpiCommitAuto`, `ConstructivePdaTransferAuto`, `Token2022Specs` — [spl-transfer-auto.md](references/spl-transfer-auto.md), [cpi-invoke-auto.md](references/cpi-invoke-auto.md) |
 | **Arithmetic, share pools & oracles** | `MathAuto` (`u64_arith`, `mulDiv64_lift`), `UInt64ArithAuto` (`svm_u64_norm`, `svm_u64_arith`), `SharePoolAuto`/`SharePoolTactic`/`SharePoolMath`, `QueueDrainAuto`, `OracleBoundsTactic` — [u64-arith-auto.md](references/u64-arith-auto.md), [share-pool-math.md](references/share-pool-math.md) |
 | **Forward execution & multi-program traces** | `ConstructiveChainAuto` (`svm_chain_fwd`), `CpiChainStepAuto` — [constructive-auto.md](references/constructive-auto.md), [constructive-chain-auto.md](references/constructive-chain-auto.md), [cpi-chain-step-auto.md](references/cpi-chain-step-auto.md) |
-| **Hygiene & certified ELF** | `Hygiene` (`auditNamespace`, `auditRecordLinkage`), `CheckedProgramAuto`, `SourceSimulationGen` (`svm_source_sim`) |
+| **Hygiene & certified ELF** | `Hygiene` (`auditNamespace`, `auditRecordLinkage`), `SourceSimulationGen` (`svm_source_sim`) |
 
 *Rule:* If a generic boilerplate pattern repeats across `≥ 2` proofs and no kit covers it yet, lift the generic abstraction upstream into `lean-svm` (0 consumer identifiers) instead of duplicating it downstream.
 

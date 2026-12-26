@@ -13,7 +13,7 @@ namespace LeanSVM.Compiler.ReturnDataDischarge
 
 open LeanSVM SBPF Verify Compiler Proofs CompileProofs LowerObservation LowerSource LowerSemantics
 open EntrypointSemantics LowerCertificate LowerReachEndToEnd ExecutionContract ProgramRefinement
-open StrictElfDischargeCursor SourceSimKit SourceSimExec FrontendDischarge LowerReachSafety
+open StrictElfDischargeCursor SourceSimKit SourceSimExec FrontendDischarge
 open RuntimeFrameSafety LowerHelperABI LowerCursorDisplaced SpillReachability
 
 /-- Every syscall node of the lowered program is one the certificate has a host-safety argument for. -/

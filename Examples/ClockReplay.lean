@@ -36,13 +36,4 @@ def bufferEntrypoint (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   if n == 1 then logBuffer n else inHelper input
 
--- Check both ends of each host write. The first protected byte cannot be overwritten.
-open LeanSVM.Verify LeanSVM.Compiler.ReplaySyscall in
-#guard
-  let p := STACK_MEM_LO
-  let room := fun (n a : Ptr) => decide (a < p + n)
-  let exactFit := fun sym (n : Ptr) => check (room n) sym p && !check (room (n - 1)) sym p
-  exactFit "sol_get_rent_sysvar" 24 && exactFit "sol_get_clock_sysvar" 40 &&
-    !check (room 48) "sol_get_clock_sysvar" (p + 1) && !check (room 48) "sol_sha256" p
-
 end Examples.ClockReplay

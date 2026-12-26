@@ -10,7 +10,7 @@ Every Solana program verified with `lean-svm` splits its own repository into `Im
 (enforced by [`LeanSVM/Svm/Checker.lean`](../Checker.lean)). An auditor reads `Impl/` and `Audit/` per program,
 and reads **`lean-svm`'s specification surface once** across all programs.
 
-All compiler passes, translation validators, `FullCursorReplayCertificate`, `CheckedArtifact`, and proof bodies
+All compiler passes, translation validators, `FullCursorReplayCertificate`, and proof bodies
 are kernel-checked by Lean 4 and are **not** part of the audited specification.
 
 ## 1. Audited `LeanSVM/Svm/` Entry Files
@@ -18,7 +18,7 @@ are kernel-checked by Lean 4 and are **not** part of the audited specification.
 | File | Total / Code LOC | Role | Audited? |
 |---|---:|---|---|
 | [`LeanSVM/Svm/Spec.lean`](../Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-database DSL: little-endian byte ops (`bt`, `rd`, `wr`, `sub64`, `u64At`, `keyAt`), `Acct`/`Db`/`Ix`, declarative handler IR (`V`/`C`/`E`/`H`/`run`), foreign-program ownership rule (`OwnRule`/`Prog`/`World`), world traces (`Step`/`Reach`), and `Witnessed` non-vacuity combinators | Yes (once) |
-| [`LeanSVM/Svm/Chain.lean`](../Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement: `ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata` (zero `CheckedArtifact`, zero `CertifyBase`, zero `CertifiedProgramAuto`) | Statement only (once) |
+| [`LeanSVM/Svm/Chain.lean`](../Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement: `ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata` (zero `CertifyBase`) | Statement only (once) |
 | [`LeanSVM/Program.lean`](../../Program.lean) | imports only | One import for a program: the declared `Handler` and its entries, `Query`, calls, `Transactions` | Nothing to read |
 | [`LeanSVM/Svm/WitnessKit.lean`](../WitnessKit.lean) | 285 / 205 | Fast concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) used in non-vacuity witnesses | Definitions only (once) |
 | [`LeanSVM/Svm/Checker.lean`](../Checker.lean) | 1,385 / 1,215 | CI audit-surface checker (`#audit_check`, `#audit_report`) enforcing import rules, Rule 2 surface check, reach walk, axiom check, 1-to-1 non-trivial witness bijection, and code-line surface reporting | Yes (once, or cross-check manually via `#print axioms`) |

@@ -6,7 +6,6 @@
 -/
 import Lean
 import LeanSVM.Compiler.CertifyBase
-import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.CertKernel
@@ -22,10 +21,9 @@ private def usage : String :=
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
-  "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF> |\n" ++
+  "    [--check-frame-layout <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm read-back <ModuleName> <EntrypointDecl> <out.lean>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -87,8 +85,7 @@ def main (args : List String) : IO UInt32 := do
       | [] | ["--certify-strict"] => pure (none, none)
       | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"), none)
       | ["--dump-cert", outPath, certMod] => pure (some (outPath, certMod), none)
-      | ["--check-frame-layout", path] | ["--check-cursor", path] | ["--check-spill", path]
-      | ["--check-input", path, _, _] => pure (none, some path)
+      | ["--check-frame-layout", path] | ["--check-spill", path] => pure (none, some path)
       | _ =>
         IO.eprintln usage
         return 1
@@ -141,24 +138,7 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"frame check failed: {declStr} rejected the inferred layout"
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
-        if let ["--check-input", _, input, maxSteps] := flags then
-          let some fuel := maxSteps.toNat? | do
-            IO.eprintln "max-steps must be a natural number"
-            return 1
-          let bytes ← IO.FS.readBinFile input
-          let x := ReplayInput.ofBytes bytes res.optProg.rodata
-          let some y := ReplaySpills.replay elf ctx res.optProg res.optCert layout res.entryCert
-              res.helperCerts bytes.size fuel x | do
-            IO.eprintln "input replay rejected (ABI, effects, memory bounds, spill safety, trap or step limit)"
-            return 1
-          IO.println s!"Mono to machine replay passed ({bytes.size} bytes). Program return code = {y.retCode}."
-        else if flags.head? == some "--check-cursor" then
-          unless ReplayLayout.checkCursorLowering ctx layout do
-            IO.eprintln s!"static cursor check failed: {declStr} rejected the allocation-free bundle"
-            return 1
-          IO.println s!"Cursor ABI and static bundle passed ({ctx.cert.nodes.size} nodes)."
-          IO.println "Dynamic loads remain unchecked."
-        else if flags.head? == some "--check-spill" then
+        if flags.head? == some "--check-spill" then
           let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
           let cert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
           unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp cert res.optProg do
@@ -166,8 +146,7 @@ def main (args : List String) : IO UInt32 := do
             return 1
           let nh := res.optProg.helpers.size
           IO.println s!"Whole-program spill frame check passed (depth {layout.maxDepth}, helpers {nh})."
-        unless flags.head? == some "--check-input" do
-          IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
+        IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
       IO.println res.formatCertStats
       return 0
   | "build" :: modStr :: declStr :: rest =>

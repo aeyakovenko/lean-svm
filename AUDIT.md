@@ -7,7 +7,7 @@ per program, and reads **`lean-svm`'s specification surface once** across all pr
 
 - **You read once:** the specification files listed in §1 (sBPF v3 ISA, ELF64 readback, Agave serialization
   ABI & account model, syscall/CPI specifications) and the single top-level chain statement (`ChainRefines`).
-- **You do not read:** the compiler, its optimizers, its translation validators, `CheckedArtifact`, or any
+- **You do not read:** the compiler, its optimizers, its translation validators, certificates, or any
   proof bodies (§3). Lean 4's kernel checks all of them, and the commands in §4 confirm it.
 
 **Audience:** Solana / Rust engineers who know sBPF, ELF, and account serialization. No Lean proof-writing
@@ -44,18 +44,15 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
 | **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,802 / 2,332 | `Query`, `AccountSpec`, `SplTransferCall`, and the declared forms `Handler` (`HandlerForm.lean`) and `VerifiedHandlerN` (`DslMultiWrite.lean`) |
 
 **Measured declaration-level audit surface (`REVIEW-a759fa0.md`, refreshed from `be6aa01`):**
-- Legacy `CheckedArtifact` + `CheckedCursorRuntimeObligations` statements reach **18,573 LOC** raw
-  (**18,452 LOC** deduped after cutting duplicate-name / macro-token artifacts — real delta vs `be6aa01`:
-  `RawDecoder` hash table `-35`, `Dsl*` unroll `+15` moved from Percolator, `#110` spill validators).
-- Restating over `ChainRefines` (with literal `ByteArray` ELF/text/rodata constants) cuts the lean-svm statement
+- Stating over `ChainRefines` (with literal `ByteArray` ELF/text/rodata constants) cuts the lean-svm statement
   closure to **5,318 LOC** raw / **5,270 LOC** deduped (promises + link), **4,159 / 4,111 LOC** (chain vocabulary
   + 12 entrypoints), or **2,393 / 2,388 LOC** (MIN-A, promises over machine outcomes), with remaining compiler-module
   helper dependencies (`IRSyscallSem`, `Proofs.writeByte`/`zeroExt32`, `RawDecoder` jump-label helpers, and
   `RodataTable` from `Compiler.IR` in `ElfReadback.lean`).
 - Extracting `LeanSVM/SBPF/ElfReadback.lean` (importing only `LeanSVM.Compiler.IR`, zero `Compiler.Validate`),
   splitting compiler-free core specification leaves (`SBPF/IsaSemantics.lean`, `Compiler/SyscallSemantics.lean`,
-  `Compiler/ObservationCore.lean`, `Compiler/RuntimeContractCore.lean`), and decoupling `CheckedArtifact` /
-  `HandlerCertified` / `SourceSimulation` from the declaration surface (`Verify/StrictInputCore.lean`, `SvmStep.state` in `Runtime.lean`) slashed the transitive import closures
+  `Compiler/ObservationCore.lean`, `Compiler/RuntimeContractCore.lean`), and decoupling
+  `SourceSimulation` from the declaration surface (`Verify/StrictInputCore.lean`, `SvmStep.state` in `Runtime.lean`) slashed the transitive import closures
   measured by `python3 -B scripts/audit_surface_report.py`:
 
 | Layer | Before (`f89b412`) Mods / Non-Thm / Code / Total LOC | After (`#124` Trim) Mods / Non-Thm / Code / Total LOC | Delta |
@@ -114,22 +111,11 @@ Where:
   enforced per-promise by `LeanSVM/Svm/Checker.lean`).
 - **Proof-side discharge (`FullCursorReplayCertificate.toChainRefines`):**
   [`FullCursorReplayCertificate.toChainRefines`](LeanSVM/Compiler/StrictElfDischargeCursor.lean) discharges
-  `ChainRefines` from a closed `FullCursorReplayCertificate` + `assemble_sound`, keeping
-  `FullCursorReplayCertificate`, `CheckedArtifact`, and `CursorRuntimeInput` inside proof bodies. Its exact
-  proof-side hypotheses are:
-  1. four decidable assembly well-formedness checks (`uniqueLabels`, `insnRegsFit4`, `callOffsetsFitInt32`,
-     `noSyscallCollision`),
-  2. static `.rodata` bound (`roBase + rodata.size ≤ STACK_MEM_LO`),
-  3. CPI privacy (`∀ cpi, cpiTcb cpi → HostRespectsPrivate (cursorSpillPriv ...) cpi (fun _ _ => none)`),
-  4. `SourceCorrespondenceOn RuntimeInputContract` (connecting `dispatch` to `MonoProgram`),
-  5. `hSrcObs : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp → CursorSourceObligations ... x`
-     (quantifier restricted to `RuntimeInputContract` in `#129`, demonstrated on input-reading `readInputEntry` by
-     `witness_readInput_chainRefines` in [`ChainWitnessTest.lean`](LeanSVM/Svm/ChainWitnessTest.lean)), and
-  6. nonzero dispatch error codes (`hErrNz : ∀ x s errCode post, RuntimeInputContract x s →`
-     `dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0`).
-  *(Note: `witness_allocOk_chainRefines` and `witness_readInput_chainRefines` currently name ELF/text arrays computed
-  via `Compiler.ElfReplay`, whereas a deployed program's `Audit/` statement should bind literal `ByteArray` constants
-  so `Compiler.ElfReplay` never enters the statement.)*
+  `ChainRefines` from a closed `FullCursorReplayCertificate` + `assemble_sound`, keeping the certificate inside proof
+  bodies. Beyond the certificate its hypotheses are: the assembly well-formedness checks (`checkAsmBridge`), CPI
+  privacy of the handler the caller supplies, the `NamedFrontendTcb` (the source correspondence of `dispatch` with the
+  extracted `MonoProgram`, and nonzero error codes), and that the source run reaches no refused syscall.
+  `certify --kernel-proof` writes the certificate and discharges these for the programs it supports.
 
 ### 1.4 Rust → Lean Reading Primer (for Solana Engineers)
 
@@ -234,8 +220,8 @@ rather than formal proof:
 - `./scripts/build-and-test.sh` & [`svm-runner/`](svm-runner/): compiles example programs, checks reproducible
   `.so` output (`cmp -s` / `sha256sum`), and runs happy-path and rejection/fault transactions on real
   **LiteSVM `0.18.2` / Agave `4.x` (sBPF v3)**.
-- `./scripts/check-replay.sh`: tests positive and negative replay/fault cases across stack allocation, sysvars,
-  helper walks, dynamic account offsets, mutated ELF bytes, and insufficient fuel.
+- `./scripts/check-certify-examples.sh`: certifies the example programs, runs the frame-layout and spill
+  checks, and refuses an altered ELF.
 
 ---
 
@@ -250,8 +236,7 @@ following needs human audit** (0 audit LOC once a program's top statement is `Ch
 - **All translation validators & replay certificates:** `validateLowerProgramABI*`, `validateOptProgram`,
   `validateMachineProgram`, `checkSpillProgFrame`, `SpillSafe`/`SpillTransfer`/`SpillReachability`/`SpillCertSynth`,
   `LowerRegFacts`, `LowerNarrowMask`, `LowerHelperABI`, `LowerProgramReplay`, `OptimizeReplay`, `MachineReplay`,
-  `ElfReplay`, `CertificateSHA256*`, `FullCursorReplayCertificate`, `CheckedArtifact`, `CursorRuntimeInput`,
-  `CursorSourceObligations`, `CheckedCursorRuntimeObligations`, `RuntimeAdmissibility`, and `ArtifactBinding`.
+  `ElfReplay`, `CertificateSHA256*`, `FullCursorReplayCertificate`, `CellCheck`, `CursorRuntimeInput`, `RuntimeAdmissibility`, and `ArtifactBinding`.
 - **All proof bodies:** every `theorem` body in `LeanSVM/Compiler/*`, `LeanSVM/SBPF/*`, `LeanSVM/Verify/*`,
   `LeanSVM/Svm/*`, and every program's `Proofs/` directory.
 
@@ -281,8 +266,8 @@ lake env lean -DwarningAsError=true LeanSVM/Svm/CheckerTest.lean
 ./scripts/check-kernel.sh LeanSVM.Svm.CheckerDeclTest LeanSVM.Svm.CheckerTest \
   LeanSVM.Verify.DslCheckedResultTest
 
-# 5. Replay & differential suites (positive/negative ELF & LiteSVM execution)
-./scripts/check-replay.sh
+# 5. Certified example builds and differential tests (LiteSVM execution)
+./scripts/check-certify-examples.sh
 ./scripts/build-and-test.sh
 ```
 
@@ -333,28 +318,13 @@ When `cmp -s` succeeds (and the literal `elfBytes` in the program's `ChainRefine
 
 Read this list honestly before relying on any end-to-end claim:
 
-1. **Per-program `ChainRefines` residuals R1–R5 (`#124` / `#127`):**
-   - `FullCursorReplayCertificate.toChainRefines`
-     ([`StrictElfDischargeCursor.lean`](LeanSVM/Compiler/StrictElfDischargeCursor.lean))
-     discharges `ChainRefines` without `hOk`/`hErr` refinement premises or `CheckedArtifact` in the statement, and
-     `#129` restricted `hSrcObs`/`hErrNz` to `RuntimeInputContract` (witnessed on both `allocOkEntry` and
-     input-reading `readInputEntry` via `witness_readInput_chainRefines`).
-   - Open residuals before real Percolator ELFs discharge `ChainRefines` end-to-end:
-     - **R1 (closed in-Lean cert + facts-as-data):** only toy witnesses (`allocOkEntry`, `readInputEntry`) have
-       closed kernel-checked `FullCursorReplayCertificate` terms today (and still name `Compiler.ElfReplay` terms
-       rather than literal `ByteArray` constants). Passing register/narrow facts and ABI tables as data makes
-       chunked lowering node checks and `.text` encoding feasible, while per-block `checkNarrowFacts` and the
-       optimizer, machine, spill, and cursor-bundle validators remain open (`#127`).
-     - **R3 (`HostSafePriv` beyond toys):** discharging `HostRespectsPrivate` for real syscall-heavy handlers
-       (`invoke_signed_c`, `sol_sha256`, `try_find_pda`).
-     - **R4 (`CursorSourceObligations`):** quantifier fixed (`#129`), but per-program source scratch/bump/load-bound
-       proofs remain open beyond the two witnesses.
-     - **R5 (`SourceCorrespondenceOn`):** proving `MetaM` `Lower.lean` LCNF extraction matches `MonoProgram` per
-       program.
+1. **What `--kernel-proof` does not cover (`#173`):** programs that call other programs, programs with stack buffers
+   that call anything but the log, clock, rent and compute-unit syscalls, and programs with `.rodata`, which get
+   `ChainRefines` instead of `CertifiedElf`. `--certify` accepts more programs than this: it runs the checks and states
+   no theorem about the program.
 2. **Native `--certify` execution & unverified peephole pass (`#124` / `#127`):**
-   - Production Percolator builds currently run `lake exe lean-svm certify ...` as native compiled code (a trust
-     level comparable to `native_decide`), rather than kernel-checking a closed `FullCursorReplayCertificate` term
-     with `decide` inside Lean.
+   - `lake exe lean-svm certify ...` without `--kernel-proof` runs the checks as native compiled code (a trust level
+     comparable to `native_decide`); only `--kernel-proof` has the Lean kernel check a theorem.
    - `--certify` currently skips the peephole pass — restoring and composing `verifiedPeepholeOptimize_sound`
      through `of_assembledMachine` (and dropping or proving `bbValueTrackPass`) is tracked in `#127`.
 3. **Declarative `Dsl*` kits & Checker boundary (`#130`, `#132`, `#133`):**
