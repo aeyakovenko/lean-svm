@@ -96,6 +96,70 @@ theorem assemble_segment_append (lp : List (String × Nat)) (roBase : UInt64) (r
     rw [assemble_segment_append lp roBase roSize _ _ ePc rest seg2 bs b2 hSeg h2]
     simp only [bind, Except.bind, pure, Except.pure, ba_app_assoc]
 
+/-! ### Encoding into a list of bytes, for the kernel -/
+/-- `encodeSegment` with the bytes as a list: appending lists costs the kernel the length of the first, appending
+    byte arrays costs it a push for each byte of the second. -/
+def encodeList (lp : List (String × Nat)) (roBase : UInt64) (roSize startPc : Nat) :
+    List Insn → Except String (List UInt8 × Nat)
+  | [] => .ok ([], startPc)
+  | insn :: rest =>
+    match encodeInsn lp roBase roSize startPc insn with
+    | .error e => .error e
+    | .ok b =>
+      match encodeList lp roBase roSize (startPc + insn.slotCount) rest with
+      | .error e => .error e
+      | .ok (bs, endPc) => .ok (b.data.toList ++ bs, endPc)
+
+theorem append_ofList (b : ByteArray) (bs : List UInt8) :
+    b ++ ByteArray.mk bs.toArray = ByteArray.mk (b.data.toList ++ bs).toArray := by
+  apply ByteArray.ext
+  rw [ByteArray.data_append]
+  apply Array.ext'
+  simp
+
+theorem encodeSegment_of_list (lp : List (String × Nat)) (roBase : UInt64) (roSize : Nat) :
+    ∀ (xs : List Insn) (startPc endPc : Nat) (bs : List UInt8),
+      encodeList lp roBase roSize startPc xs = .ok (bs, endPc) →
+      encodeSegment lp roBase roSize startPc xs = .ok (ByteArray.mk bs.toArray, endPc)
+  | [], startPc, endPc, bs, h => by
+    simp only [encodeList, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    rfl
+  | insn :: rest, startPc, endPc, bs, h => by
+    simp only [encodeList] at h
+    split at h
+    · exact nomatch h
+    · rename_i b hb
+      split at h
+      · exact nomatch h
+      · rename_i tail e ht
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        have ih := encodeSegment_of_list lp roBase roSize rest _ _ _ ht
+        simp only [encodeSegment, hb, bind, Except.bind, ih, pure, Except.pure, append_ofList]
+
+theorem encodeList_append (lp : List (String × Nat)) (roBase : UInt64) (roSize : Nat) :
+    ∀ (a c : List Insn) (startPc midPc endPc : Nat) (x y : List UInt8),
+      encodeList lp roBase roSize startPc a = .ok (x, midPc) →
+      encodeList lp roBase roSize midPc c = .ok (y, endPc) →
+      encodeList lp roBase roSize startPc (a ++ c) = .ok (x ++ y, endPc)
+  | [], c, startPc, midPc, endPc, x, y, h1, h2 => by
+    simp only [encodeList, Except.ok.injEq, Prod.mk.injEq] at h1
+    obtain ⟨rfl, rfl⟩ := h1
+    simpa only [List.nil_append] using h2
+  | insn :: rest, c, startPc, midPc, endPc, x, y, h1, h2 => by
+    simp only [encodeList] at h1
+    split at h1
+    · exact nomatch h1
+    · rename_i b hb
+      split at h1
+      · exact nomatch h1
+      · rename_i tail e ht
+        simp only [Except.ok.injEq, Prod.mk.injEq] at h1
+        obtain ⟨rfl, rfl⟩ := h1
+        have ih := encodeList_append lp roBase roSize rest c _ _ _ _ _ ht h2
+        simp only [List.cons_append, encodeList, hb, ih, List.append_assoc]
+
 /-! ### Exact Equivalence with `SBPF.assemble` -/
 private theorem forIn_pass1_eq
     (step : Insn → List (String × Nat) × Nat → Except String (ForInStep (List (String × Nat) × Nat)))

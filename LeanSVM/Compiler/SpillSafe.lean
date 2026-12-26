@@ -169,7 +169,7 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
       .range (if widen && l < x then 0 else min x l)
         (if widen && h > y then 18446744073709551615 else max y h)
     | _, _ => .unknown
-def spillInput (l h : Int) : Bool := 0x300000000 < 0x400000000 + l && 0x400000000 + h < 0xFFFFFFFF00000000
+def spillInput (l h : Int) : Bool := 0x300000000 < 0x400000000 + l && 0x400000000 + h < 0x10000000000000000
 private def SpillVal.shift (a : SpillVal) (d : Int) : SpillVal :=
   match a with
   | .accOffset k l h =>
@@ -282,7 +282,10 @@ private def spillRefine (s : SpillState) (r : VReg) (op : CmpOp) (v : SpillVal) 
     let spans := if (!len && lo == 255 && hi == 255) || (len && (k == 0 || s.spans.getD k 0 > 0)) then
       s.spans.insert k (max n (s.spans.getD k 0)) else s.spans
     return { (s.put r (.header k len lo hi)) with spans }
-  if op == .eq || op == .ult || op == .ule || op == .uge || op == .ugt || op == .ne then return s.put r (.range lo hi)
+  if op == .eq || op == .ult || op == .ule || op == .uge || op == .ugt || op == .ne then
+    -- As `spillRefineVal`: between the input's start and near the top of the address space.
+    return s.put r (if 0x400000000 ≤ lo && 2 ^ 63 ≤ hi && hi < 2 ^ 64 - 1 then
+      .inputPtr (lo - 0x400000000) (hi - 0x400000000) else .range lo hi)
   return s
 private def spillMerge [BEq κ] [Hashable κ] [BEq α] (a b : Std.HashMap κ α) (d : α)
     (join : α → α → α) : Std.HashMap κ α × Bool := Id.run do
