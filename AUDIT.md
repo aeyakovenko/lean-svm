@@ -57,6 +57,8 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
   the log, clock, rent and compute-unit syscalls. A program with `.rodata` gets the theorem `ChainRefines`
   ([`Svm/Chain.lean`](LeanSVM/Svm/Chain.lean)) in place of `CertifiedElf`.
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.
+- The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
+  `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
 - Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
 
 ## Go on only as far as you need
