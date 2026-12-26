@@ -1089,36 +1089,12 @@ private def termUseRegs : Term → List VReg
   | .unreach => []
   | .retTagWord t w => [t, w]
 
+/-- The sizes of the stack buffers `f` allocates. The statement holds the size as an immediate, so the register with
+    the source's size is read by no statement and only this list keeps its fact. -/
 private def candidateAllocSizes (f : Func) : List Nat :=
-  if f.stackAllocBytes == 0 then []
-  else
-    let rec scanStmts (offs sizes : List Nat) : List Stmt → List Nat × List Nat
-      | [] => (offs, sizes)
-      | .stackAddr _ off :: rest =>
-        let offs' :=
-          if off.toInt < 0 then
-            let o := (-off.toInt).toNat
-            if offs.contains o then offs else o :: offs
-          else offs
-        scanStmts offs' sizes rest
-      | .syscall _ sym _ :: rest =>
-        let extra? :=
-          if sym == "sol_get_clock_sysvar" then some 40
-          else if sym == "sol_get_rent_sysvar" then some 24
-          else none
-        let sizes' := match extra? with
-          | some sz => if sizes.contains sz then sizes else sz :: sizes
-          | none => sizes
-        scanStmts offs sizes' rest
-      | _ :: rest => scanStmts offs sizes rest
-    let (offs, baseSizes) := f.blocks.toList.foldl
-      (fun (os, ss) b => scanStmts os ss b.stmts.toList) ([0, f.stackAllocBytes], [])
-    offs.foldl (fun acc a =>
-      offs.foldl (fun acc2 b =>
-        if b < a then
-          let d := a - b
-          if acc2.contains d then acc2 else d :: acc2
-        else acc2) acc) baseSizes
+  f.blocks.toList.flatMap fun b => b.stmts.toList.filterMap fun
+    | .alloc _ size => some size.toInt.toNat
+    | _ => none
 
 /-- Registers that can be read across a basic-block boundary in `f`: function params, block
     params, any register read in a block before being defined in that block, and stack-allocation
@@ -1142,10 +1118,7 @@ private def crossBlockKeepRegs (f : Func) : Option (Array Bool) :=
       let (keep2, defs) := b.stmts.toList.foldl (fun (kp, defs) s =>
         let kp0 := match s with
           | .constImm d w =>
-            if !allocSizes.isEmpty && 0 < w.toNat && w.toNat ≤ f.stackAllocBytes then
-              let aligned := ((w.toNat + 7) / 8) * 8
-              if allocSizes.contains aligned then kp.set! d true else kp
-            else kp
+            if 0 < w.toNat && allocSizes.contains (((w.toNat + 7) / 8) * 8) then kp.set! d true else kp
           | _ => kp
         let kp' := (stmtUseRegs s).foldl (fun a u =>
           if defs.contains u then a else a.set! u true) kp0
