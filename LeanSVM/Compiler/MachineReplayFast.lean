@@ -116,13 +116,16 @@ def operandCodeL (ls : List (VReg × Loc)) : Term → List Insn
   | .ret v =>
     let (vr, code) := loadVRegL ls v .r0 #[]
     (if vr == Reg.r0 then code else code.push (.alu64Reg .mov .r0 vr)).toList
+  | .retTagWord t w =>
+    (emitSingleLocMove (.reg .r1) (getLocL ls w) .r5
+      (emitSingleLocMove (.reg .r0) (getLocL ls t) .r5 #[])).toList
   | _ => []
 
 theorem operandCode_eq_L (alloc : AllocResult) (ls : List (VReg × Loc))
     (h : ∀ v, alloc.locs.get? v = ls.lookup v) (t : Term) :
     operandCode alloc t = operandCodeL ls t := by
   cases t
-  all_goals simp only [operandCode, operandCodeL, loadVReg_eq_L alloc ls h]
+  all_goals simp only [operandCode, operandCodeL, loadVReg_eq_L alloc ls h, getLoc_eq_L alloc ls h]
   all_goals rfl
 
 def targetChecksBoolL (base total : Nat) (inCert outCert : List (BlockId × List VReg))
@@ -262,7 +265,6 @@ def checkDataRefinementL (f : Func) (code : Array Insn) (total : Nat)
   (match b.term with
    | .brCmp _ _ r _ _ _ _ =>
      if isNonRegLocL ls r then live.all (fun v => getLocL ls v != .reg .r5) else true
-   | .retTagWord _ _ => false
    | _ => true)
 
 theorem checkDataRefinement_eq_L (fc : FuncCert) (ls : List (VReg × Loc))
@@ -352,7 +354,7 @@ def emittedChecksAtL (f : Func) (orderedBlocks : Array Block) (ls : List (VReg �
   checkPath code (code.size + 1) tpc opCode dpc &&
   (termArms b.term).all (checkArmAtL f ls code b dpc) &&
   (match b.term with
-   | .ret _ => decide (code[dpc]? = some .exit)
+   | .ret _ | .retTagWord _ _ => decide (code[dpc]? = some .exit)
    | .unreach => false
    | _ => true) &&
   decide (code.toList.take tpc = marked.toList.take tpc)
