@@ -1,6 +1,6 @@
 /-
   LeanSVM.Compiler.StrictElfDischarge (Milestone M15, `#169` / `lean-svm#73`):
-  Capstone end-to-end strict ELF discharge composing M3–M14c (`CheckedArtifact`, `MachineReplay`,
+  Runtime admissibility of a program from its certificates (`MachineReplay`,
   `OptimizeReplay`, `LowerProgramReplay`, `ElfReplay`, `SHA256Trace`, `ExecutionContract`,
   `RuntimeFrameSafety`, `SpillReachability`, `RuntimeHostSafety`, `SourceSimulationGen`)
   into `fullReplay_to_checkedArtifact`. Zero `Lean.Environment`, strictly standard axioms.
@@ -76,30 +76,15 @@ theorem cpi_syscallArgsSafe_of_contract (vis prot priv : Ptr → Prop)
 
 /-! ## 2. Runtime admissibility from a frame layout -/
 
-/-- `RuntimeAdmissibility` from the input layout alone (no `cpiBaselineNone`), so it also
-    applies to CPI-callee entry (`lean-svm#172`). -/
-theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List FuncCert}
-    {fcert : FrameLayoutCert} {scert : SpillProgCert} {entryParam : VReg}
-    {x : Input} {s : SvmState}
-    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
-    (hProg : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
+/-- The entry frame's spill model, with the account walk where the certificate has one. -/
+theorem exists_initSpill {p : Program} {scert : SpillProgCert} {entryParam : VReg} {x : Input} {s : SvmState}
     (hParams : p.entry.params = #[entryParam])
     (hEnv : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
     (hValid : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen)
-    (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) (hSp : x.initStackSp = sbpfInitStackSp)
-    (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
-    (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
-    (hZero : scert.allocLo.isSome = true → Proofs.loadBytes x.initMem stackCell .b8 = 0)
-    (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
-    (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
-      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
-    (hSysRo : SyscallPreservesRodata p x)
-    (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
-    RuntimeAdmissibility p ec hs x := by
-  have hL := hLay
-  have hC := hCert
-  simp only [checkFrameLayout, checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at hL hC
-  have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
+    (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) :
+    ∃ walk? : Option SpillWalkSpec, walk?.isSome = scert.useAccWalk ∧
+      SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo scert.entry.summary.calleeEntry
+        (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk? := by
   obtain ⟨specs, ixLen, hVal⟩ := hValid
   let ws : SpillWalkSpec := ⟨s, specs, ixLen, hPtr ▸ hVal⟩
   let walk? : Option SpillWalkSpec := if scert.useAccWalk then some ws else none
@@ -118,6 +103,33 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
       scert.entry.summary.calleeEntry
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk? :=
     hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hPtr ▸ ⟨by decide, by decide⟩)
+  exact ⟨walk?, hWalk, hInitSpill⟩
+
+/-- `RuntimeAdmissibility` from the input layout alone (no `cpiBaselineNone`), so it also
+    applies to CPI-callee entry (`lean-svm#172`). -/
+theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List FuncCert}
+    {fcert : FrameLayoutCert} {scert : SpillProgCert} {entryParam : VReg}
+    {x : Input} {s : SvmState}
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hProg : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
+    (hParams : p.entry.params = #[entryParam])
+    (hEnv : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
+    (hValid : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen)
+    (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
+    (hZero : scert.allocLo.isSome = true → Proofs.loadBytes x.initMem stackCell .b8 = 0)
+    (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
+    (hSysRo : SpillReachability.SyscallRodataOk scert p x)
+    (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
+    RuntimeAdmissibility p ec hs x := by
+  have hL := hLay
+  have hC := hCert
+  simp only [checkFrameLayout, checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at hL hC
+  have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
+  obtain ⟨walk?, hWalk, hInitSpill⟩ := exists_initSpill (p := p) hParams hEnv hValid hPtr hMem
   obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
     (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
     hInitSpill hZero hRodata hRoBound hSysRo
@@ -155,7 +167,7 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
     (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
     (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
       x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
-    (hSysRo : SyscallPreservesRodata p x)
+    (hSysRo : SpillReachability.SyscallRodataOk scert p x)
     (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
     RuntimeAdmissibility p ec hs x :=
   runtimeAdmissibility_of_layout hLay hCert hProg hParams hEnv hContract.serializedValid
@@ -995,7 +1007,7 @@ theorem evilMatcher_access_and_frame {x : Input} {s : SvmState}
     initEntry_models rfl rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
   exact reach_access_disjoint_frameSpills (by decide) (by decide) hB.1 hB.2
     (hSp ▸ evilMatcher_accepted_frame) hPriv hInit (fun _ => hContract.stackZero) hMir hRo
-    (noSyscalls_preservesRodata (by decide))
+    (.inl (noSyscalls_preservesRodata (by decide)))
 
 private theorem evilMatcher_slot_outside_priv {m : Nat} (hm : m ≤ 16) :
     ¬ frameSpillPrivate evilMatcherProg evilMatcherFrameCert evilMatcherFuncCert [] sbpfInitStackSp
@@ -1046,7 +1058,7 @@ theorem parseIxOnly_runtimeAdmissibility {x : Input} {s : SvmState}
     RuntimeAdmissibility parseIxOnlyProg parseIxOnlyCert [] x :=
   runtimeAdmissibility_of_frameSpill (by decide) (by decide) parseIxOnly_checkSpillProgFrame
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
-    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
+    (.inl (noSyscalls_preservesRodata (by decide))) (noSyscalls_hostContract_priv _ (by decide) x)
 
 private theorem reach_head {p ec hs x f fc d saved s ss ir env}
     (hr : Reach p ec hs x f fc d saved (.stmts (s :: ss)) ir env) :
@@ -1121,7 +1133,7 @@ theorem syscallInit_runtimeAdmissibility {x : Input} {s : SvmState}
     (show checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
       (sbpfInitStackSp.toNat : Int) syscallInitSpillCert syscallInitProg = true from by decide +kernel)
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
-    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
+    (.inl fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
   intro f fc d saved dst sym args ss D ir env hr _ _ _ _ _
   have hB := reach_head hr.toReach
   obtain ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, rfl, _, rfl⟩ := syscallInit_reach_inv hr.toReach
@@ -1296,7 +1308,7 @@ theorem evilWalk_runtimeAdmissibility {x : Input} {s : SvmState}
   refine runtimeAdmissibility_of_frameSpill (by decide) (by decide)
     evilWalk_check.1 rfl rfl hContract hSp hPriv
     (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
-    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
+    (.inl fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
   intro f fc d saved dst sym args ss D ir env hr _ _ _ _ _
   obtain ⟨rfl, rfl, rfl, rfl, hL⟩ := evilWalk_reach_inv hr.toReach
   have hSpIr : ir.stackPtr = x.initStackSp := by simpa using reach_stackPtr hr.toReach
@@ -1382,7 +1394,7 @@ theorem helperLoop_runtimeAdmissibility {x : Input} {s : SvmState}
     RuntimeAdmissibility helperLoopProg helperLoopEntryCert helperLoopHelperCerts x :=
   runtimeAdmissibility_of_frameSpill (by decide) (by decide) helperLoop_check
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
-    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
+    (.inl (noSyscalls_preservesRodata (by decide))) (noSyscalls_hostContract_priv _ (by decide) x)
 
 private def stepHelperFn2 : Func :=
   { name := "fn_2_", labelPrefix := "fn_2_", isEntry := false, params := #[20],
@@ -1450,7 +1462,7 @@ theorem stepHelperLoop_runtimeAdmissibility {x : Input} {s : SvmState}
     RuntimeAdmissibility stepHelperProg stepHelperEntryCert stepHelperHelperCerts x :=
   runtimeAdmissibility_of_frameSpill (by decide) (by decide) stepHelperLoop_check.1
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
-    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
+    (.inl (noSyscalls_preservesRodata (by decide))) (noSyscalls_hostContract_priv _ (by decide) x)
 theorem stepHelperLoop_exec_2accts :
     let emptyChain : Chain := { accts := fun _ => none }
     let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]

@@ -151,4 +151,79 @@ def reads : List (String × Array VReg) :=
 /-- info: true -/
 #guard_msgs in #eval reads.all fun (sym, args) => !accepted (calls sym args)
 
+/-! A frame address, as a store would take it: the clock into the 40 bytes below `r10`, and not 8 bytes higher, where
+it would pass the end. -/
+
+def framed (off : Int16) : Program where
+  entry := { body #[] with
+    stackAllocBytes := 40
+    blocks := #[{ id := 0, term := .ret 4,
+                  stmts := #[.alloc 1 8, .stackAddr 5 off, .syscall (some 6) "sol_get_clock_sysvar" #[5],
+                    .constImm 4 0] }] }
+  helpers := #[]
+  rodata := ByteArray.empty
+
+private def framedAccepted (p : Program) : Bool :=
+  let fc := funcCert p.entry
+  checkSpillProgFrame frames { fc with alloc := { fc.alloc with totalStackBytes := 40 } } [] 0x200001000 (cert p) p
+
+/-- info: true -/
+#guard_msgs in #eval framedAccepted (framed (-40))
+/-- info: false -/
+#guard_msgs in #eval framedAccepted (framed (-32))
+
+/-! Two buffers joined (lean-svm#173): every `alloc` points into the same region, so `v5`, the buffer of 40 bytes or
+the one of 64, keeps the room both have, 40 bytes. -/
+
+def joined (extra : Array Stmt) : Program where
+  entry := { body #[] with
+    blocks := #[
+      { id := 0, term := .brCmpImm .eq 3 0 1 #[] 2 #[],
+        stmts := #[.alloc 1 40, .alloc 2 64, .load .b1 3 0 0, .constImm 4 0] },
+      { id := 1, term := .jmp 3 #[], stmts := #[.mov 5 1] },
+      { id := 2, term := .jmp 3 #[], stmts := #[.mov 5 2] },
+      { id := 3, term := .ret 4, stmts := extra }] }
+  helpers := #[]
+  rodata := ByteArray.empty
+
+/-- info: true -/
+#guard_msgs in #eval accepted (joined #[.load .b8 6 5 32, .store .b8 5 32 4])
+-- One byte more than the room.
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.store .b8 5 33 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.load .b8 6 5 33])
+-- A shift takes from the room.
+/-- info: true -/
+#guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 32, .store .b8 6 0 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 33, .store .b8 6 0 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 40, .store .b1 6 0 4])
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 32, .binImm .add64 7 6 8, .store .b1 7 0 4])
+/-! The clock and the rent are written where a store may write (`sysvarPtrOk`): the room must hold them, and the
+input is no place for them. -/
+
+/-- info: true -/
+#guard_msgs in #eval accepted (clockInto 40)
+/-- info: false -/
+#guard_msgs in #eval accepted (clockInto 39)
+/-- info: true -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 24, .syscall (some 6) "sol_get_clock_sysvar" #[5]])
+-- Shifted past the room.
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 32, .syscall (some 6) "sol_get_clock_sysvar" #[5]])
+/-- info: true -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 40, .syscall (some 6) "sol_get_rent_sysvar" #[5]])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.binImm .add64 5 1 48, .syscall (some 6) "sol_get_rent_sysvar" #[5]])
+/-- info: false -/
+#guard_msgs in #eval accepted (program #[.syscall (some 6) "sol_get_clock_sysvar" #[0]])
+-- A joined buffer pointer, by the room both have.
+/-- info: true -/
+#guard_msgs in #eval accepted (joined #[.syscall (some 6) "sol_get_clock_sysvar" #[5]])
+/-- info: false -/
+#guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 8, .syscall (some 7) "sol_get_clock_sysvar" #[6]])
+
 end LeanSVM.Compiler.SpillAllocTest

@@ -135,7 +135,7 @@ theorem toRuntimeAdmissibility (c : FullCursorReplayCertificate) {x : Input} {s 
       (c.machineReplay.helperReplays.map (·.fc)) x :=
   runtimeAdmissibility_of_frameSpill c.hFrameLayout c.hCertFrames c.hSpillProgFrame
     c.hSpillEntryParams c.hSpillEntryEnv hContract hIn.spEq hIn.privEq hIn.rodata hIn.roBound
-    hIn.cpiPriv (c.syscallPreservesRodata x s hContract hIn.spEq hIn.roBound)
+    hIn.cpiPriv (.inl (c.syscallPreservesRodata x s hContract hIn.spEq hIn.roBound))
     (c.hostSafe x s hContract hIn.spEq hIn.privEq hIn.cpiPriv)
 /-- Discharge all five M13a-d `CursorObligationsCert` via `cursorConditions_of_replay_cert`
     using certificate-checked facts-as-data (ZERO `computeRegFacts`). -/

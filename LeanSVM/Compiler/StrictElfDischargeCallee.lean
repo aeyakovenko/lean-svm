@@ -140,7 +140,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
         rw [(marshalCpiCalleeStateWith_elim hMar).2.1]
         exact loadBytes_calleeMem_stackCell _ _ _ _ _ (hRo ▸ hIn'.roBound))
       hIn'.roBound hIn'.cpiPriv
-      (hTcb.syscallPreservesRodata x' s hDom hIn'.roBound)
+      (.inl (hTcb.syscallPreservesRodata x' s hDom hIn'.roBound))
       (hTcb.hostSafe x' s hDom hIn'.privEq hIn'.cpiPriv)
     have hObs := cursorObligationsCert_of_frontend c (x := abiObservationInput x') hAbi.2
       (fun _ => hTcb.boundaryAddrs _ s hAbi) (fun _ h => hTcb.extraSyscalls h _ s hAbi)
