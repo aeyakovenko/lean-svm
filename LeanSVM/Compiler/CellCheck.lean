@@ -6,7 +6,11 @@
 -/
 import LeanSVM.Compiler.CellNormalSound
 import LeanSVM.Compiler.LowerStackCell
-import LeanSVM.Compiler.StrictElfDischargeCursor
+import LeanSVM.Compiler.StrictElfDischarge
+import LeanSVM.Compiler.LowerReachEndToEnd
+import LeanSVM.Compiler.HostSafeCert
+import LeanSVM.Svm.Chain
+import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
@@ -15,7 +19,7 @@ namespace LeanSVM.Compiler.CellCheck
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics EntrypointSemantics LowerProofs
 open LowerCertificate LowerIRBridge ProgramRefinement ProgramMachine ProgramEndToEnd ProgramCallRefinement
 open CertifiedAdmissibility ExecutionContract RuntimeFrameSafety SpillReachability RuntimeHostSafety
-open StrictElfDischarge StrictElfDischargeCursor HostSafePrimitives HostSafeCert CompileProofs LowerStackCell
+open StrictElfDischarge HostSafePrimitives HostSafeCert CompileProofs LowerStackCell
 open LowerCursorDisplaced LeanSVM.Compiler.Proofs ProgramBlockRefinement
 
 /-- The frame certificate of `f` with no spill slots: the check runs on the IR, before registers are allocated. -/
@@ -27,19 +31,19 @@ def noSpill (f : Func) : FuncCert :=
 def checkArity (p : Program) : Bool :=
   (p.entry :: p.helpers.toList).all fun f => f.blocks.toList.all fun b => b.stmts.toList.all fun s =>
     match s with
-    | .call _ name args => match findHelper? p.helpers.toList name with
+    | .call _ name args | .callTagWord _ _ name args => match findHelper? p.helpers.toList name with
       | some hf => args.size == hf.params.size
       | none => true
     | _ => true
 
 /-- The certificate. Everything in it is computed and checked by evaluation. -/
-structure RawCellCheck (c : FullCursorReplayCertificate) where
+structure RawCellCheck (target : Program) where
   norm : Program
   facts : List CellNormal.FuncFacts
   frame : FrameLayoutCert
   spill : SpillProgCert
   entryParam : VReg
-  hNorm : CellNormal.checkNormal facts c.lowerReplay.target norm = true
+  hNorm : CellNormal.checkNormal facts target norm = true
   hAllocates : norm.allocates = true
   hLayout : checkFrameLayout frame norm = true
   hFrames : checkCertFrames frame (noSpill norm.entry) (norm.helpers.toList.map noSpill) = true
@@ -148,7 +152,8 @@ private theorem call_twin {sym : String} (allowed : sym ∈ staticHostSyscalls)
 /-! ## From the rewrite to the raw program -/
 
 theorem cellClean_of_normal {facts : List CellNormal.FuncFacts} {raw norm : Program} {x : Input}
-    (ok : CellNormal.checkNormal facts raw norm = true) (clean : CellClean norm x) : CellClean raw x := by
+    (ok : CellNormal.checkNormal facts raw norm = true) (clean : CellClean norm x)
+    (hRaw : raw.allocates = true) (hNorm : norm.allocates = true) : CellClean raw x := by
   have follow : ∀ blk blk', findBlock? norm.entry.blocks.toList 0 = some blk' →
       CellNormal.Rel (initCursor raw x blk) (initCursor norm x blk') →
       ∀ c, CursorReach raw (initCursor raw x blk) c →
@@ -171,20 +176,40 @@ theorem cellClean_of_normal {facts : List CellNormal.FuncFacts} {raw norm : Prog
       unfold calleeInit
       rw [rel.st, rel.env]
       exact inner
-  constructor
-  · intro blk c s rest found h head noAlloc
-    obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
+    | @enterTagWord c tag word name args rest hf blk _ head helper entry ih =>
+      obtain ⟨a', reach, rel⟩ := ih
+      obtain ⟨t, ts, f, head', one, holds, _⟩ := rel.next head
+      obtain rfl : t = _ := (CellNormal.checkStmt_sound holds one).resolve_right fun w => by cases w.1
+      obtain ⟨hg, blk2, helper', entry', _, inner⟩ := CellNormal.Rel.call ok (vals := args.toList.map c.st.vregs)
+        (mem := c.st.mem) (sp := c.st.stackPtr + 4096) (ro := c.st.rodataBase) (bytes := c.st.rodataBytes)
+        (env := c.env) helper entry
+      refine ⟨calleeInit a' hg blk2 args, .enterTagWord reach head' helper' entry', ?_⟩
+      unfold calleeInit
+      rw [rel.st, rel.env]
+      exact inner
+  have same : norm.allocates = raw.allocates := hNorm.trans hRaw.symm
+  refine ⟨fun _ blk c s rest found h head noAlloc => ?_,
+    fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_,
+    fun blk c dst sym args rest mem found h head agree none_ => ?_⟩
+  · obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
     obtain ⟨c', reach, rel'⟩ := follow blk blk' found' rel c h
     obtain ⟨t, ts, head', keeps, back⟩ := rel'.disjoint head
-    exact back CellByte (clean.statements blk' c' t ts found' reach head' (keeps noAlloc))
-  · intro blk c dst sym args rest mem found h head agree rv mem' env' run
-    obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
+    exact back _ (same ▸ clean.statements hNorm blk' c' t ts found' reach head' (keeps noAlloc))
+  · obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
     obtain ⟨c', reach, rel'⟩ := follow blk blk' found' rel c h
     obtain ⟨t, ts, f, head', one, holds, _⟩ := rel'.next head
     obtain rfl : t = _ := (CellNormal.checkStmt_sound holds one).resolve_right fun w => by cases w.1
     have := clean.syscalls blk' c' dst sym args ts mem found' reach head'
     rw [rel'.st, rel'.env] at this
+    rw [same] at this
     exact this agree rv mem' env' run
+  · obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
+    obtain ⟨c', reach, rel'⟩ := follow blk blk' found' rel c h
+    obtain ⟨t, ts, f, head', one, holds, _⟩ := rel'.next head
+    obtain rfl : t = _ := (CellNormal.checkStmt_sound holds one).resolve_right fun w => by cases w.1
+    have := clean.refusals blk' c' dst sym args ts mem found' reach head'
+    rw [rel'.st, rel'.env, same] at this
+    exact this agree none_
 
 /-! ## Every cursor of the run has an admissibility state -/
 
@@ -308,6 +333,25 @@ private theorem Tracked.of_reach {first c : IRCursor} (start : Tracked p ec hs x
     · rcases List.mem_cons.1 hfr with rfl | hfr
       · exact .inl (active q (.inl inside))
       · exact .inl (active q (.inr ⟨fr, hfr, inside⟩))
+  | @enterTagWord c tag word name args rest hf blk _ head helper entry ih =>
+    obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, active⟩ := ih
+    have irReach := reach_to_irReach reach.toReach
+    rw [head] at reach irReach
+    have member : noSpill hf ∈ hs := covers ▸ List.mem_map_of_mem (List.mem_of_find?_eq_some helper)
+    have size : args.size = hf.params.size := by
+      obtain ⟨inside, b, hb, sub⟩ := irReach.loc_in_prog
+      have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 arity _ inside) b hb)
+        _ (sub _ List.mem_cons_self)
+      simpa only [helper, beq_iff_eq] using this
+    have next := ReachD.calleeTagWord reach helper size member rfl
+    have sp : (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
+        c.st.rodataBytes).stackPtr = c.st.stackPtr + 4096 := LowerProofs.bindParallelVals_stackPtr _ _
+    refine Tracked.block entry next fun q hq => ?_
+    rcases hq with inside | ⟨fr, hfr, inside⟩
+    · exact .inr (sp ▸ inside)
+    · rcases List.mem_cons.1 hfr with rfl | hfr
+      · exact .inl (active q (.inl inside))
+      · exact .inl (active q (.inr ⟨fr, hfr, inside⟩))
 
 /-- No statement but `alloc`, and no syscall, touches the cell, at any cursor of the run. -/
 private theorem cellClean_of_admissible (allocates : p.allocates = true)
@@ -319,24 +363,44 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
     exact Tracked.block found .entry fun q hq => sp ▸ hq
   have disjoint : ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
       CursorReach p (initCursor p x blk) c → c.stmts = s :: rest → (∀ d n, s ≠ .alloc d n) →
-      stmtMemDisjointFromSpills CellByte c.st s := by
+      stmtMemDisjointFromSpills (CellByte p.allocates) c.st s := by
     intro blk c s rest found h head noAlloc
     obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, _⟩ :=
       Tracked.of_reach admissible covers arity (start blk found) h
     rw [head] at reach
     have safe := admissible.access _ _ _ _ _ _ _ _ _ reach
-    have sub : ∀ q, CellByte q → accessAvoid (cellOf p) (ActiveAndSaved fc c.st.stackPtr saved) D s q := by
+    have sub : ∀ q, CellByte p.allocates q → accessAvoid (cellOf p) (ActiveAndSaved fc c.st.stackPtr saved) D s q := by
       intro q hq
       unfold accessAvoid
       split
       case h_1 d n => exact absurd rfl (noAlloc d n)
-      case h_2 => exact .inr ⟨allocates, hq⟩
+      case h_2 => exact .inr ⟨allocates, hq.2⟩
     unfold stmtAccessSafe at safe
     cases s <;> simp only [stmtMemDisjointFromSpills] at safe ⊢
     case alloc d n => exact absurd rfl (noAlloc d n)
     case rodataLoad => exact ⟨fun k hk hc => safe.1 k hk (sub _ hc), safe.2⟩
     all_goals exact fun k hk hc => safe k hk (sub _ hc)
-  refine ⟨disjoint, fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_⟩
+  refine ⟨fun _ => disjoint, fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_,
+    fun blk c dst sym args rest mem found h head agree none_ => ?_⟩
+  rotate_left
+  · cases run : solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env with
+    | none => rfl
+    | some res =>
+      obtain ⟨rv, mem', env'⟩ := res
+      obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, active⟩ :=
+        Tracked.of_reach admissible covers arity (start blk found) h
+      rw [head] at reach
+      have priv := ReachD.dirty_subset_private (fun _ _ _ _ _ _ _ r => (admissible.frame _ _ _ _ _ _ _ r).2.2.2.2.2.1)
+        reach
+      have frame := (admissible.host _ _ _ _ _ _ _ _ _ _ _ reach active priv).2.1 c.st.mem rv mem' env'
+        (fun _ _ => rfl)
+      have irReach := reach_to_irReach reach.toReach
+      have allowed : sym ∈ staticHostSyscalls := by
+        simp only [checkHostSafeStatic, Bool.and_eq_true] at host
+        exact syscall_sym_mem_of_hasOnlySyscallsIn host.1 irReach
+      obtain ⟨_, run', _⟩ := call_twin allowed (m2 := mem) run
+      rw [run'] at none_
+      cases none_
   obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, active⟩ :=
     Tracked.of_reach admissible covers arity (start blk found) h
   rw [head] at reach
@@ -353,22 +417,23 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
       reach
     have frame := (admissible.host _ _ _ _ _ _ _ _ _ _ _ reach active priv).2.1 c.st.mem rv mem'' env'
       (fun _ _ => rfl)
-    exact (frame.2 run' _ run').2 a (.inr ⟨allocates, ha⟩)
+    exact (frame.2 run' _ run').2 a (.inr ⟨allocates, ha.2⟩)
 
 end Run
 
-/-- The raw program keeps away from the stack cell. -/
-theorem cellClean_of_check {c : FullCursorReplayCertificate} (k : RawCellCheck c) {x : Input} {s : SvmState}
-    (contract : RuntimeInputContract x s) (input : CursorRuntimeInput c x) :
-    CellClean c.lowerReplay.target x := by
-  have rodata : k.norm.rodata = c.lowerReplay.target.rodata := by
+/-- The raw program keeps away from the stack cell. `optProg` is the program the raw one is optimized to. -/
+theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) {x : Input} {s : SvmState}
+    (contract : RuntimeInputContract x s) (hRo : target.rodata = optProg.rodata) (spEq0 : x.initStackSp = sbpfInitStackSp)
+    (mirror0 : RodataMirror x.initMem x.rodataBase optProg.rodata)
+    (roBound : x.rodataBase.toNat + optProg.rodata.size ≤ STACK_MEM_LO.toNat) :
+    CellClean target x := by
+  by_cases allocates : target.allocates = true
+  case neg => exact CellClean.of_no_alloc (by simpa using allocates)
+  have rodata : k.norm.rodata = target.rodata := by
     have h := k.hNorm
     unfold CellNormal.checkNormal at h
     rw [Bool.and_eq_true] at h
     exact (ByteArray.ext (by simpa using h.2)).symm
-  have optRodata : c.lowerReplay.target.rodata = c.optReplay.optProg.rodata :=
-    c.hOptLink ▸ (OptimizeReplay.OptProgramReplay.sound solanaSyscallSem OptimizeProofs.solanaSyscallSem_memsetSpec
-      c.optReplay).2.2.1
   -- the same input, with no private region: there are no spills before registers are allocated
   let region := frameSpillPrivate k.norm k.frame (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill)
     x.initStackSp
@@ -392,24 +457,24 @@ theorem cellClean_of_check {c : FullCursorReplayCertificate} (k : RawCellCheck c
   have contractRaw : RuntimeInputContract xr s :=
     ⟨contract.inputRep, contract.ptrEq, contract.stackGeometry, fun a h => (empty a h).elim,
       contract.cleanReturnData, contract.supportedHostOps, contract.cpiBaselineNone, contract.stackZero,
-      contract.callerOrigLensValid⟩
+      contract.modelStackStart, contract.callerOrigLensValid⟩
   have sameMem : ∀ m1 m2 : UInt64 → UInt8, MemAgreeOutside region m1 m2 → m1 = m2 :=
     fun _ _ h => funext fun a => h a (empty a)
   have cpiPriv : HostRespectsPrivate region x.hostState.cpiHandler x.hostState.cpiReturnDataHandler :=
     ⟨fun m1 m2 _ h _ => by cases sameMem m1 m2 h; exact ⟨rfl, fun _ _ => rfl⟩,
       fun m1 m2 _ h _ => by cases sameMem m1 m2 h; rfl⟩
   have mirror : RodataMirror x.initMem x.rodataBase k.norm.rodata := by
-    rw [rodata, optRodata]
-    exact input.rodata
+    rw [rodata, hRo]
+    exact mirror0
   have bound : x.rodataBase.toNat + k.norm.rodata.size ≤ STACK_MEM_LO.toNat := by
-    rw [rodata, optRodata]
-    exact input.roBound
-  have spEq : xr.initStackSp = sbpfInitStackSp := input.spEq
+    rw [rodata, hRo]
+    exact roBound
+  have spEq : xr.initStackSp = sbpfInitStackSp := spEq0
   have lay := k.hLayout
   have frames := k.hLayout
   simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at lay
   have bounds := sbpfInitStackSp_frame_bounds lay.1.1.2 lay.1.1.1
-  have spNat : xr.initStackSp.toNat = sbpfInitStackSp.toNat := congrArg _ input.spEq
+  have spNat : xr.initStackSp.toNat = sbpfInitStackSp.toNat := congrArg _ spEq
   have lo : STACK_MEM_LO.toNat + k.frame.maxFrameBytes ≤ xr.initStackSp.toNat := spNat ▸ bounds.1
   have hi : xr.initStackSp.toNat + 4096 * k.frame.maxDepth ≤ STACK_MEM_HI.toNat := spNat ▸ bounds.2
   have admissible : RuntimeAdmissibility k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr :=
@@ -419,7 +484,7 @@ theorem cellClean_of_check {c : FullCursorReplayCertificate} (k : RawCellCheck c
       (hostSafe_of_checkHostSafeStatic k.hHost frames k.hFrames k.hCerts lo hi)
   have clean : CellClean k.norm xr :=
     cellClean_of_admissible admissible rfl k.hArity k.hAllocates k.hHost
-  exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls⟩
+  exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals⟩ allocates k.hAllocates
 
 end LeanSVM.Compiler.CellCheck
 

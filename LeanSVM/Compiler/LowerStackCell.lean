@@ -321,7 +321,7 @@ theorem good_segs {p : Program} {s s' : List IRCursor} (h : StackSegs p s s') :
 
 /-- No statement but `alloc`, and no syscall, touches the stack cell, at any cursor the run reaches. -/
 structure CellClean (p : Program) (x : Input) : Prop where
-  statements : ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
+  statements : p.allocates = true → ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = s :: rest → (∀ d n, s ≠ .alloc d n) →
     stmtMemDisjointFromSpills (CellByte p.allocates) c.st s
   syscalls : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
@@ -336,6 +336,21 @@ structure CellClean (p : Program) (x : Input) : Prop where
     MemAgreeOutside (CellByte p.allocates) c.st.mem mem →
     solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = none →
     solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none
+
+/-- A program that does not allocate has no private cell. -/
+theorem CellClean.of_no_alloc {p : Program} {x : Input} (h : p.allocates = false) : CellClean p x := by
+  have empty : ∀ a, ¬ CellByte p.allocates a := fun a ha => by
+    have := ha.1
+    rw [h] at this
+    cases this
+  have same : ∀ {m m' : UInt64 → UInt8}, MemAgreeOutside (CellByte p.allocates) m m' → m' = m :=
+    fun agree => funext fun a => (agree a (empty a)).symm
+  refine ⟨fun on => (Bool.false_ne_true (h.symm.trans on)).elim,
+    fun _ c _ _ _ _ _ _ _ _ agree rv mem' env' run => ?_, fun _ _ _ _ _ _ _ _ _ _ agree none_ => ?_⟩
+  · cases same agree
+    exact ⟨mem', run, fun _ _ => rfl, fun a ha => (empty a ha).elim⟩
+  · cases same agree
+    exact none_
 
 /-! ## 3. The node checks -/
 
@@ -450,6 +465,8 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
             · exact LowerMemory.operand_value hv hops.1.1
           have addr_eq : addr = ic.st.vregs a.base := by
             rw [base] at haddr; injection haddr with h; injection h with h; exact h.symm
+          by_cases on : ctx.target.allocates = true
+          case neg => exact fun h => on h.1
           unfold LowerMemory.access? at ha
           cases hfun : n.irLoc.func? ctx.target with
           | none => simp [hfun] at ha
@@ -462,14 +479,14 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
               split at ha
               next wd d p rest heq =>
                 cases ha
-                have miss := clean.statements blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
+                have miss := clean.statements on blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
                 have this := miss i (by simpa only [width] using hi)
                 rw [show signExt16 { toUInt16 := { toBitVec := 0#16 } } = 0 by rfl, UInt64.add_zero] at this
                 rw [addr_eq]
                 exact this
               next wd p v rest heq =>
                 cases ha
-                have miss := clean.statements blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
+                have miss := clean.statements on blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
                 have this := miss i (by simpa only [width] using hi)
                 rw [show signExt16 { toUInt16 := { toBitVec := 0#16 } } = 0 by rfl, UInt64.add_zero] at this
                 rw [addr_eq]
