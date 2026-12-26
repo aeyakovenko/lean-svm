@@ -7968,6 +7968,20 @@ def farRoom : SpillVal → Nat
   | .inputPtr l h => if 0 ≤ l ∧ h < 4294967296 then (4294967296 - h).toNat else 0
   | _ => 0
 
+/-- The number a register holds, where the class says. -/
+def classConst : SpillVal → Option Nat
+  | .const c => some c.toNat
+  | _ => none
+
+private theorem classConst_sound {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal}
+    {w : UInt64} {n : Nat} (hMod : ValModelsOpt walk? k sp frameLo v w) (h : classConst v = some n) :
+    w.toNat = n := by
+  cases v with
+  | const c =>
+    have models : w = c := by cases walk? <;> exact hMod
+    exact models ▸ Option.some.inj h
+  | _ => cases h
+
 private theorem farRoom_sound {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal}
     {w : UInt64} (hMod : ValModelsOpt walk? k sp frameLo v w) (pos : 0 < farRoom v) :
     ACC_MEM_LO.toNat ≤ w.toNat ∧ w.toNat + farRoom v ≤ 2 ^ 64 := by
@@ -8038,8 +8052,10 @@ def spillSites (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (i
       let bounds := nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u)
       let ops := frameOps fcert ec hs cert p
       let clean := computeWalkCleanBlocks ops cert u bounds.1 bounds.2 sfc f
+      let named (b : Block) : Bool := b.stmts.toList.any fun s => (hostCallOf want s).isSome
+      if !f.blocks.toList.any named then [] else
       f.blocks.toList.flatMap fun b =>
-        if b.stmts.toList.any fun s => (hostCallOf want s).isSome then
+        if named b then
           match lookupKey sfc.blocks b.id with
           | none => []
           | some start =>
@@ -8066,6 +8082,31 @@ private theorem minRoom_le : ∀ {l : List Nat} {a : Nat}, a ∈ l → minRoom l
 def siteRoom (sites : List (HostCall × SpillEnv)) (call : HostCall) (r : VReg) : Nat :=
   minRoom ((sites.filter fun site => site.1 == call).map fun site => farRoom (site.2.get r))
 
+/-- The number the register `r` holds at the call: what every site that looks like it says. -/
+def siteConst (sites : List (HostCall × SpillEnv)) (call : HostCall) (r : VReg) : Option Nat :=
+  match (sites.filter fun site => site.1 == call).map fun site => classConst (site.2.get r) with
+  | some n :: rest => if rest.all (· == some n) then some n else none
+  | _ => none
+
+private theorem siteConst_mem {sites : List (HostCall × SpillEnv)} {call : HostCall} {env : SpillEnv} {r : VReg}
+    {n : Nat} (found : (call, env) ∈ sites) (h : siteConst sites call r = some n) :
+    classConst (env.get r) = some n := by
+  have mem : classConst (env.get r) ∈
+      (sites.filter fun site => site.1 == call).map fun site => classConst (site.2.get r) :=
+    List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨found, beq_self_eq_true _⟩, rfl⟩
+  unfold siteConst at h
+  split at h
+  next m rest eq =>
+    split at h
+    case isFalse => cases h
+    rename_i all
+    obtain rfl := Option.some.inj h
+    rw [eq] at mem
+    rcases List.mem_cons.mp mem with e | tail
+    · exact e
+    · exact eq_of_beq (List.all_eq_true.mp all _ tail)
+  next => cases h
+
 private theorem mem_sitesOfStmts {step want dst sym args rest} (hWant : want sym = true) :
     ∀ {pre st mid} {run : SpillEnv × List (Int × Int) × Bool → List Stmt →
         Option (SpillEnv × List (Int × Int) × Bool)},
@@ -8084,7 +8125,7 @@ private theorem mem_sitesOfStmts {step want dst sym args rest} (hWant : want sym
       exact List.mem_append_right _ (mem_sitesOfStmts hWant hNil hCons more)
 
 /-- At a host call that is reached, a register with room at its site points into the input, with that room. -/
-theorem reach_site_room {fcert scert p ec hs} {x : Input} {want : String → Bool}
+theorem reach_site_facts {fcert scert p ec hs} {x : Input} {want : String → Bool}
     (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
@@ -8096,10 +8137,12 @@ theorem reach_site_room {fcert scert p ec hs} {x : Input} {want : String → Boo
     (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
     {f fc d saved D dst sym args ss ir env}
     (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env)
-    (hWant : want sym = true) (r : VReg)
-    (pos : 0 < siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r) :
-    ACC_MEM_LO.toNat ≤ (ir.vregs r).toNat ∧ (ir.vregs r).toNat +
-      siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤ 2 ^ 64 := by
+    (hWant : want sym = true) (r : VReg) :
+    (0 < siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r →
+      ACC_MEM_LO.toNat ≤ (ir.vregs r).toNat ∧ (ir.vregs r).toNat +
+        siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤ 2 ^ 64) ∧
+    ∀ n, siteConst (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r = some n →
+      (ir.vregs r).toNat = n := by
   obtain ⟨u, sfc, _, _, hu, hFu, _, _, hHas, _, _, env', w, clean, _, hMod, _, _, _, b, hb, pre, start, hAt, hStart,
       hPre⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
@@ -8119,19 +8162,18 @@ theorem reach_site_room {fcert scert p ec hs} {x : Input} {want : String → Boo
   have found : ((dst, sym, args), env') ∈ spillSites fcert ec hs x.initStackSp.toNat scert p want := by
     refine List.mem_flatMap.mpr ⟨u, inRange, ?_⟩
     simp only [hNode]
-    refine List.mem_flatMap.mpr ⟨b, hb, ?_⟩
     have has : (b.stmts.toList.any fun s => (hostCallOf want s).isSome) = true := by
       rw [hAt]
       simp only [List.any_append, List.any_cons, hostCallOf, hWant, ite_true, Option.isSome_some, Bool.true_or,
         Bool.or_true]
+    have any : (f.blocks.toList.any fun b => b.stmts.toList.any fun s => (hostCallOf want s).isSome) = true :=
+      List.any_eq_true.mpr ⟨b, hb, has⟩
+    simp only [any, Bool.not_true, Bool.false_eq_true, ite_false]
+    refine List.mem_flatMap.mpr ⟨b, hb, ?_⟩
     simp only [has, ite_true, hStart]
     rw [hAt]
     exact mem_sitesOfStmts hWant (run := runSpillStmtsWith (frameOps fcert ec hs scert p) scert u _ _ f.stackAllocBytes)
       (fun _ => rfl) (fun _ _ _ => rfl) hPre
-  have le : siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤
-      farRoom (env'.get r) := by
-    refine minRoom_le (List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨found, ?_⟩, rfl⟩)
-    exact beq_self_eq_true _
   have models : ∃ k, ValModelsOpt walk? k (ir.stackPtr.toNat : Int) scert.frameLo (env'.get r) (ir.vregs r) := by
     cases walk? with
     | none => exact ⟨0, hMod.2 r⟩
@@ -8139,6 +8181,11 @@ theorem reach_site_room {fcert scert p ec hs} {x : Input} {want : String → Boo
       obtain ⟨_, _, _, k, _, _, hRegs⟩ := hMod
       exact ⟨k, hRegs r⟩
   obtain ⟨k, model⟩ := models
+  refine ⟨fun pos => ?_, fun n h => classConst_sound model (siteConst_mem found h)⟩
+  have le : siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤
+      farRoom (env'.get r) := by
+    refine minRoom_le (List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨found, ?_⟩, rfl⟩)
+    exact beq_self_eq_true _
   have := farRoom_sound model (Nat.lt_of_lt_of_le pos le)
   omega
 

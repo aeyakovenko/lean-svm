@@ -116,18 +116,26 @@ def Facts.inBuf (F : Facts) (r : Option VReg) (n : Nat) : Bool :=
   | some (.buf j) => decide (j + n ≤ F.size)
   | _ => false
 
+/-- The number a value is: the scan's own, or the spill certificate's constant for a register. -/
+def Val.number (known : VReg → Option Nat) : Val → Option Nat
+  | .num n => some n
+  | .reg r => known r
+  | .buf _ => none
+
 /-- The descriptor at offset `d` of the buffer names a slice of the buffer or of the input. -/
-def Facts.seedOk (F : Facts) (room : VReg → Nat) (d : Nat) : Bool :=
-  match F.words.lookup d, F.words.lookup (d + 8) with
-  | some p, some (.num n) => F.clear room p n
+def Facts.seedOk (F : Facts) (room : VReg → Nat) (known : VReg → Option Nat) (d : Nat) : Bool :=
+  match F.words.lookup d, (F.words.lookup (d + 8)).bind (Val.number known) with
+  | some p, some n => F.clear room p n
   | _, _ => false
 
 /-- The arguments of a program-address call: the descriptors, their number, the program id, the address and, for the
 search, the bump. -/
-def checkCall (room : VReg → Nat) (F : Facts) (find : Bool) (args : Array VReg) : Bool :=
-  (match args[0]?.bind (fun r => F.regs.lookup r), args[1]?.bind (fun r => F.regs.lookup r) with
-    | some (.buf d), some (.num len) =>
-      decide (len ≤ 16 ∧ d + 16 * len ≤ F.size) && (List.range len).all fun i => F.seedOk room (d + 16 * i)
+def checkCall (room : VReg → Nat) (known : VReg → Option Nat) (F : Facts) (find : Bool)
+    (args : Array VReg) : Bool :=
+  (match args[0]?.bind (fun r => F.regs.lookup r), args[1]?.bind (fun r => (F.val r).number known) with
+    | some (.buf d), some len =>
+      decide (len ≤ 16 ∧ d + 16 * len ≤ F.size) &&
+        (List.range len).all fun i => F.seedOk room known (d + 16 * i)
     | _, _ => false) &&
   (match args[2]? with
     | some r => F.clear room (F.val r) 32
@@ -138,21 +146,22 @@ def checkCall (room : VReg → Nat) (F : Facts) (find : Bool) (args : Array VReg
 def isPdaSym (sym : String) : Bool :=
   sym == "sol_create_program_address" || sym == "sol_try_find_program_address"
 
-def checkStmts (room : HostCall → VReg → Nat) : Facts → List Stmt → Bool
+def checkStmts (room : HostCall → VReg → Nat) (known : HostCall → VReg → Option Nat) : Facts → List Stmt → Bool
   | _, [] => true
   | F, s :: rest =>
     let ok := match s with
       | .syscall dst sym args =>
-        if isPdaSym sym then checkCall (room (dst, sym, args)) F (sym == "sol_try_find_program_address") args
+        if isPdaSym sym then
+          checkCall (room (dst, sym, args)) (known (dst, sym, args)) F (sym == "sol_try_find_program_address") args
         else true
       | _ => true
-    ok && checkStmts room (step F s) rest
+    ok && checkStmts room known (step F s) rest
 
 /-- Every program-address call of every function passes, from the empty facts at the start of its block. `sites`
 is what the spill check knows at those calls. -/
 def checkPdaArgs (sites : List (HostCall × SpillEnv)) (p : Program) : Bool :=
   (p.entry :: p.helpers.toList).all fun f =>
-    f.blocks.toList.all fun b => checkStmts (siteRoom sites) ⟨[], [], 0⟩ b.stmts.toList
+    f.blocks.toList.all fun b => checkStmts (siteRoom sites) (siteConst sites) ⟨[], [], 0⟩ b.stmts.toList
 
 /-- The pointer that an `alloc` of `size` bytes returns. -/
 def allocPtr (mem : Memory) (size : Int32) : UInt64 :=
@@ -446,9 +455,9 @@ private theorem ok_tagWord {base a b : UInt64} {floor : Nat} {F : Facts} {ir : I
   have m := ok_forget (mem' := mem') k
   exact m
 
-private theorem checkStmts_append {room : HostCall → VReg → Nat} :
-    ∀ (pre suf : List Stmt) (F : Facts), checkStmts room F (pre ++ suf) = true →
-      checkStmts room (pre.foldl step F) suf = true
+private theorem checkStmts_append {room : HostCall → VReg → Nat} {known : HostCall → VReg → Option Nat} :
+    ∀ (pre suf : List Stmt) (F : Facts), checkStmts room known F (pre ++ suf) = true →
+      checkStmts room known (pre.foldl step F) suf = true
   | [], _, _, h => h
   | s :: pre, suf, F, h => by
     simp only [List.cons_append, checkStmts, Bool.and_eq_true] at h
@@ -499,10 +508,11 @@ private theorem reach_inv {p : Program} {ec : FuncCert} {hs : List FuncCert} {x 
     exact ok_tagWord hOk
   | jump _ _ _ _ _ _ ih => exact ⟨ih.1, trivial⟩
 
-private theorem check_at {room : HostCall → VReg → Nat} {F : Facts} {dst : Option VReg} {sym : String}
-    {args : Array VReg} {ss : List Stmt} (h : checkStmts room F (.syscall dst sym args :: ss) = true)
-    (hs : isPdaSym sym = true) :
-    checkCall (room (dst, sym, args)) F (sym == "sol_try_find_program_address") args = true := by
+private theorem check_at {room : HostCall → VReg → Nat} {known : HostCall → VReg → Option Nat} {F : Facts}
+    {dst : Option VReg} {sym : String} {args : Array VReg} {ss : List Stmt}
+    (h : checkStmts room known F (.syscall dst sym args :: ss) = true) (hs : isPdaSym sym = true) :
+    checkCall (room (dst, sym, args)) (known (dst, sym, args)) F (sym == "sol_try_find_program_address") args
+      = true := by
   simp only [checkStmts, Bool.and_eq_true, hs, ite_true] at h
   exact h.1
 
@@ -561,10 +571,29 @@ private theorem clear_bytes {base : UInt64} {floor : Nat} {F : Facts} {ir : IRSt
     rw [add_toNat (a := ir.vregs r) (by omega)] at this
     omega
 
+/-- What the spill check says of the registers that are constants. -/
+private abbrev ConstHolds (known : VReg → Option Nat) (ir : IRState) : Prop :=
+  ∀ r n, known r = some n → (ir.vregs r).toNat = n
+
+private theorem number_sound {known : VReg → Option Nat} {ir : IRState} {base : UInt64} {v : Val} {n : Nat}
+    (hConst : ConstHolds known ir) (hb : v.bounded = true) (h : v.number known = some n) :
+    v.eval ir base = UInt64.ofNat n ∧ (UInt64.ofNat n).toNat = n := by
+  cases v with
+  | buf k => cases h
+  | num m =>
+    obtain rfl := Option.some.inj h
+    have : m ≤ maxOff := by simpa [Val.bounded] using hb
+    have hM : maxOff = 2 ^ 20 := rfl
+    exact ⟨rfl, by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]⟩
+  | reg r =>
+    obtain rfl := hConst r n h
+    exact ⟨UInt64.ofNat_toNat.symm, by rw [UInt64.ofNat_toNat]⟩
+
 private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {priv : Ptr → Prop}
-    {machMem : Memory} {room : VReg → Nat} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a)
-    (hRoom : RoomHolds room ir) (h : Ok floor base F ir) (agree : ∀ a, ¬ priv a → ir.mem a = machMem a) :
-    ∀ (len d : Nat), d + 16 * len ≤ F.size → (∀ i < len, F.seedOk room (d + 16 * i) = true) →
+    {machMem : Memory} {room : VReg → Nat} {known : VReg → Option Nat} (hF : floor ≤ ACC_MEM_LO.toNat)
+    (hPriv : ∀ a, priv a → Apart floor a) (hRoom : RoomHolds room ir) (hConst : ConstHolds known ir)
+    (h : Ok floor base F ir) (agree : ∀ a, ¬ priv a → ir.mem a = machMem a) :
+    ∀ (len d : Nat), d + 16 * len ≤ F.size → (∀ i < len, F.seedOk room known (d + 16 * i) = true) →
       decodeSignerSeedGroup ir.mem (base + UInt64.ofNat d) len =
         decodeSignerSeedGroup machMem (base + UInt64.ofNat d) len
   | 0, _, _, _ => rfl
@@ -573,7 +602,8 @@ private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState
     rw [Nat.mul_zero, Nat.add_zero] at h0
     unfold Facts.seedOk at h0
     split at h0
-    next p n hp hn =>
+    next p n hp hnum =>
+      obtain ⟨c, hn, hc⟩ := Option.bind_eq_some_iff.mp hnum
       have wp := h.words _ _ (mem_of_lookup hp)
       have wn := h.words _ _ (mem_of_lookup hn)
       have bytes : ∀ k, k + 8 ≤ F.size → memReadU64 machMem (base + UInt64.ofNat k) =
@@ -592,27 +622,25 @@ private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState
         refine readU64_of_mem_eq (s1 := { mem := machMem }) (s2 := { mem := ir.mem }) (by omega) fun x h1 h2 => ?_
         exact (agree x fun bad => by have := hPriv x bad; unfold Apart at this; omega).symm
       have rp : memReadU64 ir.mem (base + UInt64.ofNat d) = p.eval ir base := wp.2.2
+      have number := number_sound (base := base) hConst wn.2.1 hc
       have rn : memReadU64 ir.mem (base + UInt64.ofNat d + 8) = UInt64.ofNat n := by
         have := wn.2.2
         rw [UInt64.ofNat_add, ← UInt64.add_assoc] at this
-        exact this
+        exact this.trans number.1
       have mp : memReadU64 machMem (base + UInt64.ofNat d) = p.eval ir base :=
         (bytes d wp.1).trans rp
       have mn : memReadU64 machMem (base + UInt64.ofNat d + 8) = UInt64.ofNat n := by
         have := bytes (d + 8) wn.1
         rw [UInt64.ofNat_add, ← UInt64.add_assoc] at this
         exact this.trans rn
-      have hNum : (UInt64.ofNat n).toNat = n := by
-        have : n ≤ maxOff := by simpa [Val.bounded] using wn.2.1
-        have hM : maxOff = 2 ^ 20 := rfl
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      have hNum : (UInt64.ofNat n).toNat = n := number.2
       have slice := clear_bytes hF hPriv hRoom h h0
       have same : memReadBytes ir.mem (p.eval ir base) n = memReadBytes machMem (p.eval ir base) n :=
         memReadBytes_eq n _ fun i hi => agree _ (slice.2 i hi)
       have next : base + UInt64.ofNat d + 16 = base + UInt64.ofNat (d + 16) := by
         rw [UInt64.ofNat_add, ← UInt64.add_assoc]
         rfl
-      have tail := seeds_eq hF hPriv hRoom h agree len (d + 16) (by omega) fun i hi => by
+      have tail := seeds_eq hF hPriv hRoom hConst h agree len (d + 16) (by omega) fun i hi => by
         have := hs (i + 1) (Nat.succ_lt_succ hi)
         rwa [show d + 16 * (i + 1) = d + 16 + 16 * i by omega] at this
       simp only [decodeSignerSeedGroup, rp, rn, mp, mn, next, tail, hNum, same]
@@ -621,9 +649,10 @@ private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState
 /-- What a call of the two needs of the run, from the facts at the call. -/
 private theorem safe_of_call {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {priv D active : Ptr → Prop}
     {sym : String} {args : Array VReg} {env : Host} {machMem : Memory} {room : VReg → Nat}
-    (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a) (hRoom : RoomHolds room ir)
+    {known : VReg → Option Nat} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a)
+    (hRoom : RoomHolds room ir) (hConst : ConstHolds known ir)
     (h : Ok floor base F ir) (hs : isPdaSym sym = true)
-    (hc : checkCall room F (sym == "sol_try_find_program_address") args = true)
+    (hc : checkCall room known F (sym == "sol_try_find_program_address") args = true)
     (hA : ∀ a, active a → D a) (hD : ∀ a, D a → priv a) (agree : MemAgreeOutside D ir.mem machMem) :
     SyscallArgsSafe D active priv sym (evalCallArgs ir args) env ir.mem machMem := by
   have outD : ∀ a, ¬ priv a → ¬ D a := fun a n d => n (hD a d)
@@ -678,12 +707,16 @@ private theorem safe_of_call {base : UInt64} {floor : Nat} {F : Facts} {ir : IRS
     split at hSeeds
     next d len hd hlen =>
       simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range] at hSeeds
-      rw [arg 0 _ hd, arg 1 _ hlen]
-      have : (Val.eval ir base (.num len)).toNat = len := by
-        change (UInt64.ofNat len).toNat = len
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      rw [this]
-      exact seeds_eq hF hPriv hRoom h eq len d hSeeds.1.2 hSeeds.2
+      obtain ⟨r, hr, hnum⟩ := Option.bind_eq_some_iff.mp hlen
+      obtain ⟨hlt, rfl⟩ := Array.getElem?_eq_some_iff.mp hr
+      have bounded : (F.val args[1]).bounded = true := by
+        unfold Facts.val
+        cases hl : F.regs.lookup args[1] with
+        | none => rfl
+        | some v => exact (h.regs _ v (mem_of_lookup hl)).1
+      have number := number_sound (base := base) hConst bounded hnum
+      rw [arg 0 _ hd, dite_eq_left hlt, ok_val h args[1], number.1, number.2]
+      exact seeds_eq hF hPriv hRoom hConst h eq len d hSeeds.1.2 hSeeds.2
     next => cases hSeeds
   simp only [isPdaSym, Bool.or_eq_true, beq_iff_eq] at hs
   rcases hs with rfl | rfl
@@ -703,17 +736,18 @@ theorem pdaArgs_safe {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Inp
     (hr : ReachD p ec hs x f fc d saved D0 (.stmts (.syscall dst sym args :: ss)) ir env)
     (hRoom : ∀ r, 0 < siteRoom sites (dst, sym, args) r →
       ACC_MEM_LO.toNat ≤ (ir.vregs r).toNat ∧ (ir.vregs r).toNat + siteRoom sites (dst, sym, args) r ≤ 2 ^ 64)
+    (hConst : ∀ r n, siteConst sites (dst, sym, args) r = some n → (ir.vregs r).toNat = n)
     (hSym : isPdaSym sym = true)
     (hActive : ∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a) (hD : ∀ a, D a → priv a)
     (agree : MemAgreeOutside D ir.mem machMem) :
     SyscallArgsSafe D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) priv sym (evalCallArgs ir args) env
       ir.mem machMem := by
   obtain ⟨hf, b, hb, pre, hEq, base, hOk⟩ := reach_inv hA hr
-  have hChk : checkStmts (siteRoom sites) ⟨[], [], 0⟩ b.stmts.toList = true := by
+  have hChk : checkStmts (siteRoom sites) (siteConst sites) ⟨[], [], 0⟩ b.stmts.toList = true := by
     unfold checkPdaArgs at hC
     exact List.all_eq_true.mp (List.all_eq_true.mp hC f hf) b hb
   rw [hEq] at hChk
-  exact safe_of_call hF hPriv hRoom hOk hSym (check_at (checkStmts_append _ _ _ hChk) hSym) hActive hD agree
+  exact safe_of_call hF hPriv hRoom hConst hOk hSym (check_at (checkStmts_append _ _ _ hChk) hSym) hActive hD agree
 
 /-- The spill check of a program with `alloc` gives what `pdaArgs_safe` needs of the run. -/
 theorem pdaArgs_safe_of_spill {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program} {ec : FuncCert}
@@ -744,7 +778,8 @@ theorem pdaArgs_safe_of_spill {fcert : FrameLayoutCert} {scert : SpillProgCert} 
   exact pdaArgs_safe hC (floor := AllocBound.frameTop fcert.maxDepth) (by omega)
     (fun f fc d saved D dst size ss ir env hr _ => inside f fc d saved D dst size ss ir env hr)
     (fun a h => (hPriv a h).elim (fun h => Or.inl (below a (hPrivEq ▸ h))) Or.inr) hr
-    (fun r pos => reach_site_room walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero hr hSym r pos)
+    (fun r => (reach_site_facts walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero hr hSym r).1)
+    (fun r => (reach_site_facts walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero hr hSym r).2)
     hSym hActive hD agree
 
 end LeanSVM.Compiler.PdaWitness
@@ -777,5 +812,12 @@ private def known : List (SpillReachability.HostCall × SpillTransfer.SpillEnv) 
 #guard checkPdaArgs [((some 6, "sol_create_program_address", #[1, 4, 0, 5]), { entries := [(0, .inputPtr 16 16)] })]
   (call (.load .b8 2 0 8)) = false
 #guard checkPdaArgs [] (call (.binImm .add64 2 1 32)) = false
+-- a seed length that only the certificate knows to be a constant
+private def counted : Program :=
+  let p := call (.mov 7 0)
+  { p with entry := { p.entry with blocks := p.entry.blocks.map fun b =>
+      { b with stmts := b.stmts.map fun | .constImm 3 _ => .mov 3 9 | s => s } } }
+#guard checkPdaArgs (known.map fun (c, e) => (c, { e with entries := (3, .const 4) :: e.entries })) counted = true
+#guard checkPdaArgs known counted = false
 
 end LeanSVM.Compiler.PdaWitness.Probe
