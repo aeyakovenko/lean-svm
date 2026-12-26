@@ -720,6 +720,26 @@ theorem declared_guarded {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPr
   · rw [call]
     exact toAfterSigned_guarded covers (sized a slot new) ready
 
+/-- One call of a declared specification, the step a handler's `after` names. -/
+theorem toAfter_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+    {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {a : α} {slot : UInt64} {new : β}
+    (sized : Sized spec a slot new) {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
+    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n)) :
+    GuardedAfter C top p (spec.toAfter a slot new p) := by
+  intro s standing
+  refine toAfter_guarded covers sized ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
+    rw [standing.stack] <;> omega
+
+theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+    {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {signer : PdaSigner (Fin n)} {a : α}
+    {slot : UInt64} {new : β} (sized : Sized spec a slot new) {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
+    (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat) (p : Query.Cursor (Fin n)) :
+    GuardedAfter C top p (spec.toAfterSigned signer a slot new p) := by
+  intro s standing
+  refine toAfterSigned_guarded covers sized
+    ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
+    rw [standing.stack] <;> omega
+
 /-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
 specification. -/
 theorem bound_entry_runsSame (C : Input → Clear)

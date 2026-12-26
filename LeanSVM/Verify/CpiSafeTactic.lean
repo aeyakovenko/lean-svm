@@ -1,12 +1,263 @@
 /-
   `calls_clear` (`lean-svm#173`): the one proof a certificate writes for a program that calls other programs. It
-  takes its lemmas from the tag `@[calls_clear_lemma]`, so a new form of call adds a lemma and changes no generated text.
+  walks the entry by its head (dispatch, entry of a handler), and at the call of each operation applies the theorem of
+  that form of call. A lemma tagged `@[calls_clear_lemma]` is tried first.
 -/
 import LeanSVM.Verify.CpiSafeAttr
+import LeanSVM.Verify.CpiSafeCreate
+import LeanSVM.Verify.CpiSafeSpl
+import LeanSVM.Verify.CpiSafeDispatch
+import LeanSVM.Verify.DslAuto
 import Lean.Elab.Tactic.SolveByElim
 
+namespace LeanSVM.Verify.CallsClear
+
+open Lean Meta Elab Tactic
+open LeanSVM LeanSVM.Verify
+
+private def clearC : TacticM Term :=
+  `(fun _ => LeanSVM.Compiler.CpiSafe.Seen LeanSVM.Compiler.cpiPriv)
+
+private def covers : TacticM Term := `(fun _ _ h => h)
+
+/-- A wrapper around a handler that leaves its checks and writes as they are, such as `Handler.closes`, is taken off:
+`Safe` and `Bounded` of the wrapped handler are those of the whole. -/
+private def unwrap (body : Expr) : Nat → MetaM Expr
+  | 0 => return body
+  | fuel + 1 => do
+    let value ← if body.getAppFn.isConstOf ``LeanSVM.Verify.Handler.closes then pure body else
+      match ← unfoldDefinition? body with
+      | some v => whnfCore v
+      | none => return body
+    -- `{ h with after := .. }` is a `Handler` whose other part is that of `h`.
+    if value.getAppFn.isConstOf ``LeanSVM.Verify.Handler.mk then
+      let args := value.getAppArgs
+      let some inner := args[args.size - 2]? | return body
+      if inner.getAppFn.isConstOf ``LeanSVM.Verify.Handler.toVerifiedHandlerN then return ← unwrap inner.appArg! fuel
+      let env ← getEnv
+      return match inner.getAppFn.constName?.bind env.find? with
+        | some (.defnInfo _) => inner
+        | _ => body
+    unless value.getAppFn.isConstOf ``LeanSVM.Verify.Handler.closes do return body
+    let rec explicit : Expr → Nat → Nat
+      | .forallE _ _ b i, k => if i.isExplicit then k else explicit b (k + 1)
+      | _, k => k
+    match value.getAppArgs[explicit (← inferType value.getAppFn) 0]? with
+    | some inner => unwrap inner fuel
+    | none => return body
+
+/-- `$h` applied to what it still takes, as the handler's name and arguments for `dsl_safe`. -/
+private def handlerCall (h : Expr) (fvars : Array Expr) : MetaM (Name × Array Term) := do
+  let body ← unwrap (mkAppN h fvars).headBeta 8
+  let .const name _ := body.getAppFn
+    | throwError "certify: a handler that is not a named definition applied to arguments:{indentExpr body}"
+  let args ← body.getAppArgs.mapM fun a => do
+    let stx ← PrettyPrinter.delab a
+    pure (stx : Term)
+  return (name, args)
+
+/-- Run `tactic` on `goal` alone; it must close it. -/
+private def closeWith (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) (what : MessageData) : TacticM Unit := do
+  let saved ← getGoals
+  setGoals [goal]
+  try
+    let before := (← Core.getMessageLog).toList.length
+    goal.withContext do Term.withoutErrToSorry do evalTactic (← tactic)
+    -- A tactic macro may log an error and go on.
+    if ((← Core.getMessageLog).toList.drop before).any (·.severity == .error) then throwError "an error was logged"
+    unless (← getUnsolvedGoals).isEmpty do throwError "goals left"
+  catch e =>
+    throwError "certify: {what} is not proved:{indentExpr (← goal.getType)}\n{e.toMessageData}"
+  setGoals saved
+
+/-- The premise `safe` or `bounded`: introduce what the handler still takes and call `dsl_safe` or `dsl_bounded`. -/
+private def premise (goal : MVarId) (h : Expr) (names : List Name) (safe : Bool) : TacticM Unit := do
+  let (fvars, goal) ← goal.introN names.length names
+  goal.withContext do
+    let (name, args) ← handlerCall h (fvars.map mkFVar)
+    let h := mkIdent name
+    let which := if safe then "Safe" else "Bounded"
+    closeWith goal
+      (if safe then `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | dsl_safe $h $args*)
+       else `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | dsl_bounded $h $args*))
+      m!"`{which}` of the handler `{name}`"
+
+/-- The heads at which the call of an `after` is looked at. -/
+private def stops (env : Environment) (name : Name) : Bool :=
+  name == ``Pure.pure || name == ``Bind.bind || name == ``ite || name == ``dite
+    || name == ``LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run
+    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter
+    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned
+    || isMatcherCore env name || isCasesOnRecursor env name
+
+private def sized : TacticM Term :=
+  `(⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, Nat.le_of_ble_eq_true rfl⟩)
+
+/-- `GuardedAfter C top p step`: by the form of `step`. -/
+private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : TacticM Unit := goal.withContext do
+  if fuel == 0 then throwError "certify: `{operation}`: the step is nested too deeply"
+  let type ← instantiateMVars (← goal.getType)
+  let step := type.appArg!
+  let env ← getEnv
+  let step' ← whnfHeadPred step fun e => do
+    let some name := e.getAppFn.constName? | return true
+    return !stops env name
+  let goal ← goal.change (mkApp type.appFn! step') (checkDefEq := false)
+  let name := step'.getAppFn.constName?.getD .anonymous
+  let covers ← covers
+  let what := m!"`{operation}`: the call"
+  if name == ``Pure.pure then
+    closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeEntry.guardedAfter_pure) what
+  else if name == ``LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run then
+    closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeSpl.spl_guarded $covers _ (by decide) (by decide) _ _ _) what
+  else if name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter then
+    let sized ← sized
+    closeWith goal
+      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfter_guardedAfter $covers $sized (by decide) (by decide) _) what
+  else if name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned then
+    let sized ← sized
+    closeWith goal
+      `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfterSigned_guardedAfter $covers $sized (by decide) (by decide) _)
+      what
+  else if name == ``Bind.bind then
+    let left ← run goal `(tactic| refine LeanSVM.Verify.CpiSafePda.guardedAfter_then ?_
+      (LeanSVM.Verify.CpiSafePda.closeTo_blind _ _))
+    match left with
+    | [first] => after operation first (fuel - 1)
+    | _ => throwError "certify: `{operation}`: two steps, the second of which is not `closeTo`:{indentExpr step'}"
+  else if name == ``ite || name == ``dite || isMatcherCore env name || isCasesOnRecursor env name then
+    for branch in ← run goal `(tactic| split) do after operation branch (fuel - 1)
+  else
+    throwError "certify: `{operation}`: no theorem for this form of call:{indentExpr step'}"
+where
+  run (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) : TacticM (List MVarId) := do
+    let saved ← getGoals
+    setGoals [goal]
+    Term.withoutErrToSorry do evalTactic (← tactic)
+    let left ← getUnsolvedGoals
+    setGoals saved
+    return left
+
+/-- The premise `after` of an entry theorem. -/
+private def afterPremise (operation : Name) (goal : MVarId) : TacticM Unit := do
+  let (_, goal) ← goal.intros
+  after operation goal 32
+
+private def run (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) : TacticM (List MVarId) := do
+  let saved ← getGoals
+  setGoals [goal]
+  goal.withContext do Term.withoutErrToSorry do evalTactic (← tactic)
+  let left ← getUnsolvedGoals
+  setGoals saved
+  return left
+
+/-- The handler of an entry, named in the messages. -/
+private def nameOf (h : Expr) : Name :=
+  match h with
+  | .lam _ _ b _ => nameOf b
+  | _ => h.getAppFn.constName?.getD .anonymous
+
+/-- An entry from a handler: `safe`, `bounded` and `after` are the goals the theorem leaves, in this order. -/
+private def handlerEntry (goal : MVarId) (h : Expr) (names : List Name) (tactic : TacticM (TSyntax `tactic)) :
+    TacticM Unit := do
+  match ← run goal tactic with
+  | [safe, bounded, aft] =>
+    premise safe h names true
+    premise bounded h names false
+    afterPremise (nameOf h) aft
+  | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
+
+/-- `RunsSameGuarded C entry`: by the head of `entry`. -/
+private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := goal.withContext do
+  if fuel == 0 then throwError "certify: the entry is nested too deeply:{indentExpr (← goal.getType)}"
+  let type ← whnfR (← instantiateMVars (← goal.getType))
+  unless type.isAppOfArity ``LeanSVM.Compiler.CpiSafe.RunsSameGuarded 2 do
+    throwError "certify: not a goal of `calls_clear`:{indentExpr type}"
+  let e := type.appArg!.consumeMData.eta
+  let goal ← goal.change (mkApp type.appFn! e) (checkDefEq := false)
+  let C ← clearC
+  let covers ← `(fun _ _ _ h => h)
+  let name := e.getAppFn.constName?.getD .anonymous
+  let args := e.getAppArgs
+  let rows (tactic : TacticM (TSyntax `tactic)) : TacticM Unit := do
+    let [same] ← run goal tactic | throwError "certify: a dispatch did not leave its rows"
+    let left ← run same `(tactic| (
+      simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+      repeat' apply And.intro))
+    for row in left do
+      let [row] ← run row `(tactic| try dsimp only) | throwError "certify: a row of a dispatch"
+      entry row (fuel - 1)
+  let inner (tactic : TacticM (TSyntax `tactic)) : TacticM Unit := do
+    let [same] ← run goal tactic | throwError "certify: `{name}` did not leave one goal"
+    entry same (fuel - 1)
+  match name with
+  | ``LeanSVM.Verify.CheckedDispatch.dispatchRows =>
+    rows `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.dispatchRows_runsSame ?_ _)
+  | ``LeanSVM.Verify.CheckedDispatch.selectOp =>
+    rows `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.selectOp_runsSame ?_ _ _)
+  | ``LeanSVM.Verify.CheckedDispatch.exactly =>
+    inner `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.exactly_runsSame ?_ _ _)
+  | ``LeanSVM.Verify.CheckedDispatch.upTo =>
+    inner `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.upTo_runsSame ?_ _ _ _)
+  | ``LeanSVM.Verify.Handler.entry =>
+    handlerEntry goal args[args.size - 3]! [`now]
+      `(tactic| refine LeanSVM.Verify.CpiSafeEntry.entry_runsSame $C _ (by decide) ?_ ?_ ?_ _)
+  | ``LeanSVM.Verify.Handler.entryTimed =>
+    handlerEntry goal args[args.size - 3]! [`now]
+      `(tactic| refine LeanSVM.Verify.CpiSafeEntry.entryTimed_runsSame $C _ (by decide) ?_ ?_ ?_ _)
+  | ``LeanSVM.Verify.Handler.entryPda =>
+    handlerEntry goal args[args.size - 3]! [`signer, `now]
+      `(tactic| (
+        refine LeanSVM.Verify.CpiSafePda.entryPda_runsSame $C _ ?gate _ (by decide) ?_ ?_ ?_ _ _
+        case gate => first
+          | exact LeanSVM.Verify.CpiSafePda.gateSafe_check _
+          | exact LeanSVM.Verify.CpiSafePda.gateSafe_storedBump _ _ _))
+  | ``LeanSVM.Verify.Handler.createEntry =>
+    let [safe, bounded] ← run goal
+        `(tactic| refine LeanSVM.Verify.CpiSafeCreate.createEntry_runsSame $C $covers _ _ (by decide) ?_ ?_
+          (fun _ _ _ _ _ => rfl) _) | throwError "certify: `createEntry` did not leave two goals"
+    let h := args[args.size - 2]!
+    premise safe h [`now] true
+    premise bounded h [`now] false
+  | ``LeanSVM.Verify.Handler.createAccountEntry =>
+    let [safe, bounded] ← run goal
+        `(tactic| refine LeanSVM.Verify.CpiSafeCreate.createAccountEntry_runsSame $C $covers _ _ (by decide) ?_ ?_
+          (fun _ _ _ _ _ _ => rfl) _) | throwError "certify: `createAccountEntry` did not leave two goals"
+    let h := args[args.size - 2]!
+    premise safe h [`signer, `now] true
+    premise bounded h [`signer, `now] false
+  | _ =>
+    -- A second dispatch written by hand.
+    if let some [same] ← observing? (run goal
+        `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.byteDispatch_runsSame ?_ _ _ _ _)) then
+      let left ← run same `(tactic| (
+        simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+        repeat' apply And.intro))
+      for row in left do
+        let [row] ← run row `(tactic| try dsimp only) | throwError "certify: a row of a dispatch"
+        entry row (fuel - 1)
+      return
+    -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
+    let value ← if e.isLambda then pure e else
+      match ← unfoldDefinition? e with
+      | some v => pure v
+      | none => throwError "certify: no theorem for this entry:{indentExpr e}"
+    let goal ← goal.change (mkApp type.appFn! value) (checkDefEq := false)
+    let [goal] ← run goal `(tactic| try simp only [LeanSVM.Verify.DslEvent.verifiedBody_eq])
+      | throwError "certify: unfolding"
+    if (← instantiateMVars (← goal.getType)) == type then
+      throwError "certify: no theorem for this entry:{indentExpr e}"
+    entry goal (fuel - 1)
+
+elab "calls_entry" : tactic => do
+  let goal ← getMainGoal
+  entry goal 64
+  replaceMainGoal []
+
+end LeanSVM.Verify.CallsClear
+
 /-- Prove that an entry runs the same under the guarded call handler (`CpiSafe.RunsSameGuarded`), from the lemmas
-tagged `@[calls_clear_lemma]`. -/
+tagged `@[calls_clear_lemma]` or else by the entry theorems of the SDK. -/
 syntax "calls_clear" : tactic
 
 macro_rules
@@ -15,5 +266,4 @@ macro_rules
     let tag := Lean.mkIdent `calls_clear_lemma
     `(tactic| first
       | (solve_by_elim (maxDepth := 30) using $tag:ident)
-      | fail "certify: a call to another program is not shown to read only memory the program may show. \
-          Tag a lemma about this call with @[calls_clear_lemma]. The goal left:")
+      | calls_entry)

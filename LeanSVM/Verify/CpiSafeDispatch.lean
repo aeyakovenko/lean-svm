@@ -102,6 +102,37 @@ private theorem ix_read {specs : List SerializedAccSpec} {ixLen : UInt64} {t : S
   rw [CheckedDispatch.bind_ok skip, CheckedDispatch.bind_ok length]
   rfl
 
+/-- A second dispatch on a byte of the instruction data, written by hand in a row of the first. -/
+theorem byteDispatch_runsSame {rows : OpcodeRows} (same : ∀ row ∈ rows, RunsSameGuarded C row.2) (bad : UInt64)
+    (least : UInt64) (err : UInt64) (off : UInt64) :
+    RunsSameGuarded C (fun input => do
+      let (_, _, ix, _) ← parseIxOnly input
+      SolanaM.require (ix.len >= least) err
+      let kind ← loadU8 ix.ptr off
+      selectOp rows bad kind input) := by
+  intro x s contract stack _
+  obtain ⟨specs, ixLen, valid⟩ := layout contract
+  dsimp only
+  rw [CheckedDispatch.bind_ok (ix_read (t := { s with cpiHandler := guardHandler (C x) s.cpiHandler })
+    (ValidSerializedInput.of_mem_eq (s1 := s) (s2 := { s with cpiHandler := guardHandler (C x) s.cpiHandler }) rfl
+      valid)),
+    CheckedDispatch.bind_ok (ix_read valid)]
+  dsimp only
+  by_cases long : ixLen >= least
+  · have pass : ∀ (t : SvmState) (next : Unit → SolanaM Unit),
+        (SolanaM.require (ixLen >= least) err >>= next) t = next () t := fun t next => by
+      rw [decide_eq_true long]
+      rfl
+    rw [pass, pass]
+    have load : ∀ t : SvmState, t.mem = s.mem → loadU8 (afterAccsPtr ACC_MEM_LO specs + 8) off t =
+        .ok (s.readU8 (afterAccsPtr ACC_MEM_LO specs + 8 + off)) t := fun t mem =>
+      congrArg (SvmStep.ok · t) (show t.readU8 _ = s.readU8 _ by unfold SvmState.readU8; rw [mem])
+    rw [CheckedDispatch.bind_ok (load { s with cpiHandler := guardHandler (C x) s.cpiHandler } rfl),
+      CheckedDispatch.bind_ok (load s rfl)]
+    exact selectOp_runsSame same bad _ x s contract stack
+  · simp only [Bind.bind, SolanaM.bind, SolanaM.require, long, decide_false, Bool.false_eq_true, ↓reduceIte]
+    rfl
+
 theorem dispatchRows_runsSame {rows : OpcodeRows} (same : ∀ row ∈ rows, RunsSameGuarded C row.2) (bad : UInt64) :
     RunsSameGuarded C (dispatchRows rows bad) := by
   intro x s contract stack _
