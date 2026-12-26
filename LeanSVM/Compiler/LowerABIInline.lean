@@ -122,7 +122,7 @@ theorem checkHelperReturnABI_sound (ctx : LowerCtx) (n : LowerNode)
   have hscalarFacts := of_decide_eq_true hscalar
   have hscalar' := hscalarFacts.1
   simp only [LowerHelpers.checkHelperReturn, Bool.and_eq_true,
-    List.all_eq_true] at h
+    ] at h
   obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
@@ -366,7 +366,7 @@ theorem checkScalarReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
   have hscalarFacts := of_decide_eq_true hscalar
   have hscalar' := hscalarFacts.1
   simp only [LowerHelpers.checkHelperReturn, Bool.and_eq_true,
-    List.all_eq_true] at h
+    ] at h
   obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
@@ -921,7 +921,7 @@ theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : 
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
   simp only [checkScalarizedOkReturn, Bool.and_eq_true,
-    decide_eq_true_eq, List.all_eq_true] at h
+    decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨hmode, hscalar⟩, hok⟩, hdepth⟩, hedges⟩, hsite⟩ := h
   obtain ⟨⟨v, r, act⟩, hsite⟩ := Option.isSome_iff_exists.mp hsite
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by

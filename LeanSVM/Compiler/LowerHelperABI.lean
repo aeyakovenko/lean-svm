@@ -2739,7 +2739,7 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
         ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith K ctx n' ks' x (.running code env k mc) ic' cs') := by
-  simp only [checkPayloadReturnWithFacts, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkPayloadReturnWithFacts, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, h⟩ := h
   obtain ⟨site, hsite⟩ := Option.isSome_iff_exists.mp h
   unfold taggedReturnWithFacts? at hsite
@@ -3082,7 +3082,7 @@ theorem checkUnitReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNod
             { caller with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList
                           st := (caller.st.setMem mem).setVReg tag 0, env := host } k ks' cs')) :
     NodeSimulationWith K (ABIScratch ctx) ctx n := by
-  simp only [checkUnitReturn, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkUnitReturn, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, h⟩ := h
   obtain ⟨site, hsite⟩ := Option.isSome_iff_exists.mp h
   unfold unitReturn? at hsite

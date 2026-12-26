@@ -359,7 +359,7 @@ private theorem return_run {ctx : LowerCtx} {n : LowerNode} {v : MonoVar} {r : V
 /-- An accepted scalar return pops the waiting frame and restores its live caller environment. -/
 theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
   intro ctx n h
-  simp only [checkHelperReturn, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkHelperReturn, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨_, hmode⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
