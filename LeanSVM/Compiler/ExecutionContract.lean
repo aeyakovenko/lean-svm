@@ -189,7 +189,7 @@ def outcomeOfIR : IROutcome SvmMeta → Option ExecutionOutcome
     some (if rv == 0 then .ok post else .programError rv post)
   | .trap => some .runtimeAbort
   | .outOfFuel => none
-  -- only a helper ends this way: `checkProgramCFG` refuses it in every function
+  -- only a helper ends this way: `checkProgramCFG` refuses it in the entry
   | .haltedTagWord .. => none
 
 /-- Fuel exhaustion always classifies to `none` and can never masquerade as `.runtimeAbort`. -/

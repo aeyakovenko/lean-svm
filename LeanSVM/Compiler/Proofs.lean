@@ -5287,7 +5287,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
   dsimp only at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
   rcases h with ⟨⟨h, _⟩, _⟩
-  rcases h with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hentryCFG⟩, _⟩, hentryCalls⟩, hhelpers⟩
+  rcases h with ⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hentryCFG⟩, _⟩, hentryCalls⟩, hhelpers⟩
   have hBlocksExtract : ∀ (f : Func), checkBlocksCFG f.params f.blocks.toList = true →
       f.params.size ≤ 7 ∧
       (findBlock? f.blocks.toList 0).isSome = true ∧
@@ -5312,7 +5312,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
   · have hb := hBlocksExtract prog.entry hentryCFG
     refine ⟨hb.1, hb.2.1, fun blk hblk => ⟨(hb.2.2 blk hblk).1, (hb.2.2 blk hblk).2, ?_⟩⟩
     intro s hs dst? lbl args hsEq; subst hsEq
-    have hlbl := hentryCalls blk hblk (.call dst? lbl args) hs
+    have hlbl := (Bool.and_eq_true_iff.mp (hentryCalls blk hblk (.call dst? lbl args) hs)).1
     have hmemLbl := List.contains_iff_mem.mp hlbl
     rcases List.mem_map.mp hmemLbl with ⟨hfn, hfnMem, hfnEq⟩
     exact ⟨hfn, hfnMem, hfnEq⟩
@@ -5320,7 +5320,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
     have hb := hBlocksExtract f hh.1.1
     refine ⟨hb.1, hb.2.1, fun blk hblk => ⟨(hb.2.2 blk hblk).1, (hb.2.2 blk hblk).2, ?_⟩⟩
     intro s hs dst? lbl args hsEq; subst hsEq
-    have hlbl := hh.2 blk hblk (.call dst? lbl args) hs
+    have hlbl := (Bool.and_eq_true_iff.mp (hh.2 blk hblk (.call dst? lbl args) hs)).1
     have hmemLbl := List.contains_iff_mem.mp hlbl
     rcases List.mem_map.mp hmemLbl with ⟨hfn, hfnMem, hfnEq⟩
     exact ⟨hfn, hfnMem, hfnEq⟩
