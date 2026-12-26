@@ -316,8 +316,9 @@ def asLemma (g : MVarId) : SameM MVarId := g.withContext do
   modify fun s => { s with lemmas := s.lemmas.push (g, proved.mvarId!) }
   return proved.mvarId!
 
+/-- The parts of a bind of `SolanaM`. One of another monad, such as `Query`, is unfolded like any definition. -/
 private def bindParts? (e : Expr) : Option (Expr × Expr) :=
-  if e.isAppOfArity ``Bind.bind 6 then some (e.appFn!.appArg!, e.appArg!)
+  if e.isAppOfArity ``Bind.bind 6 && (e.getArg! 0).isConstOf ``SolanaM then some (e.appFn!.appArg!, e.appArg!)
   else if e.isAppOfArity ``SolanaM.bind 4 then some (e.appFn!.appArg!, e.appArg!) else none
 
 /-- `m >>= k` with the types of the bind `e` that it comes from. -/
@@ -1263,14 +1264,13 @@ elab_rules : tactic
         let (n, _, goals) := pending[i]!
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {goals.size} jumps"
-        let mut statement? ← Same.merge? (← read).blocks goals
-        let mut goals := goals
-        if statement?.isNone then
+        let (statement?, goals) ← withCurrHeartbeats do
+          if let some g ← Same.merge? (← read).blocks goals then return (some g, goals)
           -- One of the sources may be further along.
-          goals ← goals.mapM fun g => g.withContext do
+          let goals ← goals.mapM fun g => g.withContext do
             let (l, r) ← Same.sides g
             Same.change g { expr := l } (← Same.normal r)
-          statement? ← Same.merge? (← read).blocks goals
+          return (← Same.merge? (← read).blocks goals, goals)
         match statement? with
         | none => for g in goals do prove n g
         | some g => prove n (← (← Same.asLemma g).intros).2
