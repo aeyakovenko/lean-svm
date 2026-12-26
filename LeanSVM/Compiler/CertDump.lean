@@ -571,32 +571,29 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
     s!"def helperCertSpec_{i} : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\n{renderFuncCertSpec helperSpecs[i]!}\n"
-  let offsetRewrites (i : Nat) : String :=
-    let prev := (List.range i).map fun k =>
-      s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from (by kernel_rfl),\n" ++
-      s!"         helperCertSpec_{k}.code_eq_codeL"
-    let replays := ", ".intercalate ("machEntry" :: (List.range (i + 1)).map (s!"machHelper_{·}"))
-    let base :=
-      replays ++ ",\n         " ++
-      "_root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
-      "         _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
-      "         show optProg.entry = entryCertSpec.toFuncCert.func from (by kernel_rfl),\n" ++
-      "         entryCertSpec.code_eq_codeL"
-    if prev.isEmpty then base else base ++ ",\n         " ++ String.intercalate ",\n         " prev
+  -- One lemma per function about its code size, and one per helper about the chain from there on.
+  let codeSize (sp : FuncCertSpec) : Nat :=
+    (MachineReplayFast.generateFuncCodeL sp.func sp.orderedBlocks sp.locs.reverse).size
+  let sizeThm (name replay spec : String) (size : Nat) : String :=
+    let gen := "_root_.LeanSVM.Compiler.generateFuncCodeWithAlloc"
+    s!"theorem {name} :\n    ({gen} {replay}.fc.func {replay}.fc.alloc).size = {size} := by\n" ++
+    s!"  show ({gen} {spec}.toFuncCert.func {spec}.toFuncCert.alloc).size = {size}\n" ++
+    s!"  rw [{spec}.code_eq_codeL]\n  decide +kernel\n\n"
+  let chainThm (i : Nat) : String :=
+    let rest := List.range' i (helperSpecs.length - i)
+    let replays := ", ".intercalate (rest.map (s!"machHelper_{·}"))
+    let next := if i + 1 < helperSpecs.length then s!"machChain_{i + 1}" else "_root_.trivial"
+    sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" (codeSize helperSpecs[i]!) ++
+    s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
+    s!"    [{replays}] {hOffs[i]!} :=\n" ++
+    "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by decide +kernel),\n" ++
+    s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
+  let machChains :=
+    sizeThm "machSizeEntry" "machEntry" "entryCertSpec" (codeSize entrySpec) ++
+    "".intercalate ((List.range helperSpecs.length).reverse.map chainThm)
   let hChainProof :=
     if helperSpecs.isEmpty then "_root_.trivial"
-    else
-      let rec mkChain (i : Nat) : List Nat → String
-        | [] => "_root_.trivial"
-        | _ :: rest =>
-          let rwList := offsetRewrites i
-          s!"⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-          s!"       by simp only [{rwList}]\n" ++
-          s!"          decide +kernel,\n" ++
-          s!"       by simp only [{rwList}]\n" ++
-          s!"          decide +kernel,\n" ++
-          s!"       {mkChain (i + 1) rest}⟩"
-      mkChain 0 hOffs
+    else "by rw [machSizeEntry]; exact machChain_0"
   let bundleChecks := renderBundleChecks ev.lowerCert.nodes.size
   let entryMach := renderMachineChecks "machEntryFast" "entryCertSpec" "optProg.entry" entrySpec 0
   let helperMach := (List.range helperSpecs.length).map fun i =>
@@ -730,6 +727,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def machEntry : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     "  entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 machEntryFast\n\n" ++
     "".intercalate helperMachList ++
+    machChains ++
     "theorem machWhole : wholeInsns = _root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns optProg\n" ++
     "    entryCertSpec.toFuncCert\n" ++
     "    [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}.toFuncCert")) ++
@@ -761,9 +759,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
-    "-- A `def`, so that its type need not be written out.\n" ++
-    "set_option linter.defProp false in\ndef elfReadback :=\n" ++
-    "  elfReplay.readback_universal (by decide +kernel) (by decide +kernel) (by decide +kernel)\n\n" ++
+    "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by decide +kernel\n" ++
+    "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by decide +kernel\n" ++
+    "theorem elfBound : optProg.rodata.size + elfReplay.textChunk.bytes.size + 512 < 2 ^ 64 := by\n" ++
+    "  decide +kernel\n\n" ++
+    "theorem elfReadback : _root_.LeanSVM.Compiler.verifyCertifiedElfBytes elfBytes\n" ++
+    "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
+    "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
