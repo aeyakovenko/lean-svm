@@ -75,16 +75,14 @@ theorem lookupBlock_of_parts {α : Type} (parts : List (String × List ((String 
         exact (beq_iff_eq.mp (List.all_eq_true.mp hk.1 e he)).symm.trans (beq_iff_eq.mp h.2).symm
       rw [hn, Option.none_or]
 
-theorem all_drop_of_group {α : Type} {l : List α} {p : α → Bool} {a s : Nat}
-    (h : ((l.drop a).take s).all p = true) (rest : (l.drop (a + s)).all p = true) :
-    (l.drop a).all p = true := by
-  rw [← List.take_append_drop s (l.drop a), List.all_append, List.drop_drop, h, rest]
+theorem all_of_group {α : Type} {l : List α} {p : α → Bool} {s : Nat} (h : (l.take s).all p = true)
+    (rest : (l.drop s).all p = true) : l.all p = true := by
+  rw [← List.take_append_drop s l, List.all_append, h, rest]
   rfl
 
-theorem flatMap_drop_of_group {α β : Type} {l : List α} {g : α → List β} {a s : Nat} {x y : List β}
-    (h : ((l.drop a).take s).flatMap g = x) (rest : (l.drop (a + s)).flatMap g = y) :
-    (l.drop a).flatMap g = x ++ y := by
-  rw [← List.take_append_drop s (l.drop a), List.flatMap_append, List.drop_drop, h, rest]
+theorem flatMap_of_group {α β : Type} {l : List α} {g : α → List β} {s : Nat} {x y : List β}
+    (h : (l.take s).flatMap g = x) (rest : (l.drop s).flatMap g = y) : l.flatMap g = x ++ y := by
+  rw [← List.take_append_drop s l, List.flatMap_append, h, rest]
 
 /-- One block of `checkFunc`, with the reachable blocks given. -/
 def regBlockOk (cert : RegFactsCert) (f : Func) (reach : Array Bool) (ur : Bool) (b : Block) : Bool :=
