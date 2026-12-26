@@ -6,7 +6,7 @@ ABI whole-program composition with explicit reachable scratch ownership.
 The ABI path currently supports value actions, layouts, scalar operations, observable memory,
 scalar helper calls and returns, packed calls, fallible calls, tagged returns, entry returns,
 control flow, zero folds, arithmetic diamonds, immutable rodata, memset, and log64.
-Inline source frames retain the surrounding hardware ABI stack and its hidden output pointer.
+Inline source frames retain the surrounding hardware ABI stack.
 Programs accepted by the legacy validator retain that complete validation path.
 This module is a verified partial implementation of roadmap Steps 58–65.
 -/
@@ -93,7 +93,7 @@ def checkValueABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
 
 private theorem value_frames {ctx n s x ic k ks cs act rest}
     (h : checkActionABI ctx n = true) (j : Nat) (hj : j ∈ n.succs)
-    (hn : ctx.cert.nodes[j]? = some s) (ha : action? ctx n s = some act)
+    (hn : ctx.cert.nodes[j]? = some s) (_ : action? ctx n s = some act)
     (hflow : Flow n s) (hk : abiK ctx n x ic k ks cs)
     (hfuture : GuardedFuture ctx n.kont.site ic { ic with stmts := rest, st := act.apply ic.st }) :
     ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?)
@@ -879,72 +879,6 @@ def checkFactsCert (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :
   LowerWidenZeroStep.checkWidenZeroStepCert rf ctx n ||
     (checkFactsWithCert rf false ctx n || checkFactsWithCert rf true ctx n)
 
-def checkWithTbl (tbl : ABITables) (production : Bool) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .scalar && match n.srcCode, n.succs with
-  | .letBind dst (.app fn args) body, [j] =>
-    match ctx.cert.nodes[j]?, n.irLoc.func? ctx.target, plan production n.varMap fn args with
-    | some s, some f, some (sh, a, b) =>
-      match findBlock? f.blocks.toList n.irLoc.blockId with
-      | some blk => sliceOk ctx n s dst fn body sh a b blk &&
-          checkSliceGuard ctx n.kont.site n.irLoc sh.len
-      | none => false
-    | _, _, _ => false
-  | _, _ => false
-
-theorem checkWithTbl_build (production : Bool) (ctx : LowerCtx) (n : LowerNode) :
-    checkWithTbl (buildABITables ctx) production ctx n = checkWith production ctx n := by
-  unfold checkWithTbl checkWith
-  simp only [ABITables.modeOf_build]
-
-def checkTbl (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkWithTbl tbl false ctx n || checkWithTbl tbl true ctx n
-
-theorem checkTbl_build (ctx : LowerCtx) (n : LowerNode) :
-    checkTbl (buildABITables ctx) ctx n = check ctx n := by
-  simp only [checkTbl, check, checkWithTbl_build]
-
-def checkFactsWithFactListTbl (tbl : ABITables) (fs : List RegFact) (production : Bool)
-    (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .scalar && match n.srcCode, n.succs with
-  | .letBind dst (.app fn args) body, [j] =>
-    match ctx.cert.nodes[j]?, n.irLoc.func? ctx.target with
-    | some s, some f =>
-      match findBlock? f.blocks.toList n.irLoc.blockId with
-      | some blk =>
-        (planWithFacts production fs
-          n.varMap fn args).any fun (sh, a, b) =>
-          sliceOk ctx n s dst fn body sh a b blk &&
-          checkSliceGuard ctx n.kont.site n.irLoc sh.len
-      | none => false
-    | _, _ => false
-  | _, _ => false
-
-theorem checkFactsWithFactListTbl_build (fs : List RegFact) (production : Bool)
-    (ctx : LowerCtx) (n : LowerNode) :
-    checkFactsWithFactListTbl (buildABITables ctx) fs production ctx n =
-      checkFactsWithFactList fs production ctx n := by
-  unfold checkFactsWithFactListTbl checkFactsWithFactList
-  simp only [ABITables.modeOf_build]
-
-def checkFactsWithCertTbl (tbl : ABITables) (rf : RegFactsCert) (production : Bool)
-    (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkFactsWithFactListTbl tbl (atLoc ctx.target rf n.irLoc) production ctx n
-
-theorem checkFactsWithCertTbl_build (rf : RegFactsCert) (production : Bool)
-    (ctx : LowerCtx) (n : LowerNode) :
-    checkFactsWithCertTbl (buildABITables ctx) rf production ctx n =
-      checkFactsWithCert rf production ctx n := by
-  simp only [checkFactsWithCertTbl, checkFactsWithCert, checkFactsWithFactListTbl_build]
-
-def checkFactsCertTbl (tbl : ABITables) (rf : RegFactsCert) (ctx : LowerCtx)
-    (n : LowerNode) : Bool :=
-  LowerWidenZeroStep.checkWidenZeroStepCert rf ctx n ||
-    (checkFactsWithCertTbl tbl rf false ctx n || checkFactsWithCertTbl tbl rf true ctx n)
-
-theorem checkFactsCertTbl_build (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) :
-    checkFactsCertTbl (buildABITables ctx) rf ctx n = checkFactsCert rf ctx n := by
-  simp only [checkFactsCertTbl, checkFactsCert, checkFactsWithCertTbl_build]
-
 def checkFacts (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkFactsCert (computeRegFacts ctx.target) ctx n
 
@@ -989,7 +923,7 @@ def checkScalarHelperPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
         | none => false)
   | _, _ => false
 
-/-- Scalar calls protect a fallible parent's output register from their return destination. -/
+/-- A scalar call returns to a continuation outside every fallible helper. -/
 def checkScalarHelperCallABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkScalarHelperPrefix ctx n &&
     match n.succs, n.irLoc.func? ctx.target with

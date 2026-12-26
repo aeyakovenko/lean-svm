@@ -1334,7 +1334,7 @@ def headNotCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
     | none => false
     | some blk =>
       match blk.stmts.toList[n.irLoc.stmtIdx]? with
-      | some (.call ..) | some (.callTagWord ..) => false
+      | some (.call ..) => false
       | _ => true
 
 def checkDirect (ctx : LowerCtx) (n : LowerNode) : Bool :=

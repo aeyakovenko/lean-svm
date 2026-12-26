@@ -8,7 +8,7 @@ ABI whole-program composition with explicit reachable scratch ownership.
 The ABI path currently supports value actions, layouts, scalar operations, observable memory,
 scalar helper calls and returns, packed calls, fallible calls, tagged returns, entry returns,
 control flow, zero folds, arithmetic diamonds, immutable rodata, memset, and log64.
-Inline source frames retain the surrounding hardware ABI stack and its hidden output pointer.
+Inline source frames retain the surrounding hardware ABI stack.
 Programs accepted by the legacy validator retain that complete validation path.
 This module is a verified partial implementation of roadmap Steps 58–65.
 -/

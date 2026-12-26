@@ -237,7 +237,8 @@ theorem stack_refuses {p : Program} {c : IRCursor} {cs : List IRCursor}
     refine ⟨n + 1, ?_⟩
     unfold runCursor
     rw [h1]
-    cases s <;> simp only [LowerCertificate.callee?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hcl
+    cases s
+    all_goals simp only [LowerCertificate.callee?, Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at hcl
     all_goals
       obtain ⟨rfl, rfl⟩ := hcl
       simp only [runIRBlocks.runIRStmts, h2, h3, ite_true, hrun]

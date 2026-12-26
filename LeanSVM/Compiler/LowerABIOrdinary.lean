@@ -1971,7 +1971,8 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
       match extract ctx n s t.2 with
       | none => false
       | some p =>
-        checkDiamondGuards ctx n p && (decide (ValueRel n.varMap a0 (.reg p.rNum)) && decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
+        checkDiamondGuards ctx n p && (decide (ValueRel n.varMap a0 (.reg p.rNum)) &&
+        decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
         decide (∃ q ∈ s.varMap, q.1 = dst) && decide (s.srcCode = body) &&
         decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&

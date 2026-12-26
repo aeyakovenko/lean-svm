@@ -132,7 +132,7 @@ def zeroState (st : IRState) (offsets : List Int16) : IRState :=
 def zeroCursor (ic : IRCursor) (offsets : List Int16) : IRCursor :=
   { ic with stmts := ic.stmts.drop offsets.length, st := zeroState ic.st offsets }
 
-/-- All registers, including ABI arguments and the hidden output pointer, survive zeroing. -/
+/-- All registers, ABI arguments included, survive zeroing. -/
 @[simp] theorem zeroPrefix_preserves_regs (st : IRState) (offsets : List Int16) :
     (zeroState st offsets).vregs = st.vregs := rfl
 
@@ -263,7 +263,9 @@ def CallSyntax.prelude (call : CallSyntax) : List Stmt :=
 
 theorem callee?_stmt (call : CallSyntax) : callee? call.stmt = some (call.label, call.args) := by
   cases call with
-  | mk result label args pack zeros => cases result <;> rfl
+  | mk result label args pack zeros =>
+    cases result
+    all_goals rfl
 
 /-- Collect only consecutive compiler stack stores followed by the actual helper call. -/
 def storesCall? : List Stmt → Option (List (Int16 × VReg) × CallSyntax)
@@ -1042,7 +1044,7 @@ theorem checkHelperPrefix_sound (p : Program) (ic : IRCursor) (zeros : List Int1
     exact hzero.trans (by simpa [zeroCursor, List.drop_drop] using hload)
   · simpa only [bindParallelVals_mem] using zeroPrefix_preserves_outside_private hm zeros hp
 
-/-- The last ABI parameter receives the caller's last argument, including the hidden pointer. -/
+/-- The last ABI parameter receives the caller's last argument. -/
 theorem calleeInit_last (caller : IRCursor) (f : Func) (blk : Block) (args : Array VReg)
     (ptr arg : VReg) (hp : f.params.toList.getLast? = some ptr)
     (ha : args.toList.getLast? = some arg) (hlen : args.size = f.params.size) :
@@ -1276,7 +1278,7 @@ private theorem ctor_fields_sound {m : VarMap} {env : MonoEnv} {st : IRState}
       obtain ⟨vs, hvs, hrs⟩ := ih hs
       exact ⟨v :: vs, by simp [evalAtoms, hv, hvs], hr, hrs⟩
 
-/-- The constructor case of layout lowering emits no instructions and preserves hidden output. -/
+/-- The constructor case of layout lowering emits no instructions. -/
 def checkLayoutABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .layout && match n.srcCode, n.succs with
   | .letBind dst (.ctor tag args) body, [j] =>

@@ -63,40 +63,6 @@ def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
 def checkNarrowNodeCert (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCertWith (helperOutSummaries ctx.target nf) nf ctx n
 
-def checkNarrowNodeCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
-    (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  if nf.isEmpty then false else
-  match n.rule with
-  | .val =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
-    LowerValue.checkReuseWithFacts fs ctx n
-  | .scalar =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
-    LowerWidenZeroStep.checkWidenZeroStepWithFacts fs ctx n ||
-      ScalarLift.checkFactsWithFactListTbl tbl fs false ctx n ||
-      ScalarLift.checkFactsWithFactListTbl tbl fs true ctx n
-  | .control =>
-    match n.srcCode with
-    | .jmp j args =>
-      let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
-      LowerControl.checkJmpZeroFacts fs ctx n j args ||
-        (LowerControl.checkJmpFacts fs ctx n j args &&
-          pendingNotAt ctx n.kont.site n.irLoc) ||
-        (LowerControl.checkJmpConstFacts fs ctx n j args &&
-          checkJmpConstABISafe ctx n)
-    | _ => false
-  | .inline =>
-    let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
-    InlineLift.checkJoinedStepReturnFacts fs ctx n
-  | _ => false
-
-theorem checkNarrowNodeCertWithTbl_build (outs : List OutSlotSummary) (nf : NarrowFactsCert)
-    (ctx : LowerCtx) (n : LowerNode) :
-    checkNarrowNodeCertWithTbl (buildABITables ctx) outs nf ctx n =
-      checkNarrowNodeCertWith outs nf ctx n := by
-  unfold checkNarrowNodeCertWithTbl checkNarrowNodeCertWith
-  simp only [ScalarLift.checkFactsWithFactListTbl_build, ]
-
 def checkNarrowNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCert (computeNarrowFacts ctx.target) ctx n
 
@@ -173,7 +139,7 @@ def validateLowerNodeABICertWithTbl (tbl : ABITables) (outs : List OutSlotSummar
     checkFallibleReturnWithFactsMode tbl.modes (atLoc ctx.target rf n.irLoc) ctx n ||
       checkScalarizedOkReturnWith tbl ctx n (atLoc ctx.target rf n.irLoc)
   | .arithDiamond => LowerArithmetic.checkArithmeticDiamond ctx n) ||
-  checkNarrowNodeCertWithTbl tbl outs nf ctx n
+  checkNarrowNodeCertWith outs nf ctx n
 
 theorem validateLowerNodeABICertWithTbl_build (rf : RegFactsCert) (nf : NarrowFactsCert)
     (ctx : LowerCtx) (n : LowerNode) :
@@ -184,8 +150,7 @@ theorem validateLowerNodeABICertWithTbl_build (rf : RegFactsCert) (nf : NarrowFa
   simp only [hmodes, InlineLift.checkInlineRetWith_build,
     checkScalarizedOkResumeWith_build,
     checkFallibleCallWith_buildModeTable, checkArgPackWith_buildModeTable,
-    checkFallibleReturnWithFactsMode_buildModeTable, checkScalarizedOkReturnWith_build,
-    checkNarrowNodeCertWithTbl_build]
+    checkFallibleReturnWithFactsMode_buildModeTable, checkScalarizedOkReturnWith_build]
 
 /-! Cursor-aware composition keeps intermediate memory exact and records both host cursors.
 The explicit frontier obligation concerns source reachability, rather than a semantic conclusion. -/
@@ -707,7 +672,7 @@ def checkABICoreWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
           checkActionABI ctx n) ||
         ((LayoutLift.checkLayoutLocal ctx n && checkActionABI ctx n) ||
         (checkBaseABIWith tbl ctx n && checkLayoutABI ctx n))
-    | .scalar => ScalarLift.checkTbl tbl ctx n
+    | .scalar => ScalarLift.check ctx n
     | .mem => MemoryLift.check ctx n
     | .helperCall => checkScalarizedOkResumeWith tbl ctx n || checkSuspendedCallWith tbl ctx n ||
         checkFallibleCallLiftWith tbl ctx n ||
@@ -740,7 +705,7 @@ theorem checkABICoreWith_build (ctx : LowerCtx) (n : LowerNode)
   unfold checkABICoreWith checkABICore
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
   simp only [hmodes, checkBaseABIWith_build,
-    ScalarLift.checkTbl_build, checkScalarizedOkResumeWith_build,
+    checkScalarizedOkResumeWith_build,
     checkSuspendedCallWith_build, checkFallibleCallLiftWith_build,
     checkScalarHelperCallABIWith_build, checkFallibleCallWith_buildModeTable,
     checkScalarReturnLiftWith_build, checkHelperReturnABIWith_build,
@@ -1020,13 +985,13 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
   | .allocationCursor => Cursor.checkNode ctx n
   | .exactHost =>
       ((checkABICoreWith tbl ctx n || LowerValue.checkReuseCert rf ctx n ||
-          ScalarLift.checkFactsCertTbl tbl rf ctx n) ||
+          ScalarLift.checkFactsCert rf ctx n) ||
       (let fs := atLoc ctx.target rf n.irLoc
        checkScalarizedOkReturnWith tbl ctx n fs ||
          checkFallibleReturnLiftFactsWith tbl fs ctx n ||
          InlineLift.checkBoolJoinedStepReturn ctx n fs ||
          (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
-      checkNarrowNodeCertWithTbl tbl outs nf ctx n
+      checkNarrowNodeCertWith outs nf ctx n
 
 theorem checkABICoreFactsCertWithTbl_build (outs : List OutSlotSummary) (rf : RegFactsCert)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
@@ -1034,10 +999,9 @@ theorem checkABICoreFactsCertWithTbl_build (outs : List OutSlotSummary) (rf : Re
     checkABICoreFactsCertWithTbl (buildABITables ctx) outs rf nf ctx n policy =
       checkABICoreFactsCertWith outs rf nf ctx n policy := by
   unfold checkABICoreFactsCertWithTbl checkABICoreFactsCertWith
-  simp only [checkABICoreWith_build, ScalarLift.checkFactsCertTbl_build,
+  simp only [checkABICoreWith_build,
     checkScalarizedOkReturnWith_build, checkFallibleReturnLiftFactsWith_build,
-    checkBaseABIWith_build,
-    checkNarrowNodeCertWithTbl_build]
+    checkBaseABIWith_build]
 
 def checkABICoreFactsCert (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
     (policy : ObservationPolicy := .exactHost) : Bool :=
@@ -1075,7 +1039,7 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
 def checkNoScratch (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match callSyntax? ctx n, siteMode? ctx n with
-    | some call, some mode => decide (reservedOffsets call = [])
+    | some call, some _ => decide (reservedOffsets call = [])
     | _, _ => true
 
 theorem checkNoScratch_sound {ctx : LowerCtx} (h : checkNoScratch ctx = true) (x : Input)
