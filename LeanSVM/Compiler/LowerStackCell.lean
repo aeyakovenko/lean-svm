@@ -1,6 +1,11 @@
 /-
   The replay with the stack cell (lean-svm#173).
 
+  The cell is the last word of the VM's stack region, far above the 64 call frames. The VM zeroes the region when an
+  instruction starts (`RuntimeInputContract.stackZero`, tested in `svm-runner/tests/stack_region.rs`), so no program
+  code has to set it. Nothing else may touch it: `checkCellNode` here, and `CellClean` for the run, keep every other
+  statement and syscall off its bytes.
+
   `Stmt.alloc` keeps the bytes taken in the eight bytes at `stackCell`; the source keeps them in `host.stackSp`.
   Everywhere else the two memories agree. A node that allocates nothing is simulated on the source state whose cell
   holds the IR's count: the two memories are then equal, and the relation after the node shows that the cell is

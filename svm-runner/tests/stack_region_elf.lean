@@ -1,3 +1,8 @@
+/-
+  Writes the sBPF v3 program of `stack_region.rs`: it looks at the stack region above the call frames, where
+  `stackAlloc` keeps its cell (`IR.stackCell`) and the bytes it gives out. The first instruction byte picks the check;
+  a non-zero return code names the one that failed.
+-/
 import LeanSVM.SBPF.ELF
 open LeanSVM.SBPF
 
@@ -17,11 +22,7 @@ def checkFill (n : String) (a b : UInt64) (code : Int32) : List Insn :=
   [.lddw .r6 a, .lddw .r7 b, .label (n ++ "_l"), .ldx .b8 .r3 .r6 0, .jccReg .eq .r3 .r6 (n ++ "_ok")] ++ fail code ++
   [.label (n ++ "_ok"), .alu64Imm .add .r6 8, .jccReg .lt .r6 .r7 (n ++ "_l")]
 
-def logR10 (tag : Int32) : List Insn :=
-  [.alu64Imm .mov .r1 tag, .alu64Reg .mov .r2 .r10, .alu64Imm .mov .r3 0, .alu64Imm .mov .r4 0,
-   .alu64Imm .mov .r5 0, .callSyscall "sol_log_64_"]
-
-/- a callee: log r10, the new frame still holds the pattern (call zeroes nothing) -/
+/- a callee: the new frame still holds the pattern (a call zeroes nothing) -/
 def newFrame (n : String) : List Insn :=
   [.alu64Reg .mov .r3 .r10, .alu64Imm .add .r3 (-8), .ldx .b8 .r4 .r3 0, .jccReg .eq .r4 .r3 (n ++ "_a")] ++ fail 3 ++
   [.label (n ++ "_a"), .alu64Reg .mov .r3 .r10, .alu64Imm .add .r3 (-4096), .ldx .b8 .r4 .r3 0,
@@ -32,7 +33,7 @@ def mode0 : List Insn :=
   -- unaligned access across a frame boundary
   [.lddw .r2 0x200001FFC, .lddw .r3 0x1122334455667788, .stx .b8 .r2 .r3 0, .ldx .b8 .r4 .r2 0,
    .jccReg .eq .r4 .r3 "s_ok"] ++ fail 2 ++ [.label "s_ok"] ++ fill "f1" 0x200001FF8 0x200002008 ++
-  logR10 0 ++ [.callLocal "d1"] ++
+  [.callLocal "d1"] ++
   [.jccImm .eq .r0 0 "d_ok", .exit, .label "d_ok"] ++
   -- syscalls writing into the upper region
   [.lddw .r1 0x200030000, .lddw .r2 0x200020000, .alu64Imm .mov .r3 32, .callSyscall "sol_memcpy_",
@@ -52,9 +53,8 @@ def cpi : List Insn :=
    .jccImm .eq .r0 0 "cpi_ok"] ++ fail 8 ++ [.label "cpi_ok"] ++ checkFill "c6" above top 6 ++ fail 0
 
 def rec_ (depth : Int32) (n : String) : List Insn :=
-  [.label n, .alu64Imm .mov .r1 depth, .callLocal "rec", .alu64Reg .mov .r6 .r0, .alu64Imm .mov .r1 99,
-   .alu64Reg .mov .r2 .r6, .alu64Imm .mov .r3 0, .alu64Imm .mov .r4 0, .alu64Imm .mov .r5 0,
-   .callSyscall "sol_log_64_", .lddw .r2 top, .jccReg .eq .r6 .r2 (n ++ "_ok")] ++ fail 7 ++ [.label (n ++ "_ok")] ++ fail 0
+  [.label n, .alu64Imm .mov .r1 depth, .callLocal "rec", .lddw .r2 top, .jccReg .eq .r0 .r2 (n ++ "_ok")] ++ fail 7 ++
+  [.label (n ++ "_ok")] ++ fail 0
 
 def prog : List Insn :=
   -- r9 = input pointer; data = 8 bytes at +16, program id at +24
@@ -69,9 +69,9 @@ def prog : List Insn :=
   cpi ++
   [.label "m7", .lddw .r2 0x200040000, .stImm .b1 .r2 0 1] ++ fail 0 ++
   -- three nested calls
-  [.label "d1"] ++ newFrame "n1" ++ logR10 1 ++ [.callLocal "d2", .exit] ++
-  [.label "d2"] ++ newFrame "n2" ++ logR10 2 ++ [.callLocal "d3", .exit] ++
-  [.label "d3"] ++ newFrame "n3" ++ logR10 3 ++ [.alu64Imm .mov .r0 0, .exit] ++
+  [.label "d1"] ++ newFrame "n1" ++ [.callLocal "d2", .exit] ++
+  [.label "d2"] ++ newFrame "n2" ++ [.callLocal "d3", .exit] ++
+  [.label "d3"] ++ newFrame "n3" ++ [.alu64Imm .mov .r0 0, .exit] ++
   -- rec(n): r10 of the deepest frame
   [.label "rec", .jccImm .eq .r1 0 "rec_end", .alu64Imm .add .r1 (-1), .callLocal "rec", .exit,
    .label "rec_end", .alu64Reg .mov .r0 .r10, .exit]
