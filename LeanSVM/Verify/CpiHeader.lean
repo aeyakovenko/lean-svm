@@ -48,7 +48,7 @@ theorem writeback (run : SignedCpiCallSpec call s t)
   obtain ⟨lam, _, len, own, _⟩ :=
     commitCpiCalleeWritable_slot_readback (cs' := endState) res unique geom hi wr
   rw [← proposalEq] at lam len own
-  have cancel (a b : UInt64) : a + b - a = b := by bv_decide
+  have cancel (a b : UInt64) : a + b - a = b := by rw [UInt64.add_comm, UInt64.add_sub_cancel]
   have take := @header_byte _ _ _ run _ active wr allowed
   have word (ptr : Ptr) (atPtr : ptr = resolved[i].lamportsPtr ∨ ptr = resolved[i].lamportsPtr + 8) :
       t.readU64 ptr = memReadU64 (proposal call s) ptr := by

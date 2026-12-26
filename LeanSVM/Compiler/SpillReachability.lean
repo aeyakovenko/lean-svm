@@ -7025,7 +7025,7 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
     (hSysRo : SyscallRodataOk scert p x)
     {u : Nat} {spLo spHi : Int} {sa : Nat} {preSt midSt : SpillEnv × List (Int × Int) × Bool}
     {f dst sym args ss ir env rv mem' env'} {k? : Option Nat}
-    (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
+    (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (_hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
     (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo preSt.1 ir walk? preSt.2.2 k?)
     (hStep : stepSpillStmtWith (frameOps fcert ec hs scert p) scert u spLo spHi sa preSt
       (.syscall dst sym args) = some midSt)

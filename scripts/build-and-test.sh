@@ -4,6 +4,7 @@ set -euo pipefail
 echo "=== 0. Every module that the tests compile is built by lake build ==="
 python3 -B scripts/check_reach.py
 python3 -B scripts/check_docs.py
+python3 -B scripts/check_tactics.py
 
 echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build

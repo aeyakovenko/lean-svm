@@ -81,7 +81,8 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 ```bash
 LEAN_ABORT_ON_PANIC=1 lake build --wfail
 # Axioms and statement hygiene: only propext, Classical.choice, Quot.sound.
-# (One bit-vector lemma of the SDK, in Verify/CpiHeader.lean, uses bv_decide, which also trusts the compiler.)
+# No proof uses bv_decide or native_decide, which trust the compiler.
+python3 scripts/check_tactics.py
 LEAN_ABORT_ON_PANIC=1 lake build --wfail LeanSVM.Verify.HygieneCheck LeanSVM.Svm.CheckerTest
 # Replay the .olean files in the kernel (lake build does not check imported ones again).
 ./scripts/check-kernel.sh LeanSVM.Svm.CheckerDeclTest LeanSVM.Svm.CheckerTest LeanSVM.Verify.DslCheckedResultTest
