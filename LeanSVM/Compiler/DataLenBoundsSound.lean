@@ -14,7 +14,7 @@
   syscall satisfies `StmtAccessInBounds` (equivalently `Simd0460.StrictState.checkReadRegions`).
 -/
 import LeanSVM.Compiler.DataLenBoundsSyscall
-import LeanSVM.Compiler.CheckedArtifact
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
@@ -812,44 +812,6 @@ theorem checkDataLenBounds_sound_no_cpi {cert : DataLenBoundsCert} {layout : Dat
   obtain ⟨_, hInvC⟩ :=
     reachWithCalls_preserves_cursorInv hProg hValid.hMinSlots hReach (Or.inl rfl) hInv0
   exact conclude_sound hInvC
-
-/-- Checked compiler artifact bundled with a kernel-verified `DataLenBoundsCert` on `optProg`. -/
-structure DataLenCheckedArtifact (expectedSize : Nat) (expectedSha256Hex : String) where
-  artifact : CheckedArtifact expectedSize expectedSha256Hex
-  cert     : DataLenBoundsCert
-  hBounds  : checkDataLenBounds cert artifact.result.optProg = true
-
-/-- Bridge theorem: every direct IR load/store, memory-reading syscall (`sol_log_`,
-    `sol_set_return_data`), and stack-writing syscall (`sol_get_clock_sysvar`,
-    `sol_get_rent_sysvar`) executed by a `DataLenCheckedArtifact`'s optimized IR program
-    (entry + helpers) stays strictly inside live SIMD-0460 account data bounds
-    (`StmtAccessInBounds`). CPI syscalls (`sol_invoke_signed_c`) are governed by `CpiHostBounded`
-    and scrub all cached `dataLen` facts so post-CPI loads/stores must re-validate live lengths.
-    All other syscalls except pure logging are conservatively rejected by `checkDataLenBounds`. -/
-theorem DataLenCheckedArtifact.all_data_accesses_in_bounds {sz hex}
-    (art : DataLenCheckedArtifact sz hex) {layout : DataLenLayout} {x : Input} {b0 : Block}
-    {c : IRCursor}
-    (hValid : ValidDataLenEntryState art.cert layout art.artifact.result.optProg x)
-    (hCpi : CpiHostBounded layout x.hostState)
-    (hBlk0 : findBlock? art.artifact.result.optProg.entry.blocks.toList 0 = some b0)
-    (hReach : IRReachWithCalls art.artifact.result.optProg
-      (initCursor art.artifact.result.optProg x b0) c)
-    {s : Stmt} {rest : List Stmt} (hStmts : c.stmts = s :: rest) :
-    StmtAccessInBounds (layout.liveRegions c.st.mem) c.st s :=
-  (checkDataLenBounds_sound art.hBounds hValid hCpi hBlk0 hReach).2 s rest hStmts
-
-/-- CPI-free bridge theorem requiring ZERO CPI host hypothesis when `funcHasNoCpi = true`. -/
-theorem DataLenCheckedArtifact.all_data_accesses_in_bounds_no_cpi {sz hex}
-    (art : DataLenCheckedArtifact sz hex) {layout : DataLenLayout} {x : Input} {b0 : Block}
-    {c : IRCursor}
-    (hValid : ValidDataLenEntryState art.cert layout art.artifact.result.optProg x)
-    (hNoCpi : funcHasNoCpi art.artifact.result.optProg.entry = true)
-    (hBlk0 : findBlock? art.artifact.result.optProg.entry.blocks.toList 0 = some b0)
-    (hReach : IRReachWithCalls art.artifact.result.optProg
-      (initCursor art.artifact.result.optProg x b0) c)
-    {s : Stmt} {rest : List Stmt} (hStmts : c.stmts = s :: rest) :
-    StmtAccessInBounds (layout.liveRegions c.st.mem) c.st s :=
-  (checkDataLenBounds_sound_no_cpi art.hBounds hValid hNoCpi hBlk0 hReach).2 s rest hStmts
 
 end LeanSVM.Compiler.DataLenBounds
 

@@ -5,7 +5,7 @@
   can fail returns its tag and word in `r0` and `r1`. `svm-runner/tests/call_seven.rs` runs the
   certified program.
 -/
-import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
 namespace Examples.CallSeven

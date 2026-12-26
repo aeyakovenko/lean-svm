@@ -7,7 +7,7 @@ namespace LeanSVM.Compiler.LowerReachEndToEnd
 open LeanSVM Verify Compiler CompileProofs Proofs LowerObservation LowerProofs LowerSource LowerSemantics
 open LowerCertificate LowerHelperABI LowerScratchObs LowerStackAlloc LowerABIEndToEnd LowerCursorDisplaced
 open ProgramRefinement ProgramMachine CertifiedAdmissibility RuntimeFrameSafety LowerReachSafety
-open LowerReachAlloc LowerReachClock LowerProgramReplay CertifiedProgramAuto CheckedProgramAuto
+open LowerReachAlloc LowerReachClock LowerProgramReplay
 attribute [local instance] LowerValue.instDecidableEqMonoCode
 
 
@@ -376,34 +376,5 @@ theorem lowerRefinesCursorAt_of_replay (r : LowerProgramReplay .cursorScratch)
     {x : Input} (hObs : CursorObligations (lowerPrivate r.ctx) r.ctx x) :
     LowerRefinesCursorAt (lowerPrivate r.ctx) r.monoProg r.rodata r.target x :=
   r.cursor_sound hRf hNf (lowerPrivate r.ctx) x hObs.scratch hObs.access hObs.frontier hObs.clock
-/-- Discharge `CertifiedProgramAuto.CursorScratchRuntimeObligations` from `CursorObligations`. -/
-theorem cursorScratchRuntimeObligations_of_replay {env entry opts sz hex}
-    {art : StrictElfArtifact env entry opts sz hex} {dispatch : Ptr → SolanaM Unit}
-    {x : Input} {s : SvmState} (hCS : art.evidence.cursorScratch = true)
-    (hCorr : EntrypointSemantics.SourceCorrespondence dispatch art.evidence.monoProg art.evidence.rodata)
-    (hObs : CursorObligations
-      (lowerPrivate ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩)
-      ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩ (abiObservationInput x))
-    (hAdm : RuntimeAdmissibility art.result.optProg art.result.entryCert art.result.helperCerts x)
-    (hRep : EntrypointSemantics.InputRep x s) :
-    CursorScratchRuntimeObligations art dispatch
-      (lowerPrivate ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩) x s :=
-  ⟨hCS, hCorr, hObs.scratch, hObs.access, hObs.frontier, hObs.clock,
-    fun a ha => Or.inl (hObs.privSub a ha).1.2, hAdm, hRep⟩
-/-- Discharge `CheckedProgramAuto.CheckedCursorRuntimeObligations` from `CursorObligations`. -/
-theorem checkedCursorRuntimeObligations_of_replay {sz hex} {art : CheckedArtifact sz hex}
-    {dispatch : Ptr → SolanaM Unit}
-    {x : Input} {s : SvmState} (hCS : art.evidence.cursorScratch = true)
-    (hCorr : EntrypointSemantics.SourceCorrespondence dispatch art.evidence.monoProg art.evidence.rodata)
-    (hObs : CursorObligations
-      (lowerPrivate ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩)
-      ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩ (abiObservationInput x))
-    (hAdm : RuntimeAdmissibility art.result.optProg art.result.entryCert art.result.helperCerts x)
-    (hRep : EntrypointSemantics.InputRep x s) :
-    CheckedCursorRuntimeObligations art dispatch
-      (lowerPrivate ⟨art.evidence.monoProg, art.evidence.rodata, art.result.rawProg, art.evidence.lowerCert⟩) x s :=
-  ⟨hCS, hCorr, hObs.scratch, hObs.access, hObs.frontier, hObs.clock,
-    fun a ha => Or.inl (hObs.privSub a ha).1.2, hAdm, hRep⟩
-
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerReachEndToEnd."
 end LeanSVM.Compiler.LowerReachEndToEnd

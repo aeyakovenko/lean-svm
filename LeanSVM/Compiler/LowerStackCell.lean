@@ -20,45 +20,45 @@ open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarr
 open LeanSVM.Compiler.LowerScratchObs LeanSVM.Compiler.LowerFactsReplay
 
 /-- The eight bytes of the stack cell. -/
-def CellByte (a : UInt64) : Prop := stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
+def CellByte (A : Bool) (a : UInt64) : Prop := A = true ∧ stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
 
-instance : DecidablePred CellByte := fun a => by unfold CellByte; infer_instance
+instance (A : Bool) : DecidablePred (CellByte A) := fun a => by unfold CellByte; infer_instance
 
-def cellPriv (_ : Input) (a : Ptr) : Prop := CellByte a
+def cellPriv (A : Bool) (_ : Input) (a : Ptr) : Prop := CellByte A a
 
 /-- `m` with the cell bytes of `c`. -/
-def patch (c m : UInt64 → UInt8) : UInt64 → UInt8 := fun a => if CellByte a then c a else m a
+def patch (A : Bool) (c m : UInt64 → UInt8) : UInt64 → UInt8 := fun a => if CellByte A a then c a else m a
 
-theorem patch_agrees (c m : UInt64 → UInt8) : MemAgreeOutside CellByte (patch c m) m := by
+theorem patch_agrees (A : Bool) (c m : UInt64 → UInt8) : MemAgreeOutside (CellByte A) (patch A c m) m := by
   intro a ha
   simp only [patch, ite_eq_right ha]
 
-theorem patch_eq {c m : UInt64 → UInt8} (h : MemAgreeOutside CellByte m c) : patch c m = c := by
+theorem patch_eq (A : Bool) {c m : UInt64 → UInt8} (h : MemAgreeOutside (CellByte A) m c) : patch A c m = c := by
   funext a
-  by_cases ha : CellByte a
+  by_cases ha : CellByte A a
   · simp only [patch, ite_eq_left ha]
   · simp only [patch, ite_eq_right ha]; exact h a ha
 
 /-- A source state with the cell bytes of `c`. -/
-def patchState (c : UInt64 → UInt8) : MonoState → MonoState
-  | .running code env k mc => .running code env k { mc with mem := patch c mc.mem }
-  | .halted y => .halted { y with finalMem := patch c y.finalMem }
+def patchState (A : Bool) (c : UInt64 → UInt8) : MonoState → MonoState
+  | .running code env k mc => .running code env k { mc with mem := patch A c mc.mem }
+  | .halted y => .halted { y with finalMem := patch A c y.finalMem }
   | .trapped => .trapped
 
 /-! ## 1. A source step does not depend on the cell -/
 
 /-- The operand a load or store op takes as its address stays off the cell. -/
-def AccessMisses (env : MonoEnv) : MonoRhs → Prop
+def AccessMisses (A : Bool) (env : MonoEnv) : MonoRhs → Prop
   | .app fn args => ∀ w, loadOps.lookup fn = some w ∨ storeOps.lookup fn = some w →
       ∀ addr, args.head?.bind (evalAtom env) = some (.scalar addr) →
-        ∀ i < memSizeNat w, ¬ CellByte (addr + UInt64.ofNat i)
+        ∀ i < memSizeNat w, ¬ CellByte A (addr + UInt64.ofNat i)
   | _ => True
 
 /-- The syscall gives the same answer when the cell holds the bytes of `c`, and writes no cell byte. -/
-def SyscallMisses (c : UInt64 → UInt8) (env : MonoEnv) (mc : MonoMach) : MonoRhs → Prop
+def SyscallMisses (A : Bool) (c : UInt64 → UInt8) (env : MonoEnv) (mc : MonoMach) : MonoRhs → Prop
   | .externCall sym args => ∀ xs t rv mem' host', evalAtoms env args = some xs → sysArgs xs = some t →
       solanaSyscallSem.call sym t mc.mem mc.host = some (rv, mem', host') →
-      solanaSyscallSem.call sym t (patch c mc.mem) mc.host = some (rv, patch c mem', host')
+      solanaSyscallSem.call sym t (patch A c mc.mem) mc.host = some (rv, patch A c mem', host')
   | _ => True
 
 private theorem evalAtom_scalar_head {env : MonoEnv} {args : List MonoAtom} {a : UInt64} {xs rest : List MonoVal}
@@ -94,12 +94,12 @@ private theorem rtArgs_head {n : Nat} {xs ys : List MonoVal} {a : MonoVal} {zs :
         exact ⟨rest, by rw [hy.1]⟩
   · cases h
 
-private theorem evalMemPrim_patch {ro : MonoRodata} {fn : Lean.Name} {xs : List MonoVal} {mc mc' : MonoMach}
+private theorem evalMemPrim_patch (A : Bool) {ro : MonoRodata} {fn : Lean.Name} {xs : List MonoVal} {mc mc' : MonoMach}
     {v : MonoVal} (c : UInt64 → UInt8) (safe : fn ≠ `LeanSVM.rawStackAlloc)
     (miss : ∀ w, loadOps.lookup fn = some w ∨ storeOps.lookup fn = some w →
-      ∀ addr rest, xs = .scalar addr :: rest → ∀ i < memSizeNat w, ¬ CellByte (addr + UInt64.ofNat i))
+      ∀ addr rest, xs = .scalar addr :: rest → ∀ i < memSizeNat w, ¬ CellByte A (addr + UInt64.ofNat i))
     (h : evalMemPrim ro fn xs mc = .val v mc') :
-    evalMemPrim ro fn xs { mc with mem := patch c mc.mem } = .val v { mc' with mem := patch c mc'.mem } := by
+    evalMemPrim ro fn xs { mc with mem := patch A c mc.mem } = .val v { mc' with mem := patch A c mc'.mem } := by
   unfold evalMemPrim at h ⊢
   cases hl : loadOps.lookup fn with
   | some sz =>
@@ -107,11 +107,11 @@ private theorem evalMemPrim_patch {ro : MonoRodata} {fn : Lean.Name} {xs : List 
     split at h
     next a hr =>
       cases h
-      have off : ∀ i < memSizeNat sz, ¬ CellByte (a + UInt64.ofNat i) := by
+      have off : ∀ i < memSizeNat sz, ¬ CellByte A (a + UInt64.ofNat i) := by
         obtain ⟨rest, hx⟩ := rtArgs_head hr rfl
         exact miss sz (.inl hl) a rest hx
-      rw [loadBytes_eq_of_mem_agree (patch c mc.mem) mc.mem a sz
-        (fun i hi => patch_agrees c mc.mem _ (off i hi))]
+      rw [loadBytes_eq_of_mem_agree (patch A c mc.mem) mc.mem a sz
+        (fun i hi => patch_agrees A c mc.mem _ (off i hi))]
     next => cases h
   | none =>
     simp only [hl] at h ⊢
@@ -121,15 +121,15 @@ private theorem evalMemPrim_patch {ro : MonoRodata} {fn : Lean.Name} {xs : List 
       split at h
       next a b hr =>
         cases h
-        have off : ∀ i < memSizeNat sz, ¬ CellByte (a + UInt64.ofNat i) := by
+        have off : ∀ i < memSizeNat sz, ¬ CellByte A (a + UInt64.ofNat i) := by
           obtain ⟨rest, hx⟩ := rtArgs_head hr rfl
           exact miss sz (.inr hs) a rest hx
-        have same : storeBytes (patch c mc.mem) a sz b = patch c (storeBytes mc.mem a sz b) := by
+        have same : storeBytes (patch A c mc.mem) a sz b = patch A c (storeBytes mc.mem a sz b) := by
           funext q
-          by_cases hq : CellByte q
+          by_cases hq : CellByte A q
           · rw [storeBytes_eq_outside _ a sz b q (fun i hi e => off i hi (e ▸ hq))]
             simp only [patch, ite_eq_left hq]
-          · rw [LowerMemory.store_agree (patch_agrees c mc.mem) a sz b q hq]
+          · rw [LowerMemory.store_agree (patch_agrees A c mc.mem) a sz b q hq]
             simp only [patch, ite_eq_right hq]
         simp only [same]
       next => cases h
@@ -149,23 +149,23 @@ private theorem evalMemPrim_patch {ro : MonoRodata} {fn : Lean.Name} {xs : List 
           Bool.false_eq_true, ite_false] at h
         cases h
 
-private theorem evalPrim_patch {ro : MonoRodata} {fn : Lean.Name} {xs : List MonoVal} {mc mc' : MonoMach}
+private theorem evalPrim_patch (A : Bool) {ro : MonoRodata} {fn : Lean.Name} {xs : List MonoVal} {mc mc' : MonoMach}
     {v : MonoVal} (c : UInt64 → UInt8) (safe : fn ≠ `LeanSVM.rawStackAlloc)
     (miss : ∀ w, loadOps.lookup fn = some w ∨ storeOps.lookup fn = some w →
-      ∀ addr rest, xs = .scalar addr :: rest → ∀ i < memSizeNat w, ¬ CellByte (addr + UInt64.ofNat i))
+      ∀ addr rest, xs = .scalar addr :: rest → ∀ i < memSizeNat w, ¬ CellByte A (addr + UInt64.ofNat i))
     (h : evalPrim ro fn xs mc = .val v mc') :
-    evalPrim ro fn xs { mc with mem := patch c mc.mem } = .val v { mc' with mem := patch c mc'.mem } := by
+    evalPrim ro fn xs { mc with mem := patch A c mc.mem } = .val v { mc' with mem := patch A c mc'.mem } := by
   unfold evalPrim at h ⊢
   repeat' split at h
   all_goals first
-    | exact evalMemPrim_patch c safe miss h
+    | exact evalMemPrim_patch A c safe miss h
     | (cases h; simp only [*])
     | cases h
 
-theorem evalRhs_patch {m : MonoProgram} {ro : MonoRodata} {env : MonoEnv} {mc mc' : MonoMach} {rhs : MonoRhs}
-    {v : MonoVal} (c : UInt64 → UInt8) (safe : SafeRhs rhs) (miss : AccessMisses env rhs)
-    (sys : SyscallMisses c env mc rhs) (h : evalRhs m ro env mc rhs = .val v mc') :
-    evalRhs m ro env { mc with mem := patch c mc.mem } rhs = .val v { mc' with mem := patch c mc'.mem } := by
+theorem evalRhs_patch (A : Bool) {m : MonoProgram} {ro : MonoRodata} {env : MonoEnv} {mc mc' : MonoMach} {rhs : MonoRhs}
+    {v : MonoVal} (c : UInt64 → UInt8) (safe : SafeRhs rhs) (miss : AccessMisses A env rhs)
+    (sys : SyscallMisses A c env mc rhs) (h : evalRhs m ro env mc rhs = .val v mc') :
+    evalRhs m ro env { mc with mem := patch A c mc.mem } rhs = .val v { mc' with mem := patch A c mc'.mem } := by
   cases rhs with
   | atom a =>
     simp only [evalRhs] at h ⊢
@@ -197,7 +197,7 @@ theorem evalRhs_patch {m : MonoProgram} {ro : MonoRodata} {env : MonoEnv} {mc mc
         · cases h
       | none =>
         simp only [hd] at h ⊢
-        exact evalPrim_patch c safe (fun w hw addr rest hx => miss w hw addr (evalAtom_scalar_head ha hx)) h
+        exact evalPrim_patch A c safe (fun w hw addr rest hx => miss w hw addr (evalAtom_scalar_head ha hx)) h
   | externCall sym args =>
     simp only [evalRhs] at h ⊢
     cases ha : evalAtoms env args with
@@ -245,18 +245,18 @@ theorem evalRhs_call_mem {m : MonoProgram} {ro : MonoRodata} {env e' : MonoEnv} 
     all_goals cases h
 
 /-- The conditions one source state puts on the cell. -/
-def Misses (c : UInt64 → UInt8) : MonoState → Prop
-  | .running (.letBind _ rhs _) env _ mc => AccessMisses env rhs ∧ SyscallMisses c env mc rhs
+def Misses (A : Bool) (c : UInt64 → UInt8) : MonoState → Prop
+  | .running (.letBind _ rhs _) env _ mc => AccessMisses A env rhs ∧ SyscallMisses A c env mc rhs
   | _ => True
 
 /-- A step that takes no buffer is the same step with the cell bytes replaced. -/
-theorem step_patch {m : MonoProgram} {ro : MonoRodata} {code : MonoCode} {env : MonoEnv} {k : MonoKont}
+theorem step_patch (A : Bool) {m : MonoProgram} {ro : MonoRodata} {code : MonoCode} {env : MonoEnv} {k : MonoKont}
     {mc : MonoMach} {t : MonoState} (c : UInt64 → UInt8) (safe : SafeCode code)
-    (miss : Misses c (.running code env k mc)) (live : t ≠ .trapped)
+    (miss : Misses A c (.running code env k mc)) (live : t ≠ .trapped)
     (h : MonoStep m ro (.running code env k mc) t) :
-    MonoStep m ro (.running code env k { mc with mem := patch c mc.mem }) (patchState c t) := by
+    MonoStep m ro (.running code env k { mc with mem := patch A c mc.mem }) (patchState A c t) := by
   cases h with
-  | letVal he => exact .letVal (evalRhs_patch c safe miss.1 miss.2 he)
+  | letVal he => exact .letVal (evalRhs_patch A c safe miss.1 miss.2 he)
   | letCall he => exact .letCall (evalRhs_call_mem _ he)
   | letTrap _ => exact absurd rfl live
   | jpDef => exact .jpDef
@@ -321,21 +321,36 @@ theorem good_segs {p : Program} {s s' : List IRCursor} (h : StackSegs p s s') :
 
 /-- No statement but `alloc`, and no syscall, touches the stack cell, at any cursor the run reaches. -/
 structure CellClean (p : Program) (x : Input) : Prop where
-  statements : ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
+  statements : p.allocates = true → ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = s :: rest → (∀ d n, s ≠ .alloc d n) →
-    stmtMemDisjointFromSpills CellByte c.st s
+    stmtMemDisjointFromSpills (CellByte p.allocates) c.st s
   syscalls : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst sym args :: rest →
-    MemAgreeOutside CellByte c.st.mem mem → ∀ rv mem' env',
+    MemAgreeOutside (CellByte p.allocates) c.st.mem mem → ∀ rv mem' env',
     solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = some (rv, mem', env') →
     ∃ mem'', solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = some (rv, mem'', env') ∧
-      MemAgreeOutside CellByte mem'' mem' ∧ ∀ a, CellByte a → mem'' a = c.st.mem a
+      MemAgreeOutside (CellByte p.allocates) mem'' mem' ∧ ∀ a, CellByte p.allocates a → mem'' a = c.st.mem a
   /-- A host call refused with other bytes in the cell is refused here too. -/
   refusals : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
     CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst sym args :: rest →
-    MemAgreeOutside CellByte c.st.mem mem →
+    MemAgreeOutside (CellByte p.allocates) c.st.mem mem →
     solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = none →
     solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none
+
+/-- A program that does not allocate has no private cell. -/
+theorem CellClean.of_no_alloc {p : Program} {x : Input} (h : p.allocates = false) : CellClean p x := by
+  have empty : ∀ a, ¬ CellByte p.allocates a := fun a ha => by
+    have := ha.1
+    rw [h] at this
+    cases this
+  have same : ∀ {m m' : UInt64 → UInt8}, MemAgreeOutside (CellByte p.allocates) m m' → m' = m :=
+    fun agree => funext fun a => (agree a (empty a)).symm
+  refine ⟨fun on => (Bool.false_ne_true (h.symm.trans on)).elim,
+    fun _ c _ _ _ _ _ _ _ _ agree rv mem' env' run => ?_, fun _ _ _ _ _ _ _ _ _ _ agree none_ => ?_⟩
+  · cases same agree
+    exact ⟨mem', run, fun _ _ => rfl, fun a ha => (empty a ha).elim⟩
+  · cases same agree
+    exact none_
 
 /-! ## 3. The node checks -/
 
@@ -346,7 +361,8 @@ def allocStmt? (ctx : LowerCtx) (n : LowerNode) : Option (VReg × Int32) := do
   let .alloc r size :: _ := b.stmts.toList.drop n.irLoc.stmtIdx | none
   some (r, size)
 
-/-- A `rawStackAlloc` node lowered to `alloc` with the aligned size. The facts are an argument so that they are computed once. -/
+/-- A `rawStackAlloc` node lowered to `alloc` with the aligned size. The facts are an argument so that they are
+computed once. -/
 def checkAllocCell (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match n.srcCode, n.succs, allocStmt? ctx n with
   | .letBind dst (.app fn [sizeAtom, stateAtom]) body, [j], some (r, size) =>
@@ -400,16 +416,16 @@ private theorem stmts_drop {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor} {f :
   exact hs
 
 /-- The operands of the node's IR statement give the source's address and arguments. -/
-theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x x0 : Input} {blk0 : Block}
-    {env : MonoEnv} {k : MonoKont} {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor}
+theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x x0 : Input}
+    {blk0 : Block} {env : MonoEnv} {k : MonoKont} {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor}
     (hmem : (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) = true)
     (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true)
     (hr : StateRelWith K ctx n ks x0
-      (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩) ic cs)
+      (.running n.srcCode env k ⟨patch ctx.target.allocates ic.st.mem mc.mem, ic.env⟩) ic cs)
     (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
     (reached : CursorReach ctx.target (initCursor ctx.target x blk0) ic)
-    (clean : CellClean ctx.target x) (agree : MemAgreeOutside CellByte mc.mem ic.st.mem) :
-    Misses ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) := by
+    (clean : CellClean ctx.target x) (agree : MemAgreeOutside (CellByte ctx.target.allocates) mc.mem ic.st.mem) :
+    Misses ctx.target.allocates ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) := by
   obtain ⟨_, _, _, _, hms, _, _, _, hf, hbid, ⟨blk, hblk, hstmts⟩, _, _, _, _, hv, _⟩ := hr
   cases hms
   cases hcode : n.srcCode with
@@ -449,6 +465,8 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
             · exact LowerMemory.operand_value hv hops.1.1
           have addr_eq : addr = ic.st.vregs a.base := by
             rw [base] at haddr; injection haddr with h; injection h with h; exact h.symm
+          by_cases on : ctx.target.allocates = true
+          case neg => exact fun h => on h.1
           unfold LowerMemory.access? at ha
           cases hfun : n.irLoc.func? ctx.target with
           | none => simp [hfun] at ha
@@ -461,14 +479,14 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
               split at ha
               next wd d p rest heq =>
                 cases ha
-                have miss := clean.statements blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
+                have miss := clean.statements on blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
                 have this := miss i (by simpa only [width] using hi)
                 rw [show signExt16 { toUInt16 := { toBitVec := 0#16 } } = 0 by rfl, UInt64.add_zero] at this
                 rw [addr_eq]
                 exact this
               next wd p v rest heq =>
                 cases ha
-                have miss := clean.statements blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
+                have miss := clean.statements on blk0 ic _ _ entry reached (here.trans heq) (fun _ _ => nofun)
                 have this := miss i (by simpa only [width] using hi)
                 rw [show signExt16 { toUInt16 := { toBitVec := 0#16 } } = 0 by rfl, UInt64.add_zero] at this
                 rw [addr_eq]
@@ -510,14 +528,14 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
                 cases ht
                 obtain ⟨mem'', hc, hag, hcell⟩ := clean.syscalls blk0 ic _ _ _ _ mc.mem entry reached
                   (here.trans heq) (fun a ha => (agree a ha).symm) rv mem' host' hcall
-                have mem_eq : mem'' = patch ic.st.mem mem' := by
+                have mem_eq : mem'' = patch ctx.target.allocates ic.st.mem mem' := by
                   funext a
-                  by_cases ha : CellByte a
+                  by_cases ha : CellByte ctx.target.allocates a
                   · simp only [patch, ite_eq_left ha]; exact hcell a ha
                   · simp only [patch, ite_eq_right ha]; exact hag a ha
-                show solanaSyscallSem.call sym _ (patch ic.st.mem mc.mem) ic.env =
-                  some (rv, patch ic.st.mem mem', host')
-                rw [patch_eq agree, ← mem_eq]
+                show solanaSyscallSem.call sym _ (patch ctx.target.allocates ic.st.mem mc.mem) ic.env =
+                  some (rv, patch ctx.target.allocates ic.st.mem mem', host')
+                rw [patch_eq _ agree, ← mem_eq]
                 exact hc
               next => cases hsys
       next => cases sys
@@ -530,12 +548,12 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
 
 /-- What holds at a node: the IR is related to the source state patched with the IR's cell, the two memories being
 equal there, and the cell counts the bytes the source cursor has moved. -/
-def NodeRel (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode) (ks : List CallFrameRel) (ms : MonoState)
-    (ic : IRCursor) (cs : List IRCursor) : Prop :=
+def NodeRel (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode)
+    (ks : List CallFrameRel) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ env k mc, ms = .running n.srcCode env k mc ∧
     StateRelWith (cellK rf nf) ctx n ks (noPriv x)
-      (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩) ic cs ∧
-    loadBytes ic.st.mem stackCell .b8 = stackCell - mc.host.stackSp ∧
+      (.running n.srcCode env k ⟨patch ctx.target.allocates ic.st.mem mc.mem, ic.env⟩) ic cs ∧
+    (ctx.target.allocates = true → loadBytes ic.st.mem stackCell .b8 = stackCell - mc.host.stackSp) ∧
     { mc.host with stackSp := ic.env.stackSp } = ic.env
 
 def NodeStep (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode) : Prop :=
@@ -543,19 +561,21 @@ def NodeStep (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : In
     CursorReach ctx.target (initCursor ctx.target x blk0) ic → NodeRel rf nf ctx x n ks ms ic cs →
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
-        CursorObsEqOutside cellPriv x y z) ∧
+        CursorObsEqOutside (cellPriv ctx.target.allocates) x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
       ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧ NodeRel rf nf ctx x n' ks' (.running code env k mc) ic' cs')
 
-private theorem cell_bytes : ∀ i < memSizeNat .b8, CellByte (stackCell + UInt64.ofNat i) := by decide
+private theorem cell_bytes {A : Bool} (hA : A = true) : ∀ i < memSizeNat .b8, CellByte A (stackCell + UInt64.ofNat i) :=
+  fun i hi => ⟨hA, (by decide : ∀ i < memSizeNat .b8, stackCell.toNat ≤ (stackCell + UInt64.ofNat i).toNat ∧
+    (stackCell + UInt64.ofNat i).toNat < stackCell.toNat + 8) i hi⟩
 
-theorem load_patch_cell (c m : UInt64 → UInt8) :
-    loadBytes (patch c m) stackCell .b8 = loadBytes c stackCell .b8 :=
-  loadBytes_eq_of_mem_agree _ _ _ _ fun i hi => by simp only [patch, ite_eq_left (cell_bytes i hi)]
+theorem load_patch_cell {A : Bool} (hA : A = true) (c m : UInt64 → UInt8) :
+    loadBytes (patch A c m) stackCell .b8 = loadBytes c stackCell .b8 :=
+  loadBytes_eq_of_mem_agree _ _ _ _ fun i hi => by simp only [patch, ite_eq_left (cell_bytes hA i hi)]
 
-theorem patch_agrees_of_rel {c m : UInt64 → UInt8} (h : MemAgreeOutside (fun _ => False) (patch c m) c) :
-    MemAgreeOutside CellByte m c := fun a ha => by
+theorem patch_agrees_of_rel {A : Bool} {c m : UInt64 → UInt8}
+    (h : MemAgreeOutside (fun _ => False) (patch A c m) c) : MemAgreeOutside (CellByte A) m c := fun a ha => by
   have := h a (fun h => h)
   simpa only [patch, ite_eq_right ha] using this
 
@@ -565,31 +585,31 @@ theorem node_ordinary {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx
     (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true) : NodeStep rf nf ctx x n := by
   intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
   subst hms
-  have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := by
+  have agree : MemAgreeOutside (CellByte ctx.target.allocates) mc.mem ic.st.mem := by
     have ⟨_, _, _, _, eq, _, _, _, _, _, _, hm, _⟩ := hr
     cases eq
     exact patch_agrees_of_rel hm
-  have miss : Misses ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) :=
+  have miss : Misses ctx.target.allocates ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) :=
     misses_of_ir hmem hext hr entry reached clean agree
   obtain ⟨hh, hnext⟩ := hsim ks (noPriv x) _ ic cs hr (fun _ h => h)
   have moved : ∀ t, t ≠ .trapped → MonoStep ctx.source ctx.rodata (.running n.srcCode env k mc) t →
-      MonoStep ctx.source ctx.rodata (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩)
-        (patchState ic.st.mem (rebaseState ic.env.stackSp t)) := by
+      MonoStep ctx.source ctx.rodata (.running n.srcCode env k ⟨patch ctx.target.allocates ic.st.mem mc.mem, ic.env⟩)
+        (patchState ctx.target.allocates ic.st.mem (rebaseState ic.env.stackSp t)) := by
     intro t live hs
     have based := step_rebase ic.env.stackSp safe hs
     have eq : rebaseMach ic.env.stackSp mc = ⟨mc.mem, ic.env⟩ := by
       show ({ mem := mc.mem, host := { mc.host with stackSp := ic.env.stackSp } } : MonoMach) = _
       rw [host]
     rw [eq] at based
-    exact step_patch ic.st.mem safe miss (by cases t <;> first | exact absurd rfl live | nofun) based
+    exact step_patch _ ic.st.mem safe miss (by cases t <;> first | exact absurd rfl live | nofun) based
   constructor
   · intro y hs
     obtain ⟨ic', z, segs, ret, obs⟩ := hh _ (moved (.halted y) nofun hs)
     refine ⟨ic', z, segs, ret, obs.1, congrArg (fun h : SvmMeta => { h with stackSp := 0 }) obs.2.1, ?_⟩
     intro a ha
     show y.finalMem a = z.finalMem a
-    have : patch ic.st.mem y.finalMem a = z.finalMem a := obs.2.2 a (fun h => h)
-    simpa only [patch, ite_eq_right (show ¬CellByte a from ha)] using this
+    have : patch ctx.target.allocates ic.st.mem y.finalMem a = z.finalMem a := obs.2.2 a (fun h => h)
+    simpa only [patch, ite_eq_right (show ¬CellByte ctx.target.allocates a from ha)] using this
   · intro code env' k' mc' hs
     obtain ⟨j, hj, n', ks', ic', cs', node, segs, hr'⟩ := hnext _ _ _ _ (moved (.running code env' k' mc') nofun hs)
     have sp : mc'.host.stackSp = mc.host.stackSp := by
@@ -600,9 +620,9 @@ theorem node_ordinary {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx
       exact this
     have ⟨_, _, _, _, eq, hc, _, _, _, _, _, hm, hh', _⟩ := hr'
     cases eq
-    have mem' : ic'.st.mem = patch ic.st.mem mc'.mem := funext fun a => (hm a (fun h => h)).symm
+    have mem' : ic'.st.mem = patch ctx.target.allocates ic.st.mem mc'.mem := funext fun a => (hm a (fun h => h)).symm
     have host' : ic'.env = { mc'.host with stackSp := ic.env.stackSp } := hh'
-    have again : patch ic'.st.mem mc'.mem = patch ic.st.mem mc'.mem := by
+    have again : patch ctx.target.allocates ic'.st.mem mc'.mem = patch ctx.target.allocates ic.st.mem mc'.mem := by
       funext a
       rw [mem']
       simp only [patch]
@@ -611,8 +631,9 @@ theorem node_ordinary {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx
     refine ⟨j, hj, n', ks', ic', cs', node, segs, env', k', mc', by rw [hc], ?_, ?_, ?_⟩
     · rw [again, host', ← hc]
       exact hr'
-    · rw [mem', load_patch_cell, sp]
-      exact cell
+    · intro hA
+      rw [mem', load_patch_cell hA, sp]
+      exact cell hA
     · rw [spE, host']
 
 private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (rf : RegFactsCert) (h : checkAllocCell rf ctx n = true) :
@@ -653,6 +674,19 @@ private theorem alloc_head {ctx : LowerCtx} {n : LowerNode} {r : VReg} {size : I
     rfl
   next => cases h
 
+/-- A program with an `alloc` at a node allocates. -/
+private theorem allocates_of_node {p : Program} {loc : IRLoc} {f : Func} {blk : Block} {bid : BlockId} {r : VReg}
+    {size : Int32} (hf : loc.func? p = some f) (hb : findBlock? f.blocks.toList bid = some blk)
+    (hs : Stmt.alloc r size ∈ blk.stmts.toList.drop loc.stmtIdx) : p.allocates = true := by
+  have hfm : f ∈ p.entry :: p.helpers.toList := by
+    unfold IRLoc.func? at hf
+    split at hf
+    · cases hf; exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (List.mem_of_find?_eq_some hf)
+  unfold Program.allocates
+  exact List.any_eq_true.mpr ⟨f, hfm, List.any_eq_true.mpr ⟨blk, List.mem_of_find?_eq_some hb,
+    List.any_eq_true.mpr ⟨_, List.mem_of_mem_drop hs, rfl⟩⟩⟩
+
 theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedRegFacts ctx.target)
     (nf : CheckedNarrowFacts ctx.target) (h : checkAllocCell rf.cert ctx n = true) :
     NodeStep rf.cert nf.cert ctx x n := by
@@ -663,7 +697,10 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
   obtain ⟨hloc, hflow, hjps, hjprot, hresult, hvars⟩ := hpres
   obtain ⟨_, _, _, _, eq, _, hk, hd, hf, hbid, ⟨blk, hblk, hstmts⟩, hm, _, hsp, hro, hv, hj⟩ := hr
   cases eq
-  have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := patch_agrees_of_rel hm
+  have hA : ctx.target.allocates = true :=
+    allocates_of_node hf (hbid ▸ hblk) (by
+      rw [← hstmts, alloc_head hstmt hf hbid hblk hstmts]; exact List.mem_cons_self)
+  have agree : MemAgreeOutside (CellByte ctx.target.allocates) mc.mem ic.st.mem := patch_agrees_of_rel hm
   have facts : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st :=
     cursor_atLoc (hk.1.2 ic List.mem_cons_self) hf hbid hblk hstmts
   have args : evalAtoms env [sizeAtom, stateAtom] = some [.scalar bytes, .erased] :=
@@ -678,7 +715,7 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
   let ptr := stackCell - total
   have pointer : ptr = next := by
     show stackCell - (loadBytes ic.st.mem stackCell .b8 + signExt32 size) = next
-    rw [cell, hsize]
+    rw [cell hA, hsize]
     show _ = mc.host.stackSp - ((bytes + 7) &&& 0xFFFFFFFFFFFFFFF8)
     grind
   let ic' : IRCursor :=
@@ -687,8 +724,9 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
   have seg : IRSegs ctx.target ic ic' :=
     .single (.plain (alloc_head hstmt hf hbid hblk hstmts) rfl rfl)
   have stack := StackSegs.of_segs seg cs
-  have written : ∀ a, ¬CellByte a → storeBytes ic.st.mem stackCell .b8 total a = ic.st.mem a := fun a ha =>
-    storeBytes_eq_outside _ _ _ _ _ (fun i hi e => ha (e ▸ cell_bytes i hi))
+  have written : ∀ a, ¬CellByte ctx.target.allocates a → storeBytes ic.st.mem stackCell .b8 total a = ic.st.mem a :=
+    fun a ha =>
+    storeBytes_eq_outside _ _ _ _ _ (fun i hi e => ha (e ▸ cell_bytes hA i hi))
   have guarded : GuardedFuture ctx n.kont.site ic ic' :=
     GuardedFuture.single_checked hpend ⟨hf, hbid, blk, hblk, hstmts⟩
       (.plain (alloc_head hstmt hf hbid hblk hstmts) rfl rfl)
@@ -698,8 +736,8 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
       s.irLoc.helperLabel? s.kont k ks cs
     rw [label, hflow.1]
     exact ABIFramesScoped.transport hk.1.1 guarded
-  have mem' : patch ic'.st.mem mc.mem = ic'.st.mem := by
-    refine patch_eq fun a ha => ?_
+  have mem' : patch ctx.target.allocates ic'.st.mem mc.mem = ic'.st.mem := by
+    refine patch_eq _ fun a ha => ?_
     show mc.mem a = storeBytes ic.st.mem stackCell .b8 total a
     rw [written a ha]
     exact agree a ha
@@ -723,7 +761,7 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
         · simpa [hloc, IRLoc.func?, ic'] using hf
         · simpa [hloc, ic'] using hbid
         · simp only [hloc, ic']
-        · show MemAgreeOutside _ (patch ic'.st.mem mc.mem) ic'.st.mem
+        · show MemAgreeOutside _ (patch ctx.target.allocates ic'.st.mem mc.mem) ic'.st.mem
           rw [mem']
           exact fun _ _ => rfl
         · intro p hp
@@ -741,7 +779,8 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
         · exact jp_write hjprot
             (LowerCursorDisplaced.jp_regs_eq (a := ic.st)
               (b := ic.st.setMem (storeBytes ic.st.mem stackCell .b8 total)) rfl (jp_subset hjps hj)) ptr
-      · show loadBytes (storeBytes ic.st.mem stackCell .b8 total) stackCell .b8 = stackCell - next
+      · intro _
+        show loadBytes (storeBytes ic.st.mem stackCell .b8 total) stackCell .b8 = stackCell - next
         rw [loadBytes_storeBytes_b8_same, ← pointer]
         show total = stackCell - (stackCell - total)
         grind
@@ -757,7 +796,7 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
       NodeRel rf nf ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
       IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) →
       ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
-        CursorObsEqOutside cellPriv x y z := by
+        CursorObsEqOutside (cellPriv ctx.target.allocates) x y z := by
   intro k
   induction k using Nat.strongRecOn with
   | ind k ih =>
@@ -811,30 +850,31 @@ private theorem entry_rel {ctx : LowerCtx} {x : Input} {rf : RegFactsCert} {nf :
     NodeRel rf nf ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
   have ⟨_, _, _, _, eq, hc, _⟩ := hr
   cases eq
-  have same : patch (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
+  have same : patch ctx.target.allocates (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
     have : (initCursor ctx.target (noPriv x) blk).st.mem = mc.mem := by
       rw [initial.1]
       exact bindParallelVals_mem ..
     rw [this]
-    exact patch_eq fun _ _ => rfl
+    exact patch_eq _ fun _ _ => rfl
   have cursor : (initCursor ctx.target (noPriv x) blk).env = mc.host := by
     rw [initial.2]
     rfl
   refine ⟨env, k, mc, by rw [hc], ?_, ?_, ?_⟩
   · rw [same, cursor, ← hc]
     exact hr
-  · have : (initCursor ctx.target (noPriv x) blk).st.mem = x.initMem := bindParallelVals_mem ..
+  · intro _
+    have : (initCursor ctx.target (noPriv x) blk).st.mem = x.initMem := bindParallelVals_mem ..
     rw [this, zero, initial.2, start]
     rfl
   · rw [cursor]
 
-/-- The source program refines the IR with the cell as the only private memory. -/
+/-- The source program refines the IR. The cell is the only private memory, and only for a program that allocates. -/
 theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
     (nf : CheckedNarrowFacts ctx.target)
     (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
     (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
     (zero : loadBytes x.initMem stackCell .b8 = 0) :
-    LowerRefinesCursorAt cellPriv ctx.source ctx.rodata ctx.target x := by
+    LowerRefinesCursorAt (cellPriv ctx.target.allocates) ctx.source ctx.rodata ctx.target x := by
   intro y hy
   unfold MonoHalts at hy
   generalize hinit : MonoState.init ctx.source x = s at hy
@@ -862,7 +902,8 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
     have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
-    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm (entry_rel initial start zero hr)
+    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm
+      (entry_rel initial start zero hr)
       trivial (.refl _)
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
 
@@ -928,7 +969,7 @@ private theorem cell_refuses_node {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
   cases hms
   obtain ⟨d, rs, rest, here, xs, hxs, ht⟩ :=
     syscall_at hnode.1 hcode hv hf (hbid ▸ hblk) hf hbid hblk hstmts
-  have agree : MemAgreeOutside CellByte ic.st.mem mc.mem := fun a ha => by
+  have agree : MemAgreeOutside (CellByte ctx.target.allocates) ic.st.mem mc.mem := fun a ha => by
     have h := hm0 a id
     simp only [patch, ite_eq_right ha] at h
     exact h.symm

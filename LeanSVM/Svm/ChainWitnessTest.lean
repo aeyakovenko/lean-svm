@@ -24,7 +24,7 @@ open CertifiedAdmissibility CertificateSHA256 CertificateSHA256Chunks ExecutionC
 open RuntimeFrameSafety SpillReachability RuntimeHostSafety RuntimeHostHandlers
 open LowerSyscallFraming LowerProgramReplay LowerFactsReplay OptimizeReplay MachineReplay
 open ElfReplay LowerReachSafety LowerReachAlloc LowerReachClock LowerReachEndToEnd
-open StrictElfDischarge StrictElfDischargeCursor CheckedProgramAuto LeanSVM.Svm
+open StrictElfDischarge StrictElfDischargeCursor LeanSVM.Svm
 
 /-! ## 1. Input-Reading Entrypoint & `MonoProgram` -/
 

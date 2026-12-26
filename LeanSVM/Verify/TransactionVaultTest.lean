@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.TransactionDsl

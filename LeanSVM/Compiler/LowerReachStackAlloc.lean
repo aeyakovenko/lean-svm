@@ -1,12 +1,14 @@
 /- LeanSVM.Compiler.LowerReachStackAlloc — soundness of `checkStackAllocScratchDisjoint`:
    live `rawStackAlloc` buffers stay outside compiler scratch `lowerPrivate`. -/
 import LeanSVM.Compiler.LowerReachBoundary
+import LeanSVM.Compiler.LowerReachAlloc
+import LeanSVM.Compiler.LowerReachClock
 set_option autoImplicit false
 namespace LeanSVM.Compiler.LowerReachEndToEnd
 open LeanSVM Verify Compiler CompileProofs Proofs LowerObservation LowerProofs LowerSource LowerSemantics
 open LowerCertificate LowerHelperABI LowerScratchObs LowerStackAlloc LowerABIEndToEnd LowerCursorDisplaced
 open ProgramRefinement ProgramMachine CertifiedAdmissibility RuntimeFrameSafety LowerReachSafety
-open LowerReachAlloc LowerReachClock LowerProgramReplay CertifiedProgramAuto CheckedProgramAuto
+open LowerReachAlloc LowerReachClock LowerProgramReplay
 attribute [local instance] LowerValue.instDecidableEqMonoCode
 
 

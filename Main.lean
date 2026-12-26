@@ -6,7 +6,6 @@
 -/
 import Lean
 import LeanSVM.Compiler.CertifyBase
-import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.CertDump
@@ -33,7 +32,6 @@ private def usage : String :=
   "  --certify         Emit certified pre-peephole ELF (spill-safety, source-bound lowering, .text)\n" ++
   "  --certify-strict  Alias for --certify (full strict certification)\n" ++
   "  --require-read-bounds  Fail unless the read-bounds VC passes (implies --certify)\n" ++
-  "  --certify-artifact <path>  Write canonical SHA-256 certificate (implies --certify)\n" ++
   "  --oracle          Run deterministic JSONL differential oracle over stdin/stdout\n" ++
   "  --self-test       With --oracle, execute all built-in differential oracle vectors\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
@@ -168,7 +166,6 @@ def main (args : List String) : IO UInt32 := do
       return 0
   | "build" :: modStr :: declStr :: rest =>
     let mut outPath? : Option System.FilePath := none
-    let mut artifactPath? : Option System.FilePath := none
     let mut dumpIR := false
     let mut dumpAsm := false
     let mut certify := false
@@ -180,16 +177,6 @@ def main (args : List String) : IO UInt32 := do
       | "-o" :: p :: tail =>
         outPath? := some ⟨p⟩
         cur := tail
-      | "--certify-artifact" :: p :: tail =>
-        if p.isEmpty || p.startsWith "-" then
-          IO.eprintln "usage error: --certify-artifact requires a path that does not start with '-'"
-          return 1
-        artifactPath? := some ⟨p⟩
-        certify := true
-        cur := tail
-      | ["--certify-artifact"] =>
-        IO.eprintln "usage error: --certify-artifact requires a path"
-        return 1
       | "--certify" :: tail =>
         certify := true
         cur := tail
@@ -245,10 +232,6 @@ def main (args : List String) : IO UInt32 := do
           return 1
         if let some parent := outPath.parent then
           IO.FS.createDirAll parent
-        if let some path := artifactPath? then
-          if let some parent := path.parent then
-            IO.FS.createDirAll parent
-          CertificateArtifact.writeCertificate path res
         IO.FS.writeBinFile outPath res.elfBytes
         if dumpIR then
           IO.println "=== RAW SbfIR ==="
