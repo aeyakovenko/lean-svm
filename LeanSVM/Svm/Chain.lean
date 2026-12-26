@@ -206,13 +206,7 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
       cpiBaselineNone := rfl
       stackZero := hZero
       modelStackStart := rfl
-      callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
-        fun k hk hNd => by
-          have hPtr : x.ptr = ACC_MEM_LO := rfl
-          have hLens : x.hostState.callerSlotOrigDataLens =
-              origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) := rfl
-          rw [hPtr, hLens, hv.origDataLensOfSpecs_accPtr hk hNd]
-          rfl⟩ },
+      callerSlotsValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv, rfl⟩ },
     overlayRodata_mirror rodataBase rodataBytes _ (by omega)⟩
 
 /-- Admissible serialized-transaction execution context shared by ok/err refinement statements. -/

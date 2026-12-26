@@ -313,9 +313,9 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       (∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = ixBuf ∧ sPre.callerProgramId = s.callerProgramId ∧
         sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
-        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+        sPre.callerSlots = s.callerSlots) ∧
       uPost.callerProgramId = s.callerProgramId ∧ uPost.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      uPost.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      uPost.callerSlots = s.callerSlots ∧
       sPre.stackSp.toNat ≤ s.stackSp.toNat ∧ (∀ x, s.stackSp.toNat ≤ x.toNat → sPre.mem x = s.mem x) ∧
       sPre.sysvars = s.sysvars := by
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
@@ -367,9 +367,9 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       (∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = s.stackSp - ixReserve ∧
         sPre.callerProgramId = s.callerProgramId ∧ sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
-        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+        sPre.callerSlots = s.callerSlots) ∧
       sPre.callerProgramId = s.callerProgramId ∧ sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      (signer = none → sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+      (signer = none → sPre.callerSlots = s.callerSlots) ∧
       sPre.sysvars = s.sysvars := by
     have hFrame1 : MemStackOr s s1 (fun _ => False) := fun a hNot => by
       have ha : s.stackSp.toNat ≤ a.toNat :=

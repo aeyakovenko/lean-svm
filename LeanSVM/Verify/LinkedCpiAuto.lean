@@ -873,22 +873,18 @@ private theorem canonSpec_find (p off : UInt64) (xs : List SerializedAccSpec) :
   rw [canonSpec_accPtr]
 
 private theorem canonSpec_origData (xs : List SerializedAccSpec) :
-    origDataLensOfSpecs ACC_MEM_LO (xs.map canonSpec) = origDataLensOfSpecs ACC_MEM_LO xs := by
-  unfold origDataLensOfSpecs
-  funext p
-  have hF := canonSpec_find p 0 xs
-  simp only [u64_add_0] at hF
-  rw [hF]
-  cases (List.range xs.length).find? (fun i => p == accPtr ACC_MEM_LO xs i) with
+    callerSlotsOfSpecs ACC_MEM_LO (xs.map canonSpec) = callerSlotsOfSpecs ACC_MEM_LO xs := by
+  unfold callerSlotsOfSpecs
+  rw [List.length_map]
+  congr 1
+  funext i
+  rw [canonSpec_accPtr, List.getElem?_map]
+  cases xs[i]? with
   | none => rfl
-  | some i =>
-    simp only [List.getElem?_map, Option.bind_some]
-    cases xs[i]? with
-    | none => rfl
-    | some sp =>
-      cases hd : sp.isDup with
-      | true => simp [canonSpec, hd]
-      | false => simp [canonSpec, hd]
+  | some sp =>
+    cases hd : sp.isDup with
+    | true => simp [canonSpec, hd]
+    | false => simp [canonSpec, hd]
 
 def memBytes (mem : UInt64 → UInt8) (ptr : Ptr) (len : Nat) : ByteArray :=
   readByteArray { SvmState.empty with mem := mem } ptr len
@@ -927,45 +923,18 @@ def calleeViewSigners (mem : UInt64 → UInt8) (inv : CpiInvocation) : List Pubk
 def calleeViewIx (mem : UInt64 → UInt8) (inv : CpiInvocation) : ByteArray :=
   memBytes mem inv.dataPtr inv.dataLen.toNat
 
-private theorem resolveKeys_uniq {α κ : Type} [DecidableEq κ] (keyOf : α → κ) (pool : List α) :
-    ∀ ks res, resolveKeys keyOf pool ks = some res → ∀ a ∈ res, resolveKey keyOf pool (keyOf a) = some a
-  | [], _, h, _, ha => by
-    simp only [resolveKeys, Option.some.injEq] at h
-    subst h
-    cases ha
-  | k :: ks, res, h, a, ha => by
-    unfold resolveKeys at h
-    cases hk : resolveKey keyOf pool k with
-    | none => simp [hk] at h
-    | some x =>
-      cases hr : resolveKeys keyOf pool ks with
-      | none => simp [hk, hr] at h
-      | some rest =>
-        simp only [hk, hr, Option.some.injEq] at h
-        subst h
-        rcases List.mem_cons.mp ha with rfl | hm
-        · exact (cpi_find_some_mem_and_key keyOf pool k _ hk).2 ▸ hk
-        · exact resolveKeys_uniq keyOf pool ks _ hr a hm
-
-private theorem find_unique {α κ : Type} [DecidableEq κ] (beq : BEq κ) [LawfulBEq κ] (f : α → κ) :
-    ∀ (xs base : List α), (∀ a ∈ xs, resolveKey f base (f a) = some a) →
-      ∀ a ∈ xs, xs.find? (fun x => beq.beq (f x) (f a)) = some a
-  | [], _, _, _, ha => nomatch ha
-  | x :: xs, base, uniq, a, ha => by
-    simp only [List.find?]
-    cases hb : beq.beq (f x) (f a) with
-    | false =>
-      exact find_unique beq f xs base (fun y hy => uniq y (List.mem_cons_of_mem _ hy)) a
-        ((List.mem_cons.mp ha).resolve_left fun h => by
-          subst h
-          simp at hb)
-    | true =>
-      exact congrArg some (Option.some.inj ((uniq x List.mem_cons_self).symm.trans ((beq_iff_eq.mp hb) ▸ uniq a ha)))
-
+/-- The first resolved account with the key of `info` is `info`, but for where the key is read. -/
 private theorem cpiResolved_find {mem : UInt64 → UInt8} {inv : CpiInvocation} {resolved : List CpiAccountInfo}
     (hRes : resolveCpiInfos mem inv = some resolved) {info : CpiAccountInfo} (hi : info ∈ resolved) :
-    resolved.find? (fun x => cpiInfoKey mem x == cpiInfoKey mem info) = some info :=
-  find_unique _ (cpiInfoKey mem) resolved (cpiInfoPool inv) (resolveKeys_uniq _ _ _ resolved hRes) info hi
+    ∃ y, resolved.find? (fun x => cpiInfoKey mem x == cpiInfoKey mem info) = some y ∧
+      { y with keyPtr := info.keyPtr } = info ∧ cpiInfoKey mem y = cpiInfoKey mem info := by
+  cases found : resolved.find? (fun x => cpiInfoKey mem x == cpiInfoKey mem info) with
+  | none => exact absurd (List.find?_eq_none.mp found info hi) (by simp)
+  | some y =>
+    have same : cpiInfoKey mem y = cpiInfoKey mem info := by
+      have := List.find?_some found
+      exact eq_of_beq this
+    exact ⟨y, rfl, resolveCpiInfos_same_key hRes hi (List.mem_of_find?_eq_some found) same, same⟩
 
 private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocation} {resolved : List CpiAccountInfo}
     (hRes : resolveCpiInfos mem inv = some resolved) :
@@ -976,10 +945,9 @@ private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocat
   | _, [], _ => rfl
   | seenRev, info :: rest, hSub => by
     have hMem := hSub info List.mem_cons_self
-    have hFind := cpiResolved_find hRes hMem
-    have hUniq : ∀ x ∈ resolved, cpiInfoKey mem x = cpiInfoKey mem info → x = info := fun x hx eq =>
-      Option.some.inj ((resolveKeys_uniq _ _ _ resolved hRes x hx).symm.trans
-        (eq ▸ resolveKeys_uniq _ _ _ resolved hRes info hMem))
+    obtain ⟨y, hFind, hY, hYk⟩ := cpiResolved_find hRes hMem
+    have hUniq : ∀ x ∈ resolved, cpiInfoKey mem x = cpiInfoKey mem info →
+        { x with keyPtr := info.keyPtr } = info := fun x hx eq => resolveCpiInfos_same_key hRes hMem hx eq
     have hWr : metaIsWritable (calleeViewMetas mem inv) (cpiInfoKey mem info) = cpiMetaAllowsWrite mem inv info := by
       unfold metaIsWritable calleeViewMetas
       simp only [cpiResolved, hRes, Option.getD_some, List.any_map]
@@ -990,7 +958,7 @@ private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocat
         intro x hx
         simp only [Function.comp_apply, Bool.and_eq_true, beq_iff_eq, not_and]
         intro eq
-        rw [hUniq x hx eq, hW]
+        rw [cpiMetaAllowsWrite_same_key (hUniq x hx eq) eq, hW]
         decide
     have hSg : (calleeViewSigners mem inv).contains (cpiInfoKey mem info) = cpiMetaAllowsSign mem inv info := by
       unfold calleeViewSigners
@@ -1005,22 +973,35 @@ private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocat
         | false => simp [hSx] at hIf
         | true =>
           simp only [hSx, ↓reduceIte, Option.some.injEq] at hIf
-          rw [hUniq x hx hIf, hS] at hSx
+          rw [cpiMetaAllowsSign_same_key (hUniq x hx hIf) hIf, hS] at hSx
           cases hSx
     have hLen : UInt64.ofNat (memBytes mem info.dataPtr info.dataLen.toNat).size = info.dataLen := by
       rw [memBytes_size, UInt64.ofNat_toNat]
     have hExec : (if ((cpiCalleeAccSpec mem inv info).isExecutable != 0) then (1 : UInt8) else 0) =
         (cpiCalleeAccSpec mem inv info).isExecutable := by
       unfold cpiCalleeAccSpec
-      by_cases hA : (decide (info.keyPtr - ABI.accKeyOffset ≥ ACC_MEM_LO + 8) &&
-          mem (info.keyPtr - ABI.accKeyOffset) == ABI.nonDupMarker &&
-          info.ownerPtr == info.keyPtr - ABI.accKeyOffset + ABI.accOwnerOffset &&
-          info.lamportsPtr == info.keyPtr - ABI.accKeyOffset + ABI.accLamportsOffset &&
-          info.dataPtr == AccountView.dataPtr (info.keyPtr - ABI.accKeyOffset)) = true
-      · by_cases hB : (mem (info.keyPtr - ABI.accKeyOffset + ABI.accIsExecutableOffset) == 0) = true
+      by_cases hA : (decide (info.lamportsPtr - ABI.accLamportsOffset ≥ ACC_MEM_LO + 8) &&
+          mem (info.lamportsPtr - ABI.accLamportsOffset) == ABI.nonDupMarker &&
+          info.ownerPtr == info.lamportsPtr - ABI.accLamportsOffset + ABI.accOwnerOffset &&
+          info.dataPtr == AccountView.dataPtr (info.lamportsPtr - ABI.accLamportsOffset)) = true
+      · by_cases hB : (mem (info.lamportsPtr - ABI.accLamportsOffset + ABI.accIsExecutableOffset) == 0) = true
         · simp [hA, hB]
         · simp [hA, hB]
       · simp [hA]
+    have hO : y.ownerPtr = info.ownerPtr := by
+      have h := congrArg CpiAccountInfo.ownerPtr hY
+      exact h
+    have hL : y.lamportsPtr = info.lamportsPtr := by
+      have h := congrArg CpiAccountInfo.lamportsPtr hY
+      exact h
+    have hD : y.dataPtr = info.dataPtr := by
+      have h := congrArg CpiAccountInfo.dataPtr hY
+      exact h
+    have hN : y.dataLen = info.dataLen := by
+      have h := congrArg CpiAccountInfo.dataLen hY
+      exact h
+    have hSpec : cpiCalleeAccSpec mem inv y = cpiCalleeAccSpec mem inv info :=
+      cpiCalleeAccSpec_same_key hY hYk
     have ih := calleeViewSpecs_canon hRes (cpiInfoKey mem info :: seenRev) rest
       fun a ha => hSub a (List.mem_cons_of_mem _ ha)
     simp only [List.map_cons, txAccSpecsAux, cpiCalleeAccSpecsAux, ih]
@@ -1028,7 +1009,7 @@ private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocat
     cases findKeyIdx (cpiInfoKey mem info) seenRev.reverse with
     | none =>
       simp only [canonSpec, Bool.false_eq_true, ↓reduceIte, Chain.acctOrEmpty, calleeViewChain, cpiResolved, hRes,
-        Option.getD_some, hFind, Option.map_some, hWr, hSg, hLen, hExec]
+        Option.getD_some, hFind, Option.map_some, hSpec, hO, hL, hD, hN, hWr, hSg, hLen, hExec]
       dsimp only [cpiCalleeAccSpec]
       rfl
     | some _ => rfl
@@ -1073,10 +1054,24 @@ private theorem readAccsMem_eq_cpi {mem : UInt64 → UInt8} {inv : CpiInvocation
         | false =>
           simp only [canonSpec, hD1, hD2, Bool.false_eq_true, ↓reduceIte] at hc
           subst hc
-          have hFind := cpiResolved_find hRes (hSub info List.mem_cons_self)
+          obtain ⟨y, hFind, hY, hYk⟩ := cpiResolved_find hRes (hSub info List.mem_cons_self)
+          have hO : y.ownerPtr = info.ownerPtr := by
+            have h := congrArg CpiAccountInfo.ownerPtr hY
+            exact h
+          have hL : y.lamportsPtr = info.lamportsPtr := by
+            have h := congrArg CpiAccountInfo.lamportsPtr hY
+            exact h
+          have hD : y.dataPtr = info.dataPtr := by
+            have h := congrArg CpiAccountInfo.dataPtr hY
+            exact h
+          have hN : y.dataLen = info.dataLen := by
+            have h := congrArg CpiAccountInfo.dataLen hY
+            exact h
+          have hSpec : cpiCalleeAccSpec mem inv y = cpiCalleeAccSpec mem inv info :=
+            cpiCalleeAccSpec_same_key hY hYk
           unfold slotByte cpiSlotByte
           simp only [hD1, Bool.false_eq_true, ↓reduceIte, Chain.acctOrEmpty, calleeViewChain,
-            cpiResolved, hRes, Option.getD_some, hFind, Option.map_some, memBytes_size]
+            cpiResolved, hRes, Option.getD_some, hFind, Option.map_some, hSpec, hO, hL, hD, hN, memBytes_size]
           rcases Nat.lt_or_ge rel 88 with h88 | h88
           · repeat (first | contradiction | split)
             all_goals (try omega)
@@ -1127,7 +1122,11 @@ theorem marshalCpiCalleeStateWith_view {pid : Pubkey} {mem : UInt64 → UInt8} {
       refine ⟨⟨by simpa [calleeViewMetas, cpiResolved, hRes] using hMax, fun m hm => ?_, by
         simpa [hTot, hIxSz] using hNoWrap⟩, ?_⟩
       · obtain ⟨info, hi, rfl⟩ := List.mem_map.mp (by simpa [calleeViewMetas, cpiResolved, hRes] using hm)
-        simpa [Chain.acctOrEmpty, calleeViewChain, cpiResolved, hRes, cpiResolved_find hRes hi,
+        obtain ⟨y, hFind, hY, -⟩ := cpiResolved_find hRes hi
+        have hN : y.dataLen = info.dataLen := by
+          have h := congrArg CpiAccountInfo.dataLen hY
+          exact h
+        simpa [Chain.acctOrEmpty, calleeViewChain, cpiResolved, hRes, hFind, hN,
           memBytes_size] using hSmall info hi
       · have hMem : marshalCpiCalleeMem pid mem inv = serializeMem (calleeViewChain mem inv)
             (calleeViewMetas mem inv) (calleeViewSigners mem inv) (calleeViewIx mem inv) pid := by
@@ -1434,14 +1433,14 @@ theorem calleeView_writeback_slot0_byte {mem : UInt64 → UInt8} {inv : CpiInvoc
 /-- If only `info` is writable and its rewritten spans stay in `dirty`, outside bytes above `STACK_MEM_HI` match. -/
 theorem commitCpiCalleeWritable_outside_single {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {info : CpiAccountInfo} {t : SvmState} {dirty : Ptr → Prop}
-    (hPool : ∀ other ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv other = true → other = info)
+    (hPool : ∀ other ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv other = true → other = info)
     (hSpans : ∀ p, STACK_MEM_HI.toNat ≤ p.toNat →
       (inSpanNat info.ownerPtr 32 p ∨ inSpanNat (info.infoPtr + 16) 8 p ∨
         inSpanNat (info.lamportsPtr + 8) 8 p ∨ inSpanNat info.dataPtr (commitDataRoom info) p ∨
         inSpan info.lamportsPtr 8 p) → dirty p)
     {p : Ptr} (hHigh : STACK_MEM_HI.toNat ≤ p.toNat) (hClean : ¬ dirty p) :
     commitCpiCalleeWritable mem inv t p = mem p := by
-  have out (j : CpiAccountInfo) (hj : j ∈ cpiInfoPool inv) (hw : cpiMetaAllowsWrite mem inv j = true) :
+  have out (j : CpiAccountInfo) (hj : j ∈ cpiInfoPool mem inv) (hw : cpiMetaAllowsWrite mem inv j = true) :
       ¬ (inSpanNat j.ownerPtr 32 p ∨ inSpanNat (j.infoPtr + 16) 8 p ∨
         inSpanNat (j.lamportsPtr + 8) 8 p ∨ inSpanNat j.dataPtr (commitDataRoom j) p ∨
         inSpan j.lamportsPtr 8 p) := by

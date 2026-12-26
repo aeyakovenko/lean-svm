@@ -1771,15 +1771,6 @@ theorem pdaListDistinct_sound {entries : List (List UInt8 × List UInt8)}
 def u32ToLeBytes (v : UInt32) : List UInt8 :=
   [v.toUInt8, (v >>> 8).toUInt8, (v >>> 16).toUInt8, (v >>> 24).toUInt8]
 
-/-- Serialize a 64-bit little-endian integer into 8 bytes. -/
-def u64ToLeBytes (v : UInt64) : List UInt8 :=
-  [v.toUInt8, (v >>> 8).toUInt8, (v >>> 16).toUInt8, (v >>> 24).toUInt8,
-   (v >>> 32).toUInt8, (v >>> 40).toUInt8, (v >>> 48).toUInt8, (v >>> 56).toUInt8]
-
-/-- Serialize a 32-byte `Pubkey` into 32 little-endian bytes. -/
-def pubkeyToBytes (pk : Pubkey) : List UInt8 :=
-  u64ToLeBytes pk.w0 ++ u64ToLeBytes pk.w1 ++ u64ToLeBytes pk.w2 ++ u64ToLeBytes pk.w3
-
 /-- Exact 37-byte seed concatenation used by `CPI.tokenTransferCheckedSigned`,
     `CPI.systemAllocateSigned`, and `CPI.systemAssignSigned`: `[tagU32(4B), keySeed(32B), bump(1B)]`. -/
 def pda3SeedsBytes (tagU32 : UInt32) (keySeed : Pubkey) (bump : UInt8) : List UInt8 :=

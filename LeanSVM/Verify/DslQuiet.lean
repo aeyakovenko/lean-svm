@@ -19,7 +19,7 @@ open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslPdaQuery
 structure SameRecord (s t : SvmState) : Prop where
   calls      : t.cpiCalls = s.cpiCalls
   privileges : t.callerSlotPrivileges = s.callerSlotPrivileges
-  dataLens   : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+  dataLens   : t.callerSlots = s.callerSlots
   linked     : t.linkedCalleeProgs = s.linkedCalleeProgs
   allocated  : t.txDataAllocated = s.txDataAllocated
   baseline   : t.cpiBaselineMem = s.cpiBaselineMem

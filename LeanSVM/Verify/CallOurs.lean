@@ -157,7 +157,7 @@ private theorem slots_named (b : TxSlotBundle c ms sg ix pid ms.length)
     {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
-    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
+    (lens : u.callerSlots = b.sPre.callerSlots) :
     ∀ o, (o ∈ (call.inv u).infos ∨
       ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
       ∃ j : Fin ms.length, b.nonDup j = true ∧ o.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
@@ -171,29 +171,22 @@ private theorem slots_named (b : TxSlotBundle c ms sg ix pid ms.length)
   rintro o (listed_ | ⟨cs, inTable, -, rfl⟩)
   · obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o listed_
     exact ⟨j, nd, oOwner, oLam, oData, oLen, .inl oStack⟩
-  have keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → u.mem x = b.sPre.mem x := fun x hit => by
-    have far : STACK_MEM_HI.toNat ≤ x.toNat :=
-      Nat.le_trans (by decide) (CallerHeaderByte.input_le b.validInput hit.header)
-    refine (keepU x far).trans (memory x fun written => written.elim (by omega) fun dirtied => ?_)
-    exact not_callerHeaderByte_of_inDirtyDataSlots b dirtied hit.header
-  have table : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem u.callerSlotOrigDataLens := rfl
-  rw [table, lens] at inTable
-  obtain ⟨j, hj, full_, oOwner, oLam, oData, oInfo, oLen⟩ :=
-    caller_slots_named (orig := b.sPre.callerSlotOrigDataLens) b.validInput
-      ((txAccSpecs_length c ms sg).symm ▸ b.hB.1) (fun j hj nd => b.validInput.origDataLensOfSpecs_accPtr hj nd)
-      keys cs inTable
+  have table : (call.inv u).callerSlots = callerSlotsOfSpecs ACC_MEM_LO b.specs := lens.trans rfl
+  rw [table] at inTable
+  obtain ⟨j, hj, full_, rfl⟩ := mem_callerSlotsOfSpecs.mp inTable
   have inside : j < ms.length := (txAccSpecs_length c ms sg) ▸ hj
   have nd : b.nonDup ⟨j, inside⟩ = true := every ⟨j, inside⟩ full_
   have J := at_ ⟨j, inside⟩ nd
   have a1 := J.fits
   change (b.slotPtr j).toNat + 88 + (b.acct ⟨j, inside⟩).data.size + 10240 < 2 ^ 64 at a1
-  have length : (cs.info.infoPtr + 16).toNat = (b.slotPtr j).toNat + 80 := by
-    rw [oInfo, u64_add_assoc]
+  have length : (accPtr ACC_MEM_LO b.specs j + 64 + 16).toNat = (b.slotPtr j).toNat + 80 := by
+    change (b.slotPtr j + 64 + 16).toNat = _
+    rw [u64_add_assoc]
     exact u64_add_ofNat_toNat_noWrap (a := b.slotPtr j) (k := 80) (by omega)
-  refine ⟨⟨j, inside⟩, nd, oOwner, oLam, oData, ?_, .inr length⟩
-  rw [oLen, ← J.size]
-  refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
-  exact length.trans (J.lengthAt').symm
+  refine ⟨⟨j, inside⟩, nd, rfl, rfl, rfl, ?_, .inr length⟩
+  change (b.specs[j]'hj).dataLen.toNat = _
+  rw [show (b.specs[j]'hj).dataLen = UInt64.ofNat (b.acct ⟨j, inside⟩).data.size from
+    (txAccSpecs_nonDup_fields c ms sg inside full_).2.2.2.2.2.2, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
 
 /-- The lamports of a slot that the called program does not own are no field of any account that the runtime can
 name. -/
@@ -206,7 +199,7 @@ private theorem lamports_clear (b : TxSlotBundle c ms sg ix pid ms.length)
     {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
-    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : u.callerSlots = b.sPre.callerSlots)
     (I : Fin ms.length) (full : b.nonDup I = true)
     (unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr I.val)) (call.inv u).progKeyPtr = false)
     {p : Ptr} (hLam : p = b.slotPtr I.val + ABI.accLamportsOffset) :
@@ -305,7 +298,7 @@ theorem foreign_cell_grows (b : TxSlotBundle c ms sg ix pid ms.length)
     {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
-    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : u.callerSlots = b.sPre.callerSlots)
     (I : Fin ms.length) (full : b.nonDup I = true)
     (unowned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr I.val)) (call.inv u).progKeyPtr = false)
     {mem' : UInt64 → UInt8} (run : defaultCpiHandler u.mem (call.inv u) = (0, mem')) :
@@ -333,7 +326,7 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
     (signed : SignedCpiCallSpec call u done) (policy : CpiPolicyNested pid u.cpiHandler)
     (unlinked : PinnedUnlinked u.linkedCalleeProgs) (other : readPubkey u (AccountView.keyPtr program) ≠ pid)
-    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
+    (lens : u.callerSlots = b.sPre.callerSlots) :
     OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) := by
   intro k own
   cases writable : metaIsWritable ms k with
@@ -532,7 +525,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
     (signed : SignedCpiCallSpec call u done) (policy : CpiPolicyNested pid u.cpiHandler)
     (unlinked : PinnedUnlinked u.linkedCalleeProgs) (other : readPubkey u (AccountView.keyPtr program) ≠ pid)
-    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
+    (lens : u.callerSlots = b.sPre.callerSlots) :
     GivenZero pid (commitIx c ms sg before) (commitIx c ms sg done) := by
   intro k notOurs ours
   cases writable : metaIsWritable ms k with
@@ -794,7 +787,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
       CpiInvokeSpec w u call program data entries views →
       (∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val) → SignedCpiCallSpec call u done →
       u.cpiHandler = before.cpiHandler → u.linkedCalleeProgs = before.linkedCalleeProgs →
-      u.callerSlotOrigDataLens = before.callerSlotOrigDataLens →
+      u.callerSlots = before.callerSlots →
       readPubkey u (AccountView.keyPtr program) = b.key (prefixIndex n count spec.progSlot) → Q) : Q := by
   have top : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have callee {w u : SvmState} (keep : ∀ a : Ptr, before.stackSp.toNat ≤ a.toNat → w.mem a = before.mem a)
@@ -830,7 +823,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have linked : u.linkedCalleeProgs = before.linkedCalleeProgs :=
       (CallLinked.linked_of_step trace.signed.run).symm.trans
         (CallLinked.linked_invokeBoundExt _ _ _ _ _ _ _ _ _ _ _ _ run)
-    have lens : u.callerSlotOrigDataLens = before.callerSlotOrigDataLens :=
+    have lens : u.callerSlots = before.callerSlots :=
       (CallLinked.lens_of_step trace.signed.run).symm.trans (CallLinked.lens_invokeBoundExt _ _ _ _ _ _ _ _ _ run)
     have is := callee kept trace.wire.above low
     exact given (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2) trace.wire
@@ -848,7 +841,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have linked : u.linkedCalleeProgs = before.linkedCalleeProgs :=
       (CallLinked.linked_of_step signed.run).symm.trans
         (CallLinked.linked_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run)
-    have lens : u.callerSlotOrigDataLens = before.callerSlotOrigDataLens :=
+    have lens : u.callerSlots = before.callerSlots :=
       (CallLinked.lens_of_step signed.run).symm.trans
         (CallLinked.lens_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ run)
     have is := callee kept wire.above low
@@ -877,7 +870,7 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (policy : CpiPolicyNested pid before.cpiHandler) (unlinked : PinnedUnlinked before.linkedCalleeProgs)
     (other : b.key (prefixIndex n count spec.progSlot) ≠ pid)
-    (lens : before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots = b.sPre.callerSlots)
     (run : (match spec.passed with
       | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
           ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)

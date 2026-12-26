@@ -72,6 +72,7 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
       rw [yes]
       rfl
     obtain ⟨oldLen, checked⟩ := (Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens info member)
+    replace oldLen := ((Bool.and_eq_true _ _).mp oldLen).1
     rw [beq_iff_eq] at oldLen
     change (if !cpiMetaAllowsWrite u.mem inv info then true
       else if !cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) then false

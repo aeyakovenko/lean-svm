@@ -85,17 +85,18 @@ theorem transferInputs_after (S : LocalTxSetup c ms sg ix pid) {tok src mint dst
   have M : t.cpiHandler = S.slots.sPre.cpiHandler ∧ t.txDataAllocated = S.slots.sPre.txDataAllocated ∧
       t.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges ∧ t.cpiBaselineMem = none ∧
       t.linkedCalleeProgs = S.slots.sPre.linkedCalleeProgs ∧
-      t.callerSlotOrigDataLens = S.slots.sPre.callerSlotOrigDataLens := by
+      t.callerSlots = S.slots.sPre.callerSlots := by
     subst plain
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have slot (i : Fin ms.length) (w : Bool) (exec : (!w || !(S.slots.acct i).executable) = true) :
       AgaveAuto.CallerSlotConsistent t (S.slots.slotPtr i) w :=
     (CpiCallerTransport.callerSlotCert_of_serialized S.slots (S.nonDup i) exec).of_memStackOr M.2.2.2.2.2 frame
       fun _ hx => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots S.slots hx
-  have ca (a : AccountView) (h : CallerAccount S.slots.sPre a) : CallerAccount t a := by
-    unfold CallerAccount at h ⊢
-    rw [M.2.2.1]
-    exact h
+  have ca (a : AccountView)
+      (same : ∀ x : UInt64, a.toNat ≤ x.toNat → x.toNat < a.toNat + 88 → t.mem x = S.slots.sPre.mem x)
+      (h : CallerAccount S.slots.sPre a) : CallerAccount t a := by
+    obtain ⟨lo, fits, priv, rec⟩ := h
+    exact ⟨lo, fits, by rw [M.2.2.1]; exact priv, rec.of_header M.2.2.2.2.2 fits same⟩
   exact
     { handler := M.1.trans I.handler, budget := M.2.1.symm ▸ I.budget, tokenSpan := I.tokenSpan
       sourceSpan := I.sourceSpan, mintSpan := I.mintSpan, destSpan := I.destSpan, authoritySpan := I.authoritySpan
@@ -129,7 +130,18 @@ theorem transferInputs_after (S : LocalTxSetup c ms sg ix pid) {tok src mint dst
       directMode := by
         rw [M.2.2.2.2.1]
         exact I.directMode
-      callerSlots := fun a ha => ca a (I.callerSlots a ha), sourceSlotOk := slot src true (by simp [srcData])
+      callerSlots := fun a ha => ca a (by
+        have sub {b : AccountView} {n : UInt64} (kept : AccMemUnchanged t S.slots.sPre b n) (long : 88 ≤ n.toNat) :
+            ∀ x : UInt64, b.toNat ≤ x.toNat → x.toNat < b.toNat + 88 → t.mem x = S.slots.sPre.mem x :=
+          fun x lo hi => kept x ⟨lo, Nat.lt_of_lt_of_le hi (Nat.add_le_add_left long _)⟩
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl | rfl | rfl <;>
+          first
+            | exact sub (slot_window_kept S frame cS (w := 253) (by decide)) (by decide)
+            | exact sub (slot_window_kept S frame cM (w := 170) (by decide)) (by decide)
+            | exact sub (slot_window_kept S frame cD (w := 253) (by decide)) (by decide)
+            | exact sub (slot_window_kept S frame cA (w := 88) (by decide)) (by decide)) (I.callerSlots a ha),
+      sourceSlotOk := slot src true (by simp [srcData])
       mintSlotOk := slot mint false rfl, destSlotOk := slot dst true (by simp [dstData])
       authSlotOk := slot auth false rfl }
 

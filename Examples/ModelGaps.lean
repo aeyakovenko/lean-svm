@@ -463,7 +463,10 @@ private def ownTx (data : List UInt8) : HarnessTx :=
 -- through a linked callee. LiteSVM runs it.)
 private def grown : CpiInvocation :=
   { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0, infos := [], seedsPtr := 0,
-    seedsLen := 0, callerSlotOrigDataLens := fun _ => some 8 }
+    seedsLen := 0,
+    callerSlots := [{ info := { infoPtr := 0, keyPtr := 0, lamportsPtr := 72, dataLen := 8, dataPtr := 0, ownerPtr := 0,
+                                isSigner := false, isWritable := true },
+                      isExecutable := false, key := List.replicate 32 0 }] }
 private def second : CpiAccountInfo :=
   { infoPtr := 0, keyPtr := 0, lamportsPtr := 72, dataLen := 10248, dataPtr := 0, ownerPtr := 0, isSigner := false,
     isWritable := true }
@@ -610,17 +613,13 @@ private def own : HarnessTx := callTx [account program 1]
 #guard !own.succeeds sendShorter
 #guard !own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
--- OPEN: Solana refuses this one.
-#guard own.succeeds raiseOverLimit
+#guard !own.succeeds raiseOverLimit
 #guard own.succeeds growAndPassOn
--- OPEN: Solana refuses this one.
-#guard own.succeeds renameKey
--- OPEN: Solana runs these two.
-#guard !(callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
-#guard !(callTx [account program 2, account program 1]).succeeds overwriteCount
--- OPEN: Solana refuses these two.
-#guard (callTx [{ account program 1 with isSigner := true }, account program 2]).succeeds renameSigner
-#guard own.succeeds markExecutable
+#guard !own.succeeds renameKey
+#guard (callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
+#guard (callTx [account program 2, account program 1]).succeeds overwriteCount
+#guard !(callTx [{ account program 1 with isSigner := true }, account program 2]).succeeds renameSigner
+#guard !own.succeeds markExecutable
 #guard own.succeeds trueInfoFirst
 #guard !own.succeeds copiedInfoFirst
 

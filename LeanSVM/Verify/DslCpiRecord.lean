@@ -51,7 +51,7 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
     {data : IxBytes} {entries : BoundEntries ι} {s u t : SvmState} {call : CpiCallArgs}
     (h : SentCpi (Query.slotCursor b index) program target data entries s call u t)
     (hFrame : MemStackOr b.sPre u (dirtyData b dirty)) (hPriv : u.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hLens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) {i : ι} {w : Bool}
+    (hLens : u.callerSlots = b.sPre.callerSlots) {i : ι} {w : Bool}
     (hEntry : (i, w, true) ∈ entries.list) :
     b.key (index i) ∈ sg ∨ cpiSignedBySeeds u.mem (call.inv u).callerProgramId
       (AccountView.keyPtr (b.slotPtr (index i))) (call.inv u).seedsPtr (call.inv u).seedsLen = true := by
@@ -81,14 +81,14 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
   have hAt' := (List.getElem?_eq_getElem hn).trans (congrArg some hAt)
   have hSlot := (CpiCallerTransport.callerSlotCert_of_serialized (m := false) b (full i) rfl).of_memStackOr hLens hFrame
     fun _ hx => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b hx
-  rcases hSlot with ⟨hNil, _⟩ | ⟨cs, hFind, _, hCsKey, hCsLam, _⟩
+  rcases hSlot with hNil | ⟨cs, hFind, _, _, hCsLam, _, _⟩
   · have hEmpty : (call.inv u).callerSlots = [] := hNil
     obtain ⟨info, _, hSpec⟩ := resolveMeta hTrace.privValid hAt' (Or.inl (List.isEmpty_iff.mpr hEmpty))
       fun _ _ => Or.inl hEmpty
-    have hPool : cpiInfoPool (call.inv u) = (call.inv u).infos := by
+    have hPool : cpiInfoPool u.mem (call.inv u) = (call.inv u).infos := by
       unfold cpiInfoPool cpiExecSlotInfos
       rw [hEmpty]
-      exact List.append_nil _
+      simp
     have hMem := hSpec.member
     rw [hPool, hTrace.infosEq] at hMem
     obtain ⟨a, ha, hInfoKey, hInfoLam⟩ := info_of_view hMem
@@ -126,7 +126,7 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
       | some cs => _) at hOk
     rw [hLookup] at hOk
     have hAuth := hOk.2.2
-    rw [hSigner (index i) (full i) hCsLam, hCsKey] at hAuth
+    rw [hSigner (index i) (full i) hCsLam] at hAuth
     change ((false || decide (b.key (index i) ∈ sg)) || _) = true at hAuth
     rwa [Bool.false_or, Bool.or_eq_true, decide_eq_true_eq] at hAuth
 

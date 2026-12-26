@@ -71,7 +71,7 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     {dirty : List Nat} {mid : SvmState} {iTok iSrc iMint iDst iAuth : Fin n}
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
     (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hOrig : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hOrig : mid.callerSlots = b.sPre.callerSlots)
     (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdMint : b.nonDup iMint = true)
     (hNdDst : b.nonDup iDst = true) (hNdAuth : b.nonDup iAuth = true)
     (hNodupIdx : ([iSrc, iMint, iDst, iAuth] : List (Fin n)).Nodup)
@@ -87,7 +87,12 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
       (b.slotPtr iDst.val) (b.slotPtr iAuth.val) := by
   have hCaller : ∀ i : Fin n, b.nonDup i = true → CallerAccount mid (b.slotPtr i.val) := fun i hi => by
     obtain ⟨hLo, hHi, _⟩ := b.slot_info hi
-    refine ⟨hLo, by omega, ?_⟩
+    have recorded := CpiCallerTransport.callerRecorded_of_serialized b hi (s := mid) hOrig fun x hx =>
+      hPre x fun h => h.elim
+        (fun hLt => Nat.lt_irrefl _ (Nat.lt_of_lt_of_le (Nat.lt_trans hLt (by decide))
+          (CpiCallerFrame.CallerHeaderByte.input_le b.validInput hx)))
+        (fun hw => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b hw hx)
+    refine ⟨hLo, by omega, ?_, recorded⟩
     rw [hPriv, b.bundle_callerSlotPrivileges_at hi]
     simp
   have hCon : ∀ (i : Fin n) (w : Bool), b.nonDup i = true → (!w || !(b.acct i).executable) = true →

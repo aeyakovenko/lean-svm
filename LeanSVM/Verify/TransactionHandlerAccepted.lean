@@ -165,7 +165,7 @@ def RanLinked (linked : List (List UInt8)) (cpi : VerifyCpiHandler) (entry : Ptr
     st.mem = (serializeTx c ms sg ix pid).mem ∧ st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧
     st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧ st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
-    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧ st.rent = c.rent ∧
+    st.callerSlots = (serializeTx c ms sg ix pid).callerSlots ∧ st.rent = c.rent ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -218,12 +218,12 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     {before w u done : SvmState}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
-    (lens : before.callerSlotOrigDataLens =
-      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (wLens : w.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : w.sysvars = c.sysvars)
     {call : CpiCallArgs} {ixSlice : ByteSlice}
     (wire : CpiInvokeAuto.CpiInvokeSpec w u call
@@ -314,12 +314,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       have first : AgaveAuto.CallerSlotConsistent before (p.slot e.1) false :=
         (CpiCallerTransport.callerSlotCert_of_serialized b (full e.1) (m := false) rfl).of_memStackOr lens memory
           fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
-      unfold AgaveAuto.CallerSlotConsistent at first ⊢
-      rw [wLens, ← lens]
-      rcases first with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
-      · exact Or.inl ⟨none sPre.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
-      · exact Or.inr ⟨slot_, found sPre.mem keep, free_, key, lamports, fun mem same =>
-          found mem fun a far => (same a far).trans (keep a far)⟩
+      exact first.of_agree (wLens.trans lens.symm) keep
     have metaAt : (decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat)[i]? =
         some (expectedCpiMeta (p.slot e.1) (if e.2.1 then 1 else 0) (if e.2.2 then 1 else 0)) := by
       rw [wire.metas]
@@ -353,15 +348,10 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
         rw [plain]
         rfl)).of_memStackOr lens memory
           fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
-    unfold AgaveAuto.CallerSlotConsistent at first ⊢
-    rw [wLens, ← lens]
-    rcases first with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
-    · exact Or.inl ⟨none sPre.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
-    · exact Or.inr ⟨slot_, found sPre.mem keep, free_, key, lamports, fun mem same =>
-        found mem fun a far => (same a far).trans (keep a far)⟩
+    exact first.of_agree (wLens.trans lens.symm) keep
   have presents := presents_of_tables (pid := pid) (bounds := bounds) (idx := idx) (n := n) (full := full)
     (nonExec := nonExec) (writable := writable) (memory := memory) (keep := keep) (stackHigh := stackHigh)
-    (wPriv := wPriv) (wire := wire) (clock := clock) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
+    (wPriv := wPriv) (wLens := wLens) (wire := wire) (clock := clock) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
     (rights := rights)
   have funds : FundsKept u.mem (CpiInvokeAuto.proposal call u) (call.inv u) (ms.map (·.key)) c
       (commitIx c ms sg done) :=
@@ -431,7 +421,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       refine ⟨held.1, fun modelled => held.2 ?_⟩
       have run : defaultCpiHandler u.mem (call.inv u) = (0, CpiInvokeAuto.proposal call u) :=
         modelled ▸ signed.success
-      have origin : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := wire.origDataLens.trans wLens
+      have origin : u.callerSlots = b.sPre.callerSlots := wire.origDataLens.trans wLens
       exact foreign_cell_grows b (fun j dup => canonical_full bounds j ((Query.isDup_eq (c := c) (sg := sg) j (by
         rw [txAccSpecs_length]
         exact j.isLt)).symm.trans dup)) memory keep stackHigh wire named origin (idx e.1) (full e.1) unowned run
@@ -743,8 +733,8 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
       before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (privileges : before.callerSlotPrivileges =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (lens : before.callerSlotOrigDataLens =
-      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : before.sysvars = c.sysvars)
     (run : invokeBoundExt spec.target spec.reserve spec.ixReserve
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
@@ -799,7 +789,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     kept a (by omega)
   have wPriv : sPre.callerSlotPrivileges = b.sPre.callerSlotPrivileges :=
     wire.privileges.symm.trans (privU.trans privileges)
-  have wLens : sPre.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens :=
+  have wLens : sPre.callerSlots = b.sPre.callerSlots :=
     wire.origDataLens.symm.trans (lensU.trans lens)
   have size : (UInt64.ofNat (spec.data v slot new).byteLen).toNat = (spec.data v slot new).byteLen := by
     have fit := sized.ixFits v slot new
@@ -837,8 +827,8 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
       before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (privileges : before.callerSlotPrivileges =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (lens : before.callerSlotOrigDataLens =
-      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : before.sysvars = c.sysvars)
     (run : (match spec.passed with
       | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
@@ -887,7 +877,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
       PassedCall.invokeBoundPassed_tables (dirty := dirty) (signer := signer) full lenOk sized.ixAligned
         (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room memory run
     have rightsW : w.callerSlotPrivileges = before.callerSlotPrivileges ∧
-        w.callerSlotOrigDataLens = before.callerSlotOrigDataLens := by
+        w.callerSlots = before.callerSlots := by
       rcases which (passing ▸ nofun) with none_ | ⟨g, checked⟩
       · exact (plainW none_).2
       · obtain ⟨_, _, -, -, -, -, -, -, -, priv, lens_⟩ := checkedW g checked
@@ -1265,7 +1255,7 @@ theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
     (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (none : st.cpiCalls = [])
     (privilegesAre : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
-    (lensAre : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens)
+    (lensAre : st.callerSlots = (serializeTx c ms sg ix pid).callerSlots)
     (clock : st.sysvars = c.sysvars)
     (run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () post)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat)

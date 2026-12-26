@@ -27,16 +27,27 @@ structure CallerSlotCert (s : SvmState) (accs : List SerializedAccSpec) (ixLen :
   uniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
     (accs[j]'(by omega)).key ≠ (accs[k]'lt).key
   exec : (!mustBeNonExec || !((accs[k]'lt).isExecutable != 0)) = true
-  orig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-    (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
-      (accs[j]'hj).dataLen
+  table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs
+
+/-- The record does not depend on the owners and balances that a reread takes from memory. -/
+theorem callerSlotsOfSpecs_reread (t : SvmState) (input : Ptr) (accs : List SerializedAccSpec) :
+    callerSlotsOfSpecs input (rereadSpecs t input accs) = callerSlotsOfSpecs input accs := by
+  unfold callerSlotsOfSpecs
+  rw [rereadSpecs_length]
+  congr 1
+  funext i
+  rw [accPtr_rereadSpecs, show (rereadSpecs t input accs)[i]? = accs[i]?.map (fun a =>
+      { a with owner := readPubkey t (AccountView.ownerPtr (accPtr input accs i))
+               lamports := t.readU64 (accPtr input accs i + ABI.accLamportsOffset) })
+    from List.getElem?_mapIdx]
+  cases accs[i]? <;> rfl
 
 namespace CallerSlotCert
 
 /-- The slot is CPI-consistent at every state that kept the layout bytes and the original-length
 table (constant outside CPI entry).  Lamports, owners and account data may differ freely. -/
 theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (hLens : s'.callerSlots = s.callerSlots)
     (hEq : ∀ x, CallerHeaderByte ACC_MEM_LO accs x → s'.mem x = s.mem x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m := by
   have hv := validSerializedInput_reread c.valid hEq
@@ -46,16 +57,14 @@ theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
   rw [accPtr_rereadSpecs, rereadSpecs_getElem] at hs
   unfold ValidAccSlot at hs
   simp only [c.nonDup, Bool.false_eq_true, ↓reduceIte] at hs
-  have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv (hL ▸ c.len) hk
+  have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv hk
     (by simpa only [rereadSpecs_getElem] using c.nonDup)
     (fun j hj hd => by
       simp only [rereadSpecs_getElem] at hd ⊢
       exact c.uniq j hj hd)
     (by rw [accPtr_rereadSpecs]
         exact (congrArg (fun v => !m || !(v != 0)) hs.2.2.2.1).trans c.exec)
-    (fun j hj hd => by
-      simp only [rereadSpecs_getElem, accPtr_rereadSpecs, hLens] at hd ⊢
-      exact c.orig j (hL ▸ hj) hd)
+    (hLens.trans (c.table.trans (callerSlotsOfSpecs_reread s' ACC_MEM_LO accs).symm))
   rwa [accPtr_rereadSpecs] at h
 
 theorem consistent (c : CallerSlotCert s accs ixLen k m) :
@@ -63,7 +72,7 @@ theorem consistent (c : CallerSlotCert s accs ixLen k m) :
   c.of_mem_eq rfl fun _ _ => rfl
 
 theorem of_memStackOr (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hM : MemStackOr s s' W)
+    (hLens : s'.callerSlots = s.callerSlots) (hM : MemStackOr s s' W)
     (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_mem_eq hLens fun x hx => hM x fun h => h.elim
@@ -71,15 +80,25 @@ theorem of_memStackOr (c : CallerSlotCert s accs ixLen k m)
       (CallerHeaderByte.input_le c.valid hx)))
     (fun hw => hW x hw hx)
 
+/-- The record of the account agrees with any state that kept the table and the layout bytes. -/
+theorem recorded_of_mem_eq (c : CallerSlotCert s accs ixLen k m)
+    (hLens : s'.callerSlots = s.callerSlots)
+    (hEq : ∀ x, CallerHeaderByte ACC_MEM_LO accs x → s'.mem x = s.mem x) :
+    CallerRecorded s' (accPtr ACC_MEM_LO accs k) := by
+  have recorded := callerRecorded_of_table (validSerializedInput_reread c.valid hEq)
+    (hLens.trans (c.table.trans (callerSlotsOfSpecs_reread s' ACC_MEM_LO accs).symm))
+    (k := k) (rereadSpecs_length.symm ▸ c.lt) (by rw [rereadSpecs_getElem]; exact c.nonDup)
+  rwa [accPtr_rereadSpecs] at recorded
+
 theorem of_stepFrame (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hF : StepFrame W s s')
+    (hLens : s'.callerSlots = s.callerSlots) (hF : StepFrame W s s')
     (hSp : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_memStackOr hLens (hF.to_memStackOr hSp) hW
 
 theorem of_writesWithin {α : Type} {op : SolanaM α} {a : α} (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hOp : WritesWithin W op)
+    (hLens : s'.callerSlots = s.callerSlots) (hOp : WritesWithin W op)
     (hOk : op s = .ok a s') (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_memStackOr hLens (MemStackOr.of_acc_writesWithin hOp hOk) hW
@@ -108,7 +127,7 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
   have hF := txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i hnd)
   have hLt : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
   refine ⟨b.validInput, (txAccSpecs_length c metas signers).symm ▸ b.hB.1, hLt, b.hNonDup i hnd,
-    fun j hj hd => ?_, ?_, fun j hj hd => ?_⟩
+    fun j hj hd => ?_, ?_, rfl⟩
   · have hjM : j < metas.length := Nat.lt_trans hj hi
     rw [show (b.specs[j]'(by omega)).key = _ from (txAccSpecs_nonDup_fields c metas signers hjM hd).1,
       show (b.specs[i.val]'hLt).key = _ from hF.1]
@@ -119,9 +138,14 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
     cases e
     · exact hExec
     · exact hExec
-  · change (origDataLensOfSpecs ACC_MEM_LO b.specs _).getD _ = _
-    rw [b.validInput.origDataLensOfSpecs_accPtr hj hd]
-    rfl
+
+/-- Every non-duplicate account of the transaction agrees with the record, at any state that kept the table and
+the layout bytes. -/
+theorem callerRecorded_of_serialized (hnd : b.nonDup i = true) {s : SvmState}
+    (table : s.callerSlots = b.sPre.callerSlots)
+    (agree : ∀ x, CallerHeaderByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x) :
+    CallerRecorded s (b.slotPtr i.val) :=
+  (callerSlotCert_of_serialized (m := false) b hnd rfl).recorded_of_mem_eq table agree
 
 /-- `b.inDirtyDataSlots` writes (account data only) avoid every layout byte. -/
 theorem not_callerHeaderByte_of_inDirtyDataSlots {dirty : List Nat}
@@ -168,11 +192,10 @@ theorem accCallerWritable_of_stepFrame (hPriv : s'.callerSlotPrivileges = s.call
 /-- With no pinned privilege for `acc`, a passing `requireWritable` is `accCallerWritable`. -/
 theorem accCallerWritable_of_requireWritable {err : UInt64}
     (hLam : s.callerSlotPrivileges (acc + ABI.accLamportsOffset) = none)
-    (hKey : s.callerSlotPrivileges (AccountView.keyPtr acc) = none)
     (hOk : requireWritable acc err s = .ok () s') : accCallerWritable s' acc = true := by
   obtain ⟨hNz, rfl⟩ := (requireWritable_ok_iff acc err s s').mp hOk
   unfold accCallerWritable
-  rw [hLam, hKey]
+  rw [hLam]
   exact bne_iff_ne.mpr hNz
 
 /-- On a serialized transaction the privilege is pinned, and a passing `requireWritable` on a

@@ -359,7 +359,7 @@ def fastSerializeTxWithCpi (c : Chain) (specs : List SerializedAccSpec)
     cpiHandler          := hCpi
     cpiTrace            := []
     callerSlotPrivileges := callerPrivsOfSpecs specs
-    callerSlotOrigDataLens := origDataLensOfSpecs ACC_MEM_LO specs }
+    callerSlots := callerSlotsOfSpecs ACC_MEM_LO specs }
 
 /-- Fast concrete `SvmState` matching `serializeTx`. -/
 def fastSerializeTx (c : Chain) (specs : List SerializedAccSpec)

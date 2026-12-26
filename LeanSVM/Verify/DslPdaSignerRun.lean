@@ -94,7 +94,7 @@ theorem signs_checked (chk : PdaGate ι) (b : TxSlotBundle c ms sg ix pid ms.len
     {err : UInt64} (hFits : chk.seeds.fits (Query.inputs c ms sg ix pid index)) (hChk : chk.matchesPda x = true)
     (hProg : chk.seeds.prog = .program) (hPid : x.pid = pid) (hFrame : MemStackOr b.sPre s (dirtyData b dirty))
     (hCaller : s.callerProgramId = pubkeyToBytes pid) (hPriv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hLens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hLens : s.callerSlots = b.sPre.callerSlots)
     (hSeeds : chk.seeds.flatBytes (midInputs b index s) = chk.seeds.flatBytes x)
     (hIxAl : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (hIxFit : data.byteLen ≤ ixReserve.toNat)
     (hResAl : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
@@ -158,7 +158,7 @@ theorem signs_checked_tables (chk : PdaGate ι) (b : TxSlotBundle c ms sg ix pid
     (hChk : chk.matchesPda x = true) (hProg : chk.seeds.prog = .program) (hPid : x.pid = pid)
     (hFrame : MemStackOr b.sPre s (dirtyData b dirty)) (hCaller : s.callerProgramId = pubkeyToBytes pid)
     (hPriv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hLens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hLens : s.callerSlots = b.sPre.callerSlots)
     (hSeeds : chk.seeds.flatBytes (midInputs b index s) = chk.seeds.flatBytes x)
     {program : ι} {entries : List (Fin ms.length × Bool × Bool)} (all : ∀ e ∈ entries, b.nonDup e.1 = true)
     {data : IxBytes} (small : data.byteLen < 2 ^ 64) {call : CpiCallArgs} {dataPtr : Ptr}
@@ -172,7 +172,7 @@ theorem signs_checked_tables (chk : PdaGate ι) (b : TxSlotBundle c ms sg ix pid
     (below : w.stackSp = s2.stackSp) (same : ∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → w.mem a = s2.mem a)
     (frame : MemStackOr b.sPre w (dirtyData b dirty)) (wCaller : w.callerProgramId = s.callerProgramId)
     (wPriv : w.callerSlotPrivileges = s.callerSlotPrivileges)
-    (wLens : w.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (wLens : w.callerSlots = s.callerSlots)
     {k : Fin ms.length} {writable : Bool} (hEntry : (k, writable, true) ∈ entries) :
     b.key k ∈ sg ∨ b.key k = chk.key.get x := by
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide

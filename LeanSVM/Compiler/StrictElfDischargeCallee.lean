@@ -28,11 +28,11 @@ theorem calleeDomain_abiObservation {x : Input} {s : SvmState} (h : CalleeDomain
     · have hGap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
       omega
     · exact h.1.observableAccounts addr hOld,
-    h.1.cleanReturnData, h.1.supportedHostOps, h.1.modelStackStart, h.1.callerOrigLensValid⟩, h.2⟩
+    h.1.cleanReturnData, h.1.supportedHostOps, h.1.modelStackStart, h.1.callerSlotsValid⟩, h.2⟩
 
 theorem _root_.LeanSVM.Svm.CalleeInputContract.serializedValid {x : Input} {s : SvmState}
     (h : CalleeInputContract x s) : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen :=
-  let ⟨specs, ixLen, hv, _⟩ := h.callerOrigLensValid
+  let ⟨specs, ixLen, hv, _⟩ := h.callerSlotsValid
   ⟨specs, ixLen, hv⟩
 
 /-- Front-end and host TCB over the callee input domain: the fields of `NamedFrontendTcb` plus

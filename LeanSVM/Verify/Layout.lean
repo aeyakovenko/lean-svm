@@ -71,14 +71,38 @@ def accPtr (input : Ptr) (accs : List SerializedAccSpec) (k : Nat) : Ptr :=
 def afterAccsPtr (input : Ptr) (accs : List SerializedAccSpec) : Ptr :=
   accPtr input accs accs.length
 
-/-- Authoritative original serialized data length lookup (`slotPtr ↦ some spec.dataLen`)
-    for non-duplicate slots in `accs` at `input`, preserving exact strides after `realloc`. -/
-def origDataLensOfSpecs (input : Ptr) (accs : List SerializedAccSpec) : UInt64 → Option UInt64 :=
-  fun p =>
-    (List.range accs.length).find? (fun i => p == accPtr input accs i) |>.bind fun i =>
-      match accs[i]? with
-      | some spec => if spec.isDup then none else some spec.dataLen
-      | none => none
+/-- The record of one non-duplicate account serialized at `p`. -/
+def callerSlotOfSpec (p : Ptr) (spec : SerializedAccSpec) : CpiCallerSlot :=
+  { info :=
+      { infoPtr := p + 64, keyPtr := p + ABI.accKeyOffset, lamportsPtr := p + ABI.accLamportsOffset,
+        dataLen := spec.dataLen, dataPtr := p + ABI.accDataOffset, ownerPtr := p + ABI.accOwnerOffset,
+        isSigner := spec.isSigner != 0, isWritable := spec.isWritable != 0 }
+    isExecutable := spec.isExecutable != 0
+    key := pubkeyToBytes spec.key }
+
+/-- What the runtime records of each account it serializes at `input` (no record for a duplicate). -/
+def callerSlotsOfSpecs (input : Ptr) (accs : List SerializedAccSpec) : List CpiCallerSlot :=
+  (List.range accs.length).filterMap fun i =>
+    accs[i]?.bind fun spec =>
+      if spec.isDup then none else some (callerSlotOfSpec (accPtr input accs i) spec)
+
+theorem mem_callerSlotsOfSpecs {input : Ptr} {accs : List SerializedAccSpec} {cs : CpiCallerSlot} :
+    cs ∈ callerSlotsOfSpecs input accs ↔ ∃ (i : Nat) (h : i < accs.length),
+      (accs[i]'h).isDup = false ∧ cs = callerSlotOfSpec (accPtr input accs i) (accs[i]'h) := by
+  unfold callerSlotsOfSpecs
+  rw [List.mem_filterMap]
+  constructor
+  · rintro ⟨i, inRange, built⟩
+    have h := List.mem_range.mp inRange
+    rw [List.getElem?_eq_getElem h, Option.bind_some] at built
+    split at built
+    · cases built
+    · rename_i nd
+      exact ⟨i, h, by simpa using nd, (Option.some.inj built).symm⟩
+  · rintro ⟨i, h, nd, rfl⟩
+    refine ⟨i, List.mem_range.mpr h, ?_⟩
+    rw [List.getElem?_eq_getElem h, Option.bind_some]
+    simp [nd]
 
 theorem accOffsetNat_succ {accs : List SerializedAccSpec} {k : Nat} (hk : k < accs.length) :
     accOffsetNat accs (k + 1) = accOffsetNat accs k + (accs[k]'hk).stride.toNat := by
@@ -202,35 +226,27 @@ theorem ValidSerializedInput.accPtr_inj {s : SvmState} {input : Ptr}
     have heqNat := congrArg UInt64.toNat heq
     omega
 
-private theorem range_find?_eq_some_of_inj {n : Nat} {p : Nat → Bool} {k : Nat}
-    (hk : k < n) (hp : p k = true) (huniq : ∀ i, i < n → p i = true → i = k) :
-    (List.range n).find? p = some k := by
-  cases hf : (List.range n).find? p with
-  | none =>
-    exfalso
-    have hfalse := (List.find?_eq_none.mp hf) k (List.mem_range.mpr hk)
-    exact Bool.eq_false_iff.mp (by simpa using hfalse) hp
-  | some i =>
-    have hi : i < n ∧ p i = true := by
-      have hpair := List.find?_some hf
-      have hmem := List.mem_range.mp (List.mem_of_find?_eq_some hf)
-      exact ⟨hmem, hpair⟩
-    rw [huniq i hi.1 hi.2]
-
-theorem ValidSerializedInput.origDataLensOfSpecs_accPtr {s : SvmState} {input : Ptr}
+/-- The record found at the lamports of a serialized account is that account's. -/
+theorem ValidSerializedInput.cpiSlotAt_accPtr {s : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s input accs ixLen) {k : Nat} (hk : k < accs.length)
     (hNd : (accs[k]'hk).isDup = false) :
-    origDataLensOfSpecs input accs (accPtr input accs k) = some (accs[k]'hk).dataLen := by
-  unfold origDataLensOfSpecs
-  have hFind : (List.range accs.length).find? (fun i => accPtr input accs k == accPtr input accs i) =
-      some k := by
-    apply range_find?_eq_some_of_inj (p := fun i => accPtr input accs k == accPtr input accs i)
-      hk (beq_self_eq_true _)
-    intro i hi hbeq
-    exact (hv.accPtr_inj hk hi (beq_iff_eq.mp hbeq)).symm
-  rw [hFind, Option.bind_some, List.getElem?_eq_getElem hk]
-  simp [hNd]
+    cpiSlotAt (callerSlotsOfSpecs input accs) (accPtr input accs k + ABI.accLamportsOffset) =
+      some (callerSlotOfSpec (accPtr input accs k) (accs[k]'hk)) := by
+  unfold cpiSlotAt
+  cases found : (callerSlotsOfSpecs input accs).find?
+      (fun cs => cs.info.lamportsPtr == accPtr input accs k + ABI.accLamportsOffset) with
+  | none =>
+    exact absurd (beq_self_eq_true _) (List.find?_eq_none.mp found
+      (callerSlotOfSpec (accPtr input accs k) (accs[k]'hk)) (mem_callerSlotsOfSpecs.mpr ⟨k, hk, hNd, rfl⟩))
+  | some cs =>
+    obtain ⟨i, hi, -, rfl⟩ := mem_callerSlotsOfSpecs.mp (List.mem_of_find?_eq_some found)
+    have same := beq_iff_eq.mp
+      (List.find?_some (p := fun cs : CpiCallerSlot =>
+        cs.info.lamportsPtr == accPtr input accs k + ABI.accLamportsOffset) found)
+    have : i = k := (hv.accPtr_inj hk hi (UInt64.add_left_inj _ |>.mp same).symm).symm
+    subst this
+    rfl
 
 /-- Stepping `nextCursor` from account `k` lands at `accPtr input accs (k + 1)` with unchanged state! -/
 theorem ValidSerializedInput.nextCursor_at {s : SvmState} {input : Ptr}

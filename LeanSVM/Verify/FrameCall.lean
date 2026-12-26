@@ -37,7 +37,7 @@ structure Ready (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve data
   inputs : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat →
     s.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x
   rights : s.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots
   room : STACK_MEM_LO.toNat + reserve.toNat ≤ s.stackSp.toNat
   above : s.stackSp.toNat ≤ data.toNat
   top : data.toNat + len.toNat ≤ STACK_MEM_HI.toNat

@@ -82,7 +82,7 @@ theorem write_spec (signer : CallSigner ι) (p : Query.Cursor ι) (s : SvmState)
 /-- `write` leaves the data lengths that the runtime holds for the accounts. -/
 theorem write_dataLens (signer : CallSigner ι) (p : Query.Cursor ι) (s t : SvmState) (group : Ptr)
     (hRoom : STACK_MEM_LO.toNat + signer.reserve.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (run : signer.write p s = .ok group t) : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+    (run : signer.write p s = .ok group t) : t.callerSlots = s.callerSlots := by
   cases signer with
   | seeds pda =>
     change pda.write p s = .ok group t at run

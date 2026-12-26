@@ -457,7 +457,7 @@ private theorem mirror_self
       have hw := writable_nz_of_cpi hW0
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
-    have hWrt := accCallerWritable_of_cpi rfl rfl hSrcLo (by omega) hAboveEq hW0'
+    have hWrt := accCallerWritable_of_cpi rfl hSrcLo (by omega) hAboveEq hW0'
     have hOwnS := hOwn source hSrcLo (by omega) (by rw [← hInvProg]; exact hSrcOwn)
     have hStS : splState s0 source = 1 := by
       unfold splState SPL_TOKEN_STATE_OFF SvmState.readU8
@@ -490,7 +490,7 @@ private theorem mirror_self
         refine ⟨sPrep, hPrepOut, ?_⟩
         have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
         have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-          (info := tcInfo s0 p acc) rfl rfl hLo (by omega) hAboveEq hSigF
+          (info := tcInfo s0 p acc) rfl hLo (by omega) hAboveEq hSigF
         have hF' : (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem
             (tcInfo s0 p acc)).1 = false := by
           rw [hPrepPriv]

@@ -85,6 +85,38 @@ theorem keeps_rentMinimum {space : UInt64} (small : space ≤ 10240) : KeepsCall
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ixd : ByteArray} {pid : Pubkey}
   {b : TxSlotBundle c ms sg ixd pid ms.length} {s : SvmState} {i j k : Fin ms.length}
 
+/-- The length word of a slot, apart from the lamports word of any slot. -/
+theorem len_apart_lamports {l i : Fin ms.length} (lfull : b.nonDup l = true) (ifull : b.nonDup i = true) {x : Ptr}
+    (hx : inSpan (b.slotPtr l.val + ABI.accDataLenOffset) 8 x) :
+    ¬ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x := by
+  intro h
+  have boundsL := DslCreateRecord.slot_bounds b lfull
+  have boundsI := DslCreateRecord.slot_bounds b ifull
+  have h80 := ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
+  have h72 := ptr_add (b := b.slotPtr i.val) ABI.accLamportsOffset 72 (by omega)
+  have e8 : (8 : UInt64).toNat = 8 := rfl
+  unfold inSpan at hx h
+  by_cases same : l = i
+  · subst same
+    omega
+  · have := DslCreateRecord.slots_apart b same lfull ifull
+    omega
+
+/-- The length word of a slot, apart from the first 10 KiB of data of another one. -/
+theorem len_apart_data {l k : Fin ms.length} (lfull : b.nonDup l = true) (kfull : b.nonDup k = true) (differ : l ≠ k)
+    {n : Nat} (small : n ≤ 10240) {x : Ptr} (hx : inSpan (b.slotPtr l.val + ABI.accDataLenOffset) 8 x) :
+    ¬ inSpanNat (AccountView.dataPtr (b.slotPtr k.val)) n x := by
+  intro h
+  have boundsL := DslCreateRecord.slot_bounds b lfull
+  have boundsK := DslCreateRecord.slot_bounds b kfull
+  have h80 := ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
+  have data := dataPtr_toNat_of_lt (a := b.slotPtr k.val) (by omega)
+  have e8 : (8 : UInt64).toNat = 8 := rfl
+  have apart := DslCreateRecord.slots_apart b differ lfull kfull
+  unfold inSpan at hx
+  unfold inSpanNat at h
+  omega
+
 /-- The bytes of an account after its address hold no key byte of any account. -/
 theorem key_not_rest (full : b.nonDup k = true) {x : Ptr} (low : (b.slotPtr k.val).toNat + 40 ≤ x.toNat)
     (high : x.toNat < (b.slotPtr k.val).toNat + 88 + 10240) : ¬ CallerKeyByte ACC_MEM_LO b.specs x := by
@@ -287,13 +319,24 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     by_cases below : x.toNat < STACK_MEM_HI.toNat
     · exact stack1 x hx below
     · exact frame1 x (Nat.le_of_not_lt below) h1 h2
-  have ready1 : Ready b s1 := R.next caller1 (by omega) fun x hx => by
-    have above := CallerHeaderByte.input_le b.validInput hx.header
-    refine frame1 x (by omega) (fun h => ?_) fun h => ?_
-    · unfold inSpan at h
-      exact key_not_rest fullP (by omega) (by omega) hx
-    · unfold inSpan at h
-      exact key_not_rest T.full (by omega) (by omega) hx
+  have ready1 : Ready b s1 := by
+    refine R.next caller1 (by omega) (fun x hx => ?_) fun l lfull => ?_
+    · have above := CallerHeaderByte.input_le b.validInput hx.header
+      refine frame1 x (by omega) (fun h => ?_) fun h => ?_
+      · unfold inSpan at h
+        exact key_not_rest fullP (by omega) (by omega) hx
+      · unfold inSpan at h
+        exact key_not_rest T.full (by omega) (by omega) hx
+    · have boundsL := DslCreateRecord.slot_bounds b lfull
+      have h80 := ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
+      have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+      have same : s1.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) =
+          s.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) :=
+        readU64_eq_of_memEqRange (by omega) fun x hx => by
+          have low := hx.1
+          exact kept1 x (by omega) (len_apart_lamports lfull fullP hx) (len_apart_lamports lfull T.full hx)
+      rw [same]
+      exact R.sizes l lfull
   -- `Allocate`.
   have empty1 : s1.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0 := by
     refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans empty
@@ -325,13 +368,34 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     by_cases below : x.toNat < STACK_MEM_HI.toNat
     · exact stack2 (by omega) x hx below
     · exact A.frame x (Nat.le_of_not_lt below) h1 h2
-  have ready2 : Ready b s2 := ready1.next caller2 (by omega) fun x hx => by
-    have above := CallerHeaderByte.input_le b.validInput hx.header
-    refine A.frame x (by omega) (fun h => ?_) fun h => ?_
-    · unfold inSpan at h
-      exact key_not_rest T.full (by omega) (by omega) hx
-    · unfold inSpanNat at h
-      exact key_not_rest T.full (by omega) (by omega) hx
+  have ready2 : Ready b s2 := by
+    refine ready1.next caller2 (by omega) (fun x hx => ?_) fun l lfull => ?_
+    · have above := CallerHeaderByte.input_le b.validInput hx.header
+      refine A.frame x (by omega) (fun h => ?_) fun h => ?_
+      · unfold inSpan at h
+        exact key_not_rest T.full (by omega) (by omega) hx
+      · unfold inSpanNat at h
+        exact key_not_rest T.full (by omega) (by omega) hx
+    · by_cases is : l = k
+      · subst is
+        rw [A.length]
+        exact Nat.le_trans small' (Nat.le_add_left _ _)
+      have boundsL := DslCreateRecord.slot_bounds b lfull
+      have h80 := ptr_add (b := b.slotPtr l.val) ABI.accDataLenOffset 80 (by omega)
+      have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+      have same : s2.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) =
+          s1.readU64 (b.slotPtr l.val + ABI.accDataLenOffset) :=
+        readU64_eq_of_memEqRange (by omega) fun x hx => by
+          have low := hx.1
+          refine kept2 x (by omega) (fun h => ?_) (len_apart_data lfull T.full is small' hx)
+          have boundsK := DslCreateRecord.slot_bounds b T.full
+          have k80 := ptr_add (b := b.slotPtr k.val) ABI.accDataLenOffset 80 (by omega)
+          have e8 : (8 : UInt64).toNat = 8 := rfl
+          have apart := DslCreateRecord.slots_apart b is lfull T.full
+          unfold inSpan at h hx
+          omega
+      rw [same]
+      exact ready1.sizes l lfull
   -- `Assign`.
   have owner2 : accOwner s2 (b.slotPtr k.val) = systemProgId := by
     refine Eq.trans (readPubkey_eq_of_memEqRange (by omega) fun x hx => ?_) owner1

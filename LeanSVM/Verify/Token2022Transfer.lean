@@ -67,7 +67,7 @@ structure MirrorTransferPrep (b : TxSlotBundle c metas signers ix pid count) (sr
   hInvEq : inv = decodeCpiInvocation sPrep.mem buf (buf + 104) 4 signersPtr
     (if signersPtr == 0 then 0 else 1) sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges
     sPrep.slot sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch
-    sPrep.unixTimestamp sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.unixTimestamp sPrep.rent sPrep.callerSlots
   hBufEq : buf = a - 344
   hBufNW : buf.toNat + 344 ≤ STACK_MEM_HI.toNat
   hBuf344 : buf.toNat + 344 = a.toNat
@@ -77,7 +77,7 @@ structure MirrorTransferPrep (b : TxSlotBundle c metas signers ix pid count) (sr
   hPrepHand : sPrep.cpiHandler = hCpi
   hPrepCaller : sPrep.callerProgramId = s0.callerProgramId
   hPrepPriv : sPrep.callerSlotPrivileges = s0.callerSlotPrivileges
-  hPrepLens : sPrep.callerSlotOrigDataLens = sA.callerSlotOrigDataLens
+  hPrepLens : sPrep.callerSlots = sA.callerSlots
   hSys : sysInvokeSignedC buf (buf + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1) sPrep = .ok 0 sPost
   hPrivOk : cpiPrivilegesValid sPrep.mem inv = true
   hHandCall : hCpi sPrep.mem inv = (0, proposedMem)
@@ -202,7 +202,7 @@ private theorem alloc_store4_ptrs
     ∃ a sA0, a.toNat + n.toNat = s0.stackSp.toNat ∧ a.toNat ≤ STACK_MEM_HI.toNat ∧
       sA0.cpiHandler = s0.cpiHandler ∧ sA0.callerProgramId = s0.callerProgramId ∧
       sA0.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      sA0.callerSlotOrigDataLens = s0.callerSlotOrigDataLens ∧ sA0.stackSp = a ∧
+      sA0.callerSlots = s0.callerSlots ∧ sA0.stackSp = a ∧
       (∀ x, ¬ inSpanNat a 32 x → sA0.mem x = s0.mem x) ∧
       sA0.readU64 a = v0 ∧ sA0.readU64 (a + 8) = v1 ∧
       sA0.readU64 (a + 16) = v2 ∧ sA0.readU64 (a + 24) = v3 ∧ k a sA0 = .ok () t := by
@@ -243,7 +243,7 @@ private theorem pda3_stores_lens {k : SolanaM Unit} {sbuf keySeedPtr : Ptr} {tag
       storeU64 (sbuf + 8) 32 (sbuf + 4) >>= fun _ => storeU64 (sbuf + 8) 40 1 >>= fun _ =>
       storeU64 (sbuf + 56) 0 (sbuf + 8) >>= fun _ => storeU64 (sbuf + 56) 8 3 >>= fun _ => k) s = .ok () sPost) :
     ∃ s', s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler ∧ s'.callerProgramId = s.callerProgramId ∧
-      s'.callerSlotPrivileges = s.callerSlotPrivileges ∧ s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      s'.callerSlotPrivileges = s.callerSlotPrivileges ∧ s'.callerSlots = s.callerSlots ∧
       Pda3BufAt s' sbuf tagU32 keySeedPtr bump ∧
       (∀ x : UInt64, ¬ inSpanNat sbuf 72 x → s'.mem x = s.mem x) ∧ k s' = .ok () sPost := by
   obtain ⟨s', hSp, hH, hC, -, -, hP, hBuf, hOut, hk⟩ := pda3_stores_bind_ok (k := pure ()) hNW rfl
@@ -258,7 +258,7 @@ theorem signed_prep_sA (b : TxSlotBundle c metas signers ix pid count) {src dst 
     ∃ a sA, a.toNat + 104 = s0.stackSp.toNat ∧ 344 ≤ a.toNat ∧ a.toNat ≤ STACK_MEM_HI.toNat ∧
       sA.cpiHandler = s0.cpiHandler ∧ sA.callerProgramId = s0.callerProgramId ∧
       sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens ∧ sA.stackSp = a ∧
+      sA.callerSlots = s0.callerSlots ∧ sA.stackSp = a ∧
       (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = s0.mem x) ∧
       sA.readU64 a = b.slotPtr src.val ∧ sA.readU64 (a + 8) = b.slotPtr mint.val ∧
       sA.readU64 (a + 16) = b.slotPtr dst.val ∧ sA.readU64 (a + 24) = b.slotPtr auth.val ∧
@@ -307,8 +307,7 @@ private theorem writable_info {mem : UInt64 → UInt8} {inv : CpiInvocation} {s 
     (wr : cpiMetaAllowsWrite mem inv (tcInfo s u slot) = true) :
     cpiMetaAllowsWrite mem inv (tcInfo s v slot) = true := by
   cases h : inv.callerSlotPrivileges (slot + ABI.accLamportsOffset)
-  · cases k : inv.callerSlotPrivileges (AccountView.keyPtr slot)
-    all_goals simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h, k] using wr
+  · simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h] using wr
   · simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h] using wr
 
 /-- The lamport window applies the full eight-byte credit, in either writeback mode. -/

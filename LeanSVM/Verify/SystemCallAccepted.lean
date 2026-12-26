@@ -29,7 +29,7 @@ structure SameCaller (n : Nat) (s t : SvmState) : Prop where
   handler : t.cpiHandler = s.cpiHandler
   caller : t.callerProgramId = s.callerProgramId
   privileges : t.callerSlotPrivileges = s.callerSlotPrivileges
-  lens : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+  lens : t.callerSlots = s.callerSlots
   linked : t.linkedCalleeProgs = s.linkedCalleeProgs
   rent : t.rent = s.rent
   slot : t.slot = s.slot
@@ -172,10 +172,10 @@ theorem keeps_invoke {ip ap n sp sl : UInt64} {s t : SvmState} (run : sysInvokeS
     refine Nat.le_trans (Nat.mod_le ..) (Nat.add_le_add_left ?_ _)
     have active := active_length s.mem (decodeCpiInvocation s.mem ip ap n sp sl s.callerProgramId s.txDataAllocated
       s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens)
+      s.callerSlots)
     have total : (decodeCpiInvocation s.mem ip ap n sp sl s.callerProgramId s.txDataAllocated
       s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens).infos.length = n.toNat := decodeCpiInfos_length ..
+      s.callerSlots).infos.length = n.toNat := decodeCpiInfos_length ..
     rw [total] at active
     exact Nat.le_trans (growth_le _ _ _ _ (Nat.le_trans active few)) (Nat.mul_le_mul_left _ active)
 
@@ -275,19 +275,42 @@ structure Ready (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) : Pr
   keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x
   caller : s.callerProgramId = pubkeyToBytes pid
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   unlinked : PinnedUnlinked s.linkedCalleeProgs
   baseline : s.cpiBaselineMem = none
+  sizes : ∀ i : Fin ms.length, b.nonDup i = true →
+    (s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat ≤
+      (b.acct i).data.size + MAX_PERMITTED_DATA_INCREASE.toNat
 
 variable {b : TxSlotBundle c ms sg ixd pid ms.length} {s t : SvmState} {i j : Fin ms.length} {wr si : Bool}
 
 /-- After a step that left the caller's side alone, the next call can be made. -/
 theorem Ready.next (R : Ready b s) {n : Nat} (same : SameCaller n s t) (top : t.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → t.mem x = s.mem x) : Ready b t :=
+    (keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → t.mem x = s.mem x)
+    (sizes : ∀ i : Fin ms.length, b.nonDup i = true →
+      (t.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat ≤
+        (b.acct i).data.size + MAX_PERMITTED_DATA_INCREASE.toNat) : Ready b t :=
   ⟨top, fun x hx => (keys x hx).trans (R.keys x hx), same.caller.trans R.caller, same.privileges.trans R.privileges,
     same.lens.trans R.lens, by
       rw [same.linked]
-      exact R.unlinked, same.baseline R.baseline⟩
+      exact R.unlinked, same.baseline R.baseline, sizes⟩
+
+/-- A step that writes below the accounts keeps every account's length. -/
+theorem Ready.sizes_above (R : Ready b s) {t : SvmState}
+    (above : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x) (i : Fin ms.length)
+    (full : b.nonDup i = true) :
+    (t.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat ≤
+      (b.acct i).data.size + MAX_PERMITTED_DATA_INCREASE.toNat := by
+  have info := b.slot_info full
+  have h80 : (b.slotPtr i.val + ABI.accDataLenOffset).toNat = (b.slotPtr i.val).toNat + 80 :=
+    u64_add_ofNat_toNat_noWrap (k := 80) (by omega)
+  have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have same : t.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) :=
+    readU64_eq_of_memEqRange (by omega) fun x hx => above x (by
+      have := hx.1
+      omega)
+  rw [same]
+  exact R.sizes i full
 
 theorem Ready.slot (R : Ready b s) (full : b.nonDup i = true) :
     accKey s (b.slotPtr i.val) = b.key i ∧ CallerAccount s (b.slotPtr i.val) ∧ AccWindow (b.slotPtr i.val) := by
@@ -299,8 +322,8 @@ theorem Ready.slot (R : Ready b s) (full : b.nonDup i = true) :
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have listed : i.val < b.specs.length := (txAccSpecs_length c ms sg).symm ▸ i.isLt
   have notDup : (b.specs[i.val]'listed).isDup = false := b.hNonDup i full
-  refine ⟨?_, ⟨info.1, by omega, ?_⟩, ⟨by omega, by omega⟩⟩
-  · refine Eq.trans ?_ facts.key
+  have key : readPubkey s (AccountView.keyPtr (b.slotPtr i.val)) =
+      readPubkey b.sPre (AccountView.keyPtr (b.slotPtr i.val)) := by
     refine readPubkey_eq_of_memEqRange (by omega) fun x hx => R.keys x (.inr ⟨i.val, listed, ?_⟩)
     rw [ite_eq_right (by simp [notDup])]
     unfold inSpan at hx
@@ -309,20 +332,42 @@ theorem Ready.slot (R : Ready b s) (full : b.nonDup i = true) :
       omega, by
       change _ < (b.slotPtr i.val).toNat + 40
       omega⟩
-  · rw [R.privileges, b.bundle_callerSlotPrivileges_at full]
-    simp
+  have recorded : CallerRecorded s (b.slotPtr i.val) := by
+    unfold CallerRecorded
+    rw [R.lens, show b.sPre.callerSlots = callerSlotsOfSpecs ACC_MEM_LO b.specs from rfl]
+    change match cpiSlotAt (callerSlotsOfSpecs ACC_MEM_LO b.specs)
+        (accPtr ACC_MEM_LO b.specs i.val + ABI.accLamportsOffset) with
+      | some cs => _
+      | none => _
+    rw [b.validInput.cpiSlotAt_accPtr listed notDup]
+    have fields := txAccSpecs_nonDup_fields c ms sg i.isLt notDup
+    refine ⟨?_, ?_⟩
+    · change pubkeyToBytes (b.specs[i.val]'listed).key = memReadBytes s.mem (AccountView.keyPtr (b.slotPtr i.val)) 32
+      rw [memReadBytes_32_eq_pubkeyToBytes_mem]
+      refine congrArg pubkeyToBytes (Eq.symm (key.trans (facts.key.trans ?_)))
+      exact fields.1.symm
+    · change _ ≤ (b.specs[i.val]'listed).dataLen.toNat + _
+      have whole : (b.specs[i.val]'listed).dataLen.toNat = (b.acct i).data.size := by
+        rw [show (b.specs[i.val]'listed).dataLen = UInt64.ofNat (b.acct i).data.size from fields.2.2.2.2.2.2,
+          UInt64.toNat_ofNat']
+        refine Nat.mod_eq_of_lt ?_
+        have := info.2.1
+        omega
+      rw [whole]
+      exact R.sizes i full
+  refine ⟨key.trans facts.key, ⟨info.1, by omega, ?_, recorded⟩, ⟨by omega, by omega⟩⟩
+  rw [R.privileges, b.bundle_callerSlotPrivileges_at full]
+  simp
 
 theorem Ready.rights (R : Ready b s) (G : Granted b i wr si) :
     AgaveAuto.CallerSlotConsistent s (b.slotPtr i.val) wr ∧
       (wr = true → SplTokenSpecs.accCallerWritable s (b.slotPtr i.val) = true) ∧
       (b.key i ∈ sg → SplTokenSpecs.accCallerSigner s (b.slotPtr i.val) = true) := by
   refine ⟨?_, fun h => ?_, fun h => ?_⟩
-  · refine (callerSlotCert_of_serialized (b := b) (i := i) (m := wr) G.full ?_).resized (fun j hj full => ?_) R.lens
-      R.keys
+  · refine (callerSlotCert_of_serialized (b := b) (i := i) (m := wr) G.full ?_).resized R.lens R.keys
     · cases wr with
       | false => rfl
       | true => simp [(G.write rfl).2]
-    · exact b.validInput.origDataLensOfSpecs_accPtr hj full
   · unfold SplTokenSpecs.accCallerWritable
     rw [R.privileges, b.bundle_callerSlotPrivileges_at G.full]
     exact (G.write h).1

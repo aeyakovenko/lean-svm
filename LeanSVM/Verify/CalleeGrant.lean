@@ -38,11 +38,11 @@ private theorem granted (priv : cpiPrivilegesValid mem inv = true)
     exact ⟨fun hw => by simpa only [hw, Bool.not_true, Bool.false_or] using good.1,
       fun hs => by simpa only [hs, Bool.not_true, Bool.false_or] using good.2⟩
   · rename_i nonempty
-    obtain ⟨cs, find, key, lamports⟩ := slot.resolve_left fun e => nonempty (e ▸ rfl)
+    obtain ⟨cs, find, -, lamports⟩ := slot.resolve_left fun e => nonempty (e ▸ rfl)
     have good := valid _ (List.mem_of_getElem? hm)
     change cpiCallerSlotLookup mem inv (expectedCpiMeta acc w sg).pubkeyPtr = some cs at find
     rw [find] at good
-    simp only [cpiCallerPrivileges, key, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
+    simp only [cpiCallerPrivileges, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
     refine ⟨fun hw => ?_, fun hs => ?_⟩
     · have g := good.2.1
       rw [hw] at g
@@ -61,19 +61,19 @@ theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
     (w ≠ 0 → cpiMetaAllowsWrite u.mem inv a = true) ∧
       (sg ≠ 0 → cpiMetaAllowsSign u.mem inv a = true) := by
   let inv := call.inv u
-  have slots : inv.callerSlots = decodeCpiCallerSlots u.mem v.callerSlotOrigDataLens := by
+  have slots : inv.callerSlots = v.callerSlots := by
     rw [← wire.origDataLens]
     rfl
   have agree := fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [← wire.metas] at entry
   have good := granted priv res entry info (by
-    rcases slot with none | ⟨cs, _, _, key, lam, same⟩
-    · exact Or.inl (slots.trans (none.2 u.mem agree))
+    rcases slot with none | ⟨cs, found, _, key, lam, _, same⟩
+    · exact Or.inl (slots.trans none)
     right
     refine ⟨cs, ?_, key, lam⟩
     unfold cpiCallerSlotLookup
-    rw [slots]
-    exact same u.mem agree)
+    rw [slots, same u.mem agree]
+    exact found)
   have nz : inv.metasLen ≠ 0 := by
     have h := (List.getElem?_eq_some_iff.mp info).choose
     rw [resolveCpiInfos_length res] at h

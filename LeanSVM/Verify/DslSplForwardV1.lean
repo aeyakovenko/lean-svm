@@ -146,10 +146,7 @@ theorem cpiCallerPrivileges_expected {u s0 : SvmState} {ip : Ptr} {acc : Account
     hAbv _ (by omega : ACC_MEM_LO.toNat ≤ (acc + ABI.accIsWritableOffset).toNat)]
   cases s0.callerSlotPrivileges (acc + ABI.accLamportsOffset) with
   | some p => rfl
-  | none =>
-    cases s0.callerSlotPrivileges (AccountView.keyPtr acc) with
-    | some p => rfl
-    | none => rfl
+  | none => rfl
 
 theorem cpiCalleeIsWritable_4 {u s0 : SvmState} {inv : CpiInvocation}
     {src mint dst auth : AccountView} {buf ip : Ptr} {idx : Nat} {a : AccountView}

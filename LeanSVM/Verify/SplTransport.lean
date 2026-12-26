@@ -16,7 +16,7 @@ def TailMeta (s t : SvmState) : Prop :=
   t.callerSlotPrivileges = s.callerSlotPrivileges ∧
   t.cpiBaselineMem = s.cpiBaselineMem ∧
   t.linkedCalleeProgs = s.linkedCalleeProgs ∧
-  t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+  t.callerSlots = s.callerSlots ∧
   ∀ acc mustBeNonExec,
     AgaveAuto.CallerSlotConsistent s acc mustBeNonExec →
       AgaveAuto.CallerSlotConsistent t acc mustBeNonExec
@@ -90,7 +90,8 @@ theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {a
     {dec : UInt8} (I : TransferInputsGeneral s tp qv qm dt au amt dec)
     (handler : t.cpiHandler = s.cpiHandler) (budget : t.txDataAllocated = s.txDataAllocated)
     (privileges : t.callerSlotPrivileges = s.callerSlotPrivileges)
-    (linked : t.linkedCalleeProgs = s.linkedCalleeProgs) (baseline : TransferBaseline t)
+    (linked : t.linkedCalleeProgs = s.linkedCalleeProgs) (recorded : t.callerSlots = s.callerSlots)
+    (baseline : TransferBaseline t)
     (source : AgaveAuto.CallerSlotConsistent t qv true) (mint : AgaveAuto.CallerSlotConsistent t qm false)
     (dest : AgaveAuto.CallerSlotConsistent t dt true) (authority : AgaveAuto.CallerSlotConsistent t au false)
     (aT : AccMemUnchanged t s tp 88) (aV : AccMemUnchanged t s qv 253)
@@ -107,10 +108,11 @@ theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {a
     unfold SplTokenSpecs.accCallerWritable at hs ⊢
     rw [privileges, h]
     exact hs
-  have ca (a : AccountView) (h : CallerAccount s a) : CallerAccount t a := by
-    unfold CallerAccount at h ⊢
-    rw [privileges]
-    exact h
+  have ca (a : AccountView)
+      (same : ∀ x : UInt64, a.toNat ≤ x.toNat → x.toNat < a.toNat + 88 → t.mem x = s.mem x)
+      (h : CallerAccount s a) : CallerAccount t a := by
+    obtain ⟨lo, fits, priv, rec⟩ := h
+    exact ⟨lo, fits, by rw [privileges]; exact priv, rec.of_header recorded fits same⟩
   exact
     { handler := handler.trans I.handler
       budget := budget.symm ▸ I.budget
@@ -152,7 +154,15 @@ theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {a
       directMode := by
         rw [linked]
         exact I.directMode
-      callerSlots := fun a ha => ca a (I.callerSlots a ha)
+      callerSlots := fun a ha => ca a (by
+        have sub {b : AccountView} {n : UInt64} (kept : AccMemUnchanged t s b n) (long : 88 ≤ n.toNat) :
+            ∀ x : UInt64, b.toNat ≤ x.toNat → x.toNat < b.toNat + 88 → t.mem x = s.mem x :=
+          fun x lo hi => kept x ⟨lo, Nat.lt_of_lt_of_le hi (Nat.add_le_add_left long _)⟩
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl | rfl | rfl <;>
+          first
+            | exact sub aV (by decide) | exact sub aM (by decide)
+            | exact sub aD (by decide) | exact sub aA (by decide)) (I.callerSlots a ha)
       sourceSlotOk := source, mintSlotOk := mint, destSlotOk := dest, authSlotOk := authority }
 
 /-- A caller without a snapshot only needs to preserve the metadata and the five account windows. -/
@@ -163,8 +173,8 @@ theorem transfer_transport_core {s t : SvmState} {tp qv qm dt au : AccountView} 
     (aM : AccMemUnchanged t s qm 170) (aD : AccMemUnchanged t s dt 253)
     (aA : AccMemUnchanged t s au 88) :
     TransferInputsGeneral t tp qv qm dt au amt dec := by
-  obtain ⟨handler, _, budget, privileges, base, linked, _, slots⟩ := M
-  exact transfer_after_writes I handler budget privileges linked (fun h => absurd h (by simp [base, hBase]))
+  obtain ⟨handler, _, budget, privileges, base, linked, recorded, slots⟩ := M
+  exact transfer_after_writes I handler budget privileges linked recorded (fun h => absurd h (by simp [base, hBase]))
     (slots _ _ I.sourceSlotOk) (slots _ _ I.mintSlotOk) (slots _ _ I.destSlotOk) (slots _ _ I.authSlotOk)
     aT aV aM aD aA
 

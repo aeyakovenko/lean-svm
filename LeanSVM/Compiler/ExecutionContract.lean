@@ -29,7 +29,7 @@ theorem RuntimeInputContract.with_cpiReturnDataHandler {x : Input} {s : SvmState
     let x' := { x with hostState := s'.toMeta }
     RuntimeInputContract x' s' := by
   intro s' x'
-  obtain ⟨specsO, ixLenO, hvO, hOrigO⟩ := h.callerOrigLensValid
+  obtain ⟨specsO, ixLenO, hvO, hOrigO⟩ := h.callerSlotsValid
   have hvO' := validSerializedInput_of_mem_eq (s1 := s) (s2 := s') rfl hvO
   refine
     { inputRep := ⟨h.inputRep.1, rfl⟩
@@ -46,12 +46,12 @@ theorem RuntimeInputContract.with_cpiReturnDataHandler {x : Input} {s : SvmState
         exact h.cpiBaselineNone
       stackZero := h.stackZero
       modelStackStart := h.modelStackStart
-      callerOrigLensValid := ⟨specsO, ixLenO, hvO', fun k hk hNd => by
-        have hEq : x'.hostState.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens := by
-          change s.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens
-          exact congrArg SvmMeta.callerSlotOrigDataLens h.inputRep.2.symm
+      callerSlotsValid := ⟨specsO, ixLenO, hvO', by
+        have hEq : x'.hostState.callerSlots = x.hostState.callerSlots := by
+          change s.callerSlots = x.hostState.callerSlots
+          exact congrArg SvmMeta.callerSlots h.inputRep.2.symm
         rw [hEq]
-        exact hOrigO k hk hNd⟩ }
+        exact hOrigO⟩ }
 
 /-! ## 2. Three-Way `ExecutionOutcome` & `SourceCorrespondenceOn` -/
 

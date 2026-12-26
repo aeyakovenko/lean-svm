@@ -46,7 +46,7 @@ theorem signs_seeds (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     {tag : UInt32} {bump : UInt8} {err : UInt64}
     (hFrame : MemStackOr b.sPre s (dirtyData b dirty)) (hCaller : s.callerProgramId = pubkeyToBytes pid)
     (hPriv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hLens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hLens : s.callerSlots = b.sPre.callerSlots)
     (hIxAl : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (hIxFit : data.byteLen ≤ ixReserve.toNat)
     (hResAl : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (hResFit : 40 + 72 * entries.list.length ≤ reserve.toNat)

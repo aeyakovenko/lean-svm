@@ -57,7 +57,7 @@ theorem tokenTransferCheckedSigned_selfAuth_fwd_core
       ∃ sA, mirrorWritePdaSigner3 (a + 32) tagU32 keySeedPtr bump sA0 = .ok (a + 32 + 56) sA ∧
         sA.cpiBaselineMem = sA0.cpiBaselineMem ∧ sA.linkedCalleeProgs = sA0.linkedCalleeProgs ∧
         sA.cpiTrace = sA0.cpiTrace ∧ sA.callerSlotPrivileges = sA0.callerSlotPrivileges ∧
-        sA.callerSlotOrigDataLens = sA0.callerSlotOrigDataLens := ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        sA.callerSlots = sA0.callerSlots := ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨_, hASp, hAH, hAC, hATx, hASlot, hPdaBuf, hPdaOut⟩ :=
     mirrorWritePdaSigner3_ok_spec (a + 32) tagU32 keySeedPtr bump sA0 sA (a + 32 + 56) (by omega) hM
   have hSA0Fields : sA0.stackSp = a ∧ sA0.cpiHandler = s0.cpiHandler ∧
@@ -65,7 +65,7 @@ theorem tokenTransferCheckedSigned_selfAuth_fwd_core
       sA0.slot = s0.slot ∧ sA0.cpiBaselineMem = s0.cpiBaselineMem ∧
       sA0.linkedCalleeProgs = s0.linkedCalleeProgs ∧ sA0.cpiTrace = s0.cpiTrace ∧
       sA0.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      sA0.callerSlotOrigDataLens = s0.callerSlotOrigDataLens := by
+      sA0.callerSlots = s0.callerSlots := by
     rw [hSA0Eq]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hASpA : sA.stackSp = a := hASp.trans hSA0Fields.1

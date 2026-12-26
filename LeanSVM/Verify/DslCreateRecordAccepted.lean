@@ -76,8 +76,9 @@ theorem allocate_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, id, Nat.le_refl _⟩
   have ready : Ready b d := R.next same (by
     rw [sp]
-    omega) fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
-      (CallerHeaderByte.input_le b.validInput hx.header)))
+    omega) (fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
+      (CallerHeaderByte.input_le b.validInput hx.header))))
+    (R.sizes_above fun x hx => above x (Nat.le_trans top hx))
   have allocation : d.txDataAllocated.toNat ≤ s.txDataAllocated.toNat := same.grown
   have opcode : d.readU32 (s.stackSp - 128 + 112) = 8 := by
     refine (readU32_eq_of_memEqRange (s2 := s1) (by omega) fun x hx => ?_).trans ?_
@@ -259,8 +260,9 @@ theorem assign_works (R : Ready b s) (full : b.nonDup j = true) (system : accKey
       omega
   have ready : Ready b d := R.next same (by
     rw [sp]
-    omega) fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
-      (CallerHeaderByte.input_le b.validInput hx.header)))
+    omega) (fun x hx => above x (Nat.le_trans top (Nat.le_trans (Nat.le_of_lt high)
+      (CallerHeaderByte.input_le b.validInput hx.header))))
+    (R.sizes_above fun x hx => above x (Nat.le_trans top hx))
   have allocation : d.txDataAllocated.toNat ≤ s.txDataAllocated.toNat := same.grown
   have opcode : d.readU32 (s.stackSp - 152 + 112) = 1 := by
     refine (readU32_eq_of_memEqRange (s2 := s1) (by omega) fun x hx => ?_).trans ?_

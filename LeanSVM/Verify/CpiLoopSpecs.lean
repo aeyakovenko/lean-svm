@@ -39,7 +39,7 @@ def CpiCallArgs.inv (call : CpiCallArgs) (s : SvmState) : CpiInvocation :=
   decodeCpiInvocation s.mem call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens
+    s.callerSlots
 
 /-- All callee-writable account buffers in `inv` lie above `STACK_MEM_HI` (without wraparound). -/
 def CpiInfosAboveStack (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
@@ -69,7 +69,7 @@ theorem CpiStep.privileges_valid {call : CpiCallArgs} {s s' : SvmState}
     cases hpv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem call.ixPtr call.infosPtr
         call.infosLen call.seedsPtr call.seedsLen s.callerProgramId s.txDataAllocated
         s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-        s.unixTimestamp s.rent s.callerSlotOrigDataLens)
+        s.unixTimestamp s.rent s.callerSlots)
     · simp [hpv] at h
     · rfl
 

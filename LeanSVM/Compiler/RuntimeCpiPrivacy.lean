@@ -21,8 +21,12 @@ def CpiInputsVisible (priv : Ptr → Prop) (m₁ m₂ : Memory) (inv : CpiInvoca
     cpiCalleeIsWritable m₁ inv idx info = cpiCalleeIsWritable m₂ inv idx info ∧ SpanVis priv info.keyPtr 32 ∧
     SpanVis priv info.ownerPtr 32 ∧ SpanVis priv info.lamportsPtr 8 ∧ SpanVis priv info.dataPtr info.dataLen.toNat) ∧
   (∀ cs ∈ inv.callerSlots, SpanVis priv cs.info.keyPtr 32 ∧
-    (cs.isExecutable = true → ∀ idx, cpiCalleeIsSigner m₁ inv idx cs.info = cpiCalleeIsSigner m₂ inv idx cs.info ∧
-      cpiCalleeIsWritable m₁ inv idx cs.info = cpiCalleeIsWritable m₂ inv idx cs.info ∧
+    (cs.isExecutable = true → ∀ idx,
+      (∀ m ∈ decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat,
+        cpiCalleeIsSigner m₁ inv idx { cs.info with keyPtr := m.pubkeyPtr } =
+          cpiCalleeIsSigner m₂ inv idx { cs.info with keyPtr := m.pubkeyPtr } ∧
+        cpiCalleeIsWritable m₁ inv idx { cs.info with keyPtr := m.pubkeyPtr } =
+          cpiCalleeIsWritable m₂ inv idx { cs.info with keyPtr := m.pubkeyPtr }) ∧
       SpanVis priv cs.info.ownerPtr 32 ∧ SpanVis priv cs.info.lamportsPtr 8 ∧
       SpanVis priv cs.info.dataPtr cs.info.dataLen.toNat))
 def CpiHandlerRespectsPrivate (priv : Ptr → Prop) (h : CpiHandler) : Prop :=
@@ -81,7 +85,7 @@ theorem eqDecodeCpiMetas {priv : Ptr → Prop} {m₁ m₂ : Memory} {p : UInt64}
 private theorem eqResolveCpiMetaInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {infos : List CpiAccountInfo}
     {metas : List CpiAccountMeta} {callerSlots : List CpiCallerSlot} (hm : MemAgreeOutside priv m₁ m₂)
     (hI : ∀ info ∈ infos, SpanVis priv info.keyPtr 32)
-    (hS : ∀ cs ∈ callerSlots, SpanVis priv cs.info.keyPtr 32)
+    (_hS : ∀ cs ∈ callerSlots, SpanVis priv cs.info.keyPtr 32)
     (hM : ∀ m ∈ metas, SpanVis priv m.pubkeyPtr 32) :
     resolveCpiMetaInfos m₁ infos metas callerSlots = resolveCpiMetaInfos m₂ infos metas callerSlots := by
   induction metas with | nil => rfl | cons m ms ih =>
@@ -92,18 +96,15 @@ private theorem eqResolveCpiMetaInfos {priv : Ptr → Prop} {m₁ m₂ : Memory}
         simp only [List.find?, eq32 hm (hI info List.mem_cons_self) (hM m List.mem_cons_self)]
         cases memEq32 m₂ info.keyPtr m.pubkeyPtr with
         | false => exact ihr fun x hx => hI x (List.mem_cons_of_mem _ hx) | true => rfl
-    have hSlot : callerSlots.find? (fun cs => cs.isExecutable && memEq32 m₁ cs.info.keyPtr m.pubkeyPtr) =
-        callerSlots.find? (fun cs => cs.isExecutable && memEq32 m₂ cs.info.keyPtr m.pubkeyPtr) := by
-      clear ih hFind
-      induction callerSlots with | nil => rfl | cons cs rest ihr =>
-        simp only [List.find?, eq32 hm (hS cs List.mem_cons_self) (hM m List.mem_cons_self)]
-        cases cs.isExecutable && memEq32 m₂ cs.info.keyPtr m.pubkeyPtr with
-        | false => exact ihr fun x hx => hS x (List.mem_cons_of_mem _ hx) | true => rfl
+    have hSlot : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes m₁ m.pubkeyPtr 32) =
+        callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes m₂ m.pubkeyPtr 32) := by
+      rw [eqReadBytes hm (hM m List.mem_cons_self)]
     simp only [resolveCpiMetaInfos, hFind, hSlot, ih fun x hx => hM x (List.mem_cons_of_mem _ hx)]
 private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountInfo}
     {metas : List CpiAccountMeta} {callerSlots : List CpiCallerSlot}
     {resolved : List CpiAccountInfo} (h : resolveCpiMetaInfos mem infos metas callerSlots = some resolved) :
-    ∀ info ∈ resolved, info ∈ infos ∨ ∃ cs ∈ callerSlots, cs.isExecutable = true ∧ info = cs.info := by
+    ∀ info ∈ resolved, info ∈ infos ∨
+      ∃ cs ∈ callerSlots, cs.isExecutable = true ∧ ∃ m ∈ metas, info = { cs.info with keyPtr := m.pubkeyPtr } := by
   induction metas generalizing resolved with
   | nil => exact fun _ hx => by cases h
                                 cases hx
@@ -117,10 +118,10 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
         simp only [hr, Option.some.injEq] at h
         subst h
         exact fun x hx => (List.mem_cons.mp hx).elim
-          (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) (ih hr x)
+          (fun e => Or.inl (e ▸ List.mem_of_find?_eq_some hf)) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
     | none =>
       simp only [hf] at h
-      cases hs : callerSlots.find? (fun cs => cs.isExecutable && memEq32 mem cs.info.keyPtr m.pubkeyPtr) with
+      cases hs : callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
       | none => simp [hs] at h
       | some cs =>
         simp only [hs, Option.map_some] at h
@@ -130,9 +131,9 @@ private theorem resolveCpiMetaInfos_mem {mem : Memory} {infos : List CpiAccountI
           have hCs := List.mem_of_find?_eq_some hs
           have hEx : cs.isExecutable = true :=
             ((Bool.and_eq_true _ _).mp (List.find?_some (p := fun cs : CpiCallerSlot =>
-              cs.isExecutable && memEq32 mem cs.info.keyPtr m.pubkeyPtr) hs)).1
+              cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) hs)).1
           exact fun x hx => (List.mem_cons.mp hx).elim
-            (fun e => Or.inr ⟨cs, hCs, hEx, e⟩) (ih hr x)
+            (fun e => Or.inr ⟨cs, hCs, hEx, _, List.mem_cons_self, e⟩) (fun h => (ih hr x h).imp id fun ⟨cs, h1, h2, m, hm, e⟩ => ⟨cs, h1, h2, m, List.mem_cons_of_mem _ hm, e⟩)
 theorem eqResolveDefaultCpiInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv : CpiInvocation}
     (hm : MemAgreeOutside priv m₁ m₂) (hMP : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16))
     (hMK : ∀ m ∈ decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat, SpanVis priv m.pubkeyPtr 32)
@@ -145,7 +146,8 @@ theorem eqResolveDefaultCpiInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv
     eqResolveCpiMetaInfos hm hIK hSK hMK]
 theorem resolveDefaultCpiInfos_mem {mem : Memory} {inv : CpiInvocation} {resolved : List CpiAccountInfo}
     (h : resolveDefaultCpiInfos mem inv = some resolved) :
-    ∀ info ∈ resolved, info ∈ inv.infos ∨ ∃ cs ∈ inv.callerSlots, cs.isExecutable = true ∧ info = cs.info := by
+    ∀ info ∈ resolved, info ∈ inv.infos ∨ ∃ cs ∈ inv.callerSlots, cs.isExecutable = true ∧
+      ∃ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat, info = { cs.info with keyPtr := m.pubkeyPtr } := by
   unfold resolveDefaultCpiInfos at h
   split at h
   · cases h
@@ -311,11 +313,11 @@ theorem defaultCpiHandler_respects_private (priv : Ptr → Prop) :
       SpanVis priv info.ownerPtr 32 ∧ SpanVis priv info.lamportsPtr 8 ∧
       SpanVis priv info.dataPtr info.dataLen.toNat := by
     intro idx info hi
-    rcases resolveDefaultCpiInfos_mem hRes info hi with hiInfo | ⟨cs, hcs, hex, rfl⟩
+    rcases resolveDefaultCpiInfos_mem hRes info hi with hiInfo | ⟨cs, hcs, hex, m, listed, rfl⟩
     · exact hI idx info hiInfo
     · obtain ⟨hKey, hRest⟩ := hS cs hcs
-      obtain ⟨hSg, hWr, hOwn, hLam, hDat⟩ := hRest hex idx
-      exact ⟨hSg, hWr, hKey, hOwn, hLam, hDat⟩
+      obtain ⟨flags, hOwn, hLam, hDat⟩ := hRest hex idx
+      exact ⟨(flags m listed).1, (flags m listed).2, hMK m listed, hOwn, hLam, hDat⟩
   have hW0 := eqU64 hm (vsh0 8 hP)
   have hW1 := eqU64 hm (vsh 8 8 hP)
   have hW2 := eqU64 hm (vsh 16 8 hP)
@@ -621,7 +623,7 @@ theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {in
     refine List.filter_congr fun m hmem => ?_
     have hKey : SpanVis priv m.pubkeyPtr 32 := hKeys m (hMetas ▸ hmem)
     have hLookup : cpiCallerSlotLookup m₁ inv m.pubkeyPtr = cpiCallerSlotLookup m₂ inv m.pubkeyPtr :=
-      find?_eq_of_mem _ fun cs hcs => eq32 hm (hSlots cs hcs).1 hKey
+      by unfold cpiCallerSlotLookup; rw [eqReadBytes hm hKey]
     simp only [cpiIsExecutableKey, hLookup]
   have hActive : cpiActiveInfos m₁ inv = cpiActiveInfos m₂ inv := by
     unfold cpiActiveInfos

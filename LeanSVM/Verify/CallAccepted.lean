@@ -30,7 +30,7 @@ structure Caller (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) : P
   top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat
   layout : ∀ x, CallerHeaderByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   linked : s.linkedCalleeProgs = []
   baseline : s.cpiBaselineMem = none
   allocated : s.txDataAllocated = 0
@@ -75,7 +75,8 @@ theorem Caller.slot (C : Caller b s) (hnd : b.nonDup i = true) :
     have hNd : (b.specs[i.val]'hiS).isDup = false := b.hNonDup i hnd
     rw [hNd] at hDup
     cases hDup
-  refine ⟨?_, ?_, ⟨hI.1, by omega, ?_⟩, ⟨by omega, by omega⟩⟩
+  have recorded := callerRecorded_of_serialized b hnd C.lens C.layout
+  refine ⟨?_, ?_, ⟨hI.1, by omega, ?_, recorded⟩, ⟨by omega, by omega⟩⟩
   · refine Eq.trans ?_ F.key
     refine readPubkey_eq_of_memEqRange (by omega) fun x hx => layout (Or.inl ?_)
     have h1 := hx.1
@@ -142,9 +143,16 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
   refine ⟨u.mem, ?_, ?_, ?_, ?_⟩
   · refine List.all_eq_true.mpr fun info h => ?_
     obtain ⟨h1, h2, h3⟩ := hAll info (cpiActiveInfos_mem h)
+    have within := expectedCpiInfosList_recorded (inv := call.inv u) _ views wire.origDataLens
+      (fun a ha => by
+        obtain ⟨i, rfl, hnd, -⟩ := hViews a ha
+        exact (C.slot hnd).2.2.1) info (wire.infos ▸ cpiActiveInfos_mem h)
+    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by rw [← h1, beq_self_eq_true], ?_⟩, ?_⟩
+    · split
+      · rfl
+      · exact decide_eq_true (within _ (by assumption))
     split
-    · rw [← h1, beq_self_eq_true]
-      rfl
+    · rfl
     · simp [cpiGrowthOk, ← h1, h2, h3]
   · exact accepts
   · exact beq_self_eq_true _

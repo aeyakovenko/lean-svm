@@ -543,7 +543,7 @@ private theorem systemAllocateSigned_prep_and_frame
   let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + 128 + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hIxEq : ∀ c : UInt64, c.toNat + 8 ≤ 40 → memReadU64 sPrep.mem (b + c) = sIx.readU64 (b + c) := fun c hc => by
     have hbc := u64_add_toNat_noWrap (a := b) (b := c) (by omega); rw [memReadU64_eq_readU64]
     exact readU64_eq_of_memEqRange (by omega) fun x hx =>
@@ -802,7 +802,7 @@ private theorem systemAssignSigned_slot_and_memStackOr
   let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + 152 + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hIxEq : ∀ c : UInt64, c.toNat + 8 ≤ 40 → memReadU64 sPrep.mem (b + c) = sIx.readU64 (b + c) := fun c hc => by
     have hbc := u64_add_toNat_noWrap (a := b) (b := c) (by omega); rw [memReadU64_eq_readU64]
     exact readU64_eq_of_memEqRange (by omega) fun x hx =>
@@ -1038,7 +1038,7 @@ private theorem tokenInitializeAccount3_slot_and_memStackOr
   let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hInvProg : inv.progKeyPtr = AccountView.keyPtr tokProg := hS_Ix.2.2.2.2.1
   have hInvDP : inv.dataPtr = b + 184 := hS_Ix.2.2.2.2.2.2.2.1
   have hInvDL : inv.dataLen = 33 := hS_Ix.2.2.2.2.2.2.2.2.1

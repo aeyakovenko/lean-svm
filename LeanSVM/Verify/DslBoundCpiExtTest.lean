@@ -169,7 +169,7 @@ private theorem mkWitness_accMemLo_zero (storedPk progPk : Pubkey) :
   rfl
 
 private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
-    (infos : List CpiAccountInfo)
+    (infos : List CpiAccountInfo) (hNone : inv.callerSlots = [])
     (hRO : ∀ info ∈ infos, cpiMetaAllowsWrite m inv info = false)
     (hLen : ∀ info ∈ infos, info.dataLen = memReadU64 m (info.lamportsPtr + 8)) :
     cpiDataLensValid m m inv infos = true := by
@@ -180,7 +180,9 @@ private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvoc
     have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx)) fun x hx => hLen x (List.mem_cons_of_mem info hx)
     unfold cpiDataLensValid
     simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, hLen info List.mem_cons_self,
-      beq_self_eq_true, true_and]
+      beq_self_eq_true, hNone, cpiSlotAt, List.find?_nil, true_and]
+    unfold cpiDataLensValid at hRest
+    simp only [hNone, cpiSlotAt, List.find?_nil] at hRest
     exact hRest
 
 private theorem cpiTotalDataIncrease_same_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)
@@ -204,11 +206,12 @@ private theorem mkWitness_tx (storedPk progPk : Pubkey) :
 private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (hSp0 : s.stackSp = STACK_MEM_HI)
     (hKey : accKey s progAcc = runtimeTarget.read s wCur)
-    (hZero0 : s.readU64 ACC_MEM_LO = 0)
+    (_hZero0 : s.readU64 ACC_MEM_LO = 0)
     (hPriv0 : s.callerSlotPrivileges = fun _ => none)
     (hH0 : s.cpiHandler = fun m _ => (0, m))
     (hBase0 : s.cpiBaselineMem = none)
-    (hTx0 : s.txDataAllocated = 0) :
+    (hTx0 : s.txDataAllocated = 0)
+    (hSlots0 : s.callerSlots = []) :
     ∃ t, invokeBoundExt runtimeTarget 128 16 progAcc (coreWithdrawIx 42000) wEntriesRO none wCur
       Err.incorrectProgramId s = .ok () t := by
   have hPin : requireProgTarget progAcc runtimeTarget wCur Err.incorrectProgramId s = .ok () s :=
@@ -224,7 +227,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
             (s.stackSp - 16) (coreWithdrawIx 42000).len >>= fun _ =>
           sysInvokeSignedC buf infos wEntriesRO.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))
-  obtain ⟨s1, hIxW, _, hIxFrame, hSp1, hH1, _, _, hPr1, hBase1, hLink1, hTx1, _⟩ :=
+  obtain ⟨s1, hIxW, _, hIxFrame, hSp1, hH1, _, _, hPr1, hBase1, hLink1, hTx1, hLens1, _⟩ :=
     IxBytes.write_spec (s.stackSp - 16) 0 (coreWithdrawIx 42000) tail
       { s with stackSp := s.stackSp - 16 }
       (by
@@ -274,32 +277,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
       refine ⟨vaultAcc, by simp [toAccountViews, wEntriesRO, BoundEntries.cons, BoundEntries.nil, wCur],
         rfl, ?_, fun h => absurd rfl h, fun h => absurd rfl h⟩
       unfold AgaveAuto.CallerSlotConsistent
-      have hZero1 : memReadU64 s1.mem ACC_MEM_LO = 0 := by
-        rw [memReadU64_eq_readU64 s1 ACC_MEM_LO]
-        have hEq1 : s1.readU64 ACC_MEM_LO = s.readU64 ACC_MEM_LO := by
-          apply readU64_eq_of_memEqRange (by decide)
-          intro x hx
-          obtain ⟨hx1, _⟩ := hx
-          exact hIxFrame x (Or.inr (by
-            rw [u64_add_0, hSp0]
-            have h16 : (STACK_MEM_HI - 16).toNat = STACK_MEM_HI.toNat - 16 := by decide
-            have hSt : 16 ≤ STACK_MEM_HI.toNat := by decide
-            have hLo : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-            have hLen : (coreWithdrawIx 42000).byteLen = 9 := rfl
-            omega))
-        rw [hEq1, hZero0]
-      refine Or.inl ⟨?_, fun mem hMem => ?_⟩
-      · simp [decodeCpiCallerSlots, hZero1]
-      · have hEqM : memReadU64 mem ACC_MEM_LO = 0 := by
-          have hSt : { s1 with mem := mem }.readU64 ACC_MEM_LO = s1.readU64 ACC_MEM_LO := by
-            apply readU64_eq_of_memEqRange (by decide)
-            intro x hx
-            obtain ⟨hx1, _⟩ := hx
-            have hLo : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-            exact hMem x (by omega)
-          rw [memReadU64_eq_readU64 { s1 with mem := mem } ACC_MEM_LO, hSt,
-            ← memReadU64_eq_readU64 s1 ACC_MEM_LO, hZero1]
-        simp [decodeCpiCallerSlots, hEqM])
+      exact Or.inl (hLens1.trans hSlots0))
     (baseOk := fun u _ hBaseEq _ hSome => by
       have hNone : s1.cpiBaselineMem = none := hBase1.trans hBase0
       rw [hBaseEq, hNone] at hSome
@@ -338,7 +316,8 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
           rw [hSp1']
           decide
         omega
-      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ hRO hLens, ?_, ?_, ?_⟩
+      refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ (hWire.origDataLens.trans (hLens1.trans hSlots0)) hRO hLens,
+        ?_, ?_, ?_⟩
       · rw [hH1, hH0]
       · exact beq_self_eq_true _
       · have hTxS1 : s1.txDataAllocated = 0 := hTx1.trans hTx0
@@ -348,8 +327,10 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
       simp only [toAccountViews, wEntriesRO, BoundEntries.cons, BoundEntries.nil, List.map_cons,
         List.map_nil, List.mem_singleton] at ha
       subst ha
-      refine ⟨by decide, by decide, ?_⟩
-      rw [hPr1, hPriv0]
+      refine ⟨by decide, by decide, by rw [hPr1, hPriv0]; rfl, ?_⟩
+      have none_ : s1.callerSlots = [] := hLens1.trans hSlots0
+      unfold CallerRecorded
+      rw [none_]
       rfl)
   obtain ⟨_, t, hInv, _⟩ := hInvFwd
   refine ⟨t, ?_⟩
@@ -375,7 +356,7 @@ theorem witness_unsigned_ok :
     (mkWitness_priv pkProg pkProg)
     (mkWitness_handler pkProg pkProg)
     (mkWitness_base pkProg pkProg)
-    (mkWitness_tx pkProg pkProg)
+    (mkWitness_tx pkProg pkProg) rfl
 
 /-- End-to-end backward + forward soundness witness on the concrete unsigned runtime-target CPI:
     extracts exact target pubkey `pkProg`, exact 9-byte `[7, 42000_le8]` payload,

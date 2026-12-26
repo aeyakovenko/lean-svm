@@ -627,7 +627,7 @@ private structure CounterLayout (mem : Memory) (inv : CpiInvocation) (info : Cpi
     info.dataPtr.toNat + info.dataLen.toNat ≤ 2 ^ 64 ∧ ¬ inSpan info.lamportsPtr 8 info.dataPtr
   res : resolveCpiInfos mem inv = some [info]
   rw : cpiMetaAllowsWrite mem inv info = true ∧ memEq32 mem info.ownerPtr inv.progKeyPtr = true
-  pool : ∀ other ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv other = true → other = info
+  pool : ∀ other ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv other = true → other = info
   spans : ∀ p, STACK_MEM_HI.toNat ≤ p.toNat → (inSpanNat info.ownerPtr 32 p ∨ inSpanNat (info.infoPtr + 16) 8 p ∨
     inSpanNat (info.lamportsPtr + 8) 8 p ∨ inSpanNat info.dataPtr (commitDataRoom info) p ∨ inSpan info.lamportsPtr 8 p) →
     inSlotFull (info.keyPtr - ABI.accKeyOffset) info.dataLen.toNat p

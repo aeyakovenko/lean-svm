@@ -186,6 +186,14 @@ theorem presents : Presents mem inv program data accounts chain := by
       have system : (chain.acctOrEmpty systemProgId).executable = true := by decide +kernel
       exact absurd (system.symm.trans plain) Bool.noConfusion
   case apart => decide +kernel
+  case recorded =>
+    have all : inv.infos.all (fun info => (cpiSlotAt inv.callerSlots info.lamportsPtr).all fun cs =>
+        decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) = true := by
+      decide +kernel
+    intro info listed cs found
+    have one := List.all_eq_true.mp all info listed
+    rw [found] at one
+    exact of_decide_eq_true one
 
 /-- What a successful call of `program` returns is the accounts of its run, written back. -/
 theorem commits {m m' : UInt64 → UInt8} {i : CpiInvocation} (here : memReadPubkey m i.progKeyPtr = program)
@@ -206,8 +214,8 @@ theorem commits {m m' : UInt64 → UInt8} {i : CpiInvocation} (here : memReadPub
     next => simp at run
 
 /-- Every account info that the call could write through is one that was passed. -/
-theorem listed : ∀ y ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv y = true → y ∈ inv.infos := by
-  have others : ∀ y ∈ cpiExecSlotInfos inv, cpiMetaAllowsWrite mem inv y = false := by decide +kernel
+theorem listed : ∀ y ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv y = true → y ∈ inv.infos := by
+  have others : ∀ y ∈ cpiExecSlotInfos mem inv, cpiMetaAllowsWrite mem inv y = false := by decide +kernel
   intro y member allows
   rcases List.mem_append.mp member with here | there
   · exact here
@@ -229,7 +237,7 @@ theorem high : ∀ y ∈ inv.infos, ACC_MEM_LO.toNat ≤ y.ownerPtr.toNat ∧ AC
 
 /-- A committed writeback into accounts that `progId` does not own stays within what `CpiPolicyNested` allows. -/
 theorem keeps {progId : Pubkey} {m : UInt64 → UInt8} {i : CpiInvocation} (cs : SvmState)
-    (listed : ∀ y ∈ cpiInfoPool i, cpiMetaAllowsWrite m i y = true → y ∈ i.infos)
+    (listed : ∀ y ∈ cpiInfoPool m i, cpiMetaAllowsWrite m i y = true → y ∈ i.infos)
     (foreign : ∀ y ∈ i.infos, ¬ OwnedByProg progId m y)
     (high : ∀ y ∈ i.infos, ACC_MEM_LO.toNat ≤ y.ownerPtr.toNat ∧ ACC_MEM_LO.toNat ≤ (y.lamportsPtr + 8).toNat ∧
       ACC_MEM_LO.toNat ≤ y.dataPtr.toNat ∧ ACC_MEM_LO.toNat ≤ y.lamportsPtr.toNat) :
@@ -241,7 +249,7 @@ theorem keeps {progId : Pubkey} {m : UInt64 → UInt8} {i : CpiInvocation} (cs :
         ¬ inSpan (y.infoPtr + 16) 8 x) →
       commitCpiCalleeWritable m i cs x = m x := by
   refine ⟨fun x keep => ?_, fun x low keep => ?_⟩
-  · have each := fun y (member : y ∈ cpiInfoPool i) (allows : cpiMetaAllowsWrite m i y = true) =>
+  · have each := fun y (member : y ∈ cpiInfoPool m i) (allows : cpiMetaAllowsWrite m i y = true) =>
       keep y (listed y member allows) allows
     have bytes := fun y member allows => (each y member allows).2 (foreign y (listed y member allows))
     exact commitCpiCalleeWritable_preserves_outside m i cs x

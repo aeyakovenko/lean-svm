@@ -284,15 +284,15 @@ theorem depthCpiHandler_preserves_readonly (reg : ProgramRegistry) (d : Nat)
     (hReg : reg (memReadPubkey mem inv.progKeyPtr) = some callee)
     (hOk : depthCpiHandler reg (d + 1) fallback stack linkedProgs mem inv = (0, proposedMem))
     (x : UInt64)
-    (hOwnerOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hOwnerOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.ownerPtr 32 x)
-    (hInfoLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hInfoLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.infoPtr + 16) 8 x)
-    (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
-    (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hDataOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
-    (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     proposedMem x = mem x := by
   obtain ⟨_, _, cs', _, _, rfl, _⟩ :=
@@ -676,7 +676,7 @@ private def w2ModeCheckFor (linked : List Pubkey) : Bool :=
   let invAB : CpiInvocation :=
     decodeCpiInvocation s0.mem 0 0 0 0 0 s0.callerProgramId s0.txDataAllocated
       s0.callerSlotPrivileges s0.slot s0.epochStartTimestamp s0.epoch
-      s0.leaderScheduleEpoch s0.unixTimestamp s0.rent s0.callerSlotOrigDataLens
+      s0.leaderScheduleEpoch s0.unixTimestamp s0.rent s0.callerSlots
   match marshalCpiCalleeStateWith wProgBId s0.mem invAB defaultCpiHandler
       (linked.map pubkeyToBytes) with
   | some csB =>
@@ -684,7 +684,7 @@ private def w2ModeCheckFor (linked : List Pubkey) : Bool :=
     let invBC : CpiInvocation :=
       { decodeCpiInvocation memB 0 0 0 0 0 csB.callerProgramId csB.txDataAllocated
           csB.callerSlotPrivileges csB.slot csB.epochStartTimestamp csB.epoch
-          csB.leaderScheduleEpoch csB.unixTimestamp csB.rent csB.callerSlotOrigDataLens with
+          csB.leaderScheduleEpoch csB.unixTimestamp csB.rent csB.callerSlots with
         progKeyPtr := progCPtr }
     match marshalCpiCalleeStateWith wProgCId memB invBC defaultCpiHandler
         csB.linkedCalleeProgs with

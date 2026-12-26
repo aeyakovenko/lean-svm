@@ -39,7 +39,7 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
   inputs : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
     base.mem y = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem y
   rights : base.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges
-  lens : base.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens
+  lens : base.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots
   room : STACK_MEM_LO.toNat + reserve.toNat ≤ base.stackSp.toNat
   below : base.stackSp.toNat ≤ run.toNat
   /-- Slot, unix time and rent are the chain's. -/

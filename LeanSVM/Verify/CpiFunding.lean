@@ -20,7 +20,7 @@ theorem callerKey (nd : b.nonDup i = true) : accKey s (b.slotPtr i.val) = b.key 
 
 theorem callerAccount (nd : b.nonDup i = true) : CallerAccount s (b.slotPtr i.val) := by
   obtain ⟨lo, hi, _⟩ := b.slot_info nd
-  refine ⟨lo, by omega, ?_⟩
+  refine ⟨lo, by omega, ?_, callerRecorded_of_serialized b nd inv.cfg.lengths inv.hdr⟩
   have priv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges := inv.cfg.privileges
   rw [priv, b.bundle_callerSlotPrivileges_at nd]
   simp

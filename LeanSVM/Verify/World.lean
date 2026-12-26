@@ -415,7 +415,7 @@ def serializeTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
         match specs[i]? with
         | some spec => if spec.isDup then none else some (spec.isSigner != 0, spec.isWritable != 0)
         | none => none
-    callerSlotOrigDataLens := origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) }
+    callerSlots := callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) }
 
 /-! #### Soundness Theorems for `serializeTx`: `ValidSerializedInput` & Signer Unforgeability -/
 
@@ -1495,7 +1495,7 @@ def agavePostCheck (sPre sPost : SvmState) (progId : Pubkey)
     (slots : List (UInt64 × Bool)) : Bool :=
   let baseMem := sPost.cpiBaselineMem.getD sPre.mem
   cpiDirectDiffValid baseMem sPost.mem (pubkeyToBytes progId) slots &&
-  cpiGrowthFinal sPre.callerSlotOrigDataLens sPost.mem slots &&
+  cpiGrowthFinal (cpiOrigLen sPre.callerSlots) sPost.mem slots &&
   (sumSlotLamports sPost.mem slots == sumSlotLamports sPre.mem slots)
 
 /-- Execute one Solana transaction with Agave top-level enforcement, returning `(postChain, ok)`.

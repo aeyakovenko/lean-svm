@@ -169,7 +169,7 @@ theorem splCall_run_fwd_v1_of_facts {ι α β : Type} {c : Chain} {ms : List TxA
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots (dirty.map Fin.val)))
     (hCaller : mid.callerProgramId = pubkeyToBytes pid)
     (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hOrig : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hOrig : mid.callerSlots = b.sPre.callerSlots)
     (hTxOk : mid.txDataAllocated ≤ MAX_TX_DATA_ALLOC)
     (hBaseNone : mid.cpiBaselineMem = none)
     (hUnlinked : pubkeyToBytes splTokenProgId ∉ mid.linkedCalleeProgs)

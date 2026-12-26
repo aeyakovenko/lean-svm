@@ -17,7 +17,7 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
     (hInv : inv = decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens)
+      s.callerSlots)
     (hPriv : cpiPrivilegesValid s.mem inv = true)
     (hAccs : cpiAccountInfosValid s.mem inv = true)
     (hBase : s.cpiBaselineMem.isSome = true →

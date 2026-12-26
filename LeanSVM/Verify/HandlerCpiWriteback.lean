@@ -322,7 +322,7 @@ theorem cpiStep_txAlloc_le {call : CpiCallArgs} {u t : SvmState}
     let inv := decodeCpiInvocation u.mem call.ixPtr call.infosPtr call.infosLen
       call.seedsPtr call.seedsLen u.callerProgramId u.txDataAllocated u.callerSlotPrivileges
       u.slot u.epochStartTimestamp u.epoch u.leaderScheduleEpoch u.unixTimestamp u.rent
-      u.callerSlotOrigDataLens
+      u.callerSlots
     by_cases hPriv : (!cpiPrivilegesValid u.mem inv || !cpiAccountInfosValid u.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h
       cases h

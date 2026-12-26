@@ -121,6 +121,16 @@ private theorem keeps_ite {mem : UInt64 → UInt8} {x : UInt64} {c : Prop} [Deci
   case isTrue h => exact yes h
   case isFalse h => exact no h
 
+/-- A resolved account is a passed one or a recorded executable slot, but for where its key is read. -/
+private theorem resolved_source {mem : UInt64 → UInt8} {inv : CpiInvocation} {resolved : List CpiAccountInfo}
+    (found : resolveDefaultCpiInfos mem inv = some resolved) {o : CpiAccountInfo} (member : o ∈ resolved) :
+    ∃ o', (o' ∈ inv.infos ∨ ∃ cs ∈ inv.callerSlots, cs.isExecutable = true ∧ o' = cs.info) ∧
+      o = { o' with keyPtr := o.keyPtr } := by
+  rcases LeanSVM.Compiler.RuntimeCpiPrivacy.resolveDefaultCpiInfos_mem found o member with
+    passed | ⟨cs, slot, exec, _, _, rfl⟩
+  · exact ⟨o, .inl passed, rfl⟩
+  · exact ⟨cs.info, .inr ⟨cs, slot, exec, rfl⟩, rfl⟩
+
 /-- Only `Assign` writes an owner word: any other System or SPL Token instruction that succeeds leaves every byte that
 is no lamport, data length or data byte of an account it can be given. -/
 theorem defaultCpiHandler_writes {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {x : UInt64}
@@ -135,8 +145,11 @@ theorem defaultCpiHandler_writes {mem mem' : UInt64 → UInt8} {inv : CpiInvocat
   cases found : resolveDefaultCpiInfos mem inv with
   | none => exact keeps_fail _ _ _
   | some resolved =>
-  have all : ∀ o ∈ resolved, CpiAway o x := fun o member =>
-    away o (LeanSVM.Compiler.RuntimeCpiPrivacy.resolveDefaultCpiInfos_mem found o member)
+  have all : ∀ o ∈ resolved, CpiAway o x := fun o member => by
+    obtain ⟨o', source, same⟩ := resolved_source found member
+    have a := away o' source
+    rw [same]
+    exact ⟨a.lamportsFits, a.lamports, a.lengthFits, a.length, a.dataFits, a.data⟩
   rcases resolved with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, t⟩⟩⟩⟩
   all_goals dsimp only
   all_goals (try simp only [List.forall_mem_cons] at all)
@@ -178,8 +191,7 @@ theorem defaultCpiHandler_assign {mem mem' : UInt64 → UInt8} {inv : CpiInvocat
     rw [found] at run
     cases run
   | some resolved =>
-  have known : ∀ o ∈ resolved, o ∈ inv.infos ∨ ∃ cs ∈ inv.callerSlots, cs.isExecutable = true ∧ o = cs.info :=
-    fun o member => LeanSVM.Compiler.RuntimeCpiPrivacy.resolveDefaultCpiInfos_mem found o member
+  have source : ∀ o ∈ resolved, _ := fun o member => resolved_source found (o := o) member
   rw [found] at run
   dsimp only at run
   have zero := system
@@ -214,16 +226,27 @@ theorem defaultCpiHandler_assign {mem mem' : UInt64 → UInt8} {inv : CpiInvocat
   rw [ite_eq_right refused] at run
   simp only [Bool.or_eq_true, not_or, Bool.not_eq_true', Bool.not_eq_false] at refused
   cases run
-  have member := known acc List.mem_cons_self
-  have bound := fits acc member
+  obtain ⟨o', member, one⟩ := source acc List.mem_cons_self
+  have owner : acc.ownerPtr = o'.ownerPtr := by
+    have h := congrArg CpiAccountInfo.ownerPtr one
+    exact h
+  have data : acc.dataPtr = o'.dataPtr := by
+    have h := congrArg CpiAccountInfo.dataPtr one
+    exact h
+  have size : acc.dataLen = o'.dataLen := by
+    have h := congrArg CpiAccountInfo.dataLen one
+    exact h
+  rw [owner, data, size] at refused
+  rw [owner] at changed ⊢
+  have bound := fits o' member
   have h32 : (32 : UInt64).toNat = 32 := rfl
-  have outside (y : UInt64) (no : ¬ inSpan acc.ownerPtr 32 y) :
-      memCopyBytes mem acc.ownerPtr (inv.dataPtr + 4) 32 y = mem y :=
+  have outside (y : UInt64) (no : ¬ inSpan o'.ownerPtr 32 y) :
+      memCopyBytes mem o'.ownerPtr (inv.dataPtr + 4) 32 y = mem y :=
     memCopyBytes_outside mem _ _ y 32 bound fun inside => no (by
       unfold inSpan
       unfold inSpanNat at inside
       omega)
-  exact ⟨acc, member, Classical.byContradiction fun no => changed (outside x no), refused.2, outside⟩
+  exact ⟨o', member, Classical.byContradiction fun no => changed (outside x no), refused.2, outside⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiAway."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.defaultCpiHandler_writes"
@@ -433,8 +456,11 @@ theorem defaultCpiHandler_keeps_lamports {mem mem' : UInt64 → UInt8} {inv : Cp
   cases found : resolveDefaultCpiInfos mem inv with
   | none => exact grows_fail _ _ _
   | some resolved =>
-  have all : ∀ o ∈ resolved, CpiClearOf mem inv p o := fun o member =>
-    clear o (LeanSVM.Compiler.RuntimeCpiPrivacy.resolveDefaultCpiInfos_mem found o member)
+  have all : ∀ o ∈ resolved, CpiClearOf mem inv p o := fun o member => by
+    obtain ⟨o', source, same⟩ := resolved_source found member
+    have c := clear o' source
+    rw [same]
+    exact ⟨c.lamportsFits, c.lengthFits, c.dataFits, c.ownerFits, c.apart, c.lamports, c.foreign⟩
   rcases resolved with _ | ⟨a, _ | ⟨b, _ | ⟨c, _ | ⟨d, t⟩⟩⟩⟩
   all_goals dsimp only
   all_goals (try simp only [List.forall_mem_cons] at all)

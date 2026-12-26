@@ -680,7 +680,7 @@ theorem systemTransfer_ok_of_model
     let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0
       sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges
       sPrep.slot sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch
-      sPrep.unixTimestamp sPrep.rent sPrep.callerSlotOrigDataLens
+      sPrep.unixTimestamp sPrep.rent sPrep.callerSlots
     have hInvProg : inv.progKeyPtr = AccountView.keyPtr sysProg := hSIx.2.2.2.2.1
     have hInvDP : inv.dataPtr = b + 184 := hSIx.2.2.2.2.2.2.2.1
     have hInvDL : inv.dataLen = 12 := hSIx.2.2.2.2.2.2.2.2.1
@@ -850,7 +850,7 @@ theorem systemTransfer_ok_of_model
       · exact hSig
       · have hSigF : SplTokenSpecs.accCallerSigner s fromAcc = false := Bool.eq_false_iff.mpr hSig
         have hF := SplTokenSpecs.accCallerSigner_false_of_cpi (s0 := s) (sPrep := sPrep)
-          (info := SplTokenSpecs.tcInfo s (b + 72) fromAcc) rfl rfl hFromLo (by omega) hAbv hSigF
+          (info := SplTokenSpecs.tcInfo s (b + 72) fromAcc) rfl hFromLo (by omega) hAbv hSigF
         have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
             (SplTokenSpecs.tcInfo s (b + 72) fromAcc)).1 = false := by
           change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
@@ -866,14 +866,14 @@ theorem systemTransfer_ok_of_model
       have hw' : (cpiCallerPrivileges s.callerSlotPrivileges sPrep.mem
           (SplTokenSpecs.tcInfo s (b + 72) fromAcc)).2 = true := by
         rwa [← hPrepPriv]
-      exact SplTokenSpecs.accCallerWritable_of_cpi rfl rfl hFromLo (by omega) hAbv hw'
+      exact SplTokenSpecs.accCallerWritable_of_cpi rfl hFromLo (by omega) hAbv hw'
     have hWrt1 : SplTokenSpecs.accCallerWritable s toAcc = true := by
       have hw := SplTokenSpecs.writable_nz_of_cpi hCW1
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       have hw' : (cpiCallerPrivileges s.callerSlotPrivileges sPrep.mem
           (SplTokenSpecs.tcInfo s (b + 72 + 56) toAcc)).2 = true := by
         rwa [← hPrepPriv]
-      exact SplTokenSpecs.accCallerWritable_of_cpi rfl rfl hToLo (by omega) hAbv hw'
+      exact SplTokenSpecs.accCallerWritable_of_cpi rfl hToLo (by omega) hAbv hw'
     have hInWrt : ∀ (info : CpiAccountInfo) (acc : AccountView) (idx : Nat),
         info ∈ cpiActiveInfos sPrep.mem inv →
         cpiCalleeIsWritable sPrep.mem inv idx info = true → info.lamportsPtr = acc + ABI.accLamportsOffset →
