@@ -3387,7 +3387,9 @@ theorem writeInfosList_ok_spec :
     rcases (bind_ok_iff _ _ () s s').mp h with ⟨_, s1, h1, h2⟩
     have hs1 := writeAccountInfo_ok_spec infosPtr acc s s1 (by simp only [hLen] at hLo; omega) h1
     have hSlot1 : s1.slot = s.slot := by
-      unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
+      unfold CPI.writeAccountInfo at h1
+      replace h1 := of_inputAddr_bind h1
+      unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
         storeU8 rawStoreU8 at h1
       simp only [Bind.bind, SolanaM.bind] at h1; cases h1; rfl
     have hs2 := ih (infosPtr + 56) s1 s' (by rw [hP56]; simp only [hLen] at hLo; omega)
@@ -3483,7 +3485,9 @@ private theorem writeInfosList_callerSlotPrivileges :
     unfold writeInfosList at h
     rcases (bind_ok_iff _ _ () s s').mp h with ⟨_, s1, h1, h2⟩
     have hPriv1 : s1.callerSlotPrivileges = s.callerSlotPrivileges := by
-      unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
+      unfold CPI.writeAccountInfo at h1
+      replace h1 := of_inputAddr_bind h1
+      unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
         storeU8 rawStoreU8 at h1
       simp only [Bind.bind, SolanaM.bind] at h1
       cases h1
@@ -3531,7 +3535,9 @@ private theorem writeInfosList_sysvars :
     unfold writeInfosList at h
     rcases (bind_ok_iff _ _ () s s').mp h with ⟨_, s1, h1, h2⟩
     have hs1 : CpiSetupSysvarsEq s1 s := by
-      unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
+      unfold CPI.writeAccountInfo at h1
+      replace h1 := of_inputAddr_bind h1
+      unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64
         storeU8 rawStoreU8 at h1
       simp only [Bind.bind, SolanaM.bind] at h1
       cases h1

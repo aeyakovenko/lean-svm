@@ -1138,7 +1138,9 @@ theorem writeAccountInfo_ok_spec (infoPtr : Ptr) (acc : AccountView) (s s' : Svm
     s'.mem (infoPtr + 48) = s.mem (acc + ABI.accIsSignerOffset) ∧
     s'.mem (infoPtr + 49) = s.mem (acc + ABI.accIsWritableOffset) ∧
     (∀ x : UInt64, ¬ inSpanNat infoPtr 51 x → s'.mem x = s.mem x) := by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  unfold CPI.writeAccountInfo at h
+  replace h := of_inputAddr_bind h
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   simp only [Bind.bind, SolanaM.bind] at h; cases h
   have hP : ∀ c : UInt64, c.toNat ≤ 50 → (infoPtr + c).toNat = infoPtr.toNat + c.toNat :=
     fun c hc => u64_add_toNat_noWrap (by omega)

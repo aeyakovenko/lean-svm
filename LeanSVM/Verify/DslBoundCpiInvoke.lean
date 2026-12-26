@@ -256,7 +256,9 @@ private theorem writeInfosList_linkedCalleeProgs (ptr : Ptr) (vs : List AccountV
     unfold writeInfosList at h
     obtain ⟨_, m, h1, h2⟩ := (bind_ok_iff ..).mp h
     have hM : m.linkedCalleeProgs = s.linkedCalleeProgs := by
-      unfold CPI.writeAccountInfo storeU64 storeU8 rawStoreU64 rawStoreU8 AccountView.dataLen
+      unfold CPI.writeAccountInfo at h1
+      replace h1 := of_inputAddr_bind h1
+      unfold storeU64 storeU8 rawStoreU64 rawStoreU8 AccountView.dataLen
         rawLoadU64 at h1
       simp only [Bind.bind, SolanaM.bind] at h1
       cases h1

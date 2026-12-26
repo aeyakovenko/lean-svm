@@ -544,6 +544,9 @@ theorem writeInstruction (ix pk mp nm dp dl : Ptr) :
 
 theorem writeAccountInfo (p : Ptr) (a : AccountView) : SwapCpiFree (CPI.writeAccountInfo p a) := by
   unfold CPI.writeAccountInfo
+  refine bind (m := inputAddr a _) ?_ fun a => ?_
+  · unfold inputAddr
+    exact bind (require _ _) fun _ => bind (require _ _) fun _ => pure _
   exact bind (dataLen a) fun _ => bind (rawLoadU8 _) fun _ => bind (rawLoadU8 _) fun _ =>
     bind (rawLoadU8 _) fun _ => bind (storeU64 _ _ _) fun _ => bind (storeU64 _ _ _) fun _ =>
     bind (storeU64 _ _ _) fun _ => bind (storeU64 _ _ _) fun _ => bind (storeU64 _ _ _) fun _ =>

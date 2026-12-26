@@ -750,6 +750,7 @@ theorem step_writeAccountInfo {p : Ptr} {a : AccountView} {f : Unit → SolanaM 
   · unfold inSpanNat at *
     omega
   · unfold CPI.writeAccountInfo at hu
+    replace hu := of_inputAddr_bind hu
     cases hu
     rfl
 

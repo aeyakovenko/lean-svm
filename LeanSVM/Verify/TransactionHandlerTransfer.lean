@@ -48,7 +48,9 @@ theorem keeps_meta (p : Ptr) (a : AccountView) (w g : UInt8) : KeepsCalls (CPI.w
     rfl
 
 theorem keeps_info (p : Ptr) (a : AccountView) : KeepsCalls (CPI.writeAccountInfo p a) := fun _ _ _ run => by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at run
+  unfold CPI.writeAccountInfo at run
+  replace run := of_inputAddr_bind run
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at run
   cases run
   rfl
 

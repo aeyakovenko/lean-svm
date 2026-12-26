@@ -236,7 +236,10 @@ private theorem infoListClock (accounts : List AccountView) (p : Ptr)
   | nil => cases run; exact ⟨rfl, rfl, rfl, rfl⟩
   | cons acc rest ih =>
     obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
-    have same : SameClockStack s u := by cases head; exact ⟨rfl, rfl, rfl, rfl⟩
+    have same : SameClockStack s u := by
+      unfold CPI.writeAccountInfo at head
+      cases of_inputAddr_bind head
+      exact ⟨rfl, rfl, rfl, rfl⟩
     exact same.trans (ih (p + 56) tail)
 
 private theorem writeMetasList_callerSlotPrivileges (entries : List (AccountView × UInt8 × UInt8))
@@ -285,7 +288,8 @@ private theorem infoListCpiCfg (accounts : List AccountView) (p : Ptr)
   | cons acc rest ih =>
     obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
     have same : SameCpiCfg s u := by
-      cases head
+      unfold CPI.writeAccountInfo at head
+      cases of_inputAddr_bind head
       exact ⟨rfl, rfl, rfl, rfl⟩
     exact same.trans (ih (p + 56) tail)
 
@@ -391,6 +395,23 @@ theorem cpiMetaFlagsValid_of_writeMetasList :
     unfold cpiMetaFlagsValid
     simp [hB8, hB9, hSelf.1, hSelf.2, hTail]
 
+private theorem writeInfosList_exists (accounts : List AccountView) (p : Ptr) (s : SvmState)
+    (above : ∀ a ∈ accounts, STACK_MEM_HI.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64) :
+    ∃ t, writeInfosList p accounts s = .ok () t := by
+  induction accounts generalizing p s with
+  | nil => exact ⟨s, rfl⟩
+  | cons a rest ih =>
+    obtain ⟨u, head⟩ : ∃ u, CPI.writeAccountInfo p a s = .ok () u := by
+      have base := above a (by simp)
+      have lo : ACC_MEM_LO.toNat ≤ STACK_MEM_HI.toNat := by decide
+      unfold CPI.writeAccountInfo
+      change ∃ u, SolanaM.bind (inputAddr a _) _ s = .ok () u
+      unfold SolanaM.bind
+      rw [inputAddr_ok (Nat.le_trans lo base.1) (by decide) (show a.toNat + 88 < 2 ^ 64 from base.2)]
+      exact ⟨_, rfl⟩
+    obtain ⟨t, tail⟩ := ih (p + 56) u (fun b hb => above b (by simp [hb]))
+    exact ⟨t, (bind_ok_iff ..).mpr ⟨(), u, head, tail⟩⟩
+
 /-- Modular spec for the 344-byte `TransferChecked` CPI stack frame inside `CPI.cpiExecTransferChecked`. -/
 theorem writeTransferCheckedBuf_spec
     (st : SvmState) (tokProg src mint dst auth : AccountView) (amount : UInt64) (dec : UInt8)
@@ -457,7 +478,10 @@ theorem writeTransferCheckedBuf_spec
   have metaFit : metas.toNat + 64 < 2 ^ 64 := by omega
   obtain ⟨_, mc, mi, ma, _, metaRead, metaOutside⟩ := writeMetasList_ok_spec entries metas sd sm metaFit ms
   change memEqOutside sm.mem sd.mem (inSpanNat metas 64) at metaOutside
-  obtain ⟨si, is⟩ : ∃ si, writeInfosList infos accounts sm = .ok () si := ⟨_, rfl⟩
+  obtain ⟨si, is⟩ : ∃ si, writeInfosList infos accounts sm = .ok () si :=
+    writeInfosList_exists accounts infos sm (fun a ha => by
+      simp only [accounts, List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with rfl | rfl | rfl | rfl <;> exact ⟨by assumption, by assumption⟩)
   have infoFit : infos.toNat + 224 ≤ STACK_MEM_HI.toNat := by omega
   obtain ⟨ic, ii, ia, infoRead, infoOutside⟩ :=
     writeInfosBelowStack accounts infos st sm si infoFit (fun a ha => by

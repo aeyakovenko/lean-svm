@@ -565,7 +565,9 @@ theorem writeMeta_slot {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmSta
 
 theorem writeAccountInfo_slot {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.slot = s.slot := by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  unfold CPI.writeAccountInfo at h
+  replace h := of_inputAddr_bind h
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   cases h; rfl
 
 theorem writeInstruction_slot {ix pk mp nm dp dl : UInt64} {s s' : SvmState}
@@ -580,7 +582,9 @@ theorem writeMeta_rent {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmSta
 
 theorem writeAccountInfo_rent {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.rent = s.rent := by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8
+  unfold CPI.writeAccountInfo at h
+  replace h := of_inputAddr_bind h
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8
     storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   cases h
   rfl
@@ -599,7 +603,9 @@ theorem writeMeta_callerSlotPrivileges {m : Ptr} {a : AccountView} {w sg : UInt8
 
 theorem writeAccountInfo_callerSlotPrivileges {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.callerSlotPrivileges = s.callerSlotPrivileges := by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  unfold CPI.writeAccountInfo at h
+  replace h := of_inputAddr_bind h
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   cases h
   rfl
 

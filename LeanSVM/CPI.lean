@@ -23,8 +23,10 @@ namespace LeanSVM.CPI
   storeU8  metaPtr 9 signer
 
 /-- Write one 56-byte `SolAccountInfo` into `infoPtr` directly from a zero-copy `AccountView`.
-    One internal sBPF function, shared by all calls of a program. -/
+    One internal sBPF function, shared by all calls of a program. The view may have been read back from memory, so it
+    is checked to point into the input first (`inputAddr`, up to the data length, the last byte read). -/
 @[noinline] def writeAccountInfo (infoPtr : Ptr) (acc : AccountView) : SolanaM Unit := do
+  let acc ← inputAddr acc (ABI.accDataLenOffset + 8)
   let dlen ← AccountView.dataLen acc
   let isSig ← rawLoadU8 (acc + ABI.accIsSignerOffset)
   let isWrt ← rawLoadU8 (acc + ABI.accIsWritableOffset)

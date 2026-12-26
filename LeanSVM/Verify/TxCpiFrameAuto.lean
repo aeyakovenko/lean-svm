@@ -463,7 +463,9 @@ theorem writeAccountInfo_post {p : Ptr} {a : AccountView} {s t : SvmState}
     memReadU64 t.mem (p + 24) = a.dataPtr ∧ memReadU64 t.mem (p + 32) = a.ownerPtr := by
   have hi := writeAccountInfo_ok_spec p a s t hp h
   have hSC : t.slot = s.slot ∧ CfgEq s t := by
-    unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+    unfold CPI.writeAccountInfo at h
+    replace h := of_inputAddr_bind h
+    unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
     simp only [Bind.bind, SolanaM.bind] at h
     cases h
     exact ⟨rfl, CfgEq.refl _⟩

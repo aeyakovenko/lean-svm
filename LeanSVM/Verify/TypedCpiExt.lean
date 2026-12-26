@@ -386,7 +386,9 @@ private theorem writeMeta_slot {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' 
 
 private theorem writeAccountInfo_slot {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.slot = s.slot := by
-  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  unfold CPI.writeAccountInfo at h
+  replace h := of_inputAddr_bind h
+  unfold AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
   cases h; rfl
 
 private theorem writeInstruction_slot {ix pk mp nm dp dl : UInt64} {s s' : SvmState}
