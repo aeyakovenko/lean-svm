@@ -7,6 +7,7 @@
 #      (`sol_get_clock_sysvar` into a stack buffer) pass with no premise, as does
 #      `clockHelperEntry`, which reads `Clock` in a helper.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
+#      `joins20Entry` (more than sixteen join points in scope at once) passes.
 #      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
 #      `Examples.Counter` (a loop over the accounts) passes; it is read back.
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
@@ -79,6 +80,8 @@ passes "$sys" "$sys.log64Entry" certifiedElf_so
 passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
 scale=LeanSVM.Svm.CertScaleProg
 passes "$scale" "$scale.branches16Entry" certifiedElf_so
+# More than sixteen join points in scope at once.
+passes "$scale" "$scale.joins20Entry" certifiedElf_so
 # DSL layers, the SDK's account walk and key comparison, stores: the lowered code read back as a function.
 dsl=LeanSVM.Verify.DslStoresTest
 passes "$dsl" "$dsl.eightNoClock" certifiedElf_so
