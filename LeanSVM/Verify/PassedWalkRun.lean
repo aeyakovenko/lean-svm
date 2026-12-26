@@ -52,6 +52,25 @@ def zeroWords (p i words : UInt64) : SolanaM Unit := do
 termination_by (words - i).toNat
 decreasing_by exact up h
 
+/-- `zeroWords` for a fresh stack frame and nothing else. The spill check gives a helper one state for all its
+callers: with a pointer of its own kind at every call, this one keeps it, and the account headers with it. -/
+@[noinline] def zeroFrame (p i words : UInt64) : SolanaM Unit := do
+  if h : i ≥ words then return ()
+  else
+    storeU64 p (i * 8) 0
+    zeroFrame p (i + 1) words
+termination_by (words - i).toNat
+decreasing_by exact up h
+
+theorem zeroFrame_eq (p i words : UInt64) : zeroFrame p i words = zeroWords p i words := by
+  rw [zeroFrame, zeroWords]
+  by_cases h : i ≥ words
+  · simp only [dif_pos h]
+  · simp only [dif_neg h]
+    rw [zeroFrame_eq p (i + 1) words]
+termination_by (words - i).toNat
+decreasing_by exact up h
+
 /-! ### What the steps hand on, on the stack: state, last id, program id, the keys of `backRefs` -/
 
 @[inline, dsl_unroll] def loadState (run : Ptr) : SolanaM State := do

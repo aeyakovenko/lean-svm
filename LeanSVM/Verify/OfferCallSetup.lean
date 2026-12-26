@@ -11,7 +11,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall.Rep
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.DslLifecycle
-open LeanSVM.Verify.PassedWalk (Window Table View countUsed layout zeroWords saveKeys)
+open LeanSVM.Verify.PassedWalk (Window Table View countUsed layout zeroWords zeroFrame saveKeys)
 open LeanSVM.Verify.OfferCall.OfferCall
 open ConstructiveChainAuto
 
@@ -183,7 +183,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         SolanaM.require (cur.ix.len >= UInt64.ofNat h.reads.legFirst + cur.rest.count * UInt64.ofNat ll)
           Err.invalidInstructionData
         let run ← stackAlloc (UInt64.ofNat (stackSize h + room))
-        zeroWords run 0 (UInt64.ofNat (stackSize h / 8))
+        zeroFrame run 0 (UInt64.ofNat (stackSize h / 8))
         storeU64 run 0 cur.pid
         storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))
         storeU64 run 16 cur.rest.count
@@ -276,7 +276,8 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     have alloc : stackAlloc (UInt64.ofNat (stackSize h + room)) w0 = .ok run { w0 with stackSp := run } := by
       refine (stackAlloc_ok_iff ..).mpr ⟨?_, rfl⟩
       rw [show w0.stackSp = STACK_MEM_HI - 40 from by rw [shape]]
-    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok (PassedWalk.zeroWords_run run _ _)]
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok (show zeroFrame run 0 _ _ = _ by
+      rw [PassedWalk.zeroFrame_eq]; exact PassedWalk.zeroWords_run run _ _)]
     refine (CheckedDispatch.bind_ok (m := storeU64 run 0 cur.pid) rfl).trans ?_
     refine (CheckedDispatch.bind_ok (m := storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))) rfl).trans ?_
     refine (CheckedDispatch.bind_ok (m := storeU64 run 16 cur.rest.count) rfl).trans ?_

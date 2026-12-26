@@ -18,7 +18,7 @@ body that writes a passed account checks `requireNonDup` on it first.
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Verify.PassedWalk (View Table up layout countUsed findId sumAll zeroWords checkPassed checkRefs saveKeys)
+open LeanSVM.Verify.PassedWalk (View Table up layout countUsed findId sumAll zeroWords zeroFrame checkPassed checkRefs saveKeys)
 
 /-- Nothing, kept in no words. -/
 @[inline] instance : InMemory Unit where
@@ -251,7 +251,7 @@ and all that follows are the same. -/
     let firstT := taker + h.reads.taker.first
     let firstM := maker + h.reads.maker.first
     let run ← stackAlloc (UInt64.ofNat (stackSize h + room))
-    zeroWords run 0 (UInt64.ofNat (stackSize h / 8))
+    zeroFrame run 0 (UInt64.ofNat (stackSize h / 8))
     storeU64 run 0 cur.pid
     storeU64 run 8 (AccountView.dataPtr (cur.slot h.asks.answers))
     storeU64 run 16 k
