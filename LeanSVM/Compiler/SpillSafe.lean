@@ -111,6 +111,8 @@ inductive SpillVal where
   | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
   /-- `room` bytes from here are in no frame: input, below the stack, or above `0x200001000 + floor`. -/
   | noFrame (floor : Int) (room : Nat)
+  /-- Somewhere in the `alloc` buffers: at least `0x200001000 + floor`, with `room` bytes below the cell. -/
+  | bufPtr (floor : Int) (room : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 def spillAddr : SpillVal → SpillVal
   | .accOffset ks l h => .inputPtr (8 + ks.foldl min 255 * 8 + l)
@@ -134,11 +136,12 @@ def asNoFrame : SpillVal → Option (Int × Nat)
   | .noFrame f r => some (f, r)
   | .accWalk false _ | .accWalkOff .. => some (inputFloor, 4294967296)
   | .regionPtr bl bh _ h => if 0 ≤ bl && h ≤ bh && bh ≤ regionTop then some (bl, (bh - h).toNat) else none
+  | .bufPtr f r => some (f, r)
   | v => match spillAddr v with
     | .inputPtr l h => if 0 ≤ l && l ≤ h && h < 4294967296 then some (inputFloor, (4294967296 - h).toNat) else none
     | _ => none
 def spillCapacity : SpillVal → Nat
-  | .stackPtr _ bh _ h | .regionPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n _ => n | _ => 0
+  | .stackPtr _ bh _ h | .regionPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n _ | .bufPtr _ n => n | _ => 0
 def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
   match a, b with
@@ -310,6 +313,7 @@ def spillWritable (p : SpillVal) (n : Nat) : Bool :=
   | .stackPtr bl bh l h | .regionPtr bl bh l h => bl ≤ l && l ≤ h && h + n ≤ bh
   | .purePtrBox k => n ≤ k
   | .noFrame f r => inputFloor ≤ f && n ≤ r
+  | .bufPtr _ r => n ≤ r
   | _ => n == 0
 private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   match p with
@@ -323,13 +327,15 @@ private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   | _ => if n < 8 then .range 0 (2^(8*n) - 1) else .unknown
 private def spillWrite (s : SpillState) (p : SpillVal) (n : Nat) (v : SpillVal) : SpillState := Id.run do
   let clean := match p with
-    | .stackPtr .. | .regionPtr .. => true
+    | .stackPtr .. | .regionPtr .. | .bufPtr .. => true
     | .accOffset ks l h => 88 ≤ l && ks.all (fun k => h + n ≤ s.spans.getD k 0)
     | _ => n == 0
   let layout := clean || (match p with
     | .accOffset ks l h => (ks.all fun k => s.spans.getD k 0 > 0) && 72 ≤ l && h + n ≤ 80
     | _ => false)
-  let mut mem := if let .purePtrBox _ := p then ({} : Std.HashMap Int SpillVal) else s.mem
+  let mut mem := match p with
+    | .purePtrBox _ | .bufPtr .. => ({} : Std.HashMap Int SpillVal)
+    | _ => s.mem
   let bounds : Option (Int × Int) := match p with
     | .stackPtr _ _ l h | .regionPtr _ _ l h => some (l, h) | _ => none
   if let some (l, h) := bounds then
