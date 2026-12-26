@@ -428,9 +428,11 @@ theorem windows_agree {p₁ p₂ : Memory} (props : MemAgreeOutside priv p₁ p�
   have record := (lengths_agree low seen agree props records (cpiActiveInfos_mem h)).2.2
   simp only [cpiWriteWindowOf, allows_agree low seen agree acc, owned_agree low seen agree acc, record]
 
-/-- **`returnedEq`**, the second hard one, for lengths after the call that stay in the input. Without a bound it
-is false: the record reads each account's data with the length found in its slot after the call, and a length
-near `2 ^ 64` reads around into private addresses, also for a read-only account, whose length no check reads. -/
+/-- **`returnedEq`**, the second hard one, for lengths after the call that stay in the input. The record reads each
+account's data with the length in its slot after the call, so a length near `2 ^ 64` reads around into private
+addresses. The checks of a successful call do not exclude that in two cases, both open: a writable account the
+caller does not own, in committed mode, with no recorded original length; and a length slot inside the data
+window of another account (whose declared length the program raised). -/
 theorem returned_agree {n₁ n₂ : Memory} (committed : MemAgreeOutside priv n₁ n₂)
     (short : ∀ i ∈ cpiActiveInfos m₁ (invocation m₁ env a),
       (memReadU64 n₁ (i.lamportsPtr + 8)).toNat ≤ MAX_ACCOUNT_DATA_LEN.toNat) :
