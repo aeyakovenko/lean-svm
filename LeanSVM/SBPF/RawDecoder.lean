@@ -127,9 +127,6 @@ def knownSyscallHashes : List (UInt32 × String) := [
 ]
 /-- Look up a syscall name directly from the closed hash table without reaching `murmur3_32`. -/
 def syscallOfHash (h : UInt32) : Option String := (knownSyscallHashes.find? (·.1 == h)).map (·.2)
-/-- Another name for `syscallOfHash`. -/
-def syscallOfHashFast (h : UInt32) : Option String := syscallOfHash h
-theorem syscallOfHash_eq_fast : @syscallOfHash = @syscallOfHashFast := rfl
 theorem knownSyscallHashes_eq : knownSyscallHashes = knownSyscalls.map (fun s => (hashSyscallName s, s)) := by
   decide +kernel
 theorem syscallOfHash_eq_find (h : UInt32) :
