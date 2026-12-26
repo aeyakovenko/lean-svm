@@ -7359,10 +7359,10 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
       refine with_envModels_reg_val hPre r fun k' hReg => ?_
       exact sysvarPtr_lo hLo (plain_of_cellSpan hReg pos hSpan) hHost
         fun lo eq => (checkSpillProgWith_floorRange hProg lo eq).1
-  have pda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" →
-      RodataMirror mem' x.rodataBase p.rodata := by
+  have below : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
+      sym = "sol_invoke_signed_c" → RodataMirror mem' x.rodataBase p.rodata := by
     intro h
-    have keeps := solanaSyscallSem_pda_keeps_below h (regs_of_env hPre)
+    have keeps := solanaSyscallSem_call_keeps_below h (regs_of_env hPre)
       (stepSpillStmtWith_syscall_keeps hStep alloc) hSys
     intro i hi
     have lo : STACK_MEM_LO.toNat = 8589934592 := rfl
@@ -7371,39 +7371,12 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
         Nat.mod_eq_of_lt (by omega)]
     rw [keeps _ (by omega)]
     exact hMir i hi
-  have invoke : sym = "sol_invoke_signed_c" → RodataMirror mem' x.rodataBase p.rodata := by
-    intro h
-    subst h
-    have ok := stepSpillStmtWith_syscall_keeps hStep alloc
-    simp only [syscallKeepsCell, Bool.and_eq_true, beq_iff_eq] at ok
-    have zero : (evalCallArgs ir args).2.2.1 = 0 := by
-      change (if h : 2 < args.size then ir.vregs args[2] else 0) = 0
-      by_cases h : 2 < args.size
-      · have models := (regs_of_env hPre args[2]).resolve_right fun op => by
-          have count := ok.1
-          rw [Array.getElem?_eq_getElem h] at count
-          exact op.2.1 _ count
-        have count := ok.1
-        rw [Array.getElem?_eq_getElem h] at count
-        simp only [Option.map_some, Option.getD_some] at count
-        rw [count] at models
-        simp only [h, ↓reduceDIte]
-        exact models
-      · simp only [h, ↓reduceDIte]
-    simp only [CompileProofs.solanaSyscallSem] at hSys
-    split at hSys
-    case h_2 => cases hSys
-    case h_1 rc s' run =>
-      rw [zero] at run
-      cases hSys
-      rw [sysInvokeSignedC_noInfos_mem run]
-      exact hMir
   simp only [List.mem_cons, List.not_mem_nil, or_false] at allowed
   rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   rotate_right 3
-  · exact pda (.inl rfl)
-  · exact pda (.inr rfl)
-  · exact invoke rfl
+  · exact below (.inl rfl)
+  · exact below (.inr (.inl rfl))
+  · exact below (.inr (.inr rfl))
   · simp only [CompileProofs.solanaSyscallSem, sysLog64] at hSys
     cases hSys
     exact hMir
@@ -9144,6 +9117,7 @@ theorem parseIxOnly_negative_rejected :
       (parseIxOnlyMutBb7 (parseIxOnlyInsert1 (.syscall none "sol_invoke_signed_c" #[]))) = false ∧
     chk { parseIxOnlySpillCert with useAccWalk := false } parseIxOnlyProg = false := by
   decide +kernel
+
 end LeanSVM.Compiler.SpillReachability
 open Lean Elab Command in
 #eval show CommandElabM Unit from
