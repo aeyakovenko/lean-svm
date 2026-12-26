@@ -1416,9 +1416,9 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
     (hResp : HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (hLowVis : SpanVis priv 0 32) (hIxVis : SpanVis priv ixPtr 40)
     (hZeroIx : ∀ off < 40, irMem (ixPtr + UInt64.ofNat off) = 0)
-    (hSlotsEq : decodeCpiCallerSlots irMem env.callerSlotOrigDataLens =
-      decodeCpiCallerSlots machMem env.callerSlotOrigDataLens)
-    (hSlotsVis : ∀ cs ∈ decodeCpiCallerSlots irMem env.callerSlotOrigDataLens,
+    (hSlotsEq : decodeCpiCallerSlots irMem env.callerSlots =
+      decodeCpiCallerSlots machMem env.callerSlots)
+    (hSlotsVis : ∀ cs ∈ decodeCpiCallerSlots irMem env.callerSlots,
       SpanVis priv cs.info.keyPtr 32 ∧
       (cs.isExecutable = true →
         SpanVis priv cs.info.ownerPtr 32 ∧ SpanVis priv cs.info.lamportsPtr 8 ∧
@@ -1431,8 +1431,8 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       infos := [], seedsPtr := 0, seedsLen := 0,
       callerProgramId := env.callerProgramId, txDataAllocated := env.txDataAllocated,
       callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := decodeCpiCallerSlots irMem env.callerSlotOrigDataLens,
-      callerSlotOrigDataLens := env.callerSlotOrigDataLens, slot := env.slot,
+      callerSlots := decodeCpiCallerSlots irMem env.callerSlots,
+      callerSlots := env.callerSlots, slot := env.slot,
       epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
       leaderScheduleEpoch := env.leaderScheduleEpoch, unixTimestamp := env.unixTimestamp, rent := env.rent }
   have hInv0 : invocation irMem env (ixPtr, 0, 0, 0, 0) = inv0 := by

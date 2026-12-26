@@ -11,7 +11,7 @@ structure CalleeSlots (s : SvmState) (specs : List SerializedAccSpec) (width : U
   length : specs.length ≤ 255
   distinct : (specs.map SerializedAccSpec.key).Nodup
   full : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false
-  lens : s.callerSlotOrigDataLens = origDataLensOfSpecs ACC_MEM_LO specs
+  lens : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs
 
 namespace CalleeSlots
 variable {s : SvmState} {specs : List SerializedAccSpec} {width : UInt64}
@@ -52,7 +52,7 @@ theorem cert_iff (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.lengt
       (by simpa using Nat.lt_trans hj lt) (by simpa using lt) hj
     simpa only [List.getElem_map] using ne
   have orig : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO specs j)).getD (specs[j]'hj).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO specs j)).getD (specs[j]'hj).dataLen =
         (specs[j]'hj).dataLen := by
     intro j hj nd
     rw [h.lens, h.valid.origDataLensOfSpecs_accPtr hj nd]

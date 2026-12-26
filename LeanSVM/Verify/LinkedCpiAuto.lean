@@ -873,8 +873,8 @@ private theorem canonSpec_find (p off : UInt64) (xs : List SerializedAccSpec) :
   rw [canonSpec_accPtr]
 
 private theorem canonSpec_origData (xs : List SerializedAccSpec) :
-    origDataLensOfSpecs ACC_MEM_LO (xs.map canonSpec) = origDataLensOfSpecs ACC_MEM_LO xs := by
-  unfold origDataLensOfSpecs
+    callerSlotsOfSpecs ACC_MEM_LO (xs.map canonSpec) = callerSlotsOfSpecs ACC_MEM_LO xs := by
+  unfold callerSlotsOfSpecs
   funext p
   have hF := canonSpec_find p 0 xs
   simp only [u64_add_0] at hF

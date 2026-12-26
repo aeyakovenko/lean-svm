@@ -85,7 +85,7 @@ theorem transferInputs_after (S : LocalTxSetup c ms sg ix pid) {tok src mint dst
   have M : t.cpiHandler = S.slots.sPre.cpiHandler ∧ t.txDataAllocated = S.slots.sPre.txDataAllocated ∧
       t.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges ∧ t.cpiBaselineMem = none ∧
       t.linkedCalleeProgs = S.slots.sPre.linkedCalleeProgs ∧
-      t.callerSlotOrigDataLens = S.slots.sPre.callerSlotOrigDataLens := by
+      t.callerSlots = S.slots.sPre.callerSlots := by
     subst plain
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have slot (i : Fin ms.length) (w : Bool) (exec : (!w || !(S.slots.acct i).executable) = true) :

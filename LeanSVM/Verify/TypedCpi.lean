@@ -680,7 +680,7 @@ theorem systemTransfer_ok_of_model
     let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0
       sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges
       sPrep.slot sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch
-      sPrep.unixTimestamp sPrep.rent sPrep.callerSlotOrigDataLens
+      sPrep.unixTimestamp sPrep.rent sPrep.callerSlots
     have hInvProg : inv.progKeyPtr = AccountView.keyPtr sysProg := hSIx.2.2.2.2.1
     have hInvDP : inv.dataPtr = b + 184 := hSIx.2.2.2.2.2.2.2.1
     have hInvDL : inv.dataLen = 12 := hSIx.2.2.2.2.2.2.2.2.1

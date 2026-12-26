@@ -439,7 +439,7 @@ private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amoun
 
 /-- A transfer leaves the data lengths that the runtime holds for the accounts. -/
 theorem lens_run (spl : SplTransferCall ι α β) {a : α} {r : β} {p : Query.Cursor ι} {s t : SvmState}
-    (run : spl.run a r p s = .ok () t) : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+    (run : spl.run a r p s = .ok () t) : t.callerSlots = s.callerSlots := by
   have whole : CallLinked.KeepsTables (spl.send a r p) := by
     unfold SplTransferCall.send
     split

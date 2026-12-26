@@ -676,7 +676,7 @@ private def w2ModeCheckFor (linked : List Pubkey) : Bool :=
   let invAB : CpiInvocation :=
     decodeCpiInvocation s0.mem 0 0 0 0 0 s0.callerProgramId s0.txDataAllocated
       s0.callerSlotPrivileges s0.slot s0.epochStartTimestamp s0.epoch
-      s0.leaderScheduleEpoch s0.unixTimestamp s0.rent s0.callerSlotOrigDataLens
+      s0.leaderScheduleEpoch s0.unixTimestamp s0.rent s0.callerSlots
   match marshalCpiCalleeStateWith wProgBId s0.mem invAB defaultCpiHandler
       (linked.map pubkeyToBytes) with
   | some csB =>
@@ -684,7 +684,7 @@ private def w2ModeCheckFor (linked : List Pubkey) : Bool :=
     let invBC : CpiInvocation :=
       { decodeCpiInvocation memB 0 0 0 0 0 csB.callerProgramId csB.txDataAllocated
           csB.callerSlotPrivileges csB.slot csB.epochStartTimestamp csB.epoch
-          csB.leaderScheduleEpoch csB.unixTimestamp csB.rent csB.callerSlotOrigDataLens with
+          csB.leaderScheduleEpoch csB.unixTimestamp csB.rent csB.callerSlots with
         progKeyPtr := progCPtr }
     match marshalCpiCalleeStateWith wProgCId memB invBC defaultCpiHandler
         csB.linkedCalleeProgs with

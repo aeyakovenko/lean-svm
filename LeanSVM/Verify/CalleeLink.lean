@@ -2025,7 +2025,7 @@ theorem calleeLinked_syscall_rejection_preserves_caller
       let inv := decodeCpiInvocation caller.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         caller.callerProgramId caller.txDataAllocated caller.callerSlotPrivileges
         caller.slot caller.epochStartTimestamp caller.epoch caller.leaderScheduleEpoch
-        caller.unixTimestamp caller.rent caller.callerSlotOrigDataLens
+        caller.unixTimestamp caller.rent caller.callerSlots
       (calleeLinkedCpiFullHandler calleeProgId calleeEntry caller
         (fun mem i => (caller.cpiHandler mem i, caller.cpiReturnDataHandler mem i))
         caller.mem inv).1.1 = 1) :
@@ -2035,7 +2035,7 @@ theorem calleeLinked_syscall_rejection_preserves_caller
   have hRc : (s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-      s.unixTimestamp s.rent s.callerSlotOrigDataLens)).1 = 1 := hReject
+      s.unixTimestamp s.rent s.callerSlots)).1 = 1 := hReject
   change sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s
   unfold sysInvokeSignedC
   split
@@ -3033,16 +3033,16 @@ theorem sysInvokeSignedC_calleeLinked_contract
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens))
+        s.callerSlots))
     (hPre : Pre s.mem
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens)) :
+        s.callerSlots)) :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     ∃ proposedMem,
       Post s.mem proposedMem inv ∧
       s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler ∧
@@ -3431,7 +3431,7 @@ private def CpiSetupSysvarsEq (a b : SvmState) : Prop :=
   a.leaderScheduleEpoch = b.leaderScheduleEpoch ∧
   a.unixTimestamp = b.unixTimestamp ∧
   a.rent = b.rent ∧
-  a.callerSlotOrigDataLens = b.callerSlotOrigDataLens
+  a.callerSlots = b.callerSlots
 
 private theorem writeMetasList_sysvars :
     ∀ (entries : List (AccountView × UInt8 × UInt8)) (metasPtr : Ptr) (s s' : SvmState),
@@ -3525,7 +3525,7 @@ theorem cpi_setup_and_invoke_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr (UInt64.ofNat entries.length)
         seedsPtr seedsLen s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧
       sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧
@@ -3643,7 +3643,7 @@ theorem cpi_setup_and_invoke_spec
     hSys3.2.2.2.1.trans (hSys2.2.2.2.1.trans hSys1.2.2.2.1)
   have hRnt : sPre.rent = s0.rent :=
     hSys3.2.2.2.2.1.trans (hSys2.2.2.2.2.1.trans hSys1.2.2.2.2.1)
-  have hOrig : sPre.callerSlotOrigDataLens = s0.callerSlotOrigDataLens :=
+  have hOrig : sPre.callerSlots = s0.callerSlots :=
     hSys3.2.2.2.2.2.trans (hSys2.2.2.2.2.2.trans hSys1.2.2.2.2.2)
   obtain ⟨_, _, hPriv, proposedMem, hCall, hSp', hCpi', hPid', hSlot', hMem', _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr (UInt64.ofNat entries.length) seedsPtr seedsLen sPre s' hSys
@@ -3772,7 +3772,7 @@ theorem cpi_setup_and_invoke1_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 1 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -3817,7 +3817,7 @@ theorem cpi_setup_and_invoke1_require_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 1 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -3868,7 +3868,7 @@ theorem cpi_setup_and_invoke2_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 2 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -3919,7 +3919,7 @@ theorem cpi_setup_and_invoke2_require_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 2 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -3975,7 +3975,7 @@ theorem cpi_setup_and_invoke3_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 3 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -4034,7 +4034,7 @@ theorem cpi_setup_and_invoke3_require_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 3 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -4099,7 +4099,7 @@ theorem cpi_setup_and_invoke4_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 4 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -4164,7 +4164,7 @@ theorem cpi_setup_and_invoke4_require_spec
       let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr 4 seedsPtr seedsLen
         s0.callerProgramId s0.txDataAllocated s0.callerSlotPrivileges
         s0.slot s0.epochStartTimestamp s0.epoch s0.leaderScheduleEpoch s0.unixTimestamp s0.rent
-        s0.callerSlotOrigDataLens
+        s0.callerSlots
       sPre.stackSp = s0.stackSp ∧ sPre.cpiHandler = s0.cpiHandler ∧
       sPre.callerProgramId = s0.callerProgramId ∧ sPre.txDataAllocated = s0.txDataAllocated ∧
       sPre.slot = s0.slot ∧ sPre.callerSlotPrivileges = s0.callerSlotPrivileges ∧

@@ -22,7 +22,7 @@ theorem TxSlotBundle.transferViewsGeomSelfAuth_of_mid {c : Chain} {ms : List TxA
     {iTok iSrc iMint iDst : Fin n}
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
     (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hOrig : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hOrig : mid.callerSlots = b.sPre.callerSlots)
     (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true)
     (hNdMint : b.nonDup iMint = true) (hNdDst : b.nonDup iDst = true)
     (hNodup3 : ([iSrc, iMint, iDst] : List (Fin n)).Nodup)

@@ -272,7 +272,7 @@ theorem to_call (k : Compiled h ask step top call room reserve askWork work) (bo
     (long : len.toNat ≤ ix.size) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
     (stack : st.stackSp = STACK_MEM_HI) (clock : st.sysvars = c.sysvars)
     (rights : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
-    (lens : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens) {a : α}
+    (lens : st.callerSlots = (serializeTx c ms sg ix pid).callerSlots) {a : α}
     (pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a) :
     let C : Ctx n c ms sg ix pid := ctx bounds pid count (frameAt h room)
     match askAll h C a st.slot with

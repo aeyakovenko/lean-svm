@@ -27,7 +27,7 @@ def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) 
   ∃ st post : SvmState, st.mem = (serializeTx c ms sg ix pid).mem ∧ st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧
     st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧ st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
-    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧ st.rent = c.rent ∧
+    st.callerSlots = (serializeTx c ms sg ix pid).callerSlots ∧ st.rent = c.rent ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -44,7 +44,7 @@ def RanWith (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain) 
     st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧ st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧
     st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
-    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧ st.rent = c.rent ∧
+    st.callerSlots = (serializeTx c ms sg ix pid).callerSlots ∧ st.rent = c.rent ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 

@@ -309,8 +309,8 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     (low : before.stackSp = STACK_MEM_HI - 40)
     (privileges : before.callerSlotPrivileges =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (lens : before.callerSlotOrigDataLens =
-      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (run : spec.toAfter v slot new
       (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () done) :
     ∃ (entries : List (Fin ms.length × Bool × Bool)) (call : CpiCallArgs) (program : AccountView) (data : ByteSlice)
@@ -322,7 +322,7 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a) ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges ∧
-      w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens ∧
+      w.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots ∧
       CpiInvokeSpec w u call program data
         (entries.map fun e => ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val,
           if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
@@ -481,8 +481,8 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
     (low : before.stackSp = STACK_MEM_HI - 40)
     (rights : before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (held : before.callerSlotOrigDataLens =
-      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (held : before.callerSlots =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : before.sysvars = c.sysvars)
     (called : spec.toAfter v slot new
       (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () after) :

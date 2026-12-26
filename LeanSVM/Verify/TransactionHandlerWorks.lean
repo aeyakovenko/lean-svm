@@ -162,7 +162,7 @@ structure AtCall {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
   handler : s.cpiHandler = cpi
   caller : s.callerProgramId = pubkeyToBytes pid
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   allocated : s.txDataAllocated = 0
   baseline : s.cpiBaselineMem = none
   linked : s.linkedCalleeProgs = linked
@@ -183,7 +183,7 @@ their own `signer`. -/
 theorem synced_declared_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {b : TxSlotBundle c ms sg ix pid ms.length} {dirty : List (Fin ms.length)} {s t : SvmState}
     (synced : Synced c ms sg s) (held : SlotsHeld b s)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (memory : MemStackOr b.sPre s (dirtyData b dirty)) (bounds : AgaveTxBounds c ms sg ix)
     {idx : Fin n → Fin ms.length} (full : ∀ i, b.nonDup (idx i) = true) {a : α} {slot : UInt64} {new : β}
     {signer : Option (CallSigner (Fin n))}

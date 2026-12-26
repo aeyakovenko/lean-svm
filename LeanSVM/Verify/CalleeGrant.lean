@@ -61,7 +61,7 @@ theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
     (w ≠ 0 → cpiMetaAllowsWrite u.mem inv a = true) ∧
       (sg ≠ 0 → cpiMetaAllowsSign u.mem inv a = true) := by
   let inv := call.inv u
-  have slots : inv.callerSlots = decodeCpiCallerSlots u.mem v.callerSlotOrigDataLens := by
+  have slots : inv.callerSlots = decodeCpiCallerSlots u.mem v.callerSlots := by
     rw [← wire.origDataLens]
     rfl
   have agree := fun x hx => wire.above x (Nat.le_trans hi hx)

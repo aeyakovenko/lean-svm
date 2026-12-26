@@ -221,7 +221,7 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
         (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
         (∀ i, x.writable ((h c.slot).targets i) = true) ∧
-        before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
+        before.callerSlots = st.callerSlots ∧ b = canonical bounds pid ∧
         ((ms.take n).map TxAccMeta.key).Nodup ∧ post.mem = done.mem ∧ before.sysvars = st.sysvars := by
   obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
@@ -283,7 +283,7 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
         (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧
         before.cpiHandler = cpi ∧ (∀ i, x.writable ((h c.slot).targets i) = true) ∧
-        before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
+        before.callerSlots = b.sPre.callerSlots ∧ b = canonical bounds pid ∧
         ((ms.take n).map TxAccMeta.key).Nodup ∧ before.sysvars = c.sysvars := by
   obtain ⟨st, post, own, same, stack, now, unix, none, caller, privileges, lens, rent, policy, unlinked, run, rfl,
     recorded⟩ := ran

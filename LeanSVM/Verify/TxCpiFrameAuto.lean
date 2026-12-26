@@ -41,7 +41,7 @@ theorem off_rec {m c x : Ptr} {k n : Nat} (le : c.toNat + k ≤ n) (h : WSpan (m
 refresh the memory baseline but cannot switch baseline tracking on or off. -/
 def CfgEq (s t : SvmState) : Prop :=
   t.linkedCalleeProgs = s.linkedCalleeProgs ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
-  t.cpiHandler = s.cpiHandler ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+  t.cpiHandler = s.cpiHandler ∧ t.callerSlots = s.callerSlots ∧
   t.callerProgramId = s.callerProgramId ∧ t.cpiBaselineMem.isSome = s.cpiBaselineMem.isSome
 
 namespace CfgEq
@@ -51,7 +51,7 @@ theorem refl (s : SvmState) : CfgEq s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 theorem linked (h : CfgEq s t) : t.linkedCalleeProgs = s.linkedCalleeProgs := h.1
 theorem privileges (h : CfgEq s t) : t.callerSlotPrivileges = s.callerSlotPrivileges := h.2.1
 theorem handler (h : CfgEq s t) : t.cpiHandler = s.cpiHandler := h.2.2.1
-theorem lengths (h : CfgEq s t) : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := h.2.2.2.1
+theorem lengths (h : CfgEq s t) : t.callerSlots = s.callerSlots := h.2.2.2.1
 theorem caller (h : CfgEq s t) : t.callerProgramId = s.callerProgramId := h.2.2.2.2.1
 theorem baseline (h : CfgEq s t) : t.cpiBaselineMem.isSome = s.cpiBaselineMem.isSome := h.2.2.2.2.2
 theorem trans (a : CfgEq s u) (b : CfgEq u t) : CfgEq s t :=

@@ -16,7 +16,7 @@ def TailMeta (s t : SvmState) : Prop :=
   t.callerSlotPrivileges = s.callerSlotPrivileges ∧
   t.cpiBaselineMem = s.cpiBaselineMem ∧
   t.linkedCalleeProgs = s.linkedCalleeProgs ∧
-  t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+  t.callerSlots = s.callerSlots ∧
   ∀ acc mustBeNonExec,
     AgaveAuto.CallerSlotConsistent s acc mustBeNonExec →
       AgaveAuto.CallerSlotConsistent t acc mustBeNonExec

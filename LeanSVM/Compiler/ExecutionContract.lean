@@ -47,9 +47,9 @@ theorem RuntimeInputContract.with_cpiReturnDataHandler {x : Input} {s : SvmState
       stackZero := h.stackZero
       modelStackStart := h.modelStackStart
       callerOrigLensValid := ⟨specsO, ixLenO, hvO', fun k hk hNd => by
-        have hEq : x'.hostState.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens := by
-          change s.callerSlotOrigDataLens = x.hostState.callerSlotOrigDataLens
-          exact congrArg SvmMeta.callerSlotOrigDataLens h.inputRep.2.symm
+        have hEq : x'.hostState.callerSlots = x.hostState.callerSlots := by
+          change s.callerSlots = x.hostState.callerSlots
+          exact congrArg SvmMeta.callerSlots h.inputRep.2.symm
         rw [hEq]
         exact hOrigO k hk hNd⟩ }
 

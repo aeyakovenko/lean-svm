@@ -39,14 +39,14 @@ theorem writable_plain {b : TxSlotBundle c ms sg ix pid ms.length} {entries : Li
     (some_ : 0 < ms.length) (first : b.nonDup ⟨0, some_⟩ = true)
     (same : MemStackOr b.sPre w (dirtyData b dirty)) (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (rights : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (lens : w.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : w.callerSlots = b.sPre.callerSlots)
     {e : Fin ms.length × Bool × Bool} (member : e ∈ entries) (writable : e.2.1 = true) :
     metaIsWritable ms (b.key e.1) = true ∧ (b.acct e.1).executable = false := by
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have nd := full e member
   have info := b.slot_info nd
   have agree : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = w.mem x := fun x far => wire.above x (by omega)
-  have slots : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem w.callerSlotOrigDataLens := by
+  have slots : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem w.callerSlots := by
     rw [← wire.origDataLens]
     rfl
   have valid := serializeTx_valid_input_of_bounds c ms sg ix pid b.hB

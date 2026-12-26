@@ -29,7 +29,7 @@ structure SameCaller (n : Nat) (s t : SvmState) : Prop where
   handler : t.cpiHandler = s.cpiHandler
   caller : t.callerProgramId = s.callerProgramId
   privileges : t.callerSlotPrivileges = s.callerSlotPrivileges
-  lens : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+  lens : t.callerSlots = s.callerSlots
   linked : t.linkedCalleeProgs = s.linkedCalleeProgs
   rent : t.rent = s.rent
   slot : t.slot = s.slot
@@ -172,10 +172,10 @@ theorem keeps_invoke {ip ap n sp sl : UInt64} {s t : SvmState} (run : sysInvokeS
     refine Nat.le_trans (Nat.mod_le ..) (Nat.add_le_add_left ?_ _)
     have active := active_length s.mem (decodeCpiInvocation s.mem ip ap n sp sl s.callerProgramId s.txDataAllocated
       s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens)
+      s.callerSlots)
     have total : (decodeCpiInvocation s.mem ip ap n sp sl s.callerProgramId s.txDataAllocated
       s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens).infos.length = n.toNat := decodeCpiInfos_length ..
+      s.callerSlots).infos.length = n.toNat := decodeCpiInfos_length ..
     rw [total] at active
     exact Nat.le_trans (growth_le _ _ _ _ (Nat.le_trans active few)) (Nat.mul_le_mul_left _ active)
 
@@ -275,7 +275,7 @@ structure Ready (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) : Pr
   keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x
   caller : s.callerProgramId = pubkeyToBytes pid
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   unlinked : PinnedUnlinked s.linkedCalleeProgs
   baseline : s.cpiBaselineMem = none
 

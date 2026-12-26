@@ -71,7 +71,7 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     {dirty : List Nat} {mid : SvmState} {iTok iSrc iMint iDst iAuth : Fin n}
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
     (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hOrig : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hOrig : mid.callerSlots = b.sPre.callerSlots)
     (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdMint : b.nonDup iMint = true)
     (hNdDst : b.nonDup iDst = true) (hNdAuth : b.nonDup iAuth = true)
     (hNodupIdx : ([iSrc, iMint, iDst, iAuth] : List (Fin n)).Nodup)

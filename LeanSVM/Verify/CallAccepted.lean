@@ -30,7 +30,7 @@ structure Caller (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) : P
   top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat
   layout : ∀ x, CallerHeaderByte ACC_MEM_LO b.specs x → s.mem x = b.sPre.mem x
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   linked : s.linkedCalleeProgs = []
   baseline : s.cpiBaselineMem = none
   allocated : s.txDataAllocated = 0

@@ -455,13 +455,13 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       memReadBytes u.mem (mid.stackSp - ixReserve) data.len.toNat = data.toBytes ∧
       (w.cpiHandler = mid.cpiHandler ∧ (signer = none → w.callerProgramId = mid.callerProgramId ∧
         w.callerSlotPrivileges = mid.callerSlotPrivileges ∧
-        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens)) ∧
+        w.callerSlots = mid.callerSlots)) ∧
       (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) → ∃ s1 s2 : SvmState,
         MemStackOr mid s1 (fun _ => False) ∧ s1.stackSp = mid.stackSp - ixReserve ∧
         sg.write (trailingCursor b idx n) s1 = .ok call.seedsPtr s2 ∧ call.seedsLen = 1 ∧ w.stackSp = s2.stackSp ∧
         (∀ x, w.stackSp.toNat ≤ x.toNat → w.mem x = s2.mem x) ∧ w.callerProgramId = mid.callerProgramId ∧
         w.callerSlotPrivileges = mid.callerSlotPrivileges ∧
-        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens) ∧ w.sysvars = mid.sysvars := by
+        w.callerSlots = mid.callerSlots) ∧ w.sysvars = mid.sysvars := by
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   unfold invokeBoundPassed at run
   obtain ⟨⟨⟩, _, pin, run1⟩ := (bind_ok_iff ..).mp run
@@ -515,7 +515,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       (s2.cpiHandler = s1.cpiHandler ∧ (signer = none → s2 = s1)) ∧
       (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) →
         sg.write (trailingCursor b idx n) s1 = .ok groups s2 ∧ cnt = 1 ∧ s2.callerProgramId = s1.callerProgramId ∧
-        s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlotOrigDataLens = s1.callerSlotOrigDataLens) ∧
+        s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlots = s1.callerSlots) ∧
       s2.sysvars = s1.sysvars := by
     cases signer with
     | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, ⟨rfl, fun _ => rfl⟩, (fun _ no => nomatch no), rfl⟩
@@ -727,7 +727,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       s2.stackSp.toNat - reserve.toNat + 40 + 16 * (entries.list.length + max) := by
     rw [← infosAddr, off]
   have rights : s4.callerProgramId = s2.callerProgramId ∧ s4.callerSlotPrivileges = s2.callerSlotPrivileges ∧
-      s4.callerSlotOrigDataLens = s2.callerSlotOrigDataLens := by
+      s4.callerSlots = s2.callerSlots := by
     rw [s4only]
     exact ⟨rfl, rfl, rfl⟩
   refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, below, s4above, ?_, signedCall_of_run step, step,

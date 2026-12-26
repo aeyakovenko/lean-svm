@@ -301,7 +301,7 @@ private def invOf (s : SvmState) : CpiInvocation :=
   decodeCpiInvocation s.mem ixPtr infosPtr 2 signerSeedsPtr 1
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens
+    s.callerSlots
 
 private theorem parityProg_eval (cfg : ParityCfg) (s0 : SvmState) :
     parityProg cfg ACC_MEM_LO s0 =
@@ -408,7 +408,7 @@ theorem case4a_onCurve_seed_rejected_and_offCurve_succeeds :
           (prepState .onCurve).callerSlotPrivileges (prepState .onCurve).slot
           (prepState .onCurve).epochStartTimestamp (prepState .onCurve).epoch
           (prepState .onCurve).leaderScheduleEpoch (prepState .onCurve).unixTimestamp
-          (prepState .onCurve).rent (prepState .onCurve).callerSlotOrigDataLens =
+          (prepState .onCurve).rent (prepState .onCurve).callerSlots =
           invOf (prepState .onCurve) := rfl
       rw [hInv, hPrivOn]
       rfl
@@ -424,7 +424,7 @@ theorem case4a_onCurve_seed_rejected_and_offCurve_succeeds :
         (prepState .offCurve).callerSlotPrivileges (prepState .offCurve).slot
         (prepState .offCurve).epochStartTimestamp (prepState .offCurve).epoch
         (prepState .offCurve).leaderScheduleEpoch (prepState .offCurve).unixTimestamp
-        (prepState .offCurve).rent (prepState .offCurve).callerSlotOrigDataLens =
+        (prepState .offCurve).rent (prepState .offCurve).callerSlots =
         invOf (prepState .offCurve) := rfl
     unfold sysInvokeSignedC
     dsimp only
@@ -462,12 +462,12 @@ private def reallocParityProg (input : Ptr) : SolanaM Unit := do
   SolanaM.require (rc == 0) Err.customBase
 
 /-- P1.2 `realloc`-stride regression: mutating account 0's `dataLen` byte length (`0 -> 16`) in
-    memory after staging does not break serialized slot stride alignment (`callerSlotOrigDataLens`
+    memory after staging does not break serialized slot stride alignment (`callerSlots`
     keeps subsequent `payer`/`payee` slots pinned and executable CPI succeeds with `2_001_000`). -/
 theorem case7_realloc_preserves_caller_slot_stride :
     (match (mkParityTx).run reallocParityProg with
      | .ok () s =>
-       let slots := decodeCpiCallerSlots s.mem s.callerSlotOrigDataLens
+       let slots := decodeCpiCallerSlots s.mem s.callerSlots
        readAccLamports s (accPtrAt mkParityTx 2) == 2001000 &&
        slots.length == 3 &&
        (match slots with
@@ -488,7 +488,7 @@ private def invOf3 (s : SvmState) : CpiInvocation :=
   decodeCpiInvocation s.mem ixPtr infosPtr 2 0 0
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens
+    s.callerSlots
 
 private def dummyMeta : CpiAccountMeta := ⟨0, false, false⟩
 private def sEscW : SvmState := prepMetaState .execEscalateW

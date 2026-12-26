@@ -51,7 +51,7 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
     {data : IxBytes} {entries : BoundEntries ι} {s u t : SvmState} {call : CpiCallArgs}
     (h : SentCpi (Query.slotCursor b index) program target data entries s call u t)
     (hFrame : MemStackOr b.sPre u (dirtyData b dirty)) (hPriv : u.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hLens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) {i : ι} {w : Bool}
+    (hLens : u.callerSlots = b.sPre.callerSlots) {i : ι} {w : Bool}
     (hEntry : (i, w, true) ∈ entries.list) :
     b.key (index i) ∈ sg ∨ cpiSignedBySeeds u.mem (call.inv u).callerProgramId
       (AccountView.keyPtr (b.slotPtr (index i))) (call.inv u).seedsPtr (call.inv u).seedsLen = true := by

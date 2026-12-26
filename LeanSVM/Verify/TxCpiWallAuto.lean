@@ -89,7 +89,7 @@ theorem cpi_keeps_cfg {ip ap al sp sl rc : UInt64} {s t : SvmState}
 theorem cpi_keeps_meta {ip ap al sp sl rc : UInt64} {s t : SvmState}
     (run : sysInvokeSignedC ip ap al sp sl s = .ok rc t) :
     t.stackSp = s.stackSp ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.linkedCalleeProgs = s.linkedCalleeProgs :=
+      t.callerSlots = s.callerSlots ∧ t.linkedCalleeProgs = s.linkedCalleeProgs :=
   let ⟨sp, cfg⟩ := cpi_keeps_cfg run
   ⟨sp, cfg.privileges, cfg.lengths, cfg.linked⟩
 
