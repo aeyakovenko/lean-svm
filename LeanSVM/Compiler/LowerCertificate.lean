@@ -1706,7 +1706,8 @@ theorem witness_node0 : NodeSimulation witnessCtx witnessNode0 := by
       have hbk : witnessBlk = blk := Option.some.inj hBlk'
       subst hbk
       have hs : ic.stmts = [.constImm 1 42] := hSt
-      refine ⟨1, LowerCtx.mem_succsOf_of_mem (by simp [witnessNode0]), witnessNode1, ks, witnessAfter ic, cs, rfl, ?_, ?_⟩
+      refine ⟨1, LowerCtx.mem_succsOf_of_mem (by simp [witnessNode0]), witnessNode1, ks, witnessAfter ic, cs,
+        rfl, ?_, ?_⟩
       · refine .step (.local (IRStep.plain (s := .constImm 1 42) (rest := []) hs rfl rfl))
           (.refl _)
       · refine ⟨_, _, _, _, rfl, rfl, ?_, hD, hF, hB, ⟨witnessBlk, hBlk, rfl⟩, hMem, hEnv, hSp,

@@ -916,7 +916,8 @@ theorem checkJmp_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {j : M
                   edge_run hT rfl hEdge hf hb hblk hstmts
                 have htb : tb' = tb := Option.some.inj (hbt'.symm.trans hbt)
                 subst htb
-                refine ⟨q.2, (ctx.mem_succsOf_of_mem hsucc), s, ks, _, cs, hs, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+                refine ⟨q.2, (ctx.mem_succsOf_of_mem hsucc), s, ks, _, cs, hs,
+                  StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
                 unfold jmpTarget at hJ
                 cases hfj : env.findJp j with
                 | none => simp [hfj] at hJ

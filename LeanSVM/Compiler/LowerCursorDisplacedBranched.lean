@@ -1275,7 +1275,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               exact .succ (.casesTake (by
                 simp [casesTarget, selectAlt, e5, e4, e3, MonoEnv.bind, okVal, hfind2, bindAll])) hTailN
             refine ⟨kTail + 5, .running shape.body e10 k mc2, by omega, hprefix,
-              j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, icEnd, cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
+              j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, icEnd, cs, hnode,
+                StackSegs.of_segs hseg cs, ?_⟩
             have he9Jps : e10.jps = env.jps := by
               refine (tsEnv_jps _ _ _ _).trans ?_
               cases hu : shape.use
