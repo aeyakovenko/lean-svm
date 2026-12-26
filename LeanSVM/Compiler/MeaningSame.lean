@@ -780,7 +780,9 @@ partial def walk (g : MVarId) : SameM Unit := do
     return
   if let (some (a, f), some (b, k)) := (bindParts? l, bindParts? r) then
     let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
-    same h.mvarId!
+    if a == b then h.mvarId!.assign (← mkEqRefl a) else
+      let known ← conditions
+      same (← change h.mvarId! (← takeBranches known a) (← settle known b))
     let α := (← whnf (← inferType f)).bindingDomain!
     let hf ← withLocalDeclD `x α fun x => do
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (f.beta #[x]) (k.beta #[x]))
