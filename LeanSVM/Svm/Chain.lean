@@ -106,7 +106,8 @@ theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr}
       slotsValid := fun k hk => ?_
       ixLenEq := by
         rw [hAcc.readU64 (by omega) (by omega)]
-        exact hv.ixLenEq }
+        exact hv.ixLenEq
+      dupEarlier := hv.dupEarlier }
   have hs := hv.slotsValid k hk
   have hp : (accPtr input accs k).toNat = input.toNat + 8 + accOffsetNat accs k :=
     hv.accPtr_toNat (Nat.le_of_lt hk)

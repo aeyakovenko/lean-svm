@@ -571,7 +571,7 @@ theorem ValidSerializedInput.with_cpiHandler {s : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s input accs ixLen) (hCpi : VerifyCpiHandler) :
     ValidSerializedInput { s with cpiHandler := hCpi } input accs ixLen :=
-  ⟨hv.aboveAccLo, hv.noWrap, hv.lenLt64, hv.numAccsEq, hv.slotsValid, hv.ixLenEq⟩
+  ⟨hv.aboveAccLo, hv.noWrap, hv.lenLt64, hv.numAccsEq, hv.slotsValid, hv.ixLenEq, hv.dupEarlier⟩
 
 theorem splBalance_serializeTxWithCpi (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey) (hCpi : VerifyCpiHandler) (p : AccountView) :

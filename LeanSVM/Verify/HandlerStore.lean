@@ -304,7 +304,7 @@ theorem stackKey (s : SvmState) (sp p : UInt64) :
 theorem stack_input {st : SvmState} {ptr specs len} (sp : UInt64)
     (valid : ValidSerializedInput st ptr specs len) :
     ValidSerializedInput { st with stackSp := sp } ptr specs len := by
-  refine ⟨valid.aboveAccLo, valid.noWrap, valid.lenLt64, valid.numAccsEq, ?_, valid.ixLenEq⟩
+  refine ⟨valid.aboveAccLo, valid.noWrap, valid.lenLt64, valid.numAccsEq, ?_, valid.ixLenEq, valid.dupEarlier⟩
   intro k hk
   have old := valid.slotsValid k hk
   unfold ValidAccSlot at old ⊢

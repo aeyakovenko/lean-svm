@@ -459,7 +459,10 @@ theorem marshalCpiCalleeState_valid_input {calleeProgId : Pubkey} {mem : UInt64 
         lenLt64    := by omega
         numAccsEq  := ?_
         slotsValid := ?_
-        ixLenEq    := ?_ }
+        ixLenEq    := ?_
+        dupEarlier := fun k hk hDup => by
+          simp only [hSpecOf] at hDup ⊢
+          exact cpiCalleeAccSpecsOf_dupIdx_lt mem inv resolved (by rw [← hSpecOf]; exact hk) hDup }
     · -- numAccsEq
       exact cpi_readU64_of_u64Byte cs ACC_MEM_LO (UInt64.ofNat (cpiCalleeAccSpecs mem inv).length) fun i hi => by
         rw [hMem]

@@ -56,7 +56,10 @@ theorem validSerializedInput_reread (hv : ValidSerializedInput s input accs ixLe
     ValidSerializedInput s' input (rereadSpecs s' input accs) ixLen := by
   have hNo := hv.noWrap
   have hA := afterAccsPtr_toNat hv
-  refine ⟨hv.aboveAccLo, ?_, Nat.lt_of_le_of_lt (Nat.le_of_eq rereadSpecs_length) hv.lenLt64, ?_, fun j hj => ?_, ?_⟩
+  refine ⟨hv.aboveAccLo, ?_, Nat.lt_of_le_of_lt (Nat.le_of_eq rereadSpecs_length) hv.lenLt64, ?_, fun j hj => ?_, ?_,
+    fun j hj hd => by
+      rw [rereadSpecs_getElem] at hd ⊢
+      exact hv.dupEarlier j (rereadSpecs_length ▸ hj) hd⟩
   · rw [totalAccsBytes, rereadSpecs_length, accOffsetNat_rereadSpecs]
     exact hNo
   · rw [rereadSpecs_length]

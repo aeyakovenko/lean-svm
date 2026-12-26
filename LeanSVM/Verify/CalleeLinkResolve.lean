@@ -929,6 +929,23 @@ theorem cpiCalleeAccSpecsOf_dupIdx_ne_marker (mem : UInt64 → UInt8) (inv : Cpi
     have h255 : ABI.nonDupMarker.toNat = 255 := rfl
     rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt (by omega), h255] at ht; omega
 
+/-- A duplicate in the callee's input names an earlier account, as the loader's marker does. -/
+theorem cpiCalleeAccSpecsOf_dupIdx_lt (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (resolved : List CpiAccountInfo)
+    {k : Nat} (hk : k < (cpiCalleeAccSpecsOf mem inv resolved).length)
+    (hDup : ((cpiCalleeAccSpecsOf mem inv resolved)[k]'hk).isDup = true) :
+    ((cpiCalleeAccSpecsOf mem inv resolved)[k]'hk).dupIdx.toNat < k := by
+  have hkr : k < resolved.length := by simpa [cpiCalleeAccSpecsOf_length] using hk
+  rw [cpiCalleeAccSpecsOf_getElem mem inv resolved hkr] at hDup ⊢
+  cases hf : findKeyIdx (cpiInfoKey mem (resolved[k]'hkr)) (List.take k (resolved.map (cpiInfoKey mem))) with
+  | none => rw [hf] at hDup; cases hDup
+  | some j =>
+    have hj := findKeyIdx_lt hf
+    have : j < k := by simp only [List.length_take, List.length_map] at hj; omega
+    change (UInt8.ofNat j).toNat < k
+    rw [UInt8.toNat_ofNat']
+    exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) this
+
 theorem cpiCalleeAccSpecsOf_nonDup_eq (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (resolved : List CpiAccountInfo) {k : Nat} (hk : k < resolved.length)
     (hNonDup : ((cpiCalleeAccSpecsOf mem inv resolved)[k]'(by

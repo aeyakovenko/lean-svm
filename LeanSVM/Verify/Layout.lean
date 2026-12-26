@@ -139,7 +139,10 @@ def ValidAccSlot (s : SvmState) (p : Ptr) (spec : SerializedAccSpec) : Prop :=
     1. Input buffer resides in account memory (`ACC_MEM_LO ≤ input`) with zero 64-bit address wrap.
     2. `[input]` holds `accs.length`.
     3. Every account slot `k < accs.length` matches `ValidAccSlot` at `accPtr input accs k`.
-    4. `[afterAccsPtr input accs]` holds `ixLen` followed by `ixLen` bytes and 32-byte `program_id`. -/
+    4. `[afterAccsPtr input accs]` holds `ixLen` followed by `ixLen` bytes and 32-byte `program_id`.
+    5. A duplicate names an earlier account, so account 0 is never a duplicate. The loader writes the index of
+       the first occurrence: `solana-program-runtime` 4.3.2, `src/serialization.rs`, `serialize_parameters` takes
+       `Duplicate(index)` from `is_instruction_account_duplicate` and writes `position as u8` as the marker. -/
 structure ValidSerializedInput (s : SvmState) (input : Ptr)
     (accs : List SerializedAccSpec) (ixLen : UInt64) : Prop where
   aboveAccLo   : ACC_MEM_LO.toNat ≤ input.toNat
@@ -149,6 +152,20 @@ structure ValidSerializedInput (s : SvmState) (input : Ptr)
   slotsValid   : ∀ (k : Nat) (hk : k < accs.length),
                    ValidAccSlot s (accPtr input accs k) (accs[k]'hk)
   ixLenEq      : s.readU64 (afterAccsPtr input accs) = ixLen
+  dupEarlier   : ∀ (k : Nat) (hk : k < accs.length), (accs[k]'hk).isDup = true → (accs[k]'hk).dupIdx.toNat < k
+
+/-- Account 0 is never a duplicate: a buffer that marks it as one is not a serialized input. -/
+theorem ValidSerializedInput.first_not_dup {s : SvmState} {input : Ptr} {accs : List SerializedAccSpec}
+    {ixLen : UInt64} (hv : ValidSerializedInput s input accs ixLen) (h : 0 < accs.length) :
+    (accs[0]'h).isDup = false := by
+  cases hdup : (accs[0]'h).isDup
+  · rfl
+  · exact absurd (hv.dupEarlier 0 h hdup) (Nat.not_lt_zero _)
+
+/- A buffer whose first account is marked as a duplicate is refused. -/
+example {s : SvmState} {input : Ptr} {ixLen : UInt64} :
+    ¬ ValidSerializedInput s input [{ isDup := true, dupIdx := 0 }] ixLen :=
+  fun h => nomatch h.first_not_dup (by decide)
 
 /-- Exact `toNat` value of `accPtr input accs k` under `ValidSerializedInput` (zero wrap!). -/
 theorem ValidSerializedInput.accPtr_toNat {s : SvmState} {input : Ptr}

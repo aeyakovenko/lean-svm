@@ -570,7 +570,7 @@ private theorem txAccSpecsAux_dupIdx_lt (c : Chain) (allMetas : List TxAccMeta) 
       seenRev.length + ms.length ≤ 255 →
       let specs := txAccSpecsAux c allMetas signers seenRev ms
       let spec := specs[k]'(by rw [txAccSpecsAux_length c allMetas signers ms seenRev]; exact hk)
-      spec.isDup = true → spec.dupIdx ≠ ABI.nonDupMarker := by
+      spec.isDup = true → spec.dupIdx ≠ ABI.nonDupMarker ∧ spec.dupIdx.toNat < seenRev.length + k := by
   intro seenRev ms
   induction ms generalizing seenRev with
   | nil => intro k hk; simp at hk
@@ -585,17 +585,18 @@ private theorem txAccSpecsAux_dupIdx_lt (c : Chain) (allMetas : List TxAccMeta) 
         intro _
         have hj : j < seenRev.reverse.length := findKeyIdx_lt hf
         rw [List.length_reverse] at hj
-        intro heq
+        have hlt256 : j < 256 := by omega
+        have hj' : (UInt8.ofNat j).toNat = j := by rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt hlt256]
+        refine ⟨fun heq => ?_, by rw [hj']; omega⟩
         have ht := congrArg UInt8.toNat heq
         have h255 : ABI.nonDupMarker.toNat = 255 := rfl
-        have hlt256 : j < 256 := by omega
-        rw [UInt8.toNat_ofNat', Nat.mod_eq_of_lt hlt256, h255] at ht
+        rw [hj', h255] at ht
         simp at hlen
         omega
     | succ k' =>
       have hk' : k' < rest.length := by simpa using hk
       have hlen' : (m.key :: seenRev).length + rest.length ≤ 255 := by simp at hlen ⊢; omega
-      simpa [txAccSpecsAux] using ih (m.key :: seenRev) k' hk' hlen'
+      simpa [txAccSpecsAux, Nat.add_assoc, Nat.add_comm 1] using ih (m.key :: seenRev) k' hk' hlen'
 
 private theorem txAccSpecsAux_nonDup_fields (c : Chain) (allMetas : List TxAccMeta) (signers : List Pubkey) :
     ∀ (seenRev : List Pubkey) (ms : List TxAccMeta) (k : Nat) (hk : k < ms.length),
@@ -671,7 +672,10 @@ theorem serializeTx_valid_input (c : Chain) (metas : List TxAccMeta) (signers : 
       lenLt64    := by omega
       numAccsEq  := ?_
       slotsValid := ?_
-      ixLenEq    := ?_ }
+      ixLenEq    := ?_
+      dupEarlier := fun k hk hdup => by
+        have := (txAccSpecsAux_dupIdx_lt c metas signers [] metas k (by omega) (by simpa using hMaxAccs) hdup).2
+        simpa [txAccSpecs] using this }
   · -- numAccsEq
     exact readU64_of_u64Byte (serializeTx c metas signers ix progId) ACC_MEM_LO
       (UInt64.ofNat (txAccSpecs c metas signers).length) (by omega) fun i hi => by
@@ -701,7 +705,7 @@ theorem serializeTx_valid_input (c : Chain) (metas : List TxAccMeta) (signers : 
       have hm0 := hMemSlot k hk 0 (by omega)
       simp only [show UInt64.ofNat 0 = (0 : UInt64) from rfl, u64_add_0, slotByte, hdup,
         beq_self_eq_true, ↓reduceIte] at hm0
-      exact ⟨hm0, txAccSpecsAux_dupIdx_lt c metas signers [] metas k hmk (by simpa using hMaxAccs) hdup⟩
+      exact ⟨hm0, (txAccSpecsAux_dupIdx_lt c metas signers [] metas k hmk (by simpa using hMaxAccs) hdup).1⟩
     | false =>
       simp only [Bool.false_eq_true, ↓reduceIte]
       have hFields := txAccSpecsAux_nonDup_fields c metas signers [] metas k hmk hdup
@@ -1619,7 +1623,8 @@ theorem ValidSerializedInput.of_mem_eq {s1 s2 : SvmState} {input : Ptr}
       lenLt64 := hv.lenLt64
       numAccsEq := (hR64 input).trans hv.numAccsEq
       slotsValid := fun k hk => ?_
-      ixLenEq := (hR64 (afterAccsPtr input accs)).trans hv.ixLenEq }
+      ixLenEq := (hR64 (afterAccsPtr input accs)).trans hv.ixLenEq
+      dupEarlier := hv.dupEarlier }
   have hs := hv.slotsValid k hk
   unfold ValidAccSlot at hs ⊢
   simp only [hR8, hRPk, hR64]

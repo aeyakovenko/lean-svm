@@ -181,7 +181,8 @@ theorem validSerializedInput_of_mem_eq {s1 s2 : SvmState} {input : Ptr}
       slotsValid := fun k hk => ?_
       ixLenEq := by
         rw [hU64]
-        exact hv.ixLenEq }
+        exact hv.ixLenEq
+      dupEarlier := hv.dupEarlier }
   have hs := hv.slotsValid k hk
   unfold ValidAccSlot at hs ⊢
   simpa only [hU8, hU64, hPk] using hs

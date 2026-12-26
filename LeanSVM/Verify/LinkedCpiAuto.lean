@@ -122,7 +122,7 @@ theorem validSerializedInput_of_mem_eq {s0 s1 : SvmState} {input : Ptr}
   have hRPk (p : Ptr) : readPubkey s1 p = readPubkey s0 p := by
     unfold readPubkey
     rw [hR64, hR64, hR64, hR64]
-  refine ⟨hv.aboveAccLo, hv.noWrap, hv.lenLt64, (hR64 _).trans hv.numAccsEq, ?_, (hR64 _).trans hv.ixLenEq⟩
+  refine ⟨hv.aboveAccLo, hv.noWrap, hv.lenLt64, (hR64 _).trans hv.numAccsEq, ?_, (hR64 _).trans hv.ixLenEq, hv.dupEarlier⟩
   intro k hk
   have hS := hv.slotsValid k hk
   unfold ValidAccSlot at hS ⊢
