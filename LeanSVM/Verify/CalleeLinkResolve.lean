@@ -251,247 +251,210 @@ theorem memEq32_eq_readBytes (mem : UInt64 → UInt8) (a b : UInt64) :
   exact (memEq32_iff_readPubkey { SvmState.empty with mem := mem } a b).trans
     ⟨fun h => congrArg pubkeyToBytes h, fun h => pubkeyToBytes_injective h⟩
 
-/-- The executable accounts' keys in memory are the ones the runtime recorded. -/
-def cpiExecKeysShown (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
-  ∀ cs ∈ inv.callerSlots, cs.isExecutable = true → cs.key = memReadBytes mem cs.info.keyPtr 32
+/-- The executable accounts that the metas name, as the resolution gives them: what was recorded of the account, its
+key read where the meta points. -/
+def cpiExecSlotInfos (mem : UInt64 → UInt8) (inv : CpiInvocation) : List CpiAccountInfo :=
+  (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).filterMap fun m =>
+    (inv.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map
+      fun cs => { cs.info with keyPtr := m.pubkeyPtr }
 
-/-- Executable caller instruction-slot `CpiAccountInfo`s extracted from `inv.callerSlots`. -/
-def cpiExecSlotInfos (inv : CpiInvocation) : List CpiAccountInfo :=
-  (inv.callerSlots.filter (·.isExecutable)).map (·.info)
-
-/-- Combined CPI resolution pool: `inv.infos` first, falling back to executable `inv.callerSlots`
+/-- Combined CPI resolution pool: `inv.infos` first, then the executable accounts without an info
     (matching Agave `translate_accounts_common` / `resolveDefaultCpiInfos`). -/
-def cpiInfoPool (inv : CpiInvocation) : List CpiAccountInfo :=
-  inv.infos ++ cpiExecSlotInfos inv
+def cpiInfoPool (mem : UInt64 → UInt8) (inv : CpiInvocation) : List CpiAccountInfo :=
+  inv.infos ++ cpiExecSlotInfos mem inv
 
 /-- Locate the FIRST `info ∈ cpiInfoPool inv` (`inv.infos`, falling back to executable
     `inv.callerSlots`) whose pubkey matches `pkPtr`. -/
 def resolveCpiInfo (mem : UInt64 → UInt8) (inv : CpiInvocation) (pkPtr : UInt64) : Option CpiAccountInfo :=
-  resolveKey (cpiInfoKey mem) (cpiInfoPool inv) (memReadPubkey mem pkPtr)
+  match inv.infos.find? (fun info => memEq32 mem info.keyPtr pkPtr) with
+  | some info => some info
+  | none =>
+    (inv.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem pkPtr 32)).map
+      fun cs => { cs.info with keyPtr := pkPtr }
 
 /-- Resolve all decoded `SolAccountMeta`s in `inv` against `inv.infos` (or executable
     `inv.callerSlots`) by pubkey lookup. -/
 def resolveCpiInfos (mem : UInt64 → UInt8) (inv : CpiInvocation) : Option (List CpiAccountInfo) :=
-  resolveKeys (cpiInfoKey mem) (cpiInfoPool inv)
-    ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem))
+  resolveCpiMetaInfos mem inv.infos (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat) inv.callerSlots
 
 /-- Agave CPI resolution & privilege-escalation check (`cpiMetasResolveOk = cpiPrivilegesValid`). -/
 def cpiMetasResolveOk (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
   cpiPrivilegesValid mem inv
 
-private theorem find?_pred_eq_memEq32 (mem : UInt64 → UInt8) (pkPtr : UInt64)
-    (p : CpiAccountInfo → Bool) (hp : ∀ info, p info = memEq32 mem info.keyPtr pkPtr) :
-    ∀ infos : List CpiAccountInfo,
-      infos.find? p = infos.find? (fun info => memEq32 mem info.keyPtr pkPtr)
-  | [] => rfl
-  | info :: rest => by
-    simp only [List.find?_cons, hp info]
-    cases memEq32 mem info.keyPtr pkPtr with
-    | true => rfl
-    | false => exact find?_pred_eq_memEq32 mem pkPtr p hp rest
-
-private theorem find?_filter_map_exec (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) (pkPtr : UInt64)
-    (p : CpiAccountInfo → Bool) (hp : ∀ info, p info = memEq32 mem info.keyPtr pkPtr) :
-    ((slots.filter (·.isExecutable)).map (·.info)).find? p =
-      (slots.find? (fun cs => cs.isExecutable && memEq32 mem cs.info.keyPtr pkPtr)).map (·.info) := by
-  induction slots with
-  | nil => rfl
-  | cons cs rest ih =>
-    simp only [List.filter_cons, List.find?_cons]
-    cases hEx : cs.isExecutable with
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, Bool.false_and]
-      exact ih
-    | true =>
-      simp only [↓reduceIte, List.map_cons, List.find?_cons, Bool.true_and, hp cs.info]
-      cases memEq32 mem cs.info.keyPtr pkPtr with
-      | true => rfl
-      | false => exact ih
+/-- The first info whose key in memory is the one at `p` is the first one with that key. -/
+theorem find?_memEq32_eq_resolveKey (mem : UInt64 → UInt8) (infos : List CpiAccountInfo) (p : UInt64) :
+    infos.find? (fun info => memEq32 mem info.keyPtr p) =
+      resolveKey (cpiInfoKey mem) infos (memReadPubkey mem p) := by
+  unfold resolveKey
+  congr 1
+  funext info
+  apply Eq.symm
+  apply Bool.eq_iff_iff.mpr
+  have h1 := memEq32_iff_readPubkey { SvmState.empty with mem := mem } info.keyPtr p
+  exact decide_eq_true_iff.trans h1.symm
 
 /-- A key that a passed `SolAccountInfo` carries resolves to the first such info. -/
 theorem resolveCpiInfo_of_find {mem : UInt64 → UInt8} {inv : CpiInvocation} {pkPtr : UInt64}
     {info : CpiAccountInfo} (found : inv.infos.find? (fun i => memEq32 mem i.keyPtr pkPtr) = some info) :
     resolveCpiInfo mem inv pkPtr = some info := by
-  unfold resolveCpiInfo resolveKey cpiInfoPool
-  have hp : ∀ i : CpiAccountInfo,
-      (@BEq.beq Pubkey instBEqOfDecidableEq (cpiInfoKey mem i) (memReadPubkey mem pkPtr)) =
-        memEq32 mem i.keyPtr pkPtr := fun i => by
-    apply Bool.eq_iff_iff.mpr
-    have h1 := memEq32_iff_readPubkey { SvmState.empty with mem := mem } i.keyPtr pkPtr
-    exact decide_eq_true_iff.trans h1.symm
-  rw [List.find?_append, find?_pred_eq_memEq32 mem pkPtr _ hp, found]
-  rfl
-
-theorem resolveCpiInfo_eq_match (mem : UInt64 → UInt8) (inv : CpiInvocation) (pkPtr : UInt64)
-    (shown : cpiExecKeysShown mem inv) :
-    resolveCpiInfo mem inv pkPtr =
-      match inv.infos.find? (fun info => memEq32 mem info.keyPtr pkPtr) with
-      | some info => some info
-      | none => (inv.callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem pkPtr 32)).map (·.info) := by
-  have keyed : inv.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem pkPtr 32) =
-      inv.callerSlots.find? (fun cs => cs.isExecutable && memEq32 mem cs.info.keyPtr pkPtr) := by
-    have all : ∀ l : List CpiCallerSlot, (∀ cs ∈ l, cs ∈ inv.callerSlots) →
-        l.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem pkPtr 32) =
-          l.find? (fun cs => cs.isExecutable && memEq32 mem cs.info.keyPtr pkPtr) := by
-      intro l
-      induction l with
-      | nil => exact fun _ => rfl
-      | cons cs rest ih =>
-        intro inside
-        have same : (cs.isExecutable && cs.key == memReadBytes mem pkPtr 32) =
-            (cs.isExecutable && memEq32 mem cs.info.keyPtr pkPtr) := by
-          cases exec : cs.isExecutable with
-          | false => rfl
-          | true => rw [memEq32_eq_readBytes, shown cs (inside cs List.mem_cons_self) exec]
-        simp only [List.find?_cons, same, ih fun x hx => inside x (List.mem_cons_of_mem _ hx)]
-    exact all _ fun _ h => h
-  rw [keyed]
-  unfold resolveCpiInfo resolveKey cpiInfoPool cpiExecSlotInfos
-  rw [List.find?_append]
-  have hp : ∀ info : CpiAccountInfo,
-      (@BEq.beq Pubkey instBEqOfDecidableEq (cpiInfoKey mem info) (memReadPubkey mem pkPtr)) =
-        memEq32 mem info.keyPtr pkPtr := fun info => by
-    apply Bool.eq_iff_iff.mpr
-    have h1 := memEq32_iff_readPubkey { SvmState.empty with mem := mem } info.keyPtr pkPtr
-    exact decide_eq_true_iff.trans h1.symm
-  rw [find?_pred_eq_memEq32 mem pkPtr _ hp]
-  rw [find?_filter_map_exec mem inv.callerSlots pkPtr _ hp]
-  cases inv.infos.find? (fun info => memEq32 mem info.keyPtr pkPtr) with
-  | some info => rfl
-  | none => rfl
-
-/-- Agave parity: `resolveCpiInfos` matches `resolveDefaultCpiInfos` on all valid meta bounds. -/
-theorem resolveCpiInfos_eq_resolveDefaultCpiInfos (mem : UInt64 → UInt8) (inv : CpiInvocation)
-    (hBounds : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false)
-    (shown : cpiExecKeysShown mem inv) :
-    resolveCpiInfos mem inv = resolveDefaultCpiInfos mem inv := by
-  unfold resolveDefaultCpiInfos
-  rw [hBounds]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  unfold resolveCpiInfos
-  induction (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat) with
-  | nil => rfl
-  | cons m ms ih =>
-    simp only [List.map_cons, resolveKeys, resolveCpiMetaInfos]
-    have hHead : resolveKey (cpiInfoKey mem) (cpiInfoPool inv) (cpiMetaKey mem m) =
-        match inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-        | some info => some info
-        | none => (inv.callerSlots.find? (fun cs =>
-            cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map (·.info) := by
-      simpa [resolveCpiInfo, cpiMetaKey] using resolveCpiInfo_eq_match mem inv m.pubkeyPtr shown
-    rw [hHead, ih]
-    cases inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
-    | some info =>
-      cases resolveCpiMetaInfos mem inv.infos ms inv.callerSlots with
-      | none => rfl
-      | some rest => rfl
-    | none =>
-      cases inv.callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) with
-      | none => rfl
-      | some cs =>
-        cases resolveCpiMetaInfos mem inv.infos ms inv.callerSlots with
-        | none => rfl
-        | some rest => rfl
+  simp [resolveCpiInfo, found]
 
 theorem resolveCpiInfo_eq_find? (mem : UInt64 → UInt8) (inv : CpiInvocation) (pkPtr : UInt64)
     (hEmp : inv.callerSlots = []) :
     resolveCpiInfo mem inv pkPtr = inv.infos.find? (fun info => memEq32 mem info.keyPtr pkPtr) := by
-  rw [resolveCpiInfo_eq_match mem inv pkPtr (fun cs member => by rw [hEmp] at member; cases member), hEmp]
+  unfold resolveCpiInfo
+  rw [hEmp]
   cases inv.infos.find? (fun info => memEq32 mem info.keyPtr pkPtr) with
   | none => rfl
   | some _ => rfl
 
+/-- What a key resolves to carries that key. -/
+theorem resolveCpiInfo_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {pkPtr : UInt64} {info : CpiAccountInfo}
+    (h : resolveCpiInfo mem inv pkPtr = some info) : cpiInfoKey mem info = memReadPubkey mem pkPtr := by
+  unfold resolveCpiInfo at h
+  split at h
+  · rename_i found
+    cases h
+    rw [find?_memEq32_eq_resolveKey] at found
+    exact (cpi_find_some_mem_and_key (cpiInfoKey mem) _ _ _ found).2
+  · obtain ⟨cs, _, rfl⟩ := Option.map_eq_some_iff.mp h
+    rfl
+
+theorem resolveCpiMetaInfos_cons (mem : UInt64 → UInt8) (inv : CpiInvocation) (m : CpiAccountMeta)
+    (ms : List CpiAccountMeta) :
+    resolveCpiMetaInfos mem inv.infos (m :: ms) inv.callerSlots =
+      match resolveCpiInfo mem inv m.pubkeyPtr, resolveCpiMetaInfos mem inv.infos ms inv.callerSlots with
+      | some info, some rest => some (info :: rest)
+      | _, _ => none := by
+  rw [resolveCpiMetaInfos]
+  unfold resolveCpiInfo
+  cases inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
+  | some info => cases resolveCpiMetaInfos mem inv.infos ms inv.callerSlots <;> rfl
+  | none =>
+    cases inv.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) <;>
+      cases resolveCpiMetaInfos mem inv.infos ms inv.callerSlots <;> rfl
+
+private theorem metaInfos_length {mem : UInt64 → UInt8} {inv : CpiInvocation} :
+    ∀ (ms : List CpiAccountMeta) (resolved : List CpiAccountInfo),
+      resolveCpiMetaInfos mem inv.infos ms inv.callerSlots = some resolved →
+      resolved.length = ms.length ∧
+      resolved.map (cpiInfoKey mem) = ms.map (cpiMetaKey mem) ∧
+      ∀ (i : Nat) (hm : i < ms.length) (hr : i < resolved.length),
+        resolveCpiInfo mem inv (ms[i]'hm).pubkeyPtr = some (resolved[i]'hr)
+  | [], resolved, h => by
+    cases h
+    exact ⟨rfl, rfl, fun i hm => absurd hm (Nat.not_lt_zero i)⟩
+  | m :: ms, resolved, h => by
+    rw [resolveCpiMetaInfos_cons] at h
+    cases head : resolveCpiInfo mem inv m.pubkeyPtr with
+    | none => simp [head] at h
+    | some info =>
+      cases tail : resolveCpiMetaInfos mem inv.infos ms inv.callerSlots with
+      | none => simp [head, tail] at h
+      | some rest =>
+        simp only [head, tail, Option.some.injEq] at h
+        subst h
+        obtain ⟨len, keys, get⟩ := metaInfos_length ms rest tail
+        refine ⟨congrArg (· + 1) len, ?_, fun i hm hr => ?_⟩
+        · rw [List.map_cons, List.map_cons, keys, resolveCpiInfo_key head]
+          rfl
+        · cases i with
+          | zero => exact head
+          | succ j => exact get j (Nat.lt_of_succ_lt_succ hm) (Nat.lt_of_succ_lt_succ hr)
+
 theorem resolveCpiInfos_length {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {resolved : List CpiAccountInfo} (h : resolveCpiInfos mem inv = some resolved) :
-    resolved.length = inv.metasLen.toNat := by
-  simpa [List.length_map, decodeCpiMetas_length] using
-    cpi_resolveKeys_length (cpiInfoKey mem) (cpiInfoPool inv) _ resolved h
+    resolved.length = inv.metasLen.toNat :=
+  (metaInfos_length _ resolved h).1.trans (decodeCpiMetas_length ..)
 
 theorem resolveCpiInfos_keys_eq {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {resolved : List CpiAccountInfo} (h : resolveCpiInfos mem inv = some resolved) :
     resolved.map (cpiInfoKey mem) = (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) :=
-  cpi_resolveKeys_keys_eq (cpiInfoKey mem) (cpiInfoPool inv) _ resolved h
-
-theorem resolveCpiInfos_mem_subset {mem : UInt64 → UInt8} {inv : CpiInvocation}
-    {resolved : List CpiAccountInfo} (h : resolveCpiInfos mem inv = some resolved) :
-    ∀ info ∈ resolved, info ∈ cpiInfoPool inv :=
-  cpi_resolveKeys_mem_subset (cpiInfoKey mem) (cpiInfoPool inv) _ resolved h
-
-theorem resolveCpiInfos_none_iff_exists_missing (mem : UInt64 → UInt8) (inv : CpiInvocation) :
-    resolveCpiInfos mem inv = none ↔
-      ∃ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat,
-        ∀ info ∈ cpiInfoPool inv, memReadPubkey mem info.keyPtr ≠ memReadPubkey mem m.pubkeyPtr := by
-  unfold resolveCpiInfos; rw [cpi_resolveKeys_none_iff_exists_missing]
-  exact ⟨fun ⟨k, hk, hM⟩ => let ⟨m, hm, he⟩ := List.mem_map.mp hk;
-           ⟨m, hm, fun info hi => by change cpiInfoKey mem info ≠ cpiMetaKey mem m; rw [he]; exact hM info hi⟩,
-         fun ⟨m, hm, hM⟩ => ⟨cpiMetaKey mem m, List.mem_map.mpr ⟨m, hm, rfl⟩, hM⟩⟩
+  (metaInfos_length _ resolved h).2.1
 
 theorem resolveCpiInfos_getElem {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {resolved : List CpiAccountInfo} (h : resolveCpiInfos mem inv = some resolved)
     {i : Nat} (hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length) (hr : i < resolved.length) :
-    resolveCpiInfo mem inv ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).pubkeyPtr = some (resolved[i]'hr) := by
-  have h1 := cpi_resolveKeys_getElem (cpiInfoKey mem) (cpiInfoPool inv) _ resolved h i (by simp [hm]) hr
-  rw [List.getElem_map] at h1; exact h1
+    resolveCpiInfo mem inv ((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).pubkeyPtr = some (resolved[i]'hr) :=
+  (metaInfos_length _ resolved h).2.2 i hm hr
 
-private theorem resolveKeys_append_eq_of_subset_unique (mem : UInt64 → UInt8)
-    (infos₁ infos₂ exec : List CpiAccountInfo) (ks : List Pubkey)
-    (hNd1 : (infos₁.map (cpiInfoKey mem)).Nodup) (hNd2 : (infos₂.map (cpiInfoKey mem)).Nodup)
-    (hSub : ∀ info ∈ infos₁, info ∈ infos₂)
-    (hNoShadow : ∀ info ∈ infos₂, info ∉ infos₁ → ∀ cs ∈ exec, cpiInfoKey mem info ≠ cpiInfoKey mem cs) :
-    ∀ resolved : List CpiAccountInfo,
-      resolveKeys (cpiInfoKey mem) (infos₁ ++ exec) ks = some resolved →
-      resolveKeys (cpiInfoKey mem) (infos₂ ++ exec) ks = some resolved := by
-  induction ks with
-  | nil =>
-    intro resolved h
-    exact h
-  | cons k rest ih =>
-    intro resolved h
-    unfold resolveKeys at h ⊢
-    have hHead : ∀ a : CpiAccountInfo,
-        resolveKey (cpiInfoKey mem) (infos₁ ++ exec) k = some a →
-        resolveKey (cpiInfoKey mem) (infos₂ ++ exec) k = some a := by
-      intro a ha
-      unfold resolveKey at ha ⊢
-      rw [List.find?_append] at ha ⊢
-      change (resolveKey (cpiInfoKey mem) infos₁ k).or
-        (resolveKey (cpiInfoKey mem) exec k) = some a at ha
-      change (resolveKey (cpiInfoKey mem) infos₂ k).or
-        (resolveKey (cpiInfoKey mem) exec k) = some a
-      cases hf1 : resolveKey (cpiInfoKey mem) infos₁ k with
-      | some a1 =>
-        rw [hf1] at ha
-        cases ha
-        have hf2 := cpi_resolveKey_eq_of_subset_unique (cpiInfoKey mem) infos₁ infos₂ k a
-          hNd1 hNd2 hSub hf1
-        rw [hf2]
-        rfl
+/-- What a meta's key resolves to is in the pool. -/
+theorem resolveCpiInfo_mem_pool {mem : UInt64 → UInt8} {inv : CpiInvocation} {m : CpiAccountMeta}
+    (listed : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat) {info : CpiAccountInfo}
+    (h : resolveCpiInfo mem inv m.pubkeyPtr = some info) : info ∈ cpiInfoPool mem inv := by
+  unfold resolveCpiInfo at h
+  unfold cpiInfoPool
+  split at h
+  · rename_i found
+    cases h
+    exact List.mem_append_left _ (List.mem_of_find?_eq_some found)
+  · exact List.mem_append_right _ (List.mem_filterMap.mpr ⟨m, listed, h⟩)
+
+theorem resolveCpiInfos_mem_subset {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    {resolved : List CpiAccountInfo} (h : resolveCpiInfos mem inv = some resolved) :
+    ∀ info ∈ resolved, info ∈ cpiInfoPool mem inv := by
+  intro info among
+  obtain ⟨i, hr, rfl⟩ := List.mem_iff_getElem.mp among
+  have hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length := by
+    rw [decodeCpiMetas_length, ← resolveCpiInfos_length h]
+    exact hr
+  exact resolveCpiInfo_mem_pool (List.getElem_mem hm) (resolveCpiInfos_getElem h hm hr)
+
+private theorem metaInfos_none_iff (mem : UInt64 → UInt8) (inv : CpiInvocation) :
+    ∀ ms : List CpiAccountMeta,
+      resolveCpiMetaInfos mem inv.infos ms inv.callerSlots = none ↔
+        ∃ m ∈ ms, resolveCpiInfo mem inv m.pubkeyPtr = none
+  | [] => by simp [resolveCpiMetaInfos]
+  | m :: ms => by
+    rw [resolveCpiMetaInfos_cons]
+    have ih := metaInfos_none_iff mem inv ms
+    cases head : resolveCpiInfo mem inv m.pubkeyPtr with
+    | none => exact ⟨fun _ => ⟨m, List.mem_cons_self, head⟩, fun _ => rfl⟩
+    | some info =>
+      cases tail : resolveCpiMetaInfos mem inv.infos ms inv.callerSlots with
       | none =>
-        rw [hf1] at ha
-        have hNo1 := (cpi_find_none_iff_not_mem (cpiInfoKey mem) infos₁ k).mp hf1
-        simp only [Option.none_or] at ha
-        have haMem : a ∈ exec := List.mem_of_find?_eq_some ha
-        have haKey : cpiInfoKey mem a = k :=
-          (cpi_find_some_mem_and_key (cpiInfoKey mem) exec k a ha).2
-        have hNo2 : resolveKey (cpiInfoKey mem) infos₂ k = none := by
-          rw [cpi_find_none_iff_not_mem]
-          intro x hx hxk
-          by_cases hx1 : x ∈ infos₁
-          · exact hNo1 x hx1 hxk
-          · exact hNoShadow x hx hx1 a haMem (by rw [hxk, haKey])
-        rw [hNo2, Option.none_or]
-        exact ha
-    cases hk1 : resolveKey (cpiInfoKey mem) (infos₁ ++ exec) k with
-    | none => simp [hk1] at h
-    | some a =>
-      cases hrest1 : resolveKeys (cpiInfoKey mem) (infos₁ ++ exec) rest with
-      | none => simp [hk1, hrest1] at h
-      | some restRes =>
-        simp only [hk1, hrest1, Option.some.injEq] at h
-        rw [hHead a hk1, ih restRes hrest1]
-        exact congrArg some h
+        obtain ⟨x, among, missing⟩ := ih.mp tail
+        exact ⟨fun _ => ⟨x, List.mem_cons_of_mem _ among, missing⟩, fun _ => rfl⟩
+      | some rest =>
+        refine ⟨fun h => by simp at h, fun ⟨x, among, missing⟩ => ?_⟩
+        rcases List.mem_cons.mp among with rfl | among
+        · rw [head] at missing
+          cases missing
+        · rw [ih.mpr ⟨x, among, missing⟩] at tail
+          cases tail
+
+theorem resolveCpiInfos_none_iff_exists_missing (mem : UInt64 → UInt8) (inv : CpiInvocation) :
+    resolveCpiInfos mem inv = none ↔
+      ∃ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat,
+        ∀ info ∈ cpiInfoPool mem inv, memReadPubkey mem info.keyPtr ≠ memReadPubkey mem m.pubkeyPtr := by
+  unfold resolveCpiInfos
+  rw [metaInfos_none_iff]
+  refine exists_congr fun m => and_congr_right fun listed => ?_
+  refine ⟨fun missing info among same => ?_, fun none_ => ?_⟩
+  · have bytes : ∀ q, memReadPubkey mem q = memReadPubkey mem m.pubkeyPtr →
+        memReadBytes mem q 32 = memReadBytes mem m.pubkeyPtr 32 := fun q eq => by
+      rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem, eq]
+    have noInfo : inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) = none := by
+      unfold resolveCpiInfo at missing
+      split at missing
+      · cases missing
+      · assumption
+    have noSlot : inv.callerSlots.find? (fun cs =>
+        cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32) = none := by
+      unfold resolveCpiInfo at missing
+      rw [noInfo] at missing
+      exact Option.map_eq_none_iff.mp missing
+    rcases List.mem_append.mp among with passed | exec
+    · rw [find?_memEq32_eq_resolveKey] at noInfo
+      exact (cpi_find_none_iff_not_mem (cpiInfoKey mem) _ _).mp noInfo info passed same
+    · obtain ⟨m', _, found⟩ := List.mem_filterMap.mp exec
+      obtain ⟨cs, found, rfl⟩ := Option.map_eq_some_iff.mp found
+      rw [bytes m'.pubkeyPtr same] at found
+      rw [noSlot] at found
+      cases found
+  · cases found : resolveCpiInfo mem inv m.pubkeyPtr with
+    | none => rfl
+    | some info => exact absurd (resolveCpiInfo_key found) (none_ info (resolveCpiInfo_mem_pool listed found))
 
 /-- **Extra-Unused-Info Invariance (`resolveCpiInfos_eq_of_subset_unique`)**:
     Extending unique-key `inv₁.infos` to any unique-key superset `inv₂.infos` (whose extra
@@ -502,14 +465,52 @@ theorem resolveCpiInfos_eq_of_subset_unique (mem : UInt64 → UInt8) (inv₁ inv
     (hNd2 : (inv₂.infos.map (cpiInfoKey mem)).Nodup) (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hSlots : inv₂.callerSlots = inv₁.callerSlots)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
-      ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
+      ∀ cs ∈ cpiExecSlotInfos mem inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
     (hRes : resolveCpiInfos mem inv₁ = some resolved) : resolveCpiInfos mem inv₂ = some resolved := by
-  unfold resolveCpiInfos cpiInfoPool at hRes ⊢
-  have hExec : cpiExecSlotInfos inv₂ = cpiExecSlotInfos inv₁ := by
-    simp [cpiExecSlotInfos, hSlots]
-  rw [hMetasPtr, hMetasLen, hExec]
-  exact resolveKeys_append_eq_of_subset_unique mem inv₁.infos inv₂.infos (cpiExecSlotInfos inv₁)
-    _ hNd1 hNd2 hSub hNoShadow resolved hRes
+  have head : ∀ m ∈ decodeCpiMetas mem inv₁.metasPtr inv₁.metasLen.toNat, ∀ a,
+      resolveCpiInfo mem inv₁ m.pubkeyPtr = some a → resolveCpiInfo mem inv₂ m.pubkeyPtr = some a := by
+    intro m listed a found
+    have whole := found
+    unfold resolveCpiInfo at found ⊢
+    rw [hSlots]
+    split at found
+    · rename_i passed
+      cases found
+      rw [find?_memEq32_eq_resolveKey] at passed
+      rw [find?_memEq32_eq_resolveKey,
+        cpi_resolveKey_eq_of_subset_unique (cpiInfoKey mem) inv₁.infos inv₂.infos _ a hNd1 hNd2 hSub passed]
+    · rename_i none_
+      have no2 : inv₂.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) = none := by
+        rw [find?_memEq32_eq_resolveKey, cpi_find_none_iff_not_mem]
+        rw [find?_memEq32_eq_resolveKey, cpi_find_none_iff_not_mem] at none_
+        intro x among same
+        by_cases old : x ∈ inv₁.infos
+        · exact none_ x old same
+        · exact hNoShadow x among old a (List.mem_filterMap.mpr ⟨m, listed, found⟩)
+            (same.trans (resolveCpiInfo_key whole).symm)
+      rw [no2]
+      exact found
+  have all : ∀ ms : List CpiAccountMeta, (∀ m ∈ ms, m ∈ decodeCpiMetas mem inv₁.metasPtr inv₁.metasLen.toNat) →
+      ∀ out, resolveCpiMetaInfos mem inv₁.infos ms inv₁.callerSlots = some out →
+        resolveCpiMetaInfos mem inv₂.infos ms inv₂.callerSlots = some out := by
+    intro ms
+    induction ms with
+    | nil => exact fun _ _ h => h
+    | cons m ms ih =>
+      intro inside out h
+      rw [resolveCpiMetaInfos_cons] at h ⊢
+      cases one : resolveCpiInfo mem inv₁ m.pubkeyPtr with
+      | none => simp [one] at h
+      | some a =>
+        cases tail : resolveCpiMetaInfos mem inv₁.infos ms inv₁.callerSlots with
+        | none => simp [one, tail] at h
+        | some rest =>
+          rw [head m (inside m List.mem_cons_self) a one,
+            ih (fun x hx => inside x (List.mem_cons_of_mem _ hx)) rest tail]
+          simpa [one, tail] using h
+  unfold resolveCpiInfos at hRes ⊢
+  rw [hMetasPtr, hMetasLen]
+  exact all _ (fun _ h => h) resolved hRes
 
 /-- **Permutation Invariance (`resolveCpiInfos_eq_of_perm_unique`)**:
     Reordering unique-key `inv₁.infos` with unchanged `callerSlots` yields identical
@@ -524,6 +525,14 @@ theorem resolveCpiInfos_eq_of_perm_unique (mem : UInt64 → UInt8) (inv₁ inv�
     ((hPerm.map _).nodup_iff.mp hNd1) (fun _ hx => hPerm.mem_iff.mp hx) hSlots
     (fun _ h2 h1 => absurd (hPerm.mem_iff.mpr h2) h1) hRes
 
+/-- Agave parity: `resolveCpiInfos` matches `resolveDefaultCpiInfos` on all valid meta bounds. -/
+theorem resolveCpiInfos_eq_resolveDefaultCpiInfos (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (hBounds : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false) :
+    resolveCpiInfos mem inv = resolveDefaultCpiInfos mem inv := by
+  unfold resolveDefaultCpiInfos
+  rw [hBounds]
+  rfl
+
 private theorem metas_all_ok_iff_resolve (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (metas : List CpiAccountMeta) (hEmp : inv.callerSlots = []) :
     metas.all (fun m =>
@@ -534,7 +543,7 @@ private theorem metas_all_ok_iff_resolve (mem : UInt64 → UInt8) (inv : CpiInvo
         (!m.isSigner || (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 ||
           cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen)) = true ↔
     ∃ resolved,
-      resolveKeys (cpiInfoKey mem) (cpiInfoPool inv) (metas.map (cpiMetaKey mem)) = some resolved ∧
+      resolveCpiMetaInfos mem inv.infos metas inv.callerSlots = some resolved ∧
       ∀ (i : Nat) (hm : i < metas.length) (hr : i < resolved.length),
         (!(metas[i]'hm).isWritable ||
           (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).2) = true ∧
@@ -542,28 +551,25 @@ private theorem metas_all_ok_iff_resolve (mem : UInt64 → UInt8) (inv : CpiInvo
           (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).1 ||
           cpiSignedBySeeds mem inv.callerProgramId (resolved[i]'hr).keyPtr inv.seedsPtr inv.seedsLen) = true := by
   induction metas with
-  | nil => simp [resolveKeys]
+  | nil => simp [resolveCpiMetaInfos]
   | cons m rest ih =>
-    simp only [List.all_cons, List.map_cons, Bool.and_eq_true]
+    simp only [List.all_cons, resolveCpiMetaInfos_cons, Bool.and_eq_true]
     rw [← resolveCpiInfo_eq_find? mem inv m.pubkeyPtr hEmp]
     cases hHead : resolveCpiInfo mem inv m.pubkeyPtr with
-    | none =>
-      have hH' : resolveKey (cpiInfoKey mem) (cpiInfoPool inv) (cpiMetaKey mem m) = none := hHead
-      exact ⟨fun h => by simp at h, fun ⟨_, hRes, _⟩ => by simp [resolveKeys, hH'] at hRes⟩
+    | none => exact ⟨fun h => by simp at h, fun ⟨_, hRes, _⟩ => by simp at hRes⟩
     | some info0 =>
-      have hH' : resolveKey (cpiInfoKey mem) (cpiInfoPool inv) (cpiMetaKey mem m) = some info0 := hHead
       dsimp only; rw [Bool.and_eq_true, ih]
       constructor
       · rintro ⟨⟨hW0, hS0⟩, ⟨restRes, hTailRes, hTailPriv⟩⟩
-        refine ⟨info0 :: restRes, by simp [resolveKeys, hH', hTailRes], fun i hm hr => ?_⟩
+        refine ⟨info0 :: restRes, by simp [hTailRes], fun i hm hr => ?_⟩
         cases i with
         | zero => exact ⟨hW0, hS0⟩
         | succ i' => exact hTailPriv i' (Nat.lt_of_succ_lt_succ hm) (Nat.lt_of_succ_lt_succ hr)
       · rintro ⟨resolved, hRes, hPriv⟩
-        cases hTail : resolveKeys (cpiInfoKey mem) (cpiInfoPool inv) (rest.map (cpiMetaKey mem)) with
-        | none => simp [resolveKeys, hH', hTail] at hRes
+        cases hTail : resolveCpiMetaInfos mem inv.infos rest inv.callerSlots with
+        | none => simp [hTail] at hRes
         | some restRes =>
-          simp only [resolveKeys, hH', hTail, Option.some.injEq] at hRes; subst hRes
+          simp only [hTail, Option.some.injEq] at hRes; subst hRes
           exact ⟨⟨(hPriv 0 (by simp) (by simp)).1, (hPriv 0 (by simp) (by simp)).2⟩,
             restRes, rfl, fun i' hm' hr' => hPriv (i' + 1) (Nat.succ_lt_succ hm') (Nat.succ_lt_succ hr')⟩
 
@@ -712,10 +718,10 @@ theorem cpiMetasResolveOk_eq_true_iff (mem : UInt64 → UInt8) (inv : CpiInvocat
     exact ⟨fun h => Bool.noConfusion h, fun ⟨hS, _⟩ => absurd hS hSeed⟩
 
 theorem resolveCpiInfos_isSome_of_resolveOk (mem : UInt64 → UInt8) (inv : CpiInvocation)
-    (hOk : cpiMetasResolveOk mem inv = true) (shown : cpiExecKeysShown mem inv) :
+    (hOk : cpiMetasResolveOk mem inv = true) :
     ∃ resolved, resolveCpiInfos mem inv = some resolved := by
   by_cases hZ : inv.metasLen = 0
-  · exact ⟨[], by simp [resolveCpiInfos, hZ, decodeCpiMetas, resolveKeys]⟩
+  · exact ⟨[], by simp [resolveCpiInfos, hZ, decodeCpiMetas, resolveCpiMetaInfos]⟩
   · obtain ⟨_, _, _, hRest⟩ := (cpiMetasResolveOk_eq_true_iff mem inv).mp hOk
     have hBody := (hRest hZ).2
     cases hEmp : inv.callerSlots.isEmpty
@@ -724,7 +730,7 @@ theorem resolveCpiInfos_isSome_of_resolveOk (mem : UInt64 → UInt8) (inv : CpiI
       | some resolved => exact ⟨resolved, rfl⟩
       | none =>
         exfalso
-        obtain ⟨m, hm, hMissing⟩ := (resolveCpiInfos_none_iff_exists_missing mem inv).mp hRes
+        obtain ⟨m, hm, hMissing⟩ := (metaInfos_none_iff mem inv _).mp hRes
         have hmProp := hBody m hm
         cases hLk : cpiCallerSlotLookup mem inv m.pubkeyPtr with
         | none =>
@@ -733,24 +739,19 @@ theorem resolveCpiInfos_isSome_of_resolveOk (mem : UInt64 → UInt8) (inv : CpiI
         | some cs =>
           rw [hLk] at hmProp
           rcases hmProp.1 with hEx | hSome
-          · have hCsMem : cs ∈ inv.callerSlots := List.mem_of_find?_eq_some hLk
-            have hCsEq := List.find?_some hLk
-            have hPool : cs.info ∈ cpiInfoPool inv := by
-              unfold cpiInfoPool cpiExecSlotInfos
-              exact List.mem_append_right _ (List.mem_map.mpr ⟨cs, List.mem_filter.mpr ⟨hCsMem, hEx⟩, rfl⟩)
-            have hKey : memReadPubkey mem cs.info.keyPtr = memReadPubkey mem m.pubkeyPtr :=
-              (memEq32_iff_readPubkey { SvmState.empty with mem := mem } cs.info.keyPtr m.pubkeyPtr).mp
-                (by rw [memEq32_eq_readBytes, ← shown cs hCsMem hEx]; exact hCsEq)
-            exact hMissing cs.info hPool hKey
+          · have hKeyEq := List.find?_some hLk
+            have some_ : (inv.callerSlots.find? (fun cs =>
+                cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).isSome = true :=
+              List.find?_isSome.mpr ⟨cs, List.mem_of_find?_eq_some hLk, by simp [hEx, hKeyEq]⟩
+            unfold resolveCpiInfo at hMissing
+            split at hMissing
+            · cases hMissing
+            · rw [Option.map_eq_none_iff] at hMissing
+              rw [hMissing] at some_
+              cases some_
           · obtain ⟨info, hFind⟩ := Option.isSome_iff_exists.mp hSome
-            have hInfoMem : info ∈ inv.infos := List.mem_of_find?_eq_some hFind
-            have hInfoEq := List.find?_some hFind
-            have hPool : info ∈ cpiInfoPool inv := by
-              unfold cpiInfoPool
-              exact List.mem_append_left _ hInfoMem
-            have hKey : memReadPubkey mem info.keyPtr = memReadPubkey mem m.pubkeyPtr :=
-              (memEq32_iff_readPubkey { SvmState.empty with mem := mem } info.keyPtr m.pubkeyPtr).mp hInfoEq
-            exact hMissing info hPool hKey
+            rw [resolveCpiInfo_of_find hFind] at hMissing
+            cases hMissing
     · simp only [hEmp, ↓reduceIte] at hBody
       exact ⟨hBody.choose, hBody.choose_spec.1⟩
 
@@ -814,8 +815,7 @@ theorem cpiMetasResolveOk_of_subset_unique (mem : UInt64 → UInt8) (inv₁ inv�
     have hRes2 := resolveCpiInfos_eq_of_subset_unique mem inv₁ inv₂ resolved hMetasPtr hMetasLen
       hNd1 hNd2 hSub hCallerSlots
       (fun _ _ _ cs hcs => by
-        simp only [cpiExecSlotInfos, hNil1, List.filter_nil, List.map_nil] at hcs
-        cases hcs)
+        simp [cpiExecSlotInfos, hNil1] at hcs)
       hRes1
     refine ⟨resolved, hRes2, fun i hm hr => ?_⟩
     have hm1 : i < (decodeCpiMetas mem inv₁.metasPtr inv₁.metasLen.toNat).length := by
@@ -871,10 +871,9 @@ def cpiCalleeAccSpec (mem : UInt64 → UInt8) (inv : CpiInvocation)
     isWritable := if cpiMetaAllowsWrite mem inv info then 1 else 0,
     -- The executable flag belongs to the caller's serialized account header.
     isExecutable :=
-      let slot := info.keyPtr - ABI.accKeyOffset
+      let slot := info.lamportsPtr - ABI.accLamportsOffset
       if slot ≥ ACC_MEM_LO + 8 && mem slot == ABI.nonDupMarker &&
           info.ownerPtr == slot + ABI.accOwnerOffset &&
-          info.lamportsPtr == slot + ABI.accLamportsOffset &&
           info.dataPtr == AccountView.dataPtr slot then
         if mem (slot + ABI.accIsExecutableOffset) == 0 then 0 else 1
       else 0,

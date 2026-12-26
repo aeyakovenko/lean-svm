@@ -1216,7 +1216,8 @@ def resolveCpiMetaInfos (mem : UInt64 → UInt8) (infos : List CpiAccountInfo)
       | some info => some info
       | none =>
         (callerSlots.find? (fun cs =>
-          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map (·.info)
+          cs.isExecutable && cs.key == memReadBytes mem m.pubkeyPtr 32)).map
+            fun cs => { cs.info with keyPtr := m.pubkeyPtr }
     match found with
     | none => none
     | some info =>
