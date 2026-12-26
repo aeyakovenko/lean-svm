@@ -1577,27 +1577,12 @@ theorem cpiMetasMatchInfos_eq_true_iff (mem : UInt64 → UInt8) (inv : CpiInvoca
         ⟨UInt64.not_lt.mp (by simpa [GT.gt] using hMeta.1), hMeta.2⟩
       exact ⟨fun h => ⟨hSeedOk.1, hSeedOk.2, hMetaOk.1, hMetaOk.2, h⟩, fun h => h.2.2.2.2⟩
 
-/-- **Backwards Compatibility (`resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup`)**:
-    When `cpiMetasMatchInfos mem inv = true` and `inv.infos` has unique pubkeys, Agave
-    key-resolution resolves identically to `inv.infos` in exact positional order. -/
-theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) (inv : CpiInvocation)
-    (hMatch : cpiMetasMatchInfos mem inv = true)
+/-- Metas that name the passed infos' keys in order, all distinct, resolve to the passed infos. -/
+theorem resolveCpiInfos_of_keys_of_nodup (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (hKeysEq : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) =
+      inv.infos.map (cpiInfoKey mem))
     (hNd : (inv.infos.map (cpiInfoKey mem)).Nodup) :
     resolveCpiInfos mem inv = some inv.infos := by
-  obtain ⟨_, _, _, _, hLen, hAll⟩ := (cpiMetasMatchInfos_eq_true_iff mem inv).mp hMatch
-  have hDecLen : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length = inv.infos.length := by
-    rw [decodeCpiMetas_length, hLen]
-  have hKeysEq : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) =
-      inv.infos.map (cpiInfoKey mem) := by
-    apply List.ext_getElem (by simp [hDecLen])
-    intro i hm hi
-    have hm' : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length := by simpa using hm
-    have hi' : i < inv.infos.length := by simpa using hi
-    have hPair := hAll i hm' hi'
-    unfold cpiMetaMatchesInfo at hPair
-    simp only [Bool.and_eq_true] at hPair
-    simp only [List.getElem_map]
-    exact ((memEq32_iff_memReadPubkey mem _ _).mp hPair.1.1).symm
   have found : ∀ a ∈ inv.infos, resolveKey (cpiInfoKey mem) inv.infos (cpiInfoKey mem a) = some a := by
     intro a haIn
     have hPos := cpi_resolveKeys_positional_of_nodup (cpiInfoKey mem) inv.infos hNd
@@ -1626,6 +1611,29 @@ theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) 
           exact found a (among a List.mem_cons_self))
         rw [resolveCpiMetaInfos_cons, head, ih rest same.2 fun x hx => among x (List.mem_cons_of_mem _ hx)]
   exact all _ _ hKeysEq fun _ hx => hx
+
+/-- **Backwards Compatibility (`resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup`)**:
+    When `cpiMetasMatchInfos mem inv = true` and `inv.infos` has unique pubkeys, Agave
+    key-resolution resolves identically to `inv.infos` in exact positional order. -/
+theorem resolveCpiInfos_of_cpiMetasMatchInfos_of_nodup (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (hMatch : cpiMetasMatchInfos mem inv = true)
+    (hNd : (inv.infos.map (cpiInfoKey mem)).Nodup) :
+    resolveCpiInfos mem inv = some inv.infos := by
+  obtain ⟨_, _, _, _, hLen, hAll⟩ := (cpiMetasMatchInfos_eq_true_iff mem inv).mp hMatch
+  have hDecLen : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length = inv.infos.length := by
+    rw [decodeCpiMetas_length, hLen]
+  have hKeysEq : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).map (cpiMetaKey mem) =
+      inv.infos.map (cpiInfoKey mem) := by
+    apply List.ext_getElem (by simp [hDecLen])
+    intro i hm hi
+    have hm' : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length := by simpa using hm
+    have hi' : i < inv.infos.length := by simpa using hi
+    have hPair := hAll i hm' hi'
+    unfold cpiMetaMatchesInfo at hPair
+    simp only [Bool.and_eq_true] at hPair
+    simp only [List.getElem_map]
+    exact ((memEq32_iff_memReadPubkey mem _ _).mp hPair.1.1).symm
+  exact resolveCpiInfos_of_keys_of_nodup mem inv hKeysEq hNd
 
 /-- **Backwards Compatibility (`cpiMetasResolveOk_of_cpiMetasMatchInfos_of_nodup`)**:
     Every unique-key positional match under `cpiMetasMatchInfos` automatically satisfies

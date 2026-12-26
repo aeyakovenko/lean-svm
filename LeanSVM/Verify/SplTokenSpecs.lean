@@ -412,7 +412,7 @@ def accCallerWritable (s : SvmState) (acc : AccountView) : Bool :=
 
 private theorem cpiCallerPrivileges_eq_accCaller_core {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (_hKey : info.keyPtr = AccountView.keyPtr acc) (hNW : acc.toNat + 72 < 2 ^ 64)
+    (hNW : acc.toNat + 72 < 2 ^ 64)
     (hSig : sPrep.mem (acc + ABI.accIsSignerOffset) = s0.mem (acc + ABI.accIsSignerOffset))
     (hWrt : sPrep.mem (acc + ABI.accIsWritableOffset) = s0.mem (acc + ABI.accIsWritableOffset)) :
     cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info =
@@ -440,14 +440,14 @@ private theorem cpiCallerPrivileges_eq_accCaller_core {s0 sPrep : SvmState} {acc
 
 theorem cpiCallerPrivileges_eq_accCaller_hi {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (hKey : info.keyPtr = AccountView.keyPtr acc) (hLo : STACK_MEM_HI.toNat ≤ acc.toNat)
+    (hLo : STACK_MEM_HI.toNat ≤ acc.toNat)
     (hNW : acc.toNat + 72 < 2 ^ 64)
     (hAbv : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → sPrep.mem x = s0.mem x) :
     cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info =
       (accCallerSigner s0 acc, accCallerWritable s0 acc) := by
   have h1 := ptr_add (b := acc) ABI.accIsSignerOffset 1 (by omega)
   have h2 := ptr_add (b := acc) ABI.accIsWritableOffset 2 (by omega)
-  exact cpiCallerPrivileges_eq_accCaller_core hLam hKey hNW
+  exact cpiCallerPrivileges_eq_accCaller_core hLam hNW
     (hAbv _ (by
       rw [h1]
       omega))
@@ -457,14 +457,14 @@ theorem cpiCallerPrivileges_eq_accCaller_hi {s0 sPrep : SvmState} {acc : Account
 
 theorem cpiCallerPrivileges_eq_accCaller {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (hKey : info.keyPtr = AccountView.keyPtr acc) (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
+    (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
     (hNW : acc.toNat + 72 < 2 ^ 64)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x) :
     cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info =
       (accCallerSigner s0 acc, accCallerWritable s0 acc) := by
   have h1 := ptr_add (b := acc) ABI.accIsSignerOffset 1 (by omega)
   have h2 := ptr_add (b := acc) ABI.accIsWritableOffset 2 (by omega)
-  exact cpiCallerPrivileges_eq_accCaller_core hLam hKey hNW
+  exact cpiCallerPrivileges_eq_accCaller_core hLam hNW
     (hAbv _ (by
       rw [h1]
       omega))
@@ -474,22 +474,22 @@ theorem cpiCallerPrivileges_eq_accCaller {s0 sPrep : SvmState} {acc : AccountVie
 
 theorem accCallerWritable_of_cpi {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (hKey : info.keyPtr = AccountView.keyPtr acc) (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
+    (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
     (hNW : acc.toNat + 72 < 2 ^ 64)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x)
     (hW : (cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info).2 = true) :
     accCallerWritable s0 acc = true := by
-  rw [cpiCallerPrivileges_eq_accCaller hLam hKey hLo hNW hAbv] at hW
+  rw [cpiCallerPrivileges_eq_accCaller hLam hLo hNW hAbv] at hW
   exact hW
 
 theorem accCallerSigner_false_of_cpi {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (hKey : info.keyPtr = AccountView.keyPtr acc) (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
+    (hLo : ACC_MEM_LO.toNat ≤ acc.toNat)
     (hNW : acc.toNat + 72 < 2 ^ 64)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x)
     (hS : accCallerSigner s0 acc = false) :
     (cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info).1 = false := by
-  rw [cpiCallerPrivileges_eq_accCaller hLam hKey hLo hNW hAbv]
+  rw [cpiCallerPrivileges_eq_accCaller hLam hLo hNW hAbv]
   exact hS
 
 theorem accCallerSigner_eq_of_above {s1 s2 : SvmState} {acc : AccountView}
@@ -1362,13 +1362,13 @@ private theorem mirrorExecTransferChecked_ok_core
       have hw := writable_nz_of_cpi hW0
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
-    exact accCallerWritable_of_cpi rfl rfl hSrcLo (by omega) hAboveEq hW0'
+    exact accCallerWritable_of_cpi rfl hSrcLo (by omega) hAboveEq hW0'
   · have hW2' : (cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem
         (tcInfo s0 (b + 216) dest)).2 = true := by
       have hw := writable_nz_of_cpi hW2
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
-    exact accCallerWritable_of_cpi rfl rfl hDstLo (by omega) hAboveEq hW2'
+    exact accCallerWritable_of_cpi rfl hDstLo (by omega) hAboveEq hW2'
   · have hCheckAuth : ∀ (acc : AccountView) (p : Ptr),
         acc ∈ [source, mint, dest, authority] →
         ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 < 2 ^ 64 →
@@ -1390,7 +1390,7 @@ private theorem mirrorExecTransferChecked_ok_core
         refine ⟨sPrep, hPrepOut, ?_⟩
         have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
         have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-          (info := tcInfo s0 p acc) rfl rfl hAccLo (by omega) hAboveEq hSigF
+          (info := tcInfo s0 p acc) rfl hAccLo (by omega) hAboveEq hSigF
         have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
             (tcInfo s0 p acc)).1 = false := by
           change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
@@ -2570,7 +2570,7 @@ private theorem sys1SignedTail_ok
     hDataEq, hAbv, hPrepPriv, hProgSys, hPrivValid, hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hDefOk, hMem1,
     fun hNotSig hS0 => ?_⟩
   have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-    (info := info0) rfl rfl hAccLo (by omega) hAbv hNotSig
+    (info := info0) rfl hAccLo (by omega) hAbv hNotSig
   have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem info0).1 = false := by
     change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem info0).1 = false
     rw [hPrepPriv]
@@ -2689,7 +2689,7 @@ theorem systemAllocateSigned_ok_spec
     rwa [hPrepPriv] at hw
   refine ⟨hSp1.trans hBufEq, hH1, hC1, hLen0,
     (owner_eq_abv pdaAcc hAccLo (by omega) hAbv).symm.trans ((memIsZero32_iff_readPubkey sPrep _).mp hOwn0),
-    accCallerWritable_of_cpi rfl rfl hAccLo (by omega) hAbv hW0', ?_, ?_, fun hNotSig => hPdaFn hNotSig hS0, ?_,
+    accCallerWritable_of_cpi rfl hAccLo (by omega) hAbv hW0', ?_, ?_, fun hNotSig => hPdaFn hNotSig hS0, ?_,
     hRentTail.trans hDEqState.2.2.2.2⟩
   · rw [readU64_eq_of_memEqRange (s1 := s1) (s2 := { SvmState.empty with mem := proposedMem }) (by omega) fun x hx => by
       rw [hMem1 x]
@@ -2882,7 +2882,7 @@ theorem systemAssignSigned_ok_spec
       rwa [hPrepPriv] at hw
     refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_,
       fun _ => ⟨hOwnPrep.symm.trans ((memIsZero32_iff_readPubkey sPrep _).mp hOwn0),
-        accCallerWritable_of_cpi rfl rfl hAccLo (by omega) hAbv hW0', fun hNotSig => hPdaFn hNotSig hS0⟩,
+        accCallerWritable_of_cpi rfl hAccLo (by omega) hAbv hW0', fun hNotSig => hPdaFn hNotSig hS0⟩,
       fun x hx hNotOwn => ?_, hRentTail.trans hRentD1⟩
     · refine (readPubkey_eq_of_32bytes (s1 := s1) (s2 := sPrep) (by omega) (by omega) fun i hi => ?_).trans hDataOwner
       have hAi := u64_add_ofNat_toNat_noWrap (a := AccountView.ownerPtr pdaAcc) (k := i) (by omega)
@@ -3192,7 +3192,7 @@ theorem tokenInitializeAccount3_ok
     change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
     rwa [hPrepPriv] at hw
   refine ⟨hSp1.trans (hPrepSp.trans hBufEq), hHand1.trans (hPrepHand.trans hHand.symm), hCaller1.trans hPrepCaller,
-    ?_, ?_, accCallerWritable_of_cpi rfl rfl hAccLo (by omega) hAbv hW0', ?_, ?_, ?_, ?_, ?_, ?_, hPostFr,
+    ?_, ?_, accCallerWritable_of_cpi rfl hAccLo (by omega) hAbv hW0', ?_, ?_, ?_, ?_, ?_, ?_, hPostFr,
     fun plain x hx ne => ?_⟩
   · unfold accOwner; have hOwN := ownerPtr_toNat_of_lt (a := acc) (by omega)
     rw [readPubkey_eq_of_memEqRange (s1 := s1) (s2 := sPrep) (by omega) (fun x hx =>
@@ -4480,13 +4480,13 @@ private theorem mirrorExecTransferChecked_general_core
       have hw := writable_nz_of_cpi hW0
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
-    exact accCallerWritable_of_cpi rfl rfl hSrcLo (by omega) hAboveEq hW0'
+    exact accCallerWritable_of_cpi rfl hSrcLo (by omega) hAboveEq hW0'
   · have hW2' : (cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem
         (tcInfo s0 (b + 216) dest)).2 = true := by
       have hw := writable_nz_of_cpi hW2
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
-    exact accCallerWritable_of_cpi rfl rfl hDstLo (by omega) hAboveEq hW2'
+    exact accCallerWritable_of_cpi rfl hDstLo (by omega) hAboveEq hW2'
   · have hCheckAuth : ∀ (acc : AccountView) (p : Ptr),
         acc ∈ [source, mint, dest, authority] →
         ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 < 2 ^ 64 →
@@ -4508,7 +4508,7 @@ private theorem mirrorExecTransferChecked_general_core
         refine ⟨sPrep, hPrepOut, ?_⟩
         have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
         have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-          (info := tcInfo s0 p acc) rfl rfl hAccLo (by omega) hAboveEq hSigF
+          (info := tcInfo s0 p acc) rfl hAccLo (by omega) hAboveEq hSigF
         have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
             (tcInfo s0 p acc)).1 = false := by
           change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false

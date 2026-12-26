@@ -202,7 +202,7 @@ theorem preserve_span_meta {s u t : SvmState} {call : CpiCallArgs} {program : Ac
     simp [mro]
   · refine cpiAccountWritable_false_of_disjoint hip hxHi wa (cpiModeOf u (call.inv u)) (Or.inl ?_)
     have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl rfl wa.1
+      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl wa.1
       (by omega) fun y hy => wire.above y (Nat.le_trans hi hy)
     change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s info.infoPtr a)).2 = false
     rw [wire.privileges, hCpiPriv, ro]

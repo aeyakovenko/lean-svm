@@ -974,7 +974,7 @@ theorem createAccount_pda_spec {s t : SvmState} {system payer target : AccountVi
   have sepHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hTNW := env.targetHeader.2
   have hPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller (s0 := s) (sPrep := u)
-    (acc := target) (info := info) rfl rfl env.targetHeader.1
+    (acc := target) (info := info) rfl env.targetHeader.1
     (by omega)
     fun x hx => agree x (Nat.le_trans env.room.2 (Nat.le_trans sepHi hx))
   have hWrt : SplTokenSpecs.accCallerWritable s target = true := by
@@ -1318,7 +1318,7 @@ theorem allocateWithSeeds_pda_spec {s t : SvmState} {system target : AccountView
   have sepHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hTNW := header.2
   have hPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller (s0 := s) (sPrep := s₈)
-    (acc := target) (info := expectedCpiInfo s (buf_1 + 56) target) rfl rfl header.1
+    (acc := target) (info := expectedCpiInfo s (buf_1 + 56) target) rfl header.1
     (by omega)
     fun x hx => agree x (Nat.le_trans hi (Nat.le_trans sepHi hx))
   have privEq' : s₈.callerSlotPrivileges = s.callerSlotPrivileges := by
@@ -3540,7 +3540,7 @@ theorem CpiInvokeSpec.privileges_of_views {s u : SvmState} {call : CpiCallArgs}
       let ipV := call.infosPtr + UInt64.ofNat (56 * (views.findIdx (fun a => accKey s a == accKey s acc)))
       have hWNW := wv.2
       have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-        (acc := v) (info := expectedCpiInfo s ipV v) rfl rfl wv.1 (by omega) agree
+        (acc := v) (info := expectedCpiInfo s ipV v) rfl wv.1 (by omega) agree
       cases hEmp : (call.inv u).callerSlots.isEmpty
       · simp only [Bool.false_eq_true, ↓reduceIte]
         have hKeyAccV : memReadPubkey u.mem acc.keyPtr = memReadPubkey u.mem v.keyPtr := by
@@ -4046,7 +4046,7 @@ theorem CpiInvokeSpec.preserve_window {s u t : SvmState} {call : CpiCallArgs}
   · have wa := windows a ha
     have hANW := wa.2
     have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl rfl wa.1
+      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl wa.1
       (by omega) fun y hy => wire.above y (Nat.le_trans hi hy)
     left
     change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s info.infoPtr a)).2 = false
@@ -4284,7 +4284,7 @@ theorem SignedCpiCallSpec.writable_view {call : CpiCallArgs} {s u t : SvmState}
     exact Nat.not_lt_zero _ hLe
   have hWNW := wb.2
   have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-    (acc := b) (info := expectedCpiInfo s infoPtr b) rfl rfl wb.1 (by omega)
+    (acc := b) (info := expectedCpiInfo s infoPtr b) rfl wb.1 (by omega)
     fun x hx => wire.above x (Nat.le_trans hi hx)
   have hCallerW : (cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem
       (expectedCpiInfo s infoPtr b)).2 = true := by
@@ -5510,7 +5510,7 @@ theorem CpiInvokeSpec.preserve_caller_stack_window {s u t : SvmState} {call : Cp
   · have ma := mems a ha
     have hMNW := ma.2
     have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl rfl ma.1
+      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl ma.1
       (by omega) fun y hy => wire.above y (Nat.le_trans spHi hy)
     left
     change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s info.infoPtr a)).2 = false

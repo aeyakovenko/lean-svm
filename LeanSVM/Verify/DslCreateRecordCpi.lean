@@ -346,7 +346,7 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     rwa [C.privileges] at h
   refine ⟨hSp1.trans hBufEq, hH1, hC1, hLen0,
     (owner_eq_abv pdaAcc hAccLo hAcc88 C.accs).symm.trans ((memIsZero32_iff_readPubkey u _).mp hOwn0),
-    accCallerWritable_of_cpi rfl rfl hAccLo (by omega) C.accs hWr, hSpLe, ?_, ?_, ?_⟩
+    accCallerWritable_of_cpi rfl hAccLo (by omega) C.accs hWr, hSpLe, ?_, ?_, ?_⟩
   · refine (readU64_eq_of_memEqRange (s1 := s1) (s2 := { SvmState.empty with mem := prop })
       (by omega) fun x hx => ?_).trans hDL
     rw [C.commit x]
