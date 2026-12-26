@@ -403,7 +403,7 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen (CellByte tr
   rw [tables_blind order L program ix _ t]
   cases wrote : marshalLayout order L program ix t with
   | err c u => rfl
-  | ok unit u =>
+  | ok _ u =>
     dsimp only [withCpi]
     have cellTop : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
     have cellAcc : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide

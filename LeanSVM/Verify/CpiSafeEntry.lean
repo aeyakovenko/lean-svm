@@ -26,20 +26,21 @@ open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 
 /-- What an entry leaves true up to its call. `stack`: only the clock was taken. `recorded`: the runtime's record of
 the accounts. `slots`: each parsed account is still as that record says. -/
-structure Standing {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop where
-  stack : s.stackSp = STACK_MEM_HI - 40
+structure Standing (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop where
+  stack : s.stackSp = top
   recorded : ∀ cs ∈ s.callerSlots, Slot cs
   slots : ∀ i, InputAccount s (p.slot i)
 
 /-- A step after the writes that runs the same under the guard, wherever the entry can reach it. -/
-def GuardedAfter [GuardCode] (C : Clear) {n : Nat} (p : Query.Cursor (Fin n)) (step : SolanaM Unit) : Prop :=
-  ∀ s : SvmState, Standing p s →
+def GuardedAfter [GuardCode] (C : Clear) (top : Ptr) {n : Nat} (p : Query.Cursor (Fin n)) (step : SolanaM Unit) :
+    Prop :=
+  ∀ s : SvmState, Standing top p s →
     step { s with cpiHandler := guardHandler C s.cpiHandler } = withCpi (guardHandler C s.cpiHandler) (step s)
 
 /-! ## The accounts of the input -/
 
 /-- The layout depends only on the account input. -/
-private theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
+theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s t : SvmState}
     (above : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → t.mem a = s.mem a)
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) :
     ValidSerializedInput t ACC_MEM_LO specs ixLen := by
@@ -136,7 +137,28 @@ private theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s
     · exact (part _ _ low (by omega)).trans len
 
 
-private theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
+private theorem offset_grows {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {i j : Nat} (less : i < j) (hj : j ≤ specs.length) :
+    accOffsetNat specs i < accOffsetNat specs j := by
+  have hi : i < specs.length := by omega
+  have slot := valid.slotsValid i hi
+  unfold ValidAccSlot at slot
+  have wide : 0 < (specs[i]'hi).stride.toNat := by
+    unfold SerializedAccSpec.stride
+    cases dup : (specs[i]'hi).isDup with
+    | true => simp
+    | false =>
+      simp only [dup, Bool.false_eq_true, ↓reduceIte] at slot
+      obtain ⟨_, _, _, _, _, _, _, _, fits⟩ := slot
+      have := (accStride_bounds _ fits).1
+      change 0 < (((specs[i]'hi).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat
+      omega
+  have step := accOffsetNat_succ hi
+  have := accOffsetNat_mono (accs := specs) (i := i + 1) (j := j) less hj
+  omega
+
+/-- A parsed account is one of the record's, with room to grow. -/
+theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {k : Nat} (h : k < specs.length)
     (fresh : dupAt specs k = false) (slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) :
     InputAccount s (accPtr ACC_MEM_LO specs k) ∧
@@ -158,17 +180,39 @@ private theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64}
   have total := accOffsetNat_add_stride_le_total h
   have noWrap := valid.noWrap
   have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-  refine ⟨⟨by have := valid.aboveAccLo; omega, callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h), ?_, rfl,
+  refine ⟨⟨by have := valid.aboveAccLo; omega, callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h), ?_,
     ?_, ?_⟩, len, stride⟩
   · rw [slots]
-    exact mem_callerSlotsOfSpecs.2 ⟨k, h, nd, rfl⟩
+    unfold cpiSlotAt
+    have own : callerSlotOfSpec (accPtr ACC_MEM_LO specs k) (specs[k]'h) ∈ callerSlotsOfSpecs ACC_MEM_LO specs :=
+      mem_callerSlotsOfSpecs.2 ⟨k, h, nd, rfl⟩
+    cases found : (callerSlotsOfSpecs ACC_MEM_LO specs).find?
+        (fun c => c.info.lamportsPtr == accPtr ACC_MEM_LO specs k + ABI.accLamportsOffset) with
+    | none => exact absurd (beq_self_eq_true _) (List.find?_eq_none.1 found _ own)
+    | some c =>
+      obtain ⟨j, hj, ndj, rfl⟩ := mem_callerSlotsOfSpecs.1 (List.mem_of_find?_eq_some found)
+      have same := beq_iff_eq.1 (List.find?_some found :)
+      have pointers : accPtr ACC_MEM_LO specs j = accPtr ACC_MEM_LO specs k := by
+        have := congrArg (fun v => v - ABI.accLamportsOffset) same
+        simpa [callerSlotOfSpec, UInt64.add_sub_cancel] using this
+      have offsets := congrArg UInt64.toNat pointers
+      rw [valid.accPtr_toNat (Nat.le_of_lt hj), at_] at offsets
+      have : j = k := by
+        rcases Nat.lt_trichotomy j k with less | equal | more
+        · have := offset_grows valid less (Nat.le_of_lt h)
+          omega
+        · exact equal
+        · have := offset_grows valid more (Nat.le_of_lt hj)
+          omega
+      subst this
+      rfl
   · change _ + 88 + (specs[k]'h).dataLen.toNat + _ ≤ _
     omega
   · rw [len]
     exact Nat.le_add_right _ _
 
 /-- A word of an account's header is outside every account's data. -/
-private theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
+theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
     (hj : j < specs.length) (wide : 88 ≤ (specs[i]'hi).stride.toNat) {len off : Nat}
     (inside : 88 + len ≤ (specs[j]'hj).stride.toNat) (fits : off + 8 ≤ len) :
     ACC_MEM_LO.toNat + 8 + accOffsetNat specs i + 88 ≤ ACC_MEM_LO.toNat + 8 + accOffsetNat specs j + 88 + off ∨
@@ -266,7 +310,7 @@ private theorem writeU64_patch (s : SvmState) (g : LeanSVM.Compiler.StackHostFre
       { s.writeU64 p v with cpiHandler := g, callerSlots := c } := by
   simp only [SvmState.writeU64, SvmState.writeU32, SvmState.writeU16, writeU8_patch]
 
-private theorem clock_quiet : CpiSafeBound.Quiet getClockSlot := by
+theorem clock_quiet : CpiSafeBound.Quiet getClockSlot := by
   unfold getClockSlot getClock
   refine (stackAlloc_quiet _).bind fun buf => CpiSafeBound.Quiet.bind ?_ fun _ => (require_quiet _ _).bind fun _ => loadU64_quiet _
   intro g c s
@@ -279,25 +323,23 @@ private theorem clock_quiet : CpiSafeBound.Quiet getClockSlot := by
     · simp only [writeU64_patch]
       rfl
 
-/-- At the top of the stack the clock read succeeds, takes 40 bytes and leaves the account input alone. -/
-private theorem clock_run {s : SvmState} (top : s.stackSp = STACK_MEM_HI) :
-    ∃ now w, getClockSlot s = .ok now w ∧ w.stackSp = STACK_MEM_HI - 40 ∧
+/-- In the stack the clock read succeeds, takes 40 bytes and leaves the account input alone. -/
+theorem clock_run {s : SvmState} {sp : Ptr} (top : s.stackSp = sp) (zero : ((sp - 40) == 0) = false)
+    (inStack : (decide ((sp - 40).toNat ≥ ACC_MEM_LO.toNat) || (sp - 40).toNat % 8 != 0) = false)
+    (buf : (sp - 40).toNat + 40 ≤ ACC_MEM_LO.toNat) :
+    ∃ now w, getClockSlot s = .ok now w ∧ w.stackSp = sp - 40 ∧
       ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a := by
-  have alloc : stackAlloc 40 s = .ok (STACK_MEM_HI - 40) { s with stackSp := STACK_MEM_HI - 40 } := by
+  have alloc : stackAlloc 40 s = .ok (sp - 40) { s with stackSp := sp - 40 } := by
     rw [DslBoundCpiExt.stackAlloc_ok_ext s 40 (by decide), top]
-  have zero : ((STACK_MEM_HI - 40) == 0) = false := by decide
-  have inStack : (decide ((STACK_MEM_HI - 40).toNat ≥ ACC_MEM_LO.toNat) || (STACK_MEM_HI - 40).toNat % 8 != 0) =
-      false := by decide
   unfold getClockSlot getClock
   rw [CheckedDispatch.bind_ok alloc]
   unfold sysGetClock
   simp only [Bind.bind, SolanaM.bind, zero, inStack, Bool.false_eq_true, ↓reduceIte, SolanaM.require, beq_self_eq_true,
     rawLoadU64]
   refine ⟨_, _, rfl, rfl, fun a high => ?_⟩
-  have buf : (STACK_MEM_HI - 40).toNat + 40 ≤ ACC_MEM_LO.toNat := by decide
   have small : ACC_MEM_LO.toNat < 2 ^ 63 := by decide
   have field : ∀ k : UInt64, k.toNat ≤ 32 →
-      (STACK_MEM_HI - 40 + k).toNat = (STACK_MEM_HI - 40).toNat + k.toNat := fun k h => by
+      (sp - 40 + k).toNat = (sp - 40).toNat + k.toNat := fun k h => by
     rw [UInt64.toNat_add]
     exact Nat.mod_eq_of_lt (by omega)
   have past : ∀ (t : SvmState) (p v : UInt64), p.toNat + 8 ≤ ACC_MEM_LO.toNat → (t.writeU64 p v).mem a = t.mem a :=
@@ -331,39 +373,19 @@ private theorem then_blind [GuardCode] {C : Clear} {α β : Type} {act : SolanaM
 
 private theorem emit_blind (e : Event) : Blind e.emit := fun _ _ => rfl
 
-/-- **The entry, for any form of call.** `safe` and `bounded` are the handler's own, as `TransactionHandler.ran`
-takes them: its writes lie in its accounts' data, and its reads lie in the accounts. -/
-theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
-    (h : UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
-    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
-    (after : ∀ (x : Input) [GuardCode] now a slot new p, GuardedAfter (C x) p ((h now).after a slot new p))
-    (dupErr : UInt64) :
-    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
-  intro x s contract _ _
-  obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
-  rw [contract.ptrEq] at valid records
-  have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
-    (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
-  generalize guarded : guardHandler (C x) s.cpiHandler = g
-  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by
-    cases step <;> rfl
-  rw [finish]
-  unfold Handler.entry
-  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
-  · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
-    rfl
-  rw [goes { s with cpiHandler := g } rfl, goes s rfl]
-  generalize cursor : parsedCursor specs ixLen n = p
-  obtain ⟨now, w, clock, stack, above⟩ := clock_run contract.modelStackStart
-  have kept := clock_quiet.kept clock
-  have clockGuarded : getClockSlot { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
-    have run : getClockSlot { s with cpiHandler := g } = patch g s.callerSlots (getClockSlot s) :=
-      clock_quiet g s.callerSlots s
-    rw [run, clock, ← kept.2]
-    rfl
-  rw [CheckedDispatch.bind_ok clockGuarded, CheckedDispatch.bind_ok clock]
-  have validW : ValidSerializedInput w ACC_MEM_LO specs ixLen := valid_above above valid
-  have slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := kept.2.trans slots
+/-- **The body of a handler**, from any state in which the input is laid out, the record is the input's and the
+stack is at `top`: it runs the same under the guard, if its `after` does. -/
+theorem run_runsSame [GuardCode] {C : Clear} {top : Ptr} {k n : Nat} {len : UInt64} {α β : Type}
+    (h : Handler k (Fin n) len α β) (safe : h.toUpdateN.Safe) (bounded : h.toUpdateN.Bounded)
+    {specs : List SerializedAccSpec} {ixLen : UInt64} {w : SvmState} {g : LeanSVM.Compiler.StackHostFree.Handler}
+    (validW : ValidSerializedInput w ACC_MEM_LO specs ixLen)
+    (slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) (stack : w.stackSp = top)
+    (count : n ≤ specs.length) (fresh : ∀ i : Fin n, dupAt specs i.val = false) (guarded : guardHandler C w.cpiHandler = g)
+    (now : UInt64) (after : ∀ a new, GuardedAfter C top (parsedCursor specs ixLen n)
+      (h.after a now new (parsedCursor specs ixLen n))) :
+    h.run (pure now) (parsedCursor specs ixLen n) { w with cpiHandler := g } =
+      withCpi g (h.run (pure now) (parsedCursor specs ixLen n) w) := by
+  generalize cursor : parsedCursor specs ixLen n = p at after ⊢
   unfold Handler.run
   by_cases long : p.ix.len >= len
   case neg =>
@@ -386,13 +408,13 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
     exact decodes (s := { w with cpiHandler := g }) (ValidSerializedInput.of_mem_eq (s1 := w) (s2 := { w with cpiHandler := g }) rfl validW)
       count longNat
   have inputSize : (parsedInputs w specs ixLen n).ix.size = ixLen.toNat := bytes_size _ _ _
-  have readable := bounded now (parsedInputs w specs ixLen n) (by omega)
-  have readRun : (h now).toUpdateN.read.run p w = Query.result w ((h now).toUpdateN.read.eval _) :=
-    (h now).toUpdateN.read.valid dec readable
-  have readRunG : (h now).toUpdateN.read.run p { w with cpiHandler := g } =
-      Query.result { w with cpiHandler := g } ((h now).toUpdateN.read.eval _) :=
-    (h now).toUpdateN.read.valid decG readable
-  cases found : (h now).toUpdateN.read.eval (parsedInputs w specs ixLen n) with
+  have readable := bounded (parsedInputs w specs ixLen n) (by omega)
+  have readRun : h.toUpdateN.read.run p w = Query.result w (h.toUpdateN.read.eval _) :=
+    h.toUpdateN.read.valid dec readable
+  have readRunG : h.toUpdateN.read.run p { w with cpiHandler := g } =
+      Query.result { w with cpiHandler := g } (h.toUpdateN.read.eval _) :=
+    h.toUpdateN.read.valid decG readable
+  cases found : h.toUpdateN.read.eval (parsedInputs w specs ixLen n) with
   | error c =>
     rw [found] at readRun readRunG
     change SolanaM.bind _ _ _ = withCpi g (SolanaM.bind _ _ w)
@@ -401,30 +423,30 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
     rfl
   | ok a =>
     rw [found] at readRun readRunG
-    rw [CheckedDispatch.bind_ok (show (h now).toUpdateN.read.run p { w with cpiHandler := g } =
+    rw [CheckedDispatch.bind_ok (show h.toUpdateN.read.run p { w with cpiHandler := g } =
         .ok a { w with cpiHandler := g } from readRunG),
-      CheckedDispatch.bind_ok (show (h now).toUpdateN.read.run p w = .ok a w from readRun),
+      CheckedDispatch.bind_ok (show h.toUpdateN.read.run p w = .ok a w from readRun),
       pure_bind]
-    cases computed : ((h now).compute a now).eval with
+    cases computed : (h.compute a now).eval with
     | error c =>
       change SolanaM.bind _ _ _ = withCpi g (SolanaM.bind _ _ w)
       unfold SolanaM.bind
-      rw [((h now).compute a now).valid, ((h now).compute a now).valid, computed]
+      rw [(h.compute a now).valid, (h.compute a now).valid, computed]
       rfl
     | ok new =>
-      have run : ∀ t : SvmState, ((h now).compute a now).run t = .ok new t := fun t => by
-        rw [((h now).compute a now).valid, computed]
+      have run : ∀ t : SvmState, (h.compute a now).run t = .ok new t := fun t => by
+        rw [(h.compute a now).valid, computed]
         rfl
       rw [CheckedDispatch.bind_ok (run _), CheckedDispatch.bind_ok (run _), emitTargets_valid,
         LeanSVM.Verify.Handler.wordStoresN_run, LeanSVM.Verify.Handler.wordStoresN_run]
-      generalize ptrs : (fun i => AccountView.dataPtr (p.slot ((h now).targets i))) = ps
-      generalize words : (fun i => ((h now).fields i a now new).words) = fs
+      generalize ptrs : (fun i => AccountView.dataPtr (p.slot (h.targets i))) = ps
+      generalize words : (fun i => (h.fields i a now new).words) = fs
       rw [wordsN_handler g k ps fs w]
-      have evaluated : (h now).toUpdateN.eval (parsedInputs w specs ixLen n) now = .ok fs := by
+      have evaluated : h.toUpdateN.eval (parsedInputs w specs ixLen n) now = .ok fs := by
         rw [UpdateN.eval_ok]
         exact ⟨by omega, a, found, new, computed, words⟩
-      have fit := (safe now _ _ _ evaluated).2
-      have standing : Standing p (writeWordsN k ps fs w) := by
+      have fit := (safe _ _ _ evaluated).2
+      have standing : Standing top p (writeWordsN k ps fs w) := by
         have only := wordsN_only_mem k ps fs w
         have stackKept : (writeWordsN k ps fs w).stackSp = w.stackSp := by rw [only]
         have slotsKept : (writeWordsN k ps fs w).callerSlots = w.callerSlots := by rw [only]
@@ -440,14 +462,14 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
         have same : (writeWordsN k ps fs w).readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) =
             w.readU64 (accPtr ACC_MEM_LO specs i.val + ABI.accDataLenOffset) := by
           refine LeanSVM.Verify.MemBytes.readU64_congr fun b bSmall => wordsN_outside _ _ _ _ _ fun t f inside => ?_
-          have targetHere : ((h now).targets t).val < specs.length := by omega
+          have targetHere : (h.targets t).val < specs.length := by omega
           obtain ⟨_, targetLength, targetWide⟩ := parsed_account validW targetHere (fresh _) slotsW
-          have fits : f.1.toNat + 8 ≤ (specs[((h now).targets t).val]'targetHere).dataLen.toNat := by
+          have fits : f.1.toNat + 8 ≤ (specs[(h.targets t).val]'targetHere).dataLen.toNat := by
             have := (fit t).2.2 f inside
             change f.1.toNat + 8 ≤ (bytes w _ _).size at this
             rw [bytes_size] at this
             change f.1.toNat + 8 ≤
-              (w.readU64 (accPtr ACC_MEM_LO specs ((h now).targets t).val + ABI.accDataLenOffset)).toNat at this
+              (w.readU64 (accPtr ACC_MEM_LO specs (h.targets t).val + ABI.accDataLenOffset)).toNat at this
             rwa [targetLength] at this
           have noWrap := validW.noWrap
           have total := accOffsetNat_add_stride_le_total targetHere
@@ -456,9 +478,9 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
           have selfAt := validW.accPtr_toNat (Nat.le_of_lt here)
           have n88 : ABI.accDataOffset.toNat = 88 := rfl
           have n80 : ABI.accDataLenOffset.toNat = 80 := rfl
-          have dataAt : (AccountView.dataPtr (p.slot ((h now).targets t)) + f.1).toNat =
-              ACC_MEM_LO.toNat + 8 + accOffsetNat specs ((h now).targets t).val + 88 + f.1.toNat := by
-            have slot : p.slot ((h now).targets t) = accPtr ACC_MEM_LO specs ((h now).targets t).val := by
+          have dataAt : (AccountView.dataPtr (p.slot (h.targets t)) + f.1).toNat =
+              ACC_MEM_LO.toNat + 8 + accOffsetNat specs (h.targets t).val + 88 + f.1.toNat := by
+            have slot : p.slot (h.targets t) = accPtr ACC_MEM_LO specs (h.targets t).val := by
               subst cursor
               rfl
             rw [slot]
@@ -470,24 +492,63 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
             rw [u64_add_ofNat_toNat_noWrap (by rw [UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]; omega),
               UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]
           subst ptrs
-          have apart := header_apart here targetHere (by omega) (len := (specs[((h now).targets t).val]'targetHere).dataLen.toNat)
+          have apart := header_apart here targetHere (by omega) (len := (specs[(h.targets t).val]'targetHere).dataLen.toNat)
             (off := f.1.toNat) (by omega) fits
           dsimp only
           rw [dataAt, byteAt]
           omega
-        obtain ⟨low, cs, mem, lamports, high, current⟩ := account
-        exact ⟨low, cs, slotsKept ▸ mem, lamports, high, by rw [same]; exact current⟩
+        obtain ⟨low, cs, found, high, current⟩ := account
+        exact ⟨low, cs, slotsKept ▸ found, high, by rw [same]; exact current⟩
       subst guarded
-      have keptHandler : (writeWordsN k ps fs w).cpiHandler = s.cpiHandler := by
+      have keptHandler : (writeWordsN k ps fs w).cpiHandler = w.cpiHandler := by
         rw [wordsN_only_mem k ps fs w]
-        exact kept.1
-      have step := after x now a now new p _ standing
+      have step := after a new _ standing
       rw [keptHandler] at step
-      have whole := then_blind (C := C x) (s := writeWordsN k ps fs w)
-        (next := fun _ => ((h now).event a now new).emit) (act := (h now).after a now new p)
+      have whole := then_blind (C := C) (s := writeWordsN k ps fs w)
+        (next := fun _ => (h.event a now new).emit) (act := h.after a now new p)
         (by rw [keptHandler]; exact step) (fun _ => emit_blind _)
       rw [keptHandler] at whole
       exact whole
+
+/-- **The entry, for any form of call.** `safe` and `bounded` are the handler's own, as `TransactionHandler.ran`
+takes them: its writes lie in its accounts' data, and its reads lie in the accounts. -/
+theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β : Type}
+    (h : UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
+    (after : ∀ (x : Input) [GuardCode] now a slot new p, GuardedAfter (C x) (STACK_MEM_HI - 40) p ((h now).after a slot new p))
+    (dupErr : UInt64) :
+    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
+  intro x s contract _ _
+  obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
+  rw [contract.ptrEq] at valid records
+  have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
+    (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
+  generalize guarded : guardHandler (C x) s.cpiHandler = g
+  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by
+    cases step <;> rfl
+  rw [finish]
+  unfold Handler.entry
+  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
+  · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
+    rfl
+  rw [goes { s with cpiHandler := g } rfl, goes s rfl]
+  generalize cursor : parsedCursor specs ixLen n = p
+  obtain ⟨now, w, clock, stack, above⟩ := clock_run contract.modelStackStart (by decide) (by decide) (by decide)
+  have kept := clock_quiet.kept clock
+  have clockGuarded : getClockSlot { s with cpiHandler := g } = .ok now { w with cpiHandler := g } := by
+    have run : getClockSlot { s with cpiHandler := g } = patch g s.callerSlots (getClockSlot s) :=
+      clock_quiet g s.callerSlots s
+    rw [run, clock, ← kept.2]
+    rfl
+  rw [CheckedDispatch.bind_ok clockGuarded, CheckedDispatch.bind_ok clock]
+  have validW : ValidSerializedInput w ACC_MEM_LO specs ixLen := valid_above above valid
+  have slotsW : w.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := kept.2.trans slots
+  have finalRun := run_runsSame (C := C x) (top := STACK_MEM_HI - 40) (g := g) (h now) (safe now) (bounded now) validW slotsW stack
+    count fresh (by rw [show w.cpiHandler = s.cpiHandler from (kept.1)]; exact guarded) now
+    (fun a new => by rw [cursor]; exact after x now a now new p)
+  rw [cursor] at finalRun
+  exact finalRun
+
 
 /-- What a handler with calls of a `BoundCpiSpecExt` declares: its step is that call, signed or not, or none. -/
 def Declares {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) len α β)
