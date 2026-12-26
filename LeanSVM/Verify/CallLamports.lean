@@ -531,7 +531,7 @@ theorem funds_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin m
 
 /-- A writable account that the called program does not own keeps its owner and data through a call to a program that
 is not linked. Its lamports are what the call returned: the runtime's guard keeps the sum (`cpiLamportsBalanced`), not
-who may lower them. -/
+who may lower them. If the call did not lower the cell of this account, its lamports do not fall either. -/
 theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin ms.length)}
     {before w u done : SvmState}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
