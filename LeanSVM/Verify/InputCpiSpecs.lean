@@ -39,6 +39,7 @@
   ZERO `sorry`, ZERO `axiom`, ZERO `native_decide`, ZERO `bv_decide`, ZERO `maxHeartbeats` bumps.
 -/
 import LeanSVM.Verify.ChainExt
+import LeanSVM.Verify.ReadBytesInverse
 import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.CryptoPda
 
@@ -1023,10 +1024,11 @@ theorem cpiAddrWritable_of_owned_dataLen (origMem proposedMem : UInt64 → UInt8
     (info : CpiAccountInfo) (a : UInt64)
     (hMem : info ∈ cpiActiveInfos origMem inv) (hWrt : cpiMetaAllowsWrite origMem inv info = true)
     (hOwn : memEq32 origMem info.ownerPtr inv.progKeyPtr = true)
+    (hChanged : memReadU64 proposedMem (info.infoPtr + 16) ≠ info.dataLen)
     (hIn : a - (info.lamportsPtr + 8) < 8) :
     cpiAddrWritable origMem proposedMem inv a = true := by
   unfold cpiAddrWritable; refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
-  unfold cpiAccountWritable cpiWriteWindowOf; simp [hWrt, hOwn, CpiWriteWindow.contains, hIn]
+  unfold cpiAccountWritable cpiWriteWindowOf; simp [hWrt, hOwn, CpiWriteWindow.contains, hChanged, hIn]
 
 /-- Monotonicity of `cpiAddrWritable` in writeback mode: any `.direct`-writable byte is
     also writable under any `CpiWritebackMode` (including `.committed`). -/
@@ -1054,6 +1056,45 @@ theorem cpiAddrWritable_mono_mode (origMem proposedMem : UInt64 → UInt8)
     · have hWF : cpiMetaAllowsWrite origMem inv info = false :=
         Bool.eq_false_iff.mpr hW
       simp [hWF] at hAcc
+
+/-- After a call, a byte of a length word is the callee's: it is written when the length changed, and already there
+when it did not. -/
+theorem cpiCommit_dataLen_byte (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
+    (info : CpiAccountInfo) (a : UInt64) (mode : CpiWritebackMode)
+    (hMem : info ∈ cpiActiveInfos origMem inv) (hWrt : cpiMetaAllowsWrite origMem inv info = true)
+    (hOwn : memEq32 origMem info.ownerPtr inv.progKeyPtr = true ∨ mode = .committed)
+    (hNW : info.lamportsPtr.toNat + 16 ≤ 2 ^ 64)
+    (hOrig : memReadU64 origMem (info.lamportsPtr + 8) = info.dataLen)
+    (hBoth : memReadU64 proposedMem (info.lamportsPtr + 8) = memReadU64 proposedMem (info.infoPtr + 16))
+    (hIn : a - (info.lamportsPtr + 8) < 8) :
+    (if cpiAddrWritable origMem proposedMem inv a mode then proposedMem a else origMem a) = proposedMem a := by
+  by_cases hSame : memReadU64 proposedMem (info.infoPtr + 16) = info.dataLen
+  · have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hP : (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 := by
+      rw [u64_add_toNat_noWrap (by omega), h8]
+    have hLt := UInt64.lt_iff_toNat_lt.mp hIn
+    have hGe : (info.lamportsPtr + 8).toNat ≤ a.toNat := by
+      refine Nat.le_of_not_lt fun hlt => ?_
+      rw [UInt64.toNat_sub, h8] at hLt
+      have := a.toNat_lt
+      omega
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hGe), h8] at hLt
+    have byte : proposedMem a = origMem a :=
+      ReadBytesInverse.memEqRange_of_readU64 (s := { SvmState.empty with mem := proposedMem })
+        (s' := { SvmState.empty with mem := origMem }) (a := info.lamportsPtr + 8) (by omega)
+        (by rw [← memReadU64_eq_readU64, ← memReadU64_eq_readU64]; exact hBoth.trans (hSame.trans hOrig.symm))
+        a ⟨hGe, by rw [h8]; omega⟩
+    rw [byte, ite_self]
+  · have written : cpiAddrWritable origMem proposedMem inv a mode = true := by
+      rcases hOwn with owned | rfl
+      · exact cpiAddrWritable_mono_mode _ _ _ _ _
+          (cpiAddrWritable_of_owned_dataLen origMem proposedMem inv info a hMem hWrt owned hSame hIn)
+      · refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
+        unfold cpiAccountWritable cpiWriteWindowOf
+        simp [hWrt, CpiWriteWindow.contains, hSame, hIn,
+          show (CpiWritebackMode.committed == .committed) = true from rfl]
+    rw [written]
+    rfl
 
 /-- Exact spec & 10-byte write footprint of `CPI.writeMeta`. -/
 theorem writeMeta_ok_spec (metaPtr : Ptr) (acc : AccountView) (w sg : UInt8) (s s' : SvmState)

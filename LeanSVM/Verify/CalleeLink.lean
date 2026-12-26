@@ -2048,7 +2048,7 @@ theorem calleeLinked_syscall_rejection_preserves_caller
   have hCode : cpiRefusalCode s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-      s.unixTimestamp s.rent s.callerSlotOrigDataLens) = 1 := by
+      s.unixTimestamp s.rent s.callerSlots) = 1 := by
     unfold cpiRefusalCode
     rw [hRc]
     rfl

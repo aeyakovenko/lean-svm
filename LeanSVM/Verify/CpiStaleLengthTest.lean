@@ -1,10 +1,10 @@
 /-
-# A call with a stale data length is refused
+# A call with a stale data length
 
 A program fills in a `SolAccountInfo`, changes the length of the account, and calls with the old
 information. For an account of the calling program the VM lets this call SUCCEED: the callee sees the
-length in the information and the caller keeps the length it set (LiteSVM). The model's writeback from a
-linked callee would set the caller's length back, so the model refuses the call.
+length in the information and the caller keeps the length it set (LiteSVM). The model does the same, for an
+answered call and for a linked callee.
 -/
 import LeanSVM.CPI
 import LeanSVM.Verify.CalleeLink
@@ -61,9 +61,9 @@ def lengthAfter (before new : Nat) (linked : Bool) : Except UInt64 UInt64 :=
 
 #guard lengthAfter 16 16 false matches .ok 16
 #guard lengthAfter 16 16 true matches .ok 16
-#guard lengthAfter 32 16 false matches .error 1
-#guard lengthAfter 16 32 false matches .error 1
-#guard lengthAfter 32 16 true matches .error 1
-#guard lengthAfter 16 32 true matches .error 1
+#guard lengthAfter 32 16 false matches .ok 16
+#guard lengthAfter 16 32 false matches .ok 32
+#guard lengthAfter 32 16 true matches .ok 16
+#guard lengthAfter 16 32 true matches .ok 32
 
 end LeanSVM.Verify.CpiStaleLengthTest

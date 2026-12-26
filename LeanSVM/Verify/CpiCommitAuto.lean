@@ -933,8 +933,8 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
     · obtain ⟨-, r2, r3, r5, r6⟩ := hInfoPt info hMem hW
       have kept : cpiGrowthOk inv info info.dataLen = true := by simp [cpiGrowthOk]
       cases memEq32 origMem info.ownerPtr inv.progKeyPtr
-      · simp [r2, r3, kept]
-      · simp [r2, r3, kept, decide_eq_true r6]
+      · simp [cpiLensAgree, r2, r3, kept]
+      · simp [cpiLensAgree, r2, r3, kept, decide_eq_true r6]
   · unfold cpiLamportsBalanced
     exact beq_iff_eq.mpr (cpiLamportsSumDedup_eq_of_pointwise (cpiActiveInfos origMem inv)
       (fun info hMem hW => (hInfoPt info (cpiActiveInfos_mem hMem) hW).1)).symm

@@ -187,8 +187,9 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
     | none => rfl
     | some cs => exact decide_eq_true (hRec i hi cs found)
   refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], recorded⟩, ?_⟩
+  have agree : cpiLensAgree origMem prop i = true := by simp [cpiLensAgree, hInfo, hSlot]
   cases cpiMetaAllowsWrite origMem inv i <;> cases memEq32 origMem i.ownerPtr inv.progKeyPtr <;>
-    simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hInfo, hSlot,
+    simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hInfo, agree,
       beq_self_eq_true, decide_eq_true hMax, hLe, kept, Bool.and_self]
 
 private theorem inSpanNat_add64_ge_accLo {acc : UInt64} (hOk : AccPtrOk acc)

@@ -356,9 +356,21 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       refine UInt64.lt_iff_toNat_lt.mpr ?_
       rw [u64_sub_toNat_noWrap (by omega)]
       omega
-    rw [cpiAddrWritable_mono_mode _ _ _ _ _ (cpiAddrWritable_of_owned_dataLen u.mem prop _ _ x
-      hActive hMetaW hOwnSys hIn)]
-    rfl
+    have hNW : (pdaAcc + ABI.accLamportsOffset).toNat + 16 ≤ 2 ^ 64 := by
+      have h72 : (ABI.accLamportsOffset : UInt64).toNat = 72 := rfl
+      rw [u64_add_toNat_noWrap (by omega), h72]
+      omega
+    have hOrig : memReadU64 u.mem (pdaAcc + ABI.accLamportsOffset + 8) =
+        s0.readU64 (pdaAcc + ABI.accDataLenOffset) := by
+      rw [hLam8, memReadU64_eq_readU64]
+      have h80 : (ABI.accDataLenOffset : UInt64).toNat = 80 := rfl
+      have hAt : (pdaAcc + ABI.accDataLenOffset).toNat = pdaAcc.toNat + 80 := by
+        rw [u64_add_toNat_noWrap (by omega), h80]
+      refine readU64_eq_of_memEqRange (s1 := u) (s2 := s0) (by omega) fun y hy => C.accs y ?_
+      unfold inSpan at hy
+      omega
+    exact cpiCommit_dataLen_byte u.mem prop (groupInv u b signersPtr) (callerInfo s0 (b + 56) pdaAcc) x _ hActive
+      hMetaW (.inl hOwnSys) hNW hOrig (by dsimp only [callerInfo]; rw [hLam8]; exact hDL.trans hInfo16.symm) hIn
   · intro x hx
     rw [C.commit x]
     have hIn : x - AccountView.dataPtr pdaAcc < space := by

@@ -1112,19 +1112,18 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165)
       (within : ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
         info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
-      ((info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
+      ((info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8) || cpiCallerMayResize pre.mem inv info) &&
        (match cpiSlotAt inv.callerSlots info.lamportsPtr with
          | none => true
          | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) &&
        if !cpiMetaAllowsWrite pre.mem inv info then true
        else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
-         memReadU64 proposed (info.infoPtr + 16) == memReadU64 proposed (info.lamportsPtr + 8)
+         cpiLensAgree pre.mem proposed info
        else
          let newInfoLen := memReadU64 proposed (info.infoPtr + 16)
-         let newSlotLen := memReadU64 proposed (info.lamportsPtr + 8)
          (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
-         (newInfoLen == newSlotLen) &&
+         cpiLensAgree pre.mem proposed info &&
          (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
          (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
     have hGrow : cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) = true := by
@@ -1137,12 +1136,14 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       cases found : cpiSlotAt inv.callerSlots info.lamportsPtr with
       | none => rfl
       | some cs => exact decide_eq_true (within cs found)
-    simp only [hLen, Bool.true_and, hRec, hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hAgree : cpiLensAgree pre.mem proposed info = true := by
+      simp [cpiLensAgree, hI1, hS1]
+    simp only [hLen, Bool.true_or, Bool.true_and, hRec, hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split
-      · simp only [hI1, hS1, beq_self_eq_true]
-      · simp only [hL, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
+      · exact hAgree
+      · simp only [hL, hI1, hAgree, decide_eq_true_eq.mpr h165.1,
           decide_eq_true_eq.mpr h165.2, Bool.and_self]
   have small (info : CpiAccountInfo) (hL : info.dataLen = 165) :
       ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →

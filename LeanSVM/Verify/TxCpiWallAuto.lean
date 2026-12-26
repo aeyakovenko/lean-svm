@@ -50,7 +50,12 @@ theorem cpi_wall {ip ap al sp sl rc : UInt64} {s t : SvmState}
       rcases hacc with lam | ⟨own, cells⟩
       · exact Or.inl lam
       · simp only [own.symm, ↓reduceIte] at cells
-        exact Or.inr ⟨own.imp id committed_of_beq, by simpa only [or_assoc] using cells⟩
+        refine Or.inr ⟨own.imp id committed_of_beq, ?_⟩
+        rcases cells with (owner | ⟨-, lenInfo | lenSlot⟩) | data
+        · exact Or.inl owner
+        · exact Or.inr (Or.inl lenInfo)
+        · exact Or.inr (Or.inr (Or.inl lenSlot))
+        · exact Or.inr (Or.inr (Or.inr data))
 
 theorem direct_of_unlinked {s : SvmState} (h : s.linkedCalleeProgs = []) (inv : CpiInvocation) :
     cpiModeOf s inv = .direct := by simp only [cpiModeOf, h, List.contains_nil, Bool.false_eq_true, ↓reduceIte]

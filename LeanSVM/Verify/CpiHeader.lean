@@ -20,7 +20,7 @@ an account owned by the callee or returned by a committed invocation. -/
 private theorem header_byte (run : SignedCpiCallSpec call s t) {info : CpiAccountInfo}
     (active : info ∈ cpiActiveInfos s.mem (call.inv s)) (wr : cpiMetaAllowsWrite s.mem (call.inv s) info = true)
     (allowed : memEq32 s.mem info.ownerPtr (call.inv s).progKeyPtr = true ∨ cpiModeOf s (call.inv s) = .committed)
-    {x : Ptr} (field : x - info.lamportsPtr < 8 ∨ x - info.ownerPtr < 32 ∨ x - (info.lamportsPtr + 8) < 8) :
+    {x : Ptr} (field : x - info.lamportsPtr < 8 ∨ x - info.ownerPtr < 32) :
     t.mem x = proposal call s x := by
   rw [run.writeback]
   apply ite_eq_left
@@ -41,28 +41,35 @@ theorem writeback (run : SignedCpiCallSpec call s t)
     (wr : cpiMetaAllowsWrite s.mem (call.inv s) resolved[i] = true)
     (allowed : memEq32 s.mem resolved[i].ownerPtr (call.inv s).progKeyPtr = true ∨
       cpiModeOf s (call.inv s) = .committed)
-    (live : Live endState (accPtr ACC_MEM_LO (cpiCalleeAccSpecs s.mem (call.inv s)) i) owner size) :
+    (live : Live endState (accPtr ACC_MEM_LO (cpiCalleeAccSpecs s.mem (call.inv s)) i) owner size)
+    (fresh : memReadU64 s.mem (resolved[i].lamportsPtr + 8) = resolved[i].dataLen)
+    (bound : resolved[i].lamportsPtr.toNat + 16 ≤ 2 ^ 64) :
     Live t (views[i]'(geom.lenEq ▸ hi)) owner size := by
   have shape := geom.shape i hi
   have active := resolved_active res hi passed run.privileges wr
-  obtain ⟨lam, _, len, own, _⟩ :=
+  obtain ⟨lam, lenInfo, len, own, _⟩ :=
     commitCpiCalleeWritable_slot_readback (cs' := endState) res unique geom hi wr
-  rw [← proposalEq] at lam len own
+  rw [← proposalEq] at lam lenInfo len own
   have cancel (a b : UInt64) : a + b - a = b := by rw [UInt64.add_comm, UInt64.add_sub_cancel]
   have take := @header_byte _ _ _ run _ active wr allowed
-  have word (ptr : Ptr) (atPtr : ptr = resolved[i].lamportsPtr ∨ ptr = resolved[i].lamportsPtr + 8) :
-      t.readU64 ptr = memReadU64 (proposal call s) ptr := by
+  have money : t.readU64 resolved[i].lamportsPtr = memReadU64 (proposal call s) resolved[i].lamportsPtr := by
     apply CpiCommitted.word_eq
     intro k hk
     apply take
-    have small : UInt64.ofNat k < 8 := UInt64.lt_iff_toNat_lt.mpr (by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      exact hk)
-    rcases atPtr with rfl | rfl
-    · exact .inl (by simpa only [cancel] using small)
-    exact .inr (.inr (by simpa only [cancel] using small))
+    refine .inl ?_
+    rw [cancel, UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    exact hk
+  have length : t.readU64 (resolved[i].lamportsPtr + 8) =
+      memReadU64 (proposal call s) (resolved[i].lamportsPtr + 8) := by
+    apply CpiCommitted.word_eq
+    intro k hk
+    rw [run.writeback]
+    refine cpiCommit_dataLen_byte s.mem (proposal call s) (call.inv s) resolved[i] _ _ active wr allowed bound
+      fresh (len.trans lenInfo.symm) ?_
+    rw [cancel, UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    exact hk
   constructor
-  · rw [← shape.lamEq, word _ (.inl rfl), lam]
+  · rw [← shape.lamEq, money, lam]
     exact live.funded
   · change memReadPubkey t.mem (_ + ABI.accOwnerOffset) = owner
     rw [← shape.ownEq, ← live.owned]
@@ -71,13 +78,13 @@ theorem writeback (run : SignedCpiCallSpec call s t)
     rw [← memReadBytes_32_eq_pubkeyToBytes_mem, ← memReadBytes_32_eq_pubkeyToBytes_mem]
     apply CpiCommitted.bytes_eq
     intro k hk
-    refine Eq.trans (take (.inr (.inl ?_))) (own k hk)
+    refine Eq.trans (take (.inr ?_)) (own k hk)
     rw [cancel, UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     exact hk
   · have ptr : views[i]'(geom.lenEq ▸ hi) + ABI.accDataLenOffset = resolved[i].lamportsPtr + 8 := by
       rw [shape.lamEq, UInt64.add_assoc]
       rfl
-    rw [ptr, word _ (.inr rfl), len]
+    rw [ptr, length, len]
     exact live.length
 
 open LinkedCpiAuto

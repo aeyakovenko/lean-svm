@@ -196,7 +196,7 @@ theorem call_keeps_lamports (run : CpiStep call 0 s t)
       have either : (cpiModeOf s (call.inv s) == .committed) = true ∨
           memEq32 s.mem other.ownerPtr (call.inv s).progKeyPtr = true := own.symm
       simp only [either, ↓reduceIte] at cells
-      rcases cells with ((c | c) | c) | c
+      rcases cells with (c | ⟨-, c | c⟩) | c
       · exact Or.inl c
       · exact Or.inr (Or.inl c)
       · exact Or.inr (Or.inr (Or.inl c))
@@ -324,7 +324,7 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
       · exact .inr callee
       · rw [committed]
         exact .inl (by decide)
-  have copied (x : Ptr) (inside : x - writer.ownerPtr < 32 ∨ x - (writer.lamportsPtr + 8) < 8 ∨
+  have copied (x : Ptr) (inside : x - writer.ownerPtr < 32 ∨
       x - writer.dataPtr < cpiWritebackDataLen writer.dataLen (memReadU64 proposed (writer.infoPtr + 16))) :
       t.mem x = proposed x := by
     have there : cpiAddrWritable s.mem proposed (call.inv s) x (cpiModeOf s (call.inv s)) = true := by
@@ -333,9 +333,8 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
       simp only [allowed, mode, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains,
         Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
       refine .inr ⟨mode.symm, ?_⟩
-      rcases inside with c | c | c
-      · exact .inl (.inl (.inl c))
-      · exact .inl (.inr c)
+      rcases inside with c | c
+      · exact .inl (.inl c)
       · exact .inr c
     rw [mem, there]
     rfl
@@ -406,9 +405,6 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
   have shifted : (writer.lamportsPtr + 8).toNat = writer.lamportsPtr.toNat + 8 := by
     rw [UInt64.toNat_add, h8]
     omega
-  have newLength : memReadU64 t.mem (writer.lamportsPtr + 8) = memReadU64 proposed (writer.lamportsPtr + 8) :=
-    CpiCommitted.word_eq fun k small =>
-      copied _ (.inr (.inl (near _ k 8 small (by omega) (by decide))))
   have notData : ∀ o ∈ (call.inv s).infos, cpiMetaAllowsWrite s.mem (call.inv s) o = true → ∀ k : Nat, k < 32 →
       ¬ inSpanNat o.dataPtr (o.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
         (writer.ownerPtr + UInt64.ofNat k) := by
@@ -419,13 +415,24 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
     · exact (apart o member' allows one _ (sameOwner ▸ inOwner k small)).2 (.inl inside)
   obtain ⟨agree, zero⟩ := (policy.2 s.mem proposed (call.inv s) modelled notSelf handled).2.2.2 writer listed allowed
     notOurs' theirs notData agreed
+  have fresh : memReadU64 s.mem (writer.lamportsPtr + 8) = writer.dataLen := by
+    rw [sameLamports, sameLength, ← length info member ⟨rfl, rfl, rfl, rfl⟩, ← decoded]
+  have newLength : memReadU64 t.mem (writer.lamportsPtr + 8) = memReadU64 proposed (writer.lamportsPtr + 8) :=
+    CpiCommitted.word_eq fun k small => by
+      rw [mem]
+      exact cpiCommit_dataLen_byte s.mem proposed (call.inv s) writer _ _ active allowed
+        (mode.symm.imp id fun h => by
+          cases hm : cpiModeOf s (call.inv s) with
+          | direct => exact absurd (hm ▸ h) (by decide)
+          | committed => rfl) (by omega) fresh agree.symm
+        (near _ k 8 small (by omega) (by decide))
   intro k short far
   rw [← sameLamports] at short
   rw [← sameData]
   rw [newLength] at short
   have covered : k < (cpiWritebackDataLen writer.dataLen (memReadU64 proposed (writer.infoPtr + 16))).toNat :=
     writeback_covers (agree ▸ short) far (by omega)
-  rw [copied _ (.inr (.inr ?_))]
+  rw [copied _ (.inr ?_)]
   · exact memAllZero_at zero short
   · rw [UInt64.add_comm, UInt64.add_sub_cancel, UInt64.lt_iff_toNat_lt,
       UInt64.toNat_ofNat_of_lt' (by omega : k < 2 ^ 64)]
