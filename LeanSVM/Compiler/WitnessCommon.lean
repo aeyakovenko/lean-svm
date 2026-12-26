@@ -10,9 +10,26 @@ set_option autoImplicit false
 
 namespace LeanSVM.Compiler.WitnessCommon
 
-open LeanSVM SBPF Compiler Proofs CompileProofs LowerProofs ProgramRefinement
-open SpillReachability CertifiedAdmissibility HostSafeCert LowerSyscallFraming RuntimeFrameSafety
+open LeanSVM SBPF Verify Compiler Proofs CompileProofs LowerProofs ProgramRefinement
+open SpillReachability CertifiedAdmissibility HostSafeCert LowerSyscallFraming RuntimeFrameSafety LeanSVM.Verify.MemBytes
 open LowerObservation ExecutionContract ProgramCallRefinement ProgramMachine LowerReachEndToEnd
+
+/-- The largest immediate or offset a scan follows. -/
+def maxStep : Nat := 4096
+/-- The largest offset or number a scan keeps. -/
+def maxOff : Nat := 2 ^ 20
+
+/-- The 8-byte word at `a`. -/
+def wordAt (mem : Memory) (a : UInt64) : UInt64 := ({ mem := mem } : SvmState).readU64 a
+
+theorem wordAt_store (mem : Memory) (a b v : UInt64) :
+    wordAt (storeBytes mem a .b8 v) b = (({ mem := mem } : SvmState).writeU64 a v).readU64 b := by
+  have h := svmState_writeU64_eq_storeBytes ({ mem := mem } : SvmState) a v
+  change _ = wordAt (({ mem := mem } : SvmState).writeU64 a v).mem b
+  rw [h]
+
+theorem add_toNat {a : UInt64} {k : Nat} (h : a.toNat + k < 2 ^ 64) : (a + UInt64.ofNat k).toNat = a.toNat + k := by
+  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega), Nat.mod_eq_of_lt h]
 
 def killReg {α : Type} (m : List (VReg × α)) (d : VReg) : List (VReg × α) := m.filter (fun kv => kv.1 != d)
 

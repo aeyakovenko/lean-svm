@@ -30,9 +30,6 @@ def Val.eval (input : UInt64) : Val → UInt64
   | .ptr k => input + UInt64.ofNat k
   | .num n => UInt64.ofNat n
 
-private def maxStep : Nat := 4096
-private def maxOff : Nat := 2 ^ 20
-
 def Val.bounded : Val → Bool
   | .ptr k => decide (k ≤ maxOff)
   | .num n => decide (n ≤ maxOff)
@@ -112,8 +109,6 @@ def checkSha256Args (p : Program) : Bool :=
         !b.params.toList.contains q && checkStmts q (initFacts q) b.stmts.toList
   | _ => false
 
-private def wordAt (mem : Memory) (a : UInt64) : UInt64 := ({ mem := mem } : SvmState).readU64 a
-
 private structure Ok (input : UInt64) (F : Facts) (ir : IRState) : Prop where
   regs : ∀ r v, F.regs.lookup r = some v → v.bounded = true ∧ ir.vregs r = v.eval input
   words : ∀ k v, F.words.lookup k = some v →
@@ -155,12 +150,6 @@ private theorem input_add_toNat {input : UInt64} {k : Nat} (hIn : input = ACC_ME
   have hK : (UInt64.ofNat k).toNat = k := by
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   rw [hIn, UInt64.toNat_add, hK, Nat.mod_eq_of_lt (by omega)]
-
-private theorem wordAt_store (mem : Memory) (a b v : UInt64) :
-    wordAt (storeBytes mem a .b8 v) b = (({ mem := mem } : SvmState).writeU64 a v).readU64 b := by
-  have h := svmState_writeU64_eq_storeBytes ({ mem := mem } : SvmState) a v
-  change _ = wordAt (({ mem := mem } : SvmState).writeU64 a v).mem b
-  rw [h]
 
 private theorem ok_store {input : UInt64} {F : Facts} {ir : IRState} {base : VReg} {off : Int16}
     {v? : Option Val} {w : UInt64} (h : Ok input F ir) (hIn : input = ACC_MEM_LO)

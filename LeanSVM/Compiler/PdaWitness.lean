@@ -29,9 +29,6 @@ def Val.eval (input base : UInt64) : Val → UInt64
   | .input k => input + UInt64.ofNat k
   | .num n => UInt64.ofNat n
 
-private def maxStep : Nat := 4096
-private def maxOff : Nat := 2 ^ 20
-
 def Val.bounded : Val → Bool
   | .buf k | .input k => decide (k ≤ maxOff)
   | .num n => decide (n ≤ maxOff)
@@ -163,8 +160,6 @@ def AllocInside (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) (
     ReachD p ec hs x f fc d saved D (.stmts (.alloc dst size :: ss)) ir env → 0 ≤ size.toInt →
     floor ≤ (allocPtr ir.mem size).toNat ∧ (allocPtr ir.mem size).toNat + size.toInt.toNat ≤ stackCell.toNat
 
-private def wordAt (mem : Memory) (a : UInt64) : UInt64 := ({ mem := mem } : SvmState).readU64 a
-
 /-- The facts hold of a state, for the buffer at `base`. -/
 private structure Ok (input : UInt64) (floor : Nat) (base : UInt64) (F : Facts) (ir : IRState) : Prop where
   buffer : F.size = 0 ∨ floor ≤ base.toNat ∧ base.toNat + F.size ≤ stackCell.toNat
@@ -192,10 +187,6 @@ private theorem mem_killReg {α : Type} {m : List (VReg × α)} {d r : VReg} {v 
     r ≠ d ∧ (r, v) ∈ m := by
   obtain ⟨hm, hb⟩ := List.mem_filter.mp h
   exact ⟨bne_iff_ne.mp hb, hm⟩
-
-private theorem add_toNat {a : UInt64} {k : Nat} (h : a.toNat + k < 2 ^ 64) :
-    (a + UInt64.ofNat k).toNat = a.toNat + k := by
-  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega), Nat.mod_eq_of_lt h]
 
 private theorem ok_kill {input base w : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {d : VReg}
     (h : Ok input floor base F ir) : Ok input floor base (F.kill d) (ir.setVReg d w) := by
@@ -226,14 +217,6 @@ private theorem wordAt_outside {mem : Memory} {a b v : UInt64} {sz : MemSize} (h
     (h : ∀ j < memSizeNat sz, ∀ x : UInt64, b.toNat ≤ x.toNat → x.toNat < b.toNat + 8 → x ≠ a + UInt64.ofNat j) :
     wordAt (storeBytes mem a sz v) b = wordAt mem b :=
   readU64_of_mem_eq hb fun x h1 h2 => storeBytes_eq_outside _ _ _ _ _ fun j hj => h j hj x h1 h2
-
-private theorem wordAt_store (mem : Memory) (a v : UInt64) : wordAt (storeBytes mem a .b8 v) a = v := by
-  have h := svmState_writeU64_eq_storeBytes ({ mem := mem } : SvmState) a v
-  change _ = _ at h
-  have e : wordAt (storeBytes mem a .b8 v) a = (({ mem := mem } : SvmState).writeU64 a v).readU64 a := by
-    change _ = wordAt (({ mem := mem } : SvmState).writeU64 a v).mem a
-    rw [h]
-  rw [e, SvmState.readU64_writeU64_same]
 
 private theorem ok_store {input base w : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {sz : MemSize}
     {b : VReg} {off : Int16} {v? : Option Val} (h : Ok input floor base F ir) (hIn : input = ACC_MEM_LO)
@@ -288,7 +271,7 @@ private theorem ok_store {input base w : UInt64} {floor : Nat} {F : Facts} {ir :
           · cases e
             refine ⟨hb.2, hb.1, ?_⟩
             change wordAt (storeBytes ir.mem _ .b8 w) _ = _
-            rw [wordAt_store]
+            rw [wordAt_store, SvmState.readU64_writeU64_same]
             exact hv _ rfl hb.1
           · exact (keep j u hl).2
         next => exact only
@@ -567,9 +550,13 @@ private theorem memReadBytes_eq {m1 m2 : Memory} :
     have := h (i + 1) (Nat.succ_lt_succ hi)
     rwa [UInt64.ofNat_add, UInt64.add_comm (UInt64.ofNat i), ← UInt64.add_assoc] at this
 
+/-- Where a private byte can be: below the buffers, or between the stack cell and the input. -/
+def Apart (floor : Nat) (a : UInt64) : Prop :=
+  a.toNat < floor ∨ stackCell.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat
+
 /-- Where the bytes of a value can be: in the buffer or in the input. -/
 private theorem clear_bytes {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {v : Val} {n : Nat}
-    {priv : Ptr → Prop} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → a.toNat < floor)
+    {priv : Ptr → Prop} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a)
     (h : Ok ACC_MEM_LO floor base F ir) (hc : F.clear v n = true) :
     (v.eval ACC_MEM_LO base).toNat + n ≤ 2 ^ 64 ∧
       ∀ i < n, ¬ priv (v.eval ACC_MEM_LO base + UInt64.ofNat i) := by
@@ -590,18 +577,20 @@ private theorem clear_bytes {base : UInt64} {floor : Nat} {F : Facts} {ir : IRSt
     · have e : (Val.eval ACC_MEM_LO base (.buf j)).toNat = base.toNat + j := add_toNat (by omega)
       refine ⟨by omega, fun i hil bad => ?_⟩
       have := hPriv _ bad
-      rw [add_toNat (by omega), e] at this
+      unfold Apart at this
+      rw [add_toNat (a := Val.eval ACC_MEM_LO base (.buf j)) (by omega), e] at this
       omega
   | input j =>
     simp only [Facts.clear, decide_eq_true_eq] at hc
     have e : (Val.eval ACC_MEM_LO base (.input j)).toNat = ACC_MEM_LO.toNat + j := add_toNat (by omega)
     refine ⟨by omega, fun i hil bad => ?_⟩
     have := hPriv _ bad
-    rw [add_toNat (by omega), e] at this
+    unfold Apart at this
+    rw [add_toNat (a := Val.eval ACC_MEM_LO base (.input j)) (by omega), e] at this
     omega
 
 private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {priv : Ptr → Prop}
-    {machMem : Memory} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → a.toNat < floor)
+    {machMem : Memory} (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a)
     (h : Ok ACC_MEM_LO floor base F ir) (agree : ∀ a, ¬ priv a → ir.mem a = machMem a) :
     ∀ (len d : Nat), d + 16 * len ≤ F.size → (∀ i < len, F.seedOk (d + 16 * i) = true) →
       decodeSignerSeedGroup ir.mem (base + UInt64.ofNat d) len =
@@ -629,7 +618,7 @@ private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState
         have hkn : (base + UInt64.ofNat k).toNat = base.toNat + k := add_toNat (by omega)
         change SvmState.readU64 { mem := machMem } _ = SvmState.readU64 { mem := ir.mem } _
         refine readU64_of_mem_eq (s1 := { mem := machMem }) (s2 := { mem := ir.mem }) (by omega) fun x h1 h2 => ?_
-        exact (agree x fun bad => by have := hPriv x bad; omega).symm
+        exact (agree x fun bad => by have := hPriv x bad; unfold Apart at this; omega).symm
       have rp : memReadU64 ir.mem (base + UInt64.ofNat d) = p.eval ACC_MEM_LO base := wp.2.2
       have rn : memReadU64 ir.mem (base + UInt64.ofNat d + 8) = UInt64.ofNat n := by
         have := wn.2.2
@@ -660,7 +649,7 @@ private theorem seeds_eq {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState
 /-- What a call of the two needs of the run, from the facts at the call. -/
 private theorem safe_of_call {base : UInt64} {floor : Nat} {F : Facts} {ir : IRState} {priv D active : Ptr → Prop}
     {sym : String} {args : Array VReg} {env : Host} {machMem : Memory}
-    (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → a.toNat < floor)
+    (hF : floor ≤ ACC_MEM_LO.toNat) (hPriv : ∀ a, priv a → Apart floor a)
     (h : Ok ACC_MEM_LO floor base F ir) (hs : isPdaSym sym = true)
     (hc : checkCall F (sym == "sol_try_find_program_address") args = true)
     (hA : ∀ a, active a → D a) (hD : ∀ a, D a → priv a) (agree : MemAgreeOutside D ir.mem machMem) :
@@ -737,7 +726,7 @@ spill slots. -/
 theorem pdaArgs_safe {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} {floor : Nat}
     {priv D : Ptr → Prop} {f fc d saved dst sym args ss ir env machMem}
     (hC : checkPdaArgs p = true) (hIn : x.ptr = ACC_MEM_LO) (hF : floor ≤ ACC_MEM_LO.toNat)
-    (hA : AllocInside p ec hs x floor) (hPriv : ∀ a, priv a → a.toNat < floor)
+    (hA : AllocInside p ec hs x floor) (hPriv : ∀ a, priv a → Apart floor a)
     (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env)
     (hSym : isPdaSym sym = true)
     (hActive : ∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a) (hD : ∀ a, D a → priv a)
@@ -776,9 +765,29 @@ theorem pdaArgs_safe_of_spill {fcert : FrameLayoutCert} {scert : SpillProgCert} 
   have hCell := cell_toNat
   exact pdaArgs_safe hC hIn (floor := AllocBound.frameTop fcert.maxDepth) (by omega)
     (fun f fc d saved D dst size ss ir env hr _ => inside f fc d saved D dst size ss ir env hr)
-    (fun a h => below a (hPrivEq ▸ h)) hr hSym hActive hD agree
+    (fun a h => Or.inl (below a (hPrivEq ▸ h))) hr hSym hActive hD agree
 
 end LeanSVM.Compiler.PdaWitness
 
 open Lean Elab Command in
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.PdaWitness."
+
+namespace LeanSVM.Compiler.PdaWitness.Probe
+open LeanSVM SBPF Compiler
+
+/-- One descriptor at `buffer + 0` whose pointer comes from `first`, then the call. -/
+private def call (first : Stmt) : Program :=
+  { entry :=
+      { name := "probe", params := #[0],
+        blocks := #[{ id := 0, params := #[], stmts := #[.alloc 1 64, first, .store .b8 1 0 2, .constImm 3 4,
+          .store .b8 1 8 3, .constImm 4 1, .binImm .add64 5 1 16,
+          .syscall (some 6) "sol_create_program_address" #[1, 4, 0, 5]], term := .ret 6 }] },
+    helpers := #[], rodata := .empty }
+
+-- the input is a seed
+#guard checkPdaArgs (call (.binImm .add64 2 0 8)) = true
+-- a pointer loaded from memory or from the stack is not known
+#guard checkPdaArgs (call (.load .b8 2 0 8)) = false
+#guard checkPdaArgs (call (.loadStack .b8 2 (-8))) = false
+
+end LeanSVM.Compiler.PdaWitness.Probe
