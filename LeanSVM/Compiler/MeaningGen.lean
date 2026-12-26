@@ -623,6 +623,23 @@ private def callParam (ps : List MonoVar) : MonoCode → Option Nat
 private def loadWidth (fn : Lean.Name) : Option Nat :=
   [(`LeanSVM.rawLoadU8, 8), (`LeanSVM.rawLoadU16, 16), (`LeanSVM.rawLoadU32, 32), (`LeanSVM.rawLoadU64, 64)].lookup fn
 
+/-- How often `v` is read in the code. -/
+private partial def uses (v : MonoVar) : MonoCode → Nat
+  | .letBind _ rhs b => (rhsVars rhs).count v + uses v b
+  | .cases s alts dflt =>
+    (if s == v then 1 else 0) + (alts.map fun a => uses v a.2.2).foldl (· + ·) 0 +
+      (dflt.map (uses v)).getD 0
+  | .jp _ _ jb b => uses v jb + uses v b
+  | .jmp _ args => (atomVars args).count v
+  | .ret r => if r == v then 1 else 0
+  | .unreach => 0
+
+/-- Whether a term applies anything: text that copies of would multiply. -/
+private def compound (t : String) : Bool :=
+  let name := t.all fun c => c.isAlphanum || c == '_' || c == '(' || c == ')'
+  let literal := t.startsWith "(" && (t.drop 1).front.isDigit
+  !name && !literal
+
 private def storeWidth (fn : Lean.Name) : Option Nat :=
   [(`LeanSVM.rawStoreU8, 8), (`LeanSVM.rawStoreU16, 16), (`LeanSVM.rawStoreU32, 32),
     (`LeanSVM.rawStoreU64, 64)].lookup fn
@@ -1001,7 +1018,7 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
           pure (app, [s!"exact {tail}"])
       else
         let some shape := o.sig.result | fail s!"the result of {fn}"
-        step parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList proofs}" b
+        stepNamed parent path env v (shape.value s!"({app})") s!"node_app {proof} {argList proofs}" b
     | none =>
       if let ([.var a, .var w, .var st], .ret r) := (args, b) then
         if let some bits := storeWidth fn then
@@ -1027,19 +1044,32 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
         if bits < 64 && (name == "div" || name == "mod") then fail s!"no rule for {fn}"
         let rule := s!"{binaryRule bits name} {px} {py}"
         if let some op := comparisons.lookup name then
-          step parent path env v (.cond s!"{tx} {op} {ty}") rule b
+          stepNamed parent path env v (.cond s!"{tx} {op} {ty}") rule b
         else
           let some op := binaryOps.lookup name | fail s!"no rule for {fn}"
-          step parent path env v (valueOf bits s!"({tx} {op} {ty})") rule b
+          stepNamed parent path env v (valueOf bits s!"({tx} {op} {ty})") rule b
       | [.var x] =>
         let some to := target name | fail s!"no rule for {fn}"
         let (tx, px) ← int bits env x
-        step parent path env v (valueOf to s!"({tx}).{name}") s!"{conversionRule bits to} {px}" b
+        stepNamed parent path env v (valueOf to s!"({tx}).{name}") s!"{conversionRule bits to} {px}" b
       | _ => fail s!"no rule for a call of {fn}"
 
 private partial def step (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
     (rule : String) (b : MonoCode) : ReadM (String × List String) := do
   let (t, p) ← read parent (path ++ [0]) ((v, local' x) :: env) b
+  pure (t, s!"refine {lib}{rule} ?_" :: p)
+
+/-- `step` for a value that the generator computed. A value is text, so writing it at each place
+that reads it grows the file exponentially. A value read twice, or a structure that a call returns
+(each field repeats the call), is passed to a block of its own instead: there it has a name, and the
+text is written once. -/
+private partial def stepNamed (parent : String) (path : List Nat) (env : Env) (v : MonoVar) (x : Value)
+    (rule : String) (b : MonoCode) : ReadM (String × List String) := do
+  let repeated := match x with
+    | .record .. => x.leaves.any compound
+    | _ => 2 ≤ uses v b && x.leaves.any compound
+  unless repeated do return ← step parent path env v x rule b
+  let (t, p) ← enter parent (path ++ [0]) ((v, local' x) :: env) b
   pure (t, s!"refine {lib}{rule} ?_" :: p)
 
 /-- A block of its own after each load, store or call, so that no proof is deeper than a few nodes. -/
