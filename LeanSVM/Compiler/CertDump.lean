@@ -607,6 +607,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"def machHelper_{i} : _root_.LeanSVM.Compiler.MachineReplay.FunctionReplay :=\n" ++
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
     s!"    {hOffs[i]!} machHelperFast_{i}\n\n"
+  -- The slices `checkFrame` compared, one after the other, up to the end of the program.
+  let chunk := "_root_.LeanSVM.Compiler.CertChunk."
+  let slices := ("machEntryFast", entrySpec.codeL.size) ::
+    (List.range helperSpecs.length).map fun i => (s!"machHelperFast_{i}", helperSpecs[i]!.codeL.size)
+  let wholeSlices := slices.foldr (init := "(_root_.List.drop_eq_nil_of_le (by decide +kernel))")
+    fun (name, _) rest =>
+      s!"({chunk}drop_of_slice ({chunk}codeL_of_checkFrame {name}Frame)\n    {rest})"
   let helperSpecNames :=
     ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}"))
   let witness := if proveWitness then "syscallWitness" else "hSys"
@@ -726,8 +733,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    entryCertSpec.toFuncCert\n" ++
     "    [" ++ ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}.toFuncCert")) ++
     "] :=\n" ++
-    "  _root_.LeanSVM.Compiler.CertChunk.certifiedInsns_of_codeL entryCertSpec\n" ++
-    "    [" ++ helperSpecNames ++ "] (by kernel_rfl) (by kernel_rfl) (by decide +kernel)\n\n" ++
+    "  _root_.LeanSVM.Compiler.CertChunk.certifiedInsns_of_slices entryCertSpec\n" ++
+    "    [" ++ helperSpecNames ++ "] (by kernel_rfl) (by kernel_rfl)\n" ++
+    "    " ++ wholeSlices ++ "\n\n" ++
     "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   machEntry,\n" ++
