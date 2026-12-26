@@ -613,17 +613,13 @@ private def own : HarnessTx := callTx [account program 1]
 #guard !own.succeeds sendShorter
 #guard !own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
--- OPEN: Solana refuses this one.
-#guard own.succeeds raiseOverLimit
+#guard !own.succeeds raiseOverLimit
 #guard own.succeeds growAndPassOn
--- OPEN: Solana refuses this one.
-#guard own.succeeds renameKey
--- OPEN: Solana runs these two.
-#guard !(callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
-#guard !(callTx [account program 2, account program 1]).succeeds overwriteCount
--- OPEN: Solana refuses these two.
-#guard (callTx [{ account program 1 with isSigner := true }, account program 2]).succeeds renameSigner
-#guard own.succeeds markExecutable
+#guard !own.succeeds renameKey
+#guard (callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker
+#guard (callTx [account program 2, account program 1]).succeeds overwriteCount
+#guard !(callTx [{ account program 1 with isSigner := true }, account program 2]).succeeds renameSigner
+#guard !own.succeeds markExecutable
 #guard own.succeeds trueInfoFirst
 #guard !own.succeeds copiedInfoFirst
 
