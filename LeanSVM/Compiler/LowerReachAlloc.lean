@@ -26,27 +26,32 @@ def allocArgU64? (fcert : AllocFrontierCert) (nid : Nat) : List MonoAtom → Opt
   | .lit (.uint64 w) :: _ => some w
   | .var v :: _ => (nodeConsts fcert nid).lookup v
   | _ => none
+def checkSuccIdxWith (frontAt : Nat → Option NodeFrontier) (succs : List Nat) (p : Nat → NodeFrontier → Bool) : Bool :=
+  succs.all fun j => match frontAt j with | some nf' => p j nf' | none => false
 def checkSuccIdx (fcert : AllocFrontierCert) (succs : List Nat) (p : Nat → NodeFrontier → Bool) : Bool :=
-  succs.all fun j => match fcert.nodes[j]? with | some nf' => p j nf' | none => false
+  checkSuccIdxWith (fcert.nodes[·]?) succs p
 def constOkAfterBind (dst : MonoVar) (val? : Option UInt64) (prev next : List (MonoVar × UInt64)) : Bool :=
   next.all fun p =>
     (match val? with | some w => p.1 == dst && p.2 == w | none => false) ||
     (p.1 != dst && prev.contains p)
-def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
+/-- `checkNodeFrontier` with the lookups of other nodes as functions: the certificate reads them
+through a tree, since in the kernel `nodes[j]?` walks a list. -/
+def checkNodeFrontierWith (nodeAt : Nat → Option LowerNode) (frontAt : Nat → Option NodeFrontier)
+    (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
     (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (nid : Nat) (n : LowerNode) (nf : NodeFrontier) : Bool :=
   let siteOk := match nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n, n.callDepth? with
     | some site, some d => !checkStackAllocNodeCert rf ctx n || (decide (d ≤ layout.maxDepth) &&
         (nf.delta == UInt64.ofNat (4096 * d) + signExt16 site.off + UInt64.ofNat (align8 site.bytes)))
     | _, _ => true
   let cs := nodeConsts fcert nid
-  let sameSucc (cOk : List (MonoVar × UInt64) → Bool) := checkSuccIdx fcert n.succs fun j nf' =>
+  let sameSucc (cOk : List (MonoVar × UInt64) → Bool) := checkSuccIdxWith frontAt n.succs fun j nf' =>
     nf'.delta == nf.delta && nf'.retDelta? == nf.retDelta? && cOk (nodeConsts fcert j)
   let stepOk := match n.srcCode with
     | .letBind dst (.app fn args) body => match findDecl ctx.source fn with
-      | some d => n.succs.all fun cid => match ctx.cert.nodes[cid]?, fcert.nodes[cid]? with
+      | some d => n.succs.all fun cid => match nodeAt cid, frontAt cid with
         | some nc, some fc => nc.srcCode != d.body || (fc.delta == nf.delta &&
             (nodeConsts fcert cid).isEmpty &&
-            n.succs.all fun rid => match ctx.cert.nodes[rid]?, fcert.nodes[rid]? with
+            n.succs.all fun rid => match nodeAt rid, frontAt rid with
               | some nr, some fr => nr.srcCode != body ||
                   (fc.retDelta? == some fr.delta && fr.retDelta? == nf.retDelta? &&
                     (nodeConsts fcert rid).isEmpty)
@@ -54,7 +59,7 @@ def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
         | _, _ => false
       | none => if fn == `LeanSVM.rawStackAlloc then match allocArgU64? fcert nid args with
           | some w =>
-            checkSuccIdx fcert n.succs fun j nf' =>
+            checkSuccIdxWith frontAt n.succs fun j nf' =>
               nf'.delta == nf.delta - sourceAlign8 w && nf'.retDelta? == nf.retDelta? &&
                 constOkAfterBind dst none cs (nodeConsts fcert j)
           | none => false
@@ -67,6 +72,9 @@ def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
     | .ret _ => nf.retDelta? == none || nf.retDelta? == some nf.delta
     | .unreach => true
   siteOk && stepOk
+def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
+    (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (nid : Nat) (n : LowerNode) (nf : NodeFrontier) : Bool :=
+  checkNodeFrontierWith (ctx.cert.nodes[·]?) (fcert.nodes[·]?) layout fcert rf ctx nid n nf
 /-- The frontier check of the node at index `i`: see `LeanSVM.Compiler.CertChunk`, which checks
     the nodes in pieces. -/
 def checkFrontierNode (rf : LowerRegFacts.RegFactsCert) (layout : FrameLayoutCert)
@@ -314,6 +322,7 @@ theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
     cases hN.symm.trans hN0
     obtain ⟨nf', hNf'⟩ := hLk hN'
     have hStepOk := ((Bool.and_eq_true _ _).mp (hNodes _ _ _ hN hNf)).2
+    simp only [show checkSuccIdxWith (fcert.nodes[·]?) = checkSuccIdx fcert from rfl] at hStepOk
     refine ⟨_, nf', hN', hCode', hNf', ?_⟩
     cases hStep with
     | letVal hRhs =>

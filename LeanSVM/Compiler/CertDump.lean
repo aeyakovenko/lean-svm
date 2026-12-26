@@ -393,7 +393,8 @@ private def renderBundleChecks (nodes : Nat) : List String × String :=
   let count := (nodes + size - 1) / size
   let thms := (List.range count).map fun k =>
     s!"theorem frontierPiece_{k} : (_root_.List.range' {k * size} {min size (nodes - k * size)}).all\n" ++
-    s!"    {p} = true := by decide +kernel"
+    s!"    {p} = true :=\n" ++
+    s!"  {c}CertChunk.frontier_of_piece (by decide +kernel)"
   let join :=
     s!"theorem frontierFrom_{count} : (_root_.List.range' {nodes} 0).all\n" ++
     s!"    {p} = true := _root_.rfl\n" ++

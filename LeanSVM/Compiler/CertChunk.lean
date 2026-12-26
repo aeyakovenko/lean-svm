@@ -4,6 +4,7 @@
 -/
 import LeanSVM.Compiler.LowerReachEndToEnd
 import LeanSVM.Compiler.MachineReplayWalk
+import LeanSVM.Compiler.CodeTree
 import Lean.Elab.Tactic.Basic
 
 set_option autoImplicit false
@@ -43,7 +44,7 @@ theorem funcNodes_all {cert : LowerCert} {p : LowerNode → Bool} {label? : Opti
 `checkNoCodeAliasWith` and `checkSiteNodeConsistencyWith` compare every pair of nodes. Only a
 node with a checked allocation can make either fail, so the versions below filter first. -/
 
-open LowerReachAlloc LowerReachEndToEnd LowerStackAlloc LowerRegFacts Proofs
+open LowerReachAlloc LowerReachEndToEnd LowerStackAlloc LowerRegFacts Proofs RuntimeFrameSafety
 
 /-- `n` has a call site, a call depth and a checked stack allocation. -/
 def allocSite (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -137,6 +138,27 @@ theorem all_range_join {p : Nat → Bool} {first count rest : Nat}
     (List.range' first (count + rest)).all p = true := by
   rw [← List.range'_append_1, List.all_append, h, hrest]
   rfl
+
+/-- The frontier check of the nodes `l`, reading nodes through trees. -/
+def checkFrontierPiece (rf : RegFactsCert) (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
+    (ctx : LowerCtx) (l : List Nat) : Bool :=
+  let nodes := CodeTree.build 8 ctx.cert.nodes.toList
+  let fronts := CodeTree.build 8 fcert.nodes.toList
+  l.all fun i =>
+    match nodes.get i, fronts.get i with
+    | some n, some nf => checkNodeFrontierWith nodes.get fronts.get layout fcert rf ctx i n nf
+    | _, _ => false
+
+theorem frontier_of_piece {rf : RegFactsCert} {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
+    {ctx : LowerCtx} {l : List Nat} (h : checkFrontierPiece rf layout fcert ctx l = true) :
+    l.all (checkFrontierNode rf layout fcert ctx) = true := by
+  have hn : (CodeTree.build 8 ctx.cert.nodes.toList).get = (ctx.cert.nodes[·]?) :=
+    funext fun i => by rw [CodeTree.get_build, Array.getElem?_toList]
+  have hf : (CodeTree.build 8 fcert.nodes.toList).get = (fcert.nodes[·]?) :=
+    funext fun i => by rw [CodeTree.get_build, Array.getElem?_toList]
+  unfold checkFrontierPiece at h
+  simp only [hn, hf] at h
+  exact h
 
 theorem cursorBundle_of_pieces {rf : RegFactsCert} {b : CursorReplayBundle} {ctx : LowerCtx}
     {count : Nat}
