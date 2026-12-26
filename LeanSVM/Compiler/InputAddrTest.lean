@@ -3,9 +3,12 @@ import LeanSVM.Compiler.CertifyDriver
 /-!
 # The checker on an address read from data (lean-svm#173)
 
-A test of the checker, not an example to copy: the address comes out of the instruction data. With `inputAddr` the
-checker knows that the address is in the input, so a store through it cannot reach the program's stack. The same store
-without the check is refused. It has to be a store: a load through an unchecked address is accepted.
+A test of the checkers, not an example to copy: the address comes out of the instruction data. With `inputAddr` they
+know that the address is in the input, so an access through it cannot reach the program's stack.
+
+The strict compile runs the trace gate, which looks at stores only: that pair is checked below. The certificate
+checker also refuses the load without the check: `load` and `uncheckedLoad` are run through `certify --kernel-proof`
+by `scripts/check-certify-kernel.sh`, which also runs `entry`.
 -/
 
 set_option autoImplicit false
@@ -24,6 +27,17 @@ def unchecked (input : Ptr) : SolanaM Unit := do
   let (_, ix, _) ← Input.parse1 input
   let p ← loadU64 ix.ptr 0
   storeU64 p 0 1
+
+def load (input : Ptr) : SolanaM Unit := do
+  let (acc, ix, _) ← Input.parse1 input
+  let p ← loadU64 ix.ptr 0
+  let q ← inputAddr p 8
+  storeU64 (AccountView.dataPtr acc) 0 (← loadU64 q 0)
+
+def uncheckedLoad (input : Ptr) : SolanaM Unit := do
+  let (acc, ix, _) ← Input.parse1 input
+  let p ← loadU64 ix.ptr 0
+  storeU64 (AccountView.dataPtr acc) 0 (← loadU64 p 0)
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from do

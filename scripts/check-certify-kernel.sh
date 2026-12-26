@@ -23,7 +23,7 @@ lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningT
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
-  Examples.ShadowCertMacro
+  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -137,6 +137,11 @@ if grep -q "read-back not available" "$work/Examples.Counter.entrypoint.log"; th
   echo "FAIL: Examples.Counter.entrypoint was not read back"
   exit 1
 fi
+
+# A load through an address read from data: with `inputAddr` it is certified, without it the checker refuses.
+addr=LeanSVM.Compiler.InputAddrTest
+passes "$addr" "$addr.load" certifiedElf_so
+refused "$addr" "$addr.uncheckedLoad" "failed checkSpillProgFrame"
 
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
