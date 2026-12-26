@@ -333,7 +333,7 @@ theorem witness_fix5_liveStackAlloc_load (mem : UInt64 → UInt8) (host : Host) 
   have hAlc : checkAllocFrontier alBundle.frame alBundle.alloc alCtx = true := by decide +kernel
   have hClk : checkClockLayout alBundle.frame alBundle.clock alCtx = true := by decide +kernel
   have hDisj : checkStackAllocScratchDisjoint alBundle.alloc alBundle.clock alCtx = true := by decide +kernel
-  let call3 : CallSyntax := ⟨some 5, "alHelper", #[4], some ⟨4, -40, [(-40, 0)]⟩, [4088]⟩
+  let call3 : CallSyntax := ⟨.word (some 5), "alHelper", #[4], some ⟨4, -40, [(-40, 0)]⟩, [4088]⟩
   have hAbi24 : lowerPrivate alCtx x ((STACK_MEM_LO + 4096) + signExt16 (-40)) :=
     Or.inl ⟨alNodes[3],
       List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)),
