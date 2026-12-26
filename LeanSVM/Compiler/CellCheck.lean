@@ -8,7 +8,8 @@
 import LeanSVM.Compiler.CellNormalSound
 import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Compiler.StrictElfDischarge
-import LeanSVM.Compiler.LowerReachSafety
+import LeanSVM.Compiler.LowerABIEndToEnd
+import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Svm.Chain
 import LeanSVM.Verify.Hygiene

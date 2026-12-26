@@ -151,7 +151,7 @@ def readInputLowerCert : LowerCertificate.LowerCert :=
      ⟨5, readInputCodeErr, ⟨none, 2, 0⟩, [], [], some 0, .val, [6], .direct none⟩,
      ⟨6, .ret 5, ⟨none, 2, 1⟩, [(5, .reg 4)], [], some 0, .ret, [], .direct none⟩], 0, #[]⟩
 
-def readInputLowerReplay : LowerProgramReplay .cell :=
+def readInputLowerReplay : LowerProgramReplay :=
   ⟨readInputMono, [], readInputProg, readInputLowerCert,
    CheckedRegFacts.ofParts readInputProg (LowerRegFacts.computeRegFacts readInputProg)
      (by decide) (by decide) [] rfl,

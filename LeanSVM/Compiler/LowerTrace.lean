@@ -2789,8 +2789,6 @@ def emit (env : Lean.Environment) (entry : Lean.Name) (p : Program) : Except Str
   let ev ← emitRaw entry p m ro
   if LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert then
     return ev
-  else if LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert then
-    return ev
   else throw "replayed lowering certificate rejected"
 
 /-- Fast `emit` computing `computeRegFacts` and `computeNarrowFacts` once and sharing them
@@ -2803,28 +2801,18 @@ def emitFast (env : Lean.Environment) (entry : Lean.Name) (p : Program) :
   let ev ← emitRawWith rf nf entry p m ro
   if LowerStackCell.validateCellWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
     return ev
-  else if LowerABIEndToEnd.validateLowerProgramABIExactWith rf nf ev.monoProg ev.rodata p ev.lowerCert then
-    return ev
   else throw "replayed lowering certificate rejected"
 
 @[csimp] theorem emit_eq_fast : emit = emitFast := by
   funext env entry p
   unfold emit emitFast LowerStackCell.validateCell
   dsimp only
-  simp only [emitRaw_eq_with, LowerABIEndToEnd.validateLowerProgramABI_exact_eq]
-  cases LowerExtract.extractForLower env entry with
-  | error _ => rfl
-  | ok pair =>
-    dsimp only [bind, Except.bind]
-    cases emitRaw entry p pair.1 pair.2 with
-    | error _ => rfl
-    | ok _ => rfl
+  simp only [emitRaw_eq_with]
 
-/-- Successful emission always passes one of the two independent checkers. -/
+/-- Successful emission always passes the independent checker. -/
 theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
     (ev : LowerEvidence) (h : emit env entry p = .ok ev) :
-    LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert = true ∨
-      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert = true := by
+    LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert = true := by
   unfold emit at h
   cases hx : LowerExtract.extractForLower env entry with
   | error msg => simp [hx, bind, Except.bind] at h
@@ -2836,11 +2824,8 @@ theorem emit_valid (env : Lean.Environment) (entry : Lean.Name) (p : Program)
       simp only [hr] at h
       split at h
       · cases h
-        exact .inl ‹_›
-      · split at h
-        · cases h
-          exact .inr ‹_›
-        · cases h
+        assumption
+      · cases h
 
 /-- Raw replay preserves its supplied source and rodata. -/
 theorem emitRaw_extracted (entry : Lean.Name) (p : Program) (m : MonoProgram)
@@ -2877,10 +2862,7 @@ theorem emit_extracted (env : Lean.Environment) (entry : Lean.Name) (p : Program
         split at h
         · cases h
           rfl
-        · split at h
-          · cases h
-            rfl
-          · cases h
+        · cases h
       subst same
       obtain ⟨hm, hro⟩ := emitRaw_extracted entry p m ro _ hr
       simp [hm, hro]

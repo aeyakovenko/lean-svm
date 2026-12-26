@@ -129,12 +129,8 @@ def main (args : List String) : IO UInt32 := do
         unless elf.data == res.elfBytes.data do
           IO.eprintln s!"frame check failed: {path} differs from strict compiler output"
           return 1
-        let some ev := res.lowerEvidence? | do
-          IO.eprintln s!"frame check failed: {declStr} has no lowering evidence"
-          return 1
-        let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
         let layout := ReplayLayout.inferFrame res.rawProg
-        unless ReplayLayout.check ctx res.optProg res.entryCert res.helperCerts layout do
+        unless ReplayLayout.check res.rawProg res.optProg res.entryCert res.helperCerts layout do
           IO.eprintln s!"frame check failed: {declStr} rejected the inferred layout"
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
