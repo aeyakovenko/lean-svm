@@ -314,7 +314,7 @@ private theorem decodeCpiInfos_infoPtr (mem : UInt64 → UInt8) :
 
 /-- The accounts of a call lie below `2 ^ 64` with all the data they may have. `mem` and `args` are those of the call. -/
 def CallInside (mem : UInt64 → UInt8) (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) : Prop :=
-  ∀ info ∈ decodeCpiInfos mem args.2.1 args.2.2.1.toNat, info.dataLen.toNat ≤ MAX_ACCOUNT_DATA_LEN.toNat ∧
+  ∀ info ∈ decodeCpiInfos mem args.2.1 args.2.2.1.toNat,
     info.lamportsPtr.toNat + 16 + info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64
 
 /-- An address more than 32 bytes below the input is in none of the fields that a pinned account gives to the
@@ -392,7 +392,6 @@ theorem sysInvokeSignedC_mem_away {ix infos n seeds m rc : UInt64} {s t : SvmSta
   cases eq
   rw [Bool.not_eq_true]
   refine pinned_window_away _ high (UInt64.le_iff_toNat_le.mp input) ?_ owner data record'
-  have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := by decide
   have inc : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := by decide
   have none_ : (0 : UInt64).toNat = 0 := rfl
   rcases inside with inside | low
@@ -402,7 +401,7 @@ theorem sysInvokeSignedC_mem_away {ix infos n seeds m rc : UInt64} {s t : SvmSta
     split
     · exact cpiWritebackDataLen_top _ _
     · omega
-  obtain ⟨len, fits⟩ := inside info (cpiActiveInfos_mem active)
+  have fits := inside info (cpiActiveInfos_mem active)
   refine .inl ?_
   have sum : (info.dataLen + MAX_PERMITTED_DATA_INCREASE).toNat =
       info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
