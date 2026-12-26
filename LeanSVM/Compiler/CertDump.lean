@@ -674,6 +674,8 @@ tails of `varMap`s are one definition each, and each instruction of the source i
 
 /-- Nodes in one chunk theorem. -/
 private def chunkSize : Nat := 8
+/-- Instructions in one piece of the text's encoding. -/
+private def textPieceInsns : Nat := 64
 
 private structure Share where
   maps : Std.HashMap (String × String) String := {}
@@ -1117,6 +1119,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- The kernel checks every theorem below and nothing here is run.\n" ++
     "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
+  let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
+  let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++
+    "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
   let (monoText, srcNames) := renderMonoProg ev.monoProg
   let dataDefs :=
     monoText ++ "\n\n" ++
@@ -1133,10 +1138,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
     "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
+    "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n" ++
     renderSpillCert "spillCert" spillCert
-  let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx
   let lowerChecks : List (String × String) :=
     [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
@@ -1182,31 +1187,36 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       layout.maxDepth allocates
       (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg)
       spillCert res.optProg
+  -- The text is encoded in pieces from literals: the kernel appends byte arrays a byte at a time, and one
+  -- encoding of a whole program is deeper than its recursion bound.
+  let mut pieces : Array (Nat × Nat) := #[]
+  let mut pieceUnits : Array String := #[]
+  let mut pc := 0
+  let insns := res.insns.toList
+  for k in List.range ((insns.length + textPieceInsns - 1) / textPieceInsns) do
+    let xs := (insns.drop (k * textPieceInsns)).take textPieceInsns
+    let (bytes, next) ← ElfReplay.encodeSegment labelRes.1 roBase res.optProg.rodata.size pc xs
+    pieceUnits := pieceUnits.push <|
+      s!"def pieceI_{k} : _root_.List _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr xs) ++ "\n\n" ++
+      s!"def pieceB_{k} : _root_.List _root_.UInt8 :=\n" ++ fmtCompact 2 (reprStr bytes.data.toList) ++ "\n\n" ++
+      s!"theorem pieceOk_{k} : {encodeText} {pc} pieceI_{k}\n    = .ok (pieceB_{k}, {next}) := by kernel_rfl\n"
+    pieces := pieces.push (pc, next)
+    pc := next
+  let endPc := pc
+  -- The pieces together: proofs about appended lists, with nothing to evaluate.
+  let restDefs := "".intercalate ((List.range pieces.size).reverse.map fun k =>
+    let start := (pieces[k]!).1
+    let ok := s!"theorem textRestOk_{k} : {encodeText} {start} textRestI_{k}\n    = .ok (textRestB_{k}, {endPc}) :=\n"
+    if k + 1 == pieces.size then
+      s!"def textRestI_{k} := pieceI_{k}\ndef textRestB_{k} := pieceB_{k}\n" ++ ok ++ s!"  pieceOk_{k}\n\n"
+    else
+      s!"def textRestI_{k} := pieceI_{k} ++ textRestI_{k + 1}\ndef textRestB_{k} := pieceB_{k} ++ textRestB_{k + 1}\n" ++ ok ++
+      s!"  _root_.LeanSVM.Compiler.ElfReplay.encodeList_append _ _ _ _ _ _ _ _ _ _ pieceOk_{k} textRestOk_{k + 1}\n\n")
+  -- A goal on the replay's text chunk, turned into one on the number of bytes.
+  let toLength := "  have h : elfReplay.textChunk = textWitness := _root_.rfl\n  rw [h, textSize, textLen]\n"
+  -- The bytes of the ELF as a literal, and what is evaluated on them.
   let elfDefs :=
-    "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
-    "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
-    "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
-    "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
-    s!"  ⟨wholeInsns.toList, 0, {labelRes.2},\n" ++
-    "   match _root_.LeanSVM.Compiler.ElfReplay.encodeSegment labelWitness.finalLabels (if optProg.rodata.size " ++
-    "> 0 then 8 else 0)\n" ++
-    "       optProg.rodata.size 0 wholeInsns.toList with\n" ++
-    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, by kernel_rfl⟩\n\n" ++
-    "def elfBytes : _root_.ByteArray :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ " ++
-    "textWitness.bytes ++\n" ++
-    "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
-    "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
-    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
-    "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by decide +kernel\n" ++
-    "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by decide +kernel\n" ++
-    "theorem elfBound : optProg.rodata.size + elfReplay.textChunk.bytes.size + 512 < 2 ^ 64 := by\n" ++
-    "  decide +kernel\n\n" ++
-    "theorem elfReadback : _root_.LeanSVM.Compiler.verifyCertifiedElfBytes elfBytes\n" ++
-    "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
-    "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n" ++
+    "def elfBytes : _root_.ByteArray :=\n  " ++ renderByteArray 2 res.elfBytes ++ "\n\n" ++
     "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
     "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
     "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
@@ -1218,8 +1228,39 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n"
+  let textDefs :=
+    "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
+    s!"  ⟨wholeInsns.toList, [], 0, finalLabels, {labelRes.2}, by decide +kernel⟩\n\n" ++
+    restDefs ++
+    "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
+    "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
+    s!"  ⟨textRestI_0, 0, {endPc}, _root_.ByteArray.mk textRestB_0.toArray,\n" ++
+    "   _root_.LeanSVM.Compiler.ElfReplay.encodeSegment_of_list _ _ _ _ _ _ _ textRestOk_0⟩\n\n" ++
+    "theorem textSize : textWitness.bytes.size = textRestB_0.length := by\n" ++
+    "  show (textRestB_0.toArray).size = _\n  rw [_root_.List.size_toArray]\n" ++
+    s!"theorem textLen : textRestB_0.length = {res.textBytes} := by decide +kernel\n" ++
+    "theorem elfForm : elfBytes = _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata\n" ++
+    "    textWitness.bytes.size ++ textWitness.bytes ++\n" ++
+    "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size := by\n" ++
+    "  rw [textSize, textLen]\n" ++
+    "  apply _root_.LeanSVM.Compiler.CertChunk.byteArray_eq_of_toList\n" ++
+    "  simp only [textWitness, _root_.ByteArray.data_append, _root_.Array.toList_append]\n" ++
+    "  decide +kernel\n" ++
+    "theorem textInsns : textWitness.insns = wholeInsns.toList := by kernel_rfl\n\n" ++
+    "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
+    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
+    "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by\n" ++ toLength ++ "  all_goals decide\n" ++
+    "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by\n" ++
+    toLength ++ "  all_goals decide\n" ++
+    "theorem elfBound : optProg.rodata.size + elfReplay.textChunk.bytes.size + 512 < 2 ^ 64 := by\n" ++
+    toLength ++ "  all_goals decide +kernel\n\n" ++
+    "theorem elfReadback : _root_.LeanSVM.Compiler.verifyCertifiedElfBytes elfBytes\n" ++
+    "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
+    "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n"
   let replayDefs :=
-    lowerPost ++
+    lowerPost ++ textDefs ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "".intercalate (lowerChecks.map fun (name, stmt) =>
       s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
@@ -1356,7 +1397,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"end {modName}\n"
   return { header, base := dataDefs ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
            chunks := chunkThms ++ machThms ++ optThms,
-           side := elfDefs :: cellChecks.units ++ certChecks.units, rest := replayDefs }
+           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
