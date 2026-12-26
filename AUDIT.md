@@ -68,7 +68,8 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 - `--kernel-proof` refuses programs with stack buffers that call anything but the log, clock, rent and compute-unit
   syscalls and, as follows, other programs. It certifies a call to another program only if the call passes no account
   infos and no signer seeds, and a lemma tagged `calls_clear_lemma` shows what the call reads. A program with
-  read-only data that calls other programs is not supported yet, nor is one of them with a call depth over 32.
+  read-only data that calls other programs is not supported yet, nor is one of them with a call depth over 32. Calls:
+  see [#267](https://github.com/aeyakovenko/lean-svm/issues/267).
 - A program with `.rodata` gets the theorem `ChainRefines`
   ([`Svm/Chain.lean`](LeanSVM/Svm/Chain.lean)) in place of `CertifiedElf`.
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.

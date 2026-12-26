@@ -22,7 +22,7 @@ set -euo pipefail
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningTcb \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
-  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
+  LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest
 
 bin=.lake/build/bin/lean-svm
@@ -114,7 +114,11 @@ for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" 
   fi
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so
-refused "$sys" "$sys.invokeEntry" "unsupported syscall"
+# A call to another program with one account: calls with account infos or signer seeds are not certified yet.
+refused "$sys" "$sys.invokeEntry" "passes account infos or signer seeds"
+# A call with no account and no seed is, from the program's `calls_clear` lemma.
+cpi=LeanSVM.Svm.CertCpiProg
+passes "$cpi" "$cpi.callEntry" certifiedElf_so
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
 # program that goes on after the syscall's error, which the machine does not.
 ret=LeanSVM.Verify.MeaningRefusalTest
