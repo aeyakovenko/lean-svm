@@ -280,6 +280,8 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   if calls then
     unless statesCertifiedElf res do
       throw "a program with read-only data that calls other programs is not supported yet"
+    unless res.optProg.allocates do
+      throw "a program that calls others without a stack buffer of its own (`stackAlloc`) is not supported yet"
     let depth := (ReplayLayout.inferFrame res.rawProg).maxDepth
     unless depth ≤ callDepthCpi do
       throw s!"call depth {depth} is over {callDepthCpi} in a program that calls others"
