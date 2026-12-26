@@ -195,4 +195,15 @@ def eitherEntry (input : Ptr) : SolanaM Unit := do
   note a
   note (b + a)
 
+/-- Functions whose last step is a load. -/
+@[noinline] def wordAt (p : Ptr) : SolanaM UInt64 := rawLoadU64 (p + 16)
+
+@[noinline] def byteAt (p : Ptr) : SolanaM UInt8 := rawLoadU8 (p + 3)
+
+def loadLastEntry (input : Ptr) : SolanaM Unit := do
+  let a ← wordAt input
+  let b ← byteAt input
+  note a
+  note (a + b.toUInt64)
+
 end LeanSVM.Verify.MeaningHelperTest

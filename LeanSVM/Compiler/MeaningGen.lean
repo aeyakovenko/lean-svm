@@ -620,6 +620,9 @@ private def callParam (ps : List MonoVar) : MonoCode → Option Nat
     if x' == x && y' == y && z' == z && x != y then ps.idxOf? r else none
   | _ => none
 
+private def loadWidth (fn : Lean.Name) : Option Nat :=
+  [(`LeanSVM.rawLoadU8, 8), (`LeanSVM.rawLoadU16, 16), (`LeanSVM.rawLoadU32, 32), (`LeanSVM.rawLoadU64, 64)].lookup fn
+
 private def storeWidth (fn : Lean.Name) : Option Nat :=
   [(`LeanSVM.rawStoreU8, 8), (`LeanSVM.rawStoreU16, 16), (`LeanSVM.rawStoreU32, 32),
     (`LeanSVM.rawStoreU64, 64)].lookup fn
@@ -1005,6 +1008,14 @@ private partial def appStep (parent : String) (path : List Nat) (env : Env) (v :
           let fact := s!"({lib}apply_storeU{bits} _ _ _ _root_.rfl)"
           return (← endsWith ".erased" s!"{svm}rawStoreU{bits} {ta} {tw}"
             s!"{lib}node_tail {fact} {argList [pa, pw, (← bound env st).proof]}")
+      if let ([.var a, .var st], .ret r) := (args, b) then
+        if let some bits := loadWidth fn then
+          unless r == v do fail s!"the result of {fn} is used"
+          unless resultType (some (.word bits)) == resultType (← get).result do
+            fail s!"{fn} ends a function with another result type"
+          let (ta, pa) ← word env a
+          return (s!"{svm}rawLoadU{bits} {ta}", [s!"exact {lib}node_tail ({lib}apply_loadU{bits} _ _ _ _root_.rfl) " ++
+            argList [pa, (← bound env st).proof]])
       let some (bits, name) := widthOp fn | fail s!"no rule for a call of {fn}"
       match args with
       | [.var x, .var y] =>
