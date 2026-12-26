@@ -548,8 +548,8 @@ theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List 
 
 /-- What holds at a node: the IR is related to the source state patched with the IR's cell, the two memories being
 equal there, and the cell counts the bytes the source cursor has moved. -/
-def NodeRel (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode) (ks : List CallFrameRel)
-    (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
+def NodeRel (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode)
+    (ks : List CallFrameRel) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ env k mc, ms = .running n.srcCode env k mc ∧
     StateRelWith (cellK rf nf) ctx n ks (noPriv x)
       (.running n.srcCode env k ⟨patch ctx.target.allocates ic.st.mem mc.mem, ic.env⟩) ic cs ∧

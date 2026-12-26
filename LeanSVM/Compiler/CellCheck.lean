@@ -2,7 +2,8 @@
   The check that keeps a program with stack buffers away from the stack cell (lean-svm#173).
 
   The spill check and the host check run on the rewrite of the raw program (`CellNormal`), with frame certificates that
-  have no spills. Its admissibility says that no load or store touches the cell; `CellClean` for the raw program follows.
+  have no spills. Its admissibility says that no load or store
+  touches the cell; `CellClean` for the raw program follows.
 -/
 import LeanSVM.Compiler.CellNormalSound
 import LeanSVM.Compiler.LowerStackCell
@@ -128,7 +129,8 @@ private theorem call_twin {sym : String} (allowed : sym ∈ staticHostSyscalls)
           have h := ((((start.writeU64 args.1 env.slot).writeU64 (args.1 + 8) env.epochStartTimestamp).writeU64
             (args.1 + 16) env.epoch).writeU64 (args.1 + 24) env.leaderScheduleEpoch).writeU64 (args.1 + 32)
             env.unixTimestamp
-          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md)) (meta_ h),
+          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md))
+            (meta_ h),
             h.2⟩
   · simp only [solanaSyscallSem, sysGetRent] at run ⊢
     split at run
@@ -146,7 +148,8 @@ private theorem call_twin {sym : String} (allowed : sym ∈ staticHostSyscalls)
           cases eq
           cases run
           have h := Twin.writeBytes env.rent.toBytes start args.1
-          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md)) (meta_ h),
+          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md))
+            (meta_ h),
             h.2⟩
 
 /-! ## From the rewrite to the raw program -/
@@ -423,7 +426,8 @@ end Run
 
 /-- The raw program keeps away from the stack cell. `optProg` is the program the raw one is optimized to. -/
 theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) {x : Input} {s : SvmState}
-    (contract : RuntimeInputContract x s) (hRo : target.rodata = optProg.rodata) (spEq0 : x.initStackSp = sbpfInitStackSp)
+    (contract : RuntimeInputContract x s) (hRo : target.rodata = optProg.rodata)
+    (spEq0 : x.initStackSp = sbpfInitStackSp)
     (mirror0 : RodataMirror x.initMem x.rodataBase optProg.rodata)
     (roBound : x.rodataBase.toNat + optProg.rodata.size ≤ STACK_MEM_LO.toNat) :
     CellClean target x := by
