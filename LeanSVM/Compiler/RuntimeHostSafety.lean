@@ -782,8 +782,7 @@ theorem arbitrary_cpi_not_private :
     · intro _ _ hi
       cases hi
     · intro _ hcs
-      simp [invocation, decodeCpiInvocation, emptyCpiArgs, decodeCpiCallerSlots,
-        zeroMemory, memReadU64, memReadU32] at hcs
+      simp [invocation, decodeCpiInvocation, emptyCpiArgs, inspectingHost] at hcs
   have hEq := (hResp.cpi zeroMemory privateByteMemory _ cpi_private_inputs_agree.1 hVis).1
   simp [inspectingHost, zeroMemory, privateByteMemory] at hEq
 private abbrev HashArgsSafe (vis prot : Ptr → Prop) (a : Args) (env : Host) (irMem : Memory) : Prop :=
@@ -1345,33 +1344,34 @@ private def WitnessLoc (ir : IRState) (loc : Location) : Prop :=
   loc = .stmts []
 private theorem hostWitness_reach {f fc d saved loc ir env}
     (hr : Reach hostWitnessProg hostWitnessCert [] hostWitnessInput f fc d saved loc ir env) :
-    f = hostWitnessEntry ∧ WitnessLoc ir loc := by
+    f = hostWitnessEntry ∧ WitnessLoc ir loc ∧ (env = hostWitnessInput.hostState ∨ loc = .stmts []) := by
   induction hr with
-  | entry => exact ⟨rfl, Or.inl ⟨rfl, rfl, rfl⟩⟩
+  | entry => exact ⟨rfl, Or.inl ⟨rfl, rfl, rfl⟩, Or.inl rfl⟩
   | callee _ hh _ _ _ ih | resume _ hh _ _ ih | calleeTagWord _ hh _ _ _ ih | resumeTagWord _ hh _ _ ih =>
-    rcases ih with ⟨rfl, _⟩
+    rcases ih with ⟨rfl, _, _⟩
     simp [hostWitnessProg, findHelper?] at hh
   | body _ hb ih =>
-    rcases ih with ⟨rfl, ⟨h0, hv, hm⟩ | ⟨h1, _⟩ | h2⟩
+    rcases ih with ⟨rfl, ⟨h0, hv, hm⟩ | ⟨h1, _⟩ | h2, hHost⟩
     all_goals try cases h1
     all_goals try cases h2
     cases h0
     simp [hostWitnessEntry, findBlock?] at hb
-    exact ⟨rfl, Or.inr (Or.inl ⟨hb ▸ rfl, hv, hm⟩)⟩
+    exact ⟨rfl, Or.inr (Or.inl ⟨hb ▸ rfl, hv, hm⟩),
+      Or.inl (hHost.resolve_right (fun c => by cases c))⟩
   | plain _ hs ih =>
-    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2⟩
+    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2, _⟩
     all_goals try cases h0
     all_goals try cases h2
     cases h1
     cases hs
   | syscall _ _ ih =>
-    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2⟩
+    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2, _⟩
     all_goals try cases h0
     all_goals try cases h2
     cases h1
-    exact ⟨rfl, Or.inr (Or.inr rfl)⟩
+    exact ⟨rfl, Or.inr (Or.inr rfl), Or.inr rfl⟩
   | jump _ hb _ ht _ _ ih =>
-    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2⟩
+    rcases ih with ⟨rfl, ⟨h0, _⟩ | ⟨h1, _⟩ | h2, _⟩
     all_goals try cases h1
     all_goals try cases h2
     cases h0
@@ -1416,9 +1416,7 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
     (hResp : HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (hLowVis : SpanVis priv 0 32) (hIxVis : SpanVis priv ixPtr 40)
     (hZeroIx : ∀ off < 40, irMem (ixPtr + UInt64.ofNat off) = 0)
-    (hSlotsEq : decodeCpiCallerSlots irMem env.callerSlots =
-      decodeCpiCallerSlots machMem env.callerSlots)
-    (hSlotsVis : ∀ cs ∈ decodeCpiCallerSlots irMem env.callerSlots,
+    (hSlotsVis : ∀ cs ∈ env.callerSlots,
       SpanVis priv cs.info.keyPtr 32 ∧
       (cs.isExecutable = true →
         SpanVis priv cs.info.ownerPtr 32 ∧ SpanVis priv cs.info.lamportsPtr 8 ∧
@@ -1431,7 +1429,6 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       infos := [], seedsPtr := 0, seedsLen := 0,
       callerProgramId := env.callerProgramId, txDataAllocated := env.txDataAllocated,
       callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := decodeCpiCallerSlots irMem env.callerSlots,
       callerSlots := env.callerSlots, slot := env.slot,
       epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
       leaderScheduleEpoch := env.leaderScheduleEpoch, unixTimestamp := env.unixTimestamp, rent := env.rent }
@@ -1447,7 +1444,7 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
     simp only [invocation, decodeCpiInvocation,
       show memReadU64 machMem ixPtr = 0 from by simpa only [UInt64.add_zero] using hM 0 (by decide),
       hM 8 (by decide), hM 16 (by decide), hM 24 (by decide), hM 32 (by decide),
-      UInt64.toNat_zero, decodeCpiInfos, ← hSlotsEq]
+      UInt64.toNat_zero, decodeCpiInfos]
     rfl
   exact
     { handler := hResp, baselineNone := hBase, invEq := hInv0.trans hInvM.symm,
@@ -1502,7 +1499,8 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
 private theorem emptyAccZeroIxCpiContract {env : Host} {irMem machMem : Memory}
     (hAgree : MemAgreeOutside backendPrivate irMem machMem) (hBase : env.cpiBaselineMem = none)
     (hResp : HostRespectsPrivate backendPrivate env.cpiHandler env.cpiReturnDataHandler)
-    (hZeroIx : ∀ off < 40, irMem (ACC_MEM_LO + UInt64.ofNat off) = 0) :
+    (hZeroIx : ∀ off < 40, irMem (ACC_MEM_LO + UInt64.ofNat off) = 0)
+    (noSlots : env.callerSlots = []) :
     HostMemoryContract backendPrivate env (ACC_MEM_LO, 0, 0, 0, 0) irMem machMem := by
   have hAccVis : SpanVis backendPrivate ACC_MEM_LO 40 := by
     simpa only [show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] using acc_spanVis 0 40 (by decide) (by decide)
@@ -1514,12 +1512,12 @@ private theorem emptyAccZeroIxCpiContract {env : Host} {irMem machMem : Memory}
     simpa only [UInt64.add_zero] using zeroIx_readU64 hZeroIx 0 (by decide)
   have hM0 : memReadU64 machMem ACC_MEM_LO = 0 := (eqU64 hAgree (vsh0 8 hAccVis)).symm.trans hZ0
   exact zeroIxCpiContract hAgree hBase hResp hLowVis hAccVis hZeroIx
-    (by simp [decodeCpiCallerSlots, hZ0, hM0]) (fun _ hcs => by simp [decodeCpiCallerSlots, hZ0] at hcs)
+    (fun _ hcs => by rw [noSlots] at hcs; cases hcs)
 theorem hostWitness_hostSafe : HostSafe hostWitnessProg hostWitnessCert [] hostWitnessInput := by
   refine reach_host_spillFrame (cert := hostWitnessLayout) (by decide) (by decide) rfl
     (defaultCpiHandler_respects_private _)
     (fun f fc d saved dst sym args ss D ir env hr _ hDPriv machMem hAg hEnv => ?_)
-  obtain ⟨rfl, ⟨h0, _⟩ | ⟨h1, hV0, hMem0⟩ | h2⟩ := hostWitness_reach hr.toReach
+  obtain ⟨rfl, ⟨h0, _⟩ | ⟨h1, hV0, hMem0⟩ | h2, hHost⟩ := hostWitness_reach hr.toReach
   all_goals try cases h0
   all_goals try cases h2
   cases h1
@@ -1527,6 +1525,7 @@ theorem hostWitness_hostSafe : HostSafe hostWitnessProg hostWitnessCert [] hostW
   rw [show evalCallArgs ir #[0] = (ACC_MEM_LO, 0, 0, 0, 0) by simp [evalCallArgs, hV0]]
   rw [hMem0] at hAgPriv ⊢
   exact emptyAccZeroIxCpiContract hAgPriv ((reach_host_handlers hr.toReach).2.2 rfl) hEnv (fun _ _ => rfl)
+    (by rw [hHost.resolve_right (fun c => by cases c)]; rfl)
 private def sampleHost : Host :=
   { SvmState.empty.toMeta with returnData := [1, 2, 3, 4], returnDataProgramId := List.replicate 32 1 }
 private def sampleIrMem : Memory :=
@@ -1664,7 +1663,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
     have h64 : (ACC_MEM_LO + 64 : UInt64).toNat = 0x400000000 + 64 := by decide
     have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
-  · exact emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx
+  · exact emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx rfl
 
 /-- Non-vacuity check on `sampleSyscallArgs`: CPI uses non-null account-memory `ixPtr`,
     `sol_get_return_data` has positive `min len returnData.length`, and hash syscalls have

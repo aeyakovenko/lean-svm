@@ -171,29 +171,22 @@ private theorem slots_named (b : TxSlotBundle c ms sg ix pid ms.length)
   rintro o (listed_ | ⟨cs, inTable, -, rfl⟩)
   · obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o listed_
     exact ⟨j, nd, oOwner, oLam, oData, oLen, .inl oStack⟩
-  have keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → u.mem x = b.sPre.mem x := fun x hit => by
-    have far : STACK_MEM_HI.toNat ≤ x.toNat :=
-      Nat.le_trans (by decide) (CallerHeaderByte.input_le b.validInput hit.header)
-    refine (keepU x far).trans (memory x fun written => written.elim (by omega) fun dirtied => ?_)
-    exact not_callerHeaderByte_of_inDirtyDataSlots b dirtied hit.header
-  have table : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem u.callerSlots := rfl
-  rw [table, lens] at inTable
-  obtain ⟨j, hj, full_, oOwner, oLam, oData, oInfo, oLen⟩ :=
-    caller_slots_named (orig := b.sPre.callerSlots) b.validInput
-      ((txAccSpecs_length c ms sg).symm ▸ b.hB.1) (fun j hj nd => b.validInput.origDataLensOfSpecs_accPtr hj nd)
-      keys cs inTable
+  have table : (call.inv u).callerSlots = callerSlotsOfSpecs ACC_MEM_LO b.specs := lens.trans rfl
+  rw [table] at inTable
+  obtain ⟨j, hj, full_, rfl⟩ := mem_callerSlotsOfSpecs.mp inTable
   have inside : j < ms.length := (txAccSpecs_length c ms sg) ▸ hj
   have nd : b.nonDup ⟨j, inside⟩ = true := every ⟨j, inside⟩ full_
   have J := at_ ⟨j, inside⟩ nd
   have a1 := J.fits
   change (b.slotPtr j).toNat + 88 + (b.acct ⟨j, inside⟩).data.size + 10240 < 2 ^ 64 at a1
-  have length : (cs.info.infoPtr + 16).toNat = (b.slotPtr j).toNat + 80 := by
-    rw [oInfo, u64_add_assoc]
+  have length : (accPtr ACC_MEM_LO b.specs j + 64 + 16).toNat = (b.slotPtr j).toNat + 80 := by
+    change (b.slotPtr j + 64 + 16).toNat = _
+    rw [u64_add_assoc]
     exact u64_add_ofNat_toNat_noWrap (a := b.slotPtr j) (k := 80) (by omega)
-  refine ⟨⟨j, inside⟩, nd, oOwner, oLam, oData, ?_, .inr length⟩
-  rw [oLen, ← J.size]
-  refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
-  exact length.trans (J.lengthAt').symm
+  refine ⟨⟨j, inside⟩, nd, rfl, rfl, rfl, ?_, .inr length⟩
+  change (b.specs[j]'hj).dataLen.toNat = _
+  rw [show (b.specs[j]'hj).dataLen = UInt64.ofNat (b.acct ⟨j, inside⟩).data.size from
+    (txAccSpecs_nonDup_fields c ms sg inside full_).2.2.2.2.2.2, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
 
 /-- The lamports of a slot that the called program does not own are no field of any account that the runtime can
 name. -/

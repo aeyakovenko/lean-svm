@@ -2385,7 +2385,7 @@ theorem calleeLinkedCpiHandler_rejects_of_signer_escalation
     (hSlots : inv.callerSlots = [] ∨
       ∀ cs, cpiCallerSlotLookup mem inv m.pubkeyPtr = some cs →
         ((cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info).1 ||
-          cpiSignedBySeeds mem inv.callerProgramId cs.info.keyPtr inv.seedsPtr inv.seedsLen) = false) :
+          cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr inv.seedsPtr inv.seedsLen) = false) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv = (1, mem) := by
   apply calleeLinkedCpiHandler_rejects_of_resolve_fail calleeProgId calleeEntry fallback mem inv hProg
   cases hResOk : cpiMetasResolveOk mem inv with
@@ -2443,7 +2443,7 @@ theorem calleeLinkedProgramCpiHandler_rejects_of_signer_escalation
     (hSlots : inv.callerSlots = [] ∨
       ∀ cs, cpiCallerSlotLookup mem inv m.pubkeyPtr = some cs →
         ((cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info).1 ||
-          cpiSignedBySeeds mem inv.callerProgramId cs.info.keyPtr inv.seedsPtr inv.seedsLen) = false) :
+          cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr inv.seedsPtr inv.seedsLen) = false) :
     calleeLinkedProgramCpiHandler calleeProgId calleeProg fallback mem inv = (1, mem) :=
   calleeLinkedCpiHandler_rejects_of_signer_escalation calleeProgId (calleeEntryOfProgram calleeProg)
     fallback mem inv hProg m info hm hResolve hMetaS hInfoNoS hNoPda hSlots
@@ -2625,7 +2625,8 @@ theorem calleeLinkedCpiHandler_eq_of_subset_unique
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos)
     (hNoShadow : ∀ info ∈ inv₂.infos, info ∉ inv₁.infos →
       ∀ cs ∈ cpiExecSlotInfos inv₁, cpiInfoKey mem info ≠ cpiInfoKey mem cs)
-    (hOk1 : cpiMetasResolveOk mem inv₁ = true) :
+    (hOk1 : cpiMetasResolveOk mem inv₁ = true)
+    (shown : cpiExecKeysShown mem inv₁) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₂ =
       calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₁ := by
   have hProg2 : isProgInv calleeProgId mem inv₂ := by
@@ -2635,7 +2636,7 @@ theorem calleeLinkedCpiHandler_eq_of_subset_unique
   have hOk2 : cpiMetasResolveOk mem inv₂ = true :=
     cpiMetasResolveOk_of_subset_unique mem inv₁ inv₂ hMetasPtr hMetasLen hSeedsPtr hSeedsLen hCaller
       hCallerPriv hCallerSlots hNd1 hNd2 hSub hOk1
-  obtain ⟨resolved, hRes1⟩ := resolveCpiInfos_isSome_of_resolveOk mem inv₁ hOk1
+  obtain ⟨resolved, hRes1⟩ := resolveCpiInfos_isSome_of_resolveOk mem inv₁ hOk1 shown
   have hMar := marshalCpiCalleeStateWith_eq_of_subset_unique calleeProgId mem inv₁ inv₂
     defaultCpiHandler hMetasPtr hMetasLen hDataLen hDataPtr hSeedsPtr hSeedsLen hCaller hCallerPriv
     hTxAlloc hSlot hEpochTs hEpoch hLeader hUnixTs hRent hNd1 hNd2 hSub
@@ -2687,7 +2688,8 @@ theorem calleeLinkedCpiHandler_eq_of_perm_unique
     (hUnixTs : inv₂.unixTimestamp = inv₁.unixTimestamp) (hRent : inv₂.rent = inv₁.rent)
     (hProg : isProgInv calleeProgId mem inv₁)
     (hNd1 : (inv₁.infos.map (cpiInfoKey mem)).Nodup)
-    (hPerm : inv₁.infos.Perm inv₂.infos) :
+    (hPerm : inv₁.infos.Perm inv₂.infos)
+    (shown : cpiExecKeysShown mem inv₁) :
     calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₂ =
       calleeLinkedCpiHandler calleeProgId calleeEntry fallback mem inv₁ := by
   have hProg2 : isProgInv calleeProgId mem inv₂ := by
@@ -2701,7 +2703,7 @@ theorem calleeLinkedCpiHandler_eq_of_perm_unique
       hProgKey hMetasPtr hMetasLen hDataPtr hDataLen hSeedsPtr hSeedsLen hCaller hCallerPriv
       hCallerSlots hTxAlloc hSlot hEpochTs hEpoch hLeader hUnixTs hRent
       hProg hNd1 hNd2 (fun _ hx => hPerm.mem_iff.mp hx)
-      (fun _ h2 h1 => absurd (hPerm.mem_iff.mpr h2) h1) hOk1
+      (fun _ h2 h1 => absurd (hPerm.mem_iff.mpr h2) h1) hOk1 shown
   | false =>
     have hOk2 : cpiMetasResolveOk mem inv₂ = false := by
       cases h2 : cpiMetasResolveOk mem inv₂ with
@@ -3149,10 +3151,11 @@ theorem expectedCpiInfosList_length (s : SvmState) (p : Ptr) (views : List Accou
 theorem expectedCpiInfosList_valid (s : SvmState) (inv : CpiInvocation) (p : Ptr)
     (views : List AccountView) (infos : inv.infos = expectedCpiInfosList s p views)
     (priv : inv.callerSlotPrivileges = s.callerSlotPrivileges)
-    (slots : ∀ a ∈ views, CallerAccount s a) : cpiAccountInfosValid s.mem inv = true := by
-  refine cpiAccountInfosValid_of_all s.mem inv ?_ ?_
+    (slots : ∀ a ∈ views, CallerAccount s a) (keyed : inv.infos.all (cpiInfoKeyed s.mem inv) = true) :
+    cpiAccountInfosValid s.mem inv = true := by
+  refine cpiAccountInfosValid_of_all s.mem inv ?_ ?_ keyed
   · rw [infos]
-    clear infos priv
+    clear infos priv keyed
     induction views generalizing p with
     | nil => rfl
     | cons a rest ih =>
@@ -3160,7 +3163,7 @@ theorem expectedCpiInfosList_valid (s : SvmState) (inv : CpiInvocation) (p : Ptr
       exact ⟨expectedCpiInfo_pinned s p a (slots a (by simp)),
         ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
   · rw [infos, priv]
-    clear infos priv
+    clear infos priv keyed
     induction views generalizing p with
     | nil => rfl
     | cons a rest ih =>

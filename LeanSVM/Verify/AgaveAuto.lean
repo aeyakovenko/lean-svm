@@ -377,11 +377,11 @@ macro "svm_cpi_close" : tactic =>
           (apply cpiPrivileges_of_resolved <;> (first | assumption | omega)))
     | svm_frame_close)
 
-/-! ## Caller-slot consistency with `decodeCpiCallerSlots` -/
+/-! ## Caller-slot consistency with the recorded caller slots -/
 
-/-- Compatibility between a CPI meta/info and the serialized `callerSlots` table:
-    either `inv.callerSlots = []` (standalone memory), OR `callerSlots.find?` matching `keyPtr`
-    returns a slot `cs` with the same `cpiCallerPrivileges` as `info`
+/-- Compatibility between a CPI meta/info and the `callerSlots` table:
+    either `inv.callerSlots = []` (standalone memory), OR the record found by the key at `keyPtr`
+    has the same `cpiCallerPrivileges` as `info`
     (and `!cs.isExecutable` when `mustBeNonExec = true`). -/
 def CpiCallerSlotMatch (mem : Ptr → UInt8) (inv : CpiInvocation) (keyPtr : UInt64)
     (info : CpiAccountInfo) (mustBeNonExec : Bool := false) : Prop :=
@@ -391,363 +391,180 @@ def CpiCallerSlotMatch (mem : Ptr → UInt8) (inv : CpiInvocation) (keyPtr : UIn
       cpiCallerPrivileges inv.callerSlotPrivileges mem info =
         cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info
 
-/-- Account-view consistency with `decodeCpiCallerSlots`: either `decodeCpiCallerSlots` is empty
-    (for every memory agreeing with `s.mem` at or above `STACK_MEM_HI`), OR `acc` matches a
-    caller slot whose `keyPtr` and `lamportsPtr` match `acc`
-    (and `!cs.isExecutable` when `mustBeNonExec = true`), preserved above `STACK_MEM_HI`. -/
+/-- Account-view consistency with the recorded caller slots: either nothing was recorded, OR the
+    record found by `acc`'s key is `acc`'s own (and `!cs.isExecutable` when `mustBeNonExec = true`),
+    it is also the one found by `acc`'s lamports, and the key bytes of `acc` are the same in every memory agreeing above `STACK_MEM_HI`. -/
 def CallerSlotConsistent (s : SvmState) (acc : AccountView) (mustBeNonExec : Bool := false) : Prop :=
-  (decodeCpiCallerSlots s.mem s.callerSlots = [] ∧
-    ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      decodeCpiCallerSlots mem s.callerSlots = []) ∨
-    ∃ cs, (decodeCpiCallerSlots s.mem s.callerSlots).find?
-        (fun c => memEq32 s.mem c.info.keyPtr acc.keyPtr) = some cs ∧
+  s.callerSlots = [] ∨
+    ∃ cs, s.callerSlots.find? (fun c => c.key == memReadBytes s.mem acc.keyPtr 32) = some cs ∧
       (!mustBeNonExec || !cs.isExecutable) = true ∧
       cs.info.keyPtr = acc.keyPtr ∧
       cs.info.lamportsPtr = acc + ABI.accLamportsOffset ∧
+      cpiSlotAt s.callerSlots (acc + ABI.accLamportsOffset) = some cs ∧
       (∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-        (decodeCpiCallerSlots mem s.callerSlots).find?
-          (fun c => memEq32 mem c.info.keyPtr acc.keyPtr) = some cs)
+        memReadBytes mem acc.keyPtr 32 = memReadBytes s.mem acc.keyPtr 32)
 
 theorem CallerSlotConsistent.of_empty {s : SvmState} {acc : AccountView} {mustBeNonExec : Bool}
-    (hEmp : memReadU64 s.mem ACC_MEM_LO = 0 ∨ memReadU64 s.mem ACC_MEM_LO > 255) :
-    CallerSlotConsistent s acc mustBeNonExec := by
-  have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have hAccLt : ACC_MEM_LO.toNat + 8 < 2 ^ 64 := by decide
-  have hRead : ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      memReadU64 mem ACC_MEM_LO = memReadU64 s.mem ACC_MEM_LO := fun mem hAgree => by
-    rw [memReadU64_eq_readU64 { SvmState.empty with mem := mem },
-      memReadU64_eq_readU64 { SvmState.empty with mem := s.mem }]
-    exact readU64_eq_of_memEqRange (by omega) fun x hx =>
-      hAgree x (Nat.le_trans hStackHi hx.1)
-  left
-  refine ⟨?_, fun mem hAgree => ?_⟩
-  · unfold decodeCpiCallerSlots
-    rcases hEmp with hz | hgt
-    · simp [hz]
-    · simp [hgt]
-  · unfold decodeCpiCallerSlots
-    rw [hRead mem hAgree]
-    rcases hEmp with hz | hgt
-    · simp [hz]
-    · simp [hgt]
+    (hEmp : s.callerSlots = []) : CallerSlotConsistent s acc mustBeNonExec :=
+  .inl hEmp
 
 theorem CallerSlotConsistent.to_match {s u : SvmState} {acc : AccountView} {mustBeNonExec : Bool}
     {inv : CpiInvocation} {info : CpiAccountInfo}
     (hc : CallerSlotConsistent s acc mustBeNonExec)
     (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x)
-    (hSlots : inv.callerSlots = decodeCpiCallerSlots u.mem s.callerSlots)
+    (hSlots : inv.callerSlots = s.callerSlots)
     (hKeyPtr : info.keyPtr = acc.keyPtr)
     (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset) :
     CpiCallerSlotMatch u.mem inv acc.keyPtr info mustBeNonExec := by
-  rcases hc with ⟨_, hEmp⟩ | ⟨cs, _, hEx, hCsKey, hCsLam, hFind⟩
+  rcases hc with hEmp | ⟨cs, hFind, hEx, hCsKey, hCsLam, -, hBytes⟩
   · left
     rw [hSlots]
-    exact hEmp u.mem hAgree
+    exact hEmp
   · right
     refine ⟨cs, ?_, hEx, ?_⟩
     · unfold cpiCallerSlotLookup
-      rw [hSlots]
-      exact hFind u.mem hAgree
+      rw [hSlots, hBytes u.mem hAgree]
+      exact hFind
     · have hKeyEq : cs.info.keyPtr = info.keyPtr := hCsKey.trans hKeyPtr.symm
       have hLamEq : cs.info.lamportsPtr = info.lamportsPtr := hCsLam.trans hLam.symm
       unfold cpiCallerPrivileges
       rw [hKeyEq, hLamEq]
 
-private theorem decodeCpiCallerSlotsLoop_find_of_valid
-    {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
-    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    {k : Nat} (hk : k < accs.length) (hNdK : (accs[k]'hk).isDup = false)
+/-- A caller-consistent account passes the key check of its own `SolAccountInfo`. -/
+theorem CallerSlotConsistent.keyed {s : SvmState} {acc : AccountView} {mustBeNonExec : Bool}
+    {inv : CpiInvocation} {info : CpiAccountInfo} {mem : Ptr → UInt8}
+    (hc : CallerSlotConsistent s acc mustBeNonExec)
+    (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x)
+    (hSlots : inv.callerSlots = s.callerSlots)
+    (hKeyPtr : info.keyPtr = acc.keyPtr)
+    (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset) :
+    cpiInfoKeyed mem inv info = true := by
+  unfold cpiInfoKeyed
+  rw [hSlots, hLam, hKeyPtr]
+  rcases hc with hEmp | ⟨cs, hFind, -, -, -, hAt, hBytes⟩
+  · rw [hEmp]
+    rfl
+  · rw [hAt]
+    change (cs.key == memReadBytes mem acc.keyPtr 32) = true
+    rw [hBytes mem hAgree]
+    exact List.find?_some (p := fun c : CpiCallerSlot => c.key == memReadBytes s.mem acc.keyPtr 32) hFind
+
+/-- Searching the table by the key of a serialized account that is the first with its key finds that
+    account's record. -/
+theorem find?_callerSlotsOfSpecs_key {input : Ptr} {accs : List SerializedAccSpec}
+    {k : Nat} (hk : k < accs.length) (hNd : (accs[k]'hk).isDup = false)
     (hUniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
-      (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
-    (mem : Ptr → UInt8) (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x)
-    (origLens : UInt64 → Option UInt64)
-    (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      (origLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen = (accs[j]'hj).dataLen) :
-    ∀ (rem idx : Nat), idx + rem = accs.length → idx ≤ k →
-      let pK := accPtr ACC_MEM_LO accs k
-      let slotK : CpiCallerSlot :=
-        { info :=
-            { infoPtr := pK + 64
-              keyPtr := pK + ABI.accKeyOffset
-              lamportsPtr := pK + ABI.accLamportsOffset
-              dataLen := (accs[k]'hk).dataLen
-              dataPtr := pK + ABI.accDataOffset
-              ownerPtr := pK + ABI.accOwnerOffset
-              isSigner := s.mem (pK + ABI.accIsSignerOffset) != 0
-              isWritable := s.mem (pK + ABI.accIsWritableOffset) != 0 }
-          isExecutable := s.mem (pK + ABI.accIsExecutableOffset) != 0 }
-      (decodeCpiCallerSlotsLoop mem (accPtr ACC_MEM_LO accs idx) rem origLens).find?
-          (fun c => memEq32 mem c.info.keyPtr (pK + ABI.accKeyOffset)) = some slotK := by
-  intro rem
-  induction rem with
-  | zero =>
-    intro idx hSum hLe
+      (accs[j]'(by omega)).key ≠ (accs[k]'hk).key) :
+    (callerSlotsOfSpecs input accs).find? (fun c => c.key == pubkeyToBytes (accs[k]'hk).key) =
+      some (callerSlotOfSpec (accPtr input accs k) (accs[k]'hk)) := by
+  have split : List.range accs.length =
+      List.range k ++ k :: List.range' (k + 1) (accs.length - k - 1) := by
+    rw [List.range_eq_range', List.range_eq_range', ← List.range'_succ,
+      show (0 : Nat) = 0 from rfl]
+    have := List.range'_append (s := 0) (m := k) (n := accs.length - k - 1 + 1) (step := 1)
+    simp only [Nat.one_mul, Nat.zero_add] at this
+    rw [this]
+    congr 1
     omega
-  | succ r ih =>
-    intro idx hSum hLe
-    have hi : idx < accs.length := by omega
-    have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    have hNoWrap := hv.noWrap
-    have hTotI := accOffsetNat_add_stride_le_total hi
-    have hPI := hv.accPtr_toNat (Nat.le_of_lt hi)
-    have hPI1 := hv.accPtr_toNat (Nat.succ_le_of_lt hi)
-    have hAccLo : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO accs idx).toNat := by
+  unfold callerSlotsOfSpecs
+  rw [split, List.filterMap_append, List.find?_append]
+  have before : ((List.range k).filterMap fun i => accs[i]?.bind fun spec =>
+        if spec.isDup then none else some (callerSlotOfSpec (accPtr input accs i) spec)).find?
+        (fun c => c.key == pubkeyToBytes (accs[k]'hk).key) = none := by
+    rw [List.find?_eq_none]
+    intro cs member same
+    obtain ⟨j, inRange, built⟩ := List.mem_filterMap.mp member
+    have hj := List.mem_range.mp inRange
+    rw [List.getElem?_eq_getElem (show j < accs.length by omega), Option.bind_some] at built
+    split at built
+    · cases built
+    · rename_i nd
+      cases Option.some.inj built
+      exact hUniq j hj (by simpa using nd) (pubkeyToBytes_injective (beq_iff_eq.mp same))
+  rw [before, Option.none_or, List.filterMap_cons, List.getElem?_eq_getElem hk, Option.bind_some]
+  simp [hNd, callerSlotOfSpec]
+
+private theorem memReadBytes_accKey {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {k : Nat} (hk : k < accs.length)
+    (hNd : (accs[k]'hk).isDup = false) (mem : Ptr → UInt8)
+    (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) :
+    memReadBytes mem (AccountView.keyPtr (accPtr ACC_MEM_LO accs k)) 32 =
+      pubkeyToBytes (accs[k]'hk).key := by
+  have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have hNoWrap := hv.noWrap
+  have hTot := accOffsetNat_add_stride_le_total hk
+  have hP := hv.accPtr_toNat (Nat.le_of_lt hk)
+  have hSlot := hv.slotsValid k hk
+  unfold ValidAccSlot at hSlot
+  simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hSlot
+  obtain ⟨-, -, -, -, hKey, -, -, -, -⟩ := hSlot
+  have h88 : 88 ≤ (accs[k]'hk).stride.toNat := by
+    simp only [SerializedAccSpec.stride, hNd, Bool.false_eq_true, ↓reduceIte, align8Mask_toNat]
+    have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
+    have := hv.slotsValid k hk
+    unfold ValidAccSlot at this
+    simp only [hNd, Bool.false_eq_true, ↓reduceIte] at this
+    obtain ⟨-, -, -, -, -, -, -, -, hSmall⟩ := this
+    rw [u64_add_toNat_noWrap (by omega), hR]
+    omega
+  have h8 : (ABI.accKeyOffset : UInt64).toNat = 8 := rfl
+  have hKP : (AccountView.keyPtr (accPtr ACC_MEM_LO accs k)).toNat =
+      (accPtr ACC_MEM_LO accs k).toNat + 8 := by
+    unfold AccountView.keyPtr
+    rw [u64_add_toNat_noWrap (by rw [h8]; omega), h8]
+  rw [memReadBytes_32_eq_pubkeyToBytes_mem]
+  congr 1
+  refine (readPubkey_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
+    (by rw [hKP]; omega) fun x hx => hAgree x (by
+      unfold inSpan at hx
       have := hv.aboveAccLo
-      omega
-    have hSlot := hv.slotsValid idx hi
-    unfold ValidAccSlot at hSlot
-    cases hDup : (accs[idx]'hi).isDup with
-    | true =>
-      simp only [hDup, ↓reduceIte] at hSlot
-      rcases hSlot with ⟨hRd, hNe⟩
-      have hMemP : mem (accPtr ACC_MEM_LO accs idx) = s.mem (accPtr ACC_MEM_LO accs idx) :=
-        hAgree _ (Nat.le_trans hStackHi hAccLo)
-      have hNotNonDup : (mem (accPtr ACC_MEM_LO accs idx) == ABI.nonDupMarker) = false := by
-        change (mem (accPtr ACC_MEM_LO accs idx) == ABI.nonDupMarker) = false
-        rw [hMemP]
-        refine beq_false_of_ne ?_
-        change s.readU8 (accPtr ACC_MEM_LO accs idx) ≠ ABI.nonDupMarker
-        rw [hRd]
-        exact hNe
-      have hStride : (accs[idx]'hi).stride = 8 := by simp [SerializedAccSpec.stride, hDup]
-      have hNext : accPtr ACC_MEM_LO accs idx + 8 = accPtr ACC_MEM_LO accs (idx + 1) := by
-        apply UInt64.toNat_inj.mp
-        have h8 : (8 : UInt64).toNat = 8 := rfl
-        have hTotL : (accPtr ACC_MEM_LO accs idx).toNat + (8 : UInt64).toNat < 2 ^ 64 := by
-          rw [hPI, h8]
-          rw [hStride, h8] at hTotI
-          omega
-        rw [u64_add_toNat_noWrap hTotL, hPI, hPI1, accOffsetNat_succ hi, hStride, h8]
-        omega
-      have hNeK : idx ≠ k := by
-        intro hEq
-        subst hEq
-        rw [hNdK] at hDup
-        cases hDup
-      unfold decodeCpiCallerSlotsLoop
-      simp only [hNotNonDup, Bool.false_eq_true, ↓reduceIte, hNext]
-      exact ih (idx + 1) (by omega) (by omega)
-    | false =>
-      simp only [hDup, Bool.false_eq_true, ↓reduceIte] at hSlot
-      rcases hSlot with ⟨hRd, _, _, _, hKeyI, _, _, hDlen, hSmall⟩
-      have h88Stride : 88 ≤ (accs[idx]'hi).stride.toNat := by
-        simp only [SerializedAccSpec.stride, hDup, Bool.false_eq_true, ↓reduceIte, align8Mask_toNat]
-        have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
-        rw [u64_add_toNat_noWrap (by omega), hR]
-        omega
-      have hPI88 : (accPtr ACC_MEM_LO accs idx).toNat + 88 < 2 ^ 64 := by omega
-      have hMemEq : ∀ off w : Nat, off + w ≤ 88 →
-          memEqRange mem s.mem (accPtr ACC_MEM_LO accs idx + UInt64.ofNat off) (UInt64.ofNat w) := by
-        intro off w hFit x hx
-        apply hAgree
-        unfold inSpan at hx
-        have hO : (accPtr ACC_MEM_LO accs idx + UInt64.ofNat off).toNat =
-            (accPtr ACC_MEM_LO accs idx).toNat + off :=
-          u64_add_ofNat_toNat_noWrap (by omega)
-        have hx1 := hx.1
-        omega
-      have hMemP : mem (accPtr ACC_MEM_LO accs idx) = ABI.nonDupMarker := by
-        have h0 := hAgree (accPtr ACC_MEM_LO accs idx) (Nat.le_trans hStackHi hAccLo)
-        exact h0.trans hRd
-      have hDlenEq : memReadU64 mem (accPtr ACC_MEM_LO accs idx + ABI.accDataLenOffset) =
-          (accs[idx]'hi).dataLen := by
-        rw [memReadU64_eq_readU64 { SvmState.empty with mem := mem }]
-        dsimp only [ABI.accDataLenOffset]
-        have h80 : (80 : UInt64).toNat = 80 := rfl
-        have hNW80 : (accPtr ACC_MEM_LO accs idx + (80 : UInt64)).toNat + 8 ≤ 2 ^ 64 := by
-          rw [u64_add_toNat_noWrap (by
-            rw [h80]
-            omega), h80]
-          omega
-        exact (readU64_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
-          hNW80 (hMemEq 80 8 (by decide))).trans hDlen
-      have hStride : (accs[idx]'hi).stride =
-          ((accs[idx]'hi).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
-        simp [SerializedAccSpec.stride, hDup]
-      have hNext : accPtr ACC_MEM_LO accs idx +
-            (((accs[idx]'hi).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask) =
-          accPtr ACC_MEM_LO accs (idx + 1) := by
-        apply UInt64.toNat_inj.mp
-        have hNoWrap : (accPtr ACC_MEM_LO accs idx).toNat +
-            (((accs[idx]'hi).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat < 2 ^ 64 := by
-          rw [hPI, ← hStride]
-          omega
-        rw [u64_add_toNat_noWrap hNoWrap, hPI1, accOffsetNat_succ hi, hPI, ← hStride]
-        omega
-      have hNonDupB : (mem (accPtr ACC_MEM_LO accs idx) == ABI.nonDupMarker) = true := by
-        rw [hMemP]
-        rfl
-      have hOrigIdx := hOrig idx hi hDup
-      unfold decodeCpiCallerSlotsLoop
-      simp only [hNonDupB, ↓reduceIte, hDlenEq, hOrigIdx, hNext]
-      by_cases hEqK : idx = k
-      · subst hEqK
-        have hSelf : memEq32 mem (accPtr ACC_MEM_LO accs idx + ABI.accKeyOffset)
-            (accPtr ACC_MEM_LO accs idx + ABI.accKeyOffset) = true := memEq32_self ..
-        have hB1 : mem (accPtr ACC_MEM_LO accs idx + ABI.accIsSignerOffset) =
-            s.mem (accPtr ACC_MEM_LO accs idx + ABI.accIsSignerOffset) :=
-          hAgree _ (Nat.le_trans hStackHi (by
-            dsimp only [ABI.accIsSignerOffset]
-            have h1 : (1 : UInt64).toNat = 1 := rfl
-            rw [u64_add_toNat_noWrap (by
-              rw [hPI, h1]
-              omega)]
-            omega))
-        have hB2 : mem (accPtr ACC_MEM_LO accs idx + ABI.accIsWritableOffset) =
-            s.mem (accPtr ACC_MEM_LO accs idx + ABI.accIsWritableOffset) :=
-          hAgree _ (Nat.le_trans hStackHi (by
-            dsimp only [ABI.accIsWritableOffset]
-            have h2 : (2 : UInt64).toNat = 2 := rfl
-            rw [u64_add_toNat_noWrap (by
-              rw [hPI, h2]
-              omega)]
-            omega))
-        have hB3 : mem (accPtr ACC_MEM_LO accs idx + ABI.accIsExecutableOffset) =
-            s.mem (accPtr ACC_MEM_LO accs idx + ABI.accIsExecutableOffset) :=
-          hAgree _ (Nat.le_trans hStackHi (by
-            dsimp only [ABI.accIsExecutableOffset]
-            have h3 : (3 : UInt64).toNat = 3 := rfl
-            rw [u64_add_toNat_noWrap (by
-              rw [hPI, h3]
-              omega)]
-            omega))
-        rw [List.find?_cons, hSelf]
-        simp [hB1, hB2, hB3]
-      · have hLtK : idx < k := by omega
-        have hKeyDiff : (accs[idx]'hi).key ≠ (accs[k]'hk).key := hUniq idx hLtK hDup
-        have hSlotK := hv.slotsValid k hk
-        unfold ValidAccSlot at hSlotK
-        simp only [hNdK, Bool.false_eq_true, ↓reduceIte] at hSlotK
-        rcases hSlotK with ⟨_, _, _, _, hKeyK, _, _, _, _⟩
-        have hPK := hv.accPtr_toNat (Nat.le_of_lt hk)
-        have hTotK := accOffsetNat_add_stride_le_total hk
-        have hAccLoK : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO accs k).toNat := by
-          have := hv.aboveAccLo
-          omega
-        have h8 : (8 : UInt64).toNat = 8 := rfl
-        have hPubI : memReadPubkey mem (accPtr ACC_MEM_LO accs idx + ABI.accKeyOffset) = (accs[idx]'hi).key := by
-          dsimp only [ABI.accKeyOffset]
-          have hNW8 : (accPtr ACC_MEM_LO accs idx + (8 : UInt64)).toNat + 32 ≤ 2 ^ 64 := by
-            rw [u64_add_toNat_noWrap (by
-              rw [hPI, h8]
-              omega), hPI, h8]
-            omega
-          exact (readPubkey_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
-            hNW8 (hMemEq 8 32 (by decide))).trans hKeyI
-        have hPubK : memReadPubkey mem (accPtr ACC_MEM_LO accs k + ABI.accKeyOffset) = (accs[k]'hk).key := by
-          dsimp only [ABI.accKeyOffset]
-          have hNW8 : (accPtr ACC_MEM_LO accs k + (8 : UInt64)).toNat + 32 ≤ 2 ^ 64 := by
-            rw [u64_add_toNat_noWrap (by
-              rw [hPK, h8]
-              omega), hPK, h8]
-            omega
-          refine (readPubkey_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
-            hNW8 fun x hx => hAgree _ (Nat.le_trans hStackHi (by
-              unfold inSpan at hx
-              rw [u64_add_toNat_noWrap (by
-                rw [hPK, h8]
-                omega)] at hx
-              have hx1 := hx.1
-              omega))).trans hKeyK
-        have hNeEq32 : memEq32 mem (accPtr ACC_MEM_LO accs idx + ABI.accKeyOffset)
-            (accPtr ACC_MEM_LO accs k + ABI.accKeyOffset) = false := by
-          apply Bool.eq_false_iff.mpr
-          intro heq
-          rw [memEq32_iff_readPubkey { SvmState.empty with mem := mem }] at heq
-          change memReadPubkey mem _ = memReadPubkey mem _ at heq
-          rw [hPubI, hPubK] at heq
-          exact hKeyDiff heq
-        rw [List.find?_cons, hNeEq32]
-        exact ih (idx + 1) (by omega) (by omega)
+      omega)).trans hKey
 
 theorem CallerSlotConsistent.iff_exec
     {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    (hLen : accs.length ≤ 255) {k : Nat} (hk : k < accs.length)
+    {k : Nat} (hk : k < accs.length)
     (hNd : (accs[k]'hk).isDup = false)
     (hUniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
       (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
     {mustBeNonExec : Bool}
-    (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
-        (accs[j]'hj).dataLen) :
+    (hTable : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs) :
     CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec ↔
       (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true := by
-  have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have hAccLt : ACC_MEM_LO.toNat + 8 ≤ 2 ^ 64 := by decide
-  have hNum : ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      memReadU64 mem ACC_MEM_LO = UInt64.ofNat accs.length := fun mem hAgree => by
-    rw [memReadU64_eq_readU64 { SvmState.empty with mem := mem }]
-    exact (readU64_eq_of_memEqRange (s1 := { SvmState.empty with mem := mem }) (s2 := s)
-      hAccLt fun x hx => hAgree x (Nat.le_trans hStackHi hx.1)).trans hv.numAccsEq
-  have hLenNz : (UInt64.ofNat accs.length == 0) = false := by
-    apply Bool.eq_false_iff.mpr
-    intro heq
-    have hv0 := congrArg UInt64.toNat (beq_iff_eq.mp heq)
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hv0
-    have hz0 : (0 : UInt64).toNat = 0 := rfl
-    rw [hz0] at hv0
-    omega
-  have hLenLe : (decide (UInt64.ofNat accs.length > 255)) = false := by
-    apply decide_eq_false
-    intro hgt
-    have hvgt := UInt64.lt_iff_toNat_lt.mp hgt
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hvgt
-    change 255 < accs.length at hvgt
-    omega
-  have hFirstAcc : accPtr ACC_MEM_LO accs 0 = ACC_MEM_LO + 8 := by
-    unfold accPtr
-    have h0 : accOffsetNat accs 0 = 0 := by
-      cases accs
-      · rfl
-      · rfl
-    rw [h0]
-    exact u64_add_0 _
-  have hNatEq : (UInt64.ofNat accs.length).toNat = accs.length := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-  have hFind : ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      (decodeCpiCallerSlots mem s.callerSlots).find?
-        (fun c => memEq32 mem c.info.keyPtr (AccountView.keyPtr (accPtr ACC_MEM_LO accs k))) =
-        some
-          { info :=
-              { infoPtr := accPtr ACC_MEM_LO accs k + 64
-                keyPtr := accPtr ACC_MEM_LO accs k + ABI.accKeyOffset
-                lamportsPtr := accPtr ACC_MEM_LO accs k + ABI.accLamportsOffset
-                dataLen := (accs[k]'hk).dataLen
-                dataPtr := accPtr ACC_MEM_LO accs k + ABI.accDataOffset
-                ownerPtr := accPtr ACC_MEM_LO accs k + ABI.accOwnerOffset
-                isSigner := s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsSignerOffset) != 0
-                isWritable := s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsWritableOffset) != 0 }
-            isExecutable := s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0 } :=
-    fun mem hAgree => by
-      have h0 := decodeCpiCallerSlotsLoop_find_of_valid hv hk hNd hUniq mem hAgree
-        s.callerSlots hOrig accs.length 0 (Nat.zero_add _) (Nat.zero_le k)
-      simp only [decodeCpiCallerSlots, hNum mem hAgree, hLenNz, hLenLe, Bool.or_self,
-        Bool.false_eq_true, ↓reduceIte, hNatEq]
-      simpa only [← hFirstAcc, AccountView.keyPtr] using h0
-  have found := hFind s.mem (fun _ _ => rfl)
+  have hEx : s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) =
+      (accs[k]'hk).isExecutable := by
+    have hSlot := hv.slotsValid k hk
+    unfold ValidAccSlot at hSlot
+    simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hSlot
+    exact hSlot.2.2.2.1
+  have found : s.callerSlots.find? (fun c => c.key ==
+        memReadBytes s.mem (AccountView.keyPtr (accPtr ACC_MEM_LO accs k)) 32) =
+      some (callerSlotOfSpec (accPtr ACC_MEM_LO accs k) (accs[k]'hk)) := by
+    rw [memReadBytes_accKey hv hk hNd s.mem (fun _ _ => rfl), hTable]
+    exact find?_callerSlotsOfSpecs_key hk hNd hUniq
+  rw [hEx]
   constructor
-  · rintro (⟨empty, _⟩ | ⟨cs, eq, exec, _⟩)
+  · rintro (empty | ⟨cs, eq, exec, _⟩)
     · rw [empty] at found
-      contradiction
-    cases Option.some.inj (eq.symm.trans found)
-    exact exec
-  exact fun ok => .inr ⟨_, found, ok, rfl, rfl, hFind⟩
+      cases found
+    · cases Option.some.inj (eq.symm.trans found)
+      exact exec
+  · refine fun ok => .inr ⟨_, found, ok, rfl, rfl,
+      by rw [hTable]; exact hv.cpiSlotAt_accPtr hk hNd, fun mem hAgree => ?_⟩
+    rw [memReadBytes_accKey hv hk hNd mem hAgree, memReadBytes_accKey hv hk hNd s.mem (fun _ _ => rfl)]
 
 theorem CallerSlotConsistent.of_validInput
     {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    (hLen : accs.length ≤ 255) {k : Nat} (hk : k < accs.length)
+    {k : Nat} (hk : k < accs.length)
     (hNd : (accs[k]'hk).isDup = false)
     (hUniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
       (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
     {mustBeNonExec : Bool}
     (hExec : (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true)
-    (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
-        (accs[j]'hj).dataLen) :
+    (hTable : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs) :
     CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec :=
-  (CallerSlotConsistent.iff_exec hv hLen hk hNd hUniq hOrig).mpr hExec
+  (CallerSlotConsistent.iff_exec hv hk hNd hUniq hTable).mpr hExec
 
 private theorem findKeyIdx_none_not_mem (k : Pubkey) :
     ∀ (l : List Pubkey), findKeyIdx k l = none → k ∉ l
@@ -813,9 +630,6 @@ theorem CallerSlotConsistent.of_txSlotBundle {c : Chain} {metas : List TxAccMeta
     exact hiM
   have hNdSpec : (b.specs[i.val]'hiS).isDup = false := b.hNonDup i hnd
   have hv := b.hB.valid_input progId
-  have hLen : b.specs.length ≤ 255 := by
-    rw [TxSlotBundle.specs, txAccSpecs_length]
-    exact b.hB.1
   have hSpecI := txAccSpecsAux_nonDup_spec c metas signers metas [] i.val hiM hNdSpec
   have hUniq : ∀ j (hj : j < i.val), (b.specs[j]'(by omega)).isDup = false →
       (b.specs[j]'(by omega)).key ≠ (b.specs[i.val]'hiS).key := by
@@ -851,12 +665,7 @@ theorem CallerSlotConsistent.of_txSlotBundle {c : Chain} {metas : List TxAccMeta
       true := by
     rw [hEx0]
     exact hExec
-  exact CallerSlotConsistent.of_validInput hv hLen (k := i.val) hiS hNdSpec hUniq hRun
-    (fun j hj hNdJ => by
-      change (callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers)
-        (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)).getD _ = _
-      rw [hv.origDataLensOfSpecs_accPtr hj hNdJ]
-      rfl)
+  exact CallerSlotConsistent.of_validInput hv (k := i.val) hiS hNdSpec hUniq hRun rfl
 
 /-! ## Standard symbolic execution rules -/
 

@@ -317,12 +317,10 @@ theorem Ready.rights (R : Ready b s) (G : Granted b i wr si) :
       (wr = true → SplTokenSpecs.accCallerWritable s (b.slotPtr i.val) = true) ∧
       (b.key i ∈ sg → SplTokenSpecs.accCallerSigner s (b.slotPtr i.val) = true) := by
   refine ⟨?_, fun h => ?_, fun h => ?_⟩
-  · refine (callerSlotCert_of_serialized (b := b) (i := i) (m := wr) G.full ?_).resized (fun j hj full => ?_) R.lens
-      R.keys
+  · refine (callerSlotCert_of_serialized (b := b) (i := i) (m := wr) G.full ?_).resized R.lens R.keys
     · cases wr with
       | false => rfl
       | true => simp [(G.write rfl).2]
-    · exact b.validInput.origDataLensOfSpecs_accPtr hj full
   · unfold SplTokenSpecs.accCallerWritable
     rw [R.privileges, b.bundle_callerSlotPrivileges_at G.full]
     exact (G.write h).1

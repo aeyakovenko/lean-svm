@@ -429,166 +429,43 @@ private theorem cpiHostWitness_reach {x : Input} (hSp : x.initStackSp = sbpfInit
     simp [cpiHostWitnessBlock, evalIRTerm] at ht
 
 private theorem callerSlots_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
-    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    (hOrig : ∀ (k : Nat) (hk : k < accs.length), (accs[k]'hk).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
-        (accs[k]'hk).dataLen)
-    {irMem machMem : Memory}
-    (hIrS : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → irMem addr = s.mem addr)
-    (hAgAcc : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → irMem addr = machMem addr) :
-    decodeCpiCallerSlots irMem s.callerSlots =
-      decodeCpiCallerSlots machMem s.callerSlots ∧
-    ∀ cs ∈ decodeCpiCallerSlots irMem s.callerSlots,
+    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) :
+    ∀ cs ∈ callerSlotsOfSpecs ACC_MEM_LO accs,
       ACC_MEM_LO.toNat ≤ cs.info.keyPtr.toNat ∧ cs.info.keyPtr.toNat + 32 < 2 ^ 64 ∧
       ACC_MEM_LO.toNat ≤ cs.info.ownerPtr.toNat ∧ cs.info.ownerPtr.toNat + 32 < 2 ^ 64 ∧
       ACC_MEM_LO.toNat ≤ cs.info.lamportsPtr.toNat ∧ cs.info.lamportsPtr.toNat + 8 < 2 ^ 64 ∧
       ACC_MEM_LO.toNat ≤ cs.info.dataPtr.toNat ∧ cs.info.dataPtr.toNat + cs.info.dataLen.toNat < 2 ^ 64 := by
-  have hOf : ∀ n : Nat, (UInt64.ofNat n).toNat = n % 2 ^ 64 := fun _ => rfl
-  have hRdU64 : ∀ (m₁ m₂ : Memory) (p : Ptr), ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + 8 ≤ 2 ^ 64 →
-      (∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → m₁ addr = m₂ addr) →
-      memReadU64 m₁ p = memReadU64 m₂ p := fun m₁ m₂ p hLo hHi hEq =>
-    RuntimeCpiPrivacy.eqU64 (priv := fun a => a.toNat < ACC_MEM_LO.toNat)
-      (fun a ha => hEq a (Nat.not_lt.mp ha))
-      (fun off ho => by
-        dsimp only
-        rw [UInt64.toNat_add, hOf, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-        omega)
+  intro cs member
+  obtain ⟨k, hk, hDup, rfl⟩ := mem_callerSlotsOfSpecs.mp member
+  have hNoWrap := hv.noWrap
+  have hTot := accOffsetNat_add_stride_le_total hk
+  have hPk := hv.accPtr_toNat (Nat.le_of_lt hk)
+  have hAbv := hv.aboveAccLo
   have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have hNumIr : memReadU64 irMem ACC_MEM_LO = UInt64.ofNat accs.length :=
-    (hRdU64 irMem s.mem ACC_MEM_LO (Nat.le_refl _) (by decide) hIrS).trans hv.numAccsEq
-  have hNumMach : memReadU64 machMem ACC_MEM_LO = memReadU64 irMem ACC_MEM_LO :=
-    (hRdU64 machMem irMem ACC_MEM_LO (Nat.le_refl _) (by decide) fun a ha => (hAgAcc a ha).symm)
-  unfold decodeCpiCallerSlots
-  rw [hNumMach, hNumIr]
-  by_cases hSkip : (UInt64.ofNat accs.length == 0 || UInt64.ofNat accs.length > 255) = true
-  · simp [hSkip]
-  · have hLe255 : accs.length ≤ 255 := by
-      have hGt := (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hSkip)).2
-      have hLt := hv.lenLt64
-      rw [decide_eq_false_iff_not] at hGt
-      change ¬ ((255 : UInt64).toNat < (UInt64.ofNat accs.length).toNat) at hGt
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt] at hGt
-      exact Nat.le_of_not_lt hGt
-    have hLoop : ∀ rem k, k + rem = accs.length →
-        decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots =
-          decodeCpiCallerSlotsLoop machMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots ∧
-        ∀ cs ∈ decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots,
-          ACC_MEM_LO.toNat ≤ cs.info.keyPtr.toNat ∧ cs.info.keyPtr.toNat + 32 < 2 ^ 64 ∧
-          ACC_MEM_LO.toNat ≤ cs.info.ownerPtr.toNat ∧ cs.info.ownerPtr.toNat + 32 < 2 ^ 64 ∧
-          ACC_MEM_LO.toNat ≤ cs.info.lamportsPtr.toNat ∧ cs.info.lamportsPtr.toNat + 8 < 2 ^ 64 ∧
-          ACC_MEM_LO.toNat ≤ cs.info.dataPtr.toNat ∧ cs.info.dataPtr.toNat + cs.info.dataLen.toNat < 2 ^ 64 := by
-      intro rem
-      induction rem with
-      | zero =>
-        intro k _
-        exact ⟨rfl, fun _ h => by cases h⟩
-      | succ r ih =>
-        intro k hkSum
-        have hk : k < accs.length := by omega
-        have hNoWrap := hv.noWrap
-        have hTot := accOffsetNat_add_stride_le_total hk
-        have hPk := hv.accPtr_toNat (Nat.le_of_lt hk)
-        have hPk1 := hv.accPtr_toNat (Nat.succ_le_of_lt hk)
-        have hAbv := hv.aboveAccLo
-        have hPkLo : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO accs k).toNat := by omega
-        have hSlot := hv.slotsValid k hk
-        unfold ValidAccSlot at hSlot
-        cases hDup : (accs[k]'hk).isDup with
-        | true =>
-          simp only [hDup, ↓reduceIte] at hSlot
-          have hP0Ir : irMem (accPtr ACC_MEM_LO accs k) = s.mem (accPtr ACC_MEM_LO accs k) := hIrS _ hPkLo
-          have hP0M : machMem (accPtr ACC_MEM_LO accs k) = irMem (accPtr ACC_MEM_LO accs k) :=
-            (hAgAcc _ hPkLo).symm
-          have hNe : (irMem (accPtr ACC_MEM_LO accs k) == ABI.nonDupMarker) = false := by
-            rw [hP0Ir]
-            exact beq_false_of_ne (by
-              change s.readU8 _ ≠ _
-              rw [hSlot.1]
-              exact hSlot.2)
-          have hStride : (accs[k]'hk).stride = 8 := by simp [SerializedAccSpec.stride, hDup]
-          have hNext : accPtr ACC_MEM_LO accs k + 8 = accPtr ACC_MEM_LO accs (k + 1) := by
-            apply UInt64.toNat_inj.mp
-            rw [UInt64.toNat_add, hPk, hPk1, accOffsetNat_succ hk]
-            change (ACC_MEM_LO.toNat + 8 + accOffsetNat accs k + 8) % 2 ^ 64 = _
-            have hStr8 : (accs[k]'hk).stride.toNat = 8 := by simp [hStride]
-            rw [hStr8] at hTot
-            rw [Nat.mod_eq_of_lt (by omega)]
-            omega
-          obtain ⟨hEqR, hBdR⟩ := ih (k + 1) (by omega)
-          unfold decodeCpiCallerSlotsLoop
-          simp only [hP0M, hNe, Bool.false_eq_true, ↓reduceIte, hNext]
-          exact ⟨hEqR, hBdR⟩
-        | false =>
-          simp only [hDup, Bool.false_eq_true, ↓reduceIte] at hSlot
-          rcases hSlot with ⟨hRd, _, _, _, _, _, _, hDlen, hSmall⟩
-          obtain ⟨hB1, hB2⟩ := accStride_bounds (accs[k]'hk).dataLen hSmall
-          have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-          have hStrideEq : (accs[k]'hk).stride =
-              ((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
-            simp [SerializedAccSpec.stride, hDup]
-          have hStrideNat : (accs[k]'hk).stride.toNat =
-              (((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat := by
-            rw [hStrideEq]
-          have hPk88 : (accPtr ACC_MEM_LO accs k).toNat + 88 < 2 ^ 64 := by omega
-          have hP0Ir : irMem (accPtr ACC_MEM_LO accs k) = ABI.nonDupMarker := (hIrS _ hPkLo).trans hRd
-          have hP0M : machMem (accPtr ACC_MEM_LO accs k) = ABI.nonDupMarker :=
-            (hAgAcc _ hPkLo).symm.trans hP0Ir
-          have hDlIr : memReadU64 irMem (accPtr ACC_MEM_LO accs k + ABI.accDataLenOffset) =
-              (accs[k]'hk).dataLen := by
-            have h80 : (accPtr ACC_MEM_LO accs k + ABI.accDataLenOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 80 := by
-              rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl, Nat.mod_eq_of_lt (by omega)]
-            exact (hRdU64 irMem s.mem _ (by omega) (by omega) hIrS).trans hDlen
-          have hDlM : memReadU64 machMem (accPtr ACC_MEM_LO accs k + ABI.accDataLenOffset) =
-              (accs[k]'hk).dataLen := by
-            have h80 : (accPtr ACC_MEM_LO accs k + ABI.accDataLenOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 80 := by
-              rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl, Nat.mod_eq_of_lt (by omega)]
-            exact (hRdU64 machMem irMem _ (by omega) (by omega) fun a ha => (hAgAcc a ha).symm).trans hDlIr
-          have hByte : ∀ (off : UInt64), off.toNat < 88 →
-              irMem (accPtr ACC_MEM_LO accs k + off) = machMem (accPtr ACC_MEM_LO accs k + off) :=
-            fun off ho => hAgAcc _ (by
-              rw [UInt64.toNat_add]
-              omega)
-          have hOrigIr : (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
-              (accs[k]'hk).dataLen := hOrig k hk hDup
-          have hNext : accPtr ACC_MEM_LO accs k +
-              (((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask) =
-              accPtr ACC_MEM_LO accs (k + 1) := by
-            apply UInt64.toNat_inj.mp
-            rw [UInt64.toNat_add, hPk, hPk1, accOffsetNat_succ hk, ← hStrideEq]
-            rw [Nat.mod_eq_of_lt (by omega)]
-            omega
-          obtain ⟨hEqR, hBdR⟩ := ih (k + 1) (by omega)
-          unfold decodeCpiCallerSlotsLoop
-          simp only [hP0Ir, hP0M, beq_self_eq_true, ↓reduceIte, hDlIr, hDlM, hOrigIr, hNext,
-            hByte ABI.accIsSignerOffset (by decide), hByte ABI.accIsWritableOffset (by decide),
-            hByte ABI.accIsExecutableOffset (by decide)]
-          refine ⟨congrArg _ hEqR, fun cs hcs => ?_⟩
-          rcases List.mem_cons.mp hcs with rfl | hTail
-          · dsimp only
-            have hKey : (accPtr ACC_MEM_LO accs k + ABI.accKeyOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 8 := by
-              rw [UInt64.toNat_add, show ABI.accKeyOffset.toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
-            have hOwn : (accPtr ACC_MEM_LO accs k + ABI.accOwnerOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 40 := by
-              rw [UInt64.toNat_add, show ABI.accOwnerOffset.toNat = 40 from rfl, Nat.mod_eq_of_lt (by omega)]
-            have hLam : (accPtr ACC_MEM_LO accs k + ABI.accLamportsOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 72 := by
-              rw [UInt64.toNat_add, show ABI.accLamportsOffset.toNat = 72 from rfl, Nat.mod_eq_of_lt (by omega)]
-            have hDat : (accPtr ACC_MEM_LO accs k + ABI.accDataOffset).toNat =
-                (accPtr ACC_MEM_LO accs k).toNat + 88 := by
-              rw [UInt64.toNat_add, show ABI.accDataOffset.toNat = 88 from rfl, Nat.mod_eq_of_lt (by omega)]
-            exact ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩
-          · exact hBdR cs hTail
-    simp only [Bool.not_eq_true] at hSkip
-    simp only [hSkip, Bool.false_eq_true, ↓reduceIte, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hv.lenLt64]
-    have hOff0 : accOffsetNat accs 0 = 0 := by
-      cases accs
-      · rfl
-      · rfl
-    simpa only [accPtr, hOff0, show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] using
-      hLoop accs.length 0 (Nat.zero_add _)
+  have hSlot := hv.slotsValid k hk
+  unfold ValidAccSlot at hSlot
+  simp only [hDup, Bool.false_eq_true, ↓reduceIte] at hSlot
+  rcases hSlot with ⟨_, _, _, _, _, _, _, _, hSmall⟩
+  obtain ⟨hB1, hB2⟩ := accStride_bounds (accs[k]'hk).dataLen hSmall
+  have hMaxInc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have hStrideNat : (accs[k]'hk).stride.toNat =
+      (((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat := by
+    simp [SerializedAccSpec.stride, hDup]
+  have hPk88 : (accPtr ACC_MEM_LO accs k).toNat + 88 < 2 ^ 64 := by omega
+  have hKey : (accPtr ACC_MEM_LO accs k + ABI.accKeyOffset).toNat =
+      (accPtr ACC_MEM_LO accs k).toNat + 8 := by
+    rw [UInt64.toNat_add, show ABI.accKeyOffset.toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
+  have hOwn : (accPtr ACC_MEM_LO accs k + ABI.accOwnerOffset).toNat =
+      (accPtr ACC_MEM_LO accs k).toNat + 40 := by
+    rw [UInt64.toNat_add, show ABI.accOwnerOffset.toNat = 40 from rfl, Nat.mod_eq_of_lt (by omega)]
+  have hLam : (accPtr ACC_MEM_LO accs k + ABI.accLamportsOffset).toNat =
+      (accPtr ACC_MEM_LO accs k).toNat + 72 := by
+    rw [UInt64.toNat_add, show ABI.accLamportsOffset.toNat = 72 from rfl, Nat.mod_eq_of_lt (by omega)]
+  have hDat : (accPtr ACC_MEM_LO accs k + ABI.accDataOffset).toNat =
+      (accPtr ACC_MEM_LO accs k).toNat + 88 := by
+    rw [UInt64.toNat_add, show ABI.accDataOffset.toNat = 88 from rfl, Nat.mod_eq_of_lt (by omega)]
+  simp only [callerSlotOfSpec]
+  exact ⟨by omega, by omega, by omega, by omega, by omega, by omega, by omega, by omega⟩
 
 /-- Under Fix #1 (`RuntimeInputContract.cpiBaselineNone`) and extended `HostRespectsPrivate`,
     `cpiHostWitnessProg` satisfies `HostSafePriv` with NON-EMPTY `spillCount = 1`
@@ -644,28 +521,22 @@ theorem cpiHostWitness_hostSafe :
     have hB := hPrivB ha
     rw [UInt64.toNat_add, hBaseNat, hOf, Nat.mod_eq_of_lt (by omega)] at hB
     omega
-  obtain ⟨specs, ixLen, hv, hOrig⟩ := hContract.callerOrigLensValid
-  rw [hContract.ptrEq] at hv hOrig
-  have hIrS : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → ir.mem addr = s.mem addr := fun addr ha =>
-    (hAcc addr ha).trans (congrFun hContract.inputRep.1 addr)
+  obtain ⟨specs, ixLen, hv, hTable⟩ := hContract.callerSlotsValid
+  rw [hContract.ptrEq] at hv hTable
   have hAgPriv : MemAgreeOutside priv ir.mem machMem := fun addr hNP => hAgree addr fun hD => hNP (hDPriv addr hD)
   have hAgAcc : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → ir.mem addr = machMem addr := fun addr ha =>
     hAgPriv addr fun hp => by
       have hB := hPrivB hp
       omega
-  have hOrigEnv : env.callerSlots = s.callerSlots := by
-    rw [hEnvEq, hContract.inputRep.2]
-    rfl
-  have hOrigS : ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO specs k)).getD (specs[k]'hk).dataLen =
-        (specs[k]'hk).dataLen := by
-    rw [hContract.inputRep.2] at hOrig
-    exact hOrig
-  obtain ⟨hSlotsEq, hSlotsBd⟩ := callerSlots_of_valid hv hOrigS hIrS hAgAcc
-  rw [← hOrigEnv] at hSlotsEq hSlotsBd
+  have hSlotsBd : ∀ cs ∈ env.callerSlots, _ := fun cs hcs => by
+    have hTableEnv : env.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := by
+      rw [hEnvEq]
+      exact hTable
+    rw [hTableEnv] at hcs
+    exact callerSlots_of_valid hv cs hcs
   exact zeroIxCpiContract hAgPriv
     ((RuntimeHostHandlers.reach_host_handlers hr.toReach).2.2 hContract.cpiBaselineNone)
-    hResp hLowVis hIxVis hZeros hSlotsEq fun cs hcs => by
+    hResp hLowVis hIxVis hZeros fun cs hcs => by
       obtain ⟨hK0, hK1, hO0, hO1, hL0, hL1, hD0, hD1⟩ := hSlotsBd cs hcs
       exact ⟨hAccVis hK0 hK1, fun _ => ⟨hAccVis hO0 hO1, hAccVis hL0 hL1, hAccVis hD0 hD1⟩⟩
 
