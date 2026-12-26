@@ -204,7 +204,7 @@ theorem checkTagFlatReturn_sound (ctx : LowerCtx) (n : LowerNode)
         | retFrame hx =>
           have hseg : IRSegs ctx.target ic fin :=
             IRSegs.step hstep1 (IRSegs.step hstep2 (IRSegs.single hstep3))
-          refine ⟨j, hj, t, ks, fin, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, fin, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨nb, hfindNext, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) fin t.irLoc.helperLabel? t.kont _ _ _

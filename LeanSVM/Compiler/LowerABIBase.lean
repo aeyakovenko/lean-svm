@@ -142,7 +142,7 @@ theorem checkValueABI_sound (ctx : LowerCtx) (n : LowerNode)
               simpa [evalRhs, hatom] using heval.symm
             subst mc'
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm,
               (value_frames (Bool.and_eq_true_iff.mp hABI).2 j (by simp [hsucc]) hn ha hdepth hk
                 (action_guarded (action_guard_check (Bool.and_eq_true_iff.mp hABI).2 j (by simp [hsucc]) hn)
@@ -311,7 +311,7 @@ theorem checkBoolCtorMaterialize_sound (ctx : LowerCtx) (n : LowerNode)
             simp only [evalRhs, evalAtoms] at heval
             cases heval
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.ctor tag []), k, mc, rfl, hbody.symm,
               (value_frames hABI.2 j (by simp [hsucc]) hn ha hflow hk
                 (action_guarded (action_guard_check hABI.2 j (by simp [hsucc]) hn) ha ic blk hf hb hblk hstmts).2.2),
@@ -485,7 +485,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
             have hmc : mc' = mc := (layout_pure hkind ctx env mc).1 _ _ heval
             subst mc'
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm,
               (value_frames hABI.2 j (by simp [hsucc]) hn ha hdepth hk
                 (action_guarded (action_guard_check hABI.2 j (by simp [hsucc]) hn) ha ic blk hf hb hblk hstmts).2.2),
@@ -688,7 +688,7 @@ theorem sound (production : Bool) (ctx : LowerCtx) (n : LowerNode)
             rw [Shape.writes_eq] at hch
             have hval := Shape.val sh hsafe a b w1 w2 w3 w4 rd ic.st st' hnd ha hb hev
             obtain ⟨hmem, hsptr, hrod⟩ := hch.fields
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar (sh.out (ic.st.vregs a) (ic.st.vregs b))), k, mc, rfl,
               hbody.symm, ?_, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblkc, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -762,7 +762,7 @@ theorem facts_step_abi {fs : List RegFact} {production : Bool} {ctx : LowerCtx} 
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith abiK ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   simp only [checkFactsWithFactList, Bool.and_eq_true] at h
@@ -822,7 +822,7 @@ theorem facts_step_abi {fs : List RegFact} {production : Bool} {ctx : LowerCtx} 
             rw [Shape.writes_eq] at hch
             have hval := Shape.val sh hsafe a b w1 w2 w3 w4 rd ic.st st' hnd ha hb hev
             obtain ⟨hmem, hsptr, hrod⟩ := hch.fields
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar (sh.out (ic.st.vregs a) (ic.st.vregs b))), k, mc, rfl,
               hbody.symm, ?_, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblkc, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -1075,7 +1075,7 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
       | letVal heq => cases happ.symm.trans heq
       | letCall heq =>
         cases happ.symm.trans heq
-        refine ⟨jc, by simp [hsucc], c, ⟨jr, rd⟩ :: ks,
+        refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
           .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
@@ -1281,7 +1281,7 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
       | letVal heq => cases happ.symm.trans heq
       | letCall heq =>
         cases happ.symm.trans heq
-        refine ⟨jc, by simp [hsucc], c, ⟨jr, rd⟩ :: ks,
+        refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
           .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
@@ -1905,7 +1905,7 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
       | letVal heq => cases happ.symm.trans heq
       | letCall heq =>
         cases happ.symm.trans heq
-        refine ⟨jc, by simp [hsucc], c, ⟨jr, rd⟩ :: ks,
+        refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
           .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,

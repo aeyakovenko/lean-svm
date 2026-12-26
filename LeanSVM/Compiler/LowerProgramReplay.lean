@@ -154,7 +154,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x
             (.running code' env' k' mc') ic' cs')) :
@@ -162,7 +162,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith (certifiedCertK rf.cert nf.cert) ctx n' ks' x
           (.running code' env' k' mc') ic' cs') := by

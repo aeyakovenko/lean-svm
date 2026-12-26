@@ -702,11 +702,11 @@ def ScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNo
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside priv x y z) ∧
     ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
      (∃ kMid mid, 0 < kMid ∧ MonoStepN ctx.source ctx.rodata kMid ms mid ∧
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         ScratchRel priv ctx n' ks' x mid ic' cs'))
 
@@ -717,11 +717,11 @@ abbrev ScratchStepResult (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : L
     ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
       CursorObsEqOutside priv x y z) ∧
   ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
    (∃ kMid mid, 0 < kMid ∧ MonoStepN ctx.source ctx.rodata kMid ms mid ∧
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         ScratchRel priv ctx n' ks' x mid ic' cs'))
 
@@ -1044,11 +1044,11 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
        (∃ kMid mid', 0 < kMid ∧ MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x mid' ic' cs')) := by
   unfold checkDisplacedClockCert at h
@@ -1333,7 +1333,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 { mc with host := { mc.host with stackSp := a } }
               let mc2 : MonoMach := ⟨t1.mem, t1.toMeta⟩
               refine ⟨5, .running shape.body env5 k mc2, by decide, ?_,
-                j, by simp, s, ks, ic3, cs, hnode,
+                j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, ic3, cs, hnode,
                 StackSegs.of_segs hseg cs, ?_⟩
               · rw [hcodeEq]
                 refine .succ (.letVal hallocStep) ?_
@@ -1412,7 +1412,7 @@ theorem displacedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 apply hrcPairNePtr
                 rw [hrcSome, he]
               refine ⟨6, .running shape.body env5 k mc2, by decide, ?_,
-                j, by simp, s, ks, ic3, cs, hnode,
+                j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, ic3, cs, hnode,
                 StackSegs.of_segs hseg cs, ?_⟩
               · rw [hcodeEq]
                 refine .succ (.letVal hallocStep) ?_

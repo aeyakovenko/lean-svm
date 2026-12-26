@@ -175,7 +175,7 @@ theorem checkLayout_sound : RuleSound checkLayout := by
             have hmc : mc' = mc := (layout_pure hkind ctx env mc).1 _ _ heval
             subst mc'
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, hf', hb',
               ⟨blk, hblk, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
             · cases act

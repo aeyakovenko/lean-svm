@@ -578,7 +578,7 @@ def NodeStep (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : In
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside (cellPriv ctx.target.allocates) x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧ NodeRel rf nf ctx x n' ks' (.running code env k mc) ic' cs')
 
 private theorem cell_bytes {A : Bool} (hA : A = true) : ∀ i < memSizeNat .b8, CellByte A (stackCell + UInt64.ofNat i) :=
@@ -768,7 +768,7 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedReg
       rw [rhs] at he
       cases he
       have same : StackSegs ctx.target (ic :: cs) (ic' :: cs) := stack
-      refine ⟨j, by simp [hsucc], s, ks, ic', cs, hnode, same, _, k, mc1, by rw [hbody], ?_, ?_, ?_⟩
+      refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic', cs, hnode, same, _, k, mc1, by rw [hbody], ?_, ?_, ?_⟩
       · refine ⟨s.srcCode, _, k, _, rfl, rfl,
           ⟨⟨frames, StackSegs_preserves_facts rf.hCheck same hk.1.2⟩,
             StackSegs_preserves_narrowFacts nf.hCheck same hk.2⟩,

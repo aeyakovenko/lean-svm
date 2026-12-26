@@ -35,7 +35,7 @@ theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode}
     (hval : (okResultRep boolMode payload).Matches ic.st v)
     (hbind : bindAll env ps [v, .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   exact LowerControl.joinedArmWith_sound hA hrel hval hbind hT hE
@@ -91,7 +91,7 @@ private theorem checkBoolJoinedStepReturn_sim (ctx : LowerCtx) (n : LowerNode)
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
   unfold checkBoolJoinedStepReturn at h
@@ -166,7 +166,7 @@ private theorem checkBoolJoinedStepReturn_sim (ctx : LowerCtx) (n : LowerNode)
       · intro code' env' k' mc' hs
         cases hs with
         | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, (ctx.mem_succsOf_of_mem hj), t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
             ?_, hen, ?_, ?_, ?_, ?_⟩
           · exact hrest.transport (.of_segs hseg)

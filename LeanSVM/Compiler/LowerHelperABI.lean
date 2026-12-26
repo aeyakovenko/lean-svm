@@ -1324,7 +1324,7 @@ theorem checkLayoutABI_sound (ctx : LowerCtx) (n : LowerNode)
           | some vs =>
             simp only [evalRhs, he, RhsOut.val.injEq] at heval
             obtain ⟨rfl, rfl⟩ := heval
-            refine ⟨j, by simp [hsucc], s, ks, ic, cs, hn, .refl _, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hn, .refl _, ?_⟩
             refine ⟨body, env.bind dst (.ctor tag vs), k, mc, rfl, hbody.symm,
               ?_, ?_, ?_, ?_, ?_, hm, hh, hsp, hro, ?_, ?_⟩
             · simpa only [abiK, hloc] using hk
@@ -2285,7 +2285,7 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
           | letVal heq => cases happ.symm.trans heq
           | letCall heq =>
             cases happ.symm.trans heq
-            refine ⟨jc, by simp [hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, caller :: cs, hc,
+            refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, caller :: cs, hc,
               hrun, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, hnewK, ?_, ?_, ?_, ⟨cb, hcb, ?_⟩,
               ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -2560,13 +2560,13 @@ def taggedReturnWithFacts? (facts : List LowerRegFacts.RegFact) (ctx : LowerCtx)
 def taggedReturn? (ctx : LowerCtx) (n : LowerNode) : Option TaggedReturn :=
   taggedReturnWithFacts? [] ctx n
 
-/-- Tagged returns require a pinned positive helper depth and complete dynamic edge coverage. -/
+/-- Tagged returns require a pinned positive helper depth and a node that any node may follow. -/
 def checkPayloadReturnWithFacts (facts : List LowerRegFacts.RegFact) (ctx : LowerCtx)
     (n : LowerNode) : Bool :=
   n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-  canonicalReturnCoverage ctx.cert.nodes.size n.succs &&
+  n.anyNode &&
   (taggedReturnWithFacts? facts ctx n).isSome
 
 def checkPayloadReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -2651,11 +2651,10 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith K ctx n' ks' x (.running code env k mc) ic' cs') := by
-  simp only [checkPayloadReturnWithFacts, LowerHelpers.canonicalReturnCoverage_iff,
-    Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkPayloadReturnWithFacts, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, h⟩ := h
   obtain ⟨site, hsite⟩ := Option.isSome_iff_exists.mp h
   unfold taggedReturnWithFacts? at hsite
@@ -2744,7 +2743,7 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
           (hsBranch : evalIRTerm blk.term
             (((caller.st.setMem ic.st.mem).setVReg tag (UInt64.ofNat t)).setVReg word value) =
               .jump s.irLoc.blockId #[]) :
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: caller :: cs) (ic' :: cs') ∧
             StateRelWith K ctx n' ks' x
               (.running code' (saved.bind dst (.ctor t [payVal, .erased])) k' mc) ic' cs' := by
@@ -2753,9 +2752,9 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
           (fun st' hreg => okResultRep_transfer hbm hreg) hseg hret
           (hrestore s j resume blk tag word reload t _ ic.env lbl args value
             hchoice hs hsWait.2.1 hsWait.1 hcall hb' hsBranch hsBlk hsParams hsLoad)
-        have hj : j ∈ n.succs := by
+        have hj : j ∈ ctx.succsOf n := by
           have hlt := Array.getElem?_eq_some_iff.mp hs
-          exact List.contains_iff_mem.mp (hedges j (List.mem_range.mpr hlt.1))
+          exact ctx.mem_succsOf_any hedges hlt.1
         exact ⟨j, hj, s, ks, cf, cs, hs, hsteps, hrel⟩
       rcases htags with ht | ht
       · subst t
@@ -2834,12 +2833,12 @@ def unitReturn? (ctx : LowerCtx) (n : LowerNode) : Option (Sig × VReg × VReg) 
     let [.constImm payload 0, .constImm tagReg 0] := b.stmts.toList.drop n.irLoc.stmtIdx | none
     if payload ≠ tagReg ∧ b.term = .retTagWord tagReg payload then pure (sg, payload, tagReg) else none
 
-/-- Unit returns share the same structural depth and edge-coverage requirements. -/
+/-- Unit returns share the same structural depth and successor requirements. -/
 def checkUnitReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-  canonicalReturnCoverage ctx.cert.nodes.size n.succs && (unitReturn? ctx n).isSome
+  n.anyNode && (unitReturn? ctx n).isSome
 
 private theorem unit_return_run (p : Program) (ic : IRCursor) (blk : Block)
     (payload tagReg : VReg)
@@ -2953,7 +2952,7 @@ theorem checkUnitReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNod
             { caller with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList
                           st := ((caller.st.setMem mem).setVReg tag 0).setVReg word v, env := host } k ks' cs')) :
     NodeSimulationWith K (ABIScratch ctx) ctx n := by
-  simp only [checkUnitReturn, LowerHelpers.canonicalReturnCoverage_iff, Bool.and_eq_true, List.all_eq_true] at h
+  simp only [checkUnitReturn, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, h⟩ := h
   obtain ⟨site, hsite⟩ := Option.isSome_iff_exists.mp h
   unfold unitReturn? at hsite
@@ -3039,9 +3038,9 @@ theorem checkUnitReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNod
         hwait hokBlk hidx hm hh hstack hro'
         (hrestore blk okBlk tag word ic.st.mem ic.env lbl args 0 hok hwait.2.1 hwait.1
           hcall hb' hbr hokBlk hokParams)
-      have hj : fr.retNode ∈ n.succs := by
+      have hj : fr.retNode ∈ ctx.succsOf n := by
         have hlt := Array.getElem?_eq_some_iff.mp hok
-        exact List.contains_iff_mem.mp (hedges _ (List.mem_range.mpr hlt.1))
+        exact ctx.mem_succsOf_any hedges hlt.1
       refine ⟨fr.retNode, hj, ok, ks, cf, cs, hok,
         (StackSegs.of_segs hseg _).trans
           (.step (.popTagWord hcall hret) (StackSegs.of_segs hload _)), ?_⟩
@@ -3109,7 +3108,7 @@ def checkPayloadReturnWithFactsMode (mt : ModeTable) (facts : List LowerRegFacts
   n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-  canonicalReturnCoverage ctx.cert.nodes.size n.succs &&
+  n.anyNode &&
   (taggedReturnWithFactsMode? mt facts ctx n).isSome
 
 theorem checkPayloadReturnWithFactsMode_buildModeTable (facts : List LowerRegFacts.RegFact)
@@ -3141,7 +3140,7 @@ def checkUnitReturnWith (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Bool
   n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
-  canonicalReturnCoverage ctx.cert.nodes.size n.succs && (unitReturnWith? mt ctx n).isSome
+  n.anyNode && (unitReturnWith? mt ctx n).isSome
 
 theorem checkUnitReturnWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
     checkUnitReturnWith (buildModeTable ctx) ctx n = checkUnitReturn ctx n := by

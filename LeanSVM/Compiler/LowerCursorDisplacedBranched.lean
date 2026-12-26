@@ -709,11 +709,11 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
        (∃ kMid mid', 0 < kMid ∧ MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             ScratchRel priv ctx n' ks' x mid' ic' cs')) := by
   unfold checkBranchedClockCert checkBranchedClockWithFacts at h
@@ -1275,7 +1275,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               exact .succ (.casesTake (by
                 simp [casesTarget, selectAlt, e5, e4, e3, MonoEnv.bind, okVal, hfind2, bindAll])) hTailN
             refine ⟨kTail + 5, .running shape.body e10 k mc2, by omega, hprefix,
-              j, by simp, s, ks, icEnd, cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
+              j, LowerCtx.mem_succsOf_of_mem (hsucc ▸ List.mem_singleton_self j), s, ks, icEnd, cs, hnode,
+                StackSegs.of_segs hseg cs, ?_⟩
             have he9Jps : e10.jps = env.jps := by
               refine (tsEnv_jps _ _ _ _).trans ?_
               cases hu : shape.use
