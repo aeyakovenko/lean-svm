@@ -6339,6 +6339,57 @@ private def stackEscapeAnalysisFrame (f : Func) (valRegs : Array VReg) (packReg?
     else st.escape.map (·, st.layoutEsc, st.culprit)
   return (escape?, summary, init.zeroWords)
 
+/-- The stack-escape analysis reads a call with two result words as the call it stands for: the callee
+stores its word through one more parameter (at offset 8 where the tag is 1) and returns the tag, and
+the caller loads that word where each branch copies it, so that every vreg has one definition. The 16
+bytes of each such slot are one more `stackAlloc` buffer below `total` bytes.
+
+This is a view for the analysis only: no code is made from it. The program that is compiled keeps
+`callTagWord` and `retTagWord`, and has no such slot. -/
+private def twoResultView (f : Func) (total : Nat) : Func × Option (VReg × Int16) × Array VReg × Nat :=
+  Id.run do
+    let mut next := f.nextVReg
+    let mut total := total
+    let mut slots : Array VReg := #[]
+    -- branch block ↦ (the word of the call before it, the offset its copy loads from)
+    let mut heads : Std.HashMap BlockId (VReg × Int16) := {}
+    let mut blocks := f.blocks
+    let mut params := f.params
+    let mut out? : Option (VReg × Int16) := none
+    if f.blocks.any (fun b => b.term matches .retTagWord ..) then
+      out? := some (next, 0)
+      params := params.push next
+      next := next + 1
+    for i in [0:blocks.size] do
+      let b := blocks[i]!
+      let mut stmts : Array Stmt := #[]
+      for s in b.stmts do
+        match s with
+        | .callTagWord t w lbl args =>
+          let slot := next
+          next := next + 1
+          total := total + 16
+          let off := Int16.ofInt (-(total : Int))
+          slots := slots.push slot
+          stmts := (stmts.push (.stackAddr slot off)).push (.call (some t) lbl (args.push slot))
+          if let .brCmpImm _ _ _ okB _ errB _ := b.term then
+            heads := (heads.insert okB (w, off)).insert errB (w, Int16.ofInt (off.toInt + 8))
+        | s => stmts := stmts.push s
+      let mut term := b.term
+      if let .retTagWord t w := b.term then
+        if let some (op, _) := out? then
+          let isErr := b.stmts.any fun s => match s with
+            | .constImm d v => d == t && v == 1
+            | _ => false
+          stmts := stmts.push (.store .b8 op (if isErr then 8 else 0) w)
+          term := .ret t
+      blocks := blocks.set! i { b with stmts, term }
+    blocks := blocks.map fun b => match heads.get? b.id, (b.stmts[0]? : Option Stmt) with
+      | some (w, off), some (.mov v src) =>
+        if src == w then { b with stmts := b.stmts.set! 0 (.loadStack .b8 v off) } else b
+      | _, _ => b
+    return ({ f with params, blocks, nextVReg := next }, out?, slots, total)
+
 /-- `stackEscapeAnalysisFrame` sees each `stackAlloc` buffer as one more slot, below the function's frame: the accesses
 through pointers to it are checked against its size in the same way. The addresses are not the ones the code computes,
 so the zero words returned are those of the frame only. -/
@@ -6361,14 +6412,21 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
         allocated := allocated.insert d
         stmts := stmts.set! j (.stackAddr d (Int16.ofInt (-(total : Int))))
     blocks := blocks.set! i { blocks[i]! with stmts }
-  for blk in f.blocks do
+  let (view, viewOut?, slots, viewTotal) := twoResultView { f with blocks } total
+  total := viewTotal
+  blocks := view.blocks
+  for slot in slots do
+    ext := ext.insert slot 16
+    allocated := allocated.insert slot
+  for blk in blocks do
     for s in blk.stmts do
       if let .call (some r) lbl _ := s then
         if let some (bytes, _, _) := (summaries.get? lbl).bind (·.retAlloc) then
           ext := ext.insert r bytes
           allocated := allocated.insert r
   let (failure?, summary, zeroWords) :=
-    stackEscapeAnalysisFrame { f with blocks, stackAllocBytes := total } valRegs packReg? outPtr? summaries shape
+    stackEscapeAnalysisFrame { view with stackAllocBytes := total } valRegs packReg?
+      (viewOut? <|> outPtr?) summaries shape
       ext allocated layoutOnly
   -- Offsets are 16 bits wide.
   let failure? := if total ≤ 32768 then failure? else
@@ -7031,7 +7089,8 @@ partial def lowerCode
                   let fnLabel? : Option String ← if !wantOutline then pure none else do
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
-                    let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
+                    -- A fallible helper returns its word in `r1`; only a packed call keeps an out-slot.
+                    let totalPassSlots := numValArgs + (if isFallibleSvm && numValArgs > 7 then 1 else 0)
                     let usesPack := totalPassSlots > 7
                     let retPackOff : Int16 := Int16.ofInt ((numValArgs - 4) * 8)
                     match (← get).outlinedNames.get? declName with
@@ -7102,7 +7161,8 @@ partial def lowerCode
                           hEnv := hEnv.insert calleeDecl.params[idx]!.fvarId pv
                           hPos := nextPos
                         -- For fallible `SolanaM α` helpers, determine `(outPtrReg, outOff)`!
-                        let outPtrInfo? : Option (VReg × Int16) ← if isFallibleSvm then
+                        let twoWords := isFallibleSvm && !usesPack
+                        let outPtrInfo? : Option (VReg × Int16) ← if isFallibleSvm && usesPack then
                             match packPtrReg? with
                             | some pr => pure (some (pr, retPackOff))
                             | none =>
@@ -7115,6 +7175,26 @@ partial def lowerCode
                           else if isInfallibleSvm then fun rv => do
                             let r ← extractLoopVal rv
                             setTerm (.ret r)
+                          else if twoWords then fun rv => do
+                            -- Every exit has its own constant tag, so that the word keeps its range.
+                            let exit (tag : UInt64) (word : VReg) : LowerM Unit := do
+                              let t ← emitConst tag
+                              setTerm (.retTagWord t word)
+                            match rv with
+                            | .ctorVal 0 fields => exit 0 (← valToReg (fields.getD 0 .erased))
+                            | .ctorVal 1 fields => exit 1 (← valToReg (fields.getD 0 .erased))
+                            | .dynCtor tag payloads _ =>
+                              if h : 0 < payloads.size then
+                                let okB ← newBlock
+                                let errB ← newBlock
+                                setTerm (.brCmpImm .eq tag 0 okB #[] errB #[])
+                                switchBlock okB
+                                exit 0 payloads[0]
+                                switchBlock errB
+                                exit 1 payloads[0]
+                              else
+                                throw s!"fallible outlined helper '{declName}' dynamic SvmStep missing payload register"
+                            | other => exit 0 (← valToReg other)
                           else if let some (outPtrReg, outOff) := outPtrInfo? then fun rv => do
                             match rv with
                             | .ctorVal 0 fields =>
@@ -7245,7 +7325,8 @@ partial def lowerCode
                   if let some fnLabel := fnLabel? then
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
-                    let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
+                    -- A fallible helper returns its word in `r1`; only a packed call keeps an out-slot.
+                    let totalPassSlots := numValArgs + (if isFallibleSvm && numValArgs > 7 then 1 else 0)
                     let usesPack := totalPassSlots > 7
                     let packBytes := (totalPassSlots - 4) * 8 + (if isFallibleSvm then 8 else 0)
                     let retPackOff : Int16 := Int16.ofInt ((numValArgs - 4) * 8)
@@ -7261,15 +7342,37 @@ partial def lowerCode
                         let regArgs := #[callArgs[0]!, callArgs[1]!, callArgs[2]!, callArgs[3]!, packPtrReg]
                         let rOff? := if isFallibleSvm then some (Int16.ofInt (packBaseOff.toInt + retPackOff.toInt)) else none
                         pure (regArgs, rOff?)
-                      else if isFallibleSvm then
-                        let (outPtrReg, outOff) ← getOrAllocCallRetSlot
-                        pure (callArgs.push outPtrReg, some outOff)
                       else
                         pure (callArgs, none)
+                    let twoWords := isFallibleSvm && !usesPack
                     if isSvmUnit && !codeMayFail env calleeBody {} 32 (helperMayForwardStep env calleeDecl) then
                       -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
-                      emit (.call none fnLabel passArgs)
+                      if twoWords then
+                        emit (.callTagWord (← freshVReg) (← freshVReg) fnLabel passArgs)
+                      else
+                        emit (.call none fnLabel passArgs)
                       pure (.ctorVal 0 #[.erased, .erased])
+                    else if twoWords then
+                      let resReg ← freshVReg
+                      let wordReg ← freshVReg
+                      emit (.callTagWord resReg wordReg fnLabel passArgs)
+                      let okBlk ← newBlock #[]
+                      let errBlk ← newBlock #[]
+                      setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
+                      -- Each branch copies the word first: `twoResultView` reads the copy as a load.
+                      switchBlock errBlk
+                      let errPayload ← freshVReg
+                      emit (.mov errPayload wordReg)
+                      let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg errPayload, .erased])
+                      lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
+                      switchBlock okBlk
+                      let okVal ← if isSvmUnit then pure Val.erased else do
+                        let valReg ← freshVReg
+                        emit (.mov valReg wordReg)
+                        pure (.reg valReg)
+                      let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[okVal, .erased])
+                      lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
+                      return ()
                     else if isFallibleSvm then
                       -- Fallible `SolanaM α` helper: check `r0 == 0`, load result from stack out-slot!
                       let outSlotOff := outSlotOff?.getD 0
