@@ -4,14 +4,13 @@ import LeanSVM.Compiler.LowerReachSafety
 import LeanSVM.Compiler.LowerReachAlloc
 import LeanSVM.Compiler.LowerReachClock
 import LeanSVM.Compiler.LowerProgramReplay
-import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
 namespace LeanSVM.Compiler.LowerReachEndToEnd
 open LeanSVM Verify Compiler CompileProofs Proofs LowerObservation LowerProofs LowerSource LowerSemantics
 open LowerCertificate LowerHelperABI LowerScratchObs LowerStackAlloc LowerABIEndToEnd LowerCursorDisplaced
 open ProgramRefinement ProgramMachine CertifiedAdmissibility RuntimeFrameSafety LowerReachSafety
-open LowerReachAlloc LowerReachClock LowerProgramReplay CertifiedProgramAuto CheckedProgramAuto
+open LowerReachAlloc LowerReachClock LowerProgramReplay
 attribute [local instance] LowerValue.instDecidableEqMonoCode
 
 /-! ### 1. Boundary Load & SHA-Slice Certificate (`BoundaryLoadCert`) -/

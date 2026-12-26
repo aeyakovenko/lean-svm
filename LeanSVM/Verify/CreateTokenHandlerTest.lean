@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Program
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.TransactionHandlerCreateToken

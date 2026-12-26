@@ -1,4 +1,6 @@
-import LeanSVM.Compiler.CertifiedEndToEndCore
+import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Compiler.LowerScratchObs
+import LeanSVM.Compiler.LowerTraceToExpr
 import LeanSVM.Compiler.LowerStackAlloc
 import LeanSVM.Compiler.LowerSyscallFraming
 import LeanSVM.Compiler.CertificateSHA256
@@ -25,35 +27,6 @@ open LowerObservation LowerSource LowerSemantics EntrypointSemantics
 open ProgramRefinement ProgramMachine ProgramEndToEnd ProgramBlockRefinement
 open ProgramCallRefinement LowerProofs CompileProofs Proofs CertifiedEmission
 open LowerScratchObs CertifiedElf
-
-/-- Runtime output observations with only the internal allocation cursor normalized. -/
-def CursorOutputRep (x : Input) (machine : Output) (code : UInt64) (post : SvmState) : Prop :=
-  CursorObsEq x ⟨code, post.mem, post.toMeta⟩ machine
-
-/-- Checked cursor-aware lowering reaches the machine with the actual runtime return code,
-all non-cursor host effects, and every byte outside the declared private region preserved. -/
-theorem validated_stackAlloc_runtime_observations
-    {t : LowerEvidence} {f : Entrypoint} {raw opt : Program} {oc : OptimizeProofs.OptProgramCert}
-    {ec : FuncCert} {hs : List FuncCert} {x : Input} {s post : SvmState} {code : UInt64}
-    {spillPriv : Input → Ptr → Prop}
-    (hsource : SourceCorrespondence f t.monoProg t.rodata)
-    (hlower : CertifiedEndToEnd.LowerEvidence.CursorRefinementConditions t raw x)
-    (hopt : OptimizeProofs.validateOptProgram raw opt oc = true)
-    (hmac : validateMachineProgram opt ec hs = true)
-    (hadm : MachineAdmissible opt ec hs { x with privateRegion := spillPriv x })
-    (hspill : ∀ a, spillPriv x a → x.privateRegion a)
-    (hi : InputRep x s) (hr : SolanaM.runEntry (f x.ptr) s = (code, post)) :
-    ∃ machine, MachineHalts (certifiedInsns opt ec hs) opt.rodata x machine ∧
-      CursorOutputRep x machine code post := by
-  obtain ⟨source, hs, hrep⟩ := hsource x s hi code post hr
-  obtain ⟨machine, hm, ho⟩ := CertifiedEndToEnd.validated_stackAlloc_refines_machine
-    hlower hopt hmac hadm hs
-  have hsourceObs : ObsEq x ⟨code, post.mem, post.toMeta⟩ source :=
-    ⟨hrep.1.symm, hrep.2.1.symm, MemAgreeOutside.symm hrep.2.2⟩
-  refine ⟨machine, hm, hsourceObs.cursor.trans ?_⟩
-  refine ⟨ho.1, ho.2.1, ?_⟩
-  intro a ha
-  exact ho.2.2 a (fun h => h.elim (fun hf => hf) (fun hp => ha (hspill a hp)))
 
 /-- A deterministic pair-return model can be reused across source wrappers and dispatchers.
 The Mono premise is about actual execution, with exact memory and host observations.
@@ -1130,29 +1103,6 @@ theorem log64_runtime_contract (x : Input) (ir : IRState) (env : Host)
     exact ⟨hm, fun _ _ => rfl⟩
 
 
-/-- Strict acceptance certifies source-bound lowering ABI validation, optimizer validation,
-machine refinement, and complete ELF bytes bound to their SHA-256 identifier.
-Equality of bytes is required independently of the digest. Full runtime refinement via
-`strict_runtime_outcome` additionally requires source correspondence, the explicit semantic
-`LowerEvidence.RefinementConditions`, and `RuntimeAdmissibility`. Strict mode replaces conservative
-static spill pointer analysis with semantic runtime spill admissibility. -/
-theorem strict_certification_evidence
-    (env : Lean.Environment) (entry : Lean.Name) (opts : CompileOptions) (r : CertifiedCompileResult)
-    (hc : compileEntrypointCertifiedStrict env entry opts = .ok r) :
-    ∃ t a, r.lowerEvidence? = some t ∧
-      (if t.cursorScratch then
-        LowerABIEndToEnd.validateLowerProgramABICursorScratch t.monoProg t.rodata r.rawProg t.lowerCert
-      else
-        LowerABIEndToEnd.validateLowerProgramABI t.monoProg t.rodata r.rawProg t.lowerCert) = true ∧
-      validateMachineProgram r.optProg r.entryCert r.helperCerts = true ∧
-      checkElfImage r.elfBytes r.insns r.optProg.rodata = true ∧
-      a.elfBytes = r.elfBytes ∧ a.sha256Hex = sha256Hex r.elfBytes ∧
-      ArtifactBinding a r.insns r.optProg.rodata := by
-  obtain ⟨t, ht, _, _, hl, _, _⟩ := compileEntrypointCertified_certifies_lower env entry opts r hc
-  obtain ⟨hm, hi⟩ := CertifiedEndToEnd.strict_checks env entry opts r hc
-  obtain ⟨a, he, hb⟩ := artifact_of_certifiedImage (checkCertifiedImage_sound r hi)
-  exact ⟨t, a, ht, hl, hm, hi, he, hb.1.trans (congrArg sha256Hex he), hb⟩
-
 /-- Output privacy covers lowering stack scratch and backend spills independently.
 Every byte at or above the account-memory base remains observable. -/
 def abiObservationInput (x : Input) : Input :=
@@ -1166,156 +1116,5 @@ theorem abiObservationInput_account_visible {p ec hs x}
   · have hgap : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
     omega
   · exact ha.account_visible addr haddr hprivate
-
-/-- Checked compiler data suffices for exact loaded-image execution and fault freedom.
-The source and runtime obligations are independent of any compiler environment equation. -/
-theorem strict_runtime_outcome_of_checked
-    {r : CertifiedCompileResult} {t : LowerEvidence} {f : Entrypoint}
-    (hv : (if t.cursorScratch then
-      LowerABIEndToEnd.validateLowerProgramABICursorScratch t.monoProg t.rodata r.rawProg t.lowerCert
-    else
-      LowerABIEndToEnd.validateLowerProgramABI t.monoProg t.rodata r.rawProg t.lowerCert) = true)
-    (ho : OptimizeProofs.validateOptProgram r.rawProg r.optProg r.optCert = true)
-    (hm : validateMachineProgram r.optProg r.entryCert r.helperCerts = true)
-    (hg : CertifiedElf.checkCertifiedImage r = true)
-    (he : r.insns = certifiedInsns r.optProg r.entryCert r.helperCerts)
-    (hs : SourceCorrespondence f t.monoProg t.rodata)
-    {x : Input} {s post : SvmState} {rc : UInt64}
-    (hlower : CertifiedEndToEnd.LowerEvidence.RefinementConditions t r.rawProg (abiObservationInput x))
-    (ha : RuntimeAdmissibility r.optProg r.entryCert r.helperCerts x)
-    (hi : InputRep x s) (hr : SolanaM.runEntry (f x.ptr) s = (rc, post)) :
-    ∃ a z, a.elfBytes = r.elfBytes ∧ ArtifactBinding a r.insns r.optProg.rodata ∧
-      MachineHalts r.insns r.optProg.rodata x z ∧ z.retCode = rc ∧ z.finalHost = post.toMeta ∧
-      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
-      (∀ n, (machineRun r.insns r.optProg.rodata n (initState x)).status ≠ .trapped) ∧
-      (∀ other, MachineHalts r.insns r.optProg.rodata x other → other = z) := by
-  let xa := abiObservationInput x
-  obtain ⟨priv, hl, hprivate⟩ : ∃ priv : Input → Ptr → Prop,
-      LowerRefinesOutsideAt priv t.monoProg t.rodata r.rawProg xa ∧
-      (∀ addr, priv xa addr → xa.privateRegion addr) := by
-    rcases hlower with hlegacy | ⟨hpol, priv, hscratch, haccess, hprivate⟩
-    · exact ⟨EmptyPrivate,
-        lowerRefines_weaken (LowerEndToEnd.validateLowerProgram_sound _ _ _ _ hlegacy) _ xa,
-        fun _ h => False.elim h⟩
-    · have hv' : LowerABIEndToEnd.validateLowerProgramABI
-          t.monoProg t.rodata r.rawProg t.lowerCert = true := by
-        simpa [hpol] using hv
-      exact ⟨priv, LowerABIEndToEnd.validateLowerProgramABI_sound_at _ _ _ _ priv xa hv' hscratch haccess,
-        hprivate⟩
-  obtain ⟨y, hy, hrep⟩ := hs xa s hi rc post hr
-  have hsep : ∀ addr, ¬ xa.privateRegion addr →
-      ¬ CombinedPrivate priv (fun _ => x.privateRegion) xa addr := by
-    intro addr hvisible hp
-    exact hp.elim (fun h => hvisible (hprivate addr h)) (fun h => hvisible (Or.inr h))
-  obtain ⟨z, hz, hobs, _, _⟩ := compose_validated_lower_and_machine_obs
-    (visible := fun _ addr => ¬ xa.privateRegion addr) hsep hl ho hm
-    (machineAdmissible_of_runtime ha) hy
-  have hz' : MachineHalts r.insns r.optProg.rodata x z := by
-    rwa [he]
-  have hout := hrep.transport
-    ⟨hobs.1, hobs.2.1, fun addr hv => hobs.2.2 addr (hsep addr hv)⟩
-  obtain ⟨a, hab, hb⟩ := artifact_of_certifiedImage (checkCertifiedImage_sound r hg)
-  exact ⟨a, z, hab, hb, hz', hout.1, hout.2.1,
-    fun addr had => hout.mem_eq addr (abiObservationInput_account_visible ha addr had),
-    machineHalts_fault_free hz', fun other ho => machineHalts_deterministic _ _ _ _ _ ho hz'⟩
-
-/-- Public strict compiler bridge. The reusable operational model discharges source correspondence.
-Beyond strict certification of lowering ABI validation, optimizer validation, machine refinement,
-and exact ELF bytes/SHA-256, full runtime refinement requires the explicit semantic
-`LowerEvidence.RefinementConditions` and `RuntimeAdmissibility` premises. Strict mode replaces
-conservative static spill pointer analysis with semantic runtime spill admissibility.
-This theorem returns exact loaded-image identity, deterministic observations, and fault freedom.
--/
-theorem strict_runtime_outcome
-    (env : Lean.Environment) (entry : Lean.Name) (opts : CompileOptions) (r : CertifiedCompileResult)
-    {t : LowerEvidence} {f : Entrypoint}
-    (hc : compileEntrypointCertifiedStrict env entry opts = .ok r) (ht : r.lowerEvidence? = some t)
-    (model : Ptr → SvmState → UInt64 × SvmState)
-    (hlean : ∀ ptr s, SolanaM.runEntry (f ptr) s = model ptr s)
-    (hmono : ∀ x, let result := model x.ptr (SvmState.ofMemMeta x.initMem x.hostState)
-      ∃ y, MonoHalts t.monoProg t.rodata x y ∧
-        ObsEq x ⟨result.1, result.2.mem, result.2.toMeta⟩ y)
-    {x : Input} {s post : SvmState} {rc : UInt64}
-    (hlower : CertifiedEndToEnd.LowerEvidence.RefinementConditions t r.rawProg (abiObservationInput x))
-    (ha : RuntimeAdmissibility r.optProg r.entryCert r.helperCerts x)
-    (hi : InputRep x s) (hr : SolanaM.runEntry (f x.ptr) s = (rc, post)) :
-    ∃ a z, a.elfBytes = r.elfBytes ∧ ArtifactBinding a r.insns r.optProg.rodata ∧
-      MachineHalts r.insns r.optProg.rodata x z ∧ z.retCode = rc ∧ z.finalHost = post.toMeta ∧
-      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
-      (∀ n, (machineRun r.insns r.optProg.rodata n (initState x)).status ≠ .trapped) ∧
-      (∀ other, MachineHalts r.insns r.optProg.rodata x other → other = z) := by
-  obtain ⟨ev, hev, _, _, hv, _, _⟩ := compileEntrypointCertified_certifies_lower env entry opts r hc
-  have hevt : ev = t := Option.some.inj (hev.symm.trans ht)
-  subst ev
-  have ho := (compileEntrypointCertifiedWith_certifies_all .strict env entry opts r hc).2.1
-  obtain ⟨hm, hg⟩ := CertifiedEndToEnd.strict_checks env entry opts r hc
-  obtain ⟨c, hcore, _, hp, _, hec, hhs, hi', _, _, _, _, _, _⟩ :=
-    compileEntrypointCertifiedWith_facts .strict env entry opts r hc
-  have he : r.insns = certifiedInsns r.optProg r.entryCert r.helperCerts := by
-    rw [hi', hp, hec, hhs]
-    exact (compileEntrypointCertifiedCore_facts env entry c hcore).2.2.2.2.2.2.2
-  exact strict_runtime_outcome_of_checked hv ho hm hg he
-    (sourceCorrespondence_of_runEntry_refines model hlean hmono) hlower ha hi hr
-
-/-- Cursor-aware strict compiler bridge for programs using `rawStackAlloc` alongside full ABI.
-Preserves exact return code, all non-cursor host effects, every account byte, fault freedom,
-and determinism without weakening `.exactHost` guarantees. -/
-theorem strict_runtime_outcome_cursor
-    (env : Lean.Environment) (entry : Lean.Name) (opts : CompileOptions) (r : CertifiedCompileResult)
-    {t : LowerEvidence} {f : Entrypoint}
-    (hc : compileEntrypointCertifiedStrict env entry opts = .ok r) (ht : r.lowerEvidence? = some t)
-    (hcurFlag : t.cursorScratch = true)
-    (hs : SourceCorrespondence f t.monoProg t.rodata)
-    {x : Input} {s post : SvmState} {rc : UInt64}
-    {priv : Input → Ptr → Prop}
-    (hscratch : LowerABIEndToEnd.ReachableScratchAt priv
-      ⟨t.monoProg, t.rodata, r.rawProg, t.lowerCert⟩ (abiObservationInput x))
-    (haccess : ∀ st, LowerSemantics.MonoStepStar t.monoProg t.rodata
-      (LowerSemantics.MonoState.init t.monoProg (abiObservationInput x)) st →
-      LowerCursorDisplaced.BoundaryLoadsOutsidePrivate
-        ⟨t.monoProg, t.rodata, r.rawProg, t.lowerCert⟩
-        { abiObservationInput x with privateRegion := priv (abiObservationInput x) } st)
-    (hfrontier : LowerABIEndToEnd.Cursor.ReachableFrontierAt
-      ⟨t.monoProg, t.rodata, r.rawProg, t.lowerCert⟩ (abiObservationInput x))
-    (hclock : LowerABIEndToEnd.ReachableDisplacedClockAt priv
-      ⟨t.monoProg, t.rodata, r.rawProg, t.lowerCert⟩ (abiObservationInput x))
-    (hprivate : ∀ addr, priv (abiObservationInput x) addr → (abiObservationInput x).privateRegion addr)
-    (ha : RuntimeAdmissibility r.optProg r.entryCert r.helperCerts x)
-    (hi : InputRep x s) (hr : SolanaM.runEntry (f x.ptr) s = (rc, post)) :
-    ∃ a z, a.elfBytes = r.elfBytes ∧ ArtifactBinding a r.insns r.optProg.rodata ∧
-      MachineHalts r.insns r.optProg.rodata x z ∧ z.retCode = rc ∧
-      observeHost z.finalHost = observeHost post.toMeta ∧
-      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
-      (∀ n, (machineRun r.insns r.optProg.rodata n (initState x)).status ≠ .trapped) ∧
-      (∀ other, MachineHalts r.insns r.optProg.rodata x other → other = z) := by
-  obtain ⟨ev, hev, _, _, _, _, hcur⟩ := compileEntrypointCertified_certifies_lower env entry opts r hc
-  have hevt : ev = t := Option.some.inj (hev.symm.trans ht)
-  subst ev
-  have ho := (compileEntrypointCertifiedWith_certifies_all .strict env entry opts r hc).2.1
-  obtain ⟨hm, hg⟩ := CertifiedEndToEnd.strict_checks env entry opts r hc
-  obtain ⟨c, hcore, _, hp, _, hec, hhs, hi', _, _, _, _, _, _⟩ :=
-    compileEntrypointCertifiedWith_facts .strict env entry opts r hc
-  have he : r.insns = certifiedInsns r.optProg r.entryCert r.helperCerts := by
-    rw [hi', hp, hec, hhs]
-    exact (compileEntrypointCertifiedCore_facts env entry c hcore).2.2.2.2.2.2.2
-  let xa := abiObservationInput x
-  have hl := hcur hcurFlag priv xa hscratch haccess hfrontier hclock
-  obtain ⟨y, hy, hrep⟩ := hs xa s hi rc post hr
-  obtain ⟨z, hz, hobs⟩ := compose_validated_lower_and_machine_cursor_obs
-    (spillPriv := fun _ => x.privateRegion) hl ho hm (machineAdmissible_of_runtime ha) hy
-  have hz' : MachineHalts r.insns r.optProg.rodata x z := by
-    rwa [he]
-  have hsep : ∀ addr, ¬ xa.privateRegion addr →
-      ¬ CombinedPrivate priv (fun _ => x.privateRegion) xa addr := by
-    intro addr hvisible hp
-    exact hp.elim (fun h => hvisible (hprivate addr h)) (fun h => hvisible (Or.inr h))
-  have hsourceObs : ObsEq xa ⟨rc, post.mem, post.toMeta⟩ y :=
-    ⟨hrep.1.symm, hrep.2.1.symm, MemAgreeOutside.symm hrep.2.2⟩
-  have hout : CursorObsEq xa ⟨rc, post.mem, post.toMeta⟩ z :=
-    hsourceObs.cursor.trans ⟨hobs.1, hobs.2.1, fun addr hv => hobs.2.2 addr (hsep addr hv)⟩
-  obtain ⟨a, hab, hb⟩ := artifact_of_certifiedImage (checkCertifiedImage_sound r hg)
-  exact ⟨a, z, hab, hb, hz', hout.1.symm, hout.2.1.symm,
-    fun addr had => (hout.2.2 addr (abiObservationInput_account_visible ha addr had)).symm,
-    machineHalts_fault_free hz', fun other ho => machineHalts_deterministic _ _ _ _ _ ho hz'⟩
 
 end LeanSVM.Compiler.CertifiedAdmissibility

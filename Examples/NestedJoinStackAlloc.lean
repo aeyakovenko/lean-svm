@@ -5,7 +5,7 @@
   reach the `stackAlloc` through the parameters of many nested join points. The compiler must follow every
   chain, however long, and must still refuse a size that differs on one path.
 -/
-import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.CertifyDriver
 
 namespace Examples.NestedJoinStackAlloc
 open LeanSVM

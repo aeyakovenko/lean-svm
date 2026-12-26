@@ -19,7 +19,7 @@
       compiler, certified or not, because its native replacement body is
       invisible to the sBPF compiler and to the certifier.
 -/
-import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Harness
 import LeanSVM.Verify.Hygiene
 

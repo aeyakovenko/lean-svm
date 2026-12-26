@@ -38,13 +38,9 @@ import LeanSVM.Compiler.EndToEndRefusal
 import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
-import LeanSVM.Compiler.Certify
-import LeanSVM.Compiler.CertifiedEndToEndCore
-import LeanSVM.Compiler.CertifiedEndToEnd
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Compiler.LowerTraceSelfTest
-import LeanSVM.Compiler.CertificateArtifact
-import LeanSVM.Compiler.CheckedArtifact
 import LeanSVM.Compiler.CertificateSHA256Replay
 import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
@@ -63,8 +59,6 @@ import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.Compiler.ElfReplay
-import LeanSVM.Compiler.CertificateReify
-import LeanSVM.Compiler.CertificateExport
 import LeanSVM.Compiler.LowerReachSafety
 import LeanSVM.Compiler.LowerReachAlloc
 import LeanSVM.Compiler.LowerReachClock
