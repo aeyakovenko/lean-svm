@@ -1558,6 +1558,76 @@ theorem neverErr0_sysGetRent (p : UInt64) : NeverErr0 (sysGetRent p) := by
     decide
   · cases h
 
+private theorem code_of_err {α : Type} {c e : UInt64} {s s' : SvmState} (h : (SvmStep.err c s : SvmStep α) = .err e s')
+    (hc : c ≠ 0) : e ≠ 0 := by
+  injection h with he _
+  exact he ▸ hc
+
+private theorem not_err_of_ok {α : Type} {a : α} {e : UInt64} {s s' : SvmState} (h : SvmStep.ok a s = .err e s') :
+    e ≠ 0 := nomatch h
+
+theorem neverErr0_sysCreateProgramAddress (a b c d : UInt64) : NeverErr0 (sysCreateProgramAddress a b c d) := by
+  intro s e s' h
+  have bad : Err.invalidInstructionData ≠ 0 := by decide
+  unfold sysCreateProgramAddress at h
+  by_cases h1 : (c == 0 || decide (b > MAX_PDA_SEEDS) || (b != 0 && a == 0)) = true
+  · rw [if_pos h1] at h
+    exact code_of_err h bad
+  rw [if_neg h1] at h
+  by_cases h2 : (b != 0 && a.toNat % 8 != 0) = true
+  · rw [if_pos h2] at h
+    exact code_of_err h bad
+  rw [if_neg h2] at h
+  cases hd : decodeSignerSeedGroup s.mem a b.toNat with
+  | none =>
+    rw [hd] at h
+    exact code_of_err h bad
+  | some bytes =>
+    rw [hd] at h
+    dsimp only at h
+    generalize Sha256.hash (bytes ++ s.readBytes c 32 ++ pdaMarkerBytes) = digest at h
+    by_cases h3 : LeanSVM.Ed25519.isOffCurveBytes digest = true
+    · rw [if_pos h3] at h
+      by_cases h4 : (d == 0) = true
+      · rw [if_pos h4] at h
+        exact code_of_err h bad
+      · rw [if_neg h4] at h
+        exact not_err_of_ok h
+    · rw [if_neg h3] at h
+      exact not_err_of_ok h
+
+theorem neverErr0_sysTryFindProgramAddress (a b c d f : UInt64) :
+    NeverErr0 (sysTryFindProgramAddress a b c d f) := by
+  intro s e s' h
+  have bad : Err.invalidInstructionData ≠ 0 := by decide
+  unfold sysTryFindProgramAddress at h
+  by_cases h1 : (c == 0 || decide (b > MAX_PDA_SEEDS) || (b != 0 && (a == 0 || a.toNat % 8 != 0))) = true
+  · rw [if_pos h1] at h
+    exact code_of_err h bad
+  rw [if_neg h1] at h
+  cases hd : decodeSignerSeedGroup s.mem a b.toNat with
+  | none =>
+    rw [hd] at h
+    exact code_of_err h bad
+  | some bytes =>
+    rw [hd] at h
+    dsimp only at h
+    by_cases h2 : (b == MAX_PDA_SEEDS) = true
+    · rw [if_pos h2] at h
+      exact not_err_of_ok h
+    rw [if_neg h2] at h
+    unfold tryFindPdaDecoded at h
+    dsimp only at h
+    generalize tryFindPda bytes (s.readBytes c 32) = found at h
+    cases found with
+    | none => exact not_err_of_ok h
+    | some r =>
+      unfold applyPdaResult at h
+      dsimp only at h
+      split at h
+      · exact code_of_err h bad
+      · exact not_err_of_ok h
+
 /-- `ite` with its condition in the context of each arm, where a recursive call needs it. -/
 theorem neverErr0_ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
     (hm : c → NeverErr0 m) (hn : ¬c → NeverErr0 n) : NeverErr0 (if c then m else n) := by
@@ -1579,6 +1649,8 @@ macro_rules
                  | with_reducible exact neverErr0_sysGetClock _
                  | with_reducible exact neverErr0_sysGetRent _
                  | with_reducible exact neverErr0_sysInvokeSignedC _ _ _ _ _
+                 | with_reducible exact neverErr0_sysCreateProgramAddress _ _ _ _
+                 | with_reducible exact neverErr0_sysTryFindProgramAddress _ _ _ _ _
                  | exact neverErr0_total (next_total _)
                  | exact neverErr0_total (skip_total _ _)
                  | exact neverErr0_total (pubkeyEq_total _ _)

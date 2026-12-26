@@ -68,6 +68,11 @@ private theorem writeU64_away (s : SvmState) (w a v : UInt64) (h : Away w 8 a) :
   rw [CompileProofs.svmState_writeU64_eq_storeBytes]
   exact storeBytes_eq_outside _ _ .b8 _ a fun _ hj => h.ne hj
 
+private theorem writeU8_away (s : SvmState) (w a : UInt64) (v : UInt8) (h : Away w 1 a) :
+    (s.writeU8 w v).mem a = s.mem a := by
+  have ne : a ≠ w := by simpa using h.ne (k := 0) (by decide)
+  exact if_neg (by simpa using ne)
+
 private theorem writeBytes_away (s : SvmState) (w a : UInt64) (bs : List UInt8) {n : Nat} (le : bs.length ≤ n)
     (h : Away w n a) : (s.writeBytes w bs).mem a = s.mem a := by
   rcases h with rfl | ⟨noWrap, out⟩
@@ -265,8 +270,8 @@ theorem evalIRStmt_keeps_cell {s : Stmt} {ir ir' : IRState} {a : UInt64} (hna : 
       | cases he; rfl
       | cases he
 
-/-- The host calls a program with `alloc` may make: those that read nothing through a pointer, each with every span it
-writes below the cell. A call that is not listed is refused. -/
+/-- The host calls after which the stack cell is unchanged: every span that they write is below it. What they read is
+not the business of this check. A call that is not listed is refused. -/
 def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
   let a (i : Nat) := (args[i]?.map env.get).getD .unknown
   let upTo (i : Nat) (check : Nat → Bool) : Bool :=
@@ -280,6 +285,8 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
   | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
+  | "sol_create_program_address" => cellSpan spHi (a 3) 32
+  | "sol_try_find_program_address" => cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1
   | _ => false
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
@@ -401,6 +408,53 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
     rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (pad32_length _)) (e3 ▸ away 2 32 id),
       writeBytes_away _ _ _ _ (n := n) (by simp only [List.length_take]; omega) (e1 ▸ away 0 n data)]
     rfl
+  · have out := e4 ▸ away 3 32 hOk
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    unfold sysCreateProgramAddress at hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    dsimp only at hR
+    split at hR
+    · split at hR
+      · cases hR
+      cases hR
+      exact writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) out
+    · cases hR
+      rfl
+  · rw [Bool.and_eq_true] at hOk
+    have out := e4 ▸ away 3 32 hOk.1
+    have bumpOut := e5 ▸ away 4 1 hOk.2
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    unfold sysTryFindProgramAddress at hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+      rfl
+    unfold tryFindPdaDecoded at hR
+    dsimp only at hR
+    generalize hf : tryFindPda _ _ = found at hR
+    cases found with
+    | none =>
+      cases hR
+      rfl
+    | some r =>
+      obtain ⟨digest, bump⟩ := r
+      unfold applyPdaResult at hR
+      dsimp only at hR
+      split at hR
+      · cases hR
+      cases hR
+      rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) out]
+      exact writeU8_away _ _ _ _ bumpOut
   · cases hOk
 
 /-- The bound of `checkAllocBound` at a reached `alloc`, with the floor the gate asks for, is what the transfer of the
