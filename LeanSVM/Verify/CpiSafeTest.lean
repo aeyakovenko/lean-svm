@@ -1,4 +1,4 @@
-import LeanSVM.Verify.CpiSafeCreate
+import LeanSVM.Verify.CpiSafeTactic
 import LeanSVM.Verify.CpiSafeSpl
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.HandlerClosesTest
@@ -90,6 +90,20 @@ theorem initPool_clears : Clears (Handler.createAccountEntry (.token vaultAccoun
   createAccountEntry_runsSame _ (fun _ _ _ h => h) _ initPool (by decide)
     (fun signer now => by dsl_safe initPool signer now) (fun signer now => by dsl_bounded initPool signer now)
     (fun _ _ _ _ _ _ => rfl) _
+
+/-! ### The same entries, with no hint -/
+
+example : Clears (Handler.entry HandlerClosesTest.redeem getClockSlot 1) := by calls_clear
+example : Clears (Handler.entryTimed (fun now => HandlerClosesTest.redeem now.slot) Handler.getClockNow 1) := by
+  calls_clear
+example : Clears (Handler.entryPda TransactionHandlerSignedTest.authority HandlerReadsTest.startEpochRun) := by
+  calls_clear
+example : Clears (Handler.entryPda (DslPdaCanonicalTest.voteRecord.storedBump (holder := 1) (off := 8))
+    (fun _ => DslPdaStoredBumpTest.changeVote)) := by calls_clear
+open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
+example : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) := by calls_clear
+open CreateTokenHandlerTest in
+example : Clears (Handler.createAccountEntry (.token vaultAccount) initPool) := by calls_clear
 
 end LeanSVM.Verify.CpiSafeTest
 

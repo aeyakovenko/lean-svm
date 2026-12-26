@@ -70,6 +70,30 @@ private def closeWith (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) (what
     throwError "certify: {what} is not proved:{indentExpr (← goal.getType)}\n{e.toMessageData}"
   setGoals saved
 
+/-- The premise `safe` or `bounded`: introduce what the handler still takes and call `dsl_safe` or `dsl_bounded`. -/
+private def premise (goal : MVarId) (h : Expr) (names : List Name) (safe : Bool) : TacticM Unit := do
+  let (fvars, goal) ← goal.introN names.length names
+  goal.withContext do
+    let (name, args) ← handlerCall h (fvars.map mkFVar)
+    let h := mkIdent name
+    let which := if safe then "Safe" else "Bounded"
+    closeWith goal
+      (if safe then `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_safe $h $args*))
+       else `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | (open $(mkIdent `LeanSVM.Verify):ident in dsl_bounded $h $args*)))
+      m!"`{which}` of the handler `{name}`"
+
+/-- The heads at which the call of an `after` is looked at. -/
+private def stops (env : Environment) (name : Name) : Bool :=
+  name == ``Pure.pure || name == ``Bind.bind || name == ``ite || name == ``dite
+    || name == ``LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run
+    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter
+    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned
+    || name == ``LeanSVM.Verify.DslEvent.verifiedBody || name == ``LeanSVM.Verify.DslBoundCpiExt.invokeBoundExt
+    || isMatcherCore env name || isCasesOnRecursor env name
+
+private def sized : TacticM Term :=
+  `(⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, Nat.le_of_ble_eq_true rfl⟩)
+
 /-- An entry with every `verifiedBody compiled h` replaced by what `h` says `compiled` is, and the proof of the
 equality. `compiled` is that only by `h`, so `simp` cannot make this step. -/
 private partial def unverified (e : Expr) : MetaM (Expr × Option Expr) := do
@@ -94,29 +118,6 @@ private partial def unverified (e : Expr) : MetaM (Expr × Option Expr) := do
   | .mdata _ e => unverified e
   | _ => return (e, none)
 
-/-- The premise `safe` or `bounded`: introduce what the handler still takes and call `dsl_safe` or `dsl_bounded`. -/
-private def premise (goal : MVarId) (h : Expr) (names : List Name) (safe : Bool) : TacticM Unit := do
-  let (fvars, goal) ← goal.introN names.length names
-  goal.withContext do
-    let (name, args) ← handlerCall h (fvars.map mkFVar)
-    let h := mkIdent name
-    let which := if safe then "Safe" else "Bounded"
-    closeWith goal
-      (if safe then `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | dsl_safe $h $args*)
-       else `(tactic| first | solve_by_elim using $(mkIdent `calls_clear_lemma):ident | dsl_bounded $h $args*))
-      m!"`{which}` of the handler `{name}`"
-
-/-- The heads at which the call of an `after` is looked at. -/
-private def stops (env : Environment) (name : Name) : Bool :=
-  name == ``Pure.pure || name == ``Bind.bind || name == ``ite || name == ``dite
-    || name == ``LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run
-    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfter
-    || name == ``LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt.toAfterSigned
-    || isMatcherCore env name || isCasesOnRecursor env name
-
-private def sized : TacticM Term :=
-  `(⟨rfl, by decide, Nat.le_of_ble_eq_true rfl, by decide, Nat.le_of_ble_eq_true rfl⟩)
-
 /-- `GuardedAfter C top p step`: by the form of `step`. -/
 private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : TacticM Unit := goal.withContext do
   if fuel == 0 then throwError "certify: `{operation}`: the step is nested too deeply"
@@ -130,7 +131,11 @@ private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : Tact
   let name := step'.getAppFn.constName?.getD .anonymous
   let covers ← covers
   let what := m!"`{operation}`: the call"
-  if name == ``Pure.pure then
+  if name == ``LeanSVM.Verify.DslEvent.verifiedBody then
+    let (spec, some proof) ← unverified step' | throwError "certify: `{operation}`: an unrolled step"
+    let goal ← goal.replaceTargetEq (mkApp type.appFn! spec) (← mkCongrArg type.appFn! proof)
+    after operation goal (fuel - 1)
+  else if name == ``Pure.pure then
     closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeEntry.guardedAfter_pure) what
   else if name == ``LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run then
     closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeSpl.spl_guarded $covers _ (by decide) (by decide) _ _ _) what
@@ -143,12 +148,18 @@ private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : Tact
     closeWith goal
       `(tactic| exact LeanSVM.Verify.CpiSafeEntry.toAfterSigned_guardedAfter $covers $sized (by decide) (by decide) _)
       what
-  else if name == ``Bind.bind then
+  else if name == ``LeanSVM.Verify.DslBoundCpiExt.invokeBoundExt then
+    closeWith goal `(tactic| (
+      refine LeanSVM.Verify.CpiSafeEntry.invoke_guardedAfter $covers (p := _) ?_ (by decide)
+        (Nat.le_of_ble_eq_true rfl) (by decide) (Nat.le_of_ble_eq_true rfl) (by decide) (by decide)
+      repeat (refine Fin.cases ⟨_, rfl⟩ ?_)
+      exact fun i => i.elim0)) what
+  else if name == ``Bind.bind && (step'.appArg!.find? (·.isConstOf ``LeanSVM.Verify.Handler.closeTo)).isSome then
     let left ← run goal `(tactic| refine LeanSVM.Verify.CpiSafePda.guardedAfter_then ?_
       (LeanSVM.Verify.CpiSafePda.closeTo_blind _ _))
     match left with
     | [first] => after operation first (fuel - 1)
-    | _ => throwError "certify: `{operation}`: two steps, the second of which is not `closeTo`:{indentExpr step'}"
+    | _ => throwError "certify: `{operation}`: two steps:{indentExpr step'}"
   else if name == ``ite || name == ``dite || isMatcherCore env name || isCasesOnRecursor env name then
     for branch in ← run goal `(tactic| split) do after operation branch (fuel - 1)
   else
