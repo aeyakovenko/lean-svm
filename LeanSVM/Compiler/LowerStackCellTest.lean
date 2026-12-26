@@ -72,8 +72,13 @@ private def check (name : Name) : CommandElabM Unit := do
   let ctx : LowerCtx := ⟨ev.monoProg, ev.rodata, p, ev.lowerCert⟩
   unless LowerABIEndToEnd.checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert do
     throwError "{name}: root check failed"
-  unless checkCellNodes ctx do
+  unless checkCellNodes (LowerRegFacts.computeRegFacts p) (LowerNarrowMask.computeNarrowFacts p) ctx do
     throwError "{name}: node check failed"
+  -- The other fields of `LowerProgramReplay`.
+  unless LowerSource.checkMonoProgram ctx.source && LeanSVM.Compiler.checkProgramCFG p &&
+      OptimizeProofs.certifyLoweredProg p && LeanSVM.Compiler.checkRodataCert p p.rodataTables &&
+      LowerHelperABI.checkNodeLinksABI ctx do
+    throwError "{name}: program check failed"
 
 run_cmd check ``bufferEntry
 run_cmd check ``twoEntry

@@ -7,6 +7,7 @@
   unchanged.
 -/
 import LeanSVM.Compiler.LowerABIEndToEnd
+import LeanSVM.Compiler.LowerFactsReplay
 
 set_option autoImplicit false
 
@@ -15,7 +16,7 @@ namespace LeanSVM.Compiler.LowerStackCell
 open LeanSVM SBPF Verify Compiler LowerObservation LowerSource LowerSemantics LowerProofs LowerCertificate
 open LowerIRBridge ProgramRefinement LowerValue Proofs CompileProofs LowerABIEndToEnd LowerCursorDisplaced
 open LowerStackAlloc LowerStackAlloc.Cursor LowerEffects LowerRegFacts LowerNarrowMask LowerEndToEnd
-open LeanSVM.Compiler.LowerScratchObs
+open LeanSVM.Compiler.LowerScratchObs LeanSVM.Compiler.LowerFactsReplay
 
 /-- The eight bytes of the stack cell. -/
 def CellByte (a : UInt64) : Prop := stackCell.toNat ≤ a.toNat ∧ a.toNat < stackCell.toNat + 8
@@ -352,37 +353,23 @@ def isExtern : MonoCode → Bool
 
 /-- A node is either an `alloc`, or takes no buffer: then a load or store has the memory shape and a syscall the
 syscall shape, which give the IR operands, and a checked simulation. -/
-def checkCellNode (rf : RegFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+def checkCellNode (outs : List OutSlotSummary) (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+    (n : LowerNode) : Bool :=
   checkAllocCell rf ctx n ||
     (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
-      (checkABICoreFacts ctx n || checkSafeSyscallABI ctx n))
+      (checkABICoreFactsCertWith outs rf nf ctx n || checkSafeSyscallABI ctx n))
 
-def checkCellNodesWith (rf : RegFactsCert) (ctx : LowerCtx) : Bool :=
-  checkFunctionKinds ctx.target && checkNoScratch ctx && ctx.cert.nodes.toList.all (checkCellNode rf ctx)
+def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
+  checkFunctionKinds ctx.target && checkNoScratch ctx &&
+    ctx.cert.nodes.toList.all (checkCellNode (helperOutSummaries ctx.target nf) rf nf ctx)
 
-def checkCellNodes (ctx : LowerCtx) : Bool := checkCellNodesWith (computeRegFacts ctx.target) ctx
+/-- The relation the certificate's facts give: the ABI frames, and the facts hold on the IR stack. -/
+abbrev cellK (rf : RegFactsCert) (nf : NarrowFactsCert) : KontSpec :=
+  withNarrowFactsCert nf (withRegFactsCert rf abiK)
 
 /-- No memory is private: the memories of a patched source state and the IR are equal. -/
 def noPriv (x : Input) : Input := { x with privateRegion := fun _ => False }
-
-/-- The exact simulation of a node that takes no buffer. -/
-theorem ordinary_sim {ctx : LowerCtx} {n : LowerNode} (hkind : checkFunctionKinds ctx.target = true)
-    (hscratch : checkNoScratch ctx = true) (hn : n ∈ ctx.cert.nodes.toList)
-    (h : (checkABICoreFacts ctx n || checkSafeSyscallABI ctx n) = true) :
-    NodeSimulationWith certifiedNarrowK LowerEndToEnd.EmptyPrivate ctx n := by
-  obtain core | sys := Bool.or_eq_true_iff.mp h
-  · intro ks x ms ic cs hr he
-    exact checkABICoreFacts_sound ctx n hkind hn core ks x ms ic cs hr
-      ⟨checkNoScratch_sound hscratch x ms, LowerMemory.loadsOutsidePrivate_no_private x he ms⟩
-  · have base : NodeSimulationWith (withFacts abiK) LowerEndToEnd.EmptyPrivate ctx n := by
-      apply lift_simulation (compute_checked ctx.target)
-      intro ks x ms ic cs hr he
-      refine OrdinaryLift.Effects.checkSyscall_sound_framed (Bool.and_eq_true_iff.mp sys).1 x ks ms ic cs ?_ hr
-      intro _ _ _ _ _ _ mc _ _ _ mem _ mem2 _ _ _ hm hcall
-      have same : mc.mem = mem2 := funext fun a => hm a (he a)
-      exact ⟨mem, same ▸ hcall, fun _ _ => rfl⟩
-    exact narrow_lift_simulation (computeNarrow_checked ctx.target) base
 
 /-! ## 4. The IR run tells that a source step misses the cell -/
 
@@ -397,11 +384,11 @@ private theorem stmts_drop {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor} {f :
   exact hs
 
 /-- The operands of the node's IR statement give the source's address and arguments. -/
-theorem misses_of_ir {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x x0 : Input} {blk0 : Block}
+theorem misses_of_ir {K : KontSpec} {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x x0 : Input} {blk0 : Block}
     {env : MonoEnv} {k : MonoKont} {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor}
     (hmem : (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) = true)
     (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true)
-    (hr : StateRelWith certifiedNarrowK ctx n ks x0
+    (hr : StateRelWith K ctx n ks x0
       (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩) ic cs)
     (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
     (reached : CursorReach ctx.target (initCursor ctx.target x blk0) ic)
@@ -527,23 +514,23 @@ theorem misses_of_ir {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {
 
 /-- What holds at a node: the IR is related to the source state patched with the IR's cell, the two memories being
 equal there, and the cell counts the bytes the source cursor has moved. -/
-def NodeRel (ctx : LowerCtx) (x : Input) (n : LowerNode) (ks : List CallFrameRel) (ms : MonoState)
+def NodeRel (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode) (ks : List CallFrameRel) (ms : MonoState)
     (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ env k mc, ms = .running n.srcCode env k mc ∧
-    StateRelWith certifiedNarrowK ctx n ks (noPriv x)
+    StateRelWith (cellK rf nf) ctx n ks (noPriv x)
       (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩) ic cs ∧
     loadBytes ic.st.mem stackCell .b8 = stackCell - mc.host.stackSp ∧
     { mc.host with stackSp := ic.env.stackSp } = ic.env
 
-def NodeStep (ctx : LowerCtx) (x : Input) (n : LowerNode) : Prop :=
+def NodeStep (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (x : Input) (n : LowerNode) : Prop :=
   ∀ blk0 ks ms ic cs, findBlock? ctx.target.entry.blocks.toList 0 = some blk0 →
-    CursorReach ctx.target (initCursor ctx.target x blk0) ic → NodeRel ctx x n ks ms ic cs →
+    CursorReach ctx.target (initCursor ctx.target x blk0) ic → NodeRel rf nf ctx x n ks ms ic cs →
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside cellPriv x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
       ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
-        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧ NodeRel ctx x n' ks' (.running code env k mc) ic' cs')
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧ NodeRel rf nf ctx x n' ks' (.running code env k mc) ic' cs')
 
 private theorem cell_bytes : ∀ i < memSizeNat .b8, CellByte (stackCell + UInt64.ofNat i) := by decide
 
@@ -556,11 +543,10 @@ theorem patch_agrees_of_rel {c m : UInt64 → UInt8} (h : MemAgreeOutside (fun _
   have := h a (fun h => h)
   simpa only [patch, ite_eq_right ha] using this
 
-theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : checkFunctionKinds ctx.target = true)
-    (hscratch : checkNoScratch ctx = true) (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
+theorem node_ordinary {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx} {x : Input} {n : LowerNode}
+    (hsim : NodeSimulationWith (cellK rf nf) LowerEndToEnd.EmptyPrivate ctx n) (clean : CellClean ctx.target x)
     (safe : SafeCode n.srcCode) (hmem : (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) = true)
-    (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true)
-    (hsim : (checkABICoreFacts ctx n || checkSafeSyscallABI ctx n) = true) : NodeStep ctx x n := by
+    (hext : (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) = true) : NodeStep rf nf ctx x n := by
   intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
   subst hms
   have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := by
@@ -569,7 +555,7 @@ theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : chec
     exact patch_agrees_of_rel hm
   have miss : Misses ic.st.mem (.running n.srcCode env k ⟨mc.mem, ic.env⟩) :=
     misses_of_ir hmem hext hr entry reached clean agree
-  obtain ⟨hh, hnext⟩ := ordinary_sim hkind hscratch hn hsim ks (noPriv x) _ ic cs hr (fun _ h => h)
+  obtain ⟨hh, hnext⟩ := hsim ks (noPriv x) _ ic cs hr (fun _ h => h)
   have moved : ∀ t, t ≠ .trapped → MonoStep ctx.source ctx.rodata (.running n.srcCode env k mc) t →
       MonoStep ctx.source ctx.rodata (.running n.srcCode env k ⟨patch ic.st.mem mc.mem, ic.env⟩)
         (patchState ic.st.mem (rebaseState ic.env.stackSp t)) := by
@@ -613,11 +599,11 @@ theorem node_ordinary {ctx : LowerCtx} {x : Input} {n : LowerNode} (hkind : chec
       exact cell
     · rw [spE, host']
 
-private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (h : checkAllocCell (computeRegFacts ctx.target) ctx n = true) :
+private theorem alloc_unpack {ctx : LowerCtx} {n : LowerNode} (rf : RegFactsCert) (h : checkAllocCell rf ctx n = true) :
     ∃ dst sizeAtom stateAtom body j r size s bytes,
       n.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc [sizeAtom, stateAtom]) body ∧ n.succs = [j] ∧
       allocStmt? ctx n = some (r, size) ∧ ctx.cert.nodes[j]? = some s ∧
-      allocSize? (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) n.varMap sizeAtom = some bytes ∧
+      allocSize? (atLoc ctx.target rf n.irLoc) n.varMap sizeAtom = some bytes ∧
       findDecl ctx.source `LeanSVM.rawStackAlloc = none ∧ allocErased n.varMap stateAtom = true ∧ s.srcCode = body ∧
       signExt32 size = (bytes + 7) &&& 0xFFFFFFFFFFFFFFF8 ∧ NodePreserves ctx n s dst ⟨0, 0, r, [], []⟩ ∧
       pendingNotAt ctx n.kont.site n.irLoc = true := by
@@ -651,18 +637,18 @@ private theorem alloc_head {ctx : LowerCtx} {n : LowerNode} {r : VReg} {size : I
     rfl
   next => cases h
 
-theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode}
-    (h : checkAllocCell (computeRegFacts ctx.target) ctx n = true) :
-    NodeStep ctx x n := by
+theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode} (rf : CheckedRegFacts ctx.target)
+    (nf : CheckedNarrowFacts ctx.target) (h : checkAllocCell rf.cert ctx n = true) :
+    NodeStep rf.cert nf.cert ctx x n := by
   intro blk0 ks ms ic cs entry reached ⟨env, k, mc, hms, hr, cell, host⟩
   subst hms
   obtain ⟨dst, sizeAtom, stateAtom, body, j, r, size, s, bytes, hcode, hsucc, hstmt, hnode, hbytes, hdecl,
-    herased, hbody, hsize, hpres, hpend⟩ := alloc_unpack h
+    herased, hbody, hsize, hpres, hpend⟩ := alloc_unpack rf.cert h
   obtain ⟨hloc, hflow, hjps, hjprot, hout, hresult, hvars⟩ := hpres
   obtain ⟨_, _, _, _, eq, _, hk, hd, hf, hbid, ⟨blk, hblk, hstmts⟩, hm, _, hsp, hro, hv, hj⟩ := hr
   cases eq
   have agree : MemAgreeOutside CellByte mc.mem ic.st.mem := patch_agrees_of_rel hm
-  have facts : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st :=
+  have facts : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st :=
     cursor_atLoc (hk.1.2 ic List.mem_cons_self) hf hbid hblk hstmts
   have args : evalAtoms env [sizeAtom, stateAtom] = some [.scalar bytes, .erased] :=
     allocArgs_evalAtoms hbytes herased facts hv
@@ -719,8 +705,8 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode}
       have same : StackSegs ctx.target (ic :: cs) (ic' :: cs) := stack
       refine ⟨j, by simp [hsucc], s, ks, ic', cs, hnode, same, _, k, mc1, by rw [hbody], ?_, ?_, ?_⟩
       · refine ⟨s.srcCode, _, k, _, rfl, rfl,
-          ⟨⟨frames, StackSegs_preserves_facts (compute_checked ctx.target) same hk.1.2⟩,
-            StackSegs_preserves_narrowFacts (computeNarrow_checked ctx.target) same hk.2⟩,
+          ⟨⟨frames, StackSegs_preserves_facts rf.hCheck same hk.1.2⟩,
+            StackSegs_preserves_narrowFacts nf.hCheck same hk.2⟩,
           hflow.depth hd, ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, host.symm ▸ rfl, hsp, hro, ?_, ?_⟩
         · simpa [hloc, IRLoc.func?, ic'] using hf
         · simpa [hloc, ic'] using hbid
@@ -752,22 +738,11 @@ theorem node_alloc {ctx : LowerCtx} {x : Input} {n : LowerNode}
 
 /-! ## 6. The whole run -/
 
-theorem node_step {ctx : LowerCtx} {x : Input} (nodes : checkCellNodes ctx = true) (clean : CellClean ctx.target x) :
-    ∀ n ∈ ctx.cert.nodes.toList, NodeStep ctx x n := by
-  intro n hn
-  simp only [checkCellNodes, checkCellNodesWith, Bool.and_eq_true, List.all_eq_true] at nodes
-  obtain ⟨⟨hkind, hscratch⟩, all⟩ := nodes
-  obtain alloc | rest := Bool.or_eq_true_iff.mp (all n hn)
-  · exact node_alloc alloc
-  · simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
-    obtain ⟨⟨⟨safe, hmem⟩, hext⟩, hsim⟩ := rest
-    exact node_ordinary hkind hscratch hn clean (by simpa using safe) (by simpa using hmem) (by simpa using hext) hsim
-
 private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
-    (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
-    (hsim : ∀ n ∈ ctx.cert.nodes.toList, NodeStep ctx x n) :
+    {rf : RegFactsCert} {nf : NarrowFactsCert} (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
+    (hsim : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf nf ctx x n) :
     ∀ k ms y n ks ic cs, MonoStepN ctx.source ctx.rodata k ms (.halted y) → n ∈ ctx.cert.nodes.toList →
-      NodeRel ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
+      NodeRel rf nf ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
       IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) →
       ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside cellPriv x y z := by
@@ -799,7 +774,7 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
             cases hs
             rfl
           subst this
-          exact (withNarrowFacts_empty (withFacts_empty LowerABIEndToEnd.abi_empty) hk).2
+          exact (LowerABIEndToEnd.abi_empty hk.1.1).2
         subst cs
         exact hh y hs
       | trapped =>
@@ -815,8 +790,10 @@ private theorem cell_star {ctx : LowerCtx} {x : Input} {blk0 : Block}
         exact ⟨last, z, down.trans hrun, hret, ho⟩
 
 /-- The source program refines the IR with the cell as the only private memory. -/
-theorem replay_with_cell {ctx : LowerCtx} {x : Input} (entry : EntryRelWith certifiedNarrowK ctx)
-    (nodes : checkCellNodes ctx = true) (clean : CellClean ctx.target x) (start : x.hostState.stackSp = stackCell)
+theorem replay_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
+    (nf : CheckedNarrowFacts ctx.target)
+    (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
+    (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
     (zero : loadBytes x.initMem stackCell .b8 = 0) :
     LowerRefinesCursorAt cellPriv ctx.source ctx.rodata ctx.target x := by
   intro y hy
@@ -840,10 +817,13 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (entry : EntryRelWith cert
         all_goals cases hinit
         all_goals exact ⟨rfl, rfl⟩
       · cases hinit
+    have entry : EntryRelWith (cellK rf.cert nf.cert) ctx :=
+      nf.lift_entry (rf.lift_entry
+        (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root))
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
     have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hy
-    have rel : NodeRel ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
+    have rel : NodeRel rf.cert nf.cert ctx x n [] (.running code env k mc) (initCursor ctx.target (noPriv x) blk) [] := by
       have ⟨_, _, _, _, eq, hc, _⟩ := hr
       cases eq
       have same : patch (initCursor ctx.target (noPriv x) blk).st.mem mc.mem = mc.mem := by
@@ -862,21 +842,9 @@ theorem replay_with_cell {ctx : LowerCtx} {x : Input} (entry : EntryRelWith cert
         rw [this, zero, initial.2, start]
         rfl
       · rw [cursor]
-    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb (node_step nodes clean) steps _ y n [] _ [] hsteps hm rel
+    obtain ⟨last, z, hrun, hret, ho⟩ := cell_star (x := x) hb nodes steps _ y n [] _ [] hsteps hm rel
       trivial (.refl _)
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
-
-/-- The same from checks that can be run on the certificate. -/
-theorem replay_with_cell_checked {ctx : LowerCtx} {x : Input}
-    (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true) (nodes : checkCellNodes ctx = true)
-    (clean : CellClean ctx.target x) (start : x.hostState.stackSp = stackCell)
-    (zero : loadBytes x.initMem stackCell .b8 = 0) :
-    LowerRefinesCursorAt cellPriv ctx.source ctx.rodata ctx.target x :=
-  replay_with_cell
-    (narrow_lift_entry (computeNarrow_checked ctx.target)
-      (lift_entry (compute_checked ctx.target)
-        (checkRootBindingABI_sound ctx.source ctx.rodata ctx.target ctx.cert root)))
-    nodes clean start zero
 
 end LeanSVM.Compiler.LowerStackCell
 

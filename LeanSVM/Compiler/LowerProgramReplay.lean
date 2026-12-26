@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.LowerABIEndToEnd
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerRefusal
+import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -27,6 +28,8 @@ open LowerRegFacts LowerNarrowMask LowerFactsReplay
 inductive LowerReplayMode where
   | direct
   | cursorScratch
+  /-- Programs with stack buffers (#173): the stack cell is the only private memory. -/
+  | cell
   deriving DecidableEq, Repr
 
 /-- Per-node lowering predicate selected by `LowerReplayMode`, matching the exact node check
@@ -39,6 +42,8 @@ def replayNodePred (mode : LowerReplayMode) (tbl : ABITables) (outs : List OutSl
         checkABICoreFactsCertWithTbl tbl outs rf nf ctx n
   | .cursorScratch =>
       checkCursorScratchNodeCertWithTbl tbl outs rf nf ctx n
+  | .cell =>
+      LowerStackCell.checkCellNode outs rf nf ctx n
 
 /-- Certificate nodes belonging to the function identified by `label?` (`none` = entry). -/
 def funcNodes (cert : LowerCert) (label? : Option String) : List LowerNode :=
@@ -799,6 +804,45 @@ private theorem cert_scratch_compose (priv : Input → Ptr → Prop) (ctx : Lowe
       (.running code env k mc) y n [] x _ [] hsteps hm
       ⟨LowerCursorDisplaced.scratchRel_of_exact hrC, hrf, hnf⟩ True.intro habi hready hclock
     exact ⟨z, irRun_to_halts ⟨blk, hb, last, hrun, hret⟩, ho⟩
+
+/-! ### Programs with stack buffers (#173) -/
+
+open LowerStackCell LowerStackAlloc.Cursor Proofs in
+private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
+    (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
+    (hkind : checkFunctionKinds ctx.target = true) (hscratch : checkNoScratch ctx = true)
+    (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
+    (h : checkCellNode (helperOutSummaries ctx.target nf.cert) rf.cert nf.cert ctx n = true) :
+    NodeStep rf.cert nf.cert ctx x n := by
+  obtain alloc | rest := Bool.or_eq_true_iff.mp h
+  · exact node_alloc rf nf alloc
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at rest
+  obtain ⟨⟨⟨safe, hmem⟩, hext⟩, hsim⟩ := rest
+  refine node_ordinary ?_ clean (by simpa using safe) (by simpa using hmem) (by simpa using hext)
+  obtain core | sys := Bool.or_eq_true_iff.mp hsim
+  · intro ks y ms ic cs hr he
+    exact checkABICoreFactsCert_sound ctx n rf nf hkind hn core ks y ms ic cs hr
+      ⟨checkNoScratch_sound hscratch y ms, LowerMemory.loadsOutsidePrivate_no_private y he ms⟩
+  · apply nf.lift_simulation
+    apply rf.lift_simulation
+    intro ks y ms ic cs hr he
+    refine OrdinaryLift.Effects.checkSyscall_sound_framed (Bool.and_eq_true_iff.mp sys).1 y ks ms ic cs ?_ hr
+    intro _ _ _ _ _ _ mc _ _ _ mem _ mem2 _ _ _ hm hcall
+    have same : mc.mem = mem2 := funext fun a => hm a (he a)
+    exact ⟨mem, same ▸ hcall, fun _ _ => rfl⟩
+
+/-- A replayed program with stack buffers refines its IR; the stack cell is the only private memory. The source run
+must not let a statement or a syscall read the cell (`CellClean`), and starts with an empty stack. -/
+theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
+    (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
+    (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt LowerStackCell.cellPriv r.monoProg r.rodata r.target x := by
+  have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
+    simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
+  have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
+  exact LowerStackCell.replay_with_cell (ctx := r.ctx) r.regFacts r.narrowFacts r.hRoot
+    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
+    start zero
 
 /-! ### Refused runs (#173) -/
 
