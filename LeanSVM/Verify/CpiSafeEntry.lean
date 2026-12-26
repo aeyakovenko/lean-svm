@@ -303,7 +303,7 @@ private theorem writeU64_handler (s : SvmState) (g : LeanSVM.Compiler.StackHostF
     ({ s with cpiHandler := g } : SvmState).writeU64 p v = { s.writeU64 p v with cpiHandler := g } := by
   simp only [SvmState.writeU64, SvmState.writeU32, SvmState.writeU16, writeU8_handler]
 
-private theorem words_handler (base : Ptr) (g : LeanSVM.Compiler.StackHostFree.Handler) :
+theorem words_handler (base : Ptr) (g : LeanSVM.Compiler.StackHostFree.Handler) :
     ∀ (fs : Contract.Words) (s : SvmState),
       Contract.writeWords base { s with cpiHandler := g } fs =
         { Contract.writeWords base s fs with cpiHandler := g } := by
