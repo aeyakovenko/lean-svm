@@ -740,6 +740,40 @@ theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, 
     ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
     rw [standing.stack] <;> omega
 
+/-- A call written out as `invokeBoundExt` over accounts `q` that are among the handler's, as a hand-written `after`
+makes it: `spec` holds its numbers. -/
+theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+    {n m : Nat} {target : TargetKey (Fin m)} {reserve ixReserve : UInt64} {program : Fin m} {data : IxBytes}
+    {entries : BoundEntries (Fin m)} {signer : Option (CallSigner (Fin m))} {err : UInt64}
+    {q : Query.Cursor (Fin m)} {p : Query.Cursor (Fin n)} (among : ∀ i, ∃ j, q.slot i = p.slot j)
+    (dataAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (dataFits : data.byteLen ≤ ixReserve.toNat)
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve) (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
+    {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
+    (stack : AllocBound.frameTop callDepthCpi + (ixReserve.toNat + 160 + reserve.toNat) ≤ top.toNat) :
+    GuardedAfter C top p (invokeBoundExt target reserve ixReserve (q.slot program) data entries signer q err) := by
+  intro s standing
+  let spec : BoundCpiSpecExt (Fin m) Unit Unit :=
+    { target := target, progSlot := program, reserve := reserve, ixReserve := ixReserve, data := fun _ _ _ => data,
+      entries := fun _ _ _ => entries, err := err }
+  have account : ∀ i, InputAccount s (q.slot i) := fun i => by
+    obtain ⟨j, same⟩ := among i
+    rw [same]
+    exact standing.slots j
+  have ready : Ready q (spec.entries () 0 ()) spec.progSlot (need spec) s := by
+    refine ⟨?_, ?_, standing.recorded, account _, fun e _ => account _⟩ <;>
+      rw [standing.stack]
+    · omega
+    · exact stack
+  have body : invokeBoundExt target reserve ixReserve (q.slot program) data entries signer q err =
+      (requireProgTarget (q.slot program) target q err >>= fun _ =>
+        stackAlloc ixReserve >>= fun buf => data.emit buf 0
+          (CallSigner.withOpt signer q fun groups count => Handler.callBody spec q () 0 () buf groups count)) := by
+    unfold invokeBoundExt
+    simp only [Handler.callBody, spec, invokeBody_eq_invokeSigned]
+  rw [body]
+  exact guarded covers (spec := spec) (p := q) (v := ()) (slot := 0) (new := ())
+    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer
+
 /-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
 specification. -/
 theorem bound_entry_runsSame (C : Input → Clear)

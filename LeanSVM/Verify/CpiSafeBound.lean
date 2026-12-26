@@ -398,7 +398,7 @@ private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv
     omega
   · exact ready.recorded cs (slotsKept ▸ h)
 
-private theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
     (signer : Option (CallSigner ι)) :
