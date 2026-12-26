@@ -308,6 +308,8 @@ structure Env where
   blocks : NameSet
   /-- Those that are reached in several ways. -/
   joins : NameSet
+  /-- The definitions that are unfolded. -/
+  defs : NameSet
   /-- Rewrites conditions and values. -/
   rules : Simp.Context
   simprocs : Simp.SimprocsArray
@@ -598,9 +600,35 @@ def structOf? (e : Expr) : MetaM (Option Simp.Result) := do
     (g, h, out) := (.app g u, .app h v, .app out w)
   return some { expr := out, proof? := proof }
 
+/-- `>>=` and `pure` of another monad than `SolanaM`, such as a reader of a record, as its instance says. -/
+def otherMonad? (e : Expr) : MetaM (Option Expr) := do
+  unless (e.isAppOfArity ``Bind.bind 6 || e.isAppOfArity ``Pure.pure 4) && !(e.getArg! 0).isConstOf ``SolanaM do
+    return none
+  let some e' ← withReducibleAndInstances <| unfoldDefinition? e | return none
+  return if e'.getAppFn.isConst then some e' else none
+
+/-- One step towards the field of the structure that `e` takes. A reader also has a specification and its proof, and
+these are not to be brought to any form. -/
+def field? (defs : NameSet) (e : Expr) : MetaM (Option Expr) := do
+  let .const n _ := e.getAppFn | return none
+  let some info := (← getEnv).getProjectionFnInfo? n | return none
+  let args := e.getAppArgs
+  let some s := args[info.numParams]? | return none
+  if info.fromClass then return none
+  let s := s.consumeMData.headBeta
+  if let some c ← isConstructorApp? s then
+    let some field := s.getAppArgs[c.numParams + info.i]? | return none
+    return some (mkAppN field (args.extract (info.numParams + 1) args.size)).headBeta
+  let onwards (s' : Expr) : Expr := mkAppN e.getAppFn (args.set! info.numParams s'.headBeta)
+  if let some s' ← otherMonad? s then return some (onwards s')
+  let .const d us := s.getAppFn | return none
+  unless defs.contains d do return none
+  let some (.defnInfo d) := (← getEnv).find? d | return none
+  return some (onwards ((d.value.instantiateLevelParams d.levelParams us).beta s.getAppArgs))
+
 /-- Does not go below what is not decided yet: the arms of a match or `if` on an unknown value, and what
 follows an operation. The walk comes there with less left open. -/
-def stopEarly (whole copies : Bool) (e : Expr) : SimpM Simp.Step := do
+def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Step := do
   let below (d : Expr) (put : Expr → MetaM Expr) (settled : Expr → MetaM Bool) : SimpM Simp.Step := do
     let r ← Simp.simp d
     let e' := (← put r.expr).headBeta
@@ -626,6 +654,8 @@ def stopEarly (whole copies : Bool) (e : Expr) : SimpM Simp.Step := do
     let f := result.expr.appFn!
     let rest : Simp.Result := { expr := .app f k'.expr, proof? := ← k'.proof?.mapM (mkCongrArg f ·) }
     return .done (← result.mkEqTrans rest)
+  if let some e' ← field? defs e then return .visit { expr := e' }
+  if let some e' ← otherMonad? e then return .visit { expr := e' }
   if e.isAppOfArity ``Decidable.decide 2 then
     -- The instance can be about a constant that is unfolded by now, so the usual one is put in its place.
     let (p, i) := (e.getArg! 0, e.getArg! 1)
@@ -682,7 +712,7 @@ def Env.normal (env : Env) (e : Expr) (whole := false) (copies := true) : MetaM 
     | step => return step
   let methods := { methods with post := fun e => do explicit e (← methods.post e) }
   let methods := { methods with pre := fun e => do
-    match ← explicit e (← stopEarly whole copies e) with
+    match ← explicit e (← stopEarly env.defs whole copies e) with
     | .continue none => explicit e (← methods.pre e)
     | .done r =>
       -- A rule may be about the whole, such as the theorem about a call whose result is dropped.
@@ -698,11 +728,11 @@ def maxOperations : Nat := 4096
 
 /-- The action `e` with every operation and condition in its form, one after the other. `Env.normal` goes a level
 deeper with every operation, and Lean limits the depth. What follows an `if` is not copied into its arms. -/
-partial def Env.inOrder (env : Env) (e : Expr) : StateT Nat MetaM Simp.Result := do
+partial def Env.inOrder (env : Env) (e : Expr) : StateT Nat MetaM Simp.Result := withCurrHeartbeats do
   checkSystem "svm_same"
   modify (· + 1)
   if (← get) > maxOperations then throwError "svm_same: too many operations"
-  let r ← withCurrHeartbeats (env.normal e (copies := false))
+  let r ← env.normal e (copies := false)
   let e := r.expr
   if let some (m, k) := bindParts? e then
     let start ← if m.isAppOfArity ``ite 5 then do
@@ -1307,14 +1337,19 @@ partial def sourceDefs (env : Environment) (kept : NameSet) (e : Expr) : Array N
       !isInstanceCore env n && !Meta.recExt.isTagged env n && match env.find? n with
       | some (.defnInfo d) => !d.type.getForallBody.isSort
       | _ => false
+  let isMonad (n : Name) : Bool := !fromLean n && isInstanceCore env n && n != ``SolanaM.instMonad &&
+    ((env.find? n).any (·.type.getForallBody.isAppOf ``Monad))
+  -- The operations of a monad stand in its instance.
+  let reached (e : Expr) : List Name := e.getUsedConstants.toList.flatMap fun n =>
+    if isMonad n then (((env.find? n).bind (·.value?)).map (·.getUsedConstants.toList.filter wanted)).getD []
+    else if wanted n then [n] else []
   let rec go (todo : List Name) (found : Array Name) : Array Name :=
     match todo with
     | [] => found
     | n :: rest =>
       if found.contains n then go rest found
-      else go ((((env.find? n).bind (·.value?)).map (·.getUsedConstants.toList.filter wanted)).getD [] ++ rest)
-        (found.push n)
-  go (e.getUsedConstants.toList.filter wanted) #[]
+      else go ((((env.find? n).bind (·.value?)).map reached).getD [] ++ rest) (found.push n)
+  go (reached e) #[]
 
 /-- `svm_same [blocks] [sources] [copies]`: the blocks of the generated function, the function itself first,
 the theorems that compare the functions it calls with their sources, and definitions of the generated text
@@ -1399,8 +1434,7 @@ elab_rules : tactic
         let (l, r) ← Same.sides g
         let env ← read
         let r' ← show MetaM Simp.Result from
-          tryCatchRuntimeEx (withCurrHeartbeats (env.normal r (whole := true))) fun _ =>
-            tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
+          tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
         Same.change g { expr := l } r'
       withCurrHeartbeats <| Same.walk g
       repeat
@@ -1450,6 +1484,7 @@ elab_rules : tactic
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
       rules := ctx
+      defs := defs.foldl NameSet.insert {}
       simprocs := simprocs }
     discard <| (run.run known).run {}
 
