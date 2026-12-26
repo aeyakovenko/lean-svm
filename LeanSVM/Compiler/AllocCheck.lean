@@ -109,15 +109,11 @@ def checkAllocBound (p : Program) (maxDepth : Nat) : Bool :=
 
 The kernel cannot evaluate all the rounds of `computeAllocCert` in one declaration of a large program. -/
 
-theorem rounds_trans {p : Program} {cap a b : Nat} {c0 c1 c2 : AllocCert} (h1 : rounds p cap a c0 = c1)
-    (h2 : rounds p cap b c1 = c2) : rounds p cap (a + b) c0 = c2 := by
-  induction a generalizing c0 with
-  | zero =>
-    rw [Nat.zero_add]
-    exact (show c0 = c1 from h1) ▸ h2
-  | succ n ih =>
-    rw [Nat.succ_add]
-    exact ih h1
+theorem rounds_cons {p : Program} {cap n : Nat} {c0 c1 c2 : AllocCert} (h : round p cap c0 = c1)
+    (t : rounds p cap n c1 = c2) : rounds p cap (n + 1) c0 = c2 := by
+  show rounds p cap n (round p cap c0) = c2
+  rw [h]
+  exact t
 
 theorem rounds_fixpoint {p : Program} {cap : Nat} {c : AllocCert} (h : round p cap c = c) (n : Nat) :
     rounds p cap n c = c := by
@@ -132,8 +128,21 @@ theorem checkAllocBound_of_fixpoint {p : Program} {maxDepth k : Nat} {c : AllocC
     (hk : k ≤ blockCount p + 1) (hr : rounds p (room maxDepth + 1) k ⟨#[], []⟩ = c)
     (hf : round p (room maxDepth + 1) c = c) (hv : verifyAllocCert p maxDepth c = true) :
     checkAllocBound p maxDepth = true := by
-  have all := rounds_trans hr (rounds_fixpoint hf (blockCount p + 1 - k))
-  rw [Nat.add_sub_cancel' hk] at all
+  have all : rounds p (room maxDepth + 1) (blockCount p + 1) ⟨#[], []⟩ = c := by
+    have more : ∀ (n m : Nat) (c0 : AllocCert), rounds p (room maxDepth + 1) n c0 = c →
+        rounds p (room maxDepth + 1) (n + m) c0 = c := by
+      intro n
+      induction n with
+      | zero =>
+        intro m c0 h
+        rw [Nat.zero_add, (show c0 = c from h)]
+        exact rounds_fixpoint hf m
+      | succ n ih =>
+        intro m c0 h
+        rw [Nat.succ_add]
+        exact ih m _ h
+    have h := more k (blockCount p + 1 - k) _ hr
+    rwa [Nat.add_sub_cancel' hk] at h
   unfold checkAllocBound computeAllocCert
   rw [all]
   exact hv

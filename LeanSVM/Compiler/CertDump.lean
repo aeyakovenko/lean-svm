@@ -242,17 +242,18 @@ private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth 
   while AllocBound.round p cap c != c && steps ≤ AllocBound.blockCount p do
     c := AllocBound.round p cap c
     out := out ++ def_ (steps + 1) c ++
-      s!"theorem {name}Step_{steps} : {a}rounds {prog} ({a}room {depth} + 1) 1 {name}Cert_{steps}\n" ++
+      s!"theorem {name}Step_{steps} : {a}round {prog} ({a}room {depth} + 1) {name}Cert_{steps}\n" ++
       s!"    = {name}Cert_{steps + 1} := by decide +kernel\n\n"
     steps := steps + 1
-  -- One theorem per prefix: the elaborator does not get through the nested term.
-  let upto := "".intercalate ((List.range (steps + 1)).map fun i =>
-    s!"theorem {name}Upto_{i} : {a}rounds {prog} ({a}room {depth} + 1) {i} {name}Cert_0 = {name}Cert_{i} :=\n" ++
-    (if i == 0 then "  rfl\n\n" else s!"  {a}rounds_trans {name}Upto_{i - 1} {name}Step_{i - 1}\n\n"))
-  return out ++ upto ++
+  -- One theorem per suffix, stated so that the elaborator matches names and never evaluates a round.
+  let tail := "".intercalate ((List.range (steps + 1)).reverse.map fun i =>
+    let count := if i == steps then "0" else s!"({steps - i - 1} + 1)"
+    s!"theorem {name}Tail_{i} : {a}rounds {prog} ({a}room {depth} + 1) {count} {name}Cert_{i} = {name}Cert_{steps} :=\n" ++
+    (if i == steps then "  rfl\n\n" else s!"  {a}rounds_cons {name}Step_{i} {name}Tail_{i + 1}\n\n"))
+  return out ++ tail ++
     s!"theorem {name} : {a}checkAllocBound {prog} {depth} = true :=\n" ++
-    s!"  {a}checkAllocBound_of_fixpoint (k := {steps}) (c := {name}Cert_{steps}) (by decide +kernel)\n" ++
-    s!"    {name}Upto_{steps} (by decide +kernel) (by decide +kernel)\n\n"
+    s!"  {a}checkAllocBound_of_fixpoint (c := {name}Cert_{steps}) (by decide +kernel)\n" ++
+    s!"    {name}Tail_0 (by decide +kernel) (by decide +kernel)\n\n"
 
 /-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
 private def spillChunkBlocks : Nat := 4
@@ -304,7 +305,7 @@ private def renderCellFields (param : VReg) : String :=
     ("hFrames", s!"{c}RuntimeFrameSafety.checkCertFrames cellFrame {ec}\n    {hs} = true", "by decide +kernel"),
     ("hParams", s!"normProg.entry.params = #[{param}]", "by kernel_rfl"),
     ("hEnv", "cellSpill.entry.summary.calleeEntry =\n    { entries := [(" ++ s!"{param}" ++
-      s!", {c}SpillTransfer.SpillVal.inputPtr 0 0)] }}", "by kernel_rfl"),
+      s!", {c}SpillVal.inputPtr 0 0)] }", "by kernel_rfl"),
     ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
