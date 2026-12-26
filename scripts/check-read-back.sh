@@ -28,6 +28,7 @@ one() {
 import re, sys
 entry, at, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
 lines = open(at + '.lean').read().split('\n')
+# A function starts twice: its text, and after the table that its code computes what the table says.
 starts = [(i, l[len('-- function '):]) for i, l in enumerate(lines, 1) if l.startswith('-- function ')]
 errors, other = {}, []
 for m in re.finditer(r'^\S*?\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)', open(at + '.log').read(), re.M):
@@ -37,20 +38,20 @@ for m in re.finditer(r'^\S*?\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)', open(a
     else:
         other.append(f'line {m[1]}: {m[2]}')
 # Lean goes on after an error, so a function only counts if everything that it uses does.
-names = {name for _, name in starts}
-uses = {name: (set(lines[i][len('-- calls '):].split()) & names) - {name} for i, name in starts}
+names = list(dict.fromkeys(name for _, name in starts))
+uses = {name: (set(lines[i][len('-- calls '):].split()) & set(names)) - {name} for i, name in starts}
 failed = set(errors)
-for _, name in starts:
+for name in names:
     if uses[name] & failed:
         failed.add(name)
 unread = [l[len('not read '):] for l in open(at + '.unread').read().split('\n') if l.startswith('not read ')]
 # Without a clean exit or an error that says why, nothing counts as checked.
 broken = bool(other) or (code != 0 and not errors)
-out = [f'== {entry}: {len(starts) + len(unread)} functions, {len(starts)} read, '
-       f'{0 if broken else len(starts) - len(failed)} checked by Lean']
+out = [f'== {entry}: {len(names) + len(unread)} functions, {len(names)} read, '
+       f'{0 if broken else len(names) - len(failed)} checked by Lean']
 if broken:
     out.append(f'  Lean stopped (exit code {code}): ' + (other or ['see ' + at + '.log'])[0][:200])
-for _, name in starts:
+for name in names:
     if name in errors:
         out.append(f'  read, NOT checked  {name}: {errors[name][0][:160]} ({len(errors[name])} errors)')
     elif name in failed:
