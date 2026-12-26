@@ -502,7 +502,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let allocates := res.rawProg.allocates
   let (norm, facts) := CellNormal.normalize res.rawProg
   let cellFrame := ReplayLayout.inferFrame norm
-  let cellSpill := SpillCertSynth.synthSpillProgCert norm (maxDepth := cellFrame.maxDepth)
+  let cellSpill := SpillCertSynth.synthSpillProgCert norm sp cellFrame.maxDepth true
   let cellParam : VReg := norm.entry.params[0]?.getD 0
   if allocates then
     unless HostSafeCert.checkHostSafeAlloc res.optProg && HostSafeCert.checkHostSafeAlloc norm do
