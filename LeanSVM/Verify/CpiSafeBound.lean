@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CpiSafe
+import LeanSVM.Compiler.CpiPriv
 import LeanSVM.Verify.CpiInvokeClear
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.TransactionHandlerCall
@@ -42,7 +43,7 @@ accounts. -/
 structure Ready {ι : Type} (p : Query.Cursor ι) (entries : BoundEntries ι) (program : ι) (need : Nat)
     (s : SvmState) : Prop where
   stack : s.stackSp.toNat ≤ stackCell.toNat
-  room : STACK_MEM_LO.toNat + need ≤ s.stackSp.toNat
+  room : AllocBound.frameTop callDepthCpi + need ≤ s.stackSp.toNat
   recorded : ∀ cs ∈ s.callerSlots, Slot cs
   program : InputAccount s (p.slot program)
   accounts : ∀ e ∈ entries.list, InputAccount s (p.slot e.1)
@@ -288,14 +289,14 @@ theorem seen_of_spec {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < AC
   · rw [slotsAt] at h
     exact recorded cs h
 
-private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
+private theorem call_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s w : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
     (buf groups count : Ptr) (bufAt : buf.toNat + spec.ixReserve.toNat = s.stackSp.toNat)
     (below : w.stackSp.toNat + spec.ixReserve.toNat ≤ s.stackSp.toNat)
     (slotsKept : w.callerSlots = s.callerSlots)
     (input : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w.mem a = s.mem a)
-    (spare : spec.reserve.toNat ≤ w.stackSp.toNat) :
+    (spare : AllocBound.frameTop callDepthCpi + spec.reserve.toNat ≤ w.stackSp.toNat) :
     Handler.callBody spec p v slot new buf groups count { w with cpiHandler := guardHandler C w.cpiHandler } =
       withCpi (guardHandler C w.cpiHandler) (Handler.callBody spec p v slot new buf groups count w) := by
   have shape : Handler.callBody spec p v slot new buf groups count =
@@ -314,16 +315,20 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
   have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have sStack := ready.stack
   have wTop : w.stackSp.toNat ≤ stackCell.toNat := by omega
-  have room : StackRoom w spec.reserve.toNat := ⟨spare, by omega⟩
-  have low : ∀ a : Ptr, CellByte true a → a.toNat < ACC_MEM_LO.toNat := fun a h => by have := h.2.2; omega
-  have stackVis : ∀ (q : Ptr) (n : Nat), q.toNat + n ≤ stackCell.toNat → SpanVis (CellByte true) q n := by
-    intro q n small off h cell
+  have room : StackRoom w spec.reserve.toNat := ⟨by omega, by omega⟩
+  have low : ∀ a : Ptr, cpiPriv a → a.toNat < ACC_MEM_LO.toNat := cpiPriv_below_acc
+  have floorLow : STACK_MEM_LO.toNat ≤ AllocBound.frameTop callDepthCpi := by decide
+  have stackVis : ∀ (q : Ptr) (n : Nat), AllocBound.frameTop callDepthCpi ≤ q.toNat → q.toNat + n ≤ stackCell.toNat →
+      SpanVis cpiPriv q n := by
+    intro q n high small off h no
     have : (q + UInt64.ofNat off).toNat = q.toNat + off :=
       u64_add_ofNat_toNat_noWrap (by have := stackCell.toNat_lt; omega)
-    have := cell.2.1
-    omega
+    rcases no with frames | cell
+    · omega
+    · have := cell.2.1
+      omega
   have tablesNat : (w.stackSp - spec.reserve).toNat = w.stackSp.toNat - spec.reserve.toNat :=
-    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 spare)
+    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega))
   have dataLen : (spec.data v slot new).len.toNat = (spec.data v slot new).byteLen := by
     have := sized.dataFits
     have := spec.ixReserve.toNat_lt
@@ -377,17 +382,23 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
     exact ⟨mp, num⟩
   have reserveLt := spec.reserve.toNat_lt
   refine seen_of_spec (s := w) low spec' (metasPtr := w.stackSp - spec.reserve + 40) header.1 header.2 (by omega)
-    (stackVis _ _ ?_) (stackVis _ _ ?_) (inW _ ready.program) metas views (fun cs h => ?_)
+    (stackVis _ _ ?_ ?_) (stackVis _ _ ?_ ?_) (inW _ ready.program) metas views (fun cs h => ?_)
   · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
       have := w.stackSp.toNat_lt
       exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    omega
+  · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
+      have := w.stackSp.toNat_lt
+      exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    omega
+  · change AllocBound.frameTop callDepthCpi ≤ buf.toNat
     omega
   · change buf.toNat + (spec.data v slot new).len.toNat ≤ _
     have := sized.dataFits
     omega
   · exact ready.recorded cs (slotsKept ▸ h)
 
-private theorem guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
+private theorem guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s)
     (signer : Option (CallSigner ι)) :
@@ -467,6 +478,7 @@ private theorem guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m 
         split <;> decide
       | checked _ => exact Nat.le_refl _
     have tSp : t'.stackSp.toNat = buf.toNat := congrArg UInt64.toNat sp
+    have floorLow : STACK_MEM_LO.toNat ≤ AllocBound.frameTop callDepthCpi := by decide
     have stackRoom : STACK_MEM_LO.toNat + signer.reserve.toNat ≤ t'.stackSp.toNat ∧
         t'.stackSp.toNat ≤ STACK_MEM_HI.toNat := by omega
     obtain ⟨_, u', run', uSp, above, _⟩ := signer.write_spec p t' stackRoom
@@ -478,7 +490,7 @@ private theorem guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m 
       ((signer_write_quiet _ _).kept run' |>.2.trans slots) (fun a h => ?_) (by omega)
     exact (above a (by omega)).trans (tInput a h)
 
-theorem toAfter_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
+theorem toAfter_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
     (sized : Sized spec v slot new) (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s) :
     spec.toAfter v slot new p { s with cpiHandler := guardHandler C s.cpiHandler } =
@@ -487,7 +499,7 @@ theorem toAfter_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m 
     intro max h; rw [sized.declared] at h; cases h)]
   exact guarded covers sized ready _
 
-theorem toAfterSigned_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
+theorem toAfterSigned_guarded (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {signer : PdaSigner ι} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β}
     {s : SvmState} (sized : Sized spec v slot new)
     (ready : Ready p (spec.entries v slot new) spec.progSlot (need spec) s) :

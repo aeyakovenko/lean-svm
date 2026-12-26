@@ -128,14 +128,15 @@ theorem Lowered.trans {n m : Nat} {s t u : SvmState} (a : Lowered n s t) (b : Lo
   omega
 
 /-- A frame of `n` bytes, the stores of the instruction data, the tables and one call. -/
-private theorem frame_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem frame_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) (n : UInt64) (aligned : ((n + 7) &&& 0xfffffffffffffff8) = n)
-    (room : n.toNat ≤ s.stackSp.toNat) {stores : Ptr → SolanaM Unit} {order : CpiMarshalOrder}
+    (room : AllocBound.frameTop callDepthCpi + n.toNat ≤ s.stackSp.toNat) {stores : Ptr → SolanaM Unit} {order : CpiMarshalOrder}
     {L : Ptr → CpiBufLayout} {program : AccountView} {ix : Ptr → ByteSlice} {next : SolanaM Unit}
     (programIn : program ∈ accs)
     (laid : ∀ buf : Ptr, buf.toNat + n.toNat = s.stackSp.toNat → CpiSafeBound.Quiet (stores buf) ∧
       Scratch (stores buf) ∧ (L buf).Fits buf s.stackSp ∧ (∀ e ∈ (L buf).entries, e.1 ∈ accs) ∧
-      (∀ a ∈ (L buf).views, a ∈ accs) ∧ (ix buf).ptr.toNat + (ix buf).len.toNat ≤ s.stackSp.toNat)
+      (∀ a ∈ (L buf).views, a ∈ accs) ∧ buf.toNat ≤ (ix buf).ptr.toNat ∧
+      (ix buf).ptr.toNat + (ix buf).len.toNat ≤ s.stackSp.toNat)
     (rest : ∀ w, Holds accs w → Lowered n.toNat s w → Same C next w) :
     Same C (stackAlloc n >>= fun buf => stores buf >>= fun _ => marshalLayout order (L buf) program (ix buf) >>= fun _ =>
       sysInvokeSignedC (L buf).ixPtr (L buf).infosPtr (UInt64.ofNat (L buf).views.length) (L buf).groups
@@ -144,9 +145,9 @@ private theorem frame_same (covers : ∀ m inv, Seen (CellByte true) m inv → C
   obtain ⟨at_, rfl⟩ := (stackAlloc_ok_iff ..).mp alloc
   rw [aligned] at at_
   have nat : buf.toNat + n.toNat = s.stackSp.toNat := by
-    rw [at_, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 room)]
+    rw [at_, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 (by omega))]
     omega
-  obtain ⟨quiet, scratch, fit, entries, views, data⟩ := laid buf nat
+  obtain ⟨quiet, scratch, fit, entries, views, dataLow, data⟩ := laid buf nat
   have cell := holds.stack
   refine quiet_bind quiet fun _ u stored _ => ?_
   have stays := scratch _ _ _ stored
@@ -155,7 +156,7 @@ private theorem frame_same (covers : ∀ m inv, Seen (CellByte true) m inv → C
     change buf.toNat ≤ _
     omega)
   refine call_then covers (accs := accs) (t := u) (lo := buf) (hi := s.stackSp) held fit stays.stack cell programIn
-    entries views (by omega) fun rc w holdsW sp _ => ?_
+    entries views (by omega) dataLow (by omega) fun rc w holdsW sp _ => ?_
   refine quiet_bind (require_quiet _ _) fun _ v required _ => ?_
   have same : v = w := by
     unfold SolanaM.require at required
@@ -210,9 +211,9 @@ private theorem inside {buf : Ptr} {n k : Nat} (top : buf.toNat + n ≤ stackCel
   have := stackCell.toNat_lt
   exact u64_add_ofNat_toNat_noWrap (by omega)
 
-private theorem transfer_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem transfer_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system from_ to_ : AccountView} {amount : UInt64} {next : SolanaM Unit}
-    (systemIn : system ∈ accs) (fromIn : from_ ∈ accs) (toIn : to_ ∈ accs) (room : 200 ≤ s.stackSp.toNat)
+    (systemIn : system ∈ accs) (fromIn : from_ ∈ accs) (toIn : to_ ∈ accs) (room : AllocBound.frameTop callDepthCpi + 200 ≤ s.stackSp.toNat)
     (rest : ∀ w, Holds accs w → Lowered 200 s w → Same C next w) :
     Same C (CPI.systemTransfer system from_ to_ amount >>= fun _ => next) s := by
   rw [transfer_eq]
@@ -236,7 +237,7 @@ private theorem transfer_same (covers : ∀ m inv, Seen (CellByte true) m inv �
     exact a184
   have h12 : (12 : UInt64).toNat = 12 := rfl
   have hi : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
-  refine ⟨(storeU32_quiet _ _ _).bind fun _ => storeU64_quiet _ _ _, (scratch_store32 (by omega)).bind fun _ => scratch_store64 (by omega), ?_, ?_, ?_, ?_⟩
+  refine ⟨(storeU32_quiet _ _ _).bind fun _ => storeU64_quiet _ _ _, (scratch_store32 (by omega)).bind fun _ => scratch_store64 (by omega), ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨Nat.le_refl _, ?_⟩, ?_, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [List.length_cons, List.length_nil, a40, a72] <;> omega
   · intro e h
@@ -249,12 +250,14 @@ private theorem transfer_same (covers : ∀ m inv, Seen (CellByte true) m inv �
     · exact fromIn
     · rcases List.mem_singleton.1 h with rfl
       exact toIn
+  · change buf.toNat ≤ (buf + 184).toNat
+    omega
   · change (buf + 184).toNat + (12 : UInt64).toNat ≤ _
     omega
 
-private theorem allocate_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem allocate_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system account : AccountView} {space : UInt64} {signers : Ptr}
-    {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : 128 ≤ s.stackSp.toNat)
+    {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 128 ≤ s.stackSp.toNat)
     (rest : ∀ w, Holds accs w → Lowered 128 s w → Same C next w) :
     Same C (cpiExecAllocate system account space signers >>= fun _ => next) s := by
   rw [allocate_eq]
@@ -278,7 +281,7 @@ private theorem allocate_same (covers : ∀ m inv, Seen (CellByte true) m inv �
     exact a112
   have h12 : (12 : UInt64).toNat = 12 := rfl
   have hi : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
-  refine ⟨(storeU32_quiet _ _ _).bind fun _ => storeU64_quiet _ _ _, (scratch_store32 (by omega)).bind fun _ => scratch_store64 (by omega), ?_, ?_, ?_, ?_⟩
+  refine ⟨(storeU32_quiet _ _ _).bind fun _ => storeU64_quiet _ _ _, (scratch_store32 (by omega)).bind fun _ => scratch_store64 (by omega), ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨Nat.le_refl _, ?_⟩, ?_, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [List.length_cons, List.length_nil, a40, a56] <;> omega
   · intro e h
@@ -287,12 +290,14 @@ private theorem allocate_same (covers : ∀ m inv, Seen (CellByte true) m inv �
   · intro a h
     rcases List.mem_singleton.1 h with rfl
     exact accountIn
+  · change buf.toNat ≤ (buf + 112).toNat
+    omega
   · change (buf + 112).toNat + (12 : UInt64).toNat ≤ _
     omega
 
-private theorem assign_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem assign_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system account : AccountView} {owner signers : Ptr}
-    {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : 152 ≤ s.stackSp.toNat)
+    {next : SolanaM Unit} (systemIn : system ∈ accs) (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 152 ≤ s.stackSp.toNat)
     (rest : ∀ w, Holds accs w → Lowered 152 s w → Same C next w) :
     Same C (cpiExecAssign system account owner signers >>= fun _ => next) s := by
   rw [assign_eq]
@@ -317,7 +322,7 @@ private theorem assign_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
   have h36 : (36 : UInt64).toNat = 36 := rfl
   have hi : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
   refine ⟨(storeU32_quiet _ _ _).bind fun _ => copy_quiet _ _, (scratch_store32 (by omega)).bind fun _ =>
-    scratch_copy (by omega), ?_, ?_, ?_, ?_⟩
+    scratch_copy (by omega), ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨Nat.le_refl _, ?_⟩, ?_, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [List.length_cons, List.length_nil, a40, a56] <;> omega
   · intro e h
@@ -326,6 +331,8 @@ private theorem assign_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
   · intro a h
     rcases List.mem_singleton.1 h with rfl
     exact accountIn
+  · change buf.toNat ≤ (buf + 112).toNat
+    omega
   · change (buf + 112).toNat + (36 : UInt64).toNat ≤ _
     omega
 
@@ -382,10 +389,10 @@ private theorem emit_blind_words (words : LeanSVM.Writes) (p : Ptr) : Blind (wor
   exact all _
 
 /-- **`allocateRentExempt`**: the Rent sysvar, the System program's checks and its three calls. -/
-private theorem rent_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem rent_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {system payer account : AccountView} {owner signers : Ptr} {space : UInt64}
     (small : space ≤ 10240) {next : SolanaM Unit} (systemIn : system ∈ accs) (payerIn : payer ∈ accs)
-    (accountIn : account ∈ accs) (room : 1000 ≤ s.stackSp.toNat) (top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (accountIn : account ∈ accs) (room : AllocBound.frameTop callDepthCpi + 1000 ≤ s.stackSp.toNat) (top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (aligned : s.stackSp.toNat % 8 = 0)
     (rest : ∀ w, Holds accs w → Lowered 504 s w → Same C next w) :
     Same C (allocateRentExempt system payer account owner space small signers >>= fun _ => next) s := by
@@ -409,6 +416,9 @@ private theorem rent_same (covers : ∀ m inv, Seen (CellByte true) m inv → C 
     funext held
     split <;> simp only [pure_bind]
   rw [shape]
+  obtain ⟨F, hF⟩ : ∃ F, F = AllocBound.frameTop callDepthCpi := ⟨_, rfl⟩
+  have floor : F = 0x200021000 := hF.trans (by decide)
+  rw [← hF] at room
   have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   refine quiet_bind (rentMinimum_quiet _ _) fun lamports t rent slots => ?_
   obtain ⟨-, -, sp, -, mem⟩ := rentMinimum_ok small ⟨by omega, top⟩ aligned rent
@@ -424,17 +434,17 @@ private theorem rent_same (covers : ∀ m inv, Seen (CellByte true) m inv → C 
         cpiExecAssign system account owner signers >>= fun _ => next) w := by
     intro w heldW low
     unfold Lowered at low
-    refine allocate_same covers heldW systemIn accountIn (by omega) fun w1 held1 low1 => ?_
+    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) fun w1 held1 low1 => ?_
     unfold Lowered at low1
-    refine assign_same covers held1 systemIn accountIn (by omega) fun w2 held2 low2 => ?_
+    refine assign_same covers held1 systemIn accountIn (by (try rw [← hF]); omega) fun w2 held2 low2 => ?_
     unfold Lowered at low2
     exact rest w2 held2 (by unfold Lowered; omega)
   split
-  · refine transfer_same covers held1 systemIn payerIn accountIn (by omega) fun w heldW low => ?_
+  · refine transfer_same covers held1 systemIn payerIn accountIn (by (try rw [← hF]); omega) fun w heldW low => ?_
     unfold Lowered at low
-    refine allocate_same covers heldW systemIn accountIn (by omega) fun w1 heldW1 low1 => ?_
+    refine allocate_same covers heldW systemIn accountIn (by (try rw [← hF]); omega) fun w1 heldW1 low1 => ?_
     unfold Lowered at low1
-    refine assign_same covers heldW1 systemIn accountIn (by omega) fun w2 heldW2 low2 => ?_
+    refine assign_same covers heldW1 systemIn accountIn (by (try rw [← hF]); omega) fun w2 heldW2 low2 => ?_
     unfold Lowered at low2
     exact rest w2 heldW2 (by unfold Lowered; omega)
   · exact calls _ held1 (by unfold Lowered; omega)
@@ -452,9 +462,9 @@ private theorem tokenInit_eq (token account mint : AccountView) (owner : Ptr) (n
   simp only [writeMetasList, writeInfosList, bind_assoc, pure_bind]
   rfl
 
-private theorem tokenInit_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {accs : List AccountView}
+private theorem tokenInit_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView}
     {s : SvmState} (holds : Holds accs s) {token account mint : AccountView} {owner : Ptr} {next : SolanaM Unit}
-    (tokenIn : token ∈ accs) (accountIn : account ∈ accs) (mintIn : mint ∈ accs) (room : 224 ≤ s.stackSp.toNat)
+    (tokenIn : token ∈ accs) (accountIn : account ∈ accs) (mintIn : mint ∈ accs) (room : AllocBound.frameTop callDepthCpi + 224 ≤ s.stackSp.toNat)
     (rest : ∀ w, Holds accs w → Lowered 224 s w → Same C next w) :
     Same C (CPI.tokenInitializeAccount3 token account mint owner >>= fun _ => next) s := by
   rw [tokenInit_eq]
@@ -479,7 +489,7 @@ private theorem tokenInit_same (covers : ∀ m inv, Seen (CellByte true) m inv �
   have h33 : (33 : UInt64).toNat = 33 := rfl
   have hi : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
   refine ⟨(storeU8_quiet _ _ _).bind fun _ => copy_quiet _ _, (scratch_store8 (by omega)).bind fun _ =>
-    scratch_copy (by omega), ?_, ?_, ?_, ?_⟩
+    scratch_copy (by omega), ?_, ?_, ?_, ?_, ?_⟩
   · refine ⟨⟨Nat.le_refl _, ?_⟩, ?_, ?_, by omega, ?_, ?_, ?_, ?_, ?_⟩ <;>
       simp only [List.length_cons, List.length_nil, a40, a72] <;> omega
   · intro e h
@@ -492,13 +502,15 @@ private theorem tokenInit_same (covers : ∀ m inv, Seen (CellByte true) m inv �
     · exact accountIn
     · rcases List.mem_singleton.1 h with rfl
       exact mintIn
+  · change buf.toNat ≤ (buf + 184).toNat
+    omega
   · change (buf + 184).toNat + (33 : UInt64).toNat ≤ _
     omega
 
 /-! ## The two creation steps -/
 
 /-- **The record creation**: the payer's signature, the seeds, the account and the first contents. -/
-private theorem create_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {ι α β : Type}
+private theorem create_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {ι α β : Type}
     (create : CreateCall ι α β) (signer : PdaSigner ι) (v : α) (slot : UInt64) (new : β) (p : Query.Cursor ι)
     {accs : List AccountView} {s : SvmState} (holds : Holds accs s) (systemIn : p.slot create.system ∈ accs)
     (payerIn : p.slot create.payer ∈ accs) (accountIn : p.slot create.address.account ∈ accs)
@@ -523,6 +535,7 @@ private theorem create_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
   obtain ⟨H, hH⟩ : ∃ H, H = STACK_MEM_HI.toNat := ⟨_, rfl⟩
   have hi : H = 0x20003FFF8 := hH.trans (by decide)
   have lo : STACK_MEM_LO.toNat = 0x200000000 := by decide
+  have floor : AllocBound.frameTop callDepthCpi = 0x200021000 := by decide
   have sp : s.stackSp.toNat = H - 184 := by rw [top, n184, hi]
   refine quiet_bind (fun _ _ _ => rfl) fun signs t0 signed _ => ?_
   obtain rfl : t0 = s := by cases signed; rfl
@@ -554,7 +567,7 @@ private theorem create_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
   exact same_blind ((emit_blind_words _ _).bind fun _ => Blind.pure _) w
 
 /-- **The token account creation**: the same, owned by the token program, and `InitializeAccount3`. -/
-private theorem token_same (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv) {ι : Type}
+private theorem token_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {ι : Type}
     (create : CreateTokenCall ι) (signer : PdaSigner ι) (p : Query.Cursor ι)
     {accs : List AccountView} {s : SvmState} (holds : Holds accs s) (systemIn : p.slot create.system ∈ accs)
     (payerIn : p.slot create.payer ∈ accs) (accountIn : p.slot create.address.account ∈ accs)
@@ -584,6 +597,7 @@ private theorem token_same (covers : ∀ m inv, Seen (CellByte true) m inv → C
   obtain ⟨H, hH⟩ : ∃ H, H = STACK_MEM_HI.toNat := ⟨_, rfl⟩
   have hi : H = 0x20003FFF8 := hH.trans (by decide)
   have lo : STACK_MEM_LO.toNat = 0x200000000 := by decide
+  have floor : AllocBound.frameTop callDepthCpi = 0x200021000 := by decide
   have sp : s.stackSp.toNat = H - 184 := by rw [top, n184, hi]
   refine quiet_bind (fun _ _ _ => rfl) fun signs t0 signed _ => ?_
   obtain rfl : t0 = s := by cases signed; rfl
@@ -643,7 +657,7 @@ private theorem token_same (covers : ∀ m inv, Seen (CellByte true) m inv → C
 /-- **A creation of any new account runs the same under the guard**, from the handler's `safe` and `bounded` alone.
 `noAfter`: the handler declares nothing after the creation. -/
 theorem createAccountEntry_runsSame (C : Input → Clear)
-    (covers : ∀ x m inv, Seen (CellByte true) m inv → C x m inv)
+    (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (new : NewAccount (Fin n) α β)
     (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
     (safe : ∀ signer now, (h signer now).toUpdateN.Safe) (bounded : ∀ signer now, (h signer now).toUpdateN.Bounded)
@@ -690,7 +704,7 @@ theorem createAccountEntry_runsSame (C : Input → Clear)
 
 /-- **A creation runs the same under the guard**: `createEntry`, the case of a record. -/
 theorem createEntry_runsSame (C : Input → Clear)
-    (covers : ∀ x m inv, Seen (CellByte true) m inv → C x m inv)
+    (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (create : CreateCall (Fin n) α β)
     (h : UInt64 → Handler k (Fin n) len α β) (small : n < 2 ^ 64)
     (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)

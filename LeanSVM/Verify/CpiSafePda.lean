@@ -510,28 +510,19 @@ theorem entryPda_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α �
 
 /-- **A signed entry whose calls are of one `BoundCpiSpecExt`.** -/
 theorem bound_entryPda_runsSame (C : Input → Clear)
-    (covers : ∀ x m inv, Seen (CellByte true) m inv → C x m inv)
+    (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     {k n : Nat} {len : UInt64} {α β : Type} (check : PdaGate (Fin n)) (gate : GateSafe check)
     (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) (spec : BoundCpiSpecExt (Fin n) α β)
     (declared : ∀ signer now, Declares (h signer now) spec) (sized : ∀ a slot new, Sized spec a slot new)
-    (small : n < 2 ^ 64) (stack : STACK_MEM_LO.toNat + need spec + 184 ≤ STACK_MEM_HI.toNat)
+    (small : n < 2 ^ 64) (stack : AllocBound.frameTop callDepthCpi + need spec + 184 ≤ STACK_MEM_HI.toNat)
     (safe : ∀ signer now, (h signer now).toUpdateN.Safe) (bounded : ∀ signer now, (h signer now).toUpdateN.Bounded)
     (dupErr : UInt64) (owned : check.seeds.prog = .program) :
     RunsSameGuarded C (Handler.entryPda check h dupErr owned) := by
-  refine entryPda_runsSame C check gate h small safe bounded
-    (fun x _ signer now a slot new p s standing => ?_) dupErr owned
-  have ready : Ready p (spec.entries a slot new) spec.progSlot (need spec) s := by
-    have cell : (STACK_MEM_HI - 184).toNat ≤ stackCell.toNat := by decide
-    have top : (STACK_MEM_HI - 184).toNat + 184 = STACK_MEM_HI.toNat := by decide
-    refine ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
-      rw [standing.stack] <;> omega
-  rcases declared signer now a slot new p with none | call | ⟨signed, call⟩
-  · rw [none]
-    rfl
-  · rw [call]
-    exact toAfter_guarded (covers x) (sized a slot new) ready
-  · rw [call]
-    exact toAfterSigned_guarded (covers x) (sized a slot new) ready
+  have cell : (STACK_MEM_HI - 184).toNat ≤ stackCell.toNat := by decide
+  have top : (STACK_MEM_HI - 184).toNat + 184 = STACK_MEM_HI.toNat := by decide
+  exact entryPda_runsSame C check gate h small safe bounded
+    (fun x _ signer now a slot new p => declared_guarded (covers x) (declared signer now) sized cell (by omega)
+      a slot new p) dupErr owned
 
 /-! ## A close behind the calls -/
 
