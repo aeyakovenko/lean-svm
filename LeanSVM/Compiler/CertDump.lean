@@ -986,7 +986,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let allocHostLine :=
     "    fun _ _ hRic hSp hPriv _ => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++
     "      certFrameLayout certFrames certSpill\n" ++
-    s!"      (entryParam := {entryParam}) (by kernel_rfl) (by kernel_rfl) hRic hSp hPriv"
+    s!"      (entryParam := {entryParam}) (by kernel_rfl) (by kernel_rfl) hRic hSp hPriv\n" ++
+    "      (_root_.LeanSVM.Compiler.HostSafeCert.invokeSafe_of_noInvoke (by decide +kernel))"
   let (rodataHostLine, hostSafeLine) ←
     if allocates then
       pure (allocRodataLine, allocHostLine)
@@ -1227,11 +1228,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    sysRodataOk :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ ",\n" ++
     (if allocates then
-      "    cellClean := fun _ _ valid ptr memory zero spEq mirror bound =>\n" ++
+      "    cellClean := fun _ _ valid ptr memory zero baseline spEq mirror bound =>\n" ++
       "      _root_.LeanSVM.Compiler.CellCheck.cellClean_of_check (optProg := optReplay.optProg) rawCellCheck\n" ++
-      "        valid ptr memory zero (by kernel_rfl) spEq mirror bound }\n\n"
+      "        valid ptr memory zero baseline (by kernel_rfl) spEq mirror bound }\n\n"
     else
-      "    cellClean := fun _ _ _ _ _ _ _ _ _ =>\n" ++
+      "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++

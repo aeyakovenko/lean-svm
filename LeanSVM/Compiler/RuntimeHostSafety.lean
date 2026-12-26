@@ -831,7 +831,7 @@ def SyscallArgsSafe (vis prot priv : Ptr → Prop) (sym : String) (a : Args) (en
       decodeSignerSeedGroup irMem a.1 a.2.1.toNat = decodeSignerSeedGroup machMem a.1 a.2.1.toNat ∧
       BytesVisible vis a.2.2.1 32 ∧ a.2.2.2.1.toNat + 32 ≤ 2 ^ 64 ∧ BufferSeparated a.2.2.2.1 32 prot ∧
       ¬ prot a.2.2.2.2
-  | "sol_invoke_signed_c" => HostMemoryContract priv env a irMem machMem
+  | "sol_invoke_signed_c" => (∀ addr, ¬ priv addr) ∨ HostMemoryContract priv env a irMem machMem
   | _ => False
 /-- Syscall-argument safety predicate over `ReachD` separating dynamic dirty bytes `D` and
     `ActiveAndSaved` spill bytes from the static privacy region `priv`. -/
@@ -1114,7 +1114,13 @@ theorem syscallArgsSafe_symm {D A priv : Ptr → Prop} {sym : String} {a : Args}
   case h_16 =>
     intro hv
     exact ⟨(h hv).1.symm, (h hv).2⟩
-  case h_17 => exact hostMemoryContract_symm hAgPriv h
+  case h_17 => exact h.imp_right (hostMemoryContract_symm hAgPriv)
+
+/-- On one memory with no private bytes the spill rule asks nothing. -/
+private theorem spillFrame_nothing_private {S F priv : Ptr → Prop} {op : Memory → Option (UInt64 × Memory × Host)}
+    {irMem : Memory} {rv : UInt64} {mem' : Memory} {env' : Host} (empty : ∀ a, ¬ priv a) (hF : ∀ a, F a → priv a) :
+    SpillFrame S F op irMem irMem rv mem' env' :=
+  sfOf fun run => ⟨mem', run, fun _ _ => rfl, fun a inF => absurd (hF a inF) (empty a)⟩
 
 /-- The spill rule at one syscall and one machine memory. -/
 theorem syscall_spillFrame_at {A D priv : Ptr → Prop} {ir : IRState} {env : Host}
@@ -1237,9 +1243,12 @@ theorem syscall_spillFrame_at {A D priv : Ptr → Prop} {ir : IRState} {env : Ho
     · exact spillFrame_noop_clear ((returnData_spillFrame _ _ _ _ _ _ _ _ _ hAg).2 hs)
     · exact spillFrame_noop_clear (createPda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
     · exact spillFrame_noop_clear (pda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
-    · exact spillFrame_noop_clear
-        (invokeSigned_spillFrame_sub D A
-          priv hSub hF _ _ _ _ _ _ _ hAg hs)
+    · rcases hs with empty | hs
+      · obtain rfl : ir.mem = mem := funext fun a => hAg a fun h => empty a (hSub a h)
+        exact spillFrame_noop_clear (spillFrame_nothing_private empty hF)
+      · exact spillFrame_noop_clear
+          (invokeSigned_spillFrame_sub D A
+            priv hSub hF _ _ _ _ _ _ _ hAg hs)
   · refine ⟨(fun hIR => by
         simp only [ExecutionContract.solanaSyscallSem_unsupported_none sym hSup] at hIR
         cases hIR),
@@ -1530,7 +1539,7 @@ theorem hostWitness_hostSafe : HostSafe hostWitnessProg hostWitnessCert [] hostW
   have hAgPriv : MemAgreeOutside backendPrivate ir.mem machMem := fun a hNP => hAg a fun hD => hNP (hDPriv a hD)
   rw [show evalCallArgs ir #[0] = (ACC_MEM_LO, 0, 0, 0, 0) by simp [evalCallArgs, hV0]]
   rw [hMem0] at hAgPriv ⊢
-  exact emptyAccZeroIxCpiContract hAgPriv ((reach_host_handlers hr.toReach).2.2 rfl) hEnv (fun _ _ => rfl)
+  exact .inr <| emptyAccZeroIxCpiContract hAgPriv ((reach_host_handlers hr.toReach).2.2 rfl) hEnv (fun _ _ => rfl)
     (by rw [hHost.resolve_right (fun c => by cases c)]; rfl)
 private def sampleHost : Host :=
   { SvmState.empty.toMeta with returnData := [1, 2, 3, 4], returnDataProgramId := List.replicate 32 1 }
@@ -1669,7 +1678,7 @@ theorem syscallArgsSafe_all_17_supported (sym : String)
     have h64 : (ACC_MEM_LO + 64 : UInt64).toNat = 0x400000000 + 64 := by decide
     have hSH : STACK_MEM_HI.toNat = 0x20003FFF8 := rfl
     omega
-  · exact emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx rfl
+  · exact .inr <| emptyAccZeroIxCpiContract hAgree rfl (defaultCpiHandler_respects_private _) hZeroIx rfl
 
 /-- Non-vacuity check on `sampleSyscallArgs`: CPI uses non-null account-memory `ixPtr`,
     `sol_get_return_data` has positive `min len returnData.length`, and hash syscalls have

@@ -662,7 +662,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
     obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
       valid ptr memory
     exact hostSafe_of_checkHostSafeAlloc (spEq ▸ k.hHost) walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl
-      hInit (fun _ => zero)
+      hInit (fun _ => zero) (invokeSafe_of_private_empty empty)
   have calls : ∀ f fc d saved D sym dst args rest (st : IRState) (env : Host),
       ReachD k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr f fc d saved D
         (.stmts (.syscall dst sym args :: rest)) st env →
@@ -717,7 +717,8 @@ theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fc
     (params : p.entry.params = #[entryParam])
     (env : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
     (contract : RuntimeInputContract x s) (spEq : x.initStackSp = sbpfInitStackSp)
-    (priv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp) :
+    (priv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (invoke : InvokeSafe p ec hs x) :
     HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x := by
   rw [← priv]
   have l := lay
@@ -726,7 +727,7 @@ theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fc
   obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := p) (scert := scert) (x := x) params env
     contract.serializedValid contract.ptrEq contract.inputRep.1
   exact hostSafe_of_checkHostSafeAlloc (spEq ▸ alloc) walk? hWalk lay certs (spEq ▸ bounds.1) (spEq ▸ bounds.2)
-    (spEq ▸ spill) priv hInit (fun _ => contract.stackZero)
+    (spEq ▸ spill) priv hInit (fun _ => contract.stackZero) invoke
 
 end LeanSVM.Compiler.CellCheck
 

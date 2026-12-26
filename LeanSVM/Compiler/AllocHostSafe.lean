@@ -13,13 +13,35 @@ namespace LeanSVM.Compiler.HostSafeCert
 open LeanSVM SBPF Verify Compiler Proofs CompileProofs LowerObservation LowerProofs
 open ProgramRefinement ProgramMachine ProgramEndToEnd ProgramBlockRefinement ProgramCallRefinement
 open CertifiedAdmissibility ExecutionContract RuntimeFrameSafety SpillReachability
-open RuntimeHostSafety RuntimeHostHandlers LowerSyscallFraming HostSafePrimitives
+open RuntimeHostSafety RuntimeHostHandlers LowerSyscallFraming HostSafePrimitives RuntimeCpiPrivacy
 
 def pdaSyscalls : List String := ["sol_create_program_address", "sol_try_find_program_address"]
 
-/-- A program with `alloc` whose host calls are logs, the clock, the rent and the program-address calls. -/
+/-- A program with `alloc` whose host calls are logs, the clock, the rent, the program-address calls and calls to
+other programs. -/
 def checkAllocSyscalls (p : Program) : Bool :=
-  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ pdaSyscalls) p
+  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ pdaSyscalls ++ ["sol_invoke_signed_c"]) p
+
+/-- What the host-safety check asks about calls to other programs: at every reached one, the call reads the same from
+any memory that differs on private bytes only. A program without such calls has this trivially
+(`invokeSafe_of_noInvoke`). -/
+def InvokeSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Prop :=
+  ∀ f fc d saved dst args ss D ir env,
+    ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env →
+    ∀ machMem, MemAgreeOutside x.privateRegion ir.mem machMem →
+      RuntimeHostSafety.HostRespectsPrivate x.privateRegion env.cpiHandler env.cpiReturnDataHandler →
+      (∀ a, ¬ x.privateRegion a) ∨ HostMemoryContract x.privateRegion env (evalCallArgs ir args) ir.mem machMem
+
+theorem invokeSafe_of_noInvoke {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
+    (none : programUsesSyscall p "sol_invoke_signed_c" = false) : InvokeSafe p ec hs x := by
+  intro f fc d saved dst args ss D ir env reach
+  have used := programUsesSyscall_of_reach (reach_to_irReach reach.toReach)
+  rw [none] at used
+  cases used
+
+theorem invokeSafe_of_private_empty {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
+    (empty : ∀ a, ¬ x.privateRegion a) : InvokeSafe p ec hs x :=
+  fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => .inl empty
 
 /-- A program with `alloc`. Where the clock and the rent are written, the spill check has checked (`sysvarPtrOk`);
 the arguments of the program-address calls are followed by `checkPdaArgs`, which takes its input pointers from the
@@ -35,8 +57,8 @@ theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert :
     (hProg : checkSpillProgFrame fcert ec hs initStackSp scert p = true) : SyscallRodataOk scert p x := by
   simp only [checkAllocSyscalls, Bool.and_eq_true] at hAlloc
   exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1,
-    fun _ _ _ _ _ _ _ hr =>
-      List.mem_append_left ["sol_invoke_signed_c"] (syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr)⟩
+    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr⟩
+
 /-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
 theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {x : Input}
@@ -50,10 +72,11 @@ theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillP
     (hInit : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
       scert.entry.summary.calleeEntry
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
-    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0) :
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
+    (invoke : InvokeSafe p ec hs x) :
     HostSafePriv p ec hs x.privateRegion x := by
   simp only [checkHostSafeAlloc, checkAllocSyscalls, Bool.and_eq_true] at hAlloc
-  intro f fc d saved dst sym args ss D ir env hr hActive hD machMem agree _
+  intro f fc d saved dst sym args ss D ir env hr hActive hD machMem agree handler
   have allowed := syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.1.2 (reach_to_irReach hr.toReach)
   have some := checkSpillProgFrame_allocLo hProg hAlloc.1.1
   have pda : PdaWitness.isPdaSym sym = true → SyscallArgsSafe D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
@@ -86,13 +109,14 @@ theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillP
     rwa [at_] at this
   simp only [staticHostSyscalls, pdaSyscalls, List.cons_append, List.nil_append, List.mem_cons, List.not_mem_nil,
     or_false] at allowed
-  rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl
+  rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · trivial
   · trivial
   · exact fun _ _ _ => apart 40 rfl
   · exact fun _ _ _ => apart 24 rfl
   · exact pda rfl
   · exact pda rfl
+  · exact invoke f fc d saved dst args ss D ir env hr machMem (fun a no => agree a fun h => no (hD a h)) handler
 
 end LeanSVM.Compiler.HostSafeCert
 
