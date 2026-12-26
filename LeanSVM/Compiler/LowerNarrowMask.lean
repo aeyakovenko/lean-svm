@@ -1046,7 +1046,7 @@ theorem paramNarrow_sound {fs : List NarrowFact} {st : IRState}
 abbrev NarrowFactsCert := List ((String × BlockId) × List NarrowFact)
 
 def entryNarrowFacts (cert : NarrowFactsCert) (f : Func) (bid : BlockId) : List NarrowFact :=
-  (cert.lookup (f.name, bid)).getD []
+  (LowerRegFacts.lookupBlock cert f.name bid).getD []
 
 def useReachNarrow (cert : NarrowFactsCert) (f : Func) : Bool :=
   useReachFor (!cert.isEmpty) f
@@ -2135,13 +2135,14 @@ theorem emptyNarrow_checked (p : Program) : checkNarrowFacts p [] = true := by
   have hf : ∀ outs f, checkNarrowFuncWith outs [] f = true := by
     intro outs f
     simp only [checkNarrowFuncWith, useReachNarrow, useReachFor, List.isEmpty_nil, Bool.not_true,
-      Bool.false_and, Bool.false_or, entryNarrowFacts, List.lookup_nil, Option.getD_none,
+      Bool.false_and, Bool.false_or, entryNarrowFacts, LowerRegFacts.lookupBlock, List.find?_nil, Option.map_none,
+      Option.getD_none,
       List.all_eq_true]
     intro b _ e _
     split
     · rfl
     · simp
-  simp [checkNarrowFacts, checkHelperEntryNarrow, entryNarrowFacts, hf]
+  simp [checkNarrowFacts, checkHelperEntryNarrow, entryNarrowFacts, LowerRegFacts.lookupBlock, hf]
 
 theorem computeNarrow_checked (p : Program) :
     checkNarrowFacts p (computeNarrowFacts p) = true := by

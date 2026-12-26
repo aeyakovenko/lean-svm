@@ -749,8 +749,13 @@ theorem edge_sound {t : Term} {st : IRState} {b args}
 /-- Only block-entry facts are stored. Statement facts are deterministic folds of final IR. -/
 abbrev RegFactsCert := List ((String × BlockId) × List RegFact)
 
+/-- `cert.lookup (name, bid)`, comparing the block number first: most keys share the name, and the
+kernel compares strings slowly. -/
+def lookupBlock {α : Type} (cert : List ((String × BlockId) × α)) (name : String) (bid : BlockId) : Option α :=
+  (cert.find? fun entry => Nat.beq bid entry.1.2 && name == entry.1.1).map (·.2)
+
 def entryFacts (cert : RegFactsCert) (f : Func) (bid : BlockId) : List RegFact :=
-  (cert.lookup (f.name, bid)).getD []
+  (lookupBlock cert f.name bid).getD []
 
 def atLoc (p : Program) (cert : RegFactsCert) (loc : IRLoc) : List RegFact :=
   match loc.func? p with
@@ -775,22 +780,24 @@ private def indexBlocks (f : Func) : Array (Option Block) :=
   let size := maxId + 1
   f.blocks.toList.reverse.foldl (fun arr b => arr.set! b.id (some b)) (Array.replicate size none)
 
-private def reachableBFS (blocks : Array (Option Block)) :
-    Nat → List BlockId → Array Bool → Array Bool
+/-- The visited set is one natural number: in the kernel an `Array` is a list, and reading and
+writing one entry per block made this the largest part of the fact checks. -/
+private def reachableBFS (blocks : List Block) (size : Nat) : Nat → List BlockId → Nat → Nat
   | 0, _, vis => vis
   | _, [], vis => vis
   | fuel + 1, bid :: rest, vis =>
-    let succs := match blocks[bid]?.getD none with
+    let succs := match findBlock? blocks bid with
       | none => []
       | some b => (edges b.term).map Edge.target
     let (vis', rest') := succs.foldl (fun (v, q) tgt =>
-      if tgt < v.size && !v[tgt]! then (v.set! tgt true, tgt :: q) else (v, q)) (vis, rest)
-    reachableBFS blocks fuel rest' vis'
+      if tgt < size && !v.testBit tgt then (v ||| (1 <<< tgt), tgt :: q) else (v, q)) (vis, rest)
+    reachableBFS blocks size fuel rest' vis'
 
 def reachableSet (f : Func) : Array Bool :=
-  let blocks := indexBlocks f
-  let vis0 := (Array.replicate blocks.size false).set! 0 true
-  reachableBFS blocks (f.blocks.size + blocks.size + 1) [0] vis0
+  let blocks := f.blocks.toList
+  let size := blocks.foldl (fun sz b => max sz b.id) 0 + 1
+  let vis := reachableBFS blocks size (f.blocks.size + size + 1) [0] 1
+  ((List.range size).map vis.testBit).toArray
 
 def useReachFor (nonEmpty : Bool) (f : Func) : Bool :=
   let reach := reachableSet f
@@ -1658,12 +1665,12 @@ theorem empty_checked (p : Program) : checkRegFacts p [] = true := by
   have hf : ∀ f, checkFunc [] f = true := by
     intro f
     simp only [checkFunc, useReach, useReachFor, List.isEmpty_nil, Bool.not_true, Bool.false_and,
-      entryFacts, List.lookup_nil, Option.getD_none, Bool.false_or, List.all_eq_true]
+      entryFacts, lookupBlock, List.find?_nil, Option.map_none, Option.getD_none, Bool.false_or, List.all_eq_true]
     intro b _ e _
     split
     · rfl
     · simp
-  simp [checkRegFacts, checkHelperEntry, entryFacts, hf]
+  simp [checkRegFacts, checkHelperEntry, entryFacts, lookupBlock, hf]
 
 theorem compute_checked (p : Program) : checkRegFacts p (computeRegFacts p) = true := by
   unfold computeRegFacts computeRegFactsBudget
