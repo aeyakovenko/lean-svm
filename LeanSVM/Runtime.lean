@@ -1086,15 +1086,14 @@ def cpiLensAgree (origMem propMem : UInt64 → UInt8) (info : CpiAccountInfo) : 
 
 /-- Agave CPI data-length validation, over the non-executable accounts of the call (`cpiActiveInfos`).
 
-    Every entry `dataLen` must be the length in the account-view slot at `lamportsPtr + 8`, writable or not and
-    whoever owns the account: the VM gives the callee the entry's length, so a stale one is what the callee sees,
-    and the model's writeback would then set the caller's length to it, which the VM does not. With a shorter
-    length for an account of the caller, Agave succeeds and cuts the account; the model refuses, which is a gap
-    (#197).
+    Every entry `dataLen` must be the length in the account-view slot at `lamportsPtr + 8`, unless the caller may
+    resize the account (`cpiCallerMayResize`): Agave then gives it the info's length before the call. Refused here
+    although Agave runs it: a resize and a hand-over of the owner in the same call, since the owner is read from the
+    caller's memory (`lean-svm#267`).
 
-    The VM has one data length per account, so for a writable one the proposed lengths at `infoPtr + 16` and
-    `lamportsPtr + 8` must agree. For callee-owned accounts the length must also be within `MAX_ACCOUNT_DATA_LEN`
-    and grow by at most `MAX_PERMITTED_DATA_INCREASE`. -/
+    The VM has one data length per account, so after the call the two proposed length words of a writable one agree,
+    or neither was touched (`cpiLensAgree`). For callee-owned accounts the length must also be within
+    `MAX_ACCOUNT_DATA_LEN` and grow by at most `MAX_PERMITTED_DATA_INCREASE`. -/
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
