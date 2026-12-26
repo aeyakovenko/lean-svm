@@ -991,6 +991,7 @@ elab_rules : tactic
       gt_iff_lt, decide_eq_true_eq, beq64, beq32, beq16, beq8, reduceIte, ite_true, ite_false, Bool.false_eq_true,
       decide_true, decide_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
       Bool.true_and, Bool.and_true, Bool.false_and, Bool.and_false, Bool.not_true, Bool.not_false,
+      UInt64.reduceOfNat, UInt32.reduceOfNat, UInt16.reduceOfNat, UInt8.reduceOfNat,
       UInt64.reduceAdd, UInt64.reduceSub, UInt64.reduceMul, UInt64.reduceDiv, UInt64.reduceMod,
       UInt64.reduceAnd, UInt64.reduceOr, UInt64.reduceXor, UInt64.reduceShiftLeft, UInt64.reduceShiftRight,
       UInt32.reduceAdd, UInt32.reduceSub, UInt32.reduceMul, UInt32.reduceDiv, UInt32.reduceMod,
