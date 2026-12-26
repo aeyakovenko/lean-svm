@@ -143,6 +143,17 @@ def isValidLeanIdent (s : String) : Bool :=
 private def fmtCompact (baseCol : Nat) (s : String) : String :=
   wrapLines baseCol 116 (collapseSpaces (shortenPrefixes s))
 
+/-- A fact certificate with a definition per few block entries: one literal of the whole program does not fit
+    a declaration's time limit. -/
+private def renderFactsCert {α : Type} [Repr α] (name type : String) (entries : List α) : String :=
+  let size := 16
+  let n := (entries.length + size - 1) / size
+  let groups := (List.range n).map fun k =>
+    s!"def {name}_{k} : {type} :=\n  " ++ fmtCompact 2 (reprStr ((entries.drop (k * size)).take size)) ++ "\n\n"
+  "".intercalate groups ++ s!"def {name} : {type} :=\n  " ++
+    wrapLines 2 116 ("_root_.List.flatten [" ++ ", ".intercalate ((List.range n).map (s!"{name}_{·}")) ++ "]") ++
+    "\n\n"
+
 /-- The cell facts with a definition per function and a large function's block entries in groups: one literal
     of the whole program does not fit a declaration's time limit. -/
 private def renderCellFacts (facts : List CellNormal.FuncFacts) : String :=
@@ -1018,10 +1029,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
     s!"{renderLowerCert srcNames ev.monoProg.decls ev.lowerCert}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
-    "def regFactsCert : _root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert :=\n" ++ fmtCompact 2 (reprStr rf)
-    ++ "\n\n" ++
-    "def narrowFactsCert : _root_.LeanSVM.Compiler.LowerNarrowMask.NarrowFactsCert :=\n" ++ fmtCompact 2
-    (reprStr nf) ++ "\n\n" ++
+    renderFactsCert "regFactsCert" "_root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert" rf ++
+    renderFactsCert "narrowFactsCert" "_root_.LeanSVM.Compiler.LowerNarrowMask.NarrowFactsCert" nf ++
     renderOptCert res.optCert ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\n{renderFuncCertSpec entrySpec}\n\n" ++
