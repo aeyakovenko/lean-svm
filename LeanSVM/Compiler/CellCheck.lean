@@ -129,9 +129,9 @@ private theorem call_twin {sym : String} (allowed : sym ∈ staticHostSyscalls)
           have h := ((((start.writeU64 args.1 env.slot).writeU64 (args.1 + 8) env.epochStartTimestamp).writeU64
             (args.1 + 16) env.epoch).writeU64 (args.1 + 24) env.leaderScheduleEpoch).writeU64 (args.1 + 32)
             env.unixTimestamp
-          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md))
-            (meta_ h),
-            h.2⟩
+          refine ⟨_, ?_, h.2⟩
+          rw [ite_eq_right c, ite_eq_right d]
+          exact congrArg (fun md => some ((0 : UInt64), _, md)) (meta_ h)
   · simp only [solanaSyscallSem, sysGetRent] at run ⊢
     split at run
     case h_2 => cases run
@@ -148,9 +148,9 @@ private theorem call_twin {sym : String} (allowed : sym ∈ staticHostSyscalls)
           cases eq
           cases run
           have h := Twin.writeBytes env.rent.toBytes start args.1
-          refine ⟨_, by rw [ite_eq_right c, ite_eq_right d]; exact congrArg (fun md => some ((0 : UInt64), _, md))
-            (meta_ h),
-            h.2⟩
+          refine ⟨_, ?_, h.2⟩
+          rw [ite_eq_right c, ite_eq_right d]
+          exact congrArg (fun md => some ((0 : UInt64), _, md)) (meta_ h)
 
 /-! ## From the rewrite to the raw program -/
 
