@@ -74,7 +74,7 @@ decreasing_by exact up hi
     return r
 
 @[inline] def legAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (run i : UInt64) : SolanaM L := do
-  h.reads.leg.run (← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll))
+  h.reads.leg.run (← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll + 1))
 
 @[inline, dsl_unroll] def zeroAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) : Nat :=
   384 + h.asks.headSize + maxOffers * h.asks.offerSize
@@ -127,7 +127,7 @@ values: several words that live across the branch for a traded market do not cer
   -- always true. It bounds where `work` writes
   SolanaM.require (used <= UInt64.ofNat maxOffers) h.reads.err
   let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + used * UInt64.ofNat h.asks.offerSize
-  let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll)
+  let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll + 1)
   work (run + UInt64.ofNat (stackSize h)) run legPtr data pt pm at_
   if h.reads.size (← legAt h run i) != 0 then
     let j ← loadU64 run 32
@@ -159,11 +159,11 @@ the step: it writes the market, both records and the new state at `run + 192`. I
     let data ← inputAddr (AccountView.dataPtr acc) h.reads.market.minSize
     let used ← loadU64 run 32
     SolanaM.require (used < UInt64.ofNat maxOffers) h.reads.err
-    let answer ← inputAddr ((← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la) (UInt64.ofNat la)
+    let answer ← inputAddr ((← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la) (UInt64.ofNat la + 1)
     let id ← loadU64 data h.reads.taker.accId
     let rt ← placeAt h h.reads.taker firstT id acc
     let rm ← placeAt h h.reads.maker firstM id acc
-    let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll)
+    let legPtr ← inputAddr ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll) (UInt64.ofNat ll + 1)
     work (run + UInt64.ofNat (stackSize h)) run legPtr answer data rt rm
     storeU64 run 32 (used + 1)
 

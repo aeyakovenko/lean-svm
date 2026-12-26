@@ -132,6 +132,7 @@ theorem traded_few {a : α} {slot : UInt64} {st : Ask α σ} (all : askAll h C a
 theorem needs {room : Nat} {s : SvmState} (fits : Fits h room) (fixed : Fixed h C room s) :
     Ask.Needs h C where
   rest := fixed.static.rest
+  static := fixed.static
   ixHigh := fixed.static.ixHigh
   pidHigh := fixed.static.pidHigh
   pidSmall := Nat.le_of_lt fixed.static.pidFit

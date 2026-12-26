@@ -249,7 +249,7 @@ theorem legAt_run (X : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length) :
     omega
   have run := View.run_window h.reads.leg (X.ix.sub _ ll inside) (Nat.le_of_eq size.symm)
   unfold legAt
-  simp only [Bind.bind, SolanaM.bind, load, ptr]
+  simp only [Bind.bind, SolanaM.bind, load, ptr, ix_check h C X.static _ _ inside s]
   exact run
 
 /-- The id that market number `q` holds. -/
@@ -284,8 +284,17 @@ theorem topBody_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : 
   have few := F.state
   have aboveT := (PassedWalk.data_bounds (b := C.b) R.taker.1).1
   have aboveM := (PassedWalk.data_bounds (b := C.b) R.maker.1).1
+  have held := (R.markets q lt single).1
+  have least : h.reads.market.minSize.toNat ≤ (C.b.acct (C.passed q lt)).data.size := by
+    rw [← ((X.passed q lt).2 single).2]
+    exact R.sized _ (List.getElem_mem lt)
+  have accChk : inputAddr (C.b.slotPtr (n + q)) (88 + h.reads.market.minSize) s = .ok (C.b.slotPtr (n + q)) s :=
+    slot_check C held _ least s
+  have dataChk : inputAddr (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.market.minSize s =
+      .ok (AccountView.dataPtr (C.b.slotPtr (n + q))) s :=
+    data_check C held _ (by have := F.market.2.2.2; omega) least s
   unfold topBody topBoth
-  simp only [Bind.bind, SolanaM.bind, once, legAt_run X lt]
+  simp only [Bind.bind, SolanaM.bind, accChk, once, legAt_run X lt]
   cases traded : h.traded C.x q with
   | false =>
     have no : (h.reads.size (h.legOf C.x q) != 0) = false := traded
@@ -293,7 +302,7 @@ theorem topBody_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : 
     exact ⟨(), s, rfl, R⟩
   | true =>
     have yes : (h.reads.size (h.legOf C.x q) != 0) = true := traded
-    simp only [yes, Bool.not_true, Bool.false_eq_true, ite_false, ite_true]
+    simp only [yes, Bool.not_true, Bool.false_eq_true, ite_false, ite_true, dataChk]
     change Matches ((loadU64 (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.taker.accId >>= _) s) _ _
     rw [CheckedDispatch.bind_ok (idAt_run R F lt)]
     have first := topOne_run h u false (t := h.reads.taker) (h.idOf C.x.rest[q]) d.state R.taker.2
