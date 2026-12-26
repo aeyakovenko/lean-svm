@@ -1,0 +1,523 @@
+import LeanSVM.Compiler.CpiHandlerFree
+import LeanSVM.Compiler.LowerRefusal
+import LeanSVM.Compiler.LowerStackCell
+import LeanSVM.Compiler.LowerScratchCore
+import LeanSVM.Compiler.LowerSyscallFraming
+import LeanSVM.Compiler.CellCheck
+
+/-!
+# A source run whose calls are clear gives an IR run whose calls are clear (`lean-svm#173`)
+
+`C mem inv` says what a call to another program may be shown, for example that it reads no private byte. `guard C`
+answers like the handler where `C` holds and fails elsewhere. A source run whose calls all satisfy `C` runs the same
+under the guarded handler, so the refinement theorem, taken at that input, gives an IR run that halts under it. Such a
+run meets no call outside `C`: the guarded call fails there and a failed call ends the run.
+
+No step relation changes. Covered: halting source runs. Not covered: source runs that end at a refused host call.
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Compiler.CpiClear
+
+open LeanSVM LeanSVM.Compiler LeanSVM.Compiler.CompileProofs LeanSVM.Compiler.LowerSemantics
+open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerStackCell
+open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.CpiHandlerFree LeanSVM.Compiler.LowerObservation
+open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.Proofs
+open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerScratchObs
+open LeanSVM.Compiler.LowerProofs (IRState)
+open LeanSVM.Compiler.LowerCertificate (calleeInit)
+
+/-- What a call may be shown: the caller's memory and the decoded call. -/
+abbrev Clear := (UInt64 → UInt8) → CpiInvocation → Prop
+
+abbrev Args := UInt64 × UInt64 × UInt64 × UInt64 × UInt64
+
+open Classical in
+/-- The handler where `C` holds, a failed call elsewhere. -/
+noncomputable def guardHandler (C : Clear) (h : Handler) : Handler := fun m inv => if C m inv then h m inv else (1, m)
+
+noncomputable def guardHost (C : Clear) (h : SvmMeta) : SvmMeta :=
+  { h with cpiHandler := guardHandler C h.cpiHandler }
+
+/-- The host call `sym` satisfies `C`, if it is a call to another program. -/
+def ClearCall (C : Clear) (sym : String) (a : Args) (mem : UInt64 → UInt8) (host : SvmMeta) : Prop :=
+  sym = "sol_invoke_signed_c" → C mem (invocation mem host a)
+
+/-! ## The host call -/
+
+private def setHandler (g : Handler) : SvmStep UInt64 → SvmStep UInt64
+  | .ok rc s => .ok rc { s with cpiHandler := g }
+  | .err c s => .err c { s with cpiHandler := g }
+
+/-- The call asks its handler once, about the memory and the decoded call. -/
+private theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
+    (same : g s.mem (invocation s.mem s.toMeta (a, b, c, d, e)) =
+      s.cpiHandler s.mem (invocation s.mem s.toMeta (a, b, c, d, e))) :
+    sysInvokeSignedC a b c d e { s with cpiHandler := g } = setHandler g (sysInvokeSignedC a b c d e s) := by
+  change g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens) =
+    s.cpiHandler s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens) at same
+  unfold sysInvokeSignedC
+  dsimp only
+  generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
+    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at same ⊢
+  have hmode : cpiModeOf { s with cpiHandler := g } inv = cpiModeOf s inv := rfl
+  rw [hmode, same]
+  repeat' split
+  all_goals rfl
+
+private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
+    (fails : (g s.mem (invocation s.mem s.toMeta (a, b, c, d, e))).1 = 1) :
+    ∃ code t, sysInvokeSignedC a b c d e { s with cpiHandler := g } = .err code t := by
+  change (g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens)).1
+    = 1 at fails
+  unfold sysInvokeSignedC
+  dsimp only
+  generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
+    s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at fails ⊢
+  have taken : ((g s.mem inv).1 != 0) = true := by rw [fails]; rfl
+  simp only [taken, ↓reduceIte]
+  repeat' split
+  all_goals exact ⟨_, _, rfl⟩
+
+private theorem invoke_keeps {a b c d e : UInt64} {s t : SvmState} {rc : UInt64}
+    (run : sysInvokeSignedC a b c d e s = .ok rc t) : t.cpiHandler = s.cpiHandler := by
+  unfold sysInvokeSignedC at run
+  dsimp only at run
+  repeat' split at run
+  all_goals first
+    | (cases run; done)
+    | (injection run with _ h; subst h; rfl)
+
+/-- No host call changes the handler. -/
+theorem call_keeps {sym : String} {a : Args} {mem mem' : UInt64 → UInt8} {host host' : SvmMeta} {r : UInt64}
+    (run : solanaSyscallSem.call sym a mem host = some (r, mem', host')) : host'.cpiHandler = host.cpiHandler := by
+  by_cases invoke : sym = "sol_invoke_signed_c"
+  · subst invoke
+    change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _ => none) = _ at run
+    cases h : sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+    | err => rw [h] at run; cases run
+    | ok rc t =>
+      rw [h] at run
+      injection run with run
+      cases run
+      exact invoke_keeps h
+  · have moved := CpiHandlerFree.call sym a mem host host.cpiHandler invoke
+    rw [show ({ host with cpiHandler := host.cpiHandler } : SvmMeta) = host from rfl, run] at moved
+    exact congrArg (fun o => (o.map (·.2.2.cpiHandler)).getD host.cpiHandler) moved
+
+/-- A clear call answers under the guard as without it. -/
+theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
+    (clear : ClearCall C sym a mem host) :
+    solanaSyscallSem.call sym a mem (guardHost C host) =
+      (solanaSyscallSem.call sym a mem host).map
+        fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2) := by
+  by_cases invoke : sym = "sol_invoke_signed_c"
+  · subst invoke
+    have same := invoke_same a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
+      (SvmState.ofMemMeta mem host) (by
+        simp only [guardHandler]
+        exact ite_eq_left (clear rfl))
+    change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+          { SvmState.ofMemMeta mem host with cpiHandler := guardHandler C host.cpiHandler } with
+        | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+        | .err _ _ => none) =
+      (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+        | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+        | .err _ _ => none).map fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2)
+    rw [same]
+    cases h : sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+    | err => rfl
+    | ok rc t =>
+      have kept : t.cpiHandler = host.cpiHandler := invoke_keeps h
+      simp only [setHandler, Option.map_some, guardHost, ← kept]
+      rfl
+  · rw [show guardHost C host = { host with cpiHandler := guardHandler C host.cpiHandler } from rfl,
+      CpiHandlerFree.call sym a mem host _ invoke]
+    cases run : solanaSyscallSem.call sym a mem host with
+    | none => rfl
+    | some r =>
+      obtain ⟨rv, mem', host'⟩ := r
+      simp only [rebaseCall, Option.map_some, guardHost, call_keeps run]
+
+/-- A call that is not clear is refused under the guard. -/
+theorem call_unclear {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
+    (unclear : ¬ ClearCall C sym a mem host) : solanaSyscallSem.call sym a mem (guardHost C host) = none := by
+  obtain ⟨invoke, not⟩ := Classical.not_imp.mp unclear
+  subst invoke
+  obtain ⟨code, t, h⟩ := invoke_refused a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
+    (SvmState.ofMemMeta mem host) (by
+      exact congrArg Prod.fst (ite_eq_right (show ¬ C mem (invocation mem (SvmState.ofMemMeta mem host).toMeta a) by
+        rwa [SvmState.toMeta_ofMemMeta])))
+  change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+        { SvmState.ofMemMeta mem host with cpiHandler := guardHandler C host.cpiHandler } with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _ => none) = none
+  rw [h]
+
+/-! ## The IR run -/
+
+noncomputable def guardCursor (C : Clear) (c : IRCursor) : IRCursor := { c with env := guardHost C c.env }
+
+/-- The call at the cursor, if there is one, is clear. -/
+def ClearAt (C : Clear) (c : IRCursor) : Prop :=
+  ∀ dst sym args rest, c.stmts = .syscall dst sym args :: rest →
+    ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
+
+private theorem refuses_unclear {C : Clear} {p : Program} {c : IRCursor} {dst sym args rest}
+    (head : c.stmts = .syscall dst sym args :: rest)
+    (unclear : ¬ ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env) : Refuses p (guardCursor C c) := by
+  refine ⟨0, ?_⟩
+  unfold runCursor guardCursor
+  simp only [head, runIRBlocks.runIRStmts, call_unclear unclear]
+
+/-- A refusal in the callee of a `call` refuses the caller. -/
+private theorem enter_refuses {p : Program} {c : IRCursor} {dst name args rest} {hf : Func} {blk : Block}
+    (head : c.stmts = .call dst name args :: rest) (helper : findHelper? p.helpers.toList name = some hf)
+    (size : (args.size == hf.params.size) = true) (entry : findBlock? hf.blocks.toList 0 = some blk)
+    (refused : Refuses p (calleeInit c hf blk args)) : Refuses p c := by
+  obtain ⟨n, hn⟩ := refused
+  have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
+      (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
+        c.st.rodataBytes) c.env = .refused := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
+  refine ⟨n + 1, ?_⟩
+  unfold runCursor
+  simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
+
+private theorem enterTagWord_refuses {p : Program} {c : IRCursor} {tag word name args rest} {hf : Func}
+    {blk : Block} (head : c.stmts = .callTagWord tag word name args :: rest)
+    (helper : findHelper? p.helpers.toList name = some hf) (size : (args.size == hf.params.size) = true)
+    (entry : findBlock? hf.blocks.toList 0 = some blk) (refused : Refuses p (calleeInit c hf blk args)) :
+    Refuses p c := by
+  obtain ⟨n, hn⟩ := refused
+  have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
+      (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
+        c.st.rodataBytes) c.env = .refused := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
+  refine ⟨n + 1, ?_⟩
+  unfold runCursor
+  simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
+
+mutual
+
+/-- A step of the run from a cursor: the guarded run takes the same step, or is refused. -/
+private theorem guard_step {C : Clear} {p : Program} {c c' : IRCursor} :
+    IRStep p c c' → IRStep p (guardCursor C c) (guardCursor C c') ∨ Refuses p (guardCursor C c)
+  | .plain head plain run => .inl (.plain (c := guardCursor C c) head plain run)
+  | .syscall (dst? := dst) (sym := sym) (args := args) head run => by
+    by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
+    · have guarded := call_guard clear
+      rw [run] at guarded
+      exact .inl (.syscall (c := guardCursor C c) head guarded)
+    · exact .inr (refuses_unclear head clear)
+  | .call head helper size entry segs ret =>
+    match guard_segs segs with
+    | .inl guarded =>
+      .inl (.call (c := guardCursor C c) head helper size entry guarded
+        ⟨ret.1, ret.2.imp fun _ h => ⟨h.1, h.2.1, h.2.2.1, congrArg (guardHost C) h.2.2.2⟩⟩)
+    | .inr refused => .inr (enter_refuses (c := guardCursor C c) head helper size entry refused)
+  | .callTagWord head helper size entry segs ret =>
+    match guard_segs segs with
+    | .inl guarded =>
+      .inl (.callTagWord (c := guardCursor C c) head helper size entry guarded
+        ⟨ret.1, ret.2.imp fun _ h => ⟨h.1, h.2.1, h.2.2.1, congrArg (guardHost C) h.2.2.2⟩⟩)
+    | .inr refused => .inr (enterTagWord_refuses (c := guardCursor C c) head helper size entry refused)
+  | .jump done found term target size => .inl (.jump (c := guardCursor C c) done found term target size)
+
+private theorem guard_segs {C : Clear} {p : Program} {a b : IRCursor} :
+    IRSegs p a b → IRSegs p (guardCursor C a) (guardCursor C b) ∨ Refuses p (guardCursor C a)
+  | .refl _ => .inl (.refl _)
+  | .step s r =>
+    match guard_step s, guard_segs r with
+    | .inr refused, _ => .inr refused
+    | .inl s', .inl r' => .inl (.step s' r')
+    | .inl s', .inr refused => .inr (step_refuses s' refused)
+
+end
+
+/-! ### Every cursor that the run reaches -/
+
+/-- The cursor is in a function of the program, at a suffix of one of its blocks. -/
+private def InProg (p : Program) (c : IRCursor) : Prop :=
+  c.func ∈ p.entry :: p.helpers.toList ∧ ∃ b ∈ c.func.blocks.toList, ∀ s ∈ c.stmts, s ∈ b.stmts.toList
+
+private theorem inProg_block {p : Program} {f : Func} {bid : BlockId} {blk : Block} {st : IRState} {env : SvmMeta}
+    (inside : f ∈ p.entry :: p.helpers.toList) (found : findBlock? f.blocks.toList bid = some blk) :
+    InProg p { func := f, bid := bid, stmts := blk.stmts.toList, st := st, env := env } :=
+  ⟨inside, blk, List.mem_of_find?_eq_some found, fun _ h => h⟩
+
+private theorem inProg_tail {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {st : IRState}
+    {env : SvmMeta} (h : InProg p c) (head : c.stmts = s :: rest) :
+    InProg p { c with stmts := rest, st := st, env := env } := by
+  obtain ⟨inside, b, hb, sub⟩ := h
+  exact ⟨inside, b, hb, fun t ht => sub t (head ▸ List.mem_cons_of_mem _ ht)⟩
+
+private theorem inProg_step {p : Program} {c c' : IRCursor} (h : InProg p c) (s : IRStep p c c') : InProg p c' := by
+  cases s with
+  | plain head => exact inProg_tail (st := _) (env := c.env) h head
+  | syscall head => exact inProg_tail (st := _) (env := _) h head
+  | call head => exact inProg_tail (st := _) (env := _) h head
+  | callTagWord head => exact inProg_tail (st := _) (env := _) h head
+  | jump _ _ _ target => exact inProg_block h.1 target
+
+private theorem sized {p : Program} {c : IRCursor} {s : Stmt} {rest : List Stmt} {name : String}
+    {args : Array VReg} {hf : Func} (arity : CellCheck.checkArity p = true) (h : InProg p c)
+    (head : c.stmts = s :: rest) (helper : findHelper? p.helpers.toList name = some hf)
+    (isCall : (∃ dst, s = .call dst name args) ∨ ∃ t w, s = .callTagWord t w name args) :
+    (args.size == hf.params.size) = true := by
+  obtain ⟨inside, b, hb, sub⟩ := h
+  have := List.all_eq_true.1 (List.all_eq_true.1 (List.all_eq_true.1 arity _ inside) b hb)
+    s (sub _ (head ▸ List.mem_cons_self))
+  rcases isCall with ⟨dst, rfl⟩ | ⟨t, w, rfl⟩ <;> simpa only [helper] using this
+
+/-- While the guarded run is not refused from the start, it reaches what the run reaches. -/
+private theorem guard_reach {C : Clear} {p : Program} {first c : IRCursor} (arity : CellCheck.checkArity p = true)
+    (start : InProg p first) (runs : ¬ Refuses p (guardCursor C first)) (reach : CursorReach p first c) :
+    InProg p c ∧ CursorReach p (guardCursor C first) (guardCursor C c) ∧
+      (Refuses p (guardCursor C c) → Refuses p (guardCursor C first)) := by
+  induction reach with
+  | first => exact ⟨start, .first, id⟩
+  | step _ s ih =>
+    obtain ⟨inside, reached, back⟩ := ih
+    rcases guard_step (C := C) s with s' | refused
+    · exact ⟨inProg_step inside s, .step reached s', fun h => back (step_refuses s' h)⟩
+    · exact absurd (back refused) runs
+  | @enter c dst name args rest hf blk _ head helper entry ih =>
+    obtain ⟨inside, reached, back⟩ := ih
+    have size := sized arity inside head helper (.inl ⟨dst, rfl⟩)
+    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry,
+      .enter (c := guardCursor C c) reached head helper entry,
+      fun h => back (enter_refuses (c := guardCursor C c) head helper size entry h)⟩
+  | @enterTagWord c tag word name args rest hf blk _ head helper entry ih =>
+    obtain ⟨inside, reached, back⟩ := ih
+    have size := sized arity inside head helper (.inr ⟨tag, word, rfl⟩)
+    exact ⟨inProg_block (List.mem_cons_of_mem _ (List.mem_of_find?_eq_some helper)) entry,
+      .enterTagWord (c := guardCursor C c) reached head helper entry,
+      fun h => back (enterTagWord_refuses (c := guardCursor C c) head helper size entry h)⟩
+
+/-! ## The transport -/
+
+noncomputable def guardInput (C : Clear) (x : Input) : Input := { x with hostState := guardHost C x.hostState }
+
+/-- **An IR run that halts under the guarded handler meets no call outside `C`**, without the guard. -/
+theorem clear_of_halts {C : Clear} {p : Program} {x : Input} {z : LowerObservation.Output} {blk : Block}
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (arity : CellCheck.checkArity p = true)
+    (halts : IRHalts p (guardInput C x) z) :
+    ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c := by
+  intro c reach dst sym args rest head
+  have runs : ¬ Refuses p (guardCursor C (initCursor p x blk)) := by
+    intro refused
+    obtain ⟨n, hn⟩ := refuses_entry p (guardInput C x) blk entry refused
+    obtain ⟨m, hm⟩ := halts
+    have long := (runIRBlocks_fuel_mono p solanaSyscallSem n (max n m) (Nat.le_max_left _ _)).1
+      _ _ _ _ .refused (by simp) hn
+    have also := evalIRProg_fuel_mono p solanaSyscallSem (Nat.le_max_right n m) hm
+    unfold evalIRProg at also
+    rw [← runIRBlocks_outcome, long] at also
+    cases also
+  obtain ⟨_, reached, back⟩ := guard_reach arity
+    (inProg_block (p := p) List.mem_cons_self entry) runs reach
+  by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
+  · exact clear
+  · exact absurd (back (refuses_unclear head clear)) runs
+
+/-! ## The source run -/
+
+noncomputable def guardMach (C : Clear) (mc : MonoMach) : MonoMach := { mc with host := guardHost C mc.host }
+
+private noncomputable def guardRhs (C : Clear) : RhsOut → RhsOut
+  | .val v mc => .val v (guardMach C mc)
+  | .call b e => .call b e
+  | .trap => .trap
+
+noncomputable def guardState (C : Clear) : MonoState → MonoState
+  | .running code e k mc => .running code e k (guardMach C mc)
+  | .halted out => .halted { out with finalHost := guardHost C out.finalHost }
+  | .trapped => .trapped
+
+private theorem mem_guard (C : Clear) (ro : MonoRodata) (fn : Lean.Name) (vs : List MonoVal) (mc : MonoMach) :
+    evalMemPrim ro fn vs (guardMach C mc) = guardRhs C (evalMemPrim ro fn vs mc) := by
+  unfold evalMemPrim
+  repeat' split
+  all_goals first
+    | rfl
+    | (dsimp only [guardMach, guardHost, guardRhs] at *; simp_all)
+
+private theorem prim_guard (C : Clear) (ro : MonoRodata) (fn : Lean.Name) (vs : List MonoVal) (mc : MonoMach) :
+    evalPrim ro fn vs (guardMach C mc) = guardRhs C (evalPrim ro fn vs mc) := by
+  unfold evalPrim
+  repeat' split
+  all_goals first
+    | rfl
+    | exact mem_guard C ro fn _ mc
+
+/-- The host call that the right-hand side makes, if it makes one, is clear. -/
+def ClearRhs (C : Clear) (e : MonoEnv) (mc : MonoMach) (rhs : MonoRhs) : Prop :=
+  ∀ sym args xs t, rhs = .externCall sym args → evalAtoms e args = some xs → sysArgs xs = some t →
+    ClearCall C sym t mc.mem mc.host
+
+private theorem rhs_guard {C : Clear} (m : MonoProgram) (ro : MonoRodata) (e : MonoEnv) (mc : MonoMach)
+    (rhs : MonoRhs) (clear : ClearRhs C e mc rhs) :
+    evalRhs m ro e (guardMach C mc) rhs = guardRhs C (evalRhs m ro e mc rhs) := by
+  cases rhs with
+  | atom a =>
+    simp only [evalRhs]
+    split <;> rfl
+  | ctor tag args =>
+    simp only [evalRhs]
+    split <;> rfl
+  | proj idx src =>
+    simp only [evalRhs]
+    repeat' split
+    all_goals rfl
+  | app fn args =>
+    simp only [evalRhs]
+    split
+    · rfl
+    · split
+      · split <;> rfl
+      · exact prim_guard C ro fn _ mc
+  | externCall sym args =>
+    simp only [evalRhs]
+    cases atoms : evalAtoms e args with
+    | none => rfl
+    | some xs =>
+      cases scalars : sysArgs xs with
+      | none => simp only [scalars]; rfl
+      | some t =>
+        have guarded := call_guard (clear sym args xs t rfl atoms scalars)
+        change solanaSyscallSem.call sym t mc.mem (guardHost C mc.host) = _ at guarded
+        simp only [scalars, guardMach]
+        rw [guarded]
+        cases solanaSyscallSem.call sym t mc.mem mc.host <;> rfl
+
+/-- The source state is about to make only a clear call. -/
+def ClearState (C : Clear) : MonoState → Prop
+  | .running (.letBind _ rhs _) e _ mc => ClearRhs C e mc rhs
+  | _ => True
+
+/-- Every call of the source run of `m` on `x` satisfies `C`. -/
+def SourceCallsClear (C : Clear) (m : MonoProgram) (ro : MonoRodata) (x : Input) : Prop :=
+  ∀ s, MonoStepStar m ro (MonoState.init m x) s → ClearState C s
+
+private theorem source_step {C : Clear} {m : MonoProgram} {ro : MonoRodata} {a b : MonoState}
+    (clear : ClearState C a) (h : MonoStep m ro a b) : MonoStep m ro (guardState C a) (guardState C b) := by
+  cases h with
+  | letVal he =>
+    refine .letVal (mc' := guardMach C _) ?_
+    rw [rhs_guard _ _ _ _ _ clear, he]
+    rfl
+  | letCall he =>
+    refine .letCall ?_
+    rw [rhs_guard _ _ _ _ _ clear, he]
+    rfl
+  | letTrap he =>
+    refine .letTrap ?_
+    rw [rhs_guard _ _ _ _ _ clear, he]
+    rfl
+  | jpDef => exact .jpDef
+  | jmp he => exact .jmp he
+  | jmpTrap he => exact .jmpTrap he
+  | casesTake he => exact .casesTake he
+  | casesTrap he => exact .casesTrap he
+  | retTop he => exact .retTop he
+  | retTopBad he => exact .retTopBad he
+  | retFrame he => exact .retFrame he
+  | retFrameBad he => exact .retFrameBad he
+  | unreach => exact .unreach
+
+private theorem source_run {C : Clear} {m : MonoProgram} {ro : MonoRodata} {a b : MonoState}
+    (h : MonoStepStar m ro a b) (clear : ∀ s, MonoStepStar m ro a s → ClearState C s) :
+    MonoStepStar m ro (guardState C a) (guardState C b) := by
+  induction h with
+  | refl => exact .refl _
+  | step s _ ih =>
+    exact .step (source_step (clear _ (.refl _)) s) (ih fun t reach => clear t (.step s reach))
+
+/-- A clear source run halts the same way under the guarded handler. -/
+theorem halts_guard {C : Clear} {m : MonoProgram} {ro : MonoRodata} {x : Input} {y : LowerObservation.Output}
+    (clear : SourceCallsClear C m ro x) (halts : MonoHalts m ro x y) :
+    MonoHalts m ro (guardInput C x) { y with finalHost := guardHost C y.finalHost } := by
+  have start : MonoState.init m (guardInput C x) = guardState C (MonoState.init m x) := by
+    unfold MonoState.init
+    repeat' split
+    all_goals simp_all [guardState, guardMach, guardInput]
+  unfold MonoHalts
+  rw [start]
+  exact source_run halts clear
+
+/-- The guard keeps what the refinement asks of the handler, if `C` does not depend on private bytes. -/
+theorem guard_respects {C : Clear} {priv : Ptr → Prop} {h : Handler} {r : RuntimeCpiPrivacy.CpiReturnDataHandler}
+    (stable : ∀ m₁ m₂ inv, MemAgreeOutside priv m₁ m₂ → RuntimeCpiPrivacy.CpiInputsVisible priv m₁ m₂ inv →
+      (C m₁ inv ↔ C m₂ inv))
+    (keeps : RuntimeCpiPrivacy.HostRespectsPrivate priv h r) :
+    RuntimeCpiPrivacy.HostRespectsPrivate priv (guardHandler C h) r := by
+  refine ⟨fun m₁ m₂ inv agree visible => ?_, keeps.retData⟩
+  have same := stable m₁ m₂ inv agree visible
+  unfold guardHandler
+  by_cases clear : C m₁ inv
+  · rw [ite_eq_left clear, ite_eq_left (same.1 clear)]
+    exact keeps.cpi m₁ m₂ inv agree visible
+  · rw [ite_eq_right clear, ite_eq_right (mt same.2 clear)]
+    exact ⟨rfl, agree⟩
+
+/-! ## Reading nothing private -/
+
+/-- The spans that `CpiInputsVisible` lists (program key, data, metas, the infos and what they point to) are all
+    outside `priv`. Not listed there, so not asked here: the instruction header and the info array. -/
+def Unread (priv : Ptr → Prop) : Clear := fun m inv => RuntimeCpiPrivacy.CpiInputsVisible priv m m inv
+
+private theorem metas_agree {priv : Ptr → Prop} {m₁ m₂ : UInt64 → UInt8} (agree : MemAgreeOutside priv m₁ m₂)
+    (p : UInt64) (n : Nat) (seen : RuntimeCpiPrivacy.SpanVis priv p (n * 16)) :
+    decodeCpiMetas m₁ p n = decodeCpiMetas m₂ p n := by
+  induction n generalizing p with
+  | zero => rfl
+  | succ k ih =>
+    have byte : ∀ off < (k + 1) * 16, m₁ (p + UInt64.ofNat off) = m₂ (p + UInt64.ofNat off) :=
+      fun off h => agree _ (seen off h)
+    have word : memReadU64 m₁ p = memReadU64 m₂ p := by
+      exact RuntimeCpiPrivacy.eqU64 agree (RuntimeCpiPrivacy.vsh0 8 seen (by omega))
+    have w : m₁ (p + 8) = m₂ (p + 8) := byte 8 (by omega)
+    have sg : m₁ (p + 9) = m₂ (p + 9) := byte 9 (by omega)
+    have rest := ih (p + 16) (RuntimeCpiPrivacy.vsh 16 (k * 16) seen (by
+      have : (16 : UInt64).toNat = 16 := rfl
+      omega))
+    simp only [decodeCpiMetas, word, w, sg, rest]
+
+/-- `Unread` does not depend on private bytes, so `guard_respects` applies to it. -/
+theorem unread_stable {priv : Ptr → Prop} (m₁ m₂ : UInt64 → UInt8) (inv : CpiInvocation)
+    (agree : MemAgreeOutside priv m₁ m₂) (visible : RuntimeCpiPrivacy.CpiInputsVisible priv m₁ m₂ inv) :
+    Unread priv m₁ inv ↔ Unread priv m₂ inv := by
+  obtain ⟨key, data, metas, metaKeys, infos, slots⟩ := visible
+  have same := metas_agree agree inv.metasPtr inv.metasLen.toNat metas
+  refine iff_of_true ⟨key, data, metas, metaKeys, fun idx info h => ?_, fun cs h => ?_⟩
+    ⟨key, data, metas, same ▸ metaKeys, fun idx info h => ?_, fun cs h => ?_⟩
+  · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
+    exact ⟨rfl, rfl, k, o, l, d⟩
+  · obtain ⟨k, exec⟩ := slots cs h
+    exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+  · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
+    exact ⟨rfl, rfl, k, o, l, d⟩
+  · obtain ⟨k, exec⟩ := slots cs h
+    exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+
+/-! ## One call, both runs -/
+
+/-- **A source run whose calls are clear gives an IR run whose calls are clear.** The refinement theorem is asked
+    at the input itself and at the guarded one. -/
+theorem ir_clear_of_source_clear {C : Clear} {priv : Input → Ptr → Prop} {m : MonoProgram} {ro : MonoRodata}
+    {p : Program} {x : Input} {y : LowerObservation.Output} {blk : Block}
+    (refines : LowerRefinesCursorAt priv m ro p x)
+    (guarded : LowerRefinesCursorAt priv m ro p (guardInput C x))
+    (entry : findBlock? p.entry.blocks.toList 0 = some blk) (arity : CellCheck.checkArity p = true)
+    (clear : SourceCallsClear C m ro x) (halts : MonoHalts m ro x y) :
+    (∃ z, IRHalts p x z ∧ CursorObsEqOutside priv x y z) ∧
+      ∀ c, CursorReach p (initCursor p x blk) c → ClearAt C c := by
+  obtain ⟨z, run, _⟩ := guarded _ (halts_guard clear halts)
+  exact ⟨refines y halts, clear_of_halts entry arity run⟩
+
+end LeanSVM.Compiler.CpiClear
