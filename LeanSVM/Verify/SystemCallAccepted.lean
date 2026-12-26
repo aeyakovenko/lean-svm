@@ -259,7 +259,7 @@ theorem stack_unwritable {mem prop : Ptr → UInt8} {inv : CpiInvocation} {mode 
         · assumption
         · exact UInt64.le_refl _)
     simp only [CpiWriteWindow.contains, far _ 8 one (by decide), far _ 8 two (by decide),
-      far _ 32 three (by decide), own, decide_false, Bool.false_or, Bool.and_eq_true,
+      far _ 32 three (by decide), own, decide_false, Bool.false_or, Bool.or_self, Bool.and_false, Bool.and_eq_true,
       decide_eq_true_eq] at writes
     refine far _ _ four ?_ writes.2
     split
