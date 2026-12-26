@@ -635,6 +635,14 @@ theorem cpiActiveInfos_sublist (mem : UInt64 → UInt8) (inv : CpiInvocation) :
   unfold cpiActiveInfos
   exact sublist_filterMap_zipIdx _ (fun _ _ _ h1 => filterMap_ite_eq _ _ _ h1) inv.infos 0
 
+/-- The key read through the info is the key of the account that its pointers belong to. Agave matches infos to
+accounts by that key (`cpi.rs:941-950`) and then requires the account's own pointers (`:428-455`). A state that
+records no accounts checks nothing here. -/
+def cpiInfoKeyed (mem : UInt64 → UInt8) (inv : CpiInvocation) (info : CpiAccountInfo) : Bool :=
+  match cpiSlotAt inv.callerSlots info.lamportsPtr with
+  | some cs => cs.key == memReadBytes mem info.keyPtr 32
+  | none => inv.callerSlots.isEmpty
+
 /-- Every active CPI info (first match of a non-executable meta) must have pinned geometry and
     name a serialized caller slot when a privilege map is installed. Unused and executable infos
     are ignored (matching Agave `cpi.rs:970-978, 1034-1041`). -/
@@ -642,22 +650,19 @@ def cpiAccountInfosValid (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :
   let active := cpiActiveInfos mem inv
   active.all cpiAccountInfoPinned && (active.all fun info =>
     !(inv.callerSlotPrivileges 0).isSome || (inv.callerSlotPrivileges info.lamportsPtr).isSome) &&
-  -- the key read through the info is the key of the account its pointers belong to (Agave matches infos to
-  -- accounts by that key, `cpi.rs:941-950`, and then requires the account's own pointers, `:428-455`)
-  active.all fun info =>
-    match cpiSlotAt inv.callerSlots info.lamportsPtr with
-    | some cs => cs.key == memReadBytes mem info.keyPtr 32
-    | none => inv.callerSlots.isEmpty
+  active.all (cpiInfoKeyed mem inv)
 
 theorem cpiAccountInfosValid_of_all (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (hPin : inv.infos.all cpiAccountInfoPinned = true)
     (hSlots : inv.infos.all (fun info =>
-      !(inv.callerSlotPrivileges 0).isSome || (inv.callerSlotPrivileges info.lamportsPtr).isSome) = true) :
+      !(inv.callerSlotPrivileges 0).isSome || (inv.callerSlotPrivileges info.lamportsPtr).isSome) = true)
+    (hKeys : inv.infos.all (cpiInfoKeyed mem inv) = true) :
     cpiAccountInfosValid mem inv = true := by
   unfold cpiAccountInfosValid
-  rw [Bool.and_eq_true, List.all_eq_true, List.all_eq_true]
-  exact ⟨fun info hi => List.all_eq_true.mp hPin info (cpiActiveInfos_mem hi),
-    fun info hi => List.all_eq_true.mp hSlots info (cpiActiveInfos_mem hi)⟩
+  rw [Bool.and_eq_true, Bool.and_eq_true, List.all_eq_true, List.all_eq_true, List.all_eq_true]
+  exact ⟨⟨fun info hi => List.all_eq_true.mp hPin info (cpiActiveInfos_mem hi),
+    fun info hi => List.all_eq_true.mp hSlots info (cpiActiveInfos_mem hi)⟩,
+    fun info hi => List.all_eq_true.mp hKeys info (cpiActiveInfos_mem hi)⟩
 
 /-- Decode a 40-byte `SolInstruction` + `infosLen` `SolAccountInfo` array from `mem`. -/
 def decodeCpiInvocation (mem : UInt64 → UInt8)
@@ -1055,10 +1060,10 @@ theorem cpiGrowthOk_of_small (inv : CpiInvocation) (info : CpiAccountInfo) (newL
   unfold cpiGrowthOk
   rcases small with kept | tiny
   · simp [kept]
-  · cases inv.callerSlotOrigDataLens (info.lamportsPtr - ABI.accLamportsOffset) with
+  · cases cpiSlotAt inv.callerSlots info.lamportsPtr with
     | none => simp
-    | some original =>
-      have : newLen.toNat ≤ original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by omega
+    | some cs =>
+      have : newLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by omega
       simp [this]
 
 /-- Agave CPI data-length validation, over the non-executable accounts of the call (`cpiActiveInfos`).
@@ -3824,7 +3829,7 @@ theorem sysInvokeSignedC_preserves_non_writable
 private theorem cpiMetaAllowsWrite_decode_extra (mem m2 : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64)
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot)
     (info : CpiAccountInfo) :
     cpiMetaAllowsWrite m2
       (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
@@ -3837,7 +3842,7 @@ private theorem cpiMetaAllowsWrite_decode_extra (mem m2 : UInt64 → UInt8)
 private theorem cpiModeOf_decode_extra (s : SvmState) (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64) :
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot) :
     cpiModeOf s
       (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
         slot ets ep ldr uts rent orig) =
@@ -3849,7 +3854,7 @@ private theorem cpiModeOf_decode_extra (s : SvmState) (mem : UInt64 → UInt8)
 private theorem decodeCpiInvocation_infos_extra (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64) :
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot) :
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
         slot ets ep ldr uts rent orig).infos =
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv).infos := by
@@ -3859,7 +3864,7 @@ private theorem decodeCpiInvocation_infos_extra (mem : UInt64 → UInt8)
 private theorem decodeCpiInvocation_progKeyPtr_extra (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64) :
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot) :
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
         slot ets ep ldr uts rent orig).progKeyPtr =
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv).progKeyPtr := by
@@ -3869,7 +3874,7 @@ private theorem decodeCpiInvocation_progKeyPtr_extra (mem : UInt64 → UInt8)
 private theorem decodeCpiInvocation_metasPtr_extra (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64) :
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot) :
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
         slot ets ep ldr uts rent orig).metasPtr =
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv).metasPtr := by
@@ -3879,7 +3884,7 @@ private theorem decodeCpiInvocation_metasPtr_extra (mem : UInt64 → UInt8)
 private theorem decodeCpiInvocation_metasLen_extra (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (pid : List UInt8) (tx : UInt64) (priv : UInt64 → Option (Bool × Bool))
-    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : UInt64 → Option UInt64) :
+    (slot ets ep ldr uts : UInt64) (rent : RentSysvar) (orig : List CpiCallerSlot) :
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv
         slot ets ep ldr uts rent orig).metasLen =
     (decodeCpiInvocation mem ixPtr infosPtr infosLen seedsPtr seedsLen pid tx priv).metasLen := by
