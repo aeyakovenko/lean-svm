@@ -94,9 +94,8 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
   compileEntrypointCertifiedWith .compat env entryName opts
 
 /-- Certify source-bound lowering ABI validation, optimizer validation, machine refinement,
-and the exact ELF bytes bound to their SHA-256 by `strict_certification_evidence`.
-Full runtime refinement via `CertifiedAdmissibility.strict_runtime_outcome` additionally
-requires source correspondence, `LowerEvidence.RefinementConditions`, and `RuntimeAdmissibility`.
+and the exact ELF bytes. These are checks run while compiling; the theorem about one program's
+bytes is the one `--kernel-proof` writes.
 Strict mode replaces conservative static spill pointer analysis with semantic runtime spill admissibility. -/
 def compileEntrypointCertifiedStrict (env : Environment) (entry : Name) (opts : CompileOptions := {}) :
     Except String CertifiedCompileResult :=

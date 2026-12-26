@@ -233,7 +233,7 @@ private theorem machineHalts_with_privateRegion {insns : Array Insn} {rodata : B
 /-- **AUDIT-SURFACE BRIDGE (`FullCursorReplayCertificate.toChainRefines`)**: discharges the
     compiler-validator-free `LeanSVM.Svm.ChainRefines` theorem directly from a closed
     `FullCursorReplayCertificate`, `ElfReplay.assemble_of_replay`, and `assemble_sound`, keeping
-    `FullCursorReplayCertificate`, `CheckedArtifact`, and `CursorRuntimeInput` strictly proof-only
+    `FullCursorReplayCertificate` and `CursorRuntimeInput` strictly proof-only
     (zero compiler symbols in the resulting `ChainRefines` statement). -/
 theorem FullCursorReplayCertificate.toChainRefines (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint) (cpiTcb : VerifyCpiHandler → Prop)

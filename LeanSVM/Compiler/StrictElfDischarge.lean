@@ -3,7 +3,7 @@
   Runtime admissibility of a program from its certificates (`MachineReplay`,
   `OptimizeReplay`, `LowerProgramReplay`, `ElfReplay`, `SHA256Trace`, `ExecutionContract`,
   `RuntimeFrameSafety`, `SpillReachability`, `RuntimeHostSafety`, `SourceSimulationGen`)
-  into `fullReplay_to_checkedArtifact`. Zero `Lean.Environment`, strictly standard axioms.
+  Zero `Lean.Environment`, strictly standard axioms.
 -/
 import LeanSVM.Compiler.MachineReplay
 import LeanSVM.Compiler.OptimizeReplay

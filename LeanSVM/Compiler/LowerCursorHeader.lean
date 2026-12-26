@@ -3,7 +3,7 @@ import LeanSVM.Compiler.LowerABIInline
 import LeanSVM.Compiler.LowerScalarJoin
 
 /-!
-Additive cursor-scratch rule for recursive loop preheaders whose first header binding
+Additive rule for recursive loop preheaders whose first header binding
 is a scalar comparison or arithmetic operation (`LowerRule.scalar`), rather than a pure
 value binding (`LowerRule.val`). Keeps `.exactHost` (`LowerInline`/`LowerABIInline`)
 100% untouched while lifting cleanly into `ScratchNodeSim`.

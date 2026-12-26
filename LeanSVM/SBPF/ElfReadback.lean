@@ -3,7 +3,7 @@
   Standalone, compiler-validator-free sBPF v3 ELF64 readback checker (`verifyCertifiedElfBytes`).
   Factored out of `LeanSVM.Compiler.CertifyBase` so audited chain statements (`LeanSVM.Svm.Chain`)
   check ELF headers, loadable `.text`/`.rodata` segments, and section tables without importing
-  compiler drivers, optimizers, spill checkers, or `CheckedArtifact` (`lean-svm#124`).
+  compiler drivers, optimizers or spill checkers (`lean-svm#124`).
 -/
 import LeanSVM.Compiler.IR
 

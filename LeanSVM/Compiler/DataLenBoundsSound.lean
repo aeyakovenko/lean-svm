@@ -1,9 +1,8 @@
 /-
   LeanSVM.Compiler.DataLenBoundsSound
   Whole-program operational soundness (`checkDataLenBounds_sound`,
-  `checkDataLenBounds_sound_no_cpi`), nested helper-call reachability (`IRReachWithCalls`), and
-  certified-artifact wrapper (`DataLenCheckedArtifact`) for `checkDataLenBounds`
-  (`aeyakovenko/lean-svm#136`).
+  `checkDataLenBounds_sound_no_cpi`) and nested helper-call reachability (`IRReachWithCalls`) for
+  `checkDataLenBounds` (`aeyakovenko/lean-svm#136`).
 
   Proves that whenever `checkDataLenBounds cert prog = true` and execution starts from a valid
   serialized-input state (`ValidDataLenEntryState`), `DataLenEnvHolds` is preserved across every

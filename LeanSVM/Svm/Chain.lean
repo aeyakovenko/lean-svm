@@ -11,7 +11,7 @@ Minimal statement-only compilation-chain interface (`lean-svm#124`).
 Ties literal ELF/text/rodata byte arrays (`elfBytes`, `textBytes`, `rodataBytes`) directly to
 `verifyCertifiedElfBytes`, `RuntimeInputContract`, `SolanaM` dispatch, and `RawMachineHalts`
 (return code, `AccMemEq` account-memory agreement, trap-freedom, and determinism) without exposing
-`CheckedArtifact` or compiler validator definitions in the audited statement surface.
+compiler validator definitions in the audited statement surface.
 -/
 
 set_option autoImplicit false
