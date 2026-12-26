@@ -255,6 +255,13 @@ private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth 
     s!"  {a}checkAllocBound_of_fixpoint (c := {name}Cert_{steps}) (by decide +kernel)\n" ++
     s!"    {name}Tail_0 (by decide +kernel) (by decide +kernel)\n\n"
 
+/-- The text of a spill check in three places. `data` are definitions that go with the certificate's data,
+    each of `units` needs that data only and may be compiled apart, and `compose` puts them together. -/
+private structure SpillText where
+  data : String
+  units : List String
+  compose : String
+
 /-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
 private def spillChunkBlocks : Nat := 4
 /-- A block with more statements than this runs in pieces of `spillPieceStmts`, each a declaration. -/
@@ -317,7 +324,7 @@ private def renderSpillRun (tag args blk : String) (cert : SpillReachability.Spi
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
 private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
     (certV : SpillReachability.SpillProgCert) (p : Program) (fc : SpillReachability.SpillFuncCert) (f : Func) :
-    String :=
+    SpillText :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
   let ch := "_root_.LeanSVM.Compiler.CertChunk."
   let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
@@ -389,10 +396,13 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
       s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
   let allText := groups.zipIdx.foldr (init := s!"{name}Rest_{u}") fun (g, k) rest =>
     s!"({ch}all_drop_step {g.1} {g.2.1}\n    {name}Blocks_{u}_{k} {rest})"
+  -- The data's checks and the long blocks are one unit, and every other group of blocks is one of its own.
+  { data :=
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
   s!"def {name}Fc_{u} := ({r}spillNode {cert} {prog} {u}).get {name}Some_{u}\n" ++
-  s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n" ++
-  s!"theorem {name}DataBounds_{u} : {r}nodeSpBounds " ++ sp ++ s!" ({r}depthsOfNode {prog} {frame}.maxDepth {u})\n" ++
+  s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n",
+    units :=
+  (s!"theorem {name}DataBounds_{u} : {r}nodeSpBounds " ++ sp ++ s!" ({r}depthsOfNode {prog} {frame}.maxDepth {u})\n" ++
   s!"    = ({d}.lo, {d}.hi) := by decide +kernel\n" ++
   s!"theorem {name}DataAnc_{u} : {r}ancSpillIntervals {prog} {frame} {ec}\n    {hs} {u} = {d}.anc := by decide +kernel\n" ++
   s!"theorem {name}DataReach_{u} : {r}allReachSpillIntervalsFor {prog} {frame} {ec}\n" ++
@@ -401,12 +411,14 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
   s!"theorem {name}DataEq_{u} : {r}spillNodeData {all} {u}\n    {node} = {d} :=\n" ++
   s!"  {r}spillNodeData_of_parts {name}DataBounds_{u} {name}DataAnc_{u} {name}DataReach_{u} {name}DataClean_{u}\n" ++
   s!"theorem {name}Func_{u} : {r}spillNodeHead {cert} {prog} {u}\n    {d} {node} = true := by decide +kernel\n" ++
-  "".intercalate (groups.zipIdx.map fun (g, k) => blockThm g k) ++
+  "".intercalate (groups.zipIdx.filterMap fun (g, k) => if g.2.2 then some (blockThm g k) else none)) ::
+    groups.zipIdx.filterMap (fun (g, k) => if g.2.2 then none else some (blockThm g k)),
+    compose :=
   s!"theorem {name}Rest_{u} : ({fName}.blocks.toList.drop {blocks.length}).all\n" ++
   s!"    ({r}spillNodeBlock {cert} {prog} {u}\n    {d} {node}) = true := by decide +kernel\n" ++
   s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true :=\n" ++
   s!"  {r}spillNodeCheck_of_parts (_root_.Option.some_get {name}Some_{u}).symm {name}DataEq_{u}\n" ++
-  s!"    {name}Func_{u}\n    {allText}\n"
+  s!"    {name}Func_{u}\n    {allText}\n" }
 
 /-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
     declaration's time limit. -/
@@ -432,39 +444,50 @@ private def renderCellFields (param : VReg) : String :=
   "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n"
 
 /-- `checkSpillProgFrame` for one program, a function per declaration
-    (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. -/
-private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : Nat) (allocates : Bool)
+    (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. The units state the program
+    and its certificates by `ec`, `hs` and `prog`, which the data must define. Theorem `name` states them by
+    `goalEc`, `goalHs` and `goalProg`, the same values. -/
+private def renderSpillChecks (name frame ec hs cert prog goalEc goalHs goalProg : String) (maxDepth : Nat)
+    (allocates : Bool)
     (data : Nat → Option (SpillReachability.SpillNodeData × SpillReachability.SpillFuncCert × Func))
-    (certV : SpillReachability.SpillProgCert) (p : Program) : String :=
+    (certV : SpillReachability.SpillProgCert) (p : Program) : SpillText :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
   let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
   let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
+  let goal := s!"{frame} {goalEc} {goalHs}\n    {sp} {cert} {goalProg}"
   let n := p.helpers.size
   let called (i : Nat) : Bool := !(SpillReachability.depthsOfNode p maxDepth (i + 1)).isEmpty
-  let node (u : Nat) : String :=
+  let whole (u : Nat) : SpillText :=
+    ⟨"", [s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"], ""⟩
+  let node (u : Nat) : SpillText :=
     match data u with
     | some (d, fc, f) =>
       if spillChunkBlocks * 2 < f.blocks.size || f.blocks.any (spillLongBlock < ·.stmts.size) then
         renderSpillParts name frame ec hs cert prog u d certV p fc f
-      else s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
-    | none => s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
+      else whole u
+    | none => whole u
+  let head :=
+    if allocates then
+      renderAllocBound s!"{name}Alloc" prog s!"{frame}.maxDepth" p maxDepth ++
+      s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+      s!"    {sp} {cert} {prog} = true :=\n" ++
+      s!"  {r}spillProgHead_of_bound (by decide +kernel) {name}Alloc\n\n"
+    else
+      s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+      s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n"
+  let nodes := (0 :: ((List.range n).filter called).map (· + 1)).map node
   let helper (i : Nat) : String :=
     if called i then s!"  | {i}, _ => Or.inr {name}Node_{i + 1}\n"
     else s!"  | {i}, _ => Or.inl (by decide +kernel)\n"
-  (if allocates then
-    renderAllocBound s!"{name}Alloc" prog s!"{frame}.maxDepth" p maxDepth ++
-    s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
-    s!"    {sp} {cert} {prog} = true :=\n" ++
-    s!"  {r}spillProgHead_of_bound (by decide +kernel) {name}Alloc\n\n"
-  else
-    s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
-    s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n") ++
-  "".intercalate ((0 :: ((List.range n).filter called).map (· + 1)).map node) ++
-  s!"theorem {name}Size : {prog}.helpers.size = {n} := by decide +kernel\n" ++
-  s!"theorem {name} : {r}checkSpillProgFrame {all} = true :=\n" ++
-  s!"  {r}checkSpillProgFrame_of_nodes {name}Head {name}Node_0 fun i hi => match i, hi with\n" ++
-  "".intercalate ((List.range n).map helper) ++
-  s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n\n"
+  { data := "".intercalate (nodes.map (·.data)),
+    units := head :: nodes.flatMap (·.units),
+    compose :=
+      "".intercalate (nodes.map (·.compose)) ++
+      s!"theorem {name}Size : {goalProg}.helpers.size = {n} := by decide +kernel\n" ++
+      s!"theorem {name} : {r}checkSpillProgFrame {goal} = true :=\n" ++
+      s!"  {r}checkSpillProgFrame_of_nodes {name}Head {name}Node_0 fun i hi => match i, hi with\n" ++
+      "".intercalate ((List.range n).map helper) ++
+      s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n\n" }
 
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
@@ -763,16 +786,18 @@ private def renderOptChain (name raw opt trace : String) (steps : Nat) : List St
   (thms, join)
 
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
-    lowering chunk theorems need, `chunks` are those theorems, `rest` uses them. -/
+    theorems of the others need, `chunks` and `side` are theorems that need nothing but `base`, `rest` uses
+    them. The first of `side` is far dearer than any other. -/
 structure CertParts where
   header : String
   base : String
   chunks : List String
+  side : List String
   rest : String
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ p.base ++ "\n".intercalate p.chunks ++ "\n\n" ++ p.rest
+  p.header ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++ p.rest
 
 /-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
 def importLines (targetMod : String) (allocates : Bool) : String :=
@@ -1036,6 +1061,65 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "+kernel) (by decide +kernel)\n" ++
     "    " ++ partNames "narrowPart" ++ " (by kernel_rfl)\n\n" ++
     lowerPre
+  let cellData :=
+    if allocates then
+      s!"def normProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram norm}\n\n" ++
+      renderCellFacts facts ++
+      "def cellFrame : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++
+      fmtCompact 2 (reprStr cellFrame) ++ "\n" ++
+      renderSpillCert "cellSpill" cellSpill
+    else ""
+  let cellChecks : SpillText :=
+    if allocates then
+      let ec := "(_root_.LeanSVM.Compiler.CellCheck.noSpill normProg.entry)"
+      let hs := "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)"
+      renderSpillChecks "cellSpillCheck" "cellFrame" ec hs "cellSpill" "normProg" ec hs "normProg"
+        cellFrame.maxDepth true
+        (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
+          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) cellSpill norm
+    else ⟨"", [], ""⟩
+  let certChecks : SpillText :=
+    renderSpillChecks "certSpill" "frameCert" "entryCertSpec.toFuncCert" "(helperCertSpecs.map (·.toFuncCert))"
+      "spillCert" "optProg" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))" "optReplay.optProg"
+      layout.maxDepth allocates
+      (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg)
+      spillCert res.optProg
+  let elfDefs :=
+    "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
+    "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
+    "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
+    "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
+    s!"  ⟨wholeInsns.toList, 0, {labelRes.2},\n" ++
+    "   match _root_.LeanSVM.Compiler.ElfReplay.encodeSegment labelWitness.finalLabels (if optProg.rodata.size " ++
+    "> 0 then 8 else 0)\n" ++
+    "       optProg.rodata.size 0 wholeInsns.toList with\n" ++
+    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, by kernel_rfl⟩\n\n" ++
+    "def elfBytes : _root_.ByteArray :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ " ++
+    "textWitness.bytes ++\n" ++
+    "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
+    "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
+    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
+    "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by decide +kernel\n" ++
+    "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by decide +kernel\n" ++
+    "theorem elfBound : optProg.rodata.size + elfReplay.textChunk.bytes.size + 512 < 2 ^ 64 := by\n" ++
+    "  decide +kernel\n\n" ++
+    "theorem elfReadback : _root_.LeanSVM.Compiler.verifyCertifiedElfBytes elfBytes\n" ++
+    "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
+    "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n" ++
+    "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
+    "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
+    "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
+    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64)\n" ++
+    "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
+    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
+    "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
+    s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by decide +kernel\n" ++
+    "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
+    "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
+    s!"    \"{shaHex}\" := by decide +kernel\n"
   let replayDefs :=
     lowerPost ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
@@ -1077,62 +1161,13 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), " ++
     s!"{hChainProof},\n" ++
     "   machWhole⟩\n\n" ++
-    "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
-    "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
-    "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
-    "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
-    s!"  ⟨wholeInsns.toList, 0, {labelRes.2},\n" ++
-    "   match _root_.LeanSVM.Compiler.ElfReplay.encodeSegment labelWitness.finalLabels (if optProg.rodata.size " ++
-    "> 0 then 8 else 0)\n" ++
-    "       optProg.rodata.size 0 wholeInsns.toList with\n" ++
-    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, by kernel_rfl⟩\n\n" ++
-    "def elfBytes : _root_.ByteArray :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ " ++
-    "textWitness.bytes ++\n" ++
-    "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
-    "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
-    "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   (by kernel_rfl), (by kernel_rfl), (by kernel_rfl)⟩\n\n" ++
-    "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by decide +kernel\n" ++
-    "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by decide +kernel\n" ++
-    "theorem elfBound : optProg.rodata.size + elfReplay.textChunk.bytes.size + 512 < 2 ^ 64 := by\n" ++
-    "  decide +kernel\n\n" ++
-    "theorem elfReadback : _root_.LeanSVM.Compiler.verifyCertifiedElfBytes elfBytes\n" ++
-    "    elfReplay.textChunk.bytes optProg.rodata = .ok () :=\n" ++
-    "  _root_.LeanSVM.Compiler.ElfReplay.ElfReplay.readback_universal (insns := wholeInsns)\n" ++
-    "    (ro := optProg.rodata) (elf := elfBytes) elfReplay elfTextPos elfTextAlign elfBound\n\n" ++
-    "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
-    "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
-    "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Verify.sha256CompressBlocks ((elfBytes.data.toList.length + 72) / 64)\n" ++
-    "     (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) _root_.LeanSVM.Verify.sha256InitState,\n" ++
-    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length elfBytes.data.toList, (by kernel_rfl)⟩\n\n" ++
-    "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    s!"theorem certSize : elfBytes.size = {res.elfBytes.size} := by decide +kernel\n" ++
-    "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
-    "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
-    s!"    \"{shaHex}\" := by decide +kernel\n" ++
     "theorem certFrameLayout : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout frameCert\n" ++
     "    optReplay.optProg = true := by decide +kernel\n" ++
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames frameCert\n" ++
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
-    (if allocates then
-      s!"def normProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram norm}\n\n" ++
-      renderCellFacts facts ++
-      "def cellFrame : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++
-      fmtCompact 2 (reprStr cellFrame) ++ "\n" ++
-      renderSpillCert "cellSpill" cellSpill ++
-      renderSpillChecks "cellSpillCheck" "cellFrame" "(_root_.LeanSVM.Compiler.CellCheck.noSpill normProg.entry)"
-        "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)" "cellSpill" "normProg"
-        cellFrame.maxDepth true
-        (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
-          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) cellSpill norm ++
-      renderCellFields cellParam
-    else "") ++
-    renderSpillChecks "certSpill" "frameCert" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))"
-      "spillCert" "optReplay.optProg" layout.maxDepth allocates
-      (SpillReachability.spillNodeInfo layout res.entryCert res.helperCerts sp spillCert res.optProg)
-      spillCert res.optProg ++
+    cellChecks.compose ++
+    (if allocates then renderCellFields cellParam else "") ++
+    certChecks.compose ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
@@ -1221,8 +1256,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb never\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ factsDefs,
-           chunks := chunkThms ++ machThms ++ optThms, rest := replayDefs }
+  return { header, base := dataDefs ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
+           chunks := chunkThms ++ machThms ++ optThms,
+           side := elfDefs :: cellChecks.units ++ certChecks.units, rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
