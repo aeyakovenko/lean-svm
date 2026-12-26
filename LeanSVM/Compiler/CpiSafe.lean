@@ -31,29 +31,8 @@ open LeanSVM.Compiler.OptimizeProofs LeanSVM.Compiler.LowerProgramReplay LeanSVM
 
 /-! ## What a call may be shown -/
 
-/-- What the decoded call points to is outside `priv`, and the accounts it names lie in the account input. The call's
-    header and its info array are not here: their addresses are arguments, and the static check has them. -/
-structure Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop where
-  program : SpanVis priv inv.progKeyPtr 32
-  data : SpanVis priv inv.dataPtr inv.dataLen.toNat
-  metas : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16)
-  metaKeys : ∀ k ∈ decodeCpiMetas m inv.metasPtr inv.metasLen.toNat, SpanVis priv k.pubkeyPtr 32
-  infos : ∀ i ∈ inv.infos, Account i
-  recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
-  slots : ∀ cs ∈ inv.callerSlots, Slot cs
-
 /-- `Seen` for a program: the private bytes and the stack cell that the lowering may differ on. -/
 def seenBy (priv : Ptr → Prop) (p : Program) : Clear := Seen fun a => priv a ∨ CellByte p.allocates a
-
-/-- A call that is clear of a region is clear of every part of it. -/
-theorem Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
-    (seen : Seen priv m inv) : Seen part m inv := by
-  have vis : ∀ {p n}, SpanVis priv p n → SpanVis part p n := fun h off lt no => h off lt (sub _ no)
-  exact { seen with
-    program := vis seen.program
-    data := vis seen.data
-    metas := vis seen.metas
-    metaKeys := fun k hk => vis (seen.metaKeys k hk) }
 
 /-- The bytes of the stack cell do not decide `seenBy`: it looks only at the decoded call and at bytes outside the
 private region, the cell among them. -/
