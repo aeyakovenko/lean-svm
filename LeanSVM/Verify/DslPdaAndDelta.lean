@@ -96,7 +96,8 @@ private theorem add_k_toNat {a : UInt64} {k : Nat} (hNW : a.toNat + k < 2 ^ 64) 
 private theorem ne_of_toNat_ne {a b : UInt64} (h : a.toNat ≠ b.toNat) : a ≠ b :=
   fun e => h (congrArg UInt64.toNat e)
 
-private theorem memReadBytes_4_writeU32_same (s : SvmState) (a : UInt64) (v : UInt32)
+/-- A four-byte read at the address of a nonwrapping UInt32 store returns its little-endian bytes. -/
+theorem memReadBytes_4_writeU32_same (s : SvmState) (a : UInt64) (v : UInt32)
     (hNW : a.toNat + 4 ≤ 2 ^ 64) :
     memReadBytes (s.writeU32 a v).mem a 4 = u32ToLeBytes v := by
   have h1 : (a + 1).toNat = a.toNat + 1 := add_k_toNat (k := 1) (by omega)

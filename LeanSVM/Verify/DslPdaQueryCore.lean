@@ -151,38 +151,6 @@ private theorem memReadBytes_congr {m₁ m₂ : UInt64 → UInt8} {p : UInt64} :
     rw [hAdd]
     exact h (i + 1) (Nat.succ_lt_succ hi)
 
-private theorem memReadBytes_4_writeU32_same (s : SvmState) (a : UInt64) (v : UInt32)
-    (hNW : a.toNat + 4 ≤ 2 ^ 64) : memReadBytes (s.writeU32 a v).mem a 4 = u32ToLeBytes v := by
-  have h1 : (a + 1).toNat = a.toNat + 1 := u64_add_ofNat_toNat_noWrap (k := 1) (by omega)
-  have h2 : (a + 2).toNat = a.toNat + 2 := u64_add_ofNat_toNat_noWrap (k := 2) (by omega)
-  have h11 : (a + 1 + 1).toNat = a.toNat + 2 := by
-    simpa [h1] using u64_add_ofNat_toNat_noWrap (a := a + 1) (k := 1) (by omega)
-  have hp2 : a + 1 + 1 = a + 2 := UInt64.toNat_inj.mp (h11.trans h2.symm)
-  have h21 : (a + 2 + 1).toNat = a.toNat + 3 := by
-    simpa [h2] using u64_add_ofNat_toNat_noWrap (a := a + 2) (k := 1) (by omega)
-  have hb0 : v.toUInt16.toUInt8 = v.toUInt8 := UInt8.toNat_inj.mp (by simp [UInt32.toNat_toUInt8])
-  have hb2 : (v >>> 16).toUInt16.toUInt8 = (v >>> 16).toUInt8 :=
-    UInt8.toNat_inj.mp (by simp [UInt32.toNat_toUInt8])
-  have hb1 : (v.toUInt16 >>> 8).toUInt8 = (v >>> 8).toUInt8 := UInt8.toNat_inj.mp <| by
-    simp only [UInt16.toNat_toUInt8, UInt16.toNat_shiftRight, UInt32.toNat_toUInt16,
-      UInt32.toNat_toUInt8, UInt32.toNat_shiftRight, Nat.shiftRight_eq_div_pow,
-      show (8 : UInt16).toNat % 16 = 8 from rfl, show (8 : UInt32).toNat % 32 = 8 from rfl]
-    omega
-  have hb3 : ((v >>> 16).toUInt16 >>> 8).toUInt8 = (v >>> 24).toUInt8 := UInt8.toNat_inj.mp <| by
-    simp only [UInt16.toNat_toUInt8, UInt16.toNat_shiftRight, UInt32.toNat_toUInt16,
-      UInt32.toNat_toUInt8, UInt32.toNat_shiftRight, Nat.shiftRight_eq_div_pow,
-      show (8 : UInt16).toNat % 16 = 8 from rfl, show (16 : UInt32).toNat % 32 = 16 from rfl,
-      show (24 : UInt32).toNat % 32 = 24 from rfl]
-    omega
-  simp only [memReadBytes, hp2, u32ToLeBytes, SvmState.writeU32, SvmState.writeU16, SvmState.writeU8,
-    beq_self_eq_true, ↓reduceIte, Bool.false_eq_true, hb0, hb1, hb2, hb3,
-    beq_false_of_ne (ne_of_toNat_ne (a := a) (b := a + 1) (by omega)),
-    beq_false_of_ne (ne_of_toNat_ne (a := a) (b := a + 2) (by omega)),
-    beq_false_of_ne (ne_of_toNat_ne (a := a) (b := a + 2 + 1) (by omega)),
-    beq_false_of_ne (ne_of_toNat_ne (a := a + 1) (b := a + 2) (by omega)),
-    beq_false_of_ne (ne_of_toNat_ne (a := a + 1) (b := a + 2 + 1) (by omega)),
-    beq_false_of_ne (ne_of_toNat_ne (a := a + 2) (b := a + 2 + 1) (by omega))]
-
 private theorem writeU32_out (s : SvmState) (a x : UInt64) (v : UInt32) (hNW : a.toNat + 4 ≤ 2 ^ 64)
     (hOut : x.toNat < a.toNat ∨ a.toNat + 4 ≤ x.toNat) : (s.writeU32 a v).mem x = s.mem x :=
   mem_writeU32_outside s a x v hNW fun hIn => by
@@ -371,7 +339,7 @@ theorem requirePdaMatches_exec {ι : Type} {l : Nat} (spec : PdaSeedSpec ι) (ex
     rw [hEq, hsTab]
     simpa [Nat.zero_add] using writeU64Table_get buf 0 descs sA i hi hNWTab
   have hTagBytes : memReadBytes sPre.mem (buf + 96) 4 = u32ToLeBytes spec.tag := by
-    rw [← memReadBytes_4_writeU32_same sTab (buf + 96) spec.tag hNW96]
+    rw [← DslPdaAndDelta.memReadBytes_4_writeU32_same sTab (buf + 96) spec.tag hNW96]
     refine memReadBytes_congr 4 fun i hi => ?_
     have hbi := u64_add_ofNat_toNat_noWrap (a := buf + 96) (k := i) (by omega)
     simp [hsPre, SvmState.writeU8, ne_of_toNat_ne (a := buf + 96 + UInt64.ofNat i) (b := buf + 100) (by omega), hsTag]
