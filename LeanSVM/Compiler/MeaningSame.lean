@@ -445,7 +445,14 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
           let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
           return some (f.holds, h)
     return none
+  -- Nothing is known about a value that is bound further in. So most of what follows is not entered, which can be
+  -- too deep for Lean.
+  let concerned (e : Expr) : Bool := (e.find? fun e =>
+    e.isAppOf ``ite && e.getAppNumArgs ≥ 2 && !(e.getArg! 1).hasLooseBVars ||
+      e.isAppOf ``Decidable.decide && e.getAppNumArgs ≥ 1 && !(e.getArg! 0).hasLooseBVars ||
+      facts.any fun f => (f.cond.eq?.map fun (_, b, _) => b == e).getD false).isSome
   let pre (e : Expr) : SimpM Simp.Step := do
+    if e.isLambda && !concerned e then return .done { expr := e }
     let a := e.getAppArgs
     if e.isAppOfArity ``ite 5 then
       let some (holds, h) ← known? a[1]! | return .continue
