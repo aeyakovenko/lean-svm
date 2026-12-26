@@ -28,7 +28,7 @@ theorem Mem.marker {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : By
 theorem Mem.next {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {b : TxSlotBundle c ms sg ix pid ms.length} {D : Fin ms.length → ByteArray} {s : SvmState} (m : Mem b D s)
     {j : Fin ms.length} (full : b.nonDup j = true) :
-    AccountView.nextCursor (b.slotPtr j) s = .ok (b.slotPtr (j.val + 1)) s := by
+    AccountView.nextPassed (b.slotPtr j) s = .ok (b.slotPtr (j.val + 1)) s := by
   have hdr := header_span (b := b) full
   have apart := header_apart (b := b) full
   have marker := m.marker full
@@ -44,6 +44,13 @@ theorem Mem.next {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
     rw [room, show (8 : UInt64).toNat = 8 from rfl] at hx
     exact apart x (by omega) (by omega)
   have pre := (nextCursor_ok_iff ..).mp (b.nextCursor_at j.isLt)
+  have low : (0x400000000 : UInt64).toNat ≤ (b.slotPtr j).toNat := (b.slot_info full).1
+  have high : (b.slotPtr j).toNat + (88 : UInt64).toNat < 2 ^ 64 := by
+    have := (b.slot_info full).2.1
+    change (b.slotPtr j.val).toNat + 88 < 2 ^ 64
+    omega
+  rw [AccountView.nextPassed_bind]
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok low (by decide) high s, ?_⟩
   refine (nextCursor_ok_iff ..).mpr ⟨rfl, ?_⟩
   rw [pre.2, marker, size]
 
@@ -67,7 +74,7 @@ theorem lookLoop_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List Tr
     (on : OnStack run) (all : count.toNat = es.length) (small : ∀ e ∈ es, e.acct.data.size < 2 ^ 64)
     (facts : ∀ (k : Nat) (lt : k < es.length) (u : SvmState),
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t0.mem a) →
-      Entry w x es[k] u (ptr k) head pidPtr T slot ∧ AccountView.nextCursor (ptr k) u = .ok (ptr (k + 1)) u) :
+      Entry w x es[k] u (ptr k) head pidPtr T slot ∧ (es[k].dup = false → AccountView.nextPassed (ptr k) u = .ok (ptr (k + 1)) u)) :
     ∀ (m k : Nat) (i last : UInt64) (S : State) (t post : SvmState), es.length - k = m → i.toNat = k → k ≤ es.length →
       Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) →
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t.mem a = t0.mem a) →
@@ -100,7 +107,15 @@ theorem lookLoop_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List Tr
     have same' : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t1.mem a = t0.mem a :=
       fun a ha => (same1 a ha).trans (same a ha)
     obtain ⟨next_, t2, move, tail2⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail1
-    rw [(facts k lt t1 same').2] at move
+    have full : (es[k]).dup = false := by
+      cases d : (es[k]).dup with
+      | false => rfl
+      | true =>
+        unfold Walk.admit at admitted
+        dsimp only at admitted
+        rw [d] at admitted
+        cases admitted
+    rw [(facts k lt t1 same').2 full] at move
     cases move
     obtain ⟨admits, rest, S2, last2, folded, blk2, same2⟩ :=
       ih (k + 1) (i + 1) (w.idOf es[k]) S1 t1 post (by omega) step (by omega) blk1 same' tail2
