@@ -192,11 +192,10 @@ theorem accCallerWritable_of_stepFrame (hPriv : s'.callerSlotPrivileges = s.call
 /-- With no pinned privilege for `acc`, a passing `requireWritable` is `accCallerWritable`. -/
 theorem accCallerWritable_of_requireWritable {err : UInt64}
     (hLam : s.callerSlotPrivileges (acc + ABI.accLamportsOffset) = none)
-    (hKey : s.callerSlotPrivileges (AccountView.keyPtr acc) = none)
     (hOk : requireWritable acc err s = .ok () s') : accCallerWritable s' acc = true := by
   obtain ⟨hNz, rfl⟩ := (requireWritable_ok_iff acc err s s').mp hOk
   unfold accCallerWritable
-  rw [hLam, hKey]
+  rw [hLam]
   exact bne_iff_ne.mpr hNz
 
 /-- On a serialized transaction the privilege is pinned, and a passing `requireWritable` on a

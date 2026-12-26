@@ -413,10 +413,10 @@ theorem CallerSlotConsistent.to_match {s u : SvmState} {acc : AccountView} {must
     (hc : CallerSlotConsistent s acc mustBeNonExec)
     (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x)
     (hSlots : inv.callerSlots = s.callerSlots)
-    (hKeyPtr : info.keyPtr = acc.keyPtr)
+    (_hKeyPtr : info.keyPtr = acc.keyPtr)
     (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset) :
     CpiCallerSlotMatch u.mem inv acc.keyPtr info mustBeNonExec := by
-  rcases hc with hEmp | ⟨cs, hFind, hEx, hCsKey, hCsLam, -, hBytes⟩
+  rcases hc with hEmp | ⟨cs, hFind, hEx, -, hCsLam, -, hBytes⟩
   · left
     rw [hSlots]
     exact hEmp
@@ -425,10 +425,9 @@ theorem CallerSlotConsistent.to_match {s u : SvmState} {acc : AccountView} {must
     · unfold cpiCallerSlotLookup
       rw [hSlots, hBytes u.mem hAgree]
       exact hFind
-    · have hKeyEq : cs.info.keyPtr = info.keyPtr := hCsKey.trans hKeyPtr.symm
-      have hLamEq : cs.info.lamportsPtr = info.lamportsPtr := hCsLam.trans hLam.symm
+    · have hLamEq : cs.info.lamportsPtr = info.lamportsPtr := hCsLam.trans hLam.symm
       unfold cpiCallerPrivileges
-      rw [hKeyEq, hLamEq]
+      rw [hLamEq]
 
 /-- Consistency reads the recorded table and memory at or above `STACK_MEM_HI` only. -/
 theorem CallerSlotConsistent.of_agree {s t : SvmState} {acc : AccountView} {m : Bool}

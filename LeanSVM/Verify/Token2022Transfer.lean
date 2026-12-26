@@ -307,8 +307,7 @@ private theorem writable_info {mem : UInt64 → UInt8} {inv : CpiInvocation} {s 
     (wr : cpiMetaAllowsWrite mem inv (tcInfo s u slot) = true) :
     cpiMetaAllowsWrite mem inv (tcInfo s v slot) = true := by
   cases h : inv.callerSlotPrivileges (slot + ABI.accLamportsOffset)
-  · cases k : inv.callerSlotPrivileges (AccountView.keyPtr slot)
-    all_goals simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h, k] using wr
+  · simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h] using wr
   · simpa only [cpiMetaAllowsWrite, cpiCallerPrivileges, tcInfo, h] using wr
 
 /-- The lamport window applies the full eight-byte credit, in either writeback mode. -/

@@ -284,15 +284,15 @@ theorem depthCpiHandler_preserves_readonly (reg : ProgramRegistry) (d : Nat)
     (hReg : reg (memReadPubkey mem inv.progKeyPtr) = some callee)
     (hOk : depthCpiHandler reg (d + 1) fallback stack linkedProgs mem inv = (0, proposedMem))
     (x : UInt64)
-    (hOwnerOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hOwnerOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.ownerPtr 32 x)
-    (hInfoLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hInfoLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.infoPtr + 16) 8 x)
-    (hLamLenOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamLenOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat (info.lamportsPtr + 8) 8 x)
-    (hDataOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hDataOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpanNat info.dataPtr (commitDataRoom info) x)
-    (hLamOut : ∀ info ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv info = true →
+    (hLamOut : ∀ info ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv info = true →
       ¬ inSpan info.lamportsPtr 8 x) :
     proposedMem x = mem x := by
   obtain ⟨_, _, cs', _, _, rfl, _⟩ :=

@@ -403,20 +403,16 @@ theorem accHeader_eq_of_above {s1 s2 : SvmState} {acc : AccountView}
 def accCallerSigner (s : SvmState) (acc : AccountView) : Bool :=
   match s.callerSlotPrivileges (acc + ABI.accLamportsOffset) with
   | some p => p.1
-  | none => match s.callerSlotPrivileges (AccountView.keyPtr acc) with
-    | some p => p.1
-    | none => s.mem (acc + ABI.accIsSignerOffset) != 0
+  | none => s.mem (acc + ABI.accIsSignerOffset) != 0
 
 def accCallerWritable (s : SvmState) (acc : AccountView) : Bool :=
   match s.callerSlotPrivileges (acc + ABI.accLamportsOffset) with
   | some p => p.2
-  | none => match s.callerSlotPrivileges (AccountView.keyPtr acc) with
-    | some p => p.2
-    | none => s.mem (acc + ABI.accIsWritableOffset) != 0
+  | none => s.mem (acc + ABI.accIsWritableOffset) != 0
 
 private theorem cpiCallerPrivileges_eq_accCaller_core {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)
-    (hKey : info.keyPtr = AccountView.keyPtr acc) (hNW : acc.toNat + 72 < 2 ^ 64)
+    (_hKey : info.keyPtr = AccountView.keyPtr acc) (hNW : acc.toNat + 72 < 2 ^ 64)
     (hSig : sPrep.mem (acc + ABI.accIsSignerOffset) = s0.mem (acc + ABI.accIsSignerOffset))
     (hWrt : sPrep.mem (acc + ABI.accIsWritableOffset) = s0.mem (acc + ABI.accIsWritableOffset)) :
     cpiCallerPrivileges s0.callerSlotPrivileges sPrep.mem info =
@@ -435,17 +431,12 @@ private theorem cpiCallerPrivileges_eq_accCaller_core {s0 sPrep : SvmState} {acc
     rw [u64_sub_toNat_noWrap (by omega), h72, h2, h70]
     omega
   unfold cpiCallerPrivileges accCallerSigner accCallerWritable
-  rw [hLam, hKey]
+  rw [hLam]
   cases hP1 : s0.callerSlotPrivileges (acc + ABI.accLamportsOffset) with
   | some p =>
     cases p
     rfl
-  | none =>
-    cases hP2 : s0.callerSlotPrivileges (AccountView.keyPtr acc) with
-    | some p =>
-      cases p
-      rfl
-    | none => rw [e1, e2, hSig, hWrt]
+  | none => rw [e1, e2, hSig, hWrt]
 
 theorem cpiCallerPrivileges_eq_accCaller_hi {s0 sPrep : SvmState} {acc : AccountView}
     {info : CpiAccountInfo} (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset)

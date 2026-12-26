@@ -20,7 +20,7 @@ def cpiMetaInfo (mem : Ptr → UInt8) (inv : CpiInvocation) (i : Nat) : Option C
 structure CpiMetaSpec (mem : Ptr → UInt8) (inv : CpiInvocation) (i : Nat)
     (m : CpiAccountMeta) (info : CpiAccountInfo) : Prop where
   resolved : cpiMetaInfo mem inv i = some info
-  member : info ∈ cpiInfoPool inv
+  member : info ∈ cpiInfoPool mem inv
   key : memReadPubkey mem info.keyPtr = memReadPubkey mem m.pubkeyPtr
   writable : m.isWritable = true → (cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 = true
   signer : m.isSigner = true → (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = true ∨
@@ -92,7 +92,8 @@ theorem resolveMeta {mem : Ptr → UInt8} {inv : CpiInvocation} {i : Nat} {m : C
       cases hEmp
     · have found : resolveCpiInfo mem inv m.pubkeyPtr = some info := by
         simpa [cpiMetaInfo, atIndex] using lookup
-      obtain ⟨member, key⟩ := cpi_find_some_mem_and_key _ _ _ _ found
+      have member := resolveCpiInfo_mem_pool (List.mem_of_getElem? atIndex) found
+      have key : memReadPubkey mem _ = memReadPubkey mem m.pubkeyPtr := resolveCpiInfo_key found
       rcases slotMatch info lookup with hNil | ⟨cs, hCsLookup, _, hPrivEq⟩
       · exact absurd hNil hNotEmp
       · simp only [hCsLookup] at hBodyM
@@ -135,7 +136,8 @@ theorem resolveMeta {mem : Ptr → UInt8} {inv : CpiInvocation} {i : Nat} {m : C
     have lookup : cpiMetaInfo mem inv i = some infos[i] := by
       rw [cpiMetaInfo, atIndex]
       exact found
-    obtain ⟨member, key⟩ := cpi_find_some_mem_and_key _ _ _ _ found
+    have member := resolveCpiInfo_mem_pool (List.mem_of_getElem? atIndex) found
+    have key : memReadPubkey mem _ = memReadPubkey mem m.pubkeyPtr := resolveCpiInfo_key found
     have writable (w : m.isWritable = true) :
         (cpiCallerPrivileges inv.callerSlotPrivileges mem infos[i]).2 = true := by
       simpa only [w, Bool.not_true, Bool.false_or] using rights.1
@@ -591,10 +593,16 @@ end CpiInvokeSpec
 theorem CpiInvokeSpec.metaInfo {s u call program ix entries views}
     (wire : CpiInvokeSpec s u call program ix entries views) (i : Nat) :
     cpiMetaInfo u.mem (call.inv u) i = (expectedCpiMetasList entries)[i]?.bind fun m =>
-      resolveKey (cpiInfoKey u.mem)
-        (expectedCpiInfosList s call.infosPtr views ++ cpiExecSlotInfos (call.inv u))
-        (memReadPubkey u.mem m.pubkeyPtr) := by
-  simp only [cpiMetaInfo, wire.metas, resolveCpiInfo, cpiInfoPool, wire.infos]
+      (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views)
+        (memReadPubkey u.mem m.pubkeyPtr)).or
+        (((call.inv u).callerSlots.find? fun cs =>
+          cs.isExecutable && cs.key == memReadBytes u.mem m.pubkeyPtr 32).map
+            fun cs => { cs.info with keyPtr := m.pubkeyPtr }) := by
+  simp only [cpiMetaInfo, wire.metas, resolveCpiInfo, find?_memEq32_eq_resolveKey, wire.infos]
+  congr 1
+  funext m
+  cases resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (memReadPubkey u.mem m.pubkeyPtr) <;>
+    rfl
 
 /-- Caller-owned seed descriptors and their backing bytes survive a fresh stack allocation. -/
 inductive SeedTable (s : SvmState) : Ptr → List ByteSlice → Prop where
@@ -828,8 +836,8 @@ theorem CpiInvokeSpec.lookup {s u call program ix entries views i a w sg}
     cpiMetaInfo u.mem (call.inv u) i =
       resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a) := by
   rw [wire.metaInfo, idx]
-  change resolveKey _ (_ ++ _) (accKey u a) = _
-  rw [keyAbove ha hi wire.above, resolveKey, List.find?_append]
+  change (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey u a)).or _ = _
+  rw [keyAbove ha hi wire.above]
   change (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a)).or _ = _
   rw [resolveViews hi wire.above _ _ _ headers]
   obtain ⟨info, hSome⟩ := resolveKey_expectedCpiInfos_isSome s call.infosPtr views a inViews
@@ -934,13 +942,15 @@ theorem createAccount_pda_spec {s t : SvmState} {system payer target : AccountVi
   refine ⟨u, base ▸ invoked.success, ?_⟩
   have lookup := wire.metaInfo 1
   change cpiMetaInfo u.mem (call.inv u) 1 =
-    resolveKey (cpiInfoKey u.mem)
-      ([expectedCpiInfo v call.infosPtr payer, expectedCpiInfo v (call.infosPtr + 56) target] ++
-        cpiExecSlotInfos (call.inv u))
-      (memReadPubkey u.mem target.keyPtr) at lookup
+    (resolveKey (cpiInfoKey u.mem)
+      [expectedCpiInfo v call.infosPtr payer, expectedCpiInfo v (call.infosPtr + 56) target]
+      (memReadPubkey u.mem target.keyPtr)).or
+      (((call.inv u).callerSlots.find? fun cs =>
+        cs.isExecutable && cs.key == memReadBytes u.mem target.keyPtr 32).map
+          fun cs => { cs.info with keyPtr := target.keyPtr }) at lookup
   have different : @BEq.beq Pubkey instBEqOfDecidableEq (accKey s payer) (accKey s target) = false :=
     @beq_false_of_ne Pubkey instBEqOfDecidableEq _ _ _ env.distinctKeys
-  simp only [resolveKey, List.find?_append, List.find?_cons, cpiInfoKey, expectedCpiInfo, pk, tk,
+  simp only [resolveKey, List.find?_cons, cpiInfoKey, expectedCpiInfo, pk, tk,
     different, beq_self_eq_true, Option.some_or] at lookup
   let info := expectedCpiInfo s (call.infosPtr + 56) target
   have resolved : cpiMetaInfo u.mem (call.inv u) 1 = some info :=
@@ -1284,10 +1294,12 @@ theorem allocateWithSeeds_pda_spec {s t : SvmState} {system target : AccountView
     rfl
   have origEq' : s₈.callerSlots = s.callerSlots := origEq
   have hMeta0 : cpiMetaInfo s₈.mem (cpi_call.inv s₈) 0 = some (expectedCpiInfo s (buf_1 + 56) target) := by
-    unfold cpiMetaInfo resolveCpiInfo resolveKey cpiInfoPool
+    unfold cpiMetaInfo resolveCpiInfo
     rw [idx]
     dsimp only [Option.bind, cpi_call, CpiCallArgs.inv, decodeCpiInvocation]
-    rw [List.find?_append, show (1 : UInt64).toNat = 0 + 1 from rfl, infos]
+    rw [find?_memEq32_eq_resolveKey]
+    unfold resolveKey
+    rw [show (1 : UInt64).toNat = 0 + 1 from rfl, infos]
     simp [cpiInfoKey, expectedCpiMeta, expectedCpiInfo]
   obtain ⟨info, hMeta0', rights⟩ := resolveMeta signed.privileges idx
     (Or.inr ⟨expectedCpiInfo s (buf_1 + 56) target, hMeta0⟩)
@@ -1429,8 +1441,8 @@ theorem CpiInvokeSpec.lookup_window {s u call program ix entries views i a w sg}
   have agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x :=
     fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [wire.metaInfo, idx]
-  change resolveKey _ (_ ++ _) (accKey u a) = _
-  rw [keyAbove_window wa agree, resolveKey, List.find?_append]
+  change (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey u a)).or _ = _
+  rw [keyAbove_window wa agree]
   change (resolveKey (cpiInfoKey u.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s a)).or _ = _
   rw [resolveViews_window agree _ _ _ windows]
   obtain ⟨info, hSome⟩ := resolveKey_expectedCpiInfos_isSome s call.infosPtr views a inViews

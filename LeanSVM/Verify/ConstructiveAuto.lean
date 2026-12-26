@@ -1661,7 +1661,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       have hLookupCs' : s.callerSlots.find? (fun c => c.key == memReadBytes pre.mem auth.keyPtr 32) =
           some cs := by
         simpa [cpiCallerSlotLookup, inv, decodeCpiInvocation, preOrig, hOrig] using hLookupCs
-      rcases input.authSlotOk with hEmp | ⟨csA, hFindA, _, hCsAKey, hCsALam, _, hBytes⟩
+      rcases input.authSlotOk with hEmp | ⟨csA, hFindA, _, _, hCsALam, _, hBytes⟩
       · rw [hEmp] at hLookupCs'
         cases hLookupCs'
       · have hEqCs : csA = cs := by
@@ -1669,7 +1669,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
           exact Option.some.inj hLookupCs'
         subst hEqCs
         unfold cpiCallerPrivileges
-        rw [hCsAKey, hCsALam]
+        rw [hCsALam]
         rfl
     rw [hCpiCs]
     change ((cpiCallerPrivileges inv.callerSlotPrivileges pre.mem ai).1 ||

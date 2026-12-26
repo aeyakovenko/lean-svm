@@ -742,16 +742,13 @@ def cpiSignedBySeeds (mem : UInt64 → UInt8) (callerProgId : List UInt8)
   else cpiSignedBySeedsLoop mem callerProgId keyPtr seedsPtr seedsLen.toNat
 
 /-- Caller (original) `(isSigner, isWritable)` for `info`: ghost `priv` keyed by
-    `lamportsPtr` (or `keyPtr`) wins, otherwise serialized header bytes at `acc+1`/`acc+2`
+    `lamportsPtr` wins, otherwise serialized header bytes at `acc+1`/`acc+2`
     (`acc = lamportsPtr - 72`). Never reads caller-mutable `SolAccountInfo` bytes 48/49. -/
 def cpiCallerPrivileges (priv : UInt64 → Option (Bool × Bool)) (mem : UInt64 → UInt8)
     (info : CpiAccountInfo) : Bool × Bool :=
   match priv info.lamportsPtr with
   | some p => p
-  | none =>
-    match priv info.keyPtr with
-    | some p => p
-    | none => (mem (info.lamportsPtr - 71) != 0, mem (info.lamportsPtr - 70) != 0)
+  | none => (mem (info.lamportsPtr - 71) != 0, mem (info.lamportsPtr - 70) != 0)
 
 /-- Agave `translate_instruction_c` meta-flag check: every `is_writable` (`+8`) and
     `is_signer` (`+9`) byte must be `0` or `1` (`≤ 1`). -/

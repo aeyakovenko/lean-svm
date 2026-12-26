@@ -1072,8 +1072,8 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
       fun cs hcs => ⟨(hSlots cs hcs).1, fun hx idx => ?_⟩⟩
     · obtain ⟨h1, h2, h3⟩ := hInfos idx info hi
       exact ⟨h1.symm, h2.symm, h3⟩
-    · obtain ⟨h1, h2, h3⟩ := (hSlots cs hcs).2 hx idx
-      exact ⟨h1.symm, h2.symm, h3⟩
+    · obtain ⟨flags, h3⟩ := (hSlots cs hcs).2 hx idx
+      exact ⟨fun m hm => ⟨(flags m (hDec ▸ hm)).1.symm, (flags m (hDec ▸ hm)).2.symm⟩, h3⟩
   · rw [← hInv]; exact h.privValidEq.symm
   · rw [← hInv]; exact h.infosValidEq.symm
   · simp only [pOf, ← hInv]; exact h.balancedEq.symm
@@ -1468,7 +1468,7 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
         · intro cs hcs
           rw [hInv0] at hcs
           obtain ⟨hK, hEx⟩ := hSlotsVis cs hcs
-          refine ⟨hK, fun hex idx => ⟨?_, ?_, hEx hex⟩⟩
+          refine ⟨hK, fun hex idx => ⟨fun _ _ => ⟨?_, ?_⟩, hEx hex⟩⟩
           · simp [cpiCalleeIsSigner, hInv0, inv0]
           · simp [cpiCalleeIsWritable, hInv0, inv0]),
       privValidEq := by

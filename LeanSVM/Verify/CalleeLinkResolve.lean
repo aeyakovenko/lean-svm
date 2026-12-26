@@ -885,6 +885,67 @@ theorem cpiCalleeIsSigner_implies_cpiMetaAllowsSign (mem : UInt64 → UInt8)
       simp only [Bool.and_eq_true] at h ⊢
       exact ⟨h.1.2, h.2⟩
 
+/-- Two resolved accounts with one key are one account, but for where the key is read. -/
+theorem resolveCpiInfos_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {resolved : List CpiAccountInfo}
+    (h : resolveCpiInfos mem inv = some resolved) {a b : CpiAccountInfo} (ha : a ∈ resolved) (hb : b ∈ resolved)
+    (same : cpiInfoKey mem b = cpiInfoKey mem a) : { b with keyPtr := a.keyPtr } = a := by
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ha
+  obtain ⟨j, hj, rfl⟩ := List.mem_iff_getElem.mp hb
+  have count : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length = resolved.length := by
+    rw [decodeCpiMetas_length, ← resolveCpiInfos_length h]
+  have one := resolveCpiInfos_getElem h (i := i) (by omega) hi
+  have two := resolveCpiInfos_getElem h (i := j) (by omega) hj
+  exact resolveCpiInfo_same_key
+    ((resolveCpiInfo_key one).symm.trans (same.symm.trans (resolveCpiInfo_key two))) one two
+
+private theorem memEq32_of_key {mem : UInt64 → UInt8} {a b : CpiAccountInfo} (same : cpiInfoKey mem b = cpiInfoKey mem a)
+    (p : UInt64) : memEq32 mem b.keyPtr p = memEq32 mem a.keyPtr p := by
+  have bytes : memReadBytes mem b.keyPtr 32 = memReadBytes mem a.keyPtr 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes same
+  rw [memEq32_eq_readBytes, memEq32_eq_readBytes, bytes]
+
+private theorem cpiSignedBySeeds_of_key {mem : UInt64 → UInt8} {programId : List UInt8}
+    {seedsPtr seedsLen : UInt64} {a b : CpiAccountInfo} (same : cpiInfoKey mem b = cpiInfoKey mem a) :
+    cpiSignedBySeeds mem programId b.keyPtr seedsPtr seedsLen =
+      cpiSignedBySeeds mem programId a.keyPtr seedsPtr seedsLen := by
+  have bytes : memReadBytes mem b.keyPtr 32 = memReadBytes mem a.keyPtr 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes same
+  have loop : ∀ n p, cpiSignedBySeedsLoop mem programId b.keyPtr p n =
+      cpiSignedBySeedsLoop mem programId a.keyPtr p n := by
+    intro n
+    induction n with
+    | zero => intros; rfl
+    | succ k ih => intro p; simp only [cpiSignedBySeedsLoop, bytes, ih]
+  unfold cpiSignedBySeeds
+  rw [loop]
+
+/-- What the metas allow an account does not depend on where its key is read. -/
+theorem cpiMetaAllowsWrite_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {a b : CpiAccountInfo}
+    (eq : { b with keyPtr := a.keyPtr } = a) (same : cpiInfoKey mem b = cpiInfoKey mem a) :
+    cpiMetaAllowsWrite mem inv b = cpiMetaAllowsWrite mem inv a := by
+  have keys := memEq32_of_key same
+  have rights : cpiCallerPrivileges inv.callerSlotPrivileges mem b =
+      cpiCallerPrivileges inv.callerSlotPrivileges mem a := by
+    rw [← eq]
+    rfl
+  unfold cpiMetaAllowsWrite
+  simp only [rights, keys]
+
+theorem cpiMetaAllowsSign_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {a b : CpiAccountInfo}
+    (eq : { b with keyPtr := a.keyPtr } = a) (same : cpiInfoKey mem b = cpiInfoKey mem a) :
+    cpiMetaAllowsSign mem inv b = cpiMetaAllowsSign mem inv a := by
+  have keys := memEq32_of_key same
+  have rights : cpiCallerPrivileges inv.callerSlotPrivileges mem b =
+      cpiCallerPrivileges inv.callerSlotPrivileges mem a := by
+    rw [← eq]
+    rfl
+  have seeds := cpiSignedBySeeds_of_key (mem := mem) (programId := inv.callerProgramId)
+    (seedsPtr := inv.seedsPtr) (seedsLen := inv.seedsLen) same
+  unfold cpiMetaAllowsSign
+  simp only [rights, keys, seeds]
+
 /-- Build the non-duplicate sBPF v1 `SerializedAccSpec` for one canonical resolved CPI `info`. -/
 def cpiCalleeAccSpec (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (info : CpiAccountInfo) : SerializedAccSpec :=
@@ -901,6 +962,27 @@ def cpiCalleeAccSpec (mem : UInt64 → UInt8) (inv : CpiInvocation)
       else 0,
     key := memReadPubkey mem info.keyPtr, owner := memReadPubkey mem info.ownerPtr,
     lamports := memReadU64 mem info.lamportsPtr, dataLen := info.dataLen }
+
+/-- The callee's header of an account does not depend on where its key is read. -/
+theorem cpiCalleeAccSpec_same_key {mem : UInt64 → UInt8} {inv : CpiInvocation} {a b : CpiAccountInfo}
+    (eq : { b with keyPtr := a.keyPtr } = a) (same : cpiInfoKey mem b = cpiInfoKey mem a) :
+    cpiCalleeAccSpec mem inv b = cpiCalleeAccSpec mem inv a := by
+  have owner : b.ownerPtr = a.ownerPtr := by
+    have h := congrArg CpiAccountInfo.ownerPtr eq
+    exact h
+  have lamports : b.lamportsPtr = a.lamportsPtr := by
+    have h := congrArg CpiAccountInfo.lamportsPtr eq
+    exact h
+  have data : b.dataPtr = a.dataPtr := by
+    have h := congrArg CpiAccountInfo.dataPtr eq
+    exact h
+  have size : b.dataLen = a.dataLen := by
+    have h := congrArg CpiAccountInfo.dataLen eq
+    exact h
+  have key : memReadPubkey mem b.keyPtr = memReadPubkey mem a.keyPtr := same
+  unfold cpiCalleeAccSpec
+  simp only [cpiMetaAllowsSign_same_key eq same, cpiMetaAllowsWrite_same_key eq same, owner, lamports,
+    data, size, key]
 
 /-- Build `SerializedAccSpec`s over resolved CPI accounts with 8-byte duplicate aliases. -/
 def cpiCalleeAccSpecsAux (mem : UInt64 → UInt8) (inv : CpiInvocation)
