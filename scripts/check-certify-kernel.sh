@@ -8,10 +8,7 @@
 #      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
 #      `branches16Entry` (864 bytes) passes at Lean's default recursion depth.
 #      `eightNoClock` (DSL handler, SDK account walk and key comparison, eight stores) passes with no symbolic run.
-#      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
-#      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
-#      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
-#      not generate.
+#      `Examples.Counter` (a loop over the accounts) passes; it is read back.
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
 #   4. A program with a refusing path (`sol_set_return_data` of 2000 bytes) gets `CertifiedElf` with no premise, from
@@ -122,8 +119,12 @@ if grep -q "read-back not available" "$work/$mod.miniMatcherEntry.log"; then
   echo "FAIL: $mod.miniMatcherEntry was not read back"
   exit 1
 fi
-# Past the spill check since the walk rule; the certificate is still too large for Lean.
-refused Examples.Counter Examples.Counter.entrypoint "Lean rejected"
+# A whole program, which must be read back as well.
+passes Examples.Counter Examples.Counter.entrypoint certifiedElf_so
+if grep -q "read-back not available" "$work/Examples.Counter.entrypoint.log"; then
+  echo "FAIL: Examples.Counter.entrypoint was not read back"
+  exit 1
+fi
 
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert

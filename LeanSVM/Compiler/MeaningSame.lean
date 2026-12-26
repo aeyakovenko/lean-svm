@@ -156,6 +156,15 @@ private def literals? (a b : Expr) : MetaM (Option (Nat × Nat)) := do
   let some (w', y) ← value b | return none
   return if w == w' then some (x, y) else none
 
+/-- `a == b` is a call of the function that a `deriving BEq` made, as in the generated code. -/
+dsimproc_decl derivedBeq (_ == _) := fun e => do
+  let some i := e.getAppFn.constName? | return .continue
+  unless i == ``BEq.beq && e.getAppNumArgs == 4 do return .continue
+  let some n := (e.getArg! 1).constName? | return .continue
+  let some v := ((← getEnv).find? n).bind (·.value?) | return .continue
+  unless v.isAppOfArity ``BEq.mk 2 && v.appArg!.isConst do return .continue
+  return .visit (mkAppN v.appArg! #[e.getArg! 2, e.getArg! 3])
+
 simproc_decl literalEq (_ = _) := fun e => do
   let some (_, a, b) := e.eq? | return .continue
   let some (x, y) ← literals? a b | return .continue
@@ -286,6 +295,8 @@ structure Env where
   simprocs : Simp.SimprocsArray
 
 structure State where
+  /-- Blocks that are reached in one way, each still to be opened. -/
+  opened : Array (Name × MVarId) := #[]
   /-- The jumps to join points that are still to be proved, by the constants `true` and `false` among their
   arguments: a computed `Bool` goes into a join point as one or the other, and the source has taken that
   branch already. -/
@@ -591,14 +602,23 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
   g.assign proof
   return g'.mvarId!
 
+/-- The name of the equation for a value that a variable stands for. -/
+def valueName : Name := `value
+
 /-- Two values that are the same up to how they are written. -/
 partial def same (g : MVarId) : SameM Unit := g.withContext do
   let (l, r) ← sides g
   if ← withReducible <| isDefEq l r then g.assign (← mkEqRefl l); return
   let fallback : SameM Unit := do
     if ← withTransparency .instances <| isDefEq l r then g.assign (← mkEqRefl l); return
+    -- The source may have computed again what a variable stands for.
+    let values := (← getLCtx).decls.toList.filterMap fun d? => d?.bind fun d =>
+      if d.userName.eraseMacroScopes == valueName then some d.fvarId else none
+    if let some h := values.getLast? then return ← same (← subst g h)
+    -- The body of a loop. For a word this could compute without end.
+    if (← inferType l).isForall then
+      if ← isDefEq l r then g.assign (← mkEqRefl l); return
     let todo ← try Tactic.run g do evalTactic (← `(tactic| first
-      | rfl
       | (split <;> simp_all; done)
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))
@@ -607,8 +627,20 @@ partial def same (g : MVarId) : SameM Unit := g.withContext do
   if l.isApp && r.isApp && l.getAppFn == r.getAppFn && l.getAppNumArgs == r.getAppNumArgs then
     let saved ← show TacticM _ from saveState
     try
-      let goals ← g.congrN 1
+      -- `congr` would try to compute both sides.
+      let mut proof? : Option Expr := none
+      let mut f := l.getAppFn
+      let mut goals := #[]
+      for a in l.getAppArgs, b in r.getAppArgs do
+        if a == b then proof? ← proof?.mapM (mkCongrFun · a)
+        else
+          let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
+          goals := goals.push h.mvarId!
+          proof? := some (← mkCongr (← proof?.getDM (mkEqRefl f)) h)
+        f := .app f a
+      let some proof := proof? | throwError "the same arguments"
       for g in goals do same g
+      g.assign proof
     catch _ =>
       show TacticM _ from saved.restore
       fallback
@@ -631,7 +663,7 @@ def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
       for d in ← getLCtx do
         if !d.isImplementationDetail && (← isProp d.type) then
           if ((← instantiateMVars d.type).find? (· == e)).isSome then about := about.push d.fvarId
-      return (← g.generalizeHyp #[{ expr := e }] about).2.2
+      return (← g.generalizeHyp #[{ expr := e, hName? := some valueName }] about).2.2
   return g
 
 mutual
@@ -691,17 +723,15 @@ partial def walk (g : MVarId) : SameM Unit := do
           let proof ← mkExpectedTypeHint proof (← mkEq l l')
           return ← walk (← change g { expr := l', proof? := proof } { expr := (← sides g).2 })
       let r := (← sides g).2
-      let g ← if (← takeBranches known r).expr == r then pure g else change g { expr := l } (← settle known r)
+      let g ← change g { expr := l } (← settle known r)
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
         | some i => s.jumps.modify i fun (n, flags, gs) => (n, flags, gs.push g)
         | none => s.jumps.push (n, flags, #[g]) }
       return
     if env.blocks.contains n then
-      let some d := (← getEnv).find? n | throwError "svm_same: {n}"
-      let g ← withVariables (← asLemma g)
-      return ← g.withContext do
-        let (l, r) ← sides g
-        walk (← change g (← unfoldCalled d l) { expr := r })
+      let g ← asLemma g
+      modify fun s => { s with opened := s.opened.push (n, g) }
+      return
   let l' ← normal l
   let r' ← normal (← sides g).2
   let g ← change g l' (← r'.mkEqTrans (← head env.normal r'.expr))
@@ -1000,7 +1030,7 @@ elab_rules : tactic
       UInt16.reduceAnd, UInt16.reduceOr, UInt16.reduceXor, UInt16.reduceShiftLeft, UInt16.reduceShiftRight,
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
-      literalEq, literalLt, literalLe, widen8, widen16, widen32,
+      derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
       UInt64.or_zero, UInt64.zero_or, ABI.nonDupMarker, mulPower, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
     let mut thms := ctx.simpTheorems
@@ -1009,8 +1039,18 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
+      let prove (n : Name) (g : MVarId) : Same.SameM Unit := withCurrHeartbeats do
+        let some d := env.find? n | throwError "svm_same: {n}"
+        let g ← Same.withVariables g
+        g.withContext do
+          let (l, r) ← Same.sides g
+          Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
       Same.walk g
       repeat
+        if let some (n, g) := (← get).opened.back? then
+          modify fun s => { s with opened := s.opened.pop }
+          prove n g
+          continue
         let pending := (← get).jumps
         if pending.isEmpty then break
         -- A block that no other pending one can still reach.
@@ -1032,12 +1072,6 @@ elab_rules : tactic
         let (n, _, goals) := pending[i]!
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {goals.size} jumps"
-        let some d := env.find? n | throwError "svm_same: {n}"
-        let prove (g : MVarId) : Same.SameM Unit := withCurrHeartbeats do
-          let g ← Same.withVariables g
-          g.withContext do
-            let (l, r) ← Same.sides g
-            Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
         let mut statement? ← Same.merge? (← read).blocks goals
         let mut goals := goals
         if statement?.isNone then
@@ -1047,8 +1081,8 @@ elab_rules : tactic
             Same.change g { expr := l } (← Same.normal r)
           statement? ← Same.merge? (← read).blocks goals
         match statement? with
-        | none => for g in goals do prove g
-        | some g => prove (← (← Same.asLemma g).intros).2
+        | none => for g in goals do prove n g
+        | some g => prove n (← (← Same.asLemma g).intros).2
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
