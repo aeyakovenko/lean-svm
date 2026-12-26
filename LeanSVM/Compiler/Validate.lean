@@ -129,6 +129,48 @@ def listNoDup [BEq α] : List α → Bool
   | []      => true
   | x :: xs => !xs.contains x && listNoDup xs
 
+/-- `listNoDup` on numbers, with the numbers seen as the bits of one number. The kernel computes the
+bit operations natively, where `listNoDup` costs it a comparison for each pair: most of the time of a
+checked optimizer step at a few hundred registers. -/
+def listNoDupBitsAux (seen : Nat) : List Nat → Bool
+  | [] => true
+  | x :: xs => if seen.testBit x then false else listNoDupBitsAux (seen ||| 1 <<< x) xs
+
+def listNoDupBits (l : List Nat) : Bool :=
+  listNoDupBitsAux 0 l
+
+private theorem testBit_insert (seen x y : Nat) :
+    (seen ||| 1 <<< x).testBit y = (seen.testBit y || x == y) := by
+  rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow]
+  rfl
+
+private theorem listNoDupBitsAux_eq (seen : Nat) (l : List Nat) :
+    listNoDupBitsAux seen l = (l.all (fun y => !seen.testBit y) && listNoDup l) := by
+  induction l generalizing seen with
+  | nil => rfl
+  | cons x xs ih =>
+    unfold listNoDupBitsAux
+    cases hc : seen.testBit x with
+    | true => simp [hc]
+    | false =>
+      have hall : xs.all (fun y => !(seen ||| 1 <<< x).testBit y) =
+          (!xs.contains x && xs.all (fun y => !seen.testBit y)) := by
+        apply Bool.eq_iff_iff.mpr
+        simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true', testBit_insert,
+          Bool.or_eq_false_iff, List.contains_eq_mem, decide_eq_false_iff_not, beq_eq_false_iff_ne]
+        constructor
+        · intro h
+          exact ⟨fun hx => (h x hx).2 rfl, fun y hy => (h y hy).1⟩
+        · rintro ⟨hx, hseen⟩ y hy
+          exact ⟨hseen y hy, fun heq => hx (heq ▸ hy)⟩
+      simp only [Bool.false_eq_true, ↓reduceIte, List.all_cons, hc, Bool.not_false, Bool.true_and, listNoDup]
+      rw [ih, hall, Bool.and_assoc, Bool.and_left_comm]
+
+theorem listNoDupBits_eq (l : List Nat) : listNoDupBits l = listNoDup l := by
+  unfold listNoDupBits
+  rw [listNoDupBitsAux_eq]
+  simp
+
 /-- HashSet-backed duplicate check helper for `BlockId` (`Nat`) lists. -/
 def listNoDupFastAux (seen : Std.HashSet Nat) : List Nat → Bool
   | [] => true
@@ -207,7 +249,11 @@ def collectAllDefVRegs (params : Array VReg) (blocks : List Block) : List VReg :
 
 /-- Check strict SSA unique-definition property: no `VReg` is defined more than once in `f`. -/
 def checkFuncSSA (params : Array VReg) (blocks : List Block) : Bool :=
-  listNoDup (collectAllDefVRegs params blocks)
+  listNoDupBits (collectAllDefVRegs params blocks)
+
+theorem checkFuncSSA_eq (params : Array VReg) (blocks : List Block) :
+    checkFuncSSA params blocks = listNoDup (collectAllDefVRegs params blocks) :=
+  listNoDupBits_eq _
 
 /-- O(V) hashed `checkFuncSSA`. -/
 def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
@@ -215,7 +261,7 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 
 @[csimp] theorem checkFuncSSA_eq_fast : @checkFuncSSA = @checkFuncSSAFast := by
   funext params blocks
-  exact (listNoDupFast_eq _).symm
+  exact (checkFuncSSA_eq _ _).trans (listNoDupFast_eq _).symm
 
 /-- `checkBlocksCFG` over an arbitrary duplicate check `noDup` and block lookup `getBlock`. -/
 @[specialize] def checkBlocksCFGWith (noDup : List Nat → Bool) (getBlock : BlockId → Option Block)
@@ -235,7 +281,11 @@ def checkFuncSSAFast (params : Array VReg) (blocks : List Block) : Bool :=
 /-- Check CFG structural integrity of `blocks` (unique IDs, block 0 exists, strict SSA unique-def,
     all edges match existing target blocks with exact parameter arity, and all statement immediates are legal). -/
 def checkBlocksCFG (params : Array VReg) (blocks : List Block) : Bool :=
-  checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks
+  checkBlocksCFGWith listNoDupBits (findBlock? blocks) params blocks
+
+theorem checkBlocksCFG_eq (params : Array VReg) (blocks : List Block) :
+    checkBlocksCFG params blocks = checkBlocksCFGWith listNoDup (findBlock? blocks) params blocks := by
+  rw [checkBlocksCFG, funext listNoDupBits_eq]
 
 /-- O(B + E) `checkBlocksCFG`: hashed duplicate checks and one block index for all edge targets. -/
 def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
@@ -244,7 +294,7 @@ def checkBlocksCFGFast (params : Array VReg) (blocks : List Block) : Bool :=
 
 @[csimp] theorem checkBlocksCFG_eq_fast : @checkBlocksCFG = @checkBlocksCFGFast := by
   funext params blocks
-  simp only [checkBlocksCFG, checkBlocksCFGFast, checkBlocksCFGWith, listNoDupFast_eq,
+  simp only [checkBlocksCFG, checkBlocksCFGFast, checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq,
     indexFirst_getElem?, findBlock?]
 
 /-- Total queue traversal. At most one new ID is queued for each edge, so the initial seed
@@ -534,7 +584,8 @@ def checkAllocCertFast (f : Func) (alloc : AllocResult)
 @[csimp] theorem checkAllocCert_eq_fast : @checkAllocCert = @checkAllocCertFast := by
   funext f alloc liveInCert liveOutCert
   simp only [checkAllocCert, checkAllocCertFast, checkAllocCertWith, checkBlocksCFG,
-    checkBlocksCFGWith, listNoDupFast_eq, lookupLiveIndexed_eq, indexFirst_getElem?, findBlock?]
+    checkBlocksCFGWith, listNoDupFast_eq, funext listNoDupBits_eq, lookupLiveIndexed_eq,
+    indexFirst_getElem?, findBlock?]
 
 /-! ### 2. Fast Untrusted Liveness Certificate Producer + Public Validator Entrypoints -/
 
