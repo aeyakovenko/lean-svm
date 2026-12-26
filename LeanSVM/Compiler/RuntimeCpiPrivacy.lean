@@ -606,12 +606,11 @@ private theorem findIdx?_eq_of_mem {α : Type} {p q : α → Bool} (l : List α)
   | cons x xs ih =>
     simp only [List.findIdx?_cons, h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
 
-/-- The record of a call does not depend on private memory. -/
-theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {inv : CpiInvocation}
-    (hm : MemAgreeOutside priv m₁ m₂)
-    (hn : (cpiActiveInfos m₁ inv).map (cpiSnapshotLeft n₁) = (cpiActiveInfos m₂ inv).map (cpiSnapshotLeft n₂))
-    (hv : CpiInputsVisible priv m₁ m₂ inv) : cpiCallOf m₁ n₁ inv = cpiCallOf m₂ n₂ inv := by
-  obtain ⟨hPid, hData, hMetasSpan, hKeys, hInfos, hSlots⟩ := hv
+/-- Which infos the call keeps depends on the memory only at what `CpiInputsVisible` lists. -/
+theorem eqActiveInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {inv : CpiInvocation}
+    (hm : MemAgreeOutside priv m₁ m₂) (hv : CpiInputsVisible priv m₁ m₂ inv) :
+    cpiActiveInfos m₁ inv = cpiActiveInfos m₂ inv := by
+  obtain ⟨_, _, hMetasSpan, hKeys, hInfos, hSlots⟩ := hv
   have hMetas := eqDecodeCpiMetas hm hMetasSpan
   have hNonExec : cpiNonExecMetas m₁ inv = cpiNonExecMetas m₂ inv := by
     unfold cpiNonExecMetas
@@ -643,6 +642,16 @@ theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {in
         exact hKeys m (hMetas ▸ (List.mem_filter.mp hmem).1)
       rw [findIdx?_eq_of_mem inv.infos fun j hj => eq32 hm (hInfos 0 j hj).2.2.1 hKey]
     rw [hAny]
+  exact hActive
+
+/-- The record of a call does not depend on private memory. -/
+theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {inv : CpiInvocation}
+    (hm : MemAgreeOutside priv m₁ m₂)
+    (hn : (cpiActiveInfos m₁ inv).map (cpiSnapshotLeft n₁) = (cpiActiveInfos m₂ inv).map (cpiSnapshotLeft n₂))
+    (hv : CpiInputsVisible priv m₁ m₂ inv) : cpiCallOf m₁ n₁ inv = cpiCallOf m₂ n₂ inv := by
+  obtain ⟨hPid, hData, hMetasSpan, hKeys, hInfos, hSlots⟩ := hv
+  have hMetas := eqDecodeCpiMetas hm hMetasSpan
+  have hActive := eqActiveInfos (inv := inv) hm ⟨hPid, hData, hMetasSpan, hKeys, hInfos, hSlots⟩
   have hAccounts : (decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat).map
         (fun m => (memReadBytes m₁ m.pubkeyPtr 32, m.isWritable, m.isSigner)) =
       (decodeCpiMetas m₂ inv.metasPtr inv.metasLen.toNat).map

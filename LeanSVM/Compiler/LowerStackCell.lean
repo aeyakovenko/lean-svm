@@ -963,15 +963,25 @@ private theorem syscall_at {ctx : LowerCtx} {n : LowerNode} {ic : IRCursor} {f :
       next => cases hsys
   next => cases sys
 
+/-- The refused source state `st` and the IR cursor that refuses the same call: reached by IR steps from the entry,
+    with the arguments of the source call, its memory outside the cell and its host up to `stackSp`. -/
+def RefusedCall (p : Program) (x : Input) (blk0 : Block) (st : MonoState) : Prop :=
+  ∃ v sym args body e kont mach xs t c d rs rest,
+    st = .running (.letBind v (.externCall sym args) body) e kont mach ∧
+    LowerSemantics.evalAtoms e args = some xs ∧ LowerSemantics.sysArgs xs = some t ∧
+    CursorReach p (initCursor p x blk0) c ∧ c.stmts = .syscall d sym rs :: rest ∧ evalCallArgs c.st rs = t ∧
+    MemAgreeOutside (CellByte p.allocates) c.st.mem mach.mem ∧ c.env = { mach.host with stackSp := c.env.stackSp } ∧
+    solanaSyscallSem.call sym t c.st.mem c.env = none
+
 /-- At a node whose source state refuses a host call, the IR refuses it too. -/
 private theorem cell_refuses_node {ctx : LowerCtx} {x : Input} {blk0 : Block} {rf : RegFactsCert}
     {nf : NarrowFactsCert} {n : LowerNode} (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
     (clean : CellClean ctx.target x) (hn : n ∈ ctx.cert.nodes.toList) (hext : checkExternNodes ctx = true)
     {ks ms ic cs} (reached : CursorReach ctx.target (initCursor ctx.target x blk0) ic)
     (hr : NodeRel rf nf ctx x n ks ms ic cs) (href : Refusing ctx.source ctx.rodata ms) :
-    Refuses ctx.target ic := by
+    Refuses ctx.target ic ∧ RefusedCall ctx.target x blk0 ms := by
   obtain ⟨env, k, mc, hms, hsr, _, host⟩ := hr
-  obtain ⟨dst, sym, args, body, env', k', mc', hat, htrap⟩ := href
+  obtain ⟨v', sym, args, body, env', k', mc', hat, htrap⟩ := href
   subst ms
   injection hat with hcode he hk hmc
   subst he hk hmc
@@ -997,10 +1007,12 @@ private theorem cell_refuses_node {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
       | some res => simp [hcall] at htrap
     rw [← host, syscall_rebase sym _ mc.mem mc.host ic.env.stackSp hnode.2, hnone]
     rfl
-  refine ⟨0, ?_⟩
-  unfold runCursor
-  rw [here]
-  simp only [runIRBlocks.runIRStmts, refused]
+  refine ⟨⟨0, ?_⟩, v', sym, args, body, _, _, _, xs, _, ic, d, rs, rest, by rw [hcode], hxs, ht, reached, here, rfl,
+    agree, ?_, refused⟩
+  · unfold runCursor
+    rw [here]
+    simp only [runIRBlocks.runIRStmts, refused]
+  · rw [← host]
 
 private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {rf : RegFactsCert}
     {nf : NarrowFactsCert} (entry : findBlock? ctx.target.entry.blocks.toList 0 = some blk0)
@@ -1008,14 +1020,17 @@ private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
     (hext : checkExternNodes ctx = true) :
     ∀ k ms s n ks ic cs, MonoStepN ctx.source ctx.rodata k ms s → Refusing ctx.source ctx.rodata s →
       n ∈ ctx.cert.nodes.toList → NodeRel rf nf ctx x n ks ms ic cs → StackGood ctx.target (ic :: cs) →
-      IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) → Refuses ctx.target (bottom ic cs) := by
+      IRSegs ctx.target (initCursor ctx.target x blk0) (bottom ic cs) →
+      Refuses ctx.target (bottom ic cs) ∧ RefusedCall ctx.target x blk0 s := by
   intro k
   induction k using Nat.strongRecOn with
   | ind k ih =>
     intro ms s n ks ic cs hsteps href hn hr hg hb
     have reached := CursorReach.of_good cs ic hg hb
     cases hsteps with
-    | zero => exact stack_refuses hg (cell_refuses_node entry clean hn hext reached hr href)
+    | zero =>
+      have here := cell_refuses_node entry clean hn hext reached hr href
+      exact ⟨stack_refuses hg here.1, here.2⟩
     | @succ k' _ mid _ hs hrest =>
       have stops : ∀ o, mid = o → (∀ code env k mc, o ≠ .running code env k mc) → False := by
         intro o ho no
@@ -1035,22 +1050,21 @@ private theorem cell_star_refuses {ctx : LowerCtx} {x : Input} {blk0 : Block} {r
         have hmem : n' ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn')
         obtain ⟨hg', hbot⟩ := hseg.good_bottom hg
         have down := hbot ic cs ic' cs' rfl rfl
-        exact segs_refuses down (ih k' (Nat.lt_succ_self k') _ s n' ks' ic' cs' hrest href hmem hr' hg'
-          (hb.trans down))
+        have rest := ih k' (Nat.lt_succ_self k') _ s n' ks' ic' cs' hrest href hmem hr' hg' (hb.trans down)
+        exact ⟨segs_refuses down rest.1, rest.2⟩
 
-/-- A source run that reaches a refused host call is a refused IR run, with the cell as the only private memory. -/
-theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
+/-- A source run that reaches a refused host call is a refused IR run, and the refusing IR call is that call. -/
+theorem refused_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
     (nf : CheckedNarrowFacts ctx.target)
     (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
     (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
     (zero : loadBytes x.initMem stackCell .b8 = 0) (clean : CellClean ctx.target x)
-    (hext : checkExternNodes ctx = true) (href : SourceRefuses ctx.source ctx.rodata x) :
-    ∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
-      x.hostState = .refused := by
-  obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
-  have hs : Refusing ctx.source ctx.rodata (.running (.letBind v (.externCall sym args) body) e kont mach) :=
-    ⟨_, _, _, _, _, _, _, rfl, htrap⟩
-  generalize (MonoState.running (.letBind v (.externCall sym args) body) e kont mach) = s at hstar hs
+    (hext : checkExternNodes ctx = true) {s : MonoState}
+    (hstar : MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s)
+    (hs : Refusing ctx.source ctx.rodata s) :
+    (∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused) ∧
+    ∃ blk, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧ RefusedCall ctx.target x blk s := by
   generalize hinit : MonoState.init ctx.source x = s0 at hstar
   cases s0 with
   | halted o =>
@@ -1078,9 +1092,21 @@ theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
     obtain ⟨blk, hb, n, hn, hr⟩ := entry (noPriv x) code env k mc hinit
     have hm : n ∈ ctx.cert.nodes.toList := Array.mem_toList_iff.mpr (Array.mem_of_getElem? hn)
     obtain ⟨steps, hsteps⟩ := monoStepN_of_star hstar
-    exact refuses_entry ctx.target x blk hb
-      (cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
-        (entry_rel initial start zero hr) trivial (.refl _))
+    have done := cell_star_refuses hb nodes clean hext steps _ s n [] _ [] hsteps hs hm
+      (entry_rel initial start zero hr) trivial (.refl _)
+    exact ⟨refuses_entry ctx.target x blk hb done.1, blk, hb, done.2⟩
+
+/-- A source run that reaches a refused host call is a refused IR run, with the cell as the only private memory. -/
+theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx.target)
+    (nf : CheckedNarrowFacts ctx.target)
+    (root : checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert = true)
+    (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
+    (zero : loadBytes x.initMem stackCell .b8 = 0) (clean : CellClean ctx.target x)
+    (hext : checkExternNodes ctx = true) (href : SourceRefuses ctx.source ctx.rodata x) :
+    ∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused := by
+  obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
+  exact (refused_with_cell rf nf root nodes start zero clean hext hstar ⟨_, _, _, _, _, _, _, rfl, htrap⟩).1
 
 /-! ## Whole-program check (what `--certify` runs) -/
 
