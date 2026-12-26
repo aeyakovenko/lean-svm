@@ -180,7 +180,7 @@ private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvoc
     have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx)) fun x hx => hLen x (List.mem_cons_of_mem info hx)
     unfold cpiDataLensValid
     simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, hLen info List.mem_cons_self,
-      beq_self_eq_true, hNone, cpiSlotAt, List.find?_nil, true_and]
+      beq_self_eq_true, Bool.true_or, hNone, cpiSlotAt, List.find?_nil, true_and]
     unfold cpiDataLensValid at hRest
     simp only [hNone, cpiSlotAt, List.find?_nil] at hRest
     exact hRest
