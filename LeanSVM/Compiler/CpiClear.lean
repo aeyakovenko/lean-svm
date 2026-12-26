@@ -4,6 +4,7 @@ import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Compiler.LowerScratchCore
 import LeanSVM.Compiler.LowerSyscallFraming
 import LeanSVM.Compiler.CellCheck
+import LeanSVM.Compiler.CpiContract
 
 /-!
 # A source run whose calls are clear gives an IR run whose calls are clear (`lean-svm#173`)
@@ -889,7 +890,8 @@ theorem ir_clear_of_source_clear {C : Clear} {priv : Input → Ptr → Prop} {m 
   exact ⟨refines y halts, clear_of_halts entry arity run⟩
 
 /-- The same for a source run that ends at a refused host call: the guarded IR run is refused at a call that is
-    clear. `cellFree` says that the stack cell does not decide whether a reached call is clear. `nodes` and
+    clear. `stable` says that the bytes of the stack cell do not decide whether a call is clear; `cellClean.headers`
+    keeps the header and the info array of a reached call off that cell, so the decoded call is the same. `nodes` and
     `cellClean` are hypotheses of the refinement, asked here at the guarded input. -/
 theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.LowerCtx} {x : Input}
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
@@ -898,11 +900,7 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
     (start : x.hostState.stackSp = stackCell) (zero : loadBytes x.initMem stackCell .b8 = 0)
     (cellClean : CellClean ctx.target (guardInput C x)) (externs : checkExternNodes ctx = true)
     (arity : CellCheck.checkArity ctx.target = true)
-    (cellFree : ∀ blk c dst sym args rest mem, findBlock? ctx.target.entry.blocks.toList 0 = some blk →
-      CursorReach ctx.target (initCursor ctx.target x blk) c → c.stmts = .syscall dst sym args :: rest →
-      MemAgreeOutside (CellByte ctx.target.allocates) c.st.mem mem →
-      (ClearCall C sym (evalCallArgs c.st args) mem c.env ↔
-        ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env))
+    (stable : ∀ m₁ m₂ inv, MemAgreeOutside (CellByte ctx.target.allocates) m₁ m₂ → C m₁ inv → C m₂ inv)
     (clear : SourceCallsClear C ctx.source ctx.rodata x) (refuses : SourceRefuses ctx.source ctx.rodata x) :
     ∃ blk call, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧
       RefusedAt ctx.target (guardCursor C (initCursor ctx.target x blk)) call ∧
@@ -936,9 +934,14 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
     rw [inv]
     exact callClear sym args xs t rfl atoms scalars invoke taken
   have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
-    refine (cellFree blk c0 d sym rs rest mach.mem found plain head agree).1 ?_
-    rw [argsEq]
-    exact atSource
+    intro invoke taken
+    have off := cellClean.headers blk (guardCursor C c0) d rs rest found reached (invoke ▸ head)
+    change LowerStackCell.CallHeaderOff ctx.target.allocates (evalCallArgs c0.st rs) at off
+    rw [argsEq] at off taken ⊢
+    have back : MemAgreeOutside (CellByte ctx.target.allocates) mach.mem c0.st.mem := fun a h => (agree a h).symm
+    have same : invocation c0.st.mem c0.env t = invocation mach.mem c0.env t :=
+      CpiContract.invocation_agree off.1 off.2 agree
+    exact stable _ _ _ back (same ▸ atSource invoke taken)
   have none : solanaSyscallSem.call sym t c0.st.mem (guardHost C c0.env) = .none := stops
   refine ⟨blk, _, found, (reach_back arity (inProg_block (p := ctx.target) List.mem_cons_self found) reached).2 _
     (refusedAt_call (c := guardCursor C c0) head ?_), ?_⟩

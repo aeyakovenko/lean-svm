@@ -379,6 +379,12 @@ theorem good_segs {p : Program} {s s' : List IRCursor} (h : StackSegs p s s') :
     obtain ⟨hg', hb'⟩ := st.good_bottom hg
     exact ih first d ds c' cs' hm e' hg' (hb.trans (hb' c cs d ds e hm))
 
+/-- The instruction header and the info array of a call to another program miss the stack cell. Their addresses are
+arguments of the call, so the static check knows them. -/
+def CallHeaderOff (allocates : Bool) (a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64) : Prop :=
+  (∀ i < 40, ¬ CellByte allocates (a.1 + UInt64.ofNat i)) ∧
+    ∀ i < 56 * a.2.2.1.toNat, ¬ CellByte allocates (a.2.1 + UInt64.ofNat i)
+
 /-- No statement but `alloc`, and no syscall, touches the stack cell, at any cursor the run reaches. -/
 structure CellClean (p : Program) (x : Input) : Prop where
   statements : p.allocates = true → ∀ blk c s rest, findBlock? p.entry.blocks.toList 0 = some blk →
@@ -396,6 +402,9 @@ structure CellClean (p : Program) (x : Input) : Prop where
     MemAgreeOutside (CellByte p.allocates) c.st.mem mem →
     solanaSyscallSem.call sym (evalCallArgs c.st args) mem c.env = none →
     solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env = none
+  headers : ∀ blk c dst args rest, findBlock? p.entry.blocks.toList 0 = some blk →
+    CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst "sol_invoke_signed_c" args :: rest →
+    CallHeaderOff p.allocates (evalCallArgs c.st args)
 
 /-- A program that does not allocate has no private cell. -/
 theorem CellClean.of_no_alloc {p : Program} {x : Input} (h : p.allocates = false) : CellClean p x := by
@@ -406,7 +415,8 @@ theorem CellClean.of_no_alloc {p : Program} {x : Input} (h : p.allocates = false
   have same : ∀ {m m' : UInt64 → UInt8}, MemAgreeOutside (CellByte p.allocates) m m' → m' = m :=
     fun agree => funext fun a => (agree a (empty a)).symm
   refine ⟨fun on => (Bool.false_ne_true (h.symm.trans on)).elim,
-    fun _ c _ _ _ _ _ _ _ _ agree rv mem' env' run => ?_, fun _ _ _ _ _ _ _ _ _ _ agree none_ => ?_⟩
+    fun _ c _ _ _ _ _ _ _ _ agree rv mem' env' run => ?_, fun _ _ _ _ _ _ _ _ _ _ agree none_ => ?_,
+    fun _ _ _ _ _ _ _ _ => ⟨fun _ _ => empty _, fun _ _ => empty _⟩⟩
   · cases same agree
     exact ⟨mem', run, fun _ _ => rfl, fun a ha => (empty a ha).elim⟩
   · cases same agree

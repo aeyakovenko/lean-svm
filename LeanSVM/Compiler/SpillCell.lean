@@ -493,6 +493,43 @@ private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : U
     · exact Or.inl (Classical.byContradiction fun nz => nz (absurd (op.1 _ _ hOk) (by omega)))
   | _ => simp [spillInBuffer, spillAddr] at hB
 
+/-- A call to another program that `syscallKeepsCell` accepts passes no info array and keeps its header off the
+cell. -/
+theorem invoke_header_of_keeps {sp spHi frameLo : Int} {env : SpillEnv} {args : Array VReg} {ir : IRState}
+    (hHi : sp ≤ spHi) (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hOk : syscallKeepsCell spHi env "sol_invoke_signed_c" args = true) :
+    (evalCallArgs ir args).2.2.1 = 0 ∧ ∀ i < 40, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
+      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i := by
+  let v (i : Nat) := (args[i]?.map env.get).getD .unknown
+  let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+    by_cases h : i < args.size
+    · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
+      exact hRegs _
+    · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
+        ↓reduceDIte]
+      exact Or.inl trivial
+  have e1 : (evalCallArgs ir args).1 = w 0 := rfl
+  have e3 : (evalCallArgs ir args).2.2.1 = w 2 := rfl
+  simp only [syscallKeepsCell, Bool.and_eq_true, beq_iff_eq] at hOk
+  obtain ⟨count, header⟩ := hOk
+  refine ⟨?_, fun i hi a ha ha' => ?_⟩
+  · have eq : v 2 = .const 0 := count
+    have plain : (v 2).Models sp frameLo (w 2) := (models 2).resolve_right fun op => op.2.1 _ eq
+    have inside := (spillRange_models sp frameLo (v 2) (w 2) plain).2
+    rw [eq] at inside
+    have zero : (w 2).toNat = 0 := by
+      simp only [spillRange] at inside
+      have : ((0 : UInt64).toNat : Int) = 0 := rfl
+      omega
+    rw [e3]
+    exact UInt64.toNat_inj.mp zero
+  · have plain : (v 0).Models sp frameLo (w 0) := (models 0).resolve_right fun op => by
+      have := op.1 _ _ header
+      omega
+    rw [e1]
+    exact (cellSpan_away hHi plain header ha ha').ne hi
+
 /-- A program-address call that `syscallKeepsCell` accepts writes nothing below the `alloc` buffers. -/
 theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}

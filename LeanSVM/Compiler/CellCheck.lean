@@ -342,7 +342,7 @@ theorem cellClean_of_normal {facts : List CellNormal.FuncFacts} {raw norm : Prog
   have same : norm.allocates = raw.allocates := hNorm.trans hRaw.symm
   refine ⟨fun _ blk c s rest found h head noAlloc => ?_,
     fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_,
-    fun blk c dst sym args rest mem found h head agree none_ => ?_⟩
+    fun blk c dst sym args rest mem found h head agree none_ => ?_, fun blk c dst args rest found h head => ?_⟩
   · obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
     obtain ⟨c', reach, rel'⟩ := follow blk blk' found' rel c h
     obtain ⟨t, ts, head', keeps, back⟩ := rel'.disjoint head
@@ -362,6 +362,13 @@ theorem cellClean_of_normal {facts : List CellNormal.FuncFacts} {raw norm : Prog
     have := clean.refusals blk' c' dst sym args ts mem found' reach head'
     rw [rel'.st, rel'.env, same] at this
     exact this agree none_
+  · obtain ⟨blk', found', rel⟩ := CellNormal.Rel.init ok (x := x) found
+    obtain ⟨c', reach, rel'⟩ := follow blk blk' found' rel c h
+    obtain ⟨t, ts, f, head', one, holds, _⟩ := rel'.next head
+    obtain rfl : t = _ := (CellNormal.checkStmt_sound holds one).resolve_right fun w => by cases w.1
+    have := clean.headers blk' c' dst args ts found' reach head'
+    rw [rel'.st, same] at this
+    exact this
 
 /-! ## Every cursor of the run has an admissibility state -/
 
@@ -512,7 +519,10 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
       ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: rest)) st env →
       (∀ a, ActiveAndSaved fc st.stackPtr saved a → x.privateRegion a) →
       PdaWitness.isPdaSym sym = true → ∀ m, MemAgreeOutside (CellByte p.allocates) st.mem m →
-      SameReads (evalCallArgs st args) env st.mem m) : CellClean p x := by
+      SameReads (evalCallArgs st args) env st.mem m)
+    (headers : ∀ f fc d saved D dst args rest (st : IRState) (env : Host),
+      ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: rest)) st env →
+      CallHeaderOff p.allocates (evalCallArgs st args)) : CellClean p x := by
   have start : ∀ blk, findBlock? p.entry.blocks.toList 0 = some blk → Tracked p ec hs x (initCursor p x blk) := by
     intro blk found
     have sp : (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata).stackPtr =
@@ -538,7 +548,13 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
     case rodataLoad => exact ⟨fun k hk hc => safe.1 k hk (sub _ hc), safe.2⟩
     all_goals exact fun k hk hc => safe k hk (sub _ hc)
   refine ⟨fun _ => disjoint, fun blk c dst sym args rest mem found h head agree rv mem' env' run => ?_,
-    fun blk c dst sym args rest mem found h head agree none_ => ?_⟩
+    fun blk c dst sym args rest mem found h head agree none_ => ?_, fun blk c dst args rest found h head => ?_⟩
+  rotate_left
+  rotate_left
+  · obtain ⟨fc, d, saved, D, _, _, _, _, _, _, _, reach, _⟩ :=
+      Tracked.of_reach admissible covers arity (start blk found) h
+    rw [head] at reach
+    exact headers _ _ _ _ _ _ _ _ _ _ reach
   rotate_left
   · cases run : solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem c.env with
     | none => rfl
@@ -682,7 +698,15 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
       _ 32 agree pair.2⟩
   have clean : CellClean k.norm xr :=
     cellClean_of_admissible admissible rfl k.hArity k.hAllocates host.1.2 calls
-  exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals⟩ allocates k.hAllocates
+      fun _ _ _ _ _ _ _ _ _ _ reach => by
+        obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
+          valid ptr memory
+        have h := reach_invoke_header walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl hInit
+          (fun _ => zero) reach k.hAllocates
+        refine ⟨fun i small cell => h.2 i small _ cell rfl, fun i small => ?_⟩
+        rw [h.1] at small
+        exact absurd small (Nat.not_lt_zero _)
+  exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals, clean.headers⟩ allocates k.hAllocates
 
 /-- `HostSafePriv` of the emitted program of a program with `alloc`, at a top-level input. -/
 theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fcert : FrameLayoutCert}

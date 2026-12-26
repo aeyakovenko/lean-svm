@@ -104,13 +104,14 @@ theorem decodeInfos_agree {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m�
       word 32 (by decide), byte 48 (by decide), byte 49 (by decide), rest]
 
 /-- **`invEq`**: both memories decode the same call. -/
-theorem invocation_agree {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (seen : CallSeen priv env a m₁)
+theorem invocation_agree {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (header : SpanVis priv a.1 40)
+    (infoArray : SpanVis priv a.2.1 (56 * a.2.2.1.toNat))
     (agree : MemAgreeOutside priv m₁ m₂) : invocation m₁ env a = invocation m₂ env a := by
   have word : ∀ off : UInt64, off.toNat + 8 ≤ 40 → memReadU64 m₁ (a.1 + off) = memReadU64 m₂ (a.1 + off) :=
-    fun off h => eqU64 agree (vsh off 8 seen.header (by omega))
-  have first : memReadU64 m₁ a.1 = memReadU64 m₂ a.1 := eqU64 agree (vsh0 8 seen.header (by omega))
+    fun off h => eqU64 agree (vsh off 8 header (by omega))
+  have first : memReadU64 m₁ a.1 = memReadU64 m₂ a.1 := eqU64 agree (vsh0 8 header (by omega))
   simp only [invocation, decodeCpiInvocation, first, word 8 (by decide), word 16 (by decide),
-    word 24 (by decide), word 32 (by decide), decodeInfos_agree agree a.2.1 _ seen.infoArray]
+    word 24 (by decide), word 32 (by decide), decodeInfos_agree agree a.2.1 _ infoArray]
 
 /-- **`inputsVisible`**. -/
 theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat)
@@ -481,7 +482,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
           MAX_ACCOUNT_DATA_LEN.toNat) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
-    invocation_agree seen agree
+    invocation_agree seen.header seen.infoArray agree
   have records : ∀ i ∈ (invocation m₁ env a).infos, SpanVis priv i.infoPtr 56 := by
     intro i h
     have mem : ∀ (n : Nat) (p : UInt64), SpanVis priv p (56 * n) → ∀ i ∈ decodeCpiInfos m₁ p n,

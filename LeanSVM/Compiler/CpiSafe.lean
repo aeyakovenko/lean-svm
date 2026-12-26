@@ -44,6 +44,14 @@ structure Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation
 /-- `Seen` for a program: the private bytes and the stack cell that the lowering may differ on. -/
 def seenBy (priv : Ptr → Prop) (p : Program) : Clear := Seen fun a => priv a ∨ CellByte p.allocates a
 
+/-- The bytes of the stack cell do not decide `seenBy`: it looks only at the decoded call and at bytes outside the
+private region, the cell among them. -/
+theorem seenBy_stable {priv : Ptr → Prop} {p : Program} {C : Clear} (h : seenBy priv p = C) (m₁ m₂ : UInt64 → UInt8)
+    (inv : CpiInvocation) (agree : MemAgreeOutside (CellByte p.allocates) m₁ m₂) (seen : C m₁ inv) : C m₂ inv := by
+  subst h
+  have wider : MemAgreeOutside (fun a => priv a ∨ CellByte p.allocates a) m₁ m₂ := fun a no => agree a (no ∘ Or.inr)
+  exact { seen with metaKeys := fun k hk => seen.metaKeys k (eqDecodeCpiMetas wider seen.metas ▸ hk) }
+
 /-! ## The premise, in two strengths -/
 
 /-- **Every call that `p` reaches from `x` is clear.** -/
@@ -215,8 +223,9 @@ theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m :
 /--
 Order, so there is no circle: source (under the guard) -> lowered and optimized IR, by the refinements, at the
 guarded input -> `CallsClear` at the input itself. The step from the optimized IR to the ELF comes after this and
-takes `CallsClear` from here; nothing here uses it. `cellFree`: the stack cell does not decide whether a reached call
-is clear.
+takes `CallsClear` from here; nothing here uses it. That the header and the info array of a reached call miss the
+stack cell is `CellClean.headers`, which the certificate's `cellClean` proves from the spill check alone
+(`reach_invoke_header`), so it asks for no call to be clear.
 -/
 theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) (tcb : NamedFrontendTcb c f)
     (externs : checkExternNodes c.lowerReplay.ctx = true)
@@ -226,16 +235,10 @@ theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) 
     (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
     (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
     (priv : Ptr → Prop)
-    (cellFree : ∀ blk d dst sym args rest mem, findBlock? c.lowerReplay.target.entry.blocks.toList 0 = some blk →
-      CursorReach c.lowerReplay.target (initCursor c.lowerReplay.target x blk) d →
-      d.stmts = .syscall dst sym args :: rest →
-      MemAgreeOutside (CellByte c.lowerReplay.target.allocates) d.st.mem mem →
-      (ClearCall (seenBy priv c.lowerReplay.target) sym (evalCallArgs d.st args) mem d.env ↔
-        ClearCall (seenBy priv c.lowerReplay.target) sym (evalCallArgs d.st args) d.st.mem d.env))
     (clear : SourceCallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     CallsClear (seenBy priv c.lowerReplay.target) c.lowerReplay.target x ∧
       CallsClear (seenBy priv c.lowerReplay.target) c.optReplay.optProg x := by
-  generalize hC : seenBy priv c.lowerReplay.target = C at cellFree clear ⊢
+  generalize hC : seenBy priv c.lowerReplay.target = C at clear ⊢
   have contract' := contract_guard C contract
   have clean : CellClean c.lowerReplay.target (guardInput C x) :=
     c.cellClean (guardInput C x) _ contract'.serializedValid contract'.ptrEq contract'.inputRep.1
@@ -259,7 +262,7 @@ theorem callsClear_of_source (c : FullCursorReplayCertificate) (f : Entrypoint) 
         c.lowerReplay.hRoot
         (fun n hn => checkCellNode_sound c.lowerReplay.ctx n (guardInput C x) c.lowerReplay.regFacts
           c.lowerReplay.narrowFacts c.lowerReplay.hKinds clean (hall n hn))
-        start zero clean externs arity cellFree clear refuses
+        start zero clean externs arity (seenBy_stable hC) clear refuses
     refine ⟨fun blk' d entry reach => ?_, fun blk' d entry reach => ?_⟩
     · cases found.symm.trans entry
       exact clear_of_refused entry arity refused clearCall d reach
