@@ -154,7 +154,7 @@ theorem input_vis {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < ACC_M
 
 /-! ## What the built call reads -/
 
-private theorem metas_keys (entries : List MetaEntry) :
+theorem metas_keys (entries : List MetaEntry) :
     ∀ m ∈ expectedCpiMetasList entries, ∃ e ∈ entries, m.pubkeyPtr = AccountView.keyPtr e.1 := by
   induction entries with
   | nil => exact fun _ h => nomatch h
