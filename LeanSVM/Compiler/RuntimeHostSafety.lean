@@ -707,13 +707,21 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
     obtain ⟨hLen, hC⟩ := step_ite hC
     obtain ⟨hBud, _⟩ := step_ite hC
     have hPv' := Bool.or_eq_false_iff.mp hPv
-    exact ⟨hPtr, by simpa [inv, invocation] using hPv'.1, by simpa [inv, invocation] using hPv'.2, hc.baselineNone,
+    have hPtr' := Bool.or_eq_false_iff.mp hPtr
+    have hLens : cpiInfoLensValid env.callerSlots (decodeCpiInfos irMem a.2.1 a.2.2.1.toNat) = true := by
+      simpa [SvmState.ofMemMeta] using hPtr'.2
+    exact ⟨hPtr'.1, by simpa [inv, invocation] using hPv'.1, by simpa [inv, invocation] using hPv'.2,
+      hLens, hc.baselineNone,
       Prod.ext (by simpa [inv, invocation, bne] using hRc0) rfl,
       by simpa [inv, invocation, p1, cpiProp, SvmState.ofMemMeta, hc.baselineNone] using hBal,
       by simpa [inv, invocation, p1, cpiProp] using hLen, by simpa [inv, invocation, p1, cpiProp] using hBud⟩
   have hR2 : CpiReady machMem p2 env a :=
     { pointers := hR1.pointers, privileges := hc.invEq ▸ hc.privValidEq ▸ hR1.privileges,
       infos := hc.invEq ▸ hc.infosValidEq ▸ hR1.infos, baseline := hc.baselineNone,
+      recorded := by
+        change cpiInfoLensValid (invocation machMem env a).callerSlots (invocation machMem env a).infos = true
+        rw [← hc.invEq]
+        exact hR1.recorded,
       callee := hc.invEq ▸ Prod.ext (hRc.symm.trans (by simpa [inv] using congrArg Prod.fst hR1.callee)) rfl,
       balanced := by
         rw [← hc.invEq]

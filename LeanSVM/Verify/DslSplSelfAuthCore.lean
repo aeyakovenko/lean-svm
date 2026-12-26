@@ -233,9 +233,7 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
     (hProp : TransferBalanceProposal s0 src dst amt u prop)
     (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x)
     (hDec : decodeCpiInfos u.mem (buf + 104) 4 =
-      expectedCpiInfosList sA (buf + 104) [src, mint, dst, src])
-    (slots : inv.callerSlots = sA.callerSlots)
-    (hCaller : ∀ a ∈ ([src, mint, dst, src] : List AccountView), CallerAccount sA a) :
+      expectedCpiInfosList sA (buf + 104) [src, mint, dst, src]) :
     cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true := by
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hDL4 : memReadU64 u.mem (buf + 104 + 16) = sA.readU64 (src + ABI.accDataLenOffset) ∧
@@ -272,17 +270,9 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
     have kept : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true :=
       cpiGrowthOk_of_small _ _ _ (.inl (by rw [unchanged]; exact UInt64.le_refl _))
     have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8) || cpiCallerMayResize u.mem inv info) =
-          true ∧
-        (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-          | none => true
-          | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
-          true := by
+        true := by
       simp only [Bool.and_eq_true] at full
-      refine ⟨by rw [full.1.1.1.1, Bool.true_or], ?_⟩
-      split
-      · rfl
-      · exact decide_eq_true (expectedCpiInfosList_recorded (buf + 104) _ slots hCaller info (hInfos ▸ hInfo) _
-          (by assumption))
+      rw [full.1.1.1.1, Bool.true_or]
     have cells : cpiLensAgree u.mem prop info = true := by
       simp only [Bool.and_eq_true] at full
       rw [cpiLensAgree, full.1.1.2, Bool.true_or]
@@ -516,10 +506,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       (fun a ha k hk => lamportsCell_len a k ▸ geom.disjHdr a ha (8 + k) (by
         rw [UInt64.toNat_add]
         have : (8 : UInt64).toNat = 8 := rfl
-        omega)) hProp hStackPres wire.infos wire.origDataLens
-      (fun a ha => hCallerA a (by
-        simp only [views, List.mem_cons, List.not_mem_nil, or_false] at ha ⊢
-        rcases ha with h | h | h | h <;> simp [h]))
+        omega)) hProp hStackPres wire.infos
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres

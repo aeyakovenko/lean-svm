@@ -192,7 +192,8 @@ private theorem sysInvokeSignedC_ok0_dataLens
       s.callerSlots
     cpiDataLensValid s.mem (s.cpiHandler s.mem inv).2 inv (cpiActiveInfos s.mem inv) = true := by
   unfold sysInvokeSignedC at h
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
@@ -4675,8 +4676,13 @@ theorem exec_forward {s u : SvmState} {call : CpiCallArgs} {program : AccountVie
         simp only [expectedCpiInfosList, expectedCpiInfo, List.all_cons, Bool.and_eq_true]
         exact ⟨(callerSlots a List.mem_cons_self).2.2.1,
           ih (fun v hv => callerSlots v (List.mem_cons_of_mem _ hv)) (ip + 56)⟩
+  have hRecorded : cpiInfoLensValid u.callerSlots
+      (decodeCpiInfos u.mem call.infosPtr call.infosLen.toNat) = true := by
+    change cpiInfoLensValid (call.inv u).callerSlots (call.inv u).infos = true
+    rw [wire.infos]
+    refine cpiInfoLensValid_of (expectedCpiInfosList_recorded call.infosPtr views wire.origDataLens callerSlots)
   obtain ⟨t, ht⟩ := AgaveAuto.invoke_ok ixPtrNz iPtrNz' ilenLe priv hPinned
-    dataLens baseOk
+    dataLens hRecorded baseOk
     (wire.handler.symm ▸ callee) balanced budget
   have hStep : (do
         let rc ← sysInvokeSignedC call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen

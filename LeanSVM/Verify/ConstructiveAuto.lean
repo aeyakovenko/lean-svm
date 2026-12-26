@@ -1095,11 +1095,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
         memReadU64 proposed (ai.lamportsPtr + 8) = 165)
     (hAiDst : memEq32 pre.mem ai.keyPtr dst.keyPtr = true →
       ai.dataLen = 165 ∧ memReadU64 pre.mem (ai.lamportsPtr + 8) = 165 ∧
-        memReadU64 proposed (ai.lamportsPtr + 8) = 165)
-    (hMiRec : ∀ cs, cpiSlotAt inv.callerSlots mi.lamportsPtr = some cs →
-      mi.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
-    (hAiRec : ∀ cs, cpiSlotAt inv.callerSlots ai.lamportsPtr = some cs →
-      ai.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+        memReadU64 proposed (ai.lamportsPtr + 8) = 165) :
     cpiDataLensValid pre.mem proposed inv inv.infos = true := by
   have h165 : ((165 : UInt64) ≤ MAX_ACCOUNT_DATA_LEN) ∧
       ((165 : UInt64).toNat ≤ (165 : UInt64).toNat + MAX_PERMITTED_DATA_INCREASE.toNat) := by
@@ -1109,13 +1105,8 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hL : info.dataLen = 165)
       (hS0 : memReadU64 pre.mem (info.lamportsPtr + 8) = 165)
       (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
-      (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165)
-      (within : ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-        info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+      (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
       ((info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8) || cpiCallerMayResize pre.mem inv info) &&
-       (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-         | none => true
-         | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) &&
        if !cpiMetaAllowsWrite pre.mem inv info then true
        else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
@@ -1130,42 +1121,21 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       simp [cpiGrowthOk, hI1, hL]
     have hLen : (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) = true := by
       rw [hL, hS0, beq_self_eq_true]
-    have hRec : (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-        | none => true
-        | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) = true := by
-      cases found : cpiSlotAt inv.callerSlots info.lamportsPtr with
-      | none => rfl
-      | some cs => exact decide_eq_true (within cs found)
     have hAgree : cpiLensAgree pre.mem proposed info = true := by
       simp [cpiLensAgree, hI1, hS1]
-    simp only [hLen, Bool.true_or, Bool.true_and, hRec, hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [hLen, Bool.true_or, Bool.true_and, hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split
       · exact hAgree
       · simp only [hL, hI1, hAgree, decide_eq_true_eq.mpr h165.1,
           decide_eq_true_eq.mpr h165.2, Bool.and_self]
-  have small (info : CpiAccountInfo) (hL : info.dataLen = 165) :
-      ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-        info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := fun _ _ => by
-    refine Nat.le_trans ?_ (Nat.le_add_left _ _)
-    rw [hL]
-    decide
-  have recorded (info : CpiAccountInfo)
-      (within : ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-        info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
-      (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-        | none => true
-        | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) = true := by
-    cases found : cpiSlotAt inv.callerSlots info.lamportsPtr with
-    | none => rfl
-    | some cs => exact decide_eq_true (within cs found)
   unfold cpiDataLensValid
   rw [hInfos, List.all_eq_true]
   intro info hMem
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
   rcases hMem with rfl | rfl | rfl | rfl
-  · exact hCheck info hSiLen hSiSlot hSiInfo hSiSlotProp (small info hSiLen)
+  · exact hCheck info hSiLen hSiSlot hSiInfo hSiSlotProp
   · have hNotW : cpiMetaAllowsWrite pre.mem inv info = false := by
       unfold cpiMetaAllowsWrite
       split
@@ -1173,8 +1143,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       · rw [hMetas]
         simp [hMiNeSrc, hMiNeDst]
     simp [hNotW, ← hMiSlot]
-    exact recorded info hMiRec
-  · exact hCheck info hDiLen hDiSlot hDiInfo hDiSlotProp (small info hDiLen)
+  · exact hCheck info hDiLen hDiSlot hDiInfo hDiSlotProp
   · by_cases hW : cpiMetaAllowsWrite pre.mem inv info = true
     · unfold cpiMetaAllowsWrite at hW
       split at hW
@@ -1184,12 +1153,11 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
           Bool.false_or, Bool.or_eq_true] at hW
         rcases hW with hEq | hEq
         · obtain ⟨hL, hS0, hS1⟩ := hAiSrc hEq
-          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1 (small info hL)
+          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1
         · obtain ⟨hL, hS0, hS1⟩ := hAiDst hEq
-          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1 (small info hL)
+          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1
     · have hWf : cpiMetaAllowsWrite pre.mem inv info = false := Bool.eq_false_iff.mpr hW
       simp [hWf, ← hAiSlot]
-      exact recorded info hAiRec
 
 private theorem readBalanceOfMemory {t : SvmState} {proposed : Ptr → UInt8}
     {a : AccountView} {v : UInt64} (frame : ∀ x, t.mem x = proposed x)
@@ -1962,8 +1930,6 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
   have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
     refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
       hSrcLen.1 hDstLen.1 (slotNow mint (hdr _ (by simp))).symm (slotNow auth authH).symm ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
-      (fun cs found => (input.callerSlots mint (by simp)).2.2.2.length (cs := cs) (by rw [slotsInv] at found; exact found))
-      (fun cs found => (input.callerSlots auth (by simp)).2.2.2.length (cs := cs) (by rw [slotsInv] at found; exact found))
     · exact (propInfoLen si (by
         rw [actualInfos]
         exact List.mem_cons_self)).trans siSize
@@ -2041,9 +2007,24 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         MAX_TX_DATA_ALLOC := by
     rw [activeGrowth, u64_add_0, usagePre, budget]
     exact ⟨UInt64.le_refl _, input.budget⟩
+  have recorded : cpiInfoLensValid inv.callerSlots inv.infos = true := by
+    refine cpiInfoLensValid_of fun info member cs found => ?_
+    rw [actualInfos] at member
+    rw [slotsInv] at found
+    have small : info.dataLen = 165 →
+        info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := fun h => by
+      rw [h, show (165 : UInt64).toNat = 165 from rfl,
+        show MAX_PERMITTED_DATA_INCREASE.toNat = 10240 from rfl]
+      omega
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl
+    · exact small siSize
+    · exact (input.callerSlots mint (by simp)).2.2.2.length found
+    · exact small diSize
+    · exact (input.callerSlots auth (by simp)).2.2.2.length found
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL baseOk handler balanced invBudget
+    priv pinned activeDL recorded baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq
@@ -2618,8 +2599,6 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
     refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
       hSrcLen.1 hDstLen.1 (slotNow mint (hdr _ (by simp))).symm (slotNow auth authH).symm ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
-      (fun cs found => (input.callerSlots mint (by simp)).2.2.2.length (cs := cs) (by rw [slotsInv] at found; exact found))
-      (fun cs found => (input.callerSlots auth (by simp)).2.2.2.length (cs := cs) (by rw [slotsInv] at found; exact found))
     · exact (propInfoLen si (by
         rw [actualInfos]
         exact List.mem_cons_self)).trans siSize
@@ -2697,9 +2676,24 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         MAX_TX_DATA_ALLOC := by
     rw [activeGrowth, u64_add_0, usagePre, budget]
     exact ⟨UInt64.le_refl _, input.budget⟩
+  have recorded : cpiInfoLensValid inv.callerSlots inv.infos = true := by
+    refine cpiInfoLensValid_of fun info member cs found => ?_
+    rw [actualInfos] at member
+    rw [slotsInv] at found
+    have small : info.dataLen = 165 →
+        info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := fun h => by
+      rw [h, show (165 : UInt64).toNat = 165 from rfl,
+        show MAX_PERMITTED_DATA_INCREASE.toNat = 10240 from rfl]
+      omega
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl
+    · exact small siSize
+    · exact (input.callerSlots mint (by simp)).2.2.2.length found
+    · exact small diSize
+    · exact (input.callerSlots auth (by simp)).2.2.2.length found
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv pinned activeDL baseOk handler balanced invBudget
+    priv pinned activeDL recorded baseOk handler balanced invBudget
   obtain ⟨_, _, _, mem, eq, postSp, _, _, postSlot, postMem, _, _⟩ :=
     sysInvokeSignedC_ok0_elim buf infos 4 signers count pre post run
   change pre.cpiHandler pre.mem inv = _ at eq

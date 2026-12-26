@@ -146,10 +146,7 @@ theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvoc
     have member := cpiActiveInfos_mem active
     have len : (info.dataLen == memReadU64 mem (info.lamportsPtr + 8) || cpiCallerMayResize mem inv info) = true := by
       rw [← at_.lengths info member, beq_self_eq_true, Bool.true_or]
-    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨len, ?_⟩, ?_⟩
-    · split
-      · rfl
-      · exact decide_eq_true (at_.recorded info member _ (by assumption))
+    refine Bool.and_eq_true_iff.mpr ⟨len, ?_⟩
     split
     · rfl
     rename_i allows

@@ -59,7 +59,8 @@ Where the model differs from the chain:
   after a call; nothing in the DSL does that (`lean-svm#237`).
 - The model refuses some calls that Solana runs, and there the theorem's claim that the ELF cannot succeed does not
   hold: a writable meta of an executable account, and an account info that resizes an account which the caller hands
-  to another owner in the same call (both `lean-svm#267`).
+  to another owner in the same call, or an account info that is not among the metas and says a length more than
+  10240 bytes over the recorded one (all `lean-svm#267`).
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 

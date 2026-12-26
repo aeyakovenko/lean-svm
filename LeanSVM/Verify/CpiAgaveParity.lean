@@ -402,7 +402,7 @@ theorem case4a_onCurve_seed_rejected_and_offCurve_succeeds :
       unfold sysInvokeSignedC
       have hG : (ixPtr == 0 || ((2 : UInt64) != 0 && infosPtr == 0) ||
           decide ((2 : UInt64) > 255)) = false := by decide
-      simp only [hG, Bool.false_eq_true, ↓reduceIte]
+      simp only [hG]
       have hInv : decodeCpiInvocation (prepState .onCurve).mem ixPtr infosPtr 2 signerSeedsPtr 1
           (prepState .onCurve).callerProgramId (prepState .onCurve).txDataAllocated
           (prepState .onCurve).callerSlotPrivileges (prepState .onCurve).slot

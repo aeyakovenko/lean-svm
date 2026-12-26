@@ -653,7 +653,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
   unfold sysInvokeSignedC
   split
   · next hBad =>
-    simp [beq_false_of_ne hIx] at hBad
+    simp [beq_false_of_ne hIx, decodeCpiInfos, cpiInfoLensValid] at hBad
   · dsimp only [SvmState.ofMemMeta]
     rw [show decodeCpiInvocation mem ixPtr 0 0 0 0 env.callerProgramId
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch

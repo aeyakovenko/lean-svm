@@ -335,6 +335,20 @@ the callee. -/
 def raiseToLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10248 input
 def raiseOverLimit (input : Ptr) : SolanaM Unit := resizeAndCall 10249 input
 
+/-- Refuses every call with code 7. -/
+def refuse (_ : Ptr) : SolanaM Unit := SolanaM.require false 7
+
+/-- Passes, beside the account that the meta names, an info of a second account that says it has `len` bytes.
+Accounts: the program's account, another of its accounts (8 bytes), the callee. -/
+@[always_inline, inline] private def sendBeside (len : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (account, other, callee, _, _) ← Input.parse3 input
+  callWith account callee 2 fun _ infos => do
+    CPI.writeAccountInfo (infos + 56) other
+    storeU64 (infos + 56) 16 len
+
+def limitBesideMetas (input : Ptr) : SolanaM Unit := sendBeside 10248 input
+def lieBesideMetas (input : Ptr) : SolanaM Unit := sendBeside 10249 input
+
 /-- Grows its account to 5000 bytes and passes it on. Accounts: the program's account (8 bytes), the callee. -/
 def growAndPassOn (input : Ptr) : SolanaM Unit := do
   let (account, callee, _, _) ← Input.parse2 input
@@ -632,6 +646,13 @@ private def own : HarnessTx := callTx [account program 1]
 #guard own.succeeds sendLonger
 #guard own.succeeds raiseToLimit
 #guard !own.succeeds raiseOverLimit
+-- The length is checked before the callee is asked: its code 7 comes back at the limit and not over it.
+private def refused : HarnessTx := { own with cpiHandler := fun mem _ => (7, mem) }
+#guard refused.errCode? raiseToLimit == some 7
+#guard refused.errCode? raiseOverLimit == some 1
+-- OPEN: Solana runs this one.
+#guard (callTx [account program 1, account program 2]).errCode? lieBesideMetas == some 1
+#guard (callTx [account program 1, account program 2]).succeeds limitBesideMetas
 #guard own.succeeds growAndPassOn
 #guard !own.succeeds renameKey
 #guard (callTx [account program 3, account program 2, account program 1]).succeeds overwriteMarker

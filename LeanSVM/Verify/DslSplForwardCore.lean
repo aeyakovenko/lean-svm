@@ -168,9 +168,7 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
       memReadU64 origMem (i.lamportsPtr + 8) = i.dataLen ∧
       memReadU64 prop (i.infoPtr + 16) = i.dataLen ∧
       memReadU64 prop (i.lamportsPtr + 8) = i.dataLen ∧
-      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
-    (hRec : ∀ i ∈ infos, ∀ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs →
-      i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+      i.dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
     cpiDataLensValid origMem prop inv infos = true := by
   unfold cpiDataLensValid
   apply List.all_eq_true.mpr
@@ -179,14 +177,7 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
   have hLe : decide (i.dataLen.toNat ≤ i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) = true :=
     decide_eq_true (Nat.le_add_right _ _)
   have kept : cpiGrowthOk inv i i.dataLen = true := by simp [cpiGrowthOk]
-  have recorded : (match cpiSlotAt inv.callerSlots i.lamportsPtr with
-      | none => true
-      | some cs => decide (i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) =
-        true := by
-    cases found : cpiSlotAt inv.callerSlots i.lamportsPtr with
-    | none => rfl
-    | some cs => exact decide_eq_true (hRec i hi cs found)
-  refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], recorded⟩, ?_⟩
+  refine Bool.and_eq_true_iff.mpr ⟨by simp [hOrig], ?_⟩
   have agree : cpiLensAgree origMem prop i = true := by simp [cpiLensAgree, hInfo, hSlot]
   cases cpiMetaAllowsWrite origMem inv i <;> cases memEq32 origMem i.ownerPtr inv.progKeyPtr <;>
     simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hInfo, agree,
@@ -362,15 +353,12 @@ private theorem transfer_dataLensValid_4 {s0 sA u : SvmState} {inv : CpiInvocati
         ¬ inSpanNat (AccountView.dataPtr src + 64) 8 (a + ABI.accDataLenOffset + k) ∧
         ¬ inSpanNat (AccountView.dataPtr dst + 64) 8 (a + ABI.accDataLenOffset + k))
     (hProp : TransferBalanceProposal s0 src dst amt u prop)
-    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x)
-    (slots : inv.callerSlots = sA.callerSlots)
-    (hCaller : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), CallerAccount sA a) :
+    (hStackPres : ∀ x, x.toNat < STACK_MEM_HI.toNat → prop x = u.mem x) :
     cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true := by
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hDL4 := decodeCpiInfos_4_dataLens u.mem (buf + 104) sA src mint dst auth hDec
   apply cpiDataLensValid_active
   refine cpiDataLensValid_of_preserve _ _ _ _ ?_
-    (hInfos ▸ expectedCpiInfosList_recorded (inv := inv) (buf + 104) _ slots hCaller)
   intro info hInfo
   rw [hInfos] at hInfo
   have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst, auth] : List AccountView) →
@@ -746,7 +734,7 @@ theorem mirrorExecTransferChecked_fwd
         rw [UInt64.toNat_add]
         have : (8 : UInt64).toNat = 8 := rfl
         omega))
-      hProp hStackPres wire.origDataLens hCallerA
+      hProp hStackPres
   have hCallA : sA.cpiHandler u.mem (L.call.inv u) = (0, prop) := hAH ▸ hCall0
   obtain ⟨prop', hDL', hCall', hBud⟩ := budget_of_stackPreserved wire prop hCallA hDL
     (hATx ▸ geom.txOk) hStackPres

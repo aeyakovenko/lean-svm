@@ -252,12 +252,7 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
       b.slotPtr l.val + ABI.accDataLenOffset := by
     rw [u64_add_assoc]
     rfl
-  refine lens_valid (fun info h => ?_) (recorded_of (s := s) slotsAt fun info h => by
-        rw [infos] at h
-        rcases List.mem_cons.mp h with rfl | h
-        · exact ⟨_, _, rfl, (R.slot P.full).2.1⟩
-        · obtain rfl := List.mem_singleton.mp h
-          exact ⟨_, _, rfl, (R.slot T.full).2.1⟩)
+  refine lens_valid (fun info h => ?_)
   rw [infos] at h
   rcases List.mem_cons.mp h with rfl | h
   · change s.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = memReadU64 u.mem (b.slotPtr i.val +

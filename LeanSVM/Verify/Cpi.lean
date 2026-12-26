@@ -2143,6 +2143,16 @@ theorem mem_cpiActiveInfos_of_writable_head (mem : UInt64 → UInt8) (inv : CpiI
   mem_cpiActiveInfos_of_writable_find? mem inv info hPriv hWrt (by
     rw [hInfos, List.find?_cons, memEq32_self mem info.keyPtr])
 
+/-- `cpiInfoLensValid` from the bound on each info that has a record. -/
+theorem cpiInfoLensValid_of {slots : List CpiCallerSlot} {infos : List CpiAccountInfo}
+    (recorded : ∀ info ∈ infos, ∀ cs, cpiSlotAt slots info.lamportsPtr = some cs →
+      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+    cpiInfoLensValid slots infos = true := by
+  refine List.all_eq_true.mpr fun info member => ?_
+  cases found : cpiSlotAt slots info.lamportsPtr with
+  | none => rfl
+  | some cs => exact decide_eq_true (recorded info member cs found)
+
 /-- Restricting `cpiDataLensValid` from `inv.infos` to `cpiActiveInfos mem inv` preserves validity. -/
 theorem cpiDataLensValid_active (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (h : cpiDataLensValid origMem propMem inv inv.infos = true) :
