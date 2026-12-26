@@ -200,6 +200,10 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
   unfold lookBody
   refine ⟨Contract.writeWords run (t.writeU64 (run + 32) (w.idOf e)) (stateWords S'), ?_,
     (writeWords_calls ..).trans rfl⟩
+  have minNat : w.passed.minSize.toNat = la := by rw [least]
+  have checks := addr_checks (m := w.passed.minSize) (keep.inside ok.full).1 (keep.inside ok.full).2
+    (by omega) (by omega) t
+  refine then_runs checks.1 ?_
   refine then_runs (s' := t) (a := ()) (by rw [keep.marker, ok.full]; rfl) ?_
   refine then_runs (s' := t) (a := pidPtr) (by rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]) ?_
   refine then_runs (checkPassed_runs reads keep.pid w.passed ok.lamports ok.writable ok.owner ok.least ok.exact_
@@ -213,6 +217,7 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
     have here := blk.key k (by simpa using lt)
     rw [show UInt64.ofNat (56 + 8 * k) = 56 + UInt64.ofNat (8 * k) by rw [UInt64.ofNat_add]; rfl] at here
     rw [here, List.getElem_map]
+  refine then_runs checks.2 ?_
   refine then_runs (checkRefs_runs slot w.backRefs 56 keys fun r mem => ?_) ?_
   · have fits := refFits r mem
     rw [reads.field r.1 (by change r.1.toNat + 32 ≤ (UInt64.ofNat e.acct.data.size).toNat; omega), keep.refs r mem]
@@ -328,7 +333,17 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
   obtain ⟨post, written, calls⟩ := written
   refine ⟨post, ?_, calls⟩
   unfold writeBody
+  have minNat : w.passed.minSize.toNat = la := by
+    obtain ⟨-, -, least, -⟩ := wf.passed
+    rw [least]
+  have info := b.slot_info full
+  have room : (b.slotPtr j).toNat + 88 + e.acct.data.size < 2 ^ 64 := by
+    rw [← data, mem.size]
+    exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) info.2.1
+  have checks := addr_checks (m := w.passed.minSize) info.1 room (by omega) (by omega) s
+  refine then_runs checks.1 ?_
   refine then_runs marked ?_
+  refine then_runs checks.2 ?_
   refine then_runs (s' := s) (a := w.idOf e) ?_ ?_
   · have le : w.table.accId.toNat + 8 ≤ (D j).size := by rw [data]; omega
     have word := window.word w.table.accId.toNat le
@@ -350,7 +365,7 @@ theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List 
     (on : OnStack run) (all : count.toNat = es.length) (small : ∀ e ∈ es, e.acct.data.size < 2 ^ 64)
     (facts : ∀ (k : Nat) (lt : k < es.length) (u : SvmState),
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t0.mem a) →
-      Entry w x es[k] u (ptr k) head pidPtr T slot ∧ AccountView.nextCursor (ptr k) u = .ok (ptr (k + 1)) u) :
+      Entry w x es[k] u (ptr k) head pidPtr T slot ∧ (es[k].dup = false → AccountView.nextPassed (ptr k) u = .ok (ptr (k + 1)) u)) :
     ∀ (m k : Nat) (i last : UInt64) (S S' : State) (t : SvmState), es.length - k = m → i.toNat = k → k ≤ es.length →
       Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) →
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t.mem a = t0.mem a) →
@@ -396,7 +411,7 @@ theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List 
         ⟨fun e m => pairs.1 _ (List.mem_map.mpr ⟨e, m, rfl⟩), pairs.2⟩ folded
       refine ⟨post, ?_, calls.trans calls1⟩
       rw [lookLoop, dite_eq_right more]
-      exact then_runs body (then_runs (facts k lt t1 same').2 rest)
+      exact then_runs body (then_runs ((facts k lt t1 same').2 (admit_facts (admits _ (List.mem_cons_self ..))).1) rest)
 
 theorem writeLoop_runs {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {b : TxSlotBundle c ms sg ix pid ms.length} (wf : w.WellFormed) {es : List TrailEntry}

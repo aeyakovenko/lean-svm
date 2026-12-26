@@ -29,6 +29,7 @@ private theorem refs_ok (x : Query.Inputs (Fin n)) (e : TrailEntry) : ∀ refs :
 structure Entry (w : Walk n len la lr α γ δ ρ) (x : Query.Inputs (Fin n)) (e : TrailEntry) (s : SvmState)
     (acc head pidPtr : Ptr) (T : ByteArray) (slot : Fin n → Ptr) : Prop where
   marker : ∀ err, AccountView.requireNonDup acc err s = if e.dup then .err err s else .ok () s
+  inside : e.dup = false → 0x400000000 ≤ acc.toNat ∧ acc.toNat + 88 + e.acct.data.size < 2 ^ 64
   reads : e.dup = false → ReadsAs s acc e
   data : e.dup = false → Window s (AccountView.dataPtr acc) e.acct.data
   records : Records w s head T
@@ -57,6 +58,20 @@ theorem Block.newLast {t : SvmState} {run : Ptr} {S : State} {last pidPtr : UInt
   · rw [e48, other 48 (by omega) (by omega), ← e48, blk.pid]
   · rw [other (56 + 8 * k) (by omega) (by omega), blk.key k lt']
 
+/-- The two address checks of a turn pass for an account that lies in the input. -/
+theorem addr_checks {acc : Ptr} {size : Nat} {m : UInt64} (lo : 0x400000000 ≤ acc.toNat)
+    (hi : acc.toNat + 88 + size < 2 ^ 64) (le : m.toNat ≤ size) (pos : 0 < m.toNat) (s : SvmState) :
+    inputAddr acc (88 + m) s = .ok acc s ∧
+      inputAddr (AccountView.dataPtr acc) m s = .ok (AccountView.dataPtr acc) s := by
+  have room : (88 + m).toNat = 88 + m.toNat := by
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt (show 88 + m.toNat < 2 ^ 64 by omega)
+  have data : (AccountView.dataPtr acc).toNat = acc.toNat + 88 :=
+    u64_add_toNat_noWrap (show acc.toNat + 88 < 2 ^ 64 by omega)
+  have lo' : (0x400000000 : UInt64).toNat ≤ acc.toNat := lo
+  exact ⟨inputAddr_ok lo' (by omega) (by omega) s,
+    inputAddr_ok (by rw [data]; omega) pos (by rw [data]; omega) s⟩
+
 theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEntry} {t post : SvmState}
     {acc head run pidPtr : Ptr} {T : ByteArray} {slot : Fin n → Ptr} {S : State} {last : UInt64}
     (on : OnStack run) (blk : Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)))
@@ -71,6 +86,9 @@ theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEnt
   obtain ⟨noSigner, noMagic, tagFits⟩ := wf.unchecked
   have keep := facts t fun _ _ => rfl
   unfold lookBody at ok
+  obtain ⟨q0, s0, checked0, ok⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ok
+  obtain ⟨e0, e1⟩ := inputAddr_inv checked0
+  rw [e0, e1] at ok
   obtain ⟨_, s1, nondup, tail1⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ok
   rw [keep.marker] at nondup
   have full : e.dup = false := by
@@ -94,6 +112,9 @@ theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEnt
   have size : la ≤ e.acct.data.size := by
     have := UInt64.le_iff_toNat_le.mp atLeast
     rwa [UInt64.toNat_ofNat_of_lt' small, least] at this
+  obtain ⟨q5, s5, checked5, tail3⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail3
+  obtain ⟨e0, e1⟩ := inputAddr_inv checked5
+  rw [e0, e1] at tail3
   obtain ⟨_, s4, refs, tail4⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail3
   have keys : ∀ (k : Nat) (lt : k < w.backRefs.length),
       t.readU64 (run + (56 + UInt64.ofNat (8 * k))) = AccountView.keyPtr (slot w.backRefs[k].2) := by

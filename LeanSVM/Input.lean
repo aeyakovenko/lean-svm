@@ -137,6 +137,24 @@ theorem inputAddr_ok {p room : UInt64} (hLo : 0x400000000 ≤ p.toNat) (hRoom : 
   else
     return acc + 8
 
+theorem AccountView.nextPassed_bind (acc : AccountView) :
+    AccountView.nextPassed acc = inputAddr acc 88 >>= fun a => AccountView.nextCursor a := by
+  unfold AccountView.nextPassed AccountView.nextCursor
+  rfl
+
+/-- A check that passes gives the address itself and changes nothing. -/
+theorem inputAddr_inv {p room q : UInt64} {s t : SvmState} (h : inputAddr p room s = .ok q t) : q = p ∧ t = s := by
+  unfold inputAddr SolanaM.require at h
+  by_cases h1 : p >= 0x400000000
+  · by_cases h2 : p < 0 - room
+    · rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)] at h
+      cases h
+      exact ⟨rfl, rfl⟩
+    · rw [ite_eq_left (decide_eq_true h1), ite_eq_right (by simpa using h2)] at h
+      cases h
+  · rw [ite_eq_right (by simpa using h1)] at h
+    cases h
+
 /-! ### Inline 32-Byte Pubkey Equality & Copy (Zero Syscall, Unrolled 4x u64) -/
 
 /-- Compare two 32-byte Pubkeys at `p1` and `p2` using 4 unrolled `u64` loads.

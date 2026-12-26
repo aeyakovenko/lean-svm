@@ -107,7 +107,8 @@ theorem passed_facts (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.lengt
     let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
     Entry w (trailingInputs c ms sg ix pid (prefixIndex n count) n) (trailingEntries c ms sg n)[k] u
         (b.slotPtr (n + k)) (b.dataPtr h) cur.pid (b.acct h).data cur.slot ∧
-      AccountView.nextCursor (b.slotPtr (n + k)) u = .ok (b.slotPtr (n + (k + 1))) u := by
+      ((trailingEntries c ms sg n)[k].dup = false →
+        AccountView.nextPassed (b.slotPtr (n + k)) u = .ok (b.slotPtr (n + (k + 1))) u) := by
   intro b cur
   have inMs := passed_lt lt
   have dec := decodeTrailing (l := len.toNat) b (prefixIndex n count) prefixFull (t := u) uFrame long n count
@@ -123,12 +124,20 @@ theorem passed_facts (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.lengt
   rw [split] at walks
   obtain ⟨marker, reads, _⟩ := walks
   have uMem : Mem b (fun j => (b.acct j).data) u := Mem.start uFrame
-  refine ⟨⟨marker, reads, fun nd => ?_, ⟨uMem.window hFull, inside⟩, ?_, fun r _ => ?_⟩, ?_⟩
+  refine ⟨⟨marker, fun nd => ?_, reads, fun nd => ?_, ⟨uMem.window hFull, inside⟩, ?_, fun r _ => ?_⟩, fun nd => ?_⟩
+  · have info := b.slot_info (passed_full (pid := pid) bounds lt nd)
+    rw [passed_get lt]
+    exact ⟨info.1, Nat.lt_of_le_of_lt (Nat.le_add_right _ _) info.2.1⟩
   · have win := uMem.window (passed_full (pid := pid) bounds lt nd)
     rw [passed_get lt]
     exact win
   · exact dec.key .program trivial
   · exact dec.key (.account r.2) trivial
-  · exact nextCursor_slot b uFrame inMs
+  · have info := b.slot_info (passed_full (pid := pid) bounds lt nd)
+    have high : (b.slotPtr (n + k)).toNat + (88 : UInt64).toNat < 2 ^ 64 :=
+      Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)) info.2.1
+    rw [AccountView.nextPassed_bind]
+    exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, _, inputAddr_ok info.1 (by decide) high u,
+      nextCursor_slot b uFrame inMs⟩
 
 end LeanSVM.Verify.PassedWalk

@@ -68,6 +68,9 @@ theorem writeBody_ok (wf : w.WellFormed) {e : TrailEntry} {g : Walk.Done} {post 
     rw [room, show (32 : UInt64).toNat = 32 from rfl] at hx
     exact apart x (by omega) (by omega)
   unfold writeBody at ok
+  obtain ⟨q0, s0, checked0, ok⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ok
+  obtain ⟨e0, e1⟩ := inputAddr_inv checked0
+  rw [e0, e1] at ok
   obtain ⟨_, s1, nondup, tail1⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ok
   have pureState : s1 = s := by
     unfold AccountView.requireNonDup at nondup
@@ -75,6 +78,9 @@ theorem writeBody_ok (wf : w.WellFormed) {e : TrailEntry} {g : Walk.Done} {post 
     cases load
     exact ((require_ok_iff ..).mp req).2
   rw [pureState] at tail1
+  obtain ⟨q5, s5', checked5, tail1⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail1
+  obtain ⟨e2, e3⟩ := inputAddr_inv checked5
+  rw [e2, e3] at tail1
   have idLoad : loadU64 (AccountView.dataPtr (b.slotPtr j)) w.table.accId s = .ok (w.idOf e) s := by
     have le : w.table.accId.toNat + 8 ≤ (D j).size := by rw [data]; omega
     have word := window.word w.table.accId.toNat le
