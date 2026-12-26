@@ -168,6 +168,14 @@ def sysvarPtrOk (allocLo : Option Int) (spLo spHi : Int) (ancSpills allSpills wr
   | .stackPtr .. => spillAccessOkFrameRel spLo spHi ancSpills allSpills written true p n
   | .regionPtr bl bh _ _ => allocLo.any (fun lo => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8)) && spillWritable p n
   | _ => false
+/-- What a program with `alloc` may pass to another program: no signer seeds, and an instruction header in a buffer
+of `alloc`, where no register is saved. -/
+def invokeArgsOk (allocLo : Option Int) (env : SpillEnv) (args : Array VReg) : Bool :=
+  let header := (args[0]?.map env.get).getD .unknown
+  ((args[4]?.map env.get).getD .unknown) == .const 0 &&
+    match spillAddr header with
+    | .regionPtr bl bh _ _ => allocLo.any (fun lo => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8)) && spillWritable header 40
+    | _ => false
 private def syscallPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) : SpillEnv :=
   let base := match dst? with | some d => env.set d .unknown | none => env
   if useWalk then ⟨base.entries, base.affRels, [], []⟩ else base
@@ -212,8 +220,9 @@ private def stepSpillStmtWith (acc : SpillCheckOps) (cert : SpillProgCert) (u : 
   -- must not be overwritten, and only this analysis knows where a buffer is.
   | .syscall dst? sym args =>
       if cert.allocLo.isNone || (syscallKeepsCell spHi st.1 sym args &&
-          (sysvarSlotBytes? sym).all fun n =>
-            acc.host u spLo spHi st.2.1 ((args[0]?.map st.1.get).getD .unknown) n) then
+          (((sysvarSlotBytes? sym).all fun n =>
+              acc.host u spLo spHi st.2.1 ((args[0]?.map st.1.get).getD .unknown) n) &&
+            (sym != "sol_invoke_signed_c" || invokeArgsOk cert.allocLo st.1 args))) then
         some (syscallPostEnv cert.useAccWalk st.1 dst?,
           writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
           if cert.useAccWalk then spillStmtClean spLo spHi st.1 (.syscall dst? sym args) st.2.2 else st.2.2)
@@ -1445,8 +1454,22 @@ private theorem stepSpillStmtWith_syscall_host {acc cert u spLo spHi stackAllocB
     · rw [Option.isNone_iff_eq_none] at no
       rw [no] at some
       cases some
-    · have := (Bool.and_eq_true _ _ |>.mp ok).2
+    · have := (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp ok).2).1
       rwa [len] at this
+  · cases hStep
+private theorem stepSpillStmtWith_syscall_invoke {acc cert u spLo spHi stackAllocBytes st d a st'}
+    (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st (.syscall d "sol_invoke_signed_c" a) = some st')
+    (some : cert.allocLo.isSome = true) : invokeArgsOk cert.allocLo st.1 a = true := by
+  simp only [stepSpillStmtWith] at hStep
+  split at hStep
+  · rename_i ok
+    rw [Bool.or_eq_true] at ok
+    rcases ok with no | ok
+    · rw [Option.isNone_iff_eq_none] at no
+      rw [no] at some
+      cases some
+    · have := (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp ok).2).2
+      simpa using this
   · cases hStep
 private theorem regs_of_env {sp frameLo : Int} {env : SpillEnv} {ir : IRState} {walk? : Option SpillWalkSpec}
     {clean : Bool} {k? : Option Nat} (hPre : SpillEnvModels sp frameLo env ir walk? clean k?) (r : VReg) :
@@ -7947,8 +7970,9 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _
   | callTagWord _ _ _ _ => trivial
   · exact frameSafe_of_frameSpill hLay hCert hSpLo hSpHi hPrivEq
-/-- In an accepted program the header of a call to another program misses the stack cell, and the call passes no
-info array. From the spill check alone: nothing is asked about what the call reads. -/
+/-- In an accepted program a call to another program passes no signer seeds and no info array, and its header misses
+both the stack cell and the private region. From the spill check alone: nothing is asked about what the call
+reads. -/
 theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
     (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -7962,22 +7986,77 @@ theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
     {f fc d saved D dst args ss ir env}
     (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env)
     (alloc : p.allocates = true) :
-    (evalCallArgs ir args).2.2.1 = 0 ∧
-      ∀ i < 40, ∀ a, cellOf p a → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i := by
-  have hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
-      ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a :=
-    fun _ _ _ _ _ _ _ hr a ha => hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr a ha
-  obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+    (evalCallArgs ir args).2.2.1 = 0 ∧ (evalCallArgs ir args).2.2.2.2 = 0 ∧
+      (∀ i < 40, ∀ a, cellOf p a → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i) ∧
+      ∀ i < 40, ¬ x.privateRegion ((evalCallArgs ir args).1 + UInt64.ofNat i) := by
+  have hMaxF := (checkFrameLayout_max hLay).2
+  obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
       (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
   obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
   have some : scert.allocLo.isSome = true := (checkSpillProgWith_floor hProg).trans alloc
-  suffices h : (evalCallArgs ir args).2.2.1 = 0 ∧ ∀ i < 40, ∀ a : UInt64, stackCell.toNat ≤ a.toNat →
-      a.toNat < stackCell.toNat + 8 → a ≠ (evalCallArgs ir args).1 + UInt64.ofNat i from
-    ⟨h.1, fun i hi a ha => h.2 i hi a ha.2.1 ha.2.2⟩
-  exact invoke_header_of_keeps (ir := ir) (frameLo := scert.frameLo) hHi (regs_of_env hMod)
+  obtain ⟨count, header⟩ := invoke_header_of_keeps (ir := ir) (frameLo := scert.frameLo) hHi (regs_of_env hMod)
     (stepSpillStmtWith_syscall_keeps hStep some)
+  have ok := stepSpillStmtWith_syscall_invoke hStep some
+  simp only [invokeArgsOk, Bool.and_eq_true, beq_iff_eq] at ok
+  obtain ⟨unsigned, buffer⟩ := ok
+  refine ⟨count, ?_, fun i hi a ha => header i hi a ha.2.1 ha.2.2, fun i hi inside => ?_⟩
+  · cases ha : args[4]? with
+    | none =>
+      have : ¬ 4 < args.size := fun lt => by rw [Array.getElem?_eq_getElem lt] at ha; cases ha
+      show (if h : 4 < args.size then ir.vregs args[4] else 0) = 0
+      rw [dif_neg this]
+    | some r =>
+      have lt : 4 < args.size := (Array.getElem?_eq_some_iff.mp ha).1
+      have at_ : args[4] = r := (Array.getElem?_eq_some_iff.mp ha).2
+      show (if h : 4 < args.size then ir.vregs args[4] else 0) = 0
+      rw [dif_pos lt, at_]
+      rw [ha] at unsigned
+      simp only [Option.map_some, Option.getD_some] at unsigned
+      have model : (preEnv.get r).Models (ir.stackPtr.toNat : Int) scert.frameLo (ir.vregs r) :=
+        (regs_of_env hMod r).resolve_right fun op => op.2.1 _ unsigned
+      have inside := (spillRange_models _ _ _ _ model).2
+      rw [unsigned] at inside
+      simp only [spillRange] at inside
+      have : ((0 : UInt64).toNat : Int) = 0 := rfl
+      exact UInt64.toNat_inj.mp (by change (ir.vregs r).toNat = 0; omega)
+  · cases ha : args[0]? with
+    | none =>
+      rw [ha] at buffer
+      simp [spillAddr] at buffer
+    | some r =>
+      rw [ha] at buffer
+      simp only [Option.map_some, Option.getD_some] at buffer
+      rw [evalCallArgs_fst ir ha] at inside
+      have span := (Bool.and_eq_true _ _ |>.mp (stepSpillStmtWith_syscall_keeps hStep some)).2
+      simp only [syscallKeepsCell, ha, Option.map_some, Option.getD_some] at span
+      refine with_envModels_reg_val hMod r (P := False) fun k' hReg => ?_
+      cases hv : spillAddr (preEnv.get r)
+      all_goals rw [hv] at buffer
+      all_goals try exact Bool.noConfusion buffer
+      rename_i bl bh l h
+      dsimp only at buffer
+      rw [Bool.and_eq_true] at buffer
+      obtain ⟨floor, writable⟩ := buffer
+      have plain := plain_of_cellSpan hReg (by decide : 0 < 40) span
+      have hM := plain
+      unfold SpillVal.Models at hM
+      rw [hv] at hM
+      dsimp only at hM
+      cases eq : scert.allocLo with
+      | none => rw [eq] at floor; cases floor
+      | some lo =>
+        rw [eq] at floor
+        simp only [Option.any_some, decide_eq_true_eq] at floor
+        simp only [spillWritable, hv, Bool.and_eq_true, decide_eq_true_eq] at writable
+        have low := (checkSpillProgWith_floorRange hProg lo eq).1
+        have frames := (checkSpillProgWith_floorAt hProg eq).2.2.2
+        have below := frameSpillPrivate_bounds hMaxF hCert hSpLo hSpHi (hPrivEq ▸ inside)
+        have hAdd : (ir.vregs r + UInt64.ofNat i).toNat = (ir.vregs r).toNat + i := by
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega)]
+          exact Nat.mod_eq_of_lt (by have := (ir.vregs r).toNat_lt; omega)
+        omega
 
 /-- A host call of an accepted program leaves the stack cell alone, on any memory the machine may have. -/
 theorem reach_syscall_keeps_cell {fcert scert p ec hs} {x : Input}
