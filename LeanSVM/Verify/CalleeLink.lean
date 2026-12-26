@@ -877,7 +877,7 @@ theorem not_inSpan_copy {cs' : SvmState} {slotPtr x : Ptr} {info : CpiAccountInf
     per nested instruction inside the nested callee `R` (e.g. System or SPL Token invoked
     by the linked callee `Q`), and copies all writable changes back to the caller `P`
     when `Q` returns. Lamport conservation / owner-change guards for the outer call are
-    enforced by `sysInvokeSignedC` in `.committed` mode (`cpiCommittedWritebackOk`). -/
+    enforced by `sysInvokeSignedC` in `.committed` mode (`cpiLamportsBalanced`). -/
 def commitOneCpiAccount (origMem : UInt64 → UInt8) (inv : CpiInvocation) (cs' : SvmState)
     (slotPtr : Ptr) (info : CpiAccountInfo) (curMem : UInt64 → UInt8) : UInt64 → UInt8 :=
   if !cpiMetaAllowsWrite origMem inv info then

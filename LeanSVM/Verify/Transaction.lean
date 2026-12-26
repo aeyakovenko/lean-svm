@@ -94,8 +94,8 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     instructions that run (`InstructionsAccount`).
 
     Calls of `progId` into other programs are inside `ours`. What they may change is `CpiPolicyNested`, and
-    `linked` and `returns` are arbitrary: which callees have their writes to other owners' accounts copied
-    back (never SPL Token or System, `PinnedUnlinked`), and what each call returns. `call_keeps_bytes` and
+    `linked` and `returns` are arbitrary: which callees have their writes to the owner and data of other owners'
+    accounts copied back (never SPL Token or System, `PinnedUnlinked`), and what each call returns. `call_keeps_bytes` and
     `call_keeps_lamports` say what a call leaves of the accounts of `progId`.
 
     A call tree is written as consecutive entries: an instruction of `p` that calls `q` and then `progId` is

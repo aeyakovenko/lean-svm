@@ -383,6 +383,9 @@ private structure State where
   decls : Array String := #[]
   /-- The blocks' code, a block before the blocks cut out of it. -/
   codes : Array String := #[]
+  /-- For each block's code: the code it is cut from, the way down from there, and how many cuts
+  lie between that one and it. -/
+  cuts : List (String × String × List Nat × Nat) := []
   funs : Array String := #[]
   joins : List (MonoVar × Join) := []
   /-- The list of joins here, in the script of the block: `J` and what the block has declared. -/
@@ -625,6 +628,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let xs ← [a, b].mapM (word env)
     endsWith ".erased" s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}"
       s!"{lib}node_returnData {argList (xs.map (·.2))}"
+  | .letBind v (.externCall "sol_get_clock_sysvar" [.var p])
+      (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
+    unless v' == v && r == v && s == v do fail "a clock read of another shape"
+    let (tp, pp) ← word env p
+    let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
+    pure (s!"{svm}sysGetClock {tp} >>= fun x{x} =>\n{t}",
+      s!"refine {lib}node_clock {argList [pp]} (fun x{x} _ => ?_)" :: q)
   | .letBind v (.app fn args) rest@(.cases s alts@((0, [x, y], b) :: _) none) => do
     unless s == v do return (← appStep parent path env v fn args rest)
     let effect (value : Value) (binder act rule : String) := do
@@ -659,6 +670,10 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     | `LeanSVM.rawStoreU16, [.var a, .var w, .var st] => store 16 a w st
     | `LeanSVM.rawStoreU32, [.var a, .var w, .var st] => store 32 a w st
     | `LeanSVM.rawStoreU64, [.var a, .var w, .var st] => store 64 a w st
+    | `LeanSVM.rawStackAlloc, [.var n, .var st] =>
+      let (tn, pn) ← word env n
+      access (.word s!"x{x}") s!"x{x}" s!"{svm}rawStackAlloc {tn}" "apply_stackAlloc"
+        [pn, (← bound env st).proof]
     | `LeanSVM.AccountView.nextCursor, [.var a, .var st] =>
       let (ta, pa) ← word env a
       let pst := (← bound env st).proof
@@ -997,10 +1012,16 @@ private partial def block (parent : String) (path : List Nat) (env : Env) (code 
 private partial def blockAt (n : Nat) (parent : String) (path : List Nat) (env : Env) (code : MonoCode) :
     ReadM (String × String) := do
   let name := s!"meaningBlk{n}"
+  -- A cut from the block before would make unfolding the last of `n` blocks `n` deep, so blocks
+  -- are cut from one in every 16.
+  let (anchor, full, links) := match (← get).cuts.find? (·.1 == parent) with
+    | some (_, anchor, above, links) =>
+      if links < 16 then (anchor, above ++ path, links + 1) else (parent, path, 1)
+    | none => (parent, path, 1)
   let cut :=
     s!"def {name}Code : _root_.LeanSVM.Compiler.LowerSource.MonoCode :=\n" ++
-    s!"  {lib}subCode {path} {parent}\n\n"
-  modify fun s => { s with codes := s.codes.push cut }
+    s!"  {lib}subCode {full} {anchor}\n\n"
+  modify fun s => { s with codes := s.codes.push cut, cuts := (s!"{name}Code", anchor, full, links) :: s.cuts }
   let mut params := ""
   let mut args := ""
   let mut hyps := ""
@@ -1321,7 +1342,7 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     let source := if isEntry then
         -- The entry is compared with the source at the address where the input is.
         s!"theorem meaningEntry_source : {fn} {svm}ACC_MEM_LO = _root_.{entry} {svm}ACC_MEM_LO := by\n" ++
-        s!"  try delta {blocks}\n"
+        s!"  delta {fn}\n"
       else
         -- A recursive function is compared with the unfolding of its source once.
         let unfold := if measure.isSome then
@@ -1373,7 +1394,13 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"      | {pattern} => {runValue}\n" ++
       s!"      | _ => fun _ => _root_.Option.none,\n" ++
       s!"    {meas}⟩\n\n" ++
-      (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]\n\n")
+      (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]" ++
+        -- The entry's blocks, and the functions without a theorem of their own, are opened one at a
+        -- time as the comparison reaches them.
+        (if isEntry then
+          s!" blocks [{", ".intercalate (st.funs.toList.reverse ++ copies)}]" ++
+            (if sources.isEmpty then "" else s!" calls [{", ".intercalate sources}]")
+        else "") ++ "\n\n")
     if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
     let total := s.monadic && !isEntry && !fails f.body &&
       (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
@@ -1510,13 +1537,14 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
     s!"theorem neverErr0 : _root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0\n" ++
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
-    s!"  delta {" ".intercalate allFuns}\n" ++
-    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}svm_code_step)\n\n" ++
+    s!"  repeat' (first | {String.join (recursive.map (s!"with_reducible apply {·} | "))}" ++
+      -- Before the step: it would unfold past a recursive call that a lemma above closes.
+      s!"svm_open [{", ".intercalate allFuns}] | svm_code_step)\n\n" ++
     correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
       "sourceCorrespondenceOrRefuses" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.
     (if LeanSVM.Compiler.Meaning.noRefusal m then
-      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " _root_.rfl"
+      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " (by decide +kernel)"
     else "")
 
 end LeanSVM.Compiler.MeaningGen

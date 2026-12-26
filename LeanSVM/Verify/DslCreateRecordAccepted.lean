@@ -144,7 +144,7 @@ theorem allocate_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
     have at80 : b.slotPtr i.val + ABI.accLamportsOffset + 8 = b.slotPtr i.val + ABI.accDataLenOffset := by
       rw [u64_add_assoc]
       rfl
-    refine ⟨_, space, modelled.trans answer, by omega, ?_, ?_⟩
+    refine ⟨_, space, modelled.trans answer, by omega, ?_, ?_, ?_⟩
     · change memReadU64 (memZeroBytes (memWriteU64 (memWriteU64 mem (p + 16) space) (b.slotPtr i.val +
         ABI.accLamportsOffset + 8) space) (AccountView.dataPtr (b.slotPtr i.val)) space.toNat) (p + 16) = space
       rw [at80]
@@ -165,6 +165,21 @@ theorem allocate_works (R : Ready b s) (full : b.nonDup j = true) (system : accK
       refine memZeroBytes_outside _ _ x _ (by omega) fun h => ?_
       unfold inSpanNat at h
       omega
+    · have at72 := ptr_add (b := b.slotPtr i.val) ABI.accLamportsOffset 72 (by omega)
+      change memReadU64 (memZeroBytes (memWriteU64 (memWriteU64 mem (p + 16) space) (b.slotPtr i.val +
+        ABI.accLamportsOffset + 8) space) (AccountView.dataPtr (b.slotPtr i.val)) space.toNat) _ = _
+      rw [at80]
+      refine memReadU64_eq_of_span (by omega) fun x hx => ?_
+      unfold inSpan at hx
+      refine (memZeroBytes_outside _ _ x _ (by omega) fun h => ?_).trans
+        ((memWriteU64_outside _ _ x _ (by omega) fun h => ?_).trans
+          (memWriteU64_outside _ _ x _ (by omega) fun h => ?_))
+      · unfold inSpanNat at h
+        omega
+      · unfold inSpan at h
+        omega
+      · unfold inSpan at h
+        omega
   rw [sp] at run stack
   exact ⟨t, steps.trans run, fun room x low top => (stack (by omega) x (by omega) top).trans (above x low)⟩
 
@@ -312,12 +327,19 @@ theorem assign_works (R : Ready b s) (full : b.nonDup j = true) (system : accKey
     refine ⟨prop, _, modelled.trans answer, by
       rw [length]
       exact short, (memReadU64_eq_of_span (by omega) fun x hx => kept x fun h => ?_).trans asked.length,
-      (memReadU64_eq_of_span (m2 := d.mem) (by omega) fun x hx => ?_)⟩
+      (memReadU64_eq_of_span (m2 := d.mem) (by omega) fun x hx => ?_),
+      memReadU64_eq_of_span (by
+        have := ptr_add (b := b.slotPtr i.val) ABI.accLamportsOffset 72 (by omega)
+        omega) fun x hx => kept x fun h => ?_⟩
     · unfold inSpan at hx
       unfold inSpanNat at h
       omega
     · unfold inSpan at hx
       refine (kept x fun h => ?_).trans (at112 x (by omega))
+      unfold inSpanNat at h
+      omega
+    · have at72 := ptr_add (b := b.slotPtr i.val) ABI.accLamportsOffset 72 (by omega)
+      unfold inSpan at hx
       unfold inSpanNat at h
       omega
   rw [sp] at run stack

@@ -198,8 +198,6 @@ private theorem mkWitness_sp (storedPk progPk : Pubkey) :
     (mkWitnessState storedPk progPk).stackSp = STACK_MEM_HI := rfl
 private theorem mkWitness_base (storedPk progPk : Pubkey) :
     (mkWitnessState storedPk progPk).cpiBaselineMem = none := rfl
-private theorem mkWitness_link (storedPk progPk : Pubkey) :
-    (mkWitnessState storedPk progPk).linkedCalleeProgs = [] := rfl
 private theorem mkWitness_tx (storedPk progPk : Pubkey) :
     (mkWitnessState storedPk progPk).txDataAllocated = 0 := rfl
 
@@ -210,7 +208,6 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (hPriv0 : s.callerSlotPrivileges = fun _ => none)
     (hH0 : s.cpiHandler = fun m _ => (0, m))
     (hBase0 : s.cpiBaselineMem = none)
-    (hLink0 : s.linkedCalleeProgs = [])
     (hTx0 : s.txDataAllocated = 0) :
     ∃ t, invokeBoundExt runtimeTarget 128 16 progAcc (coreWithdrawIx 42000) wEntriesRO none wCur
       Err.incorrectProgramId s = .ok () t := by
@@ -343,12 +340,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
         omega
       refine ⟨u.mem, cpiDataLensValid_of_no_write _ _ _ hRO hLens, ?_, ?_, ?_⟩
       · rw [hH1, hH0]
-      · dsimp only
-        intro hLink hMode
-        have hEmpty : s1.linkedCalleeProgs = [] := hLink1.trans hLink0
-        rw [hEmpty] at hLink
-        simp [cpiModeOf, hLink] at hMode
-        cases hMode
+      · exact beq_self_eq_true _
       · have hTxS1 : s1.txDataAllocated = 0 := hTx1.trans hTx0
         rw [hTxS1, cpiTotalDataIncrease_same_of_no_write _ _ _ hRO]
         exact ⟨Nat.le_refl _, by decide⟩)
@@ -383,7 +375,6 @@ theorem witness_unsigned_ok :
     (mkWitness_priv pkProg pkProg)
     (mkWitness_handler pkProg pkProg)
     (mkWitness_base pkProg pkProg)
-    (mkWitness_link pkProg pkProg)
     (mkWitness_tx pkProg pkProg)
 
 /-- End-to-end backward + forward soundness witness on the concrete unsigned runtime-target CPI:

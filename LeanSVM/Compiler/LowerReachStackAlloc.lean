@@ -90,7 +90,7 @@ private theorem checkAllocFrontierWith_nodes_size {rf : LowerRegFacts.RegFactsCe
     {layout : FrameLayoutCert} {acert : AllocFrontierCert}
     {ctx : LowerCtx} (h : checkAllocFrontierWith rf layout acert ctx = true) :
     acert.nodes.size = ctx.cert.nodes.size := by
-  unfold checkAllocFrontierWith at h
+  unfold checkAllocFrontierWith checkFrontierHead at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact h.1.1
 private theorem step_rawStackAlloc_sp {ctx : LowerCtx} {dst : MonoVar} {sizeAtom : MonoAtom} {w : UInt64}

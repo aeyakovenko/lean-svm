@@ -259,7 +259,7 @@ theorem stack_unwritable {mem prop : Ptr → UInt8} {inv : CpiInvocation} {mode 
         · assumption
         · exact UInt64.le_refl _)
     simp only [CpiWriteWindow.contains, far _ 8 one (by decide), far _ 8 two (by decide),
-      far _ 32 three (by decide), own, decide_false, Bool.and_false, Bool.false_or, Bool.and_eq_true,
+      far _ 32 three (by decide), own, decide_false, Bool.false_or, Bool.and_eq_true,
       decide_eq_true_eq] at writes
     refine far _ _ four ?_ writes.2
     split
@@ -373,7 +373,8 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
       cpiPrivilegesValid u.mem ((layoutOf b s es groups count).call.inv u) = true → u.rent = s.rent →
       ∃ prop, cpiDataLensValid u.mem prop ((layoutOf b s es groups count).call.inv u)
           (cpiActiveInfos u.mem ((layoutOf b s es groups count).call.inv u)) = true ∧
-        s.cpiHandler u.mem ((layoutOf b s es groups count).call.inv u) = (0, prop)) :
+        s.cpiHandler u.mem ((layoutOf b s es groups count).call.inv u) = (0, prop) ∧
+        cpiLamportsBalanced u.mem prop ((layoutOf b s es groups count).call.inv u) = true) :
     ∃ t, (writeMetasList (layoutOf b s es groups count).metasPtr (metasOf b es) >>= fun _ =>
       writeInfosList (layoutOf b s es groups count).infosPtr (viewsOf b es) >>= fun _ =>
       CPI.writeInstruction s.stackSp (AccountView.keyPtr (b.slotPtr j.val)) (layoutOf b s es groups count).metasPtr
@@ -485,8 +486,8 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
       rw [caller.baseline R.baseline] at some_
       cases some_)
     (fun privileges => by
-      obtain ⟨prop, lens, answer⟩ := accepts u scratch wire privileges caller.rent
-      refine ⟨prop, lens, answer, fun mode => absurd mode (Bool.eq_false_iff.mp direct), ?_⟩
+      obtain ⟨prop, lens, answer, balanced⟩ := accepts u scratch wire privileges caller.rent
+      refine ⟨prop, lens, answer, balanced, ?_⟩
       have active := active_length u.mem (L.call.inv u)
       have infos : (L.call.inv u).infos.length = es.length := by
         rw [wire.infos, expectedCpiInfosList_length]
