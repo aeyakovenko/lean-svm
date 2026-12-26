@@ -7248,10 +7248,7 @@ partial def lowerCode
                         pure callArgs
                     if isSvmUnit && !codeMayFail env calleeBody {} 32 (helperMayForwardStep env calleeDecl) then
                       -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
-                      if isFallibleSvm then
-                        emit (.callTagWord (← freshVReg) (← freshVReg) fnLabel passArgs)
-                      else
-                        emit (.call none fnLabel passArgs)
+                      emit (.call none fnLabel passArgs)
                       pure (.ctorVal 0 #[.erased, .erased])
                     else if isFallibleSvm then
                       let resReg ← freshVReg
