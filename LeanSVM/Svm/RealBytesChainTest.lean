@@ -92,7 +92,7 @@ def fullCert : FullCursorReplayCertificate :=
     sysRodataOk :=
       fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
     hostSafe :=
-      fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+      fun _ _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
     cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
@@ -102,7 +102,7 @@ theorem chainRefines_of_tcb (hTcb : NamedFrontendTcb fullCert miniMatcherEntry)
       ¬ LeanSVM.Compiler.LowerSemantics.SourceRefuses fullCert.lowerReplay.monoProg fullCert.lowerReplay.rodata x) :
     LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
       fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler) miniMatcherEntry :=
-  fullCert.toChainRefines_defaultCpi miniMatcherEntry (by decide +kernel) hTcb never
+  fullCert.toChainRefines_defaultCpi miniMatcherEntry (by decide +kernel) (by decide +kernel) hTcb never
 
 /-! ## Closed `NamedFrontendTcb` Discharge via `SourceSimKit` -/
 

@@ -240,7 +240,7 @@ theorem witness_readInput_chainRefinesWithCallee :
       readInputFullCursorCert.optReplay.optProg.rodata
       (if readInputFullCursorCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
       (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
-  toChainRefinesWithCallee_of_tcb readInputFullCursorCert readInputEntry _ (by decide +kernel)
+  toChainRefinesWithCallee_of_tcb readInputFullCursorCert readInputEntry _ (by decide +kernel) (by decide +kernel)
     (fun _ hEq => hEq ▸ defaultCpiHandler_respects_private _) readInput_topTcb readInput_calleeTcb
     fun x s h hs => (readInput_sourceCorr_on
       (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)).never_refuses

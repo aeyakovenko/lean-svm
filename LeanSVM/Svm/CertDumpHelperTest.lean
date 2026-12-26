@@ -541,7 +541,7 @@ def fullCert : FullCursorReplayCertificate :=
     sysRodataOk :=
     fun _ _ _ _ _ => .inl (HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)),
     hostSafe :=
-    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
+    fun _ _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide),
     cellClean := fun _ _ _ _ _ _ _ _ _ => LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }
 
 /-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/
@@ -555,7 +555,8 @@ theorem chainRefines_of_tcb
       (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
       (fun cpi => cpi = defaultCpiHandler)
       LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry :=
-  fullCert.toChainRefines_defaultCpi LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry (by decide +kernel) hTcb never
+  fullCert.toChainRefines_defaultCpi LeanSVM.Svm.RealBytesChainProg.helperCertFixtureEntry (by decide +kernel)
+    (by decide +kernel) hTcb never
 
 end LeanSVM.Svm.CertDumpHelperTest
 

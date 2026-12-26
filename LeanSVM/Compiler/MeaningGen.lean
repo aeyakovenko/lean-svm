@@ -1625,11 +1625,11 @@ private def closingText (m : MonoProgram) (entry : String) (st : State) (read : 
   let some entryOwn := st.own.find? (·.name == m.entry) | .error "entry"
   let proofs := String.join (cases.map fun c => s!"    · exact {c}\n")
   let rcases := " | ".intercalate (cases.map (fun _ => "rfl") ++ ["h"])
-  let correspondence (name statement proof last : String) : String :=
+  let correspondence (space name statement proof last : String) : String :=
     s!"theorem {name} (P : _root_.LeanSVM.Compiler.LowerObservation.Input → " ++
       "_root_.LeanSVM.SvmState → Prop)\n" ++
     "    (hP : ∀ x s, P x s → x.ptr = _root_.LeanSVM.ACC_MEM_LO) :\n" ++
-    s!"    _root_.LeanSVM.Compiler.ExecutionContract.{statement} P _root_.{entry} monoProg " ++
+    s!"    _root_.LeanSVM.Compiler.{space}.{statement} P _root_.{entry} monoProg " ++
       "monoRodata :=\n" ++
     s!"  {lib}{proof} monoProg monoRodata ({lib}table meaningFns) meaningFns_ok\n" ++
     s!"    _root_.{entry} {param} (monoProg.decls[{entryIndex}]'(by decide)).body _root_.rfl P hP\n" ++
@@ -1645,11 +1645,14 @@ private def closingText (m : MonoProgram) (entry : String) (st : State) (read : 
     s!"    (_root_.{entry} {svm}ACC_MEM_LO) := by\n" ++
     s!"  rw [← meaningEntry_source]\n" ++
     s!"  exact {entryOwn.fnName}_codes _\n\n" ++
-    correspondence "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
+    correspondence "ExecutionContract" "meaningCorrespondenceOrRefuses" "SourceCorrespondenceOrRefusesOn"
       "sourceCorrespondenceOrRefuses" "" ++
+    -- What a program that calls others is certified with.
+    correspondence "Meaning" "meaningCorrespondenceWithCode" "CorrespondenceWithCodeOn"
+      "sourceCorrespondenceWithCode" "" ++
     -- Without a syscall that can be refused, no run of the source is excused.
     (if LeanSVM.Compiler.Meaning.noRefusal m then
-      correspondence "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " (by decide +kernel)"
+      correspondence "ExecutionContract" "meaningCorrespondence" "SourceCorrespondenceOn" "sourceCorrespondence" " (by decide +kernel)"
     else "")
 
 /-- What came of one function of a program: its text, or why it is not read. -/

@@ -112,12 +112,9 @@ def RunsSameGuarded (C : Input → Clear) (f : Entrypoint) : Prop :=
     f ACC_MEM_LO { s with cpiHandler := guardHandler (C x) s.cpiHandler } =
       setHandler (guardHandler (C x) s.cpiHandler) (f ACC_MEM_LO s)
 
-/-- The source correspondence with the code of a refusal, as `Meaning.entry_runs_code` gives it. -/
+/-- The source correspondence with the code of a refusal, at the inputs of the runtime. -/
 def CorrespondenceWithCode (f : Entrypoint) (m : MonoProgram) (ro : MonoRodata) : Prop :=
-  ∀ (x : Input) (s : SvmState), InputRep x s → RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
-    ∀ (code : UInt64) (s' : SvmState), SolanaM.runEntry (f x.ptr) s = (code, s') →
-      (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
-        (code ≠ 0 ∧ ∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c)
+  Meaning.CorrespondenceWithCodeOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp) f m ro
 
 private theorem contract_guard [GuardCode] (C : Clear) {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :
     RuntimeInputContract (guardInput C x) { s with cpiHandler := guardHandler C s.cpiHandler } where
@@ -193,7 +190,7 @@ theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m :
   have contract' := contract_guard (C x) contract
   have rep : InputRep (guardInput (C x) x) _ := contract'.inputRep
   have runs := same x s contract stack
-  have entry := corr (guardInput (C x) x) _ rep contract' stack
+  have entry := corr (guardInput (C x) x) _ rep ⟨contract', stack⟩
   rw [show (guardInput (C x) x).ptr = ACC_MEM_LO from contract'.ptrEq] at entry
   rcases entry _ _ rfl with ⟨y, halts, _⟩ | ⟨_, c, s₁, answer, v', sym', args', body', e', k', mc', reach', trap',
     xs', s', atoms', refusal'⟩

@@ -1423,6 +1423,26 @@ theorem sourceCorrespondenceOrRefuses (m : MonoProgram) (ro : MonoRodata) (T : T
   · exact Or.inl h
   · exact Or.inr ⟨h, r⟩
 
+/-- Every source run is a halting run of the lowered code, or ends in an error of the entry at which that run is
+refused with its code. -/
+def CorrespondenceWithCodeOn (P : Input → SvmState → Prop) (f : Entrypoint) (m : MonoProgram) (ro : MonoRodata) :
+    Prop :=
+  ∀ (x : Input) (s : SvmState), InputRep x s → P x s → ∀ (code : UInt64) (s' : SvmState),
+    SolanaM.runEntry (f x.ptr) s = (code, s') →
+      (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
+        (code ≠ 0 ∧ ∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c)
+
+theorem sourceCorrespondenceWithCode (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
+    (f : Entrypoint) (param : MonoVar) (body : MonoCode)
+    (hd : findDecl m m.entry = some ⟨m.entry, [param], body⟩)
+    (P : Input → SvmState → Prop) (hPtr : ∀ x s, P x s → x.ptr = ACC_MEM_LO)
+    (enc : Unit → MonoVal)
+    (hT : ∀ mc, T m.entry [.scalar ACC_MEM_LO] mc = liftStep enc (f ACC_MEM_LO) mc) :
+    CorrespondenceWithCodeOn P f m ro := by
+  intro x s hIn hP code s' hRun
+  exact (entry_runs_code m ro T hc f param body hd P hPtr enc hT x s hIn hP code s' hRun).imp_right
+    fun ⟨nz, refused, _⟩ => ⟨nz, refused⟩
+
 /-- Without a refusing syscall, every source run is a halting run of the lowered code. -/
 theorem sourceCorrespondence (m : MonoProgram) (ro : MonoRodata) (T : Table) (hc : CallsOk m ro T)
     (f : Entrypoint) (param : MonoVar) (body : MonoCode)

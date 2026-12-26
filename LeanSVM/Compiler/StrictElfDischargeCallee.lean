@@ -170,6 +170,7 @@ theorem toCalleeChainRefines_of_tcb (c : FullCursorReplayCertificate)
 theorem toChainRefinesWithCallee_of_tcb (c : FullCursorReplayCertificate)
     (dispatch : Entrypoint) (cpiTcb : VerifyCpiHandler → Prop)
     (hAsm : c.checkAsmBridge = true)
+    (noInvoke : LeanSVM.Compiler.HostSafeCert.programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false)
     (hCpiPriv : ∀ cpi, cpiTcb cpi →
       HostRespectsPrivate
         (cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay sbpfInitStackSp)
@@ -179,7 +180,7 @@ theorem toChainRefinesWithCallee_of_tcb (c : FullCursorReplayCertificate)
       ¬ SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata x) :
     ChainRefinesWithCallee c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0) cpiTcb dispatch :=
-  ⟨c.toChainRefines_of_tcb dispatch cpiTcb hAsm hCpiPriv hTop never,
+  ⟨c.toChainRefines_of_tcb dispatch cpiTcb hAsm noInvoke hCpiPriv hTop never,
     toCalleeChainRefines_of_tcb c dispatch cpiTcb hAsm hCpiPriv hCallee⟩
 
 end LeanSVM.Compiler.StrictElfDischargeCallee
