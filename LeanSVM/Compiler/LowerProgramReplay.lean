@@ -795,12 +795,12 @@ private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     have same : mc.mem = mem2 := funext fun a => hm a (he a)
     exact ⟨mem, same ▸ hcall, fun _ _ => rfl⟩
 
-/-- A replayed program with stack buffers refines its IR; the stack cell is the only private memory. The source run
-must not let a statement or a syscall read the cell (`CellClean`), and starts with an empty stack. -/
+/-- A replayed program refines its IR; the stack cell of a program that allocates is the only private memory. The
+source run must not let a statement or a syscall read it (`CellClean`), and starts with an empty stack. -/
 theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
     (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
-    LowerRefinesCursorAt LowerStackCell.cellPriv r.monoProg r.rodata r.target x := by
+    LowerRefinesCursorAt (LowerStackCell.cellPriv r.target.allocates) r.monoProg r.rodata r.target x := by
   have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
     simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
   have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
