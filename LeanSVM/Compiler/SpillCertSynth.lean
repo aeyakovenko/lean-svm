@@ -567,8 +567,20 @@ private def recordCallSite (calls : List (String × CallSiteIn)) (fnLabel : Stri
   else
   let curAcc0 := useWalk && callerEnv.hasAcc0NonDup
   let ce0 := normEnv (callEntryEnv callerEnv hm.params args (-4096) useWalk)
-  let ce := promoteHdrSafeBodyEntry curAcc0 hm.writeOffs ce0
   let curMax := callerEnv.maxAccCountGe
+  let ce1 := promoteHdrSafeBodyEntry curAcc0 hm.writeOffs ce0
+  -- A helper that reads the duplicate byte of a parameter is analysed for a cursor in bounds; `input + 8` and a
+  -- fixed account are such cursors. A call that does not pass one does not weaken that: the check refuses that
+  -- call alone, and not, through its unknown result, every other one.
+  let ce := match hm.dupParam? with
+    | some q => if isFixedInBounds curMax (ce1.get q) then ce1.set q (.accWalk false .inBounds) else ce1
+    | none => ce1
+  let cursor (e : SpillEnv) : Bool := hm.dupParam?.any fun q => e.get q == .accWalk false .inBounds
+  let prevCursor := prev.env?.any cursor
+  if useWalk && prevCursor && !cursor ce then calls
+  else
+  -- the first call with a cursor replaces what the earlier ones gave
+  let prev : CallSiteIn := if useWalk && !prevCursor && cursor ce then {} else prev
   let shifted := callerW.filterMap fun iv => if iv.2 ≤ 0 then some (iv.1 - 4096, iv.2 - 4096) else none
   if optimistic && useWalk && prev.reached && !prev.clean && callerClean then
     setAssoc calls fnLabel ⟨some ce, some shifted, true, curMax, curAcc0, true⟩
