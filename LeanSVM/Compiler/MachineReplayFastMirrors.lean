@@ -112,19 +112,19 @@ theorem checkNoReachableUnreach_of_no_unreach (f : Func)
 def checkProgramCFGFast (prog : Program) : Bool :=
   let helperLabels := prog.helpers.toList.map (·.labelPrefix)
   let validCallLabel (lbl : String) : Bool := helperLabels.contains lbl
+  let calleeHas (lbl : String) (exit : Func → Bool) : Bool :=
+    prog.helpers.toList.any fun h => h.labelPrefix == lbl && exit h
   let checkCalls (f : Func) : Bool :=
     f.blocks.toList.all fun blk =>
       blk.stmts.toList.all fun s =>
         match s with
-        | .call _ lbl _ => validCallLabel lbl
-        | .callTagWord .. => false
+        | .call _ lbl _ => validCallLabel lbl && !calleeHas lbl hasRetTagWord
+        | .callTagWord _ _ lbl _ => validCallLabel lbl && !calleeHas lbl hasRet
         | _             => true
-      && match blk.term with
-        | .retTagWord .. => false
-        | _              => true
   let noUnreach (f : Func) : Bool :=
     f.blocks.toList.all fun blk => match blk.term with | .unreach => false | _ => true
   prog.entry.isEntry &&
+  !hasRetTagWord prog.entry &&
   prog.helpers.toList.all (fun h => !h.isEntry) &&
   listNoDup helperLabels &&
   !helperLabels.contains prog.entry.labelPrefix &&
