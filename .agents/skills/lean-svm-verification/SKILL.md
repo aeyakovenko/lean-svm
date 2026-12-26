@@ -147,7 +147,7 @@ A join point is the code after an `if`, `match` or `←` with branches; what dif
   in between is not measured.
 - **Prefer a check that ends at once** (`check`, `require`) or `select` to a branch that computes and continues.
 - **Cut large handlers with `@[noinline]` helpers that take few arguments.** Inlined helpers add their joins to
-  the caller's.
+  the caller's. A call passes at most seven argument words; for more, pass a pointer to a stack buffer.
 - A time that doubles with each added branch is a search problem, not size: report it with a small program.
 
 ---
