@@ -407,8 +407,7 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
       metaKeys := seen.metaKeys
       infos := seen.infos
       recorded := seen.recorded
-      slots := seen.slots
-      apart := seen.apart }
+      slots := seen.slots }
   have contract : HostMemoryContract (CellByte true) env a m₂ m₁ :=
     CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below
   have frame := invokeSigned_spillFrame_sub (CellByte true) (CellByte true) (CellByte true) (fun _ h => h)
