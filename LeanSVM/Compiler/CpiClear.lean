@@ -378,9 +378,52 @@ private theorem unguard_reach {C : Clear} {p : Program} {first d : IRCursor}
   | enter _ head helper entry ih => exact ⟨ih.1, .enter (c := withHandler _ _) ih.2 head helper entry⟩
   | enterTagWord _ head helper entry ih => exact ⟨ih.1, .enterTagWord (c := withHandler _ _) ih.2 head helper entry⟩
 
-/-! ## The transport -/
+/-! ## The stack cell's premise at the guarded input -/
 
 noncomputable def guardInput (C : Clear) (x : Input) : Input := { x with hostState := guardHost C x.hostState }
+
+/-- `CellClean` is kept by the guard, if the stack cell does not decide whether a reached call is clear. So the
+    refinement's premises on the input hold at the guarded input too (the others do not mention the handler). -/
+theorem cellClean_guard {C : Clear} {p : Program} {x : Input} (clean : CellClean p x)
+    (cellFree : ∀ blk c dst sym args rest mem, findBlock? p.entry.blocks.toList 0 = some blk →
+      CursorReach p (initCursor p x blk) c → c.stmts = .syscall dst sym args :: rest →
+      MemAgreeOutside (CellByte p.allocates) c.st.mem mem →
+      (ClearCall C sym (evalCallArgs c.st args) mem c.env ↔
+        ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env)) :
+    CellClean p (guardInput C x) := by
+  have back : ∀ blk d, CursorReach p (initCursor p (guardInput C x) blk) d →
+      ∃ c, d = guardCursor C c ∧ CursorReach p (initCursor p x blk) c :=
+    fun blk d reach => unguard_reach (C := C) (first := initCursor p x blk) reach
+  refine ⟨fun alloc blk d s rest found reach head other => ?_,
+    fun blk d dst sym args rest mem found reach head agree rv mem' env' run => ?_,
+    fun blk d dst sym args rest mem found reach head agree stops => ?_⟩
+  · obtain ⟨c, rfl, plain⟩ := back blk d reach
+    exact clean.statements alloc blk c s rest found plain head other
+  · obtain ⟨c, rfl, plain⟩ := back blk d reach
+    change solanaSyscallSem.call sym (evalCallArgs c.st args) mem (guardHost C c.env) = _ at run
+    have clear := clear_of_call run
+    rw [call_guard clear] at run
+    obtain ⟨⟨rv0, mem0, env0⟩, host, eq⟩ := Option.map_eq_some_iff.1 run
+    cases eq
+    obtain ⟨mem'', own, outside, kept⟩ := clean.syscalls blk c dst sym args rest mem found plain head agree
+      _ _ _ host
+    have ownClear := (cellFree blk c dst sym args rest mem found plain head agree).1 clear
+    refine ⟨mem'', ?_, outside, kept⟩
+    change solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem (guardHost C c.env) = _
+    rw [call_guard ownClear, own]
+    rfl
+  · obtain ⟨c, rfl, plain⟩ := back blk d reach
+    change solanaSyscallSem.call sym (evalCallArgs c.st args) mem (guardHost C c.env) = none at stops
+    change solanaSyscallSem.call sym (evalCallArgs c.st args) c.st.mem (guardHost C c.env) = none
+    by_cases clear : ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env
+    · have other := (cellFree blk c dst sym args rest mem found plain head agree).2 clear
+      rw [call_guard other] at stops
+      rw [call_guard clear, clean.refusals blk c dst sym args rest mem found plain head agree
+        (Option.map_eq_none_iff.1 stops)]
+      rfl
+    · exact call_unclear clear
+
+/-! ## The transport -/
 
 /-- **An IR run that halts under the guarded handler meets no call outside `C`**, without the guard. -/
 theorem clear_of_halts {C : Clear} {p : Program} {x : Input} {z : LowerObservation.Output} {blk : Block}
