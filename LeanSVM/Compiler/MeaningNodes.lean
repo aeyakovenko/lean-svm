@@ -349,6 +349,52 @@ theorem node_sysvar {sym : String} {act : UInt64 → SolanaM UInt64} (hx : exter
     simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
       denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
 
+/-- A call: `sol_invoke_signed_c`, with the success that the compiler builds after it. The call the source refuses
+is one the machine traps on. -/
+theorem node_invoke {v x y : MonoVar} {a b c d e : MonoAtom} {ix infos n seeds k : UInt64}
+    {f : UInt64 → SolanaM α} {Rs : List (Nat × List MonoVar × MonoCode)}
+    (ha : atoms l [a, b, c, d, e] = some [.scalar ix, .scalar infos, .scalar n, .scalar seeds, .scalar k])
+    (h : ∀ w mc', denote m ro call B
+      ((y, .erased) :: (x, .scalar w) :: (v, .ctor 0 [.scalar w, .erased]) :: (v, .scalar w) :: l) J mc'
+        = liftStep enc (f w) mc') :
+    denote m ro call (.letBind v (.externCall "sol_invoke_signed_c" [a, b, c, d, e])
+        (.letBind v (.ctor 0 [.var v, .erased]) (.cases v ((0, [x, y], B) :: Rs) none))) l J mc
+      = liftStep enc (SolanaM.bind (sysInvokeSignedC ix infos n seeds k) f) mc := by
+  have hx : externOk "sol_invoke_signed_c" = true := by decide
+  have hev : evalAtoms ⟨look l, []⟩ [a, b, c, d, e] = atoms l [a, b, c, d, e] :=
+    atoms_eq (e := ⟨look l, []⟩) (l := l) rfl _
+  have hk : ∀ z : MonoVal, ∀ u : Vars, look ((v, z) :: u) v = some z := fun z u => by simp [look]
+  have href : refusal "sol_invoke_signed_c"
+      [.scalar ix, .scalar infos, .scalar n, .scalar seeds, .scalar k] mc
+      = match sysInvokeSignedC ix infos n seeds k (SvmState.ofMemMeta mc.mem mc.host) with
+        | .err c s => some (c, ⟨s.mem, s.toMeta⟩)
+        | .ok _ _ => none := rfl
+  have hsem : LeanSVM.Compiler.CompileProofs.solanaSyscallSem.call "sol_invoke_signed_c"
+      (ix, infos, n, seeds, k) mc.mem mc.host
+      = match sysInvokeSignedC ix infos n seeds k (SvmState.ofMemMeta mc.mem mc.host) with
+        | .ok w s => some (w, s.mem, s.toMeta)
+        | .err _ _ => none := rfl
+  cases hs : sysInvokeSignedC ix infos n seeds k (SvmState.ofMemMeta mc.mem mc.host) with
+  | err code s =>
+    rw [hs] at href
+    have hr : denoteRhsR m ro call l (.externCall "sol_invoke_signed_c" [a, b, c, d, e]) mc
+        = some (.refused code ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, href]
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, liftStep, SolanaM.bind, hs, Option.map_some,
+      Out.erase]
+  | ok w s =>
+    rw [hs] at href hsem
+    have hr : denoteRhsR m ro call l (.externCall "sol_invoke_signed_c" [a, b, c, d, e]) mc
+        = some (.done (.scalar w) ⟨s.mem, s.toMeta⟩) := by
+      simp only [denoteRhsR, hx, Bool.true_eq_false, ite_false, ha, href, evalRhs, hev, sysArgs, hsem]
+    have h' := h w ⟨s.mem, s.toMeta⟩
+    have hR : liftStep enc (SolanaM.bind (sysInvokeSignedC ix infos n seeds k) f) mc
+        = liftStep enc (f w) ⟨s.mem, s.toMeta⟩ := by
+      simp only [liftStep, SolanaM.bind, hs, SvmState.ofMemMeta_toMeta]
+    rw [hR, ← h']
+    simp only [denote, denoteR, Meaning.R.out, R.bind, hr, rhsR_ctor, R.ofM, atoms, atom, hk, scrutinee,
+      denoteAlts, beq_self_eq_true, ↓reduceIte, bindL, Option.map_some]
+
 theorem clock_refusal (p : UInt64) (mc : MonoMach) : refusal "sol_get_clock_sysvar" [.scalar p] mc
     = match sysGetClock p (SvmState.ofMemMeta mc.mem mc.host) with
       | .err c s => some (c, ⟨s.mem, s.toMeta⟩)

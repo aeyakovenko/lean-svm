@@ -684,6 +684,14 @@ private partial def read (parent : String) (path : List Nat) (env : Env) :
     let xs ← [a, b].mapM (word env)
     endsWith ".erased" s!"{svm}sysSetReturnData {" ".intercalate (xs.map (·.1))}"
       s!"{lib}node_returnData {argList (xs.map (·.2))}"
+  | .letBind v (.externCall "sol_invoke_signed_c" [.var a1, .var a2, .var a3, .var a4, .var a5])
+      (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
+    unless v' == v && r == v && s == v do fail "a call in another shape"
+    let xs ← [a1, a2, a3, a4, a5].mapM (word env)
+    let env' := (y, local' .erased) :: (x, local' (.word s!"x{x}")) :: env
+    let (t, q) ← enter parent (path ++ [0, 0, 1]) env' b
+    pure (s!"{svm}sysInvokeSignedC {" ".intercalate (xs.map (·.1))} >>= fun x{x} =>\n{t}",
+      (s!"refine {lib}node_invoke {argList (xs.map (·.2))} (fun x{x} _ => ?_)") :: q)
   | .letBind v (.externCall sym [.var p])
       (.letBind v' (.ctor 0 [.var r, .erased]) (.cases s ((0, [x, y], b) :: _) none)) => do
     let some (act, name) := [("sol_get_clock_sysvar", "sysGetClock", "clock"),
