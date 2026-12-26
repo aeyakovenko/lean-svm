@@ -379,25 +379,16 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
 private def renderLowerChecks (ctx : LowerCtx)
     (nf : LowerNarrowMask.NarrowFactsCert) : String × List String × String :=
   let c := "_root_.LeanSVM.Compiler."
-  let tbl := LowerABIEndToEnd.buildABITables ctx
   let outs := LowerNarrowMask.helperOutSummaries ctx.target nf
-  let strs (l : List (Option String)) := reprStr l
-  let bad := "[" ++ ", ".intercalate (tbl.badBodyNodes.map fun n => s!"node_{n.id}") ++ "]"
   let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
-  let pred (t o : String) :=
-    s!"{c}LowerProgramReplay.replayNodePred .cell {t} {o}\n" ++
+  let pred (o : String) :=
+    s!"{c}LowerStackCell.checkCellNode {o}\n" ++
     s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
-  (s!"def abiTables : {c}LowerABIEndToEnd.ABITables :=\n" ++
-  s!"  ⟨{shortenPrefixes (reprStr tbl.modes)}, {strs tbl.scalarOk}, {strs tbl.scalarOkBool},\n" ++
-  s!"   {strs tbl.scalarOkErased}, {strs tbl.scalarOkUnit}, {strs tbl.scalarOkUnitAny},\n" ++
-  s!"   {reprStr tbl.suspended}, {bad}⟩\n\n" ++
-  s!"theorem abiTables_eq : {c}LowerABIEndToEnd.buildABITables {ctxText} = abiTables := by\n" ++
-  "  kernel_rfl\n\n" ++
-  s!"def outSummaries : _root_.List {c}LowerNarrowMask.OutSlotSummary := {reprStr outs}\n\n" ++
+  (s!"def outSummaries : _root_.List {c}LowerNarrowMask.OutSlotSummary := {reprStr outs}\n\n" ++
   s!"theorem outSummaries_eq :\n" ++
   s!"    {c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert = outSummaries := by\n" ++
   "  kernel_rfl\n\n" ++
-  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "abiTables" "outSummaries"}\n\n",
+  s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred "outSummaries"}\n\n",
   (List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
   s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
@@ -407,9 +398,8 @@ private def renderLowerChecks (ctx : LowerCtx)
       s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
-  s!"    ({pred s!"({c}LowerABIEndToEnd.buildABITables {ctxText})"
-      s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
-  "  rw [abiTables_eq, outSummaries_eq]\n  exact nodesOk\n\n")
+  s!"    ({pred s!"({c}LowerNarrowMask.helperOutSummaries rawProg checkedNarrowFacts.cert)"}) = true := by\n" ++
+  "  rw [outSummaries_eq]\n  exact nodesOk\n\n")
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -787,7 +777,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
     "".intercalate (lowerChecks.map fun (name, stmt) =>
       s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := by decide +kernel\n") ++
-    "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cell :=\n" ++
+    "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
     "   ⟨_root_.Option.none, _root_.LeanSVM.Compiler.CertChunk.funcNodes_all lowerNodesOk⟩,\n" ++

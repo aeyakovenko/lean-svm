@@ -450,7 +450,7 @@ def checkedNarrowFacts : CheckedNarrowFacts rawProg :=
   CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide +kernel) (by decide +kernel)
     [  ⟨rawProg.helpers[0]!, by decide +kernel, by decide +kernel⟩] rfl
 
-def lowerReplay : LowerProgramReplay .cell :=
+def lowerReplay : LowerProgramReplay :=
   ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,
    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
    by decide +kernel, by decide +kernel, by decide +kernel,

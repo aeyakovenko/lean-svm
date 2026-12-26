@@ -7,12 +7,10 @@ import LeanSVM.Verify.Hygiene
 /-!
 Scalable per-function lowering validation replay (`LeanSVM.Compiler.LowerProgramReplay`).
 
-Decomposes `validateLowerProgramABICert` (direct ABI) and `LowerStackCell.validateCell` (programs
-with stack buffers) into per-function lowering witnesses (`LowerFunctionReplay`) and whole-program composition (`LowerProgramReplay`)
-bundled with `CheckedRegFacts` and `CheckedNarrowFacts` from `LowerFactsReplay`.
-Each function's certificate nodes are validated in their own kernel reduction and composed
-without monolithic whole-program reduction, then lifted to `LowerRefinesOutsideAt` (direct) or
-`LowerRefinesCursorAt` (cell).
+Decomposes `LowerStackCell.validateCell` into per-function lowering witnesses (`LowerFunctionReplay`) and
+whole-program composition (`LowerProgramReplay`) bundled with `CheckedRegFacts` and `CheckedNarrowFacts` from
+`LowerFactsReplay`. Each function's certificate nodes are validated in their own kernel reduction and composed
+without monolithic whole-program reduction, then lifted to `LowerRefinesCursorAt`.
 -/
 
 namespace LeanSVM.Compiler.LowerProgramReplay
@@ -22,24 +20,6 @@ open LowerCertificate LowerIRBridge LowerProofs LowerHelperABI LowerABIEndToEnd 
 open LowerRegFacts LowerNarrowMask LowerFactsReplay
 
 /-! ### Per-Function Lowering Replay (`LowerFunctionReplay`) -/
-
-/-- Lowering validation mode supported by `LowerProgramReplay`. -/
-inductive LowerReplayMode where
-  | direct
-  /-- Programs with stack buffers (#173): the stack cell is the only private memory. -/
-  | cell
-  deriving DecidableEq, Repr
-
-/-- Per-node lowering predicate selected by `LowerReplayMode`, matching the exact node check
-    in `validateLowerProgramABICert`; the cell mode is `LowerStackCell.checkCellNode`. -/
-def replayNodePred (mode : LowerReplayMode) (tbl : ABITables) (outs : List OutSlotSummary)
-    (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match mode with
-  | .direct =>
-      validateLowerNodeABICertWithTbl tbl outs rf nf ctx n &&
-        checkABICoreFactsCertWithTbl tbl outs rf nf ctx n
-  | .cell =>
-      LowerStackCell.checkCellNode outs rf nf ctx n
 
 /-- Certificate nodes belonging to the function identified by `label?` (`none` = entry). -/
 def funcNodes (cert : LowerCert) (label? : Option String) : List LowerNode :=
@@ -90,7 +70,7 @@ theorem all_nodes_of_replays {cert : LowerCert} {nodePred : LowerNode → Bool}
 
 /-- Whole-program lowering replay composing `CheckedRegFacts`, `CheckedNarrowFacts`,
     independent preamble checks, and per-function `LowerFunctionReplay` witnesses. -/
-structure LowerProgramReplay (mode : LowerReplayMode) where
+structure LowerProgramReplay where
   monoProg : MonoProgram
   rodata : MonoRodata
   target : Program
@@ -105,35 +85,17 @@ structure LowerProgramReplay (mode : LowerReplayMode) where
   hRoot : checkRootBindingABI monoProg rodata target cert = true
   hLinks : checkNodeLinksABI ⟨monoProg, rodata, target, cert⟩ = true
   entryReplay : LowerFunctionReplay cert
-    (replayNodePred mode (buildABITables ⟨monoProg, rodata, target, cert⟩)
-      (helperOutSummaries target narrowFacts.cert)
+    (LowerStackCell.checkCellNode (helperOutSummaries target narrowFacts.cert)
       regFacts.cert narrowFacts.cert ⟨monoProg, rodata, target, cert⟩)
   helperReplays : List (LowerFunctionReplay cert
-    (replayNodePred mode (buildABITables ⟨monoProg, rodata, target, cert⟩)
-      (helperOutSummaries target narrowFacts.cert)
+    (LowerStackCell.checkCellNode (helperOutSummaries target narrowFacts.cert)
       regFacts.cert narrowFacts.cert ⟨monoProg, rodata, target, cert⟩))
   hEntryLabel : entryReplay.label? = none
   hCoverage : checkNodeCoverage cert (none :: helperReplays.map (·.label?)) = true
 
 /-- Lowering context induced by a `LowerProgramReplay`. -/
-def LowerProgramReplay.ctx {mode : LowerReplayMode} (r : LowerProgramReplay mode) : LowerCtx :=
+def LowerProgramReplay.ctx (r : LowerProgramReplay) : LowerCtx :=
   ⟨r.monoProg, r.rodata, r.target, r.cert⟩
-
-/-- **Direct-ABI Validation Composition (`LowerProgramReplay.direct_validate`)**:
-    Proves `validateLowerProgramABICert = true` from decomposed per-function replays and
-    `CheckedRegFacts` / `CheckedNarrowFacts` without monolithic reduction. -/
-theorem LowerProgramReplay.direct_validate (r : LowerProgramReplay .direct) :
-    validateLowerProgramABICert r.regFacts.cert r.narrowFacts.cert
-      r.monoProg r.rodata r.target r.cert .exactHost = true := by
-  unfold validateLowerProgramABICert
-  dsimp only
-  simp only [Bool.and_eq_true, Bool.or_eq_true]
-  refine ⟨⟨r.regFacts.hCheck, Or.inr r.narrowFacts.hCheck⟩, Or.inr ?_⟩
-  refine ⟨⟨⟨⟨⟨⟨⟨r.hMono, r.hCFG⟩, r.hCertProg⟩, r.hRodata⟩, r.hKinds⟩, r.hRoot⟩, r.hLinks⟩, ?_⟩
-  have hCov :
-      checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
-    simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
-  exact all_nodes_of_replays (r.entryReplay :: r.helperReplays) hCov
 
 /-- ABI continuation parameterized by externally supplied `RegFactsCert` and `NarrowFactsCert`
     without requiring definitional equality with `computeRegFacts` or `computeNarrowFacts`. -/
@@ -365,127 +327,7 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
         exact checkReturnABIFactsCert_sound ctx n rf nf hg hr
   · exact checkNarrowNodeCert_sound ctx n rf nf hnarr
 
-/-- **Generalized Direct-ABI Soundness with External Fact Tables (Pointwise)**:
-    Accepts any externally supplied `CheckedRegFacts` and `CheckedNarrowFacts` validated via
-    `LowerFactsReplay`, without requiring definitional equality with `computeRegFacts` or
-    `computeNarrowFacts`. -/
-theorem validateLowerProgramABI_sound_at_with_facts (m : MonoProgram) (ro : MonoRodata)
-    (p : Program) (cert : LowerCert)
-    (rf : CheckedRegFacts p) (nf : CheckedNarrowFacts p)
-    (priv : Input → Ptr → Prop) (x : Input)
-    (h : validateLowerProgramABICert rf.cert nf.cert m ro p cert .exactHost = true)
-    (hscratch : ReachableScratchAt priv ⟨m, ro, p, cert⟩ x)
-    (haccess : ∀ s, MonoStepStar m ro (MonoState.init m x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutsideAt priv m ro p x := by
-  intro y hsource
-  unfold validateLowerProgramABICert at h
-  obtain ⟨⟨_, _⟩, h⟩ := by simpa only [Bool.and_eq_true] using h
-  obtain hlegacy | habi := Bool.or_eq_true_iff.mp h
-  · exact lowerRefines_weaken
-      (LowerEndToEnd.validateLowerProgram_sound m ro p cert hlegacy) priv x y hsource
-  · simp only [Bool.and_eq_true, List.all_eq_true] at habi
-    obtain ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hkind⟩, hroot⟩, hlinks⟩, hnodes⟩ := habi
-    let ctx : LowerCtx := ⟨m, ro, p, cert⟩
-    have hentry : EntryRelWith (certifiedCertK rf.cert nf.cert) ctx :=
-      nf.lift_entry (ctx := ctx)
-        (rf.lift_entry (ctx := ctx) (checkRootBindingABI_sound m ro p cert hroot))
-    have hsim : ∀ n ∈ cert.nodes.toList,
-        NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
-      intro n hn
-      have hc := (hnodes n hn).2
-      rw [checkABICoreFactsCertWithTbl_build (helperOutSummaries p nf.cert)
-        rf.cert nf.cert ctx n .exactHost] at hc
-      exact checkABICoreFactsCert_sound ctx n rf nf hkind hn hc
-    let xa : Input := { x with privateRegion := priv x }
-    have _hgraph := checkNodeLinksABI_graph ctx hlinks
-    obtain ⟨z, hz, ho⟩ := simulation_compose_with
-      (certifiedCertK_empty (rf := rf.cert) (nf := nf.cert))
-      (ABIInvariant ctx) ctx hentry hsim xa y hsource
-      (fun state hs => ⟨hscratch state hs, haccess state hs⟩)
-    exact ⟨z, hz, ho⟩
-
-/-- **Generalized Direct-ABI Soundness with External Fact Tables (Universal)**:
-    Accepts externally supplied `CheckedRegFacts` and `CheckedNarrowFacts` validated via
-    `LowerFactsReplay`, without requiring definitional equality with `computeRegFacts` or
-    `computeNarrowFacts`. -/
-theorem validateLowerProgramABI_sound_with_facts (m : MonoProgram) (ro : MonoRodata)
-    (p : Program) (cert : LowerCert)
-    (rf : CheckedRegFacts p) (nf : CheckedNarrowFacts p)
-    (priv : Input → Ptr → Prop)
-    (h : validateLowerProgramABICert rf.cert nf.cert m ro p cert .exactHost = true)
-    (hscratch : ReachableScratch priv ⟨m, ro, p, cert⟩)
-    (haccess : ∀ x s, MonoStepStar m ro (MonoState.init m x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutside priv m ro p :=
-  fun x => validateLowerProgramABI_sound_at_with_facts m ro p cert rf nf priv x h
-    (hscratch x) (haccess x)
-
-/-- **Direct-ABI Soundness via External Facts (`LowerProgramReplay.direct_sound_checked`)**:
-    Lifts any direct-ABI `LowerProgramReplay` directly to `LowerRefinesOutsideAt` using its
-    externally validated `regFacts` / `narrowFacts` without requiring equality with
-    `computeRegFacts` or `computeNarrowFacts`. -/
-theorem LowerProgramReplay.direct_sound_checked (r : LowerProgramReplay .direct)
-    (priv : Input → Ptr → Prop) (x : Input)
-    (hscratch : ReachableScratchAt priv r.ctx x)
-    (haccess : ∀ s, MonoStepStar r.monoProg r.rodata (MonoState.init r.monoProg x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutsideAt priv r.monoProg r.rodata r.target x :=
-  validateLowerProgramABI_sound_at_with_facts r.monoProg r.rodata r.target r.cert
-    r.regFacts r.narrowFacts priv x r.direct_validate hscratch haccess
-
-/-- Universal direct-ABI soundness via externally validated `regFacts` / `narrowFacts`. -/
-theorem LowerProgramReplay.direct_sound_all_checked (r : LowerProgramReplay .direct)
-    (priv : Input → Ptr → Prop)
-    (hscratch : ReachableScratch priv r.ctx)
-    (haccess : ∀ x s, MonoStepStar r.monoProg r.rodata (MonoState.init r.monoProg x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutside priv r.monoProg r.rodata r.target :=
-  validateLowerProgramABI_sound_with_facts r.monoProg r.rodata r.target r.cert
-    r.regFacts r.narrowFacts priv r.direct_validate hscratch haccess
-
-/-- Bridge from `LowerProgramReplay.direct_validate` to `validateLowerProgramABI = true`. -/
-theorem LowerProgramReplay.direct_validate_abi (r : LowerProgramReplay .direct)
-    (hNoAlloc : certHasStackAlloc r.cert = false)
-    (hRf : r.regFacts.cert = computeRegFacts r.target)
-    (hNf : r.narrowFacts.cert = [] ∨ r.narrowFacts.cert = computeNarrowFacts r.target) :
-    validateLowerProgramABI r.monoProg r.rodata r.target r.cert .exactHost = true := by
-  unfold validateLowerProgramABI
-  simp only [hNoAlloc, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true]
-  have hv := r.direct_validate
-  rw [hRf] at hv
-  rcases hNf with hNil | hComp
-  · rw [hNil] at hv
-    exact Or.inl hv
-  · rw [hComp] at hv
-    exact Or.inr hv
-
-/-- **Direct-ABI Soundness (`LowerProgramReplay.direct_sound`)**:
-    Lifts a direct-ABI `LowerProgramReplay` directly to `LowerRefinesOutsideAt`. -/
-theorem LowerProgramReplay.direct_sound (r : LowerProgramReplay .direct)
-    (_hNoAlloc : certHasStackAlloc r.cert = false)
-    (_hRf : r.regFacts.cert = computeRegFacts r.target)
-    (_hNf : r.narrowFacts.cert = [] ∨ r.narrowFacts.cert = computeNarrowFacts r.target)
-    (priv : Input → Ptr → Prop) (x : Input)
-    (hscratch : ReachableScratchAt priv r.ctx x)
-    (haccess : ∀ s, MonoStepStar r.monoProg r.rodata (MonoState.init r.monoProg x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutsideAt priv r.monoProg r.rodata r.target x :=
-  r.direct_sound_checked priv x hscratch haccess
-
-/-- Universal direct-ABI soundness over all runtime inputs. -/
-theorem LowerProgramReplay.direct_sound_all (r : LowerProgramReplay .direct)
-    (_hNoAlloc : certHasStackAlloc r.cert = false)
-    (_hRf : r.regFacts.cert = computeRegFacts r.target)
-    (_hNf : r.narrowFacts.cert = [] ∨ r.narrowFacts.cert = computeNarrowFacts r.target)
-    (priv : Input → Ptr → Prop)
-    (hscratch : ReachableScratch priv r.ctx)
-    (haccess : ∀ x s, MonoStepStar r.monoProg r.rodata (MonoState.init r.monoProg x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutside priv r.monoProg r.rodata r.target :=
-  r.direct_sound_all_checked priv hscratch haccess
-
-/-! ### Programs with stack buffers (#173) -/
+/-! ### Soundness of the cell replay -/
 
 open LowerStackCell LowerStackAlloc.Cursor Proofs in
 private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
@@ -513,7 +355,7 @@ private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
 
 /-- A replayed program refines its IR; the stack cell of a program that allocates is the only private memory. The
 source run must not let a statement or a syscall read it (`CellClean`), and starts with an empty stack. -/
-theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
+theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay) (x : Input)
     (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
     LowerRefinesCursorAt (LowerStackCell.cellPriv r.target.allocates) r.monoProg r.rodata r.target x := by
@@ -526,7 +368,7 @@ theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
 
 open LowerStackCell LowerRefusal LowerCursorDisplaced Proofs in
 /-- `cell_sound` for a source run that reaches a refused syscall: the IR run is refused too. -/
-theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay .cell) (x : Input)
+theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay) (x : Input)
     (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hext : checkExternNodes r.ctx = true) (href : SourceRefuses r.monoProg r.rodata x) :
@@ -553,7 +395,7 @@ theorem validateCell_sound {m : MonoProgram} {ro : MonoRodata} {p : Program} {ce
       hKinds hScratch hn clean (List.all_eq_true.mp hNodes n hn))
     start zero
 
-/-! ### Concrete Kernel-Checked Direct-ABI Witnesses -/
+/-! ### Kernel-Checked Witnesses -/
 
 private def mixUnitBody : MonoCode :=
   .cases 10 [(0, [], .letBind 11 (.ctor 0 [.erased, .erased]) (.ret 11))]
@@ -565,23 +407,23 @@ private def mixUnitHelper : Func :=
       ⟨1, #[], #[.constImm 2 0, .constImm 3 0], .retTagWord 3 2⟩,
       ⟨2, #[], #[.constImm 4 0, .constImm 5 0], .retTagWord 5 4⟩] }
 
-private def directEntry : MonoCode :=
+private def witnessEntry : MonoCode :=
   .letBind 1 (.app `mixUnit [.var 0])
     (.cases 1 [(0, [2, 3], .letBind 4 (.atom (.lit (.uint64 0))) (.ret 4)), (1, [2, 3], .ret 2)]
       none)
 
-def directWitnessSrc : MonoProgram :=
-  ⟨`entry, [⟨`entry, [0], directEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
+def cellWitnessSrc : MonoProgram :=
+  ⟨`entry, [⟨`entry, [0], witnessEntry⟩, ⟨`mixUnit, [10], mixUnitBody⟩]⟩
 
-def directWitnessIR : Program :=
+def cellWitnessIR : Program :=
   { entry := { name := "entry", params := #[0], blocks := #[
       ⟨0, #[], #[.callTagWord 2 5 "mixUnit" #[0]], .brCmpImm .eq 2 0 1 #[] 2 #[]⟩,
       ⟨1, #[], #[.constImm 4 0], .ret 4⟩, ⟨2, #[], #[.mov 3 5], .ret 3⟩] },
     helpers := #[mixUnitHelper], rodata := ByteArray.empty }
 
-def directWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
-  let cont := match directEntry with | .letBind _ _ b => b | _ => .unreach
-  ⟨#[⟨0, directEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
+def cellWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
+  let cont := match witnessEntry with | .letBind _ _ b => b | _ => .unreach
+  ⟨#[⟨0, witnessEntry, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .helperCall, [1, 6, 9], .direct none⟩,
      ⟨1, mixUnitBody, ⟨some "mixUnit", 0, 0⟩, [(10, .reg 0)], [], some 1, .control, [2, 4], .direct none⟩,
      ⟨2, .letBind 11 (.ctor 0 [.erased, .erased]) (.ret 11), ⟨some "mixUnit", 1, 0⟩,
        [(10, .reg 0)], [], some 1, .layout, [3], .direct none⟩,
@@ -600,109 +442,80 @@ def directWitnessCert (arm0Pay : VarRep := .erased) : LowerCert :=
      ⟨11, .ret 13, ⟨some "mixUnit", 2, 0⟩, [(13, .ctorTag 0 [.ctorTag 0 [], .erased])], [], some 1,
        .fallibleRet, List.range 12, .direct none⟩], 0, #[⟨`mixUnit, "mixUnit", 1⟩]⟩
 
-private def directRegFacts : CheckedRegFacts directWitnessIR :=
-  CheckedRegFacts.ofParts directWitnessIR (computeRegFacts directWitnessIR)
+private def witnessRegFacts : CheckedRegFacts cellWitnessIR :=
+  CheckedRegFacts.ofParts cellWitnessIR (computeRegFacts cellWitnessIR)
     (by decide) (by decide) [⟨mixUnitHelper, by decide, by decide⟩] rfl
 
-private def directNarrowFacts : CheckedNarrowFacts directWitnessIR :=
-  CheckedNarrowFacts.ofParts directWitnessIR (computeNarrowFacts directWitnessIR)
+private def witnessNarrowFacts : CheckedNarrowFacts cellWitnessIR :=
+  CheckedNarrowFacts.ofParts cellWitnessIR (computeNarrowFacts cellWitnessIR)
     (by decide) (by decide) [⟨mixUnitHelper, by decide, by decide⟩] rfl
 
-private def directCtx : LowerCtx :=
-  ⟨directWitnessSrc, [], directWitnessIR, directWitnessCert⟩
+private def witnessCtx : LowerCtx :=
+  ⟨cellWitnessSrc, [], cellWitnessIR, cellWitnessCert⟩
 
-private theorem directEntry_nodes_valid :
-    (funcNodes directWitnessCert none).all
-      (replayNodePred .direct (buildABITables directCtx)
-        (helperOutSummaries directWitnessIR directNarrowFacts.cert)
-        directRegFacts.cert directNarrowFacts.cert directCtx) = true := by decide
+private theorem witnessEntry_nodes_valid :
+    (funcNodes cellWitnessCert none).all
+      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+        witnessRegFacts.cert witnessNarrowFacts.cert witnessCtx) = true := by decide
 
-private theorem directHelper_nodes_valid :
-    (funcNodes directWitnessCert (some "mixUnit")).all
-      (replayNodePred .direct (buildABITables directCtx)
-        (helperOutSummaries directWitnessIR directNarrowFacts.cert)
-        directRegFacts.cert directNarrowFacts.cert directCtx) = true := by decide
+private theorem witnessHelper_nodes_valid :
+    (funcNodes cellWitnessCert (some "mixUnit")).all
+      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+        witnessRegFacts.cert witnessNarrowFacts.cert witnessCtx) = true := by decide
 
-/-- Assembled direct-ABI `LowerProgramReplay` composing entry and `mixUnit` independently. -/
-def directWitnessReplay : LowerProgramReplay .direct :=
-  { monoProg := directWitnessSrc, rodata := [], target := directWitnessIR,
-    cert := directWitnessCert, regFacts := directRegFacts, narrowFacts := directNarrowFacts,
+/-- A replay composing the entry and `mixUnit` independently. -/
+def cellWitnessReplay : LowerProgramReplay :=
+  { monoProg := cellWitnessSrc, rodata := [], target := cellWitnessIR,
+    cert := cellWitnessCert, regFacts := witnessRegFacts, narrowFacts := witnessNarrowFacts,
     hMono := by decide, hCFG := by decide, hCertProg := by decide, hRodata := by decide,
     hKinds := by decide, hRoot := by decide, hLinks := by decide,
-    entryReplay := ⟨none, directEntry_nodes_valid⟩,
-    helperReplays := [⟨some "mixUnit", directHelper_nodes_valid⟩],
+    entryReplay := ⟨none, witnessEntry_nodes_valid⟩,
+    helperReplays := [⟨some "mixUnit", witnessHelper_nodes_valid⟩],
     hEntryLabel := rfl, hCoverage := by decide }
 
-/-- Direct-ABI witness validation via `LowerProgramReplay.direct_validate` (decomposed). -/
-theorem directWitness_validate :
-    validateLowerProgramABICert directRegFacts.cert directNarrowFacts.cert
-      directWitnessSrc [] directWitnessIR directWitnessCert .exactHost = true :=
-  directWitnessReplay.direct_validate
+/-- The witness replay gives the refinement: the premises of `cell_sound` can be met. -/
+theorem cellWitness_sound (x : Input) (start : x.hostState.stackSp = stackCell)
+    (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt (LowerStackCell.cellPriv cellWitnessIR.allocates) cellWitnessSrc [] cellWitnessIR x :=
+  cellWitnessReplay.cell_sound x (by decide) (LowerStackCell.CellClean.of_no_alloc (by decide)) start zero
 
-/-- Direct-ABI witness semantic soundness via `LowerProgramReplay.direct_sound`. -/
-theorem directWitness_sound (priv : Input → Ptr → Prop) (x : Input)
-    (hscratch : ReachableScratchAt priv directWitnessReplay.ctx x)
-    (haccess : ∀ s, MonoStepStar directWitnessSrc [] (MonoState.init directWitnessSrc x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutsideAt priv directWitnessSrc [] directWitnessIR x :=
-  directWitnessReplay.direct_sound (by decide) rfl (Or.inr rfl) priv x hscratch haccess
-
-private def directExternalRegFacts : CheckedRegFacts directWitnessIR :=
-  CheckedRegFacts.ofParts directWitnessIR []
+private def externalFactsRegFacts : CheckedRegFacts cellWitnessIR :=
+  CheckedRegFacts.ofParts cellWitnessIR []
     (by decide) (by decide) [⟨mixUnitHelper, by decide, by decide⟩] rfl
 
-private def directExternalNarrowFacts : CheckedNarrowFacts directWitnessIR :=
-  CheckedNarrowFacts.ofParts directWitnessIR []
+private def externalFactsNarrowFacts : CheckedNarrowFacts cellWitnessIR :=
+  CheckedNarrowFacts.ofParts cellWitnessIR []
     (by decide) (by decide) [⟨mixUnitHelper, by decide, by decide⟩] rfl
 
-private theorem directExternalEntry_nodes_valid :
-    (funcNodes directWitnessCert none).all
-      (replayNodePred .direct (buildABITables directCtx)
-        (helperOutSummaries directWitnessIR directExternalNarrowFacts.cert)
-        directExternalRegFacts.cert directExternalNarrowFacts.cert directCtx) = true := by decide
+private theorem externalFactsEntry_nodes_valid :
+    (funcNodes cellWitnessCert none).all
+      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR externalFactsNarrowFacts.cert)
+        externalFactsRegFacts.cert externalFactsNarrowFacts.cert witnessCtx) = true := by decide
 
-private theorem directExternalHelper_nodes_valid :
-    (funcNodes directWitnessCert (some "mixUnit")).all
-      (replayNodePred .direct (buildABITables directCtx)
-        (helperOutSummaries directWitnessIR directExternalNarrowFacts.cert)
-        directExternalRegFacts.cert directExternalNarrowFacts.cert directCtx) = true := by decide
+private theorem externalFactsHelper_nodes_valid :
+    (funcNodes cellWitnessCert (some "mixUnit")).all
+      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR externalFactsNarrowFacts.cert)
+        externalFactsRegFacts.cert externalFactsNarrowFacts.cert witnessCtx) = true := by decide
 
-/-- Direct-ABI replay using externally supplied empty fact tables (not `computeRegFacts` or
-    `computeNarrowFacts`). -/
-def directExternalReplay : LowerProgramReplay .direct :=
-  { monoProg := directWitnessSrc, rodata := [], target := directWitnessIR,
-    cert := directWitnessCert, regFacts := directExternalRegFacts,
-    narrowFacts := directExternalNarrowFacts,
+/-- A replay with externally supplied empty fact tables, not `computeRegFacts` or `computeNarrowFacts`. -/
+def externalFactsReplay : LowerProgramReplay :=
+  { monoProg := cellWitnessSrc, rodata := [], target := cellWitnessIR,
+    cert := cellWitnessCert, regFacts := externalFactsRegFacts,
+    narrowFacts := externalFactsNarrowFacts,
     hMono := by decide, hCFG := by decide, hCertProg := by decide, hRodata := by decide,
     hKinds := by decide, hRoot := by decide, hLinks := by decide,
-    entryReplay := ⟨none, directExternalEntry_nodes_valid⟩,
-    helperReplays := [⟨some "mixUnit", directExternalHelper_nodes_valid⟩],
+    entryReplay := ⟨none, externalFactsEntry_nodes_valid⟩,
+    helperReplays := [⟨some "mixUnit", externalFactsHelper_nodes_valid⟩],
     hEntryLabel := rfl, hCoverage := by decide }
-
-/-- Direct-ABI soundness with externally supplied fact tables via `direct_sound_checked`,
-    requiring zero definitional equality with `computeRegFacts` or `computeNarrowFacts`. -/
-theorem directExternal_sound (priv : Input → Ptr → Prop) (x : Input)
-    (hscratch : ReachableScratchAt priv directExternalReplay.ctx x)
-    (haccess : ∀ s, MonoStepStar directWitnessSrc [] (MonoState.init directWitnessSrc x) s →
-      LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) :
-    LowerRefinesOutsideAt priv directWitnessSrc [] directWitnessIR x :=
-  directExternalReplay.direct_sound_checked priv x hscratch haccess
 
 /-! ### Negative Kernel Checks (Corrupted Lowering Certificates Rejected) -/
 
-/-- Negative check: corrupted direct-ABI helper return representation is rejected. -/
-theorem negative_corrupted_direct_rejected :
-    validateLowerProgramABICert directRegFacts.cert directNarrowFacts.cert
-      directWitnessSrc [] directWitnessIR (directWitnessCert (.reg 0)) .exactHost ≠ true := by
-  decide
-
-/-- Negative check: `decide` cannot certify a corrupted direct-ABI input. -/
-example : True := by
-  fail_if_success
-    (have _ : validateLowerProgramABICert directRegFacts.cert directNarrowFacts.cert
-        directWitnessSrc [] directWitnessIR (directWitnessCert (.reg 0)) .exactHost = true := by
-      decide)
-  trivial
+/-- A corrupted helper return representation is rejected. -/
+theorem negative_corrupted_cert_rejected :
+    (funcNodes (cellWitnessCert (.reg 0)) (some "mixUnit")).all
+      (LowerStackCell.checkCellNode (helperOutSummaries cellWitnessIR witnessNarrowFacts.cert)
+        witnessRegFacts.cert witnessNarrowFacts.cert ⟨cellWitnessSrc, [], cellWitnessIR, cellWitnessCert (.reg 0)⟩)
+      = false := by decide
 
 end LeanSVM.Compiler.LowerProgramReplay
 

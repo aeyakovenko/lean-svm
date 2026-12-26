@@ -147,8 +147,7 @@ def strictFailedNodes (p : Program) (ev : LowerEvidence) :
 /-- Read-only independent validators, also usable on deliberately mutated diagnostic fixtures. -/
 def diagnoseStrictValidate (r : CertifiedCompileResult) (ev : LowerEvidence) :
     Except StrictStageError CertifiedCompileResult :=
-  if LowerStackCell.validateCell ev.monoProg ev.rodata r.rawProg ev.lowerCert ||
-      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata r.rawProg ev.lowerCert then
+  if LowerStackCell.validateCell ev.monoProg ev.rodata r.rawProg ev.lowerCert then
     if OptimizeProofs.validateOptProgram r.rawProg r.optProg r.optCert then
       if ProgramEndToEnd.validateMachineProgram r.optProg r.entryCert r.helperCerts then
         if CertifiedElf.checkCertifiedImage r then
@@ -189,8 +188,7 @@ theorem diagnoseStrictReplay_emit (env : Environment) (entry : Name) (p : Progra
     (m : LowerSource.MonoProgram) (ro : LowerSemantics.MonoRodata) (ev : LowerEvidence)
     (hx : LowerExtract.extractForLower env entry = .ok (m, ro))
     (hr : diagnoseStrictReplay entry p m ro = .ok ev)
-    (hv : (LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert ||
-      LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata p ev.lowerCert) = true) :
+    (hv : LowerStackCell.validateCell ev.monoProg ev.rodata p ev.lowerCert = true) :
     LowerTrace.emit env entry p = .ok ev := by
   unfold diagnoseStrictReplay at hr
   cases he : LowerTrace.emitRaw entry p m ro with
@@ -198,9 +196,7 @@ theorem diagnoseStrictReplay_emit (env : Environment) (entry : Name) (p : Progra
   | ok raw =>
     simp only [he, Except.mapError, Except.ok.injEq] at hr
     subst ev
-    obtain hc | hd := Bool.or_eq_true_iff.mp hv
-    · simp only [LowerTrace.emit, hx, bind, Except.bind, he, hc, ↓reduceIte, pure, Except.pure]
-    · simp only [LowerTrace.emit, hx, bind, Except.bind, he, hd, ↓reduceIte, pure, Except.pure, ite_self]
+    simp only [LowerTrace.emit, hx, bind, Except.bind, he, hv, ↓reduceIte, pure, Except.pure]
 
 /-- Diagnostic success is exactly an unchanged strict success, including its entire result. -/
 theorem diagnoseStrict_implies_strict_ok (env : Environment) (entry : Name) (opts : CompileOptions)
@@ -370,19 +366,11 @@ theorem compileEntrypointCertified_certifies_lower
     ∃ ev : LowerEvidence,
       r.lowerEvidence? = some ev ∧ r.translationValid = true ∧
       LowerExtract.extractForLower env entry = .ok (ev.monoProg, ev.rodata) ∧
-      (LowerStackCell.validateCell ev.monoProg ev.rodata r.rawProg ev.lowerCert = true ∨
-        LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata r.rawProg ev.lowerCert = true) ∧
-      (LowerStackCell.validateCell ev.monoProg ev.rodata r.rawProg ev.lowerCert = true →
-        ∀ x, LowerStackCell.CellClean r.rawProg x → x.hostState.stackSp = stackCell →
+      LowerStackCell.validateCell ev.monoProg ev.rodata r.rawProg ev.lowerCert = true ∧
+      (∀ x, LowerStackCell.CellClean r.rawProg x → x.hostState.stackSp = stackCell →
         loadBytes x.initMem stackCell .b8 = 0 →
         LowerScratchObs.LowerRefinesCursorAt (LowerStackCell.cellPriv r.rawProg.allocates) ev.monoProg ev.rodata
-          r.rawProg x) ∧
-      (LowerABIEndToEnd.validateLowerProgramABI ev.monoProg ev.rodata r.rawProg ev.lowerCert = true →
-        ∀ priv, LowerABIEndToEnd.ReachableScratch priv ⟨ev.monoProg, ev.rodata, r.rawProg, ev.lowerCert⟩ →
-          (∀ x s, LowerSemantics.MonoStepStar ev.monoProg ev.rodata
-            (LowerSemantics.MonoState.init ev.monoProg x) s →
-            LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } s) →
-          LowerScratchObs.LowerRefinesOutside priv ev.monoProg ev.rodata r.rawProg) := by
+          r.rawProg x) := by
   unfold compileEntrypointCertifiedStrict compileEntrypointCertifiedWith certifyModeStages at h
   simp only [CertificationMode.checkStaticSpills] at h
   cases hc : compileEntrypointCertifiedCore env entry true with
@@ -400,8 +388,7 @@ theorem compileEntrypointCertified_certifies_lower
         · cases h
           have hv := LowerTrace.emit_valid env entry _ ev hev
           exact ⟨ev, rfl, rfl, LowerTrace.emit_extracted env entry _ ev hev, hv,
-            fun hc x clean start zero => LowerProgramReplay.validateCell_sound hc x clean start zero,
-            fun hd priv hs ha => LowerABIEndToEnd.validateLowerProgramABI_sound _ _ _ _ priv hd hs ha⟩
+            fun x clean start zero => LowerProgramReplay.validateCell_sound hv x clean start zero⟩
 
 end LeanSVM.Compiler.Proofs
 

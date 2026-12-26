@@ -1,5 +1,5 @@
 /- LeanSVM.Compiler.StrictElfDischargeCursor (`lean-svm#73`, `lean-svm#173`):
-   The certificate of one program: the cell replay of the lowering (`LowerProgramReplay .cell`), the optimizer and
+   The certificate of one program: the cell replay of the lowering (`LowerProgramReplay`), the optimizer and
    machine replays, the ELF read-back and hash, the frame layout and the spill check, and what they prove together.
    Zero `Lean.Environment`. -/
 import LeanSVM.Compiler.StrictElfDischarge
@@ -30,7 +30,7 @@ abbrev cursorSpillPriv (p : Program) (fcert : FrameLayoutCert) (mr : MachineRepl
     without stack buffers has none (`CellClean.of_no_alloc`), for the others `CellCheck.cellClean_of_check` gives it
     from the spill check. -/
 structure FullCursorReplayCertificate where
-  lowerReplay : LowerProgramReplay .cell
+  lowerReplay : LowerProgramReplay
   optReplay : OptProgramReplay
   hOptLink : optReplay.rawProg = lowerReplay.target
   machineReplay : MachineReplay
@@ -418,7 +418,7 @@ def cursorWitnessProg : Program := { entry := cursorWitnessFunc, helpers := #[],
 def cursorWitnessLowerCert : LowerCertificate.LowerCert :=
   ⟨#[⟨0, cursorWitnessCode0, ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .layout, [1], .direct none⟩,
      ⟨1, .ret 2, ⟨none, 0, 0⟩, [(2, .ctorTag 0 [.erased, .erased])], [], some 0, .ret, [], .direct none⟩], 0, #[]⟩
-def cursorWitnessLowerReplay : LowerProgramReplay .cell :=
+def cursorWitnessLowerReplay : LowerProgramReplay :=
   ⟨cursorWitnessMono, [], cursorWitnessProg, cursorWitnessLowerCert,
    CheckedRegFacts.ofParts cursorWitnessProg (LowerRegFacts.computeRegFacts cursorWitnessProg)
      (by decide) (by decide) [] rfl,

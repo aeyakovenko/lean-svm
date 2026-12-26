@@ -58,7 +58,6 @@ import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.Compiler.ElfReplay
-import LeanSVM.Compiler.LowerReachSafety
 import LeanSVM.Compiler.LowerReachBoundary
 import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Compiler.SourceSimulationPrim
