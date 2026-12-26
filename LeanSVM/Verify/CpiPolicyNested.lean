@@ -95,8 +95,8 @@ theorem defaultCpiHandler_unmodelled_fails {mem : UInt64 → UInt8} {inv : CpiIn
     * does not take lamports from an account `progId` owns,
     * an account that the called program (or one that it calls) hands over to `progId` arrives with zeroed data.
 
-    The last line, in Agave (version: `AUDIT.md`): `set_owner` (`solana-transaction-context`, `src/instruction_accounts.rs`, lines
-    91-111) demands that the running program owns the account, that it is writable and that `is_zeroed(data)`.
+    The last line, in Agave (version: `AUDIT.md`): `set_owner` (`solana-transaction-context`,
+    `src/instruction_accounts.rs`, lines 91-111) demands that the running program owns the account, that it is writable and that `is_zeroed(data)`.
     `solana-program-runtime` calls it when a program returns (`src/serialization.rs`, line 693, after data and
     length were applied) and when it enters a nested call (`src/cpi.rs`, line 1167, `update_callee_account`).
     Under direct mapping `is_zeroed` reads the real account data. After the handover only `progId` may write or
