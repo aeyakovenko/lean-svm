@@ -52,8 +52,9 @@ structure RawCellCheck (target : Program) where
     (sbpfInitStackSp.toNat : Int) spill norm = true
   hParams : norm.entry.params = #[entryParam]
   hEnv : spill.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] }
-  /-- Only host calls that read no memory: the logs of numbers, the clock and the rent. -/
-  hHost : checkHostSafeStatic norm = true
+  /-- Only host calls that read no memory: the logs of numbers, the clock and the rent. Where the last two write,
+  `hSpill` has checked. -/
+  hHost : checkHostSafeAlloc norm = true
   hArity : checkArity norm = true
   hCerts : checkCertAllocMatch norm (noSpill norm.entry) (norm.helpers.toList.map noSpill) = true
 
@@ -358,7 +359,7 @@ private theorem Tracked.of_reach {first c : IRCursor} (start : Tracked p ec hs x
 
 /-- No statement but `alloc`, and no syscall, touches the cell, at any cursor of the run. -/
 private theorem cellClean_of_admissible (allocates : p.allocates = true)
-    (host : checkHostSafeStatic p = true) : CellClean p x := by
+    (host : hasOnlySyscallsIn staticHostSyscalls p = true) : CellClean p x := by
   have start : ∀ blk, findBlock? p.entry.blocks.toList 0 = some blk → Tracked p ec hs x (initCursor p x blk) := by
     intro blk found
     have sp : (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata).stackPtr =
@@ -399,8 +400,7 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
         (fun _ _ => rfl)
       have irReach := reach_to_irReach reach.toReach
       have allowed : sym ∈ staticHostSyscalls := by
-        simp only [checkHostSafeStatic, Bool.and_eq_true] at host
-        exact syscall_sym_mem_of_hasOnlySyscallsIn host.1 irReach
+        exact syscall_sym_mem_of_hasOnlySyscallsIn host irReach
       obtain ⟨_, run', _⟩ := call_twin allowed (m2 := mem) run
       rw [run'] at none_
       cases none_
@@ -409,8 +409,7 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
   rw [head] at reach
   have irReach := reach_to_irReach reach.toReach
   have allowed : sym ∈ staticHostSyscalls := by
-    simp only [checkHostSafeStatic, Bool.and_eq_true] at host
-    exact syscall_sym_mem_of_hasOnlySyscallsIn host.1 irReach
+    exact syscall_sym_mem_of_hasOnlySyscallsIn host irReach
   obtain ⟨mem'', run', same⟩ := call_twin allowed (m2 := c.st.mem) run
   refine ⟨mem'', run', fun a ha => ?_, fun a ha => ?_⟩
   · rcases same a with e | ⟨old, new⟩
@@ -481,13 +480,19 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
   have spNat : xr.initStackSp.toNat = sbpfInitStackSp.toNat := congrArg _ spEq
   have lo : STACK_MEM_LO.toNat + k.frame.maxFrameBytes ≤ xr.initStackSp.toNat := spNat ▸ bounds.1
   have hi : xr.initStackSp.toNat + 4096 * k.frame.maxDepth ≤ STACK_MEM_HI.toNat := spNat ▸ bounds.2
+  have host := k.hHost
+  simp only [checkHostSafeAlloc, Bool.and_eq_true] at host
+  have zero : loadBytes xr.initMem stackCell .b8 = 0 := contractRaw.stackZero
   have admissible : RuntimeAdmissibility k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr :=
     runtimeAdmissibility_of_frameSpill k.hLayout k.hFrames k.hSpill k.hParams k.hEnv contractRaw spEq rfl
-      mirror bound cpiPriv (syscallPreservesRodata_of_checkHostSafeStatic (priv := region)
-        (ec := noSpill k.norm.entry) (hs := k.norm.helpers.toList.map noSpill) k.hHost frames lo hi bound)
-      (hostSafe_of_checkHostSafeStatic k.hHost frames k.hFrames k.hCerts lo hi)
+      mirror bound cpiPriv (syscallRodataOk_of_checkHostSafeAlloc k.hHost k.hSpill) ?host
+  case host =>
+    obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
+      contractRaw.serializedValid contractRaw.ptrEq contractRaw.inputRep.1
+    exact hostSafe_of_checkHostSafeAlloc k.hHost walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl
+      hInit (fun _ => zero)
   have clean : CellClean k.norm xr :=
-    cellClean_of_admissible admissible rfl k.hArity k.hAllocates k.hHost
+    cellClean_of_admissible admissible rfl k.hArity k.hAllocates host.2
   exact cellClean_of_normal k.hNorm ⟨clean.statements, clean.syscalls, clean.refusals⟩ allocates k.hAllocates
 
 end LeanSVM.Compiler.CellCheck

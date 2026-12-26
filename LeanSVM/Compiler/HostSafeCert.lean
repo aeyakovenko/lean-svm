@@ -73,6 +73,10 @@ def checkCertAllocMatch (p : Program) (ec : FuncCert) (hs : List FuncCert) : Boo
 def checkHostSafePure (p : Program) : Bool := hasOnlySyscallsIn pureNoMemSyscalls p
 def checkHostSafeStatic (p : Program) : Bool :=
   hasOnlySyscallsIn staticHostSyscalls p && checkClockRentInFrame p
+/-- A program with `alloc` and the same host calls. Where the clock and the rent are written, the spill check has
+checked (`sysvarPtrOk`), so there is no test of the pointers here. -/
+def checkHostSafeAlloc (p : Program) : Bool :=
+  p.allocates && hasOnlySyscallsIn staticHostSyscalls p
 def checkHostSafe (p : Program) : Bool :=
   hasOnlySyscallsIn supportedHostSyscalls p && checkClockRentInFrame p
 /-! ## 3. Soundness of Stack-Address Tracking & Frame Bounds -/
@@ -622,6 +626,55 @@ theorem hostSafe_of_checkHostSafeStatic {fcert : FrameLayoutCert} {p : Program}
     (HostSyscallExtraWitness.ofStatic
       (hNo "sol_sha256" (by decide)) (hNo "sol_set_return_data" (by decide))
       (hNo "sol_invoke_signed_c" (by decide)))
+theorem syscallRodataOk_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
+    {ec : FuncCert} {hs : List FuncCert} {initStackSp : Int} {x : Input}
+    (hAlloc : checkHostSafeAlloc p = true)
+    (hProg : checkSpillProgFrame fcert ec hs initStackSp scert p = true) : SyscallRodataOk scert p x := by
+  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
+  exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1,
+    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr⟩
+/-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
+theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
+    {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}
+    (hAlloc : checkHostSafeAlloc p = true)
+    (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hInit : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
+      scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0) :
+    HostSafePriv p ec hs priv x := by
+  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
+  intro f fc d saved dst sym args ss D ir env hr _ _ machMem _ _
+  have allowed := syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 (reach_to_irReach hr.toReach)
+  have some := checkSpillProgFrame_allocLo hProg hAlloc.1
+  have apart : ∀ n, sysvarSlotBytes? sym = .some n →
+      (evalCallArgs ir args).1.toNat + n ≤ 2 ^ 64 ∧
+      BufferSeparated (evalCallArgs ir args).1 n (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) := by
+    intro n len
+    obtain ⟨_, below, away⟩ := reach_syscall_writes_apart walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit
+      hZero some hr len
+    have cell : stackCell.toNat = 8590196728 := by decide
+    refine ⟨by omega, fun a inside => ?_⟩
+    have at_ : (evalCallArgs ir args).1 + UInt64.ofNat (a.toNat - (evalCallArgs ir args).1.toNat) = a := by
+      have := a.toNat_lt
+      have lo := inside.1
+      apply UInt64.toNat_inj.mp
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt
+        (show a.toNat - (evalCallArgs ir args).1.toNat < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+      omega
+    have := away (a.toNat - (evalCallArgs ir args).1.toNat) (by have := inside.1; have := inside.2; omega)
+    rwa [at_] at this
+  simp only [staticHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at allowed
+  rcases allowed with rfl | rfl | rfl | rfl
+  · trivial
+  · trivial
+  · exact fun _ _ _ => apart 40 rfl
+  · exact fun _ _ _ => apart 24 rfl
 end LeanSVM.Compiler.HostSafeCert
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
