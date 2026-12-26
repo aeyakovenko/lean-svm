@@ -8051,9 +8051,9 @@ def spillSites (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (i
     | some (sfc, f) =>
       let bounds := nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u)
       let ops := frameOps fcert ec hs cert p
-      let clean := computeWalkCleanBlocks ops cert u bounds.1 bounds.2 sfc f
       let named (b : Block) : Bool := b.stmts.toList.any fun s => (hostCallOf want s).isSome
       if !f.blocks.toList.any named then [] else
+      let clean := computeWalkCleanBlocks ops cert u bounds.1 bounds.2 sfc f
       f.blocks.toList.flatMap fun b =>
         if named b then
           match lookupKey sfc.blocks b.id with
