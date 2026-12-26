@@ -320,7 +320,7 @@ def sbpfSyscallCuVectors : List Vec := [
 them. `p17`-`p21` validate individual groups (the 32- and 33-byte seeds of `p19b`/`p19` both derive
 off-curve digests, so only `MAX_PDA_SEED_LEN` separates them) and `p22`-`p25` authorize a PDA signer.
 Agave's `MAX_INSTRUCTION_STACK_DEPTH = 5` is the top-level instruction plus four nested CPI levels.
-Every rejected CPI surfaces as error code `1`, so `err:CallDepth` is reported only when the same chain
+The error code of a rejected CPI does not say why it was rejected, so `err:CallDepth` is reported only when the same chain
 succeeds under a budget covering all hops. `c9`/`c10` fail without exhausting the budget, and `c11`
 exhausts it on a chain that fails regardless, so all three report the raw error code instead. -/
 

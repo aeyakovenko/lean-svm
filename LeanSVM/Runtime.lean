@@ -3707,6 +3707,19 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
     (inv : CpiInvocation) :
     cpiModeOf { s with cpiReturnDataHandler := h } inv = cpiModeOf s inv := rfl
 
+/-- The code of a call that the runtime refuses before the callee runs. The model does not know which one: any code
+but 0 that the environment answers with. A refused call ends the transaction whatever the code is. -/
+def cpiRefusalCode (s : SvmState) (inv : CpiInvocation) : UInt64 :=
+  let rc := (s.cpiHandler s.mem inv).1
+  if rc == 0 then 1 else rc
+
+theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusalCode s inv ≠ 0 := by
+  show (if ((s.cpiHandler s.mem inv).1 == 0) = true then 1 else (s.cpiHandler s.mem inv).1) ≠ 0
+  split
+  · decide
+  · rename_i h
+    exact fun eq => h (beq_iff_eq.mpr eq)
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     pins every account pointer and authoritative caller slot (`cpiAccountInfosValid`),
@@ -3724,11 +3737,11 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
       s.callerSlotOrigDataLens
     if !cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv then
-      .err 1 s
+      .err (cpiRefusalCode s inv) s
     else if s.cpiBaselineMem.isSome &&
         !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
           s.cpiBaselineSlots then
-      .err 1 s
+      .err (cpiRefusalCode s inv) s
     else
       let (rc, proposedMem) := s.cpiHandler s.mem inv
       if rc != 0 then
@@ -3769,12 +3782,13 @@ theorem sysInvokeSignedC_rejects_invalid_account_infos
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
         s.callerSlotOrigDataLens) = false) :
-    sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s := by
+    ∃ code, code ≠ 0 ∧ sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err code s := by
   unfold sysInvokeSignedC
   split
-  · rfl
+  · exact ⟨1, by decide, rfl⟩
   · dsimp only
     simp only [invalid, Bool.not_false, Bool.or_true, ↓reduceIte]
+    exact ⟨_, cpiRefusalCode_ne_zero _ _, rfl⟩
 
 /-- Every successful CPI has pinned pointers and resolves every authoritative caller slot. -/
 theorem sysInvokeSignedC_account_infos_valid
@@ -3790,7 +3804,9 @@ theorem sysInvokeSignedC_account_infos_valid
       s.callerSlotOrigDataLens) with
   | true => rfl
   | false =>
-    rw [sysInvokeSignedC_rejects_invalid_account_infos ixPtr infosPtr infosLen seedsPtr seedsLen s valid] at run
+    obtain ⟨_, _, refused⟩ :=
+      sysInvokeSignedC_rejects_invalid_account_infos ixPtr infosPtr infosLen seedsPtr seedsLen s valid
+    rw [refused] at run
     cases run
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_non_writable` — Universal Agave Write-Protection Frame)**:

@@ -275,8 +275,8 @@ def runDepthChain (r : DepthReq) (budget : Nat) : SvmStep Unit :=
   let sPre := serializeTx c0 [] [] ByteArray.empty (pubkeyOfNatSeed (200 + r.hops))
   depthChainProg r.leafFails r.hops ACC_MEM_LO (withDepthCpi sPre reg budget)
 
-/-- `sysInvokeSignedC` reports every rejected CPI as `.err 1`, so the error code alone cannot identify
-    depth exhaustion. A failure is `err:CallDepth` only when the same chain succeeds once the budget
+/-- A CPI that fails reports the code of the handler, and a call the runtime refuses before the handler runs reports
+    that code too, or 1. The code alone therefore does not identify depth exhaustion. A failure is `err:CallDepth` only when the same chain succeeds once the budget
     covers all `hops` nested levels. Every other failure reports its actual error code. -/
 def evalDepth (r : DepthReq) : OracleRes :=
   let verdict := match runDepthChain r r.budget with
