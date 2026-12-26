@@ -184,6 +184,58 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String := Id.run
     "  optHelpers :=\n    " ++ wrapLines 4 116 ("#[" ++ ", ".intercalate helpers.toList ++ "]") ++ "\n" ++
     "  helperTraces :=\n    " ++ wrapLines 4 116 ("[" ++ ", ".intercalate (traces.toList.drop 1) ++ "]") ++ "\n\n"
 
+/-- Block entries that one definition of a spill certificate holds. -/
+private def spillGroupBlocks : Nat := 16
+
+/-- A spill certificate with every function under a name of its own, and a large function's block entries in
+    groups: one literal of the whole program does not fit a declaration's time limit. -/
+private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert) : String :=
+  let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let func (fname : String) (f : SpillReachability.SpillFuncCert) : String :=
+    let n := (f.blocks.length + spillGroupBlocks - 1) / spillGroupBlocks
+    let groups := (List.range n).map fun k =>
+      s!"def {fname}Blocks_{k} : _root_.List (_root_.LeanSVM.Compiler.BlockId × {r}SpillEnv) :=\n  " ++
+      fmtCompact 2 (reprStr ((f.blocks.drop (k * spillGroupBlocks)).take spillGroupBlocks)) ++ "\n\n"
+    let blocks := if n == 0 then "[]" else " ++ ".intercalate ((List.range n).map (s!"{fname}Blocks_{·}"))
+    let field (label : String) (text : String) := s!"  {label} :=\n    " ++ fmtCompact 4 text ++ "\n"
+    "".intercalate groups ++
+    s!"def {fname} : {r}SpillFuncCert where\n  blocks :=\n    " ++ wrapLines 4 116 blocks ++ "\n" ++
+    field "summary" (reprStr f.summary) ++ field "writtenBlocks" (reprStr f.writtenBlocks) ++
+    field "calleeWritesEq0" (reprStr f.calleeWritesEq0) ++ field "calleeWritesNe0" (reprStr f.calleeWritesNe0) ++
+    field "nonDupParamsEq0" (reprStr f.nonDupParamsEq0) ++ field "acc0NonDupEq0" (reprStr f.acc0NonDupEq0) ++
+    field "boxWrittenBlocks" (reprStr f.boxWrittenBlocks) ++ field "calleeBoxWrites" (reprStr f.calleeBoxWrites) ++
+    field "calleeBoxWritesEq0" (reprStr f.calleeBoxWritesEq0) ++
+    field "calleeBoxWritesNe0" (reprStr f.calleeBoxWritesNe0) ++ "\n"
+  let helpers := c.helpers.zipIdx
+  func s!"{name}Fn_0" c.entry ++
+  "".intercalate (helpers.map fun (h, i) => func s!"{name}Fn_{i + 1}" h.2) ++
+  s!"def {name} : {r}SpillProgCert where\n" ++
+  s!"  frameLo := {reprStr c.frameLo}\n  entry := {name}Fn_0\n  helpers :=\n    " ++
+  wrapLines 4 116 ("[" ++ ", ".intercalate (helpers.map fun (h, i) => s!"({reprStr h.1}, {name}Fn_{i + 1})") ++ "]") ++
+  s!"\n  useAccWalk := {reprStr c.useAccWalk}\n  allocLo := {reprStr c.allocLo}\n\n"
+
+/-- `checkSpillProgFrame` for one program, a function per declaration
+    (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. -/
+private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : Nat) (p : Program) : String :=
+  let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
+  let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
+  let n := p.helpers.size
+  let called (i : Nat) : Bool := !(SpillReachability.depthsOfNode p maxDepth (i + 1)).isEmpty
+  let node (u : Nat) : String :=
+    s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
+  let helper (i : Nat) : String :=
+    if called i then s!"  | {i}, _ => Or.inr {name}Node_{i + 1}\n"
+    else s!"  | {i}, _ => Or.inl (by decide +kernel)\n"
+  s!"theorem {name}Head : {r}spillProgHead {frame}\n" ++
+  s!"    {sp} {cert} {prog} = true := by decide +kernel\n\n" ++
+  "".intercalate ((0 :: ((List.range n).filter called).map (· + 1)).map node) ++
+  s!"theorem {name}Size : {prog}.helpers.size = {n} := by decide +kernel\n" ++
+  s!"theorem {name} : {r}checkSpillProgFrame {all} = true :=\n" ++
+  s!"  {r}checkSpillProgFrame_of_nodes {name}Head {name}Node_0 fun i hi => match i, hi with\n" ++
+  "".intercalate ((List.range n).map helper) ++
+  s!"  | _ + {n}, h => absurd h (by rw [{name}Size]; omega)\n\n"
+
 private partial def findMonoPath (target : MonoCode) : MonoCode → Option (List Nat)
   | c =>
     if c == target then some []
@@ -737,8 +789,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n" ++
-    "def spillCert : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++ fmtCompact 2 (reprStr
-    spillCert) ++ "\n\n"
+    renderSpillCert "spillCert" spillCert
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx nf
   let lowerChecks : List (String × String) :=
@@ -855,8 +906,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       fmtCompact 2 (reprStr facts) ++ "\n" ++
       "def cellFrame : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++
       fmtCompact 2 (reprStr cellFrame) ++ "\n" ++
-      "def cellSpill : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++
-      fmtCompact 2 (reprStr cellSpill) ++ "\n\n" ++
+      renderSpillCert "cellSpill" cellSpill ++
+      renderSpillChecks "cellSpillCheck" "cellFrame" "(_root_.LeanSVM.Compiler.CellCheck.noSpill normProg.entry)"
+        "(normProg.helpers.toList.map _root_.LeanSVM.Compiler.CellCheck.noSpill)" "cellSpill" "normProg"
+        cellFrame.maxDepth norm ++
       "def rawCellCheck : _root_.LeanSVM.Compiler.CellCheck.RawCellCheck rawProg where\n" ++
       "  norm := normProg\n" ++
       "  facts := cellFacts\n" ++
@@ -867,17 +920,15 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "  hAllocates := by decide +kernel\n" ++
       "  hLayout := by decide +kernel\n" ++
       "  hFrames := by decide +kernel\n" ++
-      "  hSpill := by decide +kernel\n" ++
+      "  hSpill := cellSpillCheck\n" ++
       "  hParams := by kernel_rfl\n" ++
       "  hEnv := by kernel_rfl\n" ++
       "  hHost := by decide +kernel\n" ++
       "  hArity := by decide +kernel\n" ++
       "  hCerts := by decide +kernel\n\n"
     else "") ++
-    "theorem certSpill : _root_.LeanSVM.Compiler.SpillReachability.checkSpillProgFrame frameCert\n" ++
-    "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc))\n" ++
-    "    (_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int) spillCert\n" ++
-    "    optReplay.optProg = true := by decide +kernel\n\n" ++
+    renderSpillChecks "certSpill" "frameCert" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))"
+      "spillCert" "optReplay.optProg" layout.maxDepth res.optProg ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
