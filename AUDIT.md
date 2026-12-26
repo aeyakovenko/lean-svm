@@ -45,9 +45,14 @@ A program's own theorems may assume more, and name it:
 - `Deployed` ([`Verify/CalleeDeployed.lean`](LeanSVM/Verify/CalleeDeployed.lean)): a given program is at a given
   address.
 
-One gap of the model itself: its memory is total, while on chain a read past an account's `data_len` faults
-(SIMD-0460). A promise that something succeeds holds only for a program that reads inside the data
-(`dsl_bounded`, [`Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean)).
+Two places where the model differs from the chain:
+
+- Its memory is total, while on chain a load or store outside the mapped regions faults, a read past an account's
+  `data_len` among them (SIMD-0460). A promise that something succeeds holds only for a program that reads inside the
+  data (`dsl_bounded`, [`Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean)).
+- After a successful call Solana clears the bytes behind `data_len` of an account that the program owns and passes
+  writable. The model keeps them. It says something false about a hand-written program that stores there and reads
+  after a call; nothing in the DSL does that (`lean-svm#237`).
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 
@@ -59,6 +64,7 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 - `--certify` runs its checks as native code and the kernel checks nothing about that one program.
 - The read-bounds check (`--require-read-bounds`, and a status line of `certify`) is an additional check and no part of
   `CertifiedElf`. It does not cover programs with a stack buffer: it refuses them.
+- A `build` without `--certify` also runs a peephole pass that nothing checks.
 - Compute units, the size of the transaction, and whether the deployed bytes are these bytes (compare them, below).
 
 ## Go on only as far as you need
@@ -75,6 +81,7 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 ```bash
 LEAN_ABORT_ON_PANIC=1 lake build --wfail
 # Axioms and statement hygiene: only propext, Classical.choice, Quot.sound.
+# (One bit-vector lemma of the SDK, in Verify/CpiHeader.lean, uses bv_decide, which also trusts the compiler.)
 LEAN_ABORT_ON_PANIC=1 lake build --wfail LeanSVM.Verify.HygieneCheck LeanSVM.Svm.CheckerTest
 # Replay the .olean files in the kernel (lake build does not check imported ones again).
 ./scripts/check-kernel.sh LeanSVM.Svm.CheckerDeclTest LeanSVM.Svm.CheckerTest LeanSVM.Verify.DslCheckedResultTest
