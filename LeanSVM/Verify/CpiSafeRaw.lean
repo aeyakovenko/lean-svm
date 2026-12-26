@@ -378,11 +378,12 @@ private theorem header_words {order : CpiMarshalOrder} {L : CpiBufLayout} {progr
 
 /-- **One call whose tables the program writes**: it runs the same under the guard, and the rest of the run gets a
 state in which the accounts still hold. -/
-theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
+theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {order : CpiMarshalOrder} {L : CpiBufLayout} {program : AccountView} {ix : ByteSlice} {accs : List AccountView}
     {t : SvmState} {lo hi : Ptr} {next : UInt64 → SolanaM Unit} (holds : Holds accs t) (fit : L.Fits lo hi)
     (sp : t.stackSp = lo) (hiCell : hi.toNat ≤ stackCell.toNat) (programIn : program ∈ accs)
     (entriesIn : ∀ e ∈ L.entries, e.1 ∈ accs) (viewsIn : ∀ a ∈ L.views, a ∈ accs)
+    (floor : AllocBound.frameTop callDepthCpi ≤ lo.toNat) (dataLow : lo.toNat ≤ ix.ptr.toNat)
     (data : ix.ptr.toNat + ix.len.toNat ≤ stackCell.toNat)
     (rest : ∀ rc w, Holds accs w → w.stackSp = lo → w.cpiHandler = t.cpiHandler →
       next rc { w with cpiHandler := guardHandler C w.cpiHandler } =
@@ -401,13 +402,16 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen (CellByte tr
     dsimp only [withCpi]
     have cellTop : stackCell.toNat ≤ STACK_MEM_HI.toNat := by decide
     have cellAcc : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
-    have low : ∀ a : Ptr, CellByte true a → a.toNat < ACC_MEM_LO.toNat := fun a h => by have := h.2.2; omega
-    have stackVis : ∀ (q : Ptr) (n : Nat), q.toNat + n ≤ stackCell.toNat → SpanVis (CellByte true) q n := by
-      intro q n small off h cell
+    have low : ∀ a : Ptr, cpiPriv a → a.toNat < ACC_MEM_LO.toNat := cpiPriv_below_acc
+    have stackVis : ∀ (q : Ptr) (n : Nat), AllocBound.frameTop callDepthCpi ≤ q.toNat → q.toNat + n ≤ stackCell.toNat →
+        SpanVis cpiPriv q n := by
+      intro q n high small off h no
       have : (q + UInt64.ofNat off).toNat = q.toNat + off :=
         u64_add_ofNat_toNat_noWrap (by have := stackCell.toNat_lt; omega)
-      have := cell.2.1
-      omega
+      rcases no with frames | cell
+      · omega
+      · have := cell.2.1
+        omega
     have windows : ∀ a ∈ L.views, AccWindow a := fun a h => by
       have at_ := holds.input a (viewsIn a h)
       obtain ⟨cs, _, high, _⟩ := at_.recorded
@@ -425,9 +429,9 @@ theorem call_then [GuardCode] {C : Clear} (covers : ∀ m inv, Seen (CellByte tr
     have metas := fit.metasBounds.2
     have few := fit.metasCount
     have header := header_words (by have := hi.toNat_lt; omega) wrote
-    have seen : Seen (CellByte true) u.mem (L.call.inv u) := by
+    have seen : Seen cpiPriv u.mem (L.call.inv u) := by
       refine seen_of_spec (s := { t with stackSp := hi }) low spec (metasPtr := L.metasPtr) header.1 header.2
-        (by omega) (stackVis _ _ (by omega)) (stackVis _ _ data) (input _ (holds.input _ programIn))
+        (by omega) (stackVis _ _ (by have := fit.metasBounds.1; omega) (by omega)) (stackVis _ _ (by omega) data) (input _ (holds.input _ programIn))
         (fun e h => input _ (holds.input _ (entriesIn e h))) (fun a h => input _ (holds.input _ (viewsIn a h)))
         holds.slots
     have kept : u.cpiHandler = t.cpiHandler := frame.handler

@@ -698,29 +698,52 @@ def Declares {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) le
   ∀ a slot new p, h.after a slot new p = Pure.pure () ∨ h.after a slot new p = spec.toAfter a slot new p ∨
     ∃ signer : PdaSigner (Fin n), h.after a slot new p = spec.toAfterSigned signer a slot new p
 
-/-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
-specification. -/
-theorem bound_entry_runsSame (C : Input → Clear)
-    (covers : ∀ x m inv, Seen (CellByte true) m inv → C x m inv)
-    {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
-    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec)
-    (sized : ∀ a slot new, Sized spec a slot new) (small : n < 2 ^ 64)
-    (stack : STACK_MEM_LO.toNat + need spec + 40 ≤ STACK_MEM_HI.toNat)
-    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded) (dupErr : UInt64) :
-    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
-  refine entry_runsSame C h small safe bounded (fun x _ now a slot new p s standing => ?_) dupErr
+/-- What a declared step owes wherever the stack is high enough for the call. -/
+theorem declared_guarded {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
+    {k n : Nat} {len : UInt64} {α β : Type} {h : Handler k (Fin n) len α β} {spec : BoundCpiSpecExt (Fin n) α β}
+    (declared : Declares h spec) (sized : ∀ a slot new, Sized spec a slot new) {top : Ptr}
+    (cell : top.toNat ≤ stackCell.toNat) (stack : AllocBound.frameTop callDepthCpi + need spec ≤ top.toNat)
+    (a : α) (slot : UInt64) (new : β) (p : Query.Cursor (Fin n)) : GuardedAfter C top p (h.after a slot new p) := by
+  intro s standing
   have ready : Ready p (spec.entries a slot new) spec.progSlot (need spec) s := by
-    have cell : (STACK_MEM_HI - 40).toNat ≤ stackCell.toNat := by decide
-    have top : (STACK_MEM_HI - 40).toNat + 40 = STACK_MEM_HI.toNat := by decide
     refine ⟨?_, ?_, standing.recorded, standing.slots _, fun e _ => standing.slots _⟩ <;>
       rw [standing.stack] <;> omega
-  rcases declared now a slot new p with none | call | ⟨signer, call⟩
+  rcases declared a slot new p with none | call | ⟨signer, call⟩
   · rw [none]
     rfl
   · rw [call]
-    exact toAfter_guarded (covers x) (sized a slot new) ready
+    exact toAfter_guarded covers (sized a slot new) ready
   · rw [call]
-    exact toAfterSigned_guarded (covers x) (sized a slot new) ready
+    exact toAfterSigned_guarded covers (sized a slot new) ready
+
+/-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
+specification. -/
+theorem bound_entry_runsSame (C : Input → Clear)
+    (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
+    {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec)
+    (sized : ∀ a slot new, Sized spec a slot new) (small : n < 2 ^ 64)
+    (stack : AllocBound.frameTop callDepthCpi + need spec + 40 ≤ STACK_MEM_HI.toNat)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded) (dupErr : UInt64) :
+    RunsSameGuarded C (Handler.entry h getClockSlot dupErr) := by
+  have cell : (STACK_MEM_HI - 40).toNat ≤ stackCell.toNat := by decide
+  have top : (STACK_MEM_HI - 40).toNat + 40 = STACK_MEM_HI.toNat := by decide
+  exact entry_runsSame C h small safe bounded
+    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p) dupErr
+
+/-- **A timed entry whose calls are of one `BoundCpiSpecExt`.** -/
+theorem bound_entryTimed_runsSame (C : Input → Clear)
+    (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
+    {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    (spec : BoundCpiSpecExt (Fin n) α β) (declared : ∀ now, Declares (h now) spec)
+    (sized : ∀ a slot new, Sized spec a slot new) (small : n < 2 ^ 64)
+    (stack : AllocBound.frameTop callDepthCpi + need spec + 40 ≤ STACK_MEM_HI.toNat)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded) (dupErr : UInt64) :
+    RunsSameGuarded C (Handler.entryTimed h getClockNow dupErr) := by
+  have cell : (STACK_MEM_HI - 40).toNat ≤ stackCell.toNat := by decide
+  have top : (STACK_MEM_HI - 40).toNat + 40 = STACK_MEM_HI.toNat := by decide
+  exact entryTimed_runsSame C h small safe bounded
+    (fun x _ now a slot new p => declared_guarded (covers x) (declared now) sized cell (by omega) a slot new p) dupErr
 
 end LeanSVM.Verify.CpiSafeEntry
 
