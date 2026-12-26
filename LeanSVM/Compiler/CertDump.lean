@@ -255,12 +255,14 @@ private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth 
     s!"    {name}Upto_{steps} (by decide +kernel) (by decide +kernel)\n\n"
 
 /-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
-private def spillChunkBlocks : Nat := 16
+private def spillChunkBlocks : Nat := 4
 
 /-- `spillNodeCheck` of a large function in parts (`SpillReachability.spillNodeCheck_of_parts`). -/
-private def renderSpillParts (name all cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
+private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (data : SpillReachability.SpillNodeData)
     (blocks : Nat) : String :=
   let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int)"
+  let all := s!"{frame} {ec} {hs}\n    {sp} {cert} {prog}"
   let d := s!"{name}Data_{u}"
   let node := s!"{name}Fc_{u}.1 {name}Fc_{u}.2"
   let chunks := (blocks - 1) / spillChunkBlocks
@@ -275,12 +277,42 @@ private def renderSpillParts (name all cert prog : String) (u : Nat) (data : Spi
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
   s!"def {name}Fc_{u} := ({r}spillNode {cert} {prog} {u}).get {name}Some_{u}\n" ++
   s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n" ++
-  s!"theorem {name}DataEq_{u} : {r}spillNodeData {all} {u}\n    {node} = {d} := by decide +kernel\n" ++
+  s!"theorem {name}DataBounds_{u} : {r}nodeSpBounds " ++ sp ++ s!" ({r}depthsOfNode {prog} {frame}.maxDepth {u})\n" ++
+  s!"    = ({d}.lo, {d}.hi) := by decide +kernel\n" ++
+  s!"theorem {name}DataAnc_{u} : {r}ancSpillIntervals {prog} {frame} {ec}\n    {hs} {u} = {d}.anc := by decide +kernel\n" ++
+  s!"theorem {name}DataReach_{u} : {r}allReachSpillIntervalsFor {prog} {frame} {ec}\n" ++
+  s!"    {hs} {u} = {d}.reach := by decide +kernel\n" ++
+  s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean := by decide +kernel\n" ++
+  s!"theorem {name}DataEq_{u} : {r}spillNodeData {all} {u}\n    {node} = {d} :=\n" ++
+  s!"  {r}spillNodeData_of_parts {name}DataBounds_{u} {name}DataAnc_{u} {name}DataReach_{u} {name}DataClean_{u}\n" ++
   s!"theorem {name}Func_{u} : {r}spillNodeHead {cert} {prog} {u}\n    {d} {node} = true := by decide +kernel\n" ++
   "".intercalate ((List.range (chunks + 1)).map part) ++
   s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true :=\n" ++
   s!"  {r}spillNodeCheck_of_parts (_root_.Option.some_get {name}Some_{u}).symm {name}DataEq_{u}\n" ++
   s!"    {name}Func_{u}\n    {joined}\n"
+
+/-- `rawCellCheck` with each of its facts a theorem of its own: the structure's checks together pass one
+    declaration's time limit. -/
+private def renderCellFields (param : VReg) : String :=
+  let c := "_root_.LeanSVM.Compiler."
+  let hs := "(normProg.helpers.toList.map " ++ c ++ "CellCheck.noSpill)"
+  let ec := "(" ++ c ++ "CellCheck.noSpill normProg.entry)"
+  let fields : List (String × String × String) := [
+    ("hNorm", s!"{c}CellNormal.checkNormal cellFacts rawProg normProg = true", "by decide +kernel"),
+    ("hAllocates", "normProg.allocates = true", "by decide +kernel"),
+    ("hLayout", s!"{c}RuntimeFrameSafety.checkFrameLayout cellFrame normProg = true", "by decide +kernel"),
+    ("hFrames", s!"{c}RuntimeFrameSafety.checkCertFrames cellFrame {ec}\n    {hs} = true", "by decide +kernel"),
+    ("hParams", s!"normProg.entry.params = #[{param}]", "by kernel_rfl"),
+    ("hEnv", "cellSpill.entry.summary.calleeEntry =\n    { entries := [(" ++ s!"{param}" ++
+      s!", {c}SpillTransfer.SpillVal.inputPtr 0 0)] }}", "by kernel_rfl"),
+    ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc normProg = true", "by decide +kernel"),
+    ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
+    ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
+  "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
+  "def rawCellCheck : " ++ c ++ "CellCheck.RawCellCheck rawProg where\n" ++
+  "  norm := normProg\n  facts := cellFacts\n  frame := cellFrame\n  spill := cellSpill\n" ++
+  s!"  entryParam := {param}\n  hSpill := cellSpillCheck\n" ++
+  "".intercalate (fields.map fun (n, _, _) => s!"  {n} := cellCheck_{n}\n") ++ "\n"
 
 /-- `checkSpillProgFrame` for one program, a function per declaration
     (`SpillReachability.checkSpillProgFrame_of_nodes`), composed in theorem `name`. -/
@@ -294,7 +326,7 @@ private def renderSpillChecks (name frame ec hs cert prog : String) (maxDepth : 
   let node (u : Nat) : String :=
     match data u with
     | some (d, blocks) =>
-      if spillChunkBlocks * 2 < blocks then renderSpillParts name all cert prog u d blocks
+      if spillChunkBlocks * 2 < blocks then renderSpillParts name frame ec hs cert prog u d blocks
       else s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
     | none => s!"theorem {name}Node_{u} : {r}spillNodeCheck {all} {u} = true := by\n  decide +kernel\n"
   let helper (i : Nat) : String :=
@@ -974,22 +1006,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         cellFrame.maxDepth true
         (SpillReachability.spillNodeInfo cellFrame (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm) norm ++
-      "def rawCellCheck : _root_.LeanSVM.Compiler.CellCheck.RawCellCheck rawProg where\n" ++
-      "  norm := normProg\n" ++
-      "  facts := cellFacts\n" ++
-      "  frame := cellFrame\n" ++
-      "  spill := cellSpill\n" ++
-      s!"  entryParam := {cellParam}\n" ++
-      "  hNorm := by decide +kernel\n" ++
-      "  hAllocates := by decide +kernel\n" ++
-      "  hLayout := by decide +kernel\n" ++
-      "  hFrames := by decide +kernel\n" ++
-      "  hSpill := cellSpillCheck\n" ++
-      "  hParams := by kernel_rfl\n" ++
-      "  hEnv := by kernel_rfl\n" ++
-      "  hHost := by decide +kernel\n" ++
-      "  hArity := by decide +kernel\n" ++
-      "  hCerts := by decide +kernel\n\n"
+      renderCellFields cellParam
     else "") ++
     renderSpillChecks "certSpill" "frameCert" "machReplay.entryReplay.fc" "(machReplay.helperReplays.map (·.fc))"
       "spillCert" "optReplay.optProg" layout.maxDepth allocates
