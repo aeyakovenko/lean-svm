@@ -2,7 +2,7 @@ import LeanSVM
 import LeanSVM.Compiler.CertifyDriver
 
 /-!
-`sol_set_return_data`, which can be refused, as `Compiler.Meaning` reads it back (lean-svm#173).
+Syscalls that can be refused, as `Compiler.Meaning` reads it back (lean-svm#173).
 -/
 
 set_option autoImplicit false
@@ -28,6 +28,19 @@ def catchEntry (input : Ptr) : SolanaM Unit := do
     | .ok _ s' => .ok () s'
     | .err _ s' => .ok () s'
 
+/-- The Rent sysvar, into a word of the stack: accepted. -/
+def rentEntry (input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 24
+  let rc ← getRent buf
+  SolanaM.require (rc == 0) rc
+  let rate ← loadU64 buf 0
+  storeU64 input 0 rate
+
+/-- The Rent sysvar, into the account data: refused, since the pointer is not one of the stack. -/
+def rentRefusedEntry (input : Ptr) : SolanaM Unit := do
+  let rc ← getRent input
+  SolanaM.require (rc == 0) rc
+
 /-! The two ways a run ends with the same error. -/
 
 open LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.Meaning
@@ -44,5 +57,12 @@ example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call :
     denoteR m ro call (.letBind 3 (.externCall "sol_set_return_data" [.var 1, .var 2]) rest)
         [(1, .scalar 0), (2, .scalar 2000)] [] mc
       = some (.refused Err.invalidInstructionData mc) := rfl
+
+/-- So does the Rent sysvar's, for a pointer into the account data. -/
+example (m : LeanSVM.Compiler.LowerSource.MonoProgram) (ro : MonoRodata) (call : Calls) (mc : MonoMach)
+    (rest : LeanSVM.Compiler.LowerSource.MonoCode) :
+    denoteR m ro call (.letBind 3 (.externCall "sol_get_rent_sysvar" [.var 1]) rest)
+        [(1, .scalar ACC_MEM_LO)] [] mc
+      = some (.refused Err.invalidArgument mc) := rfl
 
 end LeanSVM.Verify.MeaningRefusalTest
