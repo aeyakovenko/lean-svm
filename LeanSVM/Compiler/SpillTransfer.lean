@@ -3680,6 +3680,9 @@ def checkSpillSyscallWrites (env : SpillEnv) (sym : String) (args : Array VReg) 
   else if sym == "sol_create_program_address" then spillWritable (a 3) 32
   else if sym == "sol_try_find_program_address" then
     spillWritable (a 3) 32 && spillWritable (a 4) 1
+  else if sym == "sol_invoke_signed_c" then
+    -- only a call without account infos: it writes nothing. The 40 bytes of the instruction are read.
+    a 2 == .const 0 && spillWritable (a 0) 40
   else if sym == "sol_get_return_data" then
     match a 1 with
     | .const n => n == 0 || (spillWritable (a 0) n.toNat && spillWritable (a 2) 32)
@@ -3711,6 +3714,7 @@ def syscallPreservesAccClean (spHi : Int) (env : SpillEnv) (sym : String) (args 
   | "sol_try_find_program_address" =>
       spillPtrBelowAccLo spHi (a 3) 32 && spillPtrBelowAccLo spHi (a 4) 1
   | "sol_create_program_address" => spillPtrBelowAccLo spHi (a 3) 32
+  | "sol_invoke_signed_c" => a 2 == .const 0
   | _ => false
 def spillStmtClean (spLo spHi : Int) (env : SpillEnv) (s : Stmt) (accClean : Bool := true) : Bool :=
   match s with
@@ -8712,6 +8716,21 @@ private theorem evalCallArg_below_acc {ws : SpillWalkSpec} {k : Nat} {sp spHi fr
   match iv with
   | 0 | 1 | 2 | 3 | 4 =>
     exact spillPtrBelowAccLo_walk_bounds hn hHi (hAt _) hSafe
+private theorem evalCallArg_const {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {env : SpillEnv}
+    (ir : IRState) (args : Array VReg) (hRegs : ∀ r, (env.get r).ModelsWalk ws k sp frameLo (ir.vregs r))
+    {n : UInt64} (h : (args[2]?.map env.get).getD .unknown = .const n) :
+    (ProgramRefinement.evalCallArgs ir args).2.2.1 = n := by
+  change (if hi : 2 < args.size then ir.vregs args[2] else 0) = n
+  by_cases hi : 2 < args.size
+  · rw [Array.getElem?_eq_getElem hi] at h
+    have := hRegs args[2]
+    simp only [Option.map_some, Option.getD_some] at h
+    rw [h] at this
+    simp only [hi, ↓reduceDIte]
+    exact this
+  · rw [Array.getElem?_eq_none (Nat.le_of_not_lt hi)] at h
+    cases h
+
 private theorem svmStep_unit_some {st : SvmStep Unit} {rv : UInt64} {mem' : UInt64 → UInt8}
     {env' : CompileProofs.SvmMeta}
     (h : (match st with | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) =
@@ -8744,6 +8763,34 @@ private theorem hashSyscall_mem_above_acc {cond : Bool} {s : SvmState} {dst : UI
     refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
     rw [hLen]
     exact hBd
+/-- A call without account infos leaves memory as it was, whatever the handler does. -/
+theorem sysInvokeSignedC_noInfos_mem {ix infos seeds n rc : UInt64} {s t : SvmState}
+    (run : sysInvokeSignedC ix infos 0 seeds n s = .ok rc t) : t.mem = s.mem := by
+  unfold sysInvokeSignedC at run
+  split at run
+  · cases run
+  dsimp only at run
+  split at run
+  · cases run
+  split at run
+  · cases run
+  split at run
+  · cases run
+  split at run
+  · cases run
+  split at run
+  · cases run
+  split at run
+  · cases run
+  cases run
+  funext a
+  have none_ : ∀ inv : CpiInvocation, inv.infos = [] → cpiActiveInfos s.mem inv = [] := fun inv h =>
+    List.sublist_nil.mp (h ▸ cpiActiveInfos_sublist s.mem inv)
+  simp only [none_ _ (show (decodeCpiInvocation s.mem ix infos 0 seeds n s.callerProgramId s.txDataAllocated
+    s.callerSlotPrivileges s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+    s.callerSlotOrigDataLens).infos = [] from rfl), List.filterMap_nil, List.any_nil, Bool.false_eq_true,
+    ↓reduceIte]
+
 /-- Any syscall accepted by `syscallPreservesAccClean` preserves all memory at or above `ACC_MEM_LO`. -/
 theorem solanaSyscallSem_preserves_accMem {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
     {env : SpillEnv} {sym : String} {args : Array VReg} {ir : IRState}
@@ -8915,6 +8962,13 @@ theorem solanaSyscallSem_preserves_accMem {ws : SpillWalkSpec} {k : Nat} {sp spH
               exact hBd3
           · cases hR
             rfl
+  · have zero : (ProgramRefinement.evalCallArgs ir args).2.2.1 = 0 := by
+      have count := evalCallArg_const ir args hRegs (beq_iff_eq.mp hClean)
+      exact count
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    rw [zero] at hR
+    exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
   · exact Bool.noConfusion hClean
 private theorem stackPtrFitsCallerBox_models {sp frameLo spLo spHi : Int}
     {ancSpills allSpills written : List (Int × Int)} {a b : SpillVal} {w : UInt64}

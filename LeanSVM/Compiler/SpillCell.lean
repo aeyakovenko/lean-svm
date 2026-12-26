@@ -294,6 +294,7 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_create_program_address" => cellSpan spHi (a 3) 32 && spillInBuffer (a 3)
   | "sol_try_find_program_address" =>
     cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1 && spillInBuffer (a 3) && spillInBuffer (a 4)
+  | "sol_invoke_signed_c" => a 2 == .const 0 && cellSpan spHi (a 0) 40
   | _ => false
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
@@ -462,6 +463,16 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
       cases hR
       rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) out]
       exact writeU8_away _ _ _ _ bumpOut
+  · simp only [Bool.and_eq_true, beq_iff_eq] at hOk
+    have count : v 2 = .const 0 := hOk.1
+    have zero : w 2 = 0 := by
+      have plain := (models 2).resolve_right fun op => op.2.1 _ count
+      rw [count] at plain
+      exact plain
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    rw [e3, zero] at hR
+    exact congrFun (sysInvokeSignedC_noInfos_mem hR) a
   · cases hOk
 
 private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n : Nat}

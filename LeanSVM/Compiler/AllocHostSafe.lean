@@ -35,7 +35,8 @@ theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert :
     (hProg : checkSpillProgFrame fcert ec hs initStackSp scert p = true) : SyscallRodataOk scert p x := by
   simp only [checkAllocSyscalls, Bool.and_eq_true] at hAlloc
   exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1,
-    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr⟩
+    fun _ _ _ _ _ _ _ hr =>
+      List.mem_append_left ["sol_invoke_signed_c"] (syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr)⟩
 /-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
 theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {x : Input}
