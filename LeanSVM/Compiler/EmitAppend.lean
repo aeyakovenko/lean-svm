@@ -56,7 +56,7 @@ theorem emitParallelLocMovesLoop_append (fuel : Nat) (pending : Array (Loc × Lo
       · simp only [emitSingleLocMove_append, ih]
       · rename_i h
         cases hd : (pending[0]!).1
-        all_goals simp only [hd, push_append, emitSingleLocMove_append, ih]
+        all_goals simp only [push_append, emitSingleLocMove_append, ih]
 
 theorem emitParallelLocMoves_append (moves : Array (Loc × Loc)) (cycleTmp tmp : Reg) (p a : Array Insn) :
     emitParallelLocMoves moves cycleTmp tmp (p ++ a) = p ++ emitParallelLocMoves moves cycleTmp tmp a :=
@@ -89,10 +89,9 @@ theorem emitStmtWith_append (f : Func) (getL : VReg → Loc) {loadV storeV}
   intro p a
   cases stmt
   all_goals simp only [emitStmtWith, hl _ _ _ _, hs _ _ _ _, push_append, emitConst64_append,
-    emitParallelLocMoves_append, emitRodataScale_append]
+    emitParallelLocMoves_append]
   all_goals repeat' split
-  all_goals simp only [hl _ _ _ _, hs _ _ _ _, push_append, emitConst64_append, emitParallelLocMoves_append,
-    emitRodataScale_append]
+  all_goals simp only [hs _ _ _ _, push_append, emitRodataScale_append]
   all_goals repeat' split
   all_goals try simp only [hl _ _ _ _, hs _ _ _ _, push_append, emitConst64_append, emitParallelLocMoves_append,
     emitRodataScale_append]
@@ -119,7 +118,7 @@ theorem emitHeadWith_append (f : Func) (getL : VReg → Loc) {loadV storeV}
           (l.foldl (fun s stmt => emitStmtWith f getL loadV storeV callArgs stmt s.2 s.1) (a, c)).2) :=
     fun l a c => foldl_append _ (fun x c p a => emitStmtWith_append f getL callArgs hl hs x c p a) l p a c
   simp only [emitHeadWith, push_append, Std.Legacy.Range.forIn_eq_forIn_range', ← Array.forIn_toList,
-    List.forIn_pure_yield_eq_foldl, pure_bind, Id.run_bind, Id.run_pure, Prod.eta]
+    List.forIn_pure_yield_eq_foldl, pure_bind, Prod.eta]
   split
   all_goals simp only [Id.run_pure, emitParallelLocMoves_append, hstmts]
 
@@ -133,8 +132,7 @@ theorem emitTermWith_append (f : Func) (getL : VReg → Loc) {loadV}
   all_goals simp only [emitTermWith, hl _ _ _ _, push_append, emitSingleLocMove_append,
     emitEdgeMovesWith_append, Id.run_pure]
   all_goals repeat' split
-  all_goals try simp only [hl _ _ _ _, push_append, emitSingleLocMove_append, emitEdgeMovesWith_append,
-    Id.run_pure]
+  all_goals try simp only [push_append, Id.run_pure]
 
 end LeanSVM.Compiler.EmitAppend
 

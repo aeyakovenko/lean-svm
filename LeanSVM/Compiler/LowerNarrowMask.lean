@@ -1321,10 +1321,10 @@ private theorem firstSeen_fold {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
     rw [List.foldl_cons, List.foldl_cons]
     by_cases hx : acc.contains x = true
     · have : firstSeen (acc, seen) x = (acc, seen) := by simp only [firstSeen, h x, hx, ↓reduceIte]
-      rw [this, if_pos hx]; exact ih acc seen h
+      rw [this, ite_eq_left hx]; exact ih acc seen h
     · have : firstSeen (acc, seen) x = (x :: acc, seen.insert x) := by
         simp only [firstSeen, h x, hx, Bool.false_eq_true, ↓reduceIte]
-      rw [this, if_neg hx]
+      rw [this, ite_eq_right hx]
       refine ih _ _ fun a => ?_
       rw [Std.HashSet.contains_insert, h a, List.contains_cons, BEq.comm]
 
