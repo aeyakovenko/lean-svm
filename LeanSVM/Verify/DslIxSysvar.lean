@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslFeeds
-import LeanSVM.Verify.Hygiene
+import LeanSVM.Verify.IxWindow
 
 /-!
 # LeanSVM.Verify.DslIxSysvar
@@ -518,75 +518,73 @@ theorem queryIxSysvarCurrentEntry_bounded (i : ι) (err : UInt64) (x : Query.Inp
   ⟨queryIxSysvarCurrentIndex_bounded i err x, fun cur _ =>
     ⟨queryIxSysvarEntry_bounded i cur err x, fun _ _ => trivial⟩⟩
 
-/-- Read a byte at relative offset `relOff` inside a previously decoded `IxSysvarEntry`'s
-    instruction data (bounds-checked against `entry.dataLen` and account size). -/
-@[inline] def queryIxSysvarDataByte (i : ι) (e : IxSysvarEntry) (relOff : UInt64)
-    (err : UInt64 := Err.invalidInstructionData) : Query ι l UInt8 := do
+/-- Keep the entry-relative check specific to the reader. The absolute range in
+    the sysvar account and the error path are shared across field widths.
+    Expand before lowering so the byte and word guards keep their evaluation order. -/
+@[macro_inline] def queryIxSysvarDataRead {α : Type} (i : ι) (off w : UInt64)
+    (inEntry : Bool) (err : UInt64) (read : Query ι l α) : Query ι l α := do
   let sz ← Query.size i
-  Query.check (relOff < e.dataLen.toUInt64 && e.dataOff <= e.dataOff + relOff &&
-    e.dataOff + relOff + 1 <= sz && e.dataOff + relOff < e.dataOff + relOff + 1) err
-  Query.byte i (e.dataOff + relOff)
+  Query.check (inEntry && off + w <= sz && off < off + w) err
+  read
 
-theorem queryIxSysvarDataByte_bounded (i : ι) (e : IxSysvarEntry) (relOff err : UInt64)
-    (x : Query.Inputs ι) :
-    (queryIxSysvarDataByte (l := l) i e relOff err).bounded x := by
+theorem queryIxSysvarDataRead_bounded {α : Type} (i : ι) (off w : UInt64)
+    (inEntry : Bool) (err : UInt64) (read : Query ι l α) (x : Query.Inputs ι)
+    (hb : Fits x i off w.toNat → read.bounded x) :
+    (queryIxSysvarDataRead i off w inEntry err read).bounded x := by
   refine ⟨trivial, fun sz hSz => ⟨trivial, fun _ hCk => ?_⟩⟩
   simp only [Query.size, Except.ok.injEq] at hSz
   subst hSz
   simp only [Query.check] at hCk
   split at hCk
-  · rename_i hCond
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
-    have hNoWrap : ∀ p : UInt64, p < p + 1 → (p + 1).toNat = p.toNat + 1 := by
-      intro p hLt
-      have hLtN := UInt64.lt_iff_toNat_lt.mp hLt
-      rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl] at hLtN ⊢
-      have hMax : p.toNat < 2 ^ 64 := p.toNat_lt
-      by_cases hW : p.toNat + 1 < 2 ^ 64
-      · exact Nat.mod_eq_of_lt hW
-      · have hEq : (p.toNat + 1) % 2 ^ 64 = 0 := by
-          have : p.toNat + 1 = 2 ^ 64 := by omega
-          rw [this, Nat.mod_self]
-        omega
-    have hLe := UInt64.le_iff_toNat_le.mp hCond.1.2
-    rw [hNoWrap (e.dataOff + relOff) hCond.2] at hLe
-    exact fits_of_le_size hLe
+  · rename_i h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    apply hb
+    apply fits_of_le_size
+    apply (IxWindow.fits_iff off w _).mp
+    simp only [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp h.2)), h.1.2⟩
   · cases hCk
+
+theorem queryIxSysvarDataRead_eval {α : Type} (i : ι) (off w : UInt64)
+    (inEntry : Bool) (err : UInt64) (read : Query ι l α) (x : Query.Inputs ι) :
+    (queryIxSysvarDataRead i off w inEntry err read).eval x =
+      if inEntry && off + w <= UInt64.ofNat (x.acct i).data.size && off < off + w then
+        read.eval x
+      else .error err := by
+  simp only [queryIxSysvarDataRead, Bind.bind, Query.bind, Query.size, Query.check, Except.bind]
+  cases (inEntry && off + w <= UInt64.ofNat (x.acct i).data.size && off < off + w) <;> rfl
+
+/-- Read a byte at relative offset `relOff` inside a previously decoded `IxSysvarEntry`'s
+    instruction data (bounds-checked against `entry.dataLen` and account size). -/
+@[inline] def queryIxSysvarDataByte (i : ι) (e : IxSysvarEntry) (relOff : UInt64)
+    (err : UInt64 := Err.invalidInstructionData) : Query ι l UInt8 :=
+  queryIxSysvarDataRead i (e.dataOff + relOff) 1
+    (relOff < e.dataLen.toUInt64 && e.dataOff <= e.dataOff + relOff) err
+    (Query.byte i (e.dataOff + relOff))
+
+theorem queryIxSysvarDataByte_bounded (i : ι) (e : IxSysvarEntry) (relOff err : UInt64)
+    (x : Query.Inputs ι) :
+    (queryIxSysvarDataByte (l := l) i e relOff err).bounded x :=
+  queryIxSysvarDataRead_bounded i (e.dataOff + relOff) 1
+    (relOff < e.dataLen.toUInt64 && e.dataOff <= e.dataOff + relOff) err
+    (Query.byte i (e.dataOff + relOff)) x (fun h => h)
 
 /-- Read a `UInt64` word at relative offset `relOff` inside a decoded `IxSysvarEntry`'s
     instruction data (bounds-checked against `entry.dataLen` and account size). -/
 @[inline] def queryIxSysvarDataWord (i : ι) (e : IxSysvarEntry) (relOff : UInt64)
-    (err : UInt64 := Err.invalidInstructionData) : Query ι l UInt64 := do
-  let sz ← Query.size i
-  Query.check (relOff + 8 <= e.dataLen.toUInt64 && relOff <= relOff + 8 &&
-    e.dataOff <= e.dataOff + relOff && e.dataOff + relOff + 8 <= sz &&
-    e.dataOff + relOff < e.dataOff + relOff + 8) err
-  Query.word i (e.dataOff + relOff)
+    (err : UInt64 := Err.invalidInstructionData) : Query ι l UInt64 :=
+  queryIxSysvarDataRead i (e.dataOff + relOff) 8
+    (relOff + 8 <= e.dataLen.toUInt64 && relOff <= relOff + 8 &&
+      e.dataOff <= e.dataOff + relOff) err
+    (Query.word i (e.dataOff + relOff))
 
 theorem queryIxSysvarDataWord_bounded (i : ι) (e : IxSysvarEntry) (relOff err : UInt64)
     (x : Query.Inputs ι) :
-    (queryIxSysvarDataWord (l := l) i e relOff err).bounded x := by
-  refine ⟨trivial, fun sz hSz => ⟨trivial, fun _ hCk => ?_⟩⟩
-  simp only [Query.size, Except.ok.injEq] at hSz
-  subst hSz
-  simp only [Query.check] at hCk
-  split at hCk
-  · rename_i hCond
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
-    have hNoWrap : ∀ p : UInt64, p < p + 8 → (p + 8).toNat = p.toNat + 8 := by
-      intro p hLt
-      have hLtN := UInt64.lt_iff_toNat_lt.mp hLt
-      rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl] at hLtN ⊢
-      have hMax : p.toNat < 2 ^ 64 := p.toNat_lt
-      by_cases hW : p.toNat + 8 < 2 ^ 64
-      · exact Nat.mod_eq_of_lt hW
-      · have hMod : (p.toNat + 8) % 2 ^ 64 = p.toNat + 8 - 2 ^ 64 := by
-          rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
-        omega
-    have hLe := UInt64.le_iff_toNat_le.mp hCond.1.2
-    rw [hNoWrap (e.dataOff + relOff) hCond.2] at hLe
-    exact fits_of_le_size hLe
-  · cases hCk
+    (queryIxSysvarDataWord (l := l) i e relOff err).bounded x :=
+  queryIxSysvarDataRead_bounded i (e.dataOff + relOff) 8
+    (relOff + 8 <= e.dataLen.toUInt64 && relOff <= relOff + 8 &&
+      e.dataOff <= e.dataOff + relOff) err
+    (Query.word i (e.dataOff + relOff)) x (fun h => h)
 
 /-- Read the key of account `j` of a previously decoded `IxSysvarEntry`. Refuses with `err` if the entry has no account
     `j` or the key is not inside the sysvar account. -/
