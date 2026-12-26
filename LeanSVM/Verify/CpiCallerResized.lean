@@ -189,8 +189,8 @@ theorem caller_slots_named (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {
 are now. -/
 theorem CallerSlotCert.resized (c : CallerSlotCert s accs ixLen k m)
     (known : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j) = some (accs[j]'hj).dataLen)
-    (lens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+      s.callerSlots (accPtr ACC_MEM_LO accs j) = some (accs[j]'hj).dataLen)
+    (lens : s'.callerSlots = s.callerSlots)
     (same : ∀ x, CallerKeyByte ACC_MEM_LO accs x → s'.mem x = s.mem x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m := by
   have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -201,7 +201,7 @@ theorem CallerSlotCert.resized (c : CallerSlotCert s accs ixLen k m)
   rw [lens]
   rcases c.consistent with ⟨none, -⟩ | ⟨cs, found, exec, key, lamports, -⟩
   · have empty {mem : Ptr → UInt8} (h : ∀ x, CallerKeyByte ACC_MEM_LO accs x → mem x = s.mem x) :
-        decodeCpiCallerSlots mem s.callerSlotOrigDataLens = [] := by
+        decodeCpiCallerSlots mem s.callerSlots = [] := by
       rw [(walk_all c.valid c.len known h).1, none]
       rfl
     exact .inl ⟨empty same, fun mem agree => empty (high agree)⟩
@@ -223,7 +223,7 @@ theorem CallerSlotCert.resized (c : CallerSlotCert s accs ixLen k m)
       unfold inSpanNat
       omega
     have find {mem : Ptr → UInt8} (h : ∀ x, CallerKeyByte ACC_MEM_LO accs x → mem x = s.mem x) :
-        (decodeCpiCallerSlots mem s.callerSlotOrigDataLens).find?
+        (decodeCpiCallerSlots mem s.callerSlots).find?
           (fun c => memEq32 mem c.info.keyPtr (AccountView.keyPtr (accPtr ACC_MEM_LO accs k))) =
           some (lengthIn mem cs) := by
       obtain ⟨list, members⟩ := walk_all c.valid c.len known h

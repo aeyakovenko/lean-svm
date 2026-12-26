@@ -303,30 +303,30 @@ private theorem sysInvokeSignedC_ok_empty (ixPtr infosPtr seedsPtr seedsLen : UI
     (hNotBad : (ixPtr == 0 || ((0 : UInt64) != 0 && infosPtr == 0) || (0 : UInt64) > 255) = false)
     (hPriv : cpiPrivilegesValid u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) = true)
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) = true)
     (hBase : u.cpiBaselineMem = none)
     (hHand : u.cpiHandler u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) = (0, u.mem))
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) = (0, u.mem))
     (hTx : (u.txDataAllocated + 0 < u.txDataAllocated ||
       u.txDataAllocated + 0 > MAX_TX_DATA_ALLOC) = false) :
     ∃ t, sysInvokeSignedC ixPtr infosPtr 0 seedsPtr seedsLen u = .ok 0 t := by
   unfold sysInvokeSignedC
   have hAct : cpiActiveInfos u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) = [] := rfl
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) = [] := rfl
   have hAcc : cpiAccountInfosValid u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) = true := by
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) = true := by
     unfold cpiAccountInfosValid
     rw [hAct]
     rfl
   have hDl : cpiDataLensValid u.mem u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) [] = true := rfl
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) [] = true := rfl
   have hGrow : cpiTotalDataIncrease u.mem u.mem (decodeCpiInvocation u.mem ixPtr infosPtr 0 seedsPtr seedsLen
       u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot u.epochStartTimestamp u.epoch
-      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlotOrigDataLens) [] = 0 := rfl
+      u.leaderScheduleEpoch u.unixTimestamp u.rent u.callerSlots) [] = 0 := rfl
   rw [hNotBad]
   simp only [hPriv, hAcc, hBase, hHand, hAct, hDl, hGrow, hTx,
     Bool.not_true, Bool.or_self, Bool.false_and, Bool.false_eq_true, Option.isSome_none,
@@ -368,7 +368,7 @@ theorem boundCpi_positive_with_decoded_signer_seeds :
     have hSeedsOk : cpiSignerSeedsValid u0.mem (decodeCpiInvocation u0.mem buf
         (buf + 40) 0 (STACK_MEM_HI - 16) 1 u0.callerProgramId
         u0.txDataAllocated u0.callerSlotPrivileges u0.slot u0.epochStartTimestamp u0.epoch
-        u0.leaderScheduleEpoch u0.unixTimestamp u0.rent u0.callerSlotOrigDataLens) = true := by
+        u0.leaderScheduleEpoch u0.unixTimestamp u0.rent u0.callerSlots) = true := by
       have hNum : memReadU64 u0.mem (STACK_MEM_HI - 16 + 8) = 1 := by decide
       have hArr : memReadU64 u0.mem (STACK_MEM_HI - 16) = STACK_MEM_HI - 48 := by decide
       have hDec : decodeSignerSeedGroup u0.mem (STACK_MEM_HI - 48) 1 = some [0] := by decide
@@ -387,11 +387,11 @@ theorem boundCpi_positive_with_decoded_signer_seeds :
     have hPrivOk : cpiPrivilegesValid u0.mem (decodeCpiInvocation u0.mem buf
         (buf + 40) 0 (STACK_MEM_HI - 16) 1 u0.callerProgramId
         u0.txDataAllocated u0.callerSlotPrivileges u0.slot u0.epochStartTimestamp u0.epoch
-        u0.leaderScheduleEpoch u0.unixTimestamp u0.rent u0.callerSlotOrigDataLens) = true := by
+        u0.leaderScheduleEpoch u0.unixTimestamp u0.rent u0.callerSlots) = true := by
       have hML : (decodeCpiInvocation u0.mem buf (buf + 40) 0
           (STACK_MEM_HI - 16) 1 u0.callerProgramId u0.txDataAllocated u0.callerSlotPrivileges
           u0.slot u0.epochStartTimestamp u0.epoch u0.leaderScheduleEpoch u0.unixTimestamp u0.rent
-          u0.callerSlotOrigDataLens).metasLen = 0 := by decide
+          u0.callerSlots).metasLen = 0 := by decide
       unfold cpiPrivilegesValid
       rw [hSeedsOk, hML]
       rfl

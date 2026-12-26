@@ -46,7 +46,7 @@ def groupInv (u : SvmState) (b signersPtr : Ptr) : CpiInvocation :=
   decodeCpiInvocation u.mem b (b + 56) 1 signersPtr 1
     u.callerProgramId u.txDataAllocated u.callerSlotPrivileges u.slot
     u.epochStartTimestamp u.epoch u.leaderScheduleEpoch u.unixTimestamp
-    u.rent u.callerSlotOrigDataLens
+    u.rent u.callerSlots
 
 /-- What the shared tail establishes: `u` is the state at the syscall, `prop` the handler's memory. -/
 structure GroupCall (s0 sD s1 u : SvmState) (prop : Ptr → UInt8) (sysProg pdaAcc : AccountView)

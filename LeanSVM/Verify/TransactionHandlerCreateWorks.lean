@@ -57,7 +57,7 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
           (slotsListN k fun i => prefixIndex n count ((h (new.address.gate.signer x) c.slot).targets i))) →
       before.callerProgramId = pubkeyToBytes pid →
       before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges →
-      before.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens →
+      before.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots →
       PinnedUnlinked before.linkedCalleeProgs → before.cpiBaselineMem = none → before.txDataAllocated = 0 →
       CpiPolicyNested pid before.cpiHandler → before.rent = c.rent →
       STACK_MEM_LO.toNat + 1024 ≤ before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat →
@@ -150,7 +150,7 @@ theorem createAccountEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (new :
   have silent : before.cpiCalls = [] := by
     rw [only, shape]
     exact record.calls
-  have lens : before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := by
+  have lens : before.callerSlots = b.sPre.callerSlots := by
     rw [only, shape]
     exact record.dataLens
   have synced : Synced c ms sg done := by

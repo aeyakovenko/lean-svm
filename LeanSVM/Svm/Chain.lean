@@ -209,8 +209,8 @@ theorem RuntimeInputContract.of_serializeTxWithRodata
       callerOrigLensValid := ⟨txAccSpecs c metas signers, UInt64.ofNat ix.size, hv,
         fun k hk hNd => by
           have hPtr : x.ptr = ACC_MEM_LO := rfl
-          have hLens : x.hostState.callerSlotOrigDataLens =
-              origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) := rfl
+          have hLens : x.hostState.callerSlots =
+              callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers) := rfl
           rw [hPtr, hLens, hv.origDataLensOfSpecs_accPtr hk hNd]
           rfl⟩ },
     overlayRodata_mirror rodataBase rodataBytes _ (by omega)⟩

@@ -442,7 +442,7 @@ theorem writeIxAtoms_spec (buf off : UInt64) (xs : List IxAtom) (done : SolanaM 
       t.callerSlotPrivileges = s.callerSlotPrivileges ∧
       t.cpiBaselineMem = s.cpiBaselineMem ∧ t.linkedCalleeProgs = s.linkedCalleeProgs ∧
       t.txDataAllocated = s.txDataAllocated ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.sysvars = s.sysvars := by
+      t.callerSlots = s.callerSlots ∧ t.sysvars = s.sysvars := by
   induction xs generalizing off s with
   | nil => exact ⟨s, rfl, rfl, fun _ _ => rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | cons a rest ih =>
@@ -456,7 +456,7 @@ theorem writeIxAtoms_spec (buf off : UInt64) (xs : List IxAtom) (done : SolanaM 
         s1.callerSlotPrivileges = s.callerSlotPrivileges ∧
         s1.cpiBaselineMem = s.cpiBaselineMem ∧ s1.linkedCalleeProgs = s.linkedCalleeProgs ∧
         s1.txDataAllocated = s.txDataAllocated ∧
-        s1.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ s1.sysvars = s.sysvars := by
+        s1.callerSlots = s.callerSlots ∧ s1.sysvars = s.sysvars := by
       cases a with
       | u8 v =>
         refine ⟨s.writeU8 (buf + off) v, rfl, ?_, fun p hp => writeU8_frame_ext s _ v p
@@ -519,7 +519,7 @@ theorem IxBytes.write_spec (buf off : UInt64) (xs : IxBytes) (done : SolanaM Uni
       t.callerSlotPrivileges = s.callerSlotPrivileges ∧
       t.cpiBaselineMem = s.cpiBaselineMem ∧ t.linkedCalleeProgs = s.linkedCalleeProgs ∧
       t.txDataAllocated = s.txDataAllocated ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.sysvars = s.sysvars := by
+      t.callerSlots = s.callerSlots ∧ t.sysvars = s.sysvars := by
   rw [xs.valid buf off done]
   exact writeIxAtoms_spec buf off xs.atoms done s hNW hOffNW
 

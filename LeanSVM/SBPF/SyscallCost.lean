@@ -120,7 +120,7 @@ def cpiCu (calleeCu : CalleeCuOracle) (mem : UInt64 → UInt8) (host : SvmMeta) 
   let inv := decodeCpiInvocation s.mem a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens
+    s.callerSlots
   INVOKE_UNITS + inv.dataLen.toNat / CPI_BYTES_PER_UNIT +
     inv.metasLen.toNat * ACCOUNT_META_BYTES / CPI_BYTES_PER_UNIT +
     a.2.2.1.toNat * ACCOUNT_INFO_BYTES / CPI_BYTES_PER_UNIT +

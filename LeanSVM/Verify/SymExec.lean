@@ -961,7 +961,7 @@ def cpiWriteback (s : SvmState) (ixPtr infosPtr infosLen seedsPtr seedsLen : UIn
   let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-    s.callerSlotOrigDataLens
+    s.callerSlots
   cpiAddrWritable s.mem (s.cpiHandler s.mem inv).2 inv p (cpiModeOf s inv) = true
 
 /-- Keep the return code and runtime writeback frame. A nonzero code preserves the entire input state. -/
@@ -972,7 +972,7 @@ theorem step_sysInvokeSignedC {ip ap al sp sl : UInt64} {f : UInt64 → SolanaM 
         let inv := decodeCpiInvocation s.mem ip ap al sp sl
           s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
           s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-          s.callerSlotOrigDataLens
+          s.callerSlots
         ip ≠ 0 ∧ al ≤ 255 ∧ cpiPrivilegesValid s.mem inv = true) ∧
       SymFrame (cpiWriteback s ip ap al sp sl) s s₁ ∧
       MathSpecs.StackStep s s₁ 0 ∧ f rc s₁ = .ok r s' := by

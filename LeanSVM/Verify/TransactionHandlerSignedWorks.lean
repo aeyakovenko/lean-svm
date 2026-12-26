@@ -49,7 +49,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     (allocated : before.txDataAllocated = 0) (baseline : before.cpiBaselineMem = none)
     (caller : before.callerProgramId = pubkeyToBytes pid)
     (privileges : before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (lens : before.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (lens : before.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : before.sysvars = c.sysvars)
     (targetOk : requireProgTarget
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
@@ -110,7 +110,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     omega
   have tField : t.cpiHandler = cpi ∧ t.txDataAllocated = 0 ∧ t.cpiBaselineMem = none ∧
       t.callerProgramId = pubkeyToBytes pid ∧ t.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
-      t.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := by
+      t.callerSlots = b.sPre.callerSlots := by
     generalize t.mem = m at same
     rw [same]
     exact ⟨handler'.trans handler, alloc.trans allocated, base.trans baseline, caller'.trans caller,

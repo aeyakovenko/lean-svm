@@ -112,7 +112,7 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     (wire : CpiInvokeSpec w u call program ixSlice entries views)
     (named : ∀ a ∈ views, ∃ J : Fin ms.length, (PassedCall.every b).nonDup J = true ∧ a = b.slotPtr J.val)
     (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (lens : w.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : w.callerSlots = b.sPre.callerSlots)
     (calls : u.cpiCalls = w.cpiCalls) (signed : SignedCpiCallSpec call u done) :
     Synced c ms sg done ∧ SlotsHeld b done := by
   let prop := CpiInvokeAuto.proposal call u
@@ -157,9 +157,9 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     have back : info.lamportsPtr - ABI.accLamportsOffset = b.slotPtr K.val := by
       rw [lamports]
       exact UInt64.add_sub_cancel ..
-    have original : inv.callerSlotOrigDataLens (b.slotPtr K.val) = some (b.specs[K.val]'(by
+    have original : inv.callerSlots (b.slotPtr K.val) = some (b.specs[K.val]'(by
         rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen := by
-      change u.callerSlotOrigDataLens _ = _
+      change u.callerSlots _ = _
       rw [wire.origDataLens, lens]
       exact b.validInput.origDataLensOfSpecs_accPtr _ ((PassedCall.every b).hNonDup K nd)
     have size : (b.specs[K.val]'(by rw [TxSlotBundle.specs, txAccSpecs_length]; exact K.isLt)).dataLen.toNat =
@@ -570,8 +570,8 @@ theorem Synced.of_wired {mid post : SvmState} {program : AccountView} {entries :
     (one : post.cpiCalls = mid.cpiCalls ++ [made])
     (named : ∀ a ∈ views, ∃ J : Fin ms.length, (PassedCall.every b).nonDup J = true ∧ a = b.slotPtr J.val)
     (top : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (lens : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
-    (sameLens : post.callerSlotOrigDataLens = mid.callerSlotOrigDataLens) :
+    (lens : mid.callerSlots = b.sPre.callerSlots)
+    (sameLens : post.callerSlots = mid.callerSlots) :
     Synced c ms sg post ∧ SlotsHeld b post := by
   obtain ⟨s, u, call, ix, same, stack, wire, step⟩ := wired
   have signed := signedCall_of_run step
@@ -590,7 +590,7 @@ theorem Synced.of_wired {mid post : SvmState} {program : AccountView} {entries :
       induction views generalizing p with
       | nil => rfl
       | cons a rest ih => exact congrArg (_ :: ·) (ih _)) }
-  have lensS : s.callerSlotOrigDataLens = mid.callerSlotOrigDataLens :=
+  have lensS : s.callerSlots = mid.callerSlots :=
     wire.origDataLens.symm.trans ((CallLinked.lens_of_step step).symm.trans sameLens)
   exact kept.1.of_call kept.2 wired' named (stack top) (lensS.trans lens) calls signed
 
@@ -599,7 +599,7 @@ theorem Synced.of_invokeSigned {s t : SvmState} {reserve : UInt64} {program : Ac
     {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
     (before : Synced c ms sg s) (held : SlotsHeld b s)
     (named : ∀ a ∈ views, ∃ J : Fin ms.length, (PassedCall.every b).nonDup J = true ∧ a = b.slotPtr J.val)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat)
     (run : invokeSigned reserve program ixSlice entries views groups count s = .ok () t) :
@@ -623,7 +623,7 @@ theorem Synced.of_invokeBoundExt {ι : Type} {target : TargetKey ι} {reserve ix
     {p : Query.Cursor ι} {err : UInt64} (before : Synced c ms sg s) (held : SlotsHeld b s)
     (named : ∀ e ∈ entries.list, ∃ J : Fin ms.length, (PassedCall.every b).nonDup J = true ∧
       p.slot e.1 = b.slotPtr J.val)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (ixFits : data.byteLen ≤ ixReserve.toNat)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
@@ -637,7 +637,7 @@ theorem Synced.of_invokeBoundExt {ι : Type} {target : TargetKey ι} {reserve ix
     obtain ⟨made, whole⟩ := CallRecord.one_invokeBoundExt _ _ _ _ _ _ _ _ _ _ _ _ run
     obtain ⟨made', late⟩ := CallRecord.one_invokeSigned _ _ _ _ _ _ _ _ _ _ invoked
     exact (List.append_inj' (late.symm.trans whole) rfl).1
-  have sameLens : w.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
+  have sameLens : w.callerSlots = s.callerSlots :=
     (CallLinked.tables_invokeSigned _ _ _ _ _ _ _ _ _ _ invoked).2.symm.trans
       (CallLinked.tables_invokeBoundExt _ _ _ _ _ _ _ _ _ _ _ _ run).2
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -657,7 +657,7 @@ theorem Synced.of_invokeBoundPassed {ι : Type} {target : TargetKey ι} {reserve
     {mid post : SvmState} {data : IxBytes} {entries : BoundEntries ι} {signer : Option (CallSigner ι)} {max n : Nat}
     {idx : ι → Fin ms.length} {program : ι} {dirty : List (Fin ms.length)} {err : UInt64}
     (before : Synced c ms sg mid) (held : SlotsHeld b mid) (full : ∀ i, b.nonDup (idx i) = true)
-    (lenOk : ms.length < 2 ^ 64) (lens : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (lenOk : ms.length < 2 ^ 64) (lens : mid.callerSlots = b.sPre.callerSlots)
     (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve) (ixFits : data.byteLen ≤ ixReserve.toNat)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * (entries.list.length + max) ≤ reserve.toNat)
@@ -678,7 +678,7 @@ theorem Synced.of_invokeBoundPassed {ι : Type} {target : TargetKey ι} {reserve
   have calls : u.cpiCalls = mid.cpiCalls := by
     obtain ⟨made, whole⟩ := PassedCall.one_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run
     exact (List.append_inj' ((CallRecord.cpiCalls_of_step signed.run).symm.trans whole) rfl).1
-  have sameLens : w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens :=
+  have sameLens : w.callerSlots = mid.callerSlots :=
     wire.origDataLens.symm.trans ((CallLinked.lens_of_step signed.run).symm.trans
       (CallLinked.tables_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run).2)
   have wire' : CpiInvokeSpec w' u call _ _ _ _ := { wire with infos := wire.infos.trans (by

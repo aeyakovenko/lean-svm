@@ -227,7 +227,7 @@ private theorem sysInvokeSignedC_cpiHandler (ixPtr infosPtr infosLen seedsPtr se
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     by_cases h2 : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
     · simp only [inv, h2, ↓reduceIte] at hS
       cases hS

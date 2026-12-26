@@ -273,7 +273,7 @@ theorem invoke_privileges {s t : SvmState} {ip ap al sp sl : UInt64}
     cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) = true :=
+      s.callerSlots) = true :=
   (sysInvokeSignedC_ok0_elim ip ap al sp sl s t run).2.2.1
 
 /-- Discharge the runtime guard from a resolved table and per-meta writable and signer evidence.
@@ -307,35 +307,35 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     (priv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) = true)
+      s.callerSlots) = true)
     (pinned : cpiAccountInfosValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) = true)
+      s.callerSlots) = true)
     (dataLens : cpiDataLensValid s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens)
+      s.callerSlots)
       (cpiActiveInfos s.mem (decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens)) = true)
+        s.callerSlots)) = true)
     (baseOk : s.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
         s.cpiBaselineSlots = true)
     (callee : s.cpiHandler s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) = (0, proposed))
+      s.callerSlots) = (0, proposed))
     (balanced : cpiLamportsBalanced s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens) = true)
+      s.callerSlots) = true)
     (budget :
       let inv := decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens
+        s.callerSlots
       let used := s.txDataAllocated + cpiTotalDataIncrease s.mem proposed inv (cpiActiveInfos s.mem inv)
       s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC) :
     ∃ t, sysInvokeSignedC ip ap al sp sl s = .ok 0 t := by
@@ -396,16 +396,16 @@ def CpiCallerSlotMatch (mem : Ptr → UInt8) (inv : CpiInvocation) (keyPtr : UIn
     caller slot whose `keyPtr` and `lamportsPtr` match `acc`
     (and `!cs.isExecutable` when `mustBeNonExec = true`), preserved above `STACK_MEM_HI`. -/
 def CallerSlotConsistent (s : SvmState) (acc : AccountView) (mustBeNonExec : Bool := false) : Prop :=
-  (decodeCpiCallerSlots s.mem s.callerSlotOrigDataLens = [] ∧
+  (decodeCpiCallerSlots s.mem s.callerSlots = [] ∧
     ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      decodeCpiCallerSlots mem s.callerSlotOrigDataLens = []) ∨
-    ∃ cs, (decodeCpiCallerSlots s.mem s.callerSlotOrigDataLens).find?
+      decodeCpiCallerSlots mem s.callerSlots = []) ∨
+    ∃ cs, (decodeCpiCallerSlots s.mem s.callerSlots).find?
         (fun c => memEq32 s.mem c.info.keyPtr acc.keyPtr) = some cs ∧
       (!mustBeNonExec || !cs.isExecutable) = true ∧
       cs.info.keyPtr = acc.keyPtr ∧
       cs.info.lamportsPtr = acc + ABI.accLamportsOffset ∧
       (∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-        (decodeCpiCallerSlots mem s.callerSlotOrigDataLens).find?
+        (decodeCpiCallerSlots mem s.callerSlots).find?
           (fun c => memEq32 mem c.info.keyPtr acc.keyPtr) = some cs)
 
 theorem CallerSlotConsistent.of_empty {s : SvmState} {acc : AccountView} {mustBeNonExec : Bool}
@@ -435,7 +435,7 @@ theorem CallerSlotConsistent.to_match {s u : SvmState} {acc : AccountView} {must
     {inv : CpiInvocation} {info : CpiAccountInfo}
     (hc : CallerSlotConsistent s acc mustBeNonExec)
     (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x)
-    (hSlots : inv.callerSlots = decodeCpiCallerSlots u.mem s.callerSlotOrigDataLens)
+    (hSlots : inv.callerSlots = decodeCpiCallerSlots u.mem s.callerSlots)
     (hKeyPtr : info.keyPtr = acc.keyPtr)
     (hLam : info.lamportsPtr = acc + ABI.accLamportsOffset) :
     CpiCallerSlotMatch u.mem inv acc.keyPtr info mustBeNonExec := by
@@ -669,7 +669,7 @@ theorem CallerSlotConsistent.iff_exec
       (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
     {mustBeNonExec : Bool}
     (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
         (accs[j]'hj).dataLen) :
     CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec ↔
       (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true := by
@@ -706,7 +706,7 @@ theorem CallerSlotConsistent.iff_exec
   have hNatEq : (UInt64.ofNat accs.length).toNat = accs.length := by
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   have hFind : ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
-      (decodeCpiCallerSlots mem s.callerSlotOrigDataLens).find?
+      (decodeCpiCallerSlots mem s.callerSlots).find?
         (fun c => memEq32 mem c.info.keyPtr (AccountView.keyPtr (accPtr ACC_MEM_LO accs k))) =
         some
           { info :=
@@ -721,7 +721,7 @@ theorem CallerSlotConsistent.iff_exec
             isExecutable := s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0 } :=
     fun mem hAgree => by
       have h0 := decodeCpiCallerSlotsLoop_find_of_valid hv hk hNd hUniq mem hAgree
-        s.callerSlotOrigDataLens hOrig accs.length 0 (Nat.zero_add _) (Nat.zero_le k)
+        s.callerSlots hOrig accs.length 0 (Nat.zero_add _) (Nat.zero_le k)
       simp only [decodeCpiCallerSlots, hNum mem hAgree, hLenNz, hLenLe, Bool.or_self,
         Bool.false_eq_true, ↓reduceIte, hNatEq]
       simpa only [← hFirstAcc, AccountView.keyPtr] using h0
@@ -744,7 +744,7 @@ theorem CallerSlotConsistent.of_validInput
     {mustBeNonExec : Bool}
     (hExec : (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true)
     (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
         (accs[j]'hj).dataLen) :
     CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec :=
   (CallerSlotConsistent.iff_exec hv hLen hk hNd hUniq hOrig).mpr hExec
@@ -853,7 +853,7 @@ theorem CallerSlotConsistent.of_txSlotBundle {c : Chain} {metas : List TxAccMeta
     exact hExec
   exact CallerSlotConsistent.of_validInput hv hLen (k := i.val) hiS hNdSpec hUniq hRun
     (fun j hj hNdJ => by
-      change (origDataLensOfSpecs ACC_MEM_LO (txAccSpecs c metas signers)
+      change (callerSlotsOfSpecs ACC_MEM_LO (txAccSpecs c metas signers)
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)).getD _ = _
       rw [hv.origDataLensOfSpecs_accPtr hj hNdJ]
       rfl)

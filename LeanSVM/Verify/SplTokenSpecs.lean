@@ -828,7 +828,7 @@ theorem mirrorExecTransferChecked_base_of_model
       let inv := decodeCpiInvocation sPrep.mem b (b + 104) 4 signersPtr signersLen sPrep.callerProgramId
         sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot sPrep.epochStartTimestamp
         sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp sPrep.rent
-        sPrep.callerSlotOrigDataLens
+        sPrep.callerSlots
       inv.progKeyPtr = AccountView.keyPtr tokProg ∧ inv.dataPtr = b + 328 ∧ inv.dataLen = 10 ∧
       sPrep.mem (b + 328) = 12 ∧ memReadU64 sPrep.mem (b + 328 + 1) = amount ∧
       inv.infos = [tcInfo s0 (b + 104) source, tcInfo sI0 (b + 160) mint, tcInfo s0 (b + 216) dest, tcInfo sI2 (b + 272) authority] ∧
@@ -971,7 +971,7 @@ theorem mirrorExecTransferChecked_base_of_model
   let inv := decodeCpiInvocation sPrep.mem b (b + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hInvProg : inv.progKeyPtr = AccountView.keyPtr tokProg := hS_Ix.2.2.2.2.1
   have hInvMPtr : inv.metasPtr = b + 40 := hS_Ix.2.2.2.2.2.1
   have hInvMLen : inv.metasLen = 4 := hS_Ix.2.2.2.2.2.2.1
@@ -1104,7 +1104,7 @@ theorem mirrorExecTransferChecked_base
       let inv := decodeCpiInvocation sPrep.mem b (b + 104) 4 signersPtr signersLen sPrep.callerProgramId
         sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot sPrep.epochStartTimestamp
         sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp sPrep.rent
-        sPrep.callerSlotOrigDataLens
+        sPrep.callerSlots
       inv.progKeyPtr = AccountView.keyPtr tokProg ∧ inv.dataPtr = b + 328 ∧ inv.dataLen = 10 ∧
       sPrep.mem (b + 328) = 12 ∧ memReadU64 sPrep.mem (b + 328 + 1) = amount ∧
       inv.infos = [tcInfo s0 (b + 104) source, tcInfo sI0 (b + 160) mint, tcInfo s0 (b + 216) dest, tcInfo sI2
@@ -1194,7 +1194,7 @@ private theorem mirrorExecTransferChecked_ok_core
   let inv := decodeCpiInvocation sPrep.mem b (b + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hSrcD := dataPtr_toNat_of_lt (a := source) (by omega); have hDstD := dataPtr_toNat_of_lt (a := dest) (by omega)
   have hS64 : (AccountView.dataPtr source + 64).toNat = source.toNat + 152 := by rw [ptr_add 64 64 (by omega), hSrcD]
   have hD64 : (AccountView.dataPtr dest + 64).toNat = dest.toNat + 152 := by rw [ptr_add 64 64 (by omega), hDstD]
@@ -1821,7 +1821,7 @@ theorem tokenTransferCheckedSigned_general_frame
   let inv := decodeCpiInvocation sPrep.mem (sA.stackSp - 344) (sA.stackSp - 344 + 104) 4 (a + 32 + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   obtain ⟨dst', auth', hDstOr, hDstNe, hDstSelf, _, _, hInvRes⟩ :=
     resolveDefaultCpiInfos_splTransferChecked_of_metas4 sPrep.mem proposedMem inv _ _ _ _
       hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvInfos
@@ -2474,7 +2474,7 @@ private theorem sys1SignedTail_ok
       let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + pdaOff + 56) 1
         sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
         sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-        sPrep.rent sPrep.callerSlotOrigDataLens
+        sPrep.rent sPrep.callerSlots
       (∀ x, inSpanNat (b + 112) dataLen.toNat x → sPrep.mem x = sD.mem x) ∧
       (∀ x, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x) ∧
       sPrep.callerSlotPrivileges = s0.callerSlotPrivileges ∧
@@ -2532,7 +2532,7 @@ private theorem sys1SignedTail_ok
   let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + pdaOff + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hInvProg : inv.progKeyPtr = AccountView.keyPtr sysProg := by
     show memReadU64 sPrep.mem b = _; rw [show b = b + 0 from (u64_add_0 b).symm, hIxEq 0 (by decide), u64_add_0]; exact hS_Ix.2.2.2.2.1
   have hInvDP : inv.dataPtr = b + 112 := (hIxEq 24 (by decide)).trans hS_Ix.2.2.2.2.2.2.2.1
@@ -2653,7 +2653,7 @@ theorem systemAllocateSigned_ok_spec
   let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + 128 + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   change inv.dataPtr = _ at hInvDP; change inv.dataLen = _ at hInvDL; change inv.infos = _ at hInvInfos
   change resolveDefaultCpiInfos sPrep.mem inv = _ at hInvRes
   change defaultCpiHandler sPrep.mem inv = (0, proposedMem) at hDefOk
@@ -2841,7 +2841,7 @@ theorem systemAssignSigned_ok_spec
   let inv := decodeCpiInvocation sPrep.mem b (b + 56) 1 (b + 152 + 56) 1
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   change inv.dataPtr = _ at hInvDP; change inv.dataLen = _ at hInvDL; change inv.infos = _ at hInvInfos
   change resolveDefaultCpiInfos sPrep.mem inv = _ at hInvRes
   change defaultCpiHandler sPrep.mem inv = (0, proposedMem) at hDefOk
@@ -3051,7 +3051,7 @@ theorem tokenInitializeAccount3_ok
   let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges
     sPrep.slot sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch
-    sPrep.unixTimestamp sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.unixTimestamp sPrep.rent sPrep.callerSlots
   have hInvProg : inv.progKeyPtr = AccountView.keyPtr tokProg := hS_Ix.2.2.2.2.1
   have hInvDP : inv.dataPtr = b + 184 := hS_Ix.2.2.2.2.2.2.2.1
   have hInvDL : inv.dataLen = 33 := hS_Ix.2.2.2.2.2.2.2.2.1
@@ -4248,7 +4248,7 @@ private theorem mirrorExecTransferChecked_general_core
   let inv := decodeCpiInvocation sPrep.mem b (b + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
-    sPrep.rent sPrep.callerSlotOrigDataLens
+    sPrep.rent sPrep.callerSlots
   have hNotSelf : memEq32 sPrep.mem (AccountView.keyPtr source) (AccountView.keyPtr dest) = false := by
     cases heq : memEq32 sPrep.mem (AccountView.keyPtr source) (AccountView.keyPtr dest)
     · rfl

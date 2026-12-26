@@ -311,7 +311,7 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
     (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
     (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
     (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (lens : s.callerSlots = b.sPre.callerSlots) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
     (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
     (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -404,7 +404,7 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
   have ready : Ready b r := by
     refine ⟨by omega, fun y hy => ?_, keeps.caller.trans ((congrArg SvmState.callerProgramId shape).trans caller),
       keeps.privileges.trans ((congrArg SvmState.callerSlotPrivileges shape).trans privileges),
-      keeps.lens.trans ((congrArg SvmState.callerSlotOrigDataLens shape).trans lens), ?_,
+      keeps.lens.trans ((congrArg SvmState.callerSlots shape).trans lens), ?_,
       keeps.baseline ((congrArg SvmState.cpiBaselineMem shape).trans baseline)⟩
     · have := CallerHeaderByte.input_le b.validInput hy.header
       exact memory' y fun h => h.elim (fun h => by omega) fun h => key_not_data b hy h
@@ -451,7 +451,7 @@ theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms
     (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
     (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
     (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (lens : s.callerSlots = b.sPre.callerSlots) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
     (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
     (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -519,7 +519,7 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
     (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
     (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
     (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (lens : s.callerSlots = b.sPre.callerSlots) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
     (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
     (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)

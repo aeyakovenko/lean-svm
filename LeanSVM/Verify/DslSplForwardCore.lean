@@ -594,7 +594,7 @@ theorem mirrorExecTransferChecked_fwd
     (hABase : sA.cpiBaselineMem = s0.cpiBaselineMem)
     (_hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
     (hATrace : sA.cpiTrace = s0.cpiTrace)
-    (hALens : sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens)
+    (hALens : sA.callerSlots = s0.callerSlots)
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x)
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)

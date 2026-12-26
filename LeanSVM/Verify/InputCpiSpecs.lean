@@ -691,7 +691,7 @@ theorem sysInvokeSignedC_ok0_elim
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     ixPtr ≠ 0 ∧ infosLen ≤ 255 ∧ cpiPrivilegesValid s.mem inv = true ∧
     ∃ proposedMem : UInt64 → UInt8,
       s.cpiHandler s.mem inv = (0, proposedMem) ∧
@@ -712,7 +712,7 @@ theorem sysInvokeSignedC_ok0_elim
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h
       cases h
@@ -793,7 +793,7 @@ theorem sysInvokeSignedC_mem_eq_of_proposed_eq
       s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-        s.callerSlotOrigDataLens) = (0, proposedMem) →
+        s.callerSlots) = (0, proposedMem) →
       proposedMem x = s.mem x) :
     s'.mem x = s.mem x := by
   obtain ⟨_, _, _, proposedMem, hCall, _, _, _, _, hMem, _⟩ :=
@@ -811,12 +811,12 @@ theorem sysInvokeSignedC_swap_handler
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
           s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
           s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-          s.callerSlotOrigDataLens) =
+          s.callerSlots) =
       h2 s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
           s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
           s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-          s.callerSlotOrigDataLens))
+          s.callerSlots))
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiHandler := h2 } =
       .ok rc { s' with cpiHandler := h2 } := by
@@ -828,7 +828,7 @@ theorem sysInvokeSignedC_swap_handler
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h ⊢
       cases h
@@ -846,11 +846,11 @@ theorem sysInvokeSignedC_swap_handler
               (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                 s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
                 s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-                s.unixTimestamp s.rent s.callerSlotOrigDataLens) =
+                s.unixTimestamp s.rent s.callerSlots) =
               cpiModeOf s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                 s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
                 s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-                s.unixTimestamp s.rent s.callerSlotOrigDataLens) := rfl
+                s.unixTimestamp s.rent s.callerSlots) := rfl
           simp only [inv, hCall, hCall2] at h ⊢
           by_cases hRcNe : (rc0 != 0) = true
           · simp only [hRcNe, ↓reduceIte] at h ⊢
@@ -882,12 +882,12 @@ theorem sysInvokeSignedC_swap_returnDataHandler
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
           s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
           s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-          s.callerSlotOrigDataLens) =
+          s.callerSlots) =
       hRet2 s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
           s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
           s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-          s.callerSlotOrigDataLens))
+          s.callerSlots))
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiReturnDataHandler := hRet2 } =
       .ok rc { s' with cpiReturnDataHandler := hRet2 } := by
@@ -899,7 +899,7 @@ theorem sysInvokeSignedC_swap_returnDataHandler
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
-      s.callerSlotOrigDataLens
+      s.callerSlots
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h ⊢
       cases h
@@ -916,11 +916,11 @@ theorem sysInvokeSignedC_swap_returnDataHandler
               (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                 s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
                 s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-                s.unixTimestamp s.rent s.callerSlotOrigDataLens) =
+                s.unixTimestamp s.rent s.callerSlots) =
               cpiModeOf s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
                 s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
                 s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
-                s.unixTimestamp s.rent s.callerSlotOrigDataLens) := rfl
+                s.unixTimestamp s.rent s.callerSlots) := rfl
           simp only [inv, hCall] at h ⊢
           by_cases hRcNe : (rc0 != 0) = true
           · simp only [hRcNe, ↓reduceIte] at h ⊢
@@ -2097,7 +2097,7 @@ theorem cpiPolicy_single_writable_no_signer_frame
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
     sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
-    sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens
+    sPre.unixTimestamp sPre.rent sPre.callerSlots
   obtain ⟨_, _, _, proposedMem, hHandOk, hSpS', _, _, _, hMemS', _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk
@@ -2199,7 +2199,7 @@ theorem cpiPolicyAgave_single_writable_frame
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
     sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
-    sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens
+    sPre.unixTimestamp sPre.rent sPre.callerSlots
   obtain ⟨_, _, _, proposedMem, hHandOk, hSpS', _, _, _, hMemS', _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk
@@ -2301,7 +2301,7 @@ theorem cpiPolicyAgave_single_writable_no_signer_frame
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
     sPre.slot sPre.epochStartTimestamp sPre.epoch sPre.leaderScheduleEpoch
-    sPre.unixTimestamp sPre.rent sPre.callerSlotOrigDataLens
+    sPre.unixTimestamp sPre.rent sPre.callerSlots
   obtain ⟨_, _, _, proposedMem, hHandOk, _, _, _, _, _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk

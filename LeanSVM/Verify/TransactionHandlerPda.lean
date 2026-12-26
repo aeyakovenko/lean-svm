@@ -132,7 +132,7 @@ theorem ran_pda_from {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate 
         before.stackSp = STACK_MEM_HI - 184 ∧ before.slot = c.slot ∧ before.rent = st.rent ∧ before.cpiCalls = [] ∧
         before.cpiHandler = st.cpiHandler ∧ before.linkedCalleeProgs = st.linkedCalleeProgs ∧
         before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
-        before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
+        before.callerSlots = st.callerSlots ∧
         (∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false →
           b.nonDup j = true ∧ b.acct j = c.acctOrEmpty (ms[j.val]).key) ∧
         Wrote c (commitIx c ms sg before) pid
@@ -187,7 +187,7 @@ theorem ran_pda {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate (Fin 
         before.stackSp = STACK_MEM_HI - 184 ∧ before.slot = c.slot ∧ before.rent = c.rent ∧ before.cpiCalls = [] ∧
         CpiPolicyNested pid before.cpiHandler ∧ PinnedUnlinked before.linkedCalleeProgs ∧
         before.callerProgramId = pubkeyToBytes pid ∧ before.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
-        before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens ∧
+        before.callerSlots = b.sPre.callerSlots ∧
         (∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false →
           b.nonDup j = true ∧ b.acct j = c.acctOrEmpty (ms[j.val]).key) ∧
         Wrote c (commitIx c ms sg before) pid

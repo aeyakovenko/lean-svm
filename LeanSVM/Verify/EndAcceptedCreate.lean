@@ -25,7 +25,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 structure InSync (b : TxSlotBundle c ms sg ix pid ms.length) (room : Nat) (s : SvmState) : Prop where
   synced : Synced c ms sg s
   held : SlotsHeld b s
-  lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
+  lens : s.callerSlots = b.sPre.callerSlots
   low : room ≤ s.stackSp.toNat
   top : s.stackSp.toNat ≤ STACK_MEM_HI.toNat
 
@@ -93,7 +93,7 @@ private theorem onStack_copy {s t : SvmState} {dst src : Ptr} (below : dst.toNat
 
 /-- Writes to the stack, and no call. -/
 theorem InSync.stack_only {room used : Nat} {s t : SvmState} (at_ : InSync b room s)
-    (calls : t.cpiCalls = s.cpiCalls) (lens : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (calls : t.cpiCalls = s.cpiCalls) (lens : t.callerSlots = s.callerSlots)
     (mem : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x)
     (sp : t.stackSp.toNat + used = s.stackSp.toNat) (le : used ≤ room) : InSync b (room - used) t := by
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -154,8 +154,8 @@ theorem InSync.tables {room used : Nat} {s u t : SvmState} (at_ : InSync b room 
   have top := at_.top
   have sp : u.stackSp = buf := (congrArg SvmState.stackSp written.state).trans rfl
   have calls : u.cpiCalls = s.cpiCalls := (congrArg SvmState.cpiCalls written.state).trans rfl
-  have lens : u.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
-    (congrArg SvmState.callerSlotOrigDataLens written.state).trans rfl
+  have lens : u.callerSlots = s.callerSlots :=
+    (congrArg SvmState.callerSlots written.state).trans rfl
   have mem : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x := written.above
   have window : ∀ a ∈ views, AccWindow a := fun a member => by
     obtain ⟨J, nd, rfl⟩ := named a member
@@ -199,7 +199,7 @@ theorem InSync.tables {room used : Nat} {s u t : SvmState} (at_ : InSync b room 
   have one : t.cpiCalls = s.cpiCalls ++
       [cpiCallOf v.mem t.mem ((metasFirstLayout buf entries views groups count).call.inv v)] :=
     (cpiCalls_of_step step).trans (by rw [called])
-  have sameLens : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+  have sameLens : t.callerSlots = s.callerSlots := by
     rw [CallLinked.lens_of_step step, onlyMem]
     exact lens
   have kept := at_.synced.of_wired at_.held wired one named top at_.lens sameLens
@@ -415,7 +415,7 @@ private theorem InSync.contents {room : Nat} {s t : SvmState} (at_ : InSync b ro
           (b.slotPtr T).toNat + 88 + (b.acct T).data.size + 10240 ≤ (b.slotPtr J.val).toNat at apart
         omega
   have sp : t.stackSp = s.stackSp := (congrArg SvmState.stackSp state).trans rfl
-  exact ⟨kept.1, kept.2, ((congrArg SvmState.callerSlotOrigDataLens state).trans rfl).trans at_.lens,
+  exact ⟨kept.1, kept.2, ((congrArg SvmState.callerSlots state).trans rfl).trans at_.lens,
     sp ▸ at_.low, sp ▸ at_.top⟩
 
 private theorem InSync.signer_write {s t : SvmState} {ι : Type} {signer : PdaSigner ι} {p : Query.Cursor ι}
@@ -436,7 +436,7 @@ private theorem InSync.signer_write {s t : SvmState} {ι : Type} {signer : PdaSi
     change (s.stackSp - 160).toNat + 160 = _
     omega
   refine ⟨at_.stack_only ((congrArg SvmState.cpiCalls shape).trans rfl)
-    ((congrArg SvmState.callerSlotOrigDataLens shape).trans rfl) (fun x far => above x (by
+    ((congrArg SvmState.callerSlots shape).trans rfl) (fun x far => above x (by
       have : STACK_MEM_HI.toNat ≤ x.toNat := far
       omega)) sp enough, sp⟩
 

@@ -851,11 +851,11 @@ theorem invoke_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
     (wrote : Wrote c (commitIx c ms sg s) pid writes)
-    (sLens : s.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (sLens : s.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : w.sysvars = c.sysvars)
     (handler : w.cpiHandler = cpi) (allocated : w.txDataAllocated = 0) (wBase : w.cpiBaselineMem = none)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (wLens : w.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
     (stackLow : STACK_MEM_LO.toNat + reserve.toNat ≤ w.stackSp.toNat)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -1090,11 +1090,11 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
     (wrote : Wrote c (commitIx c ms sg s) pid writes)
-    (sLens : s.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (sLens : s.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (clock : w.sysvars = c.sysvars)
     (handler : w.cpiHandler = cpi) (allocated : w.txDataAllocated = 0) (wBase : w.cpiBaselineMem = none)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (wLens : w.callerSlots = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlots)
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
     (stackLow : STACK_MEM_LO.toNat + spec.reserve.toNat ≤ w.stackSp.toNat)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -1381,7 +1381,7 @@ private theorem write_one_key {ι : Type} (tag : UInt32) (j : ι) (bump : UInt8)
       t.stackSp = s.stackSp - 72 ∧ (∀ x : UInt64, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
       t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
       t.txDataAllocated = s.txDataAllocated ∧ t.cpiBaselineMem = s.cpiBaselineMem ∧
-      t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlots = s.callerSlots ∧
       SplTokenSpecs.Pda3BufAt t (s.stackSp - 72) tag (p.slot j).keyPtr bump ∧ t.sysvars = s.sysvars := by
   have h72 : (72 : UInt64).toNat = 72 := rfl
   have low : 0 < STACK_MEM_LO.toNat := by decide
@@ -1393,7 +1393,7 @@ private theorem write_one_key {ι : Type} (tag : UInt32) (j : ι) (bump : UInt8)
           { s with stackSp := s.stackSp - 72 } = .ok ret t ∧ t.stackSp = s.stackSp - 72 ∧
         t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
         t.txDataAllocated = s.txDataAllocated ∧ t.cpiBaselineMem = s.cpiBaselineMem ∧
-        t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+        t.callerSlotPrivileges = s.callerSlotPrivileges ∧ t.callerSlots = s.callerSlots ∧
         t.sysvars = s.sysvars := by
     unfold CPI.writePdaSigner3
     simp only [Bind.bind, SolanaM.bind, storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64,

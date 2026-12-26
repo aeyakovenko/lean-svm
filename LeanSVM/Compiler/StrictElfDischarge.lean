@@ -431,14 +431,14 @@ private theorem cpiHostWitness_reach {x : Input} (hSp : x.initStackSp = sbpfInit
 private theorem callerSlots_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
     (hOrig : ∀ (k : Nat) (hk : k < accs.length), (accs[k]'hk).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
         (accs[k]'hk).dataLen)
     {irMem machMem : Memory}
     (hIrS : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → irMem addr = s.mem addr)
     (hAgAcc : ∀ addr : Ptr, ACC_MEM_LO.toNat ≤ addr.toNat → irMem addr = machMem addr) :
-    decodeCpiCallerSlots irMem s.callerSlotOrigDataLens =
-      decodeCpiCallerSlots machMem s.callerSlotOrigDataLens ∧
-    ∀ cs ∈ decodeCpiCallerSlots irMem s.callerSlotOrigDataLens,
+    decodeCpiCallerSlots irMem s.callerSlots =
+      decodeCpiCallerSlots machMem s.callerSlots ∧
+    ∀ cs ∈ decodeCpiCallerSlots irMem s.callerSlots,
       ACC_MEM_LO.toNat ≤ cs.info.keyPtr.toNat ∧ cs.info.keyPtr.toNat + 32 < 2 ^ 64 ∧
       ACC_MEM_LO.toNat ≤ cs.info.ownerPtr.toNat ∧ cs.info.ownerPtr.toNat + 32 < 2 ^ 64 ∧
       ACC_MEM_LO.toNat ≤ cs.info.lamportsPtr.toNat ∧ cs.info.lamportsPtr.toNat + 8 < 2 ^ 64 ∧
@@ -470,9 +470,9 @@ private theorem callerSlots_of_valid {s : SvmState} {accs : List SerializedAccSp
       rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt] at hGt
       exact Nat.le_of_not_lt hGt
     have hLoop : ∀ rem k, k + rem = accs.length →
-        decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlotOrigDataLens =
-          decodeCpiCallerSlotsLoop machMem (accPtr ACC_MEM_LO accs k) rem s.callerSlotOrigDataLens ∧
-        ∀ cs ∈ decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlotOrigDataLens,
+        decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots =
+          decodeCpiCallerSlotsLoop machMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots ∧
+        ∀ cs ∈ decodeCpiCallerSlotsLoop irMem (accPtr ACC_MEM_LO accs k) rem s.callerSlots,
           ACC_MEM_LO.toNat ≤ cs.info.keyPtr.toNat ∧ cs.info.keyPtr.toNat + 32 < 2 ^ 64 ∧
           ACC_MEM_LO.toNat ≤ cs.info.ownerPtr.toNat ∧ cs.info.ownerPtr.toNat + 32 < 2 ^ 64 ∧
           ACC_MEM_LO.toNat ≤ cs.info.lamportsPtr.toNat ∧ cs.info.lamportsPtr.toNat + 8 < 2 ^ 64 ∧
@@ -550,7 +550,7 @@ private theorem callerSlots_of_valid {s : SvmState} {accs : List SerializedAccSp
             fun off ho => hAgAcc _ (by
               rw [UInt64.toNat_add]
               omega)
-          have hOrigIr : (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
+          have hOrigIr : (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
               (accs[k]'hk).dataLen := hOrig k hk hDup
           have hNext : accPtr ACC_MEM_LO accs k +
               (((accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask) =
@@ -653,11 +653,11 @@ theorem cpiHostWitness_hostSafe :
     hAgPriv addr fun hp => by
       have hB := hPrivB hp
       omega
-  have hOrigEnv : env.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+  have hOrigEnv : env.callerSlots = s.callerSlots := by
     rw [hEnvEq, hContract.inputRep.2]
     rfl
   have hOrigS : ∀ (k : Nat) (hk : k < specs.length), (specs[k]'hk).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO specs k)).getD (specs[k]'hk).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO specs k)).getD (specs[k]'hk).dataLen =
         (specs[k]'hk).dataLen := by
     rw [hContract.inputRep.2] at hOrig
     exact hOrig
@@ -756,7 +756,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
     (hPay : payload ≠ []) :
     ∃ s', sysInvokeSignedC ixPtr 0 0 0 0 (SvmState.ofMemMeta mem env) = .ok 0 s' ∧
       s'.toMeta.returnData = payload := by
-  have hSlots : decodeCpiCallerSlots mem env.callerSlotOrigDataLens = [] := by
+  have hSlots : decodeCpiCallerSlots mem env.callerSlots = [] := by
     simp [decodeCpiCallerSlots, hNum0]
   have hR0 : memReadU64 mem ixPtr = 0 := by
     simpa only [UInt64.add_zero] using RuntimeHostSafety.zeroIx_readU64 hZero 0 (by decide)
@@ -764,13 +764,13 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
     { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0,
       infos := [], seedsPtr := 0, seedsLen := 0, callerProgramId := env.callerProgramId,
       txDataAllocated := 0, callerSlotPrivileges := env.callerSlotPrivileges,
-      callerSlots := [], callerSlotOrigDataLens := env.callerSlotOrigDataLens, slot := env.slot,
+      callerSlots := [], callerSlots := env.callerSlots, slot := env.slot,
       epochStartTimestamp := env.epochStartTimestamp, epoch := env.epoch,
       leaderScheduleEpoch := env.leaderScheduleEpoch,
       unixTimestamp := env.unixTimestamp, rent := env.rent }
   have hInv : decodeCpiInvocation mem ixPtr 0 0 0 0 env.callerProgramId
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch
-      env.leaderScheduleEpoch env.unixTimestamp env.rent env.callerSlotOrigDataLens = inv0 := by
+      env.leaderScheduleEpoch env.unixTimestamp env.rent env.callerSlots = inv0 := by
     simp only [decodeCpiInvocation, hR0, RuntimeHostSafety.zeroIx_readU64 hZero 8 (by decide),
       RuntimeHostSafety.zeroIx_readU64 hZero 16 (by decide),
       RuntimeHostSafety.zeroIx_readU64 hZero 24 (by decide),
@@ -788,7 +788,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
   · dsimp only [SvmState.ofMemMeta]
     rw [show decodeCpiInvocation mem ixPtr 0 0 0 0 env.callerProgramId
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch
-      env.leaderScheduleEpoch env.unixTimestamp env.rent env.callerSlotOrigDataLens = inv0 from hInv]
+      env.leaderScheduleEpoch env.unixTimestamp env.rent env.callerSlots = inv0 from hInv]
     simp [cpiPrivilegesValid, inv0, cpiSignerSeedsValid, cpiAccountInfosValid,
       hBase, hCpi inv0 rfl, cpiLamportsBalanced, cpiActiveInfos, cpiDataLensValid,
       cpiTotalDataIncrease, hTx, MAX_TX_DATA_ALLOC, hRet inv0 rfl, hEmp]

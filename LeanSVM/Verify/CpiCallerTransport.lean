@@ -28,7 +28,7 @@ structure CallerSlotCert (s : SvmState) (accs : List SerializedAccSpec) (ixLen :
     (accs[j]'(by omega)).key ≠ (accs[k]'lt).key
   exec : (!mustBeNonExec || !((accs[k]'lt).isExecutable != 0)) = true
   orig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-    (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
+    (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
       (accs[j]'hj).dataLen
 
 namespace CallerSlotCert
@@ -36,7 +36,7 @@ namespace CallerSlotCert
 /-- The slot is CPI-consistent at every state that kept the layout bytes and the original-length
 table (constant outside CPI entry).  Lamports, owners and account data may differ freely. -/
 theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (hLens : s'.callerSlots = s.callerSlots)
     (hEq : ∀ x, CallerHeaderByte ACC_MEM_LO accs x → s'.mem x = s.mem x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m := by
   have hv := validSerializedInput_reread c.valid hEq
@@ -63,7 +63,7 @@ theorem consistent (c : CallerSlotCert s accs ixLen k m) :
   c.of_mem_eq rfl fun _ _ => rfl
 
 theorem of_memStackOr (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hM : MemStackOr s s' W)
+    (hLens : s'.callerSlots = s.callerSlots) (hM : MemStackOr s s' W)
     (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_mem_eq hLens fun x hx => hM x fun h => h.elim
@@ -72,14 +72,14 @@ theorem of_memStackOr (c : CallerSlotCert s accs ixLen k m)
     (fun hw => hW x hw hx)
 
 theorem of_stepFrame (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hF : StepFrame W s s')
+    (hLens : s'.callerSlots = s.callerSlots) (hF : StepFrame W s s')
     (hSp : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_memStackOr hLens (hF.to_memStackOr hSp) hW
 
 theorem of_writesWithin {α : Type} {op : SolanaM α} {a : α} (c : CallerSlotCert s accs ixLen k m)
-    (hLens : s'.callerSlotOrigDataLens = s.callerSlotOrigDataLens) (hOp : WritesWithin W op)
+    (hLens : s'.callerSlots = s.callerSlots) (hOp : WritesWithin W op)
     (hOk : op s = .ok a s') (hW : ∀ x, W x → ¬ CallerHeaderByte ACC_MEM_LO accs x) :
     CallerSlotConsistent s' (accPtr ACC_MEM_LO accs k) m :=
   c.of_memStackOr hLens (MemStackOr.of_acc_writesWithin hOp hOk) hW
@@ -119,7 +119,7 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
     cases e
     · exact hExec
     · exact hExec
-  · change (origDataLensOfSpecs ACC_MEM_LO b.specs _).getD _ = _
+  · change (callerSlotsOfSpecs ACC_MEM_LO b.specs _).getD _ = _
     rw [b.validInput.origDataLensOfSpecs_accPtr hj hd]
     rfl
 

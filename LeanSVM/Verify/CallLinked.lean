@@ -22,10 +22,10 @@ def KeepsLinked {α : Type} (m : SolanaM α) : Prop :=
 /-- `m` leaves the list of linked programs and the data lengths of the start alone. -/
 def KeepsTables {α : Type} (m : SolanaM α) : Prop :=
   ∀ s v t, m s = .ok v t →
-    t.linkedCalleeProgs = s.linkedCalleeProgs ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+    t.linkedCalleeProgs = s.linkedCalleeProgs ∧ t.callerSlots = s.callerSlots
 
 private theorem tables_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
-    t.linkedCalleeProgs = u.linkedCalleeProgs ∧ t.callerSlotOrigDataLens = u.callerSlotOrigDataLens := by
+    t.linkedCalleeProgs = u.linkedCalleeProgs ∧ t.callerSlots = u.callerSlots := by
   unfold CpiStep sysInvokeSignedC at step
   split at step
   · cases step
@@ -50,7 +50,7 @@ theorem linked_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep cal
   (tables_of_step step).1
 
 theorem lens_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
-    t.callerSlotOrigDataLens = u.callerSlotOrigDataLens :=
+    t.callerSlots = u.callerSlots :=
   (tables_of_step step).2
 
 namespace KeepsTables
@@ -239,7 +239,7 @@ theorem linked_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixRes
 theorem lens_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
     (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64)
     {s t : SvmState} (run : invokeBoundExt target reserve ixReserve program ix entries signed p err s = .ok () t) :
-    t.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
+    t.callerSlots = s.callerSlots :=
   (tables_invokeBoundExt target reserve ixReserve program ix entries signed p err s () t run).2
 
 theorem linked_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
@@ -253,7 +253,7 @@ theorem lens_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixRe
     (p : Query.Cursor ι) (max : Nat) (err : UInt64)
     {s t : SvmState} (run : invokeBoundPassed target reserve ixReserve program ix entries signed p max err s =
       .ok () t) :
-    t.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
+    t.callerSlots = s.callerSlots :=
   (tables_invokeBoundPassed target reserve ixReserve program ix entries signed p max err s () t run).2
 
 end LeanSVM.Verify.CallLinked

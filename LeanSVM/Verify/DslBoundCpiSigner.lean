@@ -45,7 +45,7 @@ structure SentCpi {ι : Type} (p : Query.Cursor ι) (program : AccountView) (tar
   /-- Building the tables changed only free stack memory, so the callee gets the accounts as the handler left them. -/
   above : ∀ a, s.stackSp.toNat ≤ a.toNat → u.mem a = s.mem a
   /-- What the runtime knows about the accounts of the transaction did not change. -/
-  rights : u.callerSlotPrivileges = s.callerSlotPrivileges ∧ u.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+  rights : u.callerSlotPrivileges = s.callerSlotPrivileges ∧ u.callerSlots = s.callerSlots
 
 /-- The runtime step: `call`, received in the state `u`, succeeded and gave `t`. -/
 theorem SentCpi.step {ι : Type} {p : Query.Cursor ι} {program : AccountView} {target : Pubkey} {ix : IxBytes}

@@ -102,7 +102,7 @@ theorem writePda3Sbuf_spec
       stSbuf.callerSlotPrivileges = s.callerSlotPrivileges ∧
       stSbuf.cpiBaselineMem = s.cpiBaselineMem ∧ stSbuf.cpiBaselineSlots = s.cpiBaselineSlots ∧
       stSbuf.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      stSbuf.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      stSbuf.callerSlots = s.callerSlots ∧
       stSbuf.readU64 (sbuf + 0) = src ∧ stSbuf.readU64 (sbuf + 8) = mint ∧
       stSbuf.readU64 (sbuf + 16) = dst ∧ stSbuf.readU64 (sbuf + 24) = auth ∧
       stSbuf.readU32 seedBuf = tagU32 ∧ stSbuf.readU8 (seedBuf + 4) = bump ∧
@@ -120,7 +120,7 @@ theorem writePda3Sbuf_spec
       t.callerSlotPrivileges = s.callerSlotPrivileges ∧
       t.cpiBaselineMem = s.cpiBaselineMem ∧ t.cpiBaselineSlots = s.cpiBaselineSlots ∧
       t.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+      t.callerSlots = s.callerSlots := by
     unfold pda3Buffer CPI.writePdaSigner3 at run
     cases run
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -215,7 +215,7 @@ private theorem SameClockStack.trans {s t u : SvmState} (h : SameClockStack s t)
 private def SameCpiCfg (s t : SvmState) : Prop :=
   t.cpiBaselineMem = s.cpiBaselineMem ∧ t.cpiBaselineSlots = s.cpiBaselineSlots ∧
     t.linkedCalleeProgs = s.linkedCalleeProgs ∧
-    t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+    t.callerSlots = s.callerSlots
 
 private theorem SameCpiCfg.trans {s t u : SvmState} (h : SameCpiCfg s t) (k : SameCpiCfg t u) :
     SameCpiCfg s u :=
@@ -413,7 +413,7 @@ theorem writeTransferCheckedBuf_spec
       sPre.callerSlotPrivileges = st.callerSlotPrivileges ∧
       sPre.cpiBaselineMem = st.cpiBaselineMem ∧
       sPre.cpiBaselineSlots = st.cpiBaselineSlots ∧ sPre.linkedCalleeProgs = st.linkedCalleeProgs ∧
-      sPre.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
+      sPre.callerSlots = st.callerSlots ∧
       memReadU64 sPre.mem buf = AccountView.keyPtr tokProg ∧ memReadU64 sPre.mem (buf + 8) = metas ∧
       memReadU64 sPre.mem (buf + 16) = 4 ∧ memReadU64 sPre.mem (buf + 24) = data ∧ memReadU64 sPre.mem (buf + 32)
         = 10 ∧ sPre.mem data = 12 ∧ memReadU64 sPre.mem (data + 1) = amount ∧ sPre.mem (data + 9) = dec ∧
@@ -1255,7 +1255,7 @@ private theorem transfer_priv_ok {s pre : SvmState} {inv : CpiInvocation}
       [⟨src.keyPtr, true, false⟩, ⟨mint.keyPtr, false, false⟩,
         ⟨dst.keyPtr, true, false⟩, ⟨auth.keyPtr, false, true⟩])
     (_hInfos : inv.infos = [si, mi, di, ai])
-    (hSlots : inv.callerSlots = decodeCpiCallerSlots pre.mem s.callerSlotOrigDataLens)
+    (hSlots : inv.callerSlots = decodeCpiCallerSlots pre.mem s.callerSlots)
     (hAgree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x)
     (hSrcFind : (inv.infos.find? fun i => memEq32 pre.mem i.keyPtr src.keyPtr) = some si)
     (hMintFind : (inv.infos.find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi)
@@ -1339,7 +1339,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     (hBase : st.cpiBaselineMem = s.cpiBaselineMem)
     (hSlots : st.cpiBaselineSlots = s.cpiBaselineSlots)
     (hLinked : st.linkedCalleeProgs = s.linkedCalleeProgs)
-    (hOrig : st.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (hOrig : st.callerSlots = s.callerSlots)
     (sign : ∀ (pre : SvmState),
       (∀ x, ¬ inSpanNat (st.stackSp - 344) 344 x → pre.mem x = st.mem x) →
       (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x) →
@@ -1404,7 +1404,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
   let inv := decodeCpiInvocation pre.mem buf infos 4 signers count
     pre.callerProgramId pre.txDataAllocated pre.callerSlotPrivileges
     pre.slot pre.epochStartTimestamp pre.epoch pre.leaderScheduleEpoch pre.unixTimestamp pre.rent
-    pre.callerSlotOrigDataLens
+    pre.callerSlots
   have invKey : inv.progKeyPtr = token.keyPtr := ixKey
   have invData : inv.dataPtr = data := ixData
   have invLen : inv.dataLen = 10 := ixLen
@@ -1630,7 +1630,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       · have hEmp := hEmpFn pre.mem above
         unfold cpiCallerSlotLookup at hLookupCs
         have hLookupCs' :
-            (decodeCpiCallerSlots pre.mem s.callerSlotOrigDataLens).find?
+            (decodeCpiCallerSlots pre.mem s.callerSlots).find?
               (fun cs' => memEq32 pre.mem cs'.info.keyPtr auth.keyPtr) = some cs := by
           simpa [inv, decodeCpiInvocation, preOrig, hOrig] using hLookupCs
         rw [hEmp] at hLookupCs'
@@ -1638,7 +1638,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       · have hEqCs : csA = cs := by
           unfold cpiCallerSlotLookup at hLookupCs
           have hLookupCs' :
-              (decodeCpiCallerSlots pre.mem s.callerSlotOrigDataLens).find?
+              (decodeCpiCallerSlots pre.mem s.callerSlots).find?
                 (fun cs' => memEq32 pre.mem cs'.info.keyPtr auth.keyPtr) = some cs := by
             simpa [inv, decodeCpiInvocation, preOrig, hOrig] using hLookupCs
           rw [hFindA pre.mem above] at hLookupCs'
@@ -2036,7 +2036,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
             ((inAccMem_data (len := 165) destH).add_toNat (by decide)) hd
       rw [show decodeCpiInvocation pre.mem buf infos 4 signers count pre.callerProgramId
         pre.txDataAllocated pre.callerSlotPrivileges pre.slot pre.epochStartTimestamp pre.epoch
-        pre.leaderScheduleEpoch pre.unixTimestamp pre.rent pre.callerSlotOrigDataLens = inv from rfl]
+        pre.leaderScheduleEpoch pre.unixTimestamp pre.rent pre.callerSlots = inv from rfl]
       rw [cpiAddrWritable_mono_mode _ _ _ _ _ allow]
       rfl
     · rw [outside x h]
@@ -2082,7 +2082,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     (hBase : st.cpiBaselineMem = s.cpiBaselineMem)
     (hSlots : st.cpiBaselineSlots = s.cpiBaselineSlots)
     (hLinked : st.linkedCalleeProgs = s.linkedCalleeProgs)
-    (hOrig : st.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    (hOrig : st.callerSlots = s.callerSlots)
     (sign : ∀ (pre : SvmState),
       (∀ x, ¬ inSpanNat (st.stackSp - 344) 344 x → pre.mem x = st.mem x) →
       (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x) →
@@ -2148,7 +2148,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   let inv := decodeCpiInvocation pre.mem buf infos 4 signers count
     pre.callerProgramId pre.txDataAllocated pre.callerSlotPrivileges
     pre.slot pre.epochStartTimestamp pre.epoch pre.leaderScheduleEpoch pre.unixTimestamp pre.rent
-    pre.callerSlotOrigDataLens
+    pre.callerSlots
   have invKey : inv.progKeyPtr = token.keyPtr := ixKey
   have invData : inv.dataPtr = data := ixData
   have invLen : inv.dataLen = 10 := ixLen
@@ -2685,7 +2685,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
             ((inAccMem_data (len := 165) destH).add_toNat (by decide)) hd
       rw [show decodeCpiInvocation pre.mem buf infos 4 signers count pre.callerProgramId
         pre.txDataAllocated pre.callerSlotPrivileges pre.slot pre.epochStartTimestamp pre.epoch
-        pre.leaderScheduleEpoch pre.unixTimestamp pre.rent pre.callerSlotOrigDataLens = inv from rfl]
+        pre.leaderScheduleEpoch pre.unixTimestamp pre.rent pre.callerSlots = inv from rfl]
       rw [cpiAddrWritable_mono_mode _ _ _ _ _ allow]
       rfl
     · rw [outside x h]
@@ -2903,7 +2903,7 @@ private theorem accountBufferRun (s : SvmState) (src mint dst auth : AccountView
       st.callerSlotPrivileges = s.callerSlotPrivileges ∧
       st.callerProgramId = s.callerProgramId ∧ st.cpiBaselineMem = s.cpiBaselineMem ∧
       st.cpiBaselineSlots = s.cpiBaselineSlots ∧ st.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      st.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      st.callerSlots = s.callerSlots ∧
       st.slot = s.slot ∧ st.unixTimestamp = s.unixTimestamp ∧ st.epoch = s.epoch ∧
       st.readU64 (p + 0) = src ∧ st.readU64 (p + 8) = mint ∧
       st.readU64 (p + 16) = dst ∧ st.readU64 (p + 24) = auth ∧
@@ -2917,7 +2917,7 @@ private theorem accountBufferRun (s : SvmState) (src mint dst auth : AccountView
       st.callerSlotPrivileges = s.callerSlotPrivileges ∧
       st.callerProgramId = s.callerProgramId ∧ st.cpiBaselineMem = s.cpiBaselineMem ∧
       st.cpiBaselineSlots = s.cpiBaselineSlots ∧ st.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      st.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
+      st.callerSlots = s.callerSlots ∧
       st.slot = s.slot ∧ st.unixTimestamp = s.unixTimestamp ∧ st.epoch = s.epoch := by
     unfold accountBuffer at run
     cases run

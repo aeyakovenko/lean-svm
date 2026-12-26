@@ -214,9 +214,9 @@ theorem serializeTxWithCpiSp_valid_input
 private theorem callerOrigLens_of_serialize {s : SvmState} {accs : List SerializedAccSpec}
     {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
-    (hLens : s.callerSlotOrigDataLens = origDataLensOfSpecs ACC_MEM_LO accs) :
+    (hLens : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs) :
     ∀ (k : Nat) (hk : k < accs.length), (accs[k]'hk).isDup = false →
-      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
+      (s.callerSlots (accPtr ACC_MEM_LO accs k)).getD (accs[k]'hk).dataLen =
         (accs[k]'hk).dataLen := fun _ hk hNd => by
   rw [hLens, hv.origDataLensOfSpecs_accPtr hk hNd]
   rfl

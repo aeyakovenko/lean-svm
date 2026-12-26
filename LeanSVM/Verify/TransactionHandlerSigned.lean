@@ -80,7 +80,7 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
         before.stackSp = STACK_MEM_HI - 184 ∧ before.cpiCalls = [] ∧ before.cpiHandler = st.cpiHandler ∧
         before.linkedCalleeProgs = st.linkedCalleeProgs ∧
         before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
-        before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
+        before.callerSlots = st.callerSlots ∧
         (∀ i, x.writable ((h (authority.signer x) c.slot).targets i) = true) ∧
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key ((h (authority.signer x) c.slot).targets i), ((h
@@ -146,7 +146,7 @@ theorem signed_from {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
         before.stackSp = STACK_MEM_HI - 184 ∧ before.cpiCalls = [] ∧ before.cpiHandler = st.cpiHandler ∧
         before.linkedCalleeProgs = st.linkedCalleeProgs ∧
         before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
-        before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
+        before.callerSlots = st.callerSlots ∧
         (∀ i, x.writable ((h c.slot).targets i) = true) ∧
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧

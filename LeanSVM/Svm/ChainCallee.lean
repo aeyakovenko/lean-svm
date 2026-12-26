@@ -156,8 +156,8 @@ theorem CalleeChainExecSpec.of_marshal
       (Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp rodataBase priv) := by
   intro s
   have hFields : cs.returnData = [] ∧ cs.returnDataProgramId = [] ∧ cs.cpiTrace = [] ∧
-      cs.callerSlotOrigDataLens =
-        origDataLensOfSpecs ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) := by
+      cs.callerSlots =
+        callerSlotsOfSpecs ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) := by
     have h := hMar
     unfold marshalCpiCalleeStateWith at h
     cases hb : cpiCalleeMarshalBoundsBool callerMem inv with
@@ -182,7 +182,7 @@ theorem CalleeChainExecSpec.of_marshal
       supportedHostOps := solanaSyscallSem_unsupported_none
       modelStackStart := rfl
       callerOrigLensValid := ⟨_, _, hv, fun k hk hNd => by
-        change (cs.callerSlotOrigDataLens
+        change (cs.callerSlots
           (accPtr ACC_MEM_LO (cpiCalleeAccSpecs callerMem inv) k)).getD _ = _
         rw [hFields.2.2.2, hv.origDataLensOfSpecs_accPtr hk hNd]
         rfl⟩ }

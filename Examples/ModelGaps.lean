@@ -463,7 +463,7 @@ private def ownTx (data : List UInt8) : HarnessTx :=
 -- through a linked callee. LiteSVM runs it.)
 private def grown : CpiInvocation :=
   { progKeyPtr := 0, metasPtr := 0, metasLen := 0, dataPtr := 0, dataLen := 0, infos := [], seedsPtr := 0,
-    seedsLen := 0, callerSlotOrigDataLens := fun _ => some 8 }
+    seedsLen := 0, callerSlots := fun _ => some 8 }
 private def second : CpiAccountInfo :=
   { infoPtr := 0, keyPtr := 0, lamportsPtr := 72, dataLen := 10248, dataPtr := 0, ownerPtr := 0, isSigner := false,
     isWritable := true }

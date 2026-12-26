@@ -52,7 +52,7 @@ theorem nodup3_ne {α : Type} {a0 a1 a2 : α}
   exact ⟨h.1.1, h.1.2, h.2.1⟩
 
 private theorem callerSlotConsistent_above {s0 sA : SvmState} {a : AccountView} {flag : Bool}
-    (hALens : sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens)
+    (hALens : sA.callerSlots = s0.callerSlots)
     (hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x)
     (hc : AgaveAuto.CallerSlotConsistent s0 a flag) :
     AgaveAuto.CallerSlotConsistent sA a flag := by
@@ -73,7 +73,7 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
     (hPriv : inv.callerSlotPrivileges = sA.callerSlotPrivileges)
     (hCallerP : inv.callerProgramId = u.callerProgramId)
     (hSeedsEq : inv.seedsPtr = signersPtr ∧ inv.seedsLen = if signersPtr == 0 then 0 else 1)
-    (hSlotsEq : inv.callerSlots = decodeCpiCallerSlots u.mem sA.callerSlotOrigDataLens)
+    (hSlotsEq : inv.callerSlots = decodeCpiCallerSlots u.mem sA.callerSlots)
     (hSeedsVal : cpiSignerSeedsValid u.mem inv = true)
     (hFlags : cpiMetaFlagsValid u.mem inv.metasPtr 4 = true)
     (hAbv : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = sA.mem x)
@@ -360,7 +360,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     (hABase : sA.cpiBaselineMem = s0.cpiBaselineMem)
     (_hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
     (hATrace : sA.cpiTrace = s0.cpiTrace)
-    (hALens : sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens)
+    (hALens : sA.callerSlots = s0.callerSlots)
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x)
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
@@ -450,8 +450,8 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
     cpiPrivilegesValid_selfAuth_4 (sA := sA) (u := u) (inv := L.call.inv u) (buf := buf)
       (signersPtr := signersPtr) hBufPos (by omega) mPtrEq mLen4 wire.infos hMetas4
       wire.privileges rfl ⟨rfl, rfl⟩ (by
-        change decodeCpiCallerSlots u.mem u.callerSlotOrigDataLens =
-          decodeCpiCallerSlots u.mem sA.callerSlotOrigDataLens
+        change decodeCpiCallerSlots u.mem u.callerSlots =
+          decodeCpiCallerSlots u.mem sA.callerSlots
         rw [scU.origDataLens]) (hSeeds u scU).1 hFlags4
       (fun x hx => wire.above x (by omega)) geom.srcOk geom.mintOk geom.dstOk hNd3A
       (callerSlotConsistent_above hALens hAbvA geom.srcConW)
