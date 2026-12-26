@@ -36,16 +36,35 @@ abbrev Clear := (UInt64 → UInt8) → CpiInvocation → Prop
 
 abbrev Args := UInt64 × UInt64 × UInt64 × UInt64 × UInt64
 
+/-- The code with which the guarded handler fails a call. A theorem about the guard holds for every one. -/
+class GuardCode where
+  code : UInt64
+  ne : code ≠ 0
+
+instance : GuardCode := ⟨1, by decide⟩
+
+variable [G : GuardCode]
+
 open Classical in
 /-- The handler where `C` holds, a failed call elsewhere. -/
-noncomputable def guardHandler (C : Clear) (h : Handler) : Handler := fun m inv => if C m inv then h m inv else (1, m)
+noncomputable def guardHandler (C : Clear) (h : Handler) : Handler :=
+  fun m inv => if C m inv then h m inv else (G.code, m)
 
 noncomputable def guardHost (C : Clear) (h : SvmMeta) : SvmMeta :=
   { h with cpiHandler := guardHandler C h.cpiHandler }
 
-/-- The host call `sym` satisfies `C`, if it is a call to another program. -/
+/-- The arguments of a call that the syscall refuses before it reads memory. -/
+def Rejected (a : Args) : Prop := (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255) = true
+
+/-- The host call `sym` satisfies `C`, if it is a call to another program that the syscall does not refuse on its
+    arguments. -/
 def ClearCall (C : Clear) (sym : String) (a : Args) (mem : UInt64 → UInt8) (host : SvmMeta) : Prop :=
-  sym = "sol_invoke_signed_c" → C mem (invocation mem host a)
+  sym = "sol_invoke_signed_c" → ¬ Rejected a → C mem (invocation mem host a)
+
+private theorem rejected_err {a : Args} (h : Rejected a) (s : SvmState) :
+    sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 s = .err 1 s := by
+  unfold sysInvokeSignedC Rejected at *
+  rw [ite_eq_left h]
 
 /-! ## The host call -/
 
@@ -67,24 +86,38 @@ theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
     s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at same ⊢
   have hmode : cpiModeOf { s with cpiHandler := g } inv = cpiModeOf s inv := rfl
-  rw [hmode, same]
+  have hcode : cpiRefusalCode { s with cpiHandler := g } inv = cpiRefusalCode s inv := by
+    unfold cpiRefusalCode
+    rw [show ({ s with cpiHandler := g } : SvmState).cpiHandler = g from rfl, same]
+  rw [hmode, hcode, same]
   repeat' split
   all_goals rfl
 
 private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
-    (fails : (g s.mem (invocation s.mem s.toMeta (a, b, c, d, e))).1 = 1) :
-    ∃ code t, sysInvokeSignedC a b c d e { s with cpiHandler := g } = .err code t := by
+    (taken : ¬ Rejected (a, b, c, d, e))
+    (fails : (g s.mem (invocation s.mem s.toMeta (a, b, c, d, e))).1 = G.code) :
+    ∃ t, sysInvokeSignedC a b c d e { s with cpiHandler := g } = .err G.code t := by
   change (g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens)).1
-    = 1 at fails
+    = G.code at fails
   unfold sysInvokeSignedC
+  rw [ite_eq_right (show ¬ (a == 0 || (c != 0 && b == 0) || c > 255) = true from taken)]
   dsimp only
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
     s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlotOrigDataLens = inv at fails ⊢
-  have taken : ((g s.mem inv).1 != 0) = true := by rw [fails]; rfl
-  simp only [taken, ↓reduceIte]
-  repeat' split
-  all_goals exact ⟨_, _, rfl⟩
+  have nonzero : ((g s.mem inv).1 != 0) = true := by
+    rw [fails]
+    exact bne_iff_ne.mpr G.ne
+  have code : cpiRefusalCode { s with cpiHandler := g } inv = G.code := by
+    unfold cpiRefusalCode
+    rw [show ({ s with cpiHandler := g } : SvmState).cpiHandler = g from rfl,
+      show (({ s with cpiHandler := g } : SvmState).mem) = s.mem from rfl, fails]
+    exact ite_eq_right (fun h => G.ne (beq_iff_eq.mp h))
+  split
+  · exact ⟨_, by rw [code]⟩
+  split
+  · exact ⟨_, by rw [code]⟩
+  exact ⟨_, by rw [fails]⟩
 
 private theorem invoke_keeps {a b c d e : UInt64} {s t : SvmState} {rc : UInt64}
     (run : sysInvokeSignedC a b c d e s = .ok rc t) : t.cpiHandler = s.cpiHandler := by
@@ -122,10 +155,20 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
         fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2) := by
   by_cases invoke : sym = "sol_invoke_signed_c"
   · subst invoke
+    by_cases rejected : Rejected a
+    · change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
+            (SvmState.ofMemMeta mem (guardHost C host)) with
+          | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+          | .err _ _ => none) =
+        (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
+          | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+          | .err _ _ => none).map fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2)
+      rw [rejected_err rejected, rejected_err rejected]
+      rfl
     have same := invoke_same a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
       (SvmState.ofMemMeta mem host) (by
         simp only [guardHandler]
-        exact ite_eq_left (clear rfl))
+        exact ite_eq_left (clear rfl rejected))
     change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
           { SvmState.ofMemMeta mem host with cpiHandler := guardHandler C host.cpiHandler } with
         | .ok rc s' => some (rc, s'.mem, s'.toMeta)
@@ -151,10 +194,11 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
 /-- A call that is not clear is refused under the guard. -/
 theorem call_unclear {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
     (unclear : ¬ ClearCall C sym a mem host) : solanaSyscallSem.call sym a mem (guardHost C host) = none := by
-  obtain ⟨invoke, not⟩ := Classical.not_imp.mp unclear
+  obtain ⟨invoke, rest⟩ := Classical.not_imp.mp unclear
+  obtain ⟨taken, not⟩ := Classical.not_imp.mp rest
   subst invoke
-  obtain ⟨code, t, h⟩ := invoke_refused a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
-    (SvmState.ofMemMeta mem host) (by
+  obtain ⟨t, h⟩ := invoke_refused a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
+    (SvmState.ofMemMeta mem host) taken (by
       exact congrArg Prod.fst (ite_eq_right (show ¬ C mem (invocation mem (SvmState.ofMemMeta mem host).toMeta a) by
         rwa [SvmState.toMeta_ofMemMeta])))
   change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
@@ -709,8 +753,8 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
   have reachedGuard : CursorReach ctx.target (guardCursor C (initCursor ctx.target x blk)) c := reached
   obtain ⟨c0, rfl, plain⟩ := unguard_reach reachedGuard
   have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
-    intro invoke
-    have h := envClear invoke
+    intro invoke taken
+    have h := envClear invoke (argsEq ▸ taken)
     have envEq : guardHost C c0.env = { guardMach C mach |>.host with stackSp := (guardCursor C c0).env.stackSp } := env
     have inv : invocation c0.st.mem c0.env t = invocation c0.st.mem mach.host t := by
       change invocation c0.st.mem (guardHost C c0.env) t = _

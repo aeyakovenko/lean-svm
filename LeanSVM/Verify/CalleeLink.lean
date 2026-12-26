@@ -2045,14 +2045,21 @@ theorem calleeLinked_syscall_rejection_preserves_caller
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
       s.unixTimestamp s.rent s.callerSlots)).1 = 1 := hReject
   change sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s
+  have hCode : cpiRefusalCode s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch
+      s.unixTimestamp s.rent s.callerSlotOrigDataLens) = 1 := by
+    unfold cpiRefusalCode
+    rw [hRc]
+    rfl
   unfold sysInvokeSignedC
   split
   · rfl
   dsimp only
   split
-  · rfl
+  · rw [hCode]
   split
-  · rfl
+  · rw [hCode]
   rw [hRc]
   rfl
 

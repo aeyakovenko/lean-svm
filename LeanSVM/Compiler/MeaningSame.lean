@@ -1536,6 +1536,7 @@ theorem neverErr0_sysInvokeSignedC (ix infos n seeds k : UInt64) : NeverErr0 (sy
   all_goals first
     | (cases h; done)
     | (cases h; decide)
+    | (cases h; exact cpiRefusalCode_ne_zero _ _)
     | (cases h; simp_all [bne_iff_ne])
 
 theorem neverErr0_sysGetClock (p : UInt64) : NeverErr0 (sysGetClock p) := by

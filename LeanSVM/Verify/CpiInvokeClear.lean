@@ -17,6 +17,8 @@ open LeanSVM MathSpecs AccountFrameAuto DispatchAuto
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Compiler.CpiClear LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.RuntimeCpiPrivacy
 
+variable [GuardCode]
+
 /-- The step with the handler of its state replaced. -/
 def withCpi {α : Type} (g : Handler) : SvmStep α → SvmStep α
   | .ok a t => .ok a { t with cpiHandler := g }
