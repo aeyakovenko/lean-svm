@@ -1148,8 +1148,8 @@ theorem refuses_with_cell {ctx : LowerCtx} {x : Input} (rf : CheckedRegFacts ctx
     (nodes : ∀ n ∈ ctx.cert.nodes.toList, NodeStep rf.cert nf.cert ctx x n) (start : x.hostState.stackSp = stackCell)
     (zero : loadBytes x.initMem stackCell .b8 = 0) (clean : CellClean ctx.target x)
     (hext : checkExternNodes ctx = true) (href : SourceRefuses ctx.source ctx.rodata x) :
-    ∃ fuel, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
-      x.hostState = .refused := by
+    ∃ fuel call, ProgramRefinement.runIRProg ctx.target solanaSyscallSem fuel x.ptr x.initMem x.initStackSp x.rodataBase
+      x.hostState = .refused call := by
   obtain ⟨v, sym, args, body, e, kont, mach, hstar, htrap⟩ := href
   exact (refused_with_cell rf nf root nodes start zero clean hext hstar ⟨_, _, _, _, _, _, _, rfl, htrap⟩).1
 

@@ -175,7 +175,7 @@ def ClearAt (C : Clear) (c : IRCursor) : Prop :=
 private theorem refuses_unclear {C : Clear} {p : Program} {c : IRCursor} {dst sym args rest}
     (head : c.stmts = .syscall dst sym args :: rest)
     (unclear : ¬ ClearCall C sym (evalCallArgs c.st args) c.st.mem c.env) : Refuses p (guardCursor C c) := by
-  refine ⟨0, ?_⟩
+  refine ⟨0, ⟨sym, evalCallArgs c.st args, c.st.mem, guardHost C c.env⟩, ?_⟩
   unfold runCursor guardCursor
   simp only [head, runIRBlocks.runIRStmts, call_unclear unclear]
 
@@ -184,11 +184,11 @@ private theorem enter_refuses {p : Program} {c : IRCursor} {dst name args rest} 
     (head : c.stmts = .call dst name args :: rest) (helper : findHelper? p.helpers.toList name = some hf)
     (size : (args.size == hf.params.size) = true) (entry : findBlock? hf.blocks.toList 0 = some blk)
     (refused : Refuses p (calleeInit c hf blk args)) : Refuses p c := by
-  obtain ⟨n, hn⟩ := refused
+  obtain ⟨n, call, hn⟩ := refused
   have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
       (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
-        c.st.rodataBytes) c.env = .refused := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
-  refine ⟨n + 1, ?_⟩
+        c.st.rodataBytes) c.env = .refused call := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
+  refine ⟨n + 1, call, ?_⟩
   unfold runCursor
   simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
 
@@ -197,11 +197,11 @@ private theorem enterTagWord_refuses {p : Program} {c : IRCursor} {tag word name
     (helper : findHelper? p.helpers.toList name = some hf) (size : (args.size == hf.params.size) = true)
     (entry : findBlock? hf.blocks.toList 0 = some blk) (refused : Refuses p (calleeInit c hf blk args)) :
     Refuses p c := by
-  obtain ⟨n, hn⟩ := refused
+  obtain ⟨n, call, hn⟩ := refused
   have run : runIRBlocks p solanaSyscallSem hf (n + 1) 0
       (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096) c.st.rodataBase
-        c.st.rodataBytes) c.env = .refused := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
-  refine ⟨n + 1, ?_⟩
+        c.st.rodataBytes) c.env = .refused call := (runBlocks_succ p hf n 0 _ _ blk entry).trans hn
+  refine ⟨n + 1, call, ?_⟩
   unfold runCursor
   simp only [head, runIRBlocks.runIRStmts, helper, size, run, ite_true]
 
@@ -433,10 +433,10 @@ theorem clear_of_halts {C : Clear} {p : Program} {x : Input} {z : LowerObservati
   intro c reach dst sym args rest head
   have runs : ¬ Refuses p (guardCursor C (initCursor p x blk)) := by
     intro refused
-    obtain ⟨n, hn⟩ := refuses_entry p (guardInput C x) blk entry refused
+    obtain ⟨n, call, hn⟩ := refuses_entry p (guardInput C x) blk entry refused
     obtain ⟨m, hm⟩ := halts
     have long := (runIRBlocks_fuel_mono p solanaSyscallSem n (max n m) (Nat.le_max_left _ _)).1
-      _ _ _ _ .refused (by simp) hn
+      _ _ _ _ (.refused call) (by simp) hn
     have also := evalIRProg_fuel_mono p solanaSyscallSem (Nat.le_max_right n m) hm
     unfold evalIRProg at also
     rw [← runIRBlocks_outcome, long] at also
