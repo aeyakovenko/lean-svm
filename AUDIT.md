@@ -49,7 +49,7 @@ A program's own theorems may assume more, and name it:
 - `Deployed` ([`Verify/CalleeDeployed.lean`](LeanSVM/Verify/CalleeDeployed.lean)): a given program is at a given
   address.
 
-Two places where the model differs from the chain:
+Where the model differs from the chain:
 
 - Its memory is total, while on chain a load or store outside the mapped regions faults, a read past an account's
   `data_len` among them (SIMD-0460). A promise that something succeeds holds only for a program that reads inside the
@@ -57,6 +57,10 @@ Two places where the model differs from the chain:
 - After a successful call Solana clears the bytes behind `data_len` of an account that the program owns and passes
   writable. The model keeps them. It says something false about a hand-written program that stores there and reads
   after a call; nothing in the DSL does that (`lean-svm#237`).
+- The model refuses some calls that Solana runs, and there the theorem's claim that the ELF cannot succeed does not
+  hold: a writable meta of an executable account (`lean-svm#267`), and an account info whose data length differs from
+  the length word of the input, which Solana resizes to; the SDK writes the info from that word (`lean-svm#197`).
+- It also refuses calls after a program has overwritten an account marker or the account count in its input.
 
 A theorem with premises that nothing satisfies says nothing. Look for the witness that goes with a promise.
 
