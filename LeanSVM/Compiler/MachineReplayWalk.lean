@@ -7,6 +7,7 @@
 -/
 import LeanSVM.Compiler.CodeTree
 import LeanSVM.Compiler.MachineReplayFast
+import LeanSVM.Compiler.EmitAppend
 
 set_option autoImplicit false
 
@@ -739,6 +740,113 @@ theorem blocksFrom_piece {s : FuncCertSpec} {prog : Program} {whole : Array Insn
   refine walk_append _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h.1 ?_
   rw [h.2]
   exact hrest
+
+/-! ### The walk that keeps only the length of the code
+
+The kernel copies an array on each push, so a walk that carries the code is quadratic in the function.
+The emitters only append (`EmitAppend`): each block is emitted from the empty array. The certificate
+proves its pieces with `pieceOk2`, which implies `pieceOk`. -/
+
+theorem loadVRegL_appends (ls : List (VReg × Loc)) : EmitAppend.LoadAppends (loadVRegL ls) := by
+  intro v r p a
+  unfold loadVRegL
+  split
+  all_goals simp only [EmitAppend.push_append, EmitAppend.emitConst64_append]
+
+theorem storeVRegL_appends (ls : List (VReg × Loc)) : EmitAppend.StoreAppends (storeVRegL ls) := by
+  intro v r p a
+  unfold storeVRegL
+  repeat' split
+  all_goals simp only [EmitAppend.push_append]
+
+theorem headL_append (f : Func) (ls : List (VReg × Loc)) (b : Block) (pre : Array Insn) (c : Nat) :
+    headL f ls b (pre, c) = (pre ++ (headL f ls b (#[], c)).1, (headL f ls b (#[], c)).2) := by
+  have h := EmitAppend.emitHeadWith_append f (getLocL ls) (callArgMovesL ls) (loadVRegL_appends ls)
+    (storeVRegL_appends ls) b pre #[] c
+  rwa [Array.append_empty] at h
+
+theorem termL_append (f : Func) (ls : List (VReg × Loc)) (find : BlockId → Option Block) (t : Term)
+    (next : Option BlockId) (pre a : Array Insn) (c : Nat) :
+    termL f ls find t next (pre ++ a, c) =
+      (pre ++ (termL f ls find t next (a, c)).1, (termL f ls find t next (a, c)).2) :=
+  EmitAppend.emitTermWith_append f (getLocL ls) find (loadVRegL_appends ls) t next pre a c
+
+/-- `walk` from a code of length `st.1` and counter `st.2`, which must end at `last`. -/
+def walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) (last : Nat × Nat) :
+    List Block → Nat × Nat → Bool
+  | [], st => Nat.beq st.1 last.1 && Nat.beq st.2 last.2
+  | b :: rest, st =>
+    let h := headL f ls b (#[], st.2)
+    blockOk prog whole code f ob total inCert outCert ls bEquiv noDup offset b st.2
+      (Nat.add st.1 h.1.size) &&
+    (let t := termL f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) h
+     walk2 prog whole code f ob total inCert outCert ls bEquiv noDup offset after last rest
+       (Nat.add st.1 t.1.size, t.2))
+
+theorem walk_of_walk2 (prog : Program) (whole code : View) (f : Func) (ob : Array Block) (total : Nat)
+    (inCert outCert : List (BlockId × List VReg)) (ls : List (VReg × Loc))
+    (bEquiv noDup : Bool) (offset : Nat) (after : Option BlockId) (last : Nat × Nat)
+    (l : List Block) (st : Nat × Nat)
+    (h : walk2 prog whole code f ob total inCert outCert ls bEquiv noDup offset after last l st = true)
+    (pre : Array Insn) (hpre : pre.size = st.1) :
+    walk prog whole code f ob total inCert outCert ls bEquiv noDup offset after l (pre, st.2) = true ∧
+      ∃ code' : Array Insn, code'.size = last.1 ∧
+        walkTo f ls (findIn ob.toList) after l (pre, st.2) = (code', last.2) := by
+  induction l generalizing st pre with
+  | nil =>
+    simp only [walk2, Bool.and_eq_true] at h
+    refine ⟨rfl, pre, hpre.trans (Nat.eq_of_beq_eq_true h.1), ?_⟩
+    rw [walkTo, Nat.eq_of_beq_eq_true h.2]
+  | cons b rest ih =>
+    simp only [walk2, Bool.and_eq_true] at h
+    have hhead := headL_append f ls b pre st.2
+    have hterm := termL_append f ls (findIn ob.toList) b.term ((rest.head?.map (·.id)).or after) pre
+      (headL f ls b (#[], st.2)).1 (headL f ls b (#[], st.2)).2
+    have hrest := ih _ h.2 (pre ++ (termL f ls (findIn ob.toList) b.term
+      ((rest.head?.map (·.id)).or after) (headL f ls b (#[], st.2))).1)
+      (by rw [Array.size_append, hpre]; rfl)
+    refine ⟨?_, ?_⟩
+    · simp only [walk, Bool.and_eq_true]
+      rw [hhead]
+      refine ⟨?_, ?_⟩
+      · rw [Array.size_append, hpre]
+        exact h.1
+      · rw [hterm]
+        exact hrest.1
+    · rw [walkTo, hhead, hterm]
+      exact hrest.2
+
+/-- `pieceOk` with the lengths of the code in place of the code. -/
+def pieceOk2 (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
+    (offset size first count : Nat) (st st' : Nat × Nat) : Bool :=
+  let blocks := (s.orderedBlocks.toList.drop first).take count
+  let after := (s.orderedBlocks.toList.drop (first + count)).head?.map (·.id)
+  walk2 prog (.fast whole) (.fast (codeAt whole offset size)) s.func s.orderedBlocks
+    s.totalStackBytes s.inCert s.outCert s.locs.reverse true true offset after st' blocks st
+
+theorem pieceOk_of_pieceOk2 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
+    {offset size first count : Nat} {st st' : Nat × Nat}
+    (h : pieceOk2 s prog whole offset size first count st st' = true)
+    (pre : Array Insn) (hpre : pre.size = st.1) :
+    ∃ code' : Array Insn, code'.size = st'.1 ∧
+      pieceOk s prog whole offset size first count (pre, st.2) (code', st'.2) = true := by
+  obtain ⟨hwalk, code', hsize, hto⟩ := walk_of_walk2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ h pre hpre
+  refine ⟨code', hsize, ?_⟩
+  unfold pieceOk
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨hwalk, hto⟩
+
+theorem blocksFrom_piece2 {s : FuncCertSpec} {prog : Program} {whole : Array Insn}
+    {offset size first count : Nat} {st st' : Nat × Nat}
+    (h : pieceOk2 s prog whole offset size first count st st' = true)
+    (hrest : ∀ code : Array Insn, code.size = st'.1 →
+      blocksFrom s prog whole offset size (first + count) (code, st'.2) = true)
+    (pre : Array Insn) (hpre : pre.size = st.1) :
+    blocksFrom s prog whole offset size first (pre, st.2) = true := by
+  obtain ⟨code', hsize, hpiece⟩ := pieceOk_of_pieceOk2 h pre hpre
+  exact blocksFrom_piece hpiece (hrest code' hsize)
 
 theorem blocksFrom_end (s : FuncCertSpec) (prog : Program) (whole : Array Insn)
     (offset size first : Nat) (st : St) (h : s.orderedBlocks.size ≤ first) :
