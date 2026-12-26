@@ -378,6 +378,28 @@ structure CertParts where
   chunks : List String
   rest : String
 
+/-- `certSpill`, a function per declaration (`SpillReachability.checkSpillProgFrame_of_nodes`). -/
+private def renderSpillChecks (fcert : RuntimeFrameSafety.FrameLayoutCert) (p : Program) : String :=
+  let r := "_root_.LeanSVM.Compiler.SpillReachability."
+  let sp := "(_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int) spillCert"
+  let frame := "cursorBundle.frame\n    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc))\n" ++
+    s!"    {sp} optReplay.optProg"
+  let n := p.helpers.size
+  let called (i : Nat) : Bool := !(SpillReachability.depthsOfNode p fcert.maxDepth (i + 1)).isEmpty
+  let node (u : Nat) : String := s!"theorem certSpillNode{u} : {r}spillNodeCheck {frame} {u} = true := by\n" ++
+    "  decide +kernel\n"
+  let helper (i : Nat) : String :=
+    if called i then s!"  | {i}, _ => Or.inr certSpillNode{i + 1}\n"
+    else s!"  | {i}, _ => Or.inl (by decide +kernel)\n"
+  s!"theorem certSpillHead : {r}spillProgHead cursorBundle.frame\n" ++
+  s!"    {sp} optReplay.optProg = true := by decide +kernel\n\n" ++
+  String.join ((node 0 :: ((List.range n).filter called).map fun i => node (i + 1))) ++
+  s!"theorem certSpillSize : optReplay.optProg.helpers.size = {n} := by decide +kernel\n" ++
+  s!"theorem certSpill : {r}checkSpillProgFrame {frame} = true :=\n" ++
+  s!"  {r}checkSpillProgFrame_of_nodes certSpillHead certSpillNode0 fun i hi => match i, hi with\n" ++
+  String.join ((List.range n).map helper) ++
+  s!"  | _ + {n}, h => absurd h (by rw [certSpillSize]; omega)\n\n"
+
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
   p.header ++ p.base ++ "\n".intercalate p.chunks ++ "\n\n" ++ p.rest
@@ -649,10 +671,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "    optReplay.optProg = true := by decide +kernel\n" ++
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames cursorBundle.frame\n" ++
     "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc)) = true := by decide +kernel\n" ++
-    "theorem certSpill : _root_.LeanSVM.Compiler.SpillReachability.checkSpillProgFrame cursorBundle.frame\n" ++
-    "    machReplay.entryReplay.fc (machReplay.helperReplays.map (·.fc))\n" ++
-    "    (_root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp.toNat : _root_.Int) spillCert\n" ++
-    "    optReplay.optProg = true := by decide +kernel\n\n" ++
+    renderSpillChecks bundle.frame res.optProg ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++

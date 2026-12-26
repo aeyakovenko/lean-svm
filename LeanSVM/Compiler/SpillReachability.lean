@@ -536,6 +536,62 @@ private def frameOps (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCe
 def checkSpillProgFrame (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
   checkSpillProgWith (frameOps fcert ec hs cert p) fcert.maxDepth initStackSp cert p
+/-! ### 1b. The same check, a function at a time
+
+A certificate decides one function per declaration and joins them with `checkSpillProgFrame_of_nodes`. A node is
+a function: the entry is `0`, helper `i` is `i + 1`. -/
+
+def spillNode (cert : SpillProgCert) (p : Program) : Nat → Option (SpillFuncCert × Func)
+  | 0 => some (cert.entry, p.entry)
+  | i + 1 => p.helpers[i]?.bind fun hf => (lookupKey cert.helpers hf.labelPrefix).map fun hfc => (hfc, hf)
+
+/-- The part of `checkSpillProgFrame` that reads one function. -/
+def spillNodeCheck (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
+    (cert : SpillProgCert) (p : Program) (u : Nat) : Bool :=
+  match spillNode cert p u with
+  | none => false
+  | some (fc, f) =>
+    let b := nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u)
+    checkSpillFuncWith (frameOps fcert ec hs cert p) cert u b.1 b.2 fc f
+
+/-- The conditions on the program that are not about one function. -/
+def spillProgHead (fcert : FrameLayoutCert) (initStackSp : Int) (cert : SpillProgCert) (p : Program) : Bool :=
+  (cert.allocLo.isSome == p.allocates) &&
+  (cert.allocLo.all fun lo => decide (0x200001000 + lo = (AllocBound.frameTop fcert.maxDepth : Int) ∧
+    cert.frameLo ≤ 0x200001000 + lo ∧
+    initStackSp + 4096 * fcert.maxDepth ≤ (AllocBound.frameTop fcert.maxDepth : Int)) &&
+    AllocBound.checkAllocBound p fcert.maxDepth) &&
+  decide (cert.frameLo ≤ 0x300000000) &&
+  cert.entry.summary.calleeInit.isEmpty &&
+  cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
+  cert.entry.summary.calleeEntry.stackSlots.all (fun sl => !sl.2.isCallerBox) &&
+  cert.entry.summary.calleeEntry.boxSlots.all (fun bs => !bs.2.2.isCallerBox)
+
+theorem checkSpillProgFrame_of_nodes {fcert ec hs initStackSp cert p}
+    (hHead : spillProgHead fcert initStackSp cert p = true)
+    (hEntry : spillNodeCheck fcert ec hs initStackSp cert p 0 = true)
+    (hHelpers : ∀ i, i < p.helpers.size →
+      depthsOfNode p fcert.maxDepth (i + 1) = [] ∨ spillNodeCheck fcert ec hs initStackSp cert p (i + 1) = true) :
+    checkSpillProgFrame fcert ec hs initStackSp cert p = true := by
+  unfold checkSpillProgFrame checkSpillProgWith
+  simp only [spillProgHead] at hHead
+  simp only [Bool.and_eq_true] at hHead ⊢
+  refine ⟨⟨hHead, hEntry⟩, ?_⟩
+  rw [List.all_eq_true]
+  intro i hi
+  have hi' : i < p.helpers.size := List.mem_range.mp hi
+  rw [Array.getElem?_eq_getElem hi']
+  dsimp only
+  split
+  · rfl
+  · rename_i hds
+    rcases hHelpers i hi' with h | h
+    · exact absurd (by rw [h]; rfl) hds
+    · simp only [spillNodeCheck, spillNode, Array.getElem?_eq_getElem hi', Option.bind_some] at h
+      cases hl : lookupKey cert.helpers p.helpers[i].labelPrefix with
+      | none => simp [hl] at h
+      | some hfc => simpa [hl] using h
+
 /-! ### 2. Call-Graph Reachability, Transfer, Terminator, and Evaluator Soundness -/
 private theorem retState_fields (ir : IRState) (dst? : Option VReg) (rv : UInt64) (mem' : UInt64 → UInt8) :
     (retState ir dst? rv mem').stackPtr = ir.stackPtr ∧
