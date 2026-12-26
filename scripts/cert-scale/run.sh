@@ -12,7 +12,7 @@ mkdir -p "$out"
 cp scripts/cert-scale/Scale.lean "$out/"
 lake env lean -D maxRecDepth=4000 -R "$out" -o "$out/Scale.olean" "$out/Scale.lean"
 for p in "$@"; do
-  LEAN_PATH="$out" /usr/bin/time -f "$p %es %MkB" -o "$out/$p.time" \
+  LEAN_PATH="$out" /usr/bin/time -f "$p user %Us sys %Ss wall %es %MkB" -o "$out/$p.time" \
     lake env .lake/build/bin/lean-svm certify Scale "Scale.$p" --kernel-proof >"$out/$p.log" 2>&1 ||
     echo "$p FAILED (see $out/$p.log)"
   cat "$out/$p.time"
