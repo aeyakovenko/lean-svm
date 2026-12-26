@@ -9,8 +9,9 @@ set_option autoImplicit false
 
 namespace LeanSVM.Compiler.ReplayCertDischarge
 
+export LeanSVM.Compiler.SpillReachability (rodataMirror_rent_above_stack)
 export LeanSVM.Compiler.HostSafePrimitives (emptyRodata_preservesRodata hasOnlySyscallsIn
-  syscall_sym_mem_of_hasOnlySyscallsIn rodataMirror_pureSyscall rodataMirror_rent_above_stack
+  syscall_sym_mem_of_hasOnlySyscallsIn rodataMirror_pureSyscall
   syscallPreservesRodata_of_pureSyscalls hostSafePriv_of_pureLogSyscalls inFrameSpill_toNat_bounds
   reach_saved_bounds bufferSeparated_activeAndSaved_of_frameSlot
   syscallArgsSafe_clock_of_frameSlot syscallArgsSafe_rent_of_frameSlot)
