@@ -594,7 +594,8 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
             (fun g gc retCal Dcal st' md' => BlocksAdmissible p hs x fuel g gc (d + 1)
               ((ir.stackPtr, fcBase fc, fcTotal fc) :: saved) retCal Dcal 0 st' md')
             (fun D' ir' env' =>
-              (∀ rv, evalIRTerm b.term ir' = .ret rv → ∀ a, D' a → retD a) ∧
+              (∀ rv, evalIRTerm b.term ir' = .ret rv ∨
+                  (∃ w, evalIRTerm b.term ir' = .retTagWord rv w) → ∀ a, D' a → retD a) ∧
               ∀ tgt args, evalIRTerm b.term ir' = .jump tgt args →
                 ∀ tb, findBlock? f.blocks.toList tgt = some tb → args.size = tb.params.size →
                   BlocksAdmissible p hs x fuel f fc d saved retD D' tgt
@@ -609,8 +610,9 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
             (h.frame f fc d saved (.stmts []) st md hsuf.toReach).1.trans hf.1.symm
           refine ⟨fun rv hT a ha => ?_, fun tgt args ht tb htb har => ?_⟩
           · exact hSelf a (by
-              simp only [hT]
-              exact ha)
+              rcases hT with hT | ⟨_, hT⟩
+              all_goals simp only [hT]
+              all_goals exact ha)
           · have hSpTgt : (LowerProofs.bindBlockParams tb.params args st).stackPtr = st.stackPtr := by
               simp only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr]
             exact ih f fc d saved retD D tgt (LowerProofs.bindBlockParams tb.params args st) md

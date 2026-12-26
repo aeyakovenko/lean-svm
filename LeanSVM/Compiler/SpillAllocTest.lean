@@ -3,9 +3,8 @@ import LeanSVM.Compiler.SpillCertSynth
 /-!
 # `alloc` in the certificate-checking spill analysis (lean-svm#173)
 
-`checkSpillProgFrameAllocUnproved` follows a buffer: loads and stores in it pass, beside a host call that
-writes into it.
-The proved checkers still refuse the program.
+`checkSpillProgFrame` follows a buffer: loads and stores in it pass, beside a host call that writes into it. A host
+call that reads through a pointer is refused in such a program.
 -/
 
 set_option autoImplicit false
@@ -34,16 +33,18 @@ private def frames : FrameLayoutCert := { maxDepth := 1, maxFrameBytes := 64, en
 private def cert (p : Program) : SpillProgCert := SpillCertSynth.synthSpillProgCert p 0x200001000 1 false
 
 private def accepted (p : Program) : Bool :=
-  checkSpillProgFrameAllocUnproved frames (funcCert p.entry) [] 0x200001000 (cert p) p
+  checkSpillProgFrame frames (funcCert p.entry) [] 0x200001000 (cert p) p
 
 /-- info: true -/
 #guard_msgs in #eval accepted (program #[])
 -- With the account walk, the mode `--certify` synthesizes in.
 /-- info: true -/
-#guard_msgs in #eval checkSpillProgFrameAllocUnproved frames (funcCert (body #[])) [] 0x200001000
+#guard_msgs in #eval checkSpillProgFrame frames (funcCert (body #[])) [] 0x200001000
   (SpillCertSynth.synthSpillProgCert (program #[]) 0x200001000 1 true) (program #[])
+-- A certificate without the floor says nothing about the buffers, and is refused.
 /-- info: false -/
-#guard_msgs in #eval checkSpillProgFrame frames (funcCert (body #[])) [] 0x200001000 (cert (program #[])) (program #[])
+#guard_msgs in #eval checkSpillProgFrame frames (funcCert (body #[])) [] 0x200001000
+  { cert (program #[]) with allocLo := none } (program #[])
 
 /-! A host call's write must stay in the region, below the cell. The analysis knows of a buffer only that it ends at or
 below the cell, so a write of the 40 bytes of the clock is accepted into a buffer of 40 or more, and refused into one
@@ -123,24 +124,31 @@ def calls (sym : String) (args : Array VReg) : Program where
 
 /-- A call, with a write inside the buffer and one over the cell. -/
 def writes : List (String × Array VReg × Array VReg) :=
-  [("sol_memcpy_", #[1, 1, 3], #[2, 1, 3]),
-   ("sol_memset_", #[1, 3, 3], #[2, 3, 3]),
-   ("sol_memcmp_", #[1, 1, 3, 1], #[1, 1, 3, 2]),
-   ("sol_sha256", #[1, 3, 1], #[1, 3, 2]),
-   ("sol_keccak256", #[1, 3, 1], #[1, 3, 2]),
-   ("sol_blake3", #[1, 3, 1], #[1, 3, 2]),
-   ("sol_secp256k1_recover", #[1, 3, 1, 1], #[1, 3, 1, 2]),
+  [("sol_memset_", #[1, 3, 3], #[2, 3, 3]),
    ("sol_get_clock_sysvar", #[1], #[2]),
    ("sol_get_rent_sysvar", #[1], #[2]),
    ("sol_get_return_data", #[1, 3, 1], #[2, 3, 1]),
-   ("sol_get_return_data", #[1, 3, 1], #[1, 3, 2]),
-   ("sol_create_program_address", #[1, 3, 1, 1], #[1, 3, 1, 2]),
-   ("sol_try_find_program_address", #[1, 3, 1, 1, 1], #[1, 3, 1, 2, 1]),
-   ("sol_try_find_program_address", #[1, 3, 1, 1, 1], #[1, 3, 1, 1, 5])]
+   ("sol_get_return_data", #[1, 3, 1], #[1, 3, 2])]
 
 /-- info: true -/
 #guard_msgs in #eval writes.all fun (sym, inside, _) => accepted (calls sym inside)
 /-- info: true -/
 #guard_msgs in #eval writes.all fun (sym, _, over) => !accepted (calls sym over)
+
+/-- Calls that read through a pointer, each with every pointer inside the buffer. -/
+def reads : List (String × Array VReg) :=
+  [("sol_log_", #[1, 3]),
+   ("sol_set_return_data", #[1, 3]),
+   ("sol_memcpy_", #[1, 1, 3]),
+   ("sol_memcmp_", #[1, 1, 3, 1]),
+   ("sol_sha256", #[1, 3, 1]),
+   ("sol_keccak256", #[1, 3, 1]),
+   ("sol_blake3", #[1, 3, 1]),
+   ("sol_secp256k1_recover", #[1, 3, 1, 1]),
+   ("sol_create_program_address", #[1, 3, 1, 1]),
+   ("sol_try_find_program_address", #[1, 3, 1, 1, 1])]
+
+/-- info: true -/
+#guard_msgs in #eval reads.all fun (sym, args) => !accepted (calls sym args)
 
 end LeanSVM.Compiler.SpillAllocTest

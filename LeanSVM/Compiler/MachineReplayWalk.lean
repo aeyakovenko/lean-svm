@@ -462,7 +462,7 @@ def blockOk (prog : Program) (whole : Array Insn) (f : Func) (ob : Array Block) 
   checkPath code (code.size + 1) tpc opCode dpc &&
   (termArms b.term).all (checkArmAtL f ls code b dpc) &&
   (match b.term with
-   | .ret _ => decide (code[dpc]? = some .exit)
+   | .ret _ | .retTagWord _ _ => decide (code[dpc]? = some .exit)
    | .unreach => false
    | _ => true)
 
