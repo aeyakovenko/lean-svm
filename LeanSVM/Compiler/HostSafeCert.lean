@@ -50,8 +50,6 @@ def stepStackAddrs (m : List (VReg × Int16)) (s : Stmt) : List (VReg × Int16) 
   | .mov d src => match m.lookup src with | some off => (d, off) :: killVReg m d | none => killVReg m d
   | _ => match stmtWriteVReg? s with | some d => killVReg m d | none => m
 def foldStackAddrs (ss : List Stmt) (m : List (VReg × Int16)) : List (VReg × Int16) := ss.foldl stepStackAddrs m
-def sysvarSlotBytes? (sym : String) : Option Nat :=
-  if sym == "sol_get_clock_sysvar" then some 40 else if sym == "sol_get_rent_sysvar" then some 24 else none
 def inLocalAllocSlot (f : Func) (off : Int16) (n : Nat) : Bool :=
   decide (-(f.stackAllocBytes : Int) ≤ off.toInt ∧ off.toInt + (n : Int) ≤ 0)
 def checkStmtsClockRent (f : Func) : List (VReg × Int16) → List Stmt → Bool
