@@ -226,4 +226,41 @@ input is no place for them. -/
 /-- info: false -/
 #guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 8, .syscall (some 7) "sol_get_clock_sysvar" #[6]])
 
+/-! A store loop in a helper over a buffer of the caller, from a start offset known as a range (8..263), one word per
+step, at most 255 steps (lean-svm#173, the shape of `CPI.zeroWords`): the relation `off + 8 * n ≤ 2303` bounds the
+stores. -/
+
+/-- `zeroWords base off n`. -/
+def storeLoop : Func where
+  name := "loop"
+  labelPrefix := "loop"
+  params := #[0, 1, 2]
+  nextVReg := 20
+  blocks := #[
+    { id := 0, term := .jmp 1 #[0, 1, 2], stmts := #[] },
+    { id := 1, params := #[3, 4, 5], term := .brCmpImm .ne 5 0 2 #[] 3 #[], stmts := #[.constImm 6 0] },
+    { id := 2, term := .jmp 1 #[3, 8, 9],
+      stmts := #[.binOp .add64 7 3 4, .store .b8 7 0 6, .binImm .add64 8 4 8, .binImm .add64 9 5 (-1)] },
+    { id := 3, term := .ret 6, stmts := #[] }]
+
+/-- A buffer of `size` bytes, start offset 8 plus input byte 0, as many words as input byte 1. -/
+def zeroing (size : Int32) : Program where
+  entry := { body #[] with
+    blocks := #[{ id := 0, term := .ret 9, stmts := #[.alloc 1 size, .load .b1 2 0 0, .binImm .add64 4 2 8,
+      .load .b1 6 0 1, .call (some 7) "loop" #[1, 4, 6], .constImm 9 0] }]
+    nextVReg := 10 }
+  helpers := #[storeLoop]
+  rodata := ByteArray.empty
+
+private def zeroingAccepted (size : Int32) : Bool :=
+  let p := zeroing size
+  checkSpillProgFrame { frames with helperRanks := [("loop", 1)] } (funcCert p.entry) [funcCert storeLoop] 0x200001000
+    (SpillCertSynth.synthSpillProgCert p 0x200001000 1 true) p
+
+/-- info: true -/
+#guard_msgs in #eval zeroingAccepted 2304
+-- One step less room than the last store needs.
+/-- info: false -/
+#guard_msgs in #eval zeroingAccepted 2296
+
 end LeanSVM.Compiler.SpillAllocTest

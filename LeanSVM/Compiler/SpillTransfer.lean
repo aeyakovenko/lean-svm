@@ -183,6 +183,7 @@ def affRelImplied (env : SpillEnv) (rel : AffRel) : Bool :=
     | .sum a b scale total => match env.get a, env.get b with
       | .const c1, .const c2 => decide (c1.toNat + c2.toNat * scale ≤ total)
       | .const c1, .range _ h2 => decide (0 ≤ h2 ∧ c1.toNat + h2.toNat * scale ≤ total)
+      | .range _ h1, .range _ h2 => decide (h1.toNat + h2.toNat * scale ≤ total)
       | _, _ => false
     | .ptrUpper r hi => env.affRels.any fun rel2 => match rel2 with
       | .ptrUpper r2 hi2 => r2 == r && decide (hi2 ≤ hi)
@@ -1166,6 +1167,11 @@ theorem spillEnv_leWith_sound_walk (sp frameLo : Int) (valLe : SpillVal → Spil
             simp only [AffRel.Models, hm1]
             have hLe2 : (st.vregs r2).toNat ≤ r2Hi.toNat := by omega
             exact Nat.le_trans (Nat.add_le_add_left (Nat.mul_le_mul_right sc hLe2) _) hSum
+          · rename_i l1 h1Hi l2 h2Hi
+            simp only [AffRel.Models]
+            have hLe1 : (st.vregs r1).toNat ≤ h1Hi.toNat := by omega
+            have hLe2 : (st.vregs r2).toNat ≤ h2Hi.toNat := by omega
+            exact Nat.le_trans (Nat.add_le_add hLe1 (Nat.mul_le_mul_right sc hLe2)) (of_decide_eq_true hConst)
     · exact stackSlotsLe_sound hLe.1.2 hSlots
     · exact boxSlotsLe_sound hLe.2 hBoxes
     · by_cases hMemB : ∃ v, (r, v) ∈ b.entries
