@@ -39,6 +39,12 @@ def uncheckedLoad (input : Ptr) : SolanaM Unit := do
   let p ← loadU64 ix.ptr 0
   storeU64 (AccountView.dataPtr acc) 0 (← loadU64 p 0)
 
+/-! With no room asked for, an address in the input passes and one below it is refused. -/
+
+example (s : SvmState) : inputAddr ACC_MEM_LO 0 s = .ok ACC_MEM_LO s := inputAddr_ok (by decide) (by decide) s
+
+example (s : SvmState) : inputAddr (ACC_MEM_LO - 1) 0 s = .err Err.invalidAccountData s := rfl
+
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
   match Compiler.compileEntrypointCertifiedStrict (← getEnv) ``entry with

@@ -107,21 +107,22 @@ end AccountView
 /-! ### Addresses read from memory -/
 
 /-- For an address read back from memory: the caller knows it lies in the input, the checker does not. Gives `p`, and
-    refuses it unless it is at or above the input region with `room` bytes of address space left behind it. Compiled
-    code that writes through such an address certifies only after this check. `room` must not be `0`. -/
+    refuses it below the input region or when `p + room` does not fit in 64 bits. Compiled code that writes through
+    such an address certifies only after this check; with `room = 0`, nothing behind `p` is accessed. -/
 @[inline] def inputAddr (p room : UInt64) : SolanaM UInt64 := do
   SolanaM.require (p >= ACC_MEM_LO) Err.invalidAccountData
-  SolanaM.require (p < 0 - room) Err.invalidAccountData
+  SolanaM.require (p <= 0xFFFFFFFFFFFFFFFF - room) Err.invalidAccountData
   return p
 
 /-- The check passes, and gives `p`, for every address from the input's start whose `room` bytes end below `2 ^ 64`.
     Every byte of a serialized input is such an address. -/
-theorem inputAddr_ok {p room : UInt64} (hLo : 0x400000000 ≤ p.toNat) (hRoom : 0 < room.toNat)
-    (hHi : p.toNat + room.toNat < 2 ^ 64) (s : SvmState) : inputAddr p room s = .ok p s := by
+theorem inputAddr_ok {p room : UInt64} (hLo : 0x400000000 ≤ p.toNat) (hHi : p.toNat + room.toNat < 2 ^ 64)
+    (s : SvmState) : inputAddr p room s = .ok p s := by
   have h1 : p >= ACC_MEM_LO := UInt64.le_iff_toNat_le.mpr hLo
-  have h2 : p < 0 - room := by
+  have h2 : p <= 0xFFFFFFFFFFFFFFFF - room := by
     have := room.toNat_lt
-    rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, show (0 : UInt64).toNat = 0 from rfl]
+    have top : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := rfl
+    rw [UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), top]
     omega
   unfold inputAddr SolanaM.require
   rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)]
