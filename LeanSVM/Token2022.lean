@@ -261,6 +261,7 @@ abbrev MAX_TRANSFER_EXTRA_ACCOUNTS : UInt64 := 32
 /-- Write an account view and its requested CPI privileges into one trailing-account slot. -/
 @[inline] def writeTransferExtraAccount (slot : Ptr) (acc : AccountView)
     (isWritable isSigner : Bool) : SolanaM Unit := do
+  CPI.requireWritableData acc (if isWritable then 1 else 0)
   storeU64 slot 0 acc
   storeU8 slot 8 (if isWritable then 1 else 0)
   storeU8 slot 9 (if isSigner then 1 else 0)

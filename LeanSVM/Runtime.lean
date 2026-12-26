@@ -821,7 +821,7 @@ def cpiPrivilegesValid (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
           let (origSigner, origWritable) :=
             cpiCallerPrivileges inv.callerSlotPrivileges mem cs.info
           hasInfo &&
-          (!m.isWritable || (origWritable && !cs.isExecutable)) &&
+          (!m.isWritable || origWritable) &&
           (!m.isSigner || origSigner ||
             cpiSignedBySeeds mem inv.callerProgramId m.pubkeyPtr inv.seedsPtr inv.seedsLen)
 
