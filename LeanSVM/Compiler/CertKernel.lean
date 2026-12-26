@@ -34,9 +34,8 @@ namespace LeanSVM.Compiler.CertKernel
 
 open Lean LeanSVM LeanSVM.Compiler LowerSource
 
-/-- No certificate node reserves a pack word or a clock buffer. -/
+/-- No certificate node has a displaced clock buffer. -/
 private def checkNoPrivate (ctx : LowerCertificate.LowerCtx) : Bool :=
-  LowerABIEndToEnd.checkNoScratch ctx &&
     ctx.cert.nodes.toList.all fun n => (LowerCursorDisplaced.displacedClockOff? ctx n).isNone
 
 /-- Directory name of one invocation: the sanitized entrypoint and the process id. -/

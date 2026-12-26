@@ -4,7 +4,7 @@ import LeanSVM.Compiler.CertifiedIR
 /-!
 Step 57: compose lowering scratch and machine spill observations.
 Only memory is quotiented. Return codes and all host metadata remain exact.
-The machine premise uses spill privacy alone, so IR may still access ABI scratch.
+The machine premise uses spill privacy alone.
 This module supplies composition, not the ABI-aware lowering validator of Step 65.
 -/
 
@@ -106,137 +106,9 @@ theorem compose_validated_lower_and_machine_cursor_obs
       { x with privateRegion := spillPriv x } y hmac hadm hy
     exact ⟨z, hz, ho⟩
 
-/-! Concrete caller frame: one packed word, a 16-byte result pair, and backend spills.
-The interval definitions use natural addresses to make absence of wrapping explicit.
--/
-
-/-- Caller-owned ABI bytes `[r10 - 24, r10)`, including one packed argument. -/
-def callerScratch (_ : Input) (addr : Ptr) : Prop :=
-  0x200000fe8 ≤ addr.toNat ∧ addr.toNat < 0x200001000
-
-/-- Backend spill bytes immediately below the 24 bytes allocated by the IR. -/
-def callerSpill (_ : Input) (addr : Ptr) : Prop :=
-  inFrameSpill 0x200001000 24 40 addr
-
 /-- All serialized input and account bytes, without a finite upper-bound restriction. -/
 def accountInput (_ : Input) (addr : Ptr) : Prop :=
   ACC_MEM_LO.toNat ≤ addr.toNat
-
-/-- Every backend spill byte lies below the caller's allocated ABI slots. -/
-theorem callerSpill_bounds {x : Input} {addr : Ptr} (h : callerSpill x addr) :
-    0x200000fd8 ≤ addr.toNat ∧ addr.toNat < 0x200000fe8 := by
-  obtain ⟨off, k, hlo, hhi, hk, rfl⟩ := h
-  rw [LowerHelperABI.signExt16_ofInt]
-  simp only [UInt64.toNat_add, UInt64.toNat_ofNat', UInt64.toNat_ofNat]
-  change 0x200000fd8 ≤
-      ((8589938688 + (off.toInt % 18446744073709551616).toNat % 2 ^ 64) % 2 ^ 64 +
-        k % 2 ^ 64) % 2 ^ 64 ∧
-    ((8589938688 + (off.toInt % 18446744073709551616).toNat % 2 ^ 64) % 2 ^ 64 +
-        k % 2 ^ 64) % 2 ^ 64 < 0x200000fe8
-  have ho : -40 ≤ off.toInt ∧ off.toInt ≤ -32 := ⟨hlo, hhi⟩
-  omega
-
-/-- Kernel-checked separation of real ABI, spill, and serialized user-memory regions. -/
-theorem caller_separated (x : Input) : Separated callerScratch callerSpill accountInput x := by
-  constructor
-  · intro addr hl hs
-    have hb := callerSpill_bounds hs
-    unfold callerScratch at hl
-    omega
-  · intro addr hv hl
-    change 0x400000000 ≤ addr.toNat at hv
-    unfold callerScratch at hl
-    omega
-  · intro addr hv hs
-    have hb := callerSpill_bounds hs
-    change 0x400000000 ≤ addr.toNat at hv
-    omega
-
-/-- The example frame pointer and user input lie in their actual runtime regions. -/
-def callerInput : Input where
-  ptr := ACC_MEM_LO
-  initMem := fun _ => 0
-  initStackSp := 0x200001000
-  hostState := {}
-  privateRegion := callerScratch LowerObservation.witnessInput
-
-/-- The two words of the helper's 16-byte result buffer are lowering-private. -/
-theorem caller_result_words :
-    LowerHelperABI.PrivateWord callerInput callerInput.initStackSp (-16) ∧
-    LowerHelperABI.PrivateWord callerInput callerInput.initStackSp (-8) := by
-  constructor
-  · intro i hi
-    change 0x200000fe8 ≤ (0x200000ff0 + UInt64.ofNat i).toNat ∧
-      (0x200000ff0 + UInt64.ofNat i).toNat < 0x200001000
-    simp only [UInt64.toNat_add, UInt64.toNat_ofNat, UInt64.toNat_ofNat']
-    omega
-  · intro i hi
-    change 0x200000fe8 ≤ (0x200000ff8 + UInt64.ofNat i).toNat ∧
-      (0x200000ff8 + UInt64.ofNat i).toNat < 0x200001000
-    simp only [UInt64.toNat_add, UInt64.toNat_ofNat, UInt64.toNat_ofNat']
-    omega
-
-/-- The packed argument word is also private, separate from both result words. -/
-theorem caller_packed_word :
-    LowerHelperABI.PrivateWord callerInput callerInput.initStackSp (-24) := by
-  intro i hi
-  change 0x200000fe8 ≤ (0x200000fe8 + UInt64.ofNat i).toNat ∧
-    (0x200000fe8 + UInt64.ofNat i).toNat < 0x200001000
-  simp only [UInt64.toNat_add, UInt64.toNat_ofNat, UInt64.toNat_ofNat']
-  omega
-
-/-- These are valid caller-frame slots and their signed offsets are pairwise separated. -/
-theorem caller_slot_layout :
-    LowerHelperABI.slotInFrame { name := "caller", params := #[], blocks := #[], stackAllocBytes := 24 } (-24) ∧
-    LowerHelperABI.slotInFrame { name := "caller", params := #[], blocks := #[], stackAllocBytes := 24 } (-16) ∧
-    LowerHelperABI.slotInFrame { name := "caller", params := #[], blocks := #[], stackAllocBytes := 24 } (-8) ∧
-    LowerHelperABI.separated (-24) (-16) ∧
-    LowerHelperABI.separated (-24) (-8) ∧
-    LowerHelperABI.separated (-16) (-8) := by
-  decide
-
-/-- The concrete machine spill word is nonempty and excluded from the user-visible region. -/
-theorem caller_spill_word (i : Nat) (hi : i < 8) :
-    callerSpill callerInput (callerInput.initStackSp + signExt16 (-32) + UInt64.ofNat i) :=
-  ⟨-32, i, by decide, by decide, hi, rfl⟩
-
-/-- In particular no serialized account/input byte is hidden by either policy. -/
-theorem caller_user_bytes {a b : Output}
-    (h : ObsEqOutside (CombinedPrivate callerScratch callerSpill) callerInput a b)
-    (addr : Ptr) (hv : ACC_MEM_LO.toNat ≤ addr.toNat) : a.finalMem addr = b.finalMem addr :=
-  h.2.2 addr ((caller_separated callerInput).visible_outside hv)
-
-/-- Symbolic non-vacuity witness: arbitrary packed argument and both result words,
-followed by an arbitrary backend spill store, preserve every visible byte.
-The proof uses the Step 19 pack footprint and the actual backend spill footprint. -/
-theorem caller_scratch_and_spill_stores (mem : Ptr → UInt8) (host : Host)
-    (code packed ok err spill : UInt64) :
-    let abiMem := LowerHelperABI.packMemory mem callerInput.initStackSp
-      [(-24, packed), (-16, ok), (-8, err)]
-    let machineMem := storeBytes abiMem (callerInput.initStackSp + signExt16 (-32)) .b8 spill
-    ObsEqOutside (CombinedPrivate callerScratch callerSpill) callerInput
-      ⟨code, mem, host⟩ ⟨code, machineMem, host⟩ := by
-  dsimp only
-  have hwords : ∀ w ∈ ([(-24, packed), (-16, ok), (-8, err)] : List (Int16 × UInt64)),
-      LowerHelperABI.PrivateWord callerInput callerInput.initStackSp w.1 := by
-    intro w hw
-    rcases List.mem_cons.mp hw with rfl | hw
-    · exact caller_packed_word
-    · rcases List.mem_cons.mp hw with rfl | hw
-      · exact caller_result_words.1
-      · have he := List.mem_singleton.mp hw
-        subst w
-        exact caller_result_words.2
-  have hl : ObsEqOutside callerScratch callerInput
-      ⟨code, mem, host⟩
-      ⟨code, LowerHelperABI.packMemory mem callerInput.initStackSp
-        [(-24, packed), (-16, ok), (-8, err)], host⟩ :=
-    ⟨rfl, rfl, LowerHelperABI.packMemory_private (x := callerInput)
-      (fun _ _ => rfl) _ hwords⟩
-  apply hl.trans_union
-  refine ⟨rfl, rfl, MemAgreeOutside.symm ?_⟩
-  exact storeBytes_spill_preserves_outside _ callerInput.initStackSp 24 40 (-32) spill
-    (by decide) (by decide)
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerScratchObs."
 

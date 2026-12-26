@@ -53,7 +53,7 @@ theorem noMachineHalts_of_sourceRefuses (c : FullCursorReplayCertificate) {x : I
     (href : SourceRefuses c.lowerReplay.monoProg c.lowerReplay.rodata (abiObservationInput x)) :
     ∀ z, ¬ MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z :=
   noMachineHalts_of_irRefused c ha
-    (c.lowerReplay.cell_refuses (abiObservationInput x) c.hNoScratch clean start zero hext href)
+    (c.lowerReplay.cell_refuses (abiObservationInput x) clean start zero hext href)
 
 end LeanSVM.Compiler.EndToEndRefusal
 

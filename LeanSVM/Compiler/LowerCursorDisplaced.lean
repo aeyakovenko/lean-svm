@@ -687,15 +687,11 @@ def BoundaryLoadsOutsidePrivate (ctx : LowerCtx) (x : Input) (ms : MonoState) : 
     LowerMemory.LoadsOutsidePrivate x ms ∧
       SyscallRespectsPrivate x ms ∧ RefusalRespectsPrivate x ms
 
-/-- Combined ABI invariant scoped to certificate-node boundaries. -/
-def BoundaryABIInvariant (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
-  ABIScratch ctx x ms ∧ BoundaryLoadsOutsidePrivate ctx x ms
-
 /-- Combined per-node simulation under `ScratchRel`: either a single-step transition or a
     deterministic multi-step region transition (such as a displaced clock buffer). -/
 def ScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode) : Prop :=
   ∀ ks x ms ic cs, ScratchRel priv ctx n ks x ms ic cs →
-    BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
+    BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } ms →
     Cursor.AllocationReady ctx x ms →
     DisplacedClockReady priv ctx x ms →
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
@@ -725,14 +721,14 @@ abbrev ScratchStepResult (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : L
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         ScratchRel priv ctx n' ks' x mid ic' cs'))
 
-/-- Core lift of `NodeSimulationWith (withFacts abiK) (ABIInvariant ctx)` without unused
+/-- Core lift of `NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate)` without unused
     `AllocationReady` / `DisplacedClockReady` premises. -/
 theorem scratch_ordinary_core {priv : Input → Ptr → Prop} {ctx n}
-    (hsim : NodeSimulationWith (withFacts LowerABIEndToEnd.abiK) (ABIInvariant ctx) ctx n)
+    (hsim : NodeSimulationWith (withFacts LowerABIEndToEnd.abiK) (LowerMemory.LoadsOutsidePrivate) ctx n)
     (hn : n ∈ ctx.cert.nodes.toList)
     (hsafe : SafeCode n.srcCode) :
     ∀ ks x ms ic cs, ScratchRel priv ctx n ks x ms ic cs →
-      BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } ms →
       ScratchStepResult priv ctx n x ms ic cs := by
   intro ks x ms ic cs hr habi
   obtain ⟨code, env, k, mc, hms, _, hr⟩ := hr
@@ -741,11 +737,11 @@ theorem scratch_ordinary_core {priv : Input → Ptr → Prop} {ctx n}
     cases he
     exact hc
   subst ms
-  have habiFull : ABIInvariant ctx { x with privateRegion := priv x } (.running code env k mc) :=
-    ⟨habi.1, (habi.2 ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).1⟩
-  have habi' : ABIInvariant ctx { x with privateRegion := priv x }
+  have habiFull : LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } (.running code env k mc) :=
+    (habi ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).1
+  have habi' : LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x }
       (.running code env k (rebaseMach ic.env.stackSp mc)) :=
-    (cursor_abiInvariant_rebase ctx { x with privateRegion := priv x }
+    (cursor_loadsOutsidePrivate_rebase { x with privateRegion := priv x }
       ic.env.stackSp code env k mc).mp habiFull
   obtain ⟨hh, hn⟩ := hsim ks { x with privateRegion := priv x } _ ic cs hr habi'
   constructor
@@ -767,10 +763,10 @@ theorem scratch_ordinary_core {priv : Input → Ptr → Prop} {ctx n}
     rw [hsp]
     exact hr'
 
-/-- Lift any `NodeSimulationWith (withFacts abiK) (ABIInvariant ctx)` to `ScratchNodeSim`
-    using `LowerCursorScratch.cursor_abiInvariant_rebase` and `cursor_obs_outside_of_rebase`. -/
+/-- Lift any `NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate)` to `ScratchNodeSim`
+    using `LowerCursorScratch.cursor_loadsOutsidePrivate_rebase` and `cursor_obs_outside_of_rebase`. -/
 theorem scratch_ordinary {priv : Input → Ptr → Prop} {ctx n}
-    (hsim : NodeSimulationWith (withFacts LowerABIEndToEnd.abiK) (ABIInvariant ctx) ctx n)
+    (hsim : NodeSimulationWith (withFacts LowerABIEndToEnd.abiK) (LowerMemory.LoadsOutsidePrivate) ctx n)
     (hn : n ∈ ctx.cert.nodes.toList)
     (hsafe : SafeCode n.srcCode) :
     ScratchNodeSim priv ctx n :=
@@ -782,7 +778,7 @@ theorem checkSafeSyscallABI_scratch_sim_core {priv : Input → Ptr → Prop} {ct
     (hsafe : SafeCode n.srcCode)
     (h : checkSafeSyscallABI ctx n = true) :
     ∀ ks x ms ic cs, ScratchRel priv ctx n ks x ms ic cs →
-      BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } ms →
       ScratchStepResult priv ctx n x ms ic cs := by
   obtain ⟨hc, _⟩ := Bool.and_eq_true_iff.mp h
   intro ks x ms ic cs hr habi
@@ -793,7 +789,7 @@ theorem checkSafeSyscallABI_scratch_sim_core {priv : Input → Ptr → Prop} {ct
     exact hc0
   subst ms
   have hresp0 : SyscallRespectsPrivate { x with privateRegion := priv x } (.running code env k mc) :=
-    (habi.2 ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).2.1
+    (habi ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).2.1
   obtain ⟨c0, e0, kont0, mach0, he0, hc0, hk0, hd0, hf0, hb0, hl0, hm0, hh0, hsp0, hro0, hv0, hj0⟩ :=
     hrC
   have hrelPlain : StateRelWith LowerABIEndToEnd.abiK ctx n ks { x with privateRegion := priv x }
@@ -1499,7 +1495,7 @@ theorem scratch_star (priv : Input → Ptr → Prop) (ctx : LowerCtx)
       ScratchRel priv ctx n ks x ms ic cs →
       StackGood ctx.target (ic :: cs) →
       (∀ s, MonoStepStar ctx.source ctx.rodata ms s →
-        BoundaryABIInvariant ctx { x with privateRegion := priv x } s) →
+        BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } s) →
       (∀ s, MonoStepStar ctx.source ctx.rodata ms s → Cursor.AllocationReady ctx x s) →
       (∀ s, MonoStepStar ctx.source ctx.rodata ms s → DisplacedClockReady priv ctx x s) →
       ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧
@@ -1564,7 +1560,7 @@ theorem scratch_compose (priv : Input → Ptr → Prop) (ctx : LowerCtx)
     (hsim : ∀ n ∈ ctx.cert.nodes.toList, ScratchNodeSim priv ctx n)
     (x : Input)
     (habi : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
-      BoundaryABIInvariant ctx { x with privateRegion := priv x } s)
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } s)
     (hready : Cursor.ReachableFrontierAt ctx x)
     (hclock : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       DisplacedClockReady priv ctx x s) :

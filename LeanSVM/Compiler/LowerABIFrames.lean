@@ -4,9 +4,9 @@ import LeanSVM.Compiler.LowerStackAlloc
 import LeanSVM.Compiler.LowerFoldedBoolArm
 
 /-!
-ABI whole-program composition with explicit reachable scratch ownership.
+ABI whole-program composition.
 The ABI path currently supports value actions, layouts, scalar operations, observable memory,
-scalar helper calls and returns, packed calls, fallible calls, tagged returns, entry returns,
+scalar helper calls and returns, fallible calls, tagged returns, entry returns,
 control flow, zero folds, arithmetic diamonds, immutable rodata, memset, and log64.
 Inline source frames retain the surrounding hardware ABI stack.
 Programs accepted by the legacy validator retain that complete validation path.
@@ -25,10 +25,6 @@ open LeanSVM.Compiler.LowerScratchObs
 open LeanSVM.Compiler.LowerRegFacts
 
 attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode
-
-/-- Source reachability provides scratch ownership and separation of observable loads. -/
-def ABIInvariant (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
-  ABIScratch ctx x ms ∧ LowerMemory.LoadsOutsidePrivate x ms
 
 /-- A scalarized call is identified by its checked resume representation. -/
 def scalarizedOkLabel (ctx : LowerCtx) (label : Option String) : Bool :=
@@ -107,7 +103,7 @@ def DirectKont (ctx : LowerCtx) (k : MonoKont) : Prop :=
     sharing syntax with a non-direct or scalarized-ok node), closed under nested calls. -/
 def suspendedLabels (ctx : LowerCtx) : List String :=
   let calls := ctx.cert.nodes.toList.filter fun n =>
-    n.rule == .helperCall || n.rule == .argPack
+    n.rule == .helperCall
   let scalarOkLbls : List (Option String) := (ctx.cert.nodes.toList.filterMap fun n =>
     match n.srcCode, n.succs with
     | .letBind dst (.app _ _) _, [jc, jr] =>
@@ -900,9 +896,9 @@ theorem abi_empty : EmptyOK abiK := by
   exact ABIFramesScoped.empty hk rfl
 
 abbrev NodeSimulationABI (ctx : LowerCtx) (n : LowerNode) :=
-  NodeSimulationWith abiK (ABIInvariant ctx) ctx n
+  NodeSimulationWith abiK (LowerMemory.LoadsOutsidePrivate) ctx n
 
 abbrev CoreSimulationABI (ctx : LowerCtx) (n : LowerNode) :=
-  NodeSimulationWith LowerHelperABI.abiK (ABIInvariant ctx) ctx n
+  NodeSimulationWith LowerHelperABI.abiK (LowerMemory.LoadsOutsidePrivate) ctx n
 
 end LeanSVM.Compiler.LowerABIEndToEnd

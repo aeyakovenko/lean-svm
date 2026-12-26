@@ -11,7 +11,7 @@ independently kernel-checked pieces and composes them with ordinary lemmas.
 
 ## Trust boundary
 
-* The fact tables (`RegFactsCert`, `NarrowFactsCert`), the reified out-slot summaries, call-site
+* The fact tables (`RegFactsCert`, `NarrowFactsCert`), call-site
   lists and reachability vectors are UNTRUSTED inputs. Any solver or script may produce them.
 * Every accepted piece is a closed Boolean equation closed by `decide +kernel`, so the Lean
   kernel re-runs the corresponding slice of the checker. Nothing is taken from the host
@@ -298,10 +298,6 @@ theorem narrowSites_of_parts {p : Program}
     narrowSites p C = sE ++ sH := by
   subst hE hH
   exact List.flatMap_cons
-
-/-! ### Out-slot summaries -/
-
-/-! ### Assembly against literal out-slot summaries -/
 
 /-! ### Function-level wrapper tactics -/
 

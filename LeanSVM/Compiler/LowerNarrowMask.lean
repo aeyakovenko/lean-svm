@@ -5,7 +5,7 @@ namespace LeanSVM.Compiler.LowerNarrowMask
 
 open LeanSVM SBPF Compiler Proofs LowerProofs LowerIRBridge LowerCertificate LowerRegFacts
 
-/-- Extended register and stack-pack mask assertions, orthogonal to `LowerRegFacts`. -/
+/-- Extended register and stack-slot mask assertions, orthogonal to `LowerRegFacts`. -/
 inductive NarrowFact where
   | reg (f : RegFact)
   | stackBase (r : VReg) (base : Int16)
@@ -1903,7 +1903,7 @@ theorem cursorNarrow_entry {p cert f blk st env} (hm : f ∈ p.entry :: p.helper
     CursorNarrowFactsOk p cert ⟨f, 0, blk.stmts.toList, st, env⟩ :=
   ⟨⟨hm, hc, fun hu => useReachFor_zero hu⟩, blk, 0, hb, rfl, Nat.zero_le _, he⟩
 
-theorem IRStep_preserves_narrowFacts {p cert c c'} (hc : checkNarrowFacts p cert = true)
+theorem IRStep_preserves_narrowFacts {p cert c c'}
     (step : IRStep p c c') : CursorNarrowFactsOk p cert c → CursorNarrowFactsOk p cert c' :=
   @IRStep.rec p
     (fun c c' _ => CursorNarrowFactsOk p cert c → CursorNarrowFactsOk p cert c')
@@ -1934,7 +1934,7 @@ theorem StackStep_preserves_narrowFacts {p cert a b} (hc : checkNarrowFacts p ce
   | @«local» c c' cs step =>
     intro x hx
     rcases List.mem_cons.mp hx with rfl | hm
-    · exact IRStep_preserves_narrowFacts hc step (h _ List.mem_cons_self)
+    · exact IRStep_preserves_narrowFacts step (h _ List.mem_cons_self)
     · exact h _ (List.mem_cons_of_mem _ hm)
   | @push c cs d lbl args rest hf blk0 hs hfind hsize hb =>
     intro x hx
@@ -1987,7 +1987,7 @@ theorem computeNarrow_checked (p : Program) :
   next h => exact h
   next => exact emptyNarrow_checked p
 
-/-- Layer narrow mask and arg-pack facts onto any continuation protocol without touching `LowerRegFacts`. -/
+/-- Layer narrow mask facts onto any continuation protocol without touching `LowerRegFacts`. -/
 def withNarrowFacts (K : KontSpec) : KontSpec := fun ctx n x ic k ks cs =>
   K ctx n x ic k ks cs ∧
     StackNarrowFactsOk ctx.target (computeNarrowFacts ctx.target) (ic :: cs)

@@ -44,8 +44,6 @@ structure FullCursorReplayCertificate where
   expectedSha256Hex : String
   hSize : elfBytes.size = expectedSize
   hHex : CertificateSHA256.toHex elfSha256 = expectedSha256Hex
-  /-- The lowering writes no word of an IR stack frame other than the cell (no argument pack). -/
-  hNoScratch : checkNoScratch lowerReplay.ctx = true
   frame : FrameLayoutCert
   hFrameLayout : checkFrameLayout frame optReplay.optProg = true
   hCertFrames : checkCertFrames frame machineReplay.entryReplay.fc
@@ -200,7 +198,7 @@ theorem FullCursorReplayCertificate.machineHalts_of_admissible (c : FullCursorRe
       (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
       (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) :=
   c.machineHalts_of_lowered ha
-    (c.lowerReplay.cell_sound (abiObservationInput x) c.hNoScratch clean start zero)
+    (c.lowerReplay.cell_sound (abiObservationInput x) clean start zero)
     (fun _ h => cellPriv_below_acc h) hRun
 
 /-- One source run of a top-level input is one machine run. -/
@@ -473,7 +471,7 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
   ⟨cursorWitnessLowerReplay, cursorWitnessOptReplay, rfl, cursorWitnessMachReplay, rfl,
    cursorWitnessElf, ⟨cursorWitnessLabels, cursorWitnessText, rfl, rfl, rfl, rfl, rfl, rfl⟩,
    cursorWitness_readback, dig, ⟨cursorWitnessShaChunk, rfl, rfl, rfl⟩, cursorWitnessElf.size,
-   CertificateSHA256.toHex dig, rfl, rfl, by decide +kernel, ⟨0, 128, 0, []⟩, by decide, by decide,
+   CertificateSHA256.toHex dig, rfl, rfl, ⟨0, 128, 0, []⟩, by decide, by decide,
    ⟨0x200000000,
     { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false, .unknown, .unknown⟩ },

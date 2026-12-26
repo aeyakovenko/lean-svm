@@ -5,7 +5,7 @@ namespace LeanSVM.Compiler.LowerRegFacts
 
 open LeanSVM SBPF Compiler Proofs LowerProofs LowerIRBridge LowerCertificate
 
-/-- Finite register and intra-block ABI-pack mask assertions. -/
+/-- Finite register and intra-block stack-slot mask assertions. -/
 inductive RegFact where
   | eqImm (r : VReg) (w : UInt64)
   | neZero (r : VReg)

@@ -376,8 +376,7 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. -/
-private def renderLowerChecks (ctx : LowerCtx)
-    (nf : LowerNarrowMask.NarrowFactsCert) : String × List String × String :=
+private def renderLowerChecks (ctx : LowerCtx) : String × List String × String :=
   let c := "_root_.LeanSVM.Compiler."
   let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
   let pred :=
@@ -573,8 +572,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
         HostSafeCert.checkCertAllocMatch norm (CellCheck.noSpill norm.entry)
           (norm.helpers.toList.map CellCheck.noSpill) do
       throw "renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell"
-  unless LowerABIEndToEnd.checkNoScratch ctx do
-    throw "renderCursorCertModule: a call passes words in the stack frame (argument area)"
   unless RuntimeFrameSafety.checkFrameLayout layout res.optProg do
     throw "renderCursorCertModule: synthesized FrameLayoutCert failed checkFrameLayout"
   unless RuntimeFrameSafety.checkCertFrames layout res.entryCert res.helperCerts do
@@ -744,7 +741,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def spillCert : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++ fmtCompact 2 (reprStr
     spillCert) ++ "\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
-  let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx nf
+  let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx
   let lowerChecks : List (String × String) :=
     [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
      ("lowerCFG", "checkProgramCFG rawProg"),
@@ -847,8 +844,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem certHex : _root_.LeanSVM.Compiler.CertificateSHA256.toHex\n" ++
     "    (_root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray) =\n" ++
     s!"    \"{shaHex}\" := by decide +kernel\n" ++
-    "theorem certNoScratch : _root_.LeanSVM.Compiler.LowerABIEndToEnd.checkNoScratch lowerReplay.ctx = true :=\n" ++
-    "  by decide +kernel\n" ++
     "theorem certFrameLayout : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkFrameLayout frameCert\n" ++
     "    optReplay.optProg = true := by decide +kernel\n" ++
     "theorem certFrames : _root_.LeanSVM.Compiler.RuntimeFrameSafety.checkCertFrames frameCert\n" ++
@@ -917,7 +912,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"    expectedSha256Hex := {reprStr shaHex},\n" ++
     "    hSize := certSize,\n" ++
     "    hHex := certHex,\n" ++
-    "    hNoScratch := certNoScratch,\n" ++
     "    frame := frameCert,\n" ++
     "    hFrameLayout := certFrameLayout,\n" ++
     "    hCertFrames := certFrames,\n" ++

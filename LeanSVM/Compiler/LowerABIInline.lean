@@ -454,7 +454,7 @@ theorem checkFallibleReturnLiftWith_build (ctx : LowerCtx) (n : LowerNode) :
 
 theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx)
     (n : LowerNode) (h : checkFallibleReturnLiftFacts facts ctx n = true) :
-    ∀ ks x ms ic cs, StateRelWith abiK ctx n ks x ms ic cs → ABIInvariant ctx x ms →
+    ∀ ks x ms ic cs, StateRelWith abiK ctx n ks x ms ic cs → LowerMemory.LoadsOutsidePrivate x ms →
       FactsHold facts ic.st →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
@@ -467,7 +467,7 @@ theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx
   intro ks x ms ic cs hr hp hhere
   rcases Bool.or_eq_true_iff.mp hf with hpay | hu
   · refine checkPayloadReturnWithFacts_step (K := abiK) facts ctx n hpay ?_ ?_ ks x ms ic cs
-      hr hp.1 hhere
+      hr hhere
     · intro x ic ks cs sg hm hk
       change ABIFramesScoped ctx x (modeOf ctx n.irLoc.helperLabel?) ic n.irLoc.helperLabel?
         n.kont [] ks cs at hk
@@ -532,7 +532,7 @@ theorem checkFallibleReturnLiftFacts_step (facts : List RegFact) (ctx : LowerCtx
           s.irLoc.helperLabel? s.kont k ks' cs'
         rw [hskont, hpar]
         exact ABIFramesScoped.transport hrest hfut
-  · refine checkUnitReturn_sound_with (K := abiK) ctx n hu ?_ ?_ ks x ms ic cs hr hp.1
+  · refine checkUnitReturn_sound_with (K := abiK) ctx n hu ?_ ?_ ks x ms ic cs hr trivial
     · intro x ic ks cs sg hm hk
       change ABIFramesScoped ctx x (modeOf ctx n.irLoc.helperLabel?) ic n.irLoc.helperLabel?
         n.kont [] ks cs at hk
@@ -586,7 +586,7 @@ theorem checkFallibleReturnLift_sound (ctx : LowerCtx) (n : LowerNode)
 theorem checkFallibleReturnLiftFacts_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkFallibleReturnLiftFacts
       (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ctx n = true) :
-    NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hr hp
   obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
   have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
@@ -876,7 +876,7 @@ private theorem scalarizedOkReturn_run {ctx n v r act facts}
 theorem scalarizedOkReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : List RegFact)
     (h : checkScalarizedOkReturn ctx n facts = true)
     (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor)
-    (hrel : StateRelWith abiK ctx n ks x ms ic cs) (_hInv : ABIInvariant ctx x ms)
+    (hrel : StateRelWith abiK ctx n ks x ms ic cs) (_hInv : LowerMemory.LoadsOutsidePrivate x ms)
     (hfacts : FactsHold facts ic.st) :
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
@@ -1002,7 +1002,7 @@ theorem checkScalarizedOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
 
 theorem checkScalarizedOkReturnFacts_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkScalarizedOkReturn ctx n (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) = true) :
-    NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hr hp
   obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
   have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
@@ -2389,7 +2389,7 @@ def checkBoolJoinedStepReturn (ctx : LowerCtx) (n : LowerNode)
 theorem boolJoinedReturn_simulation (ctx : LowerCtx) (n : LowerNode) (facts : List RegFact)
     (h : checkBoolJoinedStepReturn ctx n facts = true)
     (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor)
-    (hrel : StateRelWith abiK ctx n ks x ms ic cs) (_hInv : ABIInvariant ctx x ms)
+    (hrel : StateRelWith abiK ctx n ks x ms ic cs) (_hInv : LowerMemory.LoadsOutsidePrivate x ms)
     (hfacts : FactsHold facts ic.st) :
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
@@ -2522,7 +2522,7 @@ theorem checkBoolJoinedStepReturn_sound (ctx : LowerCtx) (n : LowerNode)
 
 theorem checkBoolJoinedStepReturnFacts_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkBoolJoinedStepReturn ctx n (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) = true) :
-    NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hr hp
   obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hr
   have hhere : FactsHold (atLoc ctx.target (computeRegFacts ctx.target) n.irLoc) ic.st := by
@@ -2647,7 +2647,7 @@ end InlineLift
 namespace ScopedInlineLift
 open LeanSVM.Compiler.LowerInline
 abbrev NodeSimulation (ctx : LowerCtx) (n : LowerNode) :=
-  NodeSimulationWith abiScopedK (ABIInvariant ctx) ctx n
+  NodeSimulationWith abiScopedK (LowerMemory.LoadsOutsidePrivate) ctx n
 abbrev RuleSound (check : LowerCtx → LowerNode → Bool) :=
   ∀ ctx n, check ctx n = true → NodeSimulation ctx n
 

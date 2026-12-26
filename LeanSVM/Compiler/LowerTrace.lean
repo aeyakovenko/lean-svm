@@ -802,7 +802,7 @@ private def fallibleCall (p : Program) (loc : IRLoc) (blk : Block)
   let .brCmpImm .eq actual 0 _ _ err _ := blk.term | return false
   let some eb := LowerEdgeFast.findBlockArr f.blocks err | return false
   let some (Stmt.mov _ src) := eb.stmts[0]? | return false
-  return tag == actual && src == word && blk.stmts.size == loc.stmtIdx + call.prelude.length + 1
+  return tag == actual && src == word && blk.stmts.size == loc.stmtIdx + 1
 
 /-- True when a callee body returns a tag-0 SvmStep carrying a nullary Bool constructor (`tag ≤ 1`). -/
 private def hasBoolCtorReturn (bools okVars : List MonoVar) : Nat → MonoCode → Bool
@@ -1554,30 +1554,19 @@ private def replayUserApp (source : MonoProgram) (p : Program)
       let twoWords := match call.result with
         | .tagWord .. => true
         | .word _ => false
-      if call.pack.isSome || twoWords then
+      if twoWords then
         let abiCall : ReplayM Nat := do
           let hf ← requireSome "missing replay ABI helper"
             (ProgramRefinement.findHelper? p.helpers.toList call.label)
-          let cb ← blockAtM p ⟨some call.label, 0, 0⟩
-          let zeros ← requireSome "invalid replay zero prefix" (zeroPrefix? hf cb.stmts.toList)
-          let stored := call.pack.elim 0 (fun pack => pack.stores.length)
-          let (sourceRegs, calleeRegs) ← match call.pack with
-            | none => pure (call.args.toList, hf.params.toList)
-            | some pack => do
-              let ptr ← requireSome "missing replay pack parameter" hf.params.toList.getLast?
-              let unpacked ← requireSome "invalid replay unpack prefix"
-                (LowerHelperABI.unpackPrefix? ptr stored 0 (cb.stmts.toList.drop zeros.length))
-              pure (call.args.toList.take 4 ++ pack.stores.map Prod.snd, hf.params.toList.take 4 ++ unpacked)
           let fallible := fallibleCall p loc blk call hf
           let rs ← requireSome argsRefusal
-            (LowerHelpers.Support.argumentReps vars args sourceRegs)
+            (LowerHelpers.Support.argumentReps vars args call.args.toList)
           let hs ← requireSome "replay ABI parameter arity"
-            (LowerHelpers.Support.rebindFlatAll rs calleeRegs)
+            (LowerHelpers.Support.rebindFlatAll rs hf.params.toList)
           let cm ← requireSome "replay ABI parameters"
             (LowerHelpers.Support.bindReps [] decl.params hs)
           let cm := cm.reverse
-          let rule := if call.pack.isSome then LowerRule.argPack else .helperCall
-          let id ← node code loc vars rule kont jpMap depth reuse
+          let id ← node code loc vars .helperCall kont jpMap depth reuse
           -- Reserve resumes before replaying the callee so its ABI mode is visible.
           let saved := vars.filter (fun q => q.1 != dst)
           let mut resumes := []
@@ -1602,17 +1591,13 @@ private def replayUserApp (source : MonoProgram) (p : Program)
               ((dst, .ctorTag 1 [.reg er, .erased]) :: saved) .control kont jpMap depth
             resumes := [oi, ei]
           else
-            let .word dst? := call.result | throw "two-word call of a helper without tagged returns"
-            let rd ← requireSome "missing replay packed destination" dst?
-            let ri ← node body (advance loc (call.prelude.length + 1))
-              ((dst, .reg rd) :: saved) .control kont jpMap depth
-            resumes := [ri]
-          let callee ← node decl.body ⟨some call.label, 0, zeros.length + stored⟩ cm .control
+            throw "two-word call of a helper without tagged returns"
+          let callee ← node decl.body ⟨some call.label, 0, 0⟩ cm .control
             (.direct none) [] (depth.map (· + 1))
           link id (callee :: resumes)
           modify fun st => { st with helpers := st.helpers.push ⟨fn, call.label, callee⟩ }
           let _ ← withFreshJpScope (recur decl.body
-            ⟨some call.label, 0, zeros.length + stored⟩ cm []
+            ⟨some call.label, 0, 0⟩ cm []
             (.direct none) (depth.map (· + 1)) (some callee))
           if fallible then
             if let [oi, _] := resumes then
@@ -1634,8 +1619,6 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     if helperMatchesFn lbl then
       let scalarCall : ReplayM Nat := do
         let hf ← requireSome "missing replay helper" (ProgramRefinement.findHelper? p.helpers.toList lbl)
-        let cb ← blockAtM p ⟨some lbl, 0, 0⟩
-        let zeros ← requireSome "invalid replay zero prefix" (zeroPrefix? hf cb.stmts.toList)
         let rs ← requireSome argsRefusal
           (LowerHelpers.Support.argumentReps vars args regs.toList)
         let hs ← requireSome "replay helper parameter arity"
@@ -1645,7 +1628,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
         let cm := cm.reverse
         let id ← node code loc vars .helperCall kont jpMap depth reuse
         let callee ← withFreshJpScope (recur decl.body
-          ⟨some lbl, 0, zeros.length⟩ cm [] (.direct none) (depth.map (· + 1)) none)
+          ⟨some lbl, 0, 0⟩ cm [] (.direct none) (depth.map (· + 1)) none)
         modify fun st => { st with helpers := st.helpers.push ⟨fn, lbl, callee⟩ }
         let result ←
           if scalarizedOkErasedHelper (← get).nodes lbl then
@@ -1844,7 +1827,6 @@ private def replayUserApp (source : MonoProgram) (p : Program)
     let msg :=
       if afterTags.length < ahead.length &&
           (match afterTags with
-            | .stackAddr .. :: rest => (LowerHelperABI.storesCall? rest).isSome
             | .call .. :: _ | .callTagWord .. :: _ => true
             | _ => false) &&
           args.any (fun a => match atomRep vars a with | .ok (.ctorTag ..) => true | _ => false)

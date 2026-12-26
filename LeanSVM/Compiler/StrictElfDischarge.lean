@@ -953,7 +953,7 @@ theorem cpiHostWitness_concrete_hostSafe (progId : Pubkey) (payload : List UInt8
         dsimp only [x, s, Input.ofSvmState, SvmState.toMeta, retH]
         rw [hPk]) hPayload⟩
 
-/-- Fix #4 non-vacuity witness (`EvilMatcher` ABI stack shape): direct ABI `stackAddr r10-16`,
+/-- Fix #4 non-vacuity witness (`EvilMatcher` ABI stack shape): `stackAddr r10-16`,
     `storeStackImm [r10-8] := 42`, and `loadStack [r10-8]` with active backend spill slot (`spillCount = 1`).
     Rejected by legacy `checkSpillProg` at `frameLo = 0x300000000`, accepted by `checkSpillProgFrame`
     under per-frame `frameSpillPrivate`. -/

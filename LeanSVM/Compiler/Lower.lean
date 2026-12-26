@@ -154,7 +154,7 @@ structure EscSummary where
       in-progress outlined helper): callers then assume the worst case for every argument. -/
   final      : Bool := false
   srcs       : Array EscSrc := #[]
-  /-- Sources flowing to the helper's result (return register or fallible out-slot). -/
+  /-- Sources flowing to the helper's result (return register or two-result word). -/
   toRet      : Nat := 0
   /-- Sources flowing through the separate error payload slot. -/
   toErr      : Nat := 0
@@ -5273,7 +5273,7 @@ private def stackEscapeAnalysisFrame (f : Func) (valRegs : Array VReg)
       if !liveBlocks.contains blk.id then continue
       let blkEnv := escFacts.blkFacts.getD blk.id {}
       let factOf (v : VReg) : Option IvFact := blkEnv.get? v <|> facts.get? v
-      -- Value last stored (in this block) at each `r10`-relative word: arg-pack slots of calls.
+      -- Value last stored (in this block) at each `r10`-relative word.
       for stmtIdx in [0:blk.stmts.size] do
         let s := blk.stmts[stmtIdx]!
         match s with

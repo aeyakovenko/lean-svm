@@ -254,7 +254,7 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
   ⟨readInputLowerReplay, readInputOptReplay, rfl, readInputMachReplay, rfl,
    readInputElf, ⟨readInputLabels, readInputText, rfl, rfl, rfl, rfl, rfl, rfl⟩,
    readInput_readback, dig, ⟨readInputShaChunk, rfl, rfl, rfl⟩, readInputElf.size,
-   CertificateSHA256.toHex dig, rfl, rfl, by decide +kernel, ⟨0, 128, 0, []⟩, by decide, by decide,
+   CertificateSHA256.toHex dig, rfl, rfl, ⟨0, 128, 0, []⟩, by decide, by decide,
    ⟨0x200000000,
     { blocks :=
         [(0, { entries := [(0, .inputPtr 0 0)] }),

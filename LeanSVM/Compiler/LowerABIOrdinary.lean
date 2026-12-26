@@ -209,7 +209,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
       obtain ⟨hfn, hdecl, hops, hbody, hloc, hdepth, _, hjps, hjwrite, hvars⟩ := h
       subst fn
       intro ks x ms ic cs hrel hp
-      have hobs := sourceLoads hmemory hrel hp.2
+      have hobs := sourceLoads hmemory hrel hp
       obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
         hm, hh, hsp, hro, hv, hj⟩ := hrel
       subst ms

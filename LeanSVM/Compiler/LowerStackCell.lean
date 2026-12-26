@@ -408,7 +408,7 @@ def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
       (checkABICoreFactsCert rf nf ctx n || checkSafeSyscallABI ctx n))
 
 def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
-  checkFunctionKinds ctx.target && checkNoScratch ctx &&
+  checkFunctionKinds ctx.target &&
     ctx.cert.nodes.toList.all (checkCellNode rf nf ctx)
 
 /-- The relation the certificate's facts give: the ABI frames, and the facts hold on the IR stack. -/

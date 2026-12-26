@@ -138,7 +138,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
 private theorem checkNarrowNodeCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (h : checkNarrowNodeCert nf.cert ctx n = true) :
-    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hr _
   obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hr
   obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
@@ -224,7 +224,7 @@ private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (_hg : checkBaseABI ctx n = true)
     (h : LowerReturn.checkReturnFacts (atLoc ctx.target rf.cert n.irLoc) ctx n = true) :
-    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hr _
   obtain ⟨hrC, _⟩ := withNarrowFactsCert_rel.mp hr
   obtain ⟨hrA, hfacts⟩ := withRegFactsCert_rel.mp hrC
@@ -261,16 +261,16 @@ private theorem checkReturnABIFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
 
 private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
-    (hkind : checkFunctionKinds ctx.target = true) (hn : n ∈ ctx.cert.nodes.toList)
+    (hkind : checkFunctionKinds ctx.target = true)
     (h : checkABICoreFactsCert
       rf.cert nf.cert ctx n = true) :
-    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (certifiedCertK rf.cert nf.cert) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   unfold checkABICoreFactsCert at h
   obtain hstd | hnarr := Bool.or_eq_true_iff.mp h
   · obtain hold | hret := Bool.or_eq_true_iff.mp hstd
     · obtain ho | hf := Bool.or_eq_true_iff.mp hold
       · obtain ho | hr := Bool.or_eq_true_iff.mp ho
-        · exact nf.lift_simulation (rf.lift_simulation (checkABICore_sound ctx n hkind hn ho))
+        · exact nf.lift_simulation (rf.lift_simulation (checkABICore_sound ctx n hkind ho))
         · intro ks x ms ic cs hrRel _
           obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
           obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
@@ -332,8 +332,8 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
 open LowerStackCell LowerStackAlloc.Cursor Proofs in
 private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
-    (hkind : checkFunctionKinds ctx.target = true) (hscratch : checkNoScratch ctx = true)
-    (hn : n ∈ ctx.cert.nodes.toList) (clean : CellClean ctx.target x)
+    (hkind : checkFunctionKinds ctx.target = true)
+    (clean : CellClean ctx.target x)
     (h : checkCellNode rf.cert nf.cert ctx n = true) :
     NodeStep rf.cert nf.cert ctx x n := by
   obtain alloc | rest := Bool.or_eq_true_iff.mp h
@@ -343,8 +343,8 @@ private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
   refine node_ordinary ?_ clean (by simpa using safe) (by simpa using hmem) (by simpa using hext)
   obtain core | sys := Bool.or_eq_true_iff.mp hsim
   · intro ks y ms ic cs hr he
-    exact checkABICoreFactsCert_sound ctx n rf nf hkind hn core ks y ms ic cs hr
-      ⟨checkNoScratch_sound hscratch y ms, LowerMemory.loadsOutsidePrivate_no_private y he ms⟩
+    exact checkABICoreFactsCert_sound ctx n rf nf hkind core ks y ms ic cs hr
+      (LowerMemory.loadsOutsidePrivate_no_private y he ms)
   · apply nf.lift_simulation
     apply rf.lift_simulation
     intro ks y ms ic cs hr he
@@ -356,20 +356,20 @@ private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
 /-- A replayed program refines its IR; the stack cell of a program that allocates is the only private memory. The
 source run must not let a statement or a syscall read it (`CellClean`), and starts with an empty stack. -/
 theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay) (x : Input)
-    (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
+    (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
     LowerRefinesCursorAt (LowerStackCell.cellPriv r.target.allocates) r.monoProg r.rodata r.target x := by
   have hcov : checkNodeCoverage r.cert ((r.entryReplay :: r.helperReplays).map (·.label?)) = true := by
     simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
   have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
   exact LowerStackCell.replay_with_cell (ctx := r.ctx) r.regFacts r.narrowFacts r.hRoot
-    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
+    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds clean (hall n hn))
     start zero
 
 open LowerStackCell LowerRefusal LowerCursorDisplaced Proofs in
 /-- `cell_sound` for a source run that reaches a refused syscall: the IR run is refused too. -/
 theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay) (x : Input)
-    (hscratch : checkNoScratch r.ctx = true) (clean : LowerStackCell.CellClean r.target x)
+    (clean : LowerStackCell.CellClean r.target x)
     (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (hext : checkExternNodes r.ctx = true) (href : SourceRefuses r.monoProg r.rodata x) :
     ∃ fuel, ProgramRefinement.runIRProg r.target CompileProofs.solanaSyscallSem fuel x.ptr x.initMem x.initStackSp
@@ -378,7 +378,7 @@ theorem LowerProgramReplay.cell_refuses (r : LowerProgramReplay) (x : Input)
     simpa only [List.map_cons, r.hEntryLabel] using r.hCoverage
   have hall := List.all_eq_true.mp (all_nodes_of_replays (r.entryReplay :: r.helperReplays) hcov)
   exact LowerStackCell.refuses_with_cell (ctx := r.ctx) r.regFacts r.narrowFacts r.hRoot
-    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
+    (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds clean (hall n hn))
     start zero clean hext href
 
 /-- An accepted `validateCell` is enough for `cell_sound`: the certificate's parts follow from the one check. -/
@@ -388,11 +388,11 @@ theorem validateCell_sound {m : MonoProgram} {ro : MonoRodata} {p : Program} {ce
     LowerRefinesCursorAt (LowerStackCell.cellPriv p.allocates) m ro p x := by
   simp only [LowerStackCell.validateCell, LowerStackCell.validateCellWith, LowerStackCell.checkCellNodes,
     Bool.and_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hRf, hNf⟩, _⟩, _⟩, _⟩, _⟩, hRoot⟩, _⟩, ⟨hKinds, hScratch⟩, hNodes⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hRf, hNf⟩, _⟩, _⟩, _⟩, _⟩, hRoot⟩, _⟩, hKinds, hNodes⟩ := h
   exact LowerStackCell.replay_with_cell (ctx := ⟨m, ro, p, cert⟩)
     ⟨_, hRf⟩ ⟨_, hNf⟩ hRoot
     (fun n hn => checkCellNode_sound _ n x ⟨_, hRf⟩ ⟨_, hNf⟩
-      hKinds hScratch hn clean (List.all_eq_true.mp hNodes n hn))
+      hKinds clean (List.all_eq_true.mp hNodes n hn))
     start zero
 
 /-! ### Kernel-Checked Witnesses -/
@@ -477,7 +477,7 @@ def cellWitnessReplay : LowerProgramReplay :=
 theorem cellWitness_sound (x : Input) (start : x.hostState.stackSp = stackCell)
     (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
     LowerRefinesCursorAt (LowerStackCell.cellPriv cellWitnessIR.allocates) cellWitnessSrc [] cellWitnessIR x :=
-  cellWitnessReplay.cell_sound x (by decide) (LowerStackCell.CellClean.of_no_alloc (by decide)) start zero
+  cellWitnessReplay.cell_sound x (LowerStackCell.CellClean.of_no_alloc (by decide)) start zero
 
 private def externalFactsRegFacts : CheckedRegFacts cellWitnessIR :=
   CheckedRegFacts.ofParts cellWitnessIR []

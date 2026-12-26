@@ -1,8 +1,8 @@
 /-
-  Step 19 helper ABI validation: syntax-derived modes, caller-owned scratch words,
-  continuation frames, shared call parsing, exact buffer and resume checks, and tagged returns.
+  Helper ABI validation: syntax-derived modes, continuation frames, shared call parsing, resume checks
+  and tagged returns.
   Tagged scalar-payload and Unit returns have complete per-node soundness proofs.
-  Argument-pack and fallible-call soundness use explicit certificate membership and private scratch.
+  Fallible-call soundness uses explicit certificate membership.
 -/
 import LeanSVM.Compiler.LowerHelpers
 import LeanSVM.Compiler.LowerControl
@@ -67,32 +67,6 @@ instance (a b : Int16) : Decidable (separated a b) := by
   unfold separated
   infer_instance
 
-/-- Every byte of a reserved word belongs to the compiler-private region. -/
-def PrivateWord (x : Input) (sp : UInt64) (off : Int16) : Prop :=
-  ∀ i < 8, x.privateRegion (sp + signExt16 off + UInt64.ofNat i)
-
-/-- A private store preserves agreement with source memory outside compiler scratch. -/
-theorem private_store {x : Input} {sm im : UInt64 → UInt8} {sp : UInt64} {off : Int16}
-    (hm : MemAgreeOutside x.privateRegion sm im) (hp : PrivateWord x sp off) (v : UInt64) :
-    MemAgreeOutside x.privateRegion sm (storeBytes im (sp + signExt16 off) .b8 v) := by
-  intro a ha
-  rw [storeBytes_eq_outside]
-  · exact hm a ha
-  · intro i hi he
-    exact ha (he ▸ hp i hi)
-
-/-- A round trip through the packed word returns the full 64-bit value. -/
-theorem pack_roundtrip (mem : UInt64 → UInt8) (sp : UInt64) (off : Int16) (v : UInt64) :
-    loadBytes (storeBytes mem (sp + signExt16 off) .b8 v) (sp + signExt16 off) .b8 = v :=
-  loadBytes_storeBytes_b8_same mem (sp + signExt16 off) v
-
-/-- A later store to a separated word preserves every earlier packed word. -/
-theorem pack_store_preserves (mem : UInt64 → UInt8) (sp : UInt64) (a b : Int16) (v : UInt64)
-    (h : separated a b) :
-    loadBytes (storeBytes mem (sp + signExt16 b) .b8 v) (sp + signExt16 a) .b8 =
-      loadBytes mem (sp + signExt16 a) .b8 :=
-  loadBytes_storeBytes_b8_nonOverlapping_stack mem sp a b v h
-
 /-- Relate signed displacements to the modular integer conversion used by address arithmetic. -/
 theorem signExt16_ofInt (off : Int16) : signExt16 off = UInt64.ofInt off.toInt := by
   apply UInt64.toNat_inj.mp
@@ -100,112 +74,6 @@ theorem signExt16_ofInt (off : Int16) : signExt16 off = UInt64.ofInt off.toInt :
   have hlo := Int.emod_nonneg off.toInt (show (18446744073709551616 : Int) ≠ 0 by decide)
   have hhi := Int.emod_lt_of_pos off.toInt (show (0 : Int) < 18446744073709551616 by decide)
   omega
-
-/-- Exact signed offset addition remains valid even if the absolute machine address wraps. -/
-theorem offset_add (sp : UInt64) (base rel absolute : Int16)
-    (h : absolute.toInt = base.toInt + rel.toInt) :
-    sp + signExt16 base + signExt16 rel = sp + signExt16 absolute := by
-  rw [UInt64.add_assoc, signExt16_ofInt base, signExt16_ofInt rel, signExt16_ofInt absolute,
-    h, UInt64.ofInt_add]
-
-/-- Materialized argument words, written in caller order. -/
-def packMemory (mem : UInt64 → UInt8) (sp : UInt64) : List (Int16 × UInt64) → UInt64 → UInt8
-  | [] => mem
-  | (off, value) :: rest => packMemory (storeBytes mem (sp + signExt16 off) .b8 value) sp rest
-
-/-- A whole pack of private stores preserves observable memory. -/
-theorem packMemory_private {x : Input} {sm mem : UInt64 → UInt8} {sp : UInt64}
-    (hm : MemAgreeOutside x.privateRegion sm mem) (words : List (Int16 × UInt64))
-    (hp : ∀ w ∈ words, PrivateWord x sp w.1) :
-    MemAgreeOutside x.privateRegion sm (packMemory mem sp words) := by
-  induction words generalizing mem with
-  | nil => exact hm
-  | cons w words ih =>
-    apply ih (private_store hm (hp w List.mem_cons_self) w.2)
-    intro u hu
-    exact hp u (List.mem_cons_of_mem w hu)
-
-/-- Zeroing changes only memory and consumes exactly the parsed number of statements. -/
-def zeroState (st : IRState) (offsets : List Int16) : IRState :=
-  st.setMem (packMemory st.mem st.stackPtr (offsets.map (fun off => (off, 0))))
-
-def zeroCursor (ic : IRCursor) (offsets : List Int16) : IRCursor :=
-  { ic with stmts := ic.stmts.drop offsets.length, st := zeroState ic.st offsets }
-
-/-- All registers, ABI arguments included, survive zeroing. -/
-@[simp] theorem zeroPrefix_preserves_regs (st : IRState) (offsets : List Int16) :
-    (zeroState st offsets).vregs = st.vregs := rfl
-
-@[simp] theorem zeroState_stackPtr (st : IRState) (offsets : List Int16) :
-    (zeroState st offsets).stackPtr = st.stackPtr := rfl
-
-@[simp] theorem zeroState_rodataBytes (st : IRState) (offsets : List Int16) :
-    (zeroState st offsets).rodataBytes = st.rodataBytes := rfl
-
-/-- The memory footprint is exactly private words, even for dirty, reused hardware frames. -/
-theorem zeroPrefix_preserves_outside_private {x : Input} {sm : UInt64 → UInt8} {st : IRState}
-    (hm : MemAgreeOutside x.privateRegion sm st.mem) (offsets : List Int16)
-    (hp : ∀ off ∈ offsets, PrivateWord x st.stackPtr off) :
-    MemAgreeOutside x.privateRegion sm (zeroState st offsets).mem := by
-  apply packMemory_private hm
-  intro w hw
-  obtain ⟨off, ho, rfl⟩ := List.mem_map.mp hw
-  exact hp off ho
-
-private theorem zeroStores_run (p : Program) (ic : IRCursor) (offsets : List Int16) (rest : List Stmt)
-    (h : ic.stmts = zeroPrefix offsets ++ rest) :
-    IRSegs p ic { ic with stmts := rest, st := zeroState ic.st offsets } := by
-  induction offsets generalizing ic with
-  | nil =>
-    have he : ic.stmts = rest := h
-    simpa only [zeroState, List.map_nil, packMemory, IRState.setMem, ← he] using (IRSegs.refl (p := p) ic)
-  | cons off offsets ih =>
-    let next : IRCursor :=
-      { ic with stmts := zeroPrefix offsets ++ rest
-                st := ic.st.setMem (storeBytes ic.st.mem (ic.st.stackPtr + signExt16 off) .b8 0) }
-    have hs : IRStep p ic next := .plain h rfl rfl
-    refine .step hs ?_
-    simpa only [next, zeroState, IRState.setMem, List.map_cons, packMemory] using ih next rfl
-
-/-- A parsed helper entry executes cleanly from bb0:0 to bb0:offsets.length. -/
-theorem zeroPrefix_run (p : Program) (ic : IRCursor) (offsets : List Int16)
-    (hp : zeroPrefix? ic.func ic.stmts = some offsets) : IRSegs p ic (zeroCursor ic offsets) := by
-  exact zeroStores_run p ic offsets _ (zeroPrefix_shape hp).1
-
-/-- Stores to all the other pack words preserve the selected word. -/
-theorem packMemory_preserves (mem : UInt64 → UInt8) (sp : UInt64) (off : Int16)
-    (words : List (Int16 × UInt64)) (h : ∀ w ∈ words, separated off w.1) :
-    loadBytes (packMemory mem sp words) (sp + signExt16 off) .b8 =
-      loadBytes mem (sp + signExt16 off) .b8 := by
-  induction words generalizing mem with
-  | nil => rfl
-  | cons w words ih =>
-    rw [packMemory, ih]
-    · exact pack_store_preserves mem sp off w.1 w.2 (h w List.mem_cons_self)
-    · intro u hu
-      exact h u (List.mem_cons_of_mem w hu)
-
-/-- Reading a stored argument after all later separated stores returns that exact argument. -/
-theorem packMemory_roundtrip (mem : UInt64 → UInt8) (sp : UInt64) (off : Int16) (v : UInt64)
-    (later : List (Int16 × UInt64)) (h : ∀ w ∈ later, separated off w.1) :
-    loadBytes (packMemory mem sp ((off, v) :: later)) (sp + signExt16 off) .b8 = v := by
-  rw [packMemory, packMemory_preserves _ _ _ _ h, pack_roundtrip]
-
-/-- Every word in a separated pack remains readable after the whole pack is stored. -/
-theorem packMemory_reads (mem : UInt64 → UInt8) (sp : UInt64)
-    (words : List (Int16 × UInt64))
-    (hs : words.Pairwise (fun a b => separated a.1 b.1)) :
-    ∀ w ∈ words, loadBytes (packMemory mem sp words) (sp + signExt16 w.1) .b8 = w.2 := by
-  induction words generalizing mem with
-  | nil => intro w hw
-           contradiction
-  | cons head words ih =>
-    obtain ⟨hhead, htail⟩ := List.pairwise_cons.mp hs
-    intro w hw
-    rcases List.mem_cons.mp hw with heq | hw
-    · subst w
-      exact packMemory_roundtrip mem sp head.1 head.2 words hhead
-    · exact ih (storeBytes mem (sp + signExt16 head.1) .b8 head.2) htail w hw
 
 /-- A tagged exit materializes its constant tag and returns it with the word. -/
 theorem tagged_return_run (p : Program) (ic : IRCursor) (blk : Block)
@@ -217,13 +85,6 @@ theorem tagged_return_run (p : Program) (ic : IRCursor) (blk : Block)
   let c1 : IRCursor := { ic with stmts := [], st := ic.st.setVReg tagReg tag }
   refine ⟨c1, .step (.plain (c := ic) hstmts rfl rfl) (.refl _), rfl, blk, hblk, ?_, rfl, rfl⟩
   simp [hterm, evalIRTerm, c1, IRState.setVReg, hne]
-
-/-- The syntactic part of a caller's argument-pack prefix. -/
-structure Pack where
-  ptr : VReg
-  base : Int16
-  stores : List (Int16 × VReg)
-  deriving DecidableEq
 
 /-- The result registers of a call statement: one optional word, or a tag and a word (`callTagWord`). -/
 inductive CallResult where
@@ -241,8 +102,6 @@ structure CallSyntax where
   result : CallResult
   label : String
   args : Array VReg
-  pack : Option Pack
-  zeros : List Int16 := []
   deriving DecidableEq
 
 /-- The call statement itself. -/
@@ -251,130 +110,20 @@ def CallSyntax.stmt (call : CallSyntax) : Stmt :=
   | .word d => .call d call.label call.args
   | .tagWord t w => .callTagWord t w call.label call.args
 
-/-- The argument words stored in the pack, empty when the call has none. -/
-def CallSyntax.stores (call : CallSyntax) : List (Int16 × VReg) :=
-  call.pack.elim [] Pack.stores
-
-/-- The statements of a call site before the call itself. -/
-def CallSyntax.prelude (call : CallSyntax) : List Stmt :=
-  match call.pack with
-  | none => []
-  | some p => .stackAddr p.ptr p.base :: p.stores.map (fun w => .storeStack .b8 w.1 w.2)
-
 theorem callee?_stmt (call : CallSyntax) : callee? call.stmt = some (call.label, call.args) := by
   cases call with
-  | mk result label args pack zeros =>
+  | mk result label args =>
     cases result
     all_goals rfl
 
-/-- Collect only consecutive compiler stack stores followed by the actual helper call. -/
-def storesCall? : List Stmt → Option (List (Int16 × VReg) × CallSyntax)
-  | .call dst lbl args :: _ => some ([], ⟨.word dst, lbl, args, none, []⟩)
-  | .callTagWord t w lbl args :: _ => some ([], ⟨.tagWord t w, lbl, args, none, []⟩)
-  | .storeStack .b8 off r :: rest => do
-    let (stores, call) ← storesCall? rest
-    pure ((off, r) :: stores, call)
-  | _ => none
-
-/-- The store parser retains the exact prefix and the actual call, with no skipped statements. -/
-theorem storesCall_shape {stmts : List Stmt} {stores : List (Int16 × VReg)} {call : CallSyntax}
-    (h : storesCall? stmts = some (stores, call)) :
-    call.pack = none ∧ ∃ rest,
-      stmts = stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call.stmt :: rest := by
-  induction stmts generalizing stores call with
-  | nil => contradiction
-  | cons stmt stmts ih =>
-    cases stmt
-    all_goals try contradiction
-    case call dst label args =>
-      cases h
-      exact ⟨rfl, stmts, rfl⟩
-    case callTagWord t w label args =>
-      cases h
-      exact ⟨rfl, stmts, rfl⟩
-    case storeStack size off r =>
-      cases size
-      all_goals try contradiction
-      case b8 =>
-        simp only [storesCall?, Bind.bind, Option.bind] at h
-        cases hp : storesCall? stmts with
-        | none => simp [hp] at h
-        | some parsed =>
-          obtain ⟨tail, c⟩ := parsed
-          simp only [hp, Pure.pure, Option.some.injEq, Prod.mk.injEq] at h
-          obtain ⟨rfl, rfl⟩ := h
-          obtain ⟨hc, rest, hr⟩ := ih hp
-          exact ⟨hc, rest, by simp [hr]⟩
-
-/-- Execute a store prefix without changing any register or cursor location. -/
-theorem stackStores_run (p : Program) (ic : IRCursor) (stores : List (Int16 × VReg))
-    (rest : List Stmt)
-    (h : ic.stmts = stores.map (fun w => .storeStack .b8 w.1 w.2) ++ rest) :
-    IRSegs p ic { ic with
-      stmts := rest
-      st := ic.st.setMem (packMemory ic.st.mem ic.st.stackPtr
-        (stores.map (fun w => (w.1, ic.st.vregs w.2)))) } := by
-  induction stores generalizing ic with
-  | nil =>
-    simp only [List.map_nil, List.nil_append] at h
-    simpa only [List.map_nil, packMemory, IRState.setMem, ← h] using
-      (IRSegs.refl (p := p) ic)
-  | cons w stores ih =>
-    let next : IRCursor :=
-      { ic with
-        stmts := stores.map (fun w => .storeStack .b8 w.1 w.2) ++ rest
-        st := ic.st.setMem
-          (storeBytes ic.st.mem (ic.st.stackPtr + signExt16 w.1) .b8 (ic.st.vregs w.2)) }
-    have hs : IRStep p ic next := .plain h rfl rfl
-    have ht := ih next rfl
-    refine .step hs ?_
-    simpa only [next, IRState.setMem, List.map_cons, packMemory] using ht
-
-/-- Callee private words expressed as displacements from the caller's stack pointer. -/
-def zeroReservations (ctx : LowerCtx) (label : String) : List Int16 :=
-  ((do
-    let f ← findHelper? ctx.target.helpers.toList label
-    let b ← findBlock? f.blocks.toList 0
-    zeroPrefix? f b.stmts.toList).getD []).map (fun (off : Int16) => Int16.ofInt (4096 + off.toInt))
-
-/-- Recognize direct calls and the real stack-address/store/call prefix. -/
+/-- The call statement at a node's certificate location. -/
 def callSyntax? (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
   let f ← n.irLoc.func? ctx.target
   let b ← findBlock? f.blocks.toList n.irLoc.blockId
   match b.stmts.toList.drop n.irLoc.stmtIdx with
-  | .call dst lbl args :: _ => pure ⟨.word dst, lbl, args, none, zeroReservations ctx lbl⟩
-  | .callTagWord t w lbl args :: _ => pure ⟨.tagWord t w, lbl, args, none, zeroReservations ctx lbl⟩
-  | .stackAddr ptr base :: rest => do
-    let (stores, call) ← storesCall? rest
-    pure { call with pack := some ⟨ptr, base, stores⟩, zeros := zeroReservations ctx call.label }
+  | .call dst lbl args :: _ => pure ⟨.word dst, lbl, args⟩
+  | .callTagWord t w lbl args :: _ => pure ⟨.tagWord t w, lbl, args⟩
   | _ => none
-
-/-- Every parsed call reserves the zero words of its resolved callee. -/
-theorem callSyntax_zeros {ctx : LowerCtx} {n : LowerNode} {call : CallSyntax}
-    (h : callSyntax? ctx n = some call) : call.zeros = zeroReservations ctx call.label := by
-  unfold callSyntax? at h
-  cases hf : n.irLoc.func? ctx.target with
-  | none => simp [hf] at h
-  | some f =>
-    simp only [hf, Bind.bind, Option.bind] at h
-    cases hb : findBlock? f.blocks.toList n.irLoc.blockId with
-    | none => simp [hb] at h
-    | some b =>
-      simp only [hb] at h
-      split at h
-      next => cases h
-              rfl
-      next => cases h
-              rfl
-      next ptr base rest hstmts =>
-        cases hs : storesCall? rest with
-        | none => simp [hs] at h
-        | some pair =>
-          obtain ⟨stores, c⟩ := pair
-          simp only [hs, Pure.pure, Option.some.injEq] at h
-          subst call
-          rfl
-      next => contradiction
 
 /-- The source destination, both resume nodes, and the `(unitOK, unitCtor, boolOK, anyUnit)` mode. -/
 def fallibleArms? (ctx : LowerCtx) (n : LowerNode) :
@@ -392,69 +141,12 @@ def fallibleArms? (ctx : LowerCtx) (n : LowerNode) :
   | some (.ctorTag 0 [.unitAny, .erased]) => pure (s, e, true, false, false, true)
   | _ => none
 
-/-- A packed call location starts at its address materialization and retains every store. -/
-theorem callSyntax_packed_shape {ctx : LowerCtx} {n : LowerNode} {call : CallSyntax} {pack : Pack}
-    {ic : IRCursor} {blk : Block}
-    (h : callSyntax? ctx n = some call) (hp : call.pack = some pack)
-    (hf : n.irLoc.func? ctx.target = some ic.func) (hb : ic.bid = n.irLoc.blockId)
-    (hblk : findBlock? ic.func.blocks.toList ic.bid = some blk)
-    (ht : ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx) :
-    ∃ rest, ic.stmts = .stackAddr pack.ptr pack.base ::
-      (pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call.stmt :: rest) := by
-  simp only [callSyntax?, hf, Bind.bind, Option.bind, ← hb, hblk, ← ht] at h
-  split at h
-  next =>
-    cases h
-    contradiction
-  next =>
-    cases h
-    contradiction
-  next ptr base rest hstmts =>
-    cases hs : storesCall? rest with
-    | none => simp [hs] at h
-    | some parsed =>
-      obtain ⟨stores, c⟩ := parsed
-      simp only [hs, Pure.pure, Option.some.injEq] at h
-      subst call
-      have heq : pack = ⟨ptr, base, stores⟩ := (Option.some.inj hp).symm
-      subst pack
-      obtain ⟨_, tail, hr⟩ := storesCall_shape hs
-      exact ⟨tail, by simpa only [hr, CallSyntax.stmt] using hstmts⟩
-  next => contradiction
-
-/-- Materializing the pack pointer cannot change any source word in the store list. -/
-theorem pack_values_stable (st : IRState) (ptr : VReg) (v : UInt64)
-    (stores : List (Int16 × VReg)) (h : ∀ w ∈ stores, w.2 ≠ ptr) :
-    stores.map (fun w => (w.1, (st.setVReg ptr v).vregs w.2)) =
-      stores.map (fun w => (w.1, st.vregs w.2)) := by
-  apply List.map_congr_left
-  intro w hw
-  simp [IRState.setVReg, h w hw]
-
-/-- Execute address materialization and all stores before the actual helper call. -/
-theorem packPrefix_run (p : Program) (ic : IRCursor) (pack : Pack) (call : Stmt)
-    (rest : List Stmt)
-    (ht : ic.stmts = .stackAddr pack.ptr pack.base ::
-      (pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call :: rest))
-    (hn : ∀ w ∈ pack.stores, w.2 ≠ pack.ptr) :
-    IRSegs p ic { ic with
-      stmts := call :: rest
-      st := (ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base)).setMem
-        (packMemory ic.st.mem ic.st.stackPtr (pack.stores.map (fun w => (w.1, ic.st.vregs w.2)))) } := by
-  let ci : IRCursor := { ic with
-    stmts := pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call :: rest
-    st := ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base) }
-  refine .step (.plain ht rfl rfl) ?_
-  have hs := stackStores_run p ci pack.stores (call :: rest) rfl
-  simpa only [ci, IRState.setVReg_mem, IRState.setVReg_stackPtr,
-    pack_values_stable _ _ _ _ hn] using hs
-
 /-- Classification of an individual call site. Failure is distinct from scalar mode. -/
 def siteMode? (ctx : LowerCtx) (n : LowerNode) : Option Mode := do
   let _ ← callSyntax? ctx n
   match n.rule, n.succs with
-  | .helperCall, [_, _] | .argPack, [_, _] => pure none
-  | .helperCall, [_, _, _] | .argPack, [_, _, _] => do
+  | .helperCall, [_, _] => pure none
+  | .helperCall, [_, _, _] => do
     let (_, _, unitOK, unitCtor, boolOK, anyUnit) ← fallibleArms? ctx n
     pure (some ⟨unitOK, unitCtor, boolOK, anyUnit⟩)
   | _, _ => none
@@ -462,7 +154,7 @@ def siteMode? (ctx : LowerCtx) (n : LowerNode) : Option Mode := do
 /-- Only call-rule nodes select the convention, even when other nodes share their IR location. -/
 def classification? (ctx : LowerCtx) (label : String) : Option Mode := do
   let sites := ctx.cert.nodes.toList.filter (fun n =>
-    (n.rule == .helperCall || n.rule == .argPack) &&
+    n.rule == .helperCall &&
       match callSyntax? ctx n with
       | some c => c.label == label
       | none => false)
@@ -489,7 +181,7 @@ private def updateModeEntry (label : String) (sm : Option Mode) : ModeTable → 
 
 /-- Single-node update for building `ModeTable` in one linear pass over certificate nodes. -/
 def modeTableStep (ctx : LowerCtx) (acc : ModeTable) (n : LowerNode) : ModeTable :=
-  if n.rule == .helperCall || n.rule == .argPack then
+  if n.rule == .helperCall then
     match callSyntax? ctx n with
     | some c => updateModeEntry c.label (siteMode? ctx n) acc
     | none => acc
@@ -508,7 +200,7 @@ def modeOfWith (mt : ModeTable) (label : Option String) : Mode :=
   label.bind (fun l => (classificationWith mt l).getD none)
 
 private def siteMatch (ctx : LowerCtx) (label : String) (n : LowerNode) : Bool :=
-  (n.rule == .helperCall || n.rule == .argPack) &&
+  n.rule == .helperCall &&
     match callSyntax? ctx n with
     | some c => c.label == label
     | none => false
@@ -599,7 +291,7 @@ private theorem modeTableStep_lookup (ctx : LowerCtx) (acc : ModeTable)
       if siteMatch ctx label n then combineSite (acc.lookup label) (siteMode? ctx n)
       else acc.lookup label := by
   unfold modeTableStep siteMatch
-  cases hrule : (n.rule == .helperCall || n.rule == .argPack) with
+  cases hrule : n.rule == .helperCall with
   | false => simp
   | true =>
     simp only [↓reduceIte, Bool.true_and]
@@ -647,14 +339,14 @@ theorem classificationWith_buildModeTable (ctx : LowerCtx) (label : String) :
   cases hf : ctx.cert.nodes.toList.filter (siteMatch ctx label) with
   | nil =>
     have hf' : ctx.cert.nodes.toList.filter (fun n =>
-        (n.rule == .helperCall || n.rule == .argPack) &&
+        n.rule == .helperCall &&
           match callSyntax? ctx n with
           | some c => c.label == label
           | none => false) = [] := hf
     simp [classifySites, hf']
   | cons first rest =>
     have hf' : ctx.cert.nodes.toList.filter (fun n =>
-        (n.rule == .helperCall || n.rule == .argPack) &&
+        n.rule == .helperCall &&
           match callSyntax? ctx n with
           | some c => c.label == label
           | none => false) = first :: rest := hf
@@ -773,51 +465,8 @@ theorem abi_empty : EmptyOK abiK := by
   cases hk
   exact ⟨rfl, rfl⟩
 
-/-- Bytes reserved by a call-site prefix. -/
-def bufferOffsets (call : CallSyntax) : List Int16 :=
-  match call.pack with
-  | none => []
-  | some p => p.stores.map Prod.fst
-
-/-- Caller buffers and callee initialization words are both explicit scratch reservations. -/
-def reservedOffsets (call : CallSyntax) : List Int16 :=
-  bufferOffsets call ++ call.zeros
-
-/-- Finite buffer checks precede using signed machine displacements in the invariant. -/
-def bufferSafe (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax) : Bool :=
-  match n.irLoc.func? ctx.target, call.pack with
-  | some f, some p =>
-    decide (p.base.toInt % 8 = 0) &&
-    (p.stores.zipIdx).all (fun (slot, i) =>
-      decide (slot.1.toInt = p.base.toInt + Int.ofNat (8 * i))) &&
-    (bufferOffsets call).all (fun off => decide (slotInFrame f off))
-  | some _, none => true
-  | _, _ => false
-
-/-- Only compiler-reserved buffers at the current source code and hardware continuation depth are private. -/
-def ABIScratch (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
-  ∀ code env k mc, ms = .running code env k mc →
-    ∀ n ∈ ctx.cert.nodes.toList, n.srcCode = code →
-      ∀ depth, (∀ d, n.callDepth? = some d → depth = d) → depth ≤ k.length →
-        ∀ call m, callSyntax? ctx n = some call → siteMode? ctx n = some m →
-          bufferSafe ctx n call = true → ∀ off ∈ reservedOffsets call,
-            PrivateWord x (x.initStackSp + UInt64.ofNat (4096 * depth)) off
-
-/-- A listed call node can use exactly the private words covered by the source invariant. -/
-theorem scratch_at_node {ctx : LowerCtx} {x : Input} {n : LowerNode}
-    {env : MonoEnv} {k : MonoKont} {mc : MonoMach} {ks : List CallFrameRel} {sp : UInt64}
-    {call : CallSyntax} {m : Mode}
-    (hs : ABIScratch ctx x (.running n.srcCode env k mc)) (hn : n ∈ ctx.cert.nodes.toList)
-    (hd : ∀ d, n.callDepth? = some d → ks.length = d) (hk : ks.length ≤ k.length)
-    (hsp : sp = x.initStackSp + UInt64.ofNat (4096 * ks.length))
-    (hc : callSyntax? ctx n = some call) (hm : siteMode? ctx n = some m)
-    (hb : bufferSafe ctx n call = true) :
-    ∀ off ∈ reservedOffsets call, PrivateWord x sp off := by
-  rw [hsp]
-  exact hs n.srcCode env k mc rfl n hn rfl ks.length hd hk call m hc hm hb
-
 abbrev ABISim (ctx : LowerCtx) (n : LowerNode) :=
-  NodeSimulationWith ABIK (ABIScratch ctx) ctx n
+  NodeSimulationWith ABIK (fun _ _ => True) ctx n
 
 /-- Definitional compatibility of the legacy invariant-aware interface. -/
 theorem plain_simulation (ctx : LowerCtx) (n : LowerNode) (P : Input → MonoState → Prop) :
@@ -825,241 +474,11 @@ theorem plain_simulation (ctx : LowerCtx) (n : LowerNode) (P : Input → MonoSta
 
 theorem plain_entry (ctx : LowerCtx) : EntryRelWith PlainK ctx = EntryRel ctx := rfl
 
-/-- Validate the exact consecutive load prologue emitted for an argument pack. -/
-def unpackPrefix? (ptr : VReg) : Nat → Nat → List Stmt → Option (List VReg)
-  | 0, _, _ => some []
-  | count + 1, offset, .load .b8 dst base off :: rest => do
-    if base ≠ ptr ∨ dst = ptr ∨ off.toInt ≠ Int.ofNat (8 * offset) then none else do
-      let regs ← unpackPrefix? ptr count (offset + 1) rest
-      pure (dst :: regs)
-  | _, _, _ => none
-
-/-- The unpack parser consumes exactly one load per destination. -/
-theorem unpackPrefix_length {ptr : VReg} {count offset : Nat} {stmts : List Stmt} {regs : List VReg}
-    (h : unpackPrefix? ptr count offset stmts = some regs) : regs.length = count := by
-  induction count generalizing offset stmts regs with
-  | zero =>
-    cases h
-    rfl
-  | succ count ih =>
-    cases stmts with
-    | nil => contradiction
-    | cons stmt stmts =>
-      cases stmt
-      all_goals try contradiction
-      case load size dst base off =>
-        cases size
-        all_goals try contradiction
-        case b8 =>
-          simp only [unpackPrefix?] at h
-          split at h
-          next => contradiction
-          next =>
-            cases hp : unpackPrefix? ptr count (offset + 1) stmts with
-            | none => simp [hp] at h
-            | some tail =>
-              simp only [hp, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at h
-              subst regs
-              simp only [List.length_cons, ih hp]
-
-/-- Execute a validated load prologue from independent full-width memory reads. -/
-theorem unpackPrefix_run (p : Program) (ic : IRCursor) (ptr : VReg) (count offset : Nat)
-    (regs : List VReg) (values : List UInt64)
-    (hp : unpackPrefix? ptr count offset ic.stmts = some regs)
-    (hlen : values.length = count)
-    (hr : ∀ i (hi : i < values.length), ∀ off : Int16,
-      off.toInt = Int.ofNat (8 * (offset + i)) →
-      loadBytes ic.st.mem (ic.st.vregs ptr + signExt16 off) .b8 = values[i]'hi) :
-    IRSegs p ic { ic with
-      stmts := ic.stmts.drop count
-      st := bindParallelVals ic.st (regs.zip values) } := by
-  induction count generalizing ic offset regs values with
-  | zero =>
-    have hv : values = [] := List.eq_nil_of_length_eq_zero hlen
-    subst values
-    cases hp
-    exact .refl _
-  | succ count ih =>
-    cases hstmts : ic.stmts with
-    | nil => simp [hstmts, unpackPrefix?] at hp
-    | cons stmt rest =>
-      cases stmt
-      all_goals try
-        solve
-        | simp [hstmts, unpackPrefix?] at hp
-      case load size dst base off =>
-        cases size
-        all_goals try
-          solve
-          | simp [hstmts, unpackPrefix?] at hp
-        case b8 =>
-          simp only [hstmts, unpackPrefix?] at hp
-          split at hp
-          next => contradiction
-          next hc =>
-            have hc' : base = ptr ∧ dst ≠ ptr ∧ off.toInt = Int.ofNat (8 * offset) := by
-              simpa only [not_or, ne_eq, Decidable.not_not] using hc
-            obtain ⟨hbase, hdst, hoff⟩ := hc'
-            subst base
-            cases values with
-            | nil => simp at hlen
-            | cons v values =>
-              have hread : loadBytes ic.st.mem (ic.st.vregs ptr + signExt16 off) .b8 = v := by
-                exact hr 0 (by simp) off (by simpa using hoff)
-              cases ht : unpackPrefix? ptr count (offset + 1) rest with
-              | none => simp [ht] at hp
-              | some tail =>
-                simp only [ht, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at hp
-                subst regs
-                let ci : IRCursor := { ic with stmts := rest, st := ic.st.setVReg dst v }
-                have hs : IRStep p ic ci := by
-                  apply IRStep.plain hstmts rfl
-                  simp only [evalIRStmt, hread]
-                have hvlen : values.length = count := Nat.succ.inj hlen
-                have htail : ∀ i (hi : i < values.length), ∀ rel : Int16,
-                    rel.toInt = Int.ofNat (8 * (offset + 1 + i)) →
-                    loadBytes ci.st.mem (ci.st.vregs ptr + signExt16 rel) .b8 = values[i]'hi := by
-                  intro i hi rel heq
-                  have heq' : rel.toInt = Int.ofNat (8 * (offset + (i + 1))) := by
-                    simpa only [Nat.add_assoc, Nat.add_comm 1 i] using heq
-                  have hval := hr (i + 1) (by simpa using hi) rel heq'
-                  simpa [ci, IRState.setVReg, Ne.symm hdst] using hval
-                have hs' := ih ci (offset + 1) tail values ht hvlen htail
-                refine .step hs ?_
-                simpa only [ci, List.zip_cons_cons, bindParallelVals, hstmts,
-                  List.drop_succ_cons] using hs'
-
-/-- Run the callee loads against all the separated words materialized by its caller. -/
-theorem unpackLoads_run (p : Program) (ic : IRCursor) (ptr : VReg) (base : Int16)
-    (mem : UInt64 → UInt8) (sp : UInt64) (words : List (Int16 × UInt64)) (regs : List VReg)
-    (hp : unpackPrefix? ptr words.length 0 ic.stmts = some regs)
-    (hm : ic.st.mem = packMemory mem sp words)
-    (hv : ic.st.vregs ptr = sp + signExt16 base)
-    (hs : words.Pairwise (fun a b => separated a.1 b.1))
-    (ho : ∀ i (hi : i < words.length),
-      (words[i]'hi).1.toInt = base.toInt + Int.ofNat (8 * i)) :
-    IRSegs p ic { ic with
-      stmts := ic.stmts.drop words.length
-      st := bindParallelVals ic.st (regs.zip (words.map Prod.snd)) } := by
-  apply unpackPrefix_run p ic ptr words.length 0 regs (words.map Prod.snd) hp (by simp)
-  intro i hi off hoff
-  have hi' : i < words.length := by simpa using hi
-  have hadd : (words[i]'hi').1.toInt = base.toInt + off.toInt := by
-    simpa only [Nat.zero_add, hoff] using ho i hi'
-  rw [hm, hv, offset_add sp base off (words[i]'hi').1 hadd]
-  simpa only [List.getElem_map] using
-    packMemory_reads mem sp words hs (words[i]'hi') (List.getElem_mem hi')
-
 private theorem bindParallelVals_append (st : IRState) (a b : List (VReg × UInt64)) :
     bindParallelVals st (a ++ b) = bindParallelVals (bindParallelVals st a) b := by
   induction a generalizing st with
   | nil => rfl
   | cons w a ih => exact ih (st.setVReg w.1 w.2)
-
-/-- Shift a callee-frame displacement into the caller's frame without signed overflow. -/
-theorem zeroShift_exact {f : Func} {off : Int16} (h : zeroSlot f off) :
-    (Int16.ofInt (4096 + off.toInt)).toInt = 4096 + off.toInt := by
-  have hb : 0 ≤ 4096 + off.toInt ∧ 4096 + off.toInt < 32768 := by
-    obtain ⟨_, _, _, _⟩ := h
-    omega
-  rw [Int16.toInt_ofInt]
-  change (4096 + off.toInt).bmod 65536 = _
-  rw [Int.bmod_eq_emod, Int.emod_eq_of_lt hb.1 (by omega)]
-  simp [show ¬ ((32768 : Int) ≤ 4096 + off.toInt) by omega]
-
-/-- The frame shift agrees with modular machine addresses. -/
-theorem zeroShift_addr (sp : UInt64) {f : Func} {off : Int16} (h : zeroSlot f off) :
-    sp + signExt16 (Int16.ofInt (4096 + off.toInt)) = sp + 4096 + signExt16 off := by
-  rw [signExt16_ofInt, zeroShift_exact h, UInt64.ofInt_add, signExt16_ofInt]
-  exact (UInt64.add_assoc _ _ _).symm
-
-/-- Zeroing a callee frame leaves every word in the caller frame intact. -/
-theorem zeroState_preserves_caller (st : IRState) (f : Func) (offsets : List Int16) (sp : UInt64)
-    (hsp : st.stackPtr = sp + 4096) (hp : ∀ off ∈ offsets, zeroSlot f off)
-    (off : Int16) (ho : off.toInt + 8 ≤ 0) :
-    loadBytes (zeroState st offsets).mem (sp + signExt16 off) .b8 =
-      loadBytes st.mem (sp + signExt16 off) .b8 := by
-  unfold zeroState
-  change loadBytes (packMemory st.mem st.stackPtr (offsets.map (fun a => (a, 0)))) _ _ = _
-  induction offsets generalizing st with
-  | nil => rfl
-  | cons a offsets ih =>
-    rw [List.map_cons, packMemory]
-    have ha := hp a List.mem_cons_self
-    let shifted := Int16.ofInt (4096 + a.toInt)
-    have he : sp + signExt16 shifted = st.stackPtr + signExt16 a := by
-      rw [hsp]
-      exact zeroShift_addr sp ha
-    have hs : separated off shifted := by
-      unfold separated shifted
-      rw [zeroShift_exact ha]
-      have hnonneg : 0 ≤ 4096 + a.toInt := by
-        have hlo := ha.2.2.1
-        omega
-      omega
-    have ht := ih (st.setMem (storeBytes st.mem (st.stackPtr + signExt16 a) .b8 0)) hsp
-      (fun a ha => hp a (List.mem_cons_of_mem _ ha))
-    simp only [IRState.setMem] at ht
-    rw [ht, ← he]
-    exact pack_store_preserves _ sp off shifted 0 hs
-
-/-- Reachable scratch ownership includes every byte initialized in the new hardware frame. -/
-theorem scratch_zero_words {ctx : LowerCtx} {call : CallSyntax} {f : Func} {blk : Block}
-    {zeros : List Int16} {x : Input} {sp : UInt64}
-    (hf : findHelper? ctx.target.helpers.toList call.label = some f)
-    (hb : findBlock? f.blocks.toList 0 = some blk)
-    (hz : zeroPrefix? f blk.stmts.toList = some zeros)
-    (hc : call.zeros = zeroReservations ctx call.label)
-    (hp : ∀ off ∈ reservedOffsets call, PrivateWord x sp off) :
-    ∀ off ∈ zeros, PrivateWord x (sp + 4096) off := by
-  intro off ho i hi
-  have hs := (zeroPrefix_shape hz).2 off ho
-  have hm : Int16.ofInt (4096 + off.toInt) ∈ call.zeros := by
-    rw [hc]
-    simp only [zeroReservations, hf, hb, hz, Bind.bind, Option.bind, Option.getD_some]
-    exact List.mem_map.mpr ⟨off, ho, rfl⟩
-  have hw := hp _ (List.mem_append_right _ hm) i hi
-  rw [zeroShift_addr sp hs] at hw
-  exact hw
-
-/-- A checked prologue preserves the outside-memory relation and runs both prefixes in order. -/
-theorem checkHelperPrefix_sound (p : Program) (ic : IRCursor) (zeros : List Int16)
-    (ptr : VReg) (count : Nat) (regs : List VReg) (values : List UInt64) (x : Input)
-    (sm : UInt64 → UInt8) (hz : zeroPrefix? ic.func ic.stmts = some zeros)
-    (hu : unpackPrefix? ptr count 0 (ic.stmts.drop zeros.length) = some regs)
-    (hlen : values.length = count)
-    (hm : MemAgreeOutside x.privateRegion sm ic.st.mem)
-    (hp : ∀ off ∈ zeros, PrivateWord x ic.st.stackPtr off)
-    (hr : ∀ i (hi : i < values.length), ∀ off : Int16, off.toInt = Int.ofNat (8 * i) →
-      loadBytes (zeroState ic.st zeros).mem (ic.st.vregs ptr + signExt16 off) .b8 = values[i]'hi) :
-    IRSegs p ic { ic with
-      stmts := ic.stmts.drop (zeros.length + count)
-      st := bindParallelVals (zeroState ic.st zeros) (regs.zip values) } ∧
-    MemAgreeOutside x.privateRegion sm
-      (bindParallelVals (zeroState ic.st zeros) (regs.zip values)).mem := by
-  constructor
-  · have hzero := zeroPrefix_run p ic zeros hz
-    have hload := unpackPrefix_run p (zeroCursor ic zeros) ptr count 0 regs values hu hlen
-      (by simpa only [Nat.zero_add, zeroCursor, zeroPrefix_preserves_regs] using hr)
-    exact hzero.trans (by simpa [zeroCursor, List.drop_drop] using hload)
-  · simpa only [bindParallelVals_mem] using zeroPrefix_preserves_outside_private hm zeros hp
-
-/-- The last ABI parameter receives the caller's last argument. -/
-theorem calleeInit_last (caller : IRCursor) (f : Func) (blk : Block) (args : Array VReg)
-    (ptr arg : VReg) (hp : f.params.toList.getLast? = some ptr)
-    (ha : args.toList.getLast? = some arg) (hlen : args.size = f.params.size) :
-    (calleeInit caller f blk args).st.vregs ptr = caller.st.vregs arg := by
-  obtain ⟨ps, hps⟩ := List.getLast?_eq_some_iff.mp hp
-  obtain ⟨rs, hrs⟩ := List.getLast?_eq_some_iff.mp ha
-  have heq : ps.length = rs.length := by
-    have hpl := congrArg List.length hps
-    have hrl := congrArg List.length hrs
-    simp only [Array.length_toList, List.length_append, List.length_singleton] at hpl hrl
-    omega
-  simp only [calleeInit, initFuncIRState, hps, hrs, List.map_append, List.map_cons, List.map_nil]
-  rw [List.zip_append (show ps.length = (rs.map caller.st.vregs).length by simpa using heq)]
-  simp only [bindParallelVals_append, List.zip_cons_cons, List.zip_nil_left, bindParallelVals,
-    IRState.setVReg_same]
 
 /-- Either kind of call statement enters its helper. -/
 theorem push_call (p : Program) (c : IRCursor) (call : CallSyntax) (rest : List Stmt) (f : Func)
@@ -1068,117 +487,32 @@ theorem push_call (p : Program) (c : IRCursor) (call : CallSyntax) (rest : List 
     (hb : findBlock? f.blocks.toList 0 = some blk) :
     StackSegs p (c :: cs) (calleeInit c f blk call.args :: c :: cs) := by
   cases call with
-  | mk result label args pack zeros =>
+  | mk result label args =>
     cases result with
     | word d => exact .step (.push hs hf (by simpa using hlen) hb) (.refl _)
     | tagWord t w => exact .step (.pushTagWord hs hf (by simpa using hlen) hb) (.refl _)
 
-/-- The caller as it stands at the call, after the statements before it. -/
-def callerAt (call : CallSyntax) (ic : IRCursor) (rest : List Stmt) : IRCursor :=
-  { ic with
-    stmts := call.stmt :: rest
-    st := match call.pack with
-      | none => ic.st
-      | some p => (ic.st.setVReg p.ptr (ic.st.stackPtr + signExt16 p.base)).setMem
-          (packMemory ic.st.mem ic.st.stackPtr (p.stores.map (fun w => (w.1, ic.st.vregs w.2)))) }
-
-/-- Execute the entire caller prefix, push the helper, and run its checked load prologue. -/
-theorem packedCall_run (ctx : LowerCtx) (ic : IRCursor) (call : CallSyntax) (pack : Pack)
-    (rest : List Stmt) (f : Func) (blk : Block) (zeros : List Int16)
-    (ptr : VReg) (regs : List VReg) (cs : List IRCursor)
-    (hz : zeroPrefix? f blk.stmts.toList = some zeros)
-    (hslots : ∀ w ∈ pack.stores, w.1.toInt + 8 ≤ 0)
-    (ht : ic.stmts = .stackAddr pack.ptr pack.base ::
-      (pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call.stmt :: rest))
-    (hn : ∀ w ∈ pack.stores, w.2 ≠ pack.ptr)
-    (hf : findHelper? ctx.target.helpers.toList call.label = some f)
-    (hb : findBlock? f.blocks.toList 0 = some blk)
-    (hp : f.params.toList.getLast? = some ptr)
-    (ha : call.args.toList.getLast? = some pack.ptr)
-    (hlen : call.args.size = f.params.size)
-    (hu : unpackPrefix? ptr pack.stores.length 0 (blk.stmts.toList.drop zeros.length) = some regs)
-    (hs : pack.stores.Pairwise (fun a b => separated a.1 b.1))
-    (ho : ∀ i (hi : i < pack.stores.length),
-      (pack.stores[i]'hi).1.toInt = pack.base.toInt + Int.ofNat (8 * i)) :
-    let caller : IRCursor := { ic with
-      stmts := call.stmt :: rest
-      st := (ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base)).setMem
-        (packMemory ic.st.mem ic.st.stackPtr (pack.stores.map (fun w => (w.1, ic.st.vregs w.2)))) }
-    let ci := calleeInit caller f blk call.args
-    let ce : IRCursor := { ci with
-      stmts := blk.stmts.toList.drop (zeros.length + pack.stores.length)
-      st := bindParallelVals (zeroState ci.st zeros) (regs.zip (pack.stores.map (fun w => ic.st.vregs w.2))) }
-    StackSegs ctx.target (ic :: cs) (ce :: caller :: cs) := by
-  dsimp only
-  let caller : IRCursor := { ic with
-    stmts := call.stmt :: rest
-    st := (ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base)).setMem
-      (packMemory ic.st.mem ic.st.stackPtr (pack.stores.map (fun w => (w.1, ic.st.vregs w.2)))) }
-  let ci := calleeInit caller f blk call.args
-  have hv : ci.st.vregs ptr = ic.st.stackPtr + signExt16 pack.base := by
-    rw [show ci = calleeInit caller f blk call.args from rfl,
-      calleeInit_last caller f blk call.args ptr pack.ptr hp ha hlen]
-    simp [caller, IRState.setVReg, IRState.setMem]
-  have hzrun := zeroPrefix_run ctx.target ci zeros (by simpa [ci, calleeInit] using hz)
-  have hl := unpackPrefix_run ctx.target (zeroCursor ci zeros) ptr pack.stores.length 0 regs
-    (pack.stores.map (fun w => ic.st.vregs w.2)) hu (by simp) (by
-      intro i hi off hoff
-      have hi' : i < pack.stores.length := by simpa using hi
-      have hslot := hslots (pack.stores[i]'hi') (List.getElem_mem hi')
-      have he : (pack.stores[i]'hi').1.toInt = pack.base.toInt + off.toInt := by
-        simpa only [Nat.zero_add, hoff] using ho i hi'
-      rw [show (zeroCursor ci zeros).st.vregs ptr = ic.st.stackPtr + signExt16 pack.base from hv,
-        offset_add _ _ _ _ he]
-      change loadBytes (zeroState ci.st zeros).mem _ .b8 = _
-      rw [zeroState_preserves_caller ci.st f zeros ic.st.stackPtr
-        (by simp [ci, caller, calleeInit, initFuncIRState, IRState.setMem, IRState.setVReg])
-        (zeroPrefix_shape hz).2 _ hslot]
-      simpa only [ci, caller, calleeInit, initFuncIRState, IRState.setVReg_mem, IRState.setMem_mem,
-        bindParallelVals_mem,
-        List.getElem_map] using
-        packMemory_reads ic.st.mem ic.st.stackPtr (pack.stores.map (fun w => (w.1, ic.st.vregs w.2)))
-          (by simpa only [List.pairwise_map] using hs)
-          _ (List.mem_map.mpr ⟨pack.stores[i]'hi', List.getElem_mem hi', rfl⟩))
-  have hpre := packPrefix_run ctx.target ic pack call.stmt rest ht hn
-  have hpush : StackSegs ctx.target (caller :: cs) (ci :: caller :: cs) :=
-    push_call ctx.target caller call rest f blk cs rfl hf hlen hb
-  exact (StackSegs.of_segs hpre cs).trans (hpush.trans (by
-    simpa only [List.length_map, List.map_map, Function.comp_def, zeroCursor, List.drop_drop, ci, calleeInit] using
-      StackSegs.of_segs (hzrun.trans hl) (caller :: cs)))
-
-/-- Check zero initialization before the optional argument-unpack prefix. -/
-def checkPackedHelper (ctx : LowerCtx) (hb : HelperBinding) : Bool := Id.run do
+/-- A helper binding names a source function and a node at the start of the helper's body. -/
+def checkHelperBinding (ctx : LowerCtx) (hb : HelperBinding) : Bool := Id.run do
   let some decl := findDecl ctx.source hb.declName | return false
   let some f := findHelper? ctx.target.helpers.toList hb.helperLabel | return false
-  let some blk := findBlock? f.blocks.toList 0 | return false
+  let some _ := findBlock? f.blocks.toList 0 | return false
   let some n := ctx.cert.nodes[hb.entryNode]? | return false
-  let some zeros := zeroPrefix? f blk.stmts.toList | return false
-  let extra := n.irLoc.stmtIdx - zeros.length
-  let regs? := if extra = 0 then some [] else do
-    let ptr ← f.params.toList.getLast?
-    unpackPrefix? ptr extra 0 (blk.stmts.toList.drop zeros.length)
-  let some regs := regs? | return false
-  return decide (f.isEntry = false ∧ (extra = 0 ∨ f.params.size = 5) ∧
-    n.irLoc = ⟨some hb.helperLabel, 0, zeros.length + extra⟩ ∧ n.srcCode = decl.body ∧
-    (f.params.toList ++ regs).Nodup)
+  return decide (f.isEntry = false ∧ n.irLoc = ⟨some hb.helperLabel, 0, 0⟩ ∧ n.srcCode = decl.body ∧
+    f.params.toList.Nodup)
 
-/-- Independent helper bindings certify both prefixes and the exact source-body cursor. -/
-def PackedHelperValid (ctx : LowerCtx) (hb : HelperBinding) : Prop :=
-  ∃ decl f blk n zeros regs,
+/-- What `checkHelperBinding` accepts. -/
+def HelperBindingValid (ctx : LowerCtx) (hb : HelperBinding) : Prop :=
+  ∃ decl f blk n,
     findDecl ctx.source hb.declName = some decl ∧
     findHelper? ctx.target.helpers.toList hb.helperLabel = some f ∧
     findBlock? f.blocks.toList 0 = some blk ∧ ctx.cert.nodes[hb.entryNode]? = some n ∧
-    zeroPrefix? f blk.stmts.toList = some zeros ∧
-    (if n.irLoc.stmtIdx - zeros.length = 0 then some [] else do
-      let ptr ← f.params.toList.getLast?
-      unpackPrefix? ptr (n.irLoc.stmtIdx - zeros.length) 0 (blk.stmts.toList.drop zeros.length)) = some regs ∧
-    f.isEntry = false ∧ (n.irLoc.stmtIdx - zeros.length = 0 ∨ f.params.size = 5) ∧
-    n.irLoc = ⟨some hb.helperLabel, 0, zeros.length + (n.irLoc.stmtIdx - zeros.length)⟩ ∧
-    n.srcCode = decl.body ∧ (f.params.toList ++ regs).Nodup
+    f.isEntry = false ∧ n.irLoc = ⟨some hb.helperLabel, 0, 0⟩ ∧ n.srcCode = decl.body ∧
+    f.params.toList.Nodup
 
-theorem checkPackedHelper_sound (ctx : LowerCtx) (hb : HelperBinding)
-    (h : checkPackedHelper ctx hb = true) : PackedHelperValid ctx hb := by
-  unfold checkPackedHelper at h
+theorem checkHelperBinding_sound (ctx : LowerCtx) (hb : HelperBinding)
+    (h : checkHelperBinding ctx hb = true) : HelperBindingValid ctx hb := by
+  unfold checkHelperBinding at h
   dsimp only [Id.run, Bind.bind, Pure.pure] at h
   split at h
   all_goals try contradiction
@@ -1192,52 +526,12 @@ theorem checkPackedHelper_sound (ctx : LowerCtx) (hb : HelperBinding)
   split at h
   all_goals try contradiction
   rename_i n hn
-  split at h
-  all_goals try contradiction
-  rename_i zeros hz
-  split at h
-  all_goals try contradiction
-  rename_i regs hregs
-  exact ⟨decl, f, blk, n, zeros, regs, hdecl, hf, hblk, hn, hz, hregs, of_decide_eq_true h⟩
-
-/-- A syntactically reconstructed argument list and the callee's unpack destinations. -/
-structure PackedArgs where
-  call : CallSyntax
-  mode : Mode
-  sourceRegs : List VReg
-  calleeRegs : List VReg
-
-/-- Parse a packed call using exact source binding, signed offsets, and positional registers.
-    This is finite syntax validation, without a per-node execution conclusion. -/
-def packedArgs? (ctx : LowerCtx) (n : LowerNode) : Option PackedArgs := do
-  let .letBind _ (.app fn args) _ := n.srcCode | none
-  let call ← callSyntax? ctx n
-  let some pack := call.pack | none
-  let m ← siteMode? ctx n
-  let jc :: _ := n.succs | none
-  let decl ← findDecl ctx.source fn
-  let hf ← findHelper? ctx.target.helpers.toList call.label
-  let cb ← findBlock? hf.blocks.toList 0
-  let c ← ctx.cert.nodes[jc]?
-  let ptr ← hf.params.toList.getLast?
-  let zeros ← zeroPrefix? hf cb.stmts.toList
-  let regs ← unpackPrefix? ptr pack.stores.length 0 (cb.stmts.toList.drop zeros.length)
-  let full := call.args.toList.take 4 ++ pack.stores.map Prod.snd
-  let _reps ← argumentReps n.varMap args full
-  if n.rule ≠ .argPack ∨ full.length ≤ 7 ∨ call.args.size ≠ 5 ∨
-      call.args.toList.getLast? ≠ some pack.ptr ∨ hf.params.size ≠ 5 ∨
-      hf.isEntry ≠ false ∨ decl.params.length ≠ args.length ∨
-      c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, zeros.length + pack.stores.length⟩ ∨
-      ¬ (hf.params.toList ++ regs).Nodup then none else do
-    if !(ctx.cert.helpers.toList.any (fun hb =>
-        decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) ∨
-        !(bufferSafe ctx n call) then none else
-      pure ⟨call, m, full, hf.params.toList.take 4 ++ regs⟩
+  exact ⟨decl, f, blk, n, hdecl, hf, hblk, hn, of_decide_eq_true h⟩
 
 /-- Generalized helper links preserve all the original non-helper graph checks. -/
 def checkNodeLinksABI (ctx : LowerCtx) : Bool :=
   checkNodeLinks { ctx with cert := { ctx.cert with helpers := #[] } } &&
-    ctx.cert.helpers.toList.all (checkPackedHelper ctx)
+    ctx.cert.helpers.toList.all (checkHelperBinding ctx)
 
 /-- ABI link checking retains ordinary entry, successor, join, location, and rodata checks. -/
 theorem checkNodeLinksABI_graph (ctx : LowerCtx) (h : checkNodeLinksABI ctx = true) :
@@ -1247,18 +541,17 @@ theorem checkNodeLinksABI_graph (ctx : LowerCtx) (h : checkNodeLinksABI ctx = tr
 /-- Each original helper binding is checked independently of the non-helper graph checks. -/
 theorem checkNodeLinksABI_helpers (ctx : LowerCtx) (h : checkNodeLinksABI ctx = true)
     (b : HelperBinding) (hb : b ∈ ctx.cert.helpers.toList) :
-    checkHelper ctx b = true ∨ PackedHelperValid ctx b := by
+    checkHelper ctx b = true ∨ HelperBindingValid ctx b := by
   have hh := (List.all_eq_true.mp (Bool.and_eq_true_iff.mp h).2) b hb
-  exact Or.inr (checkPackedHelper_sound ctx b hh)
+  exact Or.inr (checkHelperBinding_sound ctx b hh)
 
 /-- Composition keeps the structural checker premise at the ABI-facing boundary. -/
 theorem simulation_compose_abi (ctx : LowerCtx) (hLinks : checkNodeLinksABI ctx = true)
     (hEntry : EntryRelWith abiK ctx) (hSim : ∀ n ∈ ctx.cert.nodes.toList, ABISim ctx n) :
-    ∀ x y, MonoHalts ctx.source ctx.rodata x y →
-      (∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → ABIScratch ctx x s) →
-      ∃ z, IRHalts ctx.target x z ∧ ObsEq x y z := by
+    ∀ x y, MonoHalts ctx.source ctx.rodata x y → ∃ z, IRHalts ctx.target x z ∧ ObsEq x y z := by
   have _hValid := checkNodeLinksABI_graph ctx hLinks
-  exact simulation_compose_with abi_empty (ABIScratch ctx) ctx hEntry hSim
+  intro x y hy
+  exact simulation_compose_with abi_empty (fun _ _ => True) ctx hEntry hSim x y hy (fun _ _ => trivial)
 
 private theorem ctor_fields_sound {m : VarMap} {env : MonoEnv} {st : IRState}
     (hm : ∀ p ∈ m, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
@@ -1392,7 +685,7 @@ def checkFallibleResumes (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
   let some (.ctorTag 1 [.reg errReg, .erased]) := err.varMap.lookup? dst | return false
   let common := decide (tag ≠ word ∧
     blk.term = .brCmpImm .eq tag 0 ok.irLoc.blockId #[] err.irLoc.blockId #[] ∧
-    blk.stmts.size = n.irLoc.stmtIdx + call.prelude.length + 1 ∧
+    blk.stmts.size = n.irLoc.stmtIdx + 1 ∧
     okBlk.params = #[] ∧ errBlk.params = #[] ∧
     errBlk.stmts.toList.head? = some (.mov errReg word) ∧
     err.irLoc.stmtIdx = 1 ∧
@@ -1411,119 +704,68 @@ def checkFallibleResumes (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
       resumeArmSafe ctx n ok dst body tag word (some okReg)
         (.ctorTag 0 [sg.okPayloadRep okReg, .erased]))
 
-/-- Reconstruct the positional call operands for the packed and two-result forms. -/
-def callArgs? (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
-    (mode : Mode) (f : Func) : Option PackedArgs :=
-  match n.rule, call.pack, mode with
-    | .argPack, some _, _ => packedArgs? ctx n
-    | .helperCall, none, some _ =>
-      if call.args.size = f.params.size ∧ call.args.size ≤ 7 then
-        some ⟨call, mode, call.args.toList, f.params.toList⟩
-      else none
-    | _, _, _ => none
-
-/-- Validate the continuation selected by the syntax-derived calling convention. -/
-def callResumes (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (call : CallSyntax)
-    (mode : Mode) : Bool :=
-  match mode with
-    | none => match call.result with
-      | .word d => decide (resumeSafe ctx
-          { n with irLoc := { n.irLoc with stmtIdx := n.irLoc.stmtIdx + call.prelude.length } }
-          s dst d)
-      | .tagWord _ _ => false
-    | some sg => checkFallibleResumes ctx n call sg
-
-/-- One parser for packed scalar, packed tagged, and standalone tagged helper calls. -/
-def checkedCall? (ctx : LowerCtx) (n : LowerNode) : Option PackedArgs := do
-  let .letBind dst (.app fn args) _ := n.srcCode | none
+/-- The parser of a two-result helper call. It returns the call statement it accepted. -/
+def checkedCall? (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
+  let .letBind _ (.app fn args) _ := n.srcCode | none
   let call ← callSyntax? ctx n
-  let mode ← siteMode? ctx n
+  let some sg ← siteMode? ctx n | none
   let jc :: jr :: _ := n.succs | none
   let decl ← findDecl ctx.source fn
   let f ← findHelper? ctx.target.helpers.toList call.label
-  let cb ← findBlock? f.blocks.toList 0
-  let zeros ← zeroPrefix? f cb.stmts.toList
+  let _ ← findBlock? f.blocks.toList 0
   let c ← ctx.cert.nodes[jc]?
-  let s ← ctx.cert.nodes[jr]?
-  let parsed ← callArgs? ctx n call mode f
-  let rs ← argumentReps n.varMap args parsed.sourceRegs
+  let _ ← ctx.cert.nodes[jr]?
+  let rs ← argumentReps n.varMap args call.args.toList
   let sm ← bindReps [] decl.params rs
-  let im ← bindReps [] parsed.calleeRegs (parsed.sourceRegs.map VarRep.reg)
-  if parsed.call ≠ call ∨ parsed.mode ≠ mode ∨
-      classification? ctx call.label ≠ some mode ∨ modeOf ctx c.irLoc.helperLabel? ≠ mode ∨
+  let im ← bindReps [] f.params.toList (call.args.toList.map VarRep.reg)
+  if classification? ctx call.label ≠ some (some sg) ∨ modeOf ctx c.irLoc.helperLabel? ≠ some sg ∨
       f.isEntry ≠ false ∨ decl.params.length ≠ args.length ∨ call.args.size ≠ f.params.size ∨
-      c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, zeros.length + call.stores.length⟩ ∨
+      ¬ (call.args.size ≤ 7) ∨ c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, 0⟩ ∨
       ¬ (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∨ c.jpMap ≠ [] ∨
-      ¬ f.params.toList.Nodup ∨ ¬ parsed.calleeRegs.Nodup ∨
-      !(call.pack.all (fun pack => decide (pack.ptr ∉ parsed.sourceRegs ∧
-        (∀ p ∈ n.varMap, avoids pack.ptr p.2 = true) ∧ jpProtected ctx pack.ptr n.jpMap))) ∨
+      ¬ f.params.toList.Nodup ∨
       ¬ (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∨
       !(ctx.cert.helpers.toList.any (fun hb =>
-        decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) ∨
-      !(bufferSafe ctx n call) ∨
-      ¬ (bufferOffsets call).Pairwise separated then none else do
+        decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) then none else do
     if !(c.varMap.all (fun p => match sm.lookup? p.1 with
       | some sr => repMatchesMap im p.2 sr
-      | none => false)) then none else do
-      let resumes := callResumes ctx n s dst call mode
-      if resumes then pure parsed else none
+      | none => false)) then none else
+      if checkFallibleResumes ctx n call sg then pure call else none
 
-/-- Validate packed scalar or packed fallible calls without changing the legacy call checker. -/
-def checkArgPack (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .argPack && (checkedCall? ctx n).isSome
-
-/-- Validate a two-result call without a pack through the same parser as argument packs. -/
+/-- Validate a two-result call. -/
 def checkFallibleCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperCall && (checkedCall? ctx n).isSome
 
-/-- Checked call parser using a precomputed `ModeTable`. -/
-def checkedCallWith? (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Option PackedArgs := do
-  let .letBind dst (.app fn args) _ := n.srcCode | none
+/-- `checkedCall?` with a precomputed `ModeTable`. -/
+def checkedCallWith? (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
+  let .letBind _ (.app fn args) _ := n.srcCode | none
   let call ← callSyntax? ctx n
-  let mode ← siteMode? ctx n
+  let some sg ← siteMode? ctx n | none
   let jc :: jr :: _ := n.succs | none
   let decl ← findDecl ctx.source fn
   let f ← findHelper? ctx.target.helpers.toList call.label
-  let cb ← findBlock? f.blocks.toList 0
-  let zeros ← zeroPrefix? f cb.stmts.toList
+  let _ ← findBlock? f.blocks.toList 0
   let c ← ctx.cert.nodes[jc]?
-  let s ← ctx.cert.nodes[jr]?
-  let parsed ← callArgs? ctx n call mode f
-  let rs ← argumentReps n.varMap args parsed.sourceRegs
+  let _ ← ctx.cert.nodes[jr]?
+  let rs ← argumentReps n.varMap args call.args.toList
   let sm ← bindReps [] decl.params rs
-  let im ← bindReps [] parsed.calleeRegs (parsed.sourceRegs.map VarRep.reg)
-  if parsed.call ≠ call ∨ parsed.mode ≠ mode ∨
-      classificationWith mt call.label ≠ some mode ∨
-      modeOfWith mt c.irLoc.helperLabel? ≠ mode ∨
+  let im ← bindReps [] f.params.toList (call.args.toList.map VarRep.reg)
+  if classificationWith mt call.label ≠ some (some sg) ∨ modeOfWith mt c.irLoc.helperLabel? ≠ some sg ∨
       f.isEntry ≠ false ∨ decl.params.length ≠ args.length ∨ call.args.size ≠ f.params.size ∨
-      c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, zeros.length + call.stores.length⟩ ∨
+      ¬ (call.args.size ≤ 7) ∨ c.srcCode ≠ decl.body ∨ c.irLoc ≠ ⟨some call.label, 0, 0⟩ ∨
       ¬ (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∨ c.jpMap ≠ [] ∨
-      ¬ f.params.toList.Nodup ∨ ¬ parsed.calleeRegs.Nodup ∨
-      !(call.pack.all (fun pack => decide (pack.ptr ∉ parsed.sourceRegs ∧
-        (∀ p ∈ n.varMap, avoids pack.ptr p.2 = true) ∧ jpProtected ctx pack.ptr n.jpMap))) ∨
+      ¬ f.params.toList.Nodup ∨
       ¬ (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∨
       !(ctx.cert.helpers.toList.any (fun hb =>
-        decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) ∨
-      !(bufferSafe ctx n call) ∨
-      ¬ (bufferOffsets call).Pairwise separated then none else do
+        decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) then none else do
     if !(c.varMap.all (fun p => match sm.lookup? p.1 with
       | some sr => repMatchesMap im p.2 sr
-      | none => false)) then none else do
-      let resumes := callResumes ctx n s dst call mode
-      if resumes then pure parsed else none
+      | none => false)) then none else
+      if checkFallibleResumes ctx n call sg then pure call else none
 
 theorem checkedCallWith?_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
     checkedCallWith? (buildModeTable ctx) ctx n = checkedCall? ctx n := by
   unfold checkedCallWith? checkedCall?
   simp only [classificationWith_buildModeTable, modeOfWith_buildModeTable]
-
-/-- Validate packed calls using a precomputed `ModeTable`. -/
-def checkArgPackWith (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .argPack && (checkedCallWith? mt ctx n).isSome
-
-theorem checkArgPackWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
-    checkArgPackWith (buildModeTable ctx) ctx n = checkArgPack ctx n := by
-  simp only [checkArgPackWith, checkArgPack, checkedCallWith?_buildModeTable]
 
 /-- Validate standalone fallible calls using a precomputed `ModeTable`. -/
 def checkFallibleCallWith (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -1618,193 +860,6 @@ private theorem bind_regs_of_values (st base ce : IRState) {ps rs : List VReg} {
       intro r
       rfl) h r
 
-private theorem packedArgs_shape {ctx : LowerCtx} {n : LowerNode} {parsed : PackedArgs}
-    {call : CallSyntax} {pack : Pack} {f : Func} {cb : Block} {zeros : List Int16}
-    (hz : zeroPrefix? f cb.stmts.toList = some zeros)
-    (h : packedArgs? ctx n = some parsed) (hc : callSyntax? ctx n = some call)
-    (hp : call.pack = some pack)
-    (hf : findHelper? ctx.target.helpers.toList call.label = some f)
-    (hb : findBlock? f.blocks.toList 0 = some cb) :
-    ∃ ptr regs, f.params.toList.getLast? = some ptr ∧
-      call.args.toList.getLast? = some pack.ptr ∧
-      unpackPrefix? ptr pack.stores.length 0 (cb.stmts.toList.drop zeros.length) = some regs ∧
-      (f.params.toList ++ regs).Nodup ∧
-      parsed.sourceRegs = call.args.toList.dropLast ++ pack.stores.map Prod.snd ∧
-      parsed.calleeRegs = f.params.toList.dropLast ++ regs := by
-  unfold packedArgs? at h
-  try dsimp only [Bind.bind, Option.bind] at h
-  split at h
-  all_goals try contradiction
-  simp only [hc, hp, hf, hb] at h
-  cases hm : siteMode? ctx n with
-  | none => simp [hm] at h
-  | some m =>
-    simp only [hm] at h
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    all_goals try contradiction
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    all_goals try contradiction
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    all_goals try contradiction
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    all_goals try contradiction
-    rename_i ptr hptr
-    simp only [hz] at h
-    split at h
-    all_goals try contradiction
-    rename_i regs hregs
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    all_goals try contradiction
-    try dsimp only [Bind.bind, Option.bind] at h
-    split at h
-    next hbad => contradiction
-    next hgood =>
-      simp only [not_or, ne_eq, Decidable.not_not] at hgood
-      obtain ⟨_, _, hsize, hlast, hfsize, _, _, _, _, hnodup⟩ := hgood
-      try dsimp only [Bind.bind, Option.bind] at h
-      split at h
-      next => contradiction
-      next =>
-        cases h
-        refine ⟨ptr, regs, hptr, hlast, hregs, hnodup, ?_, ?_⟩
-        · congr 1
-          rw [List.dropLast_eq_take]
-          congr 1
-          simp [hsize]
-        · congr 1
-          rw [List.dropLast_eq_take]
-          congr 1
-          simp [hfsize]
-
-private theorem callArgs_shape_packed {ctx : LowerCtx} {n : LowerNode} {parsed : PackedArgs}
-    {call : CallSyntax} {pack : Pack} {mode : Mode} {f : Func} {cb : Block} {zeros : List Int16}
-    (hz : zeroPrefix? f cb.stmts.toList = some zeros)
-    (h : callArgs? ctx n call mode f = some parsed)
-    (hc : callSyntax? ctx n = some call) (hp : call.pack = some pack)
-    (hf : findHelper? ctx.target.helpers.toList call.label = some f)
-    (hb : findBlock? f.blocks.toList 0 = some cb) :
-    ∃ ptr regs, f.params.toList.getLast? = some ptr ∧
-      call.args.toList.getLast? = some pack.ptr ∧
-      unpackPrefix? ptr pack.stores.length 0 (cb.stmts.toList.drop zeros.length) = some regs ∧
-      (f.params.toList ++ regs).Nodup ∧
-      parsed.sourceRegs = call.args.toList.dropLast ++ pack.stores.map Prod.snd ∧
-      parsed.calleeRegs = f.params.toList.dropLast ++ regs := by
-  unfold callArgs? at h
-  rw [hp] at h
-  split at h
-  · exact packedArgs_shape hz h hc hp hf hb
-  · rename_i hnone
-    contradiction
-  · contradiction
-
-private theorem callArgs_shape_bare {ctx : LowerCtx} {n : LowerNode} {parsed : PackedArgs}
-    {call : CallSyntax} {mode : Mode} {f : Func}
-    (h : callArgs? ctx n call mode f = some parsed) (hp : call.pack = none) :
-    call.args.size = f.params.size ∧ parsed.sourceRegs = call.args.toList ∧
-      parsed.calleeRegs = f.params.toList := by
-  unfold callArgs? at h
-  rw [hp] at h
-  split at h
-  · rename_i hsome
-    contradiction
-  · split at h
-    next hgood =>
-      cases h
-      exact ⟨hgood.1, rfl, rfl⟩
-    next => contradiction
-  · contradiction
-
-private theorem bindParallelVals_congr_at (a b : IRState) (bs : List (VReg × UInt64))
-    (r : VReg) (h : a.vregs r = b.vregs r) :
-    (bindParallelVals a bs).vregs r = (bindParallelVals b bs).vregs r := by
-  induction bs generalizing a b with
-  | nil => exact h
-  | cons w bs ih =>
-    apply ih
-    simp only [IRState.setVReg]
-    split
-    · rfl
-    · exact h
-
-private theorem callee_values (st : IRState) (caller : IRCursor) (f : Func) (cb : Block)
-    (call : CallSyntax) (pack : Pack) (ptr : VReg) (regs : List VReg)
-    (hp : f.params.toList.getLast? = some ptr)
-    (ha : call.args.toList.getLast? = some pack.ptr)
-    (hlen : call.args.size = f.params.size)
-    (hn : (f.params.toList ++ regs).Nodup)
-    (hv : ∀ r ∈ call.args.toList.dropLast, caller.st.vregs r = st.vregs r) :
-    let ci := calleeInit caller f cb call.args
-    let ce := bindParallelVals ci.st (regs.zip (pack.stores.map (fun w => st.vregs w.2)))
-    ∀ r ∈ f.params.toList.dropLast ++ regs,
-      ce.vregs r = (bindParallelVals
-        { vregs := fun _ => 0, mem := caller.st.mem, stackPtr := caller.st.stackPtr + 4096,
-          rodataBase := caller.st.rodataBase, rodataBytes := caller.st.rodataBytes }
-        ((f.params.toList.dropLast ++ regs).zip
-          ((call.args.toList.dropLast ++ pack.stores.map Prod.snd).map st.vregs))).vregs r := by
-  obtain ⟨ps, hps⟩ := List.getLast?_eq_some_iff.mp hp
-  obtain ⟨rs, hrs⟩ := List.getLast?_eq_some_iff.mp ha
-  have heq : ps.length = rs.length := by
-    have h1 := congrArg List.length hps
-    have h2 := congrArg List.length hrs
-    simp only [Array.length_toList, List.length_append, List.length_singleton] at h1 h2
-    omega
-  have hvals : rs.map caller.st.vregs = rs.map st.vregs := by
-    apply List.map_congr_left
-    intro r hr
-    exact hv r (by simpa [hrs] using hr)
-  have hnot : ∀ r ∈ ps ++ regs, r ≠ ptr := by
-    rw [hps] at hn
-    obtain ⟨hpre, hreg, hdis⟩ := List.nodup_append.mp hn
-    obtain ⟨_, _, hptr⟩ := List.nodup_append.mp hpre
-    intro r hr he
-    subst r
-    rcases List.mem_append.mp hr with hr | hr
-    · exact hptr ptr hr ptr (by simp) rfl
-    · exact hdis ptr (by simp) ptr hr rfl
-  dsimp only
-  simp only [hps, hrs, List.dropLast_concat, List.map_append,
-    List.map_cons, List.map_nil, calleeInit, initFuncIRState]
-  rw [List.zip_append (by simpa using heq), bindParallelVals_append]
-  simp only [List.zip_cons_cons, List.zip_nil_left, bindParallelVals]
-  rw [hvals, List.zip_append (by simpa using heq), bindParallelVals_append]
-  intro r hr
-  simp only [List.map_map, Function.comp_def]
-  apply bindParallelVals_congr_at
-  simp [IRState.setVReg, hnot r hr]
-
-private theorem unpackPrefix_avoids {ptr : VReg} {count offset : Nat} {stmts : List Stmt}
-    {regs : List VReg} (h : unpackPrefix? ptr count offset stmts = some regs) : ptr ∉ regs := by
-  induction count generalizing offset stmts regs with
-  | zero =>
-    cases h
-    simp
-  | succ count ih =>
-    cases stmts with
-    | nil => contradiction
-    | cons stmt stmts =>
-      cases stmt
-      all_goals try contradiction
-      case load size dst base off =>
-        cases size
-        all_goals try contradiction
-        case b8 =>
-          simp only [unpackPrefix?] at h
-          split at h
-          next => contradiction
-          next hc =>
-            cases ht : unpackPrefix? ptr count (offset + 1) stmts with
-            | none => simp [ht] at h
-            | some tail =>
-              simp only [ht, Bind.bind, Option.bind, Pure.pure, Option.some.injEq] at h
-              subst regs
-              simp only [List.mem_cons, not_or]
-              exact ⟨fun he => hc (Or.inr (Or.inl he.symm)), ih ht⟩
-
 private theorem resumeArmSafe_wait {ctx : LowerCtx} {n s : LowerNode}
     {dst : MonoVar} {body : MonoCode} {tag word : VReg} {payload : Option VReg} {rep : VarRep}
     {caller : IRCursor} {env : MonoEnv} {depth : Nat}
@@ -1828,24 +883,6 @@ private theorem resumeArmSafe_wait {ctx : LowerCtx} {n s : LowerNode}
     exact hv p hmem'
   · simpa only [hjps] using hj
 
-private theorem bufferSafe_sound {ctx : LowerCtx} {n : LowerNode} {call : CallSyntax}
-    {pack : Pack} {f : Func}
-    (h : bufferSafe ctx n call = true) (hp : call.pack = some pack)
-    (hf : n.irLoc.func? ctx.target = some f) :
-    pack.base.toInt % 8 = 0 ∧
-    (∀ i (hi : i < pack.stores.length),
-      (pack.stores[i]'hi).1.toInt = pack.base.toInt + Int.ofNat (8 * i)) ∧
-    (∀ off ∈ bufferOffsets call, slotInFrame f off) := by
-  simp only [bufferSafe, hf, hp, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨⟨halign, hslots⟩, hframe⟩ := h
-  refine ⟨halign, ?_, ?_⟩
-  · intro i hi
-    have hm : (pack.stores[i], i) ∈ pack.stores.zipIdx := by
-      exact List.mem_iff_getElem.mpr ⟨i, by simpa using hi, by simp⟩
-    exact of_decide_eq_true ((List.all_eq_true.mp hslots) _ hm)
-  · intro off ho
-    exact of_decide_eq_true ((List.all_eq_true.mp hframe) off ho)
-
 private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
     {dst : MonoVar} {fn : Lean.Name} {args : List MonoAtom} {body : MonoCode}
     {jc jr : Nat} {tail : List Nat} {call : CallSyntax} {sg : Sig}
@@ -1856,7 +893,7 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
     (hsucc : n.succs = jc :: jr :: tail) (hs : ctx.cert.nodes[jr]? = some s)
     (hfunc : n.irLoc.func? ctx.target = some caller.func) (hbid : caller.bid = n.irLoc.blockId)
     (hblock : findBlock? caller.func.blocks.toList caller.bid = some blk)
-    (hlen : (blk.stmts.toList.drop n.irLoc.stmtIdx).length = call.prelude.length + 1 + rest.length)
+    (hlen : (blk.stmts.toList.drop n.irLoc.stmtIdx).length = 1 + rest.length)
     (hstmts : caller.stmts = call.stmt :: rest)
     (hclass : classification? ctx call.label = some (some sg))
     (hsp : caller.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * depth))
@@ -1899,7 +936,7 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
       have finish (payload : Option VReg)
           (hcommon : tag ≠ word ∧
             blk.term = .brCmpImm .eq tag 0 s.irLoc.blockId #[] err.irLoc.blockId #[] ∧
-            blk.stmts.size = n.irLoc.stmtIdx + call.prelude.length + 1 ∧
+            blk.stmts.size = n.irLoc.stmtIdx + 1 ∧
             okBlk.params = #[] ∧ errBlk.params = #[] ∧
             errBlk.stmts.toList.head? = some (.mov errReg word) ∧
             err.irLoc.stmtIdx = 1 ∧
@@ -1943,29 +980,22 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
         simp only [hunit]
         exact ⟨okReg, rfl, hload, hidx, resumeArmSafe_wait hsafe hfunc hd hv hj⟩
 
-theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList) (parsed : PackedArgs)
-    (h : checkedCall? ctx n = some parsed)
-    (hlen : ∀ {x ic k ks cs}, K ctx n x ic k ks cs → ks.length ≤ k.length)
-    (hpush : ∀ {x dst body env k ks cs ic caller ce jc jr tail c s call mode blk rest},
-      callSyntax? ctx n = some call → siteMode? ctx n = some mode →
+theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
+    (h : checkedCall? ctx n = some call)
+    (hpush : ∀ {x dst body env k ks cs ic ce jc jr tail c s sg blk rest},
+      callSyntax? ctx n = some call → siteMode? ctx n = some (some sg) →
       n.succs = jc :: jr :: tail → ctx.cert.nodes[jc]? = some c → ctx.cert.nodes[jr]? = some s →
-      modeOf ctx c.irLoc.helperLabel? = mode →
+      modeOf ctx c.irLoc.helperLabel? = some sg →
       n.irLoc.func? ctx.target = some ic.func → ic.bid = n.irLoc.blockId →
       findBlock? ic.func.blocks.toList ic.bid = some blk →
       ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx →
-      ic.stmts = call.prelude ++ call.stmt :: rest →
-      (∀ p ∈ call.pack, ∀ w ∈ p.stores, w.2 ≠ p.ptr) →
-      caller = callerAt call ic rest →
-      (match mode with
-        | none => Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ caller ks.length
-            n.irLoc.helperLabel? none
-        | some sg => ∃ je err, tail = [je] ∧ ctx.cert.nodes[je]? = some err ∧
-            FallibleWaitFor ctx x dst body env ⟨jr, call.result.dst?⟩ caller ks.length
-              n.irLoc.helperLabel? sg je s err) →
+      ic.stmts = call.stmt :: rest →
+      (∃ je err, tail = [je] ∧ ctx.cert.nodes[je]? = some err ∧
+        FallibleWaitFor ctx x dst body env ⟨jr, call.result.dst?⟩ ic ks.length n.irLoc.helperLabel?
+          sg je s err) →
       K ctx n x ic k ks cs →
-      K ctx c x ce (.call dst body env :: k) (⟨jr, call.result.dst?⟩ :: ks) (caller :: cs)) :
-    NodeSimulationWith K (ABIScratch ctx) ctx n := by
+      K ctx c x ce (.call dst body env :: k) (⟨jr, call.result.dst?⟩ :: ks) (ic :: cs)) :
+    NodeSimulationWith K (fun _ _ => True) ctx n := by
   unfold checkedCall? at h
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
@@ -1973,11 +1003,15 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
   rename_i dst fn args body hcode
   split at h
   all_goals try contradiction
-  rename_i call hcall
+  rename_i call' hcall
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
   all_goals try contradiction
   rename_i mode hmode
+  try dsimp only [Bind.bind, Option.bind] at h
+  split at h
+  all_goals try contradiction
+  rename_i sg
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
   all_goals try contradiction
@@ -1997,19 +1031,11 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
   all_goals try contradiction
-  rename_i zeros hzeros
-  try dsimp only [Bind.bind, Option.bind] at h
-  split at h
-  all_goals try contradiction
   rename_i c hc
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
   all_goals try contradiction
   rename_i s hs
-  try dsimp only [Bind.bind, Option.bind] at h
-  split at h
-  all_goals try contradiction
-  rename_i plan hplan
   try dsimp only [Bind.bind, Option.bind] at h
   split at h
   all_goals try contradiction
@@ -2027,8 +1053,8 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
   next => contradiction
   next hgood =>
     simp only [not_or, ne_eq, Decidable.not_not, Bool.not_eq_true, Bool.not_eq_false'] at hgood
-    obtain ⟨hpcall, hpmode, hclass, hcmode, hentry, harity, hsize, hbody, hloc,
-      hdepthNeg, hjnil, hparams, hregs, hpacksafe, hcoverage, hbinding, hbuffer, hsep⟩ := hgood
+    obtain ⟨hclass, hcmode, hentry, harity, hsize, _, hbody, hloc, hdepthNeg, hjnil, hparams,
+      hcoverage, hbinding⟩ := hgood
     have hdepth := Decidable.or_iff_not_not_and_not.mpr hdepthNeg
     try dsimp only [Bind.bind, Option.bind] at h
     split at h
@@ -2038,173 +1064,33 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
       split at h
       next hresume =>
         cases h
-        intro ks x ms ic cs hrel hscratch
+        intro ks x ms ic cs hrel _
         obtain ⟨code, env, k, mc, hms, he, hk, hd, hfunc, hb,
           ⟨blk, hblock, hstmts⟩, hm, hh, hsp, hro, hvarsrel, hjps⟩ := hrel
         have hcode' : code = .letBind dst (.app fn args) body := he.trans hcode
         subst code
         subst ms
-        have hklen : ks.length ≤ k.length := hlen hk
-        have hprivate := scratch_at_node (n := n) (by simpa only [hcode] using hscratch)
-          hn hd hklen hsp hcall hmode hbuffer
-        have hentered : ∃ (rest : List Stmt) (regs : List VReg),
-            ic.stmts = call.prelude ++ call.stmt :: rest ∧
-            (∀ p ∈ call.pack, ∀ w ∈ p.stores, w.2 ≠ p.ptr) ∧
-            MemAgreeOutside x.privateRegion mc.mem (callerAt call ic rest).st.mem ∧
-            (∀ p ∈ n.varMap, ∃ v, env.vars p.1 = some v ∧
-              p.2.Matches (callerAt call ic rest).st v) ∧
-            JpEnvRel ctx n.jpMap env.jps (callerAt call ic rest).st ∧
-            let ci := calleeInit (callerAt call ic rest) f cb call.args
-            let ce : IRCursor := { ci with
-              stmts := cb.stmts.toList.drop (zeros.length + call.stores.length)
-              st := bindParallelVals (zeroState ci.st zeros)
-                (regs.zip (call.stores.map (fun w => ic.st.vregs w.2))) }
-            StackSegs ctx.target (ic :: cs) (ce :: callerAt call ic rest :: cs) ∧
-              (∀ r ∈ parsed.calleeRegs, ce.st.vregs r = (bindParallelVals
-                { vregs := fun _ => 0, mem := (callerAt call ic rest).st.mem
-                  stackPtr := (callerAt call ic rest).st.stackPtr + 4096
-                  rodataBase := (callerAt call ic rest).st.rodataBase
-                  rodataBytes := (callerAt call ic rest).st.rodataBytes }
-                (parsed.calleeRegs.zip (parsed.sourceRegs.map ic.st.vregs))).vregs r) := by
-          cases hpack : call.pack with
-          | none =>
-            obtain ⟨hasize, hsource, hcallee⟩ := callArgs_shape_bare hplan hpack
-            have hpre : call.prelude = [] := by simp [CallSyntax.prelude, hpack]
-            have hstores : call.stores = [] := by simp [CallSyntax.stores, hpack]
-            have hhead : ∃ rest, ic.stmts = call.stmt :: rest := by
-              have hc := hcall
-              simp only [callSyntax?, hfunc, Bind.bind, Option.bind, ← hb, hblock, ← hstmts] at hc
-              split at hc
-              next dst' lbl args' rest hst =>
-                cases hc
-                exact ⟨rest, hst⟩
-              next t w lbl args' rest hst =>
-                cases hc
-                exact ⟨rest, hst⟩
-              next ptr base rest hst =>
-                cases hs' : storesCall? rest with
-                | none => simp [hs'] at hc
-                | some parsed' =>
-                  obtain ⟨stores, c'⟩ := parsed'
-                  simp only [hs', Pure.pure, Option.some.injEq] at hc
-                  have hbad := (congrArg CallSyntax.pack hc).trans hpack
-                  cases hbad
-              next => contradiction
-            obtain ⟨rest, hhead⟩ := hhead
-            have hat : callerAt call ic rest = { ic with stmts := call.stmt :: rest } := by
-              simp [callerAt, hpack]
-            have hself : { ic with stmts := call.stmt :: rest } = ic := by rw [← hhead]
-            have hat' : callerAt call ic rest = ic := hat.trans hself
-            refine ⟨rest, [], by simpa [hpre] using hhead, ?_, ?_, ?_, ?_, ?_, ?_⟩
-            · intro p hp
-              cases hp
-            · rw [hat']
-              exact hm
-            · rw [hat']
-              exact hvarsrel
-            · rw [hat']
-              exact hjps
-            · rw [hat']
-              have hzrun := zeroPrefix_run ctx.target (calleeInit ic f cb call.args) zeros
-                (by simpa [calleeInit] using hzeros)
-              rw [hstores]
-              exact (push_call ctx.target ic call rest f cb cs hhead hf hasize hcb).trans
-                (by simpa only [zeroCursor, calleeInit, List.length_nil, Nat.add_zero, List.zip_nil_left,
-                  List.map_nil, bindParallelVals] using StackSegs.of_segs hzrun (ic :: cs))
-            · intro r _
-              rw [hat', hsource, hcallee, hstores]
-              simp only [List.zip_nil_left, List.map_nil, bindParallelVals]
-              rfl
-          | some pack =>
-            obtain ⟨ptr, regs, hlast, halast, hunpack, hnodup, hsource, hcallee⟩ :=
-              callArgs_shape_packed hzeros hplan hcall hpack hf hcb
-            have hsafe := hpacksafe
-            rw [hpack] at hsafe
-            simp only [Option.all_some, decide_eq_true_eq] at hsafe
-            obtain ⟨hptr, hvarsafe, hjpsafe⟩ := hsafe
-            have hpre : call.prelude =
-                .stackAddr pack.ptr pack.base ::
-                  pack.stores.map (fun w => .storeStack .b8 w.1 w.2) := by
-              simp [CallSyntax.prelude, hpack]
-            have hstores : call.stores = pack.stores := by simp [CallSyntax.stores, hpack]
-            obtain ⟨rest, hprefix⟩ := callSyntax_packed_shape hcall hpack hfunc hb hblock hstmts
-            have hbuf := bufferSafe_sound hbuffer hpack hfunc
-            have hstorepriv : ∀ w ∈ pack.stores, PrivateWord x ic.st.stackPtr w.1 := by
-              intro w hw
-              apply hprivate
-              apply List.mem_append_left
-              simp only [bufferOffsets, hpack]
-              exact List.mem_map.mpr ⟨w, hw, rfl⟩
-            have hstoresep : pack.stores.Pairwise (fun a b => separated a.1 b.1) := by
-              have hh : (pack.stores.map Prod.fst).Pairwise separated := by
-                simpa only [bufferOffsets, hpack] using hsep
-              simpa only [List.pairwise_map] using hh
-            have hstoreptr : ∀ w ∈ pack.stores, w.2 ≠ pack.ptr := by
-              intro w hw heq
-              apply hptr
-              rw [hsource]
-              exact List.mem_append_right _ (List.mem_map.mpr ⟨w, hw, heq⟩)
-            have hat : callerAt call ic rest = { ic with
-                stmts := call.stmt :: rest
-                st := (ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base)).setMem
-                  (packMemory ic.st.mem ic.st.stackPtr
-                    (pack.stores.map (fun w => (w.1, ic.st.vregs w.2)))) } := by
-              simp only [callerAt, hpack]
-            have hrun := packedCall_run ctx ic call pack rest f cb zeros ptr regs cs hzeros
-              (fun w hw => (hbuf.2.2 w.1 (by
-                simp only [bufferOffsets, hpack]
-                exact List.mem_map.mpr ⟨w, hw, rfl⟩)).2.2.2) hprefix hstoreptr hf hcb
-              hlast halast hsize hunpack hstoresep hbuf.2.1
-            have hvalues := callee_values ic.st (callerAt call ic rest) f cb call pack ptr regs
-              hlast halast hsize hnodup (by
-                intro r hr
-                have hr' : r ≠ pack.ptr := by
-                  intro heq
-                  apply hptr
-                  rw [hsource]
-                  exact List.mem_append_left _ (heq ▸ hr)
-                simp [hat, IRState.setVReg, IRState.setMem, hr'])
-            refine ⟨rest, regs, by simpa [hpre] using hprefix, ?_, ?_, ?_, ?_, ?_, ?_⟩
-            · intro p hp w hw
-              cases hp
-              exact hstoreptr w hw
-            · rw [hat]
-              exact packMemory_private hm _ (by
-                intro w hw
-                obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hw
-                exact hstorepriv u hu)
-            · intro p hp
-              obtain ⟨v, hv, hmatch⟩ := hvarsrel p hp
-              rw [hat]
-              exact ⟨v, hv, matches_mem _ _ p.2 v
-                (matches_write pack.ptr _ _ p.2 v (hvarsafe p hp) hmatch)⟩
-            · rw [hat]
-              exact jp_mem (jp_write hjpsafe hjps _) _
-            · rw [hstores]
-              simpa only [hat] using hrun
-            · intro r hr
-              rw [hcallee] at hr
-              rw [hcallee, hsource, hstores]
-              exact (bindParallelVals_congr_at (zeroState (calleeInit (callerAt call ic rest) f cb call.args).st zeros)
-                (calleeInit (callerAt call ic rest) f cb call.args).st _ r rfl).trans (hvalues r hr)
-        obtain ⟨rest, regs, hprefix, hstoreptr, hmem, hcallerVars, hcallerJps, hrun, hvalues⟩ :=
-          hentered
-        let caller := callerAt call ic rest
-        let ci := calleeInit caller f cb call.args
-        let ce : IRCursor := { ci with
-          stmts := cb.stmts.toList.drop (zeros.length + call.stores.length)
-          st := bindParallelVals (zeroState ci.st zeros)
-            (regs.zip (call.stores.map (fun w => ic.st.vregs w.2))) }
-        have hcallerSp : caller.st.stackPtr =
-            x.initStackSp + UInt64.ofNat (4096 * ks.length) := by
-          cases hpack : call.pack
-          all_goals simpa [caller, callerAt, hpack, IRState.setMem, IRState.setVReg] using hsp
-        have hcallerRo : caller.st.rodataBytes = ctx.target.rodata := by
-          cases hpack : call.pack
-          all_goals simpa [caller, callerAt, hpack, IRState.setMem, IRState.setVReg] using hro
+        obtain ⟨rest, hhead⟩ : ∃ rest, ic.stmts = call.stmt :: rest := by
+          have hc := hcall
+          simp only [callSyntax?, hfunc, Bind.bind, Option.bind, ← hb, hblock, ← hstmts] at hc
+          split at hc
+          next dst' lbl args' rest hst =>
+            cases hc
+            exact ⟨rest, hst⟩
+          next t w lbl args' rest hst =>
+            cases hc
+            exact ⟨rest, hst⟩
+          next => contradiction
+        let ce := calleeInit ic f cb call.args
+        have hrun : StackSegs ctx.target (ic :: cs) (ce :: ic :: cs) :=
+          push_call ctx.target ic call rest f cb cs hhead hf hsize hcb
+        have hvalues : ∀ r ∈ f.params.toList, ce.st.vregs r = (bindParallelVals
+            { vregs := fun _ => 0, mem := ic.st.mem, stackPtr := ic.st.stackPtr + 4096
+              rodataBase := ic.st.rodataBase, rodataBytes := ic.st.rodataBytes }
+            (f.params.toList.zip (call.args.toList.map ic.st.vregs))).vregs r := fun _ _ => rfl
         have hbound := bind_regs_of_values ic.st
-          { vregs := fun _ => 0, mem := caller.st.mem, stackPtr := caller.st.stackPtr + 4096,
-            rodataBase := caller.st.rodataBase, rodataBytes := caller.st.rodataBytes }
+          { vregs := fun _ => 0, mem := ic.st.mem, stackPtr := ic.st.stackPtr + 4096,
+            rodataBase := ic.st.rodataBase, rodataBytes := ic.st.rodataBytes }
           ce.st him hvalues
         obtain ⟨vs, hev, hvs⟩ := arguments_sound_ex hvarsrel hrs
         obtain ⟨e', hbind, he'⟩ := bind_source_ex ic.st (e := MonoEnv.empty)
@@ -2212,70 +1098,11 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
         have happ : evalRhs ctx.source ctx.rodata env mc (.app fn args) =
             .call decl.body e' := by
           simp only [evalRhs, hev, hdecl, hbind]
-        have hcallerFunc : n.irLoc.func? ctx.target = some caller.func := hfunc
-        have hwait : match mode with
-            | none => Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ caller ks.length
-                n.irLoc.helperLabel? none
-            | some sg => ∃ je err, tail = [je] ∧ ctx.cert.nodes[je]? = some err ∧
-                FallibleWaitFor ctx x dst body env ⟨jr, call.result.dst?⟩ caller ks.length
-                  n.irLoc.helperLabel? sg je s err := by
-          cases mode with
-          | none =>
-            simp only [callResumes] at hresume
-            split at hresume
-            next d hresult =>
-              have hstmt : call.stmt = .call d call.label call.args := by
-                simp [CallSyntax.stmt, hresult]
-              have hdst : call.result.dst? = d := by simp [hresult, CallResult.dst?]
-              obtain ⟨hrbody, hrloc, hrdepth, hrjps, _, hrvars, hrprotect⟩ :=
-                of_decide_eq_true hresume
-              rw [hdst]
-              refine ⟨?_, ?_⟩
-              · refine ⟨call.label, call.args, rest, s, ?_, hs, ?_, ?_, ?_,
-                  ⟨blk, hblock, ?_⟩, hcallerSp, hcallerRo, ?_, ?_, ?_, ?_, ?_⟩
-                · exact congrArg (· :: rest) hstmt
-                · simpa only [hcode] using hrbody
-                · simpa only [hrloc, IRLoc.func?] using hcallerFunc
-                · rw [hrloc]
-                  exact hb.symm
-                · have ht : ic.stmts.drop (call.prelude.length + 1) = rest := by
-                    rw [hprefix]
-                    simp [List.drop_append, List.drop_eq_nil_of_le]
-                  rw [hrloc]
-                  change rest = blk.stmts.toList.drop (n.irLoc.stmtIdx + call.prelude.length + 1)
-                  rw [show n.irLoc.stmtIdx + call.prelude.length + 1 =
-                    n.irLoc.stmtIdx + (call.prelude.length + 1) by omega, ← List.drop_drop, ← hstmts]
-                  exact ht.symm
-                · intro p hp heq
-                  have hm' : p ∈ n.varMap := by
-                    simpa only [heq, ↓reduceIte] using hrvars p hp
-                  exact hcallerVars p hm'
-                · exact jp_subset hrjps hcallerJps
-                · intro d' heq
-                  rcases hrdepth with hz | hz
-                  · simp [hz] at heq
-                  · exact hd d' (hz ▸ heq)
-                · intro p hp heq
-                  simpa only [heq, ↓reduceIte] using hrvars p hp
-                · intro r hr
-                  change d = some r at hr
-                  exact hrprotect r (by simp [hr])
-              · simpa only [IRLoc.func?] using hcallerFunc
-            next => contradiction
-          | some sg =>
-            simp only [callResumes] at hresume
-            apply checkFallibleResumes_wait hresume hcode hsucc hs hcallerFunc hb hblock
-              ?_ rfl hclass hcallerSp hcallerRo hd hcallerVars hcallerJps
-            rw [← hstmts, hprefix]
-            simp only [List.length_cons, List.length_append]
-            omega
+        obtain ⟨je, err, htail, herr, hwait⟩ := checkFallibleResumes_wait hresume hcode hsucc hs hfunc hb
+          hblock (by rw [← hstmts, hhead, List.length_cons, Nat.add_comm]) hhead hclass hsp hro hd hvarsrel hjps
         have hnewK : K ctx c x ce (.call dst body env :: k)
-            (⟨jr, call.result.dst?⟩ :: ks) (caller :: cs) :=
-          by
-            apply hpush hcall hmode hsucc hc hs hcmode hfunc hb hblock hstmts hprefix hstoreptr rfl _ hk
-            cases mode with
-            | none => exact hwait
-            | some sg => exact hwait
+            (⟨jr, call.result.dst?⟩ :: ks) (ic :: cs) :=
+          hpush hcall hmode hsucc hc hs hcmode hfunc hb hblock hstmts hhead ⟨je, err, htail, herr, hwait⟩ hk
         rw [hcode]
         constructor
         · intro y hstep
@@ -2285,7 +1112,7 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
           | letVal heq => cases happ.symm.trans heq
           | letCall heq =>
             cases happ.symm.trans heq
-            refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, caller :: cs, hc,
+            refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, ic :: cs, hc,
               hrun, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, hnewK, ?_, ?_, ?_, ⟨cb, hcb, ?_⟩,
               ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -2298,20 +1125,12 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
                   simp only [hn, Option.map_some] at hz
                   have hdd := Option.some.inj (hz.symm.trans heq)
                   simp [List.length_cons, hd depth hn, hdd]
-            · simpa [hloc, IRLoc.func?, ce, ci, calleeInit] using hf
-            · simp [hloc, ce, ci, calleeInit]
-            · simp [hloc, ce]
-            · have hzpriv := scratch_zero_words hf hcb hzeros (callSyntax_zeros hcall) hprivate
-              have hciMem : MemAgreeOutside x.privateRegion mc.mem ci.st.mem := by
-                simpa [ci, calleeInit, initFuncIRState] using hmem
-              have hzmem := zeroPrefix_preserves_outside_private hciMem zeros (by
-                have hsame : ci.st.stackPtr = ic.st.stackPtr + 4096 := by
-                  simp [ci, calleeInit, initFuncIRState, hcallerSp, hsp]
-                simpa [hsame] using hzpriv)
-              simpa [ce] using hzmem
-            · simpa [ce, zeroState, ci, List.length_cons] using
-                calleeInit_depth caller f cb call.args x ks.length hcallerSp
-            · simpa [ce, zeroState, ci, calleeInit, initFuncIRState] using hcallerRo
+            · simpa [hloc, IRLoc.func?, ce, calleeInit] using hf
+            · simp [hloc, ce, calleeInit]
+            · simp [hloc, ce, calleeInit]
+            · simpa [ce, calleeInit, initFuncIRState] using hm
+            · simpa [ce, List.length_cons] using calleeInit_depth ic f cb call.args x ks.length hsp
+            · simpa [ce, calleeInit, initFuncIRState] using hro
             · simp only [Bool.not_eq_true, Bool.not_eq_false'] at hvars
               intro p hp
               have hvp := List.all_eq_true.mp hvars p hp
@@ -2328,37 +1147,23 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
               exact JpEnvRel.nil _ _ _
       next => contradiction
 
-private theorem checkedCall_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList) (parsed : PackedArgs)
-    (h : checkedCall? ctx n = some parsed) : ABISim ctx n := by
-  apply checkedCall_sound_with (K := abiK) ctx n hn parsed h
-    (fun hk => Nat.le_of_eq (Frames.length hk).symm)
-  intro x dst body env k ks cs ic caller ce jc jr tail c s call mode blk rest
-    _ _ _ _ _ hcmode _ _ _ _ _ _ _ hwait hk
-  have hwait' : Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ caller ks.length
-      n.irLoc.helperLabel? mode := by
-    cases mode with
-    | none => exact hwait
-    | some sg =>
-      obtain ⟨je, err, _, _, hwf⟩ := hwait
-      exact ⟨je, s, err, hwf⟩
+private theorem checkedCall_sound (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
+    (h : checkedCall? ctx n = some call) : ABISim ctx n := by
+  apply checkedCall_sound_with (K := abiK) ctx n call h
+  intro x dst body env k ks cs ic ce jc jr tail c s sg blk rest
+    _ _ _ _ _ hcmode _ _ _ _ _ hwait hk
+  obtain ⟨je, err, _, _, hwf⟩ := hwait
+  have hwait' : Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ ic ks.length
+      n.irLoc.helperLabel? (some sg) := ⟨je, s, err, hwf⟩
   simpa only [abiK, hcmode] using Frames.cons hwait' hk
 
-/-- An accepted listed argument-pack node simulates the source call with private ABI scratch. -/
-theorem checkArgPack_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList) (h : checkArgPack ctx n = true) : ABISim ctx n := by
-  have hp := (Bool.and_eq_true_iff.mp h).2
-  cases hc : checkedCall? ctx n with
-  | none => simp [hc] at hp
-  | some parsed => exact checkedCall_sound ctx n hn parsed hc
-
-/-- An accepted listed fallible call establishes its callee and both tagged resume arms. -/
+/-- An accepted listed two-result call establishes its callee and both tagged resume arms. -/
 theorem checkFallibleCall_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList) (h : checkFallibleCall ctx n = true) : ABISim ctx n := by
+    (h : checkFallibleCall ctx n = true) : ABISim ctx n := by
   have hp := (Bool.and_eq_true_iff.mp h).2
   cases hc : checkedCall? ctx n with
   | none => simp [hc] at hp
-  | some parsed => exact checkedCall_sound ctx n hn parsed hc
+  | some call => exact checkedCall_sound ctx n call hc
 
 /-- Copying the returned word restores the caller's source constructor. -/
 private theorem resume_payload_with {K : KontSpec} {ctx : LowerCtx} {x : Input} {dst : MonoVar}
@@ -2646,7 +1451,7 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
                           st := (((caller.st.setMem mem).setVReg tag (UInt64.ofNat t)).setVReg word v).setVReg
                             reload v
                           env := host } k ks' cs')) :
-    ∀ ks x ms ic cs, StateRelWith K ctx n ks x ms ic cs → ABIScratch ctx x ms →
+    ∀ ks x ms ic cs, StateRelWith K ctx n ks x ms ic cs →
       LowerRegFacts.FactsHold facts ic.st →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
@@ -2691,7 +1496,7 @@ theorem checkPayloadReturnWithFacts_step {K : KontSpec}
   have hres' : resolveReturnSlice f blk n.irLoc.stmtIdx =
       some ([.constImm tagReg (UInt64.ofNat t)], .retTagWord tagReg source) :=
     hres
-  intro ks x ms ic cs hrel _ hhere
+  intro ks x ms ic cs hrel hhere
   obtain ⟨code, env, k, mc, hms, hc, hk, hd, hfunc, hb,
     ⟨b, hblock, htail⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
   have hff : f = ic.func := Option.some.inj (hf.symm.trans hfunc)
@@ -2800,9 +1605,9 @@ theorem checkPayloadReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : Lower
                           st := (((caller.st.setMem mem).setVReg tag (UInt64.ofNat t)).setVReg word v).setVReg
                             reload v
                           env := host } k ks' cs')) :
-    NodeSimulationWith K (ABIScratch ctx) ctx n :=
-  fun ks x ms ic cs hrel hinv =>
-    checkPayloadReturnWithFacts_step [] ctx n h hempty hpop ks x ms ic cs hrel hinv
+    NodeSimulationWith K (fun _ _ => True) ctx n :=
+  fun ks x ms ic cs hrel _ =>
+    checkPayloadReturnWithFacts_step [] ctx n h hempty hpop ks x ms ic cs hrel
       (fun _ hf => nomatch hf)
 
 theorem checkPayloadReturn_sound (ctx : LowerCtx) (n : LowerNode)
@@ -2951,7 +1756,7 @@ theorem checkUnitReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNod
           K ctx ok x
             { caller with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList
                           st := ((caller.st.setMem mem).setVReg tag 0).setVReg word v, env := host } k ks' cs')) :
-    NodeSimulationWith K (ABIScratch ctx) ctx n := by
+    NodeSimulationWith K (fun _ _ => True) ctx n := by
   simp only [checkUnitReturn, Bool.and_eq_true] at h
   obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, h⟩ := h
   obtain ⟨site, hsite⟩ := Option.isSome_iff_exists.mp h
@@ -3171,117 +1976,6 @@ theorem checkFallibleReturnWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) 
 
 namespace Examples
 
-def eightTail : MonoCode := .letBind 8 (.app `eight
-  [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7]) (.ret 8)
-
-def eightBody : MonoCode :=
-  .letBind 1 (.atom (.lit (.uint64 1)))
-      (.letBind 2 (.atom (.lit (.uint64 2)))
-      (.letBind 3 (.atom (.lit (.uint64 3)))
-      (.letBind 4 (.atom (.lit (.uint64 4)))
-      (.letBind 5 (.atom (.lit (.uint64 5)))
-      (.letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail)))))))
-
-def eightSrc : MonoProgram :=
-  ⟨`entry, [⟨`entry, [0], eightBody⟩, ⟨`eight, [10, 11, 12, 13, 14, 15, 16, 17], .ret 17⟩]⟩
-
-def eightHelper : Func :=
-  { name := "eight", labelPrefix := "eight", isEntry := false, params := #[0, 1, 2, 3, 4]
-    blocks := #[⟨0, #[], #[.load .b8 5 4 0, .load .b8 6 4 8, .load .b8 7 4 16, .load .b8 8 4 24],
-      .ret 8⟩] }
-
-def eightIR (second : Int16) : Program :=
-  { entry :=
-      { name := "entry", params := #[0], stackAllocBytes := 32
-        blocks := #[⟨0, #[], #[.constImm 1 1, .constImm 2 2, .constImm 3 3,
-        .constImm 4 4, .constImm 5 5, .constImm 6 6, .constImm 7 42, .stackAddr 8 (-32),
-        .storeStack .b8 (-32) 4, .storeStack .b8 second 5, .storeStack .b8 (-16) 6,
-        .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], .ret 9⟩] }
-    helpers := #[eightHelper], rodata := ByteArray.empty }
-
-def eightCall : LowerNode :=
-  ⟨7, eightTail, ⟨none, 0, 7⟩,
-    [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5), (6, .reg 6), (7, .reg 7)],
-    [], some 0, .argPack, [8, 9], .direct none⟩
-
-def eightCallee : LowerNode :=
-  ⟨8, .ret 17, ⟨some "eight", 0, 4⟩,
-    [(10, .reg 0), (11, .reg 1), (12, .reg 2), (13, .reg 3), (14, .reg 5), (15, .reg 6),
-      (16, .reg 7), (17, .reg 8)],
-    [], some 1, .helperRet, List.range 10, .direct none⟩
-
-def eightResume : LowerNode :=
-  ⟨9, .ret 8, ⟨none, 0, 13⟩, [(8, .reg 9)], [], some 0, .ret, [], .direct none⟩
-
-def eightValues : List LowerNode :=
-  [⟨0, eightBody,
-      ⟨none, 0, 0⟩, [(0, .reg 0)], [], some 0, .val, [1], .direct none⟩,
-   ⟨1, .letBind 2 (.atom (.lit (.uint64 2)))
-      (.letBind 3 (.atom (.lit (.uint64 3)))
-      (.letBind 4 (.atom (.lit (.uint64 4)))
-      (.letBind 5 (.atom (.lit (.uint64 5)))
-      (.letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail)))))),
-      ⟨none, 0, 1⟩, [(0, .reg 0), (1, .reg 1)], [], some 0, .val, [2], .direct none⟩,
-   ⟨2, .letBind 3 (.atom (.lit (.uint64 3)))
-      (.letBind 4 (.atom (.lit (.uint64 4)))
-      (.letBind 5 (.atom (.lit (.uint64 5)))
-      (.letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail))))),
-      ⟨none, 0, 2⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2)], [], some 0, .val, [3], .direct none⟩,
-   ⟨3, .letBind 4 (.atom (.lit (.uint64 4)))
-      (.letBind 5 (.atom (.lit (.uint64 5)))
-      (.letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail)))),
-      ⟨none, 0, 3⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3)], [], some 0, .val, [4], .direct none⟩,
-   ⟨4, .letBind 5 (.atom (.lit (.uint64 5)))
-      (.letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail))),
-      ⟨none, 0, 4⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4)], [], some 0, .val, [5], .direct none⟩,
-   ⟨5, .letBind 6 (.atom (.lit (.uint64 6)))
-      (.letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail)),
-      ⟨none, 0, 5⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5)], [], some 0, .val, [6], .direct none⟩,
-   ⟨6, .letBind 7 (.atom (.lit (.uint64 42)))
-      (eightTail),
-      ⟨none, 0, 6⟩, [(0, .reg 0), (1, .reg 1), (2, .reg 2), (3, .reg 3), (4, .reg 4), (5, .reg 5), (6, .reg 6)], [], some 0, .val, [7], .direct none⟩]
-
-def eightCtx (second : Int16) : LowerCtx :=
-  ⟨eightSrc, [], eightIR second,
-    ⟨(eightValues ++ [eightCall, eightCallee, eightResume]).toArray, 0, #[⟨`eight, "eight", 8⟩]⟩⟩
-
-theorem eight_values_checked :
-    eightValues.all (LowerValue.checkValue (eightCtx (-24))) = true := by decide
-
-theorem eight_existing_returns_checked :
-    checkHelperReturn (eightCtx (-24)) eightCallee = true ∧
-      LowerReturn.checkReturn (eightCtx (-24)) eightResume = true := by decide
-
-theorem eight_prefix_checked : (packedArgs? (eightCtx (-24)) eightCall).isSome = true := by decide
-
-theorem eight_links_checked :
-    checkNodeLinksABI (eightCtx (-24)) = true ∧ checkNodeLinks (eightCtx (-24)) = false := by decide
-
-theorem eight_cfg_checked : checkProgramCFG (eightIR (-24)) = true := by decide
-
-theorem eight_source_checked : checkMonoProgram eightSrc = true := by decide
-
-theorem overlapping_pack_prefix_rejected :
-    checkProgramCFG (eightIR (-28)) = true ∧ (packedArgs? (eightCtx (-28)) eightCall).isNone = true := by
-  decide
-
-theorem eight_source_halts (x : Input) : MonoHalts eightSrc [] x ⟨42, x.initMem, x.hostState⟩ := by
-  iterate 7 refine .step (.letVal rfl) ?_
-  refine .step (.letCall rfl) ?_
-  refine .step (.retFrame rfl) ?_
-  exact .step (.retTop rfl) (.refl _)
-
 def fallBody (tag : Nat) : MonoCode :=
   .letBind 11 (.ctor tag [.var 10, .erased]) (.ret 11)
 
@@ -3359,251 +2053,6 @@ theorem fallible_error_halts (x : Input) :
   refine .step (.retFrame rfl) ?_
   exact .step (.retTop rfl) (.refl _)
 
-theorem eight_checked : checkArgPack (eightCtx (-24)) eightCall = true := by decide
-
-/-- The concrete caller after materializing its four packed argument words. -/
-def eightPackedCaller (ic : IRCursor) : IRCursor :=
-  { ic with
-    stmts := [.call (some 9) "eight" #[0, 1, 2, 3, 8]]
-    st := (ic.st.setVReg 8 (ic.st.stackPtr + signExt16 (-32))).setMem
-      (packMemory ic.st.mem ic.st.stackPtr
-        [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)]) }
-
-/-- The concrete callee after its four loads, at the certified source-body location. -/
-def eightPackedEntry (ic : IRCursor) : IRCursor :=
-  { calleeInit (eightPackedCaller ic) eightHelper eightHelper.blocks[0] #[0, 1, 2, 3, 8] with
-    stmts := []
-    st := ((((calleeInit (eightPackedCaller ic) eightHelper eightHelper.blocks[0]
-      #[0, 1, 2, 3, 8]).st.setVReg 5 (ic.st.vregs 4)).setVReg 6 (ic.st.vregs 5)).setVReg 7
-        (ic.st.vregs 6)).setVReg 8 (ic.st.vregs 7) }
-
-/-- The real packed prefix pushes the helper and loads the four full-width argument words. -/
-theorem eight_pack_runs (ic : IRCursor)
-    (hstart : ic.stmts = [.stackAddr 8 (-32), .storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]) :
-    ∃ caller ce, IRSegs (eightIR (-24)) ic caller ∧
-      StackSegs (eightIR (-24)) [caller] [ce, caller] ∧
-      ce.st.vregs 8 = ic.st.vregs 7 ∧
-      ce.st.mem = packMemory ic.st.mem ic.st.stackPtr
-        [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)] ∧
-      caller = eightPackedCaller ic ∧ ce = eightPackedEntry ic := by
-  let mem1 := storeBytes ic.st.mem (ic.st.stackPtr + signExt16 (-32)) .b8 (ic.st.vregs 4)
-  let mem2 := storeBytes mem1 (ic.st.stackPtr + signExt16 (-24)) .b8 (ic.st.vregs 5)
-  let mem3 := storeBytes mem2 (ic.st.stackPtr + signExt16 (-16)) .b8 (ic.st.vregs 6)
-  let mem4 := storeBytes mem3 (ic.st.stackPtr + signExt16 (-8)) .b8 (ic.st.vregs 7)
-  let c1 : IRCursor :=
-    { ic with stmts := [.storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]
-              st := ic.st.setVReg 8 (ic.st.stackPtr + signExt16 (-32)) }
-  let c2 : IRCursor :=
-    { c1 with stmts := [.storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]]
-              st := c1.st.setMem mem1 }
-  let c3 : IRCursor := { c2 with stmts := [.storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c2.st.setMem mem2 }
-  let c4 : IRCursor := { c3 with stmts := [.storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c3.st.setMem mem3 }
-  let caller : IRCursor := { c4 with stmts := [.call (some 9) "eight" #[0, 1, 2, 3, 8]], st := c4.st.setMem mem4 }
-  let cb : Block := eightHelper.blocks[0]
-  let ci := calleeInit caller eightHelper cb #[0, 1, 2, 3, 8]
-  let l1 : IRCursor :=
-    { ci with stmts := [.load .b8 6 4 8, .load .b8 7 4 16, .load .b8 8 4 24]
-              st := ci.st.setVReg 5 (ic.st.vregs 4) }
-  let l2 : IRCursor :=
-    { l1 with stmts := [.load .b8 7 4 16, .load .b8 8 4 24], st := l1.st.setVReg 6 (ic.st.vregs 5) }
-  let l3 : IRCursor := { l2 with stmts := [.load .b8 8 4 24], st := l2.st.setVReg 7 (ic.st.vregs 6) }
-  let ce : IRCursor := { l3 with stmts := [], st := l3.st.setVReg 8 (ic.st.vregs 7) }
-  have hprefix : IRSegs (eightIR (-24)) ic caller := by
-    refine .step (.plain hstart rfl rfl) ?_
-    refine .step (.plain (c := c1) (st1 := c2.st) rfl rfl ?_) ?_
-    · simp [evalIRStmt, c2, c1, mem1, IRState.setVReg, IRState.setMem]
-    refine .step (.plain (c := c2) (st1 := c3.st) rfl rfl ?_) ?_
-    · simp [evalIRStmt, c3, c1, c2, mem2, IRState.setVReg, IRState.setMem]
-    refine .step (.plain (c := c3) (st1 := c4.st) rfl rfl ?_) ?_
-    · simp [evalIRStmt, c4, c3, c1, c2, mem3, IRState.setVReg, IRState.setMem]
-    refine .step (.plain (c := c4) (st1 := caller.st) rfl rfl ?_) (.refl _)
-    simp [evalIRStmt, caller, c4, c3, c1, c2, mem4, IRState.setVReg, IRState.setMem]
-  have hload1 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-32)) .b8 = ic.st.vregs 4 := by
-    rw [pack_store_preserves _ _ (-32) (-8) _ (by decide),
-      pack_store_preserves _ _ (-32) (-16) _ (by decide),
-      pack_store_preserves _ _ (-32) (-24) _ (by decide)]
-    exact pack_roundtrip _ _ _ _
-  have hload2 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-24)) .b8 = ic.st.vregs 5 := by
-    rw [pack_store_preserves _ _ (-24) (-8) _ (by decide),
-      pack_store_preserves _ _ (-24) (-16) _ (by decide)]
-    exact pack_roundtrip _ _ _ _
-  have hload3 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-16)) .b8 = ic.st.vregs 6 := by
-    rw [pack_store_preserves _ _ (-16) (-8) _ (by decide)]
-    exact pack_roundtrip _ _ _ _
-  have hload4 : loadBytes mem4 (ic.st.stackPtr + signExt16 (-8)) .b8 = ic.st.vregs 7 :=
-    pack_roundtrip _ _ _ _
-  have hadd2 : ic.st.stackPtr + signExt16 (-32) + signExt16 (8 : Int16) =
-      ic.st.stackPtr + signExt16 (-24) := offset_add _ _ _ _ (by decide)
-  have hadd3 : ic.st.stackPtr + signExt16 (-32) + signExt16 (16 : Int16) =
-      ic.st.stackPtr + signExt16 (-16) := offset_add _ _ _ _ (by decide)
-  have hadd4 : ic.st.stackPtr + signExt16 (-32) + signExt16 (24 : Int16) =
-      ic.st.stackPtr + signExt16 (-8) := offset_add _ _ _ _ (by decide)
-  have hloads : IRSegs (eightIR (-24)) ci ce := by
-    refine .step (.plain (c := ci) (st1 := l1.st) rfl rfl ?_) ?_
-    · simp [l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
-        bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem,
-        show signExt16 (0 : Int16) = 0 from rfl, hload1]
-    refine .step (.plain (c := l1) (st1 := l2.st) rfl rfl ?_) ?_
-    · simp [l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
-        bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd2, hload2]
-    refine .step (.plain (c := l2) (st1 := l3.st) rfl rfl ?_) ?_
-    · simp [l3, l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit, initFuncIRState,
-        bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd3, hload3]
-    refine .step (.plain (c := l3) (st1 := ce.st) rfl rfl ?_) (.refl _)
-    simp [ce, l3, l2, l1, ci, caller, c4, c3, c2, c1, cb, eightHelper, calleeInit,
-      initFuncIRState, bindParallelVals, evalIRStmt, IRState.setVReg, IRState.setMem, hadd4, hload4]
-  exact ⟨caller, ce, hprefix,
-    .step (.push (c := caller) rfl rfl rfl rfl) (StackSegs.of_segs hloads _), rfl, rfl, rfl, rfl⟩
-
-private def eightSourceEnv (st : IRState) : MonoEnv :=
-  let e0 := MonoEnv.empty.bind 10 (.scalar (st.vregs 0))
-  let e1 := e0.bind 11 (.scalar (st.vregs 1))
-  let e2 := e1.bind 12 (.scalar (st.vregs 2))
-  let e3 := e2.bind 13 (.scalar (st.vregs 3))
-  let e4 := e3.bind 14 (.scalar (st.vregs 4))
-  let e5 := e4.bind 15 (.scalar (st.vregs 5))
-  let e6 := e5.bind 16 (.scalar (st.vregs 6))
-  e6.bind 17 (.scalar (st.vregs 7))
-
-private theorem eight_scratch (x : Input) (env : MonoEnv) (k : MonoKont) (mc : MonoMach)
-    (h : ABIScratch (eightCtx (-24)) x (.running eightTail env k mc))
-    (hk : k.length = 0) :
-    PrivateWord x x.initStackSp (-32) ∧ PrivateWord x x.initStackSp (-24) ∧
-      PrivateWord x x.initStackSp (-16) ∧ PrivateWord x x.initStackSp (-8) := by
-  have hp := h eightTail env k mc rfl eightCall (by simp [eightCtx, eightValues]) rfl
-    0 (by intro d hd
-          exact Option.some.inj hd)
-    (by omega)
-    ⟨.word (some 9), "eight", #[0, 1, 2, 3, 8], some ⟨8, -32, [(-32, 4), (-24, 5), (-16, 6), (-8, 7)]⟩, []⟩
-    none (by rfl) (by rfl) (by decide)
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · simpa using hp (-32) (by decide)
-  · simpa using hp (-24) (by decide)
-  · simpa using hp (-16) (by decide)
-  · simpa using hp (-8) (by decide)
-
-/-- The accepted eight-word call establishes the ABI-aware callee and waiting scalar frame. -/
-theorem eight_simulates : ABISim (eightCtx (-24)) eightCall := by
-  intro ks x ms ic cs hrel hs
-  obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb,
-    ⟨blk, hblk, htail⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
-  have hks : ks = [] := List.eq_nil_of_length_eq_zero (hd 0 rfl)
-  subst ks
-  have hk0 : k = [] := by
-    change Frames _ _ none k [] cs at hk
-    cases hk
-    rfl
-  subst k
-  have hcs : cs = [] := by
-    change Frames _ _ none [] [] cs at hk
-    cases hk
-    rfl
-  subst cs
-  have hfunc : ic.func = (eightIR (-24)).entry := (Option.some.inj hf).symm
-  have hbid : ic.bid = 0 := hb
-  have hb0 : blk = (eightIR (-24)).entry.blocks[0] := by
-    simpa [hfunc, hbid, eightIR, findBlock?] using hblk.symm
-  have hstart : ic.stmts = [.stackAddr 8 (-32), .storeStack .b8 (-32) 4, .storeStack .b8 (-24) 5, .storeStack .b8 (-16) 6, .storeStack .b8 (-8) 7, .call (some 9) "eight" #[0, 1, 2, 3, 8]] := by
-    simpa [hb0, eightIR, eightCall] using htail
-  obtain ⟨caller, ce, hprefix, hpush, _, hmem, hcaller, hce⟩ := eight_pack_runs ic hstart
-  subst caller ce
-  obtain ⟨vs, hev, hvs⟩ := arguments_sound_ex hv
-    (show argumentReps eightCall.varMap
-      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7] [0, 1, 2, 3, 4, 5, 6, 7] =
-      some [.reg 0, .reg 1, .reg 2, .reg 3, .reg 4, .reg 5, .reg 6, .reg 7] by decide)
-  rcases vs with _ | ⟨v0, _ | ⟨v1, _ | ⟨v2, _ | ⟨v3, _ | ⟨v4, _ | ⟨v5, _ | ⟨v6, _ | ⟨v7, _ | _⟩⟩⟩⟩⟩⟩⟩⟩
-  all_goals try simp [VarRep.MatchesList] at hvs
-  obtain ⟨h0, h1, h2, h3, h4, h5, h6, h7⟩ := hvs
-  cases v0 with | scalar w0 => _ | _ => simp [VarRep.Matches] at h0
-  cases v1 with | scalar w1 => _ | _ => simp [VarRep.Matches] at h1
-  cases v2 with | scalar w2 => _ | _ => simp [VarRep.Matches] at h2
-  cases v3 with | scalar w3 => _ | _ => simp [VarRep.Matches] at h3
-  cases v4 with | scalar w4 => _ | _ => simp [VarRep.Matches] at h4
-  cases v5 with | scalar w5 => _ | _ => simp [VarRep.Matches] at h5
-  cases v6 with | scalar w6 => _ | _ => simp [VarRep.Matches] at h6
-  cases v7 with | scalar w7 => _ | _ => simp [VarRep.Matches] at h7
-  simp only [VarRep.Matches] at h0 h1 h2 h3 h4 h5 h6 h7
-  subst h0 h1 h2 h3 h4 h5 h6 h7
-  have happ : evalRhs eightSrc [] env mc (.app `eight
-      [.var 0, .var 1, .var 2, .var 3, .var 4, .var 5, .var 6, .var 7]) =
-      .call (.ret 17) (eightSourceEnv ic.st) := by
-    simp [evalRhs, hev, eightSrc, findDecl, bindAll, eightSourceEnv]
-  have hstack : ic.st.stackPtr = x.initStackSp := by simpa using hsp
-  subst ms
-  rw [hc]
-  constructor
-  · intro y hstep
-    cases hstep
-  · intro code' env' k' mc' hstep
-    change MonoStep eightSrc [] (.running eightTail env [] mc) _ at hstep
-    cases hstep with
-    | letVal he => cases happ.symm.trans he
-    | letCall he =>
-      cases happ.symm.trans he
-      refine ⟨8, by decide, eightCallee, [⟨9, some 9⟩], eightPackedEntry ic,
-        [eightPackedCaller ic], rfl,
-        (StackSegs.of_segs hprefix []).trans hpush, ?_⟩
-      refine ⟨_, _, _, _, rfl, rfl, ?_, ?_, ?_, rfl, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
-      · apply Frames.cons (parent := none)
-        · refine ⟨?_, ?_⟩
-          · refine ⟨"eight", #[0, 1, 2, 3, 8], [], eightResume, rfl, rfl,
-              rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-            · simp [eightResume, eightPackedCaller, hfunc, IRLoc.func?, eightCtx, eightIR]
-            · exact hbid.symm
-            · exact ⟨(eightIR (-24)).entry.blocks[0], by
-                simp [eightPackedCaller, hfunc, hbid, eightIR, findBlock?], rfl⟩
-            · simpa [eightPackedCaller] using hstack
-            · simpa [eightPackedCaller] using hro
-            · intro p hp heq
-              simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
-              subst p
-              exact False.elim (heq rfl)
-            · exact JpEnvRel.nil _ _ _
-            · intro d hd'
-              simpa [eightResume] using Option.some.inj hd'
-            · intro p hp _
-              simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
-              subst p
-              exact ⟨9, rfl, rfl⟩
-            · intro r hr
-              cases Option.some.inj hr
-              constructor
-              · intro p hp heq
-                simp only [eightResume, List.mem_cons, List.not_mem_nil, or_false] at hp
-                subst p
-                exact False.elim (heq rfl)
-              · decide
-          · simpa [eightPackedCaller, IRLoc.func?, eightCtx, eightIR] using hfunc.symm
-        · exact .nil
-      · intro d hd'
-        exact Option.some.inj hd'
-      · rfl
-      · exact ⟨eightHelper.blocks[0], rfl, rfl⟩
-      · obtain ⟨hp, hq, hr, ht⟩ := eight_scratch x env [] mc (by simpa only [hc, eightCall] using hs) rfl
-        have hm' := packMemory_private (x := x) (sm := mc.mem) hm
-          [(-32, ic.st.vregs 4), (-24, ic.st.vregs 5), (-16, ic.st.vregs 6), (-8, ic.st.vregs 7)] (by
-          intro w hw
-          simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
-          rcases hw with rfl | rfl | rfl | rfl
-          · simpa [hstack] using hp
-          · simpa [hstack] using hq
-          · simpa [hstack] using hr
-          · simpa [hstack] using ht)
-        rw [hmem, hstack]
-        exact hm'
-      · simp [eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
-          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem, hstack]
-      · simpa [eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
-          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem] using hro
-      · intro p hp
-        simp only [eightCallee, List.mem_cons, List.not_mem_nil, or_false] at hp
-        refine ⟨.scalar (ic.st.vregs (p.1 - 10)), ?_, ?_⟩
-        all_goals rcases hp with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-        all_goals simp [eightSourceEnv, MonoEnv.bind, MonoEnv.empty, VarRep.Matches,
-          eightPackedEntry, eightPackedCaller, calleeInit, initFuncIRState,
-          eightHelper, bindParallelVals, IRState.setVReg, IRState.setMem]
-      · exact JpEnvRel.nil _ _ _
-
 theorem fallible_checked :
     checkFallibleCall (fallCtx 1 7) callN = true ∧
       checkFallibleReturn (fallCtx 1 7) (retN 1) = true := by decide
@@ -3617,10 +2066,6 @@ theorem fallible_success_checked :
 
 theorem fallible_success_simulates : ABISim (fallCtx 0 7) (retN 0) :=
   checkFallibleReturn_sound _ _ fallible_success_checked.2
-
-theorem overlapping_pack_rejected :
-    checkProgramCFG (eightIR (-28)) = true ∧
-      checkArgPack (eightCtx (-28)) eightCall = false := by decide
 
 /-- An error arm that copies the tag register, not the returned word, is refused. -/
 theorem wrong_word_rejected :

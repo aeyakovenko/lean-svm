@@ -61,7 +61,7 @@ private theorem checkRecursiveScalarHeaderCert_sim_abi {ctx n}
     (rf : RegFactsCert) (hRf : checkRegFacts ctx.target rf = true)
     (h : checkRecursiveScalarHeaderCert rf ctx n = true) :
     ∀ ks x ms ic cs, StateRelWith (withFacts LowerABIEndToEnd.abiK) ctx n ks x ms ic cs →
-      StackFactsOk ctx.target rf (ic :: cs) → ABIInvariant ctx x ms →
+      StackFactsOk ctx.target rf (ic :: cs) → LowerMemory.LoadsOutsidePrivate x ms →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
@@ -203,7 +203,7 @@ theorem recursiveScalarHeaderCert_sim {priv : Input → Ptr → Prop} {ctx n}
     (hn : n ∈ ctx.cert.nodes.toList) (h : checkRecursiveScalarHeaderCert rf ctx n = true) :
     ∀ ks x ms ic cs, ScratchRel priv ctx n ks x ms ic cs →
       StackFactsOk ctx.target rf (ic :: cs) →
-      BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } ms →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           LowerScratchObs.CursorObsEqOutside priv x y z) ∧
@@ -220,11 +220,11 @@ theorem recursiveScalarHeaderCert_sim {priv : Input → Ptr → Prop} {ctx n}
     cases he
     exact hc
   subst ms
-  have habiFull : ABIInvariant ctx { x with privateRegion := priv x } (.running code env k mc) :=
-    ⟨habi.1, (habi.2 ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).1⟩
-  have habi' : ABIInvariant ctx { x with privateRegion := priv x }
+  have habiFull : LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x } (.running code env k mc) :=
+    (habi ⟨n, hn, env, k, mc, hcode ▸ rfl⟩).1
+  have habi' : LowerMemory.LoadsOutsidePrivate { x with privateRegion := priv x }
       (.running code env k (rebaseMach ic.env.stackSp mc)) :=
-    (LowerCursorScratch.cursor_abiInvariant_rebase ctx { x with privateRegion := priv x }
+    (LowerCursorScratch.cursor_loadsOutsidePrivate_rebase { x with privateRegion := priv x }
       ic.env.stackSp code env k mc).mp habiFull
   obtain ⟨hh, hnext⟩ := checkRecursiveScalarHeaderCert_sim_abi rf hRf h
     ks { x with privateRegion := priv x } _ ic cs hrC hrf habi'
@@ -274,7 +274,7 @@ def checkLoopScalarJoinReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
 theorem loopScalarJoinReturn_sim_core {priv : Input → Ptr → Prop} {ctx n}
     (hn : n ∈ ctx.cert.nodes.toList) (h : checkLoopScalarJoinReturn ctx n = true) :
     ∀ ks x ms ic cs, ScratchRel priv ctx n ks x ms ic cs →
-      BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
+      BoundaryLoadsOutsidePrivate ctx { x with privateRegion := priv x } ms →
       ScratchStepResult priv ctx n x ms ic cs := by
   simp only [checkLoopScalarJoinReturn, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨_, hsafe⟩, hbody⟩ := h

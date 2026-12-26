@@ -81,7 +81,6 @@ def fullCert : FullCursorReplayCertificate :=
     expectedSha256Hex := "79fe04667222d9ee84513a42b9c00cc2161019fd01d2caad78a279e59117e2ab",
     hSize := by decide +kernel,
     hHex := by decide +kernel,
-    hNoScratch := by decide +kernel,
     frame := frameCert,
     hFrameLayout := by decide +kernel,
     hCertFrames := by decide +kernel,

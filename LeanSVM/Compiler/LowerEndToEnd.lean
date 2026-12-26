@@ -32,7 +32,7 @@ open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.ProgramRefinement
 /-! ## 1. Per-node rule dispatcher -/
 
 /-- Dispatch a certificate node to the validator for its declared rule. Unsupported rules
-    (`.arith`, `.argPack`, `.fallibleRet`) are rejected outright, never defaulted. Memory
+    (`.arith`, `.fallibleRet`) are rejected outright, never defaulted. Memory
     loads dispatch to `LowerMemory.checkMemory`, whose soundness is conditional on loads
     reading outside the private region. Syscalls dispatch to the general checker
     `LowerEffects.checkSyscall`, simulated when the private region is empty. -/
@@ -53,7 +53,6 @@ def validateLowerNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
       LowerInline.checkInlineRet ctx n || LowerFoldedBoolArm.checkBoolJoinedStepReturn ctx n
   | .helperCall => LowerHelpers.checkHelperCall ctx n
   | .helperRet => LowerHelpers.checkHelperReturn ctx n
-  | .argPack => false
   | .fallibleRet => false
   | .arithDiamond => LowerArithmetic.checkArithmeticDiamond ctx n
 
@@ -127,8 +126,6 @@ theorem validateLowerNode_sound (ctx : LowerCtx) (n : LowerNode)
     have h' : LowerHelpers.checkHelperReturn ctx n = true := by
       simpa [validateLowerNode, hr] using h
     exact (LowerHelpers.checkHelperReturn_sound ctx n h').toFor _
-  | argPack =>
-    simp [validateLowerNode, hr] at h
   | fallibleRet =>
     simp [validateLowerNode, hr] at h
   | arithDiamond =>
@@ -391,11 +388,6 @@ theorem wit_sub_cfg_ok : checkProgramCFG witTargetSub = true := by decide
 /-- The mutated target is rejected by the whole-program validator. -/
 theorem wit_sub_rejected :
     validateLowerProgram witSource [] witTargetSub witCert = false := by
-  decide
-
-/-- A node whose rule is the unsupported `argPack` is rejected by the dispatcher. -/
-theorem wit_argpack_rejected :
-    validateLowerNode witCtx { witNode0 with rule := .argPack } = false := by
   decide
 
 /-- A node whose rule is the unsupported `fallibleRet` is rejected by the dispatcher. -/

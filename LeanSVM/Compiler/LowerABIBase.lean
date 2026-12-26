@@ -2,9 +2,9 @@ import LeanSVM.Compiler.LowerABIFrames
 import LeanSVM.Compiler.LowerStructJoinReturn
 
 /-!
-ABI whole-program composition with explicit reachable scratch ownership.
+ABI whole-program composition.
 The ABI path currently supports value actions, layouts, scalar operations, observable memory,
-scalar helper calls and returns, packed calls, fallible calls, tagged returns, entry returns,
+scalar helper calls and returns, fallible calls, tagged returns, entry returns,
 control flow, zero folds, arithmetic diamonds, immutable rodata, memset, and log64.
 Inline source frames retain the surrounding hardware ABI stack.
 Programs accepted by the legacy validator retain that complete validation path.
@@ -26,7 +26,7 @@ attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode
 
 
 theorem scratch_simulation {ctx n} (h : ABISim ctx n) : CoreSimulationABI ctx n :=
-  fun ks x ms ic cs hr hp => h ks x ms ic cs hr hp.1
+  fun ks x ms ic cs hr _ => h ks x ms ic cs hr trivial
 
 theorem action_guarded {ctx : LowerCtx} {n s : LowerNode} {act : Action}
     (hguard : s.irLoc = n.irLoc ∨ pendingNotAt ctx n.kont.site n.irLoc = true)
@@ -855,7 +855,7 @@ theorem facts_step_abi {fs : List RegFact} {production : Bool} {ctx : LowerCtx} 
   next => contradiction
 
 theorem facts_sound (production : Bool) (ctx : LowerCtx) (n : LowerNode)
-    (h : checkFactsWith production ctx n = true) : NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    (h : checkFactsWith production ctx n = true) : NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   intro ks x ms ic cs hrel _
   obtain ⟨hr, hfacts⟩ := withFacts_rel.mp hrel
   have hr0 := hr
@@ -871,7 +871,7 @@ theorem facts_sound (production : Bool) (ctx : LowerCtx) (n : LowerNode)
 
 theorem checkWidenZeroStep_sound_abi {ctx n}
     (h : LowerWidenZeroStep.checkWidenZeroStep ctx n = true) :
-    NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   apply LowerWidenZeroStep.checkWidenZeroStep_sound_with (fun hloc hkont hk => ?_) h
   simpa only [abiK, abiScopedK, hloc, hkont] using hk
 
@@ -883,7 +883,7 @@ def checkFacts (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkFactsCert (computeRegFacts ctx.target) ctx n
 
 theorem checkFacts_sound (ctx : LowerCtx) (n : LowerNode) (h : checkFacts ctx n = true) :
-    NodeSimulationWith (withFacts abiK) (ABIInvariant ctx) ctx n := by
+    NodeSimulationWith (withFacts abiK) (LowerMemory.LoadsOutsidePrivate) ctx n := by
   unfold checkFacts checkFactsCert at h
   obtain hz | h := Bool.or_eq_true_iff.mp h
   · exact checkWidenZeroStep_sound_abi hz
@@ -894,7 +894,7 @@ theorem checkFacts_sound (ctx : LowerCtx) (n : LowerNode) (h : checkFacts ctx n 
 end ScalarLift
 
 
-/-- Scalar helper calls independently check the maximal zero-store prefix. -/
+/-- A scalar helper call, checked from the source and the call statement. -/
 def checkScalarHelperPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperCall && match n.srcCode, n.succs with
   | .letBind dst (.app fn args) _, [jc, jr] => Id.run do
@@ -903,8 +903,7 @@ def checkScalarHelperPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
     let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
     let .call rd lbl regs :: _ := b.stmts.toList.drop n.irLoc.stmtIdx | return false
     let some hf := findHelper? ctx.target.helpers.toList lbl | return false
-    let some cb := findBlock? hf.blocks.toList 0 | return false
-    let some zeros := zeroPrefix? hf cb.stmts.toList | return false
+    let some _ := findBlock? hf.blocks.toList 0 | return false
     let some c := ctx.cert.nodes[jc]? | return false
     let some s := ctx.cert.nodes[jr]? | return false
     let some rs := argumentReps n.varMap args regs.toList | return false
@@ -913,7 +912,7 @@ def checkScalarHelperPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
     return ctx.cert.helpers.toList.any (fun hb =>
       decide (hb.declName = fn ∧ hb.helperLabel = lbl ∧ hb.entryNode = jc)) &&
       decide (hf.isEntry = false ∧ decl.params.length = args.length ∧ regs.size = hf.params.size ∧
-      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, zeros.length⟩ ∧
+      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, 0⟩ ∧
       (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∧
       c.jpMap = [] ∧ c.kont.site = none ∧ Flow n s ∧ resumeSafe ctx n s dst rd ∧
       (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∧
@@ -951,7 +950,6 @@ theorem checkScalarHelperCallABIWith_build (ctx : LowerCtx) (n : LowerNode) :
   simp only [ABITables.modeOf_build]
 
 theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList)
     (hABI : checkScalarHelperCallABI ctx n = true) : CoreSimulationABI ctx n := by
   obtain ⟨h, hextra⟩ := Bool.and_eq_true_iff.mp hABI
   simp only [checkScalarHelperPrefix, Bool.and_eq_true] at h
@@ -978,9 +976,6 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
     split at h
     all_goals try contradiction
     rename_i cb hcb
-    split at h
-    all_goals try contradiction
-    rename_i zeros hzeros
     split at h
     all_goals try contradiction
     rename_i c hc
@@ -1041,25 +1036,9 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
       · intro r hr
         have hr' : rd = some r := hr
         exact hresume.2.2.2.2.2.2 r (by simp [hr'])
-    let call : CallSyntax := ⟨.word rd, lbl, regs, none, zeroReservations ctx lbl⟩
-    have hsyntax : callSyntax? ctx n = some call := by
-      simp [callSyntax?, hfunc, ← hb, hblock, hcall, call]
-    have hsite : siteMode? ctx n = some none := by
-      have hrule' : n.rule = .helperCall := by simpa using hrule
-      simp [siteMode?, hsyntax, hsucc, hrule']
-    have hprivate := scratch_at_node (n := n) (by simpa only [hms, he] using hscratch.1)
-      hn hd (Nat.le_of_eq (Frames.length hk).symm) hsp hsyntax hsite
-      (by simp [bufferSafe, hfunc, call])
-    have hzpriv := scratch_zero_words hhelper hcb hzeros (show call.zeros = zeroReservations ctx call.label from rfl)
-      hprivate
-    let ci := calleeInit ic callee cb regs
-    let ce := zeroCursor ci zeros
-    have hzrun : IRSegs ctx.target ci ce := zeroPrefix_run _ _ _ (by
-      simpa [ci, calleeInit] using hzeros)
+    let ce := calleeInit ic callee cb regs
     have hzmem : MemAgreeOutside x.privateRegion mc.mem ce.st.mem :=
-      zeroPrefix_preserves_outside_private (st := ci.st)
-        (by simpa [ci, calleeInit, initFuncIRState] using hm) zeros (by
-          simpa [ci, calleeInit, initFuncIRState] using hzpriv)
+      by simpa [ce, calleeInit, initFuncIRState] using hm
     have hk' : LowerHelperABI.abiK ctx c x ce (.call dst body env :: k)
         (⟨jr, rd⟩ :: ks) (ic :: cs) := by
       change Frames ctx x (modeOf ctx c.irLoc.helperLabel?) _ _ _
@@ -1077,7 +1056,7 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
         cases happ.symm.trans heq
         refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
-          .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
+          .step (.push hcall' hhelper (by simpa using hsize) hcb) (.refl _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
           ⟨cb, hcb, ?_⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
         · intro d heq
@@ -1089,12 +1068,12 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
               simp only [hn, Option.map_some] at hz
               have hdd := Option.some.inj (hz.symm.trans heq)
               simp [List.length_cons, hd depth hn, hdd]
-        · simpa [hloc, IRLoc.func?, ce, zeroCursor, ci, calleeInit] using hhelper
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
+        · simpa [hloc, IRLoc.func?, ce, calleeInit] using hhelper
+        · simp [hloc, ce, calleeInit]
+        · simp [hloc, ce, calleeInit]
         · exact hzmem
-        · simpa [ce, zeroCursor, ci, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
-        · simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState] using hro
+        · simpa [ce, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
+        · simpa [ce, calleeInit, initFuncIRState] using hro
         · intro p hp
           have hvp := hv p hp
           cases hsm' : sm.lookup? p.1 with
@@ -1113,15 +1092,14 @@ theorem checkScalarHelperCallABI_sound (ctx : LowerCtx) (n : LowerNode)
               (rs := regs.toList.map VarRep.reg) (by
                 intro reg
                 rfl) him r
-            simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState,
+            simpa [ce, calleeInit, initFuncIRState,
               List.map_map, Function.comp_def, hrs', word] using hi
         · rw [hj]
           exact JpEnvRel.nil _ _ _
 
 
 
-/-- A scalar hardware call suspends the caller's complete local continuation.
-    Callees with private initialization remain on the legacy scratch-aware path. -/
+/-- A scalar hardware call suspends the caller's complete local continuation. -/
 def checkSuspendedCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
   pendingNotAt ctx n.kont.site n.irLoc && (  checkScalarHelperCallABI ctx n &&
     match n.succs, n.irLoc.func? ctx.target with
@@ -1129,9 +1107,9 @@ def checkSuspendedCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, findBlock? f.blocks.toList n.irLoc.blockId with
       | some c, some s, some blk =>
         match blk.stmts.toList.drop n.irLoc.stmtIdx with
-        | .call _ lbl _ :: _ => decide (
+        | .call _ _ _ :: _ => decide (
             suspendedLabel ctx c.irLoc.helperLabel? = true ∧
-            c.kont = .direct none ∧ s.kont = n.kont ∧ zeroReservations ctx lbl = [] ∧
+            c.kont = .direct none ∧ s.kont = n.kont ∧
             scalarizedOkLabel ctx c.irLoc.helperLabel? = false)
         | _ => false
       | _, _, _ => false
@@ -1144,9 +1122,9 @@ def checkSuspendedCallWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : 
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, findBlock? f.blocks.toList n.irLoc.blockId with
       | some c, some s, some blk =>
         match blk.stmts.toList.drop n.irLoc.stmtIdx with
-        | .call _ lbl _ :: _ => decide (
+        | .call _ _ _ :: _ => decide (
             tbl.suspendedLabel c.irLoc.helperLabel? = true ∧
-            c.kont = .direct none ∧ s.kont = n.kont ∧ zeroReservations ctx lbl = [] ∧
+            c.kont = .direct none ∧ s.kont = n.kont ∧
             tbl.scalarizedOkLabel c.irLoc.helperLabel? = false)
         | _ => false
       | _, _, _ => false
@@ -1189,9 +1167,6 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
     rename_i cb hcb
     split at h
     all_goals try contradiction
-    rename_i zeros hzeros
-    split at h
-    all_goals try contradiction
     rename_i c hc
     split at h
     all_goals try contradiction
@@ -1211,7 +1186,7 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
       simpa [hsucc, hf, hblk, hc] using hextra
     have hg : suspendedLabel ctx c.irLoc.helperLabel? = true ∧
         c.kont = .direct none ∧ s.kont = n.kont ∧
-        zeroReservations ctx lbl = [] ∧ scalarizedOkLabel ctx c.irLoc.helperLabel? = false := by
+        scalarizedOkLabel ctx c.irLoc.helperLabel? = false := by
       simpa [hsucc, hc, hs, hf, hblk, hcall, decide_eq_true_eq] using hgate
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, he, hk, hd, hfunc, hb,
@@ -1254,23 +1229,17 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
       · intro r hr
         have hr' : rd = some r := hr
         exact hresume.2.2.2.2.2.2 r (by simp [hr'])
-    have hz : zeros = [] := by
-      have hz' := hg.2.2.2.1
-      simpa [zeroReservations, hhelper, hcb, hzeros] using hz'
-    let ci := calleeInit ic callee cb regs
-    let ce := zeroCursor ci zeros
-    have hzrun : IRSegs ctx.target ci ce := zeroPrefix_run _ _ _ (by
-      simpa [ci, calleeInit] using hzeros)
+    let ce := calleeInit ic callee cb regs
     have hzmem : MemAgreeOutside x.privateRegion mc.mem ce.st.mem :=
-      by simpa [ce, hz, zeroCursor, zeroState, ci, calleeInit, initFuncIRState, packMemory] using hm
+      by simpa [ce, calleeInit, initFuncIRState] using hm
     have hk' : abiK ctx c x ce (.call dst body env :: k)
         (⟨jr, rd⟩ :: ks) (ic :: cs) := by
       change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) _ c.irLoc.helperLabel? c.kont _ _ _
       rw [hextra', hg.2.1]
-      refine .scalarCall rfl hg.1 hg.2.2.2.2 hwait.1 hs ?_ ?_
+      refine .scalarCall rfl hg.1 hg.2.2.2 hwait.1 hs ?_ ?_
       · rw [hg.2.2.1]
         exact pendingNotAt_sound hguard ⟨hfunc, hb, blk, hblock, hstmts⟩
-      · simpa [abiK, abiScopedK, hresume.2.1, hg.2.2.1] using hk
+      · simpa [abiK, abiScopedK, hresume.2.1, hg.2.2] using hk
     subst ms
     rw [he, hcode]
     refine ⟨?_, ?_⟩
@@ -1283,7 +1252,7 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
         cases happ.symm.trans heq
         refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
-          .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
+          .step (.push hcall' hhelper (by simpa using hsize) hcb) (.refl _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
           ⟨cb, hcb, ?_⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
         · intro d heq
@@ -1295,12 +1264,12 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
               simp only [hn, Option.map_some] at hz
               have hdd := Option.some.inj (hz.symm.trans heq)
               simp [List.length_cons, hd depth hn, hdd]
-        · simpa [hloc, IRLoc.func?, ce, zeroCursor, ci, calleeInit] using hhelper
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
+        · simpa [hloc, IRLoc.func?, ce, calleeInit] using hhelper
+        · simp [hloc, ce, calleeInit]
+        · simp [hloc, ce, calleeInit]
         · exact hzmem
-        · simpa [ce, zeroCursor, ci, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
-        · simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState] using hro
+        · simpa [ce, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
+        · simpa [ce, calleeInit, initFuncIRState] using hro
         · intro p hp
           have hvp := hv p hp
           cases hsm' : sm.lookup? p.1 with
@@ -1319,7 +1288,7 @@ theorem checkSuspendedCall_sound (ctx : LowerCtx) (n : LowerNode)
               (rs := regs.toList.map VarRep.reg) (by
                 intro reg
                 rfl) him r
-            simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState,
+            simpa [ce, calleeInit, initFuncIRState,
               List.map_map, Function.comp_def, hrs', word] using hi
         · rw [hj]
           exact JpEnvRel.nil _ _ _
@@ -1336,211 +1305,14 @@ private theorem allPendingNotAt_get {ctx site loc} :
     · exact he ▸ h1
     · exact allPendingNotAt_get h2 (by omega)
 
-private theorem packStores_guardedFuture {ctx : LowerCtx} {n : LowerNode} {f : Func} {blk : Block}
-    (hf : n.irLoc.func? ctx.target = some f)
-    (hblk : findBlock? f.blocks.toList n.irLoc.blockId = some blk) :
-    ∀ (stores : List (Int16 × VReg)) (off : Nat) (ic : IRCursor) (tail : List Stmt),
-      ic.func = f → ic.bid = n.irLoc.blockId →
-      ic.stmts = blk.stmts.toList.drop off →
-      ic.stmts = stores.map (fun w => .storeStack .b8 w.1 w.2) ++ tail →
-      (∀ i, i < stores.length →
-        pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, n.irLoc.blockId, off + i⟩ = true) →
-      GuardedFuture ctx n.kont.site ic
-        { ic with stmts := tail
-                  st := ic.st.setMem (packMemory ic.st.mem ic.st.stackPtr
-                    (stores.map (fun w => (w.1, ic.st.vregs w.2)))) } := by
-  intro stores
-  induction stores with
-  | nil =>
-    intro off ic tail _ _ _ hpre _
-    simp only [List.map_nil, List.nil_append, packMemory] at hpre ⊢
-    have heq : ({ ic with stmts := tail, st := ic.st.setMem ic.st.mem } : IRCursor) = ic := by
-      cases ic with
-      | mk fn bid stmts st env =>
-        simp only at hpre
-        subst hpre
-        cases st
-        rfl
-    rw [heq]
-    exact .refl ic
-  | cons w rest ih =>
-    intro off ic tail hfi hbi hdrop hpre hpend
-    let next : IRCursor :=
-      { ic with stmts := rest.map (fun u : Int16 × VReg => .storeStack .b8 u.1 u.2) ++ tail
-                st := ic.st.setMem (storeBytes ic.st.mem (ic.st.stackPtr + signExt16 w.1) .b8
-                  (ic.st.vregs w.2)) }
-    have hstep : IRStep ctx.target ic next := .plain hpre rfl rfl
-    have hg0 : GuardedFuture ctx n.kont.site ic next :=
-      GuardedFuture.single_checked (hpend 0 (by simp))
-        ⟨hfi.symm ▸ hf, hbi, blk, by simpa [hfi, hbi] using hblk, hdrop⟩ hstep
-    have hdrop' : next.stmts = blk.stmts.toList.drop (off + 1) := by
-      have hm : (blk.stmts.toList.drop off).drop 1 = next.stmts := by
-        rw [← hdrop, hpre]
-        rfl
-      simpa only [List.drop_drop] using hm.symm
-    have hrest := ih (off + 1) next tail hfi hbi hdrop' rfl (fun i hi => by
-      have hp := hpend (i + 1) (by simp [hi])
-      simpa [Nat.add_assoc, Nat.add_comm 1 i] using hp)
-    have hfin : { next with stmts := tail
-                            st := next.st.setMem (packMemory next.st.mem next.st.stackPtr
-                              (rest.map (fun u : Int16 × VReg => (u.1, next.st.vregs u.2)))) } =
-        { ic with stmts := tail
-                  st := ic.st.setMem (packMemory ic.st.mem ic.st.stackPtr
-                    ((w :: rest).map (fun u : Int16 × VReg => (u.1, ic.st.vregs u.2)))) } := by
-      cases ic with
-      | mk fn bid stmts st env =>
-        cases st
-        rfl
-    exact hg0.trans (hfin ▸ hrest)
-
-private theorem prelude_guardedFuture {ctx : LowerCtx} {n : LowerNode} {blk : Block}
-    {ic : IRCursor} {call : CallSyntax} {rest : List Stmt}
-    (hf : n.irLoc.func? ctx.target = some ic.func) (hb : ic.bid = n.irLoc.blockId)
-    (hblk : findBlock? ic.func.blocks.toList ic.bid = some blk)
-    (hdrop : ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx)
-    (hpre : ic.stmts = call.prelude ++ call.stmt :: rest)
-    (hstoreptr : ∀ p ∈ call.pack, ∀ w ∈ p.stores, w.2 ≠ p.ptr)
-    (hpend : LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc call.prelude.length = true) :
-    GuardedFuture ctx n.kont.site ic (callerAt call ic rest) := by
-  cases hp : call.pack with
-  | none =>
-    have hself : callerAt call ic rest = ic := by
-      have hs : ic.stmts = call.stmt :: rest := by simpa [CallSyntax.prelude, hp] using hpre
-      simp only [callerAt, hp]
-      rw [← hs]
-    rw [hself]
-    exact GuardedFuture.refl ic
-  | some pack =>
-    have hstore : ∀ w ∈ pack.stores, w.2 ≠ pack.ptr := hstoreptr pack hp
-    have hlen : call.prelude.length = pack.stores.length + 1 := by simp [CallSyntax.prelude, hp]
-    rw [hlen] at hpend
-    have hpre' : ic.stmts = .stackAddr pack.ptr pack.base ::
-        pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call.stmt :: rest := by
-      simpa [CallSyntax.prelude, hp] using hpre
-    let mid : IRCursor :=
-      { ic with stmts := pack.stores.map (fun w => .storeStack .b8 w.1 w.2) ++ call.stmt :: rest
-                st := ic.st.setVReg pack.ptr (ic.st.stackPtr + signExt16 pack.base) }
-    have hstep0 : IRStep ctx.target ic mid := .plain hpre' rfl rfl
-    have hg0 : GuardedFuture ctx n.kont.site ic mid :=
-      GuardedFuture.single_checked (allPendingNotAt_get hpend (k := 0) (by omega))
-        ⟨hf, hb, blk, hblk, by simpa using hdrop⟩ hstep0
-    have hdrop1 : mid.stmts = blk.stmts.toList.drop (n.irLoc.stmtIdx + 1) := by
-      have hm : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop 1 = mid.stmts := by
-        rw [← hdrop, hpre']
-        rfl
-      simpa only [List.drop_drop] using hm.symm
-    have hrest := packStores_guardedFuture hf (hb ▸ hblk) pack.stores (n.irLoc.stmtIdx + 1) mid
-      (call.stmt :: rest) rfl hb hdrop1 rfl (fun i hi => by
-        have hpi := allPendingNotAt_get hpend (k := i + 1) (by omega)
-        simpa [Nat.add_assoc, Nat.add_comm 1 i] using hpi)
-    have hmap : pack.stores.map (fun w => (w.1, mid.st.vregs w.2)) =
-        pack.stores.map (fun w => (w.1, ic.st.vregs w.2)) := by
-      apply List.map_congr_left
-      intro w hw
-      simp [mid, IRState.setVReg, hstore w hw]
-    simpa [callerAt, hp, mid, hmap] using hg0.trans hrest
-
-/-- A packed scalar call suspends the caller's complete local continuation. -/
-def checkSuspendedArgPackScalar (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .argPack && (checkedCall? ctx n).isSome &&
-    match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some call, some none, [jc, jr] =>
-      match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]? with
-      | some c, some s =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.prelude.length + 1) &&
-        decide (suspendedLabel ctx c.irLoc.helperLabel? = true ∧
-          c.kont = .direct none ∧ s.kont = n.kont ∧
-          s.irLoc.helperLabel? = n.irLoc.helperLabel? ∧
-          scalarizedOkLabel ctx c.irLoc.helperLabel? = false)
-      | _, _ => false
-    | _, _, _ => false
-
-def checkSuspendedArgPackScalarWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .argPack && (checkedCallWith? tbl.modes ctx n).isSome &&
-    match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some call, some none, [jc, jr] =>
-      match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]? with
-      | some c, some s =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.prelude.length + 1) &&
-        decide (tbl.suspendedLabel c.irLoc.helperLabel? = true ∧
-          c.kont = .direct none ∧ s.kont = n.kont ∧
-          s.irLoc.helperLabel? = n.irLoc.helperLabel? ∧
-          tbl.scalarizedOkLabel c.irLoc.helperLabel? = false)
-      | _, _ => false
-    | _, _, _ => false
-
-theorem checkSuspendedArgPackScalarWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkSuspendedArgPackScalarWith (buildABITables ctx) ctx n =
-      checkSuspendedArgPackScalar ctx n := by
-  unfold checkSuspendedArgPackScalarWith checkSuspendedArgPackScalar
-  simp only [buildABITables, checkedCallWith?_buildModeTable]
-  change (n.rule == .argPack && (checkedCall? ctx n).isSome &&
-      match callSyntax? ctx n, siteMode? ctx n, n.succs with
-      | some call, some none, [jc, jr] =>
-        match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]? with
-        | some c, some s =>
-          LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.prelude.length + 1) &&
-          decide ((buildABITables ctx).suspendedLabel c.irLoc.helperLabel? = true ∧
-            c.kont = .direct none ∧ s.kont = n.kont ∧
-            s.irLoc.helperLabel? = n.irLoc.helperLabel? ∧
-            (buildABITables ctx).scalarizedOkLabel c.irLoc.helperLabel? = false)
-        | _, _ => false
-      | _, _, _ => false) = _
-  simp only [ABITables.suspendedLabel_build, ABITables.scalarizedOkLabel_build]
-
-theorem checkSuspendedArgPackScalar_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList)
-    (h : checkSuspendedArgPackScalar ctx n = true) : NodeSimulationABI ctx n := by
-  unfold checkSuspendedArgPackScalar at h
-  obtain ⟨hpre, hgate⟩ := Bool.and_eq_true_iff.mp h
-  obtain ⟨_, hchk⟩ := Bool.and_eq_true_iff.mp hpre
-  obtain ⟨parsed, hparsed⟩ := Option.isSome_iff_exists.mp hchk
-  have hsim : NodeSimulationWith abiK (ABIScratch ctx) ctx n := by
-    apply checkedCall_sound_with (K := abiK) ctx n hn parsed hparsed
-      (fun hk => ABIFramesScoped.length_le hk)
-    intro x dst body env k ks cs ic caller ce jc jr tail c s call mode blk rest
-      hcall hmode hsucc hc hs hcmode hfunc hb hblk hstmts hprefix hstoreptr hcaller hwait hk
-    cases mode with
-    | some _ => simp [hcall, hmode] at hgate
-    | none =>
-      cases tail with
-      | cons _ _ => simp [hcall, hmode, hsucc] at hgate
-      | nil =>
-        simp only [hcall, hmode, hsucc, hc, hs, Bool.and_eq_true, decide_eq_true_eq] at hgate
-        obtain ⟨hpendAll, hsusp, hckont, hskont, hslbl, hnotOk⟩ := hgate
-        have hpendPack : LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc
-            call.prelude.length = true := (Bool.and_eq_true_iff.mp hpendAll).2
-        have hfut : GuardedFuture ctx n.kont.site ic caller := by
-          rw [hcaller]
-          exact prelude_guardedFuture hfunc hb hblk hstmts hprefix hstoreptr hpendPack
-        have hcallerK : abiK ctx n x caller k ks cs :=
-          ABIFramesScoped.transport hk hfut
-        have hguardCaller : ∀ l, Pending ctx s.kont.site l → ¬ l.AtCursor ctx.target caller := by
-          rw [hskont]
-          have hpc := allPendingNotAt_get hpendAll (k := call.prelude.length) (by omega)
-          apply pendingNotAt_sound hpc
-          refine ⟨by simpa [IRLoc.func?, hcaller, callerAt] using hfunc, by simpa [hcaller, callerAt] using hb,
-            blk, by simpa [hcaller, callerAt] using hblk, ?_⟩
-          have hd : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop call.prelude.length =
-              call.stmt :: rest := by
-            rw [← hstmts, hprefix]
-            simp
-          simpa [hcaller, callerAt, List.drop_drop] using hd.symm
-        change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) ce c.irLoc.helperLabel? c.kont _ _ _
-        rw [hcmode, hckont]
-        refine .scalarCall rfl hsusp hnotOk hwait.1 hs hguardCaller ?_
-        · simpa [abiK, abiScopedK, hslbl, hskont] using hcallerK
-  intro ks x ms ic cs hr hp
-  exact hsim ks x ms ic cs hr hp.1
-
-/-- A fallible hardware call (plain or argument-packed) suspends the caller's complete local continuation. -/
+/-- A fallible hardware call suspends the caller's complete local continuation. -/
 def checkFallibleCallLift (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  (n.rule == .helperCall || n.rule == .argPack) && (checkedCall? ctx n).isSome &&
+  n.rule == .helperCall && (checkedCall? ctx n).isSome &&
     match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some call, some (some _), [jc, jr, je] =>
+    | some _, some (some _), [jc, jr, je] =>
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, ctx.cert.nodes[je]? with
       | some c, some ok, some err =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.prelude.length + 2) &&
+        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc 2 &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ok.irLoc.blockId, 0⟩ &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, err.irLoc.blockId, 0⟩ &&
         decide (suspendedLabel ctx c.irLoc.helperLabel? = true ∧
@@ -1550,12 +1322,12 @@ def checkFallibleCallLift (ctx : LowerCtx) (n : LowerNode) : Bool :=
     | _, _, _ => false
 
 def checkFallibleCallLiftWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  (n.rule == .helperCall || n.rule == .argPack) && (checkedCallWith? tbl.modes ctx n).isSome &&
+  n.rule == .helperCall && (checkedCallWith? tbl.modes ctx n).isSome &&
     match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some call, some (some _), [jc, jr, je] =>
+    | some _, some (some _), [jc, jr, je] =>
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, ctx.cert.nodes[je]? with
       | some c, some ok, some err =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.prelude.length + 2) &&
+        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc 2 &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ok.irLoc.blockId, 0⟩ &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, err.irLoc.blockId, 0⟩ &&
         decide (tbl.suspendedLabel c.irLoc.helperLabel? = true ∧
@@ -1572,80 +1344,57 @@ theorem checkFallibleCallLiftWith_build (ctx : LowerCtx) (n : LowerNode) :
     ABITables.scalarizedOkLabel_build]
 
 theorem checkFallibleCallLift_sound (ctx : LowerCtx) (n : LowerNode)
-    (hn : n ∈ ctx.cert.nodes.toList)
     (h : checkFallibleCallLift ctx n = true) : NodeSimulationABI ctx n := by
   unfold checkFallibleCallLift at h
   obtain ⟨hpre, hgate⟩ := Bool.and_eq_true_iff.mp h
   obtain ⟨_, hchk⟩ := Bool.and_eq_true_iff.mp hpre
-  obtain ⟨parsed, hparsed⟩ := Option.isSome_iff_exists.mp hchk
-  have hsim : NodeSimulationWith abiK (ABIScratch ctx) ctx n := by
-    apply checkedCall_sound_with (K := abiK) ctx n hn parsed hparsed
-      (fun hk => ABIFramesScoped.length_le hk)
-    intro x dst body env k ks cs ic caller ce jc jr tail c s call mode blk rest
-      hcall hmode hsucc hc hs hcmode hfunc hb hblk hstmts hprefix hstoreptr hcaller hwait hk
-    cases mode with
-    | none => simp [hcall, hmode] at hgate
-    | some sg =>
-      obtain ⟨je, err, rfl, herr, hwf⟩ := hwait
-      simp only [hcall, hmode, hsucc, hc, hs, herr, Bool.and_eq_true,
-        decide_eq_true_eq] at hgate
-      obtain ⟨⟨⟨hpendAll, hpendOk⟩, hpendErr⟩, hsusp, hckont, hokKont, herrKont, hnotOk⟩ := hgate
-      have hpendPack : LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc
-          call.prelude.length = true :=
-        (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp hpendAll).2).2
-      have hfut : GuardedFuture ctx n.kont.site ic caller := by
-        rw [hcaller]
-        exact prelude_guardedFuture hfunc hb hblk hstmts hprefix hstoreptr hpendPack
-      have hcallerK : abiK ctx n x caller k ks cs :=
-        ABIFramesScoped.transport hk hfut
-      have hguardCaller : ∀ l, Pending ctx n.kont.site l → ¬ l.AtCursor ctx.target caller := by
-        have hpc := allPendingNotAt_get hpendAll (k := call.prelude.length) (by omega)
-        apply pendingNotAt_sound hpc
-        refine ⟨by simpa [IRLoc.func?, hcaller, callerAt] using hfunc, by simpa [hcaller, callerAt] using hb, blk,
-          by simpa [hcaller, callerAt] using hblk, ?_⟩
-        have hd : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop call.prelude.length =
-            call.stmt :: rest := by
-          rw [← hstmts, hprefix]
-          simp
-        simpa [hcaller, callerAt, List.drop_drop] using hd.symm
-      have hrestNil : rest = [] := by
-        obtain ⟨_, _, rest', _, _, _, _, _, _, _, hcs, _, _, _, _, _, _, _, _, _, hrest', _⟩ := hwf
-        simp only [hcaller, callerAt] at hcs
-        exact (List.cons.inj hcs).2.trans hrest'
-      have hguardCr : ∀ l, Pending ctx n.kont.site l →
-          ∀ u : IRCursor, u.func = caller.func → u.bid = caller.bid → u.stmts = [] →
-            ¬ l.AtCursor ctx.target u := by
-        intro l hl u huf hub hus
-        have hpc := allPendingNotAt_get hpendAll (k := call.prelude.length + 1) (by omega)
-        apply pendingNotAt_sound hpc _ l hl
-        refine ⟨by simpa [IRLoc.func?, huf, hcaller, callerAt] using hfunc,
-          by simpa [hub, hcaller, callerAt] using hb, blk, by simpa [huf, hub, hcaller, callerAt] using hblk, ?_⟩
-        have hd : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop (call.prelude.length + 1) = [] := by
-          rw [← hstmts, hprefix, hrestNil]
-          simp
-        simpa [hus, List.drop_drop] using hd.symm
-      have hguardOk : ∀ l, Pending ctx n.kont.site l →
-          ∀ (b : Block) (u : IRCursor), u.func = caller.func → u.bid = s.irLoc.blockId →
-            findBlock? caller.func.blocks.toList s.irLoc.blockId = some b →
-            u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
-        intro l hl b u huf hub hfind hus
-        apply pendingNotAt_sound hpendOk _ l hl
-        exact ⟨by simpa [IRLoc.func?, huf, hcaller, callerAt] using hfunc, hub, b,
-          by simpa [huf, hub] using hfind, by simpa using hus⟩
-      have hguardErr : ∀ l, Pending ctx n.kont.site l →
-          ∀ (b : Block) (u : IRCursor), u.func = caller.func → u.bid = err.irLoc.blockId →
-            findBlock? caller.func.blocks.toList err.irLoc.blockId = some b →
-            u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
-        intro l hl b u huf hub hfind hus
-        apply pendingNotAt_sound hpendErr _ l hl
-        exact ⟨by simpa [IRLoc.func?, huf, hcaller, callerAt] using hfunc, hub, b,
-          by simpa [huf, hub] using hfind, by simpa using hus⟩
-      change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) ce c.irLoc.helperLabel? c.kont _ _ _
-      rw [hcmode, hckont]
-      exact .fallibleCall rfl hsusp hnotOk hwf hokKont herrKont
-        hguardCaller hguardCr hguardOk hguardErr hcallerK
-  intro ks x ms ic cs hr hp
-  exact hsim ks x ms ic cs hr hp.1
+  obtain ⟨call, hparsed⟩ := Option.isSome_iff_exists.mp hchk
+  have hsim : NodeSimulationWith abiK (fun _ _ => True) ctx n := by
+    apply checkedCall_sound_with (K := abiK) ctx n call hparsed
+    intro x dst body env k ks cs ic ce jc jr tail c s sg blk rest
+      hcall hmode hsucc hc hs hcmode hfunc hb hblk hstmts hprefix hwait hk
+    obtain ⟨je, err, rfl, herr, hwf⟩ := hwait
+    simp only [hcall, hmode, hsucc, hc, hs, herr, Bool.and_eq_true,
+      decide_eq_true_eq] at hgate
+    obtain ⟨⟨⟨hpendAll, hpendOk⟩, hpendErr⟩, hsusp, hckont, hokKont, herrKont, hnotOk⟩ := hgate
+    have hguardCaller : ∀ l, Pending ctx n.kont.site l → ¬ l.AtCursor ctx.target ic := by
+      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := 0) (by omega))
+      exact ⟨hfunc, hb, blk, hblk, by simpa using hstmts⟩
+    have hrestNil : rest = [] := by
+      obtain ⟨_, _, rest', _, _, _, _, _, _, _, hcs, _, _, _, _, _, _, _, _, _, hrest', _⟩ := hwf
+      exact (List.cons.inj (hprefix.symm.trans hcs)).2.trans hrest'
+    have hguardCr : ∀ l, Pending ctx n.kont.site l →
+        ∀ u : IRCursor, u.func = ic.func → u.bid = ic.bid → u.stmts = [] → ¬ l.AtCursor ctx.target u := by
+      intro l hl u huf hub hus
+      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := 1) (by omega)) _ l hl
+      refine ⟨by simpa [IRLoc.func?, huf] using hfunc, by simpa [hub] using hb, blk,
+        by simpa [huf, hub] using hblk, ?_⟩
+      have hd : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop 1 = [] := by
+        rw [← hstmts, hprefix, hrestNil]
+        rfl
+      simpa [hus, List.drop_drop] using hd.symm
+    have hguardOk : ∀ l, Pending ctx n.kont.site l →
+        ∀ (b : Block) (u : IRCursor), u.func = ic.func → u.bid = s.irLoc.blockId →
+          findBlock? ic.func.blocks.toList s.irLoc.blockId = some b →
+          u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
+      intro l hl b u huf hub hfind hus
+      apply pendingNotAt_sound hpendOk _ l hl
+      exact ⟨by simpa [IRLoc.func?, huf] using hfunc, hub, b,
+        by simpa [huf, hub] using hfind, by simpa using hus⟩
+    have hguardErr : ∀ l, Pending ctx n.kont.site l →
+        ∀ (b : Block) (u : IRCursor), u.func = ic.func → u.bid = err.irLoc.blockId →
+          findBlock? ic.func.blocks.toList err.irLoc.blockId = some b →
+          u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
+      intro l hl b u huf hub hfind hus
+      apply pendingNotAt_sound hpendErr _ l hl
+      exact ⟨by simpa [IRLoc.func?, huf] using hfunc, hub, b,
+        by simpa [huf, hub] using hfind, by simpa using hus⟩
+    change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) ce c.irLoc.helperLabel? c.kont _ _ _
+    rw [hcmode, hckont]
+    exact .fallibleCall rfl hsusp hnotOk hwf hokKont herrKont
+      hguardCaller hguardCr hguardOk hguardErr hk
+  intro ks x ms ic cs hr _
+  exact hsim ks x ms ic cs hr trivial
 
 def checkScalarizedOkPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperCall && match n.srcCode, n.succs with
@@ -1655,8 +1404,7 @@ def checkScalarizedOkPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
     let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
     let .call rd lbl regs :: _ := b.stmts.toList.drop n.irLoc.stmtIdx | return false
     let some hf := findHelper? ctx.target.helpers.toList lbl | return false
-    let some cb := findBlock? hf.blocks.toList 0 | return false
-    let some zeros := zeroPrefix? hf cb.stmts.toList | return false
+    let some _ := findBlock? hf.blocks.toList 0 | return false
     let some c := ctx.cert.nodes[jc]? | return false
     let some s := ctx.cert.nodes[jr]? | return false
     let some rs := argumentReps n.varMap args regs.toList | return false
@@ -1665,7 +1413,7 @@ def checkScalarizedOkPrefix (ctx : LowerCtx) (n : LowerNode) : Bool :=
     return ctx.cert.helpers.toList.any (fun hb =>
       decide (hb.declName = fn ∧ hb.helperLabel = lbl ∧ hb.entryNode = jc)) &&
       decide (hf.isEntry = false ∧ decl.params.length = args.length ∧ regs.size = hf.params.size ∧
-      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, zeros.length⟩ ∧
+      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, 0⟩ ∧
       (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∧
       c.jpMap = [] ∧ c.kont.site = none ∧ Flow n s ∧
       scalarizedOkResumeSafe ctx n s dst rd
@@ -1697,9 +1445,9 @@ def checkScalarizedOkResume (ctx : LowerCtx) (n : LowerNode) : Bool :=
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, findBlock? f.blocks.toList n.irLoc.blockId with
       | some c, some s, some blk =>
         match blk.stmts.toList.drop n.irLoc.stmtIdx with
-        | .call _ lbl _ :: _ => decide (
+        | .call _ _ _ :: _ => decide (
             scalarizedOkLabel ctx c.irLoc.helperLabel? = true ∧
-            c.kont = .direct none ∧ s.kont = n.kont ∧ zeroReservations ctx lbl = [])
+            c.kont = .direct none ∧ s.kont = n.kont)
         | _ => false
       | _, _, _ => false
     | _, _ => false)
@@ -1712,8 +1460,7 @@ def checkScalarizedOkPrefixWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNod
     let some b := findBlock? f.blocks.toList n.irLoc.blockId | return false
     let .call rd lbl regs :: _ := b.stmts.toList.drop n.irLoc.stmtIdx | return false
     let some hf := findHelper? ctx.target.helpers.toList lbl | return false
-    let some cb := findBlock? hf.blocks.toList 0 | return false
-    let some zeros := zeroPrefix? hf cb.stmts.toList | return false
+    let some _ := findBlock? hf.blocks.toList 0 | return false
     let some c := ctx.cert.nodes[jc]? | return false
     let some s := ctx.cert.nodes[jr]? | return false
     let some rs := argumentReps n.varMap args regs.toList | return false
@@ -1722,7 +1469,7 @@ def checkScalarizedOkPrefixWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNod
     return ctx.cert.helpers.toList.any (fun hb =>
       decide (hb.declName = fn ∧ hb.helperLabel = lbl ∧ hb.entryNode = jc)) &&
       decide (hf.isEntry = false ∧ decl.params.length = args.length ∧ regs.size = hf.params.size ∧
-      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, zeros.length⟩ ∧
+      c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, 0⟩ ∧
       (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∧
       c.jpMap = [] ∧ c.kont.site = none ∧ Flow n s ∧
       scalarizedOkResumeSafe ctx n s dst rd
@@ -1767,9 +1514,9 @@ def checkScalarizedOkResumeWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNod
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, findBlock? f.blocks.toList n.irLoc.blockId with
       | some c, some s, some blk =>
         match blk.stmts.toList.drop n.irLoc.stmtIdx with
-        | .call _ lbl _ :: _ => decide (
+        | .call _ _ _ :: _ => decide (
             tbl.scalarizedOkLabel c.irLoc.helperLabel? = true ∧
-            c.kont = .direct none ∧ s.kont = n.kont ∧ zeroReservations ctx lbl = [])
+            c.kont = .direct none ∧ s.kont = n.kont)
         | _ => false
       | _, _, _ => false
     | _, _ => false)
@@ -1811,9 +1558,6 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
     rename_i cb hcb
     split at h
     all_goals try contradiction
-    rename_i zeros hzeros
-    split at h
-    all_goals try contradiction
     rename_i c hc
     split at h
     all_goals try contradiction
@@ -1832,8 +1576,7 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
     have hextra' : modeOf ctx c.irLoc.helperLabel? = none := by
       simpa [hsucc, hf, hblk, hc] using hextra
     have hg : scalarizedOkLabel ctx c.irLoc.helperLabel? = true ∧
-        c.kont = .direct none ∧ s.kont = n.kont ∧
-        zeroReservations ctx lbl = [] := by
+        c.kont = .direct none ∧ s.kont = n.kont := by
       simpa [hsucc, hc, hs, hf, hblk, hcall, decide_eq_true_eq] using hgate
     intro ks x ms ic cs hrel _
     obtain ⟨code, env, k, mc, hms, he, hk, hd, hfunc, hb,
@@ -1878,23 +1621,17 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
       · intro r hr
         have hr' : rd = some r := hr
         exact hresume.2.2.2.2.2.2 r (by simp [hr'])
-    have hz : zeros = [] := by
-      have hz' := hg.2.2.2
-      simpa [zeroReservations, hhelper, hcb, hzeros] using hz'
-    let ci := calleeInit ic callee cb regs
-    let ce := zeroCursor ci zeros
-    have hzrun : IRSegs ctx.target ci ce := zeroPrefix_run _ _ _ (by
-      simpa [ci, calleeInit] using hzeros)
+    let ce := calleeInit ic callee cb regs
     have hzmem : MemAgreeOutside x.privateRegion mc.mem ce.st.mem :=
-      by simpa [ce, hz, zeroCursor, zeroState, ci, calleeInit, initFuncIRState, packMemory] using hm
+      by simpa [ce, calleeInit, initFuncIRState] using hm
     have hk' : abiK ctx c x ce (.call dst body env :: k)
         (⟨jr, rd⟩ :: ks) (ic :: cs) := by
       change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) _ c.irLoc.helperLabel? c.kont _ _ _
       rw [hextra', hg.2.1]
       refine .okCall rfl hg.1 hwait hs ?_ ?_
-      · rw [hg.2.2.1]
+      · rw [hg.2.2]
         exact pendingNotAt_sound hguard ⟨hfunc, hb, blk, hblock, hstmts⟩
-      · simpa [abiK, abiScopedK, hresume.2.1, hg.2.2.1] using hk
+      · simpa [abiK, abiScopedK, hresume.2.1, hg.2.2] using hk
     subst ms
     rw [he, hcode]
     refine ⟨?_, ?_⟩
@@ -1907,7 +1644,7 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
         cases happ.symm.trans heq
         refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, rd⟩ :: ks,
           ce, ic :: cs, hc,
-          .step (.push hcall' hhelper (by simpa using hsize) hcb) (StackSegs.of_segs hzrun _), ?_⟩
+          .step (.push hcall' hhelper (by simpa using hsize) hcb) (.refl _), ?_⟩
         refine ⟨_, _, _, _, rfl, hbody.symm, hk', ?_, ?_, ?_,
           ⟨cb, hcb, ?_⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
         · intro d heq
@@ -1919,12 +1656,12 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
               simp only [hn, Option.map_some] at hz
               have hdd := Option.some.inj (hz.symm.trans heq)
               simp [List.length_cons, hd depth hn, hdd]
-        · simpa [hloc, IRLoc.func?, ce, zeroCursor, ci, calleeInit] using hhelper
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
-        · simp [hloc, ce, zeroCursor, ci, calleeInit]
+        · simpa [hloc, IRLoc.func?, ce, calleeInit] using hhelper
+        · simp [hloc, ce, calleeInit]
+        · simp [hloc, ce, calleeInit]
         · exact hzmem
-        · simpa [ce, zeroCursor, ci, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
-        · simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState] using hro
+        · simpa [ce, List.length_cons] using calleeInit_depth ic callee cb regs x ks.length hsp
+        · simpa [ce, calleeInit, initFuncIRState] using hro
         · intro p hp
           have hvp := hv p hp
           cases hsm' : sm.lookup? p.1 with
@@ -1943,7 +1680,7 @@ theorem checkScalarizedOkResume_sound (ctx : LowerCtx) (n : LowerNode)
               (rs := regs.toList.map VarRep.reg) (by
                 intro reg
                 rfl) him r
-            simpa [ce, zeroCursor, zeroState, ci, calleeInit, initFuncIRState,
+            simpa [ce, calleeInit, initFuncIRState,
               List.map_map, Function.comp_def, hrs', word] using hi
         · rw [hj]
           exact JpEnvRel.nil _ _ _

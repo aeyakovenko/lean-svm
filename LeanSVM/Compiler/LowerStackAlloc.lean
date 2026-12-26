@@ -69,8 +69,7 @@ structure Site where
   abi : List Int16
 
 /-- Reserve every possible word start in an address-taken buffer up to r10.
-Without helper signatures in `Func`, this deliberately overapproximates packed arguments
-and both helper result words. The selected allocation instruction is the only exemption. -/
+Without helper signatures in `Func`, this deliberately overapproximates buffers passed to helpers. The selected allocation instruction is the only exemption. -/
 def stmtReservations (s : Site) : Stmt → List Int16
   | .loadStack _ _ off => [off]
   | .storeStack _ off _ => [off]

@@ -11,27 +11,17 @@ namespace LeanSVM.Compiler.LowerCursorScratch
 open LeanSVM LeanSVM.Compiler LowerSource LowerSemantics LowerObservation LowerCertificate
 open LowerScratchObs LowerStackAlloc LowerStackAlloc.Cursor LowerABIEndToEnd
 
-theorem cursor_abiInvariant_rebase (ctx : LowerCtx) (x : Input) (sp : UInt64)
+theorem cursor_loadsOutsidePrivate_rebase (x : Input) (sp : UInt64)
     (code : MonoCode) (env : MonoEnv) (k : MonoKont) (mc : MonoMach) :
-    ABIInvariant ctx x (.running code env k mc) ↔
-      ABIInvariant ctx x (rebaseState sp (.running code env k mc)) := by
+    LowerMemory.LoadsOutsidePrivate x (.running code env k mc) ↔
+      LowerMemory.LoadsOutsidePrivate x (rebaseState sp (.running code env k mc)) := by
     constructor
-    · intro h
-      refine ⟨?_, ?_⟩
-      · intro code env k mc hEq
-        cases hEq
-        exact h.1 code env k mc rfl
-      · intro dst fn args body env k mc w addr hEq
-        cases hEq
-        exact h.2 dst fn args body env k mc w addr rfl
-    · intro h
-      refine ⟨?_, ?_⟩
-      · intro code env k mc hEq
-        cases hEq
-        exact h.1 code env k (rebaseMach sp mc) rfl
-      · intro dst fn args body env k mc w addr hEq
-        cases hEq
-        exact h.2 dst fn args body env k (rebaseMach sp mc) w addr rfl
+    · intro h dst fn args body env k mc' w addr hEq
+      cases hEq
+      exact h dst fn args body env k mc w addr rfl
+    · intro h dst fn args body env k mc' w addr hEq
+      cases hEq
+      exact h dst fn args body env k (rebaseMach sp mc) w addr rfl
 
 theorem rebase_preserves_safe_star (m : MonoProgram) (ro : MonoRodata) (sp : UInt64)
     (s t : MonoState) (hs : MonoStepStar m ro s t)
@@ -124,7 +114,7 @@ end LeanSVM.Compiler.LowerCursorScratch
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerCursorScratch."
 
-#print axioms LeanSVM.Compiler.LowerCursorScratch.cursor_abiInvariant_rebase
+#print axioms LeanSVM.Compiler.LowerCursorScratch.cursor_loadsOutsidePrivate_rebase
 #print axioms LeanSVM.Compiler.LowerCursorScratch.rebase_preserves_safe_star
 #print axioms LeanSVM.Compiler.LowerCursorScratch.cursor_safe_rebase_halted
 #print axioms LeanSVM.Compiler.LowerCursorScratch.cursor_obs_outside_of_rebase
