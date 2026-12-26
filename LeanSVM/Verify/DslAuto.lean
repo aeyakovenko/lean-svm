@@ -28,15 +28,15 @@ namespace LeanSVM.Verify
 open LeanSVM.Verify.Query
 
 open Lean Meta Elab Tactic in
-/-- Unfold the program's own queries: every definition outside the SDK whose value is a `Query`. A handler's read is
-usually built from a few of them, and their reads are what `Bounded` is about. -/
+/-- Unfold the queries a handler's read is built from: every definition whose value is a `Query`, except the SDK's
+own reads in the `Query` namespace, which have bounds lemmas. -/
 elab "dsl_unfold_queries" : tactic => do
   for _ in [0:64] do
     let goal ← getMainGoal
     let type ← instantiateMVars (← goal.getType)
     let env ← getEnv
     let found ← type.getUsedConstants.filterM fun name => do
-      if name.getRoot == `LeanSVM then return false
+      if (`LeanSVM.Verify.Query).isPrefixOf name then return false
       let some info := env.find? name | return false
       unless info.hasValue do return false
       forallTelescopeReducing info.type fun _ result => return result.getAppFn.isConstOf ``Query
