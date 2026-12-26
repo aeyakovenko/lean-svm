@@ -575,11 +575,7 @@ run_cmd do
   | .ok certRent =>
     if !certRent.lowerValid || !certRent.optValid || !certRent.refinementValid then
       throwError "REGRESSION: rentEntrypoint did not satisfy lowerValid ∧ optValid ∧ refinementValid!"
-    match certRent.lowerEvidence? with
-    | some ev =>
-      if !ev.cursorScratch then
-        throwError "REGRESSION: rentEntrypoint expected cursorScratch = true lowering evidence!"
-    | none =>
+    if certRent.lowerEvidence?.isNone then
       throwError "REGRESSION: rentEntrypoint did not produce lowerEvidence?!"
     let hasRentCall := certRent.insns.any fun i =>
       match i with

@@ -808,6 +808,20 @@ theorem LowerProgramReplay.cell_sound (r : LowerProgramReplay .cell) (x : Input)
     (fun n hn => checkCellNode_sound r.ctx n x r.regFacts r.narrowFacts r.hKinds hscratch hn clean (hall n hn))
     start zero
 
+/-- An accepted `validateCell` is enough for `cell_sound`: the certificate's parts follow from the one check. -/
+theorem validateCell_sound {m : MonoProgram} {ro : MonoRodata} {p : Program} {cert : LowerCert}
+    (h : LowerStackCell.validateCell m ro p cert = true) (x : Input) (clean : LowerStackCell.CellClean p x)
+    (start : x.hostState.stackSp = stackCell) (zero : Proofs.loadBytes x.initMem stackCell .b8 = 0) :
+    LowerRefinesCursorAt (LowerStackCell.cellPriv p.allocates) m ro p x := by
+  simp only [LowerStackCell.validateCell, LowerStackCell.validateCellWith, LowerStackCell.checkCellNodes,
+    Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hRf, hNf⟩, _⟩, _⟩, _⟩, _⟩, hRoot⟩, _⟩, ⟨hKinds, hScratch⟩, hNodes⟩ := h
+  exact LowerStackCell.replay_with_cell (ctx := ⟨m, ro, p, cert⟩)
+    ⟨_, hRf⟩ ⟨_, hNf⟩ hRoot
+    (fun n hn => checkCellNode_sound _ n x ⟨_, hRf⟩ ⟨_, hNf⟩
+      hKinds hScratch hn clean (List.all_eq_true.mp hNodes n hn))
+    start zero
+
 /-! ### Refused runs (#173) -/
 
 open LowerRefusal LowerCursorDisplaced in
