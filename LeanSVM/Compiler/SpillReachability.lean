@@ -884,7 +884,7 @@ private theorem checkCertFrames_parts {fcert ec hs} (h : checkCertFrames fcert e
     fcTotal ec ≤ fcert.maxFrameBytes ∧ ∀ hc ∈ hs, fcTotal hc ≤ fcert.maxFrameBytes := by
   simp only [checkCertFrames, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   exact h
-private theorem checkFrameLayout_max {fcert p} (h : checkFrameLayout fcert p = true) :
+theorem checkFrameLayout_max {fcert p} (h : checkFrameLayout fcert p = true) :
     fcert.maxDepth < maxCallDepth ∧ fcert.maxFrameBytes ≤ 4096 := by
   simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at h
   exact ⟨Nat.lt_of_lt_of_le h.1.1.1 (Nat.sub_le _ _), h.1.1.2⟩
@@ -8057,6 +8057,66 @@ theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
           rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega)]
           exact Nat.mod_eq_of_lt (by have := (ir.vregs r).toNat_lt; omega)
         omega
+
+/-- The header of a call is in a buffer of `alloc`, so its address is not null, which the runtime would refuse. -/
+theorem reach_invoke_header_ne_zero {fcert scert p ec hs} {x : Input}
+    (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hInit : SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
+    {f fc d saved D dst args ss ir env}
+    (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env)
+    (alloc : p.allocates = true) :
+    (evalCallArgs ir args).1 ≠ 0 := by
+  have hMaxF := (checkFrameLayout_max hLay).2
+  obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
+    reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
+      (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+  obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
+  have some : scert.allocLo.isSome = true := (checkSpillProgWith_floor hProg).trans alloc
+  obtain ⟨count, header⟩ := invoke_header_of_keeps (ir := ir) (frameLo := scert.frameLo) hHi (regs_of_env hMod)
+    (stepSpillStmtWith_syscall_keeps hStep some)
+  have ok := stepSpillStmtWith_syscall_invoke hStep some
+  simp only [invokeArgsOk, Bool.and_eq_true, beq_iff_eq] at ok
+  obtain ⟨_, buffer⟩ := ok
+  intro zero
+  cases ha : args[0]? with
+  | none =>
+    rw [ha] at buffer
+    simp [spillAddr] at buffer
+  | some r =>
+    rw [ha] at buffer
+    simp only [Option.map_some, Option.getD_some] at buffer
+    have span := (Bool.and_eq_true _ _ |>.mp (stepSpillStmtWith_syscall_keeps hStep some)).2
+    simp only [ha, Option.map_some, Option.getD_some] at span
+    refine with_envModels_reg_val hMod r (P := False) fun k' hReg => ?_
+    have null : ir.vregs r = 0 := (evalCallArgs_fst ir ha).symm.trans zero
+    cases hv : spillAddr (preEnv.get r)
+    all_goals rw [hv] at buffer
+    all_goals try exact Bool.noConfusion buffer
+    rename_i bl bh l h
+    dsimp only at buffer
+    rw [Bool.and_eq_true] at buffer
+    obtain ⟨floor, _⟩ := buffer
+    have hM := plain_of_cellSpan hReg (by decide : 0 < 40) span
+    unfold SpillVal.Models at hM
+    rw [hv] at hM
+    dsimp only at hM
+    cases eq : scert.allocLo with
+    | none => rw [eq] at floor; cases floor
+    | some lo =>
+      rw [eq] at floor
+      simp only [Option.any_some, decide_eq_true_eq] at floor
+      have low := (checkSpillProgWith_floorRange hProg lo eq).1
+      rw [null] at hM
+      have : ((0 : UInt64).toNat : Int) = 0 := rfl
+      omega
 
 /-- A host call of an accepted program leaves the stack cell alone, on any memory the machine may have. -/
 theorem reach_syscall_keeps_cell {fcert scert p ec hs} {x : Input}

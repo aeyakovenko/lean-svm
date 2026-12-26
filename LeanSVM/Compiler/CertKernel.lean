@@ -25,6 +25,7 @@
 -/
 import LeanSVM.Compiler.MeaningGen
 import LeanSVM.Compiler.CertDump
+import LeanSVM.Compiler.CpiPriv
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Svm.ElfStepBridge
 
@@ -92,7 +93,7 @@ def statesCertifiedElf (res : CertifiedCompileResult) : Bool :=
 
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
-    (so : ByteArray) (certified : Bool) (meaning : Option String) : String :=
+    (so : ByteArray) (certified calls : Bool) (meaning : Option String) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
@@ -137,10 +138,22 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     s!"theorem certExtern : {c}LowerRefusal.checkExternNodes fullCert.lowerReplay.ctx = true := by\n" ++
     "  decide +kernel\n" ++
     "theorem certNoRodata : fullCert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel\n\n" ++
+    "theorem certCalls : " ++
+    s!"{c}HostSafeCert.programUsesSyscall fullCert.optReplay.optProg \"sol_invoke_signed_c\" = false ∨\n" ++
+    s!"    {c}CpiSafe.Calls fullCert _root_.{entry} :=\n" ++
+    (if calls then
+      "  .inr {\n" ++
+      "    depth := by decide +kernel\n" ++
+      "    allocates := by decide +kernel\n" ++
+      "    arity := by decide +kernel\n" ++
+      "    arityOpt := by decide +kernel\n" ++
+      "    correspondence := meaningCorrespondenceWithCode _ (fun _ _ h => h.1.ptrEq)\n" ++
+      "    runsSame := by calls_clear }\n\n"
+    else "  .inl (by decide +kernel)\n\n") ++
     "theorem certifiedElf_so :\n" ++
     s!"    _root_.LeanSVM.Svm.CertifiedElf suppliedElf _root_.{entry} :=\n" ++
     "  supplied_eq ▸ _root_.LeanSVM.Svm.certifiedElf_of_noRodata fullCert\n" ++
-    s!"    _root_.{entry} certAsm certExtern certNoRodata frontendTcb\n\n"
+    s!"    _root_.{entry} certAsm certExtern certNoRodata frontendTcb certCalls\n\n"
   else
   "theorem chainRefines_so :\n" ++
   "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
@@ -262,7 +275,14 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
   unless ReturnDataDischarge.checkExternSupported ctx do
     throw ("unsupported syscall: the certificate covers set_return_data, sha256, the program-address calls, " ++
-      "log_64, clock and rent only")
+      "log_64, clock, rent and calls to other programs only")
+  let calls := HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c"
+  if calls then
+    unless statesCertifiedElf res do
+      throw "a program with read-only data that calls other programs is not supported yet"
+    let depth := (ReplayLayout.inferFrame res.rawProg).maxDepth
+    unless depth ≤ callDepthCpi do
+      throw s!"call depth {depth} is over {callDepthCpi} in a program that calls others"
   -- `sol_log_64_` takes no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
   if !res.rawProg.allocates && res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
       | .syscall _ sym _ => sym != "sol_log_64_"
@@ -286,9 +306,12 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let whyNot := match readBack with
     | .ok _ => none
     | .error why => some why
-  let imports := proofImports meaning.isSome
+  if calls && meaning.isNone then
+    throw s!"a program that calls others has to be read back: {whyNot.getD ""}"
+  let imports := proofImports meaning.isSome ++
+    (if calls then "import LeanSVM.Verify.CpiSafeTactic\n" else "")
   let tail := rest ++
-    dischargeSection entryStr defs param so (statesCertifiedElf res) meaning ++ footer
+    dischargeSection entryStr defs param so (statesCertifiedElf res) calls meaning ++ footer
   let count := min jobs parts.chunks.length
   if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail }

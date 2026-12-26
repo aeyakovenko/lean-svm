@@ -15,6 +15,7 @@ open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract
 open LeanSVM.Compiler.CertifiedAdmissibility LeanSVM.Compiler.SpillReachability
 open LeanSVM.Compiler.HostSafeCert LeanSVM.Compiler.RuntimeHostSafety LeanSVM.Verify LeanSVM.SBPF
 open LeanSVM.Compiler.LowerProofs LeanSVM.Compiler.SpillTransfer LeanSVM.Compiler.LowerSyscallFraming
+open LeanSVM.Compiler.StrictElfDischargeCursor
 
 private theorem keep_bytes (l : List UInt8) :
     ∀ (s : SvmState) (a : UInt64), (s.writeBytes a l).cpiBaselineMem = s.cpiBaselineMem := by
@@ -265,10 +266,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
     (hZero : scert.allocLo.isSome = true → Proofs.loadBytes x.initMem stackCell .b8 = 0)
     (alloc : p.allocates = true) (sub : ∀ a, x.privateRegion a → cpiPriv a)
-    (base : x.hostState.cpiBaselineMem = none) (clear : CallsClear (Seen cpiPriv) p x)
-    (nonzero : ∀ f fc d saved D dst args ss ir env,
-      ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env →
-      (evalCallArgs ir args).1 ≠ 0) :
+    (base : x.hostState.cpiBaselineMem = none) (clear : CallsClear (Seen cpiPriv) p x) :
     InvokeSafe p ec hs x := by
   intro f fc d saved dst args ss D ir env reach machMem agree handler
   refine .inr ?_
@@ -282,7 +280,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
   have baseline : env.cpiBaselineMem = none := baseline_reach at_ base
   have count := head.1
   have notRejected : ¬ Rejected (evalCallArgs ir args) := by
-    have := nonzero f fc d saved D dst args ss ir env reach
+    have := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
     simp [Rejected, this, count]
   have seen := clear blk _ entry at_ dst _ args ss rfl rfl notRejected
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)
@@ -305,5 +303,47 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
   have := cpiActiveInfos_mem hi
   rw [noInfos] at this
   cases this
+
+/-- What the certificate of a program that calls others asks besides the certificate itself. -/
+structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where
+  depth : c.frame.maxDepth ≤ callDepthCpi
+  allocates : c.optReplay.optProg.allocates = true
+  arity : CellCheck.checkArity c.lowerReplay.target = true
+  arityOpt : CellCheck.checkArity c.optReplay.optProg = true
+  correspondence : CorrespondenceWithCode entry c.lowerReplay.monoProg c.lowerReplay.rodata
+  runsSame : RunsSameGuarded (fun _ => Seen cpiPriv) entry
+
+/-- `InvokeSafe` of the program of a certificate, at a top-level input. -/
+theorem invokeSafe_of_certificate (c : FullCursorReplayCertificate) (entry : Entrypoint)
+    (tcb : NamedFrontendTcb c entry) (externs : checkExternNodes c.lowerReplay.ctx = true)
+    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry)
+    (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp)
+    (rodata : RodataMirror x.initMem x.rodataBase c.optReplay.optProg.rodata)
+    (roBound : x.rodataBase.toNat + c.optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (priv : x.privateRegion = cursorSpillPriv c.optReplay.optProg c.frame c.machineReplay x.initStackSp) :
+    InvokeSafe c.optReplay.optProg c.machineReplay.entryReplay.fc (c.machineReplay.helperReplays.map (·.fc)) x := by
+  rcases calls with none_ | calls
+  · exact invokeSafe_of_noInvoke none_
+  have layout := c.hFrameLayout
+  simp only [RuntimeFrameSafety.checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at layout
+  have bounds := sbpfInitStackSp_frame_bounds layout.1.1.2 layout.1.1.1
+  have maxBytes := (checkFrameLayout_max c.hFrameLayout).2
+  have region : seenBy cpiPriv c.lowerReplay.target = Seen cpiPriv := by
+    unfold seenBy
+    congr 1
+    funext a
+    exact propext ⟨fun h => h.elim id fun cell => .inr ⟨rfl, cell.2.1, cell.2.2⟩, .inl⟩
+  have source : SourceCallsClear (Seen cpiPriv) c.lowerReplay.monoProg c.lowerReplay.rodata x :=
+    sourceCallsClear_of_runsSame calls.correspondence calls.runsSame x s contract stack
+  have clear := (callsClear_of_source c entry tcb externs calls.arity calls.arityOpt x s contract stack rodata
+    roBound cpiPriv (region ▸ source)).2
+  rw [region] at clear
+  obtain ⟨walk?, hWalk, hInit⟩ := StrictElfDischarge.exists_initSpill (p := c.optReplay.optProg) (scert := c.spillCert)
+    (x := x) c.hSpillEntryParams c.hSpillEntryEnv contract.serializedValid contract.ptrEq contract.inputRep.1
+  refine invokeSafe_of_callsClear walk? hWalk c.hFrameLayout c.hCertFrames (stack ▸ bounds.1) (stack ▸ bounds.2)
+    (stack ▸ c.hSpillProgFrame) priv hInit (fun _ => contract.stackZero) calls.allocates (fun a h => ?_)
+    contract.cpiBaselineNone clear
+  rw [priv, stack] at h
+  exact cpiPriv_of_frameSpill maxBytes c.hCertFrames calls.depth h
 
 end LeanSVM.Compiler.CpiSafe

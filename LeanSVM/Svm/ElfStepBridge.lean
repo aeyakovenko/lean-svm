@@ -1,6 +1,7 @@
 import LeanSVM.Svm.ElfStepProof
 import LeanSVM.Svm.ElfStepReadback
 import LeanSVM.Compiler.EndToEndRefusal
+import LeanSVM.Compiler.CpiInvokeSafe
 
 /-!
 # `CertifiedElf` from a compiler certificate (`lean-svm#173`)
@@ -19,6 +20,7 @@ open LeanSVM LeanSVM.SBPF LeanSVM.SBPF.AssembleSound LeanSVM.Compiler LeanSVM.Co
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Verify
 open LeanSVM.Compiler.EndToEndRefusal LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.CertifiedAdmissibility
 open LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.StrictElfDischargeCursor
+open LeanSVM.Compiler.HostSafeCert LeanSVM.Compiler.CpiSafe
 
 /-- The model's start as the ELF has it: `.rodata` in memory. -/
 def elfStart (rodataBase : UInt64) (rodata : ByteArray) (s : SvmState) : SvmState :=
@@ -120,6 +122,7 @@ private def certInput (c : FullCursorReplayCertificate) (s : SvmState) : Input :
 theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
     (tcb : NamedFrontendTcb c entry)
+    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry)
     (independent : StartIndependent (certRodataBase c) c.optReplay.optProg.rodata entry) :
     CertifiedElf c.elfBytes entry := by
   simp only [FullCursorReplayCertificate.checkAsmBridge, Bool.and_eq_true, decide_eq_true_eq] at hAsm
@@ -177,7 +180,7 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
         cpiPriv := solana.seesOnlyTheCall priv c.cursorSpillPriv_below_acc }
     have entryRun' : SolanaM.runEntry (entry x'.ptr) s = (rc, post) := entryRun
     have contractAbi := StrictElfDischarge.runtimeInputContract_abiObservation contract'
-    have ha := c.toRuntimeAdmissibility contract' input
+    have ha := c.toRuntimeAdmissibility contract' input (invokeSafe_of_certificate c entry tcb hExt calls x' s contract' rfl mirror roBound rfl)
     have clean := c.clean_of_contract contract' input
     have start := LowerStackCell.stackStart_of contract'.inputRep.2 contract'.modelStackStart
     have assembled := fun z => assemble_sound _ _ _
@@ -285,9 +288,10 @@ theorem certifiedElf_of_certificate (c : FullCursorReplayCertificate) (entry : P
 /-- What `certify --kernel-proof` states for a program without `.rodata`. -/
 theorem certifiedElf_of_noRodata (c : FullCursorReplayCertificate) (entry : Ptr → SolanaM Unit)
     (hAsm : c.checkAsmBridge = true) (hExt : checkExternNodes c.lowerReplay.ctx = true)
-    (hNoRo : c.optReplay.optProg.rodata.data.size = 0) (tcb : NamedFrontendTcb c entry) :
+    (hNoRo : c.optReplay.optProg.rodata.data.size = 0) (tcb : NamedFrontendTcb c entry)
+    (calls : programUsesSyscall c.optReplay.optProg "sol_invoke_signed_c" = false ∨ Calls c entry) :
     CertifiedElf c.elfBytes entry := by
-  refine certifiedElf_of_certificate c entry hAsm hExt tcb ?_
+  refine certifiedElf_of_certificate c entry hAsm hExt tcb calls ?_
   have empty : c.optReplay.optProg.rodata = ByteArray.empty := ByteArray.ext (Array.eq_empty_of_size_eq_zero hNoRo)
   have base : certRodataBase c = 0 := by
     unfold certRodataBase

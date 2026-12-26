@@ -67,6 +67,6 @@ theorem frontendTcb : NamedFrontendTcb fullCert refusingReturnDataEntry where
 /-- No premise is left: on the bytes of the ELF, the refusing path has no successful run. -/
 theorem certifiedElf_refusing : LeanSVM.Svm.CertifiedElf fullCert.elfBytes refusingReturnDataEntry :=
   LeanSVM.Svm.certifiedElf_of_noRodata fullCert refusingReturnDataEntry (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) frontendTcb
+    (by decide +kernel) frontendTcb (.inl (by decide +kernel))
 
 #print axioms certifiedElf_refusing

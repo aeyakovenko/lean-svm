@@ -111,7 +111,7 @@ private theorem tcb : StrictElfDischargeCursor.NamedFrontendTcb cert helperCertF
 
 theorem certified : CertifiedElf cert.elfBytes helperCertFixtureEntry :=
   certifiedElf_of_noRodata cert helperCertFixtureEntry (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) tcb
+    (by decide +kernel) tcb (.inl (by decide +kernel))
 
 /-- **The promise for the bytes of the ELF.** -/
 theorem elf_addsTen (d : Deployment) (program : d.entrypoint = helperCertFixtureEntry) :
