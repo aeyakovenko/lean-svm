@@ -171,7 +171,7 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
         rw [hPriv, ← hCP]
         unfold cpiCallerPrivileges expectedCpiInfo
         rw [hInfoEq.1, hInfoEq.2]
-      simp only [hNotEmp, Bool.false_eq_true, ↓reduceIte, hLookup, hFind, hCsPriv, hInfoEq.1,
+      simp only [hNotEmp, Bool.false_eq_true, ↓reduceIte, hLookup, hFind, hCsPriv,
         Option.isSome_some, Bool.or_true, Bool.true_and, Bool.and_eq_true, Bool.or_eq_true]
       constructor
       · by_cases hw : w = 0

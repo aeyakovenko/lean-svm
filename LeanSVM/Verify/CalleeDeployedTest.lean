@@ -186,6 +186,14 @@ theorem presents : Presents mem inv program data accounts chain := by
       have system : (chain.acctOrEmpty systemProgId).executable = true := by decide +kernel
       exact absurd (system.symm.trans plain) Bool.noConfusion
   case apart => decide +kernel
+  case recorded =>
+    have all : inv.infos.all (fun info => (cpiSlotAt inv.callerSlots info.lamportsPtr).all fun cs =>
+        decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) = true := by
+      decide +kernel
+    intro info listed cs found
+    have one := List.all_eq_true.mp all info listed
+    rw [found] at one
+    exact of_decide_eq_true one
 
 /-- What a successful call of `program` returns is the accounts of its run, written back. -/
 theorem commits {m m' : UInt64 → UInt8} {i : CpiInvocation} (here : memReadPubkey m i.progKeyPtr = program)

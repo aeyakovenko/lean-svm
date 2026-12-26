@@ -81,7 +81,7 @@ theorem eqDecodeCpiMetas {priv : Ptr → Prop} {m₁ m₂ : Memory} {p : UInt64}
 private theorem eqResolveCpiMetaInfos {priv : Ptr → Prop} {m₁ m₂ : Memory} {infos : List CpiAccountInfo}
     {metas : List CpiAccountMeta} {callerSlots : List CpiCallerSlot} (hm : MemAgreeOutside priv m₁ m₂)
     (hI : ∀ info ∈ infos, SpanVis priv info.keyPtr 32)
-    (hS : ∀ cs ∈ callerSlots, SpanVis priv cs.info.keyPtr 32)
+    (_hS : ∀ cs ∈ callerSlots, SpanVis priv cs.info.keyPtr 32)
     (hM : ∀ m ∈ metas, SpanVis priv m.pubkeyPtr 32) :
     resolveCpiMetaInfos m₁ infos metas callerSlots = resolveCpiMetaInfos m₂ infos metas callerSlots := by
   induction metas with | nil => rfl | cons m ms ih =>

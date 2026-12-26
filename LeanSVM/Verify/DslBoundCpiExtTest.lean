@@ -206,7 +206,7 @@ private theorem mkWitness_tx (storedPk progPk : Pubkey) :
 private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (hSp0 : s.stackSp = STACK_MEM_HI)
     (hKey : accKey s progAcc = runtimeTarget.read s wCur)
-    (hZero0 : s.readU64 ACC_MEM_LO = 0)
+    (_hZero0 : s.readU64 ACC_MEM_LO = 0)
     (hPriv0 : s.callerSlotPrivileges = fun _ => none)
     (hH0 : s.cpiHandler = fun m _ => (0, m))
     (hBase0 : s.cpiBaselineMem = none)

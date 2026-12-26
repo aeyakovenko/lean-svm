@@ -91,6 +91,9 @@ private theorem reader_accepts (c : Chain) : Accepts reader calleeId [7] [(pda, 
   have lens : cpiDataLensValid mem mem inv (cpiActiveInfos mem inv) = true :=
     List.all_eq_true.mpr fun info active => by
       simp [readonly info, ← shown.lengths info (cpiActiveInfos_mem active)]
+      split
+      · rfl
+      · exact decide_eq_true (shown.recorded info (cpiActiveInfos_mem active) _ (by assumption))
   have sum : ∀ (proposed other : UInt64 → UInt8) (infos : List CpiAccountInfo),
       cpiLamportsSumDedup mem proposed inv other infos = 0 := fun proposed other infos => by
     induction infos with

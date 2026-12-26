@@ -621,7 +621,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
     (ixPtr : Ptr) (hIx : ixPtr ≠ 0)
     (hBase : env.cpiBaselineMem = none) (hTx : env.txDataAllocated = 0)
     (hZero : ∀ off < 40, mem (ixPtr + UInt64.ofNat off) = 0)
-    (hNum0 : memReadU64 mem ACC_MEM_LO = 0)
+    (_hNum0 : memReadU64 mem ACC_MEM_LO = 0)
     (hCpi : ∀ inv, inv.progKeyPtr = 0 → env.cpiHandler mem inv = (0, mem))
     (hRet : ∀ inv, inv.progKeyPtr = 0 → env.cpiReturnDataHandler mem inv = some (pid, payload))
     (hPay : payload ≠ []) :

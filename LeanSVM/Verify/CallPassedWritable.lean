@@ -22,7 +22,7 @@ theorem writable_plain {b : TxSlotBundle c ms sg ix pid ms.length} {entries : Li
       (entries.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
       (entries.map fun e => b.slotPtr e.1.val))
     (signed : SignedCpiCallSpec call u post) (full : ∀ e ∈ entries, b.nonDup e.1 = true)
-    (some_ : 0 < ms.length) (first : b.nonDup ⟨0, some_⟩ = true)
+    (some_ : 0 < ms.length) (_first : b.nonDup ⟨0, some_⟩ = true)
     (same : MemStackOr b.sPre w (dirtyData b dirty)) (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (rights : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (lens : w.callerSlots = b.sPre.callerSlots)
