@@ -489,6 +489,9 @@ inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop
   | call {c dst lbl args rest rv mem host} :
       c.stmts = .call dst lbl args :: rest →
       InlineFuture p c { c with stmts := rest, st := hostResult c.st dst rv mem, env := host }
+  | callTagWord {c t w lbl args rest a b mem host} :
+      c.stmts = .callTagWord t w lbl args :: rest →
+      InlineFuture p c { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host }
   | trans {a b c} : InlineFuture p a b → InlineFuture p b c → InlineFuture p a c
 
 theorem InlineFuture.of_segs {p a b} (h : IRSegs p a b) : InlineFuture p a b :=
@@ -512,6 +515,10 @@ inductive InlineFutureTo (p : Program) (resume : IRLoc) : IRCursor → IRCursor 
       ¬ resume.AtCursor p c → c.stmts = .call dst lbl args :: rest →
       InlineFutureTo p resume c
         { c with stmts := rest, st := hostResult c.st dst rv mem, env := host }
+  | callTagWord {c t w lbl args rest a b mem host} :
+      ¬ resume.AtCursor p c → c.stmts = .callTagWord t w lbl args :: rest →
+      InlineFutureTo p resume c
+        { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host }
   | trans {a b c} : InlineFutureTo p resume a b → InlineFutureTo p resume b c →
       InlineFutureTo p resume a c
 
@@ -522,6 +529,7 @@ theorem InlineFutureTo.toFuture {p resume a b} (h : InlineFutureTo p resume a b)
   | refl c => exact .refl c
   | step _ hs _ ih => exact .step hs ih
   | call _ hs => exact .call hs
+  | callTagWord _ hs => exact .callTagWord hs
   | trans _ _ ih ih' => exact .trans ih ih'
 
 /-- Once the matching cursor is reached, even transitive execution cannot step past it. -/
@@ -531,6 +539,7 @@ theorem InlineFutureTo.eq_of_atResume {p resume a b} (h : InlineFutureTo p resum
   | refl => rfl
   | step hn _ _ => exact False.elim (hn ha)
   | call hn _ => exact False.elim (hn ha)
+  | callTagWord hn _ => exact False.elim (hn ha)
   | trans _ _ ih ih' =>
     have hb := ih ha
     have hc := ih' (hb ▸ ha)
@@ -635,6 +644,14 @@ theorem GuardedFuture.call_checked {ctx site loc c dst lbl args rest rv mem host
     GuardedFuture ctx site c
       { c with stmts := rest, st := hostResult c.st dst rv mem, env := host } :=
   .call (pendingNotAt_sound hn hloc) hs
+
+/-- A call with two result words is one opaque step of a suspended caller. -/
+theorem GuardedFuture.callTagWord {ctx site c t w lbl args rest a b mem host}
+    (hn : ∀ l, Pending ctx site l → ¬ l.AtCursor ctx.target c)
+    (hs : c.stmts = .callTagWord t w lbl args :: rest) :
+    GuardedFuture ctx site c
+      { c with stmts := rest, st := ((c.st.setMem mem).setVReg t a).setVReg w b, env := host } :=
+  ⟨.callTagWord hs, fun l hl => .callTagWord (hn l hl) hs⟩
 
 /-- Saved captures are required only up to the matching inline resume location. -/
 def InlineSavedTo (ctx : LowerCtx) (resume : IRLoc) (c : IRCursor) (r : VarRep) (v : MonoVal) : Prop :=
