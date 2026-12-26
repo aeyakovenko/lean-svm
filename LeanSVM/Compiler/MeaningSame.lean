@@ -133,6 +133,11 @@ private def viaShift (lemmaName : Name) (e : Expr) (rhs : UInt64 → Expr → Ex
 
 simproc_decl mulPower ((_ : UInt64) * _) := fun e =>
   viaShift ``mul_shl e fun _ x k => mkAppM ``HShiftLeft.hShiftLeft #[x, k]
+/-- The factor can also stand on the left. -/
+simproc_decl powerMul ((_ : UInt64) * _) := fun e => do
+  let (c, x) := (e.appFn!.appArg!, e.appArg!)
+  if (← getOfNatValue? c ``UInt64).isNone || (← getOfNatValue? x ``UInt64).isSome then return .continue
+  return .visit { expr := ← mkAppM ``HMul.hMul #[x, c], proof? := mkApp2 (mkConst ``UInt64.mul_comm) c x }
 simproc_decl divPower ((_ : UInt64) / _) := fun e =>
   viaShift ``div_shr e fun _ x k => mkAppM ``HShiftRight.hShiftRight #[x, k]
 simproc_decl modPower ((_ : UInt64) % _) := fun e =>
@@ -1405,7 +1410,7 @@ elab_rules : tactic
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
       UInt64.or_zero, UInt64.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
-      ABI.nonDupMarker, mulPower, divPower, modPower])
+      ABI.nonDupMarker, mulPower, powerMul, divPower, modPower])
     let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
     let mut thms := ctx.simpTheorems
     let some first := thms[0]? | throwError "svm_same: no rules"
