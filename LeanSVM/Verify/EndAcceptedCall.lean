@@ -3,6 +3,7 @@ import LeanSVM.Verify.EndAccepted
 import LeanSVM.Verify.CallLinked
 import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.HandlerCpiWriteback
+import LeanSVM.Verify.CallEnds
 import LeanSVM.Verify.PassedCall
 
 /-!
@@ -182,9 +183,22 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     · cases checked
     next growth =>
     have agree : memReadU64 prop (info.infoPtr + 16) = memReadU64 prop (info.lamportsPtr + 8) := by
-      split at checked <;> simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
-      · exact checked
-      · exact checked.1.1.2
+      have lens : cpiLensAgree u.mem prop info = true := by
+        split at checked
+        · exact checked
+        · simp only [Bool.and_eq_true] at checked
+          exact checked.1.1.2
+      have unmoved : memReadU64 u.mem (info.lamportsPtr + 8) = info.dataLen := by
+        have cell : (b.slotPtr K.val + ABI.accDataLenOffset).toNat = (b.slotPtr K.val).toNat + 80 :=
+          (u64_add_toNat_noWrap (by omega)).trans (by rw [h80])
+        rw [next, length, ← memReadU64_eq_readU64]
+        exact SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x inside => same x (by
+          have := inside.1
+          omega)
+      simp only [cpiLensAgree, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at lens
+      rcases lens with equal | ⟨given, kept_⟩
+      · exact equal
+      · rw [given, kept_, unmoved]
     refine ⟨by rw [agree, next], ?_⟩
     have bound := (held K nd).2
     have ok : cpiGrowthOk inv info (memReadU64 prop (info.infoPtr + 16)) = true := by simpa using growth
@@ -237,7 +251,7 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
       exact Nat.le_trans (writeback_len_le _ _ (by omega)) (Nat.max_le.mpr ⟨old, bound⟩)
     simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, Bool.or_eq_true,
       Bool.and_eq_true, decide_eq_true_eq] at writes
-    rcases writes with lam_ | ⟨-, ((own_ | stack_) | len_) | data_⟩
+    rcases writes with lam_ | ⟨-, (own_ | ⟨-, stack_ | len_⟩) | data_⟩
     · have := CallRecord.span_of_sub_lt (by omega) lam_
       omega
     · have := CallRecord.span_of_sub_lt (by omega) own_
@@ -313,15 +327,31 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
             refine decide_eq_true (UInt64.lt_iff_toNat_lt.mpr ?_)
             rw [UInt64.toNat_sub_of_le x _ (UInt64.le_iff_toNat_le.mpr inside.1)]
             omega
+          refine (signed.writeback x).trans ?_
+          change (if cpiAddrWritable u.mem prop inv x mode then prop x else u.mem x) = prop x
+          by_cases changed : memReadU64 prop (info.infoPtr + 16) = info.dataLen
+          · have stays : prop x = u.mem x := by
+              have unmoved : memReadU64 u.mem (b.slotPtr J.val + ABI.accDataLenOffset) = info.dataLen := by
+                have length : info.dataLen = w.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) := by rw [is]; rfl
+                rw [length, ← memReadU64_eq_readU64]
+                exact SplTokenSpecs.memReadU64_eq_of_span (by omega) fun z within_ => same z (by
+                  have := within_.1
+                  omega)
+              refine ReadBytesInverse.memEqRange_of_readU64 (s := { SvmState.empty with mem := prop })
+                (s' := { SvmState.empty with mem := u.mem }) (a := b.slotPtr J.val + ABI.accDataLenOffset) (by omega)
+                ?_ x inside
+              rw [← memReadU64_eq_readU64, ← memReadU64_eq_readU64]
+              change memReadU64 prop _ = memReadU64 u.mem _
+              rw [← agree, changed, unmoved]
+            rw [stays, ite_self]
           have yes : cpiAddrWritable u.mem prop inv x mode = true := by
             refine List.any_eq_true.mpr ⟨info, member, ?_⟩
             unfold cpiAccountWritable cpiWriteWindowOf
             have flag : (memEq32 u.mem info.ownerPtr inv.progKeyPtr || mode == .committed) = true := by
               rw [Bool.or_comm]; exact owned
-            simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, flag, within,
-              Bool.true_or, Bool.or_true, Bool.and_self]
-          refine (signed.writeback x).trans ?_
-          change (if cpiAddrWritable u.mem prop inv x mode then prop x else u.mem x) = prop x
+            have moved : (memReadU64 prop (info.infoPtr + 16) != info.dataLen) = true := bne_iff_ne.mpr changed
+            simp only [allows, Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, flag, moved,
+              within, Bool.true_and, Bool.true_or, Bool.or_true]
           rw [yes]
           rfl
         rw [new, ← memReadU64_eq_readU64 { u with mem := prop }, ← agree]
@@ -463,18 +493,92 @@ theorem Synced.of_call {w u done : SvmState} {call : CpiCallArgs} {program : Acc
     exact shapeU.trans this
   · obtain ⟨info, active, rfl⟩ := List.mem_map.mp member
     have is := mine info active done.mem keysAfter keyed
-    have length : memReadU64 done.mem (info.lamportsPtr + 8) =
-        done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) := by
-      have lamports : info.lamportsPtr = b.slotPtr J.val + ABI.accLamportsOffset := by rw [is]; rfl
-      have next : info.lamportsPtr + 8 = b.slotPtr J.val + ABI.accDataLenOffset := by
-        rw [lamports, u64_add_assoc]
-        rfl
-      rw [next, memReadU64_eq_readU64]
+    have length : memReadU64 done.mem (info.infoPtr + 16) = done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) := by
+      have cell : (b.slotPtr J.val + ABI.accDataLenOffset).toNat = (b.slotPtr J.val).toNat + 80 :=
+        (u64_add_toNat_noWrap (by have := facts J nd; omega)).trans (by rw [h80])
+      have headers : ∀ view ∈ views, ∃ K : Fin ms.length, (PassedCall.every b).nonDup K = true ∧
+          view = b.slotPtr K.val := named
+      have viewJ : b.slotPtr J.val ∈ views := by
+        have listed := cpiActiveInfos_mem active
+        rw [wire.infos] at listed
+        obtain ⟨view, among, fields, -, -⟩ := CallRecord.info_of_mem _ views wire.infosEnd listed
+        have equal : AccountView.keyPtr view = AccountView.keyPtr (b.slotPtr J.val) := by
+          have := congrArg CpiAccountInfo.keyPtr (fields.symm.trans is)
+          exact this
+        have : view = b.slotPtr J.val := (UInt64.add_left_inj _).mp equal
+        rwa [this] at among
+      rw [← memReadU64_eq_readU64]
+      refine CallRecord.lens_after signed wire.infosEnd wire.infos (fun view among => ?_) active viewJ
+        (by rw [is]; rfl) (fun view among => ?_) (fun j activeJ window some_ x within => ?_) ?_
+      · obtain ⟨K, ndK, rfl⟩ := headers view among
+        have := facts K ndK
+        exact ⟨this.1, by omega⟩
+      · obtain ⟨K, ndK, rfl⟩ := headers view among
+        by_cases mine : J = K
+        · exact Or.inl (by rw [mine])
+        have apart_ := TxCommitFrame.slotDisjoint (b := PassedCall.every b) mine nd ndK
+        unfold SlotDisjoint at apart_
+        change (b.slotPtr J.val).toNat + 88 + (b.acct J).data.size + ABI.maxPermittedDataIncrease.toNat ≤
+            (b.slotPtr K.val).toNat ∨
+          (b.slotPtr K.val).toNat + 88 + (b.acct K).data.size + ABI.maxPermittedDataIncrease.toNat ≤
+            (b.slotPtr J.val).toNat at apart_
+        rcases apart_ with left | right
+        · exact Or.inr (Or.inl (by omega))
+        · exact Or.inr (Or.inr (by omega))
+      · obtain ⟨K, ndK, isK, -⟩ := shown j activeJ
+        have slot := facts K ndK
+        have old : j.dataLen.toNat ≤ (b.acct K).data.size + 10240 := by
+          rw [show j.dataLen = w.readU64 (b.slotPtr K.val + ABI.accDataLenOffset) by rw [isK]; rfl]
+          exact (held K ndK).2
+        have data : j.dataPtr.toNat = (b.slotPtr K.val).toNat + 88 := by
+          rw [show j.dataPtr = AccountView.dataPtr (b.slotPtr K.val) by rw [isK]; rfl]
+          exact dataPtr_toNat_of_lt (by omega)
+        have most : window.maxLen.toNat ≤ (b.acct K).data.size + 10240 := by
+          unfold cpiWriteWindowOf at some_
+          cases allows : cpiMetaAllowsWrite u.mem inv j with
+          | false =>
+            change (if !cpiMetaAllowsWrite u.mem inv j then none else _) = some window at some_
+            rw [allows] at some_
+            cases some_
+          | true =>
+            obtain ⟨-, proposed⟩ := grown j activeJ K ndK isK allows
+            change (if !cpiMetaAllowsWrite u.mem inv j then none else _) = some window at some_
+            rw [allows] at some_
+            injection some_ with some_
+            subst some_
+            dsimp only
+            split
+            · have : 20480 ≤ ACC_MEM_LO.toNat := by decide
+              exact Nat.le_trans (writeback_len_le _ _ (by omega)) (Nat.max_le.mpr ⟨old, proposed⟩)
+            · exact Nat.zero_le _
+        have span := CallRecord.span_of_sub_lt (by omega) within
+        refine ⟨by omega, fun inside => ?_⟩
+        have lo := inside.1
+        have hi := inside.2
+        have h8' : (8 : UInt64).toNat = 8 := rfl
+        rw [cell] at lo hi
+        rw [h8'] at hi
+        by_cases mine : K = J
+        · subst mine
+          omega
+        have ySlot : inSlotFull (b.slotPtr J.val) (b.acct J).data.size x := by
+          unfold inSlotFull inSpanNat
+          have := facts J nd
+          omega
+        refine (inSlotFull_disjoint_of_ne c ms sg ix pid b.hB K.isLt J.isLt (fun h => mine (Fin.ext h))
+          ((PassedCall.every b).hNonDup _ ndK) ((PassedCall.every b).hNonDup _ nd) ySlot) ?_
+        change inSlotFull (b.slotPtr K.val) (b.acct K).data.size x
+        unfold inSlotFull inSpanNat
+        omega
+      · rw [← memReadU64_eq_readU64 w]
+        exact SplTokenSpecs.memReadU64_eq_of_span (by omega) fun z within_ => same z (by
+          have := within_.1
+          have := facts J nd
+          omega)
     have := snapshot done info.infoPtr _ (keysAfter J nd) length
     unfold cpiSnapshotLeft
     rw [is] at this ⊢
-    have shape := this
-    exact ⟨shape.1.symm, shape.2.symm⟩
+    exact ⟨this.1.symm, this.2.symm⟩
   · have none : ∀ info ∈ cpiActiveInfos u.mem inv,
         info ≠ expectedCpiInfo w info.infoPtr (b.slotPtr J.val) := by
       intro info active is

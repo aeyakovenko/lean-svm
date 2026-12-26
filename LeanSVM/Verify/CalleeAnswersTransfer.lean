@@ -447,20 +447,27 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
       rw [sameMem]
       exact len80
   -- the record of the call
-  obtain ⟨umem, ends⟩ := ends_of_wired wired high (by
-    intro a member
-    have slot_ : ∀ t : Fin n, ACC_MEM_LO.toNat ≤ (b.slotPtr (idx t).val).toNat ∧
-        (b.slotPtr (idx t).val).toNat + 88 < 2 ^ 64 := fun t => by
-      have := info (idx t)
-      omega
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    rcases member with rfl | rfl | rfl | rfl
-    all_goals exact slot_ _) one
-  have views : ∀ a ∈ [b.slotPtr (idx spl.src).val, b.slotPtr (idx spl.mint).val, b.slotPtr (idx spl.dst).val,
+  have inViews : ∀ a ∈ [b.slotPtr (idx spl.src).val, b.slotPtr (idx spl.mint).val, b.slotPtr (idx spl.dst).val,
       b.slotPtr (idx spl.authAcct).val], ∃ j : Fin ms.length, a = b.slotPtr j.val := fun a member => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at member
     rcases member with rfl | rfl | rfl | rfl
     all_goals exact ⟨_, rfl⟩
+  obtain ⟨umem, ends⟩ := ends_of_wired wired high
+    (fun a member => by
+      obtain ⟨j, rfl⟩ := inViews a member
+      rw [lenNat]
+      exact info j)
+    (fun a member a' member' => by
+      obtain ⟨i, rfl⟩ := inViews a member
+      obtain ⟨j, rfl⟩ := inViews a' member'
+      by_cases same_ : i = j
+      · exact Or.inl (by rw [same_])
+      · have apart_ := disjoint i j same_
+        unfold SlotDisjoint at apart_
+        have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+        rw [hMax] at apart_
+        rw [lenNat, lenNat]
+        exact Or.inr apart_) one
   have asBefore : ∀ j : Fin ms.length, cpiSnapshot umem (expectedCpiInfo before 0 (b.slotPtr j.val)) =
       cpiSnapshot before.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) := fun j => by
     have here := info j
@@ -554,25 +561,18 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
   have found : ∀ x ∈ made.sent, (x.key == pubkeyToBytes (ms[j']).key) = true →
       x = cpiSnapshot before.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) := fun x member_ hit => by
     obtain ⟨a, among, rfl⟩ := ends.sent x member_
-    obtain ⟨i, rfl⟩ := views a among
+    obtain ⟨i, rfl⟩ := inViews a among
     rw [asBefore] at hit ⊢
     rw [named, beq_iff_eq] at hit
     rw [same_ i hit]
-  have kept : ∀ i : Fin ms.length, cpiSnapshotLeft post.mem (expectedCpiInfo before 0 (b.slotPtr i.val)) =
+  have kept : ∀ i : Fin ms.length, accountAfter before post (b.slotPtr i.val) =
       cpiSnapshot post.mem (expectedCpiInfo before 0 (b.slotPtr i.val)) := fun i => by
-    have at_ : (expectedCpiInfo before 0 (b.slotPtr i.val)).lamportsPtr + 8 = b.slotPtr i.val + ABI.accDataLenOffset := by
-      show b.slotPtr i.val + 72 + 8 = b.slotPtr i.val + 80
-      rw [u64_add_assoc]
-      rfl
-    have length : memReadU64 post.mem ((expectedCpiInfo before 0 (b.slotPtr i.val)).lamportsPtr + 8) =
-        (expectedCpiInfo before 0 (b.slotPtr i.val)).dataLen := by
-      rw [at_]
-      exact (shown i).2.2.2.2.2
-    unfold cpiSnapshotLeft
-    rw [length]
+    unfold accountAfter
+    rw [(shown i).2.2.2.2.2]
+    rfl
   have back : ∀ x ∈ made.returned, (x.key == pubkeyToBytes (ms[j']).key) = true → x = new' := fun x member_ hit => by
     obtain ⟨a, among, rfl⟩ := ends.returned x member_
-    obtain ⟨i, rfl⟩ := views a among
+    obtain ⟨i, rfl⟩ := inViews a among
     rw [← sameMem, kept] at hit ⊢
     rw [(shown i).1, named, beq_iff_eq] at hit
     rw [same_ i hit, new_]
@@ -600,7 +600,7 @@ theorem rules_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 
         · exact Or.inl rfl
         · exact Or.inr (Or.inr (Or.inl rfl))
       obtain ⟨a, among, keyA, sentIn, backIn⟩ := ends.writable _ entry_ (show (1 : UInt8) ≠ 0 by decide) view_
-      obtain ⟨i, rfl⟩ := views a among
+      obtain ⟨i, rfl⟩ := inViews a among
       have key_ : pubkeyToBytes (b.key i) = pubkeyToBytes (ms[j']).key := by
         have left := (congrArg CpiAccountSnapshot.key (asBefore i)).trans (named i)
         have right := (congrArg CpiAccountSnapshot.key (asBefore (idx t))).trans (named (idx t))
