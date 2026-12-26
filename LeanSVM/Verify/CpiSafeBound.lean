@@ -26,7 +26,7 @@ open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Verify.DslCpiEffect
 what it may grow by, and its length now is at most that. -/
 structure InputAccount (s : SvmState) (a : AccountView) : Prop where
   low : ACC_MEM_LO.toNat ≤ a.toNat
-  recorded : ∃ cs ∈ s.callerSlots, cs.info.lamportsPtr = a + ABI.accLamportsOffset ∧
+  recorded : ∃ cs, cpiSlotAt s.callerSlots (a + ABI.accLamportsOffset) = some cs ∧
     a.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64 ∧
     (s.readU64 (a + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
@@ -223,7 +223,7 @@ private theorem step {γ δ : Type} {act : SolanaM γ} {next : γ → SolanaM δ
 omit [GuardCode] in
 private theorem account_of_built {s : SvmState} {a : AccountView} (at_ : InputAccount s a) (infoPtr : Ptr) :
     Account (expectedCpiInfo s infoPtr a) := by
-  obtain ⟨cs, _, _, high, length⟩ := at_.recorded
+  obtain ⟨cs, _, high, length⟩ := at_.recorded
   have low := at_.low
   have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
   have n72 : ABI.accLamportsOffset.toNat = 72 := rfl
@@ -245,6 +245,42 @@ private theorem account_of_built {s : SvmState} {a : AccountView} (at_ : InputAc
   · change a + ABI.accDataOffset = a + ABI.accLamportsOffset + 16
     rw [UInt64.add_assoc]
     rfl
+
+omit [GuardCode] in
+/-- **A call built on the stack shows nothing private**, whatever order its tables were written in: `wire` says what
+the syscall decodes. -/
+theorem seen_of_spec {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {s u : SvmState}
+    {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    (wire : CpiInvokeSpec s u call program ix entries views) {metasPtr : Ptr}
+    (metasAt : (call.inv u).metasPtr = metasPtr) (metasNum : (call.inv u).metasLen = UInt64.ofNat entries.length)
+    (few : entries.length < 2 ^ 64) (metas : SpanVis priv metasPtr (entries.length * 16))
+    (data : SpanVis priv ix.ptr ix.len.toNat) (programAt : InputAccount s program)
+    (entriesAt : ∀ e ∈ entries, InputAccount s e.1) (viewsAt : ∀ a ∈ views, InputAccount s a)
+    (recorded : ∀ cs ∈ s.callerSlots, Slot cs) : Seen priv u.mem (call.inv u) := by
+  have slotsAt : (call.inv u).callerSlots = s.callerSlots := wire.origDataLens
+  have key : ∀ a : AccountView, InputAccount s a → SpanVis priv (AccountView.keyPtr a) 32 := fun a at_ => by
+    obtain ⟨cs, _, high, _⟩ := at_.recorded
+    have lo := at_.low
+    have eq : (AccountView.keyPtr a).toNat = a.toNat + 8 := u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
+    exact input_vis low (by omega) (by omega)
+  refine ⟨?_, ?_, ?_, fun m h => ?_, fun info h => ?_, fun info h => ?_, fun cs h => ?_⟩
+  · rw [wire.programPtr]
+    exact key program programAt
+  · rw [wire.dataPtr, wire.dataLen]
+    exact data
+  · rw [metasAt, metasNum, show (UInt64.ofNat entries.length).toNat = entries.length from Nat.mod_eq_of_lt few]
+    exact metas
+  · rw [wire.metas] at h
+    obtain ⟨e, inside, eq⟩ := metas_keys entries m h
+    exact eq ▸ key e.1 (entriesAt e inside)
+  · obtain ⟨a, inside, i, _, rfl⟩ := infos_at s views _ info (Eq.mp (congrArg (info ∈ ·) wire.infos) h)
+    exact account_of_built (viewsAt a inside) _
+  · obtain ⟨a, inside, i, _, rfl⟩ := infos_at s views _ info (Eq.mp (congrArg (info ∈ ·) wire.infos) h)
+    obtain ⟨cs, found, _⟩ := (viewsAt a inside).recorded
+    rw [slotsAt]
+    exact ⟨cs, found⟩
+  · rw [slotsAt] at h
+    exact recorded cs h
 
 private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s w : SvmState}
@@ -290,7 +326,7 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
   have same : ∀ a : AccountView, InputAccount s a →
       w.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) := by
     intro a at_
-    obtain ⟨_, _, _, recorded, _⟩ := at_.recorded
+    obtain ⟨_, _, recorded, _⟩ := at_.recorded
     have hlow := at_.low
     have field : (a + ABI.accDataLenOffset).toNat = a.toNat + 80 :=
       u64_add_ofNat_toNat_noWrap (k := 80) (by omega)
@@ -298,18 +334,17 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
     have : (a + ABI.accDataLenOffset + UInt64.ofNat k).toNat = a.toNat + 80 + k := by
       rw [u64_add_ofNat_toNat_noWrap (by omega), field]
     omega
-  have atInput : ∀ a : AccountView, InputAccount s a → ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64 := by
-    intro a at_
-    obtain ⟨_, _, _, recorded, _⟩ := at_.recorded
-    exact ⟨at_.low, by omega⟩
-  have views : ∀ a ∈ toAccountViews p (spec.entries v slot new).list, InputAccount s a := by
+  have inW : ∀ a : AccountView, InputAccount s a → InputAccount w a := fun a at_ => by
+    obtain ⟨cs, found, high, length⟩ := at_.recorded
+    exact ⟨at_.low, cs, slotsKept ▸ found, high, by rw [same a at_]; exact length⟩
+  have views : ∀ a ∈ toAccountViews p (spec.entries v slot new).list, InputAccount w a := by
     intro a h
     obtain ⟨e, inside, rfl⟩ := List.mem_map.1 h
-    exact ready.accounts e inside
-  have metas : ∀ e ∈ toMetaEntries p (spec.entries v slot new).list, InputAccount s e.1 := by
+    exact inW _ (ready.accounts e inside)
+  have metas : ∀ e ∈ toMetaEntries p (spec.entries v slot new).list, InputAccount w e.1 := by
     intro m h
     obtain ⟨e, inside, rfl⟩ := List.mem_map.1 h
-    exact ready.accounts e inside
+    exact inW _ (ready.accounts e inside)
   have fit : 40 + 16 * (toMetaEntries p (spec.entries v slot new).list).length +
       56 * (toAccountViews p (spec.entries v slot new).list).length ≤ spec.reserve.toNat := by
     have := sized.fits
@@ -320,61 +355,31 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
     (entries := toMetaEntries p (spec.entries v slot new).list)
     (views := toAccountViews p (spec.entries v slot new).list)
     (by omega) room.2 (fun a h => by
-      refine ⟨(atInput a (views a h)).1, ?_⟩
-      have := (atInput a (views a h)).2
-      omega) wrote).1
+      obtain ⟨cs, _, high, _⟩ := (views a h).recorded
+      exact ⟨(views a h).low, by omega⟩) wrote).1
   simp only [Nat.add_zero] at spec'
-  have slotsAt : ((callArgs (w.stackSp - spec.reserve) (toMetaEntries p (spec.entries v slot new).list)
-      (toAccountViews p (spec.entries v slot new).list) groups count).inv u).callerSlots = s.callerSlots := by
-    change u.callerSlots = s.callerSlots
-    rw [spec'.origDataLens]
-    exact slotsKept
-  have unread := invoke_unread (priv := CellByte true) fit room wrote low
-    (stackVis _ _ (by omega)) (stackVis _ _ (by change buf.toNat + (spec.data v slot new).len.toNat ≤ _
-                                                have := sized.dataFits; omega))
-    (atInput _ ready.program) (fun e h => atInput _ (metas e h))
-    (fun a h => by
-      refine ⟨(atInput a (views a h)).1, ?_⟩
-      obtain ⟨_, _, _, recorded, length⟩ := (views a h).recorded
-      rw [same a (views a h)]
-      omega)
-    (fun cs h => by
-      rw [slotsAt] at h
-      have account := (ready.recorded cs h).account
-      have alow := account.low
-      have high := account.high
-      have down : ∀ k : UInt64, k.toNat ≤ cs.info.lamportsPtr.toNat →
-          (cs.info.lamportsPtr - k).toNat = cs.info.lamportsPtr.toNat - k.toNat := fun k h =>
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 h)
-      have k64 : (64 : UInt64).toNat = 64 := rfl
-      have k32 : (32 : UInt64).toNat = 32 := rfl
-      have keyAt := down 64 (by omega)
-      have ownerAt := down 32 (by omega)
-      rw [account.key, account.owner, account.data]
-      refine ⟨input_vis low (by omega) (by omega), input_vis low (by omega) (by omega),
-        input_vis low (by omega) (by omega), fun off small cell => ?_⟩
-      have at_ : (cs.info.lamportsPtr + 16 + UInt64.ofNat off).toNat = cs.info.lamportsPtr.toNat + 16 + off := by
-        rw [UInt64.add_assoc, show (16 : UInt64) + UInt64.ofNat off = UInt64.ofNat (16 + off) from by
-          rw [UInt64.ofNat_add]; rfl, u64_add_ofNat_toNat_noWrap (by omega)]
-        omega
-      have := cell.2.2
-      omega)
-  refine ⟨unread.1.1, unread.1.2.1, unread.1.2.2.1, unread.1.2.2.2.1, fun info h => ?_, fun info h => ?_,
-    fun cs h => ?_⟩
-  · obtain ⟨a, inside, i, _, rfl⟩ := infos_at w _ _ info (Eq.mp (congrArg (info ∈ ·) spec'.infos) h)
-    have at_ := views a inside
-    refine account_of_built (s := w) ⟨at_.low, ?_⟩ _
-    obtain ⟨cs, mem, lamports, high, length⟩ := at_.recorded
-    exact ⟨cs, slotsKept ▸ mem, lamports, high, by rw [same a at_]; exact length⟩
-  · obtain ⟨a, inside, j, _, rfl⟩ := infos_at w _ _ info (Eq.mp (congrArg (info ∈ ·) spec'.infos) h)
-    obtain ⟨cs, mem, lamports, _⟩ := (views a inside).recorded
-    rw [slotsAt]
-    unfold cpiSlotAt
-    cases found : s.callerSlots.find? (fun c => c.info.lamportsPtr == a + ABI.accLamportsOffset) with
-    | some c => exact ⟨c, found⟩
-    | none => exact absurd (beq_iff_eq.2 lamports) (List.find?_eq_none.1 found cs mem)
-  · rw [slotsAt] at h
-    exact ready.recorded cs h
+  have header : u.readU64 (w.stackSp - spec.reserve + 8) = w.stackSp - spec.reserve + 40 ∧
+      u.readU64 (w.stackSp - spec.reserve + 16) =
+        UInt64.ofNat (toMetaEntries p (spec.entries v slot new).list).length := by
+    obtain ⟨⟨⟩, v', _, run⟩ := (bind_ok_iff ..).mp wrote
+    obtain ⟨⟨⟩, w', _, instr⟩ := (bind_ok_iff ..).mp run
+    have := room.2
+    obtain ⟨_, _, _, _, _, mp, num, _⟩ := LeanSVM.Verify.writeInstruction_ok_spec _ _ _ _ _ _ w' u (by
+      have : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+      change (w.stackSp - spec.reserve).toNat + 40 ≤ 2 ^ 64
+      omega) instr
+    exact ⟨mp, num⟩
+  have reserveLt := spec.reserve.toNat_lt
+  refine seen_of_spec (s := w) low spec' (metasPtr := w.stackSp - spec.reserve + 40) header.1 header.2 (by omega)
+    (stackVis _ _ ?_) (stackVis _ _ ?_) (inW _ ready.program) metas views (fun cs h => ?_)
+  · have at40 : (w.stackSp - spec.reserve + 40).toNat = (w.stackSp - spec.reserve).toNat + 40 := by
+      have := w.stackSp.toNat_lt
+      exact u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    omega
+  · change buf.toNat + (spec.data v slot new).len.toNat ≤ _
+    have := sized.dataFits
+    omega
+  · exact ready.recorded cs (slotsKept ▸ h)
 
 private theorem guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s : SvmState}
