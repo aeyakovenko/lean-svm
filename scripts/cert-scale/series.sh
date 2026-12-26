@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # `certify --kernel-proof` on the programs of `series.py`: CPU and wall time of the whole run
-# and the largest resident size of one certificate module. Run from the repository root after
-# `JOBS` (default 8) is passed as `--jobs`. After
+# and the largest resident size of one certificate module. Run from the repository root, after
 # `lake build lean-svm LeanSVM.Compiler.CertKernel`, e.g. `scripts/cert-scale/series.sh 4 8`.
+# `JOBS` (default 8) is passed as `--jobs`.
 set -euo pipefail
 out=.lake/build/cert-series
 mkdir -p "$out"
