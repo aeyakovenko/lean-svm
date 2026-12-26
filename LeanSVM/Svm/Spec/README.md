@@ -1,8 +1,7 @@
 # `LeanSVM.Svm.Spec` — One-Time Audited Specification Surface
 
 This directory documents the **one-time human-audited specification layer** of `lean-svm` (`lean-svm#124`).
-For the full 5-section human audit guide (TCB boundary, what is *not* audited, exact verification commands,
-reproducible ELF checks, and current gap list), see top-level [`AUDIT.md`](../../../AUDIT.md).
+What a human has to read, what is assumed and how to check: top-level [`AUDIT.md`](../../../AUDIT.md).
 
 ## Role in a Program Audit
 
@@ -113,4 +112,4 @@ structure ChainRefines (elfBytes textBytes rodataBytes : ByteArray) (rodataBase 
       RawOutcome textBytes rodataBytes x errCode post
 ```
 
-See [`AUDIT.md`](../../../AUDIT.md) §1 and §5 for the full reading guide, TCB boundary, and remaining gaps.
+See [`AUDIT.md`](../../../AUDIT.md) for what a human has to read, what is assumed and what is not covered.
