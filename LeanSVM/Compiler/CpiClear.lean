@@ -140,13 +140,13 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
       have kept : t.cpiHandler = host.cpiHandler := invoke_keeps h
       simp only [setHandler, Option.map_some, guardHost, ← kept]
       rfl
-  · rw [show guardHost C host = { host with cpiHandler := guardHandler C host.cpiHandler } from rfl,
-      StackHostFree.call_other sym a mem host host.stackSp _ invoke]
+  · rw [show guardHost C host = { host with stackSp := host.stackSp, cpiHandler := guardHandler C host.cpiHandler }
+        from rfl, StackHostFree.call_other sym a mem host host.stackSp _ invoke]
     cases run : solanaSyscallSem.call sym a mem host with
     | none => rfl
     | some r =>
       obtain ⟨rv, mem', host'⟩ := r
-      simp only [rebaseBoth, Option.map_some, guardHost, call_keeps run]
+      simp only [rebaseBoth, Option.map_some, guardHost, call_keeps run, ← StackHostFree.call_stackSp run]
 
 /-- A call that is not clear is refused under the guard. -/
 theorem call_unclear {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
