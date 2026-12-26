@@ -448,28 +448,29 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
       let next := state i 1 st
       (next, next.1.size :: sizes)
   let pieces := walkPieces reached.2.reverse
-  let text (st : MachineReplayWalk.St) :=
-    s!"({w}codeAt wholeInsns {offset} {st.1.size}, {st.2})"
+  let text (st : MachineReplayWalk.St) := s!"({st.1.size}, {st.2})"
   let states := pieces.foldl (init := [((#[], 0) : MachineReplayWalk.St)]) fun acc (first, count) =>
     state first count acc.head! :: acc
   let states := states.reverse.toArray
   let args := s!"{spec} optProg wholeInsns {offset} {size}"
+  -- the blocks from `first` on pass from any code of the length reached before them
+  let fromStmt (first : Nat) (st : MachineReplayWalk.St) :=
+    s!"∀ code : _root_.Array _root_.LeanSVM.SBPF.Insn, code.size = {st.1.size} →\n" ++
+    s!"    {w}blocksFrom {args} {first} (code, {st.2}) = true"
   let indexed := pieces.zipIdx
   let thms := indexed.map fun ((first, count), k) =>
-    s!"theorem {name}Piece_{k} : {w}pieceOk {args}\n" ++
+    s!"theorem {name}Piece_{k} : {w}pieceOk2 {args}\n" ++
     s!"    {first} {count} {text states[k]!}\n    {text states[k + 1]!} = true := by decide +kernel"
   let last := pieces.length
   let join :=
-    s!"theorem {name}From_{last} : {w}blocksFrom {args}\n" ++
-    s!"    {ob.length} {text states[last]!} = true :=\n" ++
-    s!"  {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
+    s!"theorem {name}From_{last} : {fromStmt ob.length states[last]!} :=\n" ++
+    s!"  fun _ _ => {w}blocksFrom_end _ _ _ _ _ _ _ (by decide +kernel)\n" ++
     "".intercalate (indexed.reverse.map fun ((first, _), k) =>
-      s!"theorem {name}From_{k} : {w}blocksFrom {args}\n" ++
-      s!"    {first} {text states[k]!} = true :=\n" ++
-      s!"  {w}blocksFrom_piece {name}Piece_{k} {name}From_{k + 1}\n") ++
+      s!"theorem {name}From_{k} : {fromStmt first states[k]!} :=\n" ++
+      s!"  {w}blocksFrom_piece2 {name}Piece_{k} {name}From_{k + 1}\n") ++
     s!"theorem {name} : {spec}.checkFast optProg wholeInsns {func} {offset} = true :=\n" ++
     s!"  {w}checkFast_of_pieces _ _ _ _ _ _ {name}Code {name}Refine {name}Placed {name}Shape " ++
-    s!"{name}From_0\n"
+    s!"({name}From_0 #[] _root_.rfl)\n"
   let part (suffix stmt : String) :=
     s!"theorem {name}{suffix} : {w}{stmt} = true := by decide +kernel"
   let parts := [part "Code" s!"checkFrameCode {spec} wholeInsns {offset} {size}",

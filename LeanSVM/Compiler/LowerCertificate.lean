@@ -472,10 +472,17 @@ private def jpProtectedFor (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar ×
   (∀ q ∈ roots, q.2 ∈ ids) ∧ ∀ i ∈ ids, ∃ n, ctx.cert.nodes[i]? = some n ∧
     (∀ p ∈ n.varMap, avoids r p.2 = true) ∧ ∀ q ∈ n.jpMap, q.2 ∈ ids
 
-/-- Fast Bool checker for `jpProtectedFor`: builds `Std.HashSet.ofList ids` once at entry
-    when `ids.length > 16` (avoiding per-lookup rebuild in compiled C) and uses linear scan
-    for short lists. -/
+/-- Bool checker for `jpProtectedFor`. It reads lists only: the kernel cannot reduce a `Std.HashSet`, and it is the
+kernel that decides this in a certificate. -/
 def jpProtectedBool (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
+    (ids : List Nat) : Bool :=
+  roots.all (fun q => ids.contains q.2) &&
+    ids.all (fun i => match ctx.cert.nodes[i]? with
+      | none => false
+      | some n => n.varMap.all (fun p => avoids r p.2) && n.jpMap.all (fun q => ids.contains q.2))
+
+/-- `jpProtectedBool` with a `Std.HashSet` for long closures, which compiled code runs instead. -/
+def jpProtectedBoolFast (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
     (ids : List Nat) : Bool :=
   if ids.length > 16 then
     let s : Std.HashSet Nat := Std.HashSet.ofList ids
@@ -489,53 +496,38 @@ def jpProtectedBool (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
         | none => false
         | some n => n.varMap.all (fun p => avoids r p.2) && n.jpMap.all (fun q => ids.contains q.2))
 
+@[csimp] theorem jpProtectedBool_eq_fast : @jpProtectedBool = @jpProtectedBoolFast := by
+  funext ctx r roots ids
+  unfold jpProtectedBool jpProtectedBoolFast
+  split
+  · simp only [Std.HashSet.contains_ofList]
+  · rfl
+
 theorem jpProtectedBool_iff (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
     (ids : List Nat) :
     jpProtectedBool ctx r roots ids = true ↔ jpProtectedFor ctx r roots ids := by
   unfold jpProtectedBool jpProtectedFor
-  split
-  · simp only [Bool.and_eq_true, List.all_eq_true, Std.HashSet.contains_ofList, List.contains_iff_mem]
-    constructor
-    · rintro ⟨hroots, hids⟩
-      refine ⟨hroots, ?_⟩
-      intro i hi
-      have hi' := hids i hi
-      cases hnode : ctx.cert.nodes[i]? with
-      | none =>
-        rw [hnode] at hi'
-        exact absurd hi' (by simp)
-      | some n =>
-        rw [hnode] at hi'
-        simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at hi'
-        exact ⟨n, rfl, hi'.1, hi'.2⟩
-    · rintro ⟨hroots, hids⟩
-      refine ⟨hroots, ?_⟩
-      intro i hi
-      obtain ⟨n, hnode, hvar, hjp⟩ := hids i hi
-      rw [hnode]
-      simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
-      exact ⟨hvar, hjp⟩
-  · simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
-    constructor
-    · rintro ⟨hroots, hids⟩
-      refine ⟨hroots, ?_⟩
-      intro i hi
-      have hi' := hids i hi
-      cases hnode : ctx.cert.nodes[i]? with
-      | none =>
-        rw [hnode] at hi'
-        exact absurd hi' (by simp)
-      | some n =>
-        rw [hnode] at hi'
-        simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at hi'
-        exact ⟨n, rfl, hi'.1, hi'.2⟩
-    · rintro ⟨hroots, hids⟩
-      refine ⟨hroots, ?_⟩
-      intro i hi
-      obtain ⟨n, hnode, hvar, hjp⟩ := hids i hi
-      rw [hnode]
-      simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
-      exact ⟨hvar, hjp⟩
+  simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
+  constructor
+  · rintro ⟨hroots, hids⟩
+    refine ⟨hroots, ?_⟩
+    intro i hi
+    have hi' := hids i hi
+    cases hnode : ctx.cert.nodes[i]? with
+    | none =>
+      rw [hnode] at hi'
+      exact absurd hi' (by simp)
+    | some n =>
+      rw [hnode] at hi'
+      simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at hi'
+      exact ⟨n, rfl, hi'.1, hi'.2⟩
+  · rintro ⟨hroots, hids⟩
+    refine ⟨hroots, ?_⟩
+    intro i hi
+    obtain ⟨n, hnode, hvar, hjp⟩ := hids i hi
+    rw [hnode]
+    simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
+    exact ⟨hvar, hjp⟩
 
 private instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) (ids : List Nat) :
     Decidable (jpProtectedFor ctx r roots ids) :=
