@@ -585,7 +585,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
                   memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
               simp only [either_, ↓reduceIte] at cells
-              rcases cells with ((c | c) | c) | c
+              rcases cells with (c | ⟨-, c | c⟩) | c
               · exact .inl c
               · exact .inr (.inl c)
               · exact .inr (.inr (.inl c))
@@ -630,9 +630,57 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
       case pos =>
         obtain ⟨o, active, allowed, oOwner, oLam, oData, mode⟩ := copied
         have member := cpiActiveInfos_mem active
+        have atLength : o.lamportsPtr + 8 = b.slotPtr i + ABI.accDataLenOffset := by
+          rw [oLam]
+          exact UInt64.toNat_inj.mp (s4.trans s6.symm)
+        -- the length that the call was made with is the account's
+        have here := (mine (cpiActiveInfos_mem active)).resolve_right fun away =>
+          (away (b.slotPtr i + ABI.accLamportsOffset) (by
+            change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + (b.acct I).data.size
+            omega)).1 (by
+              rw [oLam]
+              unfold inSpan
+              omega)
+        have unmoved : memReadU64 u.mem (o.lamportsPtr + 8) = o.dataLen := by
+          have same : u.readU64 (b.slotPtr i + ABI.accDataLenOffset) =
+              before.readU64 (b.slotPtr i + ABI.accDataLenOffset) :=
+            readU64_eq_of_memEqRange (by omega) fun x hit => by
+              have := hit.1
+              exact beforeAt x (by omega)
+          rw [atLength, memReadU64_eq_readU64, same]
+          exact UInt64.toNat_inj.mp (sizeWas.trans here.2.2.2.1.symm)
+        have given : memReadU64 (proposal call u) (o.infoPtr + 16) =
+            memReadU64 (proposal call u) (o.lamportsPtr + 8) := by
+          have valid := ((Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens o active)).2
+          dsimp only at valid
+          simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at valid
+          have agree : cpiLensAgree u.mem (proposal call u) o = true := by
+            split at valid
+            · cases valid
+            split at valid
+            · exact valid
+            · simp only [Bool.and_eq_true] at valid
+              exact valid.1.1.2
+          simp only [cpiLensAgree, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at agree
+          rcases agree with equal | ⟨stays, kept_⟩
+          · exact equal
+          · rw [stays, kept_, unmoved]
         have written (x : Ptr) (cells : x - o.lamportsPtr < 8 ∨ x - o.ownerPtr < 32 ∨ x - (o.lamportsPtr + 8) < 8 ∨
             x - o.dataPtr < cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16))) :
             done.mem x = proposal call u x := by
+          by_cases still : memReadU64 (proposal call u) (o.infoPtr + 16) = o.dataLen ∧ x - (o.lamportsPtr + 8) < 8
+          · have byte : proposal call u x = u.mem x := by
+              have at_ : (o.lamportsPtr + 8).toNat = (b.slotPtr i).toNat + 80 := by rw [atLength, s6]
+              have within := span_of_sub_lt (p := o.lamportsPtr + 8) (k := 8) (by rw [h8, at_]; omega) still.2
+              exact ReadBytesInverse.memEqRange_of_readU64 (s := { SvmState.empty with mem := proposal call u })
+                (s' := { SvmState.empty with mem := u.mem }) (a := o.lamportsPtr + 8) (by omega)
+                (by
+                  rw [← memReadU64_eq_readU64, ← memReadU64_eq_readU64]
+                  change memReadU64 (proposal call u) _ = memReadU64 u.mem _
+                  rw [← given, still.1, unmoved]) x ⟨within.1, by rw [h8] at within; exact within.2⟩
+            rcases either x with new | old
+            · exact new
+            · rw [old, byte]
           have open_ : cpiAddrWritable u.mem (proposal call u) (call.inv u) x (cpiModeOf u (call.inv u)) = true := by
             refine List.any_eq_true.mpr ⟨o, active, ?_⟩
             unfold cpiAccountWritable cpiWriteWindowOf
@@ -643,8 +691,8 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
             simp only [either_, ↓reduceIte]
             rcases cells with c | c | c | c
             · exact .inl c
-            · exact .inr ⟨either_.symm, .inl (.inl (.inl c))⟩
-            · exact .inr ⟨either_.symm, .inl (.inr c)⟩
+            · exact .inr ⟨either_.symm, .inl (.inl c)⟩
+            · exact .inr ⟨either_.symm, .inl (.inr ⟨bne_iff_ne.mpr fun h => still ⟨h, c⟩, .inr c⟩)⟩
             · exact .inr ⟨either_.symm, .inr c⟩
           rw [effect, open_]
           rfl
@@ -672,9 +720,6 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
           refine CpiCommitted.word_eq fun m small => written _ (.inl ?_)
           rw [oLam]
           exact below _ m 8 small (by decide)
-        have atLength : o.lamportsPtr + 8 = b.slotPtr i + ABI.accDataLenOffset := by
-          rw [oLam]
-          exact UInt64.toNat_inj.mp (s4.trans s6.symm)
         have lengthNew : done.readU64 (b.slotPtr i + ABI.accDataLenOffset) =
             memReadU64 (proposal call u) (o.lamportsPtr + 8) := by
           rw [← atLength]
@@ -687,16 +732,6 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
         have size82 : (memReadU64 (proposal call u) (o.lamportsPtr + 8)).toNat = 82 := by
           rw [← lengthNew]
           simpa [readByteArray, ByteArray.size] using mintSize
-        have given : memReadU64 (proposal call u) (o.infoPtr + 16) = memReadU64 (proposal call u) (o.lamportsPtr + 8) := by
-          have valid := ((Bool.and_eq_true _ _).mp (List.all_eq_true.mp signed.dataLens o active)).2
-          dsimp only at valid
-          simp only [allowed, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at valid
-          split at valid
-          · cases valid
-          split at valid
-          · exact eq_of_beq valid
-          · simp only [Bool.and_eq_true] at valid
-            exact eq_of_beq valid.1.1.2
         have covered : 45 < (cpiWritebackDataLen o.dataLen (memReadU64 (proposal call u) (o.infoPtr + 16))).toNat :=
           covers_45 (by rw [given]; exact size82)
         have byte45 : done.mem (AccountView.dataPtr (b.slotPtr i) + UInt64.ofNat 45) =
@@ -967,7 +1002,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
                   memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
               simp only [either_, ↓reduceIte] at cells
-              rcases cells with ((c | c) | c) | c
+              rcases cells with (c | ⟨-, c | c⟩) | c
               · exact .inl c
               · exact .inr (.inl c)
               · exact .inr (.inr (.inl c))
@@ -998,7 +1033,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
                   omega)
               rw [UInt64.le_iff_toNat_le, sum] at this
               exact this
-            rcases cells with ((c | c) | c) | c
+            rcases cells with (c | ⟨-, c | c⟩) | c
             · have := far _ _ 32 (by rw [mineO.1, s2, h32]; omega) c
               rw [mineO.1, s2, at72, s3, h32] at this
               omega
@@ -1093,7 +1128,7 @@ private theorem tokens_of_tables {d : Deployment} (b : TxSlotBundle c ms sg ix p
               have either_ : (cpiModeOf u (call.inv u) == .committed) = true ∨
                   memEq32 u.mem o.ownerPtr (call.inv u).progKeyPtr = true := own.symm
               simp only [either_, ↓reduceIte] at cells
-              rcases cells with ((c | c) | c) | c
+              rcases cells with (c | ⟨-, c | c⟩) | c
               · exact .inl c
               · exact .inr (.inl c)
               · exact .inr (.inr (.inl c))
