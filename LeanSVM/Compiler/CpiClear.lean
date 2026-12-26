@@ -49,12 +49,12 @@ def ClearCall (C : Clear) (sym : String) (a : Args) (mem : UInt64 → UInt8) (ho
 
 /-! ## The host call -/
 
-private def setHandler (g : Handler) : SvmStep UInt64 → SvmStep UInt64
+def setHandler (g : Handler) : SvmStep UInt64 → SvmStep UInt64
   | .ok rc s => .ok rc { s with cpiHandler := g }
   | .err c s => .err c { s with cpiHandler := g }
 
 /-- The call asks its handler once, about the memory and the decoded call. -/
-private theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
+theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
     (same : g s.mem (invocation s.mem s.toMeta (a, b, c, d, e)) =
       s.cpiHandler s.mem (invocation s.mem s.toMeta (a, b, c, d, e))) :
     sysInvokeSignedC a b c d e { s with cpiHandler := g } = setHandler g (sysInvokeSignedC a b c d e s) := by
@@ -589,9 +589,11 @@ theorem guard_respects {C : Clear} {priv : Ptr → Prop} {h : Handler} {r : Runt
 
 /-! ## Reading nothing private -/
 
-/-- The spans that `CpiInputsVisible` lists (program key, data, metas, the infos and what they point to) are all
-    outside `priv`. Not listed there, so not asked here: the instruction header and the info array. -/
-def Unread (priv : Ptr → Prop) : Clear := fun m inv => RuntimeCpiPrivacy.CpiInputsVisible priv m m inv
+/-- The spans that `CpiInputsVisible` lists (program key, data, metas, what the infos point to) and the infos
+    themselves are all outside `priv`. Not asked here: the 40-byte instruction header, which the decoded call does
+    not remember. -/
+def Unread (priv : Ptr → Prop) : Clear := fun m inv =>
+  RuntimeCpiPrivacy.CpiInputsVisible priv m m inv ∧ ∀ info ∈ inv.infos, RuntimeCpiPrivacy.SpanVis priv info.infoPtr 56
 
 private theorem metas_agree {priv : Ptr → Prop} {m₁ m₂ : UInt64 → UInt8} (agree : MemAgreeOutside priv m₁ m₂)
     (p : UInt64) (n : Nat) (seen : RuntimeCpiPrivacy.SpanVis priv p (n * 16)) :
@@ -616,16 +618,22 @@ theorem unread_stable {priv : Ptr → Prop} (m₁ m₂ : UInt64 → UInt8) (inv 
     Unread priv m₁ inv ↔ Unread priv m₂ inv := by
   obtain ⟨key, data, metas, metaKeys, infos, slots⟩ := visible
   have same := metas_agree agree inv.metasPtr inv.metasLen.toNat metas
-  refine iff_of_true ⟨key, data, metas, metaKeys, fun idx info h => ?_, fun cs h => ?_⟩
-    ⟨key, data, metas, same ▸ metaKeys, fun idx info h => ?_, fun cs h => ?_⟩
-  · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
-    exact ⟨rfl, rfl, k, o, l, d⟩
-  · obtain ⟨k, exec⟩ := slots cs h
-    exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
-  · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
-    exact ⟨rfl, rfl, k, o, l, d⟩
-  · obtain ⟨k, exec⟩ := slots cs h
-    exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+  refine ⟨fun h => ⟨?_, h.2⟩, fun h => ⟨?_, h.2⟩⟩
+  all_goals
+    have both : RuntimeCpiPrivacy.CpiInputsVisible priv m₁ m₁ inv ∧
+        RuntimeCpiPrivacy.CpiInputsVisible priv m₂ m₂ inv := by
+      refine ⟨⟨key, data, metas, metaKeys, fun idx info h => ?_, fun cs h => ?_⟩,
+        ⟨key, data, metas, same ▸ metaKeys, fun idx info h => ?_, fun cs h => ?_⟩⟩
+      · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
+        exact ⟨rfl, rfl, k, o, l, d⟩
+      · obtain ⟨k, exec⟩ := slots cs h
+        exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+      · obtain ⟨_, _, k, o, l, d⟩ := infos idx info h
+        exact ⟨rfl, rfl, k, o, l, d⟩
+      · obtain ⟨k, exec⟩ := slots cs h
+        exact ⟨k, fun e idx => let ⟨_, _, o, l, d⟩ := exec e idx; ⟨rfl, rfl, o, l, d⟩⟩
+  · exact both.2
+  · exact both.1
 
 /-! ## One call, both runs -/
 
