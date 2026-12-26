@@ -167,7 +167,6 @@ def sysvarPtrOk (allocLo : Option Int) (spLo spHi : Int) (ancSpills allSpills wr
   match spillAddr p with
   | .stackPtr .. => spillAccessOkFrameRel spLo spHi ancSpills allSpills written true p n
   | .regionPtr bl bh _ _ => allocLo.any (fun lo => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8)) && spillWritable p n
-  | .bufPtr f _ => allocLo.any (fun lo => decide (lo ≤ f)) && spillWritable p n
   | _ => false
 private def syscallPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) : SpillEnv :=
   let base := match dst? with | some d => env.set d .unknown | none => env
@@ -534,13 +533,11 @@ private def regionAccess (allocLo : Option Int) (spLo spHi : Int) (env : SpillEn
     | .load sz _ b o =>
         match spillShiftAddrRange spLo spHi (env.get b) o with
         | .noFrame f r => decide (rodataStride sz ≤ r ∧ lo ≤ f)
-        | .bufPtr f r => decide (rodataStride sz ≤ r ∧ lo ≤ f)
         | .regionPtr bl bh l h => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8) && spillWritable (.regionPtr bl bh l h) (rodataStride sz)
         | _ => false
     | .store sz b o _ | .storeImm sz b o _ =>
         match spillShiftAddrRange spLo spHi (env.get b) o with
         | .regionPtr bl bh l h => decide (lo ≤ bl ∧ bh ≤ 0x3EFF8) && spillWritable (.regionPtr bl bh l h) (rodataStride sz)
-        | .bufPtr f r => decide (rodataStride sz ≤ r ∧ lo ≤ f)
         | _ => false
     | _ => false
 private def frameOps (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
@@ -872,44 +869,26 @@ private theorem regionAccess_apart {allocLo : Option Int} {sp spLo spHi frameLo 
     have models : ∀ (b : VReg) (o : Int16) (v : SpillVal),
         spillShiftAddrRange spLo spHi (env.get b) o = v →
         (∀ f r, v = .noFrame f r → v.Models sp frameLo (ir.vregs b + signExt16 o)) ∧
-        (∀ bl bh l h, v = .regionPtr bl bh l h → v.Models sp frameLo (ir.vregs b + signExt16 o)) ∧
-        (∀ f r, v = .bufPtr f r → v.Models sp frameLo (ir.vregs b + signExt16 o)) := by
+        (∀ bl bh l h, v = .regionPtr bl bh l h → v.Models sp frameLo (ir.vregs b + signExt16 o)) := by
       intro b o v e
       cases walk? with
       | none =>
         have m := e ▸ spillShiftAddrRange_sound sp spLo spHi frameLo _ _ o hLo hHi (hPre.2 b)
-        exact ⟨fun _ _ _ => m, fun _ _ _ _ _ => m, fun _ _ _ => m⟩
+        exact ⟨fun _ _ _ => m, fun _ _ _ _ _ => m⟩
       | some ws =>
         obtain ⟨_, _, _, i, _, _, hRegs⟩ := hPre
         have m := e ▸ spillShiftAddrRange_sound_walk ws i sp spLo spHi frameLo _ _ o hLo hHi (hRegs b)
-        exact ⟨fun _ _ e' => by subst e'; exact m, fun _ _ _ _ e' => by subst e'; exact m,
-          fun _ _ e' => by subst e'; exact m⟩
+        exact ⟨fun _ _ e' => by subst e'; exact m, fun _ _ _ _ e' => by subst e'; exact m⟩
     have region : ∀ (b : VReg) (o : Int16) (sz : MemSize) (bl bh l h' : Int),
         spillShiftAddrRange spLo spHi (env.get b) o = .regionPtr bl bh l h' →
         (decide (lo ≤ bl ∧ bh ≤ 0x3EFF8) && spillWritable (.regionPtr bl bh l h') (rodataStride sz)) = true →
         ∀ k < memSizeNat sz, ¬ S (ir.vregs b + signExt16 o + UInt64.ofNat k) := by
       intro b o sz bl bh l h' e ok k hk hIn
       have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
-      have m := (models b o _ e).2.1 _ _ _ _ rfl
+      have m := (models b o _ e).2 _ _ _ _ rfl
       simp only [spillWritable, spillAddr, Bool.and_eq_true, decide_eq_true_eq] at ok
       simp only [SpillVal.Models, spillAddr] at m
       generalize ir.vregs b + signExt16 o = w at m hIn
-      have at_ : (w + UInt64.ofNat k).toNat = w.toNat + k := by
-        rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := k) (by omega),
-          Nat.mod_eq_of_lt (by omega)]
-      have := (hS _ hIn).1
-      omega
-    have buffer : ∀ (b : VReg) (o : Int16) (sz : MemSize) (f : Int) (r : Nat),
-        spillShiftAddrRange spLo spHi (env.get b) o = .bufPtr f r →
-        decide (rodataStride sz ≤ r ∧ lo ≤ f) = true →
-        ∀ k < memSizeNat sz, ¬ S (ir.vregs b + signExt16 o + UInt64.ofNat k) := by
-      intro b o sz f r e ok k hk hIn
-      have stride : rodataStride sz = memSizeNat sz := by cases sz <;> rfl
-      rw [decide_eq_true_eq] at ok
-      have m := (models b o _ e).2.2 _ _ rfl
-      simp only [SpillVal.Models, spillAddr] at m
-      generalize ir.vregs b + signExt16 o = w at m hIn
-      have hTop : regionTop = 258040 := rfl
       have at_ : (w + UInt64.ofNat k).toNat = w.toNat + k := by
         rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (a := k) (by omega),
           Nat.mod_eq_of_lt (by omega)]
@@ -937,14 +916,12 @@ private theorem regionAccess_apart {allocLo : Option Int} {sp spLo spHi frameLo 
       simp only [regionAccess] at h
       split at h
       · exact none' b o sz _ _ ‹_› h rfl
-      · exact buffer b o sz _ _ ‹_› h
       · exact region b o sz _ _ _ _ ‹_› h
       · cases h
     | store sz b o _ | storeImm sz b o _ =>
       simp only [regionAccess] at h
       split at h
       · exact region b o sz _ _ _ _ ‹_› h
-      · exact buffer b o sz _ _ ‹_› h
       · cases h
     | _ => cases h
 private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
@@ -6224,7 +6201,6 @@ private theorem spillAccessOk_disjoint {sp spHi frameLo : Int} {p : SpillVal} {w
     all_goals rw [hv] at hMod hWr hNW
     all_goals simp only [spillInput, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hWr hNW
     all_goals have _ := w.toNat_lt
-    all_goals have _ : regionTop = 258040 := rfl
     all_goals omega
   intro k hk hIn
   have hAdd : (w + UInt64.ofNat k).toNat = w.toNat + k := by
@@ -7042,17 +7018,6 @@ private theorem sysvarPtr_lo {allocLo : Option Int} {sp spLo spHi frameLo : Int}
       rw [eq] at above
       simp only [Option.any_some, decide_eq_true_eq] at above
       omega
-  case bufPtr f r =>
-    dsimp only at hOk plain
-    rw [Bool.and_eq_true] at hOk
-    cases eq : allocLo with
-    | none => rw [eq] at hOk; exact Bool.noConfusion hOk.1
-    | some lo =>
-      have low := floor lo eq
-      have above := hOk.1
-      rw [eq] at above
-      simp only [Option.any_some, decide_eq_true_eq] at above
-      omega
 /-- A host call of an accepted program keeps the rodata mirror. -/
 private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option SpillWalkSpec}
     (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
@@ -7752,17 +7717,6 @@ theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
         rw [eq] at floor
         simp only [Option.any_some, decide_eq_true_eq] at floor
         simp only [spillWritable, hv, Bool.and_eq_true, decide_eq_true_eq] at writable
-        exact buffer lo eq (by omega) (by omega)
-    case bufPtr floor room =>
-      dsimp only at hHost hM
-      rw [Bool.and_eq_true] at hHost
-      obtain ⟨above, writable⟩ := hHost
-      cases eq : scert.allocLo with
-      | none => rw [eq] at above; cases above
-      | some lo =>
-        rw [eq] at above
-        simp only [Option.any_some, decide_eq_true_eq] at above
-        simp only [spillWritable, hv, decide_eq_true_eq] at writable
         exact buffer lo eq (by omega) (by omega)
 theorem reach_access_disjoint_frameSpills {fcert scert p ec hs} {x : Input}
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)

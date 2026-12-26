@@ -172,8 +172,8 @@ private def framedAccepted (p : Program) : Bool :=
 /-- info: false -/
 #guard_msgs in #eval framedAccepted (framed (-32))
 
-/-! Two buffers joined (lean-svm#173, `bufPtr`): `v5` is the buffer of 40 bytes or the one of 64, so what both have is
-left, 40 bytes. -/
+/-! Two buffers joined (lean-svm#173): every `alloc` points into the same region, so `v5`, the buffer of 40 bytes or
+the one of 64, keeps the room both have, 40 bytes. -/
 
 def joined (extra : Array Stmt) : Program where
   entry := { body #[] with
@@ -202,19 +202,6 @@ def joined (extra : Array Stmt) : Program where
 #guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 40, .store .b1 6 0 4])
 /-- info: false -/
 #guard_msgs in #eval accepted (joined #[.binImm .add64 6 5 32, .binImm .add64 7 6 8, .store .b1 7 0 4])
--- A pointer kept in a frame slot is followed, until a store through the joined pointer.
-private def kept : SpillTransfer.SpillEnv :=
-  { entries := [(0, .bufPtr 0 40), (1, .stackPtr (-64) 0 (-8) (-8))], stackSlots := [(-8, .inputPtr 8 8)] }
-
-private def reload (before : List Stmt) : SpillVal :=
-  ((before ++ [Stmt.load .b8 2 1 0]).foldl
-    (fun env s => SpillTransfer.spillStmtEnvRange 0x200001000 0x200001000 0x200000000 0 env s true) kept).get 2
-
-/-- info: true -/
-#guard_msgs in #eval reload [] == .inputPtr 8 8
-/-- info: true -/
-#guard_msgs in #eval reload [Stmt.store .b8 0 0 3] == .unknown
-
 /-! The clock and the rent are written where a store may write (`sysvarPtrOk`): the room must hold them, and the
 input is no place for them. -/
 
