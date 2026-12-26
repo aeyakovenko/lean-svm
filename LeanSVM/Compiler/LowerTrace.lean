@@ -2616,6 +2616,54 @@ private def replayFuel (p : Program) : Nat :=
     p.helpers.toList.foldl (fun acc f => acc + f.blocks.size) 0
   if totalBlocks < 128 then 4096 else totalBlocks * 32
 
+/-- What the first statement of `code` reads. -/
+private def headVars (code : MonoCode) : List MonoVar :=
+  let atoms (as : List MonoAtom) := as.filterMap fun
+    | .var v => some v
+    | _ => none
+  match code with
+  | .letBind _ r _ =>
+    match r with
+    | .atom a => atoms [a]
+    | .ctor _ as | .app _ as | .externCall _ as => atoms as
+    | .proj _ v => [v]
+  | .jmp _ as => atoms as
+  | .cases s _ _ => [s]
+  | .ret v => [v]
+  | _ => []
+
+/-- Keep in each node's variable map only what the node or a later one reads. The maps otherwise
+    hold every variable ever bound, and the node checks compare them, which costs the kernel the
+    square of their length per node. Untrusted: the checker judges the result like any certificate.
+    The entry nodes keep their maps, and a join's entry keeps the join's parameters. -/
+private def pruneVarMaps (root : Nat) (helpers : Array HelperBinding) (nodes : Array LowerNode) :
+    Array LowerNode := Id.run do
+  let params := nodes.toList.filterMap fun n =>
+    match n.srcCode with
+    | .jp j ps _ _ => some (j, ps)
+    | _ => none
+  let mut need : Array (List MonoVar) := nodes.map fun n => headVars n.srcCode
+  for n in nodes do
+    for (j, t) in n.jpMap do
+      need := need.modify t fun old => ((params.lookup j).getD [] ++ old).eraseDups
+  -- Successors mostly have larger ids, so passes from the last node down settle quickly.
+  let mut changed := true
+  for _ in [0:nodes.size] do
+    if !changed then break
+    changed := false
+    for i in (List.range nodes.size).reverse do
+      if let some n := nodes[i]? then
+        let keys := n.varMap.map (·.1)
+        let old := need[i]!
+        let later := (n.succs ++ n.jpMap.map (·.2)).flatMap fun s => need[s]!.filter keys.contains
+        let new := (old ++ later).eraseDups
+        if new.length != old.length then
+          need := need.set! i new
+          changed := true
+  let entries := root :: helpers.toList.map (·.entryNode)
+  return nodes.mapIdx fun i n =>
+    if entries.contains i then n else { n with varMap := n.varMap.filter fun p => need[i]!.contains p.1 }
+
 /-- Replay the extracted source against the final program using precomputed facts. -/
 def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFactsCert)
     (entry : Lean.Name) (p : Program) (m : MonoProgram)
@@ -2635,7 +2683,7 @@ def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFa
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨(finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert := ⟨pruneVarMaps root st.helpers (finish st).nodes, root, st.helpers⟩
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
@@ -2667,7 +2715,7 @@ def emitRaw (entry : Lean.Name) (p : Program) (m : MonoProgram)
           } with
       | .error msg => .error msg
       | .ok (root, st) =>
-        let cert : LowerCert := ⟨(finish st).nodes, root, st.helpers⟩
+        let cert : LowerCert := ⟨pruneVarMaps root st.helpers (finish st).nodes, root, st.helpers⟩
         let ctx : LowerCtx := ⟨m, ro, p, cert⟩
         let allocOk := cert.nodes.all fun n =>
           match n.rule, n.srcCode with
