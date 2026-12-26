@@ -702,10 +702,10 @@ def checkABICoreWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
   | .allocationCursor => Cursor.checkNode ctx n
   | .exactHost =>
     match n.rule with
-    | .val => checkValueABIWith tbl ctx n
+    | .val => checkValueABI ctx n
     | .layout => (LowerBoolMaterialize.checkBoolCtorMaterialize ctx n &&
-          checkActionABIWith tbl ctx n) ||
-        ((LayoutLift.checkLayoutLocal ctx n && checkActionABIWith tbl ctx n) ||
+          checkActionABI ctx n) ||
+        ((LayoutLift.checkLayoutLocal ctx n && checkActionABI ctx n) ||
         (checkBaseABIWith tbl ctx n && checkLayoutABI ctx n))
     | .scalar => ScalarLift.checkTbl tbl ctx n
     | .mem => MemoryLift.check ctx n
@@ -739,7 +739,7 @@ theorem checkABICoreWith_build (ctx : LowerCtx) (n : LowerNode)
     checkABICoreWith (buildABITables ctx) ctx n policy = checkABICore ctx n policy := by
   unfold checkABICoreWith checkABICore
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
-  simp only [hmodes, checkValueABIWith_build, checkActionABIWith_build, checkBaseABIWith_build,
+  simp only [hmodes, checkBaseABIWith_build,
     ScalarLift.checkTbl_build, checkScalarizedOkResumeWith_build,
     checkSuspendedCallWith_build, checkFallibleCallLiftWith_build,
     checkScalarHelperCallABIWith_build, checkFallibleCallWith_buildModeTable,
@@ -881,7 +881,7 @@ theorem checkReturnABIFacts_sound (ctx : LowerCtx) (n : LowerNode)
   | base hfr _ _ =>
     have hknil : k = [] := List.length_eq_zero_iff.mp (Frames.length hfr)
     subst k
-    have hcs := (LowerHelperABI.abi_empty hfr).2
+    have hcs := (LowerHelperABI.abi_empty (ic := ic) hfr).2
     subst cs
     have hp : StateRel ctx n [] x ms ic [] :=
       ⟨code, env, [], mc, hms, hc, hkont ▸ KontRel.nil, hd, hf, hb, hblk,
@@ -1264,16 +1264,12 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
   have hseg : IRSegs ctx.target ic ic' := .single hstep
   have hgf : GuardedFuture ctx n.kont.site ic ic' :=
     GuardedFuture.single_checked hpend ⟨hf, hb, blk, hblk, hstmts⟩ hstep
-  have hstable : stable (modeOf ctx n.irLoc.helperLabel?) ic.st ic'.st := by
-    intro sg hsg
-    rw [hsg] at hout
-    simp [ic', IRState.setVReg, hout]
   have hframes : abiK ctx s { x with privateRegion := priv x } ic' k ks cs := by
     have hlbl : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by simp [hloc]
     change ABIFramesScoped ctx { x with privateRegion := priv x }
       (modeOf ctx s.irLoc.helperLabel?) ic' s.irLoc.helperLabel? s.kont k ks cs
     rw [hlbl, hflow.1]
-    exact ABIFramesScoped.transport hk.1 hgf hstable
+    exact ABIFramesScoped.transport hk.1 hgf
   subst ms
   rw [hc, hcode]
   refine ⟨?_, ?_⟩
