@@ -19,26 +19,9 @@ namespace MemoryLift
 open LeanSVM.Compiler.LowerMemory
 
 def check (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  pendingNotAt ctx n.kont.site n.irLoc &&
-    (checkMemory ctx n && match access? ctx n, modeOf ctx n.irLoc.helperLabel? with
-  | some a, some sg => !a.load || decide (sg.out ≠ a.reg)
-  | some _, none => true
-  | none, _ => false)
+  pendingNotAt ctx n.kont.site n.irLoc && checkMemory ctx n
 
-def checkWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  pendingNotAt ctx n.kont.site n.irLoc &&
-    (checkMemory ctx n && match access? ctx n, tbl.modeOf n.irLoc.helperLabel? with
-  | some a, some sg => !a.load || decide (sg.out ≠ a.reg)
-  | some _, none => true
-  | none, _ => false)
-
-theorem checkWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkWith (buildABITables ctx) ctx n = check ctx n := by
-  unfold checkWith check
-  simp only [ABITables.modeOf_build]
-
-theorem frames {ctx n x ic k ks cs a rest} {s : LowerNode}
-    (h : check ctx n = true) (ha : access? ctx n = some a)
+theorem frames {ctx n x ic k ks cs rest} {a : Access} {s : LowerNode}
     (hloc : s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 })
     (hflow : Flow n s) (hk : abiK ctx n x ic k ks cs)
     (hfuture : GuardedFuture ctx n.kont.site ic { ic with stmts := rest, st := a.apply ic.st }) :
@@ -46,15 +29,7 @@ theorem frames {ctx n x ic k ks cs a rest} {s : LowerNode}
       { ic with stmts := rest, st := a.apply ic.st } s.irLoc.helperLabel? s.kont k ks cs := by
   have hlabel : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by simp [hloc]
   rw [hlabel, hflow.1]
-  apply ABIFramesScoped.transport hk hfuture
-  intro sg hm
-  have hg := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp h).2).2
-  rw [ha, hm] at hg
-  cases hl : a.load with
-  | false => simp [Access.apply, hl, IRState.setMem]
-  | true =>
-    have hne : sg.out ≠ a.reg := by simpa [hl] using hg
-    simp [Access.apply, hl, IRState.setVReg, hne]
+  exact ABIFramesScoped.transport hk hfuture
 
 private theorem matches_regs {s t : IRState} (h : s.vregs = t.vregs) (r : VarRep) :
     ∀ v, r.Matches s v → r.Matches t v := by
@@ -221,8 +196,8 @@ private theorem sourceLoads {K : KontSpec} {ctx n ks x ms ic cs}
 
 theorem sound (ctx : LowerCtx) (n : LowerNode)
     (hABI : check ctx n = true) : NodeSimulationABI ctx n := by
-  obtain ⟨hguard, hABI'⟩ := Bool.and_eq_true_iff.mp hABI
-  have h := (Bool.and_eq_true_iff.mp hABI').1
+  obtain ⟨hguard, h⟩ := Bool.and_eq_true_iff.mp hABI
+  have hmemory := h
   simp only [checkMemory, Bool.and_eq_true] at h
   obtain ⟨_, h⟩ := h
   split at h
@@ -234,7 +209,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
       obtain ⟨hfn, hdecl, hops, hbody, hloc, hdepth, _, hjps, hjwrite, hvars⟩ := h
       subst fn
       intro ks x ms ic cs hrel hp
-      have hobs := sourceLoads (Bool.and_eq_true_iff.mp hABI').1 hrel hp.2
+      have hobs := sourceLoads hmemory hrel hp.2
       obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
         hm, hh, hsp, hro, hv, hj⟩ := hrel
       subst ms
@@ -250,7 +225,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
           obtain ⟨rest, hrest, hseg⟩ := access_run ha ic blk hf hb hblk hstmts
           refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
           refine ⟨body, env.bind dst (a.result ic.st mc), k, a.machine ic.st mc, rfl,
-            hbody.symm, frames hABI ha hloc hdepth hk
+            hbody.symm, frames hloc hdepth hk
               (.single_checked hguard ⟨hf, hb, blk, hblk, hstmts⟩ hseg), hdepth.depth hd,
             ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
           · simpa [hloc, IRLoc.func?] using hf
@@ -309,30 +284,7 @@ abbrev NodeSimulation (ctx : LowerCtx) (n : LowerNode) :=
 abbrev RuleSound (check : LowerCtx → LowerNode → Bool) :=
   ∀ ctx n, check ctx n = true → NodeSimulation ctx n
 
-/-- Parallel branch parameters may not overwrite the hidden output pointer. -/
-def checkJumpSafe (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match modeOf ctx n.irLoc.helperLabel?, n.irLoc.func? ctx.target with
-  | some sg, some f => f.blocks.toList.all (fun b => decide (sg.out ∉ b.params.toList))
-  | _, _ => true
-
-def checkJumpSafeWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match tbl.modeOf n.irLoc.helperLabel?, n.irLoc.func? ctx.target with
-  | some sg, some f => f.blocks.toList.all (fun b => decide (sg.out ∉ b.params.toList))
-  | _, _ => true
-
-theorem checkJumpSafeWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkJumpSafeWith (buildABITables ctx) ctx n = checkJumpSafe ctx n := by
-  unfold checkJumpSafeWith checkJumpSafe
-  simp only [ABITables.modeOf_build]
-
-def JumpSafe (ctx : LowerCtx) (n : LowerNode) : Prop :=
-  checkJumpSafe ctx n = true
-
-instance (ctx : LowerCtx) (n : LowerNode) : Decidable (JumpSafe ctx n) :=
-  inferInstanceAs (Decidable (checkJumpSafe ctx n = true))
-
 class JumpGuard (ctx : LowerCtx) (n : LowerNode) : Prop where
-  out : JumpSafe ctx n
   departure : pendingNotAt ctx n.kont.site n.irLoc = true
 
 namespace Control
@@ -357,16 +309,7 @@ theorem jump_rel {ctx : LowerCtx} {n s : LowerNode} [JumpGuard ctx n] {ks : List
   refine ⟨code', env', k, mc, rfl, hcode, (by
     change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k ks cs
     rw [hloc, hdep.1]
-    apply ABIFramesScoped.transport hk hfuture
-    intro sg hsg
-    apply Eq.symm
-    apply bindParallelVals_vregs_not_mem
-    intro q v hq heq
-    have hs := JumpGuard.out (ctx := ctx) (n := n)
-    simp only [JumpSafe, checkJumpSafe, hsg, hf] at hs
-    have hn := of_decide_eq_true
-      (List.all_eq_true.mp hs tb (List.mem_of_find?_eq_some hfind))
-    exact hn (heq ▸ (List.of_mem_zip hq).1)),
+    exact ABIFramesScoped.transport hk hfuture),
     hdep.depth hd, ?_, ?_, ⟨tb, hfind, ?_⟩, ?_, hh, ?_, ?_, hv, hj⟩
   · rw [hloc]
     exact hf
@@ -1812,7 +1755,7 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         refine ⟨body, env, k, mc, rfl, hsrc.symm, (by
                           simpa only [abiK, abiScopedK, hsil, hdepth.1] using
                             ABIFramesScoped.transport hk
-                              (.single_checked hguard ⟨hf, hbid, blk, hblk, hstmts⟩ hseg) (fun _ _ => rfl)),
+                              (.single_checked hguard ⟨hf, hbid, blk, hblk, hstmts⟩ hseg)),
                           hdepth.depth hd, ?_, ?_, ?_, hm, hh,
                           hsp, hro, ?_, ?_⟩
                         · rw [hsil]
@@ -2028,10 +1971,7 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
       match extract ctx n s t.2 with
       | none => false
       | some p =>
-        checkDiamondGuards ctx n p && ((match modeOf ctx n.irLoc.helperLabel? with
-        | none => true
-        | some sg => decide (sg.out ∉ p.written)) &&
-        decide (ValueRel n.varMap a0 (.reg p.rNum)) && decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
+        checkDiamondGuards ctx n p && (decide (ValueRel n.varMap a0 (.reg p.rNum)) && decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
         decide (∃ q ∈ s.varMap, q.1 = dst) && decide (s.srcCode = body) &&
         decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
@@ -2041,35 +1981,6 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
           else kept && p.written.all (fun r => avoidsB r q.2)))
     | _, _ => false
   | _, _ => false
-
-def checkArithmeticDiamondWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .arithDiamond && match n.srcCode, n.succs with
-  | .letBind dst (.app fn [a0, a1]) body, [j] =>
-    (findDecl ctx.source fn).isNone &&
-    match ctx.cert.nodes[j]?, arithTable.find? (fun t => t.1 == fn) with
-    | some s, some t =>
-      match extract ctx n s t.2 with
-      | none => false
-      | some p =>
-        checkDiamondGuards ctx n p && ((match tbl.modeOf n.irLoc.helperLabel? with
-        | none => true
-        | some sg => decide (sg.out ∉ p.written)) &&
-        decide (ValueRel n.varMap a0 (.reg p.rNum)) && decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
-        decide (∃ q ∈ s.varMap, q.1 = dst) && decide (s.srcCode = body) &&
-        decide (Flow n s) &&
-        decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
-        p.written.all (fun r => decide (jpProtected ctx r s.jpMap)) &&
-        VarMap.allMem n.varMap s.varMap (fun q kept =>
-          if q.1 = dst then decide (q.2 = .reg p.rOut)
-          else kept && p.written.all (fun r => avoidsB r q.2)))
-    | _, _ => false
-  | _, _ => false
-
-theorem checkArithmeticDiamondWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkArithmeticDiamondWith (buildABITables ctx) ctx n =
-      checkArithmeticDiamond ctx n := by
-  unfold checkArithmeticDiamondWith checkArithmeticDiamond
-  simp only [ABITables.modeOf_build]
 
 theorem scalar_of_reg {st : IRState} {r : VReg} {v : MonoVal} (h : (VarRep.reg r).Matches st v) :
     v = .scalar (st.vregs r) := by
@@ -2091,7 +2002,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
       next p hp =>
         obtain ⟨hguard, h⟩ := Bool.and_eq_true_iff.mp h
         simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at h
-        obtain ⟨⟨⟨⟨⟨⟨⟨⟨houtSafe, hv0⟩, hv1⟩, hdst⟩, hbody⟩, hdepth⟩, hjps⟩, hprot⟩, hvars⟩ := h
+        obtain ⟨⟨⟨⟨⟨⟨⟨hv0, hv1⟩, hdst⟩, hbody⟩, hdepth⟩, hjps⟩, hprot⟩, hvars⟩ := h
         obtain ⟨⟨⟨f, hf, ⟨b0, hb0, hpre, hterm⟩, ⟨zb, hz, hzp, hzs, hzt⟩, ⟨nb, hn, hnp, hns, hnt⟩,
           ⟨jb, hj, hjp⟩⟩, hloc, hregs⟩, hdiv, hmask⟩ := extract_sound hp
         have hfn : findDecl ctx.source fn = none := Option.isNone_iff_eq_none.mp hdecl
@@ -2152,15 +2063,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
             refine ⟨body, env.bind dst _, k, mc, rfl, hbody.symm, (by
               change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k ks cs
               rw [hloc, hdepth.1]
-              apply ABIFramesScoped.transport hk hguarded
-              intro sg hsg
-              rw [hsg] at houtSafe
-              obtain ⟨bs, hbs, hws⟩ := hw
-              rw [hbs]
-              apply Eq.symm
-              apply bindParallelVals_vregs_not_mem
-              intro q v hq heq
-              exact of_decide_eq_true houtSafe (heq ▸ hws (q, v) hq)), hdepth.depth hd, hfs, ?_,
+              exact ABIFramesScoped.transport hk hguarded), hdepth.depth hd, hfs, ?_,
               ⟨jb, ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
             · rw [hloc, hb']
             · rw [hf', hb']
@@ -2246,10 +2149,7 @@ def checkRodataGet (ctx : LowerCtx) (n : LowerNode) : Bool :=
                                     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, bIn, 1⟩ &&
                                     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, bOob, 0⟩ &&
                                     pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, bOob, 1⟩) &&
-                                  ((match modeOf ctx n.irLoc.helperLabel? with
-                                  | none => true
-                                  | some sg => decide (sg.out ∉ [v, z, rOut])) &&
-                                  decide (b0.term = .brCmpImm .uge rIdx
+                                  (decide (b0.term = .brCmpImm .uge rIdx
                                       (Int32.ofNat (bytes.size / rodataStride sz)) bOob #[] bIn #[]) &&
                                   decide (n.irLoc.stmtIdx = b0.stmts.size) &&
                                   decide (bInBlk.params.toList = []) &&
@@ -2401,7 +2301,6 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                   simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq,
                                     List.all_eq_true,
                                     and_assoc] at h
-                                  obtain ⟨houtSafe, h⟩ := h
                                   obtain ⟨hterm0, hstmtEnd, hinP, hszI, hrIdxI, hlenI, hinTerm, hoobP,
                                     hzVal, hoobTerm, heid, hmod, -, hlenMax, -, -, -, hbytes, -, hnoDecl,
                                     hbody, hkont, hdepth, hjpsub, hhelper, hjoinId, hstmtIdx, -,
@@ -2560,16 +2459,9 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                             change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _
                                               s.irLoc.helperLabel? s.kont k ks cs
                                             rw [hhelper, hkont]
-                                            apply ABIFramesScoped.transport hk
+                                            exact ABIFramesScoped.transport hk
                                               ((GuardedFuture.single_checked hg0
-                                                ⟨hf, hb, b0, hblkIc, hstmts⟩ hstep0).trans hguard1)
-                                            intro sg hsg
-                                            rw [hsg] at houtSafe
-                                            have hn := of_decide_eq_true houtSafe
-                                            have hv' : sg.out ≠ v := fun he => hn (by simp [he])
-                                            have hz' : sg.out ≠ z := fun he => hn (by simp [he])
-                                            have hr' : sg.out ≠ rOut := fun he => hn (by simp [he])
-                                            simp [hjoinParams, bindBlockParams_singleton, IRState.setVReg, hv', hr']),
+                                                ⟨hf, hb, b0, hblkIc, hstmts⟩ hstep0).trans hguard1)),
                                           Flow.depth ⟨hkont, hdepth⟩ hd, ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
                                         · simp only [IRLoc.func?, hhelper]
                                           exact hf
@@ -2653,16 +2545,9 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                             change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _
                                               s.irLoc.helperLabel? s.kont k ks cs
                                             rw [hhelper, hkont]
-                                            apply ABIFramesScoped.transport hk
+                                            exact ABIFramesScoped.transport hk
                                               ((GuardedFuture.single_checked hg0
-                                                ⟨hf, hb, b0, hblkIc, hstmts⟩ hstep0).trans hguard1)
-                                            intro sg hsg
-                                            rw [hsg] at houtSafe
-                                            have hn := of_decide_eq_true houtSafe
-                                            have hv' : sg.out ≠ v := fun he => hn (by simp [he])
-                                            have hz' : sg.out ≠ z := fun he => hn (by simp [he])
-                                            have hr' : sg.out ≠ rOut := fun he => hn (by simp [he])
-                                            simp [hjoinParams, bindBlockParams_singleton, IRState.setVReg, hz', hr']),
+                                                ⟨hf, hb, b0, hblkIc, hstmts⟩ hstep0).trans hguard1)),
                                           Flow.depth ⟨hkont, hdepth⟩ hd, ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
                                         · simp only [IRLoc.func?, hhelper]
                                           exact hf
@@ -2722,9 +2607,6 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
     match ctx.cert.nodes[j]? with
     | none => false
     | some s =>
-      (match modeOf ctx n.irLoc.helperLabel?, d with
-      | some sg, some r => decide (sg.out ≠ r)
-      | _, _ => true) &&
       decide (s.srcCode = body) && decide (s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }) &&
       decide (Flow n s) &&
       decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && (irSym == sym) && decide (args.length ≤ 5) &&
@@ -2865,7 +2747,7 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
     next => contradiction
     next s hn =>
       simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true, beq_iff_eq] at hc
-      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨houtSafe, hbody⟩, hloc⟩, hdepth⟩, hjps⟩, hsym⟩, hlen⟩, hargs⟩, hwrite⟩, hvars⟩ := hc
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨hbody, hloc⟩, hdepth⟩, hjps⟩, hsym⟩, hlen⟩, hargs⟩, hwrite⟩, hvars⟩ := hc
       subst irSym
       obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
         hm, hh, hsp, hro, hv, hj⟩ := hrel
@@ -2895,13 +2777,7 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
             refine ⟨body, env.bind dst (.scalar rv), k, _, rfl, hbody.symm, (by
               change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k ks cs
               rw [hloc, hdepth.1]
-              apply ABIFramesScoped.transport hk (.single_checked hguard ⟨hf, hb, blk, hblk, hstmts⟩ hseg)
-              intro sg hsg
-              cases d with
-              | none => rfl
-              | some r =>
-                rw [hsg] at houtSafe
-                simp [hostResult, IRState.setVReg, IRState.setMem, of_decide_eq_true houtSafe]),
+              exact ABIFramesScoped.transport hk (.single_checked hguard ⟨hf, hb, blk, hblk, hstmts⟩ hseg)),
               hdepth.depth hd, ?_, ?_,
               ⟨blk, hblk, ?_⟩, ?_, rfl, ?_, ?_, ?_, ?_⟩
             · simpa [hloc, IRLoc.func?] using hf
@@ -3039,47 +2915,6 @@ def check (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkSyscall ctx n && match n.srcCode with
   | .letBind _ (.externCall sym _) _ => sym == "sol_memset_" || sym == "sol_log_64_"
   | _ => false
-
-def checkSyscallWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  pendingNotAt ctx n.kont.site n.irLoc &&
-    (n.rule == .syscall && match n.srcCode, n.succs, syscall? ctx n with
-  | .letBind dst (.externCall sym args) body, [j], some (d, irSym, rs) =>
-    match ctx.cert.nodes[j]? with
-    | none => false
-    | some s =>
-      (match tbl.modeOf n.irLoc.helperLabel?, d with
-      | some sg, some r => decide (sg.out ≠ r)
-      | _, _ => true) &&
-      decide (s.srcCode = body) &&
-      decide (s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }) &&
-      decide (Flow n s) &&
-      decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && (irSym == sym) && decide (args.length ≤ 5) &&
-      arguments n.varMap args rs &&
-      (match d with
-      | none => true
-      | some r => decide (jpProtected ctx r s.jpMap)) &&
-      VarMap.allMem n.varMap s.varMap (fun p kept => if p.1 = dst then
-        match d with
-        | none => false
-        | some r => decide (p.2 = .reg r)
-        else kept && match d with
-          | none => true
-          | some r => avoids r p.2)
-  | _, _, _ => false)
-
-theorem checkSyscallWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkSyscallWith (buildABITables ctx) ctx n = checkSyscall ctx n := by
-  unfold checkSyscallWith checkSyscall
-  simp only [ABITables.modeOf_build]
-
-def checkWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkSyscallWith tbl ctx n && match n.srcCode with
-  | .letBind _ (.externCall sym _) _ => sym == "sol_memset_" || sym == "sol_log_64_"
-  | _ => false
-
-theorem checkWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkWith (buildABITables ctx) ctx n = check ctx n := by
-  simp only [checkWith, check, checkSyscallWith_build]
 
 theorem sound (ctx : LowerCtx) (n : LowerNode) (h : check ctx n = true) :
     NodeSimulation ctx n := by

@@ -23,21 +23,14 @@ open LeanSVM.Compiler.LowerNarrowMask
 
 attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode
 
-/-- Check that no trailing `constImm` before a jump writes the helper's ABI out-pointer, and that
-    every intermediate cursor location in the suffix avoids pending inline resumes. -/
+/-- Check that every intermediate cursor location in the suffix before a jump avoids pending inline
+    resumes. -/
 def checkJmpConstABISafe (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match LowerControl.blockAt ctx n n.irLoc.blockId with
   | none => false
   | some blk =>
-    let outOk := match modeOf ctx n.irLoc.helperLabel? with
-      | none => true
-      | some sg =>
-        (blk.stmts.toList.drop n.irLoc.stmtIdx).all fun
-          | .constImm d _ => d != sg.out
-          | _ => true
-    let pendOk := (List.range (blk.stmts.size - n.irLoc.stmtIdx + 1)).all fun off =>
+    (List.range (blk.stmts.size - n.irLoc.stmtIdx + 1)).all fun off =>
       pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + off }
-    outOk && pendOk
 
 /-- Narrow-fact node checker for arg-pack / join masks and constant-equivalent register jumps. -/
 def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
@@ -58,10 +51,8 @@ def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
       let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
       LowerControl.checkJmpZeroFacts fs ctx n j args ||
         (LowerControl.checkJmpFacts fs ctx n j args &&
-          OrdinaryLift.checkJumpSafe ctx n &&
           pendingNotAt ctx n.kont.site n.irLoc) ||
         (LowerControl.checkJmpConstFacts fs ctx n j args &&
-          OrdinaryLift.checkJumpSafe ctx n &&
           checkJmpConstABISafe ctx n)
     | _ => false
   | .inline =>
@@ -71,25 +62,6 @@ def checkNarrowNodeCertWith (outs : List OutSlotSummary) (nf : NarrowFactsCert)
 
 def checkNarrowNodeCert (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCertWith (helperOutSummaries ctx.target nf) nf ctx n
-
-def checkJmpConstABISafeWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  match LowerControl.blockAt ctx n n.irLoc.blockId with
-  | none => false
-  | some blk =>
-    let outOk := match tbl.modeOf n.irLoc.helperLabel? with
-      | none => true
-      | some sg =>
-        (blk.stmts.toList.drop n.irLoc.stmtIdx).all fun
-          | .constImm d _ => d != sg.out
-          | _ => true
-    let pendOk := (List.range (blk.stmts.size - n.irLoc.stmtIdx + 1)).all fun off =>
-      pendingNotAt ctx n.kont.site { n.irLoc with stmtIdx := n.irLoc.stmtIdx + off }
-    outOk && pendOk
-
-theorem checkJmpConstABISafeWith_build (ctx : LowerCtx) (n : LowerNode) :
-    checkJmpConstABISafeWith (buildABITables ctx) ctx n = checkJmpConstABISafe ctx n := by
-  unfold checkJmpConstABISafeWith checkJmpConstABISafe
-  simp only [ABITables.modeOf_build]
 
 def checkNarrowNodeCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
     (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -109,11 +81,9 @@ def checkNarrowNodeCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
       let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
       LowerControl.checkJmpZeroFacts fs ctx n j args ||
         (LowerControl.checkJmpFacts fs ctx n j args &&
-          OrdinaryLift.checkJumpSafeWith tbl ctx n &&
           pendingNotAt ctx n.kont.site n.irLoc) ||
         (LowerControl.checkJmpConstFacts fs ctx n j args &&
-          OrdinaryLift.checkJumpSafeWith tbl ctx n &&
-          checkJmpConstABISafeWith tbl ctx n)
+          checkJmpConstABISafe ctx n)
     | _ => false
   | .inline =>
     let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
@@ -125,8 +95,7 @@ theorem checkNarrowNodeCertWithTbl_build (outs : List OutSlotSummary) (nf : Narr
     checkNarrowNodeCertWithTbl (buildABITables ctx) outs nf ctx n =
       checkNarrowNodeCertWith outs nf ctx n := by
   unfold checkNarrowNodeCertWithTbl checkNarrowNodeCertWith
-  simp only [ScalarLift.checkFactsWithFactListTbl_build, OrdinaryLift.checkJumpSafeWith_build,
-    checkJmpConstABISafeWith_build, InlineLift.checkJoinedStepReturnFactsWith_build]
+  simp only [ScalarLift.checkFactsWithFactListTbl_build, InlineLift.checkJoinedStepReturnFactsWith_build]
 
 def checkNarrowNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCert (computeNarrowFacts ctx.target) ctx n
@@ -335,7 +304,7 @@ theorem allocation {ctx n} (hn : n ∈ ctx.cert.nodes.toList)
     hl, hfn, hdecl, hbody, hpres⟩ := checkStackAllocNode_sound hcheck
   obtain ⟨dst', sizeAtom, stateAtom, bytes, body', hcode', hsize, herased, hbytes⟩ := site_code hsite
   cases hcode.symm.trans hcode'
-  obtain ⟨hloc, hflow, hjps, hjprot, hout, hresult, hvars⟩ := hpres
+  obtain ⟨hloc, hflow, hjps, hjprot, hresult, hvars⟩ := hpres
   have hinst : checkStackAllocSites ctx.target f site
       (funcAllocSites (computeRegFacts ctx.target) ctx n) (.stackAddr site.dst site.off) = true := by
     simp [checkStackAllocSites, hl]
@@ -739,7 +708,7 @@ def checkABICoreWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
         ((LayoutLift.checkLayoutLocal ctx n && checkActionABIWith tbl ctx n) ||
         (checkBaseABIWith tbl ctx n && checkLayoutABI ctx n))
     | .scalar => ScalarLift.checkTbl tbl ctx n
-    | .mem => MemoryLift.checkWith tbl ctx n
+    | .mem => MemoryLift.check ctx n
     | .helperCall => checkScalarizedOkResumeWith tbl ctx n || checkSuspendedCallWith tbl ctx n ||
         checkFallibleCallLiftWith tbl ctx n ||
         (checkBaseABIWith tbl ctx n &&
@@ -755,9 +724,9 @@ def checkABICoreWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
     | .ret => checkBaseABIWith tbl ctx n && LowerReturn.checkReturn ctx n
     | .control => checkControlABIWith tbl ctx n
     | .zeroFold => OrdinaryLift.Fold.checkZeroFold ctx n
-    | .arithDiamond => OrdinaryLift.Arithmetic.checkArithmeticDiamondWith tbl ctx n
+    | .arithDiamond => OrdinaryLift.Arithmetic.checkArithmeticDiamond ctx n
     | .rodata => OrdinaryLift.Rodata.checkRodataGet ctx n
-    | .syscall => OrdinaryLift.Effects.checkWith tbl ctx n
+    | .syscall => OrdinaryLift.Effects.check ctx n
     | .inline => InlineLift.checkInline ctx n || InlineLift.checkTailCall ctx n ||
         InlineLift.checkInlineRetWith tbl ctx n || LowerTailWrapper.checkTailWrapper ctx n ||
         LowerScalarJoin.checkScalarJoinReturn ctx n ||
@@ -771,15 +740,14 @@ theorem checkABICoreWith_build (ctx : LowerCtx) (n : LowerNode)
   unfold checkABICoreWith checkABICore
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
   simp only [hmodes, checkValueABIWith_build, checkActionABIWith_build, checkBaseABIWith_build,
-    ScalarLift.checkTbl_build, MemoryLift.checkWith_build, checkScalarizedOkResumeWith_build,
+    ScalarLift.checkTbl_build, checkScalarizedOkResumeWith_build,
     checkSuspendedCallWith_build, checkFallibleCallLiftWith_build,
     checkScalarHelperCallABIWith_build, checkFallibleCallWith_buildModeTable,
     checkScalarReturnLiftWith_build, checkHelperReturnABIWith_build,
     checkSuspendedArgPackScalarWith_build, checkArgPackWith_buildModeTable,
     checkScalarizedOkReturnWith_build, checkFallibleReturnLiftWith_build,
     checkFallibleReturnWith_buildModeTable, checkControlABIWith_build,
-    OrdinaryLift.Arithmetic.checkArithmeticDiamondWith_build,
-    OrdinaryLift.Effects.checkWith_build, InlineLift.checkInlineRetWith_build]
+    InlineLift.checkInlineRetWith_build]
 
 theorem checkABICore_sound (ctx : LowerCtx) (n : LowerNode)
     (hkind : checkFunctionKinds ctx.target = true) (hn : n ∈ ctx.cert.nodes.toList)
@@ -985,26 +953,15 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
         · exact LowerControl.checkJmpZeroFacts_step
             (fun hloc hflow hk => by simpa only [abiK, abiScopedK, hloc, hflow.1] using hk)
             hcode hz0 hrA hhere
-        · obtain ⟨⟨hjmp, hsafe⟩, hpend⟩ := by
+        · obtain ⟨hjmp, hpend⟩ := by
             simpa only [Bool.and_eq_true] using hj
           refine LowerControl.checkJmpFacts_step
             (fun {s x ic k ks cs tb tgt irArgs} hhl hflow hat hfind hstep hk => ?_)
             hcode hjmp hrA hhere
           unfold abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu := hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic.st.vregs sg.out)) rfl).symm
-      · obtain ⟨⟨hjmp, hsafe⟩, hcsafe⟩ := by
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
+      · obtain ⟨hjmp, hcsafe⟩ := by
           simpa only [Bool.and_eq_true] using hjc
         refine LowerControl.checkJmpConstFacts_step
           (fun {blk idx ic0 d w rest k0} hba hge hlt hget hat hstep hk => ?_)
@@ -1013,7 +970,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
           hcode hjmp hrA hhere
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨hout, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : idx - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -1023,23 +980,10 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
             have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
             simpa only [heq] using hp
           unfold abiK abiScopedK at hk ⊢
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          rw [hsg] at hout
-          have hmem : Stmt.constImm d w ∈ blk.stmts.toList.drop n.irLoc.stmtIdx := by
-            have hidx : (blk.stmts.toList.drop n.irLoc.stmtIdx)[idx - n.irLoc.stmtIdx]? =
-                some (.constImm d w) := by
-              rw [List.getElem?_drop]
-              have heq : n.irLoc.stmtIdx + (idx - n.irLoc.stmtIdx) = idx := by omega
-              simpa only [heq] using hget
-            exact List.mem_of_getElem? hidx
-          have hne : d ≠ sg.out := by
-            have hd := List.all_eq_true.mp hout _ hmem
-            simpa using hd
-          simp [IRState.setVReg, hne.symm]
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
         · unfold checkJmpConstABISafe at hcsafe
           rw [hba] at hcsafe
-          obtain ⟨_, hpendAll⟩ := Bool.and_eq_true_iff.mp hcsafe
+          have hpendAll := hcsafe
           have hoffMem : blk.stmts.size - n.irLoc.stmtIdx ∈
               List.range (blk.stmts.size - n.irLoc.stmtIdx + 1) := by
             rw [List.mem_range]
@@ -1052,19 +996,7 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
             simpa only [heq] using hp
           unfold abiK abiScopedK at hk ⊢
           rw [hhl, hflow.1]
-          apply ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
-          intro sg hsg
-          have hnotmem : sg.out ∉ tb.params.toList := by
-            have hfu : n.irLoc.func? ctx.target = some ic0.func := by
-              simpa [IRLoc.func?] using hat.1
-            unfold OrdinaryLift.checkJumpSafe at hsafe
-            rw [hsg, hfu] at hsafe
-            exact of_decide_eq_true (List.all_eq_true.mp hsafe _ (List.mem_of_find?_eq_some hfind))
-          have hav : ∀ pr ∈ tb.params.toList, LowerValue.avoids pr (.reg sg.out) = true := by
-            intro pr hpr
-            have hne : pr ≠ sg.out := fun he => hnotmem (he ▸ hpr)
-            simpa [LowerValue.avoids] using hne
-          exact (LowerControl.matches_bbp _ _ _ hav (v := .scalar (ic0.st.vregs sg.out)) rfl).symm
+          exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
   · exact InlineLift.checkJoinedStepReturnFacts_step h hrA hhere
 
 def checkABICoreFactsCertWith (outs : List OutSlotSummary) (rf : RegFactsCert)
@@ -1143,7 +1075,7 @@ theorem checkABICoreFacts_sound (ctx : LowerCtx) (n : LowerNode)
 def checkNoScratch (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n =>
     match callSyntax? ctx n, siteMode? ctx n with
-    | some call, some mode => decide (reservedOffsets call mode = [])
+    | some call, some mode => decide (reservedOffsets call = [])
     | _, _ => true
 
 theorem checkNoScratch_sound {ctx : LowerCtx} (h : checkNoScratch ctx = true) (x : Input)
@@ -1297,7 +1229,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
   obtain ⟨dst', sizeAtom, stateAtom, bytes, body', hcode', hsize, herased, hbytes⟩ :=
     site_code_cert hsite
   cases hcode.symm.trans hcode'
-  obtain ⟨hloc, hflow, hjps, hjprot, hout, hresult, hvars⟩ := hpres
+  obtain ⟨hloc, hflow, hjps, hjprot, hresult, hvars⟩ := hpres
   have hinst : LowerStackAlloc.checkStackAllocSites ctx.target f site
       (LowerStackAlloc.funcAllocSites rf ctx n)
       (.stackAddr site.dst site.off) = true := by
