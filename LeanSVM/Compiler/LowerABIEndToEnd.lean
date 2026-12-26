@@ -314,7 +314,7 @@ theorem allocation {ctx n} (hn : n ∈ ctx.cert.nodes.toList)
           [.scalar (UInt64.ofNat site.bytes), .erased] mc = _ at heval
         exact hop.2.1.symm.trans heval
       cases heval'
-      refine ⟨j, by simp [hsucc], s, ks, ic', cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
+      refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic', cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
       apply rel_of_rebased
       refine ⟨body, _, k, _, rfl, hbody.symm, ⟨hflow.move hk.1 hseg, StackSegs_preserves_facts
           (compute_checked ctx.target) (StackSegs.of_segs hseg cs) hk.2⟩, hflow.depth hd,
@@ -874,14 +874,14 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith abiK ctx n' ks' x (.running code' env' k' mc') ic' cs')) →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith certifiedNarrowK ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
     intro ⟨ht, hn⟩
@@ -1183,7 +1183,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') := by
   obtain ⟨ha, hpend⟩ := Bool.and_eq_true_iff.mp h
@@ -1251,7 +1251,7 @@ private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
           [.scalar (UInt64.ofNat site.bytes), .erased] mc = _ at heval
         exact hop.2.1.symm.trans heval
       cases heval'
-      refine ⟨j, by simp [hsucc], s, ks, ic', cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
+      refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic', cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
       apply LowerCursorDisplaced.scratchRel_of_rebased
       refine ⟨body, _, k, _, rfl, hbody.symm, ⟨hframes, StackSegs_preserves_facts
           (compute_checked ctx.target) (StackSegs.of_segs hseg cs) hk.2⟩, hflow.depth hd,
@@ -1289,7 +1289,7 @@ theorem allocationABI_core_cert {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') := by
   intro ks x ms ic cs hr hrf hready
@@ -1305,7 +1305,7 @@ private theorem allocationABI_core {priv : Input → Ptr → Prop} {ctx n}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') := by
   intro ks x ms ic cs hr hready
@@ -1768,11 +1768,11 @@ def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : L
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside priv x y z) ∧
     ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           NarrowScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
      (∃ kMid mid', 0 < kMid ∧ LowerCursorDisplaced.MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           NarrowScratchRel priv ctx n' ks' x mid' ic' cs'))
 

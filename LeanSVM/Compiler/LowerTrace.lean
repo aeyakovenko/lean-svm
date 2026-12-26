@@ -680,8 +680,8 @@ private def tailSites : Nat → MonoCode → List (Lean.Name × MonoVar)
 private def recursiveDests (d : MonoDecl) : List MonoVar :=
   ((tailSites 512 d.body).filter (fun q => q.1 == d.name)).map (·.2) |>.eraseDups
 
-/-- Expand finite loop-unwind alternatives after replay. Helper returns cover the final graph
-    because the saved hardware frame selects their actual successor dynamically. -/
+/-- Expand finite loop-unwind alternatives after replay. Helper returns list no successors: the
+    saved hardware frame selects the actual one dynamically (`LowerNode.anyNode`). -/
 private def finish (st : ReplayState) : ReplayState := Id.run do
   let mut nodes := st.nodes
   for n in st.nodes do
@@ -694,14 +694,8 @@ private def finish (st : ReplayState) : ReplayState := Id.run do
           for d in ds do
             nodes := nodes.push
               { n with id := nodes.size, srcCode := .ret d, varMap := [(d, rep)], jpMap := [], succs := succs }
-  let returnSuccs := List.range nodes.size
   return { st with nodes := nodes.map fun n =>
-    let hardwareReturn := match n.rule, n.kont, n.srcCode with
-      | .inline, .loop none _, .ret _ => true
-      | _, _, _ => false
-    if n.rule == .helperRet || n.rule == .fallibleRet || hardwareReturn then
-      { n with succs := returnSuccs }
-    else n }
+    if n.anyNode then { n with succs := [] } else n }
 
 /-- Every exit returns two result words, and the statement before it sets the tag to 0 or 1. -/
 private def taggedHelper (hf : Func) : Bool :=

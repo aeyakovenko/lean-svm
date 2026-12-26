@@ -223,7 +223,7 @@ theorem sound (ctx : LowerCtx) (n : LowerNode)
         | letVal he =>
           cases heval.symm.trans he
           obtain ⟨rest, hrest, hseg⟩ := access_run ha ic blk hf hb hblk hstmts
-          refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
+          refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
           refine ⟨body, env.bind dst (a.result ic.st mc), k, a.machine ic.st mc, rfl,
             hbody.symm, frames hloc hdepth hk
               (.single_checked hguard ⟨hf, hb, blk, hblk, hstmts⟩ hseg), hdepth.depth hd,
@@ -344,7 +344,7 @@ theorem arm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body : Mon
     (hA : armTo ctx n body tgt args = true)
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt args) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env k mc) ic' cs' := by
   unfold armTo at hA
@@ -366,7 +366,7 @@ theorem arm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body : Mon
       edge_run hT hE hEdge hf hb hblk hstmts
     simp only [hbt, VarMap.allMem_eq, List.all_eq_true, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
       List.any_eq_true] at hvm
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -393,7 +393,7 @@ theorem sim_intro {ctx : LowerCtx} {n : LowerNode} (hnr : ∀ v, n.srcCode ≠ .
       StateRel ctx n ks x (.running n.srcCode env k mc) ic cs →
       ∀ code' env' k' mc', MonoStep ctx.source ctx.rodata (.running n.srcCode env k mc)
         (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code' env' k' mc') ic' cs') :
     NodeSimulation ctx n := by
@@ -606,7 +606,7 @@ theorem switchArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body
     (hfind : findBlock? ic.func.blocks.toList tgt = some tb) (hp : tb.params = #[])
     (hrun : IRSegs ctx.target ic (jumpCursor ic tb tgt #[]))
     (hguarded : GuardedFuture ctx n.kont.site ic (jumpCursor ic tb tgt #[])) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env k mc) ic' cs' := by
   unfold armTo at hA
@@ -623,7 +623,7 @@ theorem switchArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {body
     simp only [armCheck, edgeCheck, hbt, hp, Bool.and_eq_true, decide_eq_true_eq,
       VarMap.allMem_eq, List.all_eq_true] at hArm
     obtain ⟨⟨⟨⟨hloc, hdep⟩, _⟩, hjpsub⟩, hvm⟩ := hArm
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs hrun cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs hrun cs, ?_⟩
     refine jump_rel hrel hfind hloc hdep hbody.symm ?_ ?_ hguarded
     · intro p hmem
       have hpn : p ∈ n.varMap := by simpa using hvm p hmem
@@ -734,7 +734,7 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
               | ctor t vs =>
                 obtain ⟨rfl, hml⟩ := hmt
                 simp only [selectAlt] at hJ
-                refine ⟨i, by simp, s, ks, ic, cs, hn, .refl _, ?_⟩
+                refine ⟨i, ctx.mem_succsOf_of_mem (hsu ▸ List.mem_singleton_self i), s, ks, ic, cs, hn, .refl _, ?_⟩
                 cases hf1 : alts.find? (fun a => a.1 == tag) with
                 | none =>
                   rw [hf1] at hJ hsel
@@ -805,7 +805,7 @@ theorem checkJp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {ps : List 
           obtain ⟨_, env0, k0, mc0, hms, _, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩, hm, hh, hsp, hro,
             hv, hj⟩ := (id hrel)
           cases hms
-          refine ⟨i, by simp, s, ks, ic, cs, hn, .refl _, ?_⟩
+          refine ⟨i, ctx.mem_succsOf_of_mem (hsu ▸ List.mem_singleton_self i), s, ks, ic, cs, hn, .refl _, ?_⟩
           refine same_rel hrel hloc hdep hbody.symm
             (fun p hp => hv p (hvars p hp)) ?_
           cases hj with
@@ -916,7 +916,7 @@ theorem checkJmp_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {j : M
                   edge_run hT rfl hEdge hf hb hblk hstmts
                 have htb : tb' = tb := Option.some.inj (hbt'.symm.trans hbt)
                 subst htb
-                refine ⟨q.2, hsucc, s, ks, _, cs, hs, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+                refine ⟨q.2, (ctx.mem_succsOf_of_mem hsucc), s, ks, _, cs, hs, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
                 unfold jmpTarget at hJ
                 cases hfj : env.findJp j with
                 | none => simp [hfj] at hJ
@@ -992,7 +992,7 @@ theorem checkJmpZero_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {args 
           hro, hv, hj⟩ := (id hrel)
         cases hms
         have hj0 := hj
-        refine ⟨q.2, hsucc, s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨q.2, (ctx.mem_succsOf_of_mem hsucc), s, ks, ic, cs, hs, .refl _, ?_⟩
         unfold jmpTarget at hJ
         cases hfj : env.findJp j with
         | none => simp [hfj] at hJ
@@ -1044,7 +1044,7 @@ theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {payl
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
     (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   simp only [joinedArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
@@ -1061,7 +1061,7 @@ theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {payl
     cases Option.some.inj (htb.symm.trans htb')
     have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
       simp [jumpCursor, hparams, bindBlockParams_empty]
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hflow hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -1089,7 +1089,7 @@ theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
     (hd : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]))
     (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   simp only [joinedErrArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
@@ -1106,7 +1106,7 @@ theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
     cases Option.some.inj (htb.symm.trans htb')
     have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
       simp [jumpCursor, hparams, bindBlockParams_empty]
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hflow hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -1172,7 +1172,7 @@ theorem joinedPairOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
       [.ctor LowerSource.pairTag [.scalar (ic.st.vregs v1), .scalar (ic.st.vregs v2)], .erased] =
       some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   simp only [joinedPairOkArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
@@ -1189,7 +1189,7 @@ theorem joinedPairOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
     cases Option.some.inj (htb.symm.trans htb')
     have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
       simp [jumpCursor, hparams, bindBlockParams_empty]
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hflow hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -1249,7 +1249,7 @@ theorem joinedStructOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx 
     (hokm : okRep.Matches ic.st payload)
     (hbind : bindAll env ps [payload, .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   simp only [joinedStructOkArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
@@ -1266,7 +1266,7 @@ theorem joinedStructOkArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx 
     cases Option.some.inj (htb.symm.trans htb')
     have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
       simp [jumpCursor, hparams, bindBlockParams_empty]
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hflow hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -1356,7 +1356,7 @@ theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode} [
     (hval : (okResultRep boolMode payload).Matches ic.st v)
     (hbind : bindAll env ps [v, .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
-    ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
   simp only [joinedArmWith, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
@@ -1373,7 +1373,7 @@ theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode} [
     cases Option.some.inj (htb.symm.trans htb')
     have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
       simp [jumpCursor, hparams, bindBlockParams_empty]
-    refine ⟨i, hi, s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
+    refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs (IRSegs.single hstep) cs, ?_⟩
     refine jump_rel hrel hfind hloc hflow hbody.symm ?_ ?_
       (.single_checked JumpGuard.departure ⟨hf, hb, blk, hblk, hstmts⟩ hstep)
     · intro p hp
@@ -1749,7 +1749,7 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         subst hbb
                         obtain ⟨tgt, tb, _, _, htb, hsil, hseg⟩ :=
                           jmp_run hf hblk hstmts hblock hjmp
-                        refine ⟨j, by simp [hsucc], s, ks,
+                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks,
                           { ic with bid := tgt, stmts := tb.stmts.toList, st := ic.st }, cs,
                           hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
                         refine ⟨body, env, k, mc, rfl, hsrc.symm, (by
@@ -2060,7 +2060,7 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
                 rw [hloc]
                 rfl
               rw [this, hf', hF]
-            refine ⟨j, by simp [hsucc], s, ks, ic', cs, hs, StackSegs.of_segs hsegs cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic', cs, hs, StackSegs.of_segs hsegs cs, ?_⟩
             refine ⟨body, env.bind dst _, k, mc, rfl, hbody.symm, (by
               change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k ks cs
               rw [hloc, hdepth.1]
@@ -2452,7 +2452,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           hjoinParams
                                           hf hloadStmts hgIn0 hgIn1
                                         have hseg := IRSegs.trans (IRSegs.single hstep0) hseg1
-                                        refine ⟨j, by simp [hsucc], s, ks, _, cs, hn,
+                                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn,
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
@@ -2538,7 +2538,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           hjoinParams
                                           hf hconstStmts hgOob0 hgOob1
                                         have hseg := IRSegs.trans (IRSegs.single hstep0) hseg1
-                                        refine ⟨j, by simp [hsucc], s, ks, _, cs, hn,
+                                        refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn,
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
@@ -2736,7 +2736,7 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
   obtain ⟨hguard, hc⟩ := Bool.and_eq_true_iff.mp hc
@@ -2774,7 +2774,7 @@ theorem checkSyscall_sound_at {ctx n} (hc : checkSyscall ctx n = true)
               ho dst sym args body env k mc rv mem host hcode hms0 rs heval hlength hpack hcall
             rw [← hh] at hcall'
             have hseg := syscall_run ha ic blk hf hb hblk hstmts hcall'
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs (.single hseg) cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar rv), k, _, rfl, hbody.symm, (by
               change ABIFramesScoped ctx x (modeOf ctx s.irLoc.helperLabel?) _ s.irLoc.helperLabel? s.kont k ks cs
               rw [hloc, hdepth.1]
@@ -2873,7 +2873,7 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
   intro ks ms ic cs hrel
@@ -2899,7 +2899,7 @@ theorem checkSyscall_sound_framed {ctx n} (hc : checkSyscall ctx n = true)
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
       (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRel ctx n' ks' x (.running code env k mc) ic' cs') := by
   intro hrel

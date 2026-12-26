@@ -1036,7 +1036,7 @@ theorem checkScalarWith_sound (production : Bool) : RuleSound (checkScalarWith p
             rw [Shape.writes_eq] at hch
             have hval := Shape.val sh hsafe a b w1 w2 w3 w4 rd ic.st st' hnd ha hb hev
             obtain ⟨hmem, hsptr, hrod⟩ := hch.fields
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar (sh.out (ic.st.vregs a) (ic.st.vregs b))), k, mc, rfl,
               hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblkc, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -1107,7 +1107,7 @@ theorem checkWidenZeroStepWithFacts_step {K : KontSpec} {facts ctx n ks x ms ic 
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   simp only [checkWidenZeroStepWithFacts, Bool.and_eq_true] at h
@@ -1137,7 +1137,7 @@ theorem checkWidenZeroStepWithFacts_step {K : KontSpec} {facts ctx n ks x ms ic 
         | letVal heval =>
           simp only [evalRhs, hargs, hdecl, hp, RhsOut.val.injEq] at heval
           obtain ⟨rfl, rfl⟩ := heval
-          refine ⟨j, by simp [hsucc], s, ks, ic, cs, hn, StackSegs.of_segs (.refl _) cs, ?_⟩
+          refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, ic, cs, hn, StackSegs.of_segs (.refl _) cs, ?_⟩
           refine ⟨body, env.bind dst (.scalar (ic.st.vregs r)), k, mc, rfl, hbody.symm,
             hmove hloc hkont hk, ?_, hloc ▸ hf, hloc ▸ hb,
             ⟨blk, hblk, hloc ▸ hstmts⟩, hm, hh, hsp, hro, ?_, ?_⟩
@@ -1225,7 +1225,7 @@ theorem checkScalarWithFactList_step {K : KontSpec} {facts production ctx n ks x
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   unfold checkScalarWithFactList at h
@@ -1292,7 +1292,7 @@ theorem checkScalarWithFactList_step {K : KontSpec} {facts production ctx n ks x
               rw [hloc]
               simp
             have hhl : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by rw [hloc]
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar (sh.out (ic.st.vregs a) (ic.st.vregs b))), k, mc, rfl,
               hbody.symm, hmoveSlice hlocS hhl hdepth hseg rfl rfl hsptr hmem rfl hk, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblkc, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -1336,7 +1336,7 @@ theorem checkScalarWithFactListAll_step {K : KontSpec} {facts ctx n ks x ms ic c
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
   obtain hf | ht := Bool.or_eq_true_iff.mp h

@@ -130,7 +130,7 @@ theorem checkBoolCtorMaterialize_sound : RuleSound checkBoolCtorMaterialize := b
             simp only [evalRhs, evalAtoms] at heval
             cases heval
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
-            refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+            refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.ctor tag []), k, mc, rfl, hbody.symm, hflow.move hk,
               hflow.depth hd, hf', hb', ⟨blk, hblk, rfl⟩, hm, hh, hsp, hro, ?_, ?_⟩
             · intro p hp

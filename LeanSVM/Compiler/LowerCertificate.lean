@@ -157,6 +157,70 @@ structure LowerCtx where
   target : Program
   cert   : LowerCert
 
+/-- A node that returns from a helper. The saved frame says where the run goes on, so the node
+    may be followed by any node of the certificate, and it lists none. -/
+def LowerNode.anyNode (n : LowerNode) : Bool :=
+  match n.srcCode with
+  | .ret _ => n.rule == .helperRet || n.rule == .fallibleRet ||
+      (n.rule == .inline && n.kont.site.isNone)
+  | _ => false
+
+/-- The nodes that may follow `n`. -/
+def LowerCtx.succsOf (ctx : LowerCtx) (n : LowerNode) : List Nat :=
+  n.succs ++ if n.anyNode then List.range ctx.cert.nodes.size else []
+
+theorem LowerCtx.mem_succsOf_of_mem {ctx : LowerCtx} {n : LowerNode} {j : Nat} (h : j ∈ n.succs) :
+    j ∈ ctx.succsOf n := List.mem_append_left _ h
+
+theorem LowerCtx.mem_succsOf_any {ctx : LowerCtx} {n : LowerNode} {j : Nat}
+    (h : n.anyNode = true) (hj : j < ctx.cert.nodes.size) : j ∈ ctx.succsOf n := by
+  unfold LowerCtx.succsOf
+  rw [ite_eq_left h]
+  exact List.mem_append_right _ (List.mem_range.mpr hj)
+
+theorem LowerNode.anyNode_of_rule_false {n : LowerNode}
+    (h : (n.rule == .helperRet || n.rule == .fallibleRet || n.rule == .inline) = false) :
+    n.anyNode = false := by
+  simp only [Bool.or_eq_false_iff] at h
+  unfold LowerNode.anyNode
+  split
+  · simp only [h.1.1, h.1.2, h.2, Bool.false_and, Bool.or_false]
+  · rfl
+
+theorem LowerNode.anyNode_direct {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+    (h : n.kont = .loop i ds) : ({ n with kont := .direct i } : LowerNode).anyNode = n.anyNode := by
+  unfold LowerNode.anyNode
+  dsimp only
+  rw [h]
+  rfl
+
+theorem LowerCtx.mem_succs_of_not_any {ctx : LowerCtx} {n : LowerNode} {j : Nat}
+    (h : j ∈ ctx.succsOf n) (ha : n.anyNode = false) : j ∈ n.succs := by
+  unfold LowerCtx.succsOf at h
+  rw [ha] at h
+  simpa only [Bool.false_eq_true, ↓reduceIte, List.append_nil] using h
+
+/-- What may follow a view of a node may follow the node. -/
+theorem LowerCtx.succsOf_mono {ctx : LowerCtx} {n m : LowerNode} {j : Nat} (h : j ∈ ctx.succsOf m)
+    (hs : m.succs = n.succs) (ha : m.anyNode = true → n.anyNode = true) : j ∈ ctx.succsOf n := by
+  unfold LowerCtx.succsOf at h ⊢
+  rw [hs] at h
+  refine List.mem_append.mpr ((List.mem_append.mp h).imp_right fun hj => ?_)
+  split at hj
+  next hm =>
+    rw [ite_eq_left (ha hm)]
+    exact hj
+  next => exact absurd hj List.not_mem_nil
+
+/-- A view under a rule that lists all its successors. -/
+theorem LowerCtx.succsOf_of_plain {ctx : LowerCtx} {n m : LowerNode} {j : Nat} (h : j ∈ ctx.succsOf m)
+    (hs : m.succs = n.succs)
+    (hr : (m.rule == .helperRet || m.rule == .fallibleRet || m.rule == .inline) = false) :
+    j ∈ ctx.succsOf n :=
+  LowerCtx.succsOf_mono h hs fun ha => by
+    rw [LowerNode.anyNode_of_rule_false hr] at ha
+    contradiction
+
 /-- One pending source call frame: the certificate node the callee returns to and the caller's
     destination register of the matching IR `.call`. -/
 structure CallFrameRel where
@@ -1095,7 +1159,7 @@ def StepSimWith (K : KontSpec) (ctx : LowerCtx) (n : LowerNode) : Prop :=
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code env k mc) ic' cs')
 
@@ -1110,11 +1174,23 @@ def NodeSimulation (ctx : LowerCtx) (n : LowerNode) : Prop :=
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code env k mc) ic' cs')
 
 theorem nodeSimulation_plain : NodeSimulation = StepSim := rfl
+
+/-- A node is simulated if its view under another rule is, and whatever may follow the view may
+    follow it. -/
+theorem NodeSimulation.of_rule {ctx : LowerCtx} {n : LowerNode} {r : LowerRule}
+    (h : NodeSimulation ctx { n with rule := r })
+    (ha : ({ n with rule := r } : LowerNode).anyNode = true → n.anyNode = true) :
+    NodeSimulation ctx n := by
+  intro ks x ms ic cs hr
+  obtain ⟨h1, h2⟩ := h ks x ms ic cs hr
+  refine ⟨h1, fun c e k m hm => ?_⟩
+  obtain ⟨j, hj, rest⟩ := h2 c e k m hm
+  exact ⟨j, ctx.succsOf_mono hj rfl ha, rest⟩
 
 /-- Per-node simulation under an explicit source-state invariant. -/
 def NodeSimulationWith (K : KontSpec) (P : Input → MonoState → Prop) (ctx : LowerCtx) (n : LowerNode) : Prop :=
@@ -1124,9 +1200,21 @@ def NodeSimulationWith (K : KontSpec) (P : Input → MonoState → Prop) (ctx : 
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith K ctx n' ks' x (.running code env k mc) ic' cs')
+
+theorem NodeSimulationWith.of_rule {K : KontSpec} {P : Input → MonoState → Prop} {ctx : LowerCtx}
+    {n : LowerNode} {r : LowerRule} (h : NodeSimulationWith K P ctx { n with rule := r })
+    (ha : ({ n with rule := r } : LowerNode).anyNode = true → n.anyNode = true)
+    (hrel : ∀ ks x ms ic cs, StateRelWith K ctx n ks x ms ic cs →
+      StateRelWith K ctx { n with rule := r } ks x ms ic cs) :
+    NodeSimulationWith K P ctx n := by
+  intro ks x ms ic cs hr hp
+  obtain ⟨h1, h2⟩ := h ks x ms ic cs (hrel _ _ _ _ _ hr) hp
+  refine ⟨h1, fun c e k m hm => ?_⟩
+  obtain ⟨j, hj, rest⟩ := h2 c e k m hm
+  exact ⟨j, ctx.succsOf_mono hj rfl ha, rest⟩
 
 /-- Backwards-compatible invariant-aware scalar simulation. -/
 abbrev NodeSimulationFor := NodeSimulationWith PlainK
@@ -1618,7 +1706,7 @@ theorem witness_node0 : NodeSimulation witnessCtx witnessNode0 := by
       have hbk : witnessBlk = blk := Option.some.inj hBlk'
       subst hbk
       have hs : ic.stmts = [.constImm 1 42] := hSt
-      refine ⟨1, (by simp [witnessNode0]), witnessNode1, ks, witnessAfter ic, cs, rfl, ?_, ?_⟩
+      refine ⟨1, LowerCtx.mem_succsOf_of_mem (by simp [witnessNode0]), witnessNode1, ks, witnessAfter ic, cs, rfl, ?_, ?_⟩
       · refine .step (.local (IRStep.plain (s := .constImm 1 42) (rest := []) hs rfl rfl))
           (.refl _)
       · refine ⟨_, _, _, _, rfl, rfl, ?_, hD, hF, hB, ⟨witnessBlk, hBlk, rfl⟩, hMem, hEnv, hSp,

@@ -232,7 +232,7 @@ def ObservableNodeSimulation (ctx : LowerCtx) (n : LowerNode) : Prop :=
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧ ObsEq x y z) ∧
     (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code env k mc) ic' cs')
 
@@ -263,7 +263,7 @@ theorem checkMemory_sound_observable (ctx : LowerCtx) (n : LowerNode)
         | letVal he =>
           cases heval.symm.trans he
           obtain ⟨rest, hrest, hseg⟩ := access_run ha ic blk hf hb hblk hstmts
-          refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
+          refine ⟨j, by simp [LowerCtx.succsOf, hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨body, env.bind dst (a.result ic.st mc), k, a.machine ic.st mc, rfl,
             hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
           · simpa [hloc, IRLoc.func?] using hf
@@ -577,7 +577,7 @@ theorem reachable_projection_simulates : NodeSimulation reachableContext reachab
     cases hs with
     | letVal he' =>
       cases he.symm.trans he'
-      refine ⟨5, by simp [reachableProj], reachableRet, ks, ic, cs, rfl, .refl _, ?_⟩
+      refine ⟨5, by simp [LowerCtx.succsOf, reachableProj], reachableRet, ks, ic, cs, rfl, .refl _, ?_⟩
       refine ⟨_, _, _, _, rfl, rfl, hk, hd, hf, hb, hblk, hm, hh, hsp, hro, ?_, ?_⟩
       · intro p hp
         have hp' : p = (5, .reg 2) := List.mem_singleton.mp hp

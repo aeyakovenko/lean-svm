@@ -158,7 +158,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           ObsEq x y z) ∧
       (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x
             (.running code' env' k' mc') ic' cs')) :
@@ -166,7 +166,7 @@ private theorem lift_step_cert {ctx : LowerCtx} {rf : CheckedRegFacts ctx.target
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         ObsEq x y z) ∧
     (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
-      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRelWith (certifiedCertK rf.cert nf.cert) ctx n' ks' x
           (.running code' env' k' mc') ic' cs') := by
@@ -533,11 +533,11 @@ private def CertScratchNodeSim (rf : RegFactsCert) (nf : NarrowFactsCert)
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
         CursorObsEqOutside priv x y z) ∧
     ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           CertScratchRel rf nf priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
      (∃ kMid mid', 0 < kMid ∧ LowerCursorDisplaced.MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
           StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
           CertScratchRel rf nf priv ctx n' ks' x mid' ic' cs'))
 
@@ -552,11 +552,11 @@ private theorem lift_scratch_cert {priv ctx n} {rf : CheckedRegFacts ctx.target}
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
       ((∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') ∨
        (∃ kMid mid', 0 < kMid ∧ LowerCursorDisplaced.MonoStepN ctx.source ctx.rodata kMid ms mid' ∧
-          ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
             StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
             LowerCursorDisplaced.ScratchRel priv ctx n' ks' x mid' ic' cs'))) :
     CertScratchNodeSim rf.cert nf.cert priv ctx n := by
