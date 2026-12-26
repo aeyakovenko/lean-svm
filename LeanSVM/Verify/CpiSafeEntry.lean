@@ -28,7 +28,7 @@ open LeanSVM.Verify.HandlerContract LeanSVM.Compiler.CompileProofs
 the accounts. `slots`: each parsed account is still as that record says. -/
 structure Standing {n : Nat} (p : Query.Cursor (Fin n)) (s : SvmState) : Prop where
   stack : s.stackSp = STACK_MEM_HI - 40
-  recorded : ∀ cs ∈ s.callerSlots, Account cs.info
+  recorded : ∀ cs ∈ s.callerSlots, Slot cs
   slots : ∀ i, InputAccount s (p.slot i)
 
 /-- A step after the writes that runs the same under the guard, wherever the entry can reach it. -/
@@ -136,11 +136,6 @@ private theorem valid_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s
     · exact (part _ _ low (by omega)).trans len
 
 
-private theorem account_of_record {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
-    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) :
-    ∀ cs ∈ callerSlotsOfSpecs ACC_MEM_LO specs, Account cs.info := by
-  sorry
-
 private theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
     (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {k : Nat} (h : k < specs.length)
     (fresh : dupAt specs k = false) (slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) :
@@ -173,8 +168,7 @@ private theorem parsed_account {specs : List SerializedAccSpec} {ixLen : UInt64}
     exact Nat.le_add_right _ _
 
 /-- A word of an account's header is outside every account's data. -/
-private theorem header_apart {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState}
-    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {i j : Nat} (hi : i < specs.length)
+private theorem header_apart {specs : List SerializedAccSpec} {i j : Nat} (hi : i < specs.length)
     (hj : j < specs.length) (wide : 88 ≤ (specs[i]'hi).stride.toNat) {len off : Nat}
     (inside : 88 + len ≤ (specs[j]'hj).stride.toNat) (fits : off + 8 ≤ len) :
     ACC_MEM_LO.toNat + 8 + accOffsetNat specs i + 88 ≤ ACC_MEM_LO.toNat + 8 + accOffsetNat specs j + 88 + off ∨
@@ -355,7 +349,7 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
     cases step <;> rfl
   rw [finish]
   unfold Handler.entry
-  rcases parsed valid n small dupErr with ⟨c, fails⟩ | ⟨count, fresh, goes⟩
+  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
   · rw [fails { s with cpiHandler := g } rfl, fails s rfl]
     rfl
   rw [goes { s with cpiHandler := g } rfl, goes s rfl]
@@ -436,7 +430,7 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
         have slotsKept : (writeWordsN k ps fs w).callerSlots = w.callerSlots := by rw [only]
         refine ⟨stackKept.trans stack, fun cs inside => ?_, fun i => ?_⟩
         · rw [slotsKept, slotsW] at inside
-          exact account_of_record validW cs inside
+          exact slot_of_valid validW cs inside
         have here : i.val < specs.length := by omega
         obtain ⟨account, length, wide⟩ := parsed_account validW here (fresh i) slotsW
         have slotAt : p.slot i = accPtr ACC_MEM_LO specs i.val := by
@@ -476,7 +470,7 @@ theorem entry_runsSame (C : Input → Clear) {k n : Nat} {len : UInt64} {α β :
             rw [u64_add_ofNat_toNat_noWrap (by rw [UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]; omega),
               UInt64.toNat_add, selfAt, n80, Nat.mod_eq_of_lt (by omega)]
           subst ptrs
-          have apart := header_apart validW here targetHere (by omega) (len := (specs[((h now).targets t).val]'targetHere).dataLen.toNat)
+          have apart := header_apart here targetHere (by omega) (len := (specs[((h now).targets t).val]'targetHere).dataLen.toNat)
             (off := f.1.toNat) (by omega) fits
           dsimp only
           rw [dataAt, byteAt]
@@ -526,3 +520,5 @@ theorem bound_entry_runsSame (C : Input → Clear)
     exact toAfterSigned_guarded (covers x) (sized a slot new) ready
 
 end LeanSVM.Verify.CpiSafeEntry
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeEntry."

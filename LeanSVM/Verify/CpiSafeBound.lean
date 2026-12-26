@@ -37,7 +37,7 @@ structure Ready {ι : Type} (p : Query.Cursor ι) (entries : BoundEntries ι) (p
     (s : SvmState) : Prop where
   stack : s.stackSp.toNat ≤ stackCell.toNat
   room : STACK_MEM_LO.toNat + need ≤ s.stackSp.toNat
-  recorded : ∀ cs ∈ s.callerSlots, Account cs.info
+  recorded : ∀ cs ∈ s.callerSlots, Slot cs
   program : InputAccount s (p.slot program)
   accounts : ∀ e ∈ entries.list, InputAccount s (p.slot e.1)
 
@@ -220,9 +220,31 @@ private theorem step {γ δ : Type} {act : SolanaM γ} {next : γ → SolanaM δ
     rw [← kept.2]
     exact after
 
+omit [GuardCode] in
 private theorem account_of_built {s : SvmState} {a : AccountView} (at_ : InputAccount s a) (infoPtr : Ptr) :
     Account (expectedCpiInfo s infoPtr a) := by
-  sorry
+  obtain ⟨cs, _, _, high, length⟩ := at_.recorded
+  have low := at_.low
+  have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have n72 : ABI.accLamportsOffset.toNat = 72 := rfl
+  have n8 : ABI.accKeyOffset.toNat = 8 := rfl
+  have n40 : ABI.accOwnerOffset.toNat = 40 := rfl
+  have n88 : ABI.accDataOffset.toNat = 88 := rfl
+  have small : a.toNat + 88 ≤ 2 ^ 64 := by omega
+  have lamports : (a + ABI.accLamportsOffset).toNat = a.toNat + 72 := by
+    rw [UInt64.toNat_add, n72]
+    exact Nat.mod_eq_of_lt (by omega)
+  have back : ∀ off more : UInt64, off + more = ABI.accLamportsOffset →
+      a + off = a + ABI.accLamportsOffset - more := fun off more h => by
+    rw [← h, ← UInt64.add_assoc, UInt64.add_sub_cancel]
+  refine ⟨?_, ?_, back _ _ (by decide), back _ _ (by decide), ?_⟩
+  · change _ ≤ (a + ABI.accLamportsOffset).toNat
+    omega
+  · change (a + ABI.accLamportsOffset).toNat + 16 + (s.readU64 (a + ABI.accDataLenOffset)).toNat ≤ _
+    omega
+  · change a + ABI.accDataOffset = a + ABI.accLamportsOffset + 16
+    rw [UInt64.add_assoc]
+    rfl
 
 private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv → C m inv)
     {spec : BoundCpiSpecExt ι α β} {p : Query.Cursor ι} {v : α} {slot : UInt64} {new : β} {s w : SvmState}
@@ -318,11 +340,9 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
       omega)
     (fun cs h => by
       rw [slotsAt] at h
-      have account := ready.recorded cs h
+      have account := (ready.recorded cs h).account
       have alow := account.low
       have high := account.high
-      have len := account.len
-      have some_room : 0 < MAX_ACCOUNT_DATA_LEN.toNat := by decide
       have down : ∀ k : UInt64, k.toNat ≤ cs.info.lamportsPtr.toNat →
           (cs.info.lamportsPtr - k).toNat = cs.info.lamportsPtr.toNat - k.toNat := fun k h =>
         UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.2 h)
@@ -339,12 +359,20 @@ private theorem call_guarded (covers : ∀ m inv, Seen (CellByte true) m inv →
         omega
       have := cell.2.2
       omega)
-  refine ⟨unread.1.1, unread.1.2.1, unread.1.2.2.1, unread.1.2.2.2.1, fun info h => ?_, fun cs h => ?_⟩
+  refine ⟨unread.1.1, unread.1.2.1, unread.1.2.2.1, unread.1.2.2.2.1, fun info h => ?_, fun info h => ?_,
+    fun cs h => ?_⟩
   · obtain ⟨a, inside, i, _, rfl⟩ := infos_at w _ _ info (Eq.mp (congrArg (info ∈ ·) spec'.infos) h)
     have at_ := views a inside
     refine account_of_built (s := w) ⟨at_.low, ?_⟩ _
     obtain ⟨cs, mem, lamports, high, length⟩ := at_.recorded
     exact ⟨cs, slotsKept ▸ mem, lamports, high, by rw [same a at_]; exact length⟩
+  · obtain ⟨a, inside, j, _, rfl⟩ := infos_at w _ _ info (Eq.mp (congrArg (info ∈ ·) spec'.infos) h)
+    obtain ⟨cs, mem, lamports, _⟩ := (views a inside).recorded
+    rw [slotsAt]
+    unfold cpiSlotAt
+    cases found : s.callerSlots.find? (fun c => c.info.lamportsPtr == a + ABI.accLamportsOffset) with
+    | some c => exact ⟨c, found⟩
+    | none => exact absurd (beq_iff_eq.2 lamports) (List.find?_eq_none.1 found cs mem)
   · rw [slotsAt] at h
     exact ready.recorded cs h
 
@@ -459,3 +487,5 @@ theorem toAfterSigned_guarded (covers : ∀ m inv, Seen (CellByte true) m inv �
   exact guarded covers sized ready _
 
 end LeanSVM.Verify.CpiSafeBound
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeBound."

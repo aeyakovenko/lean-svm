@@ -215,8 +215,8 @@ theorem decodes (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) {n len :
 
 private theorem slots_parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) (dupErr : UInt64) :
     ∀ k j, j + k ≤ specs.length →
-      (∃ c, ∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : (Fin k → AccountView) → Ptr → SolanaM β),
-        DslGenericEntry.parseSlotsFlat k (accPtr ACC_MEM_LO specs j) dupErr kont t = .err c t) ∨
+      (∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : (Fin k → AccountView) → Ptr → SolanaM β),
+        DslGenericEntry.parseSlotsFlat k (accPtr ACC_MEM_LO specs j) dupErr kont t = .err dupErr t) ∨
       ((∀ i : Fin k, dupAt specs (j + i.val) = false) ∧
         ∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : (Fin k → AccountView) → Ptr → SolanaM β),
           DslGenericEntry.parseSlotsFlat k (accPtr ACC_MEM_LO specs j) dupErr kont t =
@@ -247,10 +247,10 @@ private theorem slots_parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ix
       | true => rfl
       | false => simp only [Bool.false_eq_true, ↓reduceIte, valid'.nextCursor_at h]
     cases dup : dupAt specs j with
-    | true => exact .inl ⟨dupErr, fun t same β kont => by rw [step t same, dup]; rfl⟩
+    | true => exact .inl fun t same β kont => by rw [step t same, dup]; rfl
     | false =>
-      rcases ih (j + 1) (by omega) with ⟨c, fails⟩ | ⟨others, goes⟩
-      · exact .inl ⟨c, fun t same β kont => by rw [step t same, dup]; exact fails t same β _⟩
+      rcases ih (j + 1) (by omega) with fails | ⟨others, goes⟩
+      · exact .inl fun t same β kont => by rw [step t same, dup]; exact fails t same β _
       · refine .inr ⟨fun i => ?_, fun t same β kont => ?_⟩
         · cases i using Fin.cases with
           | zero => exact dup
@@ -274,8 +274,9 @@ private theorem slots_parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ix
 state, and none of the first `n` accounts is a duplicate. -/
 theorem parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) (n : Nat) (small : n < 2 ^ 64)
     (dupErr : UInt64) :
-    (∃ c, ∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : Query.Cursor (Fin n) → SolanaM β),
-      withPrefixTrailing n ACC_MEM_LO dupErr kont t = .err c t) ∨
+    (∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : Query.Cursor (Fin n) → SolanaM β),
+      withPrefixTrailing n ACC_MEM_LO dupErr kont t =
+        .err (if n ≤ specs.length then dupErr else Err.notEnoughAccountKeys) t) ∨
     (n ≤ specs.length ∧ (∀ i : Fin n, dupAt specs i.val = false) ∧
       ∀ t : SvmState, t.mem = s.mem → ∀ (β : Type) (kont : Query.Cursor (Fin n) → SolanaM β),
         withPrefixTrailing n ACC_MEM_LO dupErr kont t = kont (parsedCursor specs ixLen n) t) := by
@@ -306,9 +307,9 @@ theorem parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) (n : Nat)
   by_cases enough : n ≤ specs.length
   · have pass : UInt64.ofNat specs.length >= UInt64.ofNat n :=
       UInt64.le_iff_toNat_le.2 (by omega)
-    rcases slots_parsed valid dupErr n 0 (by omega) with ⟨c, fails⟩ | ⟨others, goes⟩
-    · refine .inl ⟨c, fun t same β kont => ?_⟩
-      rw [start t same]
+    rcases slots_parsed valid dupErr n 0 (by omega) with fails | ⟨others, goes⟩
+    · refine .inl fun t same β kont => ?_
+      rw [start t same, ite_eq_left enough]
       simp only [Bind.bind, SolanaM.bind, SolanaM.require, pass, decide_true, ↓reduceIte]
       exact fails t same β _
     · refine .inr ⟨enough, fun i => by simpa using others i, fun t same β kont => ?_⟩
@@ -322,13 +323,15 @@ theorem parsed (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen) (n : Nat)
       rw [← rest] at skip
       have length : rawLoadU64 (afterAccsPtr ACC_MEM_LO specs) t = .ok ixLen t :=
         congrArg (SvmStep.ok · t) valid'.ixLenEq
-      simp only [Nat.zero_add, Bind.bind, SolanaM.bind, skip, length]
+      simp only [Nat.zero_add, SolanaM.bind, skip, length]
       rfl
-  · refine .inl ⟨Err.notEnoughAccountKeys, fun t same β kont => ?_⟩
+  · refine .inl fun t same β kont => ?_
     have fail : ¬ UInt64.ofNat specs.length >= UInt64.ofNat n := fun h =>
       enough (by have := UInt64.le_iff_toNat_le.1 h; omega)
-    rw [start t same]
+    rw [start t same, ite_eq_right enough]
     simp only [Bind.bind, SolanaM.bind, SolanaM.require, fail, decide_false, Bool.false_eq_true, ↓reduceIte]
     rfl
 
 end LeanSVM.Verify.CpiSafeParse
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiSafeParse."
