@@ -87,7 +87,7 @@ def checkNarrowNodeCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
     | _ => false
   | .inline =>
     let fs := regFactsAtLocNarrowWith outs ctx.target nf n.irLoc
-    InlineLift.checkJoinedStepReturnFactsWith tbl fs ctx n
+    InlineLift.checkJoinedStepReturnFacts fs ctx n
   | _ => false
 
 theorem checkNarrowNodeCertWithTbl_build (outs : List OutSlotSummary) (nf : NarrowFactsCert)
@@ -95,7 +95,7 @@ theorem checkNarrowNodeCertWithTbl_build (outs : List OutSlotSummary) (nf : Narr
     checkNarrowNodeCertWithTbl (buildABITables ctx) outs nf ctx n =
       checkNarrowNodeCertWith outs nf ctx n := by
   unfold checkNarrowNodeCertWithTbl checkNarrowNodeCertWith
-  simp only [ScalarLift.checkFactsWithFactListTbl_build, InlineLift.checkJoinedStepReturnFactsWith_build]
+  simp only [ScalarLift.checkFactsWithFactListTbl_build, ]
 
 def checkNarrowNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkNarrowNodeCert (computeNarrowFacts ctx.target) ctx n
@@ -164,7 +164,7 @@ def validateLowerNodeABICertWithTbl (tbl : ABITables) (outs : List OutSlotSummar
       LowerTailWrapper.checkTailWrapper ctx n || LowerScalarJoin.checkScalarJoinReturn ctx n ||
       LowerPairJoinReturn.checkPairJoinReturn ctx n ||
       LowerStructJoinReturn.checkStructJoinReturn ctx n) ||
-      InlineLift.checkBoolJoinedStepReturnWith tbl ctx n (atLoc ctx.target rf n.irLoc)
+      InlineLift.checkBoolJoinedStepReturn ctx n (atLoc ctx.target rf n.irLoc)
   | .helperCall => checkScalarizedOkResumeWith tbl ctx n || checkScalarHelperPrefix ctx n ||
       checkFallibleCallWith tbl.modes ctx n
   | .helperRet => LowerHelpers.checkHelperReturn ctx n
@@ -182,7 +182,7 @@ theorem validateLowerNodeABICertWithTbl_build (rf : RegFactsCert) (nf : NarrowFa
   unfold validateLowerNodeABICertWithTbl validateLowerNodeABICert checkNarrowNodeCert
   have hmodes : (buildABITables ctx).modes = buildModeTable ctx := rfl
   simp only [hmodes, InlineLift.checkInlineRetWith_build,
-    InlineLift.checkBoolJoinedStepReturnWith_build, checkScalarizedOkResumeWith_build,
+    checkScalarizedOkResumeWith_build,
     checkFallibleCallWith_buildModeTable, checkArgPackWith_buildModeTable,
     checkFallibleReturnWithFactsMode_buildModeTable, checkScalarizedOkReturnWith_build,
     checkNarrowNodeCertWithTbl_build]
@@ -722,7 +722,7 @@ def checkABICoreWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode)
         checkFallibleReturnLiftWith tbl ctx n ||
         (checkBaseABIWith tbl ctx n && checkFallibleReturnWith tbl.modes ctx n)
     | .ret => checkBaseABIWith tbl ctx n && LowerReturn.checkReturn ctx n
-    | .control => checkControlABIWith tbl ctx n
+    | .control => checkControlABI ctx n
     | .zeroFold => OrdinaryLift.Fold.checkZeroFold ctx n
     | .arithDiamond => OrdinaryLift.Arithmetic.checkArithmeticDiamond ctx n
     | .rodata => OrdinaryLift.Rodata.checkRodataGet ctx n
@@ -746,7 +746,7 @@ theorem checkABICoreWith_build (ctx : LowerCtx) (n : LowerNode)
     checkScalarReturnLiftWith_build, checkHelperReturnABIWith_build,
     checkSuspendedArgPackScalarWith_build, checkArgPackWith_buildModeTable,
     checkScalarizedOkReturnWith_build, checkFallibleReturnLiftWith_build,
-    checkFallibleReturnWith_buildModeTable, checkControlABIWith_build,
+    checkFallibleReturnWith_buildModeTable,
     InlineLift.checkInlineRetWith_build]
 
 theorem checkABICore_sound (ctx : LowerCtx) (n : LowerNode)
@@ -1024,7 +1024,7 @@ def checkABICoreFactsCertWithTbl (tbl : ABITables) (outs : List OutSlotSummary)
       (let fs := atLoc ctx.target rf n.irLoc
        checkScalarizedOkReturnWith tbl ctx n fs ||
          checkFallibleReturnLiftFactsWith tbl fs ctx n ||
-         InlineLift.checkBoolJoinedStepReturnWith tbl ctx n fs ||
+         InlineLift.checkBoolJoinedStepReturn ctx n fs ||
          (checkBaseABIWith tbl ctx n && LowerReturn.checkReturnFacts fs ctx n))) ||
       checkNarrowNodeCertWithTbl tbl outs nf ctx n
 
@@ -1036,7 +1036,7 @@ theorem checkABICoreFactsCertWithTbl_build (outs : List OutSlotSummary) (rf : Re
   unfold checkABICoreFactsCertWithTbl checkABICoreFactsCertWith
   simp only [checkABICoreWith_build, ScalarLift.checkFactsCertTbl_build,
     checkScalarizedOkReturnWith_build, checkFallibleReturnLiftFactsWith_build,
-    InlineLift.checkBoolJoinedStepReturnWith_build, checkBaseABIWith_build,
+    checkBaseABIWith_build,
     checkNarrowNodeCertWithTbl_build]
 
 def checkABICoreFactsCert (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) (n : LowerNode)
