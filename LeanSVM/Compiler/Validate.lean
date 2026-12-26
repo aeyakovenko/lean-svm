@@ -173,6 +173,23 @@ theorem listNoDupBits_eq (l : List Nat) : listNoDupBits l = listNoDup l := by
   rw [listNoDupBitsAux_eq]
   simp
 
+/-- The numbers of `l` as the bits of one number: membership is then one native operation in the
+kernel, where `List.contains` walks the list through the `BEq` instance. -/
+def natMask (l : List Nat) : Nat :=
+  l.foldl (fun m x => m ||| 1 <<< x) 0
+
+private theorem testBit_foldl_insert (l : List Nat) (m y : Nat) :
+    (l.foldl (fun m x => m ||| 1 <<< x) m).testBit y = (m.testBit y || l.contains y) := by
+  induction l generalizing m with
+  | nil => simp
+  | cons x xs ih =>
+    have hxy : (x == y) = (y == x) := BEq.comm
+    rw [List.foldl_cons, ih, testBit_insert, List.contains_cons, Bool.or_assoc, hxy]
+
+theorem testBit_natMask (l : List Nat) : (natMask l).testBit = fun y => l.contains y := by
+  funext y
+  rw [natMask, testBit_foldl_insert, Nat.zero_testBit, Bool.false_or]
+
 /-- HashSet-backed duplicate check helper for `BlockId` (`Nat`) lists. -/
 def listNoDupFastAux (seen : Std.HashSet Nat) : List Nat → Bool
   | [] => true
