@@ -69,8 +69,8 @@ theorem acct_reads {s t : SvmState} {tp qv qm dt au : AccountView}
   have rg {a sz : UInt64} (o w : UInt64) (A : AccMemUnchanged t s a sz) (iv : inAccMem a sz.toNat)
       (fit : o.toNat + w.toNat ≤ sz.toNat) :
       (a + o).toNat + w.toNat ≤ 2 ^ 64 ∧ memEqRange s.mem t.mem (a + o) w :=
-    have h := (inAccMem_iff_spanValid.mp iv).field_noWrap fit
-    ⟨h.2.1, memEqRange_symm (fun x hx => A x ((inAccMem_iff_spanValid.mp iv).inSpan_sub fit hx))⟩
+    have h := (iv.spanValid (Nat.le_refl _)).field_noWrap fit
+    ⟨h.2.1, memEqRange_symm (fun x hx => A x ((iv.spanValid (Nat.le_refl _)).inSpan_sub fit hx))⟩
   unfold accKey accOwner splBalance AccountView.keyPtr AccountView.ownerPtr AccountView.dataPtr
   simp only [SPL_TOKEN_AMOUNT_OFF.eq_1, u64_add_assoc]
   and_intros
