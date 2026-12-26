@@ -203,6 +203,11 @@ private def svm : String := "_root_.LeanSVM."
 
 private def indent (s : String) : String := s.replace "\n" "\n  "
 
+/-- The list of `xs`. From 64 elements on, Lean reads `[a, b]` as nested `let`s, which is too much for it under as many
+binders. -/
+private def values (xs : List String) : String :=
+  if xs.length < 64 then s!"[{", ".intercalate xs}]" else s!"({" :: ".intercalate xs} :: [])"
+
 /-- The proof that a call's arguments have the values that the environment holds. -/
 private def argList (proofs : List String) : String :=
   proofs.foldr (fun p rest => s!"({lib}atoms_cons {p} {rest})") s!"({lib}atoms_nil _)"
@@ -582,7 +587,7 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
         | _ => "_"
       pure s!"{all}, {← premiseText param (counter.map (s!"b{·}"))} →\n        "
   let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
-  let run (xs : List String) := s!"{lib}R.out (f [{", ".intercalate xs}]) mc"
+  let run (xs : List String) := s!"{lib}R.out (f {values xs}) mc"
   let ok := s!"{all}{run xs}\n        = {value}"
   match i.call with
   | none => pure s!"∃ f, {found} ∧ {ok}"
