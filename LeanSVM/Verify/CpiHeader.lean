@@ -2,7 +2,7 @@ import LeanSVM.Verify.ChainLiveness
 import LeanSVM.Verify.CpiSlotEffect
 import LeanSVM.Verify.CpiCommitted
 
-/-! Carry a surviving callee account through proposal and signed CPI writeback. -/
+/-! What a callee account that survives its instruction holds, at the call boundary and in the ledger. -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.CpiHeader
 open LeanSVM LeanSVM.Verify CpiInvokeAuto CpiCommitAuto CpiSlotEffect
@@ -14,71 +14,6 @@ structure Live (s : SvmState) (a : AccountView) (owner : Pubkey) (size : Nat) : 
 
 variable {s t endState : SvmState} {call : CpiCallArgs} {resolved : List CpiAccountInfo}
   {views : List AccountView} {owner : Pubkey} {size : Nat}
-
-/-- The active writable window contains the lamports, owner and serialized length of
-an account owned by the callee or returned by a committed invocation. -/
-private theorem header_byte (run : SignedCpiCallSpec call s t) {info : CpiAccountInfo}
-    (active : info ∈ cpiActiveInfos s.mem (call.inv s)) (wr : cpiMetaAllowsWrite s.mem (call.inv s) info = true)
-    (allowed : memEq32 s.mem info.ownerPtr (call.inv s).progKeyPtr = true ∨ cpiModeOf s (call.inv s) = .committed)
-    {x : Ptr} (field : x - info.lamportsPtr < 8 ∨ x - info.ownerPtr < 32 ∨ x - (info.lamportsPtr + 8) < 8) :
-    t.mem x = proposal call s x := by
-  rw [run.writeback]
-  apply ite_eq_left
-  unfold cpiAddrWritable
-  refine List.any_eq_true.mpr ⟨info, active, ?_⟩
-  unfold cpiAccountWritable cpiWriteWindowOf CpiWriteWindow.contains
-  rcases allowed with owned | mode
-  · simp [wr, owned]
-    grind only
-  · simp [wr, mode, show (CpiWritebackMode.committed == .committed) = true from rfl]
-    grind only
-
-theorem writeback (run : SignedCpiCallSpec call s t)
-    (proposalEq : proposal call s = commitCpiCalleeWritable s.mem (call.inv s) endState)
-    (res : resolveCpiInfos s.mem (call.inv s) = some resolved)
-    (unique : (resolved.map (cpiInfoKey s.mem)).Nodup) (geom : CpiSlotsGeom resolved views)
-    {i : Nat} (hi : i < resolved.length) (passed : resolved[i] ∈ (call.inv s).infos)
-    (wr : cpiMetaAllowsWrite s.mem (call.inv s) resolved[i] = true)
-    (allowed : memEq32 s.mem resolved[i].ownerPtr (call.inv s).progKeyPtr = true ∨
-      cpiModeOf s (call.inv s) = .committed)
-    (live : Live endState (accPtr ACC_MEM_LO (cpiCalleeAccSpecs s.mem (call.inv s)) i) owner size) :
-    Live t (views[i]'(geom.lenEq ▸ hi)) owner size := by
-  have shape := geom.shape i hi
-  have active := resolved_active res hi passed run.privileges wr
-  obtain ⟨lam, _, len, own, _⟩ :=
-    commitCpiCalleeWritable_slot_readback (cs' := endState) res unique geom hi wr
-  rw [← proposalEq] at lam len own
-  have cancel (a b : UInt64) : a + b - a = b := by rw [UInt64.add_comm, UInt64.add_sub_cancel]
-  have take := @header_byte _ _ _ run _ active wr allowed
-  have word (ptr : Ptr) (atPtr : ptr = resolved[i].lamportsPtr ∨ ptr = resolved[i].lamportsPtr + 8) :
-      t.readU64 ptr = memReadU64 (proposal call s) ptr := by
-    apply CpiCommitted.word_eq
-    intro k hk
-    apply take
-    have small : UInt64.ofNat k < 8 := UInt64.lt_iff_toNat_lt.mpr (by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      exact hk)
-    rcases atPtr with rfl | rfl
-    · exact .inl (by simpa only [cancel] using small)
-    exact .inr (.inr (by simpa only [cancel] using small))
-  constructor
-  · rw [← shape.lamEq, word _ (.inl rfl), lam]
-    exact live.funded
-  · change memReadPubkey t.mem (_ + ABI.accOwnerOffset) = owner
-    rw [← shape.ownEq, ← live.owned]
-    change memReadPubkey _ _ = memReadPubkey endState.mem (_ + ABI.accOwnerOffset)
-    apply pubkeyToBytes_injective
-    rw [← memReadBytes_32_eq_pubkeyToBytes_mem, ← memReadBytes_32_eq_pubkeyToBytes_mem]
-    apply CpiCommitted.bytes_eq
-    intro k hk
-    refine Eq.trans (take (.inr (.inl ?_))) (own k hk)
-    rw [cancel, UInt64.lt_iff_toNat_lt, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    exact hk
-  · have ptr : views[i]'(geom.lenEq ▸ hi) + ABI.accDataLenOffset = resolved[i].lamportsPtr + 8 := by
-      rw [shape.lamEq, UInt64.add_assoc]
-      rfl
-    rw [ptr, word _ (.inr rfl), len]
-    exact live.length
 
 open LinkedCpiAuto
 

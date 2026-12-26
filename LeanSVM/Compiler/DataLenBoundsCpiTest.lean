@@ -335,12 +335,13 @@ def resizeCpiHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt6
 
 def cpiResizeMeta : SvmMeta := { cpiHandler := resizeCpiHandler }
 
-private theorem cpiWindow_contains_slot0Len_eq_isOwned {origMem propMem : UInt64 → UInt8}
+private theorem cpiWindow_contains_slot0Len {origMem propMem : UInt64 → UInt8}
     {inv : CpiInvocation} {info : CpiAccountInfo} {mode : CpiWritebackMode} {w : CpiWriteWindow}
     (hLamp : info.lamportsPtr = sampleSlot0.basePtr + 72)
+    (hOwnPtr : info.ownerPtr = info.lamportsPtr - 32) (hDataPtr : info.dataPtr = info.lamportsPtr + 16)
     (hW : cpiWriteWindowOf origMem propMem inv info mode = some w)
     (k : UInt64) (hk : k.toNat < 8) :
-    w.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k) = w.isOwned := by
+    w.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k) = (w.isOwned && w.lenChanged) := by
   unfold cpiWriteWindowOf at hW
   split at hW
   · cases hW
@@ -376,8 +377,38 @@ private theorem cpiWindow_contains_slot0Len_eq_isOwned {origMem propMem : UInt64
       simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt]
       show _ < 8
       omega
-    simp only [CpiWriteWindow.contains, hNotLamp, Bool.false_or, hYesLen,
-      Bool.or_true, Bool.true_or, Bool.and_true]
+    have hNotOwner : decide (sampleSlot0.basePtr + ABI.accDataLenOffset + k - info.ownerPtr < 32) = false := by
+      have hP : info.ownerPtr.toNat = 0x400000008 + 40 := by
+        rw [hOwnPtr, hLamp]
+        decide
+      simp only [decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hANat, hP]
+      show ¬ (_ < 32)
+      omega
+    have hNotData : ∀ maxLen : UInt64, maxLen ≤ MAX_ACCOUNT_DATA_LEN →
+        decide (sampleSlot0.basePtr + ABI.accDataLenOffset + k - info.dataPtr < maxLen) = false := by
+      intro maxLen hMax
+      have hP : info.dataPtr.toNat = 0x400000008 + 88 := by
+        rw [hDataPtr, hLamp]
+        decide
+      have hM : maxLen.toNat ≤ 10485760 := UInt64.le_iff_toNat_le.mp hMax
+      simp only [decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+      rw [UInt64.toNat_sub, hANat, hP]
+      omega
+    have hClamp : ∀ a b : UInt64, cpiWritebackDataLen a b ≤ MAX_ACCOUNT_DATA_LEN := fun a b => by
+      unfold cpiWritebackDataLen
+      split
+      · assumption
+      · exact UInt64.le_refl _
+    have hZero : (0 : UInt64) ≤ MAX_ACCOUNT_DATA_LEN := by decide
+    have hMaxLen : (if mode == .committed || memEq32 origMem info.ownerPtr inv.progKeyPtr then
+        cpiWritebackDataLen info.dataLen (memReadU64 propMem (info.infoPtr + 16)) else 0) ≤
+          MAX_ACCOUNT_DATA_LEN := by
+      split
+      · exact hClamp _ _
+      · exact hZero
+    simp only [CpiWriteWindow.contains, hNotLamp, Bool.false_or, hNotOwner, hYesLen, hNotData _ hMaxLen,
+      Bool.or_true, Bool.or_false, Bool.and_true]
 
 private theorem sysInvokeSignedC_resize_bounded
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState) (rc : UInt64)
@@ -451,25 +482,28 @@ private theorem sysInvokeSignedC_resize_bounded
                       simp only [sampleLayout1, List.mem_singleton] at hslMem
                       subst hslMem
                       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hCond
-                      rcases hCond with ⟨⟨_, hLamp⟩, hInfoLo⟩
+                      rcases hCond with ⟨⟨hPin, hLamp⟩, hInfoLo⟩
+                      unfold cpiAccountInfoPinned at hPin
+                      simp only [Bool.and_eq_true, beq_iff_eq] at hPin
                       let windows := active.filterMap
                         (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))
                       have hWinConst : ∀ (k : UInt64), k.toNat < 8 →
                           windows.any (·.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k)) =
-                            windows.any (·.isOwned) := by
+                            windows.any (fun w => w.isOwned && w.lenChanged) := by
                         intro k hk
                         have hEach : ∀ w ∈ windows,
-                            w.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k) = w.isOwned := by
+                            w.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k) =
+                              (w.isOwned && w.lenChanged) := by
                           intro w hw
                           simp only [windows, List.mem_filterMap] at hw
                           rcases hw with ⟨i', hi'Act, hi'W⟩
                           have hi'Mem : i' ∈ inv.infos := cpiActiveInfos_mem hi'Act
                           rw [hInfos, List.mem_singleton] at hi'Mem
                           subst hi'Mem
-                          exact cpiWindow_contains_slot0Len_eq_isOwned hLamp hi'W k hk
+                          exact cpiWindow_contains_slot0Len hLamp hPin.1.2 hPin.2 hi'W k hk
                         cases hL : windows.any (·.contains (sampleSlot0.basePtr + ABI.accDataLenOffset + k))
                         · symm
-                          cases hR : windows.any (·.isOwned)
+                          cases hR : windows.any (fun w => w.isOwned && w.lenChanged)
                           · rfl
                           · obtain ⟨w, hw, hOw⟩ := List.any_eq_true.mp hR
                             have hT : windows.any
@@ -524,7 +558,7 @@ private theorem sysInvokeSignedC_resize_bounded
                         simp only [loadBytes, h0b, hm 1 (by decide), hm 2 (by decide),
                           hm 3 (by decide), hm 4 (by decide), hm 5 (by decide),
                           hm 6 (by decide), hm 7 (by decide)]
-                      cases hOwned : windows.any (·.isOwned) with
+                      cases hOwned : windows.any (fun w => w.isOwned && w.lenChanged) with
                       | false =>
                         have hLd := hLoadEq s.mem fun k hk => by
                           simp only [newMem, hWinConst k hk, hOwned]

@@ -107,7 +107,7 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
   refine List.all_eq_true.mpr fun info listed => ?_
   obtain ⟨now, size, both, grows, max, small⟩ := same info (cpiActiveInfos_mem listed)
   have kept := cpiGrowthOk_of_small inv info _ small
-  rw [← now, beq_self_eq_true, Bool.true_and]
+  rw [← now, beq_self_eq_true, Bool.true_or, Bool.true_and]
   refine Bool.and_eq_true_iff.mpr ⟨?_, ?_⟩
   · split
     · rfl
@@ -116,9 +116,11 @@ theorem lens_valid (same : ∀ info ∈ inv.infos, info.dataLen = memReadU64 mem
   · rfl
   · simp only [kept, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
-    · exact beq_iff_eq.mpr both
-    · simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-      exact ⟨⟨⟨size, both⟩, grows⟩, max⟩
+    · simp only [cpiLensAgree, both, beq_self_eq_true, Bool.true_or]
+    · have agree : cpiLensAgree mem prop info = true := by
+        simp only [cpiLensAgree, both, beq_self_eq_true, Bool.true_or]
+      simp only [Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨⟨⟨size, agree⟩, grows⟩, max⟩
 
 /-- Infos of caller accounts are within the growth bound of the recorded lengths. -/
 theorem recorded_of {s : SvmState} (slots : inv.callerSlots = s.callerSlots)

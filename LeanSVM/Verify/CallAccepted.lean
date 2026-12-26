@@ -147,13 +147,13 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
       (fun a ha => by
         obtain ⟨i, rfl, hnd, -⟩ := hViews a ha
         exact (C.slot hnd).2.2.1) info (wire.infos ▸ cpiActiveInfos_mem h)
-    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by rw [← h1, beq_self_eq_true], ?_⟩, ?_⟩
+    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by rw [← h1, beq_self_eq_true, Bool.true_or], ?_⟩, ?_⟩
     · split
       · rfl
       · exact decide_eq_true (within _ (by assumption))
     split
     · rfl
-    · simp [cpiGrowthOk, ← h1, h2, h3]
+    · simp [cpiGrowthOk, cpiLensAgree, ← h1, h2, h3]
   · exact accepts
   · exact beq_self_eq_true _
   · rw [cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ (fun info h _ _ => by
