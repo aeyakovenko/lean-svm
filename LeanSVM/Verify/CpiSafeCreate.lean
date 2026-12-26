@@ -1,4 +1,4 @@
-import LeanSVM.Verify.CpiSafeEntry
+import LeanSVM.Verify.CpiSafePda
 import LeanSVM.Verify.CpiSafeRaw
 import LeanSVM.Verify.CreateHandlerForm
 import LeanSVM.Verify.DslCreateRecordRent
@@ -22,76 +22,9 @@ open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract Lea
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.CpiSafeRaw
 open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.Query LeanSVM.Verify.Handler
-open LeanSVM.Verify.MathSpecs
-
-/-! ## Steps under the guard -/
-
-/-- The run from `s` is the same under the guard. -/
-def Same [GuardCode] (C : Clear) {α : Type} (act : SolanaM α) (s : SvmState) : Prop :=
-  act { s with cpiHandler := guardHandler C s.cpiHandler } = withCpi (guardHandler C s.cpiHandler) (act s)
+open LeanSVM.Verify.MathSpecs LeanSVM.Verify.CpiSafePda
 
 variable [GuardCode] {C : Clear}
-
-theorem same_blind {α : Type} {act : SolanaM α} (blind : Blind act) (s : SvmState) : Same C act s := blind _ s
-
-theorem same_bind {α β : Type} {act : SolanaM α} {next : α → SolanaM β} {s : SvmState} (first : Same C act s)
-    (rest : ∀ a t, act s = .ok a t → t.cpiHandler = s.cpiHandler ∧ Same C (next a) t) : Same C (act >>= next) s := by
-  change SolanaM.bind act next _ = withCpi _ (SolanaM.bind act next s)
-  unfold SolanaM.bind
-  rw [first]
-  cases run : act s with
-  | err c t => rfl
-  | ok a t =>
-    obtain ⟨kept, same⟩ := rest a t run
-    unfold Same at same
-    rw [kept] at same
-    exact same
-
-private theorem quiet_blind {α : Type} {act : SolanaM α} (quiet : CpiSafeBound.Quiet act) : Blind act := by
-  intro g s
-  have here := quiet s.cpiHandler s.callerSlots s
-  have there := quiet g s.callerSlots s
-  change act s = patch s.cpiHandler s.callerSlots (act s) at here
-  change act { s with cpiHandler := g } = patch g s.callerSlots (act s) at there
-  rw [there]
-  cases run : act s with
-  | ok a t =>
-    rw [run] at here
-    have same := congrArg SvmState.callerSlots (SvmStep.ok.inj here).2
-    change t.callerSlots = s.callerSlots at same
-    change SvmStep.ok a { t with cpiHandler := g, callerSlots := s.callerSlots } =
-      SvmStep.ok a { t with cpiHandler := g }
-    rw [← same]
-  | err c t =>
-    rw [run] at here
-    have same := congrArg SvmState.callerSlots (SvmStep.err.inj here).2
-    change t.callerSlots = s.callerSlots at same
-    change SvmStep.err c { t with cpiHandler := g, callerSlots := s.callerSlots } =
-      SvmStep.err c { t with cpiHandler := g }
-    rw [← same]
-
-/-- A step that does not look at the handler or the record. -/
-private theorem quiet_bind {α β : Type} {act : SolanaM α} {next : α → SolanaM β} {s : SvmState}
-    (quiet : CpiSafeBound.Quiet act)
-    (rest : ∀ a t, act s = .ok a t → t.callerSlots = s.callerSlots → Same C (next a) t) :
-    Same C (act >>= next) s :=
-  same_bind (same_blind (quiet_blind quiet) s) fun a t run =>
-    ⟨(quiet.kept run).1, rest a t run (quiet.kept run).2⟩
-
-local macro "quiet_steps" : tactic =>
-  `(tactic| repeat' (first
-    | exact Quiet.pure _
-    | exact storeU8_quiet _ _ _
-    | exact storeU16_quiet _ _ _
-    | exact storeU32_quiet _ _ _
-    | exact storeU64_quiet _ _ _
-    | exact loadU64_quiet _
-    | exact stackAlloc_quiet _
-    | exact require_quiet _ _
-    | exact pubkeyEq_quiet _ _
-    | exact fun _ _ _ => rfl
-    | (refine CpiSafeBound.Quiet.bind ?_ (fun _ => ?_))
-    | split))
 
 /-! ## What the stores of a helper leave -/
 
@@ -140,10 +73,6 @@ private theorem scratch_rawStore64 {p v : UInt64} (low : p.toNat + 8 ≤ ACC_MEM
 private theorem scratch_load (p : UInt64) : Scratch (rawLoadU64 p) := fun s _ _ run => by
   cases run
   exact .refl s
-
-private theorem add_toNat {p k : UInt64} (fits : p.toNat + k.toNat < 2 ^ 64) : (p + k).toNat = p.toNat + k.toNat := by
-  rw [UInt64.toNat_add]
-  exact Nat.mod_eq_of_lt fits
 
 private theorem scratch_copy {dst src : Ptr} (low : dst.toNat + 32 ≤ ACC_MEM_LO.toNat) :
     Scratch (pubkeyCopy dst src) := by
@@ -389,18 +318,6 @@ private theorem assign_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
 
 /-! ## The other steps of a creation -/
 
-private theorem writeBytes_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot) :
-    ∀ (l : List UInt8) (s : SvmState) (p : UInt64),
-      ({ s with cpiHandler := g, callerSlots := c } : SvmState).writeBytes p l =
-        { s.writeBytes p l with cpiHandler := g, callerSlots := c } := by
-  intro l
-  induction l with
-  | nil => exact fun _ _ => rfl
-  | cons b rest ih =>
-    intro s p
-    change ((({ s with cpiHandler := g, callerSlots := c } : SvmState).writeU8 p b).writeBytes (p + 1) rest) = _
-    exact ih (s.writeU8 p b) (p + 1)
-
 private theorem rentMinimum_quiet (space : UInt64) (bound : space ≤ 10240) :
     CpiSafeBound.Quiet (rentMinimum space bound) := by
   have rent : ∀ buf, CpiSafeBound.Quiet (getRent buf) := fun buf g c s => by
@@ -440,14 +357,6 @@ private theorem creatable_quiet (system payer target : AccountView) :
   exact system_.bind fun _ => (flag _).bind fun _ => (flag _).bind fun _ => (require_quiet _ _).bind fun _ =>
     (pubkeyEq_quiet _ _).bind fun _ => (require_quiet _ _).bind fun _ => length.bind fun _ =>
     unowned.bind fun _ => require_quiet _ _
-
-private theorem outside_stack {s t : SvmState} (frame : MemStackOr s t (fun _ => False)) :
-    ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → t.mem a = s.mem a := fun a high =>
-  frame a fun h => by
-    have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    rcases h with below | no
-    · omega
-    · exact no
 
 private theorem emit_blind_words (words : LeanSVM.Writes) (p : Ptr) : Blind (words.emit p (pure ())) := by
   have all : ∀ l : List (UInt64 × UInt64), Blind (wordStores p l (pure ())) := fun l => by
@@ -560,220 +469,6 @@ private theorem create_same (covers : ∀ m inv, Seen (CellByte true) m inv → 
     exact rest w heldW (by omega)
   · exact rest _ held3 (by omega)
 
-/-! ## The seeds are in the input -/
-
-/-- What a parsed account's address is, and how far its data reaches. -/
-private structure Placed (specs : List SerializedAccSpec) (ixLen : UInt64) (s : SvmState) (n : Nat) : Prop where
-  slot : ∀ i : Fin n, ACC_MEM_LO.toNat ≤ ((parsedCursor specs ixLen n).slot i).toNat ∧
-    ((parsedCursor specs ixLen n).slot i).toNat + 88 + ((parsedInputs s specs ixLen n).acct i).data.size < 2 ^ 64
-  ix : ACC_MEM_LO.toNat ≤ (parsedCursor specs ixLen n).ix.ptr.toNat ∧
-    (parsedCursor specs ixLen n).ix.ptr.toNat + (parsedInputs s specs ixLen n).ix.size + 32 ≤ 2 ^ 64 ∧
-    (parsedCursor specs ixLen n).pid = (parsedCursor specs ixLen n).ix.ptr + ixLen ∧
-    (parsedInputs s specs ixLen n).ix.size = ixLen.toNat
-
-private theorem placed {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState} {n : Nat}
-    (valid : ValidSerializedInput s ACC_MEM_LO specs ixLen)
-    (slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs) (count : n ≤ specs.length)
-    (fresh : ∀ i : Fin n, dupAt specs i.val = false) : Placed specs ixLen s n := by
-  have noWrap := valid.noWrap
-  have afterAt := valid.accPtr_toNat (k := specs.length) (Nat.le_refl _)
-  have total : accOffsetNat specs specs.length = totalAccsBytes specs := by
-    unfold totalAccsBytes
-    rfl
-  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have ixAt : (ixPtrOf specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes specs + 8 := by
-    unfold ixPtrOf afterAccsPtr
-    rw [UInt64.toNat_add, afterAt, total]
-    exact Nat.mod_eq_of_lt (by change _ + 8 < _; omega)
-  have size : (parsedInputs s specs ixLen n).ix.size = ixLen.toNat := bytes_size _ _ _
-  refine ⟨fun i => ?_, ?_⟩
-  · have here : i.val < specs.length := by omega
-    have at_ := valid.accPtr_toNat (Nat.le_of_lt here)
-    have width := accOffsetNat_add_stride_le_total here
-    obtain ⟨-, length, wide⟩ := parsed_account valid here (fresh i) slots
-    have data : ((parsedInputs s specs ixLen n).acct i).data.size = (specs[i.val]'here).dataLen.toNat := by
-      change (bytes s _ _).size = _
-      rw [bytes_size, length]
-    change ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO specs i.val).toNat ∧
-      (accPtr ACC_MEM_LO specs i.val).toNat + 88 + _ < _
-    rw [data]
-    omega
-  · change ACC_MEM_LO.toNat ≤ (ixPtrOf specs).toNat ∧ _
-    refine ⟨by omega, ?_, rfl, size⟩
-    change (ixPtrOf specs).toNat + _ + 32 ≤ _
-    rw [size]
-    omega
-
-/-- The seeds of an address lie in the account input, above the stack. -/
-private theorem seeds_above {specs : List SerializedAccSpec} {ixLen : UInt64} {s : SvmState} {n : Nat}
-    (at_ : Placed specs ixLen s n) (chk : PdaCheck (Fin n))
-    (bounded : chk.bounded (parsedInputs s specs ixLen n)) {sp : Ptr} (below : sp.toNat ≤ ACC_MEM_LO.toNat) :
-    chk.ptrsAbove (parsedCursor specs ixLen n) sp := by
-  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have within : ∀ (i : Fin n) (off : UInt64) (w : Nat),
-      Query.Fits (parsedInputs s specs ixLen n) i off w →
-      off.toNat + w ≤ ((parsedInputs s specs ixLen n).acct i).data.size := fun i off w fits => by
-    unfold Query.Fits at fits
-    have small : ((parsedInputs s specs ixLen n).acct i).data.size < 2 ^ 64 := by
-      have := (at_.slot i).2
-      omega
-    have eq : (UInt64.ofNat ((parsedInputs s specs ixLen n).acct i).data.size).toNat =
-        ((parsedInputs s specs ixLen n).acct i).data.size := Nat.mod_eq_of_lt small
-    rw [eq] at fits
-    exact fits
-  have header : ∀ (i : Fin n) (k : UInt64), k.toNat ≤ 88 →
-      (((parsedCursor specs ixLen n).slot i) + k).toNat = ((parsedCursor specs ixLen n).slot i).toNat + k.toNat :=
-    fun i k le => add_toNat (by have := (at_.slot i).2; have := k.toNat_lt; omega)
-  have data : ∀ (i : Fin n) (off : UInt64) (w : Nat), 0 < w → Query.Fits (parsedInputs s specs ixLen n) i off w →
-      sp.toNat ≤ (AccountView.dataPtr ((parsedCursor specs ixLen n).slot i) + off).toNat ∧
-        (AccountView.dataPtr ((parsedCursor specs ixLen n).slot i) + off).toNat + w ≤ 2 ^ 64 := by
-    intro i off w wide fits
-    have len := within i off w fits
-    have room := (at_.slot i).2
-    have lo := (at_.slot i).1
-    have h88 := header i 88 (by decide)
-    have n88 : (88 : UInt64).toNat = 88 := rfl
-    have eq : (AccountView.dataPtr ((parsedCursor specs ixLen n).slot i) + off).toNat =
-        ((parsedCursor specs ixLen n).slot i).toNat + 88 + off.toNat := by
-      change ((((parsedCursor specs ixLen n).slot i) + 88) + off).toNat = _
-      rw [add_toNat (by omega), h88, n88]
-    rw [eq]
-    omega
-  have key : ∀ k : Query.Key (Fin n), k.fits (parsedInputs s specs ixLen n) →
-      sp.toNat ≤ (k.ptr (parsedCursor specs ixLen n)).toNat ∧
-        (k.ptr (parsedCursor specs ixLen n)).toNat + 32 ≤ 2 ^ 64 := by
-    intro k fits
-    cases k with
-    | program =>
-      obtain ⟨lo, room, pid, size⟩ := at_.ix
-      change sp.toNat ≤ (parsedCursor specs ixLen n).pid.toNat ∧ (parsedCursor specs ixLen n).pid.toNat + 32 ≤ _
-      rw [pid, add_toNat (by omega)]
-      omega
-    | account i =>
-      have lo := (at_.slot i).1
-      have room := (at_.slot i).2
-      have h8 := header i 8 (by decide)
-      have n8 : (8 : UInt64).toNat = 8 := rfl
-      change sp.toNat ≤ (((parsedCursor specs ixLen n).slot i) + 8).toNat ∧ _ + 32 ≤ _
-      change _ ∧ ((((parsedCursor specs ixLen n).slot i) + 8).toNat) + 32 ≤ _
-      omega
-    | owner i =>
-      have lo := (at_.slot i).1
-      have room := (at_.slot i).2
-      have h40 := header i 40 (by decide)
-      have n40 : (40 : UInt64).toNat = 40 := rfl
-      change sp.toNat ≤ (((parsedCursor specs ixLen n).slot i) + 40).toNat ∧ _
-      change _ ∧ ((((parsedCursor specs ixLen n).slot i) + 40).toNat) + 32 ≤ _
-      omega
-    | field i off => exact data i off 32 (by omega) fits
-  have item : ∀ seed : PdaSeedItem (Fin n), seed.fits (parsedInputs s specs ixLen n) →
-      seed.ptrAbove (parsedCursor specs ixLen n) sp := by
-    intro seed fits
-    cases seed with
-    | none => trivial
-    | u64Const _ => trivial
-    | key k => exact key k fits
-    | u64Ix off =>
-      obtain ⟨lo, room, -, size⟩ := at_.ix
-      change off.toNat + 8 ≤ (UInt64.ofNat (parsedInputs s specs ixLen n).ix.size).toNat at fits
-      have eq : (UInt64.ofNat (parsedInputs s specs ixLen n).ix.size).toNat = (parsedInputs s specs ixLen n).ix.size :=
-        Nat.mod_eq_of_lt (by omega)
-      change sp.toNat ≤ ((parsedCursor specs ixLen n).ix.ptr + off).toNat ∧ _
-      change _ ∧ (((parsedCursor specs ixLen n).ix.ptr + off).toNat) + 8 ≤ _
-      rw [add_toNat (by omega)]
-      omega
-    | u64Field i off => exact data i off 8 (by omega) fits
-  obtain ⟨prog, one, two, three⟩ := bounded
-  have account := key (.account chk.account) trivial
-  exact ⟨⟨key _ prog, item _ one, item _ two, item _ three⟩, account.1, account.2⟩
-
-/-! ## The check of the address -/
-
-private theorem readBytes_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
-    (s : SvmState) (p : UInt64) (n : Nat) :
-    ({ s with cpiHandler := g, callerSlots := c } : SvmState).readBytes p n = s.readBytes p n := by
-  induction n generalizing p with
-  | zero => rfl
-  | succ r ih =>
-    unfold SvmState.readBytes
-    rw [ih]
-    rfl
-
-private theorem writeByte_patch (g : LeanSVM.Compiler.StackHostFree.Handler) (c : List CpiCallerSlot)
-    (s : SvmState) (p : UInt64) (v : UInt8) : ({ s with cpiHandler := g, callerSlots := c } : SvmState).writeU8 p v =
-      { s.writeU8 p v with cpiHandler := g, callerSlots := c } := rfl
-
-private theorem find_quiet (a b c d e : UInt64) : CpiSafeBound.Quiet (tryFindProgramAddress a b c d e) := by
-  intro g slots s
-  change sysTryFindProgramAddress a b c d e { s with cpiHandler := g, callerSlots := slots } =
-    patch g slots (sysTryFindProgramAddress a b c d e s)
-  have same : ({ s with cpiHandler := g, callerSlots := slots } : SvmState).mem = s.mem := rfl
-  unfold sysTryFindProgramAddress
-  rw [same]
-  split
-  · rfl
-  cases decodeSignerSeedGroup s.mem a b.toNat with
-  | none => rfl
-  | some bytes_ =>
-    dsimp only
-    split
-    · rfl
-    unfold tryFindPdaDecoded
-    dsimp only
-    rw [readBytes_patch]
-    cases tryFindPda bytes_ (s.readBytes c 32) with
-    | none => rfl
-    | some found =>
-      obtain ⟨digest, bump⟩ := found
-      unfold applyPdaResult
-      dsimp only
-      split
-      · rfl
-      rw [writeByte_patch, writeBytes_patch]
-      rfl
-
-private theorem check_quiet {ι : Type} (chk : PdaCheck ι) (p : Query.Cursor ι) : CpiSafeBound.Quiet (chk.run p) := by
-  have length : ∀ a, CpiSafeBound.Quiet (AccountView.dataLen a) := fun a _ _ _ => rfl
-  have span : ∀ a b c d, CpiSafeBound.Quiet (requireSpanFits a b c d) := fun _ _ _ _ => require_quiet _ _
-  have key : ∀ (k : Query.Key ι) err, CpiSafeBound.Quiet (requireKeyFits k p err) := by
-    intro k err
-    cases k with
-    | field i off =>
-      unfold requireKeyFits
-      exact (length _).bind fun _ => span _ _ _ _
-    | program => exact Quiet.pure _
-    | account _ => exact Quiet.pure _
-    | owner _ => exact Quiet.pure _
-  have item : ∀ (seed : PdaSeedItem ι) err, CpiSafeBound.Quiet (seed.requireFits p err) := by
-    intro seed err
-    cases seed with
-    | none => exact Quiet.pure _
-    | u64Const _ => exact Quiet.pure _
-    | key k => exact key k err
-    | u64Ix off => exact span _ _ _ _
-    | u64Field i off =>
-      unfold PdaSeedItem.requireFits
-      exact (length _).bind fun _ => span _ _ _ _
-  have table : ∀ bumpPtr bump, CpiSafeBound.Quiet (chk.toPdaSeeds.writeTable p bumpPtr bump) := by
-    intro bumpPtr bump
-    unfold PdaSeeds.writeTable
-    have s64 := storeU64_quiet
-    refine (stackAlloc_quiet _).bind fun buf => ?_
-    exact (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ =>
-      (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ =>
-      (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (storeU32_quiet _ _ _).bind fun _ =>
-      (storeU8_quiet _ _ _).bind fun _ => (s64 _ _ _).bind fun _ => (s64 _ _ _).bind fun _ =>
-      (s64 _ _ _).bind fun _ => Quiet.pure _
-  have fits : CpiSafeBound.Quiet (chk.toPdaSeeds.requireFits p chk.err) := by
-    unfold PdaSeeds.requireFits
-    exact (key _ _).bind fun _ => (item _ _).bind fun _ => (item _ _).bind fun _ => item _ _
-  have find : CpiSafeBound.Quiet (chk.toPdaSeeds.findUnchecked p chk.err) := by
-    unfold PdaSeeds.findUnchecked
-    exact (table _ _).bind fun _ => (find_quiet _ _ _ _ _).bind fun _ => (require_quiet _ _).bind fun _ => Quiet.pure _
-  unfold PdaCheck.run
-  refine fits.bind fun _ => find.bind fun _ => (pubkeyEq_quiet _ _).bind fun _ => (require_quiet _ _).bind fun _ => ?_
-  exact fun _ _ _ => rfl
-
 end LeanSVM.Verify.CpiSafeCreate
 
 /-! ## The entry -/
@@ -785,7 +480,7 @@ open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract Lea
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.CompileProofs
 open LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeBound LeanSVM.Verify.CpiSafeRaw
 open LeanSVM.Verify.CpiSafeParse LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.Query LeanSVM.Verify.Handler
-open LeanSVM.Verify.HandlerContract
+open LeanSVM.Verify.HandlerContract LeanSVM.Verify.CpiSafePda
 
 /-- **A creation runs the same under the guard**, from the handler's `safe` and `bounded` alone. `noAfter`: the handler
 declares nothing after the creation. -/
@@ -797,72 +492,14 @@ theorem createEntry_runsSame (C : Input → Clear)
     (noAfter : ∀ now v slot new p, (h now).after v slot new p = Pure.pure ()) (dupErr : UInt64) :
     RunsSameGuarded C (Handler.createEntry create h dupErr) := by
   intro x s contract _ _
-  obtain ⟨specs, ixLen, valid, records⟩ := contract.callerSlotsValid
-  rw [contract.ptrEq] at valid records
-  have slots : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs :=
-    (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
   have finish : ∀ (g : LeanSVM.Compiler.StackHostFree.Handler) (step : SvmStep Unit),
       setHandler g step = withCpi g step := fun _ step => by cases step <;> rfl
   rw [finish]
   change Same (C x) (Handler.createEntry create h dupErr ACC_MEM_LO) s
   unfold Handler.createEntry
-  rcases parsed valid n small dupErr with fails | ⟨count, fresh, goes⟩
-  · unfold Same
-    rw [fails { s with cpiHandler := guardHandler (C x) s.cpiHandler } rfl, fails s rfl]
-    rfl
-  unfold Same
-  rw [goes { s with cpiHandler := guardHandler (C x) s.cpiHandler } rfl, goes s rfl]
-  change Same (C x) (runWithSigner create.address.gate (fun signer p => slotNow >>= fun now =>
-    ((h now).withStep (create.run signer)).run (Pure.pure now) p) (parsedCursor specs ixLen n) create.owned) s
-  unfold runWithSigner runWithPda
-  have at_ := placed valid slots count fresh
-  have longZero : (0 : Nat) ≤ ixLen.toNat := Nat.zero_le _
-  have dec : Query.Decodes 0 (parsedInputs s specs ixLen n) (parsedCursor specs ixLen n) s :=
-    decodes valid count longZero
-  have gap : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have top : s.stackSp = STACK_MEM_HI := contract.modelStackStart
-  by_cases inBounds : create.address.bounded (parsedInputs s specs ixLen n)
-  case neg =>
-    have decG : Query.Decodes 0 (parsedInputs s specs ixLen n) (parsedCursor specs ixLen n)
-        { s with cpiHandler := guardHandler (C x) s.cpiHandler } :=
-      decodes (s := { s with cpiHandler := guardHandler (C x) s.cpiHandler })
-        (ValidSerializedInput.of_mem_eq (s1 := s) rfl valid) count longZero
-    have failed := create.address.oob_rejects dec inBounds
-    have failedG := create.address.oob_rejects decG inBounds
-    unfold Same
-    change SolanaM.bind (create.address.run _) _ _ = withCpi _ (SolanaM.bind (create.address.run _) _ s)
-    unfold SolanaM.bind
-    rw [failed, failedG]
-    rfl
-  refine quiet_bind (check_quiet create.address _) fun bump s1 checked slots1 => ?_
-  have above := seeds_above at_ create.address inBounds (sp := s.stackSp) (by rw [top]; exact gap)
-  obtain ⟨s', ran, frame, -, sp1, -⟩ := create.address.run_exec dec inBounds
-    (by rw [top]; decide) (by rw [top]; decide) above
-  have s1Is : s1 = s' := by
-    have same := ran.symm.trans checked
-    split at same
-    · exact (SvmStep.ok.inj same).2.symm
-    · cases same
-  subst s1Is
-  have sp144 : s1.stackSp = STACK_MEM_HI - 144 := by rw [sp1, top]
-  refine quiet_bind (show CpiSafeBound.Quiet slotNow by unfold slotNow; exact clock_quiet) fun now w clocked slots2 => ?_
-  obtain ⟨now', w', clock, sp2, mem2⟩ := clock_run sp144 (by decide) (by decide) (by decide)
-  have same : SvmStep.ok now' w' = SvmStep.ok now w := by
-    rw [← clock]
-    unfold slotNow at clocked
-    exact clocked
-  obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj same
-  have input : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → w'.mem a = s.mem a := fun a high =>
-    (mem2 a high).trans (outside_stack frame a high)
-  have validW : ValidSerializedInput w' ACC_MEM_LO specs ixLen := valid_above input valid
-  have slotsW : w'.callerSlots = callerSlotsOfSpecs ACC_MEM_LO specs := slots2.trans (slots1.trans slots)
-  have stack : w'.stackSp = STACK_MEM_HI - 184 := by
-    rw [sp2]
-    decide
-  suffices ∀ signer : PdaSigner (Fin n),
-      Same (C x) (((h now').withStep (create.run signer)).run (Pure.pure now') (parsedCursor specs ixLen n)) w' from
-    this _
-  intro signer
+  refine signed_same create.address.gate (gateSafe_check create.address) create.owned
+    (fun signer now p => ((h now).withStep (create.run signer)).run (Pure.pure now) p) small dupErr contract
+    fun specs ixLen w' validW slotsW stack count fresh _ signer now' => ?_
   have body := run_runsSame (C := C x) (top := STACK_MEM_HI - 184) (g := guardHandler (C x) w'.cpiHandler)
     ((h now').withStep (create.run signer)) (safe now') (bounded now') validW slotsW stack
     count fresh rfl now'
