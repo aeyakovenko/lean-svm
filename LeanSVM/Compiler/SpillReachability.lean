@@ -5159,16 +5159,19 @@ private theorem callSiteRetVal_not_box (useWalk : Bool) (env : SpillEnv) (summar
   · exact hRet false
 private theorem callSiteWordVal_not_box (useWalk : Bool) (v : SpillVal) (retDelta : Int) :
     (callSiteWordVal useWalk v retDelta).isCallerBox = false := by
-  unfold callSiteWordVal
-  split
-  · cases v
-    all_goals dsimp only [callRetVal, rebaseReturnVal]
-    all_goals try split
-    all_goals try rfl
-    all_goals try split
-    all_goals try rfl
-    all_goals simp [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.isCallerBox] at *
-  · rfl
+  have any : ∀ v : SpillVal, (if v.isWalkIdxFree then callRetVal useWalk retDelta v else .unknown).isCallerBox
+      = false := by
+    intro v
+    split
+    · cases v
+      all_goals dsimp only [callRetVal, rebaseReturnVal]
+      all_goals try split
+      all_goals try rfl
+      all_goals try split
+      all_goals try rfl
+      all_goals simp [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.isCallerBox] at *
+    · rfl
+  exact any _
 private theorem envCallerBoxSafe_setWord {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop} {env : SpillEnv}
     {ir : IRState} {w : VReg} {v : SpillVal} {b : UInt64} (h : EnvCallerBoxSafe saved D env ir)
     (hv : v.isCallerBox = false) : EnvCallerBoxSafe saved D (env.set w v) (ir.setVReg w b) := by

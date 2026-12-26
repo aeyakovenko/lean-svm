@@ -8176,8 +8176,24 @@ def callSiteRetVal (useWalk : Bool) (callerEnv : SpillEnv) (summary : SpillCallS
     else callRetVal true retDelta summary.calleeRetVal
   else callRetVal false retDelta summary.calleeRetVal
 
+/-- A full account that the callee found is, for the caller, some full account: the callee's walk index is not the
+    caller's. -/
+def anyAccount : SpillVal → SpillVal
+  | .accWalk false .nonDup => .accWalk false (.someAcc true)
+  | v => v
+
+theorem anyAccount_models {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal} {b : UInt64}
+    (h : v.ModelsWalk ws k sp frameLo b) : (anyAccount v).ModelsWalk ws k sp frameLo b := by
+  unfold anyAccount
+  split
+  · simp only [SpillVal.ModelsWalk, WalkKind.Satisfies] at h ⊢
+    obtain ⟨⟨hk, full⟩, eq⟩ := h
+    exact ⟨k, hk, fun _ => full, eq⟩
+  · exact h
+
 /-- What the caller knows about the second result of a `callTagWord`. -/
 def callSiteWordVal (useWalk : Bool) (v : SpillVal) (retDelta : Int) : SpillVal :=
+  let v := if useWalk then anyAccount v else v
   if v.isWalkIdxFree then callRetVal useWalk retDelta v else .unknown
 def checkSpillCallSummary (callerSp calleeSp : Int) (callerEnv postEnv : SpillEnv)
     (dst? : Option VReg) (args : Array VReg) (summary : SpillCallSummary)
@@ -10098,6 +10114,7 @@ theorem callSiteWordVal_sound {callerSp calleeSpInt calleeFrameLo frameLo : Int}
     (hFrame : frameLo ≤ calleeFrameLo) (h : v.Models calleeSpInt calleeFrameLo b) :
     (callSiteWordVal false v (calleeSpInt - callerSp)).Models callerSp frameLo b := by
   unfold callSiteWordVal callRetVal
+  simp only [Bool.false_eq_true, ite_false]
   split
   · simpa using rebaseReturnVal_models hFrame h
   · exact trivial
@@ -10105,9 +10122,12 @@ theorem callSiteWordVal_sound {callerSp calleeSpInt calleeFrameLo frameLo : Int}
 /-- The second result of a call, with the account walk: whatever the walk index of the caller. -/
 theorem callSiteWordVal_sound_walk {ws : SpillWalkSpec} {k kr : Nat}
     {callerSp calleeSpInt calleeFrameLo frameLo : Int} {v : SpillVal} {b : UInt64}
-    (hFrame : frameLo ≤ calleeFrameLo) (h : v.ModelsWalk ws kr calleeSpInt calleeFrameLo b) :
+    (hFrame : frameLo ≤ calleeFrameLo) (h0 : v.ModelsWalk ws kr calleeSpInt calleeFrameLo b) :
     (callSiteWordVal true v (calleeSpInt - callerSp)).ModelsWalk ws k callerSp frameLo b := by
+  have h := anyAccount_models h0
   unfold callSiteWordVal callRetVal
+  simp only [ite_true]
+  generalize anyAccount v = v at h ⊢
   split
   · rename_i hFree
     by_cases hIsW : (true && v.isWalk && !v.isCallerBox) = true
