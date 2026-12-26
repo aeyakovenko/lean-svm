@@ -2279,11 +2279,10 @@ theorem stmtNextDirty_mono {D1 D2 : UInt64 → Prop} (hSub : ∀ a, D1 a → D2 
     | syscall _ _ _ => exact ⟨hSub a h.1, h.2⟩
     | _ => exact hSub a h
 
-/-- **HEADLINE THEOREM (`evalIRStmt_refines_emitStmt_spill`)**:
-    Upgrades `evalIRStmt_refines_emitStmt` to **FULL STACK-SPILL SUPPORT** (covering all 685 spills
-    in `percolator.so`!): ANY straight-line `SbfIR` statement `s` with arbitrary register,
-    stack-spill, and rematerialized-immediate operands/destinations refines `CodeGen.emitStmt`
-    while preserving `IRRefinesMachSpill` across `liveAfter`! -/
+/-- The instructions `CodeGen.emitStmt` makes for a straight-line statement refine the statement, with
+    operands and destination in registers, stack slots or immediates. `IRRefinesMachSpill` for the
+    values live before the statement gives it for those live after, when the statement's memory
+    accesses are disjoint from the spill slots and `outerSpills`. -/
 theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     (base total : Nat) (outerSpills : UInt64 → Prop) (s : Stmt) (liveAfter : List VReg)
     (hsStraight : isStraightIRStmt s = true)
