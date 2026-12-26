@@ -1,8 +1,7 @@
 /-
   LeanSVM.Compiler.ReturnDataDischarge (`lean-svm#173`): closes every field of `NamedFrontendTcb`
   for allocation-free programs whose only syscalls are `sol_set_return_data` and `sol_sha256`.
-  `certify` refuses other syscalls here (`checkExternSupported`). `ClockDischarge` covers
-  `sol_get_clock_sysvar`.
+  `certify` refuses other syscalls here (`checkExternSupported`).
 -/
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataWitness
