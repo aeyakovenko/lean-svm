@@ -141,7 +141,9 @@ theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List 
       frame := hFrame,
       access := hAccess,
       host := (reach_host_spillFrame_priv hPriv hCpiPriv hHost).withCell
-        (SpillReachability.checkSpillProgFrame_noCell hProg) }
+        fun _ _ _ _ _ _ _ _ _ _ _ hr _ _ _ _ run =>
+          SpillReachability.reach_syscall_keeps_cell walk? hWalk hLay hCert (hSp ▸ hBounds.1) (hSp ▸ hBounds.2)
+            (hSp ▸ hProg) hPriv hInitSpill hZero hr run }
 
 /-- Shared M10 (`FrameSafe`), M11b (`AccessSafe` via `reach_access_disjoint_frameSpills`),
     and M12 (`HostSafe`) discharge into `RuntimeAdmissibility`. -/

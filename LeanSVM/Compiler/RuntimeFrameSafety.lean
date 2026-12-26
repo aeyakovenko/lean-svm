@@ -91,10 +91,9 @@ private theorem signExt16_neg_toNat (off : Int16) (hLo : -(4096 : Int) ≤ off.t
   omega
 
 /-- Every spill byte of a frame inside `[STACK_MEM_LO + total, STACK_MEM_HI]` lies in `backendPrivate`. -/
-theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
-    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
-    backendPrivate a := by
+theorem inFrameSpill_bounds {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    STACK_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < sp.toNat := by
   obtain ⟨off, k, hoLo, hoHi, hk, rfl⟩ := hSpill
   have hSE := signExt16_neg_toNat off (by omega) (by omega)
   let d := (-off.toInt).toNat
@@ -109,6 +108,13 @@ theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a :
     rw [UInt64.toNat_add, hMid, UInt64.toNat_ofNat', hkMod]
     exact Nat.mod_eq_of_lt (by omega)
   exact ⟨by omega, by omega⟩
+
+theorem inFrameSpill_subset_backendPrivate {sp : UInt64} {base total : Nat} {a : Ptr}
+    (hLo : STACK_MEM_LO.toNat + total ≤ sp.toNat) (hHi : sp.toNat ≤ STACK_MEM_HI.toNat)
+    (hTot : total ≤ 4096) (hSpill : inFrameSpill sp base total a) :
+    backendPrivate a :=
+  have bounds := inFrameSpill_bounds hLo hTot hSpill
+  ⟨bounds.1, Nat.lt_of_lt_of_le bounds.2 hHi⟩
 
 /-! ### 3. Universal `Reach` Stack-Pointer, Depth & Frame-Disjointness Theorems -/
 
