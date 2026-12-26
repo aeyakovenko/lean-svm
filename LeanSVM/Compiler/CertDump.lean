@@ -229,9 +229,6 @@ private def renderSpillCert (name : String) (c : SpillReachability.SpillProgCert
   wrapLines 4 116 ("[" ++ ", ".intercalate (helpers.map fun (h, i) => s!"({reprStr h.1}, {name}Fn_{i + 1})") ++ "]") ++
   s!"\n  useAccWalk := {reprStr c.useAccWalk}\n  allocLo := {reprStr c.allocLo}\n\n"
 
-/-- Rounds of `computeAllocCert` that one declaration evaluates. -/
-private def allocStepRounds : Nat := 1
-
 /-- `checkAllocBound` in steps (`AllocBound.checkAllocBound_of_fixpoint`), as theorem `name`. -/
 private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth : Nat) : String := Id.run do
   let a := "_root_.LeanSVM.Compiler.AllocBound."
@@ -242,19 +239,20 @@ private def renderAllocBound (name prog depth : String) (p : Program) (maxDepth 
   let mut c := start
   let mut steps := 0
   let mut out := def_ 0 start
-  while AllocBound.round p cap c != c && steps * allocStepRounds ≤ AllocBound.blockCount p do
-    c := AllocBound.rounds p cap allocStepRounds c
+  while AllocBound.round p cap c != c && steps ≤ AllocBound.blockCount p do
+    c := AllocBound.round p cap c
     out := out ++ def_ (steps + 1) c ++
-      s!"theorem {name}Step_{steps} : {a}rounds {prog} ({a}room {depth} + 1) {allocStepRounds} {name}Cert_{steps}\n" ++
+      s!"theorem {name}Step_{steps} : {a}rounds {prog} ({a}room {depth} + 1) 1 {name}Cert_{steps}\n" ++
       s!"    = {name}Cert_{steps + 1} := by decide +kernel\n\n"
     steps := steps + 1
-  let joined := (List.range steps).foldl (init := "rfl")
-    fun acc i => s!"({a}rounds_trans {acc} {name}Step_{i})"
-  return out ++
+  -- One theorem per prefix: the elaborator does not get through the nested term.
+  let upto := "".intercalate ((List.range (steps + 1)).map fun i =>
+    s!"theorem {name}Upto_{i} : {a}rounds {prog} ({a}room {depth} + 1) {i} {name}Cert_0 = {name}Cert_{i} :=\n" ++
+    (if i == 0 then "  rfl\n\n" else s!"  {a}rounds_trans {name}Upto_{i - 1} {name}Step_{i - 1}\n\n"))
+  return out ++ upto ++
     s!"theorem {name} : {a}checkAllocBound {prog} {depth} = true :=\n" ++
-    s!"  {a}checkAllocBound_of_fixpoint (k := {(List.range steps).foldl (fun n _ => n + allocStepRounds) 0})\n" ++
-    s!"    (c := {name}Cert_{steps}) (by decide +kernel)\n    {wrapLines 4 116 joined}\n" ++
-    "    (by decide +kernel) (by decide +kernel)\n\n"
+    s!"  {a}checkAllocBound_of_fixpoint (k := {steps}) (c := {name}Cert_{steps}) (by decide +kernel)\n" ++
+    s!"    {name}Upto_{steps} (by decide +kernel) (by decide +kernel)\n\n"
 
 /-- A function with more blocks than this has its check in several declarations, this many blocks in each. -/
 private def spillChunkBlocks : Nat := 16
