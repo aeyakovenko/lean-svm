@@ -104,6 +104,39 @@ namespace AccountView
 
 end AccountView
 
+/-! ### Addresses read from memory -/
+
+/-- `p`, refused unless it lies in the input region's addresses with `room` bytes of them behind it. A pointer read
+    back from memory has to pass this before compiled code that certifies can use it. `room` must not be `0`. -/
+@[inline] def inputAddr (p room : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (p >= 0x400000000) Err.invalidAccountData
+  SolanaM.require (p < 0 - room) Err.invalidAccountData
+  return p
+
+/-- The check passes, and gives `p`, for every address from the input's start whose `room` bytes end below `2 ^ 64`.
+    Every byte of a serialized input is such an address. -/
+theorem inputAddr_ok {p room : UInt64} (hLo : 0x400000000 ≤ p.toNat) (hRoom : 0 < room.toNat)
+    (hHi : p.toNat + room.toNat < 2 ^ 64) (s : SvmState) : inputAddr p room s = .ok p s := by
+  have h1 : p >= 0x400000000 := UInt64.le_iff_toNat_le.mpr hLo
+  have h2 : p < 0 - room := by
+    have := room.toNat_lt
+    rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, show (0 : UInt64).toNat = 0 from rfl]
+    omega
+  unfold inputAddr SolanaM.require
+  rw [ite_eq_left (decide_eq_true h1), ite_eq_left (decide_eq_true h2)]
+  rfl
+
+/-- `nextCursor` for a loop that no longer knows the account headers are untouched. -/
+@[noinline] def AccountView.nextPassed (acc : AccountView) : SolanaM Ptr := do
+  let acc : AccountView ← inputAddr acc 88
+  let dup ← rawLoadU8 acc
+  if dup == ABI.nonDupMarker then
+    let dlen ← rawLoadU64 (acc + ABI.accDataLenOffset)
+    let stride := (dlen + ABI.accStrideRoundAdd) &&& ABI.align8Mask
+    return acc + stride
+  else
+    return acc + 8
+
 /-! ### Inline 32-Byte Pubkey Equality & Copy (Zero Syscall, Unrolled 4x u64) -/
 
 /-- Compare two 32-byte Pubkeys at `p1` and `p2` using 4 unrolled `u64` loads.
