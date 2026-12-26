@@ -39,7 +39,8 @@ structure Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation
   metas : SpanVis priv inv.metasPtr (inv.metasLen.toNat * 16)
   metaKeys : ∀ k ∈ decodeCpiMetas m inv.metasPtr inv.metasLen.toNat, SpanVis priv k.pubkeyPtr 32
   infos : ∀ i ∈ inv.infos, Account i
-  slots : ∀ cs ∈ inv.callerSlots, Account cs.info
+  recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
+  slots : ∀ cs ∈ inv.callerSlots, Slot cs
 
 /-- `Seen` for a program: the private bytes and the stack cell that the lowering may differ on. -/
 def seenBy (priv : Ptr → Prop) (p : Program) : Clear := Seen fun a => priv a ∨ CellByte p.allocates a

@@ -43,8 +43,10 @@ structure HostMemoryContract (priv : Ptr → Prop) (env : Host) (a : Args) (m₁
       (cpiSnapshotLeft (cpiMemory m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)))
   windowsEq : cpiWindows m₁ (pOf env m₁ m₁ a) env (invocation m₁ env a) =
     cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a)
-  windowsDisjoint : ∀ w ∈ cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a),
-    ∀ addr, priv addr → w.contains addr = false
+  /-- Only for a call whose length checks passed: otherwise a window can wrap. -/
+  windowsDisjoint : cpiDataLensValid m₁ (pOf env m₁ m₁ a) (invocation m₁ env a)
+      (cpiActiveInfos m₁ (invocation m₁ env a)) = true →
+    ∀ w ∈ cpiWindows m₂ (pOf env m₁ m₂ a) env (invocation m₁ env a), ∀ addr, priv addr → w.contains addr = false
 abbrev HostSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : Prop :=
   ∀ f fc d saved dst sym args ss D ir env,
     ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env →
@@ -741,7 +743,7 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
     fun addr hP => Bool.eq_false_iff.mpr fun h => by
       obtain ⟨w, hw, hcW⟩ := List.any_eq_true.mp h
       rw [← hInvEq] at hw
-      rw [hc.windowsDisjoint w hw addr hP] at hcW
+      rw [hc.windowsDisjoint hR1.lengths w hw addr hP] at hcW
       cases hcW
   refine ⟨_, by rw [show cpiHost irMem p1 env (invocation irMem env a) =
                       cpiHost machMem p2 env (invocation machMem env a) from hObs.2.1]
@@ -1087,9 +1089,10 @@ private theorem hostMemoryContract_symm {priv : Ptr → Prop} {env : Host} {a : 
     simp only [pOf, ← hInv] at checked before ⊢
     exact (h.returnedEq (before.trans checked)).symm
   · simp only [pOf, ← hInv]; exact h.windowsEq.symm
-  · intro w hw
-    simp only [pOf, ← hInv] at hw
-    exact h.windowsDisjoint w (h.windowsEq ▸ hw)
+  · intro checked w hw
+    have before := h.dataLensEq
+    simp only [pOf, ← hInv] at checked before hw ⊢
+    exact h.windowsDisjoint (before.trans checked) w (h.windowsEq ▸ hw)
 
 /-- The inputs of a syscall are in bytes the two memories share, so its argument contract
     does not depend on which of them is the IR's. -/
@@ -1507,7 +1510,7 @@ theorem zeroIxCpiContract {priv : Ptr → Prop} {ixPtr : Ptr} {env : Host} {irMe
       windowsEq := by
         rw [hInv0]
         simp [inv0, cpiWindows, cpiActiveInfos],
-      windowsDisjoint := fun w hw => by
+      windowsDisjoint := fun _ w hw => by
         rw [hInv0] at hw
         dsimp only [inv0] at hw
         simp [cpiWindows, cpiActiveInfos] at hw }

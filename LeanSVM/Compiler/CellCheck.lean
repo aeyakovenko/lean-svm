@@ -58,6 +58,8 @@ structure RawCellCheck (target : Program) where
   hHost : checkHostSafeAlloc frame (noSpill norm.entry) (norm.helpers.toList.map noSpill)
     (sbpfInitStackSp.toNat : Int) spill norm = true
   hArity : checkArity norm = true
+  /-- The cell is not yet followed through a call to another program. -/
+  hNoCpi : programUsesSyscall norm "sol_invoke_signed_c" = false
   hCerts : checkCertAllocMatch norm (noSpill norm.entry) (norm.helpers.toList.map noSpill) = true
 
 /-! ## The host calls read no memory -/
@@ -597,6 +599,20 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
 
 end Run
 
+private theorem without_invoke {allowed : List String} {p : Program}
+    (only : hasOnlySyscallsIn (allowed ++ ["sol_invoke_signed_c"]) p = true)
+    (none : programUsesSyscall p "sol_invoke_signed_c" = false) : hasOnlySyscallsIn allowed p = true := by
+  simp only [hasOnlySyscallsIn, programUsesSyscall, List.all_eq_true, List.any_eq_false] at only none ⊢
+  intro f hf b hb s hs
+  have one := only f hf b hb s hs
+  cases s <;> try rfl
+  rename_i d sym a
+  have other : sym ≠ "sol_invoke_signed_c" := fun h =>
+    none f hf (List.any_eq_true.2 ⟨b, hb, List.any_eq_true.2 ⟨_, hs, by simp [h]⟩⟩)
+  dsimp only at one ⊢
+  rw [List.contains_iff_mem, List.mem_append, List.mem_singleton] at one
+  exact List.contains_iff_mem.2 (one.resolve_right other)
+
 /-- The raw program keeps away from the stack cell. `optProg` is the program the raw one is optimized to. -/
 theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) {x : Input} {s : SvmState}
     (valid : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen) (ptr : x.ptr = ACC_MEM_LO)
@@ -697,7 +713,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
     exact ⟨pair.1, LowerSyscallFraming.readBytes_agree _ (SvmState.ofMemMeta st.mem env) (SvmState.ofMemMeta m env)
       _ 32 agree pair.2⟩
   have clean : CellClean k.norm xr :=
-    cellClean_of_admissible admissible rfl k.hArity k.hAllocates host.1.2 calls
+    cellClean_of_admissible admissible rfl k.hArity k.hAllocates (without_invoke host.1.2 k.hNoCpi) calls
       fun _ _ _ _ _ _ _ _ _ _ reach => by
         obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
           valid ptr memory
