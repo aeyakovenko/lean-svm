@@ -232,9 +232,32 @@ private def proofImports (readBack : Bool) : String :=
   "import LeanSVM.Compiler.ReturnDataDischarge\n" ++
   "import LeanSVM.Svm.ElfStepBridge\n"
 
+/-- The most modules that the theorems beside the lowering chunks are spread over. There are more of them
+    than are compiled at a time, so that one dear module does not hold back the rest. -/
+private def sideModules : Nat := 32
+
+/-- Compiles `names`, `jobs` at a time, in the order given as far as the workers are free. -/
+private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat) (names : List String) :
+    IO (List IO.Process.Output) := do
+  let queue ← IO.mkRef names
+  let outs ← IO.mkRef ([] : List IO.Process.Output)
+  let worker : IO Unit := do
+    repeat
+      let next ← queue.modifyGet fun
+        | [] => (none, [])
+        | name :: rest => (some name, rest)
+      let some name := next | break
+      let out ← compile name
+      outs.modify (· ++ [out])
+  let tasks ← (List.range (min jobs names.length)).mapM fun _ => IO.asTask worker .dedicated
+  for t in tasks do
+    IO.ofExcept t.get
+  outs.get
+
 /-- The certificate's modules and, if they do not read the lowered code back, why not. Or why the
     program is outside the supported class. With `jobs ≥ 2` and enough lowering chunks, these go
-    into `jobs` modules of their own. -/
+    into `jobs` modules of their own, and the other theorems that need the base only into up to `sideModules`
+    more. -/
 def renderKernelModules (env : Environment) (modName targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so : ByteArray) (jobs : Nat) :
     Except String (KernelModules × Option String) := do
@@ -282,10 +305,19 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
     (s!"{modName}_chunks{k}",
       imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
         footer)
-  let final := imports ++ "".intercalate (chunkMods.map fun (m, _) => s!"import {m}\n") ++
+  let sides := min sideModules parts.side.length
+  let numberedSide := parts.side.zipIdx
+  let sideMods := (List.range sides).map fun k =>
+    let thms := numberedSide.filterMap fun (t, i) => if i % sides == k then some t else none
+    (s!"{modName}_side{k}",
+      imports ++ s!"import {modName}_base\n" ++ parts.header ++ "\n".intercalate thms ++ "\n\n" ++
+        footer)
+  -- The theorems about the whole program are the dearest, so their modules are compiled first.
+  let beside := sideMods ++ chunkMods
+  let final := imports ++ "".intercalate (beside.map fun (m, _) => s!"import {m}\n") ++
     s!"import {modName}_base\n" ++ parts.header ++ tail
   return ({ base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
-            chunks := chunkMods, final }, whyNot)
+            chunks := beside, final }, whyNot)
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -399,7 +431,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.FS.writeFile file mods.final
   IO.println s!"certificate : {file}"
   unless mods.chunks.isEmpty do
-    IO.println s!"              and {parts.length} modules beside it, {mods.chunks.length} at a time"
+    IO.println s!"              and {parts.length} modules beside it, up to {jobs} at a time"
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
@@ -412,9 +444,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   if let some (name, _) := mods.base then
     outs := [← compile name]
   if outs.all (·.exitCode == 0) then
-    let tasks ← mods.chunks.mapM fun (name, _) => IO.asTask (compile name) .dedicated
-    for t in tasks do
-      outs := outs ++ [← IO.ofExcept t.get]
+    outs := outs ++ (← compileAll compile jobs (mods.chunks.map (·.1)))
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
   let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
