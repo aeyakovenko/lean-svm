@@ -55,7 +55,8 @@ structure RawCellCheck (target : Program) where
   hEnv : spill.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] }
   /-- Only host calls that read no memory: the logs of numbers, the clock and the rent. Where the last two write,
   `hSpill` has checked. -/
-  hHost : checkHostSafeAlloc norm = true
+  hHost : checkHostSafeAlloc frame (noSpill norm.entry) (norm.helpers.toList.map noSpill)
+    (sbpfInitStackSp.toNat : Int) spill norm = true
   hArity : checkArity norm = true
   hCerts : checkCertAllocMatch norm (noSpill norm.entry) (norm.helpers.toList.map noSpill) = true
 
@@ -635,16 +636,17 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
   have lo : STACK_MEM_LO.toNat + k.frame.maxFrameBytes ≤ xr.initStackSp.toNat := spNat ▸ bounds.1
   have hi : xr.initStackSp.toNat + 4096 * k.frame.maxDepth ≤ STACK_MEM_HI.toNat := spNat ▸ bounds.2
   have host := k.hHost
-  simp only [checkHostSafeAlloc, Bool.and_eq_true] at host
+  simp only [checkHostSafeAlloc, checkAllocSyscalls, Bool.and_eq_true] at host
   have zero : loadBytes xr.initMem stackCell .b8 = 0 := zeroCell
   have admissible : RuntimeAdmissibility k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr :=
     runtimeAdmissibility_of_layout k.hLayout k.hFrames k.hSpill k.hParams k.hEnv valid ptr memory spEq rfl
-      mirror (fun _ => zero) bound cpiPriv (syscallRodataOk_of_checkHostSafeAlloc k.hHost k.hSpill) ?host
+      mirror (fun _ => zero) bound cpiPriv (syscallRodataOk_of_checkAllocSyscalls
+        (by simp only [checkAllocSyscalls, Bool.and_eq_true]; exact host.1) k.hSpill) ?host
   case host =>
     obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
       valid ptr memory
-    exact hostSafe_of_checkHostSafeAlloc k.hHost walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl
-      hInit (fun _ => zero) ptr
+    exact hostSafe_of_checkHostSafeAlloc (spEq ▸ k.hHost) walk? hWalk k.hLayout k.hFrames lo hi (spEq ▸ k.hSpill) rfl
+      hInit (fun _ => zero)
   have calls : ∀ f fc d saved D sym dst args rest (st : IRState) (env : Host),
       ReachD k.norm (noSpill k.norm.entry) (k.norm.helpers.toList.map noSpill) xr f fc d saved D
         (.stmts (.syscall dst sym args :: rest)) st env →
@@ -654,7 +656,9 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
     intro f fc d saved D sym dst args rest st env reach inPrivate pda m agree passes
     obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := k.norm) (scert := k.spill) (x := xr) k.hParams k.hEnv
       valid ptr memory
-    have checks : PdaWitness.checkPdaArgs k.norm = true := by
+    have checks : PdaWitness.checkPdaArgs (spillSites k.frame (noSpill k.norm.entry)
+        (k.norm.helpers.toList.map noSpill) xr.initStackSp.toNat k.spill k.norm PdaWitness.isPdaSym) k.norm = true := by
+      rw [spEq]
       refine (Bool.or_eq_true _ _ |>.mp host.2).resolve_left fun static => ?_
       have mem := syscall_sym_mem_of_hasOnlySyscallsIn static (reach_to_irReach reach.toReach)
       simp only [PdaWitness.isPdaSym, Bool.or_eq_true, beq_iff_eq] at pda
@@ -662,7 +666,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
       · simp [staticHostSyscalls] at mem
       · simp [staticHostSyscalls] at mem
     have noneActive : ∀ a, ¬ ActiveAndSaved fc st.stackPtr saved a := fun a h => empty a (inPrivate a h)
-    have safe := PdaWitness.pdaArgs_safe_of_spill (x := xr) walk? hWalk checks ptr k.hLayout k.hFrames lo hi
+    have safe := PdaWitness.pdaArgs_safe_of_spill (x := xr) walk? hWalk checks k.hLayout k.hFrames lo hi
       (spEq ▸ k.hSpill) rfl hInit (fun _ => zero) (checkSpillProgFrame_allocLo k.hSpill k.hAllocates)
       (priv := CellByte k.norm.allocates) (D := CellByte k.norm.allocates) (machMem := m) (env := env) reach pda
       (fun a ha => absurd ha (noneActive a)) (fun _ h => h)
@@ -683,7 +687,7 @@ theorem cellClean_of_check {target optProg : Program} (k : RawCellCheck target) 
 /-- `HostSafePriv` of the emitted program of a program with `alloc`, at a top-level input. -/
 theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fcert : FrameLayoutCert}
     {scert : SpillProgCert} {entryParam : VReg} {x : Input} {s : SvmState}
-    (alloc : checkHostSafeAlloc p = true) (lay : checkFrameLayout fcert p = true)
+    (alloc : checkHostSafeAlloc fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true) (lay : checkFrameLayout fcert p = true)
     (certs : checkCertFrames fcert ec hs = true)
     (spill : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
     (params : p.entry.params = #[entryParam])
@@ -697,9 +701,8 @@ theorem hostSafe_of_alloc {p : Program} {ec : FuncCert} {hs : List FuncCert} {fc
   have bounds := sbpfInitStackSp_frame_bounds l.1.1.2 l.1.1.1
   obtain ⟨walk?, hWalk, hInit⟩ := exists_initSpill (p := p) (scert := scert) (x := x) params env
     contract.serializedValid contract.ptrEq contract.inputRep.1
-  exact hostSafe_of_checkHostSafeAlloc alloc walk? hWalk lay certs (spEq ▸ bounds.1) (spEq ▸ bounds.2)
+  exact hostSafe_of_checkHostSafeAlloc (spEq ▸ alloc) walk? hWalk lay certs (spEq ▸ bounds.1) (spEq ▸ bounds.2)
     (spEq ▸ spill) priv hInit (fun _ => contract.stackZero)
-    contract.ptrEq
 
 end LeanSVM.Compiler.CellCheck
 

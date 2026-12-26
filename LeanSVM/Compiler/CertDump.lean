@@ -445,7 +445,8 @@ private def renderCellFields (param : VReg) : String :=
     ("hParams", s!"normProg.entry.params = #[{param}]", "by kernel_rfl"),
     ("hEnv", "cellSpill.entry.summary.calleeEntry =\n    { entries := [(" ++ s!"{param}" ++
       s!", {c}SpillVal.inputPtr 0 0)] }", "by kernel_rfl"),
-    ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc normProg = true", "by decide +kernel"),
+    ("hHost", s!"{c}HostSafeCert.checkHostSafeAlloc cellFrame {ec}\n    {hs}\n    " ++
+      s!"({c}ExecutionContract.sbpfInitStackSp.toNat : Int) cellSpill normProg = true", "by decide +kernel"),
     ("hArity", s!"{c}CellCheck.checkArity normProg = true", "by decide +kernel"),
     ("hCerts", s!"{c}HostSafeCert.checkCertAllocMatch normProg {ec}\n    {hs} = true", "by decide +kernel")]
   "".intercalate (fields.map fun (n, type, proof) => s!"theorem cellCheck_{n} : {type} := {proof}\n") ++
@@ -862,7 +863,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let cellSpill := SpillCertSynth.synthSpillProgCert norm sp cellFrame.maxDepth true
   let cellParam : VReg := norm.entry.params[0]?.getD 0
   if allocates then
-    unless HostSafeCert.checkHostSafeAlloc res.optProg && HostSafeCert.checkHostSafeAlloc norm do
+    unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
+        HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)
+          (norm.helpers.toList.map CellCheck.noSpill) sp cellSpill norm do
       throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent and the " ++
         "program-address " ++
         "calls only, and these with seeds and results in one block's buffer or the input")
@@ -978,7 +981,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     ", ".intercalate ((List.range helperSpecs.length).map (s!"helperCertSpec_{·}"))
   let witness := if proveWitness then "syscallWitness" else "hSys"
   let allocRodataLine :=
-    "    fun _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkHostSafeAlloc\n" ++
+    "    fun _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkAllocSyscalls\n" ++
     "      (by decide +kernel) certSpill"
   let allocHostLine :=
     "    fun _ _ hRic hSp hPriv _ => _root_.LeanSVM.Compiler.CellCheck.hostSafe_of_alloc (by decide +kernel)\n" ++

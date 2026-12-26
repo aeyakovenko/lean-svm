@@ -17,23 +17,29 @@ open RuntimeHostSafety RuntimeHostHandlers LowerSyscallFraming HostSafePrimitive
 
 def pdaSyscalls : List String := ["sol_create_program_address", "sol_try_find_program_address"]
 
-/-- A program with `alloc`. Where the clock and the rent are written, the spill check has checked (`sysvarPtrOk`);
-the arguments of the program-address calls are followed by `checkPdaArgs`. -/
-def checkHostSafeAlloc (p : Program) : Bool :=
-  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ pdaSyscalls) p &&
-    (hasOnlySyscallsIn staticHostSyscalls p || PdaWitness.checkPdaArgs p)
+/-- A program with `alloc` whose host calls are logs, the clock, the rent and the program-address calls. -/
+def checkAllocSyscalls (p : Program) : Bool :=
+  p.allocates && hasOnlySyscallsIn (staticHostSyscalls ++ pdaSyscalls) p
 
-theorem syscallRodataOk_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
+/-- A program with `alloc`. Where the clock and the rent are written, the spill check has checked (`sysvarPtrOk`);
+the arguments of the program-address calls are followed by `checkPdaArgs`, which takes its input pointers from the
+spill certificate. -/
+def checkHostSafeAlloc (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
+    (scert : SpillProgCert) (p : Program) : Bool :=
+  checkAllocSyscalls p && (hasOnlySyscallsIn staticHostSyscalls p ||
+    PdaWitness.checkPdaArgs (spillSites fcert ec hs initStackSp scert p PdaWitness.isPdaSym) p)
+
+theorem syscallRodataOk_of_checkAllocSyscalls {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {initStackSp : Int} {x : Input}
-    (hAlloc : checkHostSafeAlloc p = true)
+    (hAlloc : checkAllocSyscalls p = true)
     (hProg : checkSpillProgFrame fcert ec hs initStackSp scert p = true) : SyscallRodataOk scert p x := by
-  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
-  exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1.1,
-    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.1.2 hr⟩
+  simp only [checkAllocSyscalls, Bool.and_eq_true] at hAlloc
+  exact Or.inr ⟨checkSpillProgFrame_allocLo hProg hAlloc.1,
+    fun _ _ _ _ _ _ _ hr => syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.2 hr⟩
 /-- `HostSafePriv` of a program with `alloc`: the pointers are those the spill check passed. -/
 theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillProgCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {x : Input}
-    (hAlloc : checkHostSafeAlloc p = true)
+    (hAlloc : checkHostSafeAlloc fcert ec hs x.initStackSp.toNat scert p = true)
     (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
@@ -43,17 +49,16 @@ theorem hostSafe_of_checkHostSafeAlloc {fcert : FrameLayoutCert} {scert : SpillP
     (hInit : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
       scert.entry.summary.calleeEntry
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
-    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
-    (hPtr : x.ptr = ACC_MEM_LO) :
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0) :
     HostSafePriv p ec hs x.privateRegion x := by
-  simp only [checkHostSafeAlloc, Bool.and_eq_true] at hAlloc
+  simp only [checkHostSafeAlloc, checkAllocSyscalls, Bool.and_eq_true] at hAlloc
   intro f fc d saved dst sym args ss D ir env hr hActive hD machMem agree _
   have allowed := syscall_sym_mem_of_hasOnlySyscallsIn hAlloc.1.2 (reach_to_irReach hr.toReach)
   have some := checkSpillProgFrame_allocLo hProg hAlloc.1.1
   have pda : PdaWitness.isPdaSym sym = true → SyscallArgsSafe D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
       x.privateRegion sym (evalCallArgs ir args) env ir.mem machMem := by
     intro isPda
-    refine PdaWitness.pdaArgs_safe_of_spill walk? hWalk ?_ hPtr hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero some
+    refine PdaWitness.pdaArgs_safe_of_spill walk? hWalk ?_ hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero some
       hr isPda hActive hD (fun _ h => Or.inl h) agree
     refine (Bool.or_eq_true _ _ |>.mp hAlloc.2).resolve_left fun static => ?_
     have mem := syscall_sym_mem_of_hasOnlySyscallsIn static (reach_to_irReach hr.toReach)
@@ -93,5 +98,5 @@ end LeanSVM.Compiler.HostSafeCert
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.HostSafeCert.checkHostSafeAlloc"
-  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkHostSafeAlloc"
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.HostSafeCert.syscallRodataOk_of_checkAllocSyscalls"
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeAlloc"

@@ -82,6 +82,8 @@ passes "$sys" "$sys.clockSlotAndTsEntry" certifiedElf_so
 pda=LeanSVM.Svm.CertPdaProg
 passes "$pda" "$pda.createEntry" certifiedElf_so
 passes "$pda" "$pda.findEntry" certifiedElf_so
+# The call in a helper, whose program id is its parameter.
+passes "$pda" "$pda.helperEntry" certifiedElf_so
 scale=LeanSVM.Svm.CertScaleProg
 passes "$scale" "$scale.branches16Entry" certifiedElf_so
 # More than sixteen join points in scope at once.

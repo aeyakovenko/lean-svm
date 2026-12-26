@@ -5938,6 +5938,17 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
         exact hValLeSafe (kw := kw) (by simpa [ValModelsOpt, hCalSpNat] using hCM') (hRegCe r) hVL
     | _ => exact trivial
   exact envCallerBoxSafe_le hSavBP hDBP' hCalMod hSumSafe hLe0
+private theorem runSpillStmtsWith_snoc {acc cert u spLo spHi sa s mid post} :
+    ∀ {pre st}, runSpillStmtsWith acc cert u spLo spHi sa st pre = some mid →
+      stepSpillStmtWith acc cert u spLo spHi sa mid s = some post →
+      runSpillStmtsWith acc cert u spLo spHi sa st (pre ++ [s]) = some post
+  | [], _, h, step => by
+      obtain rfl := Option.some.inj h
+      simp only [List.nil_append, runSpillStmtsWith, step, Option.bind_some]
+  | head :: _, st, h, step => by
+      obtain ⟨next, first, rest⟩ := Option.bind_eq_some_iff.mp h
+      simp only [List.cons_append, runSpillStmtsWith, first, Option.bind_some]
+      exact runSpillStmtsWith_snoc rest step
 private def LocModelsWith (acc : SpillCheckOps) (cert : SpillProgCert) (maxDepth : Nat) (initStackSp : Int)
     (p : Program) (u : Nat) (f : Func) (fcert : SpillFuncCert) (saved : List (UInt64 × Nat × Nat))
     (D : Ptr → Prop) (loc : Location) (ir : IRState) (walk? : Option SpillWalkSpec := none) : Prop :=
@@ -5954,7 +5965,11 @@ private def LocModelsWith (acc : SpillCheckOps) (cert : SpillProgCert) (maxDepth
       SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo env ir walk? accClean ∧
       SpillWrittenModels D ir.stackPtr w ∧
       EnvCallerBoxSafe saved D env ir ∧
-      runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes (env, w, accClean) ss = some exitSt
+      runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes (env, w, accClean) ss = some exitSt ∧
+      -- The state is the block's, run over the statements before this one.
+      ∃ b ∈ f.blocks.toList, ∃ pre start, b.stmts.toList = pre ++ ss ∧ lookupKey fcert.blocks b.id = some start ∧
+        runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
+          (start, blockWritten fcert b.id, !cert.useAccWalk || b.id ∈ cleanSet) pre = some (env, w, accClean)
 private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
     (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -6217,11 +6232,18 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     obtain ⟨u, fcert', hRoom, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, hW, hSafe⟩ := ih
     have hFuncChk := checkSpillProgWith_at hProg hd hu hFu hHas
     obtain ⟨_, exitSt, hRun, _, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
-    exact ⟨u, fcert', (hRoom.block facts (node_of_has hFu hHas) hb).1, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv,
+    refine ⟨u, fcert', (hRoom.block facts (node_of_has hFu hHas) hb).1, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv,
       blockWritten fcert' _,
-      _, exitSt, hMod, hW, hSafe, hRun⟩
+      _, exitSt, hMod, hW, hSafe, hRun, _, List.mem_of_find?_eq_some (by unfold findBlock? at hb; exact hb), [], bEnv, rfl, ?_, ?_⟩
+    all_goals
+      have found := hb
+      unfold findBlock? at found
+      have hid := List.find?_some found
+      simp only [beq_iff_eq] at hid
+    · exact hid ▸ hBlkEnv
+    · subst hid; rfl
   | @plain fCur _ _ _ _ _ _ _ _ _ _ he ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, b', hb', pre, start, hAt, hStart, hPre⟩ := ih
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨hSp1, hM1, hW1⟩ := stepSpillStmtWith_plain_sound walk? hWalk (fun _ _ _ h => by cases h ▸ he)
       (fun _ _ _ h => by cases h ▸ he) (fun _ _ _ _ h => by cases h ▸ he) (hFits.room facts) hLo hHi hStep hMod hW he
@@ -6230,11 +6252,24 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     have hS1 := hPostEq ▸ envCallerBoxSafe_plain (allocLo := cert.allocLo) hMod hSafe he
     have hFits' := (hFits.plain (plain_keeps hLo hHi hStep hMod he) he).1
     exact ⟨u, fcert', hFits', hd, hu, hFu, hCU, hSav, hHas, hSp1 ▸ hLo, hSp1 ▸ hHi, midSt.1, midSt.2.1,
-      midSt.2.2, exitSt, hM1, hW1, hS1, hRest⟩
+      midSt.2.2, exitSt, hM1, hW1, hS1, hRest, b', hb', pre ++ [_], start, by simpa using hAt, hStart,
+      runSpillStmtsWith_snoc hPre hStep⟩
   | @syscall fCur _ _ _ _ dst sym args _ ir env rv mem' env' _ hSys ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, b', hb', pre, start, hAt, hStart, hPre⟩ := ih
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     have hRest' := stepSpillStmtWith_syscall hStep hRest
+    have hMid : midSt = (syscallPostEnv cert.useAccWalk preEnv dst,
+        writtenAfterStmt (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).1
+          (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).2 cert.frameLo fCur.stackAllocBytes
+          preEnv w (.syscall dst sym args),
+        if cert.useAccWalk then spillStmtClean (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).1
+          (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).2 preEnv (.syscall dst sym args) ac
+          else ac) := by
+      have h := hStep
+      simp only [stepSpillStmtWith] at h
+      split at h
+      · exact (Option.some.inj h).symm
+      · cases h
     have hSpRet := (retState_fields ir dst rv mem').1
     have hFits' := (hFits.host (mem' := mem') fun some =>
       syscall_keeps_of_env hHi hMod (stepSpillStmtWith_syscall_keeps hStep some) hSys).1
@@ -6243,9 +6278,10 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
       hSpRet ▸ spillEnvModels_syscall_walk hWalk hHi hMod hSys,
       writtenAfterSyscall_sound_walk _ (ir.stackPtr.toNat : Int) _ _ cert.frameLo
         fCur.stackAllocBytes preEnv w dst sym args ir rv mem' env env' walk? ac hLo hHi hMod hW hSys,
-      envCallerBoxSafe_syscall hSafe, hRest'⟩
+      envCallerBoxSafe_syscall hSafe, hRest', b', hb', pre ++ [_], start, by simpa using hAt, hStart,
+      hMid ▸ runSpillStmtsWith_snoc hPre hStep⟩
   | @callee _ fcCur dCur savedCur _ _ _ args _ ir _ hf hcCur hrPre hFind _ hMemHc hNameHc ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, _, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, _, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, _⟩ := ih
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
     have hSpPre := reach_stackPtr hrPre.toReach
@@ -6308,7 +6344,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         exact hW0 iv hMem a hALo hAHi,
       hCalSafe⟩
   | @calleeTagWord _ fcCur dCur savedCur _ tW wW _ args _ ir _ hf hcCur hrPre hFind _ hMemHc hNameHc ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, _, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, _, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, _⟩ := ih
     obtain ⟨_, hStepT, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, _, hStep, _, _⟩ := stepSpillStmtWith_callTagWord_inv hStepT
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
@@ -6372,7 +6408,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         exact hW0 iv hMem a hALo hAHi,
       hCalSafe⟩
   | @resume _ fcCur dCur savedCur DCur dst fnName args _ ir envH hf fuelCur rv mem' _ hrPre hFind _ hCall ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, b', hb', pre, start, hAt, hStart, hPre⟩ := ih
     obtain ⟨postSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
     have hSpPre := reach_stackPtr hrPre.toReach
@@ -6393,10 +6429,11 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
       hPostEq ▸ envCallerBoxSafe_resume hLay hCert hSpHi hBoxV.1 hd hSpPre hMod hSafe
     exact ⟨u, fcert', ((retState_fields ir dst rv mem').2.2.2).symm ▸ hFits', hd, hu, hFu, hCU, hSav, hHas,
       hSpRet ▸ hLo, hSpRet ▸ hHi, postSt.1, postSt.2.1,
-      postSt.2.2, exitSt, hRetM, hW1, hS1, hRest⟩
+      postSt.2.2, exitSt, hRetM, hW1, hS1, hRest, b', hb', pre ++ [_], start, by simpa using hAt, hStart,
+      runSpillStmtsWith_snoc hPre hStep⟩
   | @resumeTagWord _ fcCur dCur savedCur DCur tW wW fnName args _ ir envH hf fuelCur aR bR mem' _ hrPre hFind _
       hCall ih =>
-    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun⟩ := ih
+    obtain ⟨u, fcert', hFits, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hSafe, hRun, b', hb', pre, start, hAt, hStart, hPre⟩ := ih
     obtain ⟨postSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨mid0, hfcW, hCallStep, hLookW, rfl⟩ := stepSpillStmtWith_callTagWord_inv hStep
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
@@ -6423,7 +6460,8 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
     have hS1 := envCallerBoxSafe_setWord (w := wW) (b := bR) hS0
       (callSiteWordVal_not_box cert.useAccWalk hfcW.summary.calleeRetWord 4096)
     exact ⟨u, fcert', hFits', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, _, mid0.2.1,
-      mid0.2.2, exitSt, hAfter, hW1, hS1, hRest⟩
+      mid0.2.2, exitSt, hAfter, hW1, hS1, hRest, b', hb', pre ++ [_], start, by simpa using hAt, hStart,
+      runSpillStmtsWith_snoc hPre hStep⟩
   | @jump _ _ dCur savedCur DCur _ irPre _ b D1 ir1 _ _ args tb hrPre hb hSteps ht hTgt hSz ih =>
     obtain ⟨u, fcert', hRoom, hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, hW, hSafe⟩ := ih
     obtain ⟨hFits, hNeed⟩ := hRoom.block facts (node_of_has hFu hHas) hb
@@ -6560,7 +6598,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
       | _ => checkSpillAccess lo hi scert.frameLo sa e s 0 }
       fcert ec hs p x :=
     ⟨fun a ha => (hPriv a ha).1, hFSub, fun _ _ h => nomatch h⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with none hNoWalk.symm hLay hCert hSpLo hSpHi hProg
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hAcc iv hIv => by
         dsimp only at hAcc
@@ -7628,7 +7666,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | body _ _ ih => exact ih
   | plain hrPre he ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
-    obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+    obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have ⟨_, hAcc, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h ▸ he)
@@ -7638,7 +7676,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | @syscall _ _ _ _ _ dst _ _ _ ir _ rv mem' _ hrPre hSys ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
     have hF := retState_fields ir dst rv mem'
-    obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+    obtain ⟨_, _, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     exact ⟨hF.2.1.trans hB, hF.2.2.1.trans hBy,
@@ -7654,7 +7692,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     exact ⟨hP.1.trans ih.1, hP.2.1.trans ih.2.1, hP.2.2.symm ▸ ih.2.2⟩
   | @resume _ _ _ _ _ dst _ args _ ir _ hf _ _ _ _ hrPre hFind hArgsSz hCall ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
-    obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+    obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
@@ -7667,7 +7705,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     exact ⟨hB1, hBy1, hM1⟩
   | @resumeTagWord _ _ _ _ _ tW wW _ args _ ir _ hf _ _ _ _ _ hrPre hFind hArgsSz hCall ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
-    obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+    obtain ⟨u, _, hFits, _, hu, hFu, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hrPre
     obtain ⟨_, hStepT, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, _, hStep, _, _⟩ := stepSpillStmtWith_callTagWord_inv hStepT
@@ -7731,7 +7769,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
   have hBoxV := boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq
   refine ⟨?_, ?_⟩
   · intro f fc d saved D s ss ir env hr
-    obtain ⟨u, _, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, hW, hSafe, hRun⟩ :=
+    obtain ⟨u, _, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, hW, hSafe, hRun, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hBoxV hInit hZero hr
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have hSz : ∀ sz : MemSize, rodataStride sz = memSizeNat sz := fun | .b1 | .b2 | .b4 | .b8 => rfl
@@ -7901,7 +7939,7 @@ theorem reach_syscall_keeps_cell {fcert scert p ec hs} {x : Input}
   have hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
       ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a :=
     fun _ _ _ _ _ _ _ hr a ha => hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr a ha
-  obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun⟩ :=
+  obtain ⟨u, _, _, _, _, _, _, _, _, _, hHi, preEnv, _, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
       (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
@@ -7918,6 +7956,192 @@ theorem checkSpillProgFrame_allocLo {fcert ec hs initStackSp cert p}
     (h : checkSpillProgFrame fcert ec hs initStackSp cert p = true) (allocates : p.allocates = true) :
     cert.allocLo.isSome = true :=
   (checkSpillProgWith_floor h).trans allocates
+/-! ### What a pointer at a host call can read
+
+The check that reads the arguments of the program address calls takes its input pointers from the spill
+certificate: the certificate knows the walk cursors and the entry pointer of every function. -/
+
+/-- How many bytes a pointer of this class can read inside the input, `0` where the class does not say. -/
+def farRoom : SpillVal → Nat
+  | .accWalk false kind => kind.maxOff.toNat
+  | .accWalkOff kind off => if 0 ≤ off then (kind.maxOff - off).toNat else 0
+  | .inputPtr l h => if 0 ≤ l ∧ h < 4294967296 then (4294967296 - h).toNat else 0
+  | _ => 0
+
+private theorem farRoom_sound {walk? : Option SpillWalkSpec} {k : Nat} {sp frameLo : Int} {v : SpillVal}
+    {w : UInt64} (hMod : ValModelsOpt walk? k sp frameLo v w) (pos : 0 < farRoom v) :
+    ACC_MEM_LO.toNat ≤ w.toNat ∧ w.toNat + farRoom v ≤ 2 ^ 64 := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  cases v with
+  | accWalk next kind =>
+    cases next with
+    | true => exact absurd pos (Nat.lt_irrefl 0)
+    | false =>
+      change 0 < kind.maxOff.toNat at pos
+      change _ ∧ w.toNat + kind.maxOff.toNat ≤ 2 ^ 64
+      cases walk? with
+      | none =>
+        cases kind <;> simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+        simp only [WalkKind.maxOff, Int.toNat_natCast]
+        omega
+      | some ws =>
+        have := SpillSafeProofs.accWalk_accRead_of_kind (r := kind.maxOff.toNat) hMod (by omega)
+        omega
+  | accWalkOff kind off =>
+    simp only [farRoom] at pos ⊢
+    split at pos
+    case isFalse => omega
+    rename_i hOff
+    rw [ite_eq_left hOff]
+    cases walk? with
+    | none =>
+      cases kind <;> simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+      simp only [WalkKind.maxOff] at pos ⊢
+      omega
+    | some ws =>
+      have := SpillSafeProofs.accWalkOff_bounds (n := (kind.maxOff - off).toNat) pos hMod ⟨hOff, by omega⟩
+      omega
+  | inputPtr l h =>
+    simp only [farRoom] at pos ⊢
+    split at pos
+    case isFalse => omega
+    rename_i hC
+    rw [ite_eq_left hC]
+    have models : 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h := by
+      cases walk? <;> exact hMod
+    obtain ⟨lower, upper⟩ := models
+    omega
+  | _ => exact absurd pos (Nat.lt_irrefl 0)
+
+/-- The arguments of a host call, as the statement names them. -/
+abbrev HostCall := Option VReg × String × Array VReg
+
+private def hostCallOf (want : String → Bool) : Stmt → Option HostCall
+  | .syscall dst sym args => if want sym then some (dst, sym, args) else none
+  | _ => none
+
+private def sitesOfStmts (step : SpillEnv × List (Int × Int) × Bool → Stmt →
+      Option (SpillEnv × List (Int × Int) × Bool)) (want : String → Bool) :
+    SpillEnv × List (Int × Int) × Bool → List Stmt → List (HostCall × SpillEnv)
+  | _, [] => []
+  | st, s :: rest =>
+    (match hostCallOf want s with | some call => [(call, st.1)] | none => []) ++
+    match step st s with | some next => sitesOfStmts step want next rest | none => []
+
+/-- The host calls that `want` names, each with the classes the spill check has there, in every function. -/
+def spillSites (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert) (initStackSp : Int)
+    (cert : SpillProgCert) (p : Program) (want : String → Bool) : List (HostCall × SpillEnv) :=
+  (List.range (p.helpers.size + 1)).flatMap fun u =>
+    match spillNode cert p u with
+    | none => []
+    | some (sfc, f) =>
+      let bounds := nodeSpBounds initStackSp (depthsOfNode p fcert.maxDepth u)
+      let ops := frameOps fcert ec hs cert p
+      let clean := computeWalkCleanBlocks ops cert u bounds.1 bounds.2 sfc f
+      f.blocks.toList.flatMap fun b =>
+        if b.stmts.toList.any fun s => (hostCallOf want s).isSome then
+          match lookupKey sfc.blocks b.id with
+          | none => []
+          | some start =>
+            sitesOfStmts (stepSpillStmtWith ops cert u bounds.1 bounds.2 f.stackAllocBytes) want
+              (start, blockWritten sfc b.id, !cert.useAccWalk || b.id ∈ clean) b.stmts.toList
+        else []
+
+private def minRoom : List Nat → Nat
+  | [] => 0
+  | [a] => a
+  | a :: rest => min a (minRoom rest)
+
+private theorem minRoom_le : ∀ {l : List Nat} {a : Nat}, a ∈ l → minRoom l ≤ a
+  | [_], _, h => by
+      obtain rfl := List.mem_singleton.mp h
+      exact Nat.le_refl _
+  | b :: c :: rest, a, h => by
+      simp only [minRoom]
+      rcases List.mem_cons.mp h with rfl | h
+      · exact Nat.min_le_left ..
+      · exact Nat.le_trans (Nat.min_le_right ..) (minRoom_le h)
+
+/-- How many input bytes the register `r` can read at the call: the least over the sites that look like it. -/
+def siteRoom (sites : List (HostCall × SpillEnv)) (call : HostCall) (r : VReg) : Nat :=
+  minRoom ((sites.filter fun site => site.1 == call).map fun site => farRoom (site.2.get r))
+
+private theorem mem_sitesOfStmts {step want dst sym args rest} (hWant : want sym = true) :
+    ∀ {pre st mid} {run : SpillEnv × List (Int × Int) × Bool → List Stmt →
+        Option (SpillEnv × List (Int × Int) × Bool)},
+      (∀ st, run st [] = some st) → (∀ st s l, run st (s :: l) = (step st s).bind (run · l)) →
+      run st pre = some mid →
+      ((dst, sym, args), mid.1) ∈ sitesOfStmts step want st (pre ++ .syscall dst sym args :: rest)
+  | [], st, mid, run, hNil, _, h => by
+      rw [hNil] at h
+      obtain rfl := Option.some.inj h
+      simp only [List.nil_append, sitesOfStmts, hostCallOf, hWant, ite_true]
+      exact List.mem_append_left _ (List.mem_singleton_self _)
+  | s :: pre, st, mid, run, hNil, hCons, h => by
+      rw [hCons] at h
+      obtain ⟨next, first, more⟩ := Option.bind_eq_some_iff.mp h
+      simp only [List.cons_append, sitesOfStmts, first]
+      exact List.mem_append_right _ (mem_sitesOfStmts hWant hNil hCons more)
+
+/-- At a host call that is reached, a register with room at its site points into the input, with that room. -/
+theorem reach_site_room {fcert scert p ec hs} {x : Input} {want : String → Bool}
+    (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs x.initStackSp.toNat scert p = true)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hInit : SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
+    (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
+    {f fc d saved D dst sym args ss ir env}
+    (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env)
+    (hWant : want sym = true) (r : VReg)
+    (pos : 0 < siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r) :
+    ACC_MEM_LO.toNat ≤ (ir.vregs r).toNat ∧ (ir.vregs r).toNat +
+      siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤ 2 ^ 64 := by
+  obtain ⟨u, sfc, _, _, hu, hFu, _, _, hHas, _, _, env', w, clean, _, hMod, _, _, _, b, hb, pre, start, hAt, hStart,
+      hPre⟩ :=
+    reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
+      (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
+      (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
+  have hNode : spillNode scert p u = some (sfc, f) := by
+    rcases hHas with ⟨rfl, rfl⟩ | ⟨i, rfl, hGet, hLook⟩
+    · have : f = p.entry := (Option.some.inj hFu).symm
+      subst this
+      rfl
+    · simp only [spillNode, hGet, Option.bind_some, hLook, Option.map_some]
+  have inRange : u ∈ List.range (p.helpers.size + 1) := by
+    rcases hHas with ⟨rfl, _⟩ | ⟨i, rfl, hGet, _⟩
+    · exact List.mem_range.mpr (by omega)
+    · have := (Array.getElem?_eq_some_iff.mp hGet).1
+      exact List.mem_range.mpr (by omega)
+  have found : ((dst, sym, args), env') ∈ spillSites fcert ec hs x.initStackSp.toNat scert p want := by
+    refine List.mem_flatMap.mpr ⟨u, inRange, ?_⟩
+    simp only [hNode]
+    refine List.mem_flatMap.mpr ⟨b, hb, ?_⟩
+    have has : (b.stmts.toList.any fun s => (hostCallOf want s).isSome) = true := by
+      rw [hAt]
+      simp only [List.any_append, List.any_cons, hostCallOf, hWant, ite_true, Option.isSome_some, Bool.true_or,
+        Bool.or_true]
+    simp only [has, ite_true, hStart]
+    rw [hAt]
+    exact mem_sitesOfStmts hWant (run := runSpillStmtsWith (frameOps fcert ec hs scert p) scert u _ _ f.stackAllocBytes)
+      (fun _ => rfl) (fun _ _ _ => rfl) hPre
+  have le : siteRoom (spillSites fcert ec hs x.initStackSp.toNat scert p want) (dst, sym, args) r ≤
+      farRoom (env'.get r) := by
+    refine minRoom_le (List.mem_map.mpr ⟨_, List.mem_filter.mpr ⟨found, ?_⟩, rfl⟩)
+    exact beq_self_eq_true _
+  have models : ∃ k, ValModelsOpt walk? k (ir.stackPtr.toNat : Int) scert.frameLo (env'.get r) (ir.vregs r) := by
+    cases walk? with
+    | none => exact ⟨0, hMod.2 r⟩
+    | some ws =>
+      obtain ⟨_, _, _, k, _, _, hRegs⟩ := hMod
+      exact ⟨k, hRegs r⟩
+  obtain ⟨k, model⟩ := models
+  have := farRoom_sound model (Nat.lt_of_lt_of_le pos le)
+  omega
+
 /-- The buffers of an accepted program with `alloc` lie between the frames and the stack cell, and every spill slot
 lies below them. -/
 theorem reach_alloc_inside {fcert scert p ec hs} {x : Input}
@@ -8005,7 +8229,7 @@ theorem reach_syscall_writes_apart {fcert scert p ec hs} {x : Input}
   have hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
       ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a :=
     fun _ _ _ _ _ _ _ hr a ha => hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr a ha
-  obtain ⟨u, _, _, hd, _, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, _, _, hRun⟩ :=
+  obtain ⟨u, _, _, hd, _, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, _, _, hRun, _⟩ :=
     reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg
       (calAncDisjoint_frame scert hLay hCert hSpLo hSpHi)
       (boxOpsValid_frame scert hLay hCert hSpLo hSpHi hPrivEq) hInit hZero hr
