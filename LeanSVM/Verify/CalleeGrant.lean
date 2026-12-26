@@ -38,11 +38,11 @@ private theorem granted (priv : cpiPrivilegesValid mem inv = true)
     exact ⟨fun hw => by simpa only [hw, Bool.not_true, Bool.false_or] using good.1,
       fun hs => by simpa only [hs, Bool.not_true, Bool.false_or] using good.2⟩
   · rename_i nonempty
-    obtain ⟨cs, find, key, lamports⟩ := slot.resolve_left fun e => nonempty (e ▸ rfl)
+    obtain ⟨cs, find, -, lamports⟩ := slot.resolve_left fun e => nonempty (e ▸ rfl)
     have good := valid _ (List.mem_of_getElem? hm)
     change cpiCallerSlotLookup mem inv (expectedCpiMeta acc w sg).pubkeyPtr = some cs at find
     rw [find] at good
-    simp only [cpiCallerPrivileges, key, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
+    simp only [cpiCallerPrivileges, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
     refine ⟨fun hw => ?_, fun hs => ?_⟩
     · have g := good.2.1
       rw [hw] at g

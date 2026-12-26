@@ -140,7 +140,7 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
             cpiSignedBySeeds u.mem inv.callerProgramId (AccountView.keyPtr a) inv.seedsPtr inv.seedsLen)) = true := by
     intro a ip w sg hAOk hFind hCon hWr hSg
     have hCP := cpiCallerPrivileges_expected (ip := ip) hAOk hAbvAcc
-    rcases hCon with hEmp | ⟨cs, hFound, hFl, hK, hL, _, hSame⟩
+    rcases hCon with hEmp | ⟨cs, hFound, hFl, -, hL, _, hSame⟩
     · simp only [hSlotsEq, hEmp, List.isEmpty_nil, ↓reduceIte, hFind]
       rw [hPriv, hCP]
       simp only [expectedCpiInfo, Bool.and_eq_true, Bool.or_eq_true]
@@ -164,13 +164,11 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
           rw [hCs] at hLookup
           cases hLookup
         | cons _ _ => rfl
-      have hInfoEq : cs.info.keyPtr = AccountView.keyPtr a ∧
-          cs.info.lamportsPtr = a + ABI.accLamportsOffset := ⟨hK, hL⟩
       have hCsPriv : cpiCallerPrivileges inv.callerSlotPrivileges u.mem cs.info =
           (accCallerSigner sA a, accCallerWritable sA a) := by
         rw [hPriv, ← hCP]
         unfold cpiCallerPrivileges expectedCpiInfo
-        rw [hInfoEq.1, hInfoEq.2]
+        rw [hL]
       simp only [hNotEmp, Bool.false_eq_true, ↓reduceIte, hLookup, hFind, hCsPriv,
         Option.isSome_some, Bool.or_true, Bool.true_and, Bool.and_eq_true, Bool.or_eq_true]
       constructor

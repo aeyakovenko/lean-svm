@@ -85,10 +85,10 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
   · have hEmpty : (call.inv u).callerSlots = [] := hNil
     obtain ⟨info, _, hSpec⟩ := resolveMeta hTrace.privValid hAt' (Or.inl (List.isEmpty_iff.mpr hEmpty))
       fun _ _ => Or.inl hEmpty
-    have hPool : cpiInfoPool (call.inv u) = (call.inv u).infos := by
+    have hPool : cpiInfoPool u.mem (call.inv u) = (call.inv u).infos := by
       unfold cpiInfoPool cpiExecSlotInfos
       rw [hEmpty]
-      exact List.append_nil _
+      simp
     have hMem := hSpec.member
     rw [hPool, hTrace.infosEq] at hMem
     obtain ⟨a, ha, hInfoKey, hInfoLam⟩ := info_of_view hMem

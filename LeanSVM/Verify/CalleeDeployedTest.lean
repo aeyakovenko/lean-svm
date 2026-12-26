@@ -214,8 +214,8 @@ theorem commits {m m' : UInt64 → UInt8} {i : CpiInvocation} (here : memReadPub
     next => simp at run
 
 /-- Every account info that the call could write through is one that was passed. -/
-theorem listed : ∀ y ∈ cpiInfoPool inv, cpiMetaAllowsWrite mem inv y = true → y ∈ inv.infos := by
-  have others : ∀ y ∈ cpiExecSlotInfos inv, cpiMetaAllowsWrite mem inv y = false := by decide +kernel
+theorem listed : ∀ y ∈ cpiInfoPool mem inv, cpiMetaAllowsWrite mem inv y = true → y ∈ inv.infos := by
+  have others : ∀ y ∈ cpiExecSlotInfos mem inv, cpiMetaAllowsWrite mem inv y = false := by decide +kernel
   intro y member allows
   rcases List.mem_append.mp member with here | there
   · exact here
