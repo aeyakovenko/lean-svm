@@ -330,7 +330,7 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
 /-! ### Soundness of the cell replay -/
 
 open LowerStackCell LowerStackAlloc.Cursor Proofs in
-private theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
+theorem checkCellNode_sound (ctx : LowerCtx) (n : LowerNode) (x : Input)
     (rf : CheckedRegFacts ctx.target) (nf : CheckedNarrowFacts ctx.target)
     (hkind : checkFunctionKinds ctx.target = true)
     (clean : CellClean ctx.target x)
