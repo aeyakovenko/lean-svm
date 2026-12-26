@@ -1,4 +1,4 @@
-//! lean-svm#173: calls with six, seven and nine argument words, certified and run on the VM.
+//! lean-svm#173: calls with six and seven argument words, certified and run on the VM.
 use litesvm::LiteSVM;
 use solana_account::Account;
 use solana_address::Address;
@@ -33,7 +33,7 @@ fn mix(mul: u64, words: &[u64]) -> u64 {
 }
 
 #[test]
-fn argument_words_arrive_in_order_and_a_packed_call_can_fail() {
+fn argument_words_arrive_in_order_and_a_full_call_can_fail() {
     let elf = compile();
     let mut svm = LiteSVM::new();
     let program = Address::new_unique();
@@ -62,10 +62,9 @@ fn argument_words_arrive_in_order_and_a_packed_call_can_fail() {
     assert_eq!(read(0), mix(31, &w[..6]).wrapping_add(w[0]));
     assert_eq!(read(8), mix(37, &w).wrapping_add(w[6]));
     assert_eq!(read(16), mix(41, &[w[6], w[5], w[4], w[3], w[2], w[1]]).wrapping_add(w[0]));
-    let nine = [w[6], w[5], w[4], w[3], w[2], w[1], w[0], w[6], w[0]];
-    assert_eq!(read(24), mix(43, &nine).wrapping_add(w[0]));
+    assert_eq!(read(24), mix(43, &[w[6], w[5], w[4], w[3], w[2], w[1], w[0]]).wrapping_add(w[0]));
 
-    // The nine-argument helper refuses: its error word is the program's error.
+    // The seven-argument helper refuses: its error word is the program's error.
     let mut bad = w;
     bad[0] = 1;
     let ix = Instruction {
