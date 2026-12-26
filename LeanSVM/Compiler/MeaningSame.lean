@@ -835,6 +835,12 @@ def settle (known : Array Fact) (r : Expr) : SameM Simp.Result := do
     if out.expr == e then break
   return out
 
+/-- All of `r` in its form where `known` holds. -/
+def settleAll (known : Array Fact) (r : Expr) : SameM Simp.Result := do
+  let r ← settle known r
+  let r ← r.mkEqTrans (← ((← read).inOrder r.expr).run 0).1
+  r.mkEqTrans (← settle known r.expr)
+
 /-- `l` with the block `d` unfolded that it is, or that stands before its first bind. -/
 def unfoldCalled (d : ConstantInfo) (l : Expr) : SameM Simp.Result := do
   let code (e : Expr) : Expr := (d.instantiateValueLevelParams! e.getAppFn.constLevels!).beta e.getAppArgs
@@ -1356,6 +1362,25 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
         g.assign (← mkExpectedTypeHint proof (← g.getType))
     return some m.mvarId!
 
+/-- The source of the jump `j` as that of `general` with the arguments of `j`. The jump `j` can know more about them,
+such as a constant, and then its own source has lost what is decided by it. -/
+def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
+  let (l₀, r₀) ← sides general.goal
+  let (l, r) ← sides j.goal
+  let args (l : Expr) : Array Expr := ((bindParts? l).elim l (·.1)).getAppArgs
+  let (as₀, as) := (args l₀, args l)
+  unless as₀.size == as.size do return none
+  let differ := (as₀.zip as).filter fun (a₀, a) => a₀ != a && a₀.hasFVar && !a₀.isAppOf ``Decidable
+  let r' := r₀.replace fun e => (differ.find? (·.1 == e)).map (·.2)
+  j.goal.withContext do
+    let ctx ← getLCtx
+    if mentions (!ctx.contains ·) r' then return none
+    if r' == r then return some { expr := r' }
+    let mine ← j.source.mkEqTrans (← settleAll j.known j.source.expr)
+    let other ← settleAll j.known r'
+    unless mine.expr == other.expr do return none
+    return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -1532,6 +1557,16 @@ elab_rules : tactic
             let less ← withSource fun j => do
               Same.settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← Same.sides j.goal).2
             if let some gs ← joined? less then return gs
+          -- One of them can be a special case of another.
+          let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← Same.sides j.goal).2.numObjs)
+          for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
+            let rewritten ← tryCatchRuntimeEx (jumps.mapM fun j => withCurrHeartbeats (Same.asInstance? general j))
+              fun _ => return #[none]
+            if rewritten.all (·.isSome) then
+              let goals ← withSource fun j => do
+                let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
+                return (rewritten[i]?.join).getD j.source
+              if let some gs ← joined? goals then return gs
           return jumps.map (·.goal)
         for g in goals do prove n g
       -- The last one only uses its own code.
