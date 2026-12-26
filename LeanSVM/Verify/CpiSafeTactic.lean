@@ -60,11 +60,12 @@ private def handlerCall (h : Expr) (fvars : Array Expr) : MetaM (Name × Array T
 private def closeWith (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) (what : MessageData) : TacticM Unit := do
   let saved ← getGoals
   setGoals [goal]
-  try
+  try withCurrHeartbeats do
     let before := (← Core.getMessageLog).toList.length
     goal.withContext do Term.withoutErrToSorry do evalTactic (← tactic)
     -- A tactic macro may log an error and go on.
-    if ((← Core.getMessageLog).toList.drop before).any (·.severity == .error) then throwError "an error was logged"
+    if let some logged := ((← Core.getMessageLog).toList.drop before).find? (·.severity == .error) then
+      throwError "{← logged.data.toString}"
     unless (← getUnsolvedGoals).isEmpty do throwError "goals left"
   catch e =>
     throwError "certify: {what} is not proved:{indentExpr (← goal.getType)}\n{e.toMessageData}"
@@ -203,7 +204,7 @@ private def handlerEntry (goal : MVarId) (h : Expr) (names : List Name) (tactic 
   | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
 
 /-- `RunsSameGuarded C entry`: by the head of `entry`. -/
-private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := goal.withContext do
+private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurrHeartbeats <| goal.withContext do
   if fuel == 0 then throwError "certify: the entry is nested too deeply:{indentExpr (← goal.getType)}"
   let type ← whnfR (← instantiateMVars (← goal.getType))
   unless type.isAppOfArity ``LeanSVM.Compiler.CpiSafe.RunsSameGuarded 2 do
