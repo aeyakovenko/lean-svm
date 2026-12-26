@@ -122,13 +122,16 @@ def calls (sym : String) (args : Array VReg) : Program where
   helpers := #[]
   rodata := ByteArray.empty
 
-/-- A call, with a write inside the buffer and one over the cell. -/
+/-- A call, with a write inside the buffer and one over the cell. What the two program-address calls read is checked
+by `PdaWitness.checkPdaArgs`. -/
 def writes : List (String × Array VReg × Array VReg) :=
   [("sol_memset_", #[1, 3, 3], #[2, 3, 3]),
    ("sol_get_clock_sysvar", #[1], #[2]),
    ("sol_get_rent_sysvar", #[1], #[2]),
    ("sol_get_return_data", #[1, 3, 1], #[2, 3, 1]),
-   ("sol_get_return_data", #[1, 3, 1], #[1, 3, 2])]
+   ("sol_get_return_data", #[1, 3, 1], #[1, 3, 2]),
+   ("sol_create_program_address", #[1, 3, 1, 1], #[1, 3, 1, 2]),
+   ("sol_try_find_program_address", #[1, 3, 1, 1, 1], #[1, 3, 1, 2, 1])]
 
 /-- info: true -/
 #guard_msgs in #eval writes.all fun (sym, inside, _) => accepted (calls sym inside)
@@ -144,9 +147,7 @@ def reads : List (String × Array VReg) :=
    ("sol_sha256", #[1, 3, 1]),
    ("sol_keccak256", #[1, 3, 1]),
    ("sol_blake3", #[1, 3, 1]),
-   ("sol_secp256k1_recover", #[1, 3, 1, 1]),
-   ("sol_create_program_address", #[1, 3, 1, 1]),
-   ("sol_try_find_program_address", #[1, 3, 1, 1, 1])]
+   ("sol_secp256k1_recover", #[1, 3, 1, 1])]
 
 /-- info: true -/
 #guard_msgs in #eval reads.all fun (sym, args) => !accepted (calls sym args)
