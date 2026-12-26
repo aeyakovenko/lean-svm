@@ -621,6 +621,56 @@ private theorem source_run {C : Clear} {m : MonoProgram} {ro : MonoRodata} {a b 
   | step s _ ih =>
     exact .step (source_step (clear _ (.refl _)) s) (ih fun t reach => clear t (.step s reach))
 
+theorem init_guard (C : Clear) (m : MonoProgram) (x : Input) :
+    MonoState.init m (guardInput C x) = guardState C (MonoState.init m x) := by
+  unfold MonoState.init
+  repeat' split
+  all_goals simp_all [guardState, guardMach, guardInput]
+
+/-! ## A source run with a call that is not clear -/
+
+/-- Up to the first call that is not clear, a source run is also a run under the guarded handler. -/
+theorem source_reach {C : Clear} {m : MonoProgram} {ro : MonoRodata} {a u : MonoState} (h : MonoStepStar m ro a u) :
+    ∃ w, MonoStepStar m ro (guardState C a) (guardState C w) ∧ (w = u ∨ ¬ ClearState C w) := by
+  induction h with
+  | refl => exact ⟨_, .refl _, .inl rfl⟩
+  | @step a b c s _ ih =>
+    by_cases clear : ClearState C a
+    · obtain ⟨w, run, last⟩ := ih
+      exact ⟨w, .step (source_step clear s) run, last⟩
+    · exact ⟨a, .refl _, .inr clear⟩
+
+/-- A state that is not clear makes a call that the guarded handler fails with its code. -/
+theorem unclear_call {C : Clear} {m : MonoProgram} {ro : MonoRodata} {w : MonoState} (h : ¬ ClearState C w) :
+    ∃ v sym args body e k mc xs t, w = .running (.letBind v (.externCall sym args) body) e k mc ∧
+      evalAtoms e args = some xs ∧ sysArgs xs = some t ∧ ¬ ClearCall C sym t mc.mem mc.host ∧
+      evalRhs m ro e (guardMach C mc) (.externCall sym args) = .trap ∧
+      ∃ s, sysInvokeSignedC t.1 t.2.1 t.2.2.1 t.2.2.2.1 t.2.2.2.2 (SvmState.ofMemMeta mc.mem (guardHost C mc.host))
+        = .err G.code s := by
+  unfold ClearState at h
+  split at h
+  case h_2 => exact absurd trivial h
+  case h_1 v rhs body e k mc =>
+    unfold ClearRhs at h
+    obtain ⟨sym, h⟩ := Classical.not_forall.mp h
+    obtain ⟨args, h⟩ := Classical.not_forall.mp h
+    obtain ⟨xs, h⟩ := Classical.not_forall.mp h
+    obtain ⟨t, h⟩ := Classical.not_forall.mp h
+    obtain ⟨rhsEq, h⟩ := Classical.not_imp.mp h
+    obtain ⟨atoms, h⟩ := Classical.not_imp.mp h
+    obtain ⟨scalars, unclear⟩ := Classical.not_imp.mp h
+    subst rhsEq
+    refine ⟨_, _, _, _, _, _, _, xs, t, rfl, atoms, scalars, unclear, ?_, ?_⟩
+    · simp only [evalRhs, atoms, scalars, guardMach]
+      rw [call_unclear unclear]
+    · obtain ⟨_, rest⟩ := Classical.not_imp.mp unclear
+      obtain ⟨taken, not⟩ := Classical.not_imp.mp rest
+      exact invoke_refused t.1 t.2.1 t.2.2.1 t.2.2.2.1 t.2.2.2.2 (guardHandler C mc.host.cpiHandler)
+        (SvmState.ofMemMeta mc.mem mc.host) taken (by
+          exact congrArg Prod.fst (ite_eq_right (show ¬ C mc.mem
+              (invocation mc.mem (SvmState.ofMemMeta mc.mem mc.host).toMeta t) by
+            rwa [SvmState.toMeta_ofMemMeta])))
+
 /-- A clear source run halts the same way under the guarded handler. -/
 theorem halts_guard {C : Clear} {m : MonoProgram} {ro : MonoRodata} {x : Input} {y : LowerObservation.Output}
     (clear : SourceCallsClear C m ro x) (halts : MonoHalts m ro x y) :

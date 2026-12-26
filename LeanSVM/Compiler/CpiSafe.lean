@@ -24,7 +24,7 @@ open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract
 open LeanSVM.Compiler.RuntimeCpiPrivacy LeanSVM.Compiler.StackHostFree
 open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract
-open LeanSVM.Compiler.Meaning (SourceRefusesWith)
+open LeanSVM.Compiler.Meaning (SourceRefusesWith refusal)
 open LeanSVM.Compiler.StrictElfDischargeCursor
 
 /-! ## What a call may be shown -/
@@ -95,12 +95,135 @@ def CorrespondenceWithCode (f : Entrypoint) (m : MonoProgram) (ro : MonoRodata) 
       (∃ y, MonoHalts m ro x y ∧ OutputRep x y code s') ∨
         (code ≠ 0 ∧ ∃ c s₁, f ACC_MEM_LO s = .err c s₁ ∧ SourceRefusesWith m ro x c)
 
+private theorem guardCode_eq {n : UInt64} (hn : n ≠ 0) (C : Clear) (h : Handler) :
+    guardCode n C h = @guardHandler ⟨n, hn⟩ C h := by
+  funext m inv
+  unfold guardCode guardHandler
+  split <;> simp_all
+
+private theorem contract_guard [GuardCode] (C : Clear) {x : Input} {s : SvmState} (h : RuntimeInputContract x s) :
+    RuntimeInputContract (guardInput C x) { s with cpiHandler := guardHandler C s.cpiHandler } where
+  inputRep := ⟨h.inputRep.1, by
+    change guardHost C x.hostState = _
+    rw [h.inputRep.2]
+    rfl⟩
+  ptrEq := h.ptrEq
+  stackGeometry := h.stackGeometry
+  observableAccounts := h.observableAccounts
+  cleanReturnData := h.cleanReturnData
+  supportedHostOps := h.supportedHostOps
+  cpiBaselineNone := h.cpiBaselineNone
+  stackZero := h.stackZero
+  modelStackStart := h.modelStackStart
+  callerOrigLensValid :=
+    let ⟨specs, ixLen, valid, lens⟩ := h.callerOrigLensValid
+    ⟨specs, ixLen, valid.of_mem_eq (show _ = s.mem from rfl), lens⟩
+
+/-- A state whose call is refused only goes to the trapped state. -/
+private theorem stuck {m : MonoProgram} {ro : MonoRodata} {v sym args body e k mc s}
+    (trap : evalRhs m ro e mc (.externCall sym args) = .trap)
+    (run : MonoStepStar m ro (.running (.letBind v (.externCall sym args) body) e k mc) s) :
+    s = .running (.letBind v (.externCall sym args) body) e k mc ∨ s = .trapped := by
+  cases run with
+  | refl => exact .inl rfl
+  | step first rest =>
+    cases monoStep_deterministic first (.letTrap trap)
+    cases rest with
+    | refl => exact .inr rfl
+    | step h _ => cases h
+
+private theorem linear {m : MonoProgram} {ro : MonoRodata} {a b c : MonoState} (h : MonoStepStar m ro a b)
+    (g : MonoStepStar m ro a c) : MonoStepStar m ro b c ∨ MonoStepStar m ro c b := by
+  induction h generalizing c with
+  | refl => exact .inl g
+  | step s rest ih =>
+    cases g with
+    | refl => exact .inr (.step s rest)
+    | step s' rest' =>
+      cases monoStep_deterministic s s'
+      exact ih rest'
+
 /-- From the obligation to the calls of the lowered source, halting and refusing runs both. -/
 theorem sourceCallsClear_of_runsSame {C : Input → Clear} {f : Entrypoint} {m : MonoProgram} {ro : MonoRodata}
     (corr : CorrespondenceWithCode f m ro) (same : RunsSameGuarded C f)
     (x : Input) (s : SvmState) (contract : RuntimeInputContract x s) (stack : x.initStackSp = sbpfInitStackSp) :
     SourceCallsClear (C x) m ro x := by
-  sorry
+  intro u reach
+  refine Classical.byContradiction fun unclearU => ?_
+  /- A code that the entry does not answer at `s`. -/
+  obtain ⟨n, hn, other⟩ : ∃ n : UInt64, n ≠ 0 ∧ ∀ t, f ACC_MEM_LO s ≠ .err n t := by
+    cases run : f ACC_MEM_LO s with
+    | ok => exact ⟨1, by decide, fun _ h => nomatch h⟩
+    | err c t =>
+      by_cases one : c = 1
+      · refine ⟨2, by decide, fun _ h => ?_⟩
+        injection h with code _
+        exact absurd (one.symm.trans code) (by decide)
+      · refine ⟨1, by decide, fun _ h => ?_⟩
+        injection h with code _
+        exact one code
+  let code : GuardCode := ⟨n, hn⟩
+  obtain ⟨w, guarded, last⟩ := source_reach (C := C x) reach
+  have unclear : ¬ ClearState (C x) w := by
+    rcases last with rfl | h
+    · exact unclearU
+    · exact h
+  obtain ⟨v, sym, args, body, e, k, mc, xs, t, rfl, atoms, scalars, notClear, trap, s₀, refused⟩ :=
+    unclear_call (m := m) (ro := ro) unclear
+  rw [← init_guard] at guarded
+  simp only [guardState] at guarded
+  have contract' := contract_guard (C x) contract
+  have rep : InputRep (guardInput (C x) x) _ := contract'.inputRep
+  have runs := same x s contract stack n hn
+  rw [guardCode_eq hn] at runs
+  have entry := corr (guardInput (C x) x) _ rep contract' stack
+  rw [show (guardInput (C x) x).ptr = ACC_MEM_LO from contract'.ptrEq] at entry
+  rcases entry _ _ rfl with ⟨y, halts, _⟩ | ⟨_, c, s₁, answer, v', sym', args', body', e', k', mc', reach', trap',
+    xs', s', atoms', refusal'⟩
+  · rcases linear guarded halts with run | run
+    · rcases stuck trap run with h | h <;> cases h
+    · cases run with
+      | step h _ => exact absurd h monoStep_halted_stuck
+  · have here : MonoState.running (.letBind v' (.externCall sym' args') body') e' k' mc' =
+        .running (.letBind v (.externCall sym args) body) e k (guardMach (C x) mc) := by
+      rcases linear guarded reach' with run | run
+      · rcases stuck trap run with h | h
+        · exact h
+        · cases h
+      · rcases stuck trap' run with h | h
+        · exact h.symm
+        · cases h
+    injection here with codeEq envEq _ machEq
+    injection codeEq with _ rhsEq _
+    injection rhsEq with symEq argsEq
+    subst envEq machEq symEq argsEq
+    cases atoms.symm.trans atoms'
+    have invoke : sym' = "sol_invoke_signed_c" := (Classical.not_imp.mp notClear).1
+    subst invoke
+    have answered : c = n := by
+      unfold refusal at refusal'
+      split at refusal'
+      · cases refusal'
+      split at refusal'
+      all_goals first
+        | (cases refusal'; done)
+        | skip
+      all_goals try contradiction
+      cases scalars
+      erw [refused] at refusal'
+      injection refusal' with h
+      exact (Prod.mk.inj h).1.symm
+    rw [answered] at answer
+    rw [answer] at runs
+    cases run : f ACC_MEM_LO s with
+    | ok a t' =>
+      rw [run] at runs
+      cases runs
+    | err c' t' =>
+      rw [run] at runs
+      simp only [onHandler] at runs
+      injection runs with codeEq _
+      exact other t' (codeEq ▸ run)
 
 /-! ## The supplier -/
 
