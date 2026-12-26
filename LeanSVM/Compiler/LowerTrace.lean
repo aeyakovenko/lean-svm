@@ -2610,58 +2610,72 @@ private def replayFuel (p : Program) : Nat :=
     p.helpers.toList.foldl (fun acc f => acc + f.blocks.size) 0
   if totalBlocks < 128 then 4096 else totalBlocks * 32
 
-/-- What the first `n` statements of `code` read. A node rule may take several statements at once
-    (the clock rules), so a node needs more than what its first one reads. -/
-private def headVars : Nat → MonoCode → List MonoVar
-  | 0, _ => []
-  | n + 1, code =>
-    let atoms (as : List MonoAtom) := as.filterMap fun
-      | .var v => some v
-      | _ => none
-    match code with
-    | .letBind _ r body =>
-      (match r with
-        | .atom a => atoms [a]
-        | .ctor _ as | .app _ as | .externCall _ as => atoms as
-        | .proj _ v => [v]) ++ headVars n body
-    | .jp _ _ _ body => headVars n body
-    | .jmp _ as => atoms as
-    | .cases s _ _ => [s]
-    | .ret v => [v]
-    | .unreach => []
+/-- A set of variables, one bit each. -/
+private def varBits (vs : List MonoVar) : Nat :=
+  vs.foldl (fun set v => set ||| (1 <<< v)) 0
 
-/-- What the first `n` statements of `code` bind. A node's check looks for these in its successors. -/
-private def boundVars : Nat → MonoCode → List MonoVar
-  | 0, _ => []
-  | n + 1, code =>
-    match code with
-    | .letBind v _ body => v :: boundVars n body
-    | .jp _ _ _ body => boundVars n body
-    | _ => []
+private def atomBits (as : List MonoAtom) : Nat :=
+  varBits (as.filterMap fun
+    | .var v => some v
+    | _ => none)
 
-/-- Keep in each node's variable map only what the node or a later one reads. The maps otherwise
-    hold every variable ever bound, and the node checks compare them, which costs the kernel the
-    square of their length per node. Untrusted: the checker judges the result like any certificate.
-    The entry nodes keep their maps, and a join's entry keeps the join's parameters. -/
+/-- All variables that `code` reads and all that it binds, anywhere in it. -/
+private partial def codeBits : MonoCode → Nat × Nat
+  | .letBind v r body =>
+    let (used, bound) := codeBits body
+    let here := match r with
+      | .atom a => atomBits [a]
+      | .ctor _ as | .app _ as | .externCall _ as => atomBits as
+      | .proj _ v => varBits [v]
+    (here ||| used, bound ||| (1 <<< v))
+  | .jp _ params jpBody body =>
+    let (used, bound) := codeBits jpBody
+    let (used', bound') := codeBits body
+    (used ||| used', bound ||| bound' ||| varBits params)
+  | .jmp _ as => (atomBits as, 0)
+  | .cases s alts default? =>
+    let fallback := (default?.map codeBits).getD (0, 0)
+    alts.foldl (fun (used, bound) alt =>
+      let (used', bound') := codeBits alt.2.2
+      (used ||| used', bound ||| bound' ||| varBits alt.2.1)) (fallback.1 ||| varBits [s], fallback.2)
+  | .ret v => (varBits [v], 0)
+  | .unreach => (0, 0)
+
+/-- Keep in each node's variable map only what a check can read. The maps otherwise hold every
+variable ever bound, and the node checks compare them, which costs the kernel the square of their
+length per node. Untrusted: the checker judges the result like any certificate.
+
+The kept set comes from the ways the checker reads a map, not from single rules:
+1. by the name of an argument, scrutinee or return value of the node's code, however far into it
+   (the clock rules go through several statements and a `cases`): all reads of `n.srcCode`;
+2. "the successor's entries are entries of this node" (every step, allocation, clock): a node keeps
+   what its successors, its jump targets and the place its call returns to keep;
+3. "the successor has this new entry" (allocation, clock, returns of inlined calls): a successor
+   keeps what `n.srcCode` binds;
+4. "the callee's or join's first node has all its parameters" (inlined and helper calls, jumps);
+5. "the place a helper call returns to has all entries of the caller" (helper calls);
+6. "the whole map" (the entry rule): the root and the helpers' entry nodes are left as they are. -/
 private def pruneVarMaps (source : MonoProgram) (root : Nat) (helpers : Array HelperBinding)
     (nodes : Array LowerNode) : Array LowerNode := Id.run do
-  let params := nodes.toList.filterMap fun n =>
-    match n.srcCode with
-    | .jp j ps _ _ => some (j, ps)
-    | _ => none
+  let helperEntries := helpers.toList.map (·.entryNode)
   -- Where a node goes on: its successors, and where a call that it starts comes back to.
   let next := nodes.map fun n =>
     n.succs ++ n.succs.flatMap fun s => ((nodes[s]?.bind (·.kont.site)).map (·.1)).toList
-  let mut need : Array (List MonoVar) := nodes.map fun n => headVars 16 n.srcCode
-  for n in nodes do
-    for (j, t) in n.jpMap do
-      need := need.modify t fun old => ((params.lookup j).getD [] ++ old).eraseDups
-    -- An inlined call's check asks for all the callee's parameters at its first node.
+  let keys := nodes.map fun n => varBits (n.varMap.map (·.1))
+  let bits := nodes.map fun n => codeBits n.srcCode
+  let mut need : Array Nat := bits.map (·.1)
+  for h : i in [0:nodes.size] do
+    let n := nodes[i]
+    -- A join's entry has all its parameters. Join names repeat, so take them from the declaring node.
+    if let .jp j ps _ _ := n.srcCode then
+      for c in n.succs do
+        if let some t := (nodes[c]?.bind (·.jpMap.lookup j)) then
+          need := need.modify t (· ||| varBits ps)
     let callee := match n.srcCode with
       | .letBind _ (.app fn _) _ => ((findDecl source fn).map (·.params)).getD []
       | _ => []
-    for t in next[n.id]?.getD [] do
-      need := need.modify t fun old => (callee ++ boundVars 16 n.srcCode ++ old).eraseDups
+    for t in next[i]?.getD [] do
+      need := need.modify t (· ||| varBits callee ||| (bits[i]?.getD (0, 0)).2)
   -- Successors mostly have larger ids, so passes from the last node down settle quickly.
   let mut changed := true
   for _ in [0:nodes.size] do
@@ -2669,24 +2683,22 @@ private def pruneVarMaps (source : MonoProgram) (root : Nat) (helpers : Array He
     changed := false
     for i in (List.range nodes.size).reverse do
       if let some n := nodes[i]? then
-        let keys := n.varMap.map (·.1)
         let old := need[i]!
-        let later := (next[i]?.getD [] ++ n.jpMap.map (·.2)).flatMap fun s => need[s]!.filter keys.contains
-        let new := (old ++ later).eraseDups
-        if new.length != old.length then
+        let later := (next[i]?.getD [] ++ n.jpMap.map (·.2)).foldl (fun set s => set ||| need[s]!) 0
+        let new := old ||| (later &&& keys[i]!)
+        if new != old then
           need := need.set! i new
           changed := true
-        -- A helper call's check asks the node that it comes back to to keep the caller's entries.
-        if n.rule == .helperCall then
+        if n.rule == .helperCall || n.succs.any helperEntries.contains then
           for t in next[i]?.getD [] do
             let kept := need[t]!
-            let more := (kept ++ new.filter keys.contains).eraseDups
-            if more.length != kept.length then
+            let more := kept ||| (new &&& keys[i]!)
+            if more != kept then
               need := need.set! t more
               changed := true
-  let entries := root :: helpers.toList.map (·.entryNode)
+  let entries := root :: helperEntries
   return nodes.mapIdx fun i n =>
-    if entries.contains i then n else { n with varMap := n.varMap.filter fun p => need[i]!.contains p.1 }
+    if entries.contains i then n else { n with varMap := n.varMap.filter fun p => need[i]!.testBit p.1 }
 
 /-- Replay the extracted source against the final program using precomputed facts. -/
 def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFactsCert)
