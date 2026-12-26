@@ -1448,6 +1448,14 @@ private theorem stepSpillStmtWith_syscall_host {acc cert u spLo spHi stackAllocB
     · have := (Bool.and_eq_true _ _ |>.mp ok).2
       rwa [len] at this
   · cases hStep
+private theorem regs_of_env {sp frameLo : Int} {env : SpillEnv} {ir : IRState} {walk? : Option SpillWalkSpec}
+    {clean : Bool} {k? : Option Nat} (hPre : SpillEnvModels sp frameLo env ir walk? clean k?) (r : VReg) :
+    (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r) := by
+  cases walk? with
+  | none => exact Or.inl (hPre.2 r)
+  | some ws =>
+    obtain ⟨_, _, _, _, _, _, hRegs⟩ := hPre
+    exact walk_models_or_opaque (hRegs r)
 private theorem syscall_keeps_of_env {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
     {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : Host} {walk? : Option SpillWalkSpec}
     {clean : Bool} {k? : Option Nat}
@@ -1455,12 +1463,7 @@ private theorem syscall_keeps_of_env {sp spHi frameLo : Int} {env : SpillEnv} {s
     (hOk : syscallKeepsCell spHi env sym args = true)
     (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
     SameCell ir.mem mem' := by
-  refine solanaSyscallSem_keeps_cell (frameLo := frameLo) hHi (fun r => ?_) hOk hSys
-  cases walk? with
-  | none => exact Or.inl (hPre.2 r)
-  | some ws =>
-    obtain ⟨_, _, _, _, _, _, hRegs⟩ := hPre
-    exact walk_models_or_opaque (hRegs r)
+  exact solanaSyscallSem_keeps_cell (frameLo := frameLo) hHi (regs_of_env hPre) hOk hSys
 private theorem or_right {a b : Bool} (h : (a || b) = true) (no : ¬ a = true) : b = true := by
   rw [Bool.or_eq_true] at h
   exact h.resolve_left no
@@ -7284,7 +7287,8 @@ def SyscallRodataOk (scert : SpillProgCert) (p : Program) (x : Input) : Prop :=
   SyscallPreservesRodata p x ∨
   (scert.allocLo.isSome = true ∧ ∀ f dst sym args ss ir env,
     IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env →
-    sym ∈ ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar"])
+    sym ∈ ["sol_log_64_", "sol_log_compute_units_", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
+      "sol_create_program_address", "sol_try_find_program_address"])
 /-- A clock or rent pointer the spill check passed lies in the stack region or above it. -/
 private theorem sysvarPtr_lo {allocLo : Option Int} {sp spLo spHi frameLo : Int}
     {anc all written : List (Int × Int)} {v : SpillVal} {w : UInt64} {n : Nat}
@@ -7355,8 +7359,23 @@ private theorem syscall_mirror {fcert ec hs scert p} {x : Input} {walk? : Option
       refine with_envModels_reg_val hPre r fun k' hReg => ?_
       exact sysvarPtr_lo hLo (plain_of_cellSpan hReg pos hSpan) hHost
         fun lo eq => (checkSpillProgWith_floorRange hProg lo eq).1
+  have pda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" →
+      RodataMirror mem' x.rodataBase p.rodata := by
+    intro h
+    have keeps := solanaSyscallSem_pda_keeps_below h (regs_of_env hPre)
+      (stepSpillStmtWith_syscall_keeps hStep alloc) hSys
+    intro i hi
+    have lo : STACK_MEM_LO.toNat = 8589934592 := rfl
+    have : (x.rodataBase + UInt64.ofNat i).toNat = x.rodataBase.toNat + i := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega),
+        Nat.mod_eq_of_lt (by omega)]
+    rw [keeps _ (by omega)]
+    exact hMir i hi
   simp only [List.mem_cons, List.not_mem_nil, or_false] at allowed
-  rcases allowed with rfl | rfl | rfl | rfl
+  rcases allowed with rfl | rfl | rfl | rfl | rfl | rfl
+  rotate_right 2
+  · exact pda (.inl rfl)
+  · exact pda (.inr rfl)
   · simp only [CompileProofs.solanaSyscallSem, sysLog64] at hSys
     cases hSys
     exact hMir

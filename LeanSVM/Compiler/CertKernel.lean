@@ -238,7 +238,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let entryStr := toString entry
   let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
   unless ReturnDataDischarge.checkExternSupported ctx do
-    throw "unsupported syscall: the certificate covers set_return_data, sha256, log_64, clock and rent only"
+    throw "unsupported syscall: the certificate covers set_return_data, sha256, the program-address calls, log_64, clock and rent only"
   -- `sol_log_64_` takes no pointer. With a stack allocation, `renderCursorCertParts` checks the calls.
   if !res.rawProg.allocates && res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => match s with
       | .syscall _ sym _ => sym != "sol_log_64_"

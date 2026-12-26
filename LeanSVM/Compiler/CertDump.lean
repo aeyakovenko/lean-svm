@@ -827,7 +827,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let cellParam : VReg := norm.entry.params[0]?.getD 0
   if allocates then
     unless HostSafeCert.checkHostSafeAlloc res.optProg && HostSafeCert.checkHostSafeAlloc norm do
-      throw "renderCursorCertModule: a program with a stack allocation may call log, clock and rent only"
+      throw ("renderCursorCertModule: a program with a stack allocation may call log, clock, rent and the program-address " ++
+        "calls only, and these with seeds and results in one block's buffer or the input")
     unless CellNormal.checkNormal facts res.rawProg norm && norm.allocates do
       throw "renderCursorCertModule: the rewrite of a program with a stack allocation failed its check"
     unless RuntimeFrameSafety.checkFrameLayout cellFrame norm &&

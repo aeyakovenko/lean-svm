@@ -29,6 +29,12 @@ def spillBelowCell (spHi : Int) (p : SpillVal) (n : Nat) : Bool :=
   | .noFrame .. => n == 0
   | _ => true
 
+/-- A pointer into an `alloc` buffer: above the frames, so above `.rodata`. -/
+def spillInBuffer (p : SpillVal) : Bool :=
+  match spillAddr p with
+  | .regionPtr bl .. => decide (0 ≤ bl)
+  | _ => false
+
 /-- The `n` bytes at `w` may be written in a program with `alloc`. -/
 def cellSpan (spHi : Int) (p : SpillVal) (n : Nat) : Bool := spillAccessOk spHi p n && spillBelowCell spHi p n
 
@@ -285,8 +291,9 @@ def syscallKeepsCell (spHi : Int) (env : SpillEnv) (sym : String) (args : Array 
   | "sol_get_clock_sysvar" => cellSpan spHi (a 0) 40
   | "sol_get_rent_sysvar" => cellSpan spHi (a 0) 24
   | "sol_get_return_data" => upTo 1 fun n => n == 0 || (cellSpan spHi (a 0) n && cellSpan spHi (a 2) 32)
-  | "sol_create_program_address" => cellSpan spHi (a 3) 32
-  | "sol_try_find_program_address" => cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1
+  | "sol_create_program_address" => cellSpan spHi (a 3) 32 && spillInBuffer (a 3)
+  | "sol_try_find_program_address" =>
+    cellSpan spHi (a 3) 32 && cellSpan spHi (a 4) 1 && spillInBuffer (a 3) && spillInBuffer (a 4)
   | _ => false
 
 /-- A host call that `syscallKeepsCell` accepts leaves the cell alone. -/
@@ -408,7 +415,7 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
     rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (pad32_length _)) (e3 ▸ away 2 32 id),
       writeBytes_away _ _ _ _ (n := n) (by simp only [List.length_take]; omega) (e1 ▸ away 0 n data)]
     rfl
-  · have out := e4 ▸ away 3 32 hOk
+  · have out := e4 ▸ away 3 32 (Bool.and_eq_true _ _ |>.mp hOk).1
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
     unfold sysCreateProgramAddress at hR
@@ -426,9 +433,9 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
       exact writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) out
     · cases hR
       rfl
-  · rw [Bool.and_eq_true] at hOk
-    have out := e4 ▸ away 3 32 hOk.1
-    have bumpOut := e5 ▸ away 4 1 hOk.2
+  · simp only [Bool.and_eq_true] at hOk
+    have out := e4 ▸ away 3 32 hOk.1.1.1
+    have bumpOut := e5 ▸ away 4 1 hOk.1.1.2
     simp only [CompileProofs.solanaSyscallSem] at hSys
     obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
     unfold sysTryFindProgramAddress at hR
@@ -456,6 +463,97 @@ theorem solanaSyscallSem_keeps_cell {sp spHi frameLo : Int} {env : SpillEnv} {sy
       rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) out]
       exact writeU8_away _ _ _ _ bumpOut
   · cases hOk
+
+private theorem pda_output_above {sp spHi frameLo : Int} {p : SpillVal} {w a : UInt64} {n : Nat}
+    (hM : p.Models sp frameLo w ∨ Opaque p) (hOk : cellSpan spHi p n = true) (hB : spillInBuffer p = true)
+    (ha : a.toNat < 0x200001000) : Away w n a := by
+  cases p with
+  | regionPtr bl bh l h =>
+    rcases hM with hM | op
+    · simp only [cellSpan, Bool.and_eq_true] at hOk
+      obtain ⟨hAcc, _⟩ := hOk
+      simp only [spillAccessOk, spillWritable, spillAddr, Bool.and_eq_true, decide_eq_true_eq] at hAcc
+      simp only [spillInBuffer, spillAddr, decide_eq_true_eq] at hB
+      simp only [SpillVal.Models] at hM
+      obtain ⟨⟨⟨_, _⟩, _⟩, _⟩ := hAcc
+      obtain ⟨_, _, _, _, _⟩ := hM
+      right
+      omega
+    · exact Or.inl (Classical.byContradiction fun nz => nz (absurd (op.1 _ _ hOk) (by omega)))
+  | _ => simp [spillInBuffer, spillAddr] at hB
+
+/-- A program-address call that `syscallKeepsCell` accepts writes nothing below the `alloc` buffers. -/
+theorem solanaSyscallSem_pda_keeps_below {sp spHi frameLo : Int} {env : SpillEnv} {sym : String} {args : Array VReg}
+    {ir : IRState} {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
+    (hPda : sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address")
+    (hRegs : ∀ r, (env.get r).Models sp frameLo (ir.vregs r) ∨ Opaque (env.get r))
+    (hOk : syscallKeepsCell spHi env sym args = true)
+    (hSys : CompileProofs.solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem md = some (rv, mem', env')) :
+    ∀ a : UInt64, a.toNat < 0x200001000 → mem' a = ir.mem a := by
+  intro a ha
+  let v (i : Nat) := (args[i]?.map env.get).getD .unknown
+  let w (i : Nat) : UInt64 := if h : i < args.size then ir.vregs args[i] else 0
+  have models : ∀ i, (v i).Models sp frameLo (w i) ∨ Opaque (v i) := fun i => by
+    by_cases h : i < args.size
+    · simp only [v, w, Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
+      exact hRegs _
+    · simp only [v, w, Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h,
+        ↓reduceDIte]
+      exact Or.inl trivial
+  have e4 : (evalCallArgs ir args).2.2.2.1 = w 3 := rfl
+  have e5 : (evalCallArgs ir args).2.2.2.2 = w 4 := rfl
+  rcases hPda with rfl | rfl
+  all_goals
+    simp only [syscallKeepsCell, Bool.and_eq_true] at hOk
+  · have out : Away (w 3) 32 a := pda_output_above (models 3) hOk.1 hOk.2 ha
+    rw [← e4] at out
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    unfold sysCreateProgramAddress at hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    dsimp only at hR
+    split at hR
+    · split at hR
+      · cases hR
+      cases hR
+      exact writeBytes_away _ _ _ _ (Nat.le_of_eq (Sha256.hash_length _)) out
+    · cases hR
+      rfl
+  · have out : Away (w 3) 32 a := pda_output_above (models 3) hOk.1.1.1 hOk.1.2 ha
+    have bumpOut : Away (w 4) 1 a := pda_output_above (models 4) hOk.1.1.2 hOk.2 ha
+    rw [← e4] at out
+    rw [← e5] at bumpOut
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := u64_some hSys
+    unfold sysTryFindProgramAddress at hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+    split at hR
+    · cases hR
+      rfl
+    unfold tryFindPdaDecoded at hR
+    dsimp only at hR
+    generalize hf : tryFindPda _ _ = found at hR
+    cases found with
+    | none =>
+      cases hR
+      rfl
+    | some r =>
+      obtain ⟨digest, bump⟩ := r
+      unfold applyPdaResult at hR
+      dsimp only at hR
+      split at hR
+      · cases hR
+      cases hR
+      rw [writeBytes_away _ _ _ _ (Nat.le_of_eq (tryFindPda_some_spec _ _ hf).2.2.2.1) out]
+      exact writeU8_away _ _ _ _ bumpOut
 
 /-- The bound of `checkAllocBound` at a reached `alloc`, with the floor the gate asks for, is what the transfer of the
 `alloc` assumes. -/

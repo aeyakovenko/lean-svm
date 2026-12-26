@@ -724,10 +724,10 @@ private theorem safe_of_call {base : UInt64} {floor : Nat} {F : Facts} {ir : IRS
 the call's contract asks: the same seeds in both memories, a visible program id, and the results away from the
 spill slots. -/
 theorem pdaArgs_safe {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input} {floor : Nat}
-    {priv D : Ptr → Prop} {f fc d saved dst sym args ss ir env machMem}
+    {priv D D0 : Ptr → Prop} {f fc d saved dst sym args ss ir env machMem}
     (hC : checkPdaArgs p = true) (hIn : x.ptr = ACC_MEM_LO) (hF : floor ≤ ACC_MEM_LO.toNat)
     (hA : AllocInside p ec hs x floor) (hPriv : ∀ a, priv a → Apart floor a)
-    (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env)
+    (hr : ReachD p ec hs x f fc d saved D0 (.stmts (.syscall dst sym args :: ss)) ir env)
     (hSym : isPdaSym sym = true)
     (hActive : ∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a) (hD : ∀ a, D a → priv a)
     (agree : MemAgreeOutside D ir.mem machMem) :
@@ -752,12 +752,14 @@ theorem pdaArgs_safe_of_spill {fcert : FrameLayoutCert} {scert : SpillProgCert} 
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk?)
     (hZero : scert.allocLo.isSome = true → loadBytes x.initMem stackCell .b8 = 0)
     (hAlloc : scert.allocLo.isSome = true)
-    {f fc d saved D dst sym args ss ir env machMem}
-    (hr : ReachD p ec hs x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env)
+    {priv D D0 : Ptr → Prop} {f fc d saved dst sym args ss ir env machMem}
+    (hr : ReachD p ec hs x f fc d saved D0 (.stmts (.syscall dst sym args :: ss)) ir env)
     (hSym : isPdaSym sym = true)
     (hActive : ∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → D a)
-    (hD : ∀ a, D a → x.privateRegion a) (agree : MemAgreeOutside D ir.mem machMem) :
-    SyscallArgsSafe D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) x.privateRegion sym
+    (hD : ∀ a, D a → priv a)
+    (hPriv : ∀ a, priv a → x.privateRegion a ∨ stackCell.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat)
+    (agree : MemAgreeOutside D ir.mem machMem) :
+    SyscallArgsSafe D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved) priv sym
       (evalCallArgs ir args) env ir.mem machMem := by
   obtain ⟨top, below, inside⟩ := reach_alloc_inside walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero
     hAlloc
@@ -765,7 +767,7 @@ theorem pdaArgs_safe_of_spill {fcert : FrameLayoutCert} {scert : SpillProgCert} 
   have hCell := cell_toNat
   exact pdaArgs_safe hC hIn (floor := AllocBound.frameTop fcert.maxDepth) (by omega)
     (fun f fc d saved D dst size ss ir env hr _ => inside f fc d saved D dst size ss ir env hr)
-    (fun a h => Or.inl (below a (hPrivEq ▸ h))) hr hSym hActive hD agree
+    (fun a h => (hPriv a h).elim (fun h => Or.inl (below a (hPrivEq ▸ h))) Or.inr) hr hSym hActive hD agree
 
 end LeanSVM.Compiler.PdaWitness
 
