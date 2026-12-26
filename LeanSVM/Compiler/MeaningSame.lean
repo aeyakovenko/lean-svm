@@ -1257,10 +1257,24 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
       return (i, ← mkEqTrans here below)
     return (e, proofs)
 
+/-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where they
+pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
+def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (common : FVarId → Bool)
+    (es ms : Array Expr) (y : Expr) : MetaM (Option (Expr × Array Expr)) := do
+  for e in es, m in ms do
+    if m.isAppOf ``OfNat.ofNat || (e.find? (· == m)).isNone then continue
+    let put (z : Expr) : Expr := e.replace fun t => if t == m then some z else none
+    if mentions (!common ·) (put y) then continue
+    let proofs ← (goals.zip (es.zip ms)).mapM fun (g, e', m') => g.withContext do
+      let r ← normal (put m')
+      if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq (put m') e')) else return none
+    if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
+  return none
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
-def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := do
+def merge? (normal : Expr → MetaM Simp.Result) (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := do
   let ctxs ← goals.mapM fun g => return (← g.getDecl).lctx
   let common (x : FVarId) : Bool := ctxs.all (·.contains x)
   let types ← goals.mapM fun g => do instantiateMVars (← g.getType)
@@ -1302,6 +1316,11 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
         let α ← inferType x
         if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
+        else if let some (e, proofs) ← vars.findSomeM? fun (ms, y) => do
+            if (l.find? (· == y)).isNone || !(← isDefEq (← inferType y) α) then return none
+            writtenWith? normal goals common es ms y then
+          body := body.replace fun t => if t == x then some e else none
+          chosen := chosen.push (es, x, e, proofs)
         else match ← (paths.value goals common es).run with
           | some (e, proofs) =>
             body := body.replace fun t => if t == x then some e else none
@@ -1349,7 +1368,8 @@ def merge? (blocks : NameSet) (goals : Array MVarId) : MetaM (Option MVarId) := 
       g.withContext do
         let mut proof := mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2.1[i]!))
         -- The statement has an `if` where this jump has one of its sides.
-        let mut now := chosen.map (·.2.2.1)
+        let mut now := chosen.map fun (_, _, e, _) => e.replace fun t =>
+          if t.isMVar then (vars.find? (·.2 == t)).map (·.1[i]!) else none
         for (es, _, _, proofs) in chosen, k in [0:chosen.size] do
           let f ← withLocalDeclD `y (← inferType es[i]!) fun y => do
             let values := now.set! k y
@@ -1542,7 +1562,7 @@ elab_rules : tactic
                 | none => pure (.mvar m)
               j.goal.assign proof
           let joined? (goals : Array (MVarId × Simp.Result)) : Same.SameM (Option (Array MVarId)) := do
-            let some g ← Same.merge? (← read).blocks (goals.map (·.1)) | return none
+            let some g ← Same.merge? (← read).normal (← read).blocks (goals.map (·.1)) | return none
             settle goals
             return some (← one g)
           let goals ← withSource fun j => return j.source
