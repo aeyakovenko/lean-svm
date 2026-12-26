@@ -1,4 +1,4 @@
-import LeanSVM.Compiler.CpiHandlerFree
+import LeanSVM.Compiler.StackHostFree
 import LeanSVM.Compiler.LowerRefusal
 import LeanSVM.Compiler.LowerStackCell
 import LeanSVM.Compiler.LowerScratchCore
@@ -23,7 +23,7 @@ namespace LeanSVM.Compiler.CpiClear
 
 open LeanSVM LeanSVM.Compiler LeanSVM.Compiler.CompileProofs LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerRefusal LeanSVM.Compiler.LowerStackCell
-open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.CpiHandlerFree LeanSVM.Compiler.LowerObservation
+open LeanSVM.Compiler.LowerSyscallFraming LeanSVM.Compiler.StackHostFree LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.Proofs
 open LeanSVM.Compiler.LowerSource LeanSVM.Compiler.LowerScratchObs
 open LeanSVM.Compiler.CellCheck LeanSVM.Compiler.LowerCursorScratch LeanSVM.Compiler.ProgramEndToEnd
@@ -110,7 +110,7 @@ theorem call_keeps {sym : String} {a : Args} {mem mem' : UInt64 → UInt8} {host
       injection run with run
       cases run
       exact invoke_keeps h
-  · have moved := CpiHandlerFree.call sym a mem host host.cpiHandler invoke
+  · have moved := StackHostFree.call_other sym a mem host host.stackSp host.cpiHandler invoke
     rw [show ({ host with cpiHandler := host.cpiHandler } : SvmMeta) = host from rfl, run] at moved
     exact congrArg (fun o => (o.map (·.2.2.cpiHandler)).getD host.cpiHandler) moved
 
@@ -141,12 +141,12 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
       simp only [setHandler, Option.map_some, guardHost, ← kept]
       rfl
   · rw [show guardHost C host = { host with cpiHandler := guardHandler C host.cpiHandler } from rfl,
-      CpiHandlerFree.call sym a mem host _ invoke]
+      StackHostFree.call_other sym a mem host host.stackSp _ invoke]
     cases run : solanaSyscallSem.call sym a mem host with
     | none => rfl
     | some r =>
       obtain ⟨rv, mem', host'⟩ := r
-      simp only [rebaseCall, Option.map_some, guardHost, call_keeps run]
+      simp only [rebaseBoth, Option.map_some, guardHost, call_keeps run]
 
 /-- A call that is not clear is refused under the guard. -/
 theorem call_unclear {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8} {host : SvmMeta}
