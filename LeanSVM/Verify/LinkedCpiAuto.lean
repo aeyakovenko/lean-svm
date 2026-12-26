@@ -875,20 +875,16 @@ private theorem canonSpec_find (p off : UInt64) (xs : List SerializedAccSpec) :
 private theorem canonSpec_origData (xs : List SerializedAccSpec) :
     callerSlotsOfSpecs ACC_MEM_LO (xs.map canonSpec) = callerSlotsOfSpecs ACC_MEM_LO xs := by
   unfold callerSlotsOfSpecs
-  funext p
-  have hF := canonSpec_find p 0 xs
-  simp only [u64_add_0] at hF
-  rw [hF]
-  cases (List.range xs.length).find? (fun i => p == accPtr ACC_MEM_LO xs i) with
+  rw [List.length_map]
+  congr 1
+  funext i
+  rw [canonSpec_accPtr, List.getElem?_map]
+  cases xs[i]? with
   | none => rfl
-  | some i =>
-    simp only [List.getElem?_map, Option.bind_some]
-    cases xs[i]? with
-    | none => rfl
-    | some sp =>
-      cases hd : sp.isDup with
-      | true => simp [canonSpec, hd]
-      | false => simp [canonSpec, hd]
+  | some sp =>
+    cases hd : sp.isDup with
+    | true => simp [canonSpec, hd]
+    | false => simp [canonSpec, hd]
 
 def memBytes (mem : UInt64 → UInt8) (ptr : Ptr) (len : Nat) : ByteArray :=
   readByteArray { SvmState.empty with mem := mem } ptr len

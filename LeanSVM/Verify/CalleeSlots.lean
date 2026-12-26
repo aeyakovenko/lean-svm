@@ -51,16 +51,10 @@ theorem cert_iff (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.lengt
     have ne := List.pairwise_iff_getElem.mp h.distinct j k
       (by simpa using Nat.lt_trans hj lt) (by simpa using lt) hj
     simpa only [List.getElem_map] using ne
-  have orig : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false →
-      (s.callerSlots (accPtr ACC_MEM_LO specs j)).getD (specs[j]'hj).dataLen =
-        (specs[j]'hj).dataLen := by
-    intro j hj nd
-    rw [h.lens, h.valid.origDataLensOfSpecs_accPtr hj nd]
-    rfl
   have slot := h.valid.slotsValid k lt
   simp only [ValidAccSlot, h.full k lt, Bool.false_eq_true, ↓reduceIte] at slot
   rw [show s.mem (accPtr ACC_MEM_LO specs k + ABI.accIsExecutableOffset) = _ from slot.2.2.2.1]
-  exact ⟨CallerSlotCert.exec, fun exec => ⟨h.valid, h.length, lt, h.full k lt, uniq, exec, orig⟩⟩
+  exact ⟨CallerSlotCert.exec, fun exec => ⟨h.valid, h.length, lt, h.full k lt, uniq, exec, h.lens⟩⟩
 
 /-- A slot whose consistency was checked at entry can be transported across data writes.
 Even the executable bit is determined by that check. -/
@@ -68,7 +62,7 @@ theorem cert (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {
     (ok : CallerSlotConsistent s (accPtr ACC_MEM_LO specs k) m) : CallerSlotCert s specs width k m := by
   apply (h.cert_iff lt).mpr
   have shape : CallerSlotCert s specs width k false := (h.cert_iff lt).mpr rfl
-  exact (CallerSlotConsistent.iff_exec h.valid h.length lt shape.nonDup shape.uniq shape.orig).mp ok
+  exact (CallerSlotConsistent.iff_exec h.valid lt shape.nonDup shape.uniq shape.table).mp ok
 
 end CalleeSlots
 end LeanSVM.Verify.CpiCallerTransport

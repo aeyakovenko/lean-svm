@@ -27,9 +27,7 @@ structure CallerSlotCert (s : SvmState) (accs : List SerializedAccSpec) (ixLen :
   uniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
     (accs[j]'(by omega)).key ≠ (accs[k]'lt).key
   exec : (!mustBeNonExec || !((accs[k]'lt).isExecutable != 0)) = true
-  orig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
-    (s.callerSlots (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
-      (accs[j]'hj).dataLen
+  table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs
 
 namespace CallerSlotCert
 
@@ -46,16 +44,25 @@ theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
   rw [accPtr_rereadSpecs, rereadSpecs_getElem] at hs
   unfold ValidAccSlot at hs
   simp only [c.nonDup, Bool.false_eq_true, ↓reduceIte] at hs
-  have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv (hL ▸ c.len) hk
+  have same : callerSlotsOfSpecs ACC_MEM_LO (rereadSpecs s' ACC_MEM_LO accs) =
+      callerSlotsOfSpecs ACC_MEM_LO accs := by
+    unfold callerSlotsOfSpecs
+    rw [rereadSpecs_length]
+    congr 1
+    funext i
+    rw [accPtr_rereadSpecs, show (rereadSpecs s' ACC_MEM_LO accs)[i]? = accs[i]?.map (fun a =>
+        { a with owner := readPubkey s' (AccountView.ownerPtr (accPtr ACC_MEM_LO accs i))
+                 lamports := s'.readU64 (accPtr ACC_MEM_LO accs i + ABI.accLamportsOffset) })
+      from List.getElem?_mapIdx]
+    cases accs[i]? <;> rfl
+  have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv hk
     (by simpa only [rereadSpecs_getElem] using c.nonDup)
     (fun j hj hd => by
       simp only [rereadSpecs_getElem] at hd ⊢
       exact c.uniq j hj hd)
     (by rw [accPtr_rereadSpecs]
         exact (congrArg (fun v => !m || !(v != 0)) hs.2.2.2.1).trans c.exec)
-    (fun j hj hd => by
-      simp only [rereadSpecs_getElem, accPtr_rereadSpecs, hLens] at hd ⊢
-      exact c.orig j (hL ▸ hj) hd)
+    (hLens.trans (c.table.trans same.symm))
   rwa [accPtr_rereadSpecs] at h
 
 theorem consistent (c : CallerSlotCert s accs ixLen k m) :
@@ -108,7 +115,7 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
   have hF := txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i hnd)
   have hLt : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
   refine ⟨b.validInput, (txAccSpecs_length c metas signers).symm ▸ b.hB.1, hLt, b.hNonDup i hnd,
-    fun j hj hd => ?_, ?_, fun j hj hd => ?_⟩
+    fun j hj hd => ?_, ?_, rfl⟩
   · have hjM : j < metas.length := Nat.lt_trans hj hi
     rw [show (b.specs[j]'(by omega)).key = _ from (txAccSpecs_nonDup_fields c metas signers hjM hd).1,
       show (b.specs[i.val]'hLt).key = _ from hF.1]
@@ -119,9 +126,6 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
     cases e
     · exact hExec
     · exact hExec
-  · change (callerSlotsOfSpecs ACC_MEM_LO b.specs _).getD _ = _
-    rw [b.validInput.origDataLensOfSpecs_accPtr hj hd]
-    rfl
 
 /-- `b.inDirtyDataSlots` writes (account data only) avoid every layout byte. -/
 theorem not_callerHeaderByte_of_inDirtyDataSlots {dirty : List Nat}
