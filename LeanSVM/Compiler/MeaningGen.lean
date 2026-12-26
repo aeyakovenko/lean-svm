@@ -1395,9 +1395,10 @@ def render (m : MonoProgram) (entry : String) (defs : List String) (sig : Lean.N
       s!"      | _ => fun _ => _root_.Option.none,\n" ++
       s!"    {meas}⟩\n\n" ++
       (if s.lifted then "" else source ++ rewrite ++ s!"  svm_same [{", ".intercalate same}]" ++
-        -- The entry's blocks are opened one at a time as the comparison reaches them.
+        -- The entry's blocks, and the functions without a theorem of their own, are opened one at a
+        -- time as the comparison reaches them.
         (if isEntry then
-          s!" blocks [{", ".intercalate st.funs.toList.reverse}]" ++
+          s!" blocks [{", ".intercalate (st.funs.toList.reverse ++ copies)}]" ++
             (if sources.isEmpty then "" else s!" calls [{", ".intercalate sources}]")
         else "") ++ "\n\n")
     if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
