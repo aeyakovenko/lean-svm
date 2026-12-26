@@ -882,6 +882,9 @@ structure CpiWriteWindow where
   dataPtr         : UInt64
   maxLen          : UInt64
   isOwned         : Bool
+  /-- The called program returned a length other than the one it was given: only then does Agave write the two
+  length words (`cpi.rs:1262-1300`). -/
+  lenChanged      : Bool
 
 /-- Capped CPI writeback data length before the absolute Agave account-size clamp:
     growth beyond `origLen` is limited to `MAX_PERMITTED_DATA_INCREASE`. -/
@@ -942,6 +945,7 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
       dataPtr         := info.dataPtr
       maxLen          := maxLen
       isOwned         := isOwned || mode == .committed
+      lenChanged      := memReadU64 proposedMem (info.infoPtr + 16) != info.dataLen
     }
 
 /-- O(1) address-membership check against a precomputed `CpiWriteWindow`. -/
@@ -949,8 +953,7 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
   (a - w.lamportsPtr < 8) ||
   (w.isOwned && (
     (a - w.ownerPtr < 32) ||
-    (a - (w.infoPtr + 16) < 8) ||
-    (a - (w.lamportsPtr + 8) < 8) ||
+    (w.lenChanged && ((a - (w.infoPtr + 16) < 8) || (a - (w.lamportsPtr + 8) < 8))) ||
     (a - w.dataPtr < w.maxLen)))
 
 /-- Agave write-protection & ownership predicate for one `SolAccountInfo`:
@@ -1034,7 +1037,7 @@ def cpiSnapshot (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSna
 
 /-- The account as a call left it: its new length is the one in its slot, not the one the call was made with. -/
 def cpiSnapshotLeft (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSnapshot :=
-  cpiSnapshot mem { info with dataLen := memReadU64 mem (info.lamportsPtr + 8) }
+  cpiSnapshot mem { info with dataLen := memReadU64 mem (info.infoPtr + 16) }
 
 /-- `before`: memory when the call was made. `after`: memory once the call's writes are committed. -/
 def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall :=
@@ -1067,6 +1070,20 @@ theorem cpiGrowthOk_of_small (inv : CpiInvocation) (info : CpiAccountInfo) (newL
       have : newLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by omega
       simp [this]
 
+/-- The info may name another length than the word of the input: Agave then resizes the account to the info's
+length before the call, by the rights of the caller, which must own the account and have it writable
+(`cpi.rs:1108`, `update_callee_account`). -/
+def cpiCallerMayResize (origMem : UInt64 → UInt8) (inv : CpiInvocation) (info : CpiAccountInfo) : Bool :=
+  (cpiCallerPrivileges inv.callerSlotPrivileges origMem info).2 &&
+  memReadBytes origMem info.ownerPtr 32 == inv.callerProgramId &&
+  decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+
+/-- After the call the two length words agree, or neither was touched. -/
+def cpiLensAgree (origMem propMem : UInt64 → UInt8) (info : CpiAccountInfo) : Bool :=
+  memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8) ||
+  (memReadU64 propMem (info.infoPtr + 16) == info.dataLen &&
+    memReadU64 propMem (info.lamportsPtr + 8) == memReadU64 origMem (info.lamportsPtr + 8))
+
 /-- Agave CPI data-length validation, over the non-executable accounts of the call (`cpiActiveInfos`).
 
     Every entry `dataLen` must be the length in the account-view slot at `lamportsPtr + 8`, writable or not and
@@ -1081,7 +1098,7 @@ theorem cpiGrowthOk_of_small (inv : CpiInvocation) (info : CpiAccountInfo) (newL
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
-    (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)) &&
+    (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8) || cpiCallerMayResize origMem inv info) &&
     (match cpiSlotAt inv.callerSlots info.lamportsPtr with
       | none => true
       -- `InvalidRealloc` before the call (`cpi.rs:228-236`)
@@ -1089,12 +1106,11 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     if !cpiMetaAllowsWrite origMem inv info then true
     else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
-      memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8)
+      cpiLensAgree origMem propMem info
     else
       let newInfoLen := memReadU64 propMem (info.infoPtr + 16)
-      let newSlotLen := memReadU64 propMem (info.lamportsPtr + 8)
       (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
-      (newInfoLen == newSlotLen) &&
+      cpiLensAgree origMem propMem info &&
       (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
       (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)
 
