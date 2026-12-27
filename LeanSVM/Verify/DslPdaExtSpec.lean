@@ -107,7 +107,7 @@ def ptrsAbove (spec : PdaSeedSpecExt ι) (p : Query.Cursor ι) (sp : UInt64) : P
 
 end PdaSeedSpecExt
 
-/-- Lift any legacy `PdaSeedSpec` into `PdaSeedSpecExt` without losing semantics. -/
+/-- Lift any `PdaSeedSpec` into `PdaSeedSpecExt` without losing semantics. -/
 def liftPdaSeedSpec {ι : Type} (spec : PdaSeedSpec ι) : PdaSeedSpecExt ι where
   tag   := spec.tag
   seed1 := match spec.seed1 with | none => .none | some k => .key k

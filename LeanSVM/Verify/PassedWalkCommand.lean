@@ -261,7 +261,7 @@ syntax (name := passedWalkCmd) "svm_passed_walk " ident " := " ident : command
           if h : i ≥ count then return ()
           else
             $body:ident acc first run
-            $loop:ident (← LeanSVM.AccountView.nextCursor acc) first run count (i + 1)
+            $loop:ident (← LeanSVM.AccountView.nextPassed acc) first run count (i + 1)
         termination_by (count - i).toNat
         decreasing_by exact LeanSVM.Verify.PassedWalk.up h))
       let model := mkIdent model

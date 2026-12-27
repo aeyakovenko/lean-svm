@@ -127,7 +127,7 @@ private theorem svmCoreProg_route {b : Bool} {ks Wd ix db post}
       · simp_all
     · cases h
   · cases h
-/-- Multi-op `Svm.Reach` solvency theorem: ZERO assumed own-op delta or backing hypotheses. -/
+/-- Multi-op `Svm.Reach` solvency theorem: no assumed own-op delta or backing hypotheses. -/
 theorem svmCore_reach_preserves_solvency {Wd : Svm.World} {pid vaultKey : Svm.Key} {ks : List Svm.Key}
     (hNd : ks.Nodup) (hVaultOut : vaultKey ∉ ks)
     (hForeignBack : ∀ q ix db post, q ≠ pid → (Wd q).1 ix db = .ok post →

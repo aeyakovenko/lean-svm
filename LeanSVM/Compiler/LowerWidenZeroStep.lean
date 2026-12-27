@@ -2,8 +2,8 @@ import LeanSVM.Compiler.LowerValue
 import LeanSVM.Verify.Hygiene
 
 /-!
-Modular leaf lemmas for fact-checked zero-instruction widening (`UInt8/16/32.toUInt*`)
-(Step 98e2e+, Ref #69, #70).
+Leaf lemmas for fact-checked zero-instruction widening (`UInt8/16/32.toUInt*`)
+
 -/
 
 namespace LeanSVM.Compiler.LowerWidenZeroStep

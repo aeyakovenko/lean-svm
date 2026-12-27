@@ -335,12 +335,16 @@ private theorem writeback_le {old new : UInt64} {bound : Nat} (kept : old.toNat 
 /-- The window of an account the runtime recorded, in a call whose length checks passed, ends in the input. -/
 theorem window_in_input {m p : Memory} {inv : CpiInvocation} {i : CpiAccountInfo} {cs : CpiCallerSlot}
     (acc : Account i) (slot : cpiSlotAt inv.callerSlots i.lamportsPtr = some cs) (found : Slot cs)
+    (lens : cpiInfoLensValid inv.callerSlots inv.infos = true)
     (checked : cpiDataLensValid m p inv (cpiActiveInfos m inv) = true) (active : i ∈ cpiActiveInfos m inv)
     (write : cpiMetaAllowsWrite m inv i = true) :
     i.lamportsPtr.toNat + 16 + (cpiWritebackDataLen i.dataLen (memReadU64 p (i.infoPtr + 16))).toNat ≤ 2 ^ 64 := by
   have one := List.all_eq_true.1 checked i active
-  simp only [slot, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at one
-  obtain ⟨⟨_, kept⟩, rest⟩ := one
+  simp only [write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at one
+  obtain ⟨_, rest⟩ := one
+  have kept : i.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+    have one := List.all_eq_true.1 lens i (cpiActiveInfos_mem active)
+    simpa only [slot, decide_eq_true_eq] using one
   have grown : cpiGrowthOk inv i (memReadU64 p (i.infoPtr + 16)) = true := by
     cases h : cpiGrowthOk inv i (memReadU64 p (i.infoPtr + 16))
     · rw [h] at rest
@@ -674,6 +678,7 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
       cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs)
     (slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs)
     (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat)
+    (lens : cpiInfoLensValid (invocation m env a).callerSlots (invocation m env a).infos = true)
     (checked : cpiDataLensValid m p (invocation m env a) (cpiActiveInfos m (invocation m env a)) = true) :
     ∀ i ∈ cpiActiveInfos m (invocation m env a),
       i.lamportsPtr.toNat + 16 + (memReadU64 (cpiMemory m p env (invocation m env a)) (i.infoPtr + 16)).toNat
@@ -700,9 +705,11 @@ theorem lengths_fit {env : SvmMeta} {a : Args} {m p : Memory}
         ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
     intro k hk write ck slotK
     have one := List.all_eq_true.1 checked k hk
-    simp only [slotK, write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
-      decide_eq_true_eq] at one
-    obtain ⟨⟨_, kept⟩, rest⟩ := one
+    simp only [write, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at one
+    obtain ⟨_, rest⟩ := one
+    have kept : k.dataLen.toNat ≤ ck.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+      have one := List.all_eq_true.1 lens k (cpiActiveInfos_mem hk)
+      simpa only [slotK, decide_eq_true_eq] using one
     have grown : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16)) = true := by
       cases h : cpiGrowthOk (invocation m env a) k (memReadU64 p (k.infoPtr + 16))
       · rw [h] at rest
@@ -819,7 +826,8 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
     {m₁ m₂ : Memory} (agree : MemAgreeOutside priv m₁ m₂)
     (handler : RuntimeCpiPrivacy.HostRespectsPrivate priv env.cpiHandler env.cpiReturnDataHandler)
     (baseline : env.cpiBaselineMem = none) (seen : CallSeen priv env a m₁)
-    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat) :
+    (below : a.2.2.1.toNat = 0 ∨ a.2.1.toNat + 56 * a.2.2.1.toNat ≤ ACC_MEM_LO.toNat)
+    (lens : cpiInfoLensValid (invocation m₁ env a).callerSlots (invocation m₁ env a).infos = true) :
     HostMemoryContract priv env a m₁ m₂ := by
   have inv : invocation m₁ env a = invocation m₂ env a :=
     invocation_agree seen.header seen.infoArray agree
@@ -859,7 +867,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
       dataLensEq := data_lengths_agree low seen agree proposed records
       dataIncEq := data_increase_agree low seen agree proposed records
       returnedEq := fun checked => returned_agree low seen agree committed records
-        (lengths_fit seen.infos seen.recorded seen.slots below checked)
+        (lengths_fit seen.infos seen.recorded seen.slots below lens checked)
       windowsEq := windows
       windowsDisjoint := fun checked w h => ?_ }
   rw [← windows] at h
@@ -876,7 +884,7 @@ theorem contract_of_seen (low : ∀ a, priv a → a.toNat < ACC_MEM_LO.toNat) {e
   refine window_misses low _ acc.low ?_ acc.owner acc.data (records i inside)
   dsimp only
   split
-  · exact window_in_input acc slot found checked active (by simpa using write)
+  · exact window_in_input acc slot found lens checked active (by simpa using write)
   · have := acc.high
     change i.lamportsPtr.toNat + 16 + 0 ≤ 2 ^ 64
     omega

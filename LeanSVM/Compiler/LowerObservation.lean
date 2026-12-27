@@ -1,6 +1,6 @@
 /-
   LeanSVM.Compiler.LowerObservation
-  Step 1 of the atomic compiler-verification observation interface (`aeyakovenko/lean-svm#69`/`#70`):
+  The observation interface of compiler verification:
   1. Observation boundary types `Input` (isolating compiler-private stack/scratch addresses via
      `privateRegion : UInt64 → Prop`) and `Output` (return code, final memory, final `SvmMeta`).
   2. `IRHalts` / `IRHaltsWithFuel` wrapping `ProgramRefinement.evalIRProg` with
@@ -9,8 +9,6 @@
      `trans`), monotonicity in `privateRegion` (`weaken_private`), and `obsEq_iff` bridge.
   4. Concrete non-vacuity witnesses (`witness_private_stack_write` and
      `witness_observable_write_distinguished`) running concrete `SbfIR.Program`s.
-
-  Complete kernel proofs, strictly standard axioms `[propext, Classical.choice, Quot.sound]`.
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.Compiler.ObservationCore
@@ -104,7 +102,7 @@ theorem CursorObsEq.symm {x : Input} {a b : Output} (h : CursorObsEq x a b) :
 theorem CursorObsEq.trans {x : Input} {a b c : Output}
     (h : CursorObsEq x a b) (h' : CursorObsEq x b c) : CursorObsEq x a c := ObsEq.trans h h'
 
-/-- Exact cursor equality recovers the legacy policy, so no exact theorem needs weakening. -/
+/-- Cursor equality gives the policy with an empty private region, so no exact theorem needs weakening. -/
 theorem CursorObsEq.exact {x : Input} {a b : Output} (h : CursorObsEq x a b)
     (hsp : a.finalHost.stackSp = b.finalHost.stackSp) : ObsEq x a b := by
   refine ⟨h.1, ?_, h.2.2⟩

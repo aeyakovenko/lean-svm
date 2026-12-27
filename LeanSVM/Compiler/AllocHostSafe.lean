@@ -31,7 +31,9 @@ def InvokeSafe (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input) : 
     ReachD p ec hs x f fc d saved D (.stmts (.syscall dst "sol_invoke_signed_c" args :: ss)) ir env →
     ∀ machMem, MemAgreeOutside x.privateRegion ir.mem machMem →
       RuntimeHostSafety.HostRespectsPrivate x.privateRegion env.cpiHandler env.cpiReturnDataHandler →
-      (∀ a, ¬ x.privateRegion a) ∨ HostMemoryContract x.privateRegion env (evalCallArgs ir args) ir.mem machMem
+      (∀ a, ¬ x.privateRegion a) ∨ HostMemoryContract x.privateRegion env (evalCallArgs ir args) ir.mem machMem ∨
+      (solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs ir args) ir.mem env = none ∧
+        solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs ir args) machMem env = none)
 
 theorem invokeSafe_of_noInvoke {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
     (none : programUsesSyscall p "sol_invoke_signed_c" = false) : InvokeSafe p ec hs x := by

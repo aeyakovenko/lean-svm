@@ -72,7 +72,7 @@ theorem cpi_syscallArgsSafe_of_contract (vis prot priv : Ptr → Prop)
     {env : Host} {irMem machMem : UInt64 → UInt8}
     (hc : HostMemoryContract priv env a irMem machMem) :
     SyscallArgsSafe vis prot priv "sol_invoke_signed_c" a env irMem machMem :=
-  .inr hc
+  .inr (.inl hc)
 
 /-! ## 2. Runtime admissibility from a frame layout -/
 
@@ -534,7 +534,7 @@ theorem cpiHostWitness_hostSafe :
       exact hTable
     rw [hTableEnv] at hcs
     exact callerSlots_of_valid hv cs hcs
-  exact .inr <| zeroIxCpiContract hAgPriv
+  exact .inr <| .inl <| zeroIxCpiContract hAgPriv
     ((RuntimeHostHandlers.reach_host_handlers hr.toReach).2.2 hContract.cpiBaselineNone)
     hResp hLowVis hIxVis hZeros fun cs hcs => by
       obtain ⟨hK0, hK1, hO0, hO1, hL0, hL1, hD0, hD1⟩ := hSlotsBd cs hcs
@@ -653,7 +653,7 @@ theorem sysInvokeSignedC_zeroIx_ok {mem : Memory} {env : Host} {payload pid : Li
   unfold sysInvokeSignedC
   split
   · next hBad =>
-    simp [beq_false_of_ne hIx] at hBad
+    simp [beq_false_of_ne hIx, decodeCpiInfos, cpiInfoLensValid] at hBad
   · dsimp only [SvmState.ofMemMeta]
     rw [show decodeCpiInvocation mem ixPtr 0 0 0 0 env.callerProgramId
       env.txDataAllocated env.callerSlotPrivileges env.slot env.epochStartTimestamp env.epoch

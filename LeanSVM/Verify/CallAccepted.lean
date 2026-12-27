@@ -143,14 +143,7 @@ theorem Caller.admitted (C : Caller b s) {u : SvmState} {call : CpiCallArgs} {pr
   refine ⟨u.mem, ?_, ?_, ?_, ?_⟩
   · refine List.all_eq_true.mpr fun info h => ?_
     obtain ⟨h1, h2, h3⟩ := hAll info (cpiActiveInfos_mem h)
-    have within := expectedCpiInfosList_recorded (inv := call.inv u) _ views wire.origDataLens
-      (fun a ha => by
-        obtain ⟨i, rfl, hnd, -⟩ := hViews a ha
-        exact (C.slot hnd).2.2.1) info (wire.infos ▸ cpiActiveInfos_mem h)
-    refine Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr ⟨by rw [← h1, beq_self_eq_true, Bool.true_or], ?_⟩, ?_⟩
-    · split
-      · rfl
-      · exact decide_eq_true (within _ (by assumption))
+    refine Bool.and_eq_true_iff.mpr ⟨by rw [← h1, beq_self_eq_true, Bool.true_or], ?_⟩
     split
     · rfl
     · simp [cpiGrowthOk, cpiLensAgree, ← h1, h2, h3]

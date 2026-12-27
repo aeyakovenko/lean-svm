@@ -7,7 +7,7 @@
     before the syscall runs, `V3Fault.computationalBudgetExceeded` on shortfall)
   - Full execution for all `V3Insn` extensions (`JMP32`, `LE`/`BE`, `NEG32`, `CALL_REG`)
   - Dense `RegFile` runner (`v3MachineRunFast`, `@[csimp] v3MachineRun_eq_fast`): `O(1)` register reads
-  - Universal single-step & multi-step agreement with `RawSbpfMachine` (`v3_agrees_with_raw`)
+  - Single-step and multi-step agreement with `RawSbpfMachine` (`v3_agrees_with_raw`)
   - `decide +kernel` witnesses incl. real `emitElf` + `verifyProgram` + `v3MachineRun`.
 -/
 import LeanSVM.SBPF.RequisiteVerifier
@@ -329,7 +329,7 @@ def v3MachineRunFast (bytes : ByteArray) (n : Nat) (vs : V3MachineState) : V3Mac
   exact congrFun (congrFun (stepRun_eq_TR _ _ (fun _ => rfl) (fun _ _ _ h => by rw [v3MachineRun, h])
     (fun _ _ h => by rw [v3MachineRun, h])) n) vs
 
-/-! ### 3. Universal Agreement with `RawSbpfMachine` (`v3_agrees_with_raw`) -/
+/-! ### 3. Agreement with `RawSbpfMachine` (`v3_agrees_with_raw`) -/
 
 def memAccessOk (vs : V3MachineState) : SBPF.Insn → Bool
   | .ldx sz _ s off => checkMemoryAccess vs.regions .load (vs.regs s + signExt16 off) (memSizeBytes sz)
@@ -420,7 +420,7 @@ private theorem v3StepCore_eq (vs : V3MachineState) (insn : SBPF.Insn) (adv : Na
   | neg64 _ | lddw _ _ | lddwRodata _ _ | ldx _ _ _ _ | stx _ _ _ _ | stImm _ _ _ _ =>
     exact v3ApplyCoreStraight_eq vs adv _ hRun hMem
 
-/-- **THEOREM (`v3_agrees_with_raw_step`)**: Single-step agreement between `V3Machine` and
+/-- Single-step agreement between `V3Machine` and
     `RawSbpfMachine` whenever the meter covers the instruction and its syscall charge
     (`insnSyscallCu vs insn < cuRemaining`), `decodeInsnAt` yields a core instruction, and all
     memory accesses lie in mapped regions with matching write permissions. -/
@@ -451,7 +451,7 @@ def v3CoreStepSafe (bytes : ByteArray) (vs : V3MachineState) : Prop :=
   vs.status = .running → ∃ insn adv, decodeInsnAt bytes vs.pc = some (insn, adv) ∧
     memAccessOk vs insn = true ∧ insnSyscallCu vs insn < vs.cuRemaining
 
-/-- **THEOREM (`v3_agrees_with_raw`)**: Multi-step agreement between `v3MachineRun` and
+/-- Multi-step agreement between `v3MachineRun` and
     `rawMachineRun` over any safe core prefix. -/
 theorem v3_agrees_with_raw (bytes rodata : ByteArray) (n : Nat) (vs : V3MachineState)
     (hSafe : ∀ k, k < n → v3CoreStepSafe bytes (v3MachineRun bytes k vs)) :

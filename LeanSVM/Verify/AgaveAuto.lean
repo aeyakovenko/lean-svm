@@ -320,6 +320,7 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
         s.callerSlots)) = true)
+    (recorded : cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem ap al.toNat) = true)
     (baseOk : s.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
         s.cpiBaselineSlots = true)
@@ -353,7 +354,7 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
   have notWrap := UInt64.not_lt.mpr budget.1
   have notOver := UInt64.not_lt.mpr budget.2
   unfold sysInvokeSignedC
-  simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, decide_false, Bool.or_self,
+  simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, recorded, decide_false, Bool.or_self,
     Bool.false_eq_true, ↓reduceIte, priv, pinned, Bool.not_true, Bool.or_self, baseGuard, callee, bne_self_eq_false,
     balanced, Bool.not_true, dataLens, notWrap, notOver]
   exact ⟨_, rfl⟩

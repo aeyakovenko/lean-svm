@@ -269,7 +269,6 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     (base : x.hostState.cpiBaselineMem = none) (clear : CallsClear (Seen cpiPriv) p x) :
     InvokeSafe p ec hs x := by
   intro f fc d saved dst args ss D ir env reach machMem agree handler
-  refine .inr ?_
   have head := reach_invoke_header walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
   have irReach := reach_to_irReach reach.toReach
   obtain ⟨blk, entry⟩ : ∃ blk, findBlock? p.entry.blocks.toList 0 = some blk := by
@@ -279,7 +278,25 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
   obtain ⟨bid, at_⟩ := irReach_cursor entry irReach
   have baseline : env.cpiBaselineMem = none := baseline_reach at_ base
   have array := head.2.2.2.2.2
-  have notRejected : ¬ Rejected (evalCallArgs ir args) := by
+  by_cases lens : cpiInfoLensValid env.callerSlots
+      (decodeCpiInfos ir.mem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat) = true
+  case neg =>
+    have refused (mem : UInt64 → UInt8)
+        (same : decodeCpiInfos mem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat =
+          decodeCpiInfos ir.mem (evalCallArgs ir args).2.1 (evalCallArgs ir args).2.2.1.toNat) :
+        solanaSyscallSem.call "sol_invoke_signed_c" (evalCallArgs ir args) mem env = none := by
+      have rejected : Rejected (evalCallArgs ir args) (SvmState.ofMemMeta mem env).mem
+          (SvmState.ofMemMeta mem env).callerSlots := by
+        change (_ || _ || _ || !cpiInfoLensValid env.callerSlots (decodeCpiInfos mem _ _)) = true
+        rw [same, Bool.not_eq_true _ |>.mp lens]
+        simp
+      change (match sysInvokeSignedC _ _ _ _ _ (SvmState.ofMemMeta mem env) with
+        | .ok rc s => some (rc, s.mem, s.toMeta)
+        | .err _ _ => none) = none
+      rw [rejected_err rejected]
+    exact .inr (.inr ⟨refused _ rfl, refused _ (CpiContract.decodeInfos_agree agree _ _ head.2.2.2.2.1).symm⟩)
+  refine .inr (.inl ?_)
+  have notRejected : ¬ Rejected (evalCallArgs ir args) ir.mem env.callerSlots := by
     have header := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
     have zero : (0 : UInt64).toNat = 0 := rfl
     have most : (255 : UInt64).toNat = 255 := rfl
@@ -288,7 +305,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       have nonzero : (evalCallArgs ir args).2.2.1.toNat ≠ 0 := fun h => used (UInt64.toNat_inj.mp h)
       obtain ⟨few, at_, _⟩ := array.resolve_left nonzero
       exact ⟨few, fun h => by rw [h] at at_; exact Nat.lt_irrefl _ at_⟩
-    simp only [Rejected, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq,
+    simp only [Rejected, lens, Bool.not_true, Bool.or_false, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq,
       not_or, not_and]
     refine ⟨⟨header, fun used => (some used).2⟩, fun over => ?_⟩
     have over := UInt64.lt_iff_toNat_lt.mp over
@@ -307,7 +324,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
       metaKeys := part.metaKeys
       infos := part.infos
       recorded := part.recorded
-      slots := part.slots } (array.imp_right fun x => x.2.2)
+      slots := part.slots } (array.imp_right fun x => x.2.2) lens
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where

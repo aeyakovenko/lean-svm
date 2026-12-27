@@ -6,19 +6,19 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPubkeyQuery
 
-Deliverable for `lean-svm#128` Item `#23` — 32-byte `Pubkey` reads, constant-key / zero-key
+32-byte `Pubkey` reads, constant-key / zero-key
 comparisons in `Query`, and 32-byte `putPubkey` writes with generic frame lemmas:
-1. **32-byte `Pubkey` reads in `Query`:**
+1. 32-byte `Pubkey` reads in `Query`:
    - `pubkeyField i off : Query ι l Pubkey` (4 `loadU64`s, `bounded := Fits x i off 32`).
    - `argPubkey o : Query ι l Pubkey` and `argPubkeyAt o : Query ι l Pubkey` (instruction args).
-2. **Constant-key & zero-key comparisons in `Query` (pure scalar BPF, 0 heap):**
+2. Constant-key & zero-key comparisons in `Query` (pure scalar BPF, 0 heap):
    - `pubkeyFieldEqConst i off expected`, `pubkeyFieldIsZero i off`, `pubkeyFieldNonZero i off`.
    - `keyEqConst k expected`, `keyIsZero k`, `keyNonZero k` (works on `.program`, `.account i`,
      `.owner i`, and `.field i off`).
    - Checked guard wrappers `requirePubkeyFieldEqConst`, `requirePubkeyFieldIsZero`,
      `requirePubkeyFieldNonZero`, `requireKeyEqConst`, `requireKeyIsZero`, `requireKeyNonZero`
      with `bounded`, `eval_ok_iff`, and `eval_err_iff` theorems.
-3. **32-byte `Pubkey` writes (`putPubkey`) + generic readback & frame lemmas:**
+3. 32-byte `Pubkey` writes (`putPubkey`) + generic readback & frame lemmas:
    - `putPubkey off pk next : LeanSVM.Writes` (4 word writes), `apply_putPubkey_read_self`,
      `apply_putPubkey_read_other_byte`, `apply_putPubkey_preserves_other_u64`,
      `apply_putPubkey_preserves_other_pubkey`, and `putPubkey_fits`.
@@ -287,7 +287,7 @@ variable {ι : Type} {l : Nat}
       Query.result, byteArrayReadPubkey, pubkey_or4_bne_zero]
     rfl⟩
 
-/-- Compare ANY `Query.Key ι` (`.program`, `.account i`, `.owner i`, or `.field i off`)
+/-- Compare any `Query.Key ι` (`.program`, `.account i`, `.owner i`, or `.field i off`)
     against a constant `expected : Pubkey` using 4 scalar `UInt64` comparisons. -/
 @[inline] def keyEqConst (k : Query.Key ι) (expected : Pubkey) : Query ι l Bool :=
   ⟨fun p => do
@@ -307,7 +307,7 @@ variable {ι : Type} {l : Nat}
     change SvmStep.ok (decide (readPubkey s (k.ptr p) = expected)) s = _
     rw [hKey]⟩
 
-/-- Check whether ANY `Query.Key ι` equals `Pubkey.zero`. -/
+/-- Check whether any `Query.Key ι` equals `Pubkey.zero`. -/
 @[inline] def keyIsZero (k : Query.Key ι) : Query ι l Bool :=
   ⟨fun p => do
       let base := k.ptr p
@@ -326,7 +326,7 @@ variable {ι : Type} {l : Nat}
     change SvmStep.ok (decide (readPubkey s (k.ptr p) = Pubkey.zero)) s = _
     rw [hKey]⟩
 
-/-- Check whether ANY `Query.Key ι` is non-zero. -/
+/-- Check whether any `Query.Key ι` is non-zero. -/
 @[inline] def keyNonZero (k : Query.Key ι) : Query ι l Bool :=
   ⟨fun p => do
       let base := k.ptr p

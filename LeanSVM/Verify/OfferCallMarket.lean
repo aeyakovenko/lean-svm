@@ -20,6 +20,7 @@ structure Needs {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (C : Ctx n c ms sg ix pid) : Prop where
   rest : C.x.rest = trailingEntries c ms sg n
+  static : Static h C
   ixHigh : STACK_MEM_HI.toNat ≤ C.ixPtr.toNat
   pidHigh : STACK_MEM_HI.toNat ≤ C.pidPtr.toNat
   pidSmall : C.pidPtr.toNat + 32 ≤ 2 ^ 64
@@ -161,14 +162,16 @@ theorem refs_matches (slot : Fin n → Ptr) (x : Query.Inputs (Fin n)) {s : SvmS
     (keys : ∀ (k : Nat) (lt : k < refs.length), s.readU64 (run + (64 + UInt64.ofNat (8 * k))) =
       AccountView.keyPtr (slot refs[k].2))
     (same : ∀ r ∈ refs, readPubkey s (data + r.1) = byteArrayReadPubkey e.acct.data r.1.toNat ∧
-      readPubkey s (AccountView.keyPtr (slot r.2)) = x.key r.2) :
+      readPubkey s (AccountView.keyPtr (slot r.2)) = x.key r.2)
+    (inside : ∀ r ∈ refs, 0x400000000 ≤ (AccountView.keyPtr (slot r.2)).toNat ∧
+      (AccountView.keyPtr (slot r.2)).toNat + 32 < 2 ^ 64) :
     Matches (checkRefs refs 64 data run s)
       (if ∀ r ∈ refs, byteArrayReadPubkey e.acct.data r.1.toNat = x.key r.2 then .ok ()
         else .error Err.invalidAccountData : Except UInt64 Unit)
       (fun _ _ t => t = s) := by
   split
   · rename_i all
-    refine ⟨(), s, PassedWalk.checkRefs_runs slot refs 64 keys (fun r m => ?_), rfl⟩
+    refine ⟨(), s, PassedWalk.checkRefs_runs slot refs 64 keys (fun r m => ?_) inside, rfl⟩
     rw [(same r m).1, (same r m).2, all r m]
   · rename_i not
     cases done : checkRefs refs 64 data run s with

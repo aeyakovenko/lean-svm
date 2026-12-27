@@ -2,8 +2,8 @@ import LeanSVM.Compiler.LowerABIFrames
 import LeanSVM.Verify.Hygiene
 
 /-!
-Modular leaf lemmas for suspended trivial tail frames under `ABIFramesScoped`
-(Step 98f3b, Ref #69, #70).
+Leaf lemmas for suspended trivial tail frames under `ABIFramesScoped`
+
 -/
 
 namespace LeanSVM.Compiler.LowerTailTaggedWait

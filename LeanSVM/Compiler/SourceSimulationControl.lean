@@ -1,11 +1,10 @@
 /-
-  LeanSVM.Compiler.SourceSimulationControl (Milestone M14b, `#169`):
+  LeanSVM.Compiler.SourceSimulationControl:
   Control-flow and helper Lean-to-Mono simulation rules (`sim_cases`, `sim_join`,
   `sim_helperCall`, `sim_tailLoop`, `sim_dispatch`) and a concrete 2-opcode dispatch
   regression witness calling a branching helper function whose `SourceCorrespondenceOn`
-  is discharged compositionally using ONLY `SourceSim.to_sourceCorrespondenceOn`,
-  `sim_dispatch`, `sim_helperCall`, `sim_cases`, and M14a primitive rules.
-  Strictly standard axioms `[propext, Classical.choice, Quot.sound]`.
+  is discharged compositionally using only `SourceSim.to_sourceCorrespondenceOn`,
+  `sim_dispatch`, `sim_helperCall`, `sim_cases`, and the primitive rules.
 -/
 import LeanSVM.Compiler.SourceSimulationPrim
 import LeanSVM.Verify.Hygiene
@@ -403,9 +402,9 @@ theorem clampAddHelper_sim (ptr : Ptr) (delta : UInt64) :
         (fun _ _ => ⟨rfl, rfl, by decide, by decide⟩) (fun h => by cases h)) hStore
 
 /-- Non-vacuous compositional regression witness: `dispatchEntry`'s `SourceCorrespondenceOn`
-    over `RuntimeInputContract` is discharged compositionally using ONLY
+    over `RuntimeInputContract` is discharged compositionally using only
     `SourceSim.to_sourceCorrespondenceOn`, `sim_dispatch`, `sim_helperCall`, `sim_cases`,
-    and M14a primitive rules. -/
+    and the primitive rules. -/
 theorem dispatchEntry_sourceCorrespondenceOn :
     SourceCorrespondenceOn RuntimeInputContract dispatchEntry dispatchMono [] := by
   apply SourceSim.to_sourceCorrespondenceOn (R := valRepUnit) (param := 0) (body := dispatchBody) rfl

@@ -54,16 +54,19 @@ noncomputable def guardHandler (C : Clear) (h : Handler) : Handler :=
 noncomputable def guardHost (C : Clear) (h : SvmMeta) : SvmMeta :=
   { h with cpiHandler := guardHandler C h.cpiHandler }
 
-/-- The arguments of a call that the syscall refuses before it reads memory. -/
-def Rejected (a : Args) : Prop := (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255) = true
+/-- A call that the syscall refuses before it asks the handler: on its arguments, or because an info says that its
+    account grew by more than a call allows. -/
+def Rejected (a : Args) (mem : UInt64 → UInt8) (slots : List CpiCallerSlot) : Prop :=
+  (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255 ||
+    !cpiInfoLensValid slots (decodeCpiInfos mem a.2.1 a.2.2.1.toNat)) = true
 
 /-- The host call `sym` satisfies `C`, if it is a call to another program that the syscall does not refuse on its
-    arguments. -/
+    arguments or its infos' lengths. -/
 def ClearCall (C : Clear) (sym : String) (a : Args) (mem : UInt64 → UInt8) (host : SvmMeta) : Prop :=
-  sym = "sol_invoke_signed_c" → ¬ Rejected a → C mem (invocation mem host a)
+  sym = "sol_invoke_signed_c" → ¬ Rejected a mem host.callerSlots → C mem (invocation mem host a)
 
 omit [GuardCode] in
-private theorem rejected_err {a : Args} (h : Rejected a) (s : SvmState) :
+theorem rejected_err {a : Args} {s : SvmState} (h : Rejected a s.mem s.callerSlots) :
     sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 s = .err 1 s := by
   unfold sysInvokeSignedC Rejected at *
   rw [ite_eq_left h]
@@ -97,14 +100,15 @@ theorem invoke_same (a b c d e : UInt64) (g : Handler) (s : SvmState)
   all_goals rfl
 
 private theorem invoke_refused (a b c d e : UInt64) (g : Handler) (s : SvmState)
-    (taken : ¬ Rejected (a, b, c, d, e))
+    (taken : ¬ Rejected (a, b, c, d, e) s.mem s.callerSlots)
     (fails : (g s.mem (invocation s.mem s.toMeta (a, b, c, d, e))).1 = G.code) :
     ∃ t, sysInvokeSignedC a b c d e { s with cpiHandler := g } = .err G.code t := by
   change (g s.mem (decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots)).1
     = G.code at fails
   unfold sysInvokeSignedC
-  rw [ite_eq_right (show ¬ (a == 0 || (c != 0 && b == 0) || c > 255) = true from taken)]
+  rw [ite_eq_right (show ¬ (a == 0 || (c != 0 && b == 0) || c > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem b c.toNat)) = true from taken)]
   dsimp only
   generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId s.txDataAllocated s.callerSlotPrivileges s.slot
     s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent s.callerSlots = inv at fails ⊢
@@ -160,7 +164,7 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
         fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2) := by
   by_cases invoke : sym = "sol_invoke_signed_c"
   · subst invoke
-    by_cases rejected : Rejected a
+    by_cases rejected : Rejected a mem host.callerSlots
     · change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2
             (SvmState.ofMemMeta mem (guardHost C host)) with
           | .ok rc s' => some (rc, s'.mem, s'.toMeta)
@@ -168,7 +172,8 @@ theorem call_guard {C : Clear} {sym : String} {a : Args} {mem : UInt64 → UInt8
         (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta mem host) with
           | .ok rc s' => some (rc, s'.mem, s'.toMeta)
           | .err _ _ => none).map fun (r : UInt64 × (UInt64 → UInt8) × SvmMeta) => (r.1, r.2.1, guardHost C r.2.2)
-      rw [rejected_err rejected, rejected_err rejected]
+      rw [rejected_err (s := SvmState.ofMemMeta mem (guardHost C host)) rejected,
+        rejected_err (s := SvmState.ofMemMeta mem host) rejected]
       rfl
     have same := invoke_same a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (guardHandler C host.cpiHandler)
       (SvmState.ofMemMeta mem host) (by
@@ -888,7 +893,9 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
   have atSource : ClearCall C sym t mach.mem c0.env := by
     intro invoke taken
     rw [inv]
-    exact callClear sym args xs t rfl atoms scalars invoke taken
+    have slots := congrArg SvmMeta.callerSlots envEq
+    change c0.env.callerSlots = mach.host.callerSlots at slots
+    exact callClear sym args xs t rfl atoms scalars invoke (slots ▸ taken)
   have at0 : ClearCall C sym (evalCallArgs c0.st rs) c0.st.mem c0.env := by
     intro invoke taken
     have off := cellClean.headers blk (guardCursor C c0) d rs rest found reached (invoke ▸ head)
@@ -897,7 +904,13 @@ theorem ir_refused_clear_of_source_clear {C : Clear} {ctx : LowerCertificate.Low
     have back : MemAgreeOutside (CellByte ctx.target.allocates) mach.mem c0.st.mem := fun a h => (agree a h).symm
     have same : invocation c0.st.mem c0.env t = invocation mach.mem c0.env t :=
       CpiContract.invocation_agree off.1 off.2 agree
-    exact stable _ _ _ back (same ▸ atSource invoke taken)
+    have infos : decodeCpiInfos c0.st.mem t.2.1 t.2.2.1.toNat = decodeCpiInfos mach.mem t.2.1 t.2.2.1.toNat :=
+      congrArg CpiInvocation.infos same
+    have taken' : ¬ Rejected t mach.mem c0.env.callerSlots := by
+      unfold Rejected at taken ⊢
+      rw [← infos]
+      exact taken
+    exact stable _ _ _ back (same ▸ atSource invoke taken')
   have none : solanaSyscallSem.call sym t c0.st.mem (guardHost C c0.env) = .none := stops
   refine ⟨blk, _, found, (reach_back arity (inProg_block (p := ctx.target) List.mem_cons_self found) reached).2 _
     (refusedAt_call (c := guardCursor C c0) head ?_), ?_⟩

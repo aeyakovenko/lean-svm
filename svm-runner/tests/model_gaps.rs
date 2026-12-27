@@ -371,6 +371,18 @@ fn a_length_raised_before_a_call_has_the_same_limit() {
 }
 
 #[test]
+fn a_length_over_the_limit_is_refused_before_the_callee() {
+    assert_eq!(after_tampering("raiseToLimit", "refuse", 1), Err(InstructionError::Custom(7)));
+    assert_eq!(after_tampering("raiseOverLimit", "refuse", 1), Err(InstructionError::InvalidRealloc));
+}
+
+/// The model refuses this one (`lean-svm#267`): the info is of an account that no meta names.
+#[test]
+fn a_length_beside_the_metas_is_not_checked_by_solana() {
+    assert_eq!(after_tampering("lieBesideMetas", "idle", 2), Ok((vec![], 8)));
+}
+
+#[test]
 fn a_call_knows_accounts_by_the_runtimes_record() {
     assert_eq!(after_tampering("renameKey", "idle", 1), Err(InstructionError::MissingAccount));
     assert_eq!(after_tampering("overwriteMarker", "idle", 3), Ok((vec![], 8)));

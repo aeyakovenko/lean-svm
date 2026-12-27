@@ -397,6 +397,17 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
     CpiContract.invocation_agree header array near
   have seen : CpiSafe.Seen (CellByte true) m₂ (LowerSyscallFraming.invocation m₂ env a) :=
     same ▸ { shown with metaKeys := fun k hk => shown.metaKeys k (RuntimeCpiPrivacy.eqDecodeCpiMetas near shown.metas ▸ hk) }
+  have lens : cpiInfoLensValid env.callerSlots (decodeCpiInfos m₂ a.2.1 a.2.2.1.toNat) = true := by
+    refine Classical.byContradiction fun no => ?_
+    change (match sysInvokeSignedC a.1 a.2.1 a.2.2.1 a.2.2.2.1 a.2.2.2.2 (SvmState.ofMemMeta m₂ env) with
+      | .ok rc s => some (rc, s.mem, s.toMeta)
+      | .err _ _ => none) = some (rv, mem', env') at run
+    unfold sysInvokeSignedC at run
+    rw [ite_eq_left] at run
+    · cases run
+    change (_ || _ || _ || !cpiInfoLensValid env.callerSlots (decodeCpiInfos m₂ a.2.1 a.2.2.1.toNat)) = true
+    rw [Bool.not_eq_true _ |>.mp no]
+    simp
   have whole : CpiContract.CallSeen (CellByte true) env a m₂ :=
     { header := header
       infoArray := array
@@ -409,7 +420,7 @@ private theorem invoke_twin {a : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
       recorded := seen.recorded
       slots := seen.slots }
   have contract : HostMemoryContract (CellByte true) env a m₂ m₁ :=
-    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below
+    CpiContract.contract_of_seen cell_below_acc agree handler baseline whole below lens
   have frame := invokeSigned_spillFrame_sub (CellByte true) (CellByte true) (CellByte true) (fun _ h => h)
     (fun _ h => h) a env m₂ m₁ rv mem' env' agree contract
   obtain ⟨mem'', run'⟩ := frame.1 run
@@ -615,7 +626,7 @@ private theorem cellClean_of_admissible (allocates : p.allocates = true)
     have same := kept _ _ _ _ _ _ _ _ reach
     rw [same.1, same.2.1] at handler
     replace baseline := same.2.2 baseline
-    obtain ⟨m, near, shown⟩ := seen m₂ agree₂ (by rw [run]; exact Option.some_ne_none _)
+    obtain ⟨m, near, shown⟩ := seen (fun i small => allocates ▸ off.2 i small) m₂ agree₂ (by rw [run]; exact Option.some_ne_none _)
     exact invoke_twin (fun q no => (agree₂ q no).symm.trans (agree₁ q no)) handler baseline
       (fun i small => allocates ▸ off.1 i small)
       (fun i small => allocates ▸ off.2 i small) below unsigned (fun q no => (near q no).symm.trans (agree₂ q no))

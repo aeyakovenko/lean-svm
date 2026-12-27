@@ -449,16 +449,14 @@ theorem data_commit {views : List AccountView}
     (nd : (resolved.map (cpiInfoKey mem)).Nodup) (geom : CpiSlotsGeom resolved views)
     (len : ∀ i (hi : i < resolved.length),
       resolved[i].dataLen = memReadU64 mem (resolved[i].lamportsPtr + 8) ∧
-      resolved[i].dataLen ≤ MAX_ACCOUNT_DATA_LEN)
-    (recorded : ∀ info ∈ inv.infos, ∀ cs, cpiSlotAt inv.callerSlots info.lamportsPtr = some cs →
-      info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) :
+      resolved[i].dataLen ≤ MAX_ACCOUNT_DATA_LEN) :
     let prop := commitCpiCalleeWritable mem inv v
     cpiDataLensValid mem prop inv (cpiActiveInfos mem inv) = true ∧
     cpiLamportsBalanced mem prop inv = true ∧
     cpiTotalDataIncrease mem prop inv (cpiActiveInfos mem inv) = 0 := by
   have kept := committed_headers valid frame res nd
   obtain ⟨lens, ok, _⟩ := agave_commit_checks_ok (cs' := v) res all nd geom len
-    (fun i hi _ => ⟨(kept i hi).1, (kept i hi).2.1⟩) recorded
+    (fun i hi _ => ⟨(kept i hi).1, (kept i hi).2.1⟩)
   refine ⟨cpiDataLensValid_active _ _ _ lens, ok, cpiTotalDataIncrease_eq_zero_of_pointwise _ ?_⟩
   intro info member write
   have inside := cpiActiveInfos_mem member

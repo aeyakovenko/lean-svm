@@ -417,7 +417,8 @@ private theorem sysInvokeSignedC_resize_bounded
     (hS : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     sampleLayout1.LiveBoundsIntact s'.mem := by
   unfold sysInvokeSignedC at hS
-  by_cases h1 : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases h1 : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp [h1] at hS
   · simp only [h1] at hS
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen

@@ -145,7 +145,7 @@ theorem ran (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix)
     have facts : ∀ (k : Nat) (lt : k < es.length) (u : SvmState),
         (∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → u.mem p = s11.mem p) →
         Entry w x es[k] u (b.slotPtr (n + k)) (b.dataPtr h) cur.pid (b.acct h).data cur.slot ∧
-          AccountView.nextCursor (b.slotPtr (n + k)) u = .ok (b.slotPtr (n + (k + 1))) u := by
+          (es[k].dup = false → AccountView.nextPassed (b.slotPtr (n + k)) u = .ok (b.slotPtr (n + (k + 1))) u) := by
       intro k lt u keep
       refine passed_facts bounds count prefixFull long hFull inside lt fun p hp => ?_
       have above : STACK_MEM_HI.toNat ≤ p.toNat := Nat.le_of_not_lt fun below => hp (.inl below)

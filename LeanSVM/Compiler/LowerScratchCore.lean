@@ -66,7 +66,7 @@ theorem obsEq_empty_weaken (priv : Input → Ptr → Prop) {x : Input} {a b : Ou
     (h : ObsEq { x with privateRegion := fun _ => False } a b) : ObsEqOutside priv x a b :=
   ObsEqOutside.weaken (P := EmptyPrivate) h (fun _ hp => False.elim hp)
 
-/-- Direct bridge from an input satisfying the legacy empty-private invariant. -/
+/-- Direct bridge from an input satisfying the empty-private invariant. -/
 theorem obsEq_of_empty_private (priv : Input → Ptr → Prop) {x : Input} {a b : Output}
     (he : ∀ addr, ¬ x.privateRegion addr) (h : ObsEq x a b) : ObsEqOutside priv x a b := by
   refine ⟨h.1, h.2.1, ?_⟩

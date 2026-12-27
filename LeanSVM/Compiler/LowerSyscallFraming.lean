@@ -313,6 +313,7 @@ structure CpiReady (m prop : Memory) (h : SvmMeta) (a : Args) : Prop where
   pointers : (a.1 == 0 || (a.2.2.1 != 0 && a.2.1 == 0) || a.2.2.1 > 255) = false
   privileges : cpiPrivilegesValid m (invocation m h a) = true
   infos : cpiAccountInfosValid m (invocation m h a) = true
+  recorded : cpiInfoLensValid h.callerSlots (decodeCpiInfos m a.2.1 a.2.2.1.toNat) = true
   baseline : h.cpiBaselineMem = none
   callee : h.cpiHandler m (invocation m h a) = (0, prop)
   balanced : cpiLamportsBalanced m prop (invocation m h a) = true
@@ -326,7 +327,10 @@ structure CpiReady (m prop : Memory) (h : SvmMeta) (a : Args) : Prop where
 theorem invoke_exact (m prop : Memory) (h : SvmMeta) (a : Args) (hr : CpiReady m prop h a) :
     solanaSyscallSem.call "sol_invoke_signed_c" a m h =
       some (0, cpiMemory m prop h (invocation m h a), cpiHost m prop h (invocation m h a)) := by
-  simp only [solanaSyscallSem, sysInvokeSignedC, hr.pointers, Bool.false_eq_true, ite_false]
+  have lens : cpiInfoLensValid (SvmState.ofMemMeta m h).callerSlots
+      (decodeCpiInfos (SvmState.ofMemMeta m h).mem a.2.1 a.2.2.1.toNat) = true := hr.recorded
+  simp only [solanaSyscallSem, sysInvokeSignedC, hr.pointers, lens, Bool.not_true, Bool.or_self,
+    Bool.false_eq_true, ite_false]
   change (match (if !cpiPrivilegesValid m (invocation m h a) ||
       !cpiAccountInfosValid m (invocation m h a) then _ else _ : SvmStep UInt64) with
     | .ok rc s => some (rc, s.mem, s.toMeta)
@@ -575,7 +579,7 @@ def privateByteMemory : Memory := fun a => if a = 99 then 1 else 0
 def emptyCpiArgs : Args := (1, 0, 0, 0, 0)
 
 theorem empty_cpi_ready : CpiReady zeroMemory zeroMemory inspectingHost emptyCpiArgs := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem empty_cpi_halts (x : Input) :
     let y := { x with initMem := zeroMemory, hostState := inspectingHost }

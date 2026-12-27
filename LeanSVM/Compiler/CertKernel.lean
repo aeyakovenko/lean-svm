@@ -134,7 +134,6 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"  {c}CertChunk.byteArray_eq_of_toList (by decide +kernel)\n\n" ++
   (if certified then
     -- Each premise is a declaration of its own: Lean's time limit is per declaration.
-    "theorem certAsm : fullCert.checkAsmBridge = true := by decide +kernel\n" ++
     s!"theorem certExtern : {c}LowerRefusal.checkExternNodes fullCert.lowerReplay.ctx = true := by\n" ++
     "  decide +kernel\n" ++
     "theorem certNoRodata : fullCert.optReplay.optProg.rodata.data.size = 0 := by decide +kernel\n\n" ++

@@ -1,10 +1,9 @@
 /-
-  LeanSVM.Compiler.SourceSimulationPrim (Milestone M14a, `#169`):
+  LeanSVM.Compiler.SourceSimulationPrim:
   Primitive Lean-to-Mono simulation rules (`sim_load`, `sim_store`, `sim_checkedArithmetic`,
   `sim_stackAlloc`, `sim_syscall`) and a concrete multi-step regression witness whose
-  `ExecutionContract.SourceCorrespondenceOn` is discharged compositionally using ONLY
+  `ExecutionContract.SourceCorrespondenceOn` is discharged compositionally using only
   `sim_bind`, `sim_load`, `sim_checkedArithmetic`, `sim_store`, and `sim_pure`.
-  Strictly standard axioms `[propext, Classical.choice, Quot.sound]`.
 -/
 import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Input
@@ -415,7 +414,7 @@ theorem addConstMono_wf : MonoWF addConstMono :=
   checkMonoProgram_sound addConstMono (by decide)
 
 /-- Non-vacuous compositional regression witness: `addConstEntry`'s `SourceCorrespondenceOn`
-    over `RuntimeInputContract` is discharged compositionally using ONLY `sim_bind`, `sim_load`,
+    over `RuntimeInputContract` is discharged compositionally using only `sim_bind`, `sim_load`,
     `sim_checkedArithmetic`, `sim_store`, and `sim_pure`. -/
 theorem addConstEntry_sourceCorrespondenceOn :
     SourceCorrespondenceOn RuntimeInputContract addConstEntry addConstMono [] := by

@@ -61,7 +61,8 @@ theorem CpiStep.privileges_valid {call : CpiCallArgs} {s s' : SvmState}
     (h : CpiStep call 0 s s') :
     cpiPrivilegesValid s.mem (call.inv s) = true := by
   unfold CpiStep sysInvokeSignedC at h
-  by_cases hBad : (call.ixPtr == 0 || (call.infosLen != 0 && call.infosPtr == 0) || call.infosLen > 255) = true
+  by_cases hBad : (call.ixPtr == 0 || (call.infosLen != 0 && call.infosPtr == 0) || call.infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem call.infosPtr call.infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h

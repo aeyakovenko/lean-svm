@@ -1,11 +1,8 @@
 /-
   LeanSVM.Verify.ChainLiveness
-  Generic Constructive Single-Transaction Liveness, Agave `SanitizedTx` Builder,
+  Generic constructive single-transaction liveness, Agave `SanitizedTx` Builder,
   `serializeTx`/`commitTx` Slot Precondition & Post-State Readback Helpers, and
   Bounded Multi-Step `DispatchTrace`.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
-  ZERO `sorry`, ZERO `axiom`, ZERO `native_decide`, ZERO `bv_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.CommitLift
@@ -387,7 +384,7 @@ theorem execMultiIxTx_single_of_ok (c : Chain) (progId : Pubkey) (entrypoint : P
   simp only [hPid, beq_self_eq_true, ↓reduceIte, hOk, execCompiledIxs]
   exact reapZeroLamportAccounts_commitIx_eq_commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost hLive
 
-/-- **MASTER SINGLE-TX `SanitizedTx` LIVENESS COMBINATOR (`sanitized_singleIx_liveness`)**. -/
+/-- MASTER SINGLE-TX `SanitizedTx` LIVENESS COMBINATOR (`sanitized_singleIx_liveness`). -/
 theorem sanitized_singleIx_liveness {verifySig : Ed25519Verifier} {msgBytes sig : ByteArray}
     {c : Chain} {progId u : Pubkey} {entrypoint : Ptr → SolanaM Unit}
     {metas : List TxAccMeta} {ixData : ByteArray} {sPost : SvmState}
@@ -552,7 +549,7 @@ theorem serializeTx_ix_readU8 (hB : AgaveTxBounds c metas signers ix) (off : Nat
   serializeTx_ix_byte c metas signers ix progId hB.2.2 hfit
 
 /-- Any data write `[dataPtr p_i + off .. + len)` in non-dup slot `i` is disjoint from
-    `inSlotOwnerDataLen` of ANY non-dup slot `j` (`i = j` or `i ≠ j`). -/
+    `inSlotOwnerDataLen` of any non-dup slot `j` (`i = j` or `i ≠ j`). -/
 theorem inSlotOwnerDataLen_disj_data_write (hB : AgaveTxBounds c metas signers ix)
     {i j : Nat} (hi : i < metas.length) (hj : j < metas.length)
     (hndi : ((txAccSpecs c metas signers)[i]'(by rw [txAccSpecs_length]; exact hi)).isDup = false)

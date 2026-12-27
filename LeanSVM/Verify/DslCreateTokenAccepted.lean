@@ -283,12 +283,7 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
           have at72 := ptr_add (b := b.slotPtr m.val) ABI.accLamportsOffset 72 (by omega)
           have data := dataPtr_toNat_of_lt (a := b.slotPtr k.val) (by omega)
           exact kept _ (by omega) (by omega) _ _
-      refine lens_valid (fun info h => ?_) (recorded_of (s := s) wire.origDataLens fun info h => by
-        rw [infos] at h
-        rcases List.mem_cons.mp h with rfl | h
-        · exact ⟨_, _, rfl, (R.slot T.full).2.1⟩
-        · obtain rfl := List.mem_singleton.mp h
-          exact ⟨_, _, rfl, (R.slot M.full).2.1⟩)
+      refine lens_valid (fun info h => ?_)
       rw [infos] at h
       have step (l : Fin ms.length) (info : Ptr) (size : UInt64) (l_full : b.nonDup l = true)
           (now : memReadU64 u.mem (info + 16) = size)

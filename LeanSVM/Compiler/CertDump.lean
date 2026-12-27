@@ -31,6 +31,7 @@ import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.CertChunk
 import LeanSVM.Compiler.CellCheck
+import LeanSVM.SBPF.UniqueLabels
 
 set_option autoImplicit false
 
@@ -922,6 +923,7 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.CertChunk\n" ++
   "import LeanSVM.Compiler.MachineReplayFast\n" ++
   "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
+  "import LeanSVM.SBPF.UniqueLabels\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
@@ -1364,6 +1366,17 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else
       "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
+    (if premise then "" else
+      "-- That no label occurs twice is checked on numbers: comparing the names takes the kernel time and\n" ++
+      "-- memory that grow with the square of their count.\n" ++
+      "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
+      "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
+      "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n" ++
+      "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
+      "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
+      "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
+      "    h, asmLabels, _root_.Bool.true_and]\n" ++
+      "  decide +kernel\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
       "theorem asmChecks :\n" ++
@@ -1398,7 +1411,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     (if premise then
       s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
       s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm (by decide +kernel) hTcb never\n\n"
-    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) (by decide +kernel) hTcb never\n\n")) ++
+    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} certAsm (by decide +kernel) hTcb never\n\n")) ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return { header, base := dataDefs ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,

@@ -222,7 +222,8 @@ private theorem invoke_step_stackSp (a b c d e sp : UInt64) (s : SvmState) :
       stackOnly sp (sysInvokeSignedC a b c d e s) := by
   unfold sysInvokeSignedC
   dsimp only
-  by_cases h1 : (a == 0 || (c != 0 && b == 0) || c > 255) = true
+  by_cases h1 : (a == 0 || (c != 0 && b == 0) || c > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem b c.toNat)) = true
   · simp only [h1, ↓reduceIte, stackOnly]
   · simp only [h1, Bool.false_eq_true, ↓reduceIte]
     generalize decodeCpiInvocation s.mem a b c d e s.callerProgramId

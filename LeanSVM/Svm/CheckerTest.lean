@@ -14,7 +14,7 @@ import LeanSVM.Compiler.ExecutionContract
 # LeanSVM.Svm.CheckerTest
 
 Self-contained positive and negative end-to-end tests for `LeanSVM.Svm.{Spec,Chain,Checker}`
-(`lean-svm#124` / `#247`):
+:
 1. Positive `collectAuditReport` on non-vacuous `GoodProg` (structural pairing) and `GoodRegProg`
    (explicit `Audit.promiseWitnesses` registry), plus strict `allowInMemory = false` provenance check.
 2. End-to-end negative `collectAuditErrors` tests covering:
@@ -1047,7 +1047,7 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
            hasErr axErrs "uses forbidden axioms" &&
            hasErr axErrs "myEvilAxiom" do
       throwError s!"Negative custom-axiom Rule 3 test FAILED: {axErrs}"
-  -- Positive non-vacuous disequality promise (`0 ≠ 1` must NOT be falsely rejected)
+  -- Positive non-vacuous disequality promise (`0 ≠ 1` must not be falsely rejected)
   let repNe ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodNePromProg true
   unless repNe.errors.isEmpty do
     throwError s!"Positive GoodNePromProg FAILED: {repNe.errors}"
@@ -1137,7 +1137,7 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
            `LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.splitter] &&
          repDead.deadProofs == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Proofs.unusedLemma] do
     throwError s!"DeadDeclsProg mismatch: impl={repDead.deadImpl} proofs={repDead.deadProofs}"
-  -- (t2) Item #31: `failOnDeadImpl := true` and `leanSvm.checker.strictDeadImpl := true`
+  -- (t2) `failOnDeadImpl := true` and `leanSvm.checker.strictDeadImpl := true`
   --      promote `DEAD IMPL` into a hard checker error while clean `GoodProg` still passes.
   let deadStrictErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.DeadDeclsProg true [] true
   unless deadStrictErrs.any (hasSubstr · "DEAD IMPL RULE") &&
@@ -1249,7 +1249,7 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          depReach.contains `LeanSVM.Verify.Query.ByteUpdate.offset &&
          depReach.contains `LeanSVM.loadU64 do
     throwError s!"DeployedProg runtime reach check FAILED: bad={depBad}"
-  -- Overlap negative test: passing a `<pfx>.Audit.*` module in `extraAllowed` must NOT grant
+  -- Overlap negative test: passing a `<pfx>.Audit.*` module in `extraAllowed` must not grant
   -- it `svmProgramRuntimeMods` reach to `LeanSVM.CPI` (neither in `walkReach` nor `collectAuditErrors`)
   let negPfx := `LeanSVM.Svm.CheckerNegFixtures
   let negAuditMod := `LeanSVM.Svm.CheckerNegFixtures.Audit
@@ -1264,7 +1264,7 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   if isAllowedImport negPfx "Impl" negAuditMod [negAuditMod] then
     throwError "Overlap Audit-in-extraAllowed isAllowedImport for Impl FAILED"
 
-/-! ### 3b. `#128` Blocker `#32` (`ImplInAudit` Accounting + `strictAuditImports`) Tests -/
+/-! ### 3b. Tests of `ImplInAudit` accounting and `strictAuditImports` -/
 
 namespace ImplVocabLeakProg
 
@@ -1284,8 +1284,8 @@ abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Verify.Handler 1 ι 8 UInt
 
 def Impl.dslAliasHandler : Impl.CustomHandlerAlias (Fin 1) := Impl.dslHandler
 
-/-- Regression (`#32` P1-2): `Except` mentioning `Db` ONLY in the error arg is NOT a step handler
-    and must be flagged as leaked `Impl` vocabulary! -/
+/-- Regression: `Except` mentioning `Db` only in the error arg is not a step handler
+    and must be flagged as leaked `Impl` vocabulary. -/
 def Impl.badExceptErr (_ : Nat) : Except Db Nat := .ok 0
 
 def Impl.leakedHelper (x : Nat) : Nat :=
@@ -1376,7 +1376,7 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
 
 end ImplVocabLeakProg
 
-/-- Deployed-program helper outside `ImplVocabLeakProg` that relays an `Impl` helper (`#32` P1-2). -/
+/-- Deployed-program helper outside `ImplVocabLeakProg` that relays an `Impl` helper. -/
 def extraAllowedRelay (x : Nat) : Nat :=
   ImplVocabLeakProg.Impl.extraLeaked x
 
@@ -1404,9 +1404,9 @@ def declaredBridgeRoot : Prop := (extraAllowedDeclared 0).targets 0 = 0
 #eval show CommandElabM Unit from do
   let leakPfx := `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg
   let goodPfx := `LeanSVM.Svm.CheckerTest.GoodWitnessedProg
-  -- (a) Backward-compatible default: 0 errors, non-handler Impl vocab counted in `ImplInAudit`,
+  -- (a) Default: 0 errors, non-handler Impl vocab counted in `ImplInAudit`,
   --     declared handlers (`noopStep`, `dslHandler`, `dslAliasHandler`) excluded,
-  --     while `badExceptErr` (`Except Db Nat`, `Db` in error arg) IS counted!
+  --     while `badExceptErr` (`Except Db Nat`, `Db` in error arg) IS counted.
   let repLeak ← collectAuditReport leakPfx true
   unless repLeak.errors.isEmpty do
     throwError s!"#32 default ImplVocabLeakProg should be backward-compatible, got: {repLeak.errors}"
@@ -1420,7 +1420,7 @@ def declaredBridgeRoot : Prop := (extraAllowedDeclared 0).targets 0 = 0
   unless repLeak.implInAuditLoc > 0 && hasSubstr repLeak.summary s!"ImplInAudit={repLeak.implInAuditLoc}" do
     throwError s!"#32 implInAuditLoc / summary mismatch: loc={repLeak.implInAuditLoc} summary={repLeak.summary}"
   -- (b) Strict param (`forbidAuditImportImpl := true`): flags leaked helpers & badExceptErr,
-  --     NOT noopStep / dslHandler / dslAliasHandler
+  --     not noopStep / dslHandler / dslAliasHandler
   let strictErrs ← collectAuditErrors leakPfx true [] (forbidAuditImportImpl := true)
   unless hasErr strictErrs "AUDIT_VOCAB RULE" &&
          hasErr strictErrs "Impl.leakedTrans" &&
@@ -1431,7 +1431,7 @@ def declaredBridgeRoot : Prop := (extraAllowedDeclared 0).targets 0 = 0
          !hasErr strictErrs "Impl.dslAliasHandler" do
     throwError s!"#32 strict forbidAuditImportImpl test FAILED: {strictErrs}"
   -- (c) `walkImplInAudit` traverses through `extraAllowed` deployed-program modules while still
-  --     stopping at handler boundaries (`#32` P1-2)
+  --     stopping at handler boundaries
   let env ← getEnv
   let instNames := (Meta.instanceExtension.getState env).instanceNames
   let extraVocab := walkImplInAudit env leakPfx instNames
@@ -1455,7 +1455,7 @@ set_option leanSvm.checker.strictAuditImports true in
     throwError s!"#32 leanSvm.checker.strictAuditImports option test FAILED: {optErrs}"
 end StrictAuditImportsOptionTest
 
-/-! ### 3c. `#171` `Except Nat Db` Guard-Helper Bypass Regression Tests -/
+/-! ### 3c. Regression tests: an `Except Nat Db` guard helper does not bypass the check -/
 
 namespace GuardHelperBypassProg
 
@@ -1643,7 +1643,7 @@ end CheatReachProg
          !hasErr guardStrictErrs "Impl.markedHandler" &&
          !hasErr guardStrictErrs "Impl.hiddenBehindMarked" do
     throwError s!"#171 GuardHelperBypassProg strict failed: {guardStrictErrs}"
-  -- Negative anti-spoof: using a Reach step helper outside Reach must NOT hide it or its callees
+  -- Negative anti-spoof: using a Reach step helper outside Reach must not hide it or its callees
   let cheatPfx := `LeanSVM.Svm.CheckerTest.CheatReachProg
   let cheatStrictErrs ← collectAuditErrors cheatPfx true [] (forbidAuditImportImpl := true)
   unless hasErr cheatStrictErrs "AUDIT_VOCAB RULE" &&

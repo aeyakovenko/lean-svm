@@ -145,7 +145,7 @@ theorem checkPrunedHelpers_refl (hs : Array Func) :
   simp only [Bool.and_eq_true, beq_self_eq_true, true_and]
   exact checkPrunedHelpersList_refl hs.toList
 
-/-- Exact helper-array equality immediately discharges `checkPrunedHelpers`. -/
+/-- Helper-array equality immediately discharges `checkPrunedHelpers`. -/
 theorem checkPrunedHelpers_of_eq {h1 h2 : Array Func} (h : h1 = h2) :
     checkPrunedHelpers h1 h2 = true := by
   subst h
@@ -171,8 +171,7 @@ structure OptProgramReplay where
     (removeDeadHelpers { rawProg with entry := optProg.entry, helpers := cert.optHelpers }).helpers = true
   hRodata : rawProg.rodata.data = optProg.rodata.data
 
-/-- **MAIN COMPOSITION THEOREM (`OptProgramReplay.validate`)**:
-    Composing per-function replays and the dead-helper pruning check proves
+/-- Composing per-function replays and the dead-helper pruning check proves
     `validateOptProgram = true` WITHOUT unfolding all functions simultaneously in one
     monolithic kernel reduction. -/
 theorem OptProgramReplay.validate (r : OptProgramReplay) :

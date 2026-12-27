@@ -5,15 +5,15 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslIxOpt
 
-Deliverable for `lean-svm#128` Item `#28` — Optional Trailing Instruction Fields:
-1. **Declarative `Query` combinators** (directly usable inside `Handler`,
-   `VerifiedHandlerN`, `Handler`, etc., for ANY instruction length
+Optional trailing instruction fields:
+1. Declarative `Query` combinators (directly usable inside `Handler`,
+   `VerifiedHandlerN`, `Handler`, etc., for any instruction length
    `≥ 0`, including short slices such as 1-byte `[0x42]` and 9B vs ≥17B Deposit/Withdraw):
    - `ixOptU8 off default` (reads `Query.argByteAt off` iff `off + 1 ≤ ix.len`, else `default`)
    - `ixOptU64 off default` (reads `Query.argAt off` iff `off + 8 ≤ ix.len`, else `default`)
    - `ixOptPubkey off default` (reads `argPubkeyAt off` iff `off + 32 ≤ ix.len`, else `default`)
    All with unconditional `bounded`, exact `eval` equivalence, and `SvmState` frame lemmas.
-2. **General `IxReader` combinator** (`IxReader.pure`, `IxReader.bind`, `Monad IxReader`,
+2. General `IxReader` combinator (`IxReader.pure`, `IxReader.bind`, `Monad IxReader`,
    `IxReader.ixLen`, `IxReader.require`, `IxReader.optU8`, `IxReader.optU16`, `IxReader.optU32`,
    `IxReader.optU64`, `IxReader.optPubkey`, `IxReader.run_frame`) backed by `IxSliceMatches`
    (`IxSliceMatches.of_slotBundle`, `IxSliceMatches.of_memStackOr`) for arbitrary `ix.size ≥ 0`.
@@ -31,7 +31,7 @@ section QueryIxOpt
 variable {ι : Type} {l : Nat}
 
 /-- Optional trailing `UInt8` instruction field at offset `off` with explicit `default` when
-    `ix.len < off + 1` (works for ANY instruction length `≥ 0`, including 1-byte slices!). -/
+    `ix.len < off + 1` (works for any instruction length `≥ 0`, including 1-byte slices!). -/
 @[inline] def ixOptU8 (off : UInt64) (default : UInt8) : Query ι l UInt8 :=
   Query.ixLen >>= fun len =>
     Query.branch (off < len)
@@ -55,7 +55,7 @@ theorem ixOptU8_bounded (off : UInt64) (default : UInt8) (x : Query.Inputs ι) :
     omega
   · trivial
 
-/-- Exact pure semantics of `ixOptU8` for ANY instruction buffer (`x.ix.size < 2 ^ 64`):
+/-- Pure semantics of `ixOptU8` for any instruction buffer (`x.ix.size < 2 ^ 64`):
     returns `byteArrayRead x.ix off.toNat` iff `off.toNat + 1 ≤ x.ix.size`, else `default`. -/
 theorem ixOptU8_eval (off : UInt64) (default : UInt8) (x : Query.Inputs ι)
     (hSmall : x.ix.size < 2 ^ 64) :
@@ -74,7 +74,7 @@ theorem ixOptU8_eval (off : UInt64) (default : UInt8) (x : Query.Inputs ι)
   · simp [hIn]
   · simp [hIn]
 
-/-- Exact `run` equivalence and `SvmState` frame preservation for `ixOptU8`. -/
+/-- `run` equivalence and `SvmState` frame preservation for `ixOptU8`. -/
 theorem ixOptU8_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (dec : Query.Decodes l x p s) (off : UInt64) (default : UInt8)
     (hSmall : x.ix.size < 2 ^ 64) :
@@ -85,7 +85,7 @@ theorem ixOptU8_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState
   rfl
 
 /-- Optional trailing `UInt64` instruction field at offset `off` with explicit `default` when
-    `ix.len < off + 8` (works for ANY minimum length `l`, e.g. 9B vs ≥17B Deposit/Withdraw!). -/
+    `ix.len < off + 8` (works for any minimum length `l`, e.g. 9B vs ≥17B Deposit/Withdraw!). -/
 @[inline] def ixOptU64 (off default : UInt64) : Query ι l UInt64 :=
   Query.ixLen >>= fun len =>
     Query.branch (off <= off + 8 && off + 8 <= len)
@@ -116,7 +116,7 @@ theorem ixOptU64_bounded (off default : UInt64) (x : Query.Inputs ι) :
     exact Nat.le_trans hSz (Nat.mod_le _ _)
   · trivial
 
-/-- Exact pure semantics of `ixOptU64`: returns `byteArrayReadU64 x.ix off.toNat` iff
+/-- Pure semantics of `ixOptU64`: returns `byteArrayReadU64 x.ix off.toNat` iff
     `off.toNat + 8 ≤ x.ix.size`, otherwise `default`. -/
 theorem ixOptU64_eval (off default : UInt64) (x : Query.Inputs ι)
     (hSmall : x.ix.size < 2 ^ 64) (hNoWrap : off.toNat + 8 < 2 ^ 64) :
@@ -139,7 +139,7 @@ theorem ixOptU64_eval (off default : UInt64) (x : Query.Inputs ι)
   · simp [h]
   · simp [h]
 
-/-- Exact `run` equivalence and `SvmState` frame preservation for `ixOptU64`. -/
+/-- `run` equivalence and `SvmState` frame preservation for `ixOptU64`. -/
 theorem ixOptU64_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (dec : Query.Decodes l x p s) (off default : UInt64)
     (hSmall : x.ix.size < 2 ^ 64) (hNoWrap : off.toNat + 8 < 2 ^ 64) :
@@ -214,7 +214,7 @@ theorem ixOptPubkey_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmS
 
 end QueryIxOpt
 
-/-! ### 2. General `IxReader` Combinator (Works for ALL `ix.size ≥ 0`) -/
+/-! ### 2. General `IxReader` Combinator (Works for all `ix.size ≥ 0`) -/
 
 /-- Agreement between a serialized `ByteSlice` in `SvmState` and a pure `ByteArray`. -/
 structure IxSliceMatches (s : SvmState) (slice : ByteSlice) (ix : ByteArray) : Prop where
@@ -245,7 +245,7 @@ theorem IxSliceMatches.of_memStackOr {s t : SvmState} {slice : ByteSlice} {ix : 
   exact (hm.byteEq k hk).trans hEq.symm
 
 /-- Declarative instruction-slice reader with pure `ByteArray` `eval` and compiled `SolanaM` `run`
-    (works for ALL `ix.size ≥ 0`, including `< 8` bytes). -/
+    (works for all `ix.size ≥ 0`, including `< 8` bytes). -/
 structure IxReader (α : Type) where
   run   : ByteSlice → SolanaM α
   eval  : ByteArray → Except UInt64 α
@@ -359,7 +359,7 @@ private theorem noWrap_of_guard {off w len : UInt64} {wn : Nat} (hwn : w.toNat =
   rw [hAdd] at hLe2
   exact ⟨hLe2, hNW⟩
 
-/-- Optional trailing `UInt8` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
+/-- Optional trailing `UInt8` at offset `off` with explicit `default` (works for any `ix.size ≥ 0`). -/
 @[inline] def optU8 (off : UInt64) (default : UInt8) : IxReader UInt8 :=
   ⟨fun sl => if off < sl.len then loadU8 sl.ptr off else Pure.pure default,
    fun ix => .ok (if off.toNat + 1 ≤ ix.size then byteArrayRead ix off.toNat else default), by
@@ -416,7 +416,7 @@ private theorem noWrap_of_guard {off w len : UInt64} {wn : Nat} (hwn : w.toNat =
           exact absurd hLe h
       simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
 
-/-- Optional trailing `UInt32` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
+/-- Optional trailing `UInt32` at offset `off` with explicit `default` (works for any `ix.size ≥ 0`). -/
 @[inline] def optU32 (off : UInt64) (default : UInt32) : IxReader UInt32 :=
   ⟨fun sl => if off <= off + 4 && off + 4 <= sl.len then loadU32 sl.ptr off else Pure.pure default,
    fun ix => .ok (if off.toNat + 4 ≤ ix.size then byteArrayReadU32 ix off.toNat else default), by
@@ -441,7 +441,7 @@ private theorem noWrap_of_guard {off w len : UInt64} {wn : Nat} (hwn : w.toNat =
           exact absurd hLe h
       simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
 
-/-- Optional trailing `UInt64` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
+/-- Optional trailing `UInt64` at offset `off` with explicit `default` (works for any `ix.size ≥ 0`). -/
 @[inline] def optU64 (off default : UInt64) : IxReader UInt64 :=
   ⟨fun sl => if off <= off + 8 && off + 8 <= sl.len then loadU64 sl.ptr off else Pure.pure default,
    fun ix => .ok (if off.toNat + 8 ≤ ix.size then byteArrayReadU64 ix off.toNat else default), by

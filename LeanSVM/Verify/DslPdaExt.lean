@@ -29,7 +29,7 @@ theorem wordStores_eq_local (p : Ptr) (fs : Contract.Words) (tail : SolanaM Unit
 
 /-! ### 1. Generic `runWithPda` Prefix Combinator -/
 
-/-- Generic PDA-prefix combinator: verifies `chk` BEFORE executing ANY continuation `body`,
+/-- Generic PDA-prefix combinator: verifies `chk` BEFORE executing any continuation `body`,
     which gets the bump of the checked address. -/
 @[inline] def runWithPda {ι α : Type} (chk : PdaGate ι)
     (body : UInt8 → Query.Cursor ι → SolanaM α) (p : Query.Cursor ι) : SolanaM α := do

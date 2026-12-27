@@ -705,7 +705,8 @@ theorem sysInvokeSignedC_ok0_elim
         cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
           s.cpiBaselineSlots = true) := by
   unfold sysInvokeSignedC at h
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp -zeta only [hBad, ↓reduceIte] at h
     cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
@@ -769,7 +770,7 @@ theorem sysInvokeSignedC_ok0_elim
                   cases h
                 · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h
                   injection h with _ hs'
-                  refine ⟨hBad.1.1, UInt64.not_lt.mp hBad.2, hPrivT, proposedMem, hCall,
+                  refine ⟨hBad.1.1.1, UInt64.not_lt.mp hBad.1.2, hPrivT, proposedMem, hCall,
                     by rw [← hs'], by rw [← hs'], by rw [← hs'], by rw [← hs'], fun a => ?_, hComOk,
                     hBaseOk⟩
                   rw [← hs']
@@ -822,7 +823,8 @@ theorem sysInvokeSignedC_swap_handler
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiHandler := h2 } =
       .ok rc { s' with cpiHandler := h2 } := by
   unfold sysInvokeSignedC at h ⊢
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp only [hBad, ↓reduceIte] at h ⊢
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
@@ -893,7 +895,8 @@ theorem sysInvokeSignedC_swap_returnDataHandler
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiReturnDataHandler := hRet2 } =
       .ok rc { s' with cpiReturnDataHandler := hRet2 } := by
   unfold sysInvokeSignedC at h ⊢
-  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat)) = true
   · simp only [hBad, ↓reduceIte] at h ⊢
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢

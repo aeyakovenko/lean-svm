@@ -1,13 +1,13 @@
 /-
   LeanSVM.SBPF.ELF
-  Direct native Lean 4 ELF64 shared-object (.so) linker and serializer for Solana sBPF v3
+  Lean 4 ELF64 shared-object (.so) linker and serializer for Solana sBPF v3
   (SIMD-0178 static syscalls + SIMD-0189 strict ELF headers + SIMD-0377 / SIMD-0500).
 
   Produces minimal, zero-bloat `.so` binaries accepted directly by Solana Mainnet, Devnet,
   Testnet, Agave 4.x, and LiteSVM:
   - `e_machine = EM_BPF (247)`, `e_flags = 3` (`SBPFVersion::V3`), `e_entry = 0x100000000`
   - Strict contiguous 8-byte-aligned `PT_LOAD` program headers (1 PHDR if `.rodata` is empty,
-    2 PHDRs if `.rodata` is non-empty), zero dynamic tables, zero relocations!
+    2 PHDRs if `.rodata` is non-empty), zero dynamic tables, zero relocations.
 -/
 import LeanSVM.SBPF.ISA
 
@@ -103,12 +103,12 @@ private def pushShdr (buf : ByteArray)
     (appendRodata : ByteArray → ByteArray) : Except String (ByteArray × AssembledText) := do
   let hasRodata := rodata.size > 0
   -- When `.rodata` is present, 8 leading zero bytes are reserved at VA 0x0 so real rodata starts at
-  -- VA 0x8 (never NULL!).
+  -- VA 0x8 (never NULL).
   let rodataBaseVaddr : UInt64 := if hasRodata then 8 else 0
   let asm ← assemble insns rodataBaseVaddr rodata.size
 
   let phnum : Nat := if hasRodata then 2 else 1
-  let phEnd : Nat := 64 + 56 * phnum -- 120 (1 PHDR) or 176 (2 PHDRs): both 8-byte aligned!
+  let phEnd : Nat := 64 + 56 * phnum -- 120 (1 PHDR) or 176 (2 PHDRs): both 8-byte aligned
   let rodataOff : Nat := phEnd
   let textOff : Nat := phEnd + rodataSize
   let textSize : Nat := asm.bytes.size
@@ -159,11 +159,11 @@ private def pushShdr (buf : ByteArray)
     - Strict contiguous 8-byte-aligned `PT_LOAD` program headers (`expected_offset` exact):
       * If `rodata.size > 0` (`e_phnum = 2`):
         - PHDR `[0]`: `PF_R (4)` @ `MM_RODATA_START (0x0)` (prefixed with 8 zero bytes so no
-          `.rodata` pointer is ever NULL `0x0`, and padded to an exact 8-byte multiple!)
+          `.rodata` pointer is ever NULL `0x0`, and padded to an exact 8-byte multiple)
         - PHDR `[1]`: `PF_X (1)` @ `MM_BYTECODE_START (0x100000000)`
       * If `rodata.size == 0` (`e_phnum = 1`):
         - PHDR `[0]`: `PF_X (1)` @ `MM_BYTECODE_START (0x100000000)`
-    - Zero dynamic tables, zero relocations, static Murmur3-32 syscalls! -/
+    - Zero dynamic tables, zero relocations, static Murmur3-32 syscalls. -/
 def emitElf (insns : Array Insn) (rodata : ByteArray) :
     Except String (ByteArray × AssembledText) :=
   -- Reserve 8 leading zero bytes and pad total `.rodata` filesz to an exact 8-byte multiple
@@ -231,7 +231,7 @@ private theorem pushRodataPadded_eq (out rodata : ByteArray) :
   · simp only [hRo, ↓reduceIte, rodataPadded_size, pushRodataPadded_eq]
   · simp only [hRo, ↓reduceIte, ByteArray.size_empty]
 
-/-- `pushEhdr` ALWAYS appends exact 64 bytes (`sizeof(Elf64_Ehdr)`). -/
+/-- `pushEhdr` always appends exactly 64 bytes (`sizeof(Elf64_Ehdr)`). -/
 theorem pushEhdr_size (buf : ByteArray)
     (eMachine : UInt16) (eEntry ePhoff eShoff : UInt64)
     (eFlags : UInt32) (ePhnum eShnum eShstrndx : UInt16) :

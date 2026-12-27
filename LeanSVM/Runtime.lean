@@ -1078,6 +1078,16 @@ def cpiCallerMayResize (origMem : UInt64 → UInt8) (inv : CpiInvocation) (info 
   memReadBytes origMem info.ownerPtr 32 == inv.callerProgramId &&
   decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
 
+/-- No info of a recorded account says that it grew by more than a call allows: Agave's `InvalidRealloc`
+(`cpi.rs:228-236`), which it raises before the callee runs. It reads the info array and the records only. One
+difference: Agave checks the infos of the accounts that the metas name; here every info with a recorded lamports
+pointer is checked (`lean-svm#267`). -/
+def cpiInfoLensValid (slots : List CpiCallerSlot) (infos : List CpiAccountInfo) : Bool :=
+  infos.all fun info =>
+    match cpiSlotAt slots info.lamportsPtr with
+    | none => true
+    | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+
 /-- After the call the two length words agree, or neither was touched. -/
 def cpiLensAgree (origMem propMem : UInt64 → UInt8) (info : CpiAccountInfo) : Bool :=
   memReadU64 propMem (info.infoPtr + 16) == memReadU64 propMem (info.lamportsPtr + 8) ||
@@ -1098,10 +1108,6 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
     (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8) || cpiCallerMayResize origMem inv info) &&
-    (match cpiSlotAt inv.callerSlots info.lamportsPtr with
-      | none => true
-      -- `InvalidRealloc` before the call (`cpi.rs:228-236`)
-      | some cs => decide (info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)) &&
     if !cpiMetaAllowsWrite origMem inv info then true
     else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
@@ -3732,7 +3738,8 @@ theorem cpiRefusalCode_ne_zero (s : SvmState) (inv : CpiInvocation) : cpiRefusal
     writable-account writeback boundary (`cpiAddrWritable`). -/
 @[noinline] def sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 then
+  if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 ||
+      !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infosPtr infosLen.toNat) then
     .err 1 s
   else
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen

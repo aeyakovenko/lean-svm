@@ -166,7 +166,7 @@ theorem keeps_invoke {ip ap n sp sl : UInt64} {s t : SvmState} (run : sysInvokeS
     rfl
   · have few : n.toNat ≤ 255 := by
       simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, gt_iff_lt] at shape
-      exact UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp shape.2)
+      exact UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp shape.1.2)
     change (s.txDataAllocated + _).toNat ≤ _
     rw [UInt64.toNat_add]
     refine Nat.le_trans (Nat.mod_le ..) (Nat.add_le_add_left ?_ _)

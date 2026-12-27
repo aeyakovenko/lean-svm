@@ -5,13 +5,13 @@ import LeanSVM.Verify.Token2022Cpi
 /-!
 # LeanSVM.Verify.DslPdaAndDelta
 
-Two zero-allocation helpers (`lean-svm#128`):
-1. **Item #19 (In-program SHA-256 PDA verification)**: `PdaSpec`, `writePdaMarker`,
+Two zero-allocation helpers:
+1. In-program SHA-256 PDA verification: `PdaSpec`, `writePdaMarker`,
    and `requirePdaEq` computing exact FIPS 180-4 SHA-256 via `sol_sha256`
-   (`0B` heap, `160B` stack) with ONE generic soundness + completeness + frame theorem
-   (`requirePdaEq_ok_iff`, `requirePdaEq_ok_frame`) eliminating 396L hand proofs like
-   `verifyRewAuthPda_spec`.
-2. **Item #12 refinement (Named before/after balance-delta read across CPI)**:
+   (`0B` heap, `160B` stack) with one generic soundness + completeness + frame theorem
+   (`requirePdaEq_ok_iff`, `requirePdaEq_ok_frame`) so that a program needs no
+   hand proof of its own.
+2. The balance of a token account read before and after a CPI:
    `cpiReadBeforeAfter` and `balanceDeltaAcrossCpi` measuring exact received tokens by reading
    a vault's SPL/Token-2022 balance before and after a CPI, with exact `balanceDeltaAcrossCpi_ok_iff`
    and direct Token-2022 bridge `balanceDeltaAcrossCpi_eq_token2022_transferChecked`.
@@ -23,7 +23,7 @@ namespace LeanSVM.Verify.DslPdaAndDelta
 
 open LeanSVM LeanSVM.Verify
 
-/-! ### 1. Item #19: In-Program SHA-256 PDA Verification (`PdaSpec`, `requirePdaEq`) -/
+/-! ### 1. In-program SHA-256 PDA verification (`PdaSpec`, `requirePdaEq`) -/
 
 /-- Canonical 21-byte `"ProgramDerivedAddress"` marker split into 4 LE integer constants
     (`"ProgramD"` = 8B, `"erivedAd"` = 8B, `"dres"` = 4B, `'s'` = 1B). -/
@@ -550,8 +550,7 @@ private theorem requirePdaEq_exec (spec : PdaSpec) (pdaAcc : AccountView) (err :
   simp only [Bind.bind, SolanaM.bind, hMark, hShaM, SolanaM.require, beq_self_eq_true, ↓reduceIte,
     SolanaM.pure, hPe]
 
-/-- **Generic Soundness & Completeness Theorem for `requirePdaEq` (Item #19)**:
-    Eliminates 396L per-program hand proofs like `verifyRewAuthPda_spec`! -/
+/-- Soundness and completeness of `requirePdaEq`. -/
 theorem requirePdaEq_ok_iff (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64) {s : SvmState}
     (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0)
@@ -569,8 +568,7 @@ theorem requirePdaEq_ok_iff (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt6
     fun hM => ⟨sSha, (require_ok_iff ..).mpr
       ⟨decide_eq_true (pubkeyToBytes_injective (hDig.trans hM.symm)), rfl⟩⟩⟩
 
-/-- **Generic Soundness + Frame Theorem for `requirePdaEq` (Item #19)**:
-    Extracts exact SHA-256 PDA digest equality PLUS preservation of all memory `≥ s.stackSp`
+/-- Extracts exact SHA-256 PDA digest equality PLUS preservation of all memory `≥ s.stackSp`
     (all account memory), `slot`, `cpiTrace`, and `stackSp = s.stackSp - 160`. -/
 theorem requirePdaEq_ok_frame (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64) {s s' : SvmState}
     (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -592,7 +590,7 @@ theorem requirePdaEq_ok_frame (spec : PdaSpec) (pdaAcc : AccountView) (err : UIn
 
 end PdaSoundness
 
-/-! ### 2. Item #12 Refinement: Named Before/After Balance-Delta Read Across CPI -/
+/-! ### 2. Balance read before and after a CPI -/
 
 /-- Read a `UInt64` word at byte offset `off` inside `acct` BEFORE and AFTER executing `cpi`,
     requiring `after >= before` and returning `(before, after, after - before)`. -/
@@ -670,7 +668,7 @@ theorem balanceDeltaAcrossCpi_ok_iff (vaultTokAcc : AccountView) (cpi : SolanaM 
 
 /-- Direct Token-2022 bridge: when a CPI executes zero-fee `token2022CpiHandler` `TransferChecked`
     into `vaultTokAcc` (`dst.dataPtr = AccountView.dataPtr vaultTokAcc`), the measured
-    `balanceDeltaAcrossCpi` equals the exact transferred `amount`! -/
+    `balanceDeltaAcrossCpi` equals the exact transferred `amount`. -/
 theorem balanceDeltaAcrossCpi_eq_token2022_transferChecked
     (vaultTokAcc : AccountView) (cpi : SolanaM Unit) (errUnderflow delta : UInt64)
     {s post : SvmState} {inv : CpiInvocation} {src mint dst auth : CpiAccountInfo}

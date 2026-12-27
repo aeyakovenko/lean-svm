@@ -1,11 +1,11 @@
 /-
   LeanSVM.Verify.ChainExt
-  High-leverage Account-Database `Chain` extensions:
+  Account-database `Chain` extensions:
     1. `byteArrayReadU16`, `ValidSerializedInput.parseIxOnly_valid`, and `commitTx`
        slot characterization (`commitTx_accts_cases`, `readChainAcctFromSlot_byte`, `readChainAcctFromSlot_size`).
-    2. `CpiPolicy` (strict) & `CpiPolicyAgave` (Agave-exact LiteSVM C2–C8, W2):
+    2. `CpiPolicy` (strict) & `CpiPolicyAgave` (Agave's rules, LiteSVM C2–C8):
        - Agree identically with `defaultCpiHandler` on SPL Token v1 & System Program calls.
-       - For ANY external callee (e.g., custom AMM matchers, third-party protocols), enforce
+       - For any external callee (e.g., custom AMM matchers, third-party protocols), enforce
          Agave's real CPI isolation (`CpiPolicyAgave` covers merged duplicate-account flags via
          `cpiMetaAllowsWrite` and zeroed callee-owned account owner reassignment, with
          `cpiPolicy_implies_cpiPolicyAgave`, `cpi_frame_of_metas`, and
@@ -14,8 +14,6 @@
          and `mkSingleWritableWriterCpi` prove non-vacuity.
     3. `serializeTxWithCpi`, `executeChainTxnWithCpi` and `ExtendedSignerOk` (the signers an instruction may carry).
     4. `CpiFreeSpec`: reusable combinator library for CPI-independent `SolanaM` helpers.
-
-  Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.World
 
@@ -106,10 +104,10 @@ theorem commitAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List Serial
           rw [show idx + (j' + 1) = idx + 1 + j' by omega]
           exact hVal
 
-/-- **Master `commitTx` Slot Characterization (`commitTx_accts_cases`)**:
-    For ANY account `k`, `(commitTx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
+/-- Master `commitTx` Slot Characterization (`commitTx_accts_cases`):
+    For any account `k`, `(commitTx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
     OR commits `readChainAcctFromSlot` (reaping to `none` when `lamports == 0`, else `some aPost`)
-    at a writable non-duplicate slot `j < metas.length` with `(metas[j]).key = k`! -/
+    at a writable non-duplicate slot `j < metas.length` with `(metas[j]).key = k`. -/
 theorem commitTx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (sPost : SvmState) (k : Pubkey) :
     (commitTx c metas signers sPost).accts k = c.accts k ∨
@@ -178,10 +176,10 @@ theorem commitIxAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List Seri
           rw [show idx + (j' + 1) = idx + 1 + j' by omega]
           exact hVal
 
-/-- **Master `commitIx` Slot Characterization (`commitIx_accts_cases`)**:
-    For ANY account `k`, `(commitIx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
+/-- Master `commitIx` Slot Characterization (`commitIx_accts_cases`):
+    For any account `k`, `(commitIx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
     OR commits `some aPost` (keeping 0-lamport accounts alive in-transaction) at a writable
-    non-duplicate slot `j < metas.length` with `(metas[j]).key = k`! -/
+    non-duplicate slot `j < metas.length` with `(metas[j]).key = k`. -/
 theorem commitIx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (sPost : SvmState) (k : Pubkey) :
     (commitIx c metas signers sPost).accts k = c.accts k ∨
@@ -223,7 +221,7 @@ theorem readChainAcctFromSlot_size (s : SvmState) (k : Pubkey) (slotPtr : Ptr) (
   unfold readChainAcctFromSlot readByteArray
   simp [ByteArray.size]
 
-/-! ### 2. General Agave `CpiPolicy` (SPL/System + Arbitrary Isolated External Callees!) -/
+/-! ### 2. General Agave `CpiPolicy` (SPL/System + Arbitrary Isolated External Callees) -/
 
 /-- Helper predicate: `inv.progKeyPtr` holds `progId`. -/
 def isProgInv (progId : Pubkey) (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
@@ -241,7 +239,7 @@ private theorem list_any_of_getElem? {α : Type} {l : List α} {p : α → Bool}
     | zero => simp only [List.getElem?_cons_zero, Option.some.injEq] at hGet; subst hGet; simp [List.any_cons, hp]
     | succ k => simp only [List.getElem?_cons_succ] at hGet; simp [List.any_cons, ih hGet]
 
-/-- Effective writability at ANY meta index `idx` implies `cpiMetaAllowsWrite`. -/
+/-- Effective writability at any meta index `idx` implies `cpiMetaAllowsWrite`. -/
 theorem cpiCalleeIsWritable_implies_cpiMetaAllowsWrite (mem : UInt64 → UInt8)
     (inv : CpiInvocation) (idx : Nat) (info : CpiAccountInfo)
     (h : cpiCalleeIsWritable mem inv idx info = true) :
@@ -261,25 +259,25 @@ theorem cpiCalleeIsWritable_implies_cpiMetaAllowsWrite (mem : UInt64 → UInt8)
     simp only [hBad, ↓reduceIte] at h
     cases h
 
-/-- **General Agave CPI Runtime Policy (`CpiPolicy progId h`)**:
-    Models ANY Agave-valid CPI handler `h : CpiHandler` executed inside `progId`:
-    1. **Canonical SPL Token v1 & System Program:** agrees identically with `defaultCpiHandler`
-       (so ALL `defaultCpiHandler_*_ok` specs hold automatically with ZERO assumed SPL laws!).
-    2. **Arbitrary External Callees (e.g., custom AMM matchers, third-party protocols):**
+/-- General Agave CPI Runtime Policy (`CpiPolicy progId h`):
+    Models any Agave-valid CPI handler `h : CpiHandler` executed inside `progId`:
+    1. Canonical SPL Token v1 & System Program: agrees identically with `defaultCpiHandler`
+       (so all `defaultCpiHandler_*_ok` specs hold automatically with no assumed SPL laws).
+    2. Arbitrary External Callees (e.g., custom AMM matchers, third-party protocols):
        When `inv` targets any external program (`¬ isSplTokenV1Inv mem inv ∧ ¬ isSystemProgInv mem inv ∧
        ¬ isProgInv progId mem inv`; note self-CPI `isProgInv progId` is unconstrained because callers
-       like Percolator never self-invoke), `h` may run ANY arbitrary code, constrained ONLY by
-       Agave's exact multi-meta runtime isolation rules (`cpiMetaAllowsWrite` checks ALL metas
+       like Percolator never self-invoke), `h` may run any arbitrary code, constrained only by
+       Agave's exact multi-meta runtime isolation rules (`cpiMetaAllowsWrite` checks all metas
        matching `info.keyPtr`, not just meta index 0!):
-       - Read-only infos (`cpiMetaAllowsWrite = false`): **ZERO** mutations (neither data, nor
-         lamports, nor dataLen)!
-       - Writable non-callee-owned infos: **ZERO** data or dataLen mutations; lamports may ONLY
+       - Read-only infos (`cpiMetaAllowsWrite = false`): no mutations (neither data, nor
+         lamports, nor dataLen).
+       - Writable non-callee-owned infos: no data or dataLen mutations; lamports may only
          increase (cannot debit non-owned accounts).
        - Writable callee-owned infos (`cpiMetaAllowsWrite = true ∧ ownerPtr = progKeyPtr`):
          may modify own data + realloc (`[dataPtr .. dataPtr + dataLen + 10240)`), own lamports
          (`lamportsPtr .. +8`), and own dataLen (`lamportsPtr + 8 .. +8` and `infoPtr + 16 .. +8`).
        - Caller stack frames (`< ACC_MEM_LO`) outside writable callee-owned `infoPtr + 16 .. +8`
-         (the callee `AccountInfo.dataLen` slot inside the CPI scratch frame) are untouched! -/
+         (the callee `AccountInfo.dataLen` slot inside the CPI scratch frame) are untouched. -/
 def CpiPolicy (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
   (∀ mem inv, (isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv) →
     h mem inv = defaultCpiHandler mem inv) ∧
@@ -321,11 +319,11 @@ def CpiPolicy (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
           ¬ inSpan (info.infoPtr + 16) 8 x) →
         mem' x = mem x))
 
-/-- **Generic Single-Writable-Callee CPI Isolation (Derived Directly from `CpiPolicy`!)**:
-    For ANY CPI invocation under `CpiPolicy progId h` targeting a non-SPL, non-System,
-    non-self callee where ONLY `info0` is writable across all CPI metas (`cpiMetaAllowsWrite`),
-    EVERY byte outside `info0`'s own `[lamports, dataLen, data + realloc)` region and
-    `info0.infoPtr + 16 .. +24` is unconditionally preserved (`mem' x = mem x`)! -/
+/-- Generic Single-Writable-Callee CPI Isolation (Derived Directly from `CpiPolicy`!):
+    For any CPI invocation under `CpiPolicy progId h` targeting a non-SPL, non-System,
+    non-self callee where only `info0` is writable across all CPI metas (`cpiMetaAllowsWrite`),
+    every byte outside `info0`'s own `[lamports, dataLen, data + realloc)` region and
+    `info0.infoPtr + 16 .. +24` is unconditionally preserved (`mem' x = mem x`). -/
 theorem cpiPolicy_single_writable_isolation {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicy progId h)
     {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {info0 : CpiAccountInfo}
@@ -347,11 +345,11 @@ theorem cpiPolicy_single_writable_isolation {progId : Pubkey} {h : VerifyCpiHand
     (fun info hIn hW => by rw [hOnlyWrt info hIn hW]; exact hNL)
     (fun info hIn hW _ => by rw [hOnlyWrt info hIn hW]; exact ⟨hNI, hNDL⟩)
 
-/-- **Concrete 0-Hypothesis Succeeding External CPI Handler (`mkSingleWritableWriterCpi`)**:
+/-- Concrete 0-Hypothesis Succeeding External CPI Handler (`mkSingleWritableWriterCpi`):
     Delegates SPL Token v1 & System Program calls to `defaultCpiHandler`, and for any external
     callee whose first info `info0` is writable and owned by the callee (`memEq32 ownerPtr progKeyPtr`),
     writes a concrete `UInt64` value `val` at `info0.dataPtr + off` (within `info0.dataLen`) and
-    returns `(0, mem')`! Proves `CpiPolicy` is 100% NON-VACUOUS for succeeding external callees! -/
+    returns `(0, mem')`. So `CpiPolicy` is not vacuous for succeeding external callees. -/
 def mkSingleWritableWriterCpi (off val : UInt64) : VerifyCpiHandler := fun mem inv =>
   if memIsZero32 mem inv.progKeyPtr then defaultCpiHandler mem inv
   else if (memReadU64 mem inv.progKeyPtr == CPI.TOKEN_PROG_W0 &&
@@ -392,7 +390,7 @@ private theorem memWriteU64_eq_of_not_inSpanNat (mem : UInt64 → UInt8) (base o
   have h7 : x ≠ base + off + 7 := hNe 7 (by decide)
   simp [h0, h1, h2, h3, h4, h5, h6, h7]
 
-/-- **0-Hypothesis Non-Vacuity Theorem**: `mkSingleWritableWriterCpi` satisfies `CpiPolicy progId`! -/
+/-- `mkSingleWritableWriterCpi` satisfies `CpiPolicy progId`. -/
 theorem mkSingleWritableWriterCpi_satisfies_cpiPolicy (progId : Pubkey) (off val : UInt64) :
     CpiPolicy progId (mkSingleWritableWriterCpi off val) := by
   constructor
@@ -479,9 +477,8 @@ theorem mkSingleWritableWriterCpi_satisfies_cpiPolicy (progId : Pubkey) (off val
               unfold inSpanNat at hin; omega)
       · simp only [hCond, Bool.false_eq_true, ↓reduceIte] at hOk; cases hOk
 
-/-- **0-Hypothesis Succeeding External CPI Witness**:
-    When `inv` targets a non-System, non-SPL external callee with writable callee-owned `info0`
-    and in-bounds `off`, `mkSingleWritableWriterCpi off val` SUCCEEDS (`ret = 0`) and writes `val`! -/
+/-- When `inv` targets a non-System, non-SPL external callee with writable callee-owned `info0`
+    and in-bounds `off`, `mkSingleWritableWriterCpi off val` SUCCEEDS (`ret = 0`) and writes `val`. -/
 theorem mkSingleWritableWriterCpi_succeeds (off val : UInt64)
     (mem : UInt64 → UInt8) (inv : CpiInvocation) (info0 : CpiAccountInfo) (rest : List CpiAccountInfo)
     (hNotSpl : ¬ isSplTokenV1Inv mem inv) (hNotSys : ¬ isSystemProgInv mem inv)
@@ -546,7 +543,7 @@ theorem defaultCpiHandler_satisfies_cpiPolicy (progId : Pubkey) :
     simp only [hSysF', hTokF', Bool.false_eq_true, ↓reduceIte] at hOk
     cases hOk
 
-/-- Lift SPL Token v1 `TransferChecked` directly to ANY `CpiPolicy progId h`! -/
+/-- Lift SPL Token v1 `TransferChecked` directly to any `CpiPolicy progId h`. -/
 theorem cpiPolicy_splTransferChecked_ok {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicy progId h)
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
@@ -555,7 +552,7 @@ theorem cpiPolicy_splTransferChecked_ok {progId : Pubkey} {h : VerifyCpiHandler}
     defaultCpiHandler mem inv = (0, mem') := by
   rw [← hp.1 mem inv (Or.inl hProg)]; exact hOk
 
-/-- Lift SPL Token v1 `InitializeAccount3` directly to ANY `CpiPolicy progId h`! -/
+/-- Lift SPL Token v1 `InitializeAccount3` directly to any `CpiPolicy progId h`. -/
 theorem cpiPolicy_splInitializeAccount3_ok {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicy progId h)
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
@@ -564,7 +561,7 @@ theorem cpiPolicy_splInitializeAccount3_ok {progId : Pubkey} {h : VerifyCpiHandl
     defaultCpiHandler mem inv = (0, mem') := by
   rw [← hp.1 mem inv (Or.inl hProg)]; exact hOk
 
-/-! ### 2b. Agave-Exact `CpiPolicyAgave` (LiteSVM C2–C8, W2) & `cpi_frame_of_metas` -/
+/-! ### 2b. `CpiPolicyAgave` (LiteSVM C2–C8) and `cpi_frame_of_metas` -/
 
 private theorem memIsZero32_eq_false_of_not_sys {mem : UInt64 → UInt8} {inv : CpiInvocation}
     (hNotSys : ¬ isSystemProgInv mem inv) : memIsZero32 mem inv.progKeyPtr = false := by
@@ -623,7 +620,7 @@ theorem cpiCalleeIsWritable_false_of_metaAllowsWrite_false (mem : UInt64 → UIn
     rw [h] at h1; cases h1
 
 /-- C7 helper: for any external callee (`¬ isProgInv progId mem inv`), any `progId`-owned account
-    is NOT callee-owned (`memEq32 mem info.ownerPtr inv.progKeyPtr = false`). -/
+    is not callee-owned (`memEq32 mem info.ownerPtr inv.progKeyPtr = false`). -/
 theorem progOwned_not_calleeOwned {progId : Pubkey} {mem : UInt64 → UInt8}
     {inv : CpiInvocation} {info : CpiAccountInfo} (hNotSelf : ¬ isProgInv progId mem inv)
     (hOwner : memReadU64 mem info.ownerPtr = progId.w0 ∧
@@ -639,18 +636,18 @@ theorem progOwned_not_calleeOwned {progId : Pubkey} {mem : UInt64 → UInt8}
     exact ⟨hEq.1.1.1.symm.trans hOwner.1, hEq.1.1.2.symm.trans hOwner.2.1,
            hEq.1.2.symm.trans hOwner.2.2.1, hEq.2.symm.trans hOwner.2.2.2⟩
 
-/-- **Agave-Exact CPI Policy (`CpiPolicyAgave progId h`, LiteSVM C2–C8)**:
-    This describes a callee that MAKES NO CALLS ITSELF. For a callee nobody has described use `CpiPolicyNested`
+/-- The CPI policy with Agave's rules (LiteSVM C2–C8). This describes a callee that makes no calls itself.
+    For a callee nobody has described use `CpiPolicyNested`
     (`LeanSVM.Verify.CpiPolicyNested`, `#185`).
     - SPL Token v1 & System Program agree identically with `defaultCpiHandler`.
     - For any external callee (`¬ isSpl ∧ ¬ isSys ∧ ¬ isProgInv progId`) returning `(0, mem')`:
-      * **C2/C3/C5b/C8:** read-only & non-escalated infos (`cpiMetaAllowsWrite = false`) have 0 mutations;
-      * **C4/C4b/C5:** writable non-callee-owned infos have 0 data/dataLen/owner mutations and
+      * C2/C3/C5b/C8: read-only & non-escalated infos (`cpiMetaAllowsWrite = false`) have 0 mutations;
+      * C4/C4b/C5: writable non-callee-owned infos have 0 data/dataLen/owner mutations and
         non-decreasing lamports;
-      * **C2b/C6 + Zeroed Owner-Assign:** writable callee-owned infos may modify own data +
+      * C2b/C6 + Zeroed Owner-Assign: writable callee-owned infos may modify own data +
         realloc `[0..dataLen + 10240)`, own lamports, own dataLen, and (when data is all-zero,
         `memAllZero`) reassign `owner` (`ownerPtr..+32`, serialized offset `+40..+72`);
-      * **C7:** no A→B→A reentrancy (callee `B ≠ progId` cannot mutate `progId`-owned accounts);
+      * C7: no A→B→A reentrancy (callee `B ≠ progId` cannot mutate `progId`-owned accounts);
       * Caller stack `< ACC_MEM_LO` untouched outside writable callee-owned `infoPtr+16..+24`. -/
 def CpiPolicyAgave (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
   (∀ mem inv, (isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv) →
@@ -695,15 +692,14 @@ def CpiPolicyAgave (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
           memEq32 mem info.ownerPtr inv.progKeyPtr = true → ¬ inSpan (info.infoPtr + 16) 8 x) →
         mem' x = mem x))
 
-/-- **Strict Agave CPI Policy (`CpiPolicyAgaveStrict`)**: `CpiPolicyAgave` plus explicit C8
+/-- Strict Agave CPI Policy (`CpiPolicyAgaveStrict`): `CpiPolicyAgave` plus explicit C8
     failure on any privilege-escalating CPI meta (`cpiPrivilegesValid = false → err ≠ 0`). -/
 def CpiPolicyAgaveStrict (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
   CpiPolicyAgave progId h ∧
   ∀ mem inv, ¬ isSplTokenV1Inv mem inv → ¬ isSystemProgInv mem inv →
     cpiPrivilegesValid mem inv = false → (h mem inv).1 ≠ 0
 
-/-- **Backward Compatibility (`cpiPolicy_implies_cpiPolicyAgave`)**:
-    Every `ChainExt.CpiPolicy progId` handler automatically satisfies `CpiPolicyAgave progId`. -/
+/-- Every `ChainExt.CpiPolicy progId` handler automatically satisfies `CpiPolicyAgave progId`. -/
 theorem cpiPolicy_implies_cpiPolicyAgave {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicy progId h) : CpiPolicyAgave progId h := by
   refine ⟨hp.1, fun mem mem' inv hNotSpl hNotSys hNotSelf hOk => ?_⟩
@@ -756,7 +752,7 @@ theorem cpiPolicyAgave_agree_default {progId : Pubkey} {h : VerifyCpiHandler}
     defaultCpiHandler mem inv = (0, mem') := by
   rw [← hp.1 mem inv hProg]; exact hOk
 
-/-- Lift SPL Token v1 `TransferChecked` directly to ANY `CpiPolicyAgave progId h`! -/
+/-- Lift SPL Token v1 `TransferChecked` directly to any `CpiPolicyAgave progId h`. -/
 theorem cpiPolicyAgave_splTransferChecked_ok {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicyAgave progId h)
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
@@ -765,7 +761,7 @@ theorem cpiPolicyAgave_splTransferChecked_ok {progId : Pubkey} {h : VerifyCpiHan
     defaultCpiHandler mem inv = (0, mem') :=
   cpiPolicyAgave_agree_default hp mem mem' inv (Or.inl hProg) hOk
 
-/-- Lift SPL Token v1 `InitializeAccount3` directly to ANY `CpiPolicyAgave progId h`! -/
+/-- Lift SPL Token v1 `InitializeAccount3` directly to any `CpiPolicyAgave progId h`. -/
 theorem cpiPolicyAgave_splInitializeAccount3_ok {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicyAgave progId h)
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
@@ -774,12 +770,12 @@ theorem cpiPolicyAgave_splInitializeAccount3_ok {progId : Pubkey} {h : VerifyCpi
     defaultCpiHandler mem inv = (0, mem') :=
   cpiPolicyAgave_agree_default hp mem mem' inv (Or.inl hProg) hOk
 
-/-- **Generic Single-Writable-Callee CPI Isolation under `CpiPolicyAgave`**:
-    For ANY CPI invocation under `CpiPolicyAgave progId h` targeting a non-SPL, non-System,
-    non-self callee where ONLY `info0` is writable (`cpiMetaAllowsWrite = true`),
-    EVERY byte outside `info0`'s own `[lamports, dataLen, data + realloc)` region,
+/-- Generic Single-Writable-Callee CPI Isolation under `CpiPolicyAgave`:
+    For any CPI invocation under `CpiPolicyAgave progId h` targeting a non-SPL, non-System,
+    non-self callee where only `info0` is writable (`cpiMetaAllowsWrite = true`),
+    every byte outside `info0`'s own `[lamports, dataLen, data + realloc)` region,
     `info0.infoPtr + 16 .. +24`, and (when `info0` is zeroed) `info0.ownerPtr .. +32`
-    is unconditionally preserved (`mem' x = mem x`)! -/
+    is unconditionally preserved (`mem' x = mem x`). -/
 theorem cpiPolicyAgave_single_writable_isolation {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicyAgave progId h)
     {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {info0 : CpiAccountInfo}
@@ -815,8 +811,8 @@ def cpiAccountWritableByte (mem : UInt64 → UInt8) (inv : CpiInvocation)
      inSpan (info.infoPtr + 16) 8 x ∨ inSpan (info.lamportsPtr + 8) 8 x ∨
      (memAllZero mem info.dataPtr info.dataLen.toNat = true ∧ inSpan info.ownerPtr 32 x)))
 
-/-- **GENERIC AGAVE CPI FRAME THEOREM (`cpi_frame_of_metas`)**:
-    For ANY `CpiPolicyAgave progId h` and ANY external invocation returning `(0, mem')`:
+/-- GENERIC AGAVE CPI FRAME THEOREM (`cpi_frame_of_metas`):
+    For any `CpiPolicyAgave progId h` and any external invocation returning `(0, mem')`:
     1. Any byte `x` in a read-only account (`cpiMetaAllowsWrite = false`, disjoint from writable
        accounts' writable regions) is bit-identical (`mem' x = mem x`),
     2. Any data/dataLen/owner byte `x` in a non-callee-owned account (`memEq32 ownerPtr progKeyPtr
@@ -863,7 +859,7 @@ theorem cpi_frame_of_metas {progId : Pubkey} {h : VerifyCpiHandler}
          fun hIn => hDisjOwn w hw hW hO (Or.inr ⟨hO, Or.inr (Or.inr (Or.inl hIn))⟩)⟩)
       (fun w hw hW hO hZ hIn => hDisjOwn w hw hW hO (Or.inr ⟨hO, Or.inr (Or.inr (Or.inr ⟨hZ, hIn⟩))⟩))
 
-/-- **C7 No-Reentrancy Frame Corollary**: an external callee (`¬ isProgInv progId mem inv`)
+/-- C7 No-Reentrancy Frame Corollary: an external callee (`¬ isProgInv progId mem inv`)
     under `CpiPolicyAgave progId h` can never mutate data/dataLen/owner of a `progId`-owned account. -/
 theorem cpiPolicyAgave_no_reentrancy_progOwned {progId : Pubkey} {h : VerifyCpiHandler}
     (hp : CpiPolicyAgave progId h) {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
@@ -899,8 +895,7 @@ theorem serializeTxWithCpi_default (c : Chain) (metas : List TxAccMeta) (signers
   cases hs : serializeTx c metas signers ix progId
   rw [hs] at h; dsimp only at h; subst h; rfl
 
-/-- **THEOREM (`serializeTxWithCpi_cpiTrace_empty`)**:
-    Every `serializeTxWithCpi` transaction begins with an empty ghost CPI trace (`cpiTrace = []`). -/
+/-- Every `serializeTxWithCpi` transaction begins with an empty ghost CPI trace (`cpiTrace = []`). -/
 theorem serializeTxWithCpi_cpiTrace_empty (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey) (hCpi : VerifyCpiHandler) :
     (serializeTxWithCpi c metas signers ix progId hCpi).cpiTrace = [] := rfl
@@ -960,11 +955,11 @@ theorem executeChainTxnWithCpi_preserves {progId : Pubkey} {entrypoint : Ptr →
   | err _ _ => exact hInv
   | ok u sPost => cases u; exact hOk sPost h
 
-/-- Signer validity predicate covering BOTH top-level transactions AND inbound CPIs from
+/-- Signer validity predicate covering both top-level transactions AND inbound CPIs from
     authorized external program PDAs (`allowedInboundPdas`, disjoint from on-curve user keys
     and from `progId`'s own vault PDAs):
     - On-curve keys must belong to `allowedSigners`,
-    - Off-curve keys may ONLY belong to `allowedInboundPdas` (external program PDAs like
+    - Off-curve keys may only belong to `allowedInboundPdas` (external program PDAs like
       `oracle_adapter`, `reward_module`, or `percolator_vault` invoking `progId` via `invoke_signed`). -/
 def ExtendedSignerOk (isOffCurve : IsOffCurvePda) (allowedSigners : Pubkey → Prop)
     (allowedInboundPdas : Pubkey → Prop) (signers : List Pubkey) : Prop :=

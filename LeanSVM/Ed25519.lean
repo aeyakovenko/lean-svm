@@ -1,15 +1,13 @@
 /-
   LeanSVM.Ed25519
-  Pure, zero-dependency, kernel-evaluable Ed25519 point decompression matching
+  Kernel-evaluable Ed25519 point decompression matching
   Agave / `curve25519-dalek`'s `solana_pubkey::Pubkey::is_on_curve`
   (`CompressedEdwardsY::decompress().is_some()`).
 
-  Shared by BOTH `LeanSVM.Runtime` (for Agave-exact off-curve rejection in
+  Shared by both `LeanSVM.Runtime` (for Agave-exact off-curve rejection in
   `cpiSignedBySeedsLoop` / `sol_invoke_signed_c`) and `LeanSVM.Verify.CryptoPda`
-  (for `ConcreteIsOffCurvePda`), guaranteeing zero circularity and 100% definitional
-  agreement between runtime CPI enforcement and formal verification.
-
-  Zero `sorry`, zero custom axioms, zero external dependencies, zero heartbeat bumps.
+  (for `ConcreteIsOffCurvePda`), so there is no circularity, and the two agree by definition:
+  runtime CPI enforcement and formal verification.
 -/
 
 namespace LeanSVM.Ed25519
@@ -62,7 +60,7 @@ def leBytesToNat : List UInt8 → Nat
   | [] => 0
   | b :: rest => b.toNat + 256 * leBytesToNat rest
 
-/-- **Exact Agave / `curve25519-dalek` Ed25519 Point Decompression on a 256-bit LE natural**:
+/-- Agave / `curve25519-dalek` Ed25519 Point Decompression on a 256-bit LE natural:
     Matches `solana_pubkey::Pubkey::is_on_curve` (`CompressedEdwardsY::decompress().is_some()`):
     1. Mask off the top sign bit (bit 255) and reduce `y = (n % 2^255) % p`
        (matching `curve25519_dalek::field::FieldElement::from_bytes`, which reduces mod `p`).
@@ -87,7 +85,7 @@ def isOnCurveNat (n : Nat) : Bool :=
   let vx2 := (v * ((x * x) % p)) % p
   (vx2 == u) || (vx2 == (p - u) % p)
 
-/-- Exact Agave `Pubkey::is_on_curve` on a 32-byte little-endian byte list. -/
+/-- Agave `Pubkey::is_on_curve` on a 32-byte little-endian byte list. -/
 def isOnCurveBytes (bs : List UInt8) : Bool :=
   isOnCurveNat (leBytesToNat bs)
 
