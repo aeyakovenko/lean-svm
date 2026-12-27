@@ -1642,10 +1642,11 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], (by kernel_rfl), lowerCoverage⟩\n\n" ++
     optCertText ++
     entryOpt.2 ++ "".intercalate (helperOpt.map (·.2)) ++
+    -- The two arrays are equal, so no `Decidable` run: the elaborator does not finish on a large program.
     "theorem optPruned : _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers optProg.helpers\n" ++
     "    (_root_.LeanSVM.Compiler.removeDeadHelpers\n" ++
-    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true := by\n" ++
-    "  decide +kernel\n" ++
+    "      { rawProg with entry := optProg.entry, helpers := optCert.optHelpers }).helpers = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.OptimizeReplay.checkPrunedHelpers_of_eq (by kernel_rfl)\n" ++
     "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
     "  ⟨rawProg, optProg, optCert, optEntry,\n" ++
     "   [" ++ ", ".intercalate ((List.range helperOpt.length).map (s!"optHelper_{·}")) ++ "],\n" ++
