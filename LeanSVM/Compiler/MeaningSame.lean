@@ -1149,14 +1149,14 @@ known too. Such a value can be large, and it is only passed on. -/
 def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
   let (l, r) ← sides g
   let values ← ((bindParts? l).elim l (·.1)).getAppArgs.filterM fun e => do
-    if !e.isApp || !e.hasFVar || (r.find? (· == e)).isNone then return false
+    if !e.isApp || !e.hasFVar || (!e.isAppOf ``ite && (r.find? (· == e)).isNone) then return false
     return (← whnfR (← inferType e)).isAppOfArity ``UInt64 0
   let values := values.toList.eraseDups.toArray.qsort fun a b => b.approxDepth < a.approxDepth
   let mut g := g
   for e in values do
     g ← g.withContext do
       let (l, r) ← sides g
-      if (l.find? (· == e)).isNone || (r.find? (· == e)).isNone then return g
+      if (l.find? (· == e)).isNone || (!e.isAppOf ``ite && (r.find? (· == e)).isNone) then return g
       let mut about := #[]
       for d in ← getLCtx do
         if !d.isImplementationDetail && (← isProp d.type) then
@@ -1173,6 +1173,154 @@ def withVariables (g : MVarId) : MetaM MVarId := g.withContext do
         g.assign (mkApp2 m e (← mkEqRefl e))
         return (← (← m.mvarId!.introNP 2).2.introNP moved.size).2
   return g
+
+/-- The proof of `a = b` by splitting on the conditions in them. -/
+partial def byTests? (a b : Expr) (splits : Nat) : SameM (Option Expr) := do
+  if a == b then return some (← mkEqRefl a)
+  let some (c, inst) := innerCondition? a <|> innerCondition? b | return none
+  let splits + 1 := splits | return none
+  let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+    let facts := #[← factOf c h positive]
+    let a' ← takeBranches facts a
+    let b' ← takeBranches facts b
+    let some p ← byTests? a'.expr b'.expr splits | return none
+    return some (← mkLambdaFVars #[h] (← mkEqTrans (← a'.getProof) (← mkEqTrans p (← mkEqSymm (← b'.getProof)))))
+  let some yes ← branch true | return none
+  let some no ← branch false | return none
+  return some (← app ``walk_cases #[none, c, inst, none, none, yes, no])
+
+/-- Whether `e` is a word or a byte. -/
+def isWord (e : Expr) : MetaM Bool := do
+  let t ← whnfR (← inferType e)
+  return t.isConstOf ``UInt64 || t.isConstOf ``UInt32 || t.isConstOf ``UInt16 || t.isConstOf ``UInt8
+
+/-- `whole = (if c then a else b)`, and the proof, for a `whole` that is `a` where `c` holds and `b` where not. -/
+def asWhole? (e whole : Expr) (ra rb : Simp.Result) : SameM (Option Simp.Result) := do
+  let c := e.getArg! 1
+  let branch (positive : Bool) (arm : Simp.Result) : SameM (Option Expr) :=
+    withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let f ← factOf c h positive
+      let rule := if positive then ``ite_known_true else ``ite_known_false
+      let taken ← mkAppOptM rule (e.getAppArgs.map some |>.push f.proof)
+      let x ← takeBranches #[f] arm.expr
+      let y ← takeBranches #[f] whole
+      unless x.expr == y.expr do return none
+      let p ← mkEqTrans taken (← mkEqTrans (← arm.getProof) (← mkEqTrans (← x.getProof) (← mkEqSymm (← y.getProof))))
+      return some (← mkLambdaFVars #[h] p)
+  let some yes ← branch true ra | return none
+  let some no ← branch false rb | return none
+  return some { expr := whole, proof? := ← app ``walk_cases #[none, c, e.getArg! 2, none, none, yes, no] }
+
+/-- `e`, an `if` of which every branch ends in the same join point, as one jump with the `if` in the values. Also the
+conditions, and for each value that differs what it is in the two branches. -/
+partial def pull? (e : Expr) (fuel : Nat) : SameM (Option (Simp.Result × Array Expr × Array (Expr × Expr × Expr))) := do
+  let fuel + 1 := fuel | return none
+  if e.isAppOfArity ``ite 5 then
+    let some (ra, ca, _) ← pull? (e.getArg! 3) fuel | return none
+    let some (rb, cb, _) ← pull? (e.getArg! 4) fuel | return none
+    let (ja, jb) := ((bindParts? ra.expr).elim ra.expr (·.1), (bindParts? rb.expr).elim rb.expr (·.1))
+    unless ja.getAppFn == jb.getAppFn && ja.getAppNumArgs == jb.getAppNumArgs do return none
+    unless (bindParts? ra.expr).map (·.2) == (bindParts? rb.expr).map (·.2) do return none
+    let mut args := #[]
+    let mut pairs := #[]
+    for a in ja.getAppArgs, b in jb.getAppArgs do
+      if a == b then args := args.push a
+      else if ← isWord a then
+        let v ← app ``ite #[← inferType a, e.getArg! 1, e.getArg! 2, a, b]
+        args := args.push v
+        pairs := pairs.push (a, b, v)
+      else return none
+    let j := mkAppN ja.getAppFn args
+    let whole := if (bindParts? ra.expr).isSome then
+      mkAppN ra.expr.getAppFn (ra.expr.getAppArgs.set! (ra.expr.getAppNumArgs - 2) j) else j
+    let some out ← asWhole? e whole ra rb | return none
+    return some (out, #[e.getArg! 1] ++ ca ++ cb, pairs)
+  let .const n _ := ((bindParts? e).elim e (·.1)).getAppFn | return none
+  let env ← read
+  if env.joins.contains n then return some ({ expr := e }, #[], #[])
+  unless env.blocks.contains n do return none
+  let some d := (← getEnv).find? n | return none
+  let e' ← unfoldCalled d e
+  let some (out, cs, ps) ← pull? e'.expr fuel | return none
+  return some (← e'.mkEqTrans out, cs, ps)
+
+/-- One term for `a` where `c` holds and `b` where not, with an `if` at the words that differ. -/
+partial def combine? (c inst : Expr) (pairs : Array (Expr × Expr × Expr)) (known : Bool) (a b : Expr) :
+    MetaM (Option Expr) := do
+  if a == b then return some a
+  if let some (_, _, v) := pairs.find? fun (x, y, _) => x == a && y == b then return some v
+  let inside : MetaM (Option Expr) := do
+    match a, b with
+    | .app f x, .app g y =>
+      let some f' ← combine? c inst pairs true f g | return none
+      let some x' ← combine? c inst pairs true x y | return none
+      return some (.app f' x')
+    | _, _ => return none
+  if known || (!a.isLambda && (← isWord a)) then
+    if let some e ← inside then return some e
+  if !a.isLambda && (← isWord a) then return some (← app ``ite #[← inferType a, c, inst, a, b])
+  match a, b with
+  | .app f x, .app g y =>
+    let some f' ← combine? c inst pairs known f g | return none
+    let some x' ← combine? c inst pairs known x y | return none
+    return some (.app f' x')
+  | .lam n t u i, .lam _ t' u' _ =>
+    unless t == t' do return none
+    withLocalDecl n i t fun x => do
+      let some e ← combine? c inst pairs known (u.instantiate1 x) (u'.instantiate1 x) | return none
+      return some (← mkLambdaFVars #[x] e)
+  | .mdata _ a, b => combine? c inst pairs known a b
+  | a, .mdata _ b => combine? c inst pairs known a b
+  | _, _ => return none
+
+/-- The source `r` with its own `if`s on the conditions `tests` in the values. `none`: its branches differ in more. -/
+partial def pullSource? (tests : Array Expr) (pairs : Array (Expr × Expr × Expr)) (r : Expr) :
+    SameM (Option Simp.Result) := do
+  unless r.isAppOfArity ``ite 5 && tests.contains (r.getArg! 1) do return some { expr := r }
+  let some ra ← pullSource? tests pairs (r.getArg! 3) | return none
+  let some rb ← pullSource? tests pairs (r.getArg! 4) | return none
+  let some whole ← combine? (r.getArg! 1) (r.getArg! 2) pairs false ra.expr rb.expr | return none
+  asWhole? r whole ra rb
+
+/-- The words of `r` that are `v` in every case, written as `v`. -/
+def writtenAs (tests : Array Expr) (v r : Expr) : SameM Simp.Result := do
+  let mut found : Array Expr := #[]
+  let mut seen : Std.HashSet Expr := {}
+  let mut todo := #[r]
+  repeat
+    let some e := todo.back? | break
+    todo := todo.pop
+    if seen.contains e then continue
+    seen := seen.insert e
+    if e == v then continue
+    match e with
+    | .app .. =>
+      if e.hasLooseBVars || !(e.isAppOfArity ``ite 5 || e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HSub.hSub 6 ||
+          e.isAppOfArity ``HMul.hMul 6) then todo := todo ++ e.getAppArgs
+      else
+        if (tests.any fun c => (e.find? (· == c)).isSome) && (← isWord e) then found := found.push e
+        todo := todo ++ e.getAppArgs
+    | .lam _ t b _ => todo := todo ++ #[t, b]
+    | .mdata _ b => todo := todo.push b
+    | _ => pure ()
+  let mut out : Simp.Result := { expr := r }
+  for e in found.toList.take 60 do
+    if (out.expr.find? (· == e)).isNone then continue
+    if let some h ← byTests? e v 8 then
+      out ← out.mkEqTrans (← replaceBy #[(e, v, h)] out.expr)
+  return out
+
+/-- Where both branches end in the same join point there is one jump, and the source keeps up with it. -/
+def oneJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
+  let (l, r) ← sides g
+  let some (l', tests, _) ← pull? l 12 | return none
+  let jump := (bindParts? l'.expr).elim l'.expr (·.1)
+  let values := jump.getAppArgs.filter (·.isAppOf ``ite)
+  let pairs := values.map fun v => (v.getArg! 3, v.getArg! 4, v)
+  let some r' ← pullSource? tests pairs r | return none
+  let mut r' := r'
+  for v in values do r' ← r'.mkEqTrans (← writtenAs tests v r'.expr)
+  return some (← change g l' r')
 
 mutual
 
@@ -1278,6 +1426,7 @@ partial def walk (g : MVarId) : SameM Unit := do
   if l.isAppOfArity ``ite 5 then
     let l' ← takeBranches (← conditions) l
     unless l'.expr == l do return ← walk (← change g l' { expr := r })
+    if let some g ← oneJump? g then return ← walk g
     let a := l.getAppArgs
     return ← onCondition a[1]! (fun h1 h0 => app ``walk_ite #[none, a[1]!, a[2]!, none, none, none, h1, h0])
       a[3]! a[4]!
