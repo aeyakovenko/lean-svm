@@ -280,8 +280,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
       subst he
       refine ⟨vaultAcc, by simp [toAccountViews, wEntriesRO, BoundEntries.cons, BoundEntries.nil, wCur],
         rfl, ?_, fun h => absurd rfl h, fun h => absurd rfl h⟩
-      unfold AgaveAuto.CallerSlotConsistent
-      exact Or.inl (hLens1.trans hSlots0))
+      exact .of_empty (hLens1.trans hSlots0) (fun h => absurd h (by decide)))
     (baseOk := fun u _ hBaseEq _ hSome => by
       have hNone : s1.cpiBaselineMem = none := hBase1.trans hBase0
       rw [hBaseEq, hNone] at hSome
