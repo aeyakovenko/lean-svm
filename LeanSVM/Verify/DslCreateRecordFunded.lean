@@ -16,22 +16,62 @@ open LeanSVM.Verify.SplTokenSpecs
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ixd : ByteArray} {pid : Pubkey}
   {b : TxSlotBundle c ms sg ixd pid ms.length} {s : SvmState} {i j k : Fin ms.length}
 
-/-- Two passed accounts with different addresses resolve to themselves. -/
+/-- Two passed accounts with different addresses that record no program resolve to themselves. -/
 theorem two_resolved {mem : Ptr → UInt8} {inv : CpiInvocation} {x y : CpiAccountInfo}
     (infos : inv.infos = [x, y]) (len : inv.metasLen = 2) (ptr : inv.metasPtr ≠ 0)
     (one : memReadU64 mem inv.metasPtr = x.keyPtr) (two : memReadU64 mem (inv.metasPtr + 16) = y.keyPtr)
-    (differ : memEq32 mem x.keyPtr y.keyPtr = false) : resolveDefaultCpiInfos mem inv = some [x, y] := by
-  obtain ⟨z, which, key, found⟩ := resolveDefaultCpiInfos_metas2_any mem inv x y [] infos len ptr
+    (differ : memEq32 mem x.keyPtr y.keyPtr = false) (first : cpiNoProgramRecord mem inv.callerSlots x.keyPtr)
+    (second : cpiNoProgramRecord mem inv.callerSlots y.keyPtr) : resolveDefaultCpiInfos mem inv = some [x, y] := by
+  obtain ⟨z, a, c, which, key, takenA, takenC, found⟩ := resolveDefaultCpiInfos_metas2_any mem inv x y [] infos len ptr
     (by
       rw [one]
       exact memEq32_self ..)
     (by
       rw [two]
       exact memEq32_self ..)
+  rw [one] at takenA
+  rw [two] at takenC
   rcases which with rfl | rfl
   · rw [differ] at key
     exact absurd key (by decide)
-  · exact found
+  · rw [found, takenA.eq_of_noProgramRecord first, takenC.eq_of_noProgramRecord second]
+
+/-- As `two_resolved`, for a second account that may be a program: what is taken for it says what its info says. -/
+theorem two_resolved_own {mem : Ptr → UInt8} {inv : CpiInvocation} {x : CpiAccountInfo} {s : SvmState}
+    {acc : AccountView} {ip : Ptr}
+    (infos : inv.infos = [x, expectedCpiInfo s ip acc]) (len : inv.metasLen = 2) (ptr : inv.metasPtr ≠ 0)
+    (one : memReadU64 mem inv.metasPtr = x.keyPtr) (two : memReadU64 mem (inv.metasPtr + 16) = acc.keyPtr)
+    (differ : memEq32 mem x.keyPtr acc.keyPtr = false) (first : cpiNoProgramRecord mem inv.callerSlots x.keyPtr)
+    (slots : inv.callerSlots = s.callerSlots) (own : OwnRecord s acc)
+    (keys : memReadBytes mem acc.keyPtr 32 = memReadBytes s.mem acc.keyPtr 32) :
+    ∃ ip', resolveDefaultCpiInfos mem inv = some [x, expectedCpiInfo s ip' acc] := by
+  obtain ⟨z, a, c, which, key, takenA, takenC, found⟩ := resolveDefaultCpiInfos_metas2_any mem inv x
+    (expectedCpiInfo s ip acc) [] infos len ptr
+    (by
+      rw [one]
+      exact memEq32_self ..)
+    (by
+      rw [two]
+      exact memEq32_self ..)
+  rw [one] at takenA
+  rw [two] at takenC
+  rcases which with rfl | rfl
+  · change memEq32 mem z.keyPtr acc.keyPtr = true at key
+    rw [differ] at key
+    exact absurd key (by decide)
+  · rw [slots] at takenC
+    obtain ⟨ip', is⟩ := expected_of_taken own rfl keys takenC
+    exact ⟨ip', by rw [found, takenA.eq_of_noProgramRecord first, is]⟩
+
+/-- A passed account that may be written records no program, in any state that kept the accounts. -/
+theorem Ready.noRecord {si : Bool} (R : Ready b s) (G : Granted b i true si) {mem : Ptr → UInt8}
+    (same : ∀ z : Ptr, ACC_MEM_LO.toNat ≤ z.toNat → mem z = s.mem z) :
+    cpiNoProgramRecord mem s.callerSlots (AccountView.keyPtr (b.slotPtr i.val)) := by
+  have bounds := DslCreateRecord.slot_bounds b G.full
+  have none_ := (R.rights G).1.plain.2
+  unfold cpiNoProgramRecord at none_ ⊢
+  rw [keyBytes_of_above (by omega) (by omega) same]
+  exact none_
 
 /-- The call of the transfer written out, in the form of `Ready.builtin_call`. -/
 private theorem transfer_eq (system p t : AccountView) (amount : UInt64) :
@@ -106,7 +146,11 @@ private theorem transfer_asked (R : Ready b s) (full : b.nonDup j = true)
   have lens (info : CpiAccountInfo) (h : info ∈ inv.infos) : memReadU64 u.mem (info.infoPtr + 16) = info.dataLen :=
     lens_at _ _ h
   refine ⟨infos, above, system_of (es := es) (groups := 0) (count := 0) R full system fit' wire,
-    two_resolved infos length ptr key1 key2 apart,
+    two_resolved infos length ptr key1 key2 apart (by
+      rw [show inv.callerSlots = s.callerSlots from wire.origDataLens]
+      exact R.noRecord P fun z hz => above z (Nat.le_trans fit (Nat.le_trans (Nat.le_of_lt high) hz))) (by
+      rw [show inv.callerSlots = s.callerSlots from wire.origDataLens]
+      exact R.noRecord T fun z hz => above z (Nat.le_trans fit (Nat.le_trans (Nat.le_of_lt high) hz))),
     callee_signer some_ ptr first rfl rfl (.inl ((congrArg Prod.fst rightsP).trans (decide_eq_true (P.sign rfl)))),
     callee_writable some_ ptr first rfl rfl ((congrArg Prod.snd rightsP).trans (P.write rfl).1),
     callee_writable some_ ptr second rfl rfl ((congrArg Prod.snd rightsT).trans (T.write rfl).1),
@@ -201,11 +245,18 @@ private theorem transfer_answered (R : Ready b s) (full : b.nonDup j = true)
   case balance =>
     have from_ := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _ writable
     have to_ := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _ writable'
-    have first := mem_cpiActiveInfos_of_writable_head u.mem inv _ _ infos valid from_
+    have accounts (z : Ptr) (hz : ACC_MEM_LO.toNat ≤ z.toNat) : u.mem z = s.mem z := above z (by
+      have : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
+      omega)
+    have first := mem_cpiActiveInfos_of_writable_head u.mem inv _ _ infos valid from_ (by
+      rw [slotsAt]
+      exact R.noRecord P accounts)
     have second := mem_cpiActiveInfos_of_writable_find? u.mem inv _ valid to_ (by
       rw [infos, List.find?_cons, keys]
       dsimp only
-      rw [List.find?_cons, memEq32_self])
+      rw [List.find?_cons, memEq32_self]) (by
+      rw [slotsAt]
+      exact R.noRecord T accounts)
     have apartCells : (b.slotPtr i.val + ABI.accLamportsOffset).toNat + 8 ≤
           (b.slotPtr k.val + ABI.accLamportsOffset).toNat ∨
         (b.slotPtr k.val + ABI.accLamportsOffset).toNat + 8 ≤

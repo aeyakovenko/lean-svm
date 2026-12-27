@@ -54,7 +54,8 @@ private theorem init_eq (token account mint : AccountView) (owner : Ptr) :
 /-- The call itself, from the state `s` after the instruction data was written at 184 bytes above the stack pointer. -/
 private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
     (classic : accKey s (b.slotPtr j.val) = splTokenProgId) (T : Granted b k true false)
-    (M : Granted b m false false) (differ : b.key k ≠ b.key m) (low : 0 < s.stackSp.toNat)
+    (M : Granted b m false false) (mintRec : OwnRecord s (b.slotPtr m.val)) (differ : b.key k ≠ b.key m)
+    (low : 0 < s.stackSp.toNat)
     (fit : s.stackSp.toNat + 224 ≤ STACK_MEM_HI.toNat) (policy : CpiPolicyNested pid s.cpiHandler)
     (opcode : s.mem (s.stackSp + 184) = 18) (ready : Initializable s (b.slotPtr k.val) (b.slotPtr m.val))
     (allocated : s.txDataAllocated.toNat + 20480 ≤ MAX_TX_DATA_ALLOC.toNat) :
@@ -140,7 +141,14 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
       have op : u.mem inv.dataPtr = 18 := by
         rw [pointer]
         exact (above _ (by omega)).trans opcode
-      have resolved := two_resolved infos length ptr key1 key2 apart
+      have accounts (z : Ptr) (hz : ACC_MEM_LO.toNat ≤ z.toNat) : u.mem z = s.mem z := above z (by omega)
+      have slots : inv.callerSlots = s.callerSlots := wire.origDataLens
+      obtain ⟨ip, resolved⟩ := two_resolved_own (s := s) (acc := b.slotPtr m.val) infos length ptr key1 key2 apart
+        (by
+          rw [slots]
+          exact R.noRecord T accounts) slots
+        mintRec
+        (keyBytes_of_above (by omega) (by omega) accounts)
       have writable : cpiCalleeIsWritable u.mem inv 0 x = true :=
         callee_writable some_ ptr first rfl rfl ((congrArg Prod.snd rightsT).trans (T.write rfl).1)
       have h80k := ptr_add (b := b.slotPtr k.val) ABI.accDataLenOffset 80 (by omega)
@@ -198,7 +206,8 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
         change u.mem (AccountView.dataPtr (b.slotPtr k.val) + 64 + UInt64.ofNat n) = 0
         rw [split, dataByte k T.full (64 + n) (by omega), ← split]
         exact ready.zero n hn
-      have answer := defaultCpiHandler_splInitializeAccount3_succeeds u.mem inv x y [] token (by
+      have answer := defaultCpiHandler_splInitializeAccount3_succeeds u.mem inv x
+        (expectedCpiInfo s ip (b.slotPtr m.val)) [] token (by
           rw [dataLen]
           decide) op resolved writable (ownerNow k T.full ready.owned) ready.size blank
         (fun _ => ⟨ownerNow m M.full ready.mintOwned, ready.mintSize, mintReady⟩)
@@ -210,6 +219,7 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
         policy.1 _ _ (.inr ⟨token, by
               rw [op]
               decide⟩)
+      rw [show (expectedCpiInfo s ip (b.slotPtr m.val)).keyPtr = y.keyPtr from rfl] at answer
       simp only [notNative, Bool.false_eq_true, ↓reduceIte] at answer
       -- The new bytes lie in the data of the new account.
       have kept (p : Ptr) (fits : p.toNat + 8 ≤ 2 ^ 64)
@@ -326,10 +336,12 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
   exact ⟨t, run⟩
 
 /-- **`InitializeAccount3` succeeds** for a new account of 165 zero bytes that is owned by SPL Token, with a mint that
-is not the one of wrapped SOL. `owner` points to the address of the authority. -/
+is not the one of wrapped SOL. `owner` points to the address of the authority. `mintRec` says that a program recorded
+under the mint's address is the mint, which holds in every transaction. -/
 theorem initialize_works (R : Ready b s) (full : b.nonDup j = true)
     (classic : accKey s (b.slotPtr j.val) = splTokenProgId) (T : Granted b k true false)
-    (M : Granted b m false false) (differ : b.key k ≠ b.key m) {owner : Ptr} (low : 224 < s.stackSp.toNat)
+    (M : Granted b m false false) (mintRec : OwnRecord s (b.slotPtr m.val)) (differ : b.key k ≠ b.key m)
+    {owner : Ptr} (low : 224 < s.stackSp.toNat)
     (policy : CpiPolicyNested pid s.cpiHandler) (ready : Initializable s (b.slotPtr k.val) (b.slotPtr m.val))
     (ownerAt : ACC_MEM_LO.toNat ≤ owner.toNat) (ownerFits : owner.toNat + 32 < 2 ^ 64)
     (allocated : s.txDataAllocated.toNat + 20480 ≤ MAX_TX_DATA_ALLOC.toNat) :
@@ -422,8 +434,12 @@ theorem initialize_works (R : Ready b s) (full : b.nonDup j = true)
         have ls : (ABI.accLamportsOffset : UInt64).toNat = 72 := rfl
         rw [same.rent, word _ (by omega) (by omega)]
         exact ready.funded⟩
-  obtain ⟨t, run⟩ := init_called (k := k) (m := m) now full ((key _ (by omega) (by omega)).trans classic) T M differ
-    (by
+  have mintLater : OwnRecord d (b.slotPtr m.val) := by
+    have boundsM := DslCreateRecord.slot_bounds b M.full
+    refine mintRec.of_header same.lens (by omega) fun x from_ _ _ => above x ?_
+    omega
+  obtain ⟨t, run⟩ := init_called (k := k) (m := m) now full ((key _ (by omega) (by omega)).trans classic) T M mintLater
+    differ (by
       rw [sp]
       omega) (by
       rw [sp]

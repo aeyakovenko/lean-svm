@@ -429,6 +429,18 @@ theorem OwnRecord.takenFor_lamports {s : SvmState} {acc : AccountView} (own : Ow
     rw [(own cs among program (key.trans keys)).1]
     rfl
 
+/-- What is taken for an account whose record is its own is again what the account's info says, at some address. -/
+theorem expected_of_taken {s0 : SvmState} {acc : AccountView} (own : OwnRecord s0 acc) {mem : Ptr → UInt8}
+    {pk ip : Ptr} {r : CpiAccountInfo} (same : pk = acc.keyPtr)
+    (keys : memReadBytes mem pk 32 = memReadBytes s0.mem acc.keyPtr 32)
+    (taken : cpiTakenFor mem s0.callerSlots pk (expectedCpiInfo s0 ip acc) r) :
+    ∃ ip', r = expectedCpiInfo s0 ip' acc := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact ⟨ip, rfl⟩
+  · refine ⟨cs.info.infoPtr, ?_⟩
+    rw [(own cs among program (key.trans keys)).1, same]
+    rfl
+
 theorem resolveCpiMetaInfos_cons_taken {mem : UInt64 → UInt8} {infos rest : List CpiAccountInfo}
     {slots : List CpiCallerSlot} {m : CpiAccountMeta} {ms : List CpiAccountMeta} {i : CpiAccountInfo}
     (found : infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) = some i)

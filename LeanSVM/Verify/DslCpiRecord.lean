@@ -81,7 +81,7 @@ theorem SentCpi.signer_of (b : TxSlotBundle c ms sg ix pid ms.length) (index : �
   have hAt' := (List.getElem?_eq_getElem hn).trans (congrArg some hAt)
   have hSlot := (CpiCallerTransport.callerSlotCert_of_serialized (m := false) b (full i) rfl).of_memStackOr hLens hFrame
     fun _ hx => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b hx
-  rcases hSlot with hNil | ⟨cs, hFind, _, _, hCsLam, _, _⟩
+  rcases hSlot.2 with hNil | ⟨cs, hFind, _, _, hCsLam, _, _⟩
   · have hEmpty : (call.inv u).callerSlots = [] := hNil
     obtain ⟨info, _, hSpec⟩ := resolveMeta hTrace.privValid hAt' (Or.inl (List.isEmpty_iff.mpr hEmpty))
       fun _ _ => Or.inl hEmpty
