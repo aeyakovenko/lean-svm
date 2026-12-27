@@ -300,7 +300,7 @@ theorem asNoFrame_models (sp frameLo : Int) (a : SpillVal) (w : UInt64) (f : Int
     obtain ⟨_, rfl⟩ := hA
     unfold SpillVal.Models at m
     rw [hv] at m
-    exact noFrame_of_input sp frameLo w _ _ (by omega) (by omega)
+    exact noFrame_of_input sp frameLo w _ _ (by omega) (by split <;> omega)
 
 /-- Accepted input offsets lie strictly above the entire SVM stack mapping. -/
 theorem spillInput_disjoint_stack (l h : Int) (w : UInt64)

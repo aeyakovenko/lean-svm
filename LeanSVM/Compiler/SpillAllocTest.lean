@@ -110,6 +110,10 @@ example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
 example : checkSpillAccessFrame 0x200001000 0x200001000 0x200000000 0 0 [] []
     { entries := [(0, .noFrame 0x1FFFFF000 8)] } [] (.store .b8 0 0 1) = false := by decide
 
+-- An address read back and range-checked keeps the frames out, so its callers' join with a walk pointer does too.
+example : LeanSVM.Compiler.SpillTransfer.SpillVal.le (.inputPtr 0 18446744056529682343) (.noFrame 0x1FFFFF000 4294967296) = true := by decide
+example : LeanSVM.Compiler.SpillTransfer.SpillVal.le (.accWalk false (.fixed 2 0 false)) (.noFrame 0x1FFFFF000 4294967296) = true := by decide
+
 /-! Each host call that writes: refused when the write crosses the cell. `v1` is a buffer of 128 bytes, the topmost,
 `v2` its last byte, `v3` the length 16; `v5` is no pointer (the one-byte bump of the last call cannot be made to
 cross: a pointer past the buffer is not formed). -/
