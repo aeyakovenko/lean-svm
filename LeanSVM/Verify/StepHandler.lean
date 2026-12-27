@@ -153,7 +153,7 @@ theorem run_loop (bounds : AgaveTxBounds c ms sg ix) (safe : (withLoop h l c.slo
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     let j := prefixIndex n count l.table
     let cur := trailingCursor b (prefixIndex n count) n
-    metaIsWritable ms (b.key j) = true ∧
+    metaIsWritable ms (b.key j) = true ∧ (b.acct j).owner = pid ∧
       ∃ before : SvmState, Mem b (holding b j (startTable h l x a c.slot new)) before ∧
         (startTable h l x a c.slot new).size = (b.acct j).data.size ∧ before.cpiCalls = w.cpiCalls ∧
         (withLoop h l c.slot).run (pure c.slot) cur w =
@@ -175,7 +175,7 @@ theorem run_loop (bounds : AgaveTxBounds c ms sg ix) (safe : (withLoop h l c.slo
         rw [Subsingleton.elim i 0]
         rfl⟩
   obtain ⟨-, each⟩ := safe x c.slot _ evaluated
-  obtain ⟨writable, -, fit⟩ := each 0
+  obtain ⟨writable, owned, fit⟩ := each 0
   have saw : Saw x c ms sg ix pid := by
     have s := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
     exact ⟨s.keys, s.acct, s.writable, s.signer, s.data, s.program⟩
@@ -188,7 +188,11 @@ theorem run_loop (bounds : AgaveTxBounds c ms sg ix) (safe : (withLoop h l c.slo
     rw [← dataIs]
     exact fit
   have mem := (Mem.start (b := b) frame).write (full l.table) fits
-  refine ⟨keyIs ▸ saw.writable l.table ▸ writable,
+  have mine : (b.acct j).owner = pid := by
+    have at_ : (x.acct l.table).owner = pid := owned.trans saw.program
+    rw [saw.acct l.table] at at_
+    exact at_
+  refine ⟨keyIs ▸ saw.writable l.table ▸ writable, mine,
     Contract.writeWords (b.dataPtr j) w ((h c.slot).fields 0 a c.slot new).words, ?_, ?_, ?_, ?_⟩
   · unfold holding startTable
     rw [dataIs]
@@ -321,7 +325,11 @@ theorem ran_at (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
         (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧ (h c.slot).read.eval x = .ok a ∧
         ((h c.slot).compute a c.slot).eval = .ok new ∧
         l.result a ix (startTable h l x a c.slot new) = .ok table ∧ post.cpiCalls = [] ∧
-        Changes c (commitIx c ms sg post) (x.key l.table) table := by
+        Changes c (commitIx c ms sg post) (x.key l.table) table ∧
+        -- and the memory that the run leaves: that table at its account, every other account's data as passed
+        let b := canonical (ix := ix) (sg := sg) bounds pid
+        let j := prefixIndex n count l.table
+        metaIsWritable ms (b.key j) = true ∧ (b.acct j).owner = pid ∧ Mem b (holding b j table) post := by
   obtain ⟨count, distinct⟩ := StrictInput.Prefix.of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -386,7 +394,7 @@ theorem ran_at (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     | ok new' =>
       rw [computed] at computeRun
       cases computeRun
-      obtain ⟨writable, before, mem, size, silent, whole⟩ :=
+      obtain ⟨writable, mine, before, mem, size, silent, whole⟩ :=
         run_loop bounds (safe c.slot) (bound c.slot) count full long sat apart read computed frame
       rw [whole] at run
       have quiet : before.cpiCalls = [] := by
@@ -416,7 +424,8 @@ theorem ran_at (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
           exact ⟨_, rfl⟩
         obtain ⟨lg, logged⟩ := logs
         refine ⟨count, a, new, table, sat, read, computed, folded, ?_,
-          changed bounds count full writable held logged⟩
+          changed bounds count full writable held logged, writable, mine,
+          by rw [logged]; exact ⟨held.size, held.data, held.rest⟩⟩
         rw [logged]
         exact calls_
 
@@ -425,7 +434,7 @@ theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (refines : l.Refines) (checked : Checked h l) (fits : n < 2 ^ 64 := by decide) : Ran h l := by
   intro c c' ms sg ix pid dupErr calls bounds ran
   obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, recorded⟩ := ran
-  obtain ⟨count, a, new, table, sat, read, computed, folded, silent, changes⟩ :=
+  obtain ⟨count, a, new, table, sat, read, computed, folded, silent, changes, -⟩ :=
     ran_at h l safe bound refines checked bounds same stack now none run fits
   exact ⟨count, a, new, table, sat, read, computed, folded, recorded ▸ silent, changes⟩
 
@@ -458,7 +467,7 @@ theorem works_run (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]
   have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
-  obtain ⟨writable, before, mem, size, silent, whole⟩ :=
+  obtain ⟨writable, -, before, mem, size, silent, whole⟩ :=
     run_loop bounds (safe c.slot) (bound c.slot) count full long sat apart read computed frame
   have quiet : before.cpiCalls = [] := by
     rw [silent, shape]
