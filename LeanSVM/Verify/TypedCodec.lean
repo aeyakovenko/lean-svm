@@ -1,5 +1,5 @@
 /-
-  LeanSVM.Verify.TypedProgram
+  LeanSVM.Verify.TypedCodec
   End-to-End Typed DeFi Program Bridges (`TypedStructCodec`, `TypedStructArray`,
   `readIx*` + `svm_dispatch`, and Typed SPL-CPI + `svm_struct`/`svm_accounts` Lifters):
     1. `TypedStructCodec` + `svm_codec`: uniform pure-record codec packaging any

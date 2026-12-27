@@ -115,7 +115,7 @@ theorem lift_checkMagic {i : Fin k} (hnd : b.nonDup i = true) {magic : UInt32}
   exact ⟨rfl, by rw [← hR32]; exact congrArg b.sPre.readU32 (by dsimp [TxSlotBundle.dataPtr, AccountView.dataPtr]; rw [u64_add_0])⟩
 
 /-- Generalized `checkUninitErr` lifter supporting arbitrary custom `err : UInt64`
-    (complements `TxSlotBundle.lift_checkUninit` in `TypedProgram.lean`). -/
+    (complements `TxSlotBundle.lift_checkUninit`). -/
 theorem lift_checkUninit_err {i : Fin k} (hnd : b.nonDup i = true)
     (hGe4 : 4 ≤ (b.acct i).data.size) {err : UInt64} {s' : SvmState}
     (h : checkUninitErr (b.slotPtr i.val) err b.sPre = .ok () s') :

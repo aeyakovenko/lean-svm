@@ -5,9 +5,9 @@
        `TxSlotBundle.hdr_unchanged_of_inDirtyDataSlots`,
        `TxSlotBundle.slot_unchanged_of_memStackOr`, `TxSlotBundle.arraySnapshot_of_unchanged`).
     2. Typed SPL Token `TransferChecked` & `TransferCheckedSigned` framing combinators
-       (`splTransferCheckedSigned_preserves_struct`, `splTransferCheckedSigned_preserves_array`,
+       (`splTransferCheckedSigned_preserves_struct`,
        `splTransferCheckedSigned_bundle_frame`, `splTransferCheckedSigned_bundle_preserves_struct`,
-       `splTransfer_preserves_struct`, `splTransfer_preserves_array`, `splTransfer_bundle_preserves_struct`)
+       `splTransfer_preserves_struct`, `splTransfer_bundle_preserves_struct`)
        lifting `tokenTransferCheckedSigned_general_frame` and `tokenTransferChecked_ok`
        across disjoint `StructMemWrites`, `ArraySlotFrame`, and `TxSlotBundle` accounts.
     3. `CPI.systemTransfer` state-level spec & framing combinators (`systemTransfer_ok`,
@@ -301,34 +301,6 @@ theorem splTransferCheckedSigned_preserves_struct
   · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjSrc) hx hs
   · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjDst) hx hd
 
-/-- **Pointer-Disjoint `CPI.tokenTransferCheckedSigned` Array Preservation (`splTransferCheckedSigned_preserves_array`)**:
-    Preserves a typed array (`ArraySlotFrame base 0 stride count`, `arrayView`, `arraySnapshot`) across PDA-signed SPL transfer. -/
-theorem splTransferCheckedSigned_preserves_array
-    {α : Type} {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {tokProg src mint dst pda : AccountView} {amt : UInt64} {dec : UInt8}
-    {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s s' : SvmState}
-    {base stride count : UInt64} (hf : ArraySlotFrame base 0 stride count)
-    (decodeElem : SvmState → Ptr → α)
-    (hLocal : ∀ {st1 st2 : SvmState} {p : Ptr},
-      SpanValid p stride → memEqRange st1.mem st2.mem p stride → decodeElem st1 p = decodeElem st2 p)
-    (hDisjSrc : spansDisjoint base (count * stride) src 253)
-    (hDisjDst : spansDisjoint base (count * stride) dst 253)
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 ≤ 2 ^ 64)
-    (hTokId : accKey s tokProg = splTokenProgId)
-    (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hOk : CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    AccMemUnchanged s s' base (count * stride) ∧
-    arrayView s' base count.toNat stride decodeElem = arrayView s base count.toNat stride decodeElem ∧
-    arraySnapshot s' base count.toNat stride decodeElem = arraySnapshot s base count.toNat stride decodeElem := by
-  have ⟨hUnch, _⟩ := splTransferCheckedSigned_preserves_struct hPol hf.array_spanValid hDisjSrc hDisjDst
-    hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcOk hDstOk hOk
-  exact ⟨hUnch,
-    (arrayView_eq_of_memEqRange hf hLocal hUnch).symm,
-    (arraySnapshot_eq_of_memEqRange hf hLocal hUnch).symm⟩
-
 /-- **`TxSlotBundle` Zero-Boilerplate `CPI.tokenTransferCheckedSigned` Frame (`splTransferCheckedSigned_bundle_frame`)**:
     Automatically discharges all `tokenTransferCheckedSigned_general_frame` pointer/bounds/id
     hypotheses from `TxSlotBundle` + `MemStackOr b.sPre s (b.inDirtyDataSlots dirty)` and lifts
@@ -514,36 +486,6 @@ theorem splTransfer_preserves_struct
   rcases splTransferFootprint_sub_slots hf (by omega) (by omega) with hs | hd
   · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjSrc) hx hs
   · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjDst) hx hd
-
-/-- **Pointer-Disjoint `CPI.tokenTransferChecked` Array Preservation (`splTransfer_preserves_array`)**. -/
-theorem splTransfer_preserves_array
-    {α : Type} {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {tokProg src mint dst auth : AccountView} {amt : UInt64} {dec : UInt8} {s s' : SvmState}
-    {base stride count : UInt64} (hf : ArraySlotFrame base 0 stride count) (hBaseLo : ACC_MEM_LO.toNat ≤ base.toNat)
-    (decodeElem : SvmState → Ptr → α)
-    (hLocal : ∀ {st1 st2 : SvmState} {p : Ptr},
-      SpanValid p stride → memEqRange st1.mem st2.mem p stride → decodeElem st1 p = decodeElem st2 p)
-    (hDisjSrc : spansDisjoint base (count * stride) src 253)
-    (hDisjDst : spansDisjoint base (count * stride) dst 253)
-    (hHand : s.cpiHandler = hCpi) (hSpLo : 376 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 < 2 ^ 64) (hTokId : accKey s tokProg = splTokenProgId)
-    (hSrcLo : ACC_MEM_LO.toNat ≤ src.toNat) (hSrcNW : src.toNat + 253 + 10240 < 2 ^ 64)
-    (hDstLo : ACC_MEM_LO.toNat ≤ dst.toNat) (hDstNW : dst.toNat + 253 + 10240 < 2 ^ 64)
-    (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
-    (hAuthLo : ACC_MEM_LO.toNat ≤ auth.toNat) (hAuthNW : auth.toNat + 88 < 2 ^ 64)
-    (hDistinct : accKey s src ≠ accKey s dst) (hSlotsDisj : spansDisjoint src 253 dst 253)
-    (hDel0 : s.readU32 (AccountView.dataPtr src + 72) = 0)
-    (hNonNat : s.readU32 (AccountView.dataPtr src + 109) = 0)
-    (hOk : CPI.tokenTransferChecked tokProg src mint dst auth amt dec s = .ok () s') :
-    AccMemUnchanged s s' base (count * stride) ∧
-    arrayView s' base count.toNat stride decodeElem = arrayView s base count.toNat stride decodeElem ∧
-    arraySnapshot s' base count.toNat stride decodeElem = arraySnapshot s base count.toNat stride decodeElem := by
-  have ⟨hUnch, _⟩ := splTransfer_preserves_struct hPol hf.array_spanValid hBaseLo hDisjSrc hDisjDst
-    hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW
-    hDistinct hSlotsDisj hDel0 hNonNat hOk
-  exact ⟨hUnch,
-    (arrayView_eq_of_memEqRange hf hLocal hUnch).symm,
-    (arraySnapshot_eq_of_memEqRange hf hLocal hUnch).symm⟩
 
 /-! ### 3. System Program Transfer (`CPI.systemTransfer`) Spec & Framing -/
 

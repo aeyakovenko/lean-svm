@@ -140,7 +140,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.TypedRecordForm,
     `LeanSVM.Verify.TypedCodec,
     `LeanSVM.Verify.TypedProgramCore,
-    `LeanSVM.Verify.TypedProgram,
     `LeanSVM.Verify.Cpi,
     `LeanSVM.Verify.ConstructiveChainAutoCore,
     `LeanSVM.Verify.ConstructiveChainAuto ]

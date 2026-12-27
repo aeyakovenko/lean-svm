@@ -14,7 +14,6 @@
     3. `ChainAcct` collateral predicates accept both 165B base and 170B `ImmutableOwner` ATAs.
 -/
 import LeanSVM.Verify.Token2022Cpi
-import LeanSVM.Verify.TokenTransferAuto
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false

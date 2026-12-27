@@ -1,5 +1,6 @@
 import LeanSVM.Verify.TxCommitFrameCore
-import LeanSVM.Verify.TypedProgram
+import LeanSVM.Verify.TypedProgramCore
+import LeanSVM.Verify.TypedCpi
 
 namespace LeanSVM.Verify.TxCommitFrame
 
