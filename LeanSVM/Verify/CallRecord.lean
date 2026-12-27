@@ -87,7 +87,7 @@ theorem keeps_writeMetasList (p : Ptr) (es : List MetaEntry) : KeepsCalls (write
   | nil => exact .pure ()
   | cons e es ih =>
     exact .bind (fun _ _ _ run => by
-      cases run
+      cases (writeMeta_ok run).2
       rfl) fun _ => ih (p + 16)
 
 theorem keeps_writeInfosList (p : Ptr) (views : List AccountView) : KeepsCalls (writeInfosList p views) := by
