@@ -268,33 +268,87 @@ private theorem resolveDefaultCpiInfos_selfAuth_4 {u s0 : SvmState} {inv : CpiIn
       expectedCpiMetasList [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (src, 0, 1)])
     (hSrcOk : AccPtrOk src) (hMintOk : AccPtrOk mint) (hDstOk : AccPtrOk dst)
     (hNd3 : ([src, mint, dst].map (accKey s0)).Nodup)
-    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x) :
-    resolveDefaultCpiInfos u.mem inv =
-      some [expectedCpiInfo s0 (buf + 104) src,
-            expectedCpiInfo s0 (buf + 104 + 56) mint,
-            expectedCpiInfo s0 (buf + 104 + 56 + 56) dst,
-            expectedCpiInfo s0 (buf + 104) src] := by
-  have hStackLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have h40 : (40 : UInt64).toNat = 40 := rfl
-  have hMNz : (inv.metasPtr == 0) = false := by
-    rw [hMPtr]
-    exact decide_eq_false (buf_add_ne_zero hBufPos (by omega))
+    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x)
+    (hSlots : inv.callerSlots = s0.callerSlots)
+    (srcRec : OwnRecord s0 src) (mintRec : OwnRecord s0 mint) (dstRec : OwnRecord s0 dst) :
+    ∃ i0 i1 i2 i3, resolveDefaultCpiInfos u.mem inv = some [expectedCpiInfo s0 i0 src, expectedCpiInfo s0 i1 mint,
+      expectedCpiInfo s0 i2 dst, expectedCpiInfo s0 i3 src] := by
   have hEq : ∀ a b, AccPtrOk a → AccPtrOk b →
       memEq32 u.mem (AccountView.keyPtr a) (AccountView.keyPtr b) =
         decide (accKey s0 a = accKey s0 b) := fun a b ha hb =>
     memEq32_of_above (accPtr_key_bounds ha).1 (accPtr_key_bounds ha).2
       (accPtr_key_bounds hb).1 (accPtr_key_bounds hb).2 hAbv
+  have bytes : ∀ a, AccPtrOk a → memReadBytes u.mem a.keyPtr 32 = memReadBytes s0.mem a.keyPtr 32 := fun a ok =>
+    keyBytes_of_above ok.1 ok.2 hAbv
   obtain ⟨h01, h02, h12⟩ := nodup3_ne hNd3
-  unfold resolveDefaultCpiInfos
-  rw [hMLen, hMNz, show (4 : UInt64).toNat = 4 from rfl, hMetas, hInfos]
-  simp only [show ((4 : UInt64) != 0) = true by decide,
-    show decide ((4 : UInt64) > 255) = false by decide,
-    Bool.true_and, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
-    expectedCpiMetasList, expectedCpiMeta, expectedCpiInfosList, expectedCpiInfo,
-    resolveCpiMetaInfos, List.find?,
-    hEq src src hSrcOk hSrcOk, hEq src mint hSrcOk hMintOk, hEq src dst hSrcOk hDstOk,
-    hEq mint mint hMintOk hMintOk, hEq mint dst hMintOk hDstOk, hEq dst dst hDstOk hDstOk,
-    decide_true, decide_eq_false h01, decide_eq_false h02, decide_eq_false h12]
+  have list : decodeCpiMetas u.mem inv.metasPtr 4 =
+      [{ pubkeyPtr := memReadU64 u.mem inv.metasPtr, isWritable := u.mem (inv.metasPtr + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16), isWritable := u.mem (inv.metasPtr + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16 + 16), isWritable := u.mem (inv.metasPtr + 16 + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16 + 16 + 16),
+         isWritable := u.mem (inv.metasPtr + 16 + 16 + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 16 + 16 + 9) != 0 }] := rfl
+  have keys := congrArg (List.map CpiAccountMeta.pubkeyPtr) (list.symm.trans hMetas)
+  simp only [List.map_cons, List.map_nil, expectedCpiMetasList, expectedCpiMeta, List.cons.injEq,
+    and_true] at keys
+  obtain ⟨k0, k1, k2, k3⟩ := keys
+  obtain ⟨b0, c0, d0, a', b', c', d', mb, mc, md, eb, ec, ed, -, -, ta, tb, tc, td, resolved⟩ :=
+    resolveDefaultCpiInfos_metas4_any u.mem inv (expectedCpiInfo s0 (buf + 104) src)
+      (expectedCpiInfo s0 (buf + 104 + 56) mint) (expectedCpiInfo s0 (buf + 104 + 56 + 56) dst)
+      (expectedCpiInfo s0 (buf + 104 + 56 + 56 + 56) src) [] (by simpa only [expectedCpiInfosList] using hInfos)
+      hMLen (by
+        rw [hMPtr]
+        exact buf_add_ne_zero hBufPos (by
+          have : (40 : UInt64).toNat = 40 := rfl
+          have : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+          omega))
+      (by
+        rw [k0]
+        exact memEq32_self ..) (by
+        rw [k1]
+        exact memEq32_self ..) (by
+        rw [k2]
+        exact memEq32_self ..) (by
+        rw [k3]
+        exact memEq32_self ..)
+  have isB : b0 = expectedCpiInfo s0 (buf + 104 + 56) mint := by
+    rcases mb with rfl | rfl
+    · change memEq32 u.mem src.keyPtr mint.keyPtr = true at eb
+      rw [hEq src mint hSrcOk hMintOk, decide_eq_false h01] at eb
+      cases eb
+    · rfl
+  have isC : c0 = expectedCpiInfo s0 (buf + 104 + 56 + 56) dst := by
+    rcases mc with rfl | rfl | rfl
+    · change memEq32 u.mem src.keyPtr dst.keyPtr = true at ec
+      rw [hEq src dst hSrcOk hDstOk, decide_eq_false h02] at ec
+      cases ec
+    · change memEq32 u.mem mint.keyPtr dst.keyPtr = true at ec
+      rw [hEq mint dst hMintOk hDstOk, decide_eq_false h12] at ec
+      cases ec
+    · rfl
+  have isD : ∃ ip, d0 = expectedCpiInfo s0 ip src := by
+    rcases md with rfl | rfl | rfl | rfl
+    · exact ⟨_, rfl⟩
+    · change memEq32 u.mem mint.keyPtr src.keyPtr = true at ed
+      rw [hEq mint src hMintOk hSrcOk, decide_eq_false (Ne.symm h01)] at ed
+      cases ed
+    · change memEq32 u.mem dst.keyPtr src.keyPtr = true at ed
+      rw [hEq dst src hDstOk hSrcOk, decide_eq_false (Ne.symm h02)] at ed
+      cases ed
+    · exact ⟨_, rfl⟩
+  obtain ⟨ip, isD⟩ := isD
+  rw [isB] at tb
+  rw [isC] at tc
+  rw [isD] at td
+  rw [hSlots] at ta tb tc td
+  obtain ⟨i0, q0⟩ := expected_of_taken srcRec k0 (by rw [k0]; exact bytes src hSrcOk) ta
+  obtain ⟨i1, q1⟩ := expected_of_taken mintRec k1 (by rw [k1]; exact bytes mint hMintOk) tb
+  obtain ⟨i2, q2⟩ := expected_of_taken dstRec k2 (by rw [k2]; exact bytes dst hDstOk) tc
+  obtain ⟨i3, q3⟩ := expected_of_taken srcRec k3 (by rw [k3]; exact bytes src hSrcOk) td
+  exact ⟨i0, i1, i2, i3, by rw [resolved, q0, q1, q2, q3]⟩
 
 theorem not_matching_delegate {u s0 : SvmState} {src : AccountView}
     (hSrcD : ACC_MEM_LO.toNat ≤ (AccountView.dataPtr src).toNat ∧
@@ -324,7 +378,7 @@ theorem splV1_selfAuth_callee_admits {s0 : SvmState} {tokProg src mint dst : Acc
     (geom : TransferViewsGeomSelfAuth s0 tokProg src mint dst)
     (pre : SplV1SelfAuthPre s0 tokProg src mint dst amt decimals) :
     TransferCalleeAdmits s0 tokProg src mint dst src amt decimals := by
-  intro u buf signersPtr entries views sgCount L inv hBufHi hBufPos hAbv hCaller hPriv
+  intro u buf signersPtr entries views sgCount L inv hBufHi hBufPos hAbv hCaller hPriv hSlots
     hProgPtr hMPtr hMLen hDPtr hDLen hInfos hMetas hOp hAmtU hDecU _ _ hAuth
   have hProgV1 : isSplTokenV1Inv u.mem inv :=
     isProgInv_of_above geom.tokOk hProgPtr pre.tokKey hAbv
@@ -358,13 +412,14 @@ theorem splV1_selfAuth_callee_admits {s0 : SvmState} {tokProg src mint dst : Acc
   have hInvPriv : inv.callerSlotPrivileges = s0.callerSlotPrivileges := hPriv
   have hInvCaller : inv.callerProgramId = u.callerProgramId := rfl
   have hInvSeeds : inv.seedsPtr = signersPtr ∧ inv.seedsLen = sgCount := ⟨rfl, rfl⟩
-  have hRes := resolveDefaultCpiInfos_selfAuth_4 hBufPos hBufHi hMPtr hMLen hInfos hMetas
-    geom.srcOk geom.mintOk geom.dstOk geom.nodup3 hAbv
-  have hW0 := cpiCalleeIsWritable_4 (ip := buf + 104) hBufPos hBufHi hMPtr hMLen hMetas hInvPriv
+  obtain ⟨i0, i1, i2, i3, hRes⟩ := resolveDefaultCpiInfos_selfAuth_4 hBufPos hBufHi hMPtr hMLen hInfos hMetas
+    geom.srcOk geom.mintOk geom.dstOk geom.nodup3 hAbv hSlots
+    (.of_noProgramRecord geom.srcConW.plain.2) geom.mintRec (.of_noProgramRecord geom.dstCon.plain.2)
+  have hW0 := cpiCalleeIsWritable_4 (ip := i0) hBufPos hBufHi hMPtr hMLen hMetas hInvPriv
     geom.srcOk geom.srcWr hAbv (Or.inl ⟨rfl, rfl⟩)
-  have hW2 := cpiCalleeIsWritable_4 (ip := buf + 104 + 56 + 56) hBufPos hBufHi hMPtr hMLen hMetas
+  have hW2 := cpiCalleeIsWritable_4 (ip := i2) hBufPos hBufHi hMPtr hMLen hMetas
     hInvPriv geom.dstOk geom.dstWr hAbv (Or.inr ⟨rfl, rfl⟩)
-  have hS3 := cpiCalleeIsSigner_4_3 (ip := buf + 104) hBufPos hBufHi hMPtr hMLen
+  have hS3 := cpiCalleeIsSigner_4_3 (ip := i3) hBufPos hBufHi hMPtr hMLen
     hMetas hInvPriv geom.srcOk (by rwa [hInvCaller, hInvSeeds.1, hInvSeeds.2]) hAbv
   have hOp' : u.mem inv.dataPtr = 12 := hDPtr ▸ hOp
   have hAmt' : memReadU64 u.mem (inv.dataPtr + 1) = amt := by
@@ -436,10 +491,10 @@ theorem splV1_selfAuth_callee_admits {s0 : SvmState} {tokProg src mint dst : Acc
     rw [hAmt', hDstBalU]
     exact pre.noOv
   have hSucc := defaultCpiHandler_splTransferChecked_succeeds u.mem inv
-    (expectedCpiInfo s0 (buf + 104) src)
-    (expectedCpiInfo s0 (buf + 104 + 56) mint)
-    (expectedCpiInfo s0 (buf + 104 + 56 + 56) dst)
-    (expectedCpiInfo s0 (buf + 104) src) []
+    (expectedCpiInfo s0 i0 src)
+    (expectedCpiInfo s0 i1 mint)
+    (expectedCpiInfo s0 i2 dst)
+    (expectedCpiInfo s0 i3 src) []
     hProgV1 hLen10 hOp' hRes hW0 hW2 hS3 hSO hMO hDO pre.srcLen pre.dstLen pre.mintLen
     hMI hMD hSSt hDSt hSM hSDM hSNN hDNN hAO hNoDel hNSelf hDisj8
     hSrc64NW hDst64NW hBalU hNoOvU

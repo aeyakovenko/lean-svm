@@ -95,6 +95,14 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     refine ⟨hLo, by omega, ?_, recorded⟩
     rw [hPriv, b.bundle_callerSlotPrivileges_at hi]
     simp
+  have hRec : ∀ i : Fin n, b.nonDup i = true → OwnRecord mid (b.slotPtr i.val) := fun i hi => by
+    have info := b.slot_info hi
+    have header := b.hdr_unchanged_of_inDirtyDataSlots hPre hi
+    refine (OwnRecord.of_bundle b hi).of_header hOrig (by omega) fun x from_ to_ _ => ?_
+    refine (header x ?_).symm
+    have size : (88 : UInt64).toNat = 88 := rfl
+    unfold inSpan
+    omega
   have hCon : ∀ (i : Fin n) (w : Bool), b.nonDup i = true → (!w || !(b.acct i).executable) = true →
       AgaveAuto.CallerSlotConsistent mid (b.slotPtr i.val) w := fun i w hi hEx =>
     (CpiCallerTransport.callerSlotCert_of_serialized b hi hEx).of_memStackOr hOrig hPre
@@ -125,6 +133,8 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     mintOk := slot_accPtrOk b hNdMint
     dstOk := slot_accPtrOk b hNdDst
     authOk := slot_accPtrOk b hNdAuth
+    mintRec := hRec iMint hNdMint
+    authRec := hRec iAuth hNdAuth
     caller := by
       intro a ha
       simp only [List.mem_cons, List.not_mem_nil, or_false] at ha

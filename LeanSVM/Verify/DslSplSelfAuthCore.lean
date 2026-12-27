@@ -28,6 +28,8 @@ structure TransferViewsGeomSelfAuth (s0 : SvmState) (tokProg src mint dst : Acco
   srcConR  : AgaveAuto.CallerSlotConsistent s0 src false
   mintCon  : AgaveAuto.CallerSlotConsistent s0 mint false
   dstCon   : AgaveAuto.CallerSlotConsistent s0 dst true
+  /-- A program recorded under the mint's key is the mint. -/
+  mintRec  : OwnRecord s0 mint
   srcWr    : accCallerWritable s0 src = true
   dstWr    : accCallerWritable s0 dst = true
   srcSpan  : (AccountView.dataPtr src).toNat + (s0.readU64 (src + ABI.accDataLenOffset)).toNat +
@@ -135,12 +137,12 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
           let hasInfo := cs.isExecutable ||
             (inv.infos.find? (fun info => memEq32 u.mem info.keyPtr (AccountView.keyPtr a))).isSome
           let (origSigner, origWritable) := cpiCallerPrivileges inv.callerSlotPrivileges u.mem cs.info
-          hasInfo && (!(w != 0) || (origWritable && !cs.isExecutable)) &&
+          hasInfo && (!(w != 0) || origWritable) &&
           (!(sg != 0) || origSigner ||
             cpiSignedBySeeds u.mem inv.callerProgramId (AccountView.keyPtr a) inv.seedsPtr inv.seedsLen)) = true := by
     intro a ip w sg hAOk hFind hCon hWr hSg
     have hCP := cpiCallerPrivileges_expected (ip := ip) hAOk hAbvAcc
-    rcases hCon with hEmp | ⟨cs, hFound, hFl, -, hL, _, hSame⟩
+    rcases hCon.2 with hEmp | ⟨cs, hFound, -, -, hL, _, hSame⟩
     · simp only [hSlotsEq, hEmp, List.isEmpty_nil, ↓reduceIte, hFind]
       rw [hPriv, hCP]
       simp only [expectedCpiInfo, Bool.and_eq_true, Bool.or_eq_true]
@@ -174,9 +176,7 @@ private theorem cpiPrivilegesValid_selfAuth_4 {sA u : SvmState} {inv : CpiInvoca
       constructor
       · by_cases hw : w = 0
         · exact Or.inl (by simp [hw])
-        · rw [show (w != 0) = true from bne_iff_ne.mpr hw] at hFl
-          simp only [Bool.not_true, Bool.false_or] at hFl
-          exact Or.inr ⟨hWr hw, hFl⟩
+        · exact Or.inr (hWr hw)
       · by_cases hsg : sg = 0
         · exact Or.inl (Or.inl (by simp [hsg]))
         · rcases (Bool.or_eq_true _ _).mp (hSg hsg) with h1 | h2
@@ -392,7 +392,17 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       hUBaseA, hULinkA, hIxNz⟩ :=
     mirrorExec_stage_and_marshal (tokProg := tokProg) (src := src) (mint := mint) (dst := dst)
       (auth := src) (accs4Ptr := accs4Ptr) (signersPtr := signersPtr) (buf := buf) (amt := amt)
-      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin
+      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin (fun a ha => by
+        have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+        have plainOf (a : AccountView) (ok : AccPtrOk a) (con : AgaveAuto.CallerSlotConsistent s0 a true) :
+            sA.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+          have three : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+            u64_add_ofNat_toNat_noWrap (k := 3) (by have := ok.toWindow.2; omega)
+          exact (hAbvA _ (by have := ok.toWindow.1; omega)).trans con.plain.1
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl
+        · exact plainOf _ geom.srcOk geom.srcConW
+        · exact plainOf _ geom.dstOk geom.dstCon)
   have hKeyEqA : ∀ a, AccPtrOk a → accKey sA a = accKey s0 a := fun a ma => key_eq_abv a ma.1 ma.2 hAbvAcc
   have hOwnEqA : ∀ a, AccPtrOk a → accOwner sA a = accOwner s0 a := fun a ma => owner_eq_abv a ma.1 ma.2 hAbvAcc
   have hLenEqA : ∀ a, AccPtrOk a →
@@ -476,7 +486,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       hExpEq mint _ geom.mintOk, hExpEq dst _ geom.dstOk]
   obtain ⟨prop, hCall0, hProp⟩ := hCallee u buf signersPtr (by omega) hBufPos
     (fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) wire.programPtr mPtrEq mLen4 wire.dataPtr
+    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) (wire.origDataLens.trans hALens) wire.programPtr mPtrEq mLen4 wire.dataPtr
     hDataLen10 hInfosS0 hMetas4 hOp12 hAmtU hDecU hAccInfosValid hPriv (hSeeds u scU).2
   have hSrcSpan := geom.srcSpan
   have hDstSpan := geom.dstSpan
@@ -562,6 +572,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       (resolveKey_selfAuth_0 sA L.call.infosPtr src mint dst) (by decide)
       (hWrA src geom.srcOk geom.srcWr)
       ((hOwnEqA src geom.srcOk).trans (hSrcOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (geom.srcConW.of_agree hALens hAbvA).plain.2
       ((hLenEqA src geom.srcOk).symm ▸ geom.srcSpan) ((hLenEqA src geom.srcOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.1
@@ -572,6 +583,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       (resolveKey_selfAuth_2 sA L.call.infosPtr src mint dst hNeSD hNeMD) (by decide)
       (hWrA dst geom.dstOk geom.dstWr)
       ((hOwnEqA dst geom.dstOk).trans (hDstOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (geom.dstCon.of_agree hALens hAbvA).plain.2
       ((hLenEqA dst geom.dstOk).symm ▸ geom.dstSpan) ((hLenEqA dst geom.dstOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.2.1

@@ -52,6 +52,9 @@ structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : Account
   mintCon  : AgaveAuto.CallerSlotConsistent s0 mint false
   dstCon   : AgaveAuto.CallerSlotConsistent s0 dst true
   authCon  : AgaveAuto.CallerSlotConsistent s0 auth false
+  /-- A program recorded under the key of the mint or of the authority is that account. -/
+  mintRec  : OwnRecord s0 mint
+  authRec  : OwnRecord s0 auth
   srcWr    : accCallerWritable s0 src = true
   dstWr    : accCallerWritable s0 dst = true
   srcSpan  : (AccountView.dataPtr src).toNat + (s0.readU64 (src + ABI.accDataLenOffset)).toNat +
@@ -67,6 +70,18 @@ structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : Account
   txOk     : s0.txDataAllocated ≤ MAX_TX_DATA_ALLOC
   baseNone : s0.cpiBaselineMem = none
   unlinked : pubkeyToBytes (accKey s0 tokProg) ∉ s0.linkedCalleeProgs
+
+/-- What is taken for an account whose record is its own is again what the account's info says, at some address. -/
+theorem expected_of_taken {s0 : SvmState} {acc : AccountView} (own : OwnRecord s0 acc) {mem : Ptr → UInt8}
+    {pk ip : Ptr} {r : CpiAccountInfo} (same : pk = acc.keyPtr)
+    (keys : memReadBytes mem pk 32 = memReadBytes s0.mem acc.keyPtr 32)
+    (taken : cpiTakenFor mem s0.callerSlots pk (expectedCpiInfo s0 ip acc) r) :
+    ∃ ip', r = expectedCpiInfo s0 ip' acc := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact ⟨ip, rfl⟩
+  · refine ⟨cs.info.infoPtr, ?_⟩
+    rw [(own cs among program (key.trans keys)).1, same]
+    rfl
 
 /-- Standard 4-account `TransferChecked` callee proposal predicate: updates ONLY
     `[src.dataPtr + 64, +8)` and `[dst.dataPtr + 64, +8)`, preserving every other byte. -/
@@ -93,6 +108,7 @@ def TransferCalleeAdmits (s0 : SvmState) (tokProg src mint dst auth : AccountVie
     (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x) →
     u.callerProgramId = s0.callerProgramId →
     u.callerSlotPrivileges = s0.callerSlotPrivileges →
+    inv.callerSlots = s0.callerSlots →
     inv.progKeyPtr = AccountView.keyPtr tokProg →
     inv.metasPtr = buf + 40 →
     inv.metasLen = 4 →
@@ -758,7 +774,7 @@ theorem mirrorExecTransferChecked_fwd
     exact hM0
   obtain ⟨prop, hCall0, hProp⟩ := hCallee u buf signersPtr (by omega) hBufPos
     (fun x hx => (wire.above x (by omega)).trans (hAbvAcc x hx))
-    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) wire.programPtr mPtrEq mLen4 wire.dataPtr
+    (scU.caller.trans hAC) (scU.privileges.trans hAPriv) (wire.origDataLens.trans hALens) wire.programPtr mPtrEq mLen4 wire.dataPtr
     hDataLen10 hInfosS0 hMetas4 hOp12 hAmtU hDecU hAccInfosValid hPriv (hSeeds u scU).2
   have hSrcSpan := geom.srcSpan
   have hDstSpan := geom.dstSpan

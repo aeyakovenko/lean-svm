@@ -216,57 +216,92 @@ theorem resolveDefaultCpiInfos_4 {u s0 : SvmState} {inv : CpiInvocation}
       expectedCpiMetasList [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)])
     (hSrcOk : AccPtrOk src) (hMintOk : AccPtrOk mint) (hDstOk : AccPtrOk dst) (hAuthOk : AccPtrOk auth)
     (hNodup : ([src, mint, dst, auth].map (accKey s0)).Nodup)
-    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x) :
-    resolveDefaultCpiInfos u.mem inv = some inv.infos := by
-  have hStackLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have h40 : (40 : UInt64).toNat = 40 := rfl
+    (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → u.mem x = s0.mem x)
+    (hSlots : inv.callerSlots = s0.callerSlots)
+    (srcRec : OwnRecord s0 src) (mintRec : OwnRecord s0 mint) (dstRec : OwnRecord s0 dst)
+    (authRec : OwnRecord s0 auth) :
+    ∃ i0 i1 i2 i3, resolveDefaultCpiInfos u.mem inv = some [expectedCpiInfo s0 i0 src, expectedCpiInfo s0 i1 mint,
+      expectedCpiInfo s0 i2 dst, expectedCpiInfo s0 i3 auth] := by
   have hK : ∀ a, AccPtrOk a → ACC_MEM_LO.toNat ≤ (AccountView.keyPtr a).toNat ∧
       (AccountView.keyPtr a).toNat + 32 < 2 ^ 64 := fun _ h => accPtr_key_bounds h
   have hEq : ∀ a b, AccPtrOk a → AccPtrOk b →
       memEq32 u.mem (AccountView.keyPtr a) (AccountView.keyPtr b) =
         decide (accKey s0 a = accKey s0 b) := fun a b ha hb =>
     memEq32_of_above (hK a ha).1 (hK a ha).2 (hK b hb).1 (hK b hb).2 hAbv
+  have bytes : ∀ a, AccPtrOk a → memReadBytes u.mem a.keyPtr 32 = memReadBytes s0.mem a.keyPtr 32 := fun a ok =>
+    keyBytes_of_above ok.1 ok.2 hAbv
   simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_cons, List.not_mem_nil,
     or_false, not_or] at hNodup
   obtain ⟨⟨h01, h02, h03⟩, ⟨h12, h13⟩, h23, _⟩ := hNodup
-  apply resolveDefaultCpiInfos_aligned u.mem inv
-  · intro _
-    rw [hMPtr]
-    exact buf_add_ne_zero hBufPos (by omega)
-  · rw [hMLen]
-    decide
-  · rw [hInfos]
-    simp only [expectedCpiInfosList, expectedCpiInfo, List.pairwise_cons, List.mem_cons,
-      List.not_mem_nil, or_false, List.Pairwise.nil, and_true]
-    refine ⟨?_, ?_, ?_, fun _ h => False.elim h⟩
-    · rintro b (rfl | rfl | rfl)
-      · rw [hEq src mint hSrcOk hMintOk, decide_eq_false h01]
-      · rw [hEq src dst hSrcOk hDstOk, decide_eq_false h02]
-      · rw [hEq src auth hSrcOk hAuthOk, decide_eq_false h03]
-    · rintro b (rfl | rfl)
-      · rw [hEq mint dst hMintOk hDstOk, decide_eq_false h12]
-      · rw [hEq mint auth hMintOk hAuthOk, decide_eq_false h13]
-    · rintro b rfl
-      rw [hEq dst auth hDstOk hAuthOk, decide_eq_false h23]
-  · rw [hMLen, show (4 : UInt64).toNat = 4 from rfl, hMetas, hInfos]
-    rfl
-  · intro i hi hm
-    simp only [hMLen, show (4 : UInt64).toNat = 4 from rfl, hMetas, hInfos] at hi hm ⊢
-    rcases i with _ | _ | _ | _ | i
-    · simp only [expectedCpiInfosList, expectedCpiMetasList, expectedCpiMeta, expectedCpiInfo,
-        List.getElem_cons_zero]
-      rw [hEq src src hSrcOk hSrcOk, decide_eq_true rfl]
-    · simp only [expectedCpiInfosList, expectedCpiMetasList, expectedCpiMeta, expectedCpiInfo,
-        List.getElem_cons_succ, List.getElem_cons_zero]
-      rw [hEq mint mint hMintOk hMintOk, decide_eq_true rfl]
-    · simp only [expectedCpiInfosList, expectedCpiMetasList, expectedCpiMeta, expectedCpiInfo,
-        List.getElem_cons_succ, List.getElem_cons_zero]
-      rw [hEq dst dst hDstOk hDstOk, decide_eq_true rfl]
-    · simp only [expectedCpiInfosList, expectedCpiMetasList, expectedCpiMeta, expectedCpiInfo,
-        List.getElem_cons_succ, List.getElem_cons_zero]
-      rw [hEq auth auth hAuthOk hAuthOk, decide_eq_true rfl]
-    · simp only [expectedCpiInfosList, List.length_cons, List.length_nil] at hi
-      omega
+  have list : decodeCpiMetas u.mem inv.metasPtr 4 =
+      [{ pubkeyPtr := memReadU64 u.mem inv.metasPtr, isWritable := u.mem (inv.metasPtr + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16), isWritable := u.mem (inv.metasPtr + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16 + 16), isWritable := u.mem (inv.metasPtr + 16 + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 16 + 9) != 0 },
+       { pubkeyPtr := memReadU64 u.mem (inv.metasPtr + 16 + 16 + 16),
+         isWritable := u.mem (inv.metasPtr + 16 + 16 + 16 + 8) != 0,
+         isSigner := u.mem (inv.metasPtr + 16 + 16 + 16 + 9) != 0 }] := rfl
+  have keys := congrArg (List.map CpiAccountMeta.pubkeyPtr) (list.symm.trans hMetas)
+  simp only [List.map_cons, List.map_nil, expectedCpiMetasList, expectedCpiMeta, List.cons.injEq,
+    and_true] at keys
+  obtain ⟨k0, k1, k2, k3⟩ := keys
+  obtain ⟨b0, c0, d0, a', b', c', d', mb, mc, md, eb, ec, ed, -, -, ta, tb, tc, td, resolved⟩ :=
+    resolveDefaultCpiInfos_metas4_any u.mem inv (expectedCpiInfo s0 (buf + 104) src)
+      (expectedCpiInfo s0 (buf + 104 + 56) mint) (expectedCpiInfo s0 (buf + 104 + 56 + 56) dst)
+      (expectedCpiInfo s0 (buf + 104 + 56 + 56 + 56) auth) [] (by simpa only [expectedCpiInfosList] using hInfos)
+      hMLen (by
+        rw [hMPtr]
+        exact buf_add_ne_zero hBufPos (by
+          have : (40 : UInt64).toNat = 40 := rfl
+          have : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+          omega))
+      (by
+        rw [k0]
+        exact memEq32_self ..) (by
+        rw [k1]
+        exact memEq32_self ..) (by
+        rw [k2]
+        exact memEq32_self ..) (by
+        rw [k3]
+        exact memEq32_self ..)
+  have isB : b0 = expectedCpiInfo s0 (buf + 104 + 56) mint := by
+    rcases mb with rfl | rfl
+    · change memEq32 u.mem src.keyPtr mint.keyPtr = true at eb
+      rw [hEq src mint hSrcOk hMintOk, decide_eq_false h01] at eb
+      cases eb
+    · rfl
+  have isC : c0 = expectedCpiInfo s0 (buf + 104 + 56 + 56) dst := by
+    rcases mc with rfl | rfl | rfl
+    · change memEq32 u.mem src.keyPtr dst.keyPtr = true at ec
+      rw [hEq src dst hSrcOk hDstOk, decide_eq_false h02] at ec
+      cases ec
+    · change memEq32 u.mem mint.keyPtr dst.keyPtr = true at ec
+      rw [hEq mint dst hMintOk hDstOk, decide_eq_false h12] at ec
+      cases ec
+    · rfl
+  have isD : d0 = expectedCpiInfo s0 (buf + 104 + 56 + 56 + 56) auth := by
+    rcases md with rfl | rfl | rfl | rfl
+    · change memEq32 u.mem src.keyPtr auth.keyPtr = true at ed
+      rw [hEq src auth hSrcOk hAuthOk, decide_eq_false h03] at ed
+      cases ed
+    · change memEq32 u.mem mint.keyPtr auth.keyPtr = true at ed
+      rw [hEq mint auth hMintOk hAuthOk, decide_eq_false h13] at ed
+      cases ed
+    · change memEq32 u.mem dst.keyPtr auth.keyPtr = true at ed
+      rw [hEq dst auth hDstOk hAuthOk, decide_eq_false h23] at ed
+      cases ed
+    · rfl
+  rw [isB] at tb
+  rw [isC] at tc
+  rw [isD] at td
+  rw [hSlots] at ta tb tc td
+  obtain ⟨i0, q0⟩ := expected_of_taken srcRec k0 (by rw [k0]; exact bytes src hSrcOk) ta
+  obtain ⟨i1, q1⟩ := expected_of_taken mintRec k1 (by rw [k1]; exact bytes mint hMintOk) tb
+  obtain ⟨i2, q2⟩ := expected_of_taken dstRec k2 (by rw [k2]; exact bytes dst hDstOk) tc
+  obtain ⟨i3, q3⟩ := expected_of_taken authRec k3 (by rw [k3]; exact bytes auth hAuthOk) td
+  exact ⟨i0, i1, i2, i3, by rw [resolved, q0, q1, q2, q3]⟩
 
 theorem isProgInv_of_above {u s0 : SvmState} {tokProg : AccountView} {inv : CpiInvocation}
     {pk : Pubkey} (hTokOk : AccPtrOk tokProg) (hProgPtr : inv.progKeyPtr = AccountView.keyPtr tokProg)
@@ -357,7 +392,7 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
     (geom : TransferViewsGeom s0 tokProg src mint dst auth)
     (pre : SplV1TransferPre s0 tokProg src mint dst auth amt decimals) :
     TransferCalleeAdmits s0 tokProg src mint dst auth amt decimals := by
-  intro u buf signersPtr entries views sgCount L inv hBufHi hBufPos hAbv hCaller hPriv
+  intro u buf signersPtr entries views sgCount L inv hBufHi hBufPos hAbv hCaller hPriv hSlots
     hProgPtr hMPtr hMLen hDPtr hDLen hInfos hMetas hOp hAmtU hDecU _ _ hAuth
   have hProgV1 : isSplTokenV1Inv u.mem inv :=
     isProgInv_of_above geom.tokOk hProgPtr pre.tokKey hAbv
@@ -389,14 +424,14 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
   have hInvPriv : inv.callerSlotPrivileges = s0.callerSlotPrivileges := hPriv
   have hInvCaller : inv.callerProgramId = u.callerProgramId := rfl
   have hInvSeeds : inv.seedsPtr = signersPtr ∧ inv.seedsLen = sgCount := ⟨rfl, rfl⟩
-  have hRes := resolveDefaultCpiInfos_4 hBufPos hBufHi hMPtr hMLen hInfos hMetas
-    geom.srcOk geom.mintOk geom.dstOk geom.authOk geom.nodup hAbv
-  rw [hInfos] at hRes
-  have hW0 := cpiCalleeIsWritable_4 (ip := buf + 104) hBufPos hBufHi hMPtr hMLen hMetas hInvPriv
+  obtain ⟨i0, i1, i2, i3, hRes⟩ := resolveDefaultCpiInfos_4 hBufPos hBufHi hMPtr hMLen hInfos hMetas
+    geom.srcOk geom.mintOk geom.dstOk geom.authOk geom.nodup hAbv hSlots
+    (.of_noProgramRecord geom.srcCon.plain.2) geom.mintRec (.of_noProgramRecord geom.dstCon.plain.2) geom.authRec
+  have hW0 := cpiCalleeIsWritable_4 (ip := i0) hBufPos hBufHi hMPtr hMLen hMetas hInvPriv
     geom.srcOk geom.srcWr hAbv (Or.inl ⟨rfl, rfl⟩)
-  have hW2 := cpiCalleeIsWritable_4 (ip := buf + 104 + 56 + 56) hBufPos hBufHi hMPtr hMLen hMetas
+  have hW2 := cpiCalleeIsWritable_4 (ip := i2) hBufPos hBufHi hMPtr hMLen hMetas
     hInvPriv geom.dstOk geom.dstWr hAbv (Or.inr ⟨rfl, rfl⟩)
-  have hS3 := cpiCalleeIsSigner_4_3 (ip := buf + 104 + 56 + 56 + 56) hBufPos hBufHi hMPtr hMLen
+  have hS3 := cpiCalleeIsSigner_4_3 (ip := i3) hBufPos hBufHi hMPtr hMLen
     hMetas hInvPriv geom.authOk (by rwa [hInvCaller, hInvSeeds.1, hInvSeeds.2]) hAbv
   have hOp' : u.mem inv.dataPtr = 12 := hDPtr ▸ hOp
   have hAmt' : memReadU64 u.mem (inv.dataPtr + 1) = amt := by
@@ -477,11 +512,11 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
   have hSrc64NW : (AccountView.dataPtr src + 64).toNat + 8 ≤ 2 ^ 64 := by omega
   have hDst64NW : (AccountView.dataPtr dst + 64).toNat + 8 ≤ 2 ^ 64 := by omega
   have hSucc := defaultCpiHandler_splTransferChecked_succeeds u.mem inv
-    (expectedCpiInfo s0 (buf + 104) src)
-    (expectedCpiInfo s0 (buf + 104 + 56) mint)
-    (expectedCpiInfo s0 (buf + 104 + 56 + 56) dst)
-    (expectedCpiInfo s0 (buf + 104 + 56 + 56 + 56) auth) []
-    hProgV1 hLen10 hOp' (by simpa only [views, expectedCpiInfosList] using hRes) hW0 hW2 hS3
+    (expectedCpiInfo s0 i0 src)
+    (expectedCpiInfo s0 i1 mint)
+    (expectedCpiInfo s0 i2 dst)
+    (expectedCpiInfo s0 i3 auth) []
+    hProgV1 hLen10 hOp' hRes hW0 hW2 hS3
     hSO hMO hDO pre.srcLen pre.dstLen pre.mintLen hMI hMD hSSt hDSt hSM hSDM hSNN hDNN
     hAO hNoDel hNSelf (apart_to_spansDisjoint_8 pre.disjBal)
     hSrc64NW hDst64NW hBalU hNoOvU
