@@ -1073,6 +1073,15 @@ theorem invoke_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds
       · change w.txDataAllocated ≤ w.txDataAllocated + _ ∧ w.txDataAllocated + _ ≤ _
         rw [allocated, UInt64.zero_add]
         exact ⟨UInt64.le_iff_toNat_le.mpr (Nat.zero_le _), UInt64.le_iff_toNat_le.mpr budget⟩)
+    (fun m member => by
+      obtain ⟨e, inside, rfl⟩ := List.mem_map.mp member
+      dsimp only
+      cases flag : e.2.1 with
+      | false => exact .inl rfl
+      | true =>
+        exact .inr (consistent e.1 true (by
+          rw [(privileges e inside flag).2]
+          rfl)).plain.1)
     (fun a member => by
       obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
       exact caller e.1)

@@ -207,7 +207,7 @@ theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
     (hT : T.val = 2) {bump : UInt8} {lamports : UInt64} (full : ∀ j : Fin ms.length, b.nonDup j = true)
     {s post : SvmState}
     (frame : MemStackOr b.sPre s (fun _ => False)) (hSp : s.stackSp = STACK_MEM_HI)
-    (hHand : s.cpiHandler = defaultCpiHandler)
+    (hHand : s.cpiHandler = defaultCpiHandler) (lens : s.callerSlots = b.sPre.callerSlots)
     (h : create b.slotPtr b.progIdPtr bump lamports s = .ok () post) :
     let effect := createRecordEffect c pid (b.key P) (b.key T) lamports 64 [(0, 77), (56, lamports)]
     (commitIx c ms sg post).acctOrEmpty = effect ∧
@@ -230,7 +230,7 @@ theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
   have hHand2 : s2.cpiHandler = defaultCpiHandler := sc.handler.trans hHand
   have E := createRecord_commit (defaultCpiHandler_satisfies_cpiPolicyNested pid) b (full S) (full P) (full T)
     (fields := .put 0 77 (.put 56 lamports .nil)) (lamports := lamports) (space := 64) (sig := sig)
-    (s := s2) (post := post) frame2 hHand2 hRoom h
+    (s := s2) (post := post) frame2 hHand2 hRoom (sc.origDataLens.trans lens) h
   obtain ⟨all, record, funded, fits, -, -, -, -, distinct⟩ := E
   exact ⟨all, record, createRecordEffect_lamports distinct funded fits⟩
 
@@ -248,7 +248,7 @@ private theorem created {payer held : UInt64} (hB : AgaveTxBounds (chain payer h
     cases hOk
   | ok _ post =>
     have h := create_commit (HandlerContract.canonical hB testPid) (S := ⟨0, by decide⟩) (P := ⟨1, by decide⟩)
-      (T := ⟨2, by decide⟩) rfl rfl rfl full (MemStackOr.refl _ _) rfl rfl hR
+      (T := ⟨2, by decide⟩) rfl rfl rfl full (MemStackOr.refl _ _) rfl rfl rfl hR
     exact ⟨post, rfl, h.2.1, h.1⟩
 
 /-- **Kernel witness.** Only the payer signs. The run succeeds, and afterwards the record exists with the

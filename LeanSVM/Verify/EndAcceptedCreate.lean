@@ -113,7 +113,7 @@ private theorem only_mem_metas : ∀ (es : List MetaEntry) (p : Ptr) (s t : SvmS
   | (a, w, g) :: rest, p, s, t, run => by
     obtain ⟨_, m, one, more⟩ := (bind_ok_iff ..).mp run
     have first : m = { s with mem := m.mem } := by
-      cases one
+      cases (writeMeta_ok one).2
       rfl
     have next := only_mem_metas rest (p + 16) m t more
     rw [first] at next
