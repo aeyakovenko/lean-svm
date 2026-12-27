@@ -922,6 +922,28 @@ def replaceBy (equations : Array (Expr × Expr × Expr)) (e : Expr) : MetaM Simp
     out ← out.mkEqTrans { expr := f.beta #[x], proof? := ← mkCongrArg f h }
   return out
 
+/-- For each named value that is defined as another one is, that one, and the proof that both are the same. The names in
+the definitions count by what they stand for in turn. -/
+def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
+  let values ← (← getLCtx).foldlM (init := #[]) fun out d => do
+    unless d.userName.eraseMacroScopes == valueName do return out
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
+    return if x.isFVar then out.push (v, x, d.toExpr) else out
+  let mut same := #[]
+  for _ in values do
+    let mut seen : Std.HashMap Expr (Expr × Expr) := {}
+    let mut found := #[]
+    for (v, x, h) in values do
+      if (same ++ found).any (·.1 == x) then continue
+      let v' ← replaceBy same v
+      let h' ← mkEqTrans (← mkEqSymm (← v'.getProof)) h
+      match seen[v'.expr]? with
+      | some (y, k) => if x != y then found := found.push (x, y, ← mkEqTrans (← mkEqSymm h') k)
+      | none => seen := seen.insert v'.expr (x, h')
+    if found.isEmpty then break
+    same := same ++ found
+  return same
+
 /-- `e` with a variable put for a value that is computed again. The value may be an `if` of which the branch is known
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
@@ -1193,6 +1215,12 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     if l.isAppOf ``SolanaM.fail && (bindParts? r).isSome || r.isAppOf ``SolanaM.fail && (bindParts? l).isSome then
       return ← closeOrFail g
     if ← withTransparency .instances <| isDefEq l r then g.assign (← mkEqRefl l); return
+    let named ← sameNamed
+    let l' ← replaceBy named l
+    let r' ← replaceBy named r
+    if l'.expr == r'.expr then
+      g.assign (← mkEqTrans (← l'.getProof) (← mkEqSymm (← r'.getProof)))
+      return
     -- The source may have computed again what a variable stands for.
     let values := (← getLCtx).decls.toList.filterMap fun d? => d?.bind fun d =>
       if d.userName.eraseMacroScopes == valueName then some d.fvarId else none
