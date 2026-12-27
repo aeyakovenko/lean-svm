@@ -151,10 +151,9 @@ Every theorem is pure Lean 4 kernel (`[propext, Classical.choice, Quot.sound]` O
 | Symbol | Purpose |
 |---|---|
 | `cpi_preserves_other_slots`, `TxSlotBundle.hdr_unchanged_of_inDirtyDataSlots`, `TxSlotBundle.slot_unchanged_of_memStackOr`, `TxSlotBundle.arraySnapshot_of_unchanged` | Callee-writable slots confined to `dirty` ⟹ every other slot (header + data) byte-identical. |
-| `splTransferCheckedSigned_{preserves_struct,bundle_frame,bundle_preserves_struct}`, `splTransfer_preserves_struct`, `systemTransfer_{ok,preserves_struct,preserves_array}` | SPL `TransferChecked` (± PDA seeds) and `SystemProgram::Transfer` frames over structs/arrays/bundles. |
+| `systemTransfer_ok_of_model` | `SystemProgram::Transfer` state spec: balances, caller privileges, frame. |
 | `checkSystemProgWithErr`, `checkTokenProgWithErr` (+ `TxSlotBundle.lift_checkTokenProgWithErr` / `lift_checkTokenProg_ext` lifters) | Pin canonical System / SPL Token program IDs with custom error. |
 | `getClockSlotWithErr`, `getClockSlotWithErr_ok_iff`, `getClockSlotWithErr_preserves_bundle` | Typed `Clock.slot`. |
-| `TxSlotBundle.{systemAllocateSigned,systemAssignSigned,tokenInitializeAccount3}_bundle_frame` (+ `_preserves_struct/_array`) | Vault-creation CPI frames (namespace `TxSlotBundle.`). |
 | `callExternalSigned`, `callExternalSigned1/2/3`, `TxSlotBundle.callExternalSigned_bundle_preserves_other_slots` | Arbitrary external callee (matcher) with writable mask; discharges `hWrtConfined`. |
 
 ## 12. `TypedIx` / `TypedTrail` / `TypedMath`

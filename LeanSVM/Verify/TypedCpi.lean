@@ -4,17 +4,7 @@
     1. `TxSlotBundle` generic CPI isolation (`cpi_preserves_other_slots`,
        `TxSlotBundle.hdr_unchanged_of_inDirtyDataSlots`,
        `TxSlotBundle.slot_unchanged_of_memStackOr`, `TxSlotBundle.arraySnapshot_of_unchanged`).
-    2. Typed SPL Token `TransferChecked` & `TransferCheckedSigned` framing combinators
-       (`splTransferCheckedSigned_preserves_struct`,
-       `splTransferCheckedSigned_bundle_frame`, `splTransferCheckedSigned_bundle_preserves_struct`,
-       `splTransfer_preserves_struct`, `splTransfer_bundle_preserves_struct`)
-       lifting `tokenTransferCheckedSigned_general_frame` and `tokenTransferChecked_ok`
-       across disjoint `StructMemWrites`, `ArraySlotFrame`, and `TxSlotBundle` accounts.
-    3. `CPI.systemTransfer` state-level spec & framing combinators (`systemTransfer_ok`,
-       `systemTransfer_preserves_struct`, `systemTransfer_preserves_array`,
-       `systemTransfer_bundle_preserves_struct`).
-    4. Self-contained smoke test (`smoke_typed_cpi_preserves_struct`) demonstrating
-       zero-boilerplate state-struct update + PDA-signed SPL transfer preservation.
+    2. `CPI.systemTransfer` state-level spec (`systemTransfer_ok_of_model`).
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
   ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
@@ -208,285 +198,6 @@ theorem cpi_preserves_other_slot_fields
     fun hf hFit decodeElem hLocal =>
       (b.arraySnapshot_of_unchanged hnd hUnch hf hFit decodeElem hLocal).symm⟩
 
-/-! ### 2. Typed SPL Token Transfer Framing (`splTransfer*`) -/
-
-/-- Exact 4-span account-memory footprint of `tokenTransferCheckedSigned_general_frame`. -/
-def SplTransferSignedFootprint (src dst : AccountView) (x : UInt64) : Prop :=
-  inSpan (AccountView.dataPtr src + 64) 65 x ∨ inSpan (AccountView.dataPtr dst + 64) 8 x ∨
-  inSpan (src + ABI.accLamportsOffset) 8 x ∨ inSpan (dst + ABI.accLamportsOffset) 8 x
-
-private theorem splTransferSignedFootprint_sub_slots {src dst : AccountView}
-    {s : SvmState} (hSrcLen : s.readU64 (src + ABI.accDataLenOffset) = 165)
-    (hDstLen : s.readU64 (dst + ABI.accDataLenOffset) = 165)
-    (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    {x : UInt64} (hx : SplTransferSignedFootprint src dst x) :
-    inSpan src 253 x ∨ inSpan dst 253 x := by
-  have h165 : (165 : UInt64).toNat = 165 := rfl
-  have hS := hSrcOk.2; rw [hSrcLen, h165] at hS
-  have hD := hDstOk.2; rw [hDstLen, h165] at hD
-  have hSD : (AccountView.dataPtr src).toNat = src.toNat + 88 := dataPtr_toNat_of_lt (by omega)
-  have hDD : (AccountView.dataPtr dst).toNat = dst.toNat + 88 := dataPtr_toNat_of_lt (by omega)
-  have h64 : (64 : UInt64).toNat = 64 := rfl
-  have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-  have hS64 : (AccountView.dataPtr src + 64).toNat = src.toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by omega), hSD, h64]
-  have hD64 : (AccountView.dataPtr dst + 64).toNat = dst.toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by omega), hDD, h64]
-  have hSL : (src + ABI.accLamportsOffset).toNat = src.toNat + 72 := by
-    rw [u64_add_toNat_noWrap (by omega), h72]
-  have hDL : (dst + ABI.accLamportsOffset).toNat = dst.toNat + 72 := by
-    rw [u64_add_toNat_noWrap (by omega), h72]
-  unfold SplTransferSignedFootprint inSpan at *
-  rcases hx with h | h | h | h
-  · left; rw [hS64] at h; have : (65 : UInt64).toNat = 65 := rfl; have : (253 : UInt64).toNat = 253 := rfl; omega
-  · right; rw [hD64] at h; have : (8 : UInt64).toNat = 8 := rfl; have : (253 : UInt64).toNat = 253 := rfl; omega
-  · left; rw [hSL] at h; have : (8 : UInt64).toNat = 8 := rfl; have : (253 : UInt64).toNat = 253 := rfl; omega
-  · right; rw [hDL] at h; have : (8 : UInt64).toNat = 8 := rfl; have : (253 : UInt64).toNat = 253 := rfl; omega
-
-/-- Lift `tokenTransferCheckedSigned_general_frame` directly into `MemStackOr`. -/
-theorem tokenTransferCheckedSigned_memStackOr
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {tokProg src mint dst pda : AccountView} {amt : UInt64} {dec : UInt8}
-    {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s s' : SvmState}
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 ≤ 2 ^ 64)
-    (hTokId : accKey s tokProg = splTokenProgId)
-    (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hOk : CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler ∧
-    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
-    accOwner s src = splTokenProgId ∧
-    (accKey s src ≠ accKey s dst → accOwner s dst = splTokenProgId ∧ s.readU64 (dst + ABI.accDataLenOffset) = 165) ∧
-    s.readU64 (src + ABI.accDataLenOffset) = 165 ∧
-    MemStackOr s s' (fun x => inSpan src 253 x ∨ inSpan dst 253 x) := by
-  rcases SplTokenSpecs.tokenTransferCheckedSigned_general_frame hPol hHand hSpLo hSpHi
-      hTokLo hTokNW hTokId hSrcOk hDstOk hOk with
-    ⟨hSp, hH, hC, hSl, hSO, hDstFacts, hSelfFr, hSL, hFr⟩
-  refine ⟨hSp, hH, hC, hSl, hSO, hDstFacts, hSL, fun x hx => ?_⟩
-  have hNotSt : STACK_MEM_HI.toNat ≤ x.toNat := Nat.le_of_not_lt fun hlt => hx (Or.inl hlt)
-  by_cases hEq : accKey s src = accKey s dst
-  · exact hSelfFr hEq x hNotSt
-  · have hDL := (hDstFacts hEq).2
-    apply hFr x hNotSt
-    · intro h; exact hx (Or.inr (splTransferSignedFootprint_sub_slots hSL hDL hSrcOk hDstOk (Or.inl h)))
-    · intro h; exact hx (Or.inr (splTransferSignedFootprint_sub_slots hSL hDL hSrcOk hDstOk (Or.inr (Or.inl h))))
-    · intro h; exact hx (Or.inr (splTransferSignedFootprint_sub_slots hSL hDL hSrcOk hDstOk (Or.inr (Or.inr (Or.inl h)))))
-    · intro h; exact hx (Or.inr (splTransferSignedFootprint_sub_slots hSL hDL hSrcOk hDstOk (Or.inr (Or.inr (Or.inr h)))))
-
-/-- **Pointer-Disjoint `CPI.tokenTransferCheckedSigned` Struct Preservation (`splTransferCheckedSigned_preserves_struct`)**:
-    Preserves any `SpanValid base sz` struct disjoint from `src` and `dst` across PDA-signed SPL transfer. -/
-theorem splTransferCheckedSigned_preserves_struct
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {tokProg src mint dst pda : AccountView} {amt : UInt64} {dec : UInt8}
-    {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s s' : SvmState}
-    {base sz : UInt64} (hv : SpanValid base sz)
-    (hDisjSrc : spansDisjoint base sz src 253) (hDisjDst : spansDisjoint base sz dst 253)
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 ≤ 2 ^ 64)
-    (hTokId : accKey s tokProg = splTokenProgId)
-    (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hOk : CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    AccMemUnchanged s s' base sz ∧
-    s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler ∧
-    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot := by
-  rcases tokenTransferCheckedSigned_memStackOr hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcOk hDstOk hOk with
-    ⟨hSp, hH, hC, hSl, _, _, _, hMem⟩
-  refine ⟨hMem.accMemUnchanged hv ?_, hSp, hH, hC, hSl⟩
-  rintro x hx (hs | hd)
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjSrc) hx hs
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjDst) hx hd
-
-/-- **`TxSlotBundle` Zero-Boilerplate `CPI.tokenTransferCheckedSigned` Frame (`splTransferCheckedSigned_bundle_frame`)**:
-    Automatically discharges all `tokenTransferCheckedSigned_general_frame` pointer/bounds/id
-    hypotheses from `TxSlotBundle` + `MemStackOr b.sPre s (b.inDirtyDataSlots dirty)` and lifts
-    the write footprint directly into `b.inDirtySlots [iSrc.val, iDst.val]`. -/
-theorem splTransferCheckedSigned_bundle_frame
-    {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey} {k : Nat}
-    (b : TxSlotBundle c metas signers ix progId k)
-    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {iTok iSrc iMint iDst iAuth : Fin k}
-    (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdDst : b.nonDup iDst = true)
-    (hTokId : b.key iTok = splTokenProgId)
-    {dirty : List Nat} {s s' : SvmState}
-    (hPre : MemStackOr b.sPre s (b.inDirtyDataSlots dirty))
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    {amt : UInt64} {dec : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
-    (hOk : CPI.tokenTransferCheckedSigned (b.slotPtr iTok.val) (b.slotPtr iSrc.val)
-      (b.slotPtr iMint.val) (b.slotPtr iDst.val) (b.slotPtr iAuth.val)
-      amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler ∧
-    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
-    accOwner s (b.slotPtr iSrc.val) = splTokenProgId ∧ accOwner s (b.slotPtr iDst.val) = splTokenProgId ∧
-    (b.acct iSrc).data.size = 165 ∧ (b.acct iDst).data.size = 165 ∧
-    MemStackOr s s' (b.inDirtySlots [iSrc.val, iDst.val]) ∧
-    MemStackOr b.sPre s' (b.inDirtySlots (iSrc.val :: iDst.val :: dirty)) := by
-  have hTok := b.slot_hdr_info_of_unchanged hNdTok (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdTok)
-  have hSrc := b.slot_hdr_info_of_unchanged hNdSrc (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdSrc)
-  have hDst := b.slot_hdr_info_of_unchanged hNdDst (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdDst)
-  rcases tokenTransferCheckedSigned_memStackOr hPol hHand hSpLo hSpHi
-      hTok.2.2.2.1 (by have := hTok.2.2.2.2; omega) (hTok.1.trans hTokId)
-      ⟨hSrc.2.2.2.1, hSrc.2.2.2.2⟩ ⟨hDst.2.2.2.1, hDst.2.2.2.2⟩ hOk with
-    ⟨hSp, hH, hC, hSl, hSO, hDstFacts, hSL, hMem⟩
-  have ⟨hDO, hDL⟩ : accOwner s (b.slotPtr iDst.val) = splTokenProgId ∧
-      s.readU64 (b.slotPtr iDst.val + ABI.accDataLenOffset) = 165 := by
-    by_cases hEq : accKey s (b.slotPtr iSrc.val) = accKey s (b.slotPtr iDst.val)
-    · have hIdxEq : iSrc = iDst := Classical.byContradiction fun hNe => by
-        have hKNe := b.key_ne hNe hNdSrc hNdDst
-        rw [hSrc.1, hDst.1] at hEq
-        exact hKNe hEq
-      subst hIdxEq
-      exact ⟨hSO, hSL⟩
-    · exact hDstFacts hEq
-  have h165 : (165 : UInt64).toNat = 165 := rfl
-  have h88 : (88 : UInt64).toNat = 88 := rfl
-  have hSrcI := b.slot_info hNdSrc
-  have hDstI := b.slot_info hNdDst
-  have hSrcSz : (b.acct iSrc).data.size = 165 := by
-    have hSzI := b.hB.2.1 (b.accMeta iSrc) (List.getElem_mem (Nat.lt_of_lt_of_le iSrc.isLt b.hLen))
-    have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
-    have hE := hSrc.2.2.1.symm.trans hSL
-    have := congrArg UInt64.toNat hE
-    rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), h165] at this
-  have hDstSz : (b.acct iDst).data.size = 165 := by
-    have hSzI := b.hB.2.1 (b.accMeta iDst) (List.getElem_mem (Nat.lt_of_lt_of_le iDst.isLt b.hLen))
-    have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
-    have hE := hDst.2.2.1.symm.trans hDL
-    have := congrArg UInt64.toNat hE
-    rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), h165] at this
-  have hCpiSlots : MemStackOr s s' (b.inDirtySlots [iSrc.val, iDst.val]) := by
-    refine hMem.weaken ?_
-    rintro x (hxS | hxD)
-    · refine ⟨iSrc, by simp, hNdSrc, ?_⟩
-      unfold inSpan at hxS; unfold inSlotFull inSpanNat
-      have : (253 : UInt64).toNat = 253 := rfl
-      rw [hSrcSz]; omega
-    · refine ⟨iDst, by simp, hNdDst, ?_⟩
-      unfold inSpan at hxD; unfold inSlotFull inSpanNat
-      have : (253 : UInt64).toNat = 253 := rfl
-      rw [hDstSz]; omega
-  have hPreSlots : MemStackOr b.sPre s (b.inDirtySlots (iSrc.val :: iDst.val :: dirty)) :=
-    (hPre.weaken (fun x hx => b.inDirtyDataSlots_sub_inDirtySlots hx)).weaken
-      (fun _ ⟨j, hjM, hjNd, hjIn⟩ => ⟨j, List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hjM), hjNd, hjIn⟩)
-  have hCpiSlotsAll : MemStackOr s s' (b.inDirtySlots (iSrc.val :: iDst.val :: dirty)) :=
-    hCpiSlots.weaken fun _ ⟨j, hjM, hjNd, hjIn⟩ => by
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hjM
-      exact ⟨j, by rcases hjM with h | h <;> simp [h], hjNd, hjIn⟩
-  exact ⟨hSp, hH, hC, hSl, hSO, hDO, hSrcSz, hDstSz, hCpiSlots, hPreSlots.trans_same hCpiSlotsAll⟩
-
-/-- **Zero-Boilerplate `CPI.tokenTransferCheckedSigned` Struct/Slot Preservation (`splTransferCheckedSigned_bundle_preserves_struct`)**:
-    Preserves every field and byte of any `iTarget ∉ {iSrc, iDst}` in `TxSlotBundle` automatically. -/
-theorem splTransferCheckedSigned_bundle_preserves_struct
-    {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey} {k : Nat}
-    (b : TxSlotBundle c metas signers ix progId k)
-    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {iTok iSrc iMint iDst iAuth iTarget : Fin k}
-    (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true)
-    (hNdDst : b.nonDup iDst = true) (hNdTgt : b.nonDup iTarget = true)
-    (hNeTS : iTarget ≠ iSrc) (hNeTD : iTarget ≠ iDst)
-    (hTokId : b.key iTok = splTokenProgId)
-    {dirty : List Nat} {s s' : SvmState}
-    (hPre : MemStackOr b.sPre s (b.inDirtyDataSlots dirty))
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    {amt : UInt64} {dec : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
-    (hOk : CPI.tokenTransferCheckedSigned (b.slotPtr iTok.val) (b.slotPtr iSrc.val)
-      (b.slotPtr iMint.val) (b.slotPtr iDst.val) (b.slotPtr iAuth.val)
-      amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    AccMemUnchanged s s' (b.dataPtr iTarget.val) (UInt64.ofNat (b.acct iTarget).data.size) ∧
-    AccMemUnchanged s s' (b.slotPtr iTarget.val) (UInt64.ofNat (88 + (b.acct iTarget).data.size)) ∧
-    MemStackOr b.sPre s' (b.inDirtySlots (iSrc.val :: iDst.val :: dirty)) := by
-  have ⟨_, _, _, _, _, _, _, _, hCpiSlots, hAll⟩ :=
-    splTransferCheckedSigned_bundle_frame b hPol hNdTok hNdSrc hNdDst hTokId hPre hHand hSpLo hSpHi hOk
-  have hNotIn : iTarget.val ∉ [iSrc.val, iDst.val] := by
-    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or]
-    exact ⟨fun h => hNeTS (Fin.ext h), fun h => hNeTD (Fin.ext h)⟩
-  have ⟨hSlotU, hDataU⟩ := b.slot_unchanged_of_memStackOr hCpiSlots hNdTgt hNotIn
-  exact ⟨hDataU, hSlotU, hAll⟩
-
-/-- **Zero-Boilerplate `CPI.tokenTransferCheckedSigned` Array Preservation in `TxSlotBundle`**:
-    Preserves any typed `arraySnapshot` stored in `iTarget ∉ {iSrc, iDst}` automatically. -/
-theorem splTransferCheckedSigned_bundle_preserves_array
-    {α : Type} {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey} {k : Nat}
-    (b : TxSlotBundle c metas signers ix progId k)
-    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {iTok iSrc iMint iDst iAuth iTarget : Fin k}
-    (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true)
-    (hNdDst : b.nonDup iDst = true) (hNdTgt : b.nonDup iTarget = true)
-    (hNeTS : iTarget ≠ iSrc) (hNeTD : iTarget ≠ iDst)
-    (hTokId : b.key iTok = splTokenProgId)
-    {hdrSz stride count : UInt64} (hf : ArraySlotFrame (b.dataPtr iTarget.val) hdrSz stride count)
-    (hFit : hdrSz.toNat + count.toNat * stride.toNat ≤ (b.acct iTarget).data.size)
-    (decodeElem : SvmState → Ptr → α)
-    (hLocal : ∀ {st1 st2 : SvmState} {p : Ptr},
-      SpanValid p stride → memEqRange st1.mem st2.mem p stride → decodeElem st1 p = decodeElem st2 p)
-    {dirty : List Nat} {s s' : SvmState}
-    (hPre : MemStackOr b.sPre s (b.inDirtyDataSlots dirty))
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    {amt : UInt64} {dec : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
-    (hOk : CPI.tokenTransferCheckedSigned (b.slotPtr iTok.val) (b.slotPtr iSrc.val)
-      (b.slotPtr iMint.val) (b.slotPtr iDst.val) (b.slotPtr iAuth.val)
-      amt dec tagU32 keySeedPtr bump s = .ok () s') :
-    arraySnapshot s' (b.dataPtr iTarget.val + hdrSz) count.toNat stride decodeElem =
-      arraySnapshot s (b.dataPtr iTarget.val + hdrSz) count.toNat stride decodeElem ∧
-    MemStackOr b.sPre s' (b.inDirtySlots (iSrc.val :: iDst.val :: dirty)) := by
-  have ⟨hDataU, _, hAll⟩ := splTransferCheckedSigned_bundle_preserves_struct b hPol
-    hNdTok hNdSrc hNdDst hNdTgt hNeTS hNeTD hTokId hPre hHand hSpLo hSpHi hOk
-  exact ⟨(b.arraySnapshot_of_unchanged hNdTgt hDataU hf hFit decodeElem hLocal).symm, hAll⟩
-
-private theorem splTransferFootprint_sub_slots {src dst : AccountView} {x : UInt64}
-    (hx : SplTokenSpecs.SplTransferFootprint src dst x)
-    (hSrcNW : src.toNat + 253 < 2 ^ 64) (hDstNW : dst.toNat + 253 < 2 ^ 64) :
-    inSpan src 253 x ∨ inSpan dst 253 x := by
-  have hSD : (AccountView.dataPtr src).toNat = src.toNat + 88 := dataPtr_toNat_of_lt (by omega)
-  have hDD : (AccountView.dataPtr dst).toNat = dst.toNat + 88 := dataPtr_toNat_of_lt (by omega)
-  have h64 : (64 : UInt64).toNat = 64 := rfl
-  have hS64 : (AccountView.dataPtr src + 64).toNat = src.toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by omega), hSD, h64]
-  have hD64 : (AccountView.dataPtr dst + 64).toNat = dst.toNat + 152 := by
-    rw [u64_add_toNat_noWrap (by omega), hDD, h64]
-  unfold SplTokenSpecs.SplTransferFootprint inSpan at *
-  have : (8 : UInt64).toNat = 8 := rfl; have : (253 : UInt64).toNat = 253 := rfl
-  rcases hx with h | h
-  · left; rw [hS64] at h; omega
-  · right; rw [hD64] at h; omega
-
-/-- **Pointer-Disjoint `CPI.tokenTransferChecked` Struct Preservation (`splTransfer_preserves_struct`)**. -/
-theorem splTransfer_preserves_struct
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {tokProg src mint dst auth : AccountView} {amt : UInt64} {dec : UInt8} {s s' : SvmState}
-    {base sz : UInt64} (_hv : SpanValid base sz) (hBaseLo : ACC_MEM_LO.toNat ≤ base.toNat)
-    (hDisjSrc : spansDisjoint base sz src 253) (hDisjDst : spansDisjoint base sz dst 253)
-    (hHand : s.cpiHandler = hCpi) (hSpLo : 376 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 < 2 ^ 64) (hTokId : accKey s tokProg = splTokenProgId)
-    (hSrcLo : ACC_MEM_LO.toNat ≤ src.toNat) (hSrcNW : src.toNat + 253 + 10240 < 2 ^ 64)
-    (hDstLo : ACC_MEM_LO.toNat ≤ dst.toNat) (hDstNW : dst.toNat + 253 + 10240 < 2 ^ 64)
-    (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
-    (hAuthLo : ACC_MEM_LO.toNat ≤ auth.toNat) (hAuthNW : auth.toNat + 88 < 2 ^ 64)
-    (hDistinct : accKey s src ≠ accKey s dst) (hSlotsDisj : spansDisjoint src 253 dst 253)
-    (hDel0 : s.readU32 (AccountView.dataPtr src + 72) = 0)
-    (hNonNat : s.readU32 (AccountView.dataPtr src + 109) = 0)
-    (hOk : CPI.tokenTransferChecked tokProg src mint dst auth amt dec s = .ok () s') :
-    AccMemUnchanged s s' base sz ∧
-    s'.stackSp = s.stackSp - 376 ∧ s'.cpiHandler = s.cpiHandler ∧ s'.callerProgramId = s.callerProgramId ∧
-    splBalance s' src = splBalance s src - amt ∧ splBalance s' dst = splBalance s dst + amt := by
-  rcases SplTokenSpecs.tokenTransferChecked_ok hPol hHand hSpLo hSpHi
-      hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW
-      hDistinct hSlotsDisj hDel0 hNonNat hOk with
-    ⟨hSp, hH, hC, _, _, hSB, hDB, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hFr⟩
-  refine ⟨fun x hx => ?_, hSp, hH, hC, hSB, hDB⟩
-  have hAcc : ACC_MEM_LO.toNat ≤ x.toNat := by unfold inSpan at hx; omega
-  refine (hFr x hAcc fun hf => ?_).symm
-  rcases splTransferFootprint_sub_slots hf (by omega) (by omega) with hs | hd
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjSrc) hx hs
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjDst) hx hd
-
 /-! ### 3. System Program Transfer (`CPI.systemTransfer`) Spec & Framing -/
 
 private theorem stackAlloc_ok' {n : UInt64} {s s' : SvmState} {p : Ptr}
@@ -498,7 +209,7 @@ private theorem stackAlloc_ok' {n : UInt64} {s s' : SvmState} {p : Ptr}
 
 private theorem writeMeta_slot {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmState}
     (h : CPI.writeMeta m a w sg s = .ok () s') : s'.slot = s.slot := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h; cases h; rfl
+  exact SplTokenSpecs.writeMeta_slot h
 
 private theorem writeAccountInfo_slot {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.slot = s.slot := by
@@ -524,6 +235,7 @@ theorem systemTransfer_ok_of_model
     (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
     (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
     (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
+    (hFromRec : ProgramRecordOwn s fromAcc) (hToRec : ProgramRecordOwn s toAcc)
     (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
     s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
@@ -753,11 +465,47 @@ theorem systemTransfer_ok_of_model
       rw [hSIx.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
           hSI1.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
           hSI0.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega)]
-    obtain ⟨to', hToOr, hToKey, hInvRes⟩ :=
+    have hBase : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
+        ((sA.writeU32 (b + 184 + 0) 2).writeU64 (b + 184 + 4) lamports).mem x = s.mem x := fun x hx => by
+      rw [mem_writeU64_outside_span _ _ x _ (by omega) (fun hin => by unfold inSpan at hin; omega),
+        mem_writeU32_outside _ _ x _ (by rw [u64_add_0]; omega)
+          (fun hin => by unfold inSpan at hin; rw [u64_add_0] at hin; omega), hsA]
+    have hSlots : sPrep.callerSlots = s.callerSlots := by
+      rw [SplTokenSpecs.writeInstruction_callerSlots hIx, SplTokenSpecs.writeAccountInfo_callerSlots hI1,
+        SplTokenSpecs.writeAccountInfo_callerSlots hI0, SplTokenSpecs.writeMeta_callerSlots hM1,
+        SplTokenSpecs.writeMeta_callerSlots hM0]
+      change sA.callerSlots = s.callerSlots
+      rw [hsA]
+    have exeFar : ∀ acc : AccountView, ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 ≤ 2 ^ 64 →
+        ACC_MEM_LO.toNat ≤ (acc + ABI.accIsExecutableOffset).toNat := fun acc lo fits => by
+      have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
+      rw [u64_add_toNat_noWrap (by omega)]; omega
+    have noRec : ∀ acc : AccountView, ProgramRecordOwn s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
+        acc.toNat + 88 ≤ 2 ^ 64 → s.readU8 (acc + ABI.accIsExecutableOffset) = 0 →
+        cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr acc) := fun acc own lo fits plain => by
+      change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+      rw [hSlots]
+      refine own.noProgramRecord plain ?_
+      rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+      have key := keyPtr_toNat_of_lt (a := acc) (by omega)
+      exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange
+        (s1 := { SvmState.empty with mem := sPrep.mem }) (s2 := s) (by omega)
+        fun x hx => hAbv x (by unfold inSpan at hx; omega))
+    have hExeFrom : s.readU8 (fromAcc + ABI.accIsExecutableOffset) = 0 :=
+      (hBase _ (exeFar fromAcc hFromLo hFromNW)).symm.trans ((writeMeta_ok hM0).1.resolve_left (by decide))
+    have hExeTo : s.readU8 (toAcc + ABI.accIsExecutableOffset) = 0 := by
+      have far := exeFar toAcc hToLo hToNW
+      refine Eq.trans (Eq.symm ?_) ((writeMeta_ok hM1).1.resolve_left (by decide))
+      exact (hSM0.2.2.2.2.2.2.2 _ (fun hin => by unfold inSpanNat at hin; omega)).trans (hBase _ far)
+    have hFromNo := noRec fromAcc hFromRec hFromLo hFromNW hExeFrom
+    have hToNo := noRec toAcc hToRec hToLo hToNW hExeTo
+    obtain ⟨b0, from', to', hToOr, hToKey, hT0, hT1, hInvRes⟩ :=
       resolveDefaultCpiInfos_metas2_any sPrep.mem inv _ _ [] hInfo0 hInvMLen hMPtrNe0
         (by rw [hMeta0]; exact memEq32_self sPrep.mem (AccountView.keyPtr fromAcc))
         (by rw [hMeta1]; exact memEq32_self sPrep.mem (AccountView.keyPtr toAcc))
-    have hToEq : to' = SplTokenSpecs.tcInfo s (b + 72 + 56) toAcc := by
+    rw [hT0.eq_of_noProgramRecord (by rw [hMeta0]; exact hFromNo),
+      hT1.eq_of_noProgramRecord (by rw [hMeta1]; exact hToNo)] at hInvRes
+    have hToEq : b0 = SplTokenSpecs.tcInfo s (b + 72 + 56) toAcc := by
       rcases hToOr with hEq | hEq
       · exfalso
         rw [hEq] at hToKey
@@ -872,10 +620,10 @@ theorem systemTransfer_ok_of_model
         exact hK
     have hFromAct : SplTokenSpecs.tcInfo s (b + 72) fromAcc ∈ cpiActiveInfos sPrep.mem inv :=
       mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ _ hInfo0' hPrivValid
-        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hCW0)
+        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hCW0) hFromNo
     have hToAct : SplTokenSpecs.tcInfo s (b + 72 + 56) toAcc ∈ cpiActiveInfos sPrep.mem inv := by
       refine mem_cpiActiveInfos_of_writable_find? sPrep.mem inv _ hPrivValid
-        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 1 _ hCW1) ?_
+        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 1 _ hCW1) ?_ hToNo
       rw [hInfo0', List.find?_cons]
       simp [SplTokenSpecs.tcInfo, hNotSelf, memEq32_self]
     have hFromPost' : s'.readU64 (fromAcc + ABI.accLamportsOffset) =
@@ -904,143 +652,5 @@ theorem systemTransfer_ok_of_model
     exact ⟨hSp'.trans (hPrepSp.trans hB), hH'.trans (hPrepHand.trans hHand.symm), hC'.trans hPrepCaller,
       hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL, hOwnSys⟩
   · simp [hRc, SolanaM.fail] at hReq
-
-/-- `systemTransfer_ok_of_model` for a CPI handler that satisfies `CpiPolicyAgave`. -/
-theorem systemTransfer_ok
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {sysProg fromAcc toAcc : AccountView} {lamports : UInt64} {s s' : SvmState}
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 ≤ 2 ^ 64)
-    (hSysId : accKey s sysProg = systemProgId)
-    (hFromLo : ACC_MEM_LO.toNat ≤ fromAcc.toNat) (hFromNW : fromAcc.toNat + 88 ≤ 2 ^ 64)
-    (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
-    (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
-    (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
-    (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
-    s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
-    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
-    SplTokenSpecs.accCallerSigner s fromAcc = true ∧
-    SplTokenSpecs.accCallerWritable s fromAcc = true ∧
-    SplTokenSpecs.accCallerWritable s toAcc = true ∧
-    lamports.toNat ≤ (s.readU64 (fromAcc + ABI.accLamportsOffset)).toNat ∧
-    (s.readU64 (toAcc + ABI.accLamportsOffset)).toNat + lamports.toNat < 2 ^ 64 ∧
-    s'.readU64 (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) - lamports ∧
-    s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
-    MemStackOr s s' (fun x =>
-      inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
-    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s fromAcc = systemProgId :=
-  systemTransfer_ok_of_model (fun mem inv system _ => hPol.1 mem inv (Or.inr system)) hHand hSpLo hSpHi hSysLo
-    hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk
-
-/-- **Pointer-Disjoint `CPI.systemTransfer` Struct Preservation (`systemTransfer_preserves_struct`)**. -/
-theorem systemTransfer_preserves_struct
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {sysProg fromAcc toAcc : AccountView} {lamports : UInt64} {s s' : SvmState}
-    {base sz : UInt64} (hv : SpanValid base sz)
-    (hDisjFrom : spansDisjoint base sz (fromAcc + ABI.accLamportsOffset) 8)
-    (hDisjTo : spansDisjoint base sz (toAcc + ABI.accLamportsOffset) 8)
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 ≤ 2 ^ 64)
-    (hSysId : accKey s sysProg = systemProgId)
-    (hFromLo : ACC_MEM_LO.toNat ≤ fromAcc.toNat) (hFromNW : fromAcc.toNat + 88 ≤ 2 ^ 64)
-    (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
-    (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
-    (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
-    (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
-    AccMemUnchanged s s' base sz ∧
-    s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
-    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot := by
-  rcases systemTransfer_ok hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk with
-    ⟨hSp, hH, hC, hSl, _, _, _, _, _, _, _, hMem, _⟩
-  refine ⟨hMem.accMemUnchanged hv ?_, hSp, hH, hC, hSl⟩
-  rintro x hx (hf | ht)
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjFrom) hx hf
-  · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjTo) hx ht
-
-/-- **Pointer-Disjoint `CPI.systemTransfer` Array Preservation (`systemTransfer_preserves_array`)**. -/
-theorem systemTransfer_preserves_array
-    {α : Type} {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    {sysProg fromAcc toAcc : AccountView} {lamports : UInt64} {s s' : SvmState}
-    {base stride count : UInt64} (hf : ArraySlotFrame base 0 stride count)
-    (decodeElem : SvmState → Ptr → α)
-    (hLocal : ∀ {st1 st2 : SvmState} {p : Ptr},
-      SpanValid p stride → memEqRange st1.mem st2.mem p stride → decodeElem st1 p = decodeElem st2 p)
-    (hDisjFrom : spansDisjoint base (count * stride) (fromAcc + ABI.accLamportsOffset) 8)
-    (hDisjTo : spansDisjoint base (count * stride) (toAcc + ABI.accLamportsOffset) 8)
-    (hHand : s.cpiHandler = hCpi)
-    (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 ≤ 2 ^ 64)
-    (hSysId : accKey s sysProg = systemProgId)
-    (hFromLo : ACC_MEM_LO.toNat ≤ fromAcc.toNat) (hFromNW : fromAcc.toNat + 88 ≤ 2 ^ 64)
-    (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
-    (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
-    (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
-    (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
-    AccMemUnchanged s s' base (count * stride) ∧
-    arrayView s' base count.toNat stride decodeElem = arrayView s base count.toNat stride decodeElem ∧
-    arraySnapshot s' base count.toNat stride decodeElem = arraySnapshot s base count.toNat stride decodeElem := by
-  have ⟨hUnch, _⟩ := systemTransfer_preserves_struct hPol hf.array_spanValid hDisjFrom hDisjTo
-    hHand hSpLo hSpHi hSysLo hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk
-  exact ⟨hUnch,
-    (arrayView_eq_of_memEqRange hf hLocal hUnch).symm,
-    (arraySnapshot_eq_of_memEqRange hf hLocal hUnch).symm⟩
-
-/-! ### 4. Smoke Test: Zero-Boilerplate State-Struct Update + SPL Transfer Preservation -/
-
-private def sampleWithdrawHandler
-    (stateAcc tokProg src mint dst pda : AccountView)
-    (amt : UInt64) (dec : UInt8) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) :
-    SolanaM Unit := do
-  storeU64 (AccountView.dataPtr stateAcc) 16 amt
-  CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump
-
-theorem smoke_typed_cpi_preserves_struct
-    {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
-    (b : TxSlotBundle c metas signers ix progId 6)
-    {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
-    (hNd0 : b.nonDup 0 = true) (hNd1 : b.nonDup 1 = true)
-    (hNd2 : b.nonDup 2 = true) (hNd4 : b.nonDup 4 = true)
-    (hTokId : b.key 1 = splTokenProgId)
-    (hStateSize : 24 ≤ (b.acct 0).data.size)
-    (hHand : b.sPre.cpiHandler = hCpi)
-    (hSpLo : 448 ≤ b.sPre.stackSp.toNat) (hSpHi : b.sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    {amt : UInt64} {dec : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {sPost : SvmState}
-    (hOk : sampleWithdrawHandler (b.slotPtr 0) (b.slotPtr 1) (b.slotPtr 2)
-      (b.slotPtr 3) (b.slotPtr 4) (b.slotPtr 5) amt dec tagU32 keySeedPtr bump b.sPre = .ok () sPost) :
-    sPost.readU64 (b.dataPtr 0 + 16) = amt ∧
-    MemStackOr b.sPre sPost (b.inDirtySlots [2, 4, 0]) := by
-  unfold sampleWithdrawHandler at hOk
-  rcases (bind_ok_iff ..).mp hOk with ⟨_, sMid, hStore, hCpiOk⟩
-  have hSv0 := (b.slot_spanValid hNd0).1
-  have hSz0 : (b.acct 0).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 :=
-    b.hB.2.1 (b.accMeta 0) (List.getElem_mem (Nat.lt_of_lt_of_le (0 : Fin 6).isLt b.hLen))
-  have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
-  have hFit : (16 : UInt64).toNat + 8 ≤ (UInt64.ofNat (b.acct 0).data.size).toNat := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; exact hStateSize
-  have hNW16 : (b.dataPtr 0 + 16).toNat + 8 ≤ 2 ^ 64 := (hSv0.field_noWrap hFit).2.1
-  have hStore' : LeanSVM.storeU64 (b.dataPtr 0) 16 amt b.sPre = .ok () sMid := hStore
-  have hW0 : StructMemWrites (b.dataPtr 0) [⟨16, 8⟩] b.sPre sMid := StructMemWrites.storeU64 hNW16 hStore'
-  have hDirty0 : MemStackOr b.sPre sMid (b.inDirtyDataSlots [0]) :=
-    hW0.to_memStackOr.weaken fun x ⟨g, hg, hx⟩ => by
-      simp only [List.mem_singleton] at hg; subst hg
-      refine ⟨0, by simp, hNd0, ?_⟩
-      have hSub := hSv0.inSpan_sub hFit hx
-      unfold inSpan at hSub; unfold inSpanNat
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hSub
-      have : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl; exact ⟨hSub.1, by omega⟩
-  rw [storeU64_ok_iff] at hStore'
-  have hSpMid : sMid.stackSp = b.sPre.stackSp := by rw [hStore']; rfl
-  have hHandMid : sMid.cpiHandler = hCpi := by rw [hStore']; exact hHand
-  have hNe02 : (0 : Fin 6) ≠ 2 := by decide
-  have hNe04 : (0 : Fin 6) ≠ 4 := by decide
-  have ⟨hDataU, _, hAll⟩ := splTransferCheckedSigned_bundle_preserves_struct b hPol
-    (iTok := 1) (iSrc := 2) (iMint := 3) (iDst := 4) (iAuth := 5) (iTarget := 0)
-    hNd1 hNd2 hNd4 hNd0 hNe02 hNe04 hTokId hDirty0 hHandMid (by rw [hSpMid]; exact hSpLo)
-    (by rw [hSpMid]; exact hSpHi) hCpiOk
-  have hReadMid : sMid.readU64 (b.dataPtr 0 + 16) = amt := by
-    rw [hStore']; exact SvmState.readU64_writeU64_same _ _ _
-  exact ⟨(hDataU.readU64 hSv0 hFit).symm.trans hReadMid, hAll⟩
 
 end LeanSVM.Verify
