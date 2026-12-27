@@ -84,11 +84,19 @@ theorem sysInvokeSignedC (ixPtr infos n seeds seedsLen : UInt64) :
       cases h
       try exact ⟨rfl, rfl⟩
 
+theorem writeMeta (p : Ptr) (a : AccountView) (w sg : UInt8) : Keeps SlotsKept (CPI.writeMeta p a w sg) :=
+  fun _ _ _ h => by
+    cases (writeMeta_ok h).2
+    exact ⟨rfl, rfl⟩
+
 theorem tokenTransferCheckedSigned (tok src mint dst auth : AccountView) (amt : UInt64) (dec bump : UInt8)
     (tag : UInt32) (seed : Ptr) :
     Keeps SlotsKept (CPI.tokenTransferCheckedSigned tok src mint dst auth amt dec tag seed bump) := by
   unfold CPI.tokenTransferCheckedSigned
-  repeat refine bind (leaf ⟨rfl, rfl⟩) fun _ => ?_
+  repeat
+    first
+    | refine bind (writeMeta _ _ _ _) fun _ => ?_
+    | refine bind (leaf ⟨rfl, rfl⟩) fun _ => ?_
   exact bind (sysInvokeSignedC _ _ _ _ _) fun _ => of_pureM (PureM.require _ _)
 
 end Keeps

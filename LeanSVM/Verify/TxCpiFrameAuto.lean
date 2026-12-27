@@ -449,7 +449,8 @@ theorem writeMeta_post {p : Ptr} {a : AccountView} {w sg : UInt8} {s t : SvmStat
     t.mem (p + 8) = w ∧ t.mem (p + 9) = sg := by
   have hm := writeMeta_ok_spec p a w sg s t hp h
   have hSC : t.slot = s.slot ∧ CfgEq s t := by
-    unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+    replace h := (writeMeta_ok h).2
+    unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at h
     simp only [Bind.bind, SolanaM.bind] at h
     cases h
     exact ⟨rfl, CfgEq.refl _⟩
