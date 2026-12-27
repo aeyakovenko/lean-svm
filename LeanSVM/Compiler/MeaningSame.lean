@@ -1842,15 +1842,17 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
 
 /-- One of the values `es` that is that of every jump by what is known there: `if c then a else b` where another jump
 has `b` and knows that `c` is false, or a variable that stands for that. For each jump the proof. -/
-def valueOfOne? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (es : Array Expr) :
+def valueOfOne? (env : Env) (goals : Array (MVarId × Array Fact)) (common : FVarId → Bool) (es : Array Expr) :
     MetaM (Option (Expr × Array Expr)) := do
   for e in es do
     unless (e.isAppOf ``ite || e.isFVar) && !mentions (!common ·) e do continue
-    let proofs ← (goals.zip es).mapM fun (g, e') => g.withContext do
-      if e == e' then return some (← mkEqRefl e)
-      let r ← env.settle (← conditions) e
-      if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq e e')) else return none
-    if proofs.all (·.isSome) then return some (e, proofs.filterMap id)
+    let proofs? ← (goals.zip es).foldlM (init := some #[]) fun proofs? ((g, facts), e') => g.withContext do
+      let some proofs := proofs? | return none
+      if e == e' then return some (proofs.push (← mkEqRefl e))
+      let r ← env.settle facts e
+      unless r.expr == e' do return none
+      return some (proofs.push (← mkExpectedTypeHint (← r.getProof) (← mkEq e e')))
+    if let some proofs := proofs? then return some (e, proofs)
   return none
 
 /-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
@@ -1922,6 +1924,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         if mentions (!common ·) r.expr then return none
         return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
       return facts ++ more
+    let facts ← goals.mapM fun g => g.withContext conditions
     let paths ← Paths.of common known (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
@@ -1937,7 +1940,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
             ((proofs.find? (·.1 == i)).map (·.2)).getD e)
         else if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
-        else if let some (e, proofs) ← valueOfOne? env goals common es then
+        else if let some (e, proofs) ← valueOfOne? env (goals.zip facts) common es then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
         else if let some (e, proofs) ← vars.findSomeM? fun (ms, y) => do
@@ -1965,7 +1968,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         linked := linked.push (x, ← mkEq e x, proofs)
       else if ← isWord x then
         -- They can pass different terms that are the same number by what each of them knows.
-        let settled ← (goals.zip es).mapM fun (g, e) => g.withContext do env.settle (← conditions) e
+        let settled ← (goals.zip facts).zip es |>.mapM fun ((g, facts), e) => g.withContext (env.settle facts e)
         let e := (settled[0]?.map (·.expr)).getD x
         if e.isAppOf ``OfNat.ofNat && settled.all (·.expr == e) then
           let proofs ← (goals.zip settled).mapM fun (g, r) => g.withContext do mkEqSymm (← r.getProof)
@@ -2247,6 +2250,11 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     let l' ← replaceBy (own.filter fun (x, _, _) => all.any (·.1 == x)) l
     return { j with goal := ← change j.goal l' { expr := r } }
 
+/-- `x` with a budget of its own. If that is not enough, it has not worked, and nothing of it is left. -/
+def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
+  let saved ← show TacticM _ from saveState
+  tryCatchRuntimeEx (withCurrHeartbeats x) fun _ => do show TacticM _ from saved.restore; return none
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2258,7 +2266,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
   let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
-      withCurrHeartbeats do
+      attempt? do
     let goals ← withSource js rewrite
     let some g ← merge? (← read) (goals.map (·.1)) | return none
     for j in js, (m, r) in goals do j.goal.withContext do
@@ -2266,7 +2274,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
         | none => pure (.mvar m))
     return some #[g]
-  if let some written ← withPassed? jumps then
+  if let some written ← attempt? (withPassed? jumps) then
     if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
@@ -2283,14 +2291,14 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
     -- All have to be, so the first one that is not ends it.
-    let rewritten? ← tryCatchRuntimeEx (jumps.foldlM (init := some #[]) fun out? j => do
+    let rewritten? ← jumps.foldlM (init := some #[]) fun out? j => do
       let some out := out? | return none
-      return (← withCurrHeartbeats (asInstance? general j)).map out.push) fun _ => return none
+      return (← attempt? (asInstance? general j)).map out.push
     if let some rewritten := rewritten? then
       if let some gs ← joined? jumps fun j => do
         return ((jumps.findIdx? (·.goal == j.goal)).bind (rewritten[·]?)).getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
-  if let some facts ← withCurrHeartbeats (tellsApart? jumps) then
+  if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
       let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
       gs.mapM fun g => return (← g.intros).2
@@ -2298,10 +2306,10 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
     if h : gs.size = 2 then
       let yes ← withCurrHeartbeats (jumpOf gs[0])
       let no ← withCurrHeartbeats (jumpOf gs[1])
-      if let some facts ← withCurrHeartbeats (tellsApart? #[yes, no]) then
+      if let some facts ← attempt? (tellsApart? #[yes, no]) then
         if h : facts.size = 2 then
           if facts[0].holds then
-            if let some (a, b) ← withCurrHeartbeats (asBranches? yes no facts[0] facts[1]) then
+            if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1]) then
               if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
   return jumps.map (·.goal)
