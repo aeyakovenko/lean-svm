@@ -31,6 +31,7 @@ import LeanSVM.Compiler.HostSafeCert
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.CertChunk
 import LeanSVM.Compiler.CellCheck
+import LeanSVM.Compiler.FramePlaced
 import LeanSVM.SBPF.UniqueLabels
 
 set_option autoImplicit false
@@ -844,7 +845,8 @@ private def renderMachineChecks (name spec func : String) (s : FuncCertSpec) (of
     s!"theorem {name}{suffix} : {w}{stmt} = true := by decide +kernel"
   let parts := [part "Code" s!"checkFrameCode {spec} wholeInsns {offset} {size}",
     part "Refine" s!"checkFrameRefine {spec} optProg {func}",
-    part "Placed" s!"checkFramePlaced wholeInsns {offset} {size}",
+    s!"theorem {name}Placed : {w}checkFramePlaced wholeInsns {offset} {size} = true :=\n" ++
+      s!"  {w}checkFramePlaced_of_unique _ _ _ asmLabels",
     part "Shape" s!"checkFrameShape {spec} wholeInsns {func} {offset} {size}"]
   (thms ++ parts, join)
 
@@ -892,6 +894,7 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.CertChunk\n" ++
   "import LeanSVM.Compiler.MachineReplayFast\n" ++
   "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
+  "import LeanSVM.Compiler.FramePlaced\n" ++
   "import LeanSVM.SBPF.UniqueLabels\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
@@ -1336,11 +1339,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "    cellClean := fun _ _ _ _ _ _ _ _ _ _ =>\n" ++
       "      _root_.LeanSVM.Compiler.LowerStackCell.CellClean.of_no_alloc (by decide +kernel) }\n\n") ++
     (if premise then "" else
-      "-- That no label occurs twice is checked on numbers: comparing the names takes the kernel time and\n" ++
-      "-- memory that grow with the square of their count.\n" ++
-      "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
-      "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
-      "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n" ++
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
       "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
@@ -1383,7 +1381,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} certAsm (by decide +kernel) hTcb never\n\n")) ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
-  return { header, base := dataDefs ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
+  -- The chunk modules place each function's labels by this.
+  let asmLabels :=
+    "-- That no label occurs twice is checked on numbers: comparing the names takes the kernel time and\n" ++
+    "-- memory that grow with the square of their count.\n" ++
+    "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
+    "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
+    "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
+  return { header, base := dataDefs ++ asmLabels ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
            chunks := chunkThms ++ machThms ++ optThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units, rest := replayDefs }
 
