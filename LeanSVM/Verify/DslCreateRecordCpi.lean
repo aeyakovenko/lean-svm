@@ -1,6 +1,7 @@
 import LeanSVM.Verify.DslCreateRecordCore
 import LeanSVM.Verify.CpiPolicyNested
 import LeanSVM.Verify.SplTokenSpecs
+import LeanSVM.Verify.CallLinked
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -64,6 +65,8 @@ structure GroupCall (s0 sD s1 u : SvmState) (prop : Ptr → UInt8) (sysProg pdaA
     some [callerInfo s0 (b + 56) pdaAcc]
   ok : s0.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop)
   noRecord : cpiNoProgramRecord u.mem (groupInv u b signersPtr).callerSlots (AccountView.keyPtr pdaAcc)
+  plain : s0.readU8 (pdaAcc + ABI.accIsExecutableOffset) = 0
+  slots : s1.callerSlots = s0.callerSlots
   commit : ∀ a, s1.mem a =
     if cpiAddrWritable u.mem prop (groupInv u b signersPtr) a (cpiModeOf u (groupInv u b signersPtr))
     then prop a else u.mem a
@@ -142,6 +145,8 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
     change cpiNoProgramRecord u.mem u.callerSlots _
     rw [hSlots]
     exact hNoRecord
+  have hAfter : s1.callerSlots = s0.callerSlots :=
+    (CallLinked.lens_of_step (call := ⟨b, b + 56, 1, signersPtr, 1⟩) hRun).trans hSlots
   have hRS := accHeader_eq_of_above hAccLo hAccNW (fun x hx => hAbvM x (by omega))
   have hInfo0 := decodeOneInfo_eq (sPrep := u) (sInfo := sI) (s0 := s0) (ptr := b + 56) (acc := pdaAcc)
     (by omega)
@@ -201,7 +206,7 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
     change u.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop) at hCall
     rwa [hUH] at hCall
   exact ⟨hSp1.trans (xSp.trans (iSp.trans (mSp.trans hDSp))), hHand1.trans hUH, hCaller1.trans hUC,
-    u, prop, hData, hAbv, hUPriv, hProgSys, hProg, hValid, x24, x32, hInfos, hRes, hDef, hRec, hMem1⟩
+    u, prop, hData, hAbv, hUPriv, hProgSys, hProg, hValid, x24, x32, hInfos, hRes, hDef, hRec, hPlain, hAfter, hMem1⟩
 
 /-- Everything a call site needs from a successful `cpiExecAllocate`. -/
 structure AllocatePost (s0 s1 : SvmState) (pdaAcc : AccountView) (space : UInt64) : Prop where
@@ -209,6 +214,8 @@ structure AllocatePost (s0 s1 : SvmState) (pdaAcc : AccountView) (space : UInt64
   handler : s1.cpiHandler = s0.cpiHandler
   caller : s1.callerProgramId = s0.callerProgramId
   wasEmpty : s0.readU64 (pdaAcc + ABI.accDataLenOffset) = 0
+  plain : s0.readU8 (pdaAcc + ABI.accIsExecutableOffset) = 0
+  slots : s1.callerSlots = s0.callerSlots
   wasSystem : accOwner s0 pdaAcc = systemProgId
   writable : accCallerWritable s0 pdaAcc = true
   spaceLe : space ≤ MAX_PERMITTED_DATA_INCREASE
@@ -367,7 +374,7 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     have h := writable_nz_of_cpi hW0
     change (cpiCallerPrivileges u.callerSlotPrivileges u.mem _).2 = true at h
     rwa [C.privileges] at h
-  refine ⟨hSp1.trans hBufEq, hH1, hC1, hLen0,
+  refine ⟨hSp1.trans hBufEq, hH1, hC1, hLen0, C.plain, C.slots,
     (owner_eq_abv pdaAcc hAccLo hAcc88 C.accs).symm.trans ((memIsZero32_iff_readPubkey u _).mp hOwn0),
     accCallerWritable_of_cpi rfl hAccLo (by omega) C.accs hWr, hSpLe, ?_, ?_, ?_⟩
   · refine (readU64_eq_of_memEqRange (s1 := s1) (s2 := { SvmState.empty with mem := prop })

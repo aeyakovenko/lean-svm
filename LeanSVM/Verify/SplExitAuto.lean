@@ -122,7 +122,8 @@ theorem transferInputs_after (S : LocalTxSetup c ms sg ix pid) {tok src mint dst
       rw [u64_add_toNat_noWrap (by omega), small]
     exact ((kept a ha).2 _ (by omega) (by omega)).trans byte
   exact
-    { records := fun a ha => (I.records a ha).of_header M.2.2.2.2.2 (kept a ha).1 (kept a ha).2
+    { records := fun a ha => (I.records a ha).of_header M.2.2.2.2.2 (kept a ha).1
+        fun x from_ to_ _ => (kept a ha).2 x from_ to_
       sourcePlain := program _ (by simp) I.sourcePlain
       destPlain := program _ (by simp) I.destPlain
       handler := M.1.trans I.handler, budget := M.2.1.symm ▸ I.budget, tokenSpan := I.tokenSpan

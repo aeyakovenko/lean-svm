@@ -771,7 +771,7 @@ theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc : Account
 theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : OwnRecord s acc)
     (slots : t.callerSlots = s.callerSlots) (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
     (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) : OwnRecord t acc := by
-  exact own.of_header slots (by omega) fun x from_ _ => above x (by omega)
+  exact own.of_header slots (by omega) fun x from_ _ _ => above x (by omega)
 
 theorem mirrorExecTransferChecked_base_of_model
     {hCpi : VerifyCpiHandler}

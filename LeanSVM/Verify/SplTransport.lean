@@ -133,7 +133,8 @@ theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {a
       rw [u64_add_toNat_noWrap (by omega), small]
     exact ((windows a ha).2 _ (by omega) (by omega)).trans byte
   exact
-    { records := fun a ha => (I.records a ha).of_header recorded (windows a ha).1 (windows a ha).2
+    { records := fun a ha => (I.records a ha).of_header recorded (windows a ha).1
+        fun x from_ to_ _ => (windows a ha).2 x from_ to_
       sourcePlain := plain qv (by simp) I.sourcePlain
       destPlain := plain dt (by simp) I.destPlain
       handler := handler.trans I.handler

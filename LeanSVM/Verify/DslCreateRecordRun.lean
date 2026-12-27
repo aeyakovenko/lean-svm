@@ -102,6 +102,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     (hLo : 200 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (L : CreateRecordLayout sysAcc payerAcc pdaAcc ownerKey) (hSysId : accKey s sysAcc = systemProgId)
     (hDistinct : accKey s payerAcc ≠ accKey s pdaAcc)
+    (hOwnP : OwnRecord s payerAcc) (hOwnT : OwnRecord s pdaAcc)
     (hRun : fundRecord sysAcc payerAcc pdaAcc lamports s = .ok () t) :
     let delta := topUp (s.readU64 (pdaAcc + ABI.accLamportsOffset)) lamports
     s.stackSp.toNat ≤ t.stackSp.toNat + 200 ∧ t.stackSp.toNat ≤ s.stackSp.toNat ∧
@@ -140,7 +141,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
         pLo (Nat.le_of_lt pNW) tLo (Nat.le_of_lt tNW)
         (by
           unfold spansDisjoint
-          omega) hDistinct hRun
+          omega) hDistinct hOwnP hOwnT hRun
     have hSpN : t.stackSp.toNat = s.stackSp.toNat - 200 := by
       rw [hSp, u64_sub_toNat_noWrap (by omega), h200]
     have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -180,6 +181,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     {lamports space : UInt64} {s t : SvmState} (hHand : s.cpiHandler = hCpi)
     (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (L : CreateRecordLayout sysAcc payerAcc pdaAcc ownerKey)
+    (hOwnP : OwnRecord s payerAcc) (hOwnT : OwnRecord s pdaAcc)
     (hOk : allocateRecord sysAcc payerAcc pdaAcc ownerKey lamports space sig s = .ok () t) :
     CreateRecordPost s t sysAcc payerAcc pdaAcc ownerKey space
       (topUp (s.readU64 (pdaAcc + ABI.accLamportsOffset)) lamports) := by
@@ -189,7 +191,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
   obtain ⟨_, sTop, hTop, hOk⟩ := (bind_ok_iff ..).mp hOk
   obtain ⟨_, sAlloc, hAlloc, hAssign⟩ := (bind_ok_iff ..).mp hOk
   obtain ⟨sp1, sp1', h1, c1, hFund, hOv, hP1, hT1, hEmpty, f1⟩ :=
-    topUp_ok hPol hHand (by omega) hRoom.2 L hSysId hDist hTop
+    topUp_ok hPol hHand (by omega) hRoom.2 L hSysId hDist hOwnP hOwnT hTop
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   obtain ⟨sysLo, sysNW⟩ := L.system
   obtain ⟨pLo, pNW⟩ := L.payer
@@ -207,8 +209,22 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
   have key1 : ∀ p, KeySafe payerAcc pdaAcc p → readPubkey sTop p = readPubkey s p :=
     fun p K => readPubkey_eq_of_memEqRange (Nat.le_of_lt K.noWrap) fun x hx =>
       f1 x (Nat.le_trans hStack (Nat.le_trans K.lo hx.1)) (K.apart x hx).1 (K.apart x hx).2.1
+  have topSlots : sTop.callerSlots = s.callerSlots := by
+    unfold fundRecord at hTop
+    obtain ⟨_, _, held, rest⟩ := (bind_ok_iff ..).mp hTop
+    cases held
+    split at rest
+    · exact (CallLinked.tables_systemTransfer _ _ _ _ _ _ _ rest).2
+    · obtain ⟨-, rfl⟩ := (pure_ok_iff ..).mp rest
+      rfl
+  have ownTop : OwnRecord sTop pdaAcc := hOwnT.of_header topSlots (by omega) fun x from_ to_ outside =>
+    f1 x (by omega) (fun h => by
+      unfold inSpan at h
+      omega) (fun h => by
+      unfold inSpan at h
+      omega)
   have A := cpiExecAllocate_ok hPol (h1.trans hHand) (by omega) (by omega) L.system
-    ((key1 _ L.systemSafe).trans hSysId) L.target hTR hAlloc
+    ((key1 _ L.systemSafe).trans hSysId) L.target ownTop hTR hAlloc
   have sp3N : sAlloc.stackSp.toNat = sTop.stackSp.toNat - 128 := by
     rw [A.stack, u64_sub_toNat_noWrap (by omega), h128]
   have hSpN := UInt64.le_iff_toNat_le.mp A.spaceLe
@@ -216,8 +232,23 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     fun p K => (readPubkey_eq_of_memEqRange (Nat.le_of_lt K.noWrap) fun x hx =>
       A.frame x (Nat.le_trans hStack (Nat.le_trans K.lo hx.1)) (K.apart x hx).2.2.1 fun h =>
         (K.apart x hx).2.2.2 ⟨h.1, Nat.lt_of_lt_of_le h.2 (Nat.add_le_add_left hSpN _)⟩).trans (key1 p K)
+  -- The allocation changed the length, so what is known of the record is that there is none.
+  have ownAlloc : OwnRecord sAlloc pdaAcc := by
+    refine .of_noProgramRecord ?_
+    rw [A.slots]
+    refine ownTop.noProgramRecord A.plain ?_
+    have at_ : (AccountView.keyPtr pdaAcc).toNat = pdaAcc.toNat + 8 := ptr_add ABI.accKeyOffset 8 (by omega)
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
+      memReadPubkey_eq_readPubkey sAlloc, memReadPubkey_eq_readPubkey sTop]
+    refine congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (by omega) fun x hx => ?_)
+    unfold inSpan at hx
+    refine A.frame x (by omega) (fun h => by
+      unfold inSpan at h
+      omega) (fun h => by
+      unfold inSpanNat at h
+      omega)
   have B := cpiExecAssign_ok hPol (A.handler.trans (h1.trans hHand)) (by omega) (by omega)
-    L.system ((key3 _ L.systemSafe).trans hSysId) L.target L.ownerSafe.lo L.ownerSafe.noWrap hAssign
+    L.system ((key3 _ L.systemSafe).trans hSysId) L.target ownAlloc L.ownerSafe.lo L.ownerSafe.noWrap hAssign
   -- Words written by the transfer survive the later steps.
   have word : ∀ p : Ptr, ACC_MEM_LO.toNat ≤ p.toNat → p.toNat + 8 ≤ 2 ^ 64 →
       (∀ x, inSpan p 8 x → ¬ inSpan (pdaAcc + ABI.accDataLenOffset) 8 x ∧

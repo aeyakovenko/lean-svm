@@ -842,7 +842,7 @@ theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers 
       exact txAccSpecs_nonDup_key_ne c metas signers hjM hi ne ndj (b.hNonDup i nd) same
     have header := b.hdr_unchanged_of_inDirtyDataSlots frame nd
     have info := b.slot_info nd
-    refine initial.of_header table (by omega) fun x from_ to_ => ?_
+    refine initial.of_header table (by omega) fun x from_ to_ _ => ?_
     have inside : inSpan (b.slotPtr i.val) 88 x := by
       have size : (88 : UInt64).toNat = 88 := rfl
       unfold inSpan

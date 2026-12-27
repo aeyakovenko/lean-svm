@@ -54,7 +54,9 @@ private theorem quiet_meta {p : Ptr} {a : AccountView} {w g : UInt8} (low : p.to
   have : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
   obtain ⟨-, -, -, -, -, -, -, kept⟩ := writeMeta_ok_spec _ _ _ _ _ _ (by omega) run
   refine ⟨?_, fun x hx => kept x fun h => ?_⟩
-  · cases run
+  · have stores := (writeMeta_ok run).2
+    unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+    cases stores
     rfl
   · have := h.2
     omega

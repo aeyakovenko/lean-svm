@@ -2366,34 +2366,35 @@ theorem OwnRecord.of_table {s : SvmState} {input : Ptr} {specs : List Serialized
   simp only [callerSlotOfSpec, expectedCpiInfo, length, signed, written]
   rfl
 
-/-- A state that kept the account's header and the table keeps the record fact. -/
+/-- A state that kept the account's key, flags and length, and the table, keeps the record fact. The owner and the
+balance may differ. -/
 theorem OwnRecord.of_header {s t : SvmState} {acc : AccountView} (h : OwnRecord s acc)
     (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
-    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 →
+      (x.toNat < acc.toNat + 40 ∨ acc.toNat + 80 ≤ x.toNat) → t.mem x = s.mem x) :
     OwnRecord t acc := by
   have at_ (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : (acc + off).toNat = acc.toNat + n :=
     by
       have fit : acc.toNat + off.toNat < 2 ^ 64 := by omega
       rw [u64_add_toNat_noWrap fit, val]
-  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : t.mem (acc + off) = s.mem (acc + off) := by
-    have := at_ off n val small
-    exact same _ (by omega) (by omega)
+  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 40) : t.mem (acc + off) = s.mem (acc + off) := by
+    have := at_ off n val (by omega)
+    exact same _ (by omega) (by omega) (by omega)
   have keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
     have key : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := at_ ABI.accKeyOffset 8 rfl (by omega)
     rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
       memReadPubkey_eq_readPubkey t, memReadPubkey_eq_readPubkey s]
     exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by omega)
-      fun x hx => same x (by unfold inSpan at hx; omega) (by
+      fun x hx => by
         unfold inSpan at hx
         have : (32 : UInt64).toNat = 32 := rfl
-        omega))
+        exact same x (by omega) (by omega) (by omega))
   have length : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset) := by
     have len : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := at_ _ 80 rfl (by omega)
-    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => same x
-      (by unfold inSpan at hx; omega) (by
-        unfold inSpan at hx
-        have : (8 : UInt64).toNat = 8 := rfl
-        omega)
+    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => by
+      unfold inSpan at hx
+      have : (8 : UInt64).toNat = 8 := rfl
+      exact same x (by omega) (by omega) (by omega)
   intro cs among program key
   rw [slots] at among
   obtain ⟨info, exe⟩ := h cs among program (key.trans keys)

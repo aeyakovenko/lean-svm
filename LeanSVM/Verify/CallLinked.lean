@@ -86,6 +86,18 @@ theorem infos (p : Ptr) (views : List AccountView) : KeepsTables (writeInfosList
       cases run
       exact ⟨rfl, rfl⟩) fun _ => ih (p + 56)
 
+theorem writeMeta (p : Ptr) (acc : AccountView) (w g : UInt8) : KeepsTables (CPI.writeMeta p acc w g) :=
+    fun _ _ _ run => by
+  have stores := (writeMeta_ok run).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+  cases stores
+  exact ⟨rfl, rfl⟩
+
+theorem writeInfo (p : Ptr) (acc : AccountView) : KeepsTables (CPI.writeAccountInfo p acc) := fun _ _ _ run => by
+  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at run
+  cases run
+  exact ⟨rfl, rfl⟩
+
 theorem instruction (a b c d e f : UInt64) : KeepsTables (CPI.writeInstruction a b c d e f) := fun _ _ _ run => by
   cases run
   exact ⟨rfl, rfl⟩
@@ -230,6 +242,15 @@ theorem tables_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ix
   cases signed with
   | none => exact body 0 0
   | some pda => exact bind (signer pda p) fun groups => body groups 1
+
+theorem tables_systemTransfer (sysProg fromAcc toAcc : AccountView) (lamports : UInt64) :
+    KeepsTables (CPI.systemTransfer sysProg fromAcc toAcc lamports) := by
+  unfold CPI.systemTransfer
+  exact (KeepsTables.stack _).bind fun buf => (KeepsTables.store32 _ _ _).bind fun _ =>
+    (KeepsTables.store64 _ _ _).bind fun _ => (KeepsTables.writeMeta _ _ _ _).bind fun _ =>
+    (KeepsTables.writeMeta _ _ _ _).bind fun _ => (KeepsTables.writeInfo _ _).bind fun _ =>
+    (KeepsTables.writeInfo _ _).bind fun _ => (KeepsTables.instruction _ _ _ _ _ _).bind fun _ =>
+    KeepsTables.call ⟨buf, buf + 72, 2, 0, 0⟩
 
 theorem linked_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
     (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64) :
