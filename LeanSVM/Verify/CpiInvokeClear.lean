@@ -69,9 +69,16 @@ theorem writeAccountInfo_blind (p : Ptr) (a : AccountView) : Blind (CPI.writeAcc
     (storeU64_blind _ _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ => ?_
   exact (storeU8_blind _ _ _).bind fun _ => (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
 
+theorem requireNotProgram_blind (a : AccountView) (w : UInt8) : Blind (CPI.requireNotProgram a w) := by
+  unfold CPI.requireNotProgram
+  split
+  · exact Blind.pure ()
+  · exact (loadU8_blind _).bind fun x => fun _ _ => by unfold SolanaM.require; split <;> rfl
+
 theorem writeMeta_blind (p : Ptr) (a : AccountView) (w sg : UInt8) : Blind (CPI.writeMeta p a w sg) := by
   unfold CPI.writeMeta
-  exact (storeU64_blind _ _ _).bind fun _ => (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
+  exact (requireNotProgram_blind _ _).bind fun _ => (storeU64_blind _ _ _).bind fun _ =>
+    (storeU8_blind _ _ _).bind fun _ => storeU8_blind _ _ _
 
 theorem writeInstruction_blind (p pk mp nm dp dl : UInt64) : Blind (CPI.writeInstruction p pk mp nm dp dl) := by
   unfold CPI.writeInstruction
