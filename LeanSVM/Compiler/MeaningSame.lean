@@ -359,6 +359,8 @@ structure State where
   jumps : Array (Name × Array Bool × Array Jump) := #[]
   /-- What becomes a theorem of its own, with its proof. A proof uses only later ones. -/
   lemmas : Array (MVarId × MVarId) := #[]
+  /-- Why attempts at a join failed, other than by their budget. -/
+  failed : Array MessageData := #[]
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -1258,10 +1260,11 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- Two words that only have their `if`s at other places.
     if (inner? l || inner? r) && (← isWord l) then
       if let some h ← byTests? l r 8 then g.assign h; return
-    -- In a large context this can take all there is, while the split below is quick: it gets a small part.
+    -- In a large context this can take all there is, while the split below is quick: it gets a small part
+    -- of what `withRoom` gives.
     let saved ← show TacticM _ from saveState
     let small (x : SameM (List MVarId)) : SameM (List MVarId) :=
-      withTheReader Core.Context (fun c => { c with maxHeartbeats := c.maxHeartbeats / 20 }) (withCurrHeartbeats x)
+      withTheReader Core.Context (fun c => { c with maxHeartbeats := c.maxHeartbeats / 400 }) (withCurrHeartbeats x)
     let todo ← tryCatchRuntimeEx (small (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
@@ -2056,7 +2059,9 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs whole)
     -- A condition can stand beside the instance of another one. The kernel would refuse that only at the end.
-    if ← xs.anyM fun x => return (← inferType x).isProp then check statement
+    if ← xs.anyM fun x => return (← inferType x).isProp then
+      try check statement catch e =>
+        throwError "the common statement of the jumps is not well typed:\n{e.toMessageData}"
     let mut lctx := ctxs[0]!
     for d in ctxs[0]! do
       unless common d.fvarId do lctx := lctx.erase d.fvarId
@@ -2229,6 +2234,20 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     let l' ← replaceBy (own.filter fun (x, _, _) => all.any (·.1 == x)) l
     return { j with goal := ← change j.goal l' { expr := r } }
 
+/-- `x` with a count of its own and a larger maximum: following a block in step is many small steps, as many as its
+source is long. -/
+def withRoom {α : Type} (x : SameM α) : SameM α :=
+  withTheReader Core.Context (fun c => { c with maxHeartbeats := 20 * c.maxHeartbeats }) (withCurrHeartbeats x)
+
+/-- `x` with a budget of its own. If that is not enough, or `x` fails, it has not worked, and nothing of it is left but
+the reason. -/
+def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
+  let saved ← show TacticM _ from saveState
+  tryCatchRuntimeEx (withCurrHeartbeats x) fun e => do
+    show TacticM _ from saved.restore
+    unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
+    return none
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2240,7 +2259,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
   let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
-      withCurrHeartbeats do
+      attempt? do
     let goals ← withSource js rewrite
     let some g ← merge? (← read) (goals.map (·.1)) | return none
     for j in js, (m, r) in goals do j.goal.withContext do
@@ -2248,7 +2267,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
         | none => pure (.mvar m))
     return some #[g]
-  if let some written ← withPassed? jumps then
+  if let some written ← attempt? (withPassed? jumps) then
     if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
   -- Where all jumps have the same source as it is written, that is the source of the join. What each of them knows
@@ -2272,14 +2291,13 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-    let rewritten ← tryCatchRuntimeEx (jumps.mapM fun j => withCurrHeartbeats (asInstance? general j))
-      fun _ => return #[none]
+    let rewritten ← jumps.mapM fun j => attempt? (asInstance? general j)
     if rewritten.all (·.isSome) then
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return (rewritten[i]?.join).getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
-  if let some facts ← withCurrHeartbeats (tellsApart? jumps) then
+  if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
       let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
       gs.mapM fun g => return (← g.intros).2
@@ -2287,10 +2305,10 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
     if h : gs.size = 2 then
       let yes ← withCurrHeartbeats (jumpOf gs[0])
       let no ← withCurrHeartbeats (jumpOf gs[1])
-      if let some facts ← withCurrHeartbeats (tellsApart? #[yes, no]) then
+      if let some facts ← attempt? (tellsApart? #[yes, no]) then
         if h : facts.size = 2 then
           if facts[0].holds then
-            if let some (a, b) ← withCurrHeartbeats (asBranches? yes no facts[0] facts[1]) then
+            if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1]) then
               if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
   return jumps.map (·.goal)
@@ -2402,7 +2420,7 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
-      let prove (n : Name) (g : MVarId) : Same.SameM Unit := withCurrHeartbeats do
+      let prove (n : Name) (g : MVarId) : Same.SameM Unit := Same.withRoom do
         let some d := env.find? n | throwError "svm_same: {n}"
         let g ← Same.withVariables g
         g.withContext do
@@ -2416,7 +2434,7 @@ elab_rules : tactic
         let r' ← show MetaM Simp.Result from
           tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
         Same.change g { expr := l } r'
-      withCurrHeartbeats <| Same.walk g
+      Same.withRoom <| Same.walk g
       repeat
         if let some (n, g) := (← get).opened.back? then
           modify fun s => { s with opened := s.opened.pop }
@@ -2459,7 +2477,10 @@ elab_rules : tactic
       rules := ctx
       defs := defs.foldl NameSet.insert {}
       simprocs := simprocs }
-    discard <| (run.run known).run {}
+    let named : Same.SameM Unit := tryCatchRuntimeEx run fun e => do
+      let some why := (← get).failed.back? | throw e
+      throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
+    discard <| (named.run known).run {}
 
 
 /-! ### A property of every block
