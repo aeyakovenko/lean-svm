@@ -639,8 +639,10 @@ def locationsApart (p : Program) (a b : IRLoc) : Bool :=
   match a.func? p, b.func? p with
   | some f, some g =>
     match findBlock? f.blocks.toList a.blockId, findBlock? g.blocks.toList b.blockId with
-    | some ab, some bb => decide (f.blocks ≠ g.blocks ∨ a.blockId ≠ b.blockId ∨
-        ab.stmts.toList.drop a.stmtIdx ≠ bb.stmts.toList.drop b.stmtIdx)
+    | some ab, some bb =>
+      -- the blocks last: comparing two equal block arrays is quadratic for the kernel
+      decide (a.blockId ≠ b.blockId ∨
+        ab.stmts.toList.drop a.stmtIdx ≠ bb.stmts.toList.drop b.stmtIdx ∨ f.blocks ≠ g.blocks)
     | _, _ => false
   | _, _ => false
 
@@ -652,7 +654,7 @@ theorem locationsApart_sound {p a b c} (h : locationsApart p a b = true)
   have hablk' : findBlock? c.func.blocks.toList a.blockId = some ab := hab ▸ hablk
   have hbblk' : findBlock? c.func.blocks.toList b.blockId = some bb := hbb ▸ hbblk
   simp only [locationsApart, haf, hbf, hablk', hbblk', ne_eq, not_true_eq_false,
-    false_or, decide_eq_true_eq] at h
+    or_false, decide_eq_true_eq] at h
   exact h.elim (fun hn => hn (hab.symm.trans hbb)) (fun hn => hn (has.symm.trans hbs))
 
 /-- Fuel bounds traversal even for malformed cyclic certificates. -/

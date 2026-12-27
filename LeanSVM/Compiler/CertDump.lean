@@ -846,14 +846,31 @@ private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : Low
     s!"⟨_root_.Array.mk rest_0, {c.entry}, {hsStr}⟩"
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
-    computed once and written out. -/
-private def renderLowerChecks (ctx : LowerCtx) : String × List String × String :=
+    computed once and written out. The last list proves those tables, one field each. -/
+private def renderLowerChecks (ctx : LowerCtx) : String × List String × String × List String :=
   let c := "_root_.LeanSVM.Compiler."
   let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
   let pred :=
     s!"{c}LowerStackCell.checkCellNode\n" ++
     s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
-  (s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n  {pred}\n\n",
+  -- The checks that scan all nodes read these instead.
+  let tbl := LowerABIEndToEnd.buildABITables ctx
+  let fields : List (String × String) :=
+    [("modes", reprStr tbl.modes), ("scalarOk", reprStr tbl.scalarOk),
+     ("scalarOkBool", reprStr tbl.scalarOkBool), ("scalarOkErased", reprStr tbl.scalarOkErased),
+     ("scalarOkUnit", reprStr tbl.scalarOkUnit), ("scalarOkUnitAny", reprStr tbl.scalarOkUnitAny),
+     ("suspended", reprStr tbl.suspended),
+     ("badBodyNodes", wrapLines 6 116
+        ("[" ++ ", ".intercalate (tbl.badBodyNodes.map fun n => s!"node_{n.id}") ++ "]"))]
+  let tables :=
+    s!"def abiTables : {c}LowerABIEndToEnd.ABITables := data_term%" ++ "\n  { " ++
+    ",\n    ".intercalate (fields.map fun (f, v) => s!"{f} := {v}") ++ " }\n\n"
+  let tableThms := fields.map fun (f, _) =>
+    s!"theorem abiTables_{f} :\n" ++
+    s!"    ({c}LowerABIEndToEnd.buildABITables {ctxText}).{f} = abiTables.{f} := by kernel_rfl"
+  (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
+    s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
+    s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}\n\n",
   (List.range (chunkCount ctx.cert)).map fun k =>
     s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
   s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
@@ -863,7 +880,10 @@ private def renderLowerChecks (ctx : LowerCtx) : String × List String × String
       s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
-  s!"    ({pred}) = true := nodesOk\n\n")
+  s!"    ({pred}) = true :=\n" ++
+  s!"  {c}LowerStackCell.all_checkCellNode_of_tables\n" ++
+  s!"    ({c}LowerStackCell.ABITables.eq_of_fields\n      " ++
+    " ".intercalate (fields.map fun (f, _) => s!"abiTables_{f}") ++ ") nodesOk\n\n", tableThms)
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -1216,7 +1236,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n" ++
     renderSpillCert "spillCert" spillCert
-  let (lowerPre, chunkThms, lowerPost) := renderLowerChecks ctx
+  let (lowerPre, chunkThms, lowerPost, tableThms) := renderLowerChecks ctx
   let lowerChecks : List (String × String) :=
     [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
      ("lowerCFG", "checkProgramCFG rawProg"),
@@ -1482,7 +1502,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
   return { header, base := dataDefs ++ asmLabels ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
            chunks := chunkThms ++ machThms ++ optThms,
-           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units, rest := replayDefs }
+           side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms,
+           rest := replayDefs }
 
 /-- `renderCursorCertParts` as one self-contained module. -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :

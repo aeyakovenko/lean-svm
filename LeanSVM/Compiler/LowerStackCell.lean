@@ -462,6 +462,34 @@ def checkCellNode (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
       (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
       (checkABICoreFactsCert rf nf ctx n || checkSafeSyscallABI ctx n))
 
+/-- `checkCellNode` reading the per-program tables instead of scanning all nodes at each node. -/
+def checkCellNodeWith (tbl : ABITables) (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx)
+    (n : LowerNode) : Bool :=
+  checkAllocCell rf ctx n ||
+    (decide (SafeCode n.srcCode) && (!isMemOp n.srcCode || LowerMemory.checkMemory ctx n) &&
+      (!isExtern n.srcCode || OrdinaryLift.Effects.checkSyscall ctx n) &&
+      (checkABICoreFactsCertWithTbl tbl rf nf ctx n || checkSafeSyscallABI ctx n))
+
+/-- A certificate proves its tables field by field, each in a declaration of its own. -/
+theorem ABITables.eq_of_fields {a b : ABITables} (modes : a.modes = b.modes)
+    (scalarOk : a.scalarOk = b.scalarOk) (scalarOkBool : a.scalarOkBool = b.scalarOkBool)
+    (scalarOkErased : a.scalarOkErased = b.scalarOkErased) (scalarOkUnit : a.scalarOkUnit = b.scalarOkUnit)
+    (scalarOkUnitAny : a.scalarOkUnitAny = b.scalarOkUnitAny) (suspended : a.suspended = b.suspended)
+    (badBodyNodes : a.badBodyNodes = b.badBodyNodes) : a = b := by
+  cases a
+  cases b
+  simp_all
+
+theorem all_checkCellNode_of_tables {rf : RegFactsCert} {nf : NarrowFactsCert} {ctx : LowerCtx}
+    {tbl : ABITables} (built : buildABITables ctx = tbl) {nodes : List LowerNode}
+    (h : nodes.all (checkCellNodeWith tbl rf nf ctx) = true) :
+    nodes.all (checkCellNode rf nf ctx) = true := by
+  subst built
+  have same : checkCellNodeWith (buildABITables ctx) rf nf ctx = checkCellNode rf nf ctx := by
+    funext n
+    simp only [checkCellNodeWith, checkCellNode, checkABICoreFactsCertWithTbl_build]
+  rwa [same] at h
+
 def checkCellNodes (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
   checkFunctionKinds ctx.target &&
     ctx.cert.nodes.toList.all (checkCellNode rf nf ctx)
