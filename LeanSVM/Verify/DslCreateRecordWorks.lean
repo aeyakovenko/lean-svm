@@ -247,11 +247,13 @@ theorem keeps_assign (sys a : AccountView) (owner group : Ptr) :
     (keeps_writeInstruction _ _ _ _ _ _).then fun _ => keeps_call _ _ 1 _ _
 
 /-- **The three calls succeed.** If the target lacks lamports, the payer signed, is a wallet and has them (`pays`). The
-target is unused.
+target is unused. `payerRec` says that a program recorded under the payer's address is the payer, which holds in every
+transaction.
 The seeds sign for it (`signs`) also after the first two calls have changed the accounts. -/
 theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system : b.key j = systemProgId)
     (fullP : b.nonDup i = true) (writeP : metaIsWritable ms (b.key i) = true) (T : Granted b k true false)
-    (differ : b.key i ≠ b.key k) {lamports space : UInt64} {group owner_ : Ptr}
+    (differ : b.key i ≠ b.key k) (payerRec : OwnRecord s (b.slotPtr i.val))
+    {lamports space : UInt64} {group owner_ : Ptr}
     (ownerSafe : DslCreateRecord.KeySafe (b.slotPtr i.val) (b.slotPtr k.val) owner_)
     (room : STACK_MEM_LO.toNat + 480 < s.stackSp.toNat) (policy : CpiPolicyNested pid s.cpiHandler)
     (empty : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0)
@@ -313,7 +315,7 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
       exact ⟨s, rfl, fun _ _ _ => rfl⟩
   have caller1 := keeps_fundRecord _ _ _ _ _ _ _ fund
   obtain ⟨down1, up1, -, -, -, -, -, -, -, frame1⟩ := topUp_ok policy rfl (by omega) top L sysId
-    (fun h => differ ((R.slot fullP).1.symm.trans (h.trans (R.slot T.full).1))) fund
+    (fun h => differ ((R.slot fullP).1.symm.trans (h.trans (R.slot T.full).1))) payerRec (.of_noProgramRecord (R.noRecord T fun _ _ => rfl)) fund
   have kept1 (x : Ptr) (hx : s.stackSp.toNat ≤ x.toNat) (h1 : ¬ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x)
       (h2 : ¬ inSpan (b.slotPtr k.val + ABI.accLamportsOffset) 8 x) : s1.mem x = s.mem x := by
     by_cases below : x.toNat < STACK_MEM_HI.toNat
@@ -360,7 +362,7 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     policy1 empty1 owner1 small (by omega)
   have caller2 := keeps_allocate _ _ _ _ _ _ _ allocate
   have A := cpiExecAllocate_ok policy1 rfl (by omega) (by omega) L.system ((ready1.slot full).1.trans system) L.target
-    L.targetRoom allocate
+    (.of_noProgramRecord (ready1.noRecord T fun _ _ => rfl)) L.targetRoom allocate
   have down2 : s2.stackSp.toNat = s1.stackSp.toNat - 128 := by
     rw [A.stack, u64_sub_toNat_noWrap (by omega), e128]
   have kept2 (x : Ptr) (hx : s1.stackSp.toNat ≤ x.toNat) (h1 : ¬ inSpan (b.slotPtr k.val + ABI.accDataLenOffset) 8 x)

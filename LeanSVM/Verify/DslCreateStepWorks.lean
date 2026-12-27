@@ -422,11 +422,17 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
     have facts := b.slot_info (full i)
     have h88 : (88 : UInt64).toNat = 88 := rfl
     exact ((header i).readU64 ⟨by omega, by omega⟩ (by decide)).symm.trans facts.2.2.2.2.2.1
+  have records (i : ι) : OwnRecord r (b.slotPtr (idx i).val) := by
+    refine (OwnRecord.of_bundle b (full i)).of_header ready.lens (Nat.le_of_lt (slot_accPtrOk b (full i)).2)
+      fun x from_ to_ _ => (header i x ?_).symm
+    have size : (88 : UInt64).toNat = 88 := rfl
+    unfold inSpan
+    omega
   have run := fun (owner : Ptr) (safe : DslCreateRecord.KeySafe (b.slotPtr (idx payer).val)
       (b.slotPtr (idx address.account).val) owner) =>
     allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
     payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (records payer)
     (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
       exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
