@@ -355,7 +355,7 @@ theorem OnlyMem.writeMetasList (q : Ptr) (es : List MetaEntry) : OnlyMem (writeM
   | nil => exact .pure ()
   | cons e es ih =>
     exact .bind (fun _ _ _ run => by
-      cases run
+      cases (writeMeta_ok run).2
       rfl) fun _ => ih (q + 16)
 
 /-! ### The whole call -/

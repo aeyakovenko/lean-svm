@@ -88,6 +88,24 @@ theorem Caller.slot (C : Caller b s) (hnd : b.nonDup i = true) :
   · rw [C.privileges, b.bundle_callerSlotPrivileges_at hnd]
     simp
 
+/-- The header of an account passed as writable says that it is no program. -/
+theorem Caller.notProgram (C : Caller b s) (G : Granted b i true si) :
+    s.readU8 (b.slotPtr i.val + ABI.accIsExecutableOffset) = 0 := by
+  have hI := b.slot_info G.full
+  have hiS : i.val < b.specs.length := (txAccSpecs_length c ms sg).symm ▸ i.isLt
+  refine Eq.trans ?_ (ConstructiveAuto.notProgram_of_bundle b G.full (G.write rfl).2)
+  refine C.layout _ (Or.inr (Or.inr ⟨i.val, hiS, ?_⟩))
+  refine (ite_eq_right fun hDup => ?_).mpr (Or.inl ?_)
+  · have hNd : (b.specs[i.val]'hiS).isDup = false := b.hNonDup i G.full
+    rw [hNd] at hDup
+    cases hDup
+  · have h3 : (b.slotPtr i.val + ABI.accIsExecutableOffset).toNat = (b.slotPtr i.val).toNat + 3 :=
+      u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+    change inSpanNat (b.slotPtr i.val) 40 _
+    unfold inSpanNat
+    rw [h3]
+    omega
+
 theorem Caller.rights (C : Caller b s) (G : Granted b i wr si) :
     AgaveAuto.CallerSlotConsistent s (b.slotPtr i.val) wr ∧
       (wr = true → SplTokenSpecs.accCallerWritable s (b.slotPtr i.val) = true) ∧
@@ -216,6 +234,11 @@ theorem call_accepted {target : TargetKey ι} {reserve ixReserve : UInt64} {j : 
       rw [hMLen, hVLen]
       omega)
     ⟨by omega, by omega⟩ (UInt64.lt_iff_toNat_lt.mpr (by omega)) (hMLen ▸ hNum) (hVLen ▸ hNum)
+    (plain := fun e he => by
+      obtain ⟨⟨i, w, g⟩, h, rfl⟩ := List.mem_map.mp he
+      cases w
+      · exact Or.inl rfl
+      · exact Or.inr (C1.notProgram (hGrant _ h)))
     (fun e he => by
       obtain ⟨⟨_, w, g⟩, _, rfl⟩ := List.mem_map.mp he
       cases w
