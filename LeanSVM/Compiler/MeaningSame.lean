@@ -364,6 +364,14 @@ structure State where
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
+/-- `x` with a count of its own that ends at `thousands` of heartbeats. -/
+def withLimit {α : Type} (thousands : Nat) (x : SameM α) : SameM α :=
+  withTheReader Core.Context (fun c => { c with maxHeartbeats := thousands * 1000 * 1000 }) (withCurrHeartbeats x)
+
+/-- `x` with a count of its own and room for a long source: following a block in step, and stating what jumps have in
+common, are many small steps, as many as the source is long. -/
+def withRoom {α : Type} (x : SameM α) : SameM α := withLimit 4000 x
+
 /-- A goal like `g` whose proof becomes a theorem of its own. -/
 def asLemma (g : MVarId) : SameM MVarId := g.withContext do
   let proved ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
@@ -1260,12 +1268,9 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- Two words that only have their `if`s at other places.
     if (inner? l || inner? r) && (← isWord l) then
       if let some h ← byTests? l r 8 then g.assign h; return
-    -- In a large context this can take all there is, while the split below is quick: it gets a small part
-    -- of what `withRoom` gives.
+    -- In a large context this can take all there is, while the split below is quick: it gets a small part.
     let saved ← show TacticM _ from saveState
-    let small (x : SameM (List MVarId)) : SameM (List MVarId) :=
-      withTheReader Core.Context (fun c => { c with maxHeartbeats := c.maxHeartbeats / 400 }) (withCurrHeartbeats x)
-    let todo ← tryCatchRuntimeEx (small (Tactic.run g do evalTactic (← `(tactic| first
+    let todo ← tryCatchRuntimeEx (withLimit 10 (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))))
@@ -2234,16 +2239,11 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     let l' ← replaceBy (own.filter fun (x, _, _) => all.any (·.1 == x)) l
     return { j with goal := ← change j.goal l' { expr := r } }
 
-/-- `x` with a count of its own and a larger maximum: following a block in step is many small steps, as many as its
-source is long. -/
-def withRoom {α : Type} (x : SameM α) : SameM α :=
-  withTheReader Core.Context (fun c => { c with maxHeartbeats := 20 * c.maxHeartbeats }) (withCurrHeartbeats x)
-
 /-- `x` with a budget of its own. If that is not enough, or `x` fails, it has not worked, and nothing of it is left but
 the reason. -/
 def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
   let saved ← show TacticM _ from saveState
-  tryCatchRuntimeEx (withCurrHeartbeats x) fun e => do
+  tryCatchRuntimeEx (withRoom x) fun e => do
     show TacticM _ from saved.restore
     unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
     return none
@@ -2298,13 +2298,13 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         return (rewritten[i]?.join).getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
-    let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
+    let side (holds : Bool) : SameM (Array MVarId) := withRoom do
       let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
       gs.mapM fun g => return (← g.intros).2
     let gs := (← side true) ++ (← side false)
     if h : gs.size = 2 then
-      let yes ← withCurrHeartbeats (jumpOf gs[0])
-      let no ← withCurrHeartbeats (jumpOf gs[1])
+      let yes ← withRoom (jumpOf gs[0])
+      let no ← withRoom (jumpOf gs[1])
       if let some facts ← attempt? (tellsApart? #[yes, no]) then
         if h : facts.size = 2 then
           if facts[0].holds then
@@ -2462,7 +2462,7 @@ elab_rules : tactic
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
-        let goals ← withCurrHeartbeats (Same.join jumps)
+        let goals ← Same.withRoom (Same.join jumps)
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
