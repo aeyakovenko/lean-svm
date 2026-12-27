@@ -313,6 +313,10 @@ theorem ite_known_false {α : Type} (c : Prop) [Decidable c] (x y : α) (h : c =
     (if c then x else y) = y :=
   ite_eq_right (of_eq_false h)
 
+theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @ite α c i x y = @ite α c j x y := by
+  cases Subsingleton.elim i j
+  rfl
+
 theorem bind_congr {α β : Type} {a b : SolanaM α} (h : a = b) (f : α → SolanaM β) : (a >>= f) = (b >>= f) := by
   rw [h]
 
@@ -566,6 +570,19 @@ def constantIf? (e : Expr) : MetaM (Option Simp.Result) := do
     return some { expr := a[4]!, proof? := ← app ``ite_known_false (a.map some |>.push h) }
   return none
 
+/-- The `if` with the usual instance, where its own is still about a condition with an `if` on `true` or `false` in it.
+Both conditions are the same by computing, and then `simp` keeps the instance. -/
+def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
+  unless e.isAppOfArity ``ite 5 do return none
+  let a := e.getAppArgs
+  let constant (t : Expr) : Bool := t.isAppOfArity ``ite 5 && (t.getArg! 1).eq?.any fun (_, b, t) =>
+    t.isConstOf ``true && (b.isConstOf ``true || b.isConstOf ``false)
+  if (a[2]!.find? constant).isNone then return none
+  let some inst ← synthInstance? (mkApp (mkConst ``Decidable) a[1]!) | return none
+  if inst == a[2]! then return none
+  let proof ← app ``ite_instance #[a[0]!, a[1]!, a[2]!, inst, a[3]!, a[4]!]
+  return some { expr := mkAppN e.getAppFn (a.set! 2 inst), proof? := proof }
+
 /-- Takes the known branch of every `if` on a condition in `facts`, and changes nothing else: an `if` that comes
 later in the source has to stay as it is written, since the jumps to a join point are compared. -/
 def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
@@ -592,7 +609,7 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     let a := e.getAppArgs
     if e.isAppOfArity ``ite 5 then
       let some (holds, h) ← known? a[1]! | return .continue
-      let proof ← mkAppOptM (if holds then ``ite_known_true else ``ite_known_false) (a.map some |>.push h)
+      let proof ← app (if holds then ``ite_known_true else ``ite_known_false) (a.map some |>.push h)
       return .visit { expr := a[if holds then 3 else 4]!, proof? := proof }
     -- What is known may stand in a part that is not reached yet, and a join point does not carry it there.
     if e.isAppOfArity ``Decidable.decide 2 then
@@ -624,6 +641,7 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     -- What is known can leave a value that no longer depends on the other conditions.
     if e.isAppOfArity ``ite 5 && !(e.getArg! 0).isAppOf ``SolanaM && e.getArg! 3 == e.getArg! 4 then
       return .done { expr := e.getArg! 3, proof? := ← mkAppOptM ``ite_self ((e.getAppArgs.extract 0 4).map some) }
+    if let some r ← withUsualInstance? e then return .done r
     return .done { expr := e }
   return (← Simp.main e ctx {} { pre, post }).1
 
@@ -1303,7 +1321,7 @@ def asWhole? (e whole : Expr) (ra rb : Simp.Result) : SameM (Option Simp.Result)
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let f ← factOf c h positive
       let rule := if positive then ``ite_known_true else ``ite_known_false
-      let taken ← mkAppOptM rule (e.getAppArgs.map some |>.push f.proof)
+      let taken ← app rule (e.getAppArgs.map some |>.push f.proof)
       let x ← takeBranches #[f] arm.expr
       let y ← takeBranches #[f] whole
       unless x.expr == y.expr do return none
