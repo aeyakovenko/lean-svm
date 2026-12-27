@@ -1029,14 +1029,20 @@ partial def differAt (a b : Expr) : Expr × Expr := Id.run do
       if x != y then return differAt x y
   return (a, b)
 
-/-- The proof of `a = b` by splitting on the conditions at the places where they differ. With `computed` the two only
-have to have the same form in the end. -/
-partial def byTests? (a b : Expr) (splits : Nat) (computed := false) : SameM (Option Expr) := do
+/-- `e` without `+ 0`: a branch that adds nothing can be written with it or without. -/
+partial def withoutZero (e : Expr) : Expr := e.replace fun t => do
+  guard (t.isAppOfArity ``HAdd.hAdd 6)
+  let zero (x : Expr) : Bool := x.isAppOfArity ``OfNat.ofNat 3 && (x.getArg! 1).rawNatLit? == some 0
+  if zero (t.getArg! 5) then some (withoutZero (t.getArg! 4))
+  else if zero (t.getArg! 4) then some (withoutZero (t.getArg! 5)) else none
+
+/-- The proof of `a = b` by splitting on the conditions at the places where they differ. -/
+partial def byTests? (a b : Expr) (splits : Nat) : SameM (Option Expr) := do
   if a == b then return some (← mkEqRefl a)
   let (x, y) := differAt a b
   -- Where they differ in a condition, that place says nothing.
   let some (c, inst) := innerCondition? x <|> innerCondition? y <|> innerCondition? a <|> innerCondition? b | do
-    unless computed do return none
+    unless withoutZero a == withoutZero b do return none
     let a' ← normal a
     let b' ← normal b
     if a'.expr == b'.expr then return some (← mkEqTrans (← a'.getProof) (← mkEqSymm (← b'.getProof))) else return none
@@ -1045,7 +1051,7 @@ partial def byTests? (a b : Expr) (splits : Nat) (computed := false) : SameM (Op
     let facts := #[← factOf c h positive]
     let a' ← takeBranches facts a
     let b' ← takeBranches facts b
-    let some p ← byTests? a'.expr b'.expr splits computed | return none
+    let some p ← byTests? a'.expr b'.expr splits | return none
     return some (← mkLambdaFVars #[h] (← mkEqTrans (← a'.getProof) (← mkEqTrans p (← mkEqSymm (← b'.getProof)))))
   let some yes ← branch true | return none
   let some no ← branch false | return none
@@ -1080,7 +1086,7 @@ def writtenAsKnown (known : Array Fact) (f : Fact) : SameM Fact := do
   for e in tests.toList.eraseDups do
     if words.contains e || (out.expr.find? (· == e)).isNone then continue
     for w in words do
-      if let some h ← byTests? e w 8 (computed := true) then
+      if let some h ← byTests? e w 8 then
         out ← out.mkEqTrans (← replaceBy #[(e, w, h)] out.expr)
         break
   if out.expr == f.cond then return f
@@ -1187,7 +1193,7 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       if ← isDefEq l r then g.assign (← mkEqRefl l); return
     -- Two words that only have their `if`s at other places.
     if (inner? l || inner? r) && (← isWord l) then
-      if let some h ← byTests? l r 8 (computed := true) then g.assign h; return
+      if let some h ← byTests? l r 8 then g.assign h; return
     -- In a large context this can take all there is, while the split below is quick: it gets a small part.
     let saved ← show TacticM _ from saveState
     let small (x : SameM (List MVarId)) : SameM (List MVarId) :=
