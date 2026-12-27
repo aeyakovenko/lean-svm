@@ -28,7 +28,7 @@ open LeanSVM.Compiler.LowerSemantics
 
 /-- At `s`, `act` runs the same under the handler `g`. -/
 def Same {α : Type} (g : LeanSVM.Compiler.StackHostFree.Handler) (s : SvmState) (act : SolanaM α) : Prop :=
-  act { s with cpiHandler := g } = withCpi g (act s)
+  act { s with cpiHandler := g } = setHandler g (act s)
 
 theorem Calm.keeps {α : Type} {act : SolanaM α} (calm : Calm act) {s t : SvmState} {a : α} (run : act s = .ok a t) :
     t.stackSp = s.stackSp ∧ t.callerSlots = s.callerSlots ∧ t.cpiHandler = s.cpiHandler := by
@@ -43,7 +43,7 @@ theorem Same.calm {α β : Type} {g : LeanSVM.Compiler.StackHostFree.Handler} {s
     {next : α → SolanaM β} (first : Calm act)
     (rest : ∀ a t, act s = .ok a t → t.stackSp = s.stackSp → t.callerSlots = s.callerSlots →
       t.cpiHandler = s.cpiHandler → Same g t (next a)) : Same g s (act >>= next) := by
-  change SolanaM.bind act next { s with cpiHandler := g } = withCpi g (SolanaM.bind act next s)
+  change SolanaM.bind act next { s with cpiHandler := g } = setHandler g (SolanaM.bind act next s)
   unfold SolanaM.bind
   rw [first.blind g s]
   cases run : act s with
@@ -61,7 +61,7 @@ theorem Same.require {β : Type} {g : LeanSVM.Compiler.StackHostFree.Handler} {s
 
 theorem Same.then_blind {α β : Type} {g : LeanSVM.Compiler.StackHostFree.Handler} {s : SvmState} {act : SolanaM α}
     {next : α → SolanaM β} (first : Same g s act) (rest : ∀ a, Blind (next a)) : Same g s (act >>= next) := by
-  change SolanaM.bind act next { s with cpiHandler := g } = withCpi g (SolanaM.bind act next s)
+  change SolanaM.bind act next { s with cpiHandler := g } = setHandler g (SolanaM.bind act next s)
   unfold SolanaM.bind
   rw [first]
   cases act s with
@@ -207,7 +207,7 @@ theorem main_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen cpiPriv 
     (congrArg SvmMeta.callerSlots contract.inputRep.2.symm).trans records
   have recordedAll : ∀ cs ∈ s.callerSlots, Slot cs := fun cs inside => slot_of_valid valid cs (slots ▸ inside)
   generalize guarded : guardHandler (C x) s.cpiHandler = g
-  have finish : ∀ step : SvmStep Unit, setHandler g step = withCpi g step := fun step => by cases step <;> rfl
+  have finish : ∀ step : SvmStep Unit, setHandler g step = setHandler g step := fun step => by cases step <;> rfl
   rw [finish]
   unfold OfferCall.main mainWith
   rcases parsed valid n small h.reads.err with fails | ⟨count, fresh, goes⟩

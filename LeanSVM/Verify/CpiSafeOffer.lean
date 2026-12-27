@@ -83,22 +83,22 @@ theorem invokeSigned_stack (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
     (entriesAt : ∀ e ∈ entries, Recorded s e.1) (viewsAt : ∀ a ∈ views, Recorded s a)
     (dataLow : s.stackSp.toNat ≤ ix.ptr.toNat) (dataHi : ix.ptr.toNat + ix.len.toNat ≤ stackCell.toNat) :
     invokeSigned reserve program ix entries views 0 0 { s with cpiHandler := guardHandler C s.cpiHandler } =
-      withCpi (guardHandler C s.cpiHandler) (invokeSigned reserve program ix entries views 0 0 s) := by
+      setHandler (guardHandler C s.cpiHandler) (invokeSigned reserve program ix entries views 0 0 s) := by
   unfold invokeSigned
-  change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ s)
+  change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ s)
   unfold SolanaM.bind
   rw [stackAlloc_blind reserve _ s]
   cases alloc : stackAlloc reserve s with
   | err c t => rfl
   | ok buf t =>
     dsimp only
-    change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ t)
+    change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ t)
     unfold SolanaM.bind
     rw [marshal_blind _ _ _ _ _ _ t]
     cases wrote : marshal (callArgs buf entries views 0 0) program ix entries views t with
     | err c u => rfl
     | ok a u =>
-      dsimp only [withCpi]
+      dsimp only [setHandler]
       have kept : u.cpiHandler = s.cpiHandler :=
         ((marshal_blind _ _ _ _ _).kept wrote).trans ((stackAlloc_blind reserve).kept alloc)
       have eq := (stackAlloc_ok_iff ..).mp alloc
@@ -127,7 +127,7 @@ theorem invokeSigned_stack (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
           omega) instr
         exact ⟨mp, num⟩
       have wire : CpiInvokeSpec s u (callArgs (s.stackSp - reserve) entries views 0 0) program ix entries views := spec'
-      change SolanaM.bind _ _ _ = withCpi _ (SolanaM.bind _ _ u)
+      change SolanaM.bind _ _ _ = setHandler _ (SolanaM.bind _ _ u)
       unfold SolanaM.bind
       by_cases fits : LensFit u.callerSlots
           (decodeCpiInfos u.mem (callArgs (s.stackSp - reserve) entries views 0 0).infosPtr

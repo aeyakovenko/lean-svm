@@ -19,6 +19,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.CpiSafeCalm
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CpiInvokeClear
+open LeanSVM.Compiler.CpiClear (setHandler)
 
 /-- The step with the handler and the record of its state replaced. -/
 def patch {α : Type} (g : LeanSVM.Compiler.StackHostFree.Handler) (slots : List CpiCallerSlot) : SvmStep α → SvmStep α
@@ -139,12 +140,12 @@ theorem Calm.blind {α : Type} {act : SolanaM α} (calm : Calm act) : Blind act 
     rw [h] at own
     have same := congrArg SvmState.callerSlots (SvmStep.ok.inj own).2
     have slots : t.callerSlots = s.callerSlots := same
-    simp only [patch, withCpi, ← slots]
+    simp only [patch, setHandler, ← slots]
   | err c t =>
     rw [h] at own
     have same := congrArg SvmState.callerSlots (SvmStep.err.inj own).2
     have slots : t.callerSlots = s.callerSlots := same
-    simp only [patch, withCpi, ← slots]
+    simp only [patch, setHandler, ← slots]
 
 open LeanSVM.Compiler LeanSVM.Compiler.CompileProofs LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.LowerRefusal
   LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSource
@@ -160,7 +161,7 @@ theorem stackAlloc_blind (size : UInt64) : Blind (LeanSVM.stackAlloc size) := fu
 
 theorem getClock_blind (p : Ptr) : Blind (LeanSVM.getClock p) := by
   intro g s
-  change sysGetClock p { s with cpiHandler := g } = withCpi g (sysGetClock p s)
+  change sysGetClock p { s with cpiHandler := g } = setHandler g (sysGetClock p s)
   unfold sysGetClock
   by_cases null : (p == 0) = true
   · simp only [ite_eq_left null]
