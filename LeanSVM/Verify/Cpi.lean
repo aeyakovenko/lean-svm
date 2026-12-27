@@ -386,6 +386,19 @@ theorem cpiTakenFor.key {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {p
   · exact memEq32_self mem _
   · exact memEq32_symm mem info.keyPtr pk carries
 
+/-- Where every program recorded under the key of `info` says what `info` says, what is taken for it differs from
+`info` only in where the two pointers lead from, not in what they point to. -/
+theorem cpiTakenFor.of_records {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {pk : UInt64}
+    {info r : CpiAccountInfo} (taken : cpiTakenFor mem slots pk info r)
+    (records : ∀ cs ∈ slots, cs.isExecutable = true → cs.key = memReadBytes mem info.keyPtr 32 →
+      cs.info = { info with infoPtr := cs.info.infoPtr, keyPtr := cs.info.keyPtr })
+    (keys : memReadBytes mem pk 32 = memReadBytes mem info.keyPtr 32) :
+    ∃ infoPtr keyPtr, r = { info with infoPtr := infoPtr, keyPtr := keyPtr } ∧
+      memReadBytes mem keyPtr 32 = memReadBytes mem info.keyPtr 32 := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact ⟨r.infoPtr, r.keyPtr, rfl, rfl⟩
+  · exact ⟨cs.info.infoPtr, pk, by rw [records cs among program (key.trans keys)], keys⟩
+
 /-- Expected decoded `CpiAccountInfo` produced by `CPI.writeAccountInfo infoPtr acc` from state `s`. -/
 def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAccountInfo :=
   { infoPtr     := infoPtr
