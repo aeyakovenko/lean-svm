@@ -728,6 +728,119 @@ theorem jpProtectedAllBool_eq (ctx : LowerCtx) (params : List VReg)
   rw [Bool.eq_iff_iff, jpProtectedAllBool_iff]
   simp only [List.all_eq_true, decide_eq_true_eq]
 
+/-! ### The one-pass form for the kernel, with sets as the bits of a `Nat` -/
+
+mutual
+/-- No register of the representation has its bit in `regs`. -/
+def avoidsMask (regs : Nat) : VarRep → Bool
+  | .joinedStep tag payload => !hasBit regs tag && !hasBit regs payload
+  | .joinedPair tag v1 v2 => !hasBit regs tag && !hasBit regs v1 && !hasBit regs v2
+  | .joinedStruct tag okRep errReg =>
+    !hasBit regs tag && !hasBit regs errReg && avoidsMask regs okRep
+  | .reg r | .boolReg r => !hasBit regs r
+  | .ctorTag _ fs => avoidsMaskFields regs fs
+  | _ => true
+def avoidsMaskFields (regs : Nat) : List VarRep → Bool
+  | [] => true
+  | f :: fs => avoidsMask regs f && avoidsMaskFields regs fs
+end
+
+private theorem not_hasBit_iff (params : List VReg) (r : VReg) :
+    (!hasBit (addBits 0 params) r) = true ↔ ∀ x ∈ params, (x != r) = true := by
+  rw [hasBit_addBits_zero]
+  simp only [Bool.not_eq_true', Bool.eq_false_iff, ne_eq, List.contains_iff_mem, bne_iff_ne]
+  constructor
+  · intro h x hx heq
+    subst heq
+    exact h hx
+  · intro h hr
+    exact h r hr rfl
+
+mutual
+theorem avoidsMask_iff (params : List VReg) : ∀ rep : VarRep,
+    avoidsMask (addBits 0 params) rep = true ↔ ∀ r ∈ params, avoids r rep = true
+  | .joinedStep tag payload => by
+    simp only [avoidsMask, avoids, Bool.and_eq_true, not_hasBit_iff]
+    constructor
+    · rintro ⟨h1, h2⟩ r hr
+      exact ⟨h1 r hr, h2 r hr⟩
+    · intro h
+      exact ⟨fun r hr => (h r hr).1, fun r hr => (h r hr).2⟩
+  | .joinedPair tag v1 v2 => by
+    simp only [avoidsMask, avoids, Bool.and_eq_true, not_hasBit_iff]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩ r hr
+      exact ⟨⟨h1 r hr, h2 r hr⟩, h3 r hr⟩
+    · intro h
+      exact ⟨⟨fun r hr => (h r hr).1.1, fun r hr => (h r hr).1.2⟩, fun r hr => (h r hr).2⟩
+  | .joinedStruct tag okRep errReg => by
+    simp only [avoidsMask, avoids, Bool.and_eq_true, not_hasBit_iff, avoidsMask_iff params okRep]
+    constructor
+    · rintro ⟨⟨h1, h2⟩, h3⟩ r hr
+      exact ⟨⟨h1 r hr, h2 r hr⟩, h3 r hr⟩
+    · intro h
+      exact ⟨⟨fun r hr => (h r hr).1.1, fun r hr => (h r hr).1.2⟩, fun r hr => (h r hr).2⟩
+  | .reg s => by
+    simp only [avoidsMask, avoids, not_hasBit_iff]
+  | .boolReg s => by
+    simp only [avoidsMask, avoids, not_hasBit_iff]
+  | .ctorTag _ fs => by
+    simp only [avoidsMask, avoids, avoidsMaskFields_iff params fs]
+  | .constScalar _ | .constNat _ | .erased | .unitAny => by
+    simp only [avoidsMask, avoids, implies_true]
+
+theorem avoidsMaskFields_iff (params : List VReg) : ∀ fs : List VarRep,
+    avoidsMaskFields (addBits 0 params) fs = true ↔ ∀ r ∈ params, avoidsFields r fs = true
+  | [] => by
+    simp only [avoidsMaskFields, avoidsFields, implies_true]
+  | f :: fs => by
+    simp only [avoidsMaskFields, avoidsFields, Bool.and_eq_true,
+      avoidsMask_iff params f, avoidsMaskFields_iff params fs]
+    constructor
+    · rintro ⟨h1, h2⟩ r hr
+      exact ⟨h1 r hr, h2 r hr⟩
+    · intro h
+      exact ⟨fun r hr => (h r hr).1, fun r hr => (h r hr).2⟩
+end
+
+/-- `protectedAllFor` as the kernel runs it: the closure and the parameters are sets of bits. -/
+def protectedAllMask (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat))
+    (ids : List Nat) : Bool :=
+  let mem := addBits 0 ids
+  let regs := addBits 0 params
+  roots.all (fun q => hasBit mem q.2) &&
+    ids.all (fun i => match ctx.cert.nodes[i]? with
+      | none => false
+      | some n =>
+        n.varMap.all (fun p => avoidsMask regs p.2) && n.jpMap.all (fun q => hasBit mem q.2))
+
+theorem protectedAllMask_eq (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat))
+    (ids : List Nat) :
+    protectedAllMask ctx params roots ids = protectedAllFor ctx params roots ids := by
+  have hAvoid : ∀ rep, avoidsMask (addBits 0 params) rep =
+      params.all (fun r => avoids r rep) := by
+    intro rep
+    rw [Bool.eq_iff_iff, List.all_eq_true]
+    exact avoidsMask_iff params rep
+  have hMem : ∀ j, hasBit (addBits 0 ids) j = closureMem ids j := by
+    intro j
+    rw [hasBit_addBits_zero, Bool.eq_iff_iff, closureMem_iff, List.contains_iff_mem]
+  unfold protectedAllMask protectedAllFor
+  simp only [hAvoid, hMem]
+
+/-- `jpProtectedAllBool` as the kernel runs it. -/
+def jpProtectedAllMask (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat)) :
+    Bool :=
+  params.isEmpty || protectedAllMask ctx params roots (jpClosureMask ctx roots)
+
+theorem jpProtectedAllMask_eq (ctx : LowerCtx) (params : List VReg)
+    (roots : List (MonoVar × Nat)) :
+    jpProtectedAllMask ctx params roots =
+      params.all (fun pr => decide (jpProtected ctx pr roots)) := by
+  rw [← jpProtectedAllBool_eq]
+  unfold jpProtectedAllMask jpProtectedAllBool
+  rw [protectedAllMask_eq, jpClosureMask_eq]
+
 /-- Zero-allocation block lookup directly on `Array Block`, avoiding `blocks.toList`. -/
 def findBlockArr (blocks : Array Block) (bid : BlockId) : Option Block :=
   blocks.find? (fun b => b.id == bid)

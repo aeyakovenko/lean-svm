@@ -339,7 +339,7 @@ def edgeCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array V
   | none => false
   | some tb =>
     args.size == tb.params.size && listNoDup tb.params.toList &&
-      tb.params.toList.all (fun pr => decide (jpProtected ctx pr s.jpMap))
+      LowerEdgeFast.jpProtectedAllMask ctx tb.params.toList s.jpMap
 
 /-- Runtime form of `edgeCheck` (`lean-svm#91`): the join-point closure of `s.jpMap`
     is computed once and walked once for all block parameters instead of once per parameter. -/
@@ -359,7 +359,8 @@ def edgeCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Arr
   unfold edgeCheck edgeCheckFast
   cases blockAt ctx n tgt with
   | none => rfl
-  | some tb => simp only [LowerEdgeFast.jpProtectedAllBool_eq]
+  | some tb =>
+    simp only [LowerEdgeFast.jpProtectedAllBool_eq, LowerEdgeFast.jpProtectedAllMask_eq]
 
 /-- Cursor after the IR jump into block `tb` with parallel parameter binding. -/
 def jumpCursor (ic : IRCursor) (tb : Block) (tgt : BlockId) (args : Array VReg) : IRCursor :=

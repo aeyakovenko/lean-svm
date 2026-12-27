@@ -459,6 +459,89 @@ def jpClosure (ctx : LowerCtx) (roots : List (MonoVar × Nat)) : List Nat :=
     let init := (roots.map Prod.snd).eraseDups
     jpClosureAux ctx (ctx.cert.nodes.size + init.length) init init
 
+/-! ### The same closure and test for the kernel
+
+The kernel has no hash sets, and `List.contains` on the closure for every entry of every node is
+quadratic. It runs these forms, which keep a set as the bits of a `Nat`; compiled code runs the
+forms above. -/
+
+/-- `Nat.testBit` by the operations that the kernel computes directly. -/
+def hasBit (m i : Nat) : Bool := Nat.beq (Nat.land (Nat.shiftRight m i) 1) 1
+
+theorem hasBit_eq (m i : Nat) : hasBit m i = m.testBit i := by
+  have h : Nat.land (Nat.shiftRight m i) 1 = (m >>> i) % 2 := Nat.and_one_is_mod _
+  rw [hasBit, h, Nat.testBit_eq_decide_div_mod_eq, Nat.shiftRight_eq_div_pow, Bool.eq_iff_iff,
+    decide_eq_true_eq]
+  exact ⟨Nat.eq_of_beq_eq_true, fun h => by rw [h]; rfl⟩
+
+/-- `m` with the bit of every number in `ids` set. -/
+def addBits (m : Nat) (ids : List Nat) : Nat :=
+  ids.foldl (fun m j => Nat.lor m (Nat.shiftLeft 1 j)) m
+
+theorem hasBit_addBits (ids : List Nat) : ∀ (m j : Nat),
+    hasBit (addBits m ids) j = (hasBit m j || ids.contains j) := by
+  induction ids with
+  | nil => simp [addBits]
+  | cons a as ih =>
+    intro m j
+    have h : hasBit (Nat.lor m (Nat.shiftLeft 1 a)) j = (hasBit m j || (j == a)) := by
+      rw [hasBit_eq, hasBit_eq]
+      change (m ||| 1 <<< a).testBit j = _
+      rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow]
+      congr 1
+      rw [Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq]
+      exact eq_comm
+    change hasBit (addBits (Nat.lor m (Nat.shiftLeft 1 a)) as) j = _
+    rw [ih, h, List.contains_cons, Bool.or_assoc]
+
+theorem hasBit_addBits_zero (ids : List Nat) (j : Nat) :
+    hasBit (addBits 0 ids) j = ids.contains j := by
+  rw [hasBit_addBits, hasBit_eq, Nat.zero_testBit, Bool.false_or]
+
+/-- `jpClosureAux` with the bits of `seen` in `mask`. -/
+def jpClosureAuxMask (ctx : LowerCtx) : Nat → List Nat → List Nat → Nat → List Nat
+  | 0, _, seen, _ => seen
+  | _ + 1, [], seen, _ => seen
+  | fuel + 1, i :: rest, seen, mask =>
+    let children := match ctx.cert.nodes[i]? with
+      | none => []
+      | some n => (n.jpMap.map Prod.snd).filter (fun j => !hasBit mask j)
+    let added := children.eraseDups
+    jpClosureAuxMask ctx fuel (added ++ rest) (added ++ seen) (addBits mask added)
+
+theorem jpClosureAuxMask_eq (ctx : LowerCtx) (fuel : Nat) : ∀ (work seen : List Nat) (mask : Nat),
+    (∀ j, hasBit mask j = seen.contains j) →
+    jpClosureAuxMask ctx fuel work seen mask = jpClosureAux ctx fuel work seen := by
+  induction fuel with
+  | zero => intros; rfl
+  | succ fuel ih =>
+    intro work seen mask h
+    cases work with
+    | nil => rfl
+    | cons i rest =>
+      have h' : hasBit mask = fun j => seen.contains j := funext h
+      simp only [jpClosureAuxMask, jpClosureAux, h']
+      refine ih _ _ _ (fun j => ?_)
+      rw [hasBit_addBits, h, List.contains_append, Bool.or_comm]
+
+def jpClosureMask (ctx : LowerCtx) (roots : List (MonoVar × Nat)) : List Nat :=
+  match roots with
+  | [] => []
+  | _ =>
+    let init := (roots.map Prod.snd).eraseDups
+    jpClosureAuxMask ctx (ctx.cert.nodes.size + init.length) init init (addBits 0 init)
+
+theorem jpClosureMask_eq (ctx : LowerCtx) (roots : List (MonoVar × Nat)) :
+    jpClosureMask ctx roots = jpClosure ctx roots := by
+  cases roots with
+  | nil => rfl
+  | cons a as =>
+    exact jpClosureAuxMask_eq ctx _ _ _ _ (hasBit_addBits_zero _)
+
+@[csimp] theorem jpClosureMask_eq_jpClosure : @jpClosureMask = @jpClosure := by
+  funext ctx roots
+  exact jpClosureMask_eq ctx roots
+
 /-- A closed finite set of join nodes whose captured representations avoid the write. -/
 def jpProtected (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) : Prop :=
   let ids := jpClosure ctx roots
@@ -472,14 +555,59 @@ private def jpProtectedFor (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar ×
   (∀ q ∈ roots, q.2 ∈ ids) ∧ ∀ i ∈ ids, ∃ n, ctx.cert.nodes[i]? = some n ∧
     (∀ p ∈ n.varMap, avoids r p.2 = true) ∧ ∀ q ∈ n.jpMap, q.2 ∈ ids
 
-/-- Bool checker for `jpProtectedFor`. It reads lists only: the kernel cannot reduce a `Std.HashSet`, and it is the
-kernel that decides this in a certificate. -/
+mutual
+/-- `avoids` with `Nat.beq`, which the kernel computes directly. -/
+def avoidsK (r : VReg) : VarRep → Bool
+  | .joinedStep tag payload => !Nat.beq r tag && !Nat.beq r payload
+  | .joinedPair tag v1 v2 => !Nat.beq r tag && !Nat.beq r v1 && !Nat.beq r v2
+  | .joinedStruct tag okRep errReg => !Nat.beq r tag && !Nat.beq r errReg && avoidsK r okRep
+  | .reg s | .boolReg s => !Nat.beq r s
+  | .ctorTag _ fs => avoidsKFields r fs
+  | _ => true
+def avoidsKFields (r : VReg) : List VarRep → Bool
+  | [] => true
+  | f :: fs => avoidsK r f && avoidsKFields r fs
+end
+
+private theorem not_beq_eq_bne (a b : Nat) : (!Nat.beq a b) = (a != b) := rfl
+
+mutual
+theorem avoidsK_eq (r : VReg) : ∀ rep : VarRep, avoidsK r rep = avoids r rep
+  | .joinedStep _ _ => by simp only [avoidsK, avoids, not_beq_eq_bne]
+  | .joinedPair _ _ _ => by simp only [avoidsK, avoids, not_beq_eq_bne]
+  | .joinedStruct _ okRep _ => by
+    simp only [avoidsK, avoids, not_beq_eq_bne, avoidsK_eq r okRep]
+  | .reg _ => by simp only [avoidsK, avoids, not_beq_eq_bne]
+  | .boolReg _ => by simp only [avoidsK, avoids, not_beq_eq_bne]
+  | .ctorTag _ fs => by
+    rw [avoidsK, avoids]
+    exact avoidsKFields_eq r fs
+  | .constScalar _ | .constNat _ | .erased | .unitAny => by simp only [avoidsK, avoids]
+theorem avoidsKFields_eq (r : VReg) : ∀ fs : List VarRep, avoidsKFields r fs = avoidsFields r fs
+  | [] => by simp only [avoidsKFields, avoidsFields]
+  | f :: fs => by
+    simp only [avoidsKFields, avoidsFields, avoidsK_eq r f, avoidsKFields_eq r fs]
+end
+
+/-- Bool checker for `jpProtectedFor`. It is the kernel that decides this in a certificate, so the
+closure is a set of bits (`addBits`). -/
 def jpProtectedBool (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
     (ids : List Nat) : Bool :=
-  roots.all (fun q => ids.contains q.2) &&
+  let mem := addBits 0 ids
+  roots.all (fun q => hasBit mem q.2) &&
     ids.all (fun i => match ctx.cert.nodes[i]? with
       | none => false
-      | some n => n.varMap.all (fun p => avoids r p.2) && n.jpMap.all (fun q => ids.contains q.2))
+      | some n => n.varMap.all (fun p => avoidsK r p.2) && n.jpMap.all (fun q => hasBit mem q.2))
+
+private theorem jpProtectedBool_eq_contains (ctx : LowerCtx) (r : VReg)
+    (roots : List (MonoVar × Nat)) (ids : List Nat) :
+    jpProtectedBool ctx r roots ids = (roots.all (fun q => ids.contains q.2) &&
+      ids.all (fun i => match ctx.cert.nodes[i]? with
+        | none => false
+        | some n => n.varMap.all (fun p => avoids r p.2) &&
+          n.jpMap.all (fun q => ids.contains q.2))) := by
+  unfold jpProtectedBool
+  simp only [hasBit_addBits_zero, avoidsK_eq]
 
 /-- `jpProtectedBool` with a `Std.HashSet` for long closures, which compiled code runs instead. -/
 def jpProtectedBoolFast (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
@@ -498,7 +626,8 @@ def jpProtectedBoolFast (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Na
 
 @[csimp] theorem jpProtectedBool_eq_fast : @jpProtectedBool = @jpProtectedBoolFast := by
   funext ctx r roots ids
-  unfold jpProtectedBool jpProtectedBoolFast
+  rw [jpProtectedBool_eq_contains]
+  unfold jpProtectedBoolFast
   split
   · simp only [Std.HashSet.contains_ofList]
   · rfl
@@ -506,7 +635,8 @@ def jpProtectedBoolFast (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Na
 theorem jpProtectedBool_iff (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat))
     (ids : List Nat) :
     jpProtectedBool ctx r roots ids = true ↔ jpProtectedFor ctx r roots ids := by
-  unfold jpProtectedBool jpProtectedFor
+  rw [jpProtectedBool_eq_contains]
+  unfold jpProtectedFor
   simp only [Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem]
   constructor
   · rintro ⟨hroots, hids⟩
@@ -535,8 +665,9 @@ private instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) (id
 
 instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
     Decidable (jpProtected ctx r roots) :=
-  let ids := jpClosure ctx roots
-  show Decidable (jpProtectedFor ctx r roots ids) from inferInstance
+  decidable_of_iff (jpProtectedBool ctx r roots (jpClosureMask ctx roots) = true) (by
+    rw [jpClosureMask_eq]
+    exact jpProtectedBool_iff ctx r roots _)
 
 /-- Local execution with opaque hardware calls. Callee registers have a separate scope. -/
 inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop
