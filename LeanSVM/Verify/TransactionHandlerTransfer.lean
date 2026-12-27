@@ -425,7 +425,7 @@ private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amoun
     exact ⟨rfl, rfl⟩
   have meta_ (p : Ptr) (a : AccountView) (w g : UInt8) : CallLinked.KeepsTables (CPI.writeMeta p a w g) :=
     fun _ _ _ run => by
-      cases run
+      cases (writeMeta_ok run).2
       exact ⟨rfl, rfl⟩
   have load (p off : UInt64) : CallLinked.KeepsTables (loadU64 p off) := fun _ _ _ run => by
     cases run
