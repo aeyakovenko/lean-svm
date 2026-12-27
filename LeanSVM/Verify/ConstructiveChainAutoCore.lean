@@ -349,7 +349,7 @@ structure SlotFacts (b : TxSlotBundle c metas signers ix progId n) (k : Nat) (hk
   signer : b.sPre.readU8 (b.slotPtr k + ABI.accIsSignerOffset) ≠ 0 ↔ b.key ⟨k, hk⟩ ∈ signers
   writable : b.sPre.readU8 (b.slotPtr k + ABI.accIsWritableOffset) ≠ 0 ↔
     metaIsWritable metas (b.key ⟨k, hk⟩) = true
-  above : STACK_MEM_HI.toNat ≤ (b.slotPtr k).toNat
+  above : ACC_MEM_LO.toNat ≤ (b.slotPtr k).toNat
   fits : (b.slotPtr k).toNat + 88 + (b.acct ⟨k, hk⟩).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64
   dataSpan : SpanValid (AccountView.dataPtr (b.slotPtr k)) (UInt64.ofNat (b.acct ⟨k, hk⟩).data.size)
   data : ∀ off : Nat, off < (b.acct ⟨k, hk⟩).data.size →
@@ -359,9 +359,8 @@ structure SlotFacts (b : TxSlotBundle c metas signers ix progId n) (k : Nat) (hk
 theorem slotFacts (b : TxSlotBundle c metas signers ix progId n) {k : Nat} (hk : k < n)
     (hnd : b.nonDup ⟨k, hk⟩ = true) : SlotFacts b k hk :=
   have info := b.slot_info hnd
-  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   ⟨info.2.2.1, info.2.2.2.1, info.2.2.2.2.1, info.2.2.2.2.2.1, info.2.2.2.2.2.2.1, info.2.2.2.2.2.2.2.1,
-    info.2.2.2.2.2.2.2.2.1, Nat.le_trans stack info.1, info.2.1, (b.slot_spanValid hnd).1,
+    info.2.2.2.2.2.2.2.2.1, info.1, info.2.1, (b.slot_spanValid hnd).1,
     info.2.2.2.2.2.2.2.2.2⟩
 
 /-- Every slot of a setup, in one step. -/
@@ -404,7 +403,7 @@ theorem keySpan : SpanValid (AccountView.keyPtr (b.slotPtr k)) 32 := by
     u64_add_toNat_noWrap (b := ABI.accKeyOffset) (by
         change _ + 8 < _
         omega)
-  rw [SpanValid, e]
+  rw [SpanValid, WireAuto.CpiBufAuto.inAccMem, e]
   change _ ≤ _ + 8 ∧ _ + 8 + 32 < _
   omega
 

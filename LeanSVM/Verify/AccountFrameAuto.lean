@@ -348,19 +348,19 @@ theorem readStruct_preserved {α : Type} (codec : TypedStructCodec α) {p : Ptr}
     (h : StepFrame W k s s') (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hv : SpanValid p codec.size) (hDisj : ∀ a, inSpan p codec.size a → ¬ W a) :
     codec.read s' p = codec.read s p :=
-  codec.read_local hv (h.accMemUnchanged (Nat.le_trans hHi hv.1) hDisj)
+  codec.read_local hv (h.accMemUnchanged (Nat.le_trans hHi hv.aboveStack) hDisj)
 
 /-- A valid region outside a region-list wall that it is disjoint from is unchanged. -/
 theorem region_unchanged {r : AccRegion} {ws : List AccRegion} (h : StepFrame (WallOf ws) k s s')
     (hd : DisjointSpans (r :: ws)) (hv : r.Valid) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
     AccMemUnchanged s s' r.1 r.2 :=
-  h.accMemUnchanged (Nat.le_trans hHi hv.1) hd.avoids
+  h.accMemUnchanged (Nat.le_trans hHi hv.aboveStack) hd.avoids
 
 /-- Region `i` of a disjoint list is unchanged by a step confined to the other regions. -/
 theorem region_unchanged_at {rs : List AccRegion} {i : Nat} (hi : i < rs.length)
     (h : StepFrame (WallOf (rs.eraseIdx i)) k s s') (hd : DisjointSpans rs) (hv : rs[i].Valid)
     (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) : AccMemUnchanged s s' rs[i].1 rs[i].2 :=
-  h.accMemUnchanged (Nat.le_trans hHi hv.1) (hd.avoids_at hi)
+  h.accMemUnchanged (Nat.le_trans hHi hv.aboveStack) (hd.avoids_at hi)
 
 /-- Region `i` of a disjoint list is unchanged by a step whose footprint lies in the other
     regions (`hW` is closed by `svm_wall_sub`). -/

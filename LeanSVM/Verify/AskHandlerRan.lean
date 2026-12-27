@@ -291,7 +291,7 @@ private theorem replied_of_writes (bounds : AgaveTxBounds c ms sg ix) (t : SvmSt
     refine after.trans (congrArg some ?_)
     have fit := slotOf (idx i) (full i)
     have hdr : SpanValid (b.slotPtr (idx i).val) 88 := by
-      refine ⟨Nat.le_trans hi fit.1, ?_⟩
+      refine ⟨fit.1, ?_⟩
       change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
       omega
     have frame : MemStackOr t last (fun x => ¬ ((b.slotPtr (idx i).val).toNat ≤ x.toNat ∧

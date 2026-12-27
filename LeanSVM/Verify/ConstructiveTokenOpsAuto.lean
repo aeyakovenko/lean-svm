@@ -233,7 +233,7 @@ theorem lamportsField {n : Nat} {b : TxSlotBundle c ms sg ix pid n} {k : Nat} {h
       (b.slotPtr k + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 ∧
       STACK_MEM_HI.toNat ≤ (b.slotPtr k + ABI.accLamportsOffset).toNat := by
   have fits := h.fits
-  have above := h.above
+  have above := stackHi_le_of_accLo h.above
   have word : ABI.accLamportsOffset.toNat = 72 := rfl
   rw [u64_add_toNat_noWrap (show _ + ABI.accLamportsOffset.toNat < _ by omega)]
   omega

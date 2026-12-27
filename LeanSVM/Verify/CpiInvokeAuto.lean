@@ -1357,10 +1357,10 @@ theorem AccWindow.of_accountHeader {a : AccountView} (h : AccountHeader a) : Acc
 theorem AccWindow.of_inAccMem {a : AccountView} {n : Nat} (h : inAccMem a n)
     (fit : 88 ≤ n := by omega) : AccWindow a := by
   have := h.2
-  exact ⟨h.1, by omega⟩
+  exact ⟨(stackHi_le_of_accLo h.1), by omega⟩
 
 theorem AccWindow.of_inAccMem88 {a : AccountView} (h : inAccMem a 88) : AccWindow a :=
-  ⟨h.1, Nat.le_of_lt h.2⟩
+  ⟨(stackHi_le_of_accLo h.1), Nat.le_of_lt h.2⟩
 
 theorem keyAbove_window {s u : SvmState} {a : AccountView} (window : AccWindow a)
     (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x) : accKey u a = accKey s a := by
@@ -4182,7 +4182,7 @@ theorem CpiInvokeSpec.preserve_account_span {s u t : SvmState} {call : CpiCallAr
 theorem inAccMem_dataPtr_ge {a : AccountView} (ma : inAccMem a 88) :
     STACK_MEM_HI.toNat ≤ a.dataPtr.toNat := by
   have ⟨_, _, _, hd⟩ := AccWindow.field_addrs ma
-  exact hd ▸ Nat.le_trans ma.1 (Nat.le_add_right _ _)
+  exact hd ▸ Nat.le_trans (stackHi_le_of_accLo ma.1) (Nat.le_add_right _ _)
 
 /-- Lift a predicate over a singleton list to `∀ x ∈ [a], P x`. -/
 theorem forall_mem_singleton {α : Type} {P : α → Prop} {a : α} (ha : P a) :
@@ -5460,7 +5460,7 @@ theorem cpiAccountWritable_false_of_callerStack {mem prop : Ptr → UInt8} {inv 
         MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
     cpiAccountWritable mem prop inv (expectedCpiInfo s ip a) x mode = false := by
   have ⟨lam, own, dl, data⟩ := AccWindow.field_addrs ma
-  have lo := ma.1
+  have lo := stackHi_le_of_accLo ma.1
   refine cpiAccountWritable_false_of_outside hip info (AccWindow.of_inAccMem ma) mode ?_
   rcases guard with ro | foreign | limit
   · exact Or.inl ro
@@ -5517,7 +5517,7 @@ theorem CpiInvokeSpec.preserve_caller_stack_window {s u t : SvmState} {call : Cp
   · have ma := mems a ha
     have hMNW := ma.2
     have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl ma.1
+      (acc := a) (info := expectedCpiInfo s info.infoPtr a) rfl (stackHi_le_of_accLo ma.1)
       (by omega) fun y hy => wire.above y (Nat.le_trans spHi hy)
     left
     change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s info.infoPtr a)).2 = false

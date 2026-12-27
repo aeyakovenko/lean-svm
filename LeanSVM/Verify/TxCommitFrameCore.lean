@@ -40,7 +40,7 @@ theorem slot_size_lt (b : TxSlotBundle c metas signers ix progId n) (i : Fin n) 
 
 private theorem data_span (b : TxSlotBundle c metas signers ix progId n)
     (hnd : b.nonDup i = true) :
-    STACK_MEM_HI.toNat ≤ (b.dataPtr i.val).toNat ∧
+    ACC_MEM_LO.toNat ≤ (b.dataPtr i.val).toNat ∧
     (b.dataPtr i.val).toNat + (b.acct i).data.size < 2 ^ 64 := by
   have h := (b.slot_spanValid hnd).1
   refine ⟨h.1, ?_⟩
@@ -143,7 +143,7 @@ structure SlotReadback (b : TxSlotBundle c metas signers ix progId n) (sPost : S
     sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset)
   executable_eq : ((commitTx c metas signers sPost).acctOrEmpty (b.key i)).executable =
     (b.acct i).executable
-  span_valid : STACK_MEM_HI.toNat ≤ (b.dataPtr i.val).toNat ∧
+  span_valid : ACC_MEM_LO.toNat ≤ (b.dataPtr i.val).toNat ∧
     (b.dataPtr i.val).toNat + (b.acct i).data.size < 2 ^ 64
 
 theorem SlotReadback.data_size_eq (h : SlotReadback b sPost i) :
@@ -234,9 +234,8 @@ theorem readback_of_fields (hw : WritableSlot b i)
 theorem header_span (b : TxSlotBundle c metas signers ix progId n)
     (hnd : b.nonDup i = true) : SpanValid (b.slotPtr i.val) 88 := by
   have h := b.slot_info hnd
-  have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have h88 : (88 : UInt64).toNat = 88 := rfl
-  exact ⟨Nat.le_trans hStack h.1, by rw [h88]; omega⟩
+  exact ⟨h.1, by rw [h88]; omega⟩
 
 /-- Readback when the complete serialized header agrees with the pre-state. -/
 theorem readback_of_header (hw : WritableSlot b i)

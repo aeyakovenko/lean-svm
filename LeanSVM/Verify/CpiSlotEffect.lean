@@ -545,7 +545,7 @@ theorem info_sizes (wire : CpiInvokeSpec s u call program ix entries views)
       info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
   have keep (a : AccountView) (ha : a ∈ views) : HdrEq s u a :=
     HdrEq.of_unchanged (headers a ha) fun q hq => (wire.above q
-      (Nat.le_trans hi (Nat.le_trans (headers a ha).1 hq.1))).symm
+      (Nat.le_trans hi (Nat.le_trans (stackHi_le_of_accLo (headers a ha).1) hq.1))).symm
   rw [wire.infos]
   clear wire headers hi
   generalize call.infosPtr = p

@@ -560,7 +560,7 @@ theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
     b.progIdPtr.toNat + 32 < 2 ^ 64 ∧ b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 ∧
     0x400000000 ≤ b.ixSlice.ptr.toNat ∧ b.ixSlice.ptr.toNat + ix.size + 32 < 2 ^ 64 ∧
     0x400000000 ≤ b.progIdPtr.toNat := by
-  have above : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := b.ixSpanValid.1
+  have above : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := stackHi_le_of_accLo b.ixSpanValid.1
   have no := b.hB.2.2
   have ixAt : b.ixSlice.ptr.toNat + ix.size + 32 < 2 ^ 64 := by
     have after : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
@@ -666,7 +666,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       ixLow := clear.2.2.2.2.1
       ixEnd := clear.2.2.2.2.2.1
       pidLow := clear.2.2.2.2.2.2
-      ixHigh := b.ixSpanValid.1
+      ixHigh := stackHi_le_of_accLo b.ixSpanValid.1
       pidHigh := by
         have := (clear.2.1 b.progIdPtr ⟨Nat.le_refl _, by omega⟩).1
         exact this }

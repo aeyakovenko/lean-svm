@@ -92,7 +92,8 @@ theorem baseline : TransferBaseline s := by
   rw [h.base, Option.getD_some]
   dsimp only
   rw [memReadU64_eq_readU64, Nat.add_assoc]
-  exact (slot_bounds h.valid hk nd).1
+  have span := (slot_bounds h.valid hk nd).1
+  exact ⟨stackHi_le_of_accLo span.1, span.2⟩
 
 theorem caller (lt : j < specs.length) : CallerAccount s (a j) := by
   have span := (slot_bounds h.valid lt (h.full _ lt)).1.2

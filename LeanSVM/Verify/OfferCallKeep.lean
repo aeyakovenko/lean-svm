@@ -119,14 +119,16 @@ theorem Fixed.header (F : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length)
     Clear C (C.b.slotPtr (n + q)) 88 := by
   have full := ((F.passed q lt).2 once).1
   have span := header_span (b := C.b) full
-  refine ⟨span.2, fun y at_ => ⟨Nat.le_trans span.1 at_.1, header_apart (b := C.b) full y at_.1 at_.2⟩⟩
+  refine ⟨span.2, fun y at_ => ⟨Nat.le_trans (stackHi_le_of_accLo span.1) at_.1,
+    header_apart (b := C.b) full y at_.1 at_.2⟩⟩
 
 omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- The record of a declared account, before its data. -/
 theorem Fixed.declHeader (F : Fixed h C room s) (a : Fin n) : Clear C (C.b.slotPtr (C.decl a)) 88 := by
   have full := F.static.declFull a
   have span := header_span (b := C.b) full
-  exact ⟨span.2, fun y at_ => ⟨Nat.le_trans span.1 at_.1, header_apart (b := C.b) full y at_.1 at_.2⟩⟩
+  exact ⟨span.2, fun y at_ => ⟨Nat.le_trans (stackHi_le_of_accLo span.1) at_.1,
+    header_apart (b := C.b) full y at_.1 at_.2⟩⟩
 
 /-- A key lies in its record. -/
 theorem Clear.key (clear : Clear C p 88) : Clear C (AccountView.keyPtr p) 32 := by

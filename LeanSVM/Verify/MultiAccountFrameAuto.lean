@@ -190,7 +190,7 @@ theorem readByteArray_eq (h : WritesOnlyRanges s s' ranges) {len : Nat}
 theorem readStruct_eq {α : Type} (codec : TypedStructCodec α) (h : WritesOnlyRanges s s' ranges)
     (hSpan : SpanValid p codec.size) (hDisj : SpanDisjointRanges p codec.size.toNat ranges) :
     codec.read s' p = codec.read s p :=
-  codec.read_local hSpan (h.accMemUnchanged hSpan.1 hDisj)
+  codec.read_local hSpan (h.accMemUnchanged (stackHi_le_of_accLo hSpan.1) hDisj)
 
 end WritesOnlyRanges
 
@@ -255,7 +255,7 @@ structure ModifiedSlotReadback (c : Chain) (metas : List TxAccMeta) (signers : L
   data_eq : ((commitTx c metas signers sPost).acctOrEmpty (metas[i]'hi).key).data =
     readByteArray sPost (slotDataPtr c metas signers i) (c.acctOrEmpty (metas[i]'hi).key).data.size
   span_valid :
-    STACK_MEM_HI.toNat ≤ (slotDataPtr c metas signers i).toNat ∧
+    ACC_MEM_LO.toNat ≤ (slotDataPtr c metas signers i).toNat ∧
     (slotDataPtr c metas signers i).toNat + (c.acctOrEmpty (metas[i]'hi).key).data.size < 2 ^ 64
 
 namespace ModifiedSlotReadback
@@ -473,6 +473,7 @@ theorem modifiedSlot_unchanged_u64 {ranges : List (Ptr × Nat)} {i : Nat} {hi : 
     byteArrayReadU64 ((commitTx c metas signers sPost).acctOrEmpty (metas[i]'hi).key).data off =
       byteArrayReadU64 (c.acctOrEmpty (metas[i]'hi).key).data off := by
   have hSp := hRB.span_valid
+  have := stackHi_le_of_accLo hSp.1
   have hOff : (slotDataPtr c metas signers i + UInt64.ofNat off).toNat =
       (slotDataPtr c metas signers i).toNat + off := u64_add_ofNat_toNat_noWrap (by omega)
   rw [hRB.readU64 off hFit, hWr.readU64_eq (by omega) (by omega) hDisj,
@@ -493,6 +494,7 @@ theorem modifiedSlot_unchanged_pubkey {ranges : List (Ptr × Nat)} {i : Nat} {hi
     byteArrayReadPubkey ((commitTx c metas signers sPost).acctOrEmpty (metas[i]'hi).key).data off =
       byteArrayReadPubkey (c.acctOrEmpty (metas[i]'hi).key).data off := by
   have hSp := hRB.span_valid
+  have := stackHi_le_of_accLo hSp.1
   have hOff : (slotDataPtr c metas signers i + UInt64.ofNat off).toNat =
       (slotDataPtr c metas signers i).toNat + off := u64_add_ofNat_toNat_noWrap (by omega)
   rw [hRB.readPubkey off hFit, hWr.readPubkey_eq (by omega) (by omega) hDisj,

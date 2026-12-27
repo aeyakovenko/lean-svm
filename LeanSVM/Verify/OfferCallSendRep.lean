@@ -481,7 +481,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       change y.toNat < (run + UInt64.ofNat (zeroAt h)).toNat + lr at hi
       exact frame y (by omega) (by omega) (by omega) (by omega)
     · have span := b.ixSpanValid
-      have start_ : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := span.1
+      have start_ : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := (stackHi_le_of_accLo span.1)
       refine ⟨was.ix.fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun i lt => ?_⟩
       have fit : b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := was.ix.fit
       change i < (readByteArray _ _ ix.size).size at lt

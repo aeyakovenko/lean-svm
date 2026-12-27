@@ -504,11 +504,10 @@ theorem ixSlice_len_toNat : b.ixSlice.len.toNat = ixData.size := by
 
 theorem ixSpanValid : SpanValid b.ixSlice.ptr b.ixSlice.len := by
   have hNoWrap := b.hB.2.2
-  have hSt : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hBase := afterAccsPtr_add8_toNat b.hB
   change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat = _ at hBase
   rw [SpanValid, b.ixSlice_len_toNat]
-  change STACK_MEM_HI.toNat ≤ (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat ∧
+  change ACC_MEM_LO.toNat ≤ (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat ∧
     (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat + ixData.size < 2 ^ 64
   exact ⟨by omega, by omega⟩
 

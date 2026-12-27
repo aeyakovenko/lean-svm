@@ -141,7 +141,7 @@ theorem nextCursor_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmStat
     have hdr : SpanValid (b.slotPtr n) 88 := by
       have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
           2 ^ 64 := fact.fits
-      have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
+      have above : ACC_MEM_LO.toNat ≤ (b.slotPtr n).toNat := fact.above
       refine ⟨above, ?_⟩
       change (b.slotPtr n).toNat + 88 < 2 ^ 64
       omega
@@ -223,7 +223,7 @@ private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
       have hdr : SpanValid (b.slotPtr n) 88 := by
         have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
             2 ^ 64 := fact.fits
-        have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
+        have above : ACC_MEM_LO.toNat ≤ (b.slotPtr n).toNat := fact.above
         refine ⟨above, ?_⟩
         change (b.slotPtr n).toNat + 88 < 2 ^ 64
         omega
@@ -276,7 +276,7 @@ theorem readsAs_trailing (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms
   have fact := slotFacts (firsts b) j.isLt full
   have fit : (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat <
       2 ^ 64 := fact.fits
-  have above : STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat := fact.above
+  have above : STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat := stackHi_le_of_accLo fact.above
   have size : (trailingEntry c ms sg j).acct.data.size = (b.acct j).data.size := rfl
   refine view.frame (by omega) fun x lo hi => frame x ?_
   rintro (stack | written)

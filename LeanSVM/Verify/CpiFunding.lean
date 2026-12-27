@@ -116,7 +116,7 @@ theorem callee_funds (wire : CpiInvokeSpec s u call program ix entries views)
     (funded : ∀ a ∈ views, FundedView s a) :
     LedgerFunds (calleeViewChain u.mem (call.inv u)) := by
   have kept {a : Ptr} {n : Nat} (span : inAccMem a n) : AccMemUnchanged s u a n.toUInt64 :=
-    fun x hx => (wire.above x (Nat.le_trans hi (Nat.le_trans span.1 hx.1))).symm
+    fun x hx => (wire.above x (Nat.le_trans hi (Nat.le_trans (stackHi_le_of_accLo span.1) hx.1))).symm
   have found (k : Pubkey) (b : ChainAcct) (read : (calleeViewChain u.mem (call.inv u)).accts k = some b) :
       b.lamports ≠ 0 ∧ (NativeAccount b → b.splAmount < b.lamports) := by
     simp only [calleeViewChain, cpiResolved, resolved, Option.getD_some] at read

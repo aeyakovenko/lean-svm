@@ -82,7 +82,7 @@ theorem replied (bounds : AgaveTxBounds c ms sg ix) (t last : SvmState) (out : L
     refine after.trans (congrArg some ?_)
     have fit := slotOf j nd
     have hdr : SpanValid (b.slotPtr j.val) 88 := by
-      refine ⟨Nat.le_trans hi fit.1, ?_⟩
+      refine ⟨fit.1, ?_⟩
       change (b.slotPtr j.val).toNat + 88 < 2 ^ 64
       omega
     have frame : MemStackOr t last (fun x => ¬ ((b.slotPtr j.val).toNat ≤ x.toNat ∧

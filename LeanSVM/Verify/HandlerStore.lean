@@ -65,8 +65,10 @@ private theorem slot_bytes (nd : b.nonDup i = true) :
     (b.dataPtr i).toNat + (b.acct i).data.size < 2 ^ 64 := by
   have lim := (b.slot_info nd).2.1
   have span := (b.slot_spanValid nd).1
+  have above := SpanValid.aboveStack (b.slot_spanValid nd).1
   unfold SpanValid at span
-  rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at span
+  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at span
+  exact ⟨above, span.2⟩
 
 private theorem raw_slot (nd : b.nonDup i = true)
     (hdr : AccMemUnchanged b.sPre post (b.slotPtr i) 88) :

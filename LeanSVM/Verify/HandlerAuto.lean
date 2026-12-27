@@ -708,11 +708,11 @@ theorem preserves_above (h : StackOnlyStep s s') (x : UInt64) (hx : s.stackSp.to
     s'.mem x = s.mem x :=
   h.frame.mem x fun h1 => h1.elim (fun hl => by omega) id
 
-/-- Account spans (`≥ STACK_MEM_HI`) are preserved whenever the frame started inside the stack. -/
+/-- Account spans (`≥ ACC_MEM_LO`) are preserved whenever the frame started inside the stack. -/
 theorem preserves_acc (h : StackOnlyStep s s') {p n : UInt64}
     (hsp : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hv : SpanValid p n) :
     AccMemUnchanged s s' p n :=
-  h.frame.read_disjoint (Nat.le_trans hsp hv.1) fun _ _ hf => hf
+  h.frame.read_disjoint (Nat.le_trans hsp hv.aboveStack) fun _ _ hf => hf
 
 theorem to_memStackOr (h : StackOnlyStep s s') (hsp : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
     MemStackOr s s' (fun _ => False) :=

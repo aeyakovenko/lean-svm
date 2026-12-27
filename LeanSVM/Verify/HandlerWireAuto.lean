@@ -2274,14 +2274,12 @@ variable (w : PrefixWireBundle tx T views s)
 /-- The header and a token-sized data prefix of every prefix slot fit below the realloc padding. -/
 theorem slotSpan (i : Fin n) : SpanValid (w.b.slotPtr i.val) 253 := by
   have info := w.b.slot_info (w.canonical i)
-  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have pad : 253 ≤ 88 + ABI.maxPermittedDataIncrease.toNat := by decide
   have width : (253 : UInt64).toNat = 253 := rfl
-  exact ⟨Nat.le_trans stack info.1, by omega⟩
+  exact ⟨info.1, by omega⟩
 
 theorem tokenSpan (i : Fin n) : SpanValid (w.b.dataPtr i.val) 165 := by
   have info := w.b.slot_info (w.canonical i)
-  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have pad : 165 ≤ ABI.maxPermittedDataIncrease.toNat := by decide
   have at_ : (w.b.dataPtr i.val).toNat = (w.b.slotPtr i.val).toNat + 88 := dataPtr_toNat_of_lt (by omega)
   have width : (165 : UInt64).toNat = 165 := rfl

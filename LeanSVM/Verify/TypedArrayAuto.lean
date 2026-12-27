@@ -155,7 +155,7 @@ theorem elemPtr_u64 (base idx : Ptr) :
     L.elemPtr base idx.toNat = base + L.hdrSizeU64 + idx * L.strideU64 := by
   unfold elemPtr; rw [UInt64.ofNat_toNat]
 
-theorem Valid.aboveStack {base : Ptr} (hv : L.Valid base) : STACK_MEM_HI.toNat ≤ base.toNat :=
+theorem Valid.aboveAccLo {base : Ptr} (hv : L.Valid base) : ACC_MEM_LO.toNat ≤ base.toNat :=
   hv.1
 
 theorem Valid.noWrap {base : Ptr} (hv : L.Valid base) :
@@ -166,7 +166,7 @@ theorem Valid.noWrap {base : Ptr} (hv : L.Valid base) :
   unfold totalSize at h
   omega
 
-theorem Valid.of_bounds {base : Ptr} (hAb : STACK_MEM_HI.toNat ≤ base.toNat)
+theorem Valid.of_bounds {base : Ptr} (hAb : ACC_MEM_LO.toNat ≤ base.toNat)
     (hNW : base.toNat + L.hdrSize + L.cap * L.stride < 2 ^ 64) : L.Valid base := by
   refine ⟨hAb, ?_⟩
   change base.toNat + L.totalSizeU64.toNat < 2 ^ 64
@@ -180,13 +180,13 @@ theorem Valid.of_spanValid {base sz : Ptr} (hv : SpanValid base sz)
 
 theorem Valid.to_arraySlotFrame {base : Ptr} (hCap : 0 < L.cap) (hv : L.Valid base) :
     ArraySlotFrame base L.hdrSizeU64 L.strideU64 L.capU64 :=
-  ⟨hv.aboveStack, by
+  ⟨hv.aboveAccLo, by
     rw [L.hdrSizeU64_toNat, L.capU64_toNat, L.strideU64_toNat_of_pos hCap]
     exact hv.noWrap⟩
 
 theorem Valid.of_arraySlotFrame {base : Ptr} (hCap : 0 < L.cap)
     (hf : ArraySlotFrame base L.hdrSizeU64 L.strideU64 L.capU64) : L.Valid base := by
-  refine Valid.of_bounds L hf.aboveStack ?_
+  refine Valid.of_bounds L hf.aboveAccLo ?_
   have h := hf.noWrap
   rwa [L.hdrSizeU64_toNat, L.capU64_toNat, L.strideU64_toNat_of_pos hCap] at h
 
@@ -204,7 +204,7 @@ theorem arrBase_toNat {base : Ptr} (hv : L.Valid base) :
 
 theorem hdrSpan_valid {base : Ptr} (hv : L.Valid base) : (L.hdrSpan base).Valid := by
   have hnw := hv.noWrap
-  refine ⟨hv.aboveStack, ?_⟩
+  refine ⟨hv.aboveAccLo, ?_⟩
   change base.toNat + L.hdrSizeU64.toNat < 2 ^ 64
   rw [L.hdrSizeU64_toNat]
   omega
@@ -212,7 +212,7 @@ theorem hdrSpan_valid {base : Ptr} (hv : L.Valid base) : (L.hdrSpan base).Valid 
 theorem arraySpan_valid {base : Ptr} (hv : L.Valid base) : (L.arraySpan base).Valid := by
   have hnw := hv.noWrap
   have hArr := L.arrBase_toNat hv
-  refine ⟨by change STACK_MEM_HI.toNat ≤ (base + L.hdrSizeU64).toNat; rw [hArr]; have := hv.aboveStack; omega, ?_⟩
+  refine ⟨by change ACC_MEM_LO.toNat ≤ (base + L.hdrSizeU64).toNat; rw [hArr]; have := hv.aboveAccLo; omega, ?_⟩
   change (base + L.hdrSizeU64).toNat + L.arraySizeU64.toNat < 2 ^ 64
   rw [hArr, L.arraySizeU64_toNat]
   unfold arraySize
@@ -224,7 +224,7 @@ theorem elemSpan_valid {base : Ptr} (hv : L.Valid base) {i : Nat} (hi : i < L.ca
   have hp := L.elemPtr_toNat hv hi
   have hStep : (i + 1) * L.stride ≤ L.cap * L.stride := Nat.mul_le_mul_right _ hi
   rw [Nat.add_mul, Nat.one_mul] at hStep
-  refine ⟨by change STACK_MEM_HI.toNat ≤ (L.elemPtr base i).toNat; rw [hp]; have := hv.aboveStack; omega, ?_⟩
+  refine ⟨by change ACC_MEM_LO.toNat ≤ (L.elemPtr base i).toNat; rw [hp]; have := hv.aboveAccLo; omega, ?_⟩
   change (L.elemPtr base i).toNat + L.strideU64.toNat < 2 ^ 64
   rw [hp, L.strideU64_toNat hi]
   omega

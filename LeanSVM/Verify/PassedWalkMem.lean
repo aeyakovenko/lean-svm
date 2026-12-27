@@ -57,8 +57,7 @@ theorem header_apart {j : Fin ms.length} (full : b.nonDup j = true) :
 
 theorem header_span {j : Fin ms.length} (full : b.nonDup j = true) : SpanValid (b.slotPtr j) 88 := by
   have lim := (b.slot_info full).2.1
-  have above : STACK_MEM_HI.toNat ≤ (b.slotPtr j).toNat := Nat.le_trans (by decide) (b.slot_info full).1
-  refine ⟨above, ?_⟩
+  refine ⟨(b.slot_info full).1, ?_⟩
   change (b.slotPtr j.val).toNat + 88 < 2 ^ 64
   omega
 

@@ -47,7 +47,7 @@ theorem of_marshal {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
   let inv := call.inv u
   have granted := permissions wire hi priv res entry info slot
   have eq := clean.trans (HdrEq.of_unchanged (s' := u) header fun x hx =>
-    (wire.above x (Nat.le_trans hi (Nat.le_trans header.1 hx.1))).symm)
+    (wire.above x (Nat.le_trans hi (Nat.le_trans (stackHi_le_of_accLo header.1) hx.1))).symm)
   have layout := CalleeEntry.of_marshal run res keys
   obtain ⟨lt, get⟩ := List.getElem?_eq_some_iff.mp info
   have idx : i < (cpiCalleeAccSpecs u.mem inv).length := by rwa [cpiCalleeAccSpecs_length res]

@@ -69,7 +69,7 @@ theorem Live.before_call {a : AccountView} {before staged u : SvmState}
     (h : Live t a (accOwner u a) (staged.readU64 (a + ABI.accDataLenOffset)).toNat) :
     Live t a (accOwner before a) (before.readU64 (a + ABI.accDataLenOffset)).toNat := by
   have hdr : HdrEq staged u a := HdrEq.of_unchanged span fun z hz =>
-    (above z (Nat.le_trans hi (Nat.le_trans span.1 hz.1))).symm
+    (above z (Nat.le_trans hi (Nat.le_trans (stackHi_le_of_accLo span.1) hz.1))).symm
   exact ⟨h.funded, h.owned.trans (kept.trans hdr).owner, h.length.trans (congrArg UInt64.toNat kept.dataLen)⟩
 
 /-- Recover the original owner and size at the ledger boundary. The states may differ

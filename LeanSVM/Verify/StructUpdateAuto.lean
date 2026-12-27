@@ -158,7 +158,7 @@ private theorem fieldAbove {p o w sz : Ptr} (hv : SpanValid p sz)
   (hv.field_noWrap fit).2.2
 
 private theorem spanAbove {p sz : Ptr} (hv : SpanValid p sz) : STACK_MEM_HI.toNat ≤ p.toNat :=
-  hv.1
+  hv.aboveStack
 
 private theorem avoidNone (p w : Ptr) : Avoids p w (fun _ => False) := fun _ _ h => h
 

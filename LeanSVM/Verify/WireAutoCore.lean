@@ -423,22 +423,12 @@ end MultiSlot
 
 namespace CpiBufAuto
 
-/-- `[p, p + len)` lies in account or input memory (at or above `STACK_MEM_HI`) without wrap. -/
-def inAccMem (p : Ptr) (len : Nat) : Prop :=
-  STACK_MEM_HI.toNat ≤ p.toNat ∧ p.toNat + len < 2 ^ 64
-
 section Geometry
 
 variable {p a off x : Ptr} {len w : Nat}
 
-theorem inAccMem_iff_spanValid {sz : UInt64} : inAccMem p sz.toNat ↔ SpanValid p sz := Iff.rfl
-
 theorem inAccMem.spanValid {sz : UInt64} (h : inAccMem p len) (hle : sz.toNat ≤ len) :
     SpanValid p sz :=
-  ⟨h.1, by have := h.2; omega⟩
-
-theorem inAccMem_of_spanValid {sz : UInt64} (h : SpanValid p sz) (hle : len ≤ sz.toNat) :
-    inAccMem p len :=
   ⟨h.1, by have := h.2; omega⟩
 
 theorem inAccMem.mono (h : inAccMem p len) (hle : w ≤ len) : inAccMem p w :=
@@ -460,6 +450,7 @@ theorem inAccMem.not_stack {sz : UInt64} (h : inAccMem p len) (hx : inSpan p sz 
     ¬ x.toNat < STACK_MEM_HI.toNat := by
   unfold inSpan at hx
   have := h.1
+  have : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   omega
 
 theorem inAccMem_hdr_key (h : inAccMem a len) (hLen : 88 ≤ len := by omega) :
@@ -514,8 +505,7 @@ theorem inAccMem_slot {c : Chain} {metas : List TxAccMeta} {signers : List Pubke
     (hnd : b.nonDup i = true) :
     inAccMem (b.slotPtr i.val) (88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat) := by
   have h := b.slot_info hnd
-  have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  exact ⟨Nat.le_trans hStack h.1, by have := h.2.1; omega⟩
+  exact ⟨h.1, by have := h.2.1; omega⟩
 
 end Geometry
 
@@ -667,7 +657,7 @@ theorem readPubkey_outside_writes (h : MemStackOr s s' W) (hm : inAccMem p 32)
 theorem readStruct_outside_writes {α : Type} (codec : TypedStructCodec α) (h : MemStackOr s s' W)
     (hm : inAccMem p codec.size.toNat) (hA : Avoids p codec.size W) :
     codec.read s' p = codec.read s p :=
-  codec.read_local hm (h.accMemUnchanged hm hA)
+  codec.read_local (hm.spanValid (Nat.le_refl _)) (h.accMemUnchanged (hm.spanValid (Nat.le_refl _)) hA)
 
 theorem stackOnly_preserves_readU8 (h : MemStackOr s s' (fun _ => False)) (hm : inAccMem p 1) :
     s'.readU8 p = s.readU8 p :=
@@ -740,7 +730,7 @@ theorem of_unchanged (hv : SpanValid a 88) (hU : AccMemUnchanged s s' a 88) : Hd
 /-- Any frame whose footprint avoids the header preserves it. -/
 theorem of_avoids (h : MemStackOr s s' W) (hm : inAccMem a 88) (hA : Avoids a 88 W) :
     HdrEq s s' a :=
-  of_unchanged hm (h.accMemUnchanged hm hA)
+  of_unchanged (hm.spanValid (sz := 88) (by decide)) (h.accMemUnchanged (hm.spanValid (by decide)) hA)
 
 end HdrEq
 

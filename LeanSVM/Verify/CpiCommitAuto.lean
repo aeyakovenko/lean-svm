@@ -88,7 +88,7 @@ theorem infoSlotShape_of_expected {s : SvmState} {p : Ptr} {a : AccountView}
       MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
     InfoSlotShape (expectedCpiInfo s p a) a := by
   have dp : a.dataPtr.toNat = a.toNat + 88 := dataPtr_toNat_of_lt ma.2
-  exact ⟨rfl, rfl, rfl, rfl, hp, ma.1, by
+  exact ⟨rfl, rfl, rfl, rfl, hp, (stackHi_le_of_accLo ma.1), by
     change a.toNat + 88 + ((s.readU64 (a + ABI.accDataLenOffset)).toNat +
       MAX_PERMITTED_DATA_INCREASE.toNat) < 2 ^ 64
     omega⟩

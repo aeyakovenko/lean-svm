@@ -76,7 +76,7 @@ theorem ix_holds (m : Mem b D s) : ix = readByteArray s (TxBuilderAuto.ixSlice b
     u64_add_ofNat_toNat_noWrap (by
       have := valid.2
       omega)
-  have above : STACK_MEM_HI.toNat ≤ (TxBuilderAuto.ixSlice b).ptr.toNat := valid.1
+  have above : STACK_MEM_HI.toNat ≤ (TxBuilderAuto.ixSlice b).ptr.toNat := (stackHi_le_of_accLo valid.1)
   refine byte.symm.trans (m.rest _ fun h => ?_).symm
   rcases h with below | ⟨j, full, inside⟩
   · omega

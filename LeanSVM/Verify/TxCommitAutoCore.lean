@@ -138,7 +138,7 @@ structure CommitReadback (wire : ChainWireEnv c progId entry metas signers ix n 
   owner_eq : account.owner = (wire.slots.acct j).owner
   lamports_eq : account.lamports = (wire.slots.acct j).lamports
   executable_eq : account.executable = (wire.slots.acct j).executable
-  span_valid : STACK_MEM_HI.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
+  span_valid : ACC_MEM_LO.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
     (wire.slots.dataPtr j.val).toNat + (wire.slots.acct j).data.size < 2 ^ 64
 
 theorem commit_lookup (nd : wire.slots.nonDup j = true) (writable : metaIsWritable metas (wire.slots.key j) = true)
@@ -159,11 +159,10 @@ theorem commit_lookup_of_effect (effect : CommitEffect wire dirty) (nd : wire.sl
   rwa [← wire.committed] at hL
 
 private theorem data_span (nd : wire.slots.nonDup j = true) :
-    STACK_MEM_HI.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
+    ACC_MEM_LO.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
       (wire.slots.dataPtr j.val).toNat + (wire.slots.acct j).data.size < 2 ^ 64 := by
   have info := wire.slots.slot_info nd
   have base := dataPtr_toNat_of_lt (a := wire.slots.slotPtr j.val) (by omega)
-  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   change (wire.slots.dataPtr j.val).toNat = _ at base
   omega
 
@@ -173,6 +172,7 @@ private theorem clean_byte (effect : CommitEffect wire dirty) (nd : wire.slots.n
       wire.post.mem (wire.slots.dataPtr j.val + UInt64.ofNat off) := by
   have geom := data_span wire nd
   have addr := u64_add_ofNat_toNat_noWrap (a := wire.slots.dataPtr j.val) (k := off) (by omega)
+  have := stackHi_le_of_accLo geom.1
   rw [← (wire.slots.slot_info nd).2.2.2.2.2.2.2.2.2 off fit]
   symm
   apply effect.frame

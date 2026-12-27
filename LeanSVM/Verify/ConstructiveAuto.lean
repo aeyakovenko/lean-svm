@@ -1383,19 +1383,19 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       ixKey, ixMetas, ixCount, ixData, ixLen, opcode, amt, decimals, metaList, infoList,
       metaFlags, bufFrame⟩ :=
     writeTransferCheckedBuf_spec st token src mint dst auth amount dec (by omega) hi
-      sourceH.1
+      (stackHi_le_of_accLo sourceH.1)
       (by
         have h := sourceH.2
         omega)
-      mintH.1
+      (stackHi_le_of_accLo mintH.1)
       (by
         have h := mintH.2
         omega)
-      destH.1
+      (stackHi_le_of_accLo destH.1)
       (by
         have h := destH.2
         omega)
-      authH.1 authH.2
+      (stackHi_le_of_accLo authH.1) authH.2
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
@@ -1420,7 +1420,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       st.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) ∧
       st.mem (a + ABI.accIsSignerOffset) = s.mem (a + ABI.accIsSignerOffset) ∧
       st.mem (a + ABI.accIsWritableOffset) = s.mem (a + ABI.accIsWritableOffset) :=
-    accountHeaderAbove (fun x hx => prior x (fun h => h.elim (Nat.not_lt.mpr hx) id)) h.1 h.2
+    accountHeaderAbove (fun x hx => prior x (fun h => h.elim (Nat.not_lt.mpr hx) id)) (stackHi_le_of_accLo h.1) h.2
   have sameInfo (p a : Ptr) (h : inAccMem a 88) : expectedCpiInfo st p a = expectedCpiInfo s p a := by
     obtain ⟨len, sig, wr⟩ := sameHdr a h
     simp only [expectedCpiInfo, len, sig, wr]
@@ -1436,13 +1436,13 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     change (cpiCallerPrivileges pre.callerSlotPrivileges pre.mem si).2 = true
     have hSNW := sourceH.2
     rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := src)
-      rfl sourceH.1 (by omega) above]
+      rfl (stackHi_le_of_accLo sourceH.1) (by omega) above]
     exact input.sourceWritable
   have dw : (cpiCallerPrivileges inv.callerSlotPrivileges pre.mem di).2 = true := by
     change (cpiCallerPrivileges pre.callerSlotPrivileges pre.mem di).2 = true
     have hDNW := destH.2
     rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := dst)
-      rfl destH.1 (by omega) above]
+      rfl (stackHi_le_of_accLo destH.1) (by omega) above]
     exact input.destWritable
   have actualInfos : inv.infos = [si, mi, di, ai] := by
     change decodeCpiInfos pre.mem infos 4 = _
@@ -1453,7 +1453,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       sameInfo _ _ (mintH.mono (by decide : 88 ≤ 170)), sameInfo _ _ (destH.mono (by decide : 88 ≤ 253)),
       sameInfo _ _ authH, si, mi, di, ai, u64_add_assoc, UInt64.reduceAdd]
   have pk (p : Ptr) (h : inAccMem p 32) : readPubkey pre p = readPubkey s p :=
-    readPubkey_of_eqHi above h.1 h.noWrap
+    readPubkey_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap
   have sameKey (a : AccountView) (h : inAccMem a 88) : readPubkey pre a.keyPtr = accKey s a :=
     pk _ (inAccMem_hdr_key h)
   have keyEq (a b : AccountView) (ha : inAccMem a 88) (hb : inAccMem b 88) :
@@ -1507,7 +1507,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     have hANW := authH.2
     rw [show inv.callerSlotPrivileges = s.callerSlotPrivileges from prePriv,
       SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := auth)
-        rfl authH.1 (by omega) above]
+        rfl (stackHi_le_of_accLo authH.1) (by omega) above]
     exact authOk
   have hSeedsValid : cpiSignerSeedsValid pre.mem inv = true := by
     by_cases hs : signers = 0
@@ -1539,7 +1539,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         (expectedCpiInfo s p auth)).1 || _) = true
       have hANW := authH.2
       rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := auth)
-        rfl authH.1 (by omega) above]
+        rfl (stackHi_le_of_accLo authH.1) (by omega) above]
       exact authOk
     simp only [List.mem_cons, List.not_mem_nil, or_false] at mem
     rcases mem with rfl | rfl | rfl | rfl
@@ -1580,7 +1580,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
           change ((cpiCallerPrivileges pre.callerSlotPrivileges pre.mem ai).1 ||
             cpiSignedBySeeds pre.mem pre.callerProgramId auth.keyPtr signers count) = true
           rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := auth)
-            rfl authH.1 (by omega) above]
+            rfl (stackHi_le_of_accLo authH.1) (by omega) above]
           exact authOk
         · have same := input.canonical dst (by simp) auth (by simp) ((keyEq _ _ (hdr _ (by simp)) authH).mp hEqD)
           subst same
@@ -1589,7 +1589,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
           change ((cpiCallerPrivileges pre.callerSlotPrivileges pre.mem di).1 ||
             cpiSignedBySeeds pre.mem pre.callerProgramId dst.keyPtr signers count) = true
           rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := dst)
-            rfl authH.1 (by omega) above]
+            rfl (stackHi_le_of_accLo authH.1) (by omega) above]
           exact authOk
       · have same := input.canonical mint (by simp) auth (by simp) ((keyEq _ _ (hdr _ (by simp)) authH).mp hEqM)
         subst same
@@ -1598,7 +1598,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         change ((cpiCallerPrivileges pre.callerSlotPrivileges pre.mem mi).1 ||
           cpiSignedBySeeds pre.mem pre.callerProgramId mint.keyPtr signers count) = true
         rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := mint)
-          rfl authH.1 (by omega) above]
+          rfl (stackHi_le_of_accLo authH.1) (by omega) above]
         exact authOk
     · have same := input.canonical src (by simp) auth (by simp) ((keyEq _ _ (hdr _ (by simp)) authH).mp hEqS)
       subst same
@@ -1607,7 +1607,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       change ((cpiCallerPrivileges pre.callerSlotPrivileges pre.mem si).1 ||
         cpiSignedBySeeds pre.mem pre.callerProgramId src.keyPtr signers count) = true
       rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := src)
-        rfl authH.1 (by omega) above]
+        rfl (stackHi_le_of_accLo authH.1) (by omega) above]
       exact authOk
   obtain ⟨ai0, hAuthFind0, hAi0Key, hAi0Priv⟩ := hAuthInfoRes
   have priv : cpiPrivilegesValid pre.mem inv = true := by
@@ -1645,7 +1645,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       cpiSignedBySeeds pre.mem pre.callerProgramId auth.keyPtr signers count) = true
     rw [show inv.callerSlotPrivileges = s.callerSlotPrivileges from prePriv,
       SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := auth)
-        rfl authH.1 (by omega) above]
+        rfl (stackHi_le_of_accLo authH.1) (by omega) above]
     exact authOk
   have own (a : AccountView) (h : inAccMem a 88) (owner : accOwner s a = splTokenProgId) :
       memEq32 pre.mem a.ownerPtr inv.progKeyPtr = true := by
@@ -1662,9 +1662,9 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
   have sb := sourceField 64 8 (by decide)
   have db := destField 64 8 (by decide)
   have read32 (p : Ptr) (h : inAccMem p 4) : memReadU32 pre.mem p = s.readU32 p := by
-    rw [memReadU32_eq_readU32, readU32_of_eqHi above h.1 h.noWrap]
+    rw [memReadU32_eq_readU32, readU32_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap]
   have read64 (p : Ptr) (h : inAccMem p 8) : memReadU64 pre.mem p = s.readU64 p := by
-    rw [memReadU64_eq_readU64, readU64_of_eqHi above h.1 h.noWrap]
+    rw [memReadU64_eq_readU64, readU64_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap]
   have sourceBal : memReadU64 pre.mem (src.dataPtr + 64) = splBalance s src := read64 _ sb
   have destBal : memReadU64 pre.mem (dst.dataPtr + 64) = splBalance s dst := read64 _ db
   have hAuthRes : ∃ ai',
@@ -1686,7 +1686,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       have hANW := authH.2
       rw [show inv.callerSlotPrivileges = s.callerSlotPrivileges from prePriv,
         SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := auth)
-          rfl authH.1 (by omega) above]
+          rfl (stackHi_le_of_accLo authH.1) (by omega) above]
       exact authOk
     cases hEqS : memEq32 pre.mem src.keyPtr auth.keyPtr
     · cases hEqM : memEq32 pre.mem mint.keyPtr auth.keyPtr
@@ -1729,13 +1729,13 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       decide)
     (invData ▸ opcode) hResolved w0 w2 hAiSigner sourceOwn
     (own mint (hdr _ (by simp)) input.mintOwner) destOwn siSize diSize miSize
-    ((above _ (mintField 45 1 (by decide)).1).trans input.mintInitialized)
+    ((above _ (stackHi_le_of_accLo (mintField 45 1 (by decide)).1)).trans input.mintInitialized)
     (by
       change pre.mem (mint.dataPtr + 44) = pre.mem (inv.dataPtr + 9)
-      rw [invData, decimals, above _ (mintField 44 1 (by decide)).1]
+      rw [invData, decimals, above _ (stackHi_le_of_accLo (mintField 44 1 (by decide)).1)]
       exact input.mintDecimals)
-    ((above _ (sourceField 108 1 (by decide)).1).trans input.sourceInitialized)
-    ((above _ (destField 108 1 (by decide)).1).trans input.destInitialized)
+    ((above _ (stackHi_le_of_accLo (sourceField 108 1 (by decide)).1)).trans input.sourceInitialized)
+    ((above _ (stackHi_le_of_accLo (destField 108 1 (by decide)).1)).trans input.destInitialized)
     (by change memEq32 pre.mem src.dataPtr mint.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (inAccMem_data_sub0 sourceH (by decide)), sameKey _ (hdr _ (by simp))]
         exact input.sourceMint)
@@ -1790,10 +1790,10 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         have width : (8 : UInt64).toNat = 8 := rfl
         rcases h with h | h
         · have hx1 := h.1
-          have hs1 := sb.1
+          have hs1 := stackHi_le_of_accLo sb.1
           omega
         · have hx1 := h.1
-          have hd1 := db.1
+          have hd1 := stackHi_le_of_accLo db.1
           omega
   have propInfoLen : ∀ info ∈ inv.infos, memReadU64 proposed (info.infoPtr + 16) = info.dataLen := by
     intro info member
@@ -2140,19 +2140,19 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       ixKey, ixMetas, ixCount, ixData, ixLen, opcode, amt, decimals, metaList, infoList,
       metaFlags, bufFrame⟩ :=
     writeTransferCheckedBuf_spec st token src mint dst auth amount dec (by omega) hi
-      sourceH.1
+      (stackHi_le_of_accLo sourceH.1)
       (by
         have h := sourceH.2
         omega)
-      mintH.1
+      (stackHi_le_of_accLo mintH.1)
       (by
         have h := mintH.2
         omega)
-      destH.1
+      (stackHi_le_of_accLo destH.1)
       (by
         have h := destH.2
         omega)
-      authH.1 authH.2
+      (stackHi_le_of_accLo authH.1) authH.2
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
@@ -2177,7 +2177,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       st.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) ∧
       st.mem (a + ABI.accIsSignerOffset) = s.mem (a + ABI.accIsSignerOffset) ∧
       st.mem (a + ABI.accIsWritableOffset) = s.mem (a + ABI.accIsWritableOffset) :=
-    accountHeaderAbove (fun x hx => prior x (fun h => h.elim (Nat.not_lt.mpr hx) id)) h.1 h.2
+    accountHeaderAbove (fun x hx => prior x (fun h => h.elim (Nat.not_lt.mpr hx) id)) (stackHi_le_of_accLo h.1) h.2
   have sameInfo (p a : Ptr) (h : inAccMem a 88) : expectedCpiInfo st p a = expectedCpiInfo s p a := by
     obtain ⟨len, sig, wr⟩ := sameHdr a h
     simp only [expectedCpiInfo, len, sig, wr]
@@ -2193,13 +2193,13 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     change (cpiCallerPrivileges pre.callerSlotPrivileges pre.mem si).2 = true
     have hSNW := sourceH.2
     rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := src)
-      rfl sourceH.1 (by omega) above]
+      rfl (stackHi_le_of_accLo sourceH.1) (by omega) above]
     exact input.sourceWritable
   have dw : (cpiCallerPrivileges inv.callerSlotPrivileges pre.mem di).2 = true := by
     change (cpiCallerPrivileges pre.callerSlotPrivileges pre.mem di).2 = true
     have hDNW := destH.2
     rw [prePriv, SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := pre) (acc := dst)
-      rfl destH.1 (by omega) above]
+      rfl (stackHi_le_of_accLo destH.1) (by omega) above]
     exact input.destWritable
   have actualInfos : inv.infos = [si, mi, di, ai] := by
     change decodeCpiInfos pre.mem infos 4 = _
@@ -2210,7 +2210,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       sameInfo _ _ (mintH.mono (by decide : 88 ≤ 170)), sameInfo _ _ (destH.mono (by decide : 88 ≤ 253)),
       sameInfo _ _ authH, si, mi, di, ai, u64_add_assoc, UInt64.reduceAdd]
   have pk (p : Ptr) (h : inAccMem p 32) : readPubkey pre p = readPubkey s p :=
-    readPubkey_of_eqHi above h.1 h.noWrap
+    readPubkey_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap
   have sameKey (a : AccountView) (h : inAccMem a 88) : readPubkey pre a.keyPtr = accKey s a :=
     pk _ (inAccMem_hdr_key h)
   have keyEq (a b : AccountView) (ha : inAccMem a 88) (hb : inAccMem b 88) :
@@ -2345,9 +2345,9 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   have sb := sourceField 64 8 (by decide)
   have db := destField 64 8 (by decide)
   have read32 (p : Ptr) (h : inAccMem p 4) : memReadU32 pre.mem p = s.readU32 p := by
-    rw [memReadU32_eq_readU32, readU32_of_eqHi above h.1 h.noWrap]
+    rw [memReadU32_eq_readU32, readU32_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap]
   have read64 (p : Ptr) (h : inAccMem p 8) : memReadU64 pre.mem p = s.readU64 p := by
-    rw [memReadU64_eq_readU64, readU64_of_eqHi above h.1 h.noWrap]
+    rw [memReadU64_eq_readU64, readU64_of_eqHi above (stackHi_le_of_accLo h.1) h.noWrap]
   have sourceBal : memReadU64 pre.mem (src.dataPtr + 64) = splBalance s src := read64 _ sb
   have destBal : memReadU64 pre.mem (dst.dataPtr + 64) = splBalance s dst := read64 _ db
   have hAuthRes : ∃ ai',
@@ -2401,13 +2401,13 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       decide)
     (invData ▸ opcode) hResolved w0 w2 hAiSigner sourceOwn
     (own mint (hdr _ (by simp)) input.mintOwner) destOwn siSize diSize miSize
-    ((above _ (mintField 45 1 (by decide)).1).trans input.mintInitialized)
+    ((above _ (stackHi_le_of_accLo (mintField 45 1 (by decide)).1)).trans input.mintInitialized)
     (by
       change pre.mem (mint.dataPtr + 44) = pre.mem (inv.dataPtr + 9)
-      rw [invData, decimals, above _ (mintField 44 1 (by decide)).1]
+      rw [invData, decimals, above _ (stackHi_le_of_accLo (mintField 44 1 (by decide)).1)]
       exact input.mintDecimals)
-    ((above _ (sourceField 108 1 (by decide)).1).trans input.sourceInitialized)
-    ((above _ (destField 108 1 (by decide)).1).trans input.destInitialized)
+    ((above _ (stackHi_le_of_accLo (sourceField 108 1 (by decide)).1)).trans input.sourceInitialized)
+    ((above _ (stackHi_le_of_accLo (destField 108 1 (by decide)).1)).trans input.destInitialized)
     (by change memEq32 pre.mem src.dataPtr mint.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (inAccMem_data_sub0 sourceH (by decide)), sameKey _ (hdr _ (by simp))]
         exact input.sourceMint)
@@ -2463,10 +2463,10 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         have width : (8 : UInt64).toNat = 8 := rfl
         rcases h with h | h
         · have hx1 := h.1
-          have hs1 := sb.1
+          have hs1 := stackHi_le_of_accLo sb.1
           omega
         · have hx1 := h.1
-          have hd1 := db.1
+          have hd1 := stackHi_le_of_accLo db.1
           omega
   have propInfoLen : ∀ info ∈ inv.infos, memReadU64 proposed (info.infoPtr + 16) = info.dataLen := by
     intro info member
@@ -2803,7 +2803,8 @@ theorem tokenTransferCheckedSigned_succeeds {s : SvmState} {token src mint dst a
       rw [sub, stN]
       rfl
     exact pda3_signedBySeeds_ok s st pre seed auth tag bump p callerLen (pid.trans caller)
-      (show 0 < p.toNat by omega) (by omega) seedSpan.1 seedSpan.noWrap authH.1 authH.2
+      (show 0 < p.toNat by omega) (by omega) (stackHi_le_of_accLo seedSpan.1)
+        seedSpan.noWrap (stackHi_le_of_accLo authH.1) authH.2
       (fun x hx => out x fun h => by
         have upper : x.toNat < (st.stackSp - 344).toNat + 344 := h.2
         have lower : p.toNat ≤ x.toNat := hx.1
@@ -2878,7 +2879,8 @@ theorem tokenTransferCheckedSigned_succeeds_linked
       rw [sub, stN]
       rfl
     exact pda3_signedBySeeds_ok s st pre seed auth tag bump p callerLen (pid.trans caller)
-      (show 0 < p.toNat by omega) (by omega) seedSpan.1 seedSpan.noWrap authH.1 authH.2
+      (show 0 < p.toNat by omega) (by omega) (stackHi_le_of_accLo seedSpan.1)
+        seedSpan.noWrap (stackHi_le_of_accLo authH.1) authH.2
       (fun x hx => out x fun h => by
         have upper : x.toNat < (st.stackSp - 344).toNat + 344 := h.2
         have lower : p.toNat ≤ x.toNat := hx.1

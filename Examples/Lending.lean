@@ -1138,23 +1138,23 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
     u64_add_toNat_noWrap (by have := hvM.2; omega)
   have hInit2 : sC.readU8 (marketData + 0) = 1 := by
     have hEq := hf2.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : sC.mem (marketData + 0) = sF.mem (marketData + 0)).trans hInit1
   have hInit3 : sT.readU8 (marketData + 0) = 1 := by
     have hEq := hf3.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : sT.mem (marketData + 0) = sC.mem (marketData + 0)).trans hInit2
   have hInitPost : post.readU8 (marketData + 0) = 1 := by
     have hEq := hf4.mem (marketData + 0) (fun hor => hor.elim
-      (fun hl => by have := hvM.1; omega)
+      (fun hl => by have := hvM.aboveStack; omega)
       (fun hin => by unfold inSpan at hin; omega))
     exact (congrArg (·) hEq : post.mem (marketData + 0) = sT.mem (marketData + 0)).trans hInit3
   have hTDPost : post.readU64 (marketData + 32) = 0 := by
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 32)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hTD3
   have hTBPost : post.readU64 (marketData + 40) = 0 := by
@@ -1163,7 +1163,7 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
       u64_add_toNat_noWrap (by have := hvM.2; omega)
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 40)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hTB3
   have hCIPost : post.readU64 (marketData + 48) = indexBase := by
@@ -1172,7 +1172,7 @@ private theorem initMarket_write_frame {marketData colKey debtKey : Ptr}
       u64_add_toNat_noWrap (by have := hvM.2; omega)
     have hEq := readU64_eq_of_memEqRange (s1 := post) (s2 := sT) (a := marketData + 48)
       (by have := hvM.2; omega) fun x hx => hf4.mem x (fun hor => hor.elim
-        (fun hl => by unfold inSpan at hx; have := hvM.1; have := hSpT; omega)
+        (fun hl => by unfold inSpan at hx; have := hvM.aboveStack; have := hSpT; omega)
         (fun hin => by unfold inSpan at hx hin; omega))
     exact hEq.trans hCI3
   svm_step_compose [hf1, hf2, hf3, hf4] => hfAll

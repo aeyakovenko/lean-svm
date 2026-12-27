@@ -145,7 +145,8 @@ theorem slotCursor_keyPtr_above {ι : Type} {c : Chain} {ms : List TxAccMeta} {s
     omega
   | field i off =>
     have hf := slotFacts b (index i).isLt (full i)
-    have hA1 : STACK_MEM_HI.toNat ≤ (AccountView.dataPtr (b.slotPtr (index i))).toNat := hf.dataSpan.1
+    have hA1 : STACK_MEM_HI.toNat ≤ (AccountView.dataPtr (b.slotPtr (index i))).toNat :=
+      stackHi_le_of_accLo hf.dataSpan.1
     have hA2 : (AccountView.dataPtr (b.slotPtr (index i))).toNat +
         (UInt64.ofNat (b.acct (index i)).data.size).toNat < 2 ^ 64 := hf.dataSpan.2
     have hFit' : off.toNat + 32 ≤ (UInt64.ofNat (b.acct (index i)).data.size).toNat := hFit
