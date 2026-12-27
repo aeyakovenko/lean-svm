@@ -235,7 +235,7 @@ theorem systemTransfer_ok_of_model
     (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
     (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
     (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
-    (hFromRec : ProgramRecordOwn s fromAcc) (hToRec : ProgramRecordOwn s toAcc)
+    (hFromRec : OwnRecord s fromAcc) (hToRec : OwnRecord s toAcc)
     (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
     s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
@@ -480,7 +480,7 @@ theorem systemTransfer_ok_of_model
         ACC_MEM_LO.toNat ≤ (acc + ABI.accIsExecutableOffset).toNat := fun acc lo fits => by
       have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
       rw [u64_add_toNat_noWrap (by omega)]; omega
-    have noRec : ∀ acc : AccountView, ProgramRecordOwn s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
+    have noRec : ∀ acc : AccountView, OwnRecord s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
         acc.toNat + 88 ≤ 2 ^ 64 → s.readU8 (acc + ABI.accIsExecutableOffset) = 0 →
         cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr acc) := fun acc own lo fits plain => by
       change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _

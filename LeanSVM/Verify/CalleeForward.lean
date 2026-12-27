@@ -42,7 +42,7 @@ theorem of_marshal {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
     (header : inAccMem p 88) (clean : HdrEq s v p)
     (entry : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta p w sg))
     (info : resolved[i]? = some (expectedCpiInfo v ip p))
-    (slot : CallerSlotConsistent v p (w != 0)) (record : ProgramRecordOwn v p) :
+    (slot : CallerSlotConsistent v p (w != 0)) (record : OwnRecord v p) :
     Forwarded s u t p (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem (call.inv u)) i) w sg := by
   let inv := call.inv u
   have granted := permissions wire hi priv res entry info slot

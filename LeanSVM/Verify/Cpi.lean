@@ -386,14 +386,30 @@ theorem cpiTakenFor.key {mem : UInt64 → UInt8} {slots : List CpiCallerSlot} {p
   · exact memEq32_self mem _
   · exact memEq32_symm mem info.keyPtr pk carries
 
-/-- A program recorded under `acc`'s key is recorded for `acc` itself, and `acc`'s header says it is a
-    program. Every serialized input is so. -/
-def ProgramRecordOwn (s : SvmState) (acc : AccountView) : Prop :=
+/-- Expected decoded `CpiAccountInfo` produced by `CPI.writeAccountInfo infoPtr acc` from state `s`. -/
+def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAccountInfo :=
+  { infoPtr     := infoPtr
+    keyPtr      := AccountView.keyPtr acc
+    lamportsPtr := acc + ABI.accLamportsOffset
+    dataLen     := s.readU64 (acc + ABI.accDataLenOffset)
+    dataPtr     := AccountView.dataPtr acc
+    ownerPtr    := AccountView.ownerPtr acc
+    isSigner    := s.mem (acc + ABI.accIsSignerOffset) != 0
+    isWritable  := s.mem (acc + ABI.accIsWritableOffset) != 0 }
+
+/-- A program recorded under this account's key is this account: its record has the account's lamports, owner and data
+pointers, its length and its flags, and the header says it is a program. True of every account of a transaction. -/
+def OwnRecord (s : SvmState) (acc : AccountView) : Prop :=
   ∀ cs ∈ s.callerSlots, cs.isExecutable = true → cs.key = memReadBytes s.mem (AccountView.keyPtr acc) 32 →
-    cs.info.lamportsPtr = acc + ABI.accLamportsOffset ∧ s.readU8 (acc + ABI.accIsExecutableOffset) ≠ 0
+    cs.info = expectedCpiInfo s cs.info.infoPtr acc ∧ s.readU8 (acc + ABI.accIsExecutableOffset) ≠ 0
+
+/-- Where no program is recorded under the key there is nothing to agree with. -/
+theorem OwnRecord.of_noProgramRecord {s : SvmState} {acc : AccountView}
+    (none_ : cpiNoProgramRecord s.mem s.callerSlots (AccountView.keyPtr acc)) : OwnRecord s acc :=
+  fun cs among program key => absurd (List.find?_eq_none.mp none_ cs among) (by simp [program, key])
 
 /-- An account whose header says it is no program has no program recorded under its key. -/
-theorem ProgramRecordOwn.noProgramRecord {s : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
+theorem OwnRecord.noProgramRecord {s : SvmState} {acc : AccountView} (own : OwnRecord s acc)
     (plain : s.readU8 (acc + ABI.accIsExecutableOffset) = 0) {mem : UInt64 → UInt8} {pk : UInt64}
     (keys : memReadBytes mem pk 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32) :
     cpiNoProgramRecord mem s.callerSlots pk := by
@@ -401,24 +417,17 @@ theorem ProgramRecordOwn.noProgramRecord {s : SvmState} {acc : AccountView} (own
   rw [Bool.and_eq_true, beq_iff_eq] at both
   exact (own cs among both.1 (both.2.trans keys)).2 plain
 
-theorem ProgramRecordOwn.of_eq {s t : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
-    (slots : t.callerSlots = s.callerSlots)
-    (keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32)
-    (byte : t.readU8 (acc + ABI.accIsExecutableOffset) = s.readU8 (acc + ABI.accIsExecutableOffset)) :
-    ProgramRecordOwn t acc := by
-  unfold ProgramRecordOwn at own ⊢
-  rw [slots, keys, byte]
-  exact own
-
 /-- What is taken for an account with such records has the account's lamports, so its privileges. -/
-theorem ProgramRecordOwn.takenFor_lamports {s : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
+theorem OwnRecord.takenFor_lamports {s : SvmState} {acc : AccountView} (own : OwnRecord s acc)
     {mem : UInt64 → UInt8} {pk : UInt64} {info r : CpiAccountInfo}
     (keys : memReadBytes mem pk 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32)
     (taken : cpiTakenFor mem s.callerSlots pk info r)
     (lamports : info.lamportsPtr = acc + ABI.accLamportsOffset) : r.lamportsPtr = acc + ABI.accLamportsOffset := by
   rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
   · exact lamports
-  · exact (own cs among program (key.trans keys)).1
+  · show cs.info.lamportsPtr = acc + ABI.accLamportsOffset
+    rw [(own cs among program (key.trans keys)).1]
+    rfl
 
 theorem resolveCpiMetaInfos_cons_taken {mem : UInt64 → UInt8} {infos rest : List CpiAccountInfo}
     {slots : List CpiCallerSlot} {m : CpiAccountMeta} {ms : List CpiAccountMeta} {i : CpiAccountInfo}
@@ -2332,25 +2341,65 @@ theorem writeMeta_of_notProgram {metaPtr : Ptr} {acc : AccountView} {w sg : UInt
     rfl
 
 /-- A serialized account whose key no other serialized account has agrees with its own record. -/
-theorem ProgramRecordOwn.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+theorem OwnRecord.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
     {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false)
     (unique : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false → (specs[j]'hj).key = (specs[k]'hk).key → j = k) :
-    ProgramRecordOwn s (accPtr input specs k) := by
+    OwnRecord s (accPtr input specs k) := by
   intro cs among program key
   rw [table, mem_callerSlotsOfSpecs] at among
   obtain ⟨j, hj, ndj, rfl⟩ := among
   have slot := hv.slotsValid k hk
   unfold ValidAccSlot at slot
   simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
-  obtain ⟨-, -, -, exe, ownKey, -, -, -, -⟩ := slot
+  obtain ⟨-, signer, writable, exe, ownKey, -, -, length, -⟩ := slot
   have same : (specs[j]'hj).key = (specs[k]'hk).key := by
     apply pubkeyToBytes_injective
     rw [memReadBytes_32_eq_pubkeyToBytes_mem] at key
     exact key.trans (congrArg pubkeyToBytes ownKey)
   obtain rfl := unique j hj ndj same
-  refine ⟨rfl, ?_⟩
-  rw [exe]
-  exact bne_iff_ne.mp program
+  refine ⟨?_, by
+    rw [show s.readU8 (accPtr input specs j + ABI.accIsExecutableOffset) = _ from exe]
+    exact bne_iff_ne.mp program⟩
+  have signed : s.mem (accPtr input specs j + ABI.accIsSignerOffset) = (specs[j]'hj).isSigner := signer
+  have written : s.mem (accPtr input specs j + ABI.accIsWritableOffset) = (specs[j]'hj).isWritable := writable
+  simp only [callerSlotOfSpec, expectedCpiInfo, length, signed, written]
+  rfl
+
+/-- A state that kept the account's header and the table keeps the record fact. -/
+theorem OwnRecord.of_header {s t : SvmState} {acc : AccountView} (h : OwnRecord s acc)
+    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
+    OwnRecord t acc := by
+  have at_ (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : (acc + off).toNat = acc.toNat + n :=
+    by
+      have fit : acc.toNat + off.toNat < 2 ^ 64 := by omega
+      rw [u64_add_toNat_noWrap fit, val]
+  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : t.mem (acc + off) = s.mem (acc + off) := by
+    have := at_ off n val small
+    exact same _ (by omega) (by omega)
+  have keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
+    have key : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := at_ ABI.accKeyOffset 8 rfl (by omega)
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
+      memReadPubkey_eq_readPubkey t, memReadPubkey_eq_readPubkey s]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by omega)
+      fun x hx => same x (by unfold inSpan at hx; omega) (by
+        unfold inSpan at hx
+        have : (32 : UInt64).toNat = 32 := rfl
+        omega))
+  have length : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset) := by
+    have len : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := at_ _ 80 rfl (by omega)
+    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => same x
+      (by unfold inSpan at hx; omega) (by
+        unfold inSpan at hx
+        have : (8 : UInt64).toNat = 8 := rfl
+        omega)
+  intro cs among program key
+  rw [slots] at among
+  obtain ⟨info, exe⟩ := h cs among program (key.trans keys)
+  refine ⟨info.trans ?_, fun zero => exe ?_⟩
+  · simp only [expectedCpiInfo, length, byte ABI.accIsSignerOffset 1 rfl (by omega),
+      byte ABI.accIsWritableOffset 2 rfl (by omega)]
+  · exact (byte ABI.accIsExecutableOffset 3 rfl (by omega)).symm.trans zero
 
 end LeanSVM.Verify

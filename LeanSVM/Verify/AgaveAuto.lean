@@ -767,9 +767,9 @@ structure TransferContext (s : SvmState) (token src mint dst authority : Account
   authorityEnd : authority.toNat + 88 < 2 ^ 64
   distinct : accKey s src ≠ accKey s dst
   disjoint : spansDisjoint src 253 dst 253
-  srcRec : ProgramRecordOwn s src
-  dstRec : ProgramRecordOwn s dst
-  authorityRec : ProgramRecordOwn s authority
+  srcRec : OwnRecord s src
+  dstRec : OwnRecord s dst
+  authorityRec : OwnRecord s authority
 
 /-- Build the SPL context at any handler phase that has changed only stack and account data. -/
 theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
@@ -783,10 +783,10 @@ theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers 
   have key (i : Fin n) (nd : b.nonDup i = true) :=
     (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots frame nd)).1
   have realloc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-  have own (i : Fin n) (nd : b.nonDup i = true) : ProgramRecordOwn s (b.slotPtr i.val) := by
+  have own (i : Fin n) (nd : b.nonDup i = true) : OwnRecord s (b.slotPtr i.val) := by
     have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
     have hi' : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
-    have initial : ProgramRecordOwn b.sPre (b.slotPtr i.val) := by
+    have initial : OwnRecord b.sPre (b.slotPtr i.val) := by
       refine .of_table b.validInput rfl hi' (b.hNonDup i nd) fun j hj ndj same => ?_
       have hjM : j < metas.length := (txAccSpecs_length c metas signers) ▸ hj
       refine Classical.byContradiction fun ne => ?_
@@ -794,14 +794,13 @@ theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers 
         show (b.specs[i.val]'hi').key = _ from (txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i nd)).1] at same
       exact txAccSpecs_nonDup_key_ne c metas signers hjM hi ne ndj (b.hNonDup i nd) same
     have header := b.hdr_unchanged_of_inDirtyDataSlots frame nd
-    refine initial.of_eq table ?_ ?_
-    · rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
-      exact congrArg pubkeyToBytes ((b.slot_hdr_info_of_unchanged nd header).1.trans (b.slot_info nd).2.2.2.1.symm)
-    · have info := b.slot_info nd
-      have hi88 : (88 : UInt64).toNat = 88 := rfl
-      have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-      have valid : SpanValid (b.slotPtr i.val) 88 := ⟨by omega, by omega⟩
-      exact (header.readU8 valid (off := ABI.accIsExecutableOffset) (by decide)).symm
+    have info := b.slot_info nd
+    refine initial.of_header table (by omega) fun x from_ to_ => ?_
+    have inside : inSpan (b.slotPtr i.val) 88 x := by
+      have size : (88 : UInt64).toNat = 88 := rfl
+      unfold inSpan
+      omega
+    exact (header x inside).symm
   have width (i : Fin n) : (253 : UInt64).toNat ≤ FrameAuto.slotSize b i := by
     change 253 ≤ 88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat
     omega

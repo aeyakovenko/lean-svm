@@ -759,78 +759,10 @@ abbrev TransferBaseline (s : SvmState) : Prop :=
 def transferBalanceWrites (src dst : AccountView) (x : Ptr) : Prop :=
   inSpan (src.dataPtr + 64) 8 x ∨ inSpan (dst.dataPtr + 64) 8 x
 
-/-- Every program record under the account's key says of it what its own header says, and the header
-says it is a program. True of every serialized input. -/
-def ProgramRecordInfo (s : SvmState) (acc : AccountView) : Prop :=
-  ∀ cs ∈ s.callerSlots, cs.isExecutable = true → cs.key = memReadBytes s.mem (AccountView.keyPtr acc) 32 →
-    cs.info = expectedCpiInfo s cs.info.infoPtr acc ∧ s.readU8 (acc + ABI.accIsExecutableOffset) ≠ 0
-
-theorem ProgramRecordInfo.own {s : SvmState} {acc : AccountView} (h : ProgramRecordInfo s acc) :
-    ProgramRecordOwn s acc := fun cs among program key =>
-  ⟨by rw [(h cs among program key).1]; rfl, (h cs among program key).2⟩
-
-/-- A state that kept the account's header and the table keeps the record fact. -/
-theorem ProgramRecordInfo.of_header {s t : SvmState} {acc : AccountView} (h : ProgramRecordInfo s acc)
-    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
-    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
-    ProgramRecordInfo t acc := by
-  have at_ (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : (acc + off).toNat = acc.toNat + n :=
-    offsetNat acc off n val (by omega)
-  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : t.mem (acc + off) = s.mem (acc + off) := by
-    have := at_ off n val small
-    exact same _ (by omega) (by omega)
-  have keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
-    have key : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := at_ ABI.accKeyOffset 8 rfl (by omega)
-    rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes]
-    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by omega)
-      fun x hx => same x (by unfold inSpan at hx; omega) (by
-        unfold inSpan at hx
-        have : (32 : UInt64).toNat = 32 := rfl
-        omega))
-  have length : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset) := by
-    have len : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := at_ _ 80 rfl (by omega)
-    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => same x
-      (by unfold inSpan at hx; omega) (by
-        unfold inSpan at hx
-        have : (8 : UInt64).toNat = 8 := rfl
-        omega)
-  intro cs among program key
-  rw [slots] at among
-  obtain ⟨info, exe⟩ := h cs among program (key.trans keys)
-  refine ⟨info.trans ?_, fun zero => exe ?_⟩
-  · simp only [expectedCpiInfo, length, byte ABI.accIsSignerOffset 1 rfl (by omega),
-      byte ABI.accIsWritableOffset 2 rfl (by omega)]
-  · exact (byte ABI.accIsExecutableOffset 3 rfl (by omega)).symm.trans zero
-
-/-- A serialized account whose key no other serialized account has agrees with its own record. -/
-theorem ProgramRecordInfo.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
-    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
-    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false)
-    (unique : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false → (specs[j]'hj).key = (specs[k]'hk).key → j = k) :
-    ProgramRecordInfo s (accPtr input specs k) := by
-  intro cs among program key
-  have own := ProgramRecordOwn.of_table hv table hk nd unique cs among program key
-  rw [table, mem_callerSlotsOfSpecs] at among
-  obtain ⟨j, hj, ndj, rfl⟩ := among
-  have slot := hv.slotsValid k hk
-  unfold ValidAccSlot at slot
-  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
-  obtain ⟨-, signer, writable, -, ownKey, -, -, length, -⟩ := slot
-  have same : (specs[j]'hj).key = (specs[k]'hk).key := by
-    apply pubkeyToBytes_injective
-    rw [memReadBytes_32_eq_pubkeyToBytes_mem] at key
-    exact key.trans (congrArg pubkeyToBytes ownKey)
-  obtain rfl := unique j hj ndj same
-  refine ⟨?_, own.2⟩
-  have signed : s.mem (accPtr input specs j + ABI.accIsSignerOffset) = (specs[j]'hj).isSigner := signer
-  have written : s.mem (accPtr input specs j + ABI.accIsWritableOffset) = (specs[j]'hj).isWritable := writable
-  simp only [callerSlotOfSpec, expectedCpiInfo, length, signed, written]
-  rfl
-
 /-- Every account of a serialized transaction agrees with its record. -/
-theorem ProgramRecordInfo.of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+theorem _root_.LeanSVM.Verify.OwnRecord.of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n) {i : Fin n}
-    (nd : b.nonDup i = true) : ProgramRecordInfo b.sPre (b.slotPtr i.val) := by
+    (nd : b.nonDup i = true) : OwnRecord b.sPre (b.slotPtr i.val) := by
   have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
   have hi' : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
   refine .of_table b.validInput rfl hi' (b.hNonDup i nd) fun j hj ndj same => ?_
@@ -858,7 +790,7 @@ theorem notProgram_of_bundle {c : Chain} {metas : List TxAccMeta} {signers : Lis
   rfl
 
 /-- What is taken for `acc` is what the caller wrote, or a record that says the same. -/
-private theorem resolvedInfo {s : SvmState} {acc : AccountView} (records : ProgramRecordInfo s acc)
+private theorem resolvedInfo {s : SvmState} {acc : AccountView} (records : OwnRecord s acc)
     {mem : Ptr → UInt8}
     (keys : memReadBytes mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32)
     {i r : CpiAccountInfo} (taken : cpiTakenFor mem s.callerSlots (AccountView.keyPtr acc) i r) :
@@ -914,7 +846,7 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   mintSlotOk : AgaveAuto.CallerSlotConsistent s mint false
   destSlotOk : AgaveAuto.CallerSlotConsistent s dst true
   authSlotOk : AgaveAuto.CallerSlotConsistent s auth false
-  records : ∀ a ∈ [src, mint, dst, auth], ProgramRecordInfo s a
+  records : ∀ a ∈ [src, mint, dst, auth], OwnRecord s a
   sourcePlain : s.readU8 (src + ABI.accIsExecutableOffset) = 0
   destPlain : s.readU8 (dst + ABI.accIsExecutableOffset) = 0
 
@@ -969,7 +901,7 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   mintSlotOk : AgaveAuto.CallerSlotConsistent s mint false
   destSlotOk : AgaveAuto.CallerSlotConsistent s dst true
   authSlotOk : AgaveAuto.CallerSlotConsistent s auth false
-  records : ∀ a ∈ [src, mint, dst, auth], ProgramRecordInfo s a
+  records : ∀ a ∈ [src, mint, dst, auth], OwnRecord s a
   sourcePlain : s.readU8 (src + ABI.accIsExecutableOffset) = 0
   destPlain : s.readU8 (dst + ABI.accIsExecutableOffset) = 0
 
@@ -1871,9 +1803,9 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
     rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
   have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
-    (input.records src (by simp)).own.noProgramRecord input.sourcePlain (keys src (by simp))
+    (input.records src (by simp)).noProgramRecord input.sourcePlain (keys src (by simp))
   have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
-    (input.records dst (by simp)).own.noProgramRecord input.destPlain (keys dst (by simp))
+    (input.records dst (by simp)).noProgramRecord input.destPlain (keys dst (by simp))
   have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
   have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
   have hMintFound : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by
@@ -2579,9 +2511,9 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
     rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
   have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
-    (input.records src (by simp)).own.noProgramRecord input.sourcePlain (keys src (by simp))
+    (input.records src (by simp)).noProgramRecord input.sourcePlain (keys src (by simp))
   have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
-    (input.records dst (by simp)).own.noProgramRecord input.destPlain (keys dst (by simp))
+    (input.records dst (by simp)).noProgramRecord input.destPlain (keys dst (by simp))
   have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
   have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
   have hMintFound : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by

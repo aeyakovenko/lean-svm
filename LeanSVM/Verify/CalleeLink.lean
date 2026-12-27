@@ -3086,17 +3086,6 @@ def expectedCpiMeta (acc : AccountView) (w sg : UInt8) : CpiAccountMeta :=
     isWritable := w != 0
     isSigner   := sg != 0 }
 
-/-- Expected decoded `CpiAccountInfo` produced by `CPI.writeAccountInfo infoPtr acc` from state `s`. -/
-def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAccountInfo :=
-  { infoPtr     := infoPtr
-    keyPtr      := AccountView.keyPtr acc
-    lamportsPtr := acc + ABI.accLamportsOffset
-    dataLen     := s.readU64 (acc + ABI.accDataLenOffset)
-    dataPtr     := AccountView.dataPtr acc
-    ownerPtr    := AccountView.ownerPtr acc
-    isSigner    := s.mem (acc + ABI.accIsSignerOffset) != 0
-    isWritable  := s.mem (acc + ABI.accIsWritableOffset) != 0 }
-
 /-- A CPI account is an input-memory header and belongs to the installed caller slot table, with a length Solana accepts. -/
 def CallerAccount (s : SvmState) (acc : AccountView) : Prop :=
   ACC_MEM_LO.toNat ≤ acc.toNat ∧ acc.toNat + 88 ≤ 2 ^ 64 ∧

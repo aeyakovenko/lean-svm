@@ -401,7 +401,7 @@ private theorem mirror_self
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 88 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hEqPtr : source = dest)
-    (hSrcRec : ProgramRecordOwn s0 source) (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hAuthRec : OwnRecord s0 authority)
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧
       sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -542,7 +542,7 @@ theorem tokenTransferChecked_self_ok
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 88 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hEqPtr : source = dest)
-    (hSrcRec : ProgramRecordOwn s0 source) (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hAuthRec : OwnRecord s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 376 ∧ sPost.cpiHandler = s0.cpiHandler ∧
       sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -628,7 +628,7 @@ theorem tokenTransferCheckedSigned_self_ok
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hEqPtr : source = dest)
-    (hSrcRec : ProgramRecordOwn s0 source) (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32
       keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧ sPost.cpiHandler = s0.cpiHandler ∧
@@ -1418,9 +1418,9 @@ structure TransferGeometry (s : SvmState) (token src mint dst authority : Accoun
   authorityLo : ACC_MEM_LO.toNat ≤ authority.toNat
   authorityEnd : authority.toNat + 88 < 2 ^ 64
   samePtr : accKey s src = accKey s dst → src = dst
-  srcRec : ProgramRecordOwn s src
-  dstRec : ProgramRecordOwn s dst
-  authorityRec : ProgramRecordOwn s authority
+  srcRec : OwnRecord s src
+  dstRec : OwnRecord s dst
+  authorityRec : OwnRecord s authority
 
 /-- Every `AgaveAuto.TransferContext` is a `TransferGeometry` plus distinctness and disjointness. -/
 theorem TransferGeometry.of_context {s : SvmState} {token src mint dst authority : AccountView}

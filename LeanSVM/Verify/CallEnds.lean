@@ -330,7 +330,7 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
       a.toNat + 88 + (mid.readU64 (a + ABI.accDataLenOffset)).toNat + 10240 ≤ b.toNat ∨
       b.toNat + 88 + (mid.readU64 (b + ABI.accDataLenOffset)).toNat + 10240 ≤ a.toNat)
     (one : t.cpiCalls = mid.cpiCalls ++ [made])
-    (windows : ∀ e ∈ entries, CpiInvokeAuto.AccWindow e.1) (records : ∀ a ∈ views, ProgramRecordOwn mid a)
+    (windows : ∀ e ∈ entries, CpiInvokeAuto.AccWindow e.1) (records : ∀ a ∈ views, OwnRecord mid a)
     (slots : t.callerSlots = mid.callerSlots) : ∃ umem, Ends mid t umem entries views made := by
   obtain ⟨s, u, call, ix, same, sp, wire, step⟩ := wired
   have signed := signedCall_of_run step

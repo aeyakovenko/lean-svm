@@ -18,7 +18,7 @@ private theorem pinned (h : CalleeEntry s specs width) {j : Nat} (lt : j < specs
   ((h.cert_iff lt).mpr (by simp [img.exec exec])).consistent
 
 private theorem recorded (h : CalleeEntry s specs width) {j : Nat} (lt : j < specs.length) :
-    ProgramRecordInfo s (a j) :=
+    OwnRecord s (a j) :=
   .of_table h.valid h.table lt (h.full _ _) fun k hk _ same =>
     Classical.byContradiction fun ne => h.distinctKeys hk lt ne (by rw [h.key hk, h.key lt, same])
 

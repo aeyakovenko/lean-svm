@@ -768,12 +768,10 @@ private theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc :
   rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
   exact congrArg pubkeyToBytes (key_eq_abv (s1 := { SvmState.empty with mem := mem }) (s2 := s) acc lo (by omega) above)
 
-theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
+theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : OwnRecord s acc)
     (slots : t.callerSlots = s.callerSlots) (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
-    (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) : ProgramRecordOwn t acc := by
-  refine own.of_eq slots (keyBytes_of_above lo fits above) (above _ ?_)
-  have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
-  rw [u64_add_toNat_noWrap (by omega)]; omega
+    (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) : OwnRecord t acc := by
+  exact own.of_header slots (by omega) fun x from_ _ => above x (by omega)
 
 theorem mirrorExecTransferChecked_base_of_model
     {hCpi : VerifyCpiHandler}
@@ -1152,8 +1150,8 @@ private theorem mirrorExecTransferChecked_ok_core
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0)
     (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
@@ -1401,7 +1399,7 @@ private theorem mirrorExecTransferChecked_ok_core
         · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
       · rw [show inv.callerSlots = s0.callerSlots from hPrepSlots] at hAmong
         rw [hIs]
-        exact ⟨authority, by simp, hAuthLo, by omega, (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
+        exact ⟨authority, by simp, hAuthLo, by omega, congrArg CpiAccountInfo.lamportsPtr (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
           memEq32_self sPrep.mem _, memEq32_self sPrep.mem _⟩
     by_cases hSig : accCallerSigner s0 acc = true
     · left
@@ -1443,8 +1441,8 @@ private theorem transferChecked_from_prelude
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0)
     (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hExec : mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
@@ -1528,8 +1526,8 @@ theorem tokenTransferChecked_ok
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 376 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1592,8 +1590,8 @@ theorem tokenTransferCheckedSigned_ok_spec
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1683,8 +1681,8 @@ theorem tokenTransferCheckedSigned_ok
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1726,8 +1724,8 @@ theorem cpi_tokenTransferCheckedSigned_implies_pda_and_offCurve
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
     (hNotSig : ∀ a ∈ [source, mint, dest, pdaAuthority],
       accKey s0 a = accKey s0 pdaAuthority → accCallerSigner s0 a = false)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAuthority) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAuthority) :=
@@ -1751,8 +1749,8 @@ theorem tokenTransferCheckedSigned_pda_seed_unique
     (hNotSig : ∀ a ∈ [source, mint, dest, pdaAuthority],
       accKey s0 a = accKey s0 pdaAuthority → accCallerSigner s0 a = false)
     (hUniq : PdaTargetSeedUnique (accKey s0 pdaAuthority) (pda3SeedsBytes tagExp keyExp bumpExp) s0.callerProgramId)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     tagU32 = tagExp ∧ readPubkey s0 keySeedPtr = keyExp ∧ bump = bumpExp :=
   pda3_target_seed_unique hUniq
@@ -1773,7 +1771,7 @@ theorem tokenTransferCheckedSigned_general_frame
     (hTokId : accKey s tokProg = splTokenProgId)
     (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
     (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
-    (hSrcRec : ProgramRecordOwn s src) (hDstRec : ProgramRecordOwn s dst)
+    (hSrcRec : OwnRecord s src) (hDstRec : OwnRecord s dst)
     (hOk : CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump s = .ok () s') :
     s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
@@ -1847,7 +1845,7 @@ theorem tokenTransferCheckedSigned_general_frame
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
     sPrep.rent sPrep.callerSlots
   have hSlotsA : sA.callerSlots = s.callerSlots := by rw [hPdaSlots, hsA0Eq, hs1]; rfl
-  have hRecNo : ∀ acc : AccountView, ProgramRecordOwn s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
+  have hRecNo : ∀ acc : AccountView, OwnRecord s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
       acc.toNat + 88 < 2 ^ 64 → sA.readU8 (acc + ABI.accIsExecutableOffset) = 0 →
       cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr acc) := fun acc own lo fits plain => by
     change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
@@ -2115,7 +2113,7 @@ private theorem sys1SignedTail_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDAbv : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sD.mem x = s0.mem x)
-    (hRec : ProgramRecordOwn s0 pdaAcc) (hDSlots : sD.callerSlots = s0.callerSlots)
+    (hRec : OwnRecord s0 pdaAcc) (hDSlots : sD.callerSlots = s0.callerSlots)
     (hOk : sys1SignedTail sysProg pdaAcc b dataLen pdaOff tagU32 keySeedPtr bump sD = .ok () s1) :
     s1.stackSp = b ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧ s1.rent = sD.rent ∧
     ∃ (sPrep : SvmState) (proposedMem : UInt64 → UInt8),
@@ -2266,7 +2264,7 @@ theorem systemAllocateSigned_ok_spec
     (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 < 2 ^ 64) (hSysId : accKey s0 sysProg = systemProgId)
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 200 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     s0.readU64 (pdaAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s0 pdaAcc = systemProgId ∧
@@ -2419,7 +2417,7 @@ theorem systemAllocateSigned_ok
     (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 < 2 ^ 64) (hSysId : accKey s0 sysProg = systemProgId)
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 200 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     s0.readU64 (pdaAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s0 pdaAcc = systemProgId ∧
@@ -2448,7 +2446,7 @@ theorem cpi_systemAllocateSigned_implies_pda_and_offCurve
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hNotSig : accCallerSigner s0 pdaAcc = false)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAcc) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAcc) :=
@@ -2466,7 +2464,7 @@ theorem systemAssignSigned_ok_spec
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hNewLo : ACC_MEM_LO.toNat ≤ newOwnerKeyPtr.toNat) (hNewNW : newOwnerKeyPtr.toNat + 32 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 pdaAcc = readPubkey s0 newOwnerKeyPtr ∧
@@ -2601,7 +2599,7 @@ theorem systemAssignSigned_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hNewLo : ACC_MEM_LO.toNat ≤ newOwnerKeyPtr.toNat) (hNewNW : newOwnerKeyPtr.toNat + 32 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 pdaAcc = readPubkey s0 newOwnerKeyPtr ∧
@@ -2634,7 +2632,7 @@ theorem cpi_systemAssignSigned_implies_pda_and_offCurve
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hOwnerNe : accOwner s0 pdaAcc ≠ readPubkey s0 newOwnerKeyPtr)
     (hNotSig : accCallerSigner s0 pdaAcc = false)
-    (hRec : ProgramRecordOwn s0 pdaAcc)
+    (hRec : OwnRecord s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAcc) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAcc) :=
@@ -2652,7 +2650,7 @@ theorem tokenInitializeAccount3_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ acc.toNat) (hAccNW : acc.toNat + 253 < 2 ^ 64)
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hOwnLo : ACC_MEM_LO.toNat ≤ ownerKeyPtr.toNat) (hOwnNW : ownerKeyPtr.toNat + 32 < 2 ^ 64)
-    (hRec : ProgramRecordOwn s0 acc)
+    (hRec : OwnRecord s0 acc)
     (hOk : CPI.tokenInitializeAccount3 tokProg acc mint ownerKeyPtr s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 acc = splTokenProgId ∧ s1.readU64 (acc + ABI.accDataLenOffset) = 165 ∧
@@ -3579,8 +3577,8 @@ private theorem mirrorExecTransferChecked_general_core
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     let buf := s0.stackSp - 344
@@ -3904,7 +3902,7 @@ private theorem mirrorExecTransferChecked_general_core
         · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
       · rw [show inv.callerSlots = s0.callerSlots from hPrepSlots] at hAmong
         rw [hIs]
-        exact ⟨authority, by simp, hAuthLo, by omega, (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
+        exact ⟨authority, by simp, hAuthLo, by omega, congrArg CpiAccountInfo.lamportsPtr (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
           memEq32_self sPrep.mem _, memEq32_self sPrep.mem _⟩
     by_cases hSig : accCallerSigner s0 acc = true
     · left
@@ -3949,8 +3947,8 @@ private theorem transferChecked_general_from_prelude
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hExec : mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     (sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
@@ -4092,8 +4090,8 @@ theorem tokenTransferChecked_general_ok_of_model
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     (sPost.stackSp = s0.stackSp - 376 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4175,8 +4173,8 @@ theorem tokenTransferChecked_general_ok
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 authority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 376 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4224,8 +4222,8 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     (sPost.stackSp = s0.stackSp - 448 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4336,8 +4334,8 @@ theorem tokenTransferCheckedSigned_general_ok_spec
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr
         bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧
@@ -4388,8 +4386,8 @@ theorem tokenTransferCheckedSigned_general_ok
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
-    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
-    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
+    (hSrcRec : OwnRecord s0 source) (hDstRec : OwnRecord s0 dest)
+    (hAuthRec : OwnRecord s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
