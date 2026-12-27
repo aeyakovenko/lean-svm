@@ -188,7 +188,10 @@ private def renderBlockGroups (name blocks : String) (count : Nat) (join : Strin
 /-- A part of a fact check: `data` goes into the base module, each of `units` can be checked beside the others
     from the data alone, and `glue` puts them together after them. -/
 private structure FactText where
-  data : String
+  /-- Per function, apart from the others. -/
+  data : List String
+  /-- Names all of `data`. -/
+  whole : String
   units : List String
   glue : String
 
@@ -210,8 +213,8 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
   let funcs := (p.entry, "rawProg.entry") ::
     (List.range p.helpers.size).map fun i => (p.helpers[i]!, s!"rawProg.helpers[{i}]!")
   let indexed := funcs.zipIdx
-  let parts := "".intercalate (indexed.map fun ((f, _), j) =>
-    renderFactsCert s!"{cert}_fn_{j}" certType (entries.filter (·.1.1 == f.name)))
+  let parts := indexed.map fun ((f, _), j) =>
+    renderFactsCert s!"{cert}_fn_{j}" certType (entries.filter (·.1.1 == f.name))
   let keyed := indexed.map fun ((f, _), j) => s!"({reprStr f.name}, {cert}_fn_{j})"
   let whole :=
     s!"def {cert}Parts : _root_.List (_root_.String × {certType}) :=\n  " ++
@@ -274,7 +277,8 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     s!"  ⟨{F}, {tag}PartFunc_{i + 1}, {tag}PartEntry_{i + 1}⟩\n\n"
   let names := wrapLines 4 116
     ("[" ++ ", ".intercalate ((List.range p.helpers.size).map fun i => s!"{tag}Part_{i + 1}") ++ "]")
-  { data := parts ++ whole ++ "".intercalate (perFunc.map (·.1)),
+  { data := parts.zipWith (· ++ ·) (perFunc.map (·.1)),
+    whole,
     units := perFunc.flatMap (·.2.1),
     glue := "".intercalate (perFunc.map (·.2.2)) ++ sitesAll ++ "".intercalate helpers ++
   s!"def checked{kind}Facts : {fr}Checked{kind}Facts rawProg :=\n" ++
@@ -932,6 +936,17 @@ private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) /
 
 /-- Text of node blocks in one module. -/
 private def nodeModuleBytes : Nat := 3000000
+
+/-- Text of facts in one module. -/
+private def factModuleBytes : Nat := 32000000
+
+/-- `texts`, in order, joined into modules of at most `limit` bytes, or one text if it is larger. -/
+private def packData (limit : Nat) (texts : List String) : List String :=
+  let (done, last) := texts.foldl (init := (([] : List String), "")) fun (done, last) t =>
+    if last.isEmpty then (done, t)
+    else if limit < last.utf8ByteSize + t.utf8ByteSize then (last :: done, t)
+    else (done, last ++ t)
+  (if last.isEmpty then done else last :: done).reverse
 
 /-- The data of the lowering certificate: `src` and `vars` are the shared definitions, `blocks` one text
     per block of nodes, which needs both, `mono` is `monoProg` and `cert` is `lowerCert` from its blocks. -/
@@ -1744,18 +1759,16 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
     "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
     "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
-  let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ lowerPre
-  -- The node blocks, cut by the size of their text.
-  let nodeGroups := (lowerText.blocks.foldl (init := (([] : List String), "")) fun (done, last) t =>
-    if last.isEmpty then (done, t)
-    else if nodeModuleBytes < last.utf8ByteSize + t.utf8ByteSize then (done ++ [last], t)
-    else (done, last ++ t)) |> fun (done, last) => if last.isEmpty then done else done ++ [last]
-  let nodeNames := (List.range nodeGroups.length).map (s!"nodes{·}")
+  let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ regText.whole ++ narrowText.whole ++
+    lowerPre
+  let numbered (stem : String) (needs : List String) (texts : List String) :=
+    texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
   let data : List (String × List String × String) :=
     [("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
-    nodeNames.zipWith (fun name text => (name, ["src", "vars"], text)) nodeGroups ++
-    [("spill", [], spillData), ("cell", ["programs"], cellData), ("regFacts", ["programs"], regText.data),
-     ("narrowFacts", ["programs"], narrowText.data)]
+    numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks) ++
+    [("spill", [], spillData), ("cell", ["programs"], cellData)] ++
+    numbered "regFacts" ["programs"] (packData factModuleBytes regText.data) ++
+    numbered "narrowFacts" ["programs"] (packData factModuleBytes narrowText.data)
   return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
