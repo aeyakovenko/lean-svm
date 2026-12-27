@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Math
 
 /-!
 Programs whose branches come together again while the source goes on with what differed (lean-svm#173): limits and
@@ -132,5 +133,15 @@ def leftEntry (input : Ptr) : SolanaM Unit := do
   storeU64 input 24 reserve'
   storeU64 input 32 (buffer - fromBuffer)
   storeU64 input 40 rewards'
+
+/-- A quotient that stops at the largest word. Below its test, `mulDiv64` has branches that end in one place with
+one and the same source left, of which what each of them knows would make two different forms. -/
+def quotientEntry (input : Ptr) : SolanaM Unit := do
+  let a ← loadU64 input
+  let d ← loadU64 input 8
+  let z ← loadU64 input 16
+  let v ← if d ≤ a >>> 32 then pure 18446744073709551615 else LeanSVM.Math.mulDiv64 a 1000000 d
+  let w := if v == 18446744073709551615 then v else if v * z == a * 10000 then v else v + 1
+  log64 v w 0 0 0
 
 end LeanSVM.Verify.MeaningJoinTest

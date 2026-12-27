@@ -113,7 +113,7 @@ refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
 arith=LeanSVM.Verify.MeaningArithTest
 join=LeanSVM.Verify.MeaningJoinTest
 mem=LeanSVM.Verify.MeaningMemTest
-for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$join.leftEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry" "$own.logEntry" "$own.hashEntry"; do
+for d in "$own.viewEntry" "$own.valueEntry" "$own.boolEntry" "$own.lambdaEntry" "$own.doneEntry" "$own.flagEntry" "$own.tellEntry" "$own.keyEntry" "$own.roundedEntry" "$own.quoteEntry" "$own.boolJoinEntry" "$join.capEntry" "$join.ageEntry" "$join.noteEntry" "$join.bandEntry" "$join.leftEntry" "$join.quotientEntry" "$arith.entry" "$mem.entry" "$own.twoWaysEntry" "$own.logEntry" "$own.hashEntry"; do
   passes "${d%.*}" "$d" certifiedElf_so
 done
 passes "$sys" "$sys.clockHelperEntry" certifiedElf_so

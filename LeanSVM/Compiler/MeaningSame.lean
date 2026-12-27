@@ -2228,6 +2228,14 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   if let some written ← attempt? (withPassed? jumps) then
     if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
+  -- Where all jumps have the same source as it is written, that is the source of the join. What each of them knows
+  -- would rewrite it in its own way, and two such forms of one term have little in common. What is known is still
+  -- stated: it comes from the hypotheses of the jumps.
+  if jumps.size ≥ 2 then
+    let written ← jumps.mapM fun j => j.goal.withContext do return (← sides j.goal).2
+    if written.all (some · == written[0]?) && !jumps.all (some ·.source.expr == jumps[0]?.map (·.source.expr)) then
+      if let some gs ← joined? jumps fun j => j.goal.withContext do return { expr := (← sides j.goal).2 } then
+        return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
   if jumps.size < 2 then return jumps.map (·.goal)
   -- One of the sources may be further along.
