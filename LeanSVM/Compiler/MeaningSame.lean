@@ -317,6 +317,17 @@ theorem ite_instance {α : Type} (c : Prop) (i j : Decidable c) (x y : α) : @it
   cases Subsingleton.elim i j
   rfl
 
+-- A fact may name a word where another one has what the condition says that it is.
+theorem written64 (x y k : UInt64) : (if x = k then x else y) = if x = k then k else y := by
+  split
+  next h => exact h
+  next => rfl
+
+theorem written8 (x y k : UInt8) : (if x = k then x else y) = if x = k then k else y := by
+  split
+  next h => exact h
+  next => rfl
+
 theorem bind_congr {α β : Type} {a b : SolanaM α} (h : a = b) (f : α → SolanaM β) : (a >>= f) = (b >>= f) := by
   rw [h]
 
@@ -1064,6 +1075,47 @@ def innerCondition? (e : Expr) : Option (Expr × Expr) := do
     ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
   return (i.getArg! 1, i.getArg! 2)
 
+/-- A function of the program that returns a word, a byte or a truth value. -/
+def scalarFunction (env : Environment) (n : Name) : Bool :=
+  let library := (env.getModuleIdxFor? n).any fun i =>
+    let root := env.header.moduleNames[i.toNat]!.getRoot
+    root == `Init || root == `Std || root == `Lean
+  let rec scalar : Expr → Bool
+    | .forallE _ _ b _ => scalar b
+    | t => t.isConstOf ``UInt64 || t.isConstOf ``UInt8 || t.isConstOf ``Bool
+  !library && match env.find? n with
+    | some (.defnInfo d) => d.type.isForall && scalar d.type
+    | _ => false
+
+/-- The first `if x = k then x else y` in `e`, and the lemma that writes `k` in it. -/
+def namedInIf? (e : Expr) : Option (Expr × Expr) := do
+  let i ← e.find? fun i => i.isAppOfArity ``ite 5 && !i.hasLooseBVars &&
+    ((i.getArg! 1).eq?.any fun (t, x, k) => (t.isConstOf ``UInt64 || t.isConstOf ``UInt8) && x != k &&
+      i.getArg! 3 == x)
+  let (t, x, k) ← (i.getArg! 1).eq?
+  let lemmaName := if t.isConstOf ``UInt64 then ``written64 else ``written8
+  return (i, mkApp3 (mkConst lemmaName) x (i.getArg! 4) k)
+
+/-- `c` with `k` written in every `if x = k then x else y`, and the proof of the equation with `c`. -/
+partial def writeNamed (c : Expr) (proof : Expr) (fuel := 64) : MetaM (Expr × Expr) := do
+  let some (i, eq) := namedInIf? c | return (c, proof)
+  let some (_, _, to) := (← inferType eq).eq? | return (c, proof)
+  let body ← kabstract c i
+  if fuel == 0 || !body.hasLooseBVars then return (c, proof)
+  let step ← mkCongrArg (.lam `x (← inferType i) body .default) eq
+  writeNamed (body.instantiate1 to) (← mkEqTrans proof step) (fuel - 1)
+
+/-- `f` with the program's functions unfolded and what the conditions name written. One fact can name a call where
+another has what the function does, and a word where another has what the condition says that it is. -/
+def inFull (f : Fact) : MetaM Fact := do
+  -- Unfolding has no proof of its own.
+  let unfolded ← deltaExpand f.cond (scalarFunction (← getEnv))
+  let (c, eq) ← writeNamed unfolded (← mkEqRefl unfolded)
+  if c == f.cond then return f
+  let value := mkConst (if f.holds then ``True else ``False)
+  let start ← mkExpectedTypeHint f.proof (← mkEq unfolded value)
+  return { f with cond := c, proof := ← mkEqTrans (← mkEqSymm eq) start }
+
 /-- The proof that `f` is wrong beside the facts `known`, if it is by itself or the opposite of one of them. -/
 def wrong? (known : Array Fact) (f : Fact) : MetaM (Option Expr) := do
   if f.cond.isFalse && f.holds then return some (← mkOfEqTrue f.proof)
@@ -1205,12 +1257,14 @@ def lastValue? : MetaM (Option FVarId) := do
 
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
-partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
-  if let some h ← lastValue? then return ← closeOrFail (← subst g h) splits
+partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
+  if let some h ← lastValue? then return ← closeOrFailAs full (← subst g h) splits
   let close (wrong : Expr) : SameM Unit := do g.assign (← mkFalseElim (← g.getType) wrong)
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
-  let given ← (← conditions).mapM fun f => do
+  let facts ← conditions
+  let facts ← if full then facts.mapM (inFull ·) else pure facts
+  let given ← facts.mapM fun f => do
     if (f.cond.find? (constants.contains ·)).isNone then return f
     if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
     let c ← settle #[] f.cond
@@ -1238,12 +1292,24 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     if let some (c, inst) := known.findSome? fun f => innerCondition? f.cond then
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
         let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
-        closeOrFail m.mvarId! (splits - 1)
+        closeOrFailAs full m.mvarId! (splits - 1)
         mkLambdaFVars #[h] m
       let yes ← branch c
       let no ← branch (mkNot c)
       return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
   throwTacticEx `svm_same g "values differ"
+
+/-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
+are spent on the same conditions, and only then in full. -/
+def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
+  let s ← Tactic.saveState
+  try closeOrFailAs false g splits
+  catch e =>
+    s.restore
+    try closeOrFailAs true g splits
+    catch _ =>
+      s.restore
+      throw e
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/

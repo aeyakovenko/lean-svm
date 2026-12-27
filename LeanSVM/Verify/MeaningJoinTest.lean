@@ -1,4 +1,5 @@
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Compiler.MeaningSame
 import LeanSVM.Math
 
 /-!
@@ -177,5 +178,77 @@ def zeroStrideEntry (input : Ptr) : SolanaM Unit := do
     log64 x y 0 0 0
   else
     SolanaM.fail 1
+
+/-! Two paths that no input takes, each because of two facts that `svm_same` has to read in full. -/
+
+/-- A choice that stays a call. -/
+@[noinline] def pickWord (b x y : UInt64) : UInt64 := if b != 0 then x else y
+
+/-- One fact names the call and another one has what it does. -/
+example (x a b : UInt64) (h0 : ¬a = 0) (h1 : a ≤ b) (h2 : b ≤ a)
+    (h3 : (if b ≤ (if a = 0 then b else a) then (if a = 0 then b else a) - b else 0) +
+      (if (if a = 0 then b else a) ≤ b then b - (if a = 0 then b else a) else 0) ≤ x)
+    (h4 : ¬(if b ≤ pickWord a a b then pickWord a a b - b else 0) +
+      (if pickWord a a b ≤ b then b - pickWord a a b else 0) ≤ x) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-- One fact names a word where the opposite one has the constant that it is there, under more conditions than are
+split. -/
+example (m p q r s a b c d e g : UInt64)
+    (h1 : (if (if m = 18446744073709551615 then 18446744073709551615 else if m * p = q * (if r ≤ s then s - r else
+      0) then m else m + 1) ≤ ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b)
+      else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else
+      d) + d) ≤ e then ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d
+      then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) +
+      e) ≤ g then ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d
+      then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then
+      ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g)
+      then (if m = 18446744073709551615 then 18446744073709551615 else if m * p = q * (if r ≤ s then s - r
+      else 0) then m else m + 1) else ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a
+      else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) +
+      c) else d) + d) ≤ e then ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) +
+      c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d)
+      else e) + e) ≤ g then ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c)
+      + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d)
+      ≤ e then ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if
+      (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else
+      g) + g)) ≤ ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤
+      d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e
+      then ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if
+      a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) ≤ g then
+      ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if
+      a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if
+      a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else
+      b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g))
+    (h2 : ¬(if (if m = 18446744073709551615 then m else if m * p = q * (if r ≤ s then s - r else 0) then m else m +
+      1) ≤ ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d
+      then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then
+      ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) ≤ g then ((if
+      ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤
+      c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g) then (if m =
+      18446744073709551615 then m else if m * p = q * (if r ≤ s then s - r else 0) then m else m + 1) else
+      ((if ((if ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then
+      ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if
+      ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b
+      then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) ≤ g then ((if
+      ((if ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if a ≤
+      b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤
+      c then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) else g) + g)) ≤ ((if ((if ((if
+      ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b
+      then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if a ≤ b
+      then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c
+      then (if a ≤ b then a else b) else c) + c) else d) + d) else e) + e) ≤ g then ((if ((if ((if (if a ≤ b
+      then a else b) ≤ c then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c
+      then (if a ≤ b then a else b) else c) + c) else d) + d) ≤ e then ((if ((if (if a ≤ b then a else b) ≤ c
+      then (if a ≤ b then a else b) else c) + c) ≤ d then ((if (if a ≤ b then a else b) ≤ c then (if a ≤ b
+      then a else b) else c) + c) else d) + d) else e) + e) else g) + g)) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
 
 end LeanSVM.Verify.MeaningJoinTest
