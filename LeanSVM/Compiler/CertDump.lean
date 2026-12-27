@@ -746,7 +746,9 @@ private def renderHelperBinding (h : HelperBinding) : String :=
 
 Each node writes out its whole `varMap` and the path to its code, so one literal for the
 certificate grows with the square of the program and elaborates worse than that. Here equal
-tails of `varMap`s are one definition each, and each instruction of the source is one. -/
+tails of `varMap`s and instructions of the source are written once. One used twice or more
+is a definition; one used once is written where it is used, so that Lean does not hold a
+constant for it. -/
 
 /-- Nodes in one chunk theorem. -/
 private def chunkSize : Nat := 8
@@ -756,6 +758,31 @@ private def textPieceInsns : Nat := 64
 private structure Share where
   maps : Std.HashMap (String × String) String := {}
   defs : Array String := #[]
+  nodes : Array String := #[]
+
+/-- A use of shared text `i`, in text that is not yet resolved; `kind` is `s` (source) or `v` (variables). -/
+private def useMark (kind : String) (i : Nat) : String := s!"\x01{kind}{i}\x01"
+
+private def resolveUses (at_ : String → Nat → String) (text : String) : String := Id.run do
+  let mut out := ""
+  let mut mark := false
+  for part in text.splitOn "\x01" do
+    out := out ++ if mark then at_ (part.take 1).toString (part.drop 1).toNat! else part
+    mark := !mark
+  return out
+
+private def countUses (size : String → Nat) (texts : List (Array String)) : Array Nat × Array Nat := Id.run do
+  let mut src := Array.replicate (size "s") 0
+  let mut vars := Array.replicate (size "v") 0
+  for group in texts do
+    for text in group do
+      let mut mark := false
+      for part in text.splitOn "\x01" do
+        if mark then
+          let i := (part.drop 1).toNat!
+          if (part.take 1).toString == "s" then src := src.modify i (· + 1) else vars := vars.modify i (· + 1)
+        mark := !mark
+  return (src, vars)
 
 /-- Names of the source code definitions, by declaration index and path (`findMonoPath`). -/
 abbrev CodeNames := Std.HashMap (Nat × List Nat) String
@@ -764,7 +791,8 @@ private def renderArg {α : Type} [Repr α] (a : α) : String :=
   "(" ++ collapseSpaces (shortenPrefixes (reprStr a)) ++ ")"
 
 /-- One definition for each instruction of `c`, the code after it first: one literal for a
-    whole function is too deep to elaborate. Returns the name of the definition of `c`. -/
+    whole function is too deep to elaborate. Returns the mark of `c`; the text of `c` marks
+    the code after it. -/
 private partial def shareSource (idx : Nat) (path : List Nat) (c : MonoCode) :
     StateM (CodeNames × Array String) String := do
   let child (step : Nat) (d : MonoCode) := shareSource idx (path ++ [step]) d
@@ -786,27 +814,34 @@ private partial def shareSource (idx : Nat) (path : List Nat) (c : MonoCode) :
       pure s!".cases {scrut} [{", ".intercalate items.toList}] {d}"
     | .ret v => pure s!".ret {v}"
     | .unreach => pure ".unreach"
-  let name := s!"src_{(← get).1.size}"
-  modify fun (names, defs) => (names.insert (idx, path) name,
-    defs.push s!"def {name} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := {text}")
+  let name := useMark "s" (← get).2.size
+  modify fun (names, defs) => (names.insert (idx, path) name, defs.push text)
   return name
 
-def renderMonoProg (p : MonoProgram) : String × CodeNames :=
+/-- The text of `p` with the marks of its source code, and the texts that the marks stand for. -/
+private def shareMono (p : MonoProgram) : String × CodeNames × Array String :=
   let one (x : MonoDecl × Nat) : StateM (CodeNames × Array String) String := do
     let body ← shareSource x.2 [] x.1.body
     pure s!"⟨{reprStr x.1.name}, {reprStr x.1.params}, {body}⟩"
-  let (decls, names, defs) := (p.decls.zipIdx.mapM one).run ({}, #[])
-  ("\n".intercalate defs.toList ++ "\n\n" ++
-    "def monoProg : _root_.LeanSVM.Compiler.LowerSource.MonoProgram :=\n  " ++
-    s!"⟨{reprStr p.entry}, [{", ".intercalate decls}]⟩", names)
+  let (decls, names, src) := (p.decls.zipIdx.mapM one).run ({}, #[])
+  ("def monoProg : _root_.LeanSVM.Compiler.LowerSource.MonoProgram :=\n  " ++
+    s!"⟨{reprStr p.entry}, [{", ".intercalate decls}]⟩", names, src)
+
+private def srcDef (i : Nat) (body : String) : String :=
+  s!"def src_{i} : _root_.LeanSVM.Compiler.LowerSource.MonoCode := {body}"
+
+/-- `monoProg` with one definition for each instruction. -/
+def renderMonoProg (p : MonoProgram) : String :=
+  let (mono, _, src) := shareMono p
+  let named := resolveUses (fun _ i => s!"src_{i}")
+  "\n".intercalate (src.mapIdx fun i t => srcDef i (named t)).toList ++ "\n\n" ++ named mono
 
 private def shareEntry (tail entry : String) : StateM Share String := do
   if let some name := (← get).maps[(entry, tail)]? then return name
-  let name := s!"vars_{(← get).maps.size}"
+  let name := useMark "v" (← get).defs.size
   modify fun st => { st with
     maps := st.maps.insert (entry, tail) name,
-    defs := st.defs.push
-      s!"def {name} : _root_.LeanSVM.Compiler.LowerCertificate.VarMap := {entry} :: {tail}" }
+    defs := st.defs.push s!".cons {entry} {tail}" }
   return name
 
 private def codeName (names : CodeNames) (decls : List MonoDecl) (c : MonoCode) : String :=
@@ -818,7 +853,7 @@ private def codeName (names : CodeNames) (decls : List MonoDecl) (c : MonoCode) 
       | none => go (idx + 1) rest
   go 0 decls
 
-private def shareNode (names : CodeNames) (decls : List MonoDecl) (i : Nat) (n : LowerNode) :
+private def shareNode (names : CodeNames) (decls : List MonoDecl) (n : LowerNode) :
     StateM Share Unit := do
   let code := codeName names decls n.srcCode
   let vars ← n.varMap.foldrM
@@ -827,57 +862,76 @@ private def shareNode (names : CodeNames) (decls : List MonoDecl) (i : Nat) (n :
     s!"⟨{n.id}, {code}, {renderIRLoc n.irLoc}, {vars}, " ++
     s!"{reprStr n.jpMap}, {reprStr n.callDepth?}, {shortenPrefixes (reprStr n.rule)}, " ++
     s!"{reprStr n.succs}, {renderKontMode n.kont}⟩"
-  modify fun st => { st with
-    defs := st.defs.push
-      s!"def node_{i} : _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n{wrapLines 2 116 body}" }
+  modify fun st => { st with nodes := st.nodes.push body }
+
+private def blocksOf (c : LowerCert) : Nat := (c.nodes.size + 63) / 64
 
 private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) / chunkSize
 
-private def renderLowerCert (names : CodeNames) (decls : List MonoDecl) (c : LowerCert) : String :=
+/-- `monoProg` and `lowerCert`. A node is written in its block; `named` are the nodes that something
+    else refers to, and those are definitions. -/
+private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List Nat) : String × String :=
+  let (monoText, names, src) := shareMono mono
   let st := ((List.range c.nodes.size).forM fun i => do
-    if let some n := c.nodes[i]? then shareNode names decls i n).run {} |>.2
-  let chunks := (List.range (chunkCount c)).map fun k =>
-    let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
-    s!"def chunk_{k} : _root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode :=\n  [" ++
-      ", ".intercalate (ids.map fun i => s!"node_{i}") ++ "]"
-  let hs := c.helpers.toList.map renderHelperBinding
-  let hsStr :=
-    if hs.isEmpty then "#[]"
-    else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
-  -- `rest_k` is the nodes from chunk `k` on. An array built by appending or pushing is
-  -- quadratic for the kernel, and a chain of conses is walked once.
-  let ty := "_root_.List _root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
-  -- The same nodes in blocks of 64, which is what the checks look a node up in (`NodeTable`).
-  let blockCount := (c.nodes.size + 63) / 64
+    if let some n := c.nodes[i]? then shareNode names mono.decls n).run {} |>.2
+  let (srcUses, varUses) := countUses (fun k => if k == "s" then src.size else st.defs.size)
+    [#[monoText], src, st.defs, st.nodes]
+  -- A mark is the name if the text is a definition, else the text itself. Marks point to smaller indices.
+  let inline (srcText varText : Array String) := resolveUses fun k i =>
+    if k == "s" then srcText[i]! else varText[i]!
+  let (srcText, srcDefs) := src.zipIdx.foldl (init := (Array.mkEmpty src.size, #[])) fun (texts, defs) (t, i) =>
+    let body := inline texts #[] t
+    if srcUses[i]! < 2 then (texts.push s!"({body})", defs)
+    else (texts.push s!"src_{i}", defs.push (srcDef i (wrapLines 2 116 body).trimAsciiStart.toString))
+  let (varText, varDefs) := st.defs.zipIdx.foldl (init := (Array.mkEmpty st.defs.size, #[]))
+    fun (texts, defs) (t, i) =>
+      let body := inline #[] texts t
+      if varUses[i]! < 2 then (texts.push s!"({body})", defs)
+      else (texts.push s!"vars_{i}", defs.push
+        (s!"def vars_{i} : _root_.LeanSVM.Compiler.LowerCertificate.VarMap := data_term%\n" ++ wrapLines 2 116 body))
+  let nodeTexts := st.nodes.map fun t => wrapLines 2 116 (inline srcText varText t)
+  let namedSet : Std.HashSet Nat := Std.HashSet.ofList named
+  let nodeTy := "_root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
+  let ty := s!"_root_.List {nodeTy}"
+  let nodeDefs := (List.range c.nodes.size).filterMap fun i =>
+    if namedSet.contains i then some s!"def node_{i} : {nodeTy} := data_term%\n{nodeTexts[i]!}" else none
+  -- The nodes in blocks of 64, which is what the checks look a node up in (`NodeTable`).
+  let blockCount := blocksOf c
   let blocks := (List.range blockCount).map fun b =>
     let ids := (List.range' (b * 64) 64).filter (· < c.nodes.size)
-    s!"def block_{b} : {ty} := data_term%\n" ++
-      wrapLines 2 116 ("[" ++ ", ".intercalate (ids.map fun i => s!"node_{i}") ++ "]")
+    s!"def block_{b} : {ty} := data_term%\n  [\n" ++
+      ",\n".intercalate (ids.map fun i => if namedSet.contains i then s!"  node_{i}" else nodeTexts[i]!) ++ "]"
   let blockText :=
     "\n".intercalate blocks ++ "\n" ++
     s!"def nodeBlocks : _root_.List ({ty}) := data_term%\n" ++
       wrapLines 2 116 ("[" ++ ", ".intercalate ((List.range blockCount).map (s!"block_{·}")) ++ "]") ++ "\n" ++
     "theorem nodeBlocks_full : _root_.LeanSVM.Compiler.fullBlocks nodeBlocks = true := by kernel_rfl"
-  let rests := (List.range (chunkCount c)).reverse.map fun k =>
-    let ids := (List.range' (k * chunkSize) chunkSize).filter (· < c.nodes.size)
-    s!"def rest_{k} : {ty} :=\n  " ++
-      "".intercalate (ids.map fun i => s!"node_{i} :: ") ++ s!"rest_{k + 1}"
-  "\n".intercalate st.defs.toList ++ "\n\n" ++ "\n".intercalate chunks ++ "\n\n" ++
-  s!"def rest_{chunkCount c} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
-  s!"{blockText}\n\n" ++
-  "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-    s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩"
+  -- `rest_b` is the nodes from block `b` on: the walk over all of them.
+  let rests := (List.range blockCount).reverse.map fun b =>
+    s!"def rest_{b} : {ty} :=\n  block_{b} ++ rest_{b + 1}"
+  let hs := c.helpers.toList.map renderHelperBinding
+  let hsStr :=
+    if hs.isEmpty then "#[]"
+    else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
+  ("\n".intercalate srcDefs.toList ++ "\n\n" ++ inline srcText #[] monoText,
+   "\n".intercalate varDefs.toList ++ "\n\n" ++ "\n".intercalate nodeDefs ++ "\n\n" ++
+   s!"{blockText}\n\n" ++
+   s!"def rest_{blockCount} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
+   "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
+     s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩")
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. The last list proves those tables, one field each. -/
-private def renderLowerChecks (ctx : LowerCtx) : String × List String × String × List String :=
+private def renderLowerChecks (ctx : LowerCtx) (tbl : LowerABIEndToEnd.ABITables) :
+    String × List String × String × List String :=
   let c := "_root_.LeanSVM.Compiler."
+  let perBlock := 64 / chunkSize
+  let slice (b j : Nat) := s!"((block_{b}.drop {j * chunkSize}).take {chunkSize})"
   let ctxText := "⟨monoProg, monoRodata, rawProg, lowerCert⟩"
   let pred :=
     s!"{c}LowerStackCell.checkCellNode\n" ++
     s!"    checkedRegFacts.cert checkedNarrowFacts.cert {ctxText}"
-  -- The checks that scan all nodes read these instead.
-  let tbl := LowerABIEndToEnd.buildABITables ctx
+  -- The checks that scan all nodes read `tbl` instead.
   let fields : List (String × String) :=
     [("modes", reprStr tbl.modes), ("scalarOk", reprStr tbl.scalarOk),
      ("scalarOkBool", reprStr tbl.scalarOkBool), ("scalarOkErased", reprStr tbl.scalarOkErased),
@@ -894,13 +948,21 @@ private def renderLowerChecks (ctx : LowerCtx) : String × List String × String
   (tables ++ s!"def nodePred : {c}LowerCertificate.LowerNode → _root_.Bool :=\n" ++
     s!"  {c}LowerStackCell.checkCellNodeWith abiTables\n" ++
     s!"    regFactsCert narrowFactsCert {ctxText}\n\n",
+  -- Chunk `k` is `chunkSize` nodes of block `k / (64 / chunkSize)`.
   (List.range (chunkCount ctx.cert)).map fun k =>
-    s!"theorem chunkOk_{k} : chunk_{k}.all nodePred = true := by decide +kernel",
-  s!"theorem restOk_{chunkCount ctx.cert} : rest_{chunkCount ctx.cert}.all nodePred = true := _root_.rfl\n" ++
-  "\n".intercalate ((List.range (chunkCount ctx.cert)).reverse.map fun k =>
-    s!"theorem restOk_{k} : rest_{k}.all nodePred = true :=\n" ++
-    s!"  {c}CertChunk.all_of_split (a := chunk_{k}) (b := rest_{k + 1}) (by kernel_rfl) " ++
-      s!"chunkOk_{k} restOk_{k + 1}") ++ "\n\n" ++
+    s!"theorem chunkOk_{k} : {slice (k / perBlock) (k % perBlock)}.all nodePred = true := by decide +kernel",
+  s!"theorem restOk_{blocksOf ctx.cert} : rest_{blocksOf ctx.cert}.all nodePred = true := _root_.rfl\n" ++
+  "\n".intercalate ((List.range (blocksOf ctx.cert)).reverse.map fun b =>
+    let first := b * perBlock
+    let count := min perBlock (chunkCount ctx.cert - first)
+    let join := (List.range count).foldr (init := "_root_.rfl") fun j rest =>
+      let after := if j + 1 == count then "[]" else s!"(block_{b}.drop {(j + 1) * chunkSize})"
+      s!"({c}CertChunk.all_of_split (a := {slice b j}) (b := {after}) (by kernel_rfl)\n    " ++
+        s!"chunkOk_{first + j}\n    {rest})"
+    s!"theorem blockOk_{b} : block_{b}.all nodePred = true :=\n  {join}\n" ++
+    s!"theorem restOk_{b} : rest_{b}.all nodePred = true :=\n" ++
+    s!"  {c}CertChunk.all_of_split (a := block_{b}) (b := rest_{b + 1}) (by kernel_rfl) " ++
+      s!"blockOk_{b} restOk_{b + 1}") ++ "\n\n" ++
   "theorem nodes_eq_rest : lowerCert.nodes.toList = rest_0 := by kernel_rfl\n\n" ++
   "theorem nodesOk : lowerCert.nodes.toList.all nodePred = true := by\n  rw [nodes_eq_rest]\n  exact restOk_0\n\n" ++
   "theorem lowerNodesOk : lowerCert.nodes.toList.all\n" ++
@@ -1296,13 +1358,14 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++
     "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
-  let (monoText, srcNames) := renderMonoProg ev.monoProg
+  let abi := LowerABIEndToEnd.buildABITables ctx
+  let (monoText, lowerText) := renderLowerData ev.monoProg ev.lowerCert (abi.badBodyNodes.map (·.id))
   let dataDefs :=
     monoText ++ "\n\n" ++
     "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
     s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
-    s!"{renderLowerCert srcNames ev.monoProg.decls ev.lowerCert}\n\n" ++
+    s!"{lowerText}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
     renderOptCert res.optCert ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
@@ -1316,7 +1379,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n" ++
     renderSpillCert "spillCert" spillCert
-  let (lowerPre, chunkThms, lowerPost, tableThms) := renderLowerChecks ctx
+  let (lowerPre, chunkThms, lowerPost, tableThms) := renderLowerChecks ctx abi
   let lowerChecks : List (String × String) :=
     [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
      ("lowerCFG", "checkProgramCFG rawProg"),

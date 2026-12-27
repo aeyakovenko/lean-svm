@@ -448,7 +448,7 @@ private def readBackParts (env : Environment) (entry : Name) :
   return (m, ← MeaningGen.renderEach m (toString entry) (meaningSig env))
 
 private def readBackDecls (m : MonoProgram) (functions : List MeaningGen.FunctionText) (rest : String) : String :=
-  (CertDump.renderMonoProg m).1 ++ "\n\n" ++
+  CertDump.renderMonoProg m ++ "\n\n" ++
   "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata := []\n\n" ++
   String.join (functions.map (·.marked)) ++ rest
 
