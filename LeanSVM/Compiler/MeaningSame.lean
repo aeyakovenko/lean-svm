@@ -906,6 +906,8 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
       if v.isFVar || v.isAppOf ``OfNat.ofNat then
         out := out.push (x, v, ← mkEqSymm d.toExpr)
         continue
+      -- Two values of one name are left as an equation of terms once one of them stands for it.
+      if !x.isFVar && (x.find? (· == v)).isSome then continue
       out := out.push (v, x, d.toExpr)
       if (v.find? (·.isAppOf ``ite)).isSome then
         let known ← known?.getDM conditions
@@ -1165,12 +1167,16 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
     let some wrong ← wrongNumbers? (known.push (← factOf e h false)) | return none
     return some (← mkAppOptM ``Classical.byContradiction #[e, ← mkLambdaFVars #[h] wrong])
 
+/-- The last equation that says what a variable stands for. -/
+def lastValue? : MetaM (Option FVarId) := do
+  (← getLCtx).foldlM (init := none) fun last d => do
+    unless d.userName.eraseMacroScopes == valueName do return last
+    return if (← instantiateMVars d.type).eq?.any (·.2.2.isFVar) then some d.fvarId else last
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
-  let values := (← getLCtx).decls.toList.filterMap fun d? => d?.bind fun d =>
-    if d.userName.eraseMacroScopes == valueName then some d.fvarId else none
-  if let some h := values.getLast? then return ← closeOrFail (← subst g h) splits
+  if let some h ← lastValue? then return ← closeOrFail (← subst g h) splits
   let close (wrong : Expr) : SameM Unit := do g.assign (← mkFalseElim (← g.getType) wrong)
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
@@ -1228,9 +1234,7 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       g.assign (← mkEqTrans (← l'.getProof) (← mkEqSymm (← r'.getProof)))
       return
     -- The source may have computed again what a variable stands for.
-    let values := (← getLCtx).decls.toList.filterMap fun d? => d?.bind fun d =>
-      if d.userName.eraseMacroScopes == valueName then some d.fvarId else none
-    if let some h := values.getLast? then
+    if let some h ← lastValue? then
       let g ← subst g h
       -- What is known can be about that value as the source writes it.
       return ← g.withContext do
