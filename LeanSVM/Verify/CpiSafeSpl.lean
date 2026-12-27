@@ -33,10 +33,10 @@ open LeanSVM.CPI in
 /-- The text of the shared function of `CPI`, which is private there: the same, so equal to it by unfolding. -/
 private def execText (tokProg : AccountView) (accs4Ptr : Ptr)
     (amount : UInt64) (decimals : UInt8) (signersPtr : Ptr) : SolanaM Unit := do
-  let source    ← loadU64 accs4Ptr 0
-  let mint      ← loadU64 accs4Ptr 8
-  let dest      ← loadU64 accs4Ptr 16
-  let authority ← loadU64 accs4Ptr 24
+  let source    ← inputAddr (← loadU64 accs4Ptr 0) (ABI.accDataLenOffset + 8)
+  let mint      ← inputAddr (← loadU64 accs4Ptr 8) (ABI.accDataLenOffset + 8)
+  let dest      ← inputAddr (← loadU64 accs4Ptr 16) (ABI.accDataLenOffset + 8)
+  let authority ← inputAddr (← loadU64 accs4Ptr 24) (ABI.accDataLenOffset + 8)
   let buf ← stackAlloc 344
   let metas := buf + 40
   let infos := buf + 104
@@ -60,8 +60,10 @@ private def execText (tokProg : AccountView) (accs4Ptr : Ptr)
 /-- The same with the tables as `marshalLayout`. -/
 private def execBody (tokProg : AccountView) (accs4 : Ptr) (amount : UInt64) (decimals : UInt8) (signers : Ptr) :
     SolanaM Unit :=
-  loadU64 accs4 0 >>= fun source => loadU64 accs4 8 >>= fun mint => loadU64 accs4 16 >>= fun dest =>
-  loadU64 accs4 24 >>= fun authority =>
+  loadU64 accs4 0 >>= fun w => inputAddr w (ABI.accDataLenOffset + 8) >>= fun source =>
+  loadU64 accs4 8 >>= fun w => inputAddr w (ABI.accDataLenOffset + 8) >>= fun mint =>
+  loadU64 accs4 16 >>= fun w => inputAddr w (ABI.accDataLenOffset + 8) >>= fun dest =>
+  loadU64 accs4 24 >>= fun w => inputAddr w (ABI.accDataLenOffset + 8) >>= fun authority =>
   stackAlloc 344 >>= fun buf =>
     (storeU8 (buf + 328) 0 12 >>= fun _ => storeU64 (buf + 328) 1 amount >>= fun _ =>
       storeU8 (buf + 328) 9 decimals) >>= fun _ =>
@@ -142,6 +144,11 @@ private theorem field {buf : Ptr} {k : UInt64} (top : buf.toNat + k.toNat ≤ st
   have small : stackCell.toNat + 1 < 2 ^ 64 := by decide
   exact add_toNat (by omega)
 
+private theorem inputAddr_quiet (p room : UInt64) : CpiSafeBound.Quiet (inputAddr p room) := by
+  unfold inputAddr
+  exact CpiSafeBound.Quiet.bind (require_quiet _ _) fun _ =>
+    CpiSafeBound.Quiet.bind (require_quiet _ _) fun _ => CpiSafeBound.Quiet.pure _
+
 /-- The call, when the four account pointers are stored at `a4`. -/
 private theorem exec_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {accs : List AccountView} {s : SvmState}
     (holds : Holds accs s) {tokProg source mint dest authority : AccountView} {a4 : Ptr} {amount : UInt64}
@@ -152,17 +159,28 @@ private theorem exec_same (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) {
     (room : AllocBound.frameTop callDepthCpi + 344 ≤ s.stackSp.toNat)
     (seeds : SeedsKept s.stackSp s.mem signers (if signers == 0 then 0 else 1)) :
     Same C (execText tokProg a4 amount decimals signers) s := by
-  have load : ∀ (off v : Ptr) (next : Ptr → SolanaM Unit), s.readU64 (a4 + off) = v → Same C (next v) s →
-      Same C (loadU64 a4 off >>= next) s := by
-    intro off v next read rest
+  have load : ∀ (off v : Ptr) (next : Ptr → SolanaM Unit), s.readU64 (a4 + off) = v → v ∈ accs →
+      Same C (next v) s →
+      Same C (loadU64 a4 off >>= fun w => inputAddr w (ABI.accDataLenOffset + 8) >>= next) s := by
+    intro off v next read member rest
     refine quiet_bind (loadU64_quiet _) fun got t run _ => ?_
     have same : SvmStep.ok (s.readU64 (a4 + off)) s = SvmStep.ok got t := run
     obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj same
     rw [read]
+    refine quiet_bind (inputAddr_quiet _ _) fun got t run _ => ?_
+    have input := holds.input v member
+    obtain ⟨cs, -, room, -⟩ := input.recorded
+    have fits : v.toNat + (ABI.accDataLenOffset + 8).toNat < 2 ^ 64 := by
+      change v.toNat + 88 < 2 ^ 64
+      have grow : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+      omega
+    rw [inputAddr_ok input.low fits] at run
+    obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj run
     exact rest
   rw [text_eq]
   unfold execBody
-  refine load 0 source _ r0 (load 8 mint _ r8 (load 16 dest _ r16 (load 24 authority _ r24 ?_)))
+  refine load 0 source _ r0 sourceIn (load 8 mint _ r8 mintIn (load 16 dest _ r16 destIn
+    (load 24 authority _ r24 authorityIn ?_)))
   have cell := holds.stack
   have top : stackCell.toNat + 8 ≤ ACC_MEM_LO.toNat := by decide
   refine frame_same covers holds 344 (by decide) room
