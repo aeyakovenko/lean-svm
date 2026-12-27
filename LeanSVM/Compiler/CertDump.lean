@@ -930,9 +930,21 @@ private def blocksOf (c : LowerCert) : Nat := (c.nodes.size + 63) / 64
 
 private def chunkCount (c : LowerCert) : Nat := (c.nodes.size + chunkSize - 1) / chunkSize
 
+/-- Text of node blocks in one module. -/
+private def nodeModuleBytes : Nat := 3000000
+
+/-- The data of the lowering certificate: `src` and `vars` are the shared definitions, `blocks` one text
+    per block of nodes, which needs both, `mono` is `monoProg` and `cert` is `lowerCert` from its blocks. -/
+private structure LowerText where
+  src : String
+  mono : String
+  vars : String
+  blocks : List String
+  cert : String
+
 /-- `monoProg` and `lowerCert`. A node is written in its block; `named` are the nodes that something
     else refers to, and those are definitions. -/
-private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List Nat) : String × String :=
+private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List Nat) : LowerText :=
   let (monoText, names, src) := shareMono mono
   let st := ((List.range c.nodes.size).forM fun i => do
     if let some n := c.nodes[i]? then shareNode names mono.decls n).run {} |>.2
@@ -955,16 +967,15 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
   let namedSet : Std.HashSet Nat := Std.HashSet.ofList named
   let nodeTy := "_root_.LeanSVM.Compiler.LowerCertificate.LowerNode"
   let ty := s!"_root_.List {nodeTy}"
-  let nodeDefs := (List.range c.nodes.size).filterMap fun i =>
-    if namedSet.contains i then some s!"def node_{i} : {nodeTy} := data_term%\n{nodeTexts[i]!}" else none
   -- The nodes in blocks of 64, which is what the checks look a node up in (`NodeTable`).
   let blockCount := blocksOf c
   let blocks := (List.range blockCount).map fun b =>
     let ids := (List.range' (b * 64) 64).filter (· < c.nodes.size)
+    "".intercalate (ids.map fun i =>
+      if namedSet.contains i then s!"def node_{i} : {nodeTy} := data_term%\n{nodeTexts[i]!}\n" else "") ++
     s!"def block_{b} : {ty} := data_term%\n  [\n" ++
-      ",\n".intercalate (ids.map fun i => if namedSet.contains i then s!"  node_{i}" else nodeTexts[i]!) ++ "]"
-  let blockText :=
-    "\n".intercalate blocks ++ "\n" ++
+      ",\n".intercalate (ids.map fun i => if namedSet.contains i then s!"  node_{i}" else nodeTexts[i]!) ++ "]\n"
+  let blockList :=
     s!"def nodeBlocks : _root_.List ({ty}) := data_term%\n" ++
       wrapLines 2 116 ("[" ++ ", ".intercalate ((List.range blockCount).map (s!"block_{·}")) ++ "]") ++ "\n" ++
     "theorem nodeBlocks_full : _root_.LeanSVM.Compiler.fullBlocks nodeBlocks = true := by kernel_rfl"
@@ -975,12 +986,14 @@ private def renderLowerData (mono : MonoProgram) (c : LowerCert) (named : List N
   let hsStr :=
     if hs.isEmpty then "#[]"
     else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
-  ("\n".intercalate srcDefs.toList ++ "\n\n" ++ inline srcText #[] monoText,
-   "\n".intercalate varDefs.toList ++ "\n\n" ++ "\n".intercalate nodeDefs ++ "\n\n" ++
-   s!"{blockText}\n\n" ++
-   s!"def rest_{blockCount} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
-   "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
-     s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩")
+  { src := "\n".intercalate srcDefs.toList ++ "\n\n",
+    mono := inline srcText #[] monoText,
+    vars := "\n".intercalate varDefs.toList ++ "\n\n",
+    blocks,
+    cert := s!"{blockList}\n\n" ++
+      s!"def rest_{blockCount} : {ty} := []\n" ++ "\n".intercalate rests ++ "\n\n" ++
+      "def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
+        s!"⟨⟨nodeBlocks, nodeBlocks_full⟩, {c.entry}, {hsStr}⟩" }
 
 /-- The per-node lowering check, one theorem per chunk of nodes, against tables that are
     computed once and written out. The last list proves those tables, one field each. -/
@@ -1162,6 +1175,9 @@ private def renderOptChain (name raw opt : String) (rendered : List RenderedStep
     them. The first of `side` is far dearer than any other. -/
 structure CertParts where
   header : String
+  /-- Data that `base` needs, in parts that may be modules of their own: name, the parts it needs, text.
+      A part comes after those it needs. -/
+  data : List (String × List String × String)
   base : String
   chunks : List String
   side : List String
@@ -1171,7 +1187,7 @@ structure CertParts where
 
 /-- All pieces as one module. -/
 def CertParts.whole (p : CertParts) : String :=
-  p.header ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++
+  p.header ++ "".intercalate (p.data.map (·.2.2)) ++ p.base ++ "\n".intercalate (p.chunks ++ p.side) ++ "\n\n" ++
     "".intercalate (p.steps.map fun u => u.data ++ "\n".intercalate u.theorems ++ "\n\n") ++ p.rest
 
 /-- What a certificate for a program of `targetMod` imports, and its read-back too (`CertKernel.writeReadBack`). -/
@@ -1446,15 +1462,16 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
   let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++
     "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
   let abi := LowerABIEndToEnd.buildABITables ctx
-  let (monoText, lowerText) := renderLowerData ev.monoProg ev.lowerCert (abi.badBodyNodes.map (·.id))
-  let dataDefs :=
-    monoText ++ "\n\n" ++
+  let lowerText := renderLowerData ev.monoProg ev.lowerCert (abi.badBodyNodes.map (·.id))
+  let progDefs :=
     "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
     s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
-    s!"{lowerText}\n\n" ++
+    optFnText
+  -- The rest of the data, which names the programs and the nodes.
+  let ownDefs :=
+    lowerText.mono ++ "\n\n" ++ lowerText.cert ++ "\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
-    optFnText ++
     s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
     s!":=\ndata_term% {renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
@@ -1464,8 +1481,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
     "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
-    (reprStr layout) ++ "\n\n" ++
-    renderSpillCert "spillCert" spillCert
+    (reprStr layout) ++ "\n\n"
+  let spillData := renderSpillCert "spillCert" spillCert
   let (lowerPre, chunkThms, lowerPost, tableThms) := renderLowerChecks ctx abi
   let lowerChecks : List (String × String) :=
     [("lowerMono", "LowerSource.checkMonoProgram monoProg"),
@@ -1488,7 +1505,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       s!"{nc}checkHelperEntryNarrow" "narrow"
       (fun f => LowerNarrowMask.useReachNarrow nf f)
       (fun f reach ur => LowerFactsReplay.narrowBlockSites nf f reach ur) s!"{nc}NarrowCallSite"
-  let factsDefs := regText.data ++ narrowText.data ++ lowerPre
   let cellData :=
     if allocates then
       s!"def normProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram norm}\n\n" ++
@@ -1728,7 +1744,19 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "theorem asmLabels : _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
     "    (_root_.LeanSVM.SBPF.AssembleBridge.labelNames wholeInsns.toList) = true :=\n" ++
     "  _root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels_of_allFresh _ (by decide +kernel)\n\n"
-  return { header, base := dataDefs ++ asmLabels ++ cellData ++ cellChecks.data ++ certChecks.data ++ factsDefs,
+  let base := ownDefs ++ asmLabels ++ cellChecks.data ++ certChecks.data ++ lowerPre
+  -- The node blocks, cut by the size of their text.
+  let nodeGroups := (lowerText.blocks.foldl (init := (([] : List String), "")) fun (done, last) t =>
+    if last.isEmpty then (done, t)
+    else if nodeModuleBytes < last.utf8ByteSize + t.utf8ByteSize then (done ++ [last], t)
+    else (done, last ++ t)) |> fun (done, last) => if last.isEmpty then done else done ++ [last]
+  let nodeNames := (List.range nodeGroups.length).map (s!"nodes{·}")
+  let data : List (String × List String × String) :=
+    [("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
+    nodeNames.zipWith (fun name text => (name, ["src", "vars"], text)) nodeGroups ++
+    [("spill", [], spillData), ("cell", ["programs"], cellData), ("regFacts", ["programs"], regText.data),
+     ("narrowFacts", ["programs"], narrowText.data)]
+  return { header, data := data.filter (!·.2.2.isEmpty), base,
            chunks := chunkThms ++ machThms,
            side := elfDefs :: pieceUnits.toList ++ cellChecks.units ++ certChecks.units ++ tableThms ++
              regText.units ++ narrowText.units,

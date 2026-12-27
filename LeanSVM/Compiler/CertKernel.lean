@@ -167,8 +167,8 @@ private def meaningSig (env : Environment) (n : Name) : Option MeaningGen.Sig :=
 /-- The modules of one certificate, in the order they can be compiled: `base` (if any), then
     `chunks`, each with the other chunks that it imports, then `final`, which holds the statement. -/
 structure KernelModules where
-  base : Option (String × String)
-  chunks : List (String × List String × String)
+  /-- The modules beside `final`: name, the modules among them that it imports, text. -/
+  beside : List (String × List String × String)
   final : String
 
 /-- What the proof about the source needs, before the imports of the certificate itself. -/
@@ -253,6 +253,9 @@ private def compileAll (compile : String → IO IO.Process.Output) (jobs : Nat)
     IO.ofExcept t.get
   outs.get
 
+/-- A certificate with less data than this keeps it in one base module: each more module costs an import. -/
+private def splitDataAbove : Nat := 40000000
+
 /-- The certificate's modules, or why the program is outside the supported class. With `jobs ≥ 2` and enough
     lowering chunks, these go into `jobs` modules of their own, and the other theorems that need the base only into
     up to `sideModules` more. -/
@@ -297,7 +300,21 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let count := min jobs parts.chunks.length
   if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail meaning.whole }
-    return { base := none, chunks := [], final := imports ++ whole.whole }
+    return { beside := [], final := imports ++ whole.whole }
+  let baseName := s!"{modName}_base"
+  let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
+  let split := splitDataAbove < size
+  let dataName (name : String) := s!"{modName}_data_{name}"
+  let present := parts.data.map (·.1)
+  let dataMods := if !split then [] else parts.data.map fun (name, needs, text) =>
+    let needs := (needs.filter present.contains).map dataName
+    (dataName name, needs,
+      imports ++ "".intercalate (needs.map fun n => s!"import {n}\n") ++ parts.header ++ text ++ "\n" ++ footer)
+  -- `base` names all the data, and whoever imports it has it.
+  let baseMod :=
+    (baseName, dataMods.map (·.1),
+      imports ++ "".intercalate (dataMods.map fun (n, _, _) => s!"import {n}\n") ++ parts.header ++
+        (if split then "" else "".intercalate (parts.data.map (·.2.2))) ++ parts.base ++ "\n" ++ footer)
   -- Round robin: the later chunks are the dearer ones.
   let numbered := parts.chunks.zipIdx
   let chunkMods := (List.range count).map fun k =>
@@ -333,8 +350,8 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
       own needs name (parts.header ++ body ++ "\n" ++ footer)
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
     s!"import {modName}_base\n" ++ parts.header ++ tail meaning.closing
-  return { base := some (s!"{modName}_base", imports ++ parts.header ++ parts.base ++ footer),
-           chunks := beside, final }
+  let beside := beside.map fun (name, needs, text) => (name, baseName :: needs, text)
+  return { beside := dataMods ++ baseMod :: beside, final }
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -434,7 +451,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
   -- An import that `CertImports` does not list could be missing or out of date on the user's machine.
-  let written := mods.base.toList ++ mods.chunks.map fun (name, _, text) => (name, text)
+  let written := mods.beside.map fun (name, _, text) => (name, text)
   let unlisted := (mods.final :: written.map (·.2)).flatMap libraryImports |>.filter fun m =>
     m != targetMod && !everyImport.contains m
   unless unlisted.isEmpty do
@@ -451,7 +468,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     IO.FS.writeFile (dir / s!"{name}.lean") src
   IO.FS.writeFile file mods.final
   IO.println s!"certificate : {file}"
-  unless mods.chunks.isEmpty do
+  unless mods.beside.isEmpty do
     IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
@@ -461,11 +478,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
         args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
-  let mut outs : List IO.Process.Output := []
-  if let some (name, _) := mods.base then
-    outs := [← compile name]
-  if outs.all (·.exitCode == 0) then
-    outs := outs ++ (← compileAll compile jobs (mods.chunks.map fun (name, needs, _) => (name, needs)))
+  let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
   let text := "".intercalate (outs.map fun o => o.stdout ++ o.stderr)
