@@ -2193,10 +2193,62 @@ def withArgs (as as' : Array Expr) (e : Expr) : Expr :=
   let differ := (as.zip as').filter fun (a, a') => a != a' && a.hasFVar && !a.isAppOf ``Decidable
   e.replace fun t => (differ.find? (·.1 == t)).map (·.2)
 
+/-- The conditions of the `if`s in `e`, the short ones first, as a long one can have a short one in it. -/
+def openConditions (e : Expr) : MetaM (Array Expr) := do
+  let mut out := #[]
+  let mut seen : Std.HashSet Expr := {}
+  let mut todo := #[e]
+  while true do
+    let some e := todo.back? | break
+    todo := todo.pop
+    if seen.contains e then continue
+    seen := seen.insert e
+    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars && !out.contains (e.getArg! 1) then
+      out := out.push (e.getArg! 1)
+    todo := todo ++ match e with
+      | .app .. => e.getAppArgs
+      | .lam _ _ b _ | .mdata _ b | .proj _ _ b => #[b]
+      | .letE _ _ v b _ => #[v, b]
+      | _ => #[]
+  let sized ← out.mapM fun c => return (c, ← c.numObjs)
+  return (sized.qsort (·.2 < ·.2)).map (·.1)
+
+/-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
+where `x` is 18. Named values count by what they stand for. -/
+def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
+  let n := c.getAppNumArgs
+  unless n ≥ 2 && (c.isAppOf ``LE.le || c.isAppOf ``LT.lt || c.isAppOf ``Eq) do return none
+  let (f, x, y) := (c.appFn!.appFn!, c.appFn!.appArg!, c.appArg!)
+  unless ← isWord x do return none
+  let plain (e : Expr) : MetaM Simp.Result := do
+    let r ← byCommon (fun _ => false) e
+    r.mkEqTrans (← takeBranches known r.expr)
+  let same? (a b : Expr) : SameM (Option Expr) := attempt? <| withLimit 200 do
+    let (ra, rb) := (← plain a, ← plain b)
+    let some p ← sameNumber? known ra.expr rb.expr | return none
+    return some (← mkEqTrans (← ra.getProof) (← mkEqTrans p (← mkEqSymm (← rb.getProof))))
+  for k in known do
+    unless k.cond.getAppNumArgs == n && k.cond.appFn!.appFn! == f do continue
+    let (x', y') := (k.cond.appFn!.appArg!, k.cond.appArg!)
+    let h? ← if x == x' then (← same? y y').mapM fun h => mkCongrArg c.appFn! h
+      else if y == y' then (← same? x x').mapM fun h => do mkCongrFun (← mkCongrArg f h) y
+      else pure none
+    if let some h := h? then return some { cond := c, holds := k.holds, proof := ← mkEqTrans h k.proof }
+  return none
+
 /-- The jump `g` with all that is known there. -/
 def jumpOf (g : MVarId) : SameM Jump := g.withContext do
   let known ← conditions
   return ⟨g, known, ← settle known (← sides g).2⟩
+
+/-- The jump `j` with the conditions decided that its source still asks in other words than they are known. -/
+def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
+  let mut known := j.known
+  for c in ← openConditions j.source.expr do
+    if known.any (·.cond == c) then continue
+    if let some f ← byWords? known c then known := known.push f
+  if known.size == j.known.size then return j
+  return { j with known, source := ← j.source.mkEqTrans (← settle known j.source.expr) }
 
 /-- A condition on the arguments that is known at every jump, and is true at some and false at others. For each jump
 the condition with its arguments, and what is known about it. -/
@@ -2324,6 +2376,11 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
   if jumps.size < 2 then return jumps.map (·.goal)
+  -- What a jump knows can decide what its source asks in other words.
+  let before := jumps.map (·.known.size)
+  let jumps ← jumps.mapM withDecided
+  if jumps.map (·.known.size) != before then
+    if let some gs ← joined? jumps fun j => return j.source then return gs
   -- One of the sources may be further along.
   if let some gs ← joined? jumps fun j => do j.source.mkEqTrans (← normal j.source.expr) then return gs
   -- What only some of the jumps know can have made the sources different.
