@@ -288,6 +288,20 @@ private def offerEntry (goal : MVarId) (call : Expr) : TacticM Unit := do
     all_goals (try unfold LeanSVM.Verify.CpiSafeOfferCall.answered LeanSVM.Verify.CpiSafeOfferCall.tail)
     all_goals calm)) m!"the entry that asks a quoter"
 
+/-- Whether the definitions that `e` uses, and theirs, include the syscall that calls another program. -/
+private def reachesCall (e : Expr) : MetaM Bool := do
+  let env ← getEnv
+  let mut todo := e.getUsedConstants
+  let mut seen : NameSet := {}
+  while !todo.isEmpty do
+    let name := todo.back!
+    todo := todo.pop
+    if name == ``LeanSVM.sysInvokeSignedC then return true
+    if seen.contains name then continue
+    seen := seen.insert name
+    if let some (.defnInfo info) := env.find? name then todo := todo ++ info.value.getUsedConstants
+  return false
+
 /-- `RunsSameGuarded C entry`: by the head of `entry`. -/
 private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurrHeartbeats <| goal.withContext do
   if fuel == 0 then throwError "certify: the entry is nested too deeply:{indentExpr (← goal.getType)}"
@@ -370,6 +384,12 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     if e.isLambda && e.bindingBody!.getAppFn.isConstOf ``LeanSVM.SolanaM.fail then
       closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeDispatch.fail_runsSame _) m!"an instruction that fails"
       return
+    -- An entry that calls nothing needs no form, such as a walk over passed accounts.
+    -- Asked of the constants first: `calm` on an entry that does call can take very long to fail.
+    if !(← reachesCall e) then
+      if (← observing? (closeWith goal `(tactic| (
+          refine LeanSVM.Verify.CpiSafeCalm.runsSame_of_blind fun _ => ?_
+          calm)) m!"an entry without a call")).isSome then return
     -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
     let (spec, proof) ← unverified e
     if let some proof := proof then

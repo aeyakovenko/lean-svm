@@ -426,6 +426,8 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurr
   if let some e ← unfoldProjInst? act then return ← change e.headBeta
   if let some e ← withDefault <| unfoldDefinition? act then return ← change e.headBeta
   if let some e ← reduceProj? act then return ← change e
+  -- an `irreducible` step of the SDK, which `unfoldDefinition?` leaves closed
+  if let some e ← delta? act (· == name) then return ← change e.headBeta
   throwError "calm: cannot see what this does:{indentExpr act}"
 
 /-- Prove `Calm act` or `Blind act` by walking `act`. -/
