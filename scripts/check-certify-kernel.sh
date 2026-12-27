@@ -102,6 +102,8 @@ passes "$own" "$own.joinEntry" certifiedElf_so
 loop=LeanSVM.Verify.MeaningLoopTest
 passes "$loop" "$loop.loopsEntry" certifiedElf_so
 passes "$loop" "$loop.searchEntry" certifiedElf_so
+passes "$loop" "$loop.seekEntry" certifiedElf_so
+refused "$loop" "$loop.seekZeroEntry" "FAIL .*which it fails with, is 0"
 # Types of arguments and results, arithmetic, then loads, stores and `Bool` operations.
 # The older path must not be what passed.
 arith=LeanSVM.Verify.MeaningArithTest

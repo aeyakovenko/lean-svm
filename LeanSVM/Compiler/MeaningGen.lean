@@ -333,6 +333,8 @@ private structure Own where
   differs : Bool := false
   /-- Whether no code of it builds a failure. -/
   total : Bool := false
+  /-- The places of the parameters whose words it fails with. -/
+  codes : List Nat := []
 
 /-- What the variable `x` holds after a call that succeeds, and the name that the source gives it. -/
 private def Own.success (o : Own) (x : MonoVar) : Value × String :=
@@ -1234,6 +1236,76 @@ private partial def fails : MonoCode → Bool
   | .cases _ alts d => alts.any (fun (_, _, b) => fails b) || (d.map fails).getD false
   | _ => false
 
+/-- The variables that `c` fails with, and the pairs `(x, y)` where `x` is passed on as `y`. -/
+private partial def codeUses (own : List Own) (self : MonoDecl) (joins : List (MonoVar × List MonoVar)) :
+    MonoCode → List MonoVar × List (MonoVar × MonoVar)
+  | .letBind w (.ctor 1 [.var a, .var _]) (.ret r) => (if w == r then [a] else [], [])
+  | .letBind v rhs b =>
+    let (uses, passed) := codeUses own self joins b
+    match rhs with
+    | .atom (.var x) => (uses, (x, v) :: passed)
+    | .app fn args =>
+      if fn == self.name then
+        (uses, (args.zip self.params).filterMap (fun ((a : MonoAtom), p) =>
+          match a with | .var x => some (x, p) | _ => none) ++ passed)
+      else
+        let places := (own.find? (·.name == fn)).map (·.codes) |>.getD []
+        let given := places.filterMap fun i => match (args[i]? : Option MonoAtom) with
+          | some (.var x) => some x
+          | _ => none
+        (given ++ uses, passed)
+    | _ => (uses, passed)
+  | .jp j ps jb b =>
+    let joins := (j, ps) :: joins
+    let (uses, passed) := codeUses own self joins jb
+    let (more, onward) := codeUses own self joins b
+    (uses ++ more, passed ++ onward)
+  | .jmp j args =>
+    ([], (args.zip ((joins.lookup j).getD [])).filterMap fun ((a : MonoAtom), p) =>
+      match a with | .var x => some (x, p) | _ => none)
+  | .cases _ alts d =>
+    let all := alts.map (fun (_, _, b) => codeUses own self joins b) ++ (d.map (codeUses own self joins)).toList
+    (all.flatMap (·.1), all.flatMap (·.2))
+  | _ => ([], [])
+
+/-- What the text of a refusal starts with when there is to be no certificate at all, by any path. -/
+def noCertificate : String := "no certificate: "
+
+private def zeroLit : MonoLit → Bool
+  | .nat n => n == 0
+  | .uint64 v => v == 0
+  | .uint32 v => v == 0
+  | _ => false
+
+/-- Where `c` fails with the constant `0`, or passes it where a callee fails with what it is given. On
+Solana that is a success, so there is no certificate for it. `zeros` are the variables bound to `0`. -/
+private partial def zeroCode (own : List Own) (zeros : List MonoVar) : MonoCode → Option String
+  | .letBind w (.ctor 1 [.var a, .var _]) (.ret r) =>
+    if w == r && zeros.contains a then some "it fails with the code 0" else none
+  | .letBind v (.atom (.lit l)) b => zeroCode own (if zeroLit l then v :: zeros else zeros) b
+  | .letBind _ (.app fn args) b =>
+    let places := (own.find? (·.name == fn)).map (·.codes) |>.getD []
+    let zero (i : Nat) : Bool := match (args[i]? : Option MonoAtom) with
+      | some (.var x) => zeros.contains x
+      | some (.lit l) => zeroLit l
+      | _ => false
+    match places.find? zero with
+    | some i => some s!"argument {i} of {fn}, which it fails with, is 0"
+    | none => zeroCode own zeros b
+  | .letBind _ _ b => zeroCode own zeros b
+  | .jp _ _ jb b => zeroCode own zeros jb <|> zeroCode own zeros b
+  | .cases _ alts d =>
+    alts.findSome? (fun (_, _, b) => zeroCode own zeros b) <|> d.bind (zeroCode own zeros)
+  | _ => none
+
+/-- The places below `words` of the parameters of `d` whose words reach a failure as its code. -/
+private def codePlaces (own : List Own) (d : MonoDecl) (words : Nat) : List Nat :=
+  let (uses, passed) := codeUses own d [] d.body
+  let codes := (List.range passed.length).foldl (init := uses.eraseDups) fun codes _ =>
+    passed.foldl (init := codes) fun codes (x, y) =>
+      if codes.contains y && !codes.contains x then x :: codes else codes
+  (List.range words).filter fun i => (d.params[i]?).any codes.contains
+
 /-- The jumps to join points, each with the definitions above it. -/
 private partial def jumpsAt (above : Defs) : MonoCode → List (MonoVar × Defs × List MonoAtom)
   | .letBind v r b => jumpsAt ((v, r) :: above) b
@@ -1398,7 +1470,7 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   if calledBySelf && (measure.isNone || s.lifted) then .error s!"the recursive function {f.name}: no counter found"
   let src := if copy.isSome then s!"meaningSrc{index}" else sourceTerm f.name
   let self : List Own := match measure with
-    | some _ => [⟨f.name, index, s, height, "_enc_", "", src, measure, true, false, false⟩]
+    | some _ => [⟨f.name, index, s, height, "_enc_", "", src, measure, true, false, false, []⟩]
     | none => []
   let ofParam (i : Nat) : Value := match s.params[i]? with
     | some shape => shape.param s!"a{i}"
@@ -1515,32 +1587,47 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   let total := s.monadic && !isEntry && !fails f.body &&
     (calls (known st.own) f.body).all fun n => n == f.name || (st.own.find? (·.name == n)).all fun o =>
       o.total || !o.sig.monadic
-  let own : Own := ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, differs, total⟩
+  let codes := if s.monadic then codePlaces st.own f s.words else []
+  if let some why := zeroCode st.own [] f.body then
+    .error s!"{noCertificate}the function {f.name}: {why}. A program that ends with code 0 succeeds on Solana."
+  if isEntry && !codes.isEmpty then
+    .error s!"{noCertificate}the entry {f.name} fails with a code taken from its argument"
+  let own : Own :=
+    ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, differs, total, codes⟩
   sources := if isEntry || s.lifted then sources else sources ++ [(f.name, s!"{fn}_source")]
   -- A property of the function, from the same property of its blocks and of the functions that it calls.
   let property (name goal step : String) : String :=
     let all := " ".intercalate ws
+    -- A function that fails with a parameter's word promises no code `0` only for words other than `0`.
+    let premised := if name == "codes" then codes else []
     let steps := String.join <| (st.own.filter fun o =>
       used.contains o.name && !o.self && (if name == "codes" then !o.sig.lifted
-      else o.total) && o.sig.monadic).map fun o => s!"with_reducible apply {o.fnName}_{name} | "
+      else o.total) && o.sig.monadic).map fun o =>
+        if name == "codes" && !o.codes.isEmpty then
+          s!"(with_reducible apply {o.fnName}_{name}; all_goals first | assumption | decide) | "
+        else s!"with_reducible apply {o.fnName}_{name} | "
+    let premises := String.join <| premised.map fun i => s!" (hc{i} : a{i} ≠ 0)"
+    let arrows := String.join <| premised.map fun i => s!" a{i} ≠ 0 →"
+    let held := String.join <| premised.map fun i => s!" hc{i}"
+    let rest := if premised.isEmpty then "" else "; all_goals assumption"
     -- A function without a source is unfolded where it is called: it can get the code of an error.
     let lifted := copies.filter fun c => c.startsWith "meaningFn" || c.startsWith "meaningBlk"
     let byBlocks := s!"svm_blocks {list (fn :: st.funs.toList.reverse ++ lifted)} =>"
     match measure with
     | none =>
-      s!"theorem {fn}_{name}{binders} : {goal} ({fn} {all}) := by\n" ++
+      s!"theorem {fn}_{name}{binders}{premises} : {goal} ({fn} {all}) := by\n" ++
       s!"  {byBlocks}\n    first | {steps}{step}\n\n"
     | some m =>
       -- For a recursive function it is by induction on its counter.
-      s!"theorem {fn}_{name}_below : ∀ (n : _root_.Nat){binders}, ({m.term now}).toNat < n →\n" ++
+      s!"theorem {fn}_{name}_below : ∀ (n : _root_.Nat){binders}, ({m.term now}).toNat < n →{arrows}\n" ++
       s!"    {goal} ({src} {all}) := by\n" ++
       s!"  intro n\n  induction n with\n" ++
       s!"  | zero => intro {all} h; exact absurd h (_root_.Nat.not_lt_zero _)\n" ++
-      s!"  | succ n ih =>\n    intro {all} hk\n    rw [← {fn}_source]\n    {byBlocks}\n" ++
+      s!"  | succ n ih =>\n    intro {all} hk{held}\n    rw [← {fn}_source]\n    {byBlocks}\n" ++
       s!"      first\n      | (with_reducible apply ih; exact _root_.Nat.lt_of_lt_of_le (by svm_down) " ++
-      s!"(_root_.Nat.le_of_lt_succ hk))\n      | {steps}{step}\n\n" ++
-      s!"theorem {fn}_{name}{binders} : {goal} ({fn} {all}) := by\n" ++
-      s!"  rw [{fn}_source]\n  exact {fn}_{name}_below _ {all} (_root_.Nat.lt_succ_self _)\n\n"
+      s!"(_root_.Nat.le_of_lt_succ hk){rest})\n      | {steps}{step}\n\n" ++
+      s!"theorem {fn}_{name}{binders}{premises} : {goal} ({fn} {all}) := by\n" ++
+      s!"  rw [{fn}_source]\n  exact {fn}_{name}_below _ {all} (_root_.Nat.lt_succ_self _){held}\n\n"
   if s.monadic && !s.lifted then
     text := text ++ property "codes" "_root_.LeanSVM.Compiler.FrontendDischarge.NeverErr0" "svm_code_step"
   if total then

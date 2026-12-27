@@ -312,6 +312,8 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let whyNot := match readBack with
     | .ok _ => none
     | .error why => some why
+  if let some why := whyNot then
+    if why.startsWith MeaningGen.noCertificate then throw why
   if calls && meaning.isNone then
     throw s!"a program that calls others has to be read back: {whyNot.getD ""}"
   let imports := proofImports meaning.isSome ++

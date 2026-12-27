@@ -2348,6 +2348,8 @@ structure Setting where
   /-- Whether the function calls itself. Then a block keeps what it is given of the function's arguments,
   and what is known about them: the hypothesis of the induction is about these. -/
   recursive : Bool
+  /-- Whether the context says of an argument that it is not `0`, which the proof of a block needs. -/
+  premised : Bool
 
 /-- The arguments of `f` with variables for those that are not `kept`, given to `k` with the variables. -/
 partial def generalized (kept : Expr → Bool) (f : Expr) (args : Array Expr)
@@ -2374,7 +2376,7 @@ partial def prove (s : Setting) (g : MVarId) : BlocksM Unit := g.withContext do
     return
   let e := t.appArg!
   let ofOuter (x : Expr) : Bool := !x.hasAnyFVar fun v => !s.outer.contains v
-  let kept (x : Expr) : Bool := if s.recursive then ofOuter x else !x.hasFVar
+  let kept (x : Expr) : Bool := if s.recursive || s.premised then ofOuter x else !x.hasFVar
   let mut known : Array (Expr × Expr) := #[]
   if s.recursive then
     for d in ← getLCtx do
@@ -2412,7 +2414,8 @@ elab_rules : tactic
     let outer ← g.withContext getLCtx
     let recursive := (outer.findFromUserName? `ih).isSome
     replaceMainGoal []
-    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive }
+    let premised := outer.any fun d => d.type.isAppOfArity ``Ne 3
+    let setting := { blocks := blocks.foldl NameSet.insert {}, step, outer, recursive, premised }
     discard <| (Blocks.prove setting g).run #[]
 
 end Compare
