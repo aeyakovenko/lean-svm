@@ -769,6 +769,94 @@ theorem ProgramRecordInfo.own {s : SvmState} {acc : AccountView} (h : ProgramRec
     ProgramRecordOwn s acc := fun cs among program key =>
   ⟨by rw [(h cs among program key).1]; rfl, (h cs among program key).2⟩
 
+/-- A state that kept the account's header and the table keeps the record fact. -/
+theorem ProgramRecordInfo.of_header {s t : SvmState} {acc : AccountView} (h : ProgramRecordInfo s acc)
+    (slots : t.callerSlots = s.callerSlots) (fits : acc.toNat + 88 ≤ 2 ^ 64)
+    (same : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 → t.mem x = s.mem x) :
+    ProgramRecordInfo t acc := by
+  have at_ (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : (acc + off).toNat = acc.toNat + n :=
+    offsetNat acc off n val (by omega)
+  have byte (off : UInt64) (n : Nat) (val : off.toNat = n) (small : n < 88) : t.mem (acc + off) = s.mem (acc + off) := by
+    have := at_ off n val small
+    exact same _ (by omega) (by omega)
+  have keys : memReadBytes t.mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
+    have key : (AccountView.keyPtr acc).toNat = acc.toNat + 8 := at_ ABI.accKeyOffset 8 rfl (by omega)
+    rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes]
+    exact congrArg pubkeyToBytes (readPubkey_eq_of_memEqRange (s1 := t) (s2 := s) (by omega)
+      fun x hx => same x (by unfold inSpan at hx; omega) (by
+        unfold inSpan at hx
+        have : (32 : UInt64).toNat = 32 := rfl
+        omega))
+  have length : t.readU64 (acc + ABI.accDataLenOffset) = s.readU64 (acc + ABI.accDataLenOffset) := by
+    have len : (acc + ABI.accDataLenOffset).toNat = acc.toNat + 80 := at_ _ 80 rfl (by omega)
+    exact readU64_eq_of_memEqRange (s1 := t) (s2 := s) (by omega) fun x hx => same x
+      (by unfold inSpan at hx; omega) (by
+        unfold inSpan at hx
+        have : (8 : UInt64).toNat = 8 := rfl
+        omega)
+  intro cs among program key
+  rw [slots] at among
+  obtain ⟨info, exe⟩ := h cs among program (key.trans keys)
+  refine ⟨info.trans ?_, fun zero => exe ?_⟩
+  · simp only [expectedCpiInfo, length, byte ABI.accIsSignerOffset 1 rfl (by omega),
+      byte ABI.accIsWritableOffset 2 rfl (by omega)]
+  · exact (byte ABI.accIsExecutableOffset 3 rfl (by omega)).symm.trans zero
+
+/-- A serialized account whose key no other serialized account has agrees with its own record. -/
+theorem ProgramRecordInfo.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
+    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false)
+    (unique : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false → (specs[j]'hj).key = (specs[k]'hk).key → j = k) :
+    ProgramRecordInfo s (accPtr input specs k) := by
+  intro cs among program key
+  have own := ProgramRecordOwn.of_table hv table hk nd unique cs among program key
+  rw [table, mem_callerSlotsOfSpecs] at among
+  obtain ⟨j, hj, ndj, rfl⟩ := among
+  have slot := hv.slotsValid k hk
+  unfold ValidAccSlot at slot
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
+  obtain ⟨-, signer, writable, -, ownKey, -, -, length, -⟩ := slot
+  have same : (specs[j]'hj).key = (specs[k]'hk).key := by
+    apply pubkeyToBytes_injective
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem] at key
+    exact key.trans (congrArg pubkeyToBytes ownKey)
+  obtain rfl := unique j hj ndj same
+  refine ⟨?_, own.2⟩
+  have signed : s.mem (accPtr input specs j + ABI.accIsSignerOffset) = (specs[j]'hj).isSigner := signer
+  have written : s.mem (accPtr input specs j + ABI.accIsWritableOffset) = (specs[j]'hj).isWritable := writable
+  simp only [callerSlotOfSpec, expectedCpiInfo, length, signed, written]
+  rfl
+
+/-- Every account of a serialized transaction agrees with its record. -/
+theorem ProgramRecordInfo.of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n) {i : Fin n}
+    (nd : b.nonDup i = true) : ProgramRecordInfo b.sPre (b.slotPtr i.val) := by
+  have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
+  have hi' : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
+  refine .of_table b.validInput rfl hi' (b.hNonDup i nd) fun j hj ndj same => ?_
+  have hjM : j < metas.length := (txAccSpecs_length c metas signers) ▸ hj
+  refine Classical.byContradiction fun ne => ?_
+  rw [show (b.specs[j]'hj).key = _ from (txAccSpecs_nonDup_fields c metas signers hjM ndj).1,
+    show (b.specs[i.val]'hi').key = _ from (txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i nd)).1] at same
+  exact txAccSpecs_nonDup_key_ne c metas signers hjM hi ne ndj (b.hNonDup i nd) same
+
+/-- The header of a serialized account that is no program says so. -/
+theorem notProgram_of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n) {i : Fin n}
+    (nd : b.nonDup i = true) (plain : (b.acct i).executable = false) :
+    b.sPre.readU8 (b.slotPtr i.val + ABI.accIsExecutableOffset) = 0 := by
+  have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
+  have hi' : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
+  have slot := b.validInput.slotsValid i.val hi'
+  unfold ValidAccSlot at slot
+  simp only [show (b.specs[i.val]'hi').isDup = false from b.hNonDup i nd, Bool.false_eq_true, ↓reduceIte] at slot
+  refine slot.2.2.2.1.trans ?_
+  rw [show (b.specs[i.val]'hi').isExecutable = _ from
+    (txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i nd)).2.2.2.2.2.1]
+  change (if (b.acct i).executable then (1 : UInt8) else 0) = 0
+  rw [plain]
+  rfl
+
 /-- What is taken for `acc` is what the caller wrote, or a record that says the same. -/
 private theorem resolvedInfo {s : SvmState} {acc : AccountView} (records : ProgramRecordInfo s acc)
     {mem : Ptr → UInt8}

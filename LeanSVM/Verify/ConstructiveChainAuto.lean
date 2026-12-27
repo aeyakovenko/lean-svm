@@ -160,7 +160,16 @@ theorem transferInputsOf (S : LocalTxSetup c metas signers ix progId) {tok src m
     AgaveAuto.CallerSlotConsistent.of_txSlotBundle S.slots mint (S.nonDup mint) rfl,
     AgaveAuto.CallerSlotConsistent.of_txSlotBundle S.slots dst (S.nonDup dst)
       (by simp [facts.dstNonExec]),
-    AgaveAuto.CallerSlotConsistent.of_txSlotBundle S.slots auth (S.nonDup auth) rfl⟩
+    AgaveAuto.CallerSlotConsistent.of_txSlotBundle S.slots auth (S.nonDup auth) rfl, ?records,
+    ConstructiveAuto.notProgram_of_bundle S.slots (S.nonDup src) facts.srcNonExec,
+    ConstructiveAuto.notProgram_of_bundle S.slots (S.nonDup dst) facts.dstNonExec⟩
+  case records =>
+    intro a ha
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+    rcases ha with rfl | rfl | rfl | rfl <;>
+      first
+        | exact .of_bundle S.slots (S.nonDup src) | exact .of_bundle S.slots (S.nonDup mint)
+        | exact .of_bundle S.slots (S.nonDup dst) | exact .of_bundle S.slots (S.nonDup auth)
   · have r := fs.splMint (by omega)
     simp only [Verify.splMint, SPL_TOKEN_MINT_OFF, u64_add_0] at r
     exact (r.trans facts.srcMint).trans fm.key.symm
