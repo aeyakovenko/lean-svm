@@ -382,6 +382,9 @@ private theorem tokenTransferChecked_callerSlotPrivileges
       fun _ _ _ _ _ _ s _ t r => by
     cases r
     rfl
+  have hpCheck : ∀ p room, PreservesPriv (inputAddr p room) := fun _ _ _ _ _ r => by
+    obtain ⟨-, same⟩ := inputAddr_inv r
+    rw [same]
   have hpMir : ∀ accs4,
       PreservesPriv (SplTokenSpecs.mirrorExecTransferChecked tokProg accs4 amount decimals 0) := by
     intro accs4
@@ -389,15 +392,19 @@ private theorem tokenTransferChecked_callerSlotPrivileges
     refine PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>
+      PreservesPriv.bind (hpCheck _ _) fun _ =>
       PreservesPriv.bind (fun _ _ _ r => by
         cases r
         rfl) fun _ =>

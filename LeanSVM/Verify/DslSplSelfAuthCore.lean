@@ -402,7 +402,7 @@ theorem mirrorExecTransferChecked_selfAuth_fwd
       hUBaseA, hULinkA, hIxNz⟩ :=
     mirrorExec_stage_and_marshal (tokProg := tokProg) (src := src) (mint := mint) (dst := dst)
       (auth := src) (accs4Ptr := accs4Ptr) (signersPtr := signersPtr) (buf := buf) (amt := amt)
-      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin
+      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin hViewsOk
   have hKeyEqA : ∀ a, AccPtrOk a → accKey sA a = accKey s0 a := fun a ma => key_eq_abv a ma.1 ma.2 hAbvAcc
   have hOwnEqA : ∀ a, AccPtrOk a → accOwner sA a = accOwner s0 a := fun a ma => owner_eq_abv a ma.1 ma.2 hAbvAcc
   have hLenEqA : ∀ a, AccPtrOk a →

@@ -157,6 +157,20 @@ theorem inputAddr_inv {p room q : UInt64} {s t : SvmState} (h : inputAddr p room
   · rw [ite_eq_right (by simpa using h1)] at h
     cases h
 
+/-- A run through `inputAddr` that succeeds runs what follows on the same state. -/
+theorem of_inputAddr_bind {β : Type} {p room : UInt64} {f : UInt64 → SolanaM β} {s t : SvmState} {r : β}
+    (run : (inputAddr p room >>= f) s = .ok r t) : f p s = .ok r t := by
+  change SolanaM.bind (inputAddr p room) f s = _ at run
+  unfold SolanaM.bind at run
+  cases check : inputAddr p room s with
+  | ok q u =>
+    obtain ⟨rfl, rfl⟩ := inputAddr_inv check
+    rw [check] at run
+    exact run
+  | err code u =>
+    rw [check] at run
+    cases run
+
 /-! ### Inline 32-Byte Pubkey Equality & Copy (no syscall, four `u64` words) -/
 
 /-- Compare two 32-byte Pubkeys at `p1` and `p2` using 4 unrolled `u64` loads.
