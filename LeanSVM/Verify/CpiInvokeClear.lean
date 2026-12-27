@@ -154,7 +154,7 @@ theorem input_vis {priv : Ptr → Prop} (low : ∀ a, priv a → a.toNat < ACC_M
 
 /-! ## What the built call reads -/
 
-private theorem metas_keys (entries : List MetaEntry) :
+theorem metas_keys (entries : List MetaEntry) :
     ∀ m ∈ expectedCpiMetasList entries, ∃ e ∈ entries, m.pubkeyPtr = AccountView.keyPtr e.1 := by
   induction entries with
   | nil => exact fun _ h => nomatch h
@@ -165,7 +165,7 @@ private theorem metas_keys (entries : List MetaEntry) :
     · obtain ⟨f, inside, eq⟩ := ih m h
       exact ⟨f, List.mem_cons_of_mem _ inside, eq⟩
 
-private theorem infos_at (s : SvmState) (views : List AccountView) :
+theorem infos_at (s : SvmState) (views : List AccountView) :
     ∀ (p : Ptr) info, info ∈ expectedCpiInfosList s p views →
       ∃ a ∈ views, ∃ i < views.length, info = expectedCpiInfo s (p + UInt64.ofNat (56 * i)) a := by
   induction views with
