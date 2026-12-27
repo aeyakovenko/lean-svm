@@ -1,5 +1,7 @@
 import LeanSVM.Input
+import LeanSVM.Compiler.CpiSafe
 import LeanSVM.Compiler.StackHostFree
+import LeanSVM.Verify.CpiInvokeClear
 import LeanSVM.Verify.PassedWalkRun
 import LeanSVM.Verify.OfferCallRun
 import Lean.Elab.Tactic
@@ -16,7 +18,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.CpiSafeCalm
 
-open LeanSVM LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.CpiInvokeClear
 
 /-- The step with the handler and the record of its state replaced. -/
 def patch {α : Type} (g : LeanSVM.Compiler.StackHostFree.Handler) (slots : List CpiCallerSlot) : SvmStep α → SvmStep α
@@ -125,6 +127,81 @@ theorem Calm.dbranch {α : Type} (c : Prop) [Decidable c] {yes : c → SolanaM �
   · simp only [dite_eq_right h]
     exact second h
 
+/-! ## `Blind`: the same without the stack pointer -/
+
+theorem Calm.blind {α : Type} {act : SolanaM α} (calm : Calm act) : Blind act := by
+  intro g s
+  have own : act s = patch s.cpiHandler s.callerSlots (act s) := calm.quiet s.cpiHandler s.callerSlots s
+  have other : act { s with cpiHandler := g } = patch g s.callerSlots (act s) := calm.quiet g s.callerSlots s
+  rw [other]
+  cases h : act s with
+  | ok a t =>
+    rw [h] at own
+    have same := congrArg SvmState.callerSlots (SvmStep.ok.inj own).2
+    have slots : t.callerSlots = s.callerSlots := same
+    simp only [patch, withCpi, ← slots]
+  | err c t =>
+    rw [h] at own
+    have same := congrArg SvmState.callerSlots (SvmStep.err.inj own).2
+    have slots : t.callerSlots = s.callerSlots := same
+    simp only [patch, withCpi, ← slots]
+
+open LeanSVM.Compiler LeanSVM.Compiler.CompileProofs LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.LowerRefusal
+  LeanSVM.Compiler.LowerStackCell LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerSource
+  LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.EntrypointSemantics
+  LeanSVM.Compiler.CpiClear LeanSVM.Compiler.LowerProgramReplay in
+/-- An entry without a call runs the same under the guarded handler, at any input. -/
+theorem runsSame_of_blind {C : Input → Clear} {f : Entrypoint} (blind : ∀ p, Blind (f p)) :
+    LeanSVM.Compiler.CpiSafe.RunsSameGuarded C f := by
+  intro x s _ _ _
+  exact blind ACC_MEM_LO _ s
+
+theorem stackAlloc_blind (size : UInt64) : Blind (LeanSVM.stackAlloc size) := fun _ _ => rfl
+
+theorem getClock_blind (p : Ptr) : Blind (LeanSVM.getClock p) := by
+  intro g s
+  change sysGetClock p { s with cpiHandler := g } = withCpi g (sysGetClock p s)
+  unfold sysGetClock
+  by_cases null : (p == 0) = true
+  · simp only [ite_eq_left null]
+    rfl
+  simp only [ite_eq_right null]
+  by_cases bad : (decide (p.toNat ≥ ACC_MEM_LO.toNat) || p.toNat % 8 != 0) = true
+  · simp only [ite_eq_left bad]
+    rfl
+  simp only [ite_eq_right bad]
+  have write : ∀ (t : SvmState) (a v : UInt64),
+      ({ t with cpiHandler := g } : SvmState).writeU64 a v = { t.writeU64 a v with cpiHandler := g } :=
+    fun t a v => writeU64_patch t g t.callerSlots a v
+  simp only [write]
+  rfl
+
+theorem Blind.branch {α : Type} (c : Prop) [Decidable c] {yes no : SolanaM α} (first : c → Blind yes)
+    (second : ¬ c → Blind no) : Blind (if c then yes else no) := by
+  by_cases h : c
+  · simp only [ite_eq_left h]
+    exact first h
+  · simp only [ite_eq_right h]
+    exact second h
+
+theorem Blind.dbranch {α : Type} (c : Prop) [Decidable c] {yes : c → SolanaM α} {no : ¬ c → SolanaM α}
+    (first : ∀ h, Blind (yes h)) (second : ∀ h, Blind (no h)) : Blind (dite c yes no) := by
+  by_cases h : c
+  · simp only [dite_eq_left h]
+    exact first h
+  · simp only [dite_eq_right h]
+    exact second h
+
+theorem Blind.fail {α : Type} (code : UInt64) : Blind (SolanaM.fail code : SolanaM α) := fun _ _ => rfl
+
+theorem Blind.ite {α : Type} (c : Prop) [Decidable c] {yes no : SolanaM α} (first : c → Blind yes)
+    (second : ¬ c → Blind no) : Blind (fun s => if c then yes s else no s) := by
+  by_cases h : c
+  · simp only [ite_eq_left h]
+    exact first h
+  · simp only [ite_eq_right h]
+    exact second h
+
 /-! ## The walk -/
 
 open Lean Meta Elab Tactic
@@ -133,9 +210,12 @@ private def leaves : List Name :=
   [``Calm.pure, ``Calm.fail, ``Calm.load8, ``Calm.load16, ``Calm.load32, ``Calm.load64, ``Calm.store8, ``Calm.store16,
     ``Calm.store32, ``Calm.store64]
 
-/-- The action of a goal `Calm act`. -/
+private def isGoal (type : Expr) : Bool :=
+  type.isAppOfArity ``Calm 2 || type.isAppOfArity ``Blind 2
+
+/-- The action of a goal `Calm act` or `Blind act`. -/
 private def action? (type : Expr) : Option Expr :=
-  if type.isAppOfArity ``Calm 2 then some type.appArg! else none
+  if isGoal type then some type.appArg! else none
 
 private def run (goal : MVarId) (tactic : TacticM (TSyntax `tactic)) : TacticM (List MVarId) := do
   let saved ← getGoals
@@ -150,7 +230,19 @@ private def tryApply (goal : MVarId) (e : Expr) : MetaM (Option (List MVarId)) :
   try return some (← withReducible <| goal.apply e)
   catch _ => saved.restore; return none
 
-private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
+/-- Apply a hypothesis. One about the same definition may differ from the goal by `if` against `if h :`, which only
+unfolding shows. -/
+private def tryHypothesis (goal : MVarId) (decl : LocalDecl) (head : Expr) : MetaM (Option (List MVarId)) := do
+  let about := (← instantiateMVars decl.type).getForallBody
+  let some act := action? about | return none
+  if let .const name _ := head then
+    if act.getAppFn.constName? == some name then
+      let saved ← saveState
+      try return some (← withDefault <| goal.apply decl.toExpr)
+      catch _ => saved.restore; return none
+  tryApply goal decl.toExpr
+
+private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurrHeartbeats do
   if (← goal.isAssigned) then return
   let fuel + 1 := fuel | throwError "calm: too deep at{indentExpr (← goal.getType)}"
   let type ← instantiateMVars (← goal.getType)
@@ -165,6 +257,8 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
         throwError "calm: not proved:{indentExpr (← g.getType)}"
   let act := act.consumeMData.headBeta
   let again (goals : List MVarId) : TacticM Unit := goals.forM (walk · fuel)
+  let blind := type.isAppOfArity ``Blind 2
+  let pick (calm_ blind_ : Name) : Name := if blind then blind_ else calm_
   let change (e : Expr) : TacticM Unit := do
     walk (← goal.replaceTargetDefEq (mkApp type.appFn! e)) fuel
   if let .letE _ _ value body _ := act then return ← change (body.instantiate1 value)
@@ -185,10 +279,10 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
         mkForallFVars #[h] (mkApp type.appFn! yes))
       let second ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `h (mkNot c) fun h => do
         mkForallFVars #[h] (mkApp type.appFn! no))
-      goal.assign (mkAppN (mkConst ``Calm.ite) #[α, c, inst, yes, no, first, second])
+      goal.assign (mkAppN (mkConst (pick ``Calm.ite ``Blind.ite)) #[α, c, inst, yes, no, first, second])
       return ← again [first.mvarId!, second.mvarId!]
     -- `pure` or `fail` already unfolded
-    for leaf in [``Calm.pure, ``Calm.fail] do
+    for leaf in [pick ``Calm.pure ``Blind.pure, pick ``Calm.fail ``Blind.fail] do
       let saved ← saveState
       try
         let [] ← goal.apply (← mkConstWithFreshMVarLevels leaf) | saved.restore; continue
@@ -197,24 +291,57 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
     throwError "calm: cannot see what this does:{indentExpr act}"
   -- the same after `eta`
   if act.isAppOf ``SvmStep.ok then
-    let [] ← goal.apply (← mkConstWithFreshMVarLevels ``Calm.pure) | throwError "calm: pure"
+    let [] ← goal.apply (← mkConstWithFreshMVarLevels (pick ``Calm.pure ``Blind.pure)) | throwError "calm: pure"
     return
   if act.isAppOf ``SvmStep.err then
-    let [] ← goal.apply (← mkConstWithFreshMVarLevels ``Calm.fail) | throwError "calm: fail"
+    let [] ← goal.apply (← mkConstWithFreshMVarLevels (pick ``Calm.fail ``Blind.fail)) | throwError "calm: fail"
     return
   let head := act.getAppFn
   -- a field of a structure that is still to be built, applied to arguments
-  if let .proj _ field struct := head then
-    let built ← withDefault <| whnf struct
-    if let some value ← project? built field then
-      return ← change (value.beta act.getAppArgs)
+  if let .proj structName field struct := head then
+    -- one step of building the structure at a time: an `if` on the way has to stay an `if`
+    let struct := struct.consumeMData.headBeta
+    let env ← getEnv
+    let back (s : Expr) : Expr := mkAppN (.proj structName field s) act.getAppArgs
+    if let .letE _ _ value body _ := struct then return ← change (back (body.instantiate1 value))
+    if let some name := struct.getAppFn.constName? then
+      if env.isConstructor name then
+        if let some value ← project? struct field then return ← change (value.beta act.getAppArgs)
+      if (name == ``_root_.ite || name == ``_root_.dite) && struct.getAppNumArgs == 5 then
+        let args := struct.getAppArgs
+        let outer ← withLocalDeclD `v args[0]! fun v => mkLambdaFVars #[v] (back v)
+        let lemma_ := if name == ``_root_.ite then ``apply_ite else ``apply_dite
+        let equal ← mkAppOptM lemma_ #[none, none, some outer, some args[1]!, some args[2]!, some args[3]!, some args[4]!]
+        let some (_, _, moved) := (← inferType equal).eq? | throwError "calm: no equation"
+        let moved := moved.headBeta
+        let branch (e : Expr) : MetaM Expr := do
+          if name == ``_root_.ite then return e.headBeta
+          lambdaBoundedTelescope e 1 fun hs body => mkLambdaFVars hs body.headBeta
+        let margs := moved.getAppArgs
+        let moved := mkAppN moved.getAppFn ((margs.set! 3 (← branch margs[3]!)).set! 4 (← branch margs[4]!))
+        let next ← goal.replaceTargetEq (mkApp type.appFn! moved) (← mkCongrArg type.appFn! equal)
+        return ← walk next fuel
+    let reduced ← whnfCore struct
+    unless reduced == struct do return ← change (back reduced)
+    if let some e ← unfoldProjInst? struct then return ← change (back e)
+    if let some e ← withDefault <| unfoldDefinition? struct then return ← change (back e)
+    if let some e ← withDefault <| reduceProj? struct then return ← change (back e)
+    throwError "calm: cannot see what this builds:{indentExpr struct}"
   if let .const name _ := head then
+    -- unrolled code: walk what it was proved equal to, which is smaller
+    if name == ``LeanSVM.Verify.DslEvent.verifiedBody && act.getAppNumArgs >= 4 then
+      let args := act.getAppArgs
+      let mut equal ← mkAppM ``LeanSVM.Verify.DslEvent.verifiedBody_eq #[args[1]!, args[3]!]
+      for a in args[4:] do equal ← mkCongrFun equal a
+      let next ← goal.replaceTargetEq (mkApp type.appFn! (mkAppN args[2]! args[4:]).headBeta)
+        (← mkCongrArg type.appFn! equal)
+      return ← walk next fuel
     if name == ``Bind.bind then
-      return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.bind))
+      return ← again (← goal.apply (← mkConstWithFreshMVarLevels (pick ``Calm.bind ``Blind.bind)))
     if name == ``_root_.ite && act.getAppNumArgs == 5 then
-      return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.branch))
+      return ← again (← goal.apply (← mkConstWithFreshMVarLevels (pick ``Calm.branch ``Blind.branch)))
     if name == ``_root_.dite && act.getAppNumArgs == 5 then
-      return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.dbranch))
+      return ← again (← goal.apply (← mkConstWithFreshMVarLevels (pick ``Calm.dbranch ``Blind.dbranch)))
     if ← isMatcher name then
       if let .reduced e ← reduceMatcher? act then return ← change e.headBeta
     let env ← getEnv
@@ -257,12 +384,29 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
   -- an induction hypothesis
   for decl in ← getLCtx do
     if decl.isImplementationDetail then continue
-    if (← instantiateMVars decl.type).getForallBody.isAppOfArity ``Calm 2 then
-      if let some goals ← tryApply goal decl.toExpr then return ← again goals
-  for leaf in leaves do
-    if let some goals ← tryApply goal (← mkConstWithFreshMVarLevels leaf) then return ← again goals
+    if let some goals ← tryHypothesis goal decl head then return ← again goals
+  if blind then
+    for leaf in [``Blind.pure, ``Blind.fail, ``stackAlloc_blind, ``getClock_blind] do
+      if let some goals ← tryApply goal (← mkConstWithFreshMVarLevels leaf) then return ← again goals
+    let saved ← saveState
+    if let some [calm] ← tryApply goal (← mkConstWithFreshMVarLevels ``Calm.blind) then
+      -- what is calm is blind: the leaves, the hypotheses and the loops are proved calm
+      for decl in ← getLCtx do
+        if decl.isImplementationDetail then continue
+        if (← instantiateMVars decl.type).getForallBody.isAppOfArity ``Calm 2 then
+          if let some goals ← tryHypothesis calm decl head then return ← again goals
+      for leaf in leaves do
+        if let some goals ← tryApply calm (← mkConstWithFreshMVarLevels leaf) then return ← again goals
+      if let .const name _ := head then
+        if (Lean.Elab.WF.eqnInfoExt.find? (← getEnv) name).isSome then return ← walk calm fuel
+      saved.restore
+  else
+    for leaf in leaves do
+      if let some goals ← tryApply goal (← mkConstWithFreshMVarLevels leaf) then return ← again goals
   let .const name _ := head
-    | if let some e ← reduceProj? act then return ← change e
+    | if head.consumeMData.isLambda then
+        return ← change (head.consumeMData.betaRev act.getAppRevArgs)
+      if let some e ← reduceProj? act then return ← change e
       throwError "calm: cannot see what this does:{indentExpr act}"
   if (Lean.Elab.WF.eqnInfoExt.find? (← getEnv) name).isSome then
     -- a loop: prove it for all arguments by the induction of its recursion
@@ -283,10 +427,10 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
   if let some e ← reduceProj? act then return ← change e
   throwError "calm: cannot see what this does:{indentExpr act}"
 
-/-- Prove `Calm act` by walking `act`. -/
+/-- Prove `Calm act` or `Blind act` by walking `act`. -/
 elab "calm" : tactic => do
   let goal ← getMainGoal
-  Term.withoutErrToSorry <| walk goal 2000
+  Term.withoutErrToSorry <| walk goal 100000
   if (← instantiateMVars (.mvar goal)).hasExprMVar then
     let left ← getMVars (.mvar goal)
     let types ← left.mapM fun m => return indentExpr (← m.getType)
