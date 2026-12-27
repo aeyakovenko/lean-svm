@@ -535,7 +535,8 @@ theorem parseIxOnly (input : Ptr) : SwapCpiFree (Input.parseIxOnly input) := by
 
 theorem writeMeta (p : Ptr) (a : AccountView) (w sg : UInt8) :
     SwapCpiFree (CPI.writeMeta p a w sg) :=
-  bind (storeU64 _ _ _) fun _ => bind (storeU8 _ _ _) fun _ => storeU8 _ _ _
+  bind (ite _ (fun _ => pure _) (fun _ => bind (rawLoadU8 _) fun _ => require _ _)) fun _ =>
+    bind (storeU64 _ _ _) fun _ => bind (storeU8 _ _ _) fun _ => storeU8 _ _ _
 
 theorem writeInstruction (ix pk mp nm dp dl : Ptr) :
     SwapCpiFree (CPI.writeInstruction ix pk mp nm dp dl) :=
@@ -980,14 +981,7 @@ private theorem calleeViewSpecs_canon {mem : UInt64 → UInt8} {inv : CpiInvocat
     have hExec : (if ((cpiCalleeAccSpec mem inv info).isExecutable != 0) then (1 : UInt8) else 0) =
         (cpiCalleeAccSpec mem inv info).isExecutable := by
       unfold cpiCalleeAccSpec
-      by_cases hA : (decide (info.lamportsPtr - ABI.accLamportsOffset ≥ ACC_MEM_LO + 8) &&
-          mem (info.lamportsPtr - ABI.accLamportsOffset) == ABI.nonDupMarker &&
-          info.ownerPtr == info.lamportsPtr - ABI.accLamportsOffset + ABI.accOwnerOffset &&
-          info.dataPtr == AccountView.dataPtr (info.lamportsPtr - ABI.accLamportsOffset)) = true
-      · by_cases hB : (mem (info.lamportsPtr - ABI.accLamportsOffset + ABI.accIsExecutableOffset) == 0) = true
-        · simp [hA, hB]
-        · simp [hA, hB]
-      · simp [hA]
+      cases h : cpiIsExecutableKey mem inv info.keyPtr <;> simp
     have hO : y.ownerPtr = info.ownerPtr := by
       have h := congrArg CpiAccountInfo.ownerPtr hY
       exact h
