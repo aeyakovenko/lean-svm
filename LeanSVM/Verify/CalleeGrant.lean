@@ -65,7 +65,7 @@ theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
   have agree := fun x hx => wire.above x (Nat.le_trans hi hx)
   rw [← wire.metas] at entry
   have good := granted priv res entry info (by
-    rcases slot with none | ⟨cs, found, _, key, lam, _, same⟩
+    rcases slot.2 with none | ⟨cs, found, _, key, lam, _, same⟩
     · exact Or.inl (slots.trans none)
     right
     refine ⟨cs, ?_, key, lam⟩

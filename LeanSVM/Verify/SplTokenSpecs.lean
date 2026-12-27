@@ -761,7 +761,7 @@ private theorem resolveDefaultCpiInfos_splTransferChecked_dest_active
   rw [hInfos, List.find?_cons, hNotSelf, List.find?_cons, hMintNeDst, List.find?_cons,
     memEq32_self]
 
-private theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc : AccountView}
+theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc : AccountView}
     (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
     (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → mem x = s.mem x) :
     memReadBytes mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by

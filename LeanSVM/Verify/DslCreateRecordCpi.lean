@@ -63,6 +63,7 @@ structure GroupCall (s0 sD s1 u : SvmState) (prop : Ptr → UInt8) (sysProg pdaA
   resolved : resolveDefaultCpiInfos u.mem (groupInv u b signersPtr) =
     some [callerInfo s0 (b + 56) pdaAcc]
   ok : s0.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop)
+  noRecord : cpiNoProgramRecord u.mem (groupInv u b signersPtr).callerSlots (AccountView.keyPtr pdaAcc)
   commit : ∀ a, s1.mem a =
     if cpiAddrWritable u.mem prop (groupInv u b signersPtr) a (cpiModeOf u (groupInv u b signersPtr))
     then prop a else u.mem a
@@ -85,6 +86,7 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
     (hDH : sD.cpiHandler = s0.cpiHandler)
     (hDC : sD.callerProgramId = s0.callerProgramId)
     (hDPriv : sD.callerSlotPrivileges = s0.callerSlotPrivileges)
+    (hDSlots : sD.callerSlots = s0.callerSlots) (hOwn : OwnRecord s0 pdaAcc)
     (hDSp : sD.stackSp = b) (hBPos : 0 < b.toNat)
     (hBufHi : b.toNat + 112 + dataLen.toNat ≤ STACK_MEM_HI.toNat)
     (hSys : HeaderOk sysProg) (hSysId : accKey s0 sysProg = systemProgId) (hAcc : HeaderOk pdaAcc)
@@ -123,6 +125,23 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
       omega).trans ((iF x fun h => by
         unfold inSpanNat at h
         omega).trans (hAbvM x hx))
+  have hPlain : s0.readU8 (pdaAcc + ABI.accIsExecutableOffset) = 0 := by
+    have three : (pdaAcc + ABI.accIsExecutableOffset).toNat = pdaAcc.toNat + 3 :=
+      u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+    have zero := (writeMeta_ok hM).1.resolve_left (by decide)
+    change s0.mem _ = 0
+    rw [← hDAbv _ (by omega)]
+    exact zero
+  have hNoRecord : cpiNoProgramRecord u.mem s0.callerSlots (AccountView.keyPtr pdaAcc) :=
+    hOwn.noProgramRecord hPlain
+      (keyBytes_of_above hAccLo hAccNW fun x hx => hAbv x (by omega))
+  have hSlots : u.callerSlots = s0.callerSlots :=
+    (writeInstruction_callerSlots hIx).trans ((writeAccountInfo_callerSlots hI).trans
+      ((writeMeta_callerSlots hM).trans hDSlots))
+  have hRec : cpiNoProgramRecord u.mem (groupInv u b signersPtr).callerSlots (AccountView.keyPtr pdaAcc) := by
+    change cpiNoProgramRecord u.mem u.callerSlots _
+    rw [hSlots]
+    exact hNoRecord
   have hRS := accHeader_eq_of_above hAccLo hAccNW (fun x hx => hAbvM x (by omega))
   have hInfo0 := decodeOneInfo_eq (sPrep := u) (sInfo := sI) (s0 := s0) (ptr := b + 56) (acc := pdaAcc)
     (by omega)
@@ -172,7 +191,9 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
   have hRes := resolveDefaultCpiInfos_metas1 u.mem (groupInv u b signersPtr)
     (callerInfo s0 (b + 56) pdaAcc) [] hInfos hMLen hMNe (by
       rw [hMeta]
-      exact memEq32_self u.mem (AccountView.keyPtr pdaAcc))
+      exact memEq32_self u.mem (AccountView.keyPtr pdaAcc)) (by
+      rw [hMeta]
+      exact hRec)
   have hProgSys : isSystemProgInv u.mem (groupInv u b signersPtr) := by
     rw [isSystemProgInv_iff_readPubkey u, hProg]
     exact (key_eq_abv sysProg hSysLo hSysNW fun x hx => hAbv x (by omega)).trans hSysId
@@ -180,7 +201,7 @@ private theorem groupTail_ok {sysProg pdaAcc : AccountView}
     change u.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop) at hCall
     rwa [hUH] at hCall
   exact ⟨hSp1.trans (xSp.trans (iSp.trans (mSp.trans hDSp))), hHand1.trans hUH, hCaller1.trans hUC,
-    u, prop, hData, hAbv, hUPriv, hProgSys, hProg, hValid, x24, x32, hInfos, hRes, hDef, hMem1⟩
+    u, prop, hData, hAbv, hUPriv, hProgSys, hProg, hValid, x24, x32, hInfos, hRes, hDef, hRec, hMem1⟩
 
 /-- Everything a call site needs from a successful `cpiExecAllocate`. -/
 structure AllocatePost (s0 s1 : SvmState) (pdaAcc : AccountView) (space : UInt64) : Prop where
@@ -218,13 +239,14 @@ private theorem allocate_proposal {mem prop : Ptr → UInt8} {inv : CpiInvocatio
 
 /-- A successful `cpiExecAllocate` set the data length, zeroed exactly `space` bytes, and changed
     no other byte above the stack. It requires a CPI handler that satisfies `CpiPolicyNested`, 128 bytes
-    of stack room, the account layout, that slot `sysProg` holds the System program, and that the slot's
+    of stack room, the account layout, that any program recorded under `pdaAcc`'s key is `pdaAcc`, that slot `sysProg` holds the System program, and that the slot's
     reserved growth room does not wrap the address space. It says nothing about the signer seeds. -/
 theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     (hPol : CpiPolicyNested progId hCpi) {sysProg pdaAcc : AccountView} {space : UInt64}
     {signersPtr : Ptr} {s0 s1 : SvmState} (hHand : s0.cpiHandler = hCpi)
     (hSpLo : 128 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSys : HeaderOk sysProg) (hSysId : accKey s0 sysProg = systemProgId) (hAcc : HeaderOk pdaAcc)
+    (hOwn : OwnRecord s0 pdaAcc)
     (hAccNW : pdaAcc.toNat + 88 + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
     (hOk : cpiExecAllocate sysProg pdaAcc space signersPtr s0 = .ok () s1) :
     AllocatePost s0 s1 pdaAcc space := by
@@ -263,10 +285,11 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
         unfold inSpan at h
         omega)]
   have hDSt : sD1.cpiHandler = s0.cpiHandler ∧ sD1.callerProgramId = s0.callerProgramId ∧
-      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b := by
+      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b ∧
+      sD1.callerSlots = s0.callerSlots := by
     rw [hsD1, hsD0, hsA]
-    exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2.2 hOwn hDSt.2.2.2.1
     (by omega) (by omega) hSys hSysId hAcc (stack_above (by omega) hWD) hTail
   obtain ⟨hSysLo, hSysNW⟩ := hSys
   obtain ⟨hAccLo, hAcc88⟩ := hAcc
@@ -338,7 +361,7 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     exact ((memIsZero32_iff_readPubkey u _).mp hOwn0).trans
       ((key_eq_abv sysProg hSysLo hSysNW C.accs).trans hSysId).symm
   have hMetaW := cpiMetaAllowsWrite_of_calleeWritable u.mem _ 0 _ hW0
-  have hActive := mem_cpiActiveInfos_of_writable_head u.mem _ _ [] C.infos C.valid hMetaW
+  have hActive := mem_cpiActiveInfos_of_writable_head u.mem _ _ [] C.infos C.valid hMetaW C.noRecord
   have hWr : (cpiCallerPrivileges s0.callerSlotPrivileges u.mem
       (callerInfo s0 (b + 56) pdaAcc)).2 = true := by
     have h := writable_nz_of_cpi hW0
@@ -426,12 +449,14 @@ private theorem assign_proposal {mem prop : Ptr → UInt8} {inv : CpiInvocation}
       simp [hSame]
 
 /-- A successful `cpiExecAssign` set the owner to the 32 bytes at `newOwner` and changed no other
-    byte above the stack. This includes the runtime's no-op case, where the owner already matched. -/
+    byte above the stack. This includes the runtime's no-op case, where the owner already matched.
+    It asks that any program recorded under `pdaAcc`'s key is `pdaAcc`, which holds in every transaction. -/
 theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     (hPol : CpiPolicyNested progId hCpi) {sysProg pdaAcc : AccountView} {newOwner : Ptr}
     {signersPtr : Ptr} {s0 s1 : SvmState} (hHand : s0.cpiHandler = hCpi)
     (hSpLo : 152 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSys : HeaderOk sysProg) (hSysId : accKey s0 sysProg = systemProgId) (hAcc : HeaderOk pdaAcc)
+    (hOwn : OwnRecord s0 pdaAcc)
     (hNewLo : ACC_MEM_LO.toNat ≤ newOwner.toNat) (hNewNW : newOwner.toNat + 32 < 2 ^ 64)
     (hOk : cpiExecAssign sysProg pdaAcc newOwner signersPtr s0 = .ok () s1) :
     AssignPost s0 s1 pdaAcc newOwner := by
@@ -472,10 +497,11 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       unfold inSpanNat at h
       omega)
   have hDSt : sD1.cpiHandler = s0.cpiHandler ∧ sD1.callerProgramId = s0.callerProgramId ∧
-      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b := by
+      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b ∧
+      sD1.callerSlots = s0.callerSlots := by
     rw [hsD1, hsD0, hsA]
-    exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2.2 hOwn hDSt.2.2.2.1
     (by omega) (by omega) hSys hSysId hAcc (stack_above (by omega) hWD) hTail
   obtain ⟨hSysLo, hSysNW⟩ := hSys
   obtain ⟨hAccLo, hAcc88⟩ := hAcc
@@ -533,7 +559,7 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       exact ((memIsZero32_iff_readPubkey u _).mp hOwn0).trans
         ((key_eq_abv sysProg hSysLo hSysNW C.accs).trans hSysId).symm
     have hMetaW := cpiMetaAllowsWrite_of_calleeWritable u.mem _ 0 _ hW0
-    have hActive := mem_cpiActiveInfos_of_writable_head u.mem _ _ [] C.infos C.valid hMetaW
+    have hActive := mem_cpiActiveInfos_of_writable_head u.mem _ _ [] C.infos C.valid hMetaW C.noRecord
     refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_, fun x hx hNot => ?_⟩
     · refine (readPubkey_eq_of_32bytes (s1 := s1) (s2 := u) (by omega) (by omega)
         fun i hi => ?_).trans hNew
