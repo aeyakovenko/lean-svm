@@ -135,6 +135,8 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     exact then_nothing.mp both
   obtain ⟨signs, system, created, rest, sent⟩ := create.ran (gate.signer x) b idx full memory (by
       rw [only, shape]
+      rfl) (by
+      rw [only, shape]
       change CpiPolicyNested pid s1.cpiHandler
       rw [meta1.2.2.2.2.2]
       exact policy) (by

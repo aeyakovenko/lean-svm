@@ -428,6 +428,7 @@ structure AssignPost (s0 s1 : SvmState) (pdaAcc : AccountView) (newOwner : Ptr) 
   handler : s1.cpiHandler = s0.cpiHandler
   caller : s1.callerProgramId = s0.callerProgramId
   owner : accOwner s1 pdaAcc = readPubkey s0 newOwner
+  slots : s1.callerSlots = s0.callerSlots
   frame : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ inSpanNat (AccountView.ownerPtr pdaAcc) 32 x →
     s1.mem x = s0.mem x
 
@@ -547,7 +548,7 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     have hMem : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → s1.mem x = s0.mem x := fun x hx => by
       rw [C.commit x, hPropU, ite_self]
       exact C.above x hx
-    refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_, fun x hx _ => hMem x hx⟩
+    refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_, C.slots, fun x hx _ => hMem x hx⟩
     refine (owner_eq_abv pdaAcc hAccLo hAcc88 fun x hx => hMem x (by omega)).trans ?_
     rw [← hOwnU, ← hNew]
     exact (memEq32_iff_readPubkey u _ _).mp hSame
@@ -567,7 +568,7 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
         ((key_eq_abv sysProg hSysLo hSysNW C.accs).trans hSysId).symm
     have hMetaW := cpiMetaAllowsWrite_of_calleeWritable u.mem _ 0 _ hW0
     have hActive := mem_cpiActiveInfos_of_writable_head u.mem _ _ [] C.infos C.valid hMetaW C.noRecord
-    refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_, fun x hx hNot => ?_⟩
+    refine ⟨hSp1.trans hBufEq, hH1, hC1, ?_, C.slots, fun x hx hNot => ?_⟩
     · refine (readPubkey_eq_of_32bytes (s1 := s1) (s2 := u) (by omega) (by omega)
         fun i hi => ?_).trans hNew
       have hAi := u64_add_ofNat_toNat_noWrap (a := AccountView.ownerPtr pdaAcc) (k := i) (by omega)

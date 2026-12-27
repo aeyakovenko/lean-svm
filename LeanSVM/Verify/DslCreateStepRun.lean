@@ -185,12 +185,36 @@ theorem rent_calls {space v : UInt64} {small : space ≤ 10240} {s t : SvmState}
   · exact .pure _
   · exact .bind (require _ _) fun _ => .pure _
 
+theorem rent_lens {space v : UInt64} {small : space ≤ 10240} {s t : SvmState}
+    (run : rentMinimum space small s = .ok v t) : t.callerSlots = s.callerSlots := by
+  have rent (p : Ptr) : CallLinked.KeepsTables (getRent p) := fun _ _ _ h => by
+    unfold getRent sysGetRent at h
+    repeat' split at h
+    all_goals
+      cases h
+      try exact ⟨rfl, rfl⟩
+  have require (b : Bool) (e : UInt64) : CallLinked.KeepsTables (SolanaM.require b e) := fun _ _ _ h => by
+    rw [((require_ok_iff ..).mp h).2]
+    exact ⟨rfl, rfl⟩
+  have load (p off : UInt64) : CallLinked.KeepsTables (loadU64 p off) := fun _ _ _ h => by
+    cases h
+    exact ⟨rfl, rfl⟩
+  have all : CallLinked.KeepsTables (rentMinimum space small) := by
+    refine CallLinked.KeepsTables.bind (CallLinked.KeepsTables.stack _) fun buf => .bind (rent buf) fun _ =>
+      .bind (require _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ =>
+      .bind (require _ _) fun _ => ?_
+    dsimp only
+    split
+    · exact .pure _
+    · exact .bind (require _ _) fun _ => .pure _
+  exact (all _ _ _ run).2
+
 /-- **What the step did.** `s` is the state after the writes of the handler, `mid` the chain with those writes. They
     wrote neither the payer nor the new account (`offPayer`, `offRecord`). -/
 theorem ran {ι α β : Type} (create : CreateCall ι α β) (signer : PdaSigner ι)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length) (full : ∀ i, b.nonDup (idx i) = true)
     {dirty : List (Fin ms.length)} {s done : SvmState} (memory : MemStackOr b.sPre s (dirtyData b dirty))
-    (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
+    (lens : s.callerSlots = b.sPre.callerSlots) (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (aligned : s.stackSp.toNat % 8 = 0) {v : α} {slot : UInt64} {new : β}
     (offPayer : (commitIx c ms sg s).acctOrEmpty (b.key (idx create.payer)) = c.acctOrEmpty (b.key (idx create.payer)))
@@ -247,6 +271,7 @@ theorem ran {ι α β : Type} (create : CreateCall ι α β) (signer : PdaSigner
       (above y (by omega)))
   obtain ⟨all, there, funded, noWrap, unused, ⟨system, -, -, apart⟩, made, empty, wallet⟩ := createRecord_commit_after policy b
     (full create.system) (full create.payer) (full create.address.account) memory' handler' ⟨by omega, by omega⟩
+    (lens := (rent_lens read).trans (by rw [shape]; exact lens))
     (fields := create.contents v slot new signer.bump) (fits := create.inside v slot new signer.bump)
     ((bind_ok_iff ..).mpr ⟨_, _, allocate, store⟩)
   let payer := b.key (idx create.payer)
@@ -427,7 +452,7 @@ if they are different accounts from the new one. -/
 theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length) (full : ∀ i, b.nonDup (idx i) = true)
     {dirty : List (Fin ms.length)} {s done : SvmState} (memory : MemStackOr b.sPre s (dirtyData b dirty))
-    (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
+    (lens : s.callerSlots = b.sPre.callerSlots) (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (aligned : s.stackSp.toNat % 8 = 0)
     (offPayer : (commitIx c ms sg s).acctOrEmpty (b.key (idx create.payer)) = c.acctOrEmpty (b.key (idx create.payer)))
@@ -533,7 +558,9 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
   have R := allocateRecord_ok (by
         rw [handler']
         exact policy) rfl ⟨by omega, by omega⟩
-    { layout_of_slots b (full create.system) P T hNe with ownerSafe := safe } allocate
+    { layout_of_slots b (full create.system) P T hNe with ownerSafe := safe }
+    (records_of_frame b memory' ((CreateCall.rent_lens read).trans (by rw [shape]; exact lens)) P)
+    (records_of_frame b memory' ((CreateCall.rent_lens read).trans (by rw [shape]; exact lens)) T) allocate
   have spT : 224 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     have := R.stack
     omega
@@ -572,7 +599,7 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
               rw [op]
               decide⟩))
       rfl spT.1 spT.2 hBK.1 (by omega) ((keyAfter K).trans programKey) hBt.1 (by omega) hBm.1 (by omega)
-      live.1 live.2 init
+      live.1 live.2 R.record init
   have dataAt := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account)) (by omega)
   have filled : readByteArray done (AccountView.dataPtr (b.slotPtr (idx create.address.account))) (165 : UInt64).toNat =
       tokenAccountData (b.key (idx create.mint)) (b.key (idx create.authority)) := by
@@ -605,7 +632,8 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
   have done_ := createAccount_commit_after (space := 165) (by
         rw [handler']
         exact policy) b (full create.system) P T
-    memory' rfl ⟨by omega, by omega⟩ safe (show readPubkey r _ = splTokenProgId from program) allocate
+    memory' rfl ⟨by omega, by omega⟩ safe (show readPubkey r _ = splTokenProgId from program)
+    ((CreateCall.rent_lens read).trans (by rw [shape]; exact lens)) allocate
     (fun y high away => outside y high away) filled
   obtain ⟨all, there, funded, noWrap, unused, ⟨system, -, -, apart⟩, made, empty, wallet⟩ := done_
   have effect : (commitIx c ms sg done).acctOrEmpty = createAccountEffect (commitIx c ms sg s) splTokenProgId

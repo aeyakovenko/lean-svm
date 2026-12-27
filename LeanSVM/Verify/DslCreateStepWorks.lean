@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCreateStep
+import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.DslCreateRecordWorks
 import LeanSVM.Verify.DslCreateTokenAccepted
 import LeanSVM.Verify.DslPdaSignerApart
@@ -70,17 +71,6 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 section Seeds
 variable (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
   (full : ∀ i, b.nonDup (idx i) = true)
-
-/-- While only data of accounts and the stack were written, the call records are those of the accounts. -/
-private theorem records (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {r : SvmState}
-    (memory : MemStackOr b.sPre r (dirtyData b dirty)) (lens : r.callerSlots = b.sPre.callerSlots) (i : ι) :
-    OwnRecord r (b.slotPtr (idx i).val) := by
-  have bounds := slot_bounds b (full i)
-  refine (OwnRecord.of_bundle b (full i)).of_header lens (by omega) fun x from_ to_ _ =>
-    (b.hdr_unchanged_of_inDirtyDataSlots memory (full i) x ?_).symm
-  have size : (88 : UInt64).toNat = 88 := rfl
-  unfold inSpan
-  omega
 
 /-- Everything that lies in the address, owner or data of an account, or after the accounts, stays as it was. -/
 private theorem not_moved {i k : Fin ms.length} (fullI : b.nonDup i = true) (fullK : b.nonDup k = true)
@@ -437,7 +427,7 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
       (b.slotPtr (idx address.account).val) owner) =>
     allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
     payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (records b idx full memory' ready.lens payer)
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (DslCreateRecord.records_of_frame b memory' ready.lens (full payer))
     (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
       exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
@@ -585,8 +575,8 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
         rw [handler]
         exact policy) rfl ⟨by omega, topR⟩
     { layout_of_slots b (full create.system) P T different with ownerSafe := safe }
-    (CreateCall.records b idx full memoryR ready.lens create.payer)
-    (CreateCall.records b idx full memoryR ready.lens create.address.account)
+    (DslCreateRecord.records_of_frame b memoryR ready.lens (full create.payer))
+    (DslCreateRecord.records_of_frame b memoryR ready.lens (full create.address.account))
     allocate
   have stack := R.stack
   have footprint (x : Ptr) (here : ACC_MEM_LO.toNat ≤ x.toNat)

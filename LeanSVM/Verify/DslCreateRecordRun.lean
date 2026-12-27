@@ -95,6 +95,8 @@ structure CreateRecordPost (s t : SvmState) (sysAcc payerAcc pdaAcc : AccountVie
   payerEmpty : delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0
   /-- And only from an account of the System program: a wallet. -/
   payerSystem : delta ≠ 0 → accOwner s payerAcc = systemProgId
+  /-- A program recorded under the new account's key is that account, for the calls that follow. -/
+  record : OwnRecord t pdaAcc
 
 theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {ownerKey : Ptr} {lamports : UInt64}
@@ -260,7 +262,10 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
   refine ⟨hSysId, hPW, hTW, hDist, B.handler.trans (A.handler.trans h1),
     B.caller.trans (A.caller.trans c1), ?_, ?_, hFund, hOv, A.spaceLe, ?_, ?_, ?_,
     B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, ?_, fun h => (hEmpty h).1, fun h =>
-      (hEmpty h).2⟩
+      (hEmpty h).2, ownAlloc.of_header B.slots (by omega) fun x _ to_ outside =>
+        B.frame x (by omega) fun h => by
+          unfold inSpanNat at h
+          omega⟩
   · refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans A.wasEmpty
     unfold inSpan at hx
     refine (f1 x (by omega) ?_ ?_).symm
