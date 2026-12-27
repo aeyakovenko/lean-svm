@@ -7,6 +7,7 @@ import LeanSVM.Verify.CpiSafeAttr
 import LeanSVM.Verify.CpiSafeCreate
 import LeanSVM.Verify.CpiSafeSpl
 import LeanSVM.Verify.CpiSafeDispatch
+import LeanSVM.Verify.CpiSafeOfferCall
 import LeanSVM.Verify.DslAuto
 import Lean.Elab.Tactic.SolveByElim
 
@@ -205,6 +206,85 @@ private def handlerEntry (goal : MVarId) (h : Expr) (names : List Name) (tactic 
     afterPremise (nameOf h) aft
   | left => throwError "certify: `{nameOf h}`: the entry theorem left {left.length} goals:{goalsToMessageData left}"
 
+/-- The applications of `name` in `e`, in the order they are written. -/
+private partial def writtenIn (name : Name) (e : Expr) : Array (Array Expr) :=
+  if e.isAppOf name then #[e.getAppArgs] else
+  match e with
+  | .app f a => writtenIn name f ++ writtenIn name a
+  | .lam _ t b _ | .forallE _ t b _ => writtenIn name t ++ writtenIn name b
+  | .letE _ t v b _ => writtenIn name t ++ writtenIn name v ++ writtenIn name b
+  | .mdata _ b | .proj _ _ b => writtenIn name b
+  | _ => #[]
+
+/-- What the call `fun slot data len => ..` declares, read off the code that writes its tables: the stack it takes,
+the program, the metas and the accounts of the infos, the last three as functions of `slot`. That the code is that call
+is checked afterwards (`isCall`). -/
+private def quoterOf (call : Expr) : MetaM (Expr × Expr × Expr × Expr) :=
+  lambdaBoundedTelescope call 3 fun xs body => do
+    let mut body := body.headBeta
+    for _ in [0:8] do
+      unless (writtenIn ``LeanSVM.CPI.writeInstruction body).isEmpty do break
+      let some next ← unfoldDefinition? body | break
+      body := next.headBeta
+    let fail {α : Type} : MetaM α :=
+      throwError "certify: the call is not one call with its data on the stack:{indentExpr body}"
+    let #[alloc] := writtenIn ``LeanSVM.stackAlloc body | fail
+    let #[instruction] := writtenIn ``LeanSVM.CPI.writeInstruction body | fail
+    let some reserve := alloc[0]? | fail
+    let some key := instruction[1]? | fail
+    let some program := key.getAppArgs[0]? | fail
+    let account := mkConst ``LeanSVM.AccountView
+    let byte := mkConst ``UInt8
+    let entries ← (writtenIn ``LeanSVM.CPI.writeMeta body).mapM fun a => do
+      let some (acc, writable, signer) := (do some (← a[1]?, ← a[2]?, ← a[3]?)) | fail
+      mkAppM ``Prod.mk #[acc, ← mkAppM ``Prod.mk #[writable, signer]]
+    let views ← (writtenIn ``LeanSVM.CPI.writeAccountInfo body).mapM fun a => do
+      let some acc := a[1]? | fail
+      pure acc
+    let entryType ← mkAppM ``Prod #[account, ← mkAppM ``Prod #[byte, byte]]
+    let entries ← mkListLit entryType entries.toList
+    let views ← mkListLit account views.toList
+    let some slot := xs[0]? | fail
+    for e in [reserve, program, entries, views] do
+      for x in xs[1:] do
+        if e.containsFVar x.fvarId! then throwError "certify: the accounts of the call depend on its data:{indentExpr e}"
+      if e.hasLooseBVars then fail
+    return (reserve, ← mkLambdaFVars #[slot] program, ← mkLambdaFVars #[slot] entries, ← mkLambdaFVars #[slot] views)
+
+/-- `OfferCall.main`: what the call declares is read off the call, and `calm` proves the pieces that make none. -/
+private def offerEntry (goal : MVarId) (call : Expr) : TacticM Unit := do
+  let (reserve, program, entries, views) ← quoterOf call
+  let term (e : Expr) : TacticM Term := do
+    let stx ← withOptions (fun o => o.setBool `pp.fullNames true) <| PrettyPrinter.delab e
+    pure stx
+  let reserve ← term reserve
+  let program ← term program
+  let entries ← term entries
+  let views ← term views
+  closeWith goal `(tactic| (
+    refine LeanSVM.Verify.CpiSafeOfferCall.main_runsSame _ _ (fun _ _ _ h => h) $(mkIdent `lensChecked) _ _ _ _ _
+      (by decide)
+      { reserve := $reserve
+        program := $program
+        entries := $entries
+        views := $views
+        isCall := fun _ _ _ => rfl
+        aligned := by decide
+        fit := fun _ => Nat.le_of_ble_eq_true rfl
+        ofProgram := fun _ => ⟨_, rfl⟩
+        ofEntries := fun _ => by
+          simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+          repeat' apply And.intro
+          all_goals exact ⟨_, rfl⟩
+        ofViews := fun _ => by
+          simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
+          repeat' apply And.intro
+          all_goals exact ⟨_, rfl⟩ }
+      ⟨by decide, by decide, by decide⟩ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    all_goals intros
+    all_goals (try unfold LeanSVM.Verify.CpiSafeOfferCall.answered LeanSVM.Verify.CpiSafeOfferCall.tail)
+    all_goals calm)) m!"the entry that asks a quoter"
+
 /-- `RunsSameGuarded C entry`: by the head of `entry`. -/
 private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCurrHeartbeats <| goal.withContext do
   if fuel == 0 then throwError "certify: the entry is nested too deeply:{indentExpr (← goal.getType)}"
@@ -229,6 +309,13 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     let [same] ← run goal tactic | throwError "certify: `{name}` did not leave one goal"
     entry same (fuel - 1)
   match name with
+  | ``LeanSVM.Verify.OfferCall.main =>
+    let some call := args[args.size - 3]? | throwError "certify: `{name}` is not applied to its call"
+    offerEntry goal call
+  | ``LeanSVM.Verify.OfferCall.mainDirect =>
+    closeWith goal `(tactic| (
+      refine LeanSVM.Verify.CpiSafeCalm.runsSame_of_blind fun _ => ?_
+      calm)) m!"an entry without a call"
   | ``LeanSVM.Verify.CheckedDispatch.dispatchRows =>
     rows `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.dispatchRows_runsSame ?_ _)
   | ``LeanSVM.Verify.CheckedDispatch.selectOp =>
