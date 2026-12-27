@@ -50,7 +50,7 @@ theorem writable_plain {b : TxSlotBundle c ms sg ix pid ms.length} {entries : Li
   have consistent : AgaveAuto.CallerSlotConsistent w (b.slotPtr e.1.val) false :=
     (CpiCallerTransport.callerSlotCert_of_serialized b nd (m := false) rfl).of_memStackOr lens same
       fun _ inside => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b inside
-  rcases consistent with none_ | ⟨cs, found, _, key, lamports, at_, same_⟩
+  rcases consistent.2 with none_ | ⟨cs, found, _, key, lamports, at_, same_⟩
   · exact absurd (slots.trans none_) listed
   have look : cpiCallerSlotLookup u.mem (call.inv u) (AccountView.keyPtr (b.slotPtr e.1.val)) = some cs := by
     unfold cpiCallerSlotLookup

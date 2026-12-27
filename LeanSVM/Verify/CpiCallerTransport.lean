@@ -24,8 +24,7 @@ structure CallerSlotCert (s : SvmState) (accs : List SerializedAccSpec) (ixLen :
   len : accs.length ≤ 255
   lt : k < accs.length
   nonDup : (accs[k]'lt).isDup = false
-  uniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
-    (accs[j]'(by omega)).key ≠ (accs[k]'lt).key
+  uniq : ∀ j (hj : j < accs.length), j ≠ k → (accs[j]'hj).isDup = false → (accs[j]'hj).key ≠ (accs[k]'lt).key
   exec : (!mustBeNonExec || !((accs[k]'lt).isExecutable != 0)) = true
   table : s.callerSlots = callerSlotsOfSpecs ACC_MEM_LO accs
 
@@ -59,9 +58,9 @@ theorem of_mem_eq (c : CallerSlotCert s accs ixLen k m)
   simp only [c.nonDup, Bool.false_eq_true, ↓reduceIte] at hs
   have h := CallerSlotConsistent.of_validInput (mustBeNonExec := m) hv hk
     (by simpa only [rereadSpecs_getElem] using c.nonDup)
-    (fun j hj hd => by
+    (fun j hj ne hd => by
       simp only [rereadSpecs_getElem] at hd ⊢
-      exact c.uniq j hj hd)
+      exact c.uniq j (by simpa only [rereadSpecs_length] using hj) ne hd)
     (by rw [accPtr_rereadSpecs]
         exact (congrArg (fun v => !m || !(v != 0)) hs.2.2.2.1).trans c.exec)
     (hLens.trans (c.table.trans (callerSlotsOfSpecs_reread s' ACC_MEM_LO accs).symm))

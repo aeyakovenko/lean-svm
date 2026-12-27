@@ -58,9 +58,19 @@ theorem CallerSlotCert.resized (c : CallerSlotCert s accs ixLen k m)
     unfold inSpan AccountView.keyPtr at hx
     unfold inSpanNat
     omega
-  unfold CallerSlotConsistent
+  refine ⟨fun yes => ?_, ?_⟩
+  · obtain ⟨high, zero, none_⟩ := c.consistent.1 yes
+    refine ⟨high, (same _ (.inr ⟨k, c.lt, ?_⟩)).trans zero, ?_⟩
+    · rw [ite_eq_right (by simp [c.nonDup])]
+      have three := hdr_add_toNat c.valid c.lt c.nonDup (o := ABI.accIsExecutableOffset) (by decide)
+      have e3 : ABI.accIsExecutableOffset.toNat = 3 := rfl
+      unfold inSpanNat
+      omega
+    · unfold cpiNoProgramRecord at none_ ⊢
+      rw [lens, keyBytes same]
+      exact none_
   rw [lens]
-  rcases c.consistent with none | ⟨cs, found, exec, key, lamports, at_, -⟩
+  rcases c.consistent.2 with none | ⟨cs, found, exec, key, lamports, at_, -⟩
   · exact .inl none
   · refine .inr ⟨cs, ?_, exec, key, lamports, at_, fun mem agree => ?_⟩
     · rw [keyBytes same]

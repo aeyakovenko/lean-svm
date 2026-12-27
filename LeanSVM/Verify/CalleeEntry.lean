@@ -80,7 +80,7 @@ theorem distinctKeys {i : Nat} (hi : i < specs.length) (hj : j < specs.length) (
   rw [h.key hi, h.key hj]
   have earlier {k l : Nat} (hl : l < specs.length) (lt : k < l) :
       (specs[k]'(Nat.lt_trans lt hl)).key ≠ specs[l].key :=
-    ((h.cert_iff hl (m := false)).mpr rfl).uniq k lt (h.full _ _)
+    ((h.cert_iff hl (m := false)).mpr rfl).uniq k (Nat.lt_trans lt hl) (Nat.ne_of_lt lt) (h.full _ _)
   exact (Nat.lt_or_gt_of_ne ne).elim (earlier hj) fun gt => Ne.symm (earlier hi gt)
 
 theorem baseline : TransferBaseline s := by

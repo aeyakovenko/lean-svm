@@ -45,12 +45,15 @@ theorem of_marshal {pid mem inv inner linked ret} {resolved : List CpiAccountInf
 theorem cert_iff (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {m : Bool} :
     CallerSlotCert s specs width k m ↔
       (!m || !(s.mem (accPtr ACC_MEM_LO specs k + ABI.accIsExecutableOffset) != 0)) = true := by
-  have uniq : ∀ j (hj : j < k), (specs[j]'(by omega)).isDup = false →
-      (specs[j]'(by omega)).key ≠ (specs[k]'lt).key := by
-    intro j hj _
-    have ne := List.pairwise_iff_getElem.mp h.distinct j k
-      (by simpa using Nat.lt_trans hj lt) (by simpa using lt) hj
-    simpa only [List.getElem_map] using ne
+  have uniq : ∀ j (hj : j < specs.length), j ≠ k → (specs[j]'hj).isDup = false →
+      (specs[j]'hj).key ≠ (specs[k]'lt).key := by
+    intro j hj ne _
+    have apart := List.pairwise_iff_getElem.mp h.distinct
+    rcases Nat.lt_or_gt_of_ne ne with less | more
+    · have := apart j k (by simpa using hj) (by simpa using lt) less
+      simpa only [List.getElem_map] using this
+    · have := apart k j (by simpa using lt) (by simpa using hj) more
+      simpa only [List.getElem_map] using Ne.symm this
   have slot := h.valid.slotsValid k lt
   simp only [ValidAccSlot, h.full k lt, Bool.false_eq_true, ↓reduceIte] at slot
   rw [show s.mem (accPtr ACC_MEM_LO specs k + ABI.accIsExecutableOffset) = _ from slot.2.2.2.1]
