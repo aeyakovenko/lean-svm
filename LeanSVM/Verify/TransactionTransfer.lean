@@ -153,6 +153,7 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
     (low : spl.auth.minStack ≤ mid.stackSp.toNat) (high : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (caller : mid.callerProgramId = pubkeyToBytes pid)
     (privileges : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (lens : mid.callerSlots = b.sPre.callerSlots)
     (cleanSrc : idx spl.src ∉ dirty) (cleanDst : idx spl.dst ∉ dirty) (distinct : idx spl.src ≠ idx spl.dst)
     (run : spl.run a r (Query.slotCursor b idx) mid = .ok () post)
     (after : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → final.mem x = post.mem x) :
@@ -181,6 +182,12 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
   obtain ⟨tokLo, tokNW, tokId, srcLo, srcNW, dstLo, dstNW, mintLo, mintNW, authLo, authNW, keys, apart⟩ :=
     transfer_geometry slots same
   dsimp only [slots] at tokLo tokNW tokId srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW keys apart
+  have records (i : ι) : OwnRecord mid (b.slotPtr (idx i).val) := by
+    refine (OwnRecord.of_bundle b (full i)).of_header lens (Nat.le_of_lt (slot_accPtrOk b (full i)).2) fun x from_ to_ _ =>
+      (b.hdr_unchanged_of_inDirtyDataSlots same (full i) x ?_).symm
+    have size : (88 : UInt64).toNat = 88 := rfl
+    unfold inSpan
+    omega
   -- what the call did to the memory, and who signed
   have called : Moved mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.mint).val)
         (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx spl.authAcct).val) (spl.amount a r) ∧
@@ -193,7 +200,8 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
       obtain ⟨⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, _, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
         h28, h29, h30, h31, h32, h33, _, _, h36⟩, h15⟩ :=
         tokenTransferChecked_general_ok_of_model model rfl low high tokLo tokNW tokId srcLo srcNW dstLo dstNW mintLo
-          mintNW authLo authNW keys apart (by
+          mintNW authLo authNW keys apart (records spl.src) (records spl.dst)
+          (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, auth] using records spl.authAcct) (by
             simpa [SplTransferCall.send, auth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using sent)
       refine ⟨⟨h5, h6, h7, h8, h11, h12, h9, h10, h30, h31, h13, h14, h32, h33, ?_, h25, h26, h28, h29, h36, h22⟩, ?_⟩
       · simpa [SplTransferCall.authAcct, SplAuthKind.acct, auth] using h15
@@ -212,7 +220,8 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
       obtain ⟨⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, _, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
         h28, h29, h30, h31, h32, h33, _, _, h36⟩, h15⟩ :=
         tokenTransferCheckedSigned_general_ok_spec_of_model model rfl low high tokLo tokNW tokId srcLo srcNW dstLo
-          dstNW mintLo mintNW authLo authNW seed.1 seed.2 keys apart (by
+          dstNW mintLo mintNW authLo authNW seed.1 seed.2 keys apart (records spl.src) (records spl.dst)
+          (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, auth] using records spl.authAcct) (by
             simpa [SplTransferCall.send, auth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using sent)
       refine ⟨⟨h5, h6, h7, h8, h11, h12, h9, h10, h30, h31, h13, h14, h32, h33, ?_, h25, h26, h28, h29, h36, h22⟩, ?_⟩
       · simpa [SplTransferCall.authAcct, SplAuthKind.acct, auth] using h15

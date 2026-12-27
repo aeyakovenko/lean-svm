@@ -44,7 +44,7 @@ theorem keeps_store8 (p off : UInt64) (v : UInt8) : KeepsCalls (storeU8 p off v)
 
 theorem keeps_meta (p : Ptr) (a : AccountView) (w g : UInt8) : KeepsCalls (CPI.writeMeta p a w g) :=
   fun _ _ _ run => by
-    cases run
+    cases (writeMeta_ok run).2
     rfl
 
 theorem keeps_info (p : Ptr) (a : AccountView) : KeepsCalls (CPI.writeAccountInfo p a) := fun _ _ _ run => by
@@ -189,7 +189,7 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       have d2 : buf + 216 + 56 = buf + 272 := by
         rw [u64_add_assoc]
         rfl
-      simp only [marshalLayout, writeMetasList, writeInfosList, L, a1, b1, b2, c1, d1, d2]
+      simp only [marshalLayout, writeMetasList, writeInfosList, L, a1, b1, b2, c1, d1, d2, bind_assoc, pure_bind]
       simp only [a1, a2, a3, c1, c2, c3] at run
       exact run
     obtain ⟨_, v, write, rest⟩ := (bind_ok_iff ..).mp eq
@@ -501,8 +501,10 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
               (spl.amount v new) ∧
             WroteBut c c' pid writes [x.key spl.src, x.key spl.dst])
         else calls = [] ∧ WroteBut c c' pid writes [] := by
+  obtain ⟨st, post, rest⟩ := success
   obtain ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, _, silent, policy, _,
-    caller, privileges, _, wrote, stepped, agree, slotKept, made⟩ := Handler.ran h safe bound bounds success fits
+    caller, privileges, _, wrote, stepped, agree, slotKept, made, _, _, lens, _⟩ :=
+    Handler.ran_with h safe bound bounds ⟨st, post, rfl, rest⟩ fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
   rw [declared] at stepped
   dsimp only
@@ -531,7 +533,7 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
         idx i ∉ slotsListN k fun j => idx ((h c.slot).targets j) := fun member => by
       obtain ⟨j, same⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
       exact free j (inj _ _ same)
-    obtain ⟨allows, token⟩ := spl.transferred b idx full policy memory enough high caller privileges
+    obtain ⟨allows, token⟩ := spl.transferred b idx full policy memory enough high caller privileges lens
       (outside _ fun j => (clean j).1) (outside _ fun j => (clean j).2) (fun same => distinct (inj _ _ same)) run
       (final := done) (fun _ _ => rfl)
     obtain ⟨call, grown, is, -⟩ := spl.recorded b idx full enough high run
