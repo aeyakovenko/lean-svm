@@ -94,7 +94,7 @@ theorem keeps_pubkeyCopy (p q : Ptr) : KeepsCaller 0 (pubkeyCopy p q) := fun _ _
 
 theorem keeps_writeMeta (p : Ptr) (a : AccountView) (w g : UInt8) : KeepsCaller 0 (CPI.writeMeta p a w g) :=
   fun _ _ _ run => by
-    cases run
+    cases (writeMeta_ok run).2
     exact of_mem
 
 theorem keeps_writeAccountInfo (p : Ptr) (a : AccountView) : KeepsCaller 0 (CPI.writeAccountInfo p a) :=
@@ -284,6 +284,24 @@ structure Ready (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) : Pr
 
 variable {b : TxSlotBundle c ms sg ixd pid ms.length} {s t : SvmState} {i j : Fin ms.length} {wr si : Bool}
 
+/-- The header of an account passed as writable says that it is no program. -/
+theorem Ready.notProgram (R : Ready b s) (G : Granted b i true si) :
+    s.readU8 (b.slotPtr i.val + ABI.accIsExecutableOffset) = 0 := by
+  have hI := b.slot_info G.full
+  have hiS : i.val < b.specs.length := (txAccSpecs_length c ms sg).symm ▸ i.isLt
+  have h3 : (b.slotPtr i.val + ABI.accIsExecutableOffset).toNat = (b.slotPtr i.val).toNat + 3 :=
+    u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+  refine Eq.trans ?_ (ConstructiveAuto.notProgram_of_bundle b G.full (G.write rfl).2)
+  refine R.keys _ (Or.inr ⟨i.val, hiS, ?_⟩)
+  refine (ite_eq_right fun hDup => ?_).mpr ?_
+  · have hNd : (b.specs[i.val]'hiS).isDup = false := b.hNonDup i G.full
+    rw [hNd] at hDup
+    cases hDup
+  · change inSpanNat (b.slotPtr i.val) 40 _
+    unfold inSpanNat
+    rw [h3]
+    omega
+
 /-- After a step that left the caller's side alone, the next call can be made. -/
 theorem Ready.next (R : Ready b s) {n : Nat} (same : SameCaller n s t) (top : t.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → t.mem x = s.mem x)
@@ -458,7 +476,17 @@ theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
   have entryWindows : ∀ e ∈ L.entries, AccWindow e.1 := fun a h => by
     obtain ⟨e, he, rfl⟩ := List.mem_map.mp h
     exact (slot e he).2.2
-  obtain ⟨sM, writeM⟩ := writeMetasList_ok L.entries L.metasPtr s
+  have plain : CpiInvokeAuto.PlainWrites s L.entries := fun a h => by
+    obtain ⟨e, he, rfl⟩ := List.mem_map.mp h
+    by_cases read : e.2.1 = 0
+    · exact Or.inl read
+    · have G := (granted e he).2.2
+      rw [show (e.2.1 != 0) = true from bne_iff_ne.mpr read] at G
+      exact Or.inr (R.notProgram G)
+  obtain ⟨sM, writeM⟩ := writeMetasList_ok L.entries L.metasPtr s (by
+    have e40 : L.metasPtr.toNat = s.stackSp.toNat + 40 := u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    have count : L.entries.length = es.length := metasLen
+    omega) entryWindows plain
   obtain ⟨sI, writeI⟩ := writeInfosList_ok L.views L.infosPtr sM
   obtain ⟨u, writeX⟩ := writeInstruction_ok L.ixPtr (AccountView.keyPtr (b.slotPtr j.val)) L.metasPtr
     (UInt64.ofNat L.entries.length) ix.ptr ix.len sI
