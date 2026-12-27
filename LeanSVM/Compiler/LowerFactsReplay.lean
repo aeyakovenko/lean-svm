@@ -46,6 +46,46 @@ theorem checkRegBlocks_cons {cert : RegFactsCert} {f : Func} {b : Block} {bs : L
     (b :: bs).all (checkRegBlock cert f) = true := by
   simp only [List.all_cons, hb, hbs, Bool.and_self]
 
+/-! ### The reachable blocks as one number
+
+`useReach` computes the reachable blocks again and reads them, one list cell at a time, for every edge. The
+certificate checks it on the reachable blocks already stated (`reachEq`), with their bits in one number,
+whose tests the kernel computes natively. -/
+
+def reachBits : List Bool → Nat
+  | [] => 0
+  | b :: l => 2 * reachBits l + cond b 1 0
+
+theorem testBit_reachBits : ∀ (l : List Bool) (i : Nat), (reachBits l).testBit i = l[i]?.getD false
+  | [], i => by simp [reachBits]
+  | b :: l, 0 => by cases b <;> simp [reachBits, Nat.testBit_zero, Nat.add_mod, Nat.mul_mod_right]
+  | b :: l, i + 1 => by
+    have h : (2 * reachBits l + cond b 1 0) / 2 = reachBits l := by cases b <;> simp <;> omega
+    rw [reachBits, Nat.testBit_succ, h, testBit_reachBits l i]
+    simp
+
+/-- `useReachFor`, on the bits of the reachable blocks. A target's block is searched for only when the
+    target is not reached. -/
+def useReachBits (bits : Nat) (nonEmpty : Bool) (blocks : List Block) : Bool :=
+  nonEmpty && bits.testBit 0 &&
+    blocks.all fun b =>
+      !(bits.testBit b.id) ||
+      (edges b.term).all fun e => bits.testBit e.target || (findBlock? blocks e.target).isNone
+
+theorem useReachFor_of_reach {reach : Array Bool} {nonEmpty result : Bool} {f : Func}
+    (hr : reachableSet f = reach)
+    (h : useReachBits (reachBits reach.toList) nonEmpty f.blocks.toList = result) :
+    useReachFor nonEmpty f = result := by
+  have g : ∀ i : Nat, reach[i]?.getD false = (reachBits reach.toList).testBit i := fun i => by
+    rw [testBit_reachBits, Array.getElem?_toList]
+  rw [← h]
+  unfold useReachFor useReachBits
+  simp only [hr, g]
+  congr 1
+  refine congrArg _ (funext fun b => ?_)
+  refine congrArg _ (congrArg _ (funext fun e => ?_))
+  cases findBlock? f.blocks.toList e.target <;> simp
+
 /-! ### One function, and one group of its blocks, at a time
 
 A declaration has a time limit and the fact certificate and the call sites are those of the whole program. A

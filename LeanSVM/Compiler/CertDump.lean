@@ -219,9 +219,10 @@ private def renderFactPart {α : Type} [Repr α] {σ : Type} [Repr σ] (tag : St
     let ur := useReachOf f
     let reachDefs := if tag != "reg" then "" else
       s!"def reach_{j} : _root_.Array _root_.Bool :=\n  " ++ fmtCompact 2 (reprStr reach) ++ "\n\n" ++
-      s!"theorem reachEq_{j} : {rr}reachableSet {F} = reach_{j} := by decide +kernel\n\n"
+      s!"theorem reachEq_{j} : {rr}reachableSet {F} = reach_{j} := _root_.Array.ext' (by decide +kernel)\n\n"
     let facts :=
-      s!"theorem {tag}UseReach_{j} : {useReach} {cert} {F} = {ur} := by decide +kernel\n" ++
+      s!"theorem {tag}UseReach_{j} : {useReach} {cert} {F} = {ur} :=\n" ++
+      s!"  {fr}useReachFor_of_reach reachEq_{j} (by decide +kernel)\n" ++
       s!"theorem {tag}Lookup_{j} (bid : _root_.LeanSVM.Compiler.BlockId) :\n" ++
       s!"    {lookup} {cert} {F} bid = {lookup} {cert}_fn_{j} {F} bid :=\n" ++
       s!"  _root_.congrArg (·.getD []) ({fr}lookupBlock_of_parts {cert}Parts {cert}Keyed " ++
