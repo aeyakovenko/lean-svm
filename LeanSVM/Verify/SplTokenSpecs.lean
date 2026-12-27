@@ -540,8 +540,10 @@ theorem signedBySeeds_of_cpi_nonSigner {mem : UInt64 → UInt8} {inv : CpiInvoca
 
 def mirrorExecTransferChecked (tokProg : AccountView) (accs4Ptr : Ptr)
     (amount : UInt64) (decimals : UInt8) (signersPtr : Ptr) : SolanaM Unit := do
-  let source ← loadU64 accs4Ptr 0; let mint ← loadU64 accs4Ptr 8
-  let dest ← loadU64 accs4Ptr 16; let authority ← loadU64 accs4Ptr 24
+  let source ← inputAddr (← loadU64 accs4Ptr 0) (ABI.accDataLenOffset + 8)
+  let mint ← inputAddr (← loadU64 accs4Ptr 8) (ABI.accDataLenOffset + 8)
+  let dest ← inputAddr (← loadU64 accs4Ptr 16) (ABI.accDataLenOffset + 8)
+  let authority ← inputAddr (← loadU64 accs4Ptr 24) (ABI.accDataLenOffset + 8)
   let buf ← stackAlloc 344; let metas := buf + 40; let infos := buf + 104; let data := buf + 328
   storeU8 data 0 12; storeU64 data 1 amount; storeU8 data 9 decimals
   CPI.writeMeta metas source 1 0; CPI.writeMeta (metas + 16) mint 0 0
@@ -836,9 +838,13 @@ theorem mirrorExecTransferChecked_base_of_model
         else sPrep.mem a) := by
   unfold mirrorExecTransferChecked at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨v0, sL0, hL0, hOk⟩; obtain ⟨rfl, hsL0⟩ := loadU64_ok_elim hL0; rw [hsL0] at hOk
+  rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨w0, t0, hC0, hOk⟩; obtain ⟨hw0, ht0⟩ := inputAddr_inv hC0; rw [hw0, ht0] at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨v1, sL1, hL1, hOk⟩; obtain ⟨rfl, hsL1⟩ := loadU64_ok_elim hL1; rw [hsL1] at hOk
+  rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨w1, t1, hC1, hOk⟩; obtain ⟨hw1, ht1⟩ := inputAddr_inv hC1; rw [hw1, ht1] at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨v2, sL2, hL2, hOk⟩; obtain ⟨rfl, hsL2⟩ := loadU64_ok_elim hL2; rw [hsL2] at hOk
+  rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨w2, t2, hC2, hOk⟩; obtain ⟨hw2, ht2⟩ := inputAddr_inv hC2; rw [hw2, ht2] at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨v3, sL3, hL3, hOk⟩; obtain ⟨rfl, hsL3⟩ := loadU64_ok_elim hL3; rw [hsL3] at hOk
+  rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨w3, t3, hC3, hOk⟩; obtain ⟨hw3, ht3⟩ := inputAddr_inv hC3; rw [hw3, ht3] at hOk
   rw [u64_add_0, hAcc0, hAcc1, hAcc2, hAcc3] at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨b, s1, hAlloc, hOk⟩
   have ⟨hBufEq, hBufHi, hs1Eq⟩ := stackAlloc_ok (n := 344) (by decide) (by have : (344 : UInt64).toNat = 344 := rfl; omega) hAlloc

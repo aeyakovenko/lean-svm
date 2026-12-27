@@ -127,7 +127,7 @@ noncomputable def mirrorExecTransferChecked_prep
     MirrorTransferPrep (token := token) b src dst mint auth a signersPtr amount hCpi s0 sA sPost := by
   apply Classical.choice
   as_aux_lemma =>
-    iterate 4 replace hExec := LeanSVM.Verify.bind_loadU64_ok hExec
+    iterate 4 replace hExec := of_inputAddr_bind (LeanSVM.Verify.bind_loadU64_ok hExec)
     rw [u64_add_0, hA0, hA1, hA2, hA3] at hExec
     simp only [writeMetasList_bind4, writeInfosList_bind4, bind_ok_iff] at hExec
     obtain ⟨buf, s1, hAlloc, _, sD0, hD0, _, sD1, hD1, _, sD2, hD2, _, sM, hM, _, sI, hI, _, sPrep, hIx, _, _,
