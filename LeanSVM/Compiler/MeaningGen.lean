@@ -335,6 +335,8 @@ private structure Own where
   total : Bool := false
   /-- The places of the parameters whose words it fails with. -/
   codes : List Nat := []
+  /-- For a function without a source: the functions that it calls, also through others like it. -/
+  reached : List Lean.Name := []
 
 /-- What the variable `x` holds after a call that succeeds, and the name that the source gives it. -/
 private def Own.success (o : Own) (x : MonoVar) : Value × String :=
@@ -1470,7 +1472,7 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   if calledBySelf && (measure.isNone || s.lifted) then .error s!"the recursive function {f.name}: no counter found"
   let src := if copy.isSome then s!"meaningSrc{index}" else sourceTerm f.name
   let self : List Own := match measure with
-    | some _ => [⟨f.name, index, s, height, "_enc_", "", src, measure, true, false, false, []⟩]
+    | some _ => [⟨f.name, index, s, height, "_enc_", "", src, measure, true, false, false, [], []⟩]
     | none => []
   let ofParam (i : Nat) : Value := match s.params[i]? with
     | some shape => shape.param s!"a{i}"
@@ -1551,7 +1553,11 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
       else
         s!"theorem {fn}_source : {fn} = {src} := by\n" ++
         (if ws.isEmpty then "" else s!"  funext {" ".intercalate ws}\n") ++ unfold)
-  let calledSources := (sources.filter fun x => used.contains x.1).map (·.2)
+  -- A function without a source has no theorem of its own: it is unfolded where it is called, so what it calls is
+  -- called here.
+  let reached := used.foldl (init := used) fun all n =>
+    all ++ ((st.own.find? (·.name == n)).map (·.reached) |>.getD []).filter (!all.contains ·)
+  let calledSources := (sources.filter fun x => reached.contains x.1).map (·.2)
   let list (names : List String) : String := s!"[{", ".intercalate names}]"
   let same := s!"  svm_same {list (fn :: st.funs.toList.reverse)} {list calledSources} {list copies}\n\n"
   let level := s!"2 ^ 65 * {height}"
@@ -1593,7 +1599,8 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   if isEntry && !codes.isEmpty then
     .error s!"{noCertificate}the entry {f.name} fails with a code taken from its argument"
   let own : Own :=
-    ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, differs, total, codes⟩
+    ⟨f.name, index, s, height, enc, st.unit.getD "(.ctor 0 [])", fn, measure, false, differs, total, codes,
+      if s.lifted then reached else []⟩
   sources := if isEntry || s.lifted then sources else sources ++ [(f.name, s!"{fn}_source")]
   -- A property of the function, from the same property of its blocks and of the functions that it calls.
   let property (name goal step : String) : String :=
@@ -1601,7 +1608,7 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
     -- A function that fails with a parameter's word promises no code `0` only for words other than `0`.
     let premised := if name == "codes" then codes else []
     let steps := String.join <| (st.own.filter fun o =>
-      used.contains o.name && !o.self && (if name == "codes" then !o.sig.lifted
+      reached.contains o.name && !o.self && (if name == "codes" then !o.sig.lifted
       else o.total) && o.sig.monadic).map fun o =>
         if name == "codes" && !o.codes.isEmpty then
           s!"(with_reducible apply {o.fnName}_{name}; all_goals first | assumption | decide) | "
