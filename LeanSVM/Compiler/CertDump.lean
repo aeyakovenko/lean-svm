@@ -1121,7 +1121,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     sizeThm s!"machSize_{i}" s!"machHelper_{i}" s!"helperCertSpec_{i}" (codeSize helperSpecs[i]!) ++
     s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
     s!"    [{replays}] {hOffs[i]!} :=\n" ++
-    "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by decide +kernel),\n" ++
+    "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
+    "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels (by decide +kernel),\n" ++
     s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
   let machChains :=
     sizeThm "machSizeEntry" "machEntry" "entryCertSpec" (codeSize entrySpec) ++

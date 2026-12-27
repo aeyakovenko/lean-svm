@@ -77,8 +77,16 @@ theorem checkFramePlaced_of_unique (whole : Array Insn) (offset size : Nat)
     exact findLabelList_of_unique _ _ h (by rwa [Array.getElem?_toList])
   · rfl
 
+/-- With no label twice, a label is found where it stands. Running the search in the kernel nests once per
+    instruction before it, which is too deep for a long program. -/
+theorem findLabelIdx_of_unique (whole : Array Insn) (name : String) (offset : Nat)
+    (h : uniqueLabels (labelNames whole.toList) = true) (at_ : whole[offset]? = some (.label name)) :
+    findLabelIdx whole name = some offset :=
+  findLabelList_of_unique _ _ h (by rwa [Array.getElem?_toList])
+
 end LeanSVM.Compiler.MachineReplayWalk
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
   LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk.checkFramePlaced_of_unique"
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique"
