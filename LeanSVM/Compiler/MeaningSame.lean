@@ -2248,6 +2248,9 @@ def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
     unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
     return none
 
+/-- From which number of nodes on a join takes the source as it is written, where all jumps agree on it. -/
+def writtenFrom : Nat := 16384
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2270,12 +2273,14 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   if let some written ← attempt? (withPassed? jumps) then
     if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
-  -- Where all jumps have the same source as it is written, that is the source of the join. What each of them knows
-  -- would rewrite it in its own way, and two such forms of one term have little in common. What is known is still
-  -- stated: it comes from the hypotheses of the jumps.
+  -- Where all jumps have the same source as it is written, and it is large, that is the source of the join. What each
+  -- of them knows would rewrite it in its own way, and two such forms of one term have little in common. What is known
+  -- is still stated: it comes from the hypotheses of the jumps. A small source is not kept as written: its parts can
+  -- then no longer be found in what the jumps pass, and the statement would lose what the passed values are.
   if jumps.size ≥ 2 then
     let written ← jumps.mapM fun j => j.goal.withContext do return (← sides j.goal).2
-    if written.all (some · == written[0]?) && !jumps.all (some ·.source.expr == jumps[0]?.map (·.source.expr)) then
+    if written.all (some · == written[0]?) && !jumps.all (some ·.source.expr == jumps[0]?.map (·.source.expr))
+        && (← written[0]!.numObjs) > writtenFrom then
       if let some gs ← joined? jumps fun j => j.goal.withContext do return { expr := (← sides j.goal).2 } then
         return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
