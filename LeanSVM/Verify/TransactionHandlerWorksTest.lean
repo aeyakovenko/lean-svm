@@ -218,7 +218,7 @@ private theorem call_step (s : SvmState)
       · rw [active]
         change u.txDataAllocated ≤ u.txDataAllocated + 0 ∧ u.txDataAllocated + 0 ≤ MAX_TX_DATA_ALLOC
         rw [unchanged.2.2]
-        exact ⟨by decide, by decide⟩) (fun _ no => nomatch no)
+        exact ⟨by decide, by decide⟩) (fun _ no => nomatch no) (fun _ no => nomatch no)
   refine ⟨t, ?_⟩
   change pingCall.toAfter () start.slot () p s = .ok () t
   have body : pingCall.toAfter () start.slot () p s =

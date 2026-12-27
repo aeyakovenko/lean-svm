@@ -265,6 +265,16 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     refine (SplTokenSpecs.key_eq_abv _ (above i).1 ?_ fun a far => keep a (by omega)).trans held
     have := small i
     omega
+  have own : ∀ i, OwnRecord sPre (p.slot i) := fun i => by
+    refine (OwnRecord.of_bundle b (full i)).of_header wLens (above i).2 fun a from_ to_ _ => ?_
+    have low := (above i).1
+    change (p.slot i).toNat ≤ a.toNat at from_
+    change a.toNat < (p.slot i).toNat + 88 at to_
+    have size : (88 : UInt64).toNat = 88 := rfl
+    exact (keep a (by omega)).trans (b.hdr_unchanged_of_inDirtyDataSlots memory (full i) a (by
+      unfold inSpan
+      change (p.slot i).toNat ≤ _ ∧ _ < (p.slot i).toNat + _
+      omega)).symm
   have different : ∀ i j, x.key i = x.key j → i = j := fun i j same => by
     have equal : (idx i).val = (idx j).val := Classical.byContradiction fun apart =>
       txAccSpecs_nonDup_key_ne c ms sg (Nat.lt_of_lt_of_le (idx i).isLt b.hLen)
@@ -277,7 +287,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
           true ∨
         cpiSignedBySeeds u.mem u.callerProgramId (AccountView.keyPtr (p.slot e.1)) (call.inv u).seedsPtr
           (call.inv u).seedsLen = true) := by
-    intro e inside r
+    intro e inside q
     obtain ⟨i, here⟩ := List.getElem?_of_mem inside
     have idx_ : (expectedCpiMetasList (toMetaEntries p es))[i]? =
         some (expectedCpiMeta (p.slot e.1) (if e.2.1 then 1 else 0) (if e.2.2 then 1 else 0)) := by
@@ -289,7 +299,12 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
     have headers : ∀ a ∈ toAccountViews p es, CpiInvokeAuto.AccountHeader a := fun a member => by
       obtain ⟨e', -, rfl⟩ := List.mem_map.mp member
       exact above e'.1
-    have lookup := wire.lookup stackHigh (above e.1) headers view idx_
+    have consistent : AgaveAuto.CallerSlotConsistent sPre (p.slot e.1) false := by
+      have first : AgaveAuto.CallerSlotConsistent before (p.slot e.1) false :=
+        (CpiCallerTransport.callerSlotCert_of_serialized b (full e.1) (m := false) rfl).of_memStackOr lens memory
+          fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
+      exact first.of_agree (wLens.trans lens.symm) keep
+    obtain ⟨info, r, held, taken, lookup⟩ := wire.lookup stackHigh (above e.1) headers view idx_
     have found : ∃ info, resolveKey (cpiInfoKey sPre.mem)
         (expectedCpiInfosList sPre call.infosPtr (toAccountViews p es)) (accKey sPre (p.slot e.1)) = some info ∧
         ∃ r', info = expectedCpiInfo sPre r' (p.slot e.1) := by
@@ -308,35 +323,49 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       have same : accKey sPre (p.slot e'.1) = accKey sPre (p.slot e.1) := of_decide_eq_true matched
       rw [keyHere, keyHere] at same
       exact ⟨r', by rw [different _ _ same]⟩
-    obtain ⟨info, held, r', shape⟩ := found
-    have resolved := lookup.trans held
-    have consistent : AgaveAuto.CallerSlotConsistent sPre (p.slot e.1) false := by
-      have first : AgaveAuto.CallerSlotConsistent before (p.slot e.1) false :=
-        (CpiCallerTransport.callerSlotCert_of_serialized b (full e.1) (m := false) rfl).of_memStackOr lens memory
-          fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
-      exact first.of_agree (wLens.trans lens.symm) keep
+    obtain ⟨same, sameHeld, r', shape⟩ := found
+    obtain rfl : same = info := Option.some.inj (sameHeld.symm.trans held)
+    have keys : memReadBytes u.mem (AccountView.keyPtr (p.slot e.1)) 32 =
+        memReadBytes sPre.mem (AccountView.keyPtr (p.slot e.1)) 32 :=
+      SplTokenSpecs.keyBytes_of_above (above e.1).1 (small e.1) fun z far => wire.above z (by omega)
+    have lamportsAt : same.lamportsPtr = p.slot e.1 + ABI.accLamportsOffset := by
+      rw [shape]
+      rfl
+    have slots : (call.inv u).callerSlots = sPre.callerSlots := by
+      simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens, sPre]
+    rw [slots] at taken
+    have lamports := (own e.1).takenFor_lamports keys taken lamportsAt
+    have rkey : r.keyPtr = AccountView.keyPtr (p.slot e.1) := by
+      rcases taken with rfl | ⟨_, -, -, -, rfl⟩
+      · rw [shape]
+        rfl
+      · rfl
     have metaAt : (decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat)[i]? =
         some (expectedCpiMeta (p.slot e.1) (if e.2.1 then 1 else 0) (if e.2.2 then 1 else 0)) := by
       rw [wire.metas]
       exact idx_
-    obtain ⟨_, again, both⟩ := CpiInvokeAuto.resolveMeta signed.privileges metaAt (Or.inr ⟨info, resolved⟩)
+    obtain ⟨_, again, both⟩ := CpiInvokeAuto.resolveMeta signed.privileges metaAt (Or.inr ⟨r, lookup⟩)
       (fun info' other => by
-        rw [resolved] at other
+        rw [lookup] at other
         obtain rfl := Option.some.inj other
-        rcases consistent.to_match (u := u) (inv := call.inv u) (info := info)
-            (fun a far => wire.above a (by omega))
-            (by simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens, sPre])
-            (shape ▸ rfl) (shape ▸ rfl) with empty | ⟨cs, look, _, equal⟩
+        rcases consistent.to_match (u := u) (inv := call.inv u) (info := r)
+            (fun a far => wire.above a (by omega)) slots rkey lamports with empty | ⟨cs, look, _, equal⟩
         · exact Or.inl empty
         · exact Or.inr ⟨cs, look, rfl, equal⟩)
-    obtain rfl := Option.some.inj (resolved.symm.trans again)
-    subst shape
+    obtain rfl := Option.some.inj (lookup.symm.trans again)
+    have privileges : cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo sPre q (p.slot e.1)) =
+        cpiCallerPrivileges u.callerSlotPrivileges u.mem r := by
+      unfold cpiCallerPrivileges
+      rw [lamports]
+      rfl
     refine ⟨fun wants => ?_, fun wants => ?_⟩
-    · exact both.writable (by
+    · rw [privileges]
+      exact both.writable (by
         change ((if e.2.1 then (1 : UInt8) else 0) != 0) = true
         rw [wants]
         rfl)
-    · exact both.signer (by
+    · rw [privileges, ← rkey]
+      exact both.signer (by
         change ((if e.2.2 then (1 : UInt8) else 0) != 0) = true
         rw [wants]
         rfl)
@@ -542,7 +571,26 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       rfl
     rw [keys_]
     exact held
-  have active := mem_cpiActiveInfos_of_writable_find? u.mem _ other signed.privileges allowsOther first
+  have unrecorded : cpiNoProgramRecord u.mem (call.inv u).callerSlots other.keyPtr := by
+    have windows : ∀ m ∈ toMetaEntries p es, CpiInvokeAuto.AccWindow m.1 := fun m listed => by
+      obtain ⟨e', -, rfl⟩ := List.mem_map.mp listed
+      have := (above e'.1).1
+      exact ⟨by
+        change STACK_MEM_HI.toNat ≤ (p.slot e'.1).toNat
+        omega, (above e'.1).2⟩
+    have written : (p.slot e.1, (if e.2.1 then (1 : UInt8) else 0), (if e.2.2 then (1 : UInt8) else 0)) ∈
+        toMetaEntries p es := List.mem_map.mpr ⟨e, inside, rfl⟩
+    have flag : e.2.1 = true := wants
+    have plain0 := (wire.plain windows _ written).resolve_left (by
+      change (if e.2.1 then (1 : UInt8) else 0) ≠ 0
+      rw [flag]
+      decide)
+    have slots : (call.inv u).callerSlots = sPre.callerSlots := by
+      simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens, sPre]
+    rw [slots, shapeOther]
+    exact (own e.1).noProgramRecord plain0 (SplTokenSpecs.keyBytes_of_above (above e.1).1 (small e.1)
+      fun z far => wire.above z (by omega))
+  have active := mem_cpiActiveInfos_of_writable_find? u.mem _ other signed.privileges allowsOther first unrecorded
   have negated : ∀ flag : Bool, flag = true → ¬(!flag) = true := fun flag held => by simp [held]
   have sameLen : other.dataLen = info.dataLen := by
     rw [shape, shapeOther]
