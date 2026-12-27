@@ -155,7 +155,10 @@ private partial def after (operation : Name) (goal : MVarId) (fuel : Nat) : Tact
     closeWith goal `(tactic| (
       refine LeanSVM.Verify.CpiSafeEntry.invoke_guardedAfter $covers (p := _) ?_ (by decide)
         (Nat.le_of_ble_eq_true rfl) (by decide) (Nat.le_of_ble_eq_true rfl) (by decide) (by decide)
-        (by first | trivial | assumption)
+        (fun keys => by first
+          | trivial
+          | assumption
+          | (refine ⟨fun k h => ?_, fun k h => ?_⟩ <;> cases h <;> first | exact (keys _).1 | exact (keys _).2))
       repeat (refine Fin.cases ⟨_, rfl⟩ ?_)
       exact fun i => i.elim0)) what
   else if name == ``Bind.bind && (step'.appArg!.find? (·.isConstOf ``LeanSVM.Verify.Handler.closeTo)).isSome then

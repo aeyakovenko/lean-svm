@@ -36,6 +36,21 @@ structure InputAccount (s : SvmState) (a : AccountView) : Prop where
     a.toNat + 88 + cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ 2 ^ 64 ∧
     (s.readU64 (a + ABI.accDataLenOffset)).toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
+/-- The key and the owner of a recorded account lie in the input. -/
+theorem InputAccount.keys {s : SvmState} {a : AccountView} (account : InputAccount s a) :
+    KeyShown (AccountView.keyPtr a) ∧ KeyShown (AccountView.ownerPtr a) := by
+  obtain ⟨cs, _, room, _⟩ := account.recorded
+  have low := account.low
+  have accLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have key : (AccountView.keyPtr a).toNat = a.toNat + 8 := by
+    change (a + 8).toNat = _
+    rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
+  have owner : (AccountView.ownerPtr a).toNat = a.toNat + 40 := by
+    change (a + 40).toNat = _
+    rw [UInt64.toNat_add, show (40 : UInt64).toNat = 40 from rfl, Nat.mod_eq_of_lt (by omega)]
+  unfold KeyShown
+  omega
+
 /-- The account `a`'s length word is outside what a call may write of the account `b`. -/
 def Apart (s : SvmState) (a b : AccountView) : Prop :=
   ∀ cs, cpiSlotAt s.callerSlots (b + ABI.accLamportsOffset) = some cs →

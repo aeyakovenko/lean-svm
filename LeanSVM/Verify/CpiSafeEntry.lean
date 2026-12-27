@@ -757,7 +757,8 @@ theorem toAfterSigned_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, 
     rw [standing.stack] <;> omega
 
 /-- A call written out as `invokeBoundExt` over accounts `q` that are among the handler's, as a hand-written `after`
-makes it: `spec` holds its numbers. -/
+makes it: `spec` holds its numbers. `shown` may use that the key and the owner of each account lie in the input, which
+seeds such as a stored bump's name. -/
 theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {n m : Nat} {target : TargetKey (Fin m)} {reserve ixReserve : UInt64} {program : Fin m} {data : IxBytes}
     {entries : BoundEntries (Fin m)} {signer : Option (CallSigner (Fin m))} {err : UInt64}
@@ -766,7 +767,8 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve) (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
     {top : Ptr} (cell : top.toNat ≤ stackCell.toNat)
     (stack : AllocBound.frameTop callDepthCpi + (ixReserve.toNat + 160 + reserve.toNat) ≤ top.toNat)
-    (shown : SignerShown q signer) :
+    (shown : (∀ i, KeyShown (AccountView.keyPtr (q.slot i)) ∧ KeyShown (AccountView.ownerPtr (q.slot i))) →
+      SignerShown q signer) :
     GuardedAfter C top p (invokeBoundExt target reserve ixReserve (q.slot program) data entries signer q err) := by
   intro s standing
   let spec : BoundCpiSpecExt (Fin m) Unit Unit :=
@@ -789,7 +791,7 @@ theorem invoke_guardedAfter {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cp
     simp only [Handler.callBody, spec, invokeBody_eq_invokeSigned]
   rw [body]
   exact guarded covers (spec := spec) (p := q) (v := ()) (slot := 0) (new := ())
-    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer shown
+    ⟨rfl, dataAligned, dataFits, aligned, fits⟩ ready signer (shown fun i => (account i).keys)
 
 /-- **Form 2, a whole entry.** Besides `safe` and `bounded`, all premises are the declaration and numbers of the
 specification. -/
