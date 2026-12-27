@@ -1703,7 +1703,8 @@ partial def Paths.conditions : Paths → Array (Expr × Array (Nat × Bool × Ex
   | .same _ => #[]
   | .cond c _ sides yes no => #[(c, sides)] ++ yes.conditions ++ no.conditions
 
-/-- The values `es` of the jumps as one value, with the proof that it is `es[i]` for each jump `i` below. -/
+/-- The values `es` of the jumps as one value, with the proof that it is `es[i]` for each jump `i` below. Where one
+passes `y` and knows that `x = y`, and the other passes `x`, that value is `x`. -/
 partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : Array Expr) :
     Paths → OptionT MetaM (Expr × Array (Nat × Expr))
   | .same jumps => do
@@ -1714,6 +1715,12 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
     let (a, as) ← yes.value goals common es
     let (b, bs) ← no.value goals common es
     if a == b then return (a, as ++ bs)
+    if let some (_, x, y) := c.eq? then
+      if a == y && b == x then
+        let as ← as.mapM fun (i, below) => goals[i]!.withContext do
+          let some (_, _, h) := sides.find? (·.1 == i) | throwError "a jump without a value"
+          return (i, ← mkEqTrans h below)
+        return (b, as ++ bs)
     let α ← inferType a
     guard ((← inferType b) == α)
     let e ← mkAppOptM ``ite #[α, c, inst, a, b]
@@ -1793,7 +1800,12 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       let mut kept := #[]
       for (es, x) in vars do
         let α ← inferType x
-        if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
+        let byAll? ← if ← isValue α then (paths.value goals common es).run else pure none
+        if let some (e, proofs) := byAll?.filter (·.1.isFVar) then
+          body := body.replace fun t => if t == x then some e else none
+          chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
+            ((proofs.find? (·.1 == i)).map (·.2)).getD e)
+        else if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
         else if let some (e, proofs) ← valueOfOne? env goals common es then
           body := body.replace fun t => if t == x then some e else none
@@ -1803,7 +1815,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
             writtenWith? env.normal goals common es ms y then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
-        else match ← (paths.value goals common es).run with
+        else match byAll? with
           | some (e, proofs) =>
             body := body.replace fun t => if t == x then some e else none
             chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
@@ -1811,14 +1823,25 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           | none => kept := kept.push (es, x)
       vars := kept
     -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
-    -- A variable that only one jump knows can stand for a value there, and then it is that value.
+    -- A variable that only one jump knows can stand for a value there, and then it is that value, down to what all
+    -- know.
     let standsFor (g : MVarId) (e : Expr) : MetaM (Expr × Option Expr) := g.withContext do
       unless e.isFVar && !common e.fvarId! do return (e, none)
-      for d in ← getLCtx do
-        if d.userName.eraseMacroScopes == valueName then
-          if let some (_, v, x) := (← instantiateMVars d.type).eq? then
-            if x == e then return (v, some d.toExpr)
-      return (e, none)
+      let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
+        unless d.userName.eraseMacroScopes == valueName do return out
+        let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
+        return out.push (v, x, d.toExpr)
+      let some (v, x, h) := equations.find? (·.2.1 == e) | return (e, none)
+      let mut v := v
+      let mut h := h
+      for _ in equations do
+        let some (w, y, k) := equations.find? fun (_, y, _) =>
+            y.isFVar && y != x && !common y.fvarId! && mentions (· == y.fvarId!) v
+          | break
+        let f ← withLocalDeclD `x (← inferType y) fun z => mkLambdaFVars #[z] (v.replaceFVar y z)
+        h ← mkEqTrans (← mkExpectedTypeHint (← mkCongrArg f k) (← mkEq (f.beta #[w]) v)) h
+        v := f.beta #[w]
+      return (v, some h)
     let mut linked := #[]
     for (es, x) in vars do
       unless ← isValue (← inferType x) do continue
@@ -1854,7 +1877,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
         (facts.find? (·.1 == t)).map (·.2.1)
       if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
-    assumed := assumed ++ linked.map fun (_, p, proofs) => (p, proofs, valueName)
+    for (_, p, proofs) in linked do
+      unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     -- What the block will test, of what is passed to it.
@@ -2061,7 +2085,8 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     let l' ← replaceBy (own.filter fun (x, _, _) => all.any (·.1 == x)) l
     return { j with goal := ← change j.goal l' { expr := r } }
 
-/-- The jumps to a join point as few statements that they follow from, one if possible. -/
+/-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
+what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let jumps ← withPlainValues jumps
   -- A jump stays as it is until it is clear with which source it is joined.
@@ -2070,7 +2095,8 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       let r ← rewrite j
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
-  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
+      withCurrHeartbeats do
     let goals ← withSource js rewrite
     let some g ← merge? (← read) (goals.map (·.1)) | return none
     for j in js, (m, r) in goals do j.goal.withContext do
@@ -2101,18 +2127,18 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return (rewritten[i]?.join).getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
-  if let some facts ← tellsApart? jumps then
+  if let some facts ← withCurrHeartbeats (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
       let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
       gs.mapM fun g => return (← g.intros).2
     let gs := (← side true) ++ (← side false)
     if h : gs.size = 2 then
-      let yes ← jumpOf gs[0]
-      let no ← jumpOf gs[1]
-      if let some facts ← tellsApart? #[yes, no] then
+      let yes ← withCurrHeartbeats (jumpOf gs[0])
+      let no ← withCurrHeartbeats (jumpOf gs[1])
+      if let some facts ← withCurrHeartbeats (tellsApart? #[yes, no]) then
         if h : facts.size = 2 then
           if facts[0].holds then
-            if let some (a, b) ← asBranches? yes no facts[0] facts[1] then
+            if let some (a, b) ← withCurrHeartbeats (asBranches? yes no facts[0] facts[1]) then
               if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
   return jumps.map (·.goal)
@@ -2266,8 +2292,8 @@ elab_rules : tactic
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
-        let goals ← withCurrHeartbeats do
-          (← Same.join jumps).mapM fun g => return (← (← Same.asLemma g).intros).2
+        let goals ← withCurrHeartbeats (Same.join jumps)
+        let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
