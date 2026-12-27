@@ -7949,9 +7949,8 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _
   | callTagWord _ _ _ _ => trivial
   · exact frameSafe_of_frameSpill hLay hCert hSpLo hSpHi hPrivEq
-/-- In an accepted program a call to another program passes no signer seeds, and its header and its info array miss
-both the stack cell and the private region; the array has at most 255 entries, is not at null and ends below the input. From the spill check alone: nothing is asked
-about what the call reads. -/
+/-- From the spill check alone: an accepted program's call to another program passes no signer seeds, and its header
+and its array of at most 255 account infos miss both the stack cell and the private region. -/
 theorem reach_invoke_header {fcert scert p ec hs} {x : Input}
     (walk? : Option SpillWalkSpec) (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
