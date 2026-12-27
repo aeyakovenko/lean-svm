@@ -735,9 +735,7 @@ theorem step_writeMeta {p : Ptr} {a : AccountView} {w sg : UInt8} {f : Unit → 
     ?_⟩, next⟩
   · unfold inSpanNat at *
     omega
-  · unfold CPI.writeMeta at hu
-    cases hu
-    rfl
+  · exact SplTokenSpecs.writeMeta_slot hu
 
 @[svm_symexec_rule]
 theorem step_writeAccountInfo {p : Ptr} {a : AccountView} {f : Unit → SolanaM β}
@@ -769,12 +767,15 @@ structure TransferContext (s : SvmState) (token src mint dst authority : Account
   authorityEnd : authority.toNat + 88 < 2 ^ 64
   distinct : accKey s src ≠ accKey s dst
   disjoint : spansDisjoint src 253 dst 253
+  srcRec : ProgramRecordOwn s src
+  dstRec : ProgramRecordOwn s dst
+  authorityRec : ProgramRecordOwn s authority
 
 /-- Build the SPL context at any handler phase that has changed only stack and account data. -/
 theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {n : Nat} {b : TxSlotBundle c metas signers ix pid n}
     {dirty : List (Fin n)} (slots : TxCommitFrame.TransferSlots b)
-    (frame : MemStackOr b.sPre s (dirtyData b dirty)) :
+    (frame : MemStackOr b.sPre s (dirtyData b dirty)) (table : s.callerSlots = b.sPre.callerSlots) :
     TransferContext s (b.slotPtr slots.token.val) (b.slotPtr slots.source.val) (b.slotPtr slots.mint.val)
       (b.slotPtr slots.destination.val) (b.slotPtr slots.authority.val) := by
   have bounds (i : Fin n) (nd : b.nonDup i = true) := (b.slot_info nd).2.1
@@ -782,12 +783,32 @@ theorem TransferContext.of_bundle {c : Chain} {metas : List TxAccMeta} {signers 
   have key (i : Fin n) (nd : b.nonDup i = true) :=
     (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots frame nd)).1
   have realloc : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have own (i : Fin n) (nd : b.nonDup i = true) : ProgramRecordOwn s (b.slotPtr i.val) := by
+    have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
+    have hi' : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
+    have initial : ProgramRecordOwn b.sPre (b.slotPtr i.val) := by
+      refine .of_table b.validInput rfl hi' (b.hNonDup i nd) fun j hj ndj same => ?_
+      have hjM : j < metas.length := (txAccSpecs_length c metas signers) ▸ hj
+      refine Classical.byContradiction fun ne => ?_
+      rw [show (b.specs[j]'hj).key = _ from (txAccSpecs_nonDup_fields c metas signers hjM ndj).1,
+        show (b.specs[i.val]'hi').key = _ from (txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i nd)).1] at same
+      exact txAccSpecs_nonDup_key_ne c metas signers hjM hi ne ndj (b.hNonDup i nd) same
+    have header := b.hdr_unchanged_of_inDirtyDataSlots frame nd
+    refine initial.of_eq table ?_ ?_
+    · rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+      exact congrArg pubkeyToBytes ((b.slot_hdr_info_of_unchanged nd header).1.trans (b.slot_info nd).2.2.2.1.symm)
+    · have info := b.slot_info nd
+      have hi88 : (88 : UInt64).toNat = 88 := rfl
+      have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+      have valid : SpanValid (b.slotPtr i.val) 88 := ⟨by omega, by omega⟩
+      exact (header.readU8 valid (off := ABI.accIsExecutableOffset) (by decide)).symm
   have width (i : Fin n) : (253 : UInt64).toNat ≤ FrameAuto.slotSize b i := by
     change 253 ≤ 88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat
     omega
   refine ⟨lower _ slots.token_nonDup, ?_, (key _ slots.token_nonDup).trans slots.token_key,
     lower _ slots.source_nonDup, ?_, lower _ slots.destination_nonDup, ?_,
-    lower _ slots.mint_nonDup, ?_, lower _ slots.authority_nonDup, ?_, ?_, ?_⟩
+    lower _ slots.mint_nonDup, ?_, lower _ slots.authority_nonDup, ?_, ?_, ?_,
+    own _ slots.source_nonDup, own _ slots.destination_nonDup, own _ slots.authority_nonDup⟩
   · have := bounds _ slots.token_nonDup
     omega
   · rw [readAccDataLen_of_dataFrame frame slots.source_nonDup, ← realloc]
@@ -838,7 +859,7 @@ theorem step_tokenTransferChecked {token src mint dst authority : AccountView}
     srcWrite, dstWrite, signer, mem, _⟩ :=
     SplTokenSpecs.tokenTransferChecked_general_ok policy rfl room.1 room.2 ctx.tokenLo ctx.tokenEnd
       ctx.tokenId ctx.srcLo ctx.srcEnd ctx.dstLo ctx.dstEnd ctx.mintLo ctx.mintEnd ctx.authorityLo
-      ctx.authorityEnd ctx.distinct ctx.disjoint hu
+      ctx.authorityEnd ctx.distinct ctx.disjoint ctx.srcRec ctx.dstRec ctx.authorityRec hu
   obtain ⟨frame, stack⟩ := transferFrame (spent := 376) room.1 sp slot mem
   exact ⟨u, hu, debit, credit, source, dest, srcWrite, dstWrite, signer, frame, stack, next⟩
 
@@ -867,7 +888,7 @@ theorem step_tokenTransferCheckedSigned {token src mint dst authority : AccountV
     srcWrite, dstWrite, signer, mem, _⟩ :=
     SplTokenSpecs.tokenTransferCheckedSigned_general_ok policy rfl room.1 room.2 ctx.tokenLo ctx.tokenEnd
       ctx.tokenId ctx.srcLo ctx.srcEnd ctx.dstLo ctx.dstEnd ctx.mintLo ctx.mintEnd ctx.authorityLo
-      ctx.authorityEnd seedLo seedEnd ctx.distinct ctx.disjoint hu
+      ctx.authorityEnd seedLo seedEnd ctx.distinct ctx.disjoint ctx.srcRec ctx.dstRec ctx.authorityRec hu
   obtain ⟨frame, stack⟩ := transferFrame (spent := 448) (Nat.le_trans (by decide : 448 ≤ 449) room.1) sp slot mem
   exact ⟨u, hu, debit, credit, source, dest, srcWrite, dstWrite, signer, frame, stack, next⟩
 

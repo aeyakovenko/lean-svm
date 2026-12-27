@@ -768,7 +768,7 @@ private theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc :
   rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
   exact congrArg pubkeyToBytes (key_eq_abv (s1 := { SvmState.empty with mem := mem }) (s2 := s) acc lo (by omega) above)
 
-private theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
+theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
     (slots : t.callerSlots = s.callerSlots) (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
     (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) : ProgramRecordOwn t acc := by
   refine own.of_eq slots (keyBytes_of_above lo fits above) (above _ ?_)

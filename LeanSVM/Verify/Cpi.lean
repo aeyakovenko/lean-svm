@@ -2331,4 +2331,26 @@ theorem writeMeta_of_notProgram {metaPtr : Ptr} {acc : AccountView} {w sg : UInt
       SolanaM.require, beq_self_eq_true]
     rfl
 
+/-- A serialized account whose key no other serialized account has agrees with its own record. -/
+theorem ProgramRecordOwn.of_table {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s input specs ixLen) (table : s.callerSlots = callerSlotsOfSpecs input specs)
+    {k : Nat} (hk : k < specs.length) (nd : (specs[k]'hk).isDup = false)
+    (unique : ∀ j (hj : j < specs.length), (specs[j]'hj).isDup = false → (specs[j]'hj).key = (specs[k]'hk).key → j = k) :
+    ProgramRecordOwn s (accPtr input specs k) := by
+  intro cs among program key
+  rw [table, mem_callerSlotsOfSpecs] at among
+  obtain ⟨j, hj, ndj, rfl⟩ := among
+  have slot := hv.slotsValid k hk
+  unfold ValidAccSlot at slot
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at slot
+  obtain ⟨-, -, -, exe, ownKey, -, -, -, -⟩ := slot
+  have same : (specs[j]'hj).key = (specs[k]'hk).key := by
+    apply pubkeyToBytes_injective
+    rw [memReadBytes_32_eq_pubkeyToBytes_mem] at key
+    exact key.trans (congrArg pubkeyToBytes ownKey)
+  obtain rfl := unique j hj ndj same
+  refine ⟨rfl, ?_⟩
+  rw [exe]
+  exact bne_iff_ne.mp program
+
 end LeanSVM.Verify

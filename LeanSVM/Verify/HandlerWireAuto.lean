@@ -829,6 +829,7 @@ theorem transferContext (slots : TransferSlots w.b) :
     AgaveAuto.TransferContext s (w.b.slotPtr slots.token.val) (w.b.slotPtr slots.source.val)
       (w.b.slotPtr slots.mint.val) (w.b.slotPtr slots.destination.val) (w.b.slotPtr slots.authority.val) :=
   AgaveAuto.TransferContext.of_bundle (dirty := []) slots (fun x _ => congrFun w.mem_pre x)
+    ((congrArg SvmState.callerSlots w.parsed.state).trans rfl)
 
 end WireBundle
 
@@ -1630,7 +1631,8 @@ theorem transferContext (slots : TransferSlots w.b) :
     AgaveAuto.TransferContext s (w.b.slotPtr slots.token.val) (w.b.slotPtr slots.source.val)
       (w.b.slotPtr slots.mint.val) (w.b.slotPtr slots.destination.val)
       (w.b.slotPtr slots.authority.val) :=
-  AgaveAuto.TransferContext.of_bundle (dirty := []) slots fun x _ => congrFun w.mem_pre x
+  AgaveAuto.TransferContext.of_bundle (dirty := []) slots (fun x _ => congrFun w.mem_pre x)
+    ((congrArg SvmState.callerSlots w.parsed.state).trans rfl)
 
 /-- Commit of any live writable prefix slot reads the post-state header and data at the post-state length. This
 is the only readback available for a `cpiMutable` slot. -/
