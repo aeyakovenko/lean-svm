@@ -239,7 +239,8 @@ private theorem writeMetasList_linkedCalleeProgs (ptr : Ptr) (es : List MetaEntr
     unfold writeMetasList at h
     obtain ⟨_, m, h1, h2⟩ := (bind_ok_iff ..).mp h
     have hM : m.linkedCalleeProgs = s.linkedCalleeProgs := by
-      unfold CPI.writeMeta storeU64 storeU8 rawStoreU64 rawStoreU8 at h1
+      replace h1 := (writeMeta_ok h1).2
+      unfold storeU64 storeU8 rawStoreU64 rawStoreU8 at h1
       simp only [Bind.bind, SolanaM.bind] at h1
       cases h1
       rfl

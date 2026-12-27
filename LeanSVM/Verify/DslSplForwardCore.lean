@@ -132,7 +132,8 @@ private theorem writeMetasList_fields (es : List MetaEntry) (p : Ptr) (s t : Svm
   | cons e rest ih =>
     obtain ⟨_, s1, h1, h2⟩ := (bind_ok_iff ..).mp h
     obtain ⟨hB, hL⟩ := ih (p + 16) s1 h2
-    simp only [CPI.writeMeta, Bind.bind, SolanaM.bind, storeU64, storeU8] at h1
+    replace h1 := (writeMeta_ok h1).2
+    simp only [Bind.bind, SolanaM.bind, storeU64, storeU8] at h1
     cases h1
     exact ⟨hB, hL⟩
 

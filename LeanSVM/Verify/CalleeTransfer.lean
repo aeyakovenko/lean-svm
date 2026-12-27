@@ -17,6 +17,11 @@ private theorem pinned (h : CalleeEntry s specs width) {j : Nat} (lt : j < specs
     AgaveAuto.CallerSlotConsistent s (a j) true :=
   ((h.cert_iff lt).mpr (by simp [img.exec exec])).consistent
 
+private theorem recorded (h : CalleeEntry s specs width) {j : Nat} (lt : j < specs.length) :
+    ProgramRecordInfo s (a j) :=
+  .of_table h.valid h.table lt (h.full _ _) fun k hk _ same =>
+    Classical.byContradiction fun ne => h.distinctKeys hk lt ne (by rw [h.key hk, h.key lt, same])
+
 /-- A classic transfer in a nested program. The authority can be one of the other accounts. -/
 theorem transfer (h : CalleeEntry s specs width)
     {token src mint dst auth : Nat} {source currency dest : ChainAcct} {amount : UInt64} {decimals : UInt8}
@@ -75,7 +80,7 @@ theorem transfer (h : CalleeEntry s specs width)
     rs.disjoint rd h.valid sd, rs.disjoint rm h.valid sm, rd.disjoint rm h.valid dm,
     ?_, ?_, h.baseline, direct, ?_, h.pinned hs fs f.srcNonExec,
     ((h.cert_iff hm (m := false)).mpr rfl).consistent, h.pinned hd fd f.dstNonExec,
-    ((h.cert_iff ha (m := false)).mpr rfl).consistent⟩
+    ((h.cert_iff ha (m := false)).mpr rfl).consistent, ?_, fs.exec f.srcNonExec, fd.exec f.dstNonExec⟩
   · change readPubkey s (dataPtr (a src)) = accKey s (a mint)
     simpa only [u64_add_0] using (rb_pubkey_of_mem bs ps.span (off := 0) (by decide)).symm.trans f.srcMint
   · change readPubkey s (dataPtr (a dst)) = accKey s (a mint)
@@ -94,6 +99,13 @@ theorem transfer (h : CalleeEntry s specs width)
     · exact h.caller hm
     · exact h.caller hd
     exact h.caller ha
+  · intro p hp
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl | rfl | rfl
+    · exact h.recorded hs
+    · exact h.recorded hm
+    · exact h.recorded hd
+    exact h.recorded ha
 
 end LeanSVM.Verify.CpiCallerTransport.CalleeEntry
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiCallerTransport.CalleeEntry."
