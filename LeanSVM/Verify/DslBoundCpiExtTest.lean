@@ -243,6 +243,11 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (views := toAccountViews wCur wEntriesRO.list)
     (groups := 0) (count := 0)
     (aligned := by decide) (fit := by decide)
+    (plain := fun e he => by
+      simp only [toMetaEntries, wEntriesRO, BoundEntries.cons, BoundEntries.nil, List.map_cons, List.map_nil,
+        List.mem_singleton] at he
+      subst he
+      exact Or.inl rfl)
     (room := by
       unfold StackRoom
       rw [hSp1']
