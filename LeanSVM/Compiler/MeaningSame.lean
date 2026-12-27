@@ -1800,19 +1800,19 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           let f ← withLocalDeclD `x (← inferType x) fun y => mkLambdaFVars #[y] (t.replaceFVar x y)
           t := f.beta #[v]
           h ← mkExpectedTypeHint (← mkEqMP (← mkCongrArg f (← mkEqSymm e)) h) t
-        out := out.push (t, h, d.userName)
+        out := out.push (t, h, d.userName.eraseMacroScopes)
       return out
     -- An instance goes with its proposition.
     let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
-    -- A condition can be about a value that every jump has a name of its own for.
-    let told ← (goals.zip known).mapM fun (g, facts) => g.withContext do
+    -- What is known can be about a value that every jump has a name of its own for.
+    let known ← (goals.zip known).mapM fun (g, facts) => g.withContext do
       let more ← facts.filterMapM fun (t, h, n) => do
-        if n == valueName || !mentions (!common ·) t then return none
+        if !mentions (!common ·) t || n == valueName && t.eq?.all (mentions (!common ·) ·.2.2) then return none
         let r ← byCommon common t
         if mentions (!common ·) r.expr then return none
         return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
       return facts ++ more
-    let paths ← Paths.of common told (List.range goals.size).toArray
+    let paths ← Paths.of common known (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
     let written := body
@@ -1869,12 +1869,15 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     let env' ← getEnv
     let mut assumed := #[]
     for (t, h, n) in known[0]! do
-      let p := t.replace fun e => (vars.find? (·.1[0]! == e)).map (·.2)
-      if mentions (!common ·) p then continue
-      let proofs := (known.extract 1).mapIdx fun i facts =>
-        let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
-        (facts.find? (·.1 == t)).map (·.2.1)
-      if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+      -- What the first jump passes stands for the variable there. But it can be the term itself that all know it of.
+      for own in [false, true] do
+        let p := t.replace fun e => do
+          if own && !mentions (!common ·) e then none else (vars.find? (·.1[0]! == e)).map (·.2)
+        if mentions (!common ·) p || assumed.any (·.1 == p) then continue
+        let proofs := (known.extract 1).mapIdx fun i facts =>
+          let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
+          (facts.find? (·.1 == t)).map (·.2.1)
+        if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
     for (_, p, proofs) in linked do
       unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
