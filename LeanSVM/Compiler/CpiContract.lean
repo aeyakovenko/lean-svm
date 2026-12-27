@@ -81,9 +81,26 @@ theorem slot_of_valid {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UI
   · rw [UInt64.add_assoc]; rfl
   · omega
 
+/-- One group of signer seeds, `n` slices of 16 bytes at `p`: each slice and its bytes, at most 32, are not
+private. -/
+def GroupSeen (priv : Ptr → Prop) (m : Memory) : UInt64 → Nat → Prop
+  | _, 0 => True
+  | p, n + 1 => SpanVis priv p 16 ∧ (memReadU64 m (p + 8)).toNat ≤ 32 ∧
+      SpanVis priv (memReadU64 m p) (memReadU64 m (p + 8)).toNat ∧ GroupSeen priv m (p + 16) n
+
+/-- The `g` groups of signer seeds at `p`: each group's header, at most 16 slices, and what `GroupSeen` says of
+them. -/
+def SignersSeen (priv : Ptr → Prop) (m : Memory) : UInt64 → Nat → Prop
+  | _, 0 => True
+  | p, g + 1 => SpanVis priv p 16 ∧ (memReadU64 m (p + 8)).toNat ≤ 16 ∧
+      GroupSeen priv m (memReadU64 m p) (memReadU64 m (p + 8)).toNat ∧ SignersSeen priv m (p + 16) g
+
+/-- The signer seeds of a call, at most 16 groups, are not private. A call without seeds: `⟨_, trivial⟩`. -/
+def SeedsSeen (priv : Ptr → Prop) (m : Memory) (p len : UInt64) : Prop :=
+  len.toNat ≤ 16 ∧ SignersSeen priv m p len.toNat
+
 /-- What the decoded call points to is outside `priv`, and the accounts it names lie in the account input. The call's
-    header and its info array are not here: their addresses are arguments, and the static check has them. It says nothing
-about the signer seeds, because a call with seeds is refused. -/
+    header and its info array are not here: their addresses are arguments, and the static check has them. -/
 structure _root_.LeanSVM.Compiler.CpiSafe.Seen (priv : Ptr → Prop) (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop where
   program : SpanVis priv inv.progKeyPtr 32
   data : SpanVis priv inv.dataPtr inv.dataLen.toNat
@@ -92,6 +109,73 @@ structure _root_.LeanSVM.Compiler.CpiSafe.Seen (priv : Ptr → Prop) (m : UInt64
   infos : ∀ i ∈ inv.infos, Account i
   recorded : ∀ i ∈ inv.infos, ∃ cs, cpiSlotAt inv.callerSlots i.lamportsPtr = some cs
   slots : ∀ cs ∈ inv.callerSlots, Slot cs
+  seeds : SeedsSeen priv m inv.seedsPtr inv.seedsLen
+
+section Seeds
+
+variable {priv : Ptr → Prop} {m₁ m₂ : Memory}
+
+theorem GroupSeen.mono {part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : Memory} :
+    ∀ (p : UInt64) (n : Nat), GroupSeen priv m p n → GroupSeen part m p n
+  | _, 0, _ => trivial
+  | p, n + 1, ⟨head, len, data, rest⟩ => ⟨fun off lt no => head off lt (sub _ no), len,
+      fun off lt no => data off lt (sub _ no), GroupSeen.mono sub (p + 16) n rest⟩
+
+theorem SignersSeen.mono {part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : Memory} :
+    ∀ (p : UInt64) (g : Nat), SignersSeen priv m p g → SignersSeen part m p g
+  | _, 0, _ => trivial
+  | p, g + 1, ⟨head, len, group, rest⟩ => ⟨fun off lt no => head off lt (sub _ no), len,
+      GroupSeen.mono sub _ _ group, SignersSeen.mono sub (p + 16) g rest⟩
+
+private theorem header_agree (agree : MemAgreeOutside priv m₁ m₂) {p : UInt64} (head : SpanVis priv p 16) :
+    memReadU64 m₁ p = memReadU64 m₂ p ∧ memReadU64 m₁ (p + 8) = memReadU64 m₂ (p + 8) :=
+  ⟨eqU64 agree (vsh0 8 head (by omega)), eqU64 agree (vsh 8 8 head (by decide))⟩
+
+theorem GroupSeen.agree (agree : MemAgreeOutside priv m₁ m₂) :
+    ∀ (p : UInt64) (n : Nat), GroupSeen priv m₁ p n →
+      GroupSeen priv m₂ p n ∧ decodeSignerSeedGroup m₁ p n = decodeSignerSeedGroup m₂ p n
+  | _, 0, _ => ⟨trivial, rfl⟩
+  | p, n + 1, ⟨head, len, data, rest⟩ => by
+    obtain ⟨a, b⟩ := header_agree agree head
+    obtain ⟨seen, same⟩ := GroupSeen.agree agree (p + 16) n rest
+    refine ⟨⟨head, b ▸ len, a ▸ b ▸ data, seen⟩, ?_⟩
+    simp only [decodeSignerSeedGroup, ← a, ← b, same, eqReadBytes agree data]
+
+theorem SignersSeen.agree (agree : MemAgreeOutside priv m₁ m₂) (id : List UInt8) :
+    ∀ (p : UInt64) (g : Nat), SignersSeen priv m₁ p g →
+      SignersSeen priv m₂ p g ∧ cpiSignerSeedsValidLoop m₁ id p g = cpiSignerSeedsValidLoop m₂ id p g ∧
+        ∀ key, SpanVis priv key 32 → cpiSignedBySeedsLoop m₁ id key p g = cpiSignedBySeedsLoop m₂ id key p g
+  | _, 0, _ => ⟨trivial, rfl, fun _ _ => rfl⟩
+  | p, g + 1, ⟨head, len, group, rest⟩ => by
+    obtain ⟨a, b⟩ := header_agree agree head
+    obtain ⟨groupSeen, decoded⟩ := GroupSeen.agree agree _ _ group
+    obtain ⟨seen, valid, signed⟩ := SignersSeen.agree agree id (p + 16) g rest
+    refine ⟨⟨head, b ▸ len, a ▸ b ▸ groupSeen, seen⟩, ?_, fun key vis => ?_⟩
+    · simp only [cpiSignerSeedsValidLoop, ← a, ← b, decoded, valid]
+    · simp only [cpiSignedBySeedsLoop, ← a, ← b, decoded, signed key vis, eqReadBytes agree vis]
+
+theorem SeedsSeen.mono {part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : Memory} {p len : UInt64}
+    (seen : SeedsSeen priv m p len) : SeedsSeen part m p len :=
+  ⟨seen.1, SignersSeen.mono sub _ _ seen.2⟩
+
+theorem SeedsSeen.transfer (agree : MemAgreeOutside priv m₁ m₂) {p len : UInt64} (seen : SeedsSeen priv m₁ p len) :
+    SeedsSeen priv m₂ p len :=
+  ⟨seen.1, (SignersSeen.agree agree [] _ _ seen.2).1⟩
+
+/-- The seeds sign for the same accounts on both memories. -/
+theorem SeedsSeen.signedBy (agree : MemAgreeOutside priv m₁ m₂) {p len : UInt64} (seen : SeedsSeen priv m₁ p len)
+    (id : List UInt8) {key : UInt64} (vis : SpanVis priv key 32) :
+    cpiSignedBySeeds m₁ id key p len = cpiSignedBySeeds m₂ id key p len := by
+  unfold cpiSignedBySeeds
+  rw [(SignersSeen.agree agree id _ _ seen.2).2.2 key vis]
+
+theorem SeedsSeen.valid (agree : MemAgreeOutside priv m₁ m₂) {inv : CpiInvocation}
+    (seen : SeedsSeen priv m₁ inv.seedsPtr inv.seedsLen) :
+    cpiSignerSeedsValid m₁ inv = cpiSignerSeedsValid m₂ inv := by
+  unfold cpiSignerSeedsValid
+  rw [(SignersSeen.agree agree inv.callerProgramId _ _ seen.2).2.1]
+
+end Seeds
 
 /-- A call that is clear of a region is clear of every part of it. -/
 theorem _root_.LeanSVM.Compiler.CpiSafe.Seen.mono {priv part : Ptr → Prop} (sub : ∀ a, part a → priv a) {m : UInt64 → UInt8} {inv : CpiInvocation}
@@ -102,13 +186,13 @@ theorem _root_.LeanSVM.Compiler.CpiSafe.Seen.mono {priv part : Ptr → Prop} (su
     program := vis seen.program
     data := vis seen.data
     metas := vis seen.metas
-    metaKeys := fun k hk => vis (seen.metaKeys k hk) }
+    metaKeys := fun k hk => vis (seen.metaKeys k hk)
+    seeds := seen.seeds.mono sub }
 
 /-- What the program built lies outside `priv`, and the accounts lie in the input. One memory. -/
 structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory) : Prop where
   header : SpanVis priv a.1 40
   infoArray : SpanVis priv a.2.1 (56 * a.2.2.1.toNat)
-  unsigned : a.2.2.2.2 = 0
   program : SpanVis priv (invocation m env a).progKeyPtr 32
   data : SpanVis priv (invocation m env a).dataPtr (invocation m env a).dataLen.toNat
   metas : SpanVis priv (invocation m env a).metasPtr ((invocation m env a).metasLen.toNat * 16)
@@ -118,6 +202,7 @@ structure CallSeen (priv : Ptr → Prop) (env : SvmMeta) (a : Args) (m : Memory)
   /-- Every account passed is one the runtime recorded. -/
   recorded : ∀ i ∈ (invocation m env a).infos, ∃ cs, cpiSlotAt (invocation m env a).callerSlots i.lamportsPtr = some cs
   slots : ∀ cs ∈ (invocation m env a).callerSlots, Slot cs
+  seeds : SeedsSeen priv m (invocation m env a).seedsPtr (invocation m env a).seedsLen
 
 variable {priv : Ptr → Prop}
 
@@ -196,7 +281,6 @@ theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : �
     (seen : CallSeen priv env a m₁) (agree : MemAgreeOutside priv m₁ m₂) :
     CpiInputsVisible priv m₁ m₂ (invocation m₁ env a) := by
   have metas := eqDecodeCpiMetas agree seen.metas
-  have none : (invocation m₁ env a).seedsLen = 0 := seen.unsigned
   have signed : ∀ (idx : Nat) (info : CpiAccountInfo), SpanVis priv info.keyPtr 32 →
       SpanVis priv (info.lamportsPtr - 72) 8 →
       cpiCalleeIsSigner m₁ (invocation m₁ env a) idx info = cpiCalleeIsSigner m₂ (invocation m₁ env a) idx info ∧
@@ -215,16 +299,13 @@ theorem inputs_visible {env : SvmMeta} {a : Args} {m₁ m₂ : Memory} (low : �
     have keyEq : ∀ k ∈ decodeCpiMetas m₁ (invocation m₁ env a).metasPtr (invocation m₁ env a).metasLen.toNat,
         memEq32 m₁ info.keyPtr k.pubkeyPtr = memEq32 m₂ info.keyPtr k.pubkeyPtr :=
       fun k hk => eq32 agree keySpan (seen.metaKeys k hk)
-    have seeds : ∀ m : Memory, cpiSignedBySeeds m (invocation m₁ env a).callerProgramId info.keyPtr
-        (invocation m₁ env a).seedsPtr (invocation m₁ env a).seedsLen = false := fun m => by
-      unfold cpiSignedBySeeds
-      simp [none]
+    have seeds := seen.seeds.signedBy agree (invocation m₁ env a).callerProgramId keySpan
     constructor
     · unfold cpiCalleeIsSigner
       split
       · rfl
       dsimp only
-      rw [privileges, seeds m₁, seeds m₂, ← metas]
+      rw [privileges, seeds, ← metas]
       split
       case h_2 => rfl
       case h_1 k hk =>
@@ -419,9 +500,10 @@ include low seen agree
 theorem privileges_valid_agree :
     cpiPrivilegesValid m₁ (invocation m₁ env a) = cpiPrivilegesValid m₂ (invocation m₁ env a) := by
   have metas := eqDecodeCpiMetas agree seen.metas
-  have none : (invocation m₁ env a).seedsLen = 0 := seen.unsigned
-  unfold cpiPrivilegesValid cpiSignerSeedsValid
-  simp only [none, beq_self_eq_true, ↓reduceIte, Bool.not_true, Bool.false_eq_true]
+  unfold cpiPrivilegesValid
+  rw [← seen.seeds.valid agree]
+  split
+  · rfl
   split
   · rfl
   split
@@ -438,20 +520,21 @@ theorem privileges_valid_agree :
       cpiCallerSlotLookup m₂ (invocation m₁ env a) k.pubkeyPtr := by
     unfold cpiCallerSlotLookup
     rw [eqReadBytes agree key]
-  have seeds : ∀ (m : Memory) (p : UInt64), cpiSignedBySeeds m (invocation m₁ env a).callerProgramId p
-      (invocation m₁ env a).seedsPtr 0 = false := fun m p => by
-    unfold cpiSignedBySeeds
-    simp
+  have seeds := fun {p : UInt64} (vis : SpanVis priv p 32) =>
+    seen.seeds.signedBy agree (invocation m₁ env a).callerProgramId vis
   split
   · rw [found]
     cases h : (invocation m₁ env a).infos.find? (fun i => memEq32 m₂ i.keyPtr k.pubkeyPtr) with
     | none => rfl
-    | some i => simp only [privileges_agree low agree _ (seen.infos i (List.mem_of_find?_eq_some h)), seeds]
+    | some i =>
+      have acc := seen.infos i (List.mem_of_find?_eq_some h)
+      simp only [privileges_agree low agree _ acc, seeds (account_spans low acc).1]
   · rw [← looked]
     cases h : cpiCallerSlotLookup m₁ (invocation m₁ env a) k.pubkeyPtr with
     | none => rfl
     | some cs =>
-      simp only [found, privileges_agree low agree _ (seen.slots cs (List.mem_of_find?_eq_some h)).account, seeds]
+      simp only [found, privileges_agree low agree _ (seen.slots cs (List.mem_of_find?_eq_some h)).account,
+        seeds key]
 
 private theorem active_agree :
     cpiActiveInfos m₁ (invocation m₁ env a) = cpiActiveInfos m₂ (invocation m₁ env a) :=

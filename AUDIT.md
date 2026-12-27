@@ -66,8 +66,8 @@ A theorem with premises that nothing satisfies says nothing. Look for the witnes
 ## Not covered
 
 - `--kernel-proof` refuses programs with stack buffers that call anything but the log, clock, rent and compute-unit
-  syscalls and, as follows, other programs. It certifies a call to another program only if the call passes no signer
-  seeds, its account infos lie in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
+  syscalls and, as follows, other programs. It certifies a call to another program only if the call's account infos lie
+  in a stack buffer of the program, and a lemma tagged `calls_clear_lemma` shows what the
   call reads. A program with
   read-only data that calls other programs is not supported yet, nor is one of them with a call depth over 32. Calls:
   see [#267](https://github.com/aeyakovenko/lean-svm/issues/267).

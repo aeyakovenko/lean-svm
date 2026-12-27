@@ -950,8 +950,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           (norm.helpers.toList.map CellCheck.noSpill) do
       throw ("renderCursorCertModule: a load or store of a buffer is not shown to stay off the stack cell" ++
         if HostSafeCert.programUsesSyscall res.optProg "sol_invoke_signed_c" then
-          ", or a call to another program passes signer seeds, which is not supported yet, or account infos that are " ++
-            "not in a stack buffer of the program"
+          ", or a call to another program passes account infos that are not in a stack buffer of the program"
         else "")
     unless HostSafeCert.checkHostSafeAlloc layout res.entryCert res.helperCerts sp spillCert res.optProg &&
         HostSafeCert.checkHostSafeAlloc cellFrame (CellCheck.noSpill norm.entry)

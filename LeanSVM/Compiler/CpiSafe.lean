@@ -53,7 +53,9 @@ theorem seenBy_stable {priv : Ptr → Prop} {p : Program} {C : Clear} (h : seenB
     (inv : CpiInvocation) (agree : MemAgreeOutside (CellByte p.allocates) m₁ m₂) (seen : C m₁ inv) : C m₂ inv := by
   subst h
   have wider : MemAgreeOutside (fun a => priv a ∨ CellByte p.allocates a) m₁ m₂ := fun a no => agree a (no ∘ Or.inr)
-  exact { seen with metaKeys := fun k hk => seen.metaKeys k (eqDecodeCpiMetas wider seen.metas ▸ hk) }
+  exact { seen with
+    metaKeys := fun k hk => seen.metaKeys k (eqDecodeCpiMetas wider seen.metas ▸ hk)
+    seeds := seen.seeds.transfer wider }
 
 /-! ## The premise, in two strengths -/
 

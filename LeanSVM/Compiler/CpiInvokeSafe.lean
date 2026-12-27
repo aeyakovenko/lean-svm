@@ -278,7 +278,7 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
     · exact h
   obtain ⟨bid, at_⟩ := irReach_cursor entry irReach
   have baseline : env.cpiBaselineMem = none := baseline_reach at_ base
-  have array := head.2.2.2.2.2
+  have array := head.2.2.2.2
   have notRejected : ¬ Rejected (evalCallArgs ir args) := by
     have header := reach_invoke_header_ne_zero walk? hWalk hLay hCert hSpLo hSpHi hProg hPrivEq hInit hZero reach alloc
     have zero : (0 : UInt64).toNat = 0 := rfl
@@ -298,16 +298,16 @@ theorem invokeSafe_of_callsClear {p : Program} {fcert : RuntimeFrameSafety.Frame
   have low : ∀ a, x.privateRegion a → a.toNat < ACC_MEM_LO.toNat := fun a h => cpiPriv_below_acc a (sub a h)
   have part := seen.mono sub
   exact contract_of_seen low agree handler baseline
-    { header := head.2.2.2.1
-      infoArray := head.2.2.2.2.1
-      unsigned := head.2.1
+    { header := head.2.2.1
+      infoArray := head.2.2.2.1
       program := part.program
       data := part.data
       metas := part.metas
       metaKeys := part.metaKeys
       infos := part.infos
       recorded := part.recorded
-      slots := part.slots } (array.imp_right fun x => x.2.2)
+      slots := part.slots
+      seeds := part.seeds } (array.imp_right fun x => x.2.2)
 
 /-- What the certificate of a program that calls others asks besides the certificate itself. -/
 structure Calls (c : FullCursorReplayCertificate) (entry : Entrypoint) : Prop where

@@ -127,7 +127,7 @@ private theorem seen {x : Input} {s t : SvmState} (contract : RuntimeInputContra
   dsimp only
   refine
     { program := ?_, data := empty _ _ ?_, metas := empty _ _ ?_, metaKeys := ?_, infos := ?_,
-      recorded := ?_, slots := ?_ }
+      recorded := ?_, slots := ?_, seeds := ⟨Nat.zero_le _, trivial⟩ }
   · dsimp only
     rw [key]
     exact outside _ (by decide) (by decide)
