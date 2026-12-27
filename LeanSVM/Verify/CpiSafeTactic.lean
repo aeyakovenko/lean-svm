@@ -299,9 +299,11 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
   let args := e.getAppArgs
   let rows (tactic : TacticM (TSyntax `tactic)) : TacticM Unit := do
     let [same] ← run goal tactic | throwError "certify: a dispatch did not leave its rows"
+    -- Row by row, and not by `simp`: the list of a dispatch may be a named definition.
     let left ← run same `(tactic| (
-      simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-      repeat' apply And.intro))
+      repeat' first
+        | refine List.forall_mem_cons.2 ⟨?_, ?_⟩
+        | exact List.forall_mem_nil _))
     for row in left do
       let [row] ← run row `(tactic| try dsimp only) | throwError "certify: a row of a dispatch"
       entry row (fuel - 1)
