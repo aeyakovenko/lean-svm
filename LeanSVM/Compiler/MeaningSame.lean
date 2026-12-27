@@ -1243,10 +1243,11 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- Two words that only have their `if`s at other places.
     if (inner? l || inner? r) && (← isWord l) then
       if let some h ← byTests? l r 8 then g.assign h; return
-    -- In a large context this can take all there is, while the split below is quick: it gets a small part.
+    -- In a large context this can take all there is, while the split below is quick: it gets a small part
+    -- of what `withRoom` gives.
     let saved ← show TacticM _ from saveState
     let small (x : SameM (List MVarId)) : SameM (List MVarId) :=
-      withTheReader Core.Context (fun c => { c with maxHeartbeats := c.maxHeartbeats / 20 }) (withCurrHeartbeats x)
+      withTheReader Core.Context (fun c => { c with maxHeartbeats := c.maxHeartbeats / 400 }) (withCurrHeartbeats x)
     let todo ← tryCatchRuntimeEx (small (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
@@ -2195,6 +2196,11 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     let l' ← replaceBy (own.filter fun (x, _, _) => all.any (·.1 == x)) l
     return { j with goal := ← change j.goal l' { expr := r } }
 
+/-- `x` with a count of its own and a larger maximum: following a block in step is many small steps, as many as its
+source is long. -/
+def withRoom {α : Type} (x : SameM α) : SameM α :=
+  withTheReader Core.Context (fun c => { c with maxHeartbeats := 20 * c.maxHeartbeats }) (withCurrHeartbeats x)
+
 /-- `x` with a budget of its own. If that is not enough, it has not worked, and nothing of it is left. -/
 def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
   let saved ← show TacticM _ from saveState
@@ -2364,7 +2370,7 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
-      let prove (n : Name) (g : MVarId) : Same.SameM Unit := withCurrHeartbeats do
+      let prove (n : Name) (g : MVarId) : Same.SameM Unit := Same.withRoom do
         let some d := env.find? n | throwError "svm_same: {n}"
         let g ← Same.withVariables g
         g.withContext do
@@ -2378,7 +2384,7 @@ elab_rules : tactic
         let r' ← show MetaM Simp.Result from
           tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
         Same.change g { expr := l } r'
-      withCurrHeartbeats <| Same.walk g
+      Same.withRoom <| Same.walk g
       repeat
         if let some (n, g) := (← get).opened.back? then
           modify fun s => { s with opened := s.opened.pop }
