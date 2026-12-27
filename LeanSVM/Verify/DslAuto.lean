@@ -130,6 +130,64 @@ scoped macro "dsl_trailing" : tactic =>
       | with_reducible refine LeanSVM.Verify.Query.bounded_bind.mpr ⟨?_, fun _ _ => ?_⟩
       | dsl_open_shared))
 
+/-! ### Reads at an offset computed from data
+
+The query compares the account's size with the offset before it reads: `check (size >= a + s)`, then a field at
+`a + k` within those `s` bytes. All that is left is that `a + s` does not wrap, which holds because `a` is built from
+narrow numbers. -/
+
+/-- A field at `a + k` is inside an account whose size was compared with `a + s`. -/
+theorem inside_checked {a s k size : UInt64} {w bound : Nat} (checked : size ≥ a + s) (low : a.toNat ≤ bound)
+    (small : bound + s.toNat < 18446744073709551616) (within : k.toNat + w ≤ s.toNat) :
+    (a + k).toNat + w ≤ size.toNat := by
+  have h : (a + s).toNat ≤ size.toNat := UInt64.le_iff_toNat_le.mp checked
+  rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)] at h
+  have := Nat.mod_le (a.toNat + k.toNat) (2 ^ 64)
+  rw [UInt64.toNat_add]
+  omega
+
+theorem toNat_add_bound {a b : UInt64} {m n : Nat} (ha : a.toNat ≤ m) (hb : b.toNat ≤ n) : (a + b).toNat ≤ m + n := by
+  rw [UInt64.toNat_add]
+  exact Nat.le_trans (Nat.mod_le _ _) (Nat.add_le_add ha hb)
+
+theorem toNat_mul_bound {a b : UInt64} {m n : Nat} (ha : a.toNat ≤ m) (hb : b.toNat ≤ n) : (a * b).toNat ≤ m * n := by
+  rw [UInt64.toNat_mul]
+  exact Nat.le_trans (Nat.mod_le _ _) (Nat.mul_le_mul ha hb)
+
+/-- A remainder by a `u32` that is not zero. -/
+theorem toNat_mod_u32_bound {a : UInt64} {b : UInt32} (nonzero : ¬b = 0) : (a % b.toUInt64).toNat ≤ 4294967296 := by
+  rw [UInt64.toNat_mod, UInt32.toNat_toUInt64]
+  have : b.toNat ≠ 0 := fun h => nonzero (UInt32.toNat_inj.mp h)
+  have := Nat.mod_lt a.toNat (y := b.toNat) (by omega)
+  have := b.toNat_lt
+  omega
+
+theorem toNat_u32_bound (b : UInt32) : b.toUInt64.toNat ≤ 4294967296 := by
+  rw [UInt32.toNat_toUInt64]
+  exact Nat.le_of_lt b.toNat_lt
+
+theorem toNat_ite_bound {p : Prop} [Decidable p] {a b : UInt64} {m n : Nat} (ha : p → a.toNat ≤ m)
+    (hb : ¬p → b.toNat ≤ n) : (if p then a else b).toNat ≤ max m n := by
+  split
+  · exact Nat.le_trans (ha ‹_›) (Nat.le_max_left _ _)
+  · exact Nat.le_trans (hb ‹_›) (Nat.le_max_right _ _)
+
+/-- A bound of a number computed from constants and `u32` reads. -/
+scoped macro "dsl_bound" : tactic =>
+  `(tactic| (
+    repeat' first
+      | apply LeanSVM.Verify.toNat_ite_bound (fun _ => ?_) (fun _ => ?_)
+      | apply LeanSVM.Verify.toNat_add_bound
+      | apply LeanSVM.Verify.toNat_mul_bound
+      | exact LeanSVM.Verify.toNat_mod_u32_bound (by assumption)
+      | exact LeanSVM.Verify.toNat_u32_bound _
+      | exact Nat.le_refl _))
+
+/-- A read at a computed offset, inside the size that the query checked before it. -/
+scoped macro "dsl_checked" : tactic =>
+  `(tactic| (
+    refine LeanSVM.Verify.inside_checked (by assumption) (by dsl_bound) (by decide) (by decide)))
+
 /-- Membership in a literal list, with an unknown part of the element. -/
 scoped macro "dsl_mem" : tactic =>
   `(tactic| (
@@ -275,16 +333,19 @@ scoped macro_rules
          all_goals first
            | exact LeanSVM.Verify.Query.requireLamports_bounded _ _ _
            | dsl_in_spec $(Lean.mkIdent `sat)
+           | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))
       | (svm_query_bounds [$h]
          all_goals first
            | dsl_in_spec $(Lean.mkIdent `sat)
+           | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))
       | (try dsimp only [$h:ident]
          dsl_unfold_queries
          svm_query_bounds [$h, LeanSVM.Verify.DslIxSysvar.queryU16]
          all_goals first
            | dsl_in_spec $(Lean.mkIdent `sat)
+           | dsl_checked
            | (dsl_split_guards <;> (simp_all <;> decide)))))
 
 end LeanSVM.Verify

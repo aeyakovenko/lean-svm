@@ -91,6 +91,21 @@ def trailing : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
 
 example : trailing.toUpdateN.Bounded := by dsl_bounded trailing
 
+/-- The newest entry of a ring: its place is computed from two `u32`s of the data, and the query compares the size of
+the account with it before it reads. -/
+def ring : DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 1 UInt64 UInt64 :=
+  { viaRecord with specs := [(0, cell), (2, {})], read := do
+      let size ← Query.size 2
+      Query.check (size >= 64) 1
+      let len ← Query.tag 2 0
+      let cursor ← Query.tag 2 8
+      let index := if len == 0 then 0 else (cursor.toUInt64 + len.toUInt64 - 1) % len.toUInt64
+      let entry := 16 + index * 48
+      Query.check (size >= entry + 48) 1
+      Query.word 2 (entry + 8) }
+
+example : ring.toUpdateN.Bounded := by dsl_bounded ring
+
 example : viaRecord.toUpdateN.Safe := by dsl_safe viaRecord
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
