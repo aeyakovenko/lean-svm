@@ -973,37 +973,80 @@ def orderFact? (f : Fact) : MetaM (Option Expr) := do
     return mkNatLit (← (e.appArg!.getArg! 1).rawNatLit?)
   return some (← mkExpectedTypeHint h ((← instantiateMVars (← inferType h)).replace number))
 
+/-- A condition of an `if` in `e` that has no `if` itself. -/
+def innerCondition? (e : Expr) : Option (Expr × Expr) := do
+  let i ← e.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
+    ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
+  return (i.getArg! 1, i.getArg! 2)
+
+/-- The proof that `f` is wrong beside the facts `known`, if it is by itself or the opposite of one of them. -/
+def wrong? (known : Array Fact) (f : Fact) : MetaM (Option Expr) := do
+  if f.cond.isFalse && f.holds then return some (← mkOfEqTrue f.proof)
+  if f.cond.isTrue && !f.holds then return some (mkApp (← mkOfEqFalse f.proof) (mkConst ``True.intro))
+  let some f' := known.find? fun f' => f'.cond == f.cond && f'.holds != f.holds | return none
+  let (yes, no) := if f.holds then (f, f') else (f', f)
+  return some (mkApp (← mkOfEqFalse no.proof) (← mkOfEqTrue yes.proof))
+
+/-- The proof that the facts contradict each other as numbers. -/
+def wrongNumbers? (facts : Array Fact) : MetaM (Option Expr) := do
+  let numbers ← facts.filterMapM orderFact?
+  let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
+  let closed ← tryCatchRuntimeEx (do Omega.omega numbers.toList m.mvarId! {}; return true) fun _ => return false
+  if closed then return some (← instantiateMVars m) else return none
+
+/-- The proof that `f` is wrong beside the facts `known`, in both branches of each `if` in it. -/
+partial def wrongByCases? (known : Array Fact) (f : Fact) (cases : Array Fact) (splits : Nat) :
+    SameM (Option Expr) := do
+  let c ← settle (known ++ cases) f.cond
+  let f := { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+  if let some h ← wrong? (known ++ cases) f then return some h
+  let some (c, inst) := innerCondition? f.cond | wrongNumbers? (cases.push f)
+  let splits + 1 := splits | return none
+  let branch (positive : Bool) : SameM (Option Expr) := do
+    withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let own ← factOf c h positive
+      let some h' ← (do
+        if let some h' ← wrong? known own then return some h'
+        if let some h' ← wrongNumbers? (cases.push own) then return some h'
+        wrongByCases? known f (cases.push own) splits) | return none
+      return some (← mkLambdaFVars #[h] h')
+  let some yes ← branch true | return none
+  let some no ← branch false | return none
+  return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   let values := (← getLCtx).decls.toList.filterMap fun d? => d?.bind fun d =>
     if d.userName.eraseMacroScopes == valueName then some d.fvarId else none
   if let some h := values.getLast? then return ← closeOrFail (← subst g h) splits
-  let known ← settledConditions
   let close (wrong : Expr) : SameM Unit := do g.assign (← mkFalseElim (← g.getType) wrong)
+  let given ← conditions
+  let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
+  -- One can test in an `if` what another one says.
+  let settled ← (given.filter hasIf).mapM fun f => do
+    let c ← settle (given.filter (·.proof != f.proof)) f.cond
+    return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+  let known := given.filter (!hasIf ·) ++ settled
   for f in known do
-    -- `f.proof : f.cond = True` or `= False`.
-    if f.cond.isFalse && f.holds then return ← close (← mkOfEqTrue f.proof)
-    if f.cond.isTrue && !f.holds then return ← close (mkApp (← mkOfEqFalse f.proof) (mkConst ``True.intro))
-    if let some f' := known.find? fun f' => f'.cond == f.cond && !f'.holds && f.holds then
-      return ← close (mkApp (← mkOfEqFalse f'.proof) (← mkOfEqTrue f.proof))
-  let inner := known.findSome? fun f => f.cond.find? fun e => e.isAppOfArity ``ite 5 &&
-    !(e.getArg! 1).hasLooseBVars && ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
-  if let some i := inner then
-    if splits > 0 then
-      let c := i.getArg! 1
+    if let some h ← wrong? (known ++ given) f then return ← close h
+  if splits > 0 then
+    for f in settled do
+      if !hasIf f then continue
+      let others := (known ++ given).filter fun f' => f'.cond != f.cond
+      if let some h ← tryCatchRuntimeEx (wrongByCases? others f #[] splits) fun _ => return none then
+        return ← close h
+  if let some h ← wrongNumbers? known then return ← close h
+  if splits > 0 then
+    if let some (c, inst) := known.findSome? fun f => innerCondition? f.cond then
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
         let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
         closeOrFail m.mvarId! (splits - 1)
         mkLambdaFVars #[h] m
       let yes ← branch c
       let no ← branch (mkNot c)
-      return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, i.getArg! 2, yes, no])
-  let facts ← known.filterMapM fun f => (orderFact? f : MetaM _)
-  let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
-  let closed ← tryCatchRuntimeEx (do Omega.omega facts.toList m.mvarId! {}; return true) fun _ => return false
-  unless closed do throwTacticEx `svm_same g "values differ"
-  close m
+      return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
+  throwTacticEx `svm_same g "values differ"
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
@@ -1563,7 +1606,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     for (c, sides) in paths.conditions do
-      unless sides.size == goals.size && (body.find? fun e => e.isAppOf ``ite && e.getArg! 1 == c).isSome do continue
+      unless sides.size == goals.size do continue
+      if (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone then continue
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
