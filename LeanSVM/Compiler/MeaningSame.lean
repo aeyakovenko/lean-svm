@@ -1516,9 +1516,30 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
               ((proofs.find? (·.1 == i)).map (·.2)).getD e)
           | none => kept := kept.push (es, x)
       vars := kept
+    -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
+    -- A variable that only one jump knows can stand for a value there, and then it is that value.
+    let standsFor (g : MVarId) (e : Expr) : MetaM (Expr × Option Expr) := g.withContext do
+      unless e.isFVar && !common e.fvarId! do return (e, none)
+      for d in ← getLCtx do
+        if d.userName.eraseMacroScopes == valueName then
+          if let some (_, v, x) := (← instantiateMVars d.type).eq? then
+            if x == e then return (v, some d.toExpr)
+      return (e, none)
+    let mut linked := #[]
+    for (es, x) in vars do
+      unless ← isValue (← inferType x) do continue
+      let stood ← (goals.zip es).mapM fun (g, e) => standsFor g e
+      let some (e, proofs) ← (paths.value goals common (stood.map (·.1))).run | continue
+      unless e.isAppOf ``ite do continue
+      let proofs ← (goals.zip stood).mapIdxM fun i (g, _, h?) => g.withContext do
+        let p := ((proofs.find? (·.1 == i)).map (·.2)).getD e
+        match h? with
+        | some h => mkEqTrans p h
+        | none => pure p
+      linked := linked.push (x, ← mkEq e x, proofs)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
-        if (r.find? (· == x)).isSome && (l.find? (· == x)).isSome then continue
+        if (l.find? (· == x)).isSome && ((r.find? (· == x)).isSome || linked.any (·.1 == x)) then continue
         -- The source may not need a value any more. But then the block must not test what is decided about it.
         let decided := (es.zip known).any fun (e, facts) => !e.hasFVar || facts.any fun f => (f.1.find? (· == e)).isSome
         let jump := (bindParts? l).elim l (·.1)
@@ -1538,26 +1559,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
         (facts.find? (·.1 == t)).map (·.2.1)
       if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
-    -- What both have: the source can still have the `if` that chose the value. A variable that only one jump knows
-    -- can stand for a value there, and then it is that value.
-    let standsFor (g : MVarId) (e : Expr) : MetaM (Expr × Option Expr) := g.withContext do
-      unless e.isFVar && !common e.fvarId! do return (e, none)
-      for d in ← getLCtx do
-        if d.userName.eraseMacroScopes == valueName then
-          if let some (_, v, x) := (← instantiateMVars d.type).eq? then
-            if x == e then return (v, some d.toExpr)
-      return (e, none)
-    for (es, x) in vars do
-      unless ← isValue (← inferType x) do continue
-      let stood ← (goals.zip es).mapM fun (g, e) => standsFor g e
-      if let some (e, proofs) ← (paths.value goals common (stood.map (·.1))).run then
-        if e.isAppOf ``ite then
-          let proofs ← (goals.zip stood).mapIdxM fun i (g, _, h?) => g.withContext do
-            let p := ((proofs.find? (·.1 == i)).map (·.2)).getD e
-            match h? with
-            | some h => mkEqTrans p h
-            | none => pure p
-          assumed := assumed.push (← mkEq e x, proofs, valueName)
+    assumed := assumed ++ linked.map fun (_, p, proofs) => (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     for (c, sides) in paths.conditions do
