@@ -227,7 +227,7 @@ private theorem metaListClock (entries : List (AccountView × UInt8 × UInt8)) (
   | nil => cases run; exact ⟨rfl, rfl, rfl, rfl⟩
   | cons e rest ih =>
     obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
-    have same : SameClockStack s u := by cases head; exact ⟨rfl, rfl, rfl, rfl⟩
+    have same : SameClockStack s u := by replace head := (writeMeta_ok head).2; cases head; exact ⟨rfl, rfl, rfl, rfl⟩
     exact same.trans (ih (p + 16) tail)
 
 private theorem infoListClock (accounts : List AccountView) (p : Ptr)
@@ -272,6 +272,7 @@ private theorem metaListCpiCfg (entries : List (AccountView × UInt8 × UInt8)) 
   | cons e rest ih =>
     obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
     have same : SameCpiCfg s u := by
+      replace head := (writeMeta_ok head).2
       cases head
       exact ⟨rfl, rfl, rfl, rfl⟩
     exact same.trans (ih (p + 16) tail)
@@ -391,6 +392,30 @@ theorem cpiMetaFlagsValid_of_writeMetasList :
     unfold cpiMetaFlagsValid
     simp [hB8, hB9, hSelf.1, hSelf.2, hTail]
 
+/-- A meta list on the stack can be written if no account marked writable is a program. -/
+private theorem writeMetasList_runs (entries : List (AccountView × UInt8 × UInt8)) (p : Ptr) (s : SvmState)
+    (fits : p.toNat + 16 * entries.length ≤ STACK_MEM_HI.toNat)
+    (plain : ∀ e ∈ entries, e.2.1 = 0 ∨
+      (STACK_MEM_HI.toNat ≤ (e.1 + ABI.accIsExecutableOffset).toNat ∧ s.readU8 (e.1 + ABI.accIsExecutableOffset) = 0)) :
+    ∃ t, writeMetasList p entries s = .ok () t := by
+  induction entries generalizing p s with
+  | nil => exact ⟨s, rfl⟩
+  | cons e rest ih =>
+    obtain ⟨a, w, sg⟩ := e
+    have room : p.toNat + 16 * (rest.length + 1) ≤ STACK_MEM_HI.toNat := fits
+    have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+    have head : w = 0 ∨ s.readU8 (a + ABI.accIsExecutableOffset) = 0 :=
+      (plain (a, w, sg) List.mem_cons_self).imp_right And.right
+    obtain ⟨u, run⟩ : ∃ u, CPI.writeMeta p a w sg s = .ok () u := by
+      rw [writeMeta_of_notProgram head]
+      exact ⟨_, rfl⟩
+    obtain ⟨-, -, -, -, -, -, -, outside⟩ := writeMeta_ok_spec p a w sg s u (by omega) run
+    have next : (p + 16).toNat = p.toNat + 16 := offsetNat p 16 16 rfl (by omega)
+    obtain ⟨t, tail⟩ := ih (p + 16) u (by omega) fun e member =>
+      (plain e (List.mem_cons_of_mem _ member)).imp_right fun ⟨far, byte⟩ =>
+        ⟨far, (outside _ fun inside => by unfold inSpanNat at inside; omega).trans byte⟩
+    exact ⟨t, (bind_ok_iff ..).mpr ⟨(), u, run, tail⟩⟩
+
 /-- Modular spec for the 344-byte `TransferChecked` CPI stack frame inside `CPI.cpiExecTransferChecked`. -/
 theorem writeTransferCheckedBuf_spec
     (st : SvmState) (tokProg src mint dst auth : AccountView) (amount : UInt64) (dec : UInt8)
@@ -398,7 +423,9 @@ theorem writeTransferCheckedBuf_spec
     (hSrcHi : STACK_MEM_HI.toNat ≤ src.toNat) (hSrcNW : src.toNat + 88 < 2 ^ 64)
     (hMintHi : STACK_MEM_HI.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 88 < 2 ^ 64)
     (hDstHi : STACK_MEM_HI.toNat ≤ dst.toNat) (hDstNW : dst.toNat + 88 < 2 ^ 64)
-    (hAuthHi : STACK_MEM_HI.toNat ≤ auth.toNat) (hAuthNW : auth.toNat + 88 < 2 ^ 64) :
+    (hAuthHi : STACK_MEM_HI.toNat ≤ auth.toNat) (hAuthNW : auth.toNat + 88 < 2 ^ 64)
+    (hSrcPlain : st.readU8 (src + ABI.accIsExecutableOffset) = 0)
+    (hDstPlain : st.readU8 (dst + ABI.accIsExecutableOffset) = 0) :
     let buf := st.stackSp - 344
     let metas := buf + 40
     let infos := buf + 104
@@ -453,7 +480,23 @@ theorem writeTransferCheckedBuf_spec
       SymExec.mem_writeU8_of_not_wspan _ _ (outside _ _ (by omega) (by omega))]
   let entries : List (AccountView × UInt8 × UInt8) := [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
   let accounts := [src, mint, dst, auth]
-  obtain ⟨sm, ms⟩ : ∃ sm, writeMetasList metas entries sd = .ok () sm := ⟨_, rfl⟩
+  have plainAt (a : AccountView) (hi : STACK_MEM_HI.toNat ≤ a.toNat) (fit : a.toNat + 88 < 2 ^ 64)
+      (byte : st.readU8 (a + ABI.accIsExecutableOffset) = 0) :
+      STACK_MEM_HI.toNat ≤ (a + ABI.accIsExecutableOffset).toNat ∧ sd.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat = 3 := rfl
+    have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 := offsetNat a _ 3 small (by omega)
+    refine ⟨by omega, (dataOutside _ fun inside => ?_).trans byte⟩
+    unfold inSpanNat at inside
+    omega
+  obtain ⟨sm, ms⟩ : ∃ sm, writeMetasList metas entries sd = .ok () sm := by
+    refine writeMetasList_runs entries metas sd (by simp only [entries, List.length_cons, List.length_nil]; omega)
+      fun e member => ?_
+    simp only [entries, List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl
+    · exact .inr (plainAt src hSrcHi hSrcNW hSrcPlain)
+    · exact .inl rfl
+    · exact .inr (plainAt dst hDstHi hDstNW hDstPlain)
+    · exact .inl rfl
   have metaFit : metas.toNat + 64 < 2 ^ 64 := by omega
   obtain ⟨_, mc, mi, ma, _, metaRead, metaOutside⟩ := writeMetasList_ok_spec entries metas sd sm metaFit ms
   change memEqOutside sm.mem sd.mem (inSpanNat metas 64) at metaOutside
@@ -716,6 +759,28 @@ abbrev TransferBaseline (s : SvmState) : Prop :=
 def transferBalanceWrites (src dst : AccountView) (x : Ptr) : Prop :=
   inSpan (src.dataPtr + 64) 8 x ∨ inSpan (dst.dataPtr + 64) 8 x
 
+/-- Every program record under the account's key says of it what its own header says, and the header
+says it is a program. True of every serialized input. -/
+def ProgramRecordInfo (s : SvmState) (acc : AccountView) : Prop :=
+  ∀ cs ∈ s.callerSlots, cs.isExecutable = true → cs.key = memReadBytes s.mem (AccountView.keyPtr acc) 32 →
+    cs.info = expectedCpiInfo s cs.info.infoPtr acc ∧ s.readU8 (acc + ABI.accIsExecutableOffset) ≠ 0
+
+theorem ProgramRecordInfo.own {s : SvmState} {acc : AccountView} (h : ProgramRecordInfo s acc) :
+    ProgramRecordOwn s acc := fun cs among program key =>
+  ⟨by rw [(h cs among program key).1]; rfl, (h cs among program key).2⟩
+
+/-- What is taken for `acc` is what the caller wrote, or a record that says the same. -/
+private theorem resolvedInfo {s : SvmState} {acc : AccountView} (records : ProgramRecordInfo s acc)
+    {mem : Ptr → UInt8}
+    (keys : memReadBytes mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32)
+    {i r : CpiAccountInfo} (taken : cpiTakenFor mem s.callerSlots (AccountView.keyPtr acc) i r) :
+    r = i ∨ ∃ q, r = expectedCpiInfo s q acc := by
+  rcases taken with rfl | ⟨cs, among, program, key, rfl⟩
+  · exact .inl rfl
+  · refine .inr ⟨cs.info.infoPtr, ?_⟩
+    rw [(records cs among program (key.trans keys)).1]
+    rfl
+
 /-- Input facts for the classic SPL Token owner-authorized transfer path. Equal account keys
     among the supplied views identify the same serialized account, including authority aliases. -/
 structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
@@ -761,6 +826,9 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   mintSlotOk : AgaveAuto.CallerSlotConsistent s mint false
   destSlotOk : AgaveAuto.CallerSlotConsistent s dst true
   authSlotOk : AgaveAuto.CallerSlotConsistent s auth false
+  records : ∀ a ∈ [src, mint, dst, auth], ProgramRecordInfo s a
+  sourcePlain : s.readU8 (src + ABI.accIsExecutableOffset) = 0
+  destPlain : s.readU8 (dst + ABI.accIsExecutableOffset) = 0
 
 /-- Input facts for a PDA-signed classic SPL Token transfer without a global canonical-key
     requirement on the four `AccountInfo` slots. The `src` and `mint` keys stay distinct, an
@@ -813,6 +881,9 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   mintSlotOk : AgaveAuto.CallerSlotConsistent s mint false
   destSlotOk : AgaveAuto.CallerSlotConsistent s dst true
   authSlotOk : AgaveAuto.CallerSlotConsistent s auth false
+  records : ∀ a ∈ [src, mint, dst, auth], ProgramRecordInfo s a
+  sourcePlain : s.readU8 (src + ABI.accIsExecutableOffset) = 0
+  destPlain : s.readU8 (dst + ABI.accIsExecutableOffset) = 0
 
 /-- Lift canonical `TransferInputs` to `TransferInputsGeneral`. The key-separation fields follow
     from `canonical` plus the 165 vs 82 data lengths. The cross-slot disjointness against `mint`
@@ -830,6 +901,9 @@ theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : Accou
     mintSlotOk := input.mintSlotOk
     destSlotOk := input.destSlotOk
     authSlotOk := input.authSlotOk
+    records := input.records
+    sourcePlain := input.sourcePlain
+    destPlain := input.destPlain
     handler := input.handler
     budget := input.budget
     tokenSpan := input.tokenSpan
@@ -1291,11 +1365,11 @@ private theorem transfer_priv_ok {s pre : SvmState} {inv : CpiInvocation}
       intro h
       rw [h] at hEmp
       cases hEmp
-    rcases mS with h | ⟨csS, hLookupS, hNonExS, hPrivS⟩
+    rcases mS with h | ⟨csS, hLookupS, -, hPrivS⟩
     · exact absurd h hNotEmp
     rcases mM with h | ⟨csM, hLookupM, _, _⟩
     · exact absurd h hNotEmp
-    rcases mD with h | ⟨csD, hLookupD, hNonExD, hPrivD⟩
+    rcases mD with h | ⟨csD, hLookupD, -, hPrivD⟩
     · exact absurd h hNotEmp
     rcases hAuthOk with hEmpA | ⟨csA, hFindA, _, hCsAKey, _, _, hBytes⟩
     · exact absurd (hSlots.trans hEmpA) hNotEmp
@@ -1325,8 +1399,7 @@ private theorem transfer_priv_ok {s pre : SvmState} {inv : CpiInvocation}
     have hCSa := hAiLam csA hLookupA hCsAKey
     simp only [hInfoS, hInfoM, hInfoD, hInfoA, Bool.or_true, Bool.false_or,
       Bool.not_false, Bool.true_or, Bool.true_and, Bool.and_true]
-    simp only [Bool.not_true, Bool.false_or] at hNonExS hNonExD
-    simp [hNonExS, hNonExD, hCSw, hCDw, hCSa]
+    simp [hCSw, hCDw, hCSa]
   · simp only [↓reduceIte, hSrcFind, hMintFind, hDstFind, hAuthFind, Bool.false_or,
       Bool.not_false, Bool.true_or, Bool.and_true, hSw, hDw, hAuthPriv]
 
@@ -1378,6 +1451,10 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     · exact mintH.mono (by decide)
     · exact destH.mono (by decide)
     · exact authH
+  have plainNow (a : AccountView) (lo : STACK_MEM_HI.toNat ≤ a.toNat) (fit : a.toNat + 88 < 2 ^ 64)
+      (byte : s.readU8 (a + ABI.accIsExecutableOffset) = 0) : st.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+    have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 := offsetNat a _ 3 rfl (by omega)
+    exact (prior _ fun w => w.elim (Nat.not_lt.mpr (by omega)) id).trans byte
   obtain ⟨pre, runBuf, stackPre, slotPre, timePre, epochPre, handPre, pidPre, usagePre, privPre,
       preBase, preSlots, preLinked, preOrig,
       ixKey, ixMetas, ixCount, ixData, ixLen, opcode, amt, decimals, metaList, infoList,
@@ -1395,7 +1472,8 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       (by
         have h := destH.2
         omega)
-      (stackHi_le_of_accLo authH.1) authH.2
+      (stackHi_le_of_accLo authH.1) authH.2 (plainNow src sourceH.1 (by have := sourceH.2; omega) input.sourcePlain)
+      (plainNow dst destH.1 (by have := destH.2; omega) input.destPlain)
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
@@ -1699,35 +1777,61 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     · have ⟨hk, hs⟩ := mkSigner src infos (by simp) hEqS
       exact ⟨si, by simp [si, expectedCpiInfo, hEqS], hk, hs⟩
   rcases hAuthRes with ⟨ai', hAuthFind, hAiKey, hAiSigner⟩
-  have hResolved : resolveDefaultCpiInfos pre.mem inv = some [si, mi, di, ai'] := by
-    have srcMint : memEq32 pre.mem src.keyPtr mint.keyPtr = false := by
-      apply Bool.eq_false_iff.mpr
-      intro h
-      have eq := input.canonical src (by simp) mint (by simp)
-        ((keyEq _ _ (hdr _ (by simp)) (hdr _ (by simp))).mp h)
-      have size := input.sourceSize
-      rw [eq, input.mintSize] at size
-      contradiction
+  have slotsEq : inv.callerSlots = s.callerSlots := by
+    simp [inv, decodeCpiInvocation, preOrig, hOrig]
+  have keys (a : AccountView) (ha : a ∈ [src, mint, dst, auth]) :
+      memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
+  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
+    (input.records src (by simp)).own.noProgramRecord input.sourcePlain (keys src (by simp))
+  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
+    (input.records dst (by simp)).own.noProgramRecord input.destPlain (keys dst (by simp))
+  have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
+  have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
+  have hMintFound : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by
+    simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
+      show memEq32 pre.mem src.keyPtr mint.keyPtr = false from srcMint, memEq32_self]
+  obtain ⟨ar, authTaken, step3⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨auth.keyPtr, false, true⟩) (ms := []) (rest := []) hAuthFind rfl
+  have authAs := resolvedInfo (input.records auth (by simp)) (keys auth (by simp)) authTaken
+  have arKey : ar.keyPtr = auth.keyPtr := by
+    rcases authAs with rfl | ⟨_, rfl⟩
+    · exact hAiKey
+    · rfl
+  have arSigner : cpiCalleeIsSigner pre.mem inv 3 ar = true := by
+    rcases authAs with rfl | ⟨_, rfl⟩
+    · exact hAiSigner
+    · exact s3
+  have hDstFirst : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr dst.keyPtr) = some di := by
+    simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
+      show di.keyPtr = dst.keyPtr from rfl, memEq32_self, srcDst, mintDst]
+  obtain ⟨dr, dstTaken, step2⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨dst.keyPtr, true, false⟩) hDstFirst step3
+  rw [dstTaken.eq_of_noProgramRecord recDst] at step2
+  obtain ⟨mr, mintTaken, step1⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨mint.keyPtr, false, false⟩) hMintFound step2
+  obtain ⟨q, rfl⟩ : ∃ q, mr = expectedCpiInfo s q mint := by
+    rcases resolvedInfo (input.records mint (by simp)) (keys mint (by simp)) mintTaken with rfl | found
+    · exact ⟨_, rfl⟩
+    · exact found
+  have hSrcFirst : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr src.keyPtr) = some si := by
+    simp [show si.keyPtr = src.keyPtr from rfl, memEq32_self]
+  obtain ⟨sr, srcTaken, step0⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨src.keyPtr, true, false⟩) hSrcFirst step1
+  rw [srcTaken.eq_of_noProgramRecord recSrc] at step0
+  have hResolved : resolveDefaultCpiInfos pre.mem inv = some [si, expectedCpiInfo s q mint, di, ar] := by
     have hGuard : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
       simp [invCount, invMetas, metaPtr]
-    have hSrcFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr src.keyPtr) = some si := by
-      simp [show si.keyPtr = src.keyPtr from rfl, memEq32_self]
-    have hMintFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by
-      simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
-        srcMint, memEq32_self]
-    have hDstFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr dst.keyPtr) = some di := by
-      simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
-        show di.keyPtr = dst.keyPtr from rfl, memEq32_self, srcDst, mintDst]
-    simp only [resolveDefaultCpiInfos, hGuard, Bool.false_eq_true, ↓reduceIte,
-      actualMetas, actualInfos, resolveCpiMetaInfos, hSrcFind, hMintFind, hDstFind, hAuthFind]
-  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si mi di ai' []
+    simp only [resolveDefaultCpiInfos, hGuard, Bool.false_eq_true, ↓reduceIte, actualMetas, actualInfos, slotsEq]
+    exact step0
+  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si (expectedCpiInfo s q mint) di ar []
     (by
       rw [isSplTokenV1Inv_iff_readPubkey, invKey, sameKey _ input.tokenSpan]
       exact input.tokenKey)
     (by
       rw [invLen]
       decide)
-    (invData ▸ opcode) hResolved w0 w2 hAiSigner sourceOwn
+    (invData ▸ opcode) hResolved w0 w2 arSigner sourceOwn
     (own mint (hdr _ (by simp)) input.mintOwner) destOwn siSize diSize miSize
     ((above _ (stackHi_le_of_accLo (mintField 45 1 (by decide)).1)).trans input.mintInitialized)
     (by
@@ -1745,12 +1849,12 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         exact input.sourceMint.trans input.destMint.symm)
     ((read32 _ (sourceField 109 4 (by decide))).trans input.sourceNonNative)
     ((read32 _ (destField 109 4 (by decide))).trans input.destNonNative)
-    (by rw [hAiKey]
+    (by rw [arKey]
         change memEq32 pre.mem (src.dataPtr + 32) auth.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (sourceField 32 32 (by decide)), sameKey _ authH]
         exact input.sourceAuthority)
     (by
-      rw [hAiKey]
+      rw [arKey]
       change (memReadU32 pre.mem (src.dataPtr + 72) == 1 &&
         memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr) = false
       rw [read32 _ (sourceField 72 4 (by decide))]
@@ -2038,14 +2142,14 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
         rcases h with hs | hd
         · exact balanceWriteAllowed
             (mem_cpiActiveInfos_of_writable_head pre.mem inv si [mi, di, ai] actualInfos priv
-              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w0))
+              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w0) hSrcNo)
             w0 sourceOwn siSize
             ((inAccMem_data (len := 165) sourceH).add_toNat (by decide)) hs
         · have hDstF : (inv.infos.find? fun j => memEq32 pre.mem j.keyPtr di.keyPtr) = some di :=
             hDstFind
           exact balanceWriteAllowed
             (mem_cpiActiveInfos_of_writable_find? pre.mem inv di priv
-              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w2) hDstF)
+              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w2) hDstF hDstNo)
             w2 destOwn diSize
             ((inAccMem_data (len := 165) destH).add_toNat (by decide)) hd
       rw [show decodeCpiInvocation pre.mem buf infos 4 signers count pre.callerProgramId
@@ -2135,6 +2239,10 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     · exact mintH.mono (by decide)
     · exact destH.mono (by decide)
     · exact authH
+  have plainNow (a : AccountView) (lo : STACK_MEM_HI.toNat ≤ a.toNat) (fit : a.toNat + 88 < 2 ^ 64)
+      (byte : s.readU8 (a + ABI.accIsExecutableOffset) = 0) : st.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+    have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 := offsetNat a _ 3 rfl (by omega)
+    exact (prior _ fun w => w.elim (Nat.not_lt.mpr (by omega)) id).trans byte
   obtain ⟨pre, runBuf, stackPre, slotPre, timePre, epochPre, handPre, pidPre, usagePre, privPre,
       preBase, preSlots, preLinked, preOrig,
       ixKey, ixMetas, ixCount, ixData, ixLen, opcode, amt, decimals, metaList, infoList,
@@ -2152,7 +2260,8 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       (by
         have h := destH.2
         omega)
-      (stackHi_le_of_accLo authH.1) authH.2
+      (stackHi_le_of_accLo authH.1) authH.2 (plainNow src sourceH.1 (by have := sourceH.2; omega) input.sourcePlain)
+      (plainNow dst destH.1 (by have := destH.2; omega) input.destPlain)
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
@@ -2376,30 +2485,61 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         (input.authCanonical.1 ((keyEq _ _ (hdr _ (by simp)) authH).mp hEqS).symm).symm
       exact ⟨si, by simp [si, expectedCpiInfo, hEqS], hk, hs⟩
   rcases hAuthRes with ⟨ai', hAuthFind, hAiKey, hAiSigner⟩
-  have hResolved : resolveDefaultCpiInfos pre.mem inv = some [si, mi, di, ai'] := by
-    have srcMint : memEq32 pre.mem src.keyPtr mint.keyPtr = false :=
-      Bool.eq_false_iff.mpr fun h =>
-        input.srcMintDistinct ((keyEq _ _ (hdr _ (by simp)) (hdr _ (by simp))).mp h)
+  have slotsEq : inv.callerSlots = s.callerSlots := by
+    simp [inv, decodeCpiInvocation, preOrig, hOrig]
+  have keys (a : AccountView) (ha : a ∈ [src, mint, dst, auth]) :
+      memReadBytes pre.mem a.keyPtr 32 = memReadBytes s.mem a.keyPtr 32 := by
+    rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes, pk _ (inAccMem_hdr_key (hdr a ha))]
+  have recSrc : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem src.keyPtr 32) = none :=
+    (input.records src (by simp)).own.noProgramRecord input.sourcePlain (keys src (by simp))
+  have recDst : s.callerSlots.find? (fun cs => cs.isExecutable && cs.key == memReadBytes pre.mem dst.keyPtr 32) = none :=
+    (input.records dst (by simp)).own.noProgramRecord input.destPlain (keys dst (by simp))
+  have hSrcNo : cpiNoProgramRecord pre.mem inv.callerSlots si.keyPtr := by rw [slotsEq]; exact recSrc
+  have hDstNo : cpiNoProgramRecord pre.mem inv.callerSlots di.keyPtr := by rw [slotsEq]; exact recDst
+  have hMintFound : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by
+    simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
+      show memEq32 pre.mem src.keyPtr mint.keyPtr = false from srcMint, memEq32_self]
+  obtain ⟨ar, authTaken, step3⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨auth.keyPtr, false, true⟩) (ms := []) (rest := []) hAuthFind rfl
+  have authAs := resolvedInfo (input.records auth (by simp)) (keys auth (by simp)) authTaken
+  have arKey : ar.keyPtr = auth.keyPtr := by
+    rcases authAs with rfl | ⟨_, rfl⟩
+    · exact hAiKey
+    · rfl
+  have arSigner : cpiCalleeIsSigner pre.mem inv 3 ar = true := by
+    rcases authAs with rfl | ⟨_, rfl⟩
+    · exact hAiSigner
+    · exact s3
+  have hDstFirst : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr dst.keyPtr) = some di := by
+    simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
+      show di.keyPtr = dst.keyPtr from rfl, memEq32_self, srcDst, mintDst]
+  obtain ⟨dr, dstTaken, step2⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨dst.keyPtr, true, false⟩) hDstFirst step3
+  rw [dstTaken.eq_of_noProgramRecord recDst] at step2
+  obtain ⟨mr, mintTaken, step1⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨mint.keyPtr, false, false⟩) hMintFound step2
+  obtain ⟨q, rfl⟩ : ∃ q, mr = expectedCpiInfo s q mint := by
+    rcases resolvedInfo (input.records mint (by simp)) (keys mint (by simp)) mintTaken with rfl | found
+    · exact ⟨_, rfl⟩
+    · exact found
+  have hSrcFirst : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr src.keyPtr) = some si := by
+    simp [show si.keyPtr = src.keyPtr from rfl, memEq32_self]
+  obtain ⟨sr, srcTaken, step0⟩ := resolveCpiMetaInfos_cons_taken (mem := pre.mem) (infos := [si, mi, di, ai])
+    (slots := s.callerSlots) (m := ⟨src.keyPtr, true, false⟩) hSrcFirst step1
+  rw [srcTaken.eq_of_noProgramRecord recSrc] at step0
+  have hResolved : resolveDefaultCpiInfos pre.mem inv = some [si, expectedCpiInfo s q mint, di, ar] := by
     have hGuard : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
       simp [invCount, invMetas, metaPtr]
-    have hSrcFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr src.keyPtr) = some si := by
-      simp [show si.keyPtr = src.keyPtr from rfl, memEq32_self]
-    have hMintFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr mint.keyPtr) = some mi := by
-      simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
-        srcMint, memEq32_self]
-    have hDstFind : ([si, mi, di, ai].find? fun i => memEq32 pre.mem i.keyPtr dst.keyPtr) = some di := by
-      simp [show si.keyPtr = src.keyPtr from rfl, show mi.keyPtr = mint.keyPtr from rfl,
-        show di.keyPtr = dst.keyPtr from rfl, memEq32_self, srcDst, mintDst]
-    simp only [resolveDefaultCpiInfos, hGuard, Bool.false_eq_true, ↓reduceIte,
-      actualMetas, actualInfos, resolveCpiMetaInfos, hSrcFind, hMintFind, hDstFind, hAuthFind]
+    simp only [resolveDefaultCpiInfos, hGuard, Bool.false_eq_true, ↓reduceIte, actualMetas, actualInfos, slotsEq]
+    exact step0
   have tokenCall : isSplTokenV1Inv pre.mem inv := by
     rw [isSplTokenV1Inv_iff_readPubkey, invKey, sameKey _ input.tokenSpan]
     exact input.tokenKey
-  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si mi di ai' [] tokenCall
+  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si (expectedCpiInfo s q mint) di ar [] tokenCall
     (by
       rw [invLen]
       decide)
-    (invData ▸ opcode) hResolved w0 w2 hAiSigner sourceOwn
+    (invData ▸ opcode) hResolved w0 w2 arSigner sourceOwn
     (own mint (hdr _ (by simp)) input.mintOwner) destOwn siSize diSize miSize
     ((above _ (stackHi_le_of_accLo (mintField 45 1 (by decide)).1)).trans input.mintInitialized)
     (by
@@ -2417,12 +2557,12 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         exact input.sourceMint.trans input.destMint.symm)
     ((read32 _ (sourceField 109 4 (by decide))).trans input.sourceNonNative)
     ((read32 _ (destField 109 4 (by decide))).trans input.destNonNative)
-    (by rw [hAiKey]
+    (by rw [arKey]
         change memEq32 pre.mem (src.dataPtr + 32) auth.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (sourceField 32 32 (by decide)), sameKey _ authH]
         exact input.sourceAuthority)
     (by
-      rw [hAiKey]
+      rw [arKey]
       change (memReadU32 pre.mem (src.dataPtr + 72) == 1 &&
         memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr) = false
       rw [read32 _ (sourceField 72 4 (by decide))]
@@ -2707,14 +2847,14 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         rcases h with hs | hd
         · exact balanceWriteAllowed
             (mem_cpiActiveInfos_of_writable_head pre.mem inv si [mi, di, ai] actualInfos priv
-              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w0))
+              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w0) hSrcNo)
             w0 sourceOwn siSize
             ((inAccMem_data (len := 165) sourceH).add_toNat (by decide)) hs
         · have hDstF : (inv.infos.find? fun j => memEq32 pre.mem j.keyPtr di.keyPtr) = some di :=
             hDstFind
           exact balanceWriteAllowed
             (mem_cpiActiveInfos_of_writable_find? pre.mem inv di priv
-              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w2) hDstF)
+              (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ w2) hDstF hDstNo)
             w2 destOwn diSize
             ((inAccMem_data (len := 165) destH).add_toNat (by decide)) hd
       rw [show decodeCpiInvocation pre.mem buf infos 4 signers count pre.callerProgramId
