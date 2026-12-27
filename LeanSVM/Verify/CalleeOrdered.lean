@@ -36,9 +36,10 @@ theorem of_ordered {s v u t : SvmState} {i : Nat} {p : AccountView} {w sg : UInt
     (run : marshalCpiCalleeStateWith pid u.mem (call.inv u) inner linked ret = some t)
     (get : entries[i]? = some (p, w, sg))
     (clean : HdrEq s v p)
-    (slots : ∀ e ∈ entries, CallerSlotConsistent v e.1 (e.2.1 != 0)) :
+    (slots : ∀ e ∈ entries, CallerSlotConsistent v e.1 (e.2.1 != 0))
+    (plain : ∀ a ∈ views, cpiNoProgramRecord v.mem v.callerSlots a.keyPtr) :
     Forwarded s u t p (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem (call.inv u)) i) w sg := by
-  obtain ⟨res, keys⟩ := CpiSlotEffect.ordered wire hi headers order distinct
+  obtain ⟨res, keys⟩ := CpiSlotEffect.ordered wire hi headers order distinct plain
   obtain ⟨item, ip, info⟩ := lookup v call.infosPtr get
   rw [order] at info
   have mem := List.mem_of_getElem? get
@@ -46,7 +47,9 @@ theorem of_ordered {s v u t : SvmState} {i : Nat} {p : AccountView} {w sg : UInt
     rw [← order]
     exact List.mem_map.mpr ⟨(p, w, sg), mem, rfl⟩)
   exact of_marshal (p := p) (w := w) (sg := sg) (i := i) wire hi priv res keys run hp clean
-    item info (slots (p, w, sg) mem)
+    item info (slots (p, w, sg) mem) fun cs among program key => by
+      have listed : p ∈ views := order ▸ List.mem_map_of_mem (f := Prod.fst) mem
+      exact absurd (List.find?_eq_none.mp (plain p listed) cs among) (by simp [program, key])
 
 end LeanSVM.Verify.CpiCallerTransport.Forwarded
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiCallerTransport.Forwarded."

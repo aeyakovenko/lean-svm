@@ -576,10 +576,12 @@ private theorem meta_keys (es : List MetaEntry) :
   | nil => rfl
   | cons e es ih => exact congrArg (List.cons (accKey u e.1)) ih
 
-/-- When the metas list the views in order with distinct keys, key lookup recovers exactly those views. -/
+/-- When the metas list the views in order with distinct keys, and none of them is a recorded program, key
+lookup recovers exactly those views. -/
 theorem ordered (wire : CpiInvokeSpec s u call program ix entries views)
     (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (headers : ∀ a ∈ views, inAccMem a 88)
-    (order : entries.map Prod.fst = views) (unique : (views.map (accKey s)).Nodup) :
+    (order : entries.map Prod.fst = views) (unique : (views.map (accKey s)).Nodup)
+    (plain : ∀ a ∈ views, cpiNoProgramRecord s.mem s.callerSlots a.keyPtr) :
     let infos := expectedCpiInfosList s call.infosPtr views
     resolveCpiInfos u.mem (call.inv u) = some infos ∧ (infos.map (cpiInfoKey u.mem)).Nodup := by
   have agree : ∀ a ∈ views, accKey u a = accKey s a := fun a ha =>
@@ -591,7 +593,23 @@ theorem ordered (wire : CpiInvokeSpec s u call program ix entries views)
       (expectedCpiInfosList s call.infosPtr views).map (cpiInfoKey u.mem) := by
     rw [wire.metas, meta_keys, order, List.map_congr_left agree, ← info]
   rw [← wire.infos] at metas nd ⊢
-  exact resolveCpiInfos_of_keys_of_nodup u.mem _ metas nd
+  refine resolveCpiInfos_of_keys_of_nodup u.mem _ metas nd fun m listed => ?_
+  rw [wire.metas] at listed
+  have among : ∀ es : List MetaEntry, ∀ m ∈ expectedCpiMetasList es,
+      ∃ e ∈ es, m.pubkeyPtr = AccountView.keyPtr e.1 := by
+    intro es
+    induction es with
+    | nil => exact fun _ h => nomatch h
+    | cons e es ih =>
+      intro m h
+      rcases List.mem_cons.mp h with rfl | rest
+      · exact ⟨e, List.mem_cons_self, rfl⟩
+      · obtain ⟨e', he', same⟩ := ih m rest
+        exact ⟨e', List.mem_cons_of_mem _ he', same⟩
+  obtain ⟨e, he, same⟩ := among entries m listed
+  have member : e.1 ∈ views := order ▸ List.mem_map_of_mem (f := Prod.fst) he
+  rw [same]
+  exact wire.noProgramRecord hi (AccWindow.of_inAccMem (headers _ member)) (plain _ member)
 
 /-- The key of an entry uniquely selects it, independent of its index. -/
 theorem lookup {v : AccountView} {p ip : Ptr} (unique : (views.map (accKey s)).Nodup)
@@ -603,12 +621,13 @@ theorem lookup {v : AccountView} {p ip : Ptr} (unique : (views.map (accKey s)).N
   apply cpi_resolveKey_eq_of_subset_unique (cpiInfoKey s.mem) [expectedCpiInfo s ip v] _ _ _
     (by simp) nd (by simpa using incl)
   simp [resolveKey, show cpiInfoKey s.mem (expectedCpiInfo s ip v) = accKey s v from rfl]
-/-- Resolution selects the first matching caller info, even when the pool also contains executables. -/
+/-- Resolution selects the first matching caller info of a key that has no recorded program. -/
 theorem resolved_active {resolved : List CpiAccountInfo} (res : resolveCpiInfos mem inv = some resolved)
     {i : Nat} (hi : i < resolved.length) (passed : resolved[i] ∈ inv.infos)
-    (valid : cpiPrivilegesValid mem inv = true) (wr : cpiMetaAllowsWrite mem inv resolved[i] = true) :
+    (valid : cpiPrivilegesValid mem inv = true) (wr : cpiMetaAllowsWrite mem inv resolved[i] = true)
+    (plain : cpiNoProgramRecord mem inv.callerSlots resolved[i].keyPtr) :
     resolved[i] ∈ cpiActiveInfos mem inv := by
-  apply mem_cpiActiveInfos_of_writable_find? _ _ _ valid wr
+  refine mem_cpiActiveInfos_of_writable_find? _ _ _ valid wr ?_ plain
   have hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length := by
     rw [decodeCpiMetas_length, ← resolveCpiInfos_length res]
     exact hi
@@ -622,7 +641,14 @@ theorem resolved_active {resolved : List CpiAccountInfo} (res : resolveCpiInfos 
   cases found : inv.infos.find? (fun info => memEq32 mem info.keyPtr resolved[i].keyPtr) with
   | some info =>
     rw [same] at found
-    exact (resolveCpiInfo_of_find found).symm.trans got
+    have unrecorded : cpiNoProgramRecord mem inv.callerSlots
+        (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i].pubkeyPtr := by
+      unfold cpiNoProgramRecord at plain ⊢
+      rw [memReadBytes_32_eq_pubkeyToBytes_mem] at plain ⊢
+      rw [show memReadPubkey mem (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i].pubkeyPtr =
+        memReadPubkey mem resolved[i].keyPtr from key.symm]
+      exact plain
+    exact (resolveCpiInfo_of_find found unrecorded).symm.trans got
   | none => exact absurd (List.find?_eq_none.mp found _ passed) (by simp [memEq32_self])
 
 /-- A writable resolved account owned by the callee. All reads concern the original data span. -/
@@ -637,9 +663,10 @@ theorem ownedSlot {s t : SvmState} {call : CpiCallArgs} {resolved views}
     (res : resolveCpiInfos s.mem (call.inv s) = some resolved)
     (geom : CpiSlotsGeom resolved views) {i : Nat} (hi : i < resolved.length)
     (passed : resolved[i] ∈ (call.inv s).infos) (wr : cpiMetaAllowsWrite s.mem (call.inv s) resolved[i] = true)
-    (own : memEq32 s.mem resolved[i].ownerPtr (call.inv s).progKeyPtr = true) :
+    (own : memEq32 s.mem resolved[i].ownerPtr (call.inv s).progKeyPtr = true)
+    (plain : cpiNoProgramRecord s.mem (call.inv s).callerSlots resolved[i].keyPtr) :
     OwnedSlot call s t resolved[i] := by
-  have active := resolved_active res hi passed run.privileges wr
+  have active := resolved_active res hi passed run.privileges wr plain
   have shape := geom.shape i hi
   have bound := shape.accNW
   unfold commitDataRoom at bound

@@ -42,7 +42,7 @@ theorem of_marshal {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
     (header : inAccMem p 88) (clean : HdrEq s v p)
     (entry : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta p w sg))
     (info : resolved[i]? = some (expectedCpiInfo v ip p))
-    (slot : CallerSlotConsistent v p (w != 0)) :
+    (slot : CallerSlotConsistent v p (w != 0)) (record : ProgramRecordOwn v p) :
     Forwarded s u t p (accPtr ACC_MEM_LO (cpiCalleeAccSpecs u.mem (call.inv u)) i) w sg := by
   let inv := call.inv u
   have granted := permissions wire hi priv res entry info slot
@@ -63,8 +63,12 @@ theorem of_marshal {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
     facts.2.2.2.2.2.2.2.1.trans clean.dataLen, ?_, ?_, ?_, ?_⟩
   · intro nonexec
     refine facts.2.2.2.1.trans ?_
-    have ex : u.mem (p + ABI.accIsExecutableOffset) = 0 := eq.isExecutable.trans nonexec
-    simp [cpiCalleeAccSpec, expectedCpiInfo, AccountView.keyPtr, ex]
+    have unrecorded : cpiNoProgramRecord u.mem (call.inv u).callerSlots (AccountView.keyPtr p) :=
+      wire.noProgramRecord hi (AccWindow.of_inAccMem header)
+        (record.noProgramRecord (clean.isExecutable.trans nonexec) rfl)
+    change (if cpiIsExecutableKey u.mem (call.inv u) (AccountView.keyPtr p) = true then (1 : UInt8) else 0) = 0
+    rw [cpiIsExecutableKey_eq_false_of_noProgramRecord unrecorded]
+    rfl
   · intro hw
     rw [facts.2.2.1]
     simp only [cpiCalleeAccSpec, granted.1 hw, ↓reduceIte]

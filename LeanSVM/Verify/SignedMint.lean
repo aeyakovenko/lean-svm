@@ -115,7 +115,8 @@ private theorem seq {m : SolanaM Unit} {f : Unit → SolanaM Unit} {s t : SvmSta
   simp only [Bind.bind, SolanaM.bind, ok]
 
 /-- The SDK helper reaches the exact nine-byte instruction and the three account metas. -/
-theorem stage (s : SvmState) (room : StackRoom s 369) (mem : ∀ a ∈ views q, inAccMem a 88) :
+theorem stage (s : SvmState) (room : StackRoom s 369) (mem : ∀ a ∈ views q, inAccMem a 88)
+    (plain : PlainWrites (prepared q s (s.stackSp - 96)) (entries q)) :
     let b := s.stackSp - 96
     let L := layout q b
     ∃ u, CpiInvokeSpec (prepared q s b) u L.call q.token ⟨b - 272 + 256, 9⟩ L.entries L.views ∧
@@ -139,8 +140,14 @@ theorem stage (s : SvmState) (room : StackRoom s 369) (mem : ∀ a ∈ views q, 
   have layoutFit : L.Fits (b - 272) (prepared q s b).stackSp :=
     bg.fits_metasFirst (entries := entries q) (views := views q) (groups := b + 80) (count := 1)
       (by decide : 40 + 16 * 3 + 56 * 3 ≤ (272 : UInt64).toNat) (by decide : 3 ≤ 255) (by decide : 3 ≤ 255)
+  have eWins : ∀ e ∈ entries q, AccWindow e.1 := fun e he => by
+    have listed : e.1 ∈ views q := by
+      simp only [entries, List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl <;> simp [views]
+    exact AccWindow.of_inAccMem88 (mem _ listed)
   obtain ⟨_, _, _, u, data, metas, infos, hdr, wire, _, _, _, _, _, payload, _⟩ :=
-    CpiStaging.stageWord (L := L) (km := 40) (ki := 88) (kd := 256) q.token 7 q.amount bg layoutFit mem rfl rfl rfl
+    CpiStaging.stageWord (L := L) (km := 40) (ki := 88) (kd := 256) q.token 7 q.amount bg layoutFit mem eWins plain rfl
+      rfl rfl
       (by decide) (by decide : 40 + 16 * 3 ≤ 256) (by decide : 88 + 56 * 3 ≤ 256) (by decide)
   have size : (7 :: u64ToLeBytes q.amount : List UInt8).length = 9 := by simp [u64ToLeBytes]
   refine ⟨u, wire, wire.bytes_of_ready_len payload size, ?_⟩
@@ -216,17 +223,21 @@ structure MintReady (m d a : CpiAccountInfo) (amount : UInt64) : Prop where
   supply : (u.readU64 (m.dataPtr + 36)).toNat + amount.toNat < 2 ^ 64
   credit : (u.readU64 (d.dataPtr + 64)).toNat + amount.toNat < 2 ^ 64
   runtime : Admitted u call (update u m d amount)
+  unrecorded : ∀ a ∈ [m, d], cpiNoProgramRecord u.mem (call.inv u).callerSlots a.keyPtr
+  unrecordedMetas : ∀ meta_ ∈ decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat,
+    cpiNoProgramRecord u.mem (call.inv u).callerSlots meta_.pubkeyPtr
 
 /-- The accounts the runtime writes back are among those that the metas name. -/
 private theorem resolved_of_named {mem : UInt64 → UInt8} {infos l : List CpiAccountInfo}
     {callerSlots : List CpiCallerSlot} {info : CpiAccountInfo} {m : CpiAccountMeta} :
     ∀ {ms : List CpiAccountMeta}, resolveCpiMetaInfos mem infos ms callerSlots = some l → m ∈ ms →
-      infos.find? (fun i => memEq32 mem i.keyPtr m.pubkeyPtr) = some info → info ∈ l := by
+      infos.find? (fun i => memEq32 mem i.keyPtr m.pubkeyPtr) = some info →
+      cpiNoProgramRecord mem callerSlots m.pubkeyPtr → info ∈ l := by
   intro ms
   induction ms generalizing l with
   | nil => exact fun _ member => nomatch member
   | cons x rest ih =>
-    intro resolved member found
+    intro resolved member found unrecorded
     unfold resolveCpiMetaInfos at resolved
     dsimp only at resolved
     split at resolved
@@ -237,14 +248,19 @@ private theorem resolved_of_named {mem : UInt64 → UInt8} {infos l : List CpiAc
       · rename_i tail later
         cases resolved
         rcases List.mem_cons.mp member with rfl | inRest
-        · rw [found] at first
+        · unfold cpiNoProgramRecord at unrecorded
+          rw [unrecorded] at first
+          dsimp only at first
+          rw [found] at first
           cases first
           exact List.mem_cons_self
-        · exact List.mem_cons_of_mem _ (ih later inRest found)
+        · exact List.mem_cons_of_mem _ (ih later inRest found unrecorded)
 
 private theorem active_resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {l : List CpiAccountInfo}
     (resolved : resolveDefaultCpiInfos mem inv = some l) {info : CpiAccountInfo}
-    (active : info ∈ cpiActiveInfos mem inv) : info ∈ l := by
+    (active : info ∈ cpiActiveInfos mem inv)
+    (plain : ∀ m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat,
+      cpiNoProgramRecord mem inv.callerSlots m.pubkeyPtr) : info ∈ l := by
   unfold resolveDefaultCpiInfos at resolved
   split at resolved
   · cases resolved
@@ -261,7 +277,7 @@ private theorem active_resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {
     split at nonExec
     · cases nonExec
     · exact (List.mem_filter.mp nonExec).1
-  refine resolved_of_named resolved decoded ?_
+  refine resolved_of_named resolved decoded ?_ (plain m decoded)
   obtain ⟨bound, hit, before⟩ := List.findIdx?_eq_some_iff_getElem.mp (beq_iff_eq.mp at_)
   have here : inv.infos[idx] = info := by
     have := List.mem_zipIdx_iff_getElem?.mp listed
@@ -286,7 +302,7 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
   have balanced : cpiLamportsBalanced u.mem (update u m d amount) (call.inv u) = true := by
     obtain ⟨vs, geo⟩ := h.geom
     refine beq_iff_eq.mpr (ConstructiveAuto.cpiLamportsSumDedup_eq_of_pointwise _ fun info active writable => ?_).symm
-    have named := active_resolved h.resolve active
+    have named := active_resolved h.resolve active h.unrecordedMetas
     obtain ⟨k, hk, rfl⟩ := List.mem_iff_getElem.mp named
     change k < 3 at hk
     refine CpiCommitAuto.memReadU64_eq_of_8bytes fun n small => ?_
@@ -331,9 +347,9 @@ theorem MintReady.paid {m d a amount} (h : MintReady u call m d a amount)
       rw [resolveCpiInfos_eq_resolveDefaultCpiInfos _ _ (Bool.not_eq_true .. |>.mp bounds), h.resolve]
   obtain ⟨vs, geo⟩ := h.geom
   have mx := ownedSlot signed res geo (i := 0) (by simp) h.passed.1
-    (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ h.mintWrite) h.mintOwner
+    (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ h.mintWrite) h.mintOwner (h.unrecorded m (by simp))
   have dx := ownedSlot signed res geo (i := 1) (by simp) h.passed.2
-    (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ h.destWrite) h.destOwner
+    (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ h.destWrite) h.destOwner (h.unrecorded d (by simp))
   have src := mx.word 36 (show 36 + 8 ≤ m.dataLen.toNat by simp [h.sizes.1])
   have dst := dx.word 64 (show 64 + 8 ≤ d.dataLen.toNat by simp [h.sizes.2])
   have proposed : proposal call u = update u m d amount := congrArg Prod.snd ok

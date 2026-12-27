@@ -39,7 +39,7 @@ theorem CfgKept.writeMetasList (p : Ptr) (es : List MetaEntry) {s t : SvmState}
   | cons e es ih =>
     obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
     have hu : CfgKept s u := by
-      cases head
+      cases (writeMeta_ok head).2
       exact ⟨rfl, rfl, rfl⟩
     exact (ih _ tail).trans hu
 
@@ -91,6 +91,7 @@ theorem stageWord
     (bg : CpiScratchBudget s reserve buf)
     (fit : L.Fits buf s.stackSp)
     (mems : ∀ a ∈ L.views, inAccMem a 88)
+    (eWins : ∀ e ∈ L.entries, AccWindow e.1) (plain : PlainWrites s L.entries)
     (ixEq : L.ixPtr = buf) (me : L.metasPtr = buf + km) (ie : L.infosPtr = buf + ki)
     (hx : 40 ≤ kd.toNat)
     (hm : km.toNat + 16 * L.entries.length ≤ kd.toNat)
@@ -117,7 +118,10 @@ theorem stageWord
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl, rfl⟩
   have wins : ∀ a ∈ L.views, AccWindow a := fun a ha => AccWindow.of_inAccMem88 (mems a ha)
   obtain ⟨s2, hOp, sc2, brIx2, -⟩ := bg.op_u64_seq sc0 kd op amount hd
-  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr s2
+  have top := fit.stackLimit
+  have ends := fit.metasBounds.2
+  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr s2 (by omega) eWins
+    (plain.of_agree eWins fun x hx => sc2.outside x (Or.inr (by omega)))
   obtain ⟨sI, hI⟩ := writeInfosList_ok L.views L.infosPtr sM
   obtain ⟨u, hX⟩ := writeInstruction_ok L.ixPtr program.keyPtr L.metasPtr
     (UInt64.ofNat L.entries.length) (L.ixPtr + kd) 9 sI

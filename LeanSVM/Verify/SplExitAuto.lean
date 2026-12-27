@@ -97,8 +97,35 @@ theorem transferInputs_after (S : LocalTxSetup c ms sg ix pid) {tok src mint dst
       (h : CallerAccount S.slots.sPre a) : CallerAccount t a := by
     obtain ⟨lo, fits, priv, rec⟩ := h
     exact ⟨lo, fits, by rw [M.2.2.1]; exact priv, rec.of_header M.2.2.2.2.2 fits same⟩
+  have kept : ∀ a ∈ [S.slots.slotPtr src, S.slots.slotPtr mint, S.slots.slotPtr dst, S.slots.slotPtr auth],
+      a.toNat + 88 ≤ 2 ^ 64 ∧
+        ∀ x : UInt64, a.toNat ≤ x.toNat → x.toNat < a.toNat + 88 → t.mem x = S.slots.sPre.mem x := by
+    intro a ha
+    have sub {b : AccountView} {n : UInt64} (same : AccMemUnchanged t S.slots.sPre b n) (long : 88 ≤ n.toNat) :
+        ∀ x : UInt64, b.toNat ≤ x.toNat → x.toNat < b.toNat + 88 → t.mem x = S.slots.sPre.mem x :=
+      fun x lo hi => same x ⟨lo, Nat.lt_of_lt_of_le hi (Nat.add_le_add_left long _)⟩
+    refine ⟨(I.callerSlots a ha).2.1, ?_⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+    rcases ha with rfl | rfl | rfl | rfl <;>
+      first
+        | exact sub (slot_window_kept S frame cS (w := 253) (by decide)) (by decide)
+        | exact sub (slot_window_kept S frame cM (w := 170) (by decide)) (by decide)
+        | exact sub (slot_window_kept S frame cD (w := 253) (by decide)) (by decide)
+        | exact sub (slot_window_kept S frame cA (w := 88) (by decide)) (by decide)
+  have program (a : AccountView)
+      (ha : a ∈ [S.slots.slotPtr src, S.slots.slotPtr mint, S.slots.slotPtr dst, S.slots.slotPtr auth])
+      (byte : S.slots.sPre.readU8 (a + ABI.accIsExecutableOffset) = 0) :
+      t.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat = 3 := rfl
+    have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 := by
+      have := (kept a ha).1
+      rw [u64_add_toNat_noWrap (by omega), small]
+    exact ((kept a ha).2 _ (by omega) (by omega)).trans byte
   exact
-    { handler := M.1.trans I.handler, budget := M.2.1.symm ▸ I.budget, tokenSpan := I.tokenSpan
+    { records := fun a ha => (I.records a ha).of_header M.2.2.2.2.2 (kept a ha).1 (kept a ha).2
+      sourcePlain := program _ (by simp) I.sourcePlain
+      destPlain := program _ (by simp) I.destPlain
+      handler := M.1.trans I.handler, budget := M.2.1.symm ▸ I.budget, tokenSpan := I.tokenSpan
       sourceSpan := I.sourceSpan, mintSpan := I.mintSpan, destSpan := I.destSpan, authoritySpan := I.authoritySpan
       tokenKey := kT.trans I.tokenKey, sourceOwner := oV.trans I.sourceOwner, mintOwner := oM.trans I.mintOwner
       destOwner := oD.trans I.destOwner, sourceSize := zV.trans I.sourceSize, mintSize := zM.trans I.mintSize

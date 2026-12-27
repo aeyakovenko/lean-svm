@@ -44,9 +44,7 @@ private theorem granted (priv : cpiPrivilegesValid mem inv = true)
     rw [find] at good
     simp only [cpiCallerPrivileges, lamports, expectedCpiMeta, expectedCpiInfo] at good ⊢
     refine ⟨fun hw => ?_, fun hs => ?_⟩
-    · have g := good.2.1
-      rw [hw] at g
-      exact (Bool.and_eq_true_iff.mp g).1
+    · simpa only [hw, Bool.not_true, Bool.false_or] using good.2.1
     simpa only [hs, Bool.not_true, Bool.false_or] using good.2.2
 
 theorem permissions (wire : CpiInvokeSpec v u call program ix entries views)
