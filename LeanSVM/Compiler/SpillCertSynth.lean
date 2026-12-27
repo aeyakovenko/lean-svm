@@ -453,7 +453,7 @@ private def reversePostorder (blks : List Block) : List Block :=
 
 private def stripWalkStep (e : SpillEnv) : SpillEnv :=
   let m := entryMap e.entries
-  normEnv ⟨e.entries.filter fun p => !(m.getD p.1 .unknown).isWalkStep, [], [], []⟩
+  normEnv ⟨e.entries.filter fun p => (m.getD p.1 .unknown).isWalkIdxFree, [], [], []⟩
 
 private def isWalkHeaderEnv (params : Array VReg) (env : SpillEnv) : Bool :=
   params.any fun p => match env.get p with | .accWalk false .any | .accIdx _ false false => true | _ => false

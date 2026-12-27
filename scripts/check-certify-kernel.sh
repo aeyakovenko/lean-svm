@@ -23,7 +23,7 @@ lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Compiler.MeaningT
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
   LeanSVM.Verify.MeaningArithTest LeanSVM.Verify.MeaningJoinTest LeanSVM.Verify.MeaningMemTest LeanSVM.Verify.MeaningRefusalTest LeanSVM.Verify.ReadBackSharingTest \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
-  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest
+  Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -134,6 +134,8 @@ for d in "$ret.tailEntry" "$ret.failEntry"; do
     exit 1
   fi
 done
+# Named accounts read after the walk over the remaining ones, with a stack buffer.
+passes LeanSVM.Verify.WalkKeepTest LeanSVM.Verify.WalkKeepTest.keptEntry certifiedElf_so
 refused "$ret" "$ret.catchEntry" "unsupported recovery from a hardware syscall error"
 # The Rent sysvar into the stack, and into the account data, where the certificate cannot show that it is accepted.
 passes "$ret" "$ret.rentEntry" certifiedElf_so
