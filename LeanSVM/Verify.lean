@@ -5,6 +5,7 @@ import LeanSVM.Verify.Specs
 import LeanSVM.Verify.Footprint
 import LeanSVM.Verify.Layout
 import LeanSVM.Verify.Cpi
+import LeanSVM.Verify.ReplyCheck
 import LeanSVM.Verify.World
 import LeanSVM.Verify.ProRata
 import LeanSVM.Verify.ChainExt
