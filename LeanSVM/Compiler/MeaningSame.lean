@@ -969,11 +969,61 @@ def Env.settle (env : Env) (known : Array Fact) (r : Expr) : MetaM Simp.Result :
 
 def settle (known : Array Fact) (r : Expr) : SameM Simp.Result := do (← read).settle known r
 
-/-- All of `r` in its form where `known` holds. -/
-def settleAll (known : Array Fact) (r : Expr) : SameM Simp.Result := do
-  let r ← settle known r
-  let r ← r.mkEqTrans (← ((← read).inOrder r.expr).run 0).1
-  r.mkEqTrans (← settle known r.expr)
+/-- The proof that the actions `a` and `b` are the same where `known` holds, by one operation after the other. It stops
+at the first one that differs, and what is written the same from some point on is not looked at. -/
+partial def sameInOrder? (known : Array Fact) (a b : Expr) : StateT Nat SameM (Option Expr) := withCurrHeartbeats do
+  checkSystem "svm_same"
+  if a == b then return some (← mkEqRefl a)
+  modify (· + 1)
+  if (← get) > maxOperations then return none
+  let env ← read
+  let ra ← env.normal a (copies := false)
+  let rb ← env.normal b (copies := false)
+  if let some below ← parts ra.expr rb.expr then
+    let some h := below | return none
+    return some (← mkEqTrans (← ra.getProof) (← mkEqTrans h (← mkEqSymm (← rb.getProof))))
+  -- An `if` that is known may have come up only now.
+  let ra ← ra.mkEqTrans (← env.settle known ra.expr)
+  let rb ← rb.mkEqTrans (← env.settle known rb.expr)
+  let some (some h) ← parts ra.expr rb.expr | return none
+  return some (← mkEqTrans (← ra.getProof) (← mkEqTrans h (← mkEqSymm (← rb.getProof))))
+where
+  /-- Nothing if already the first operation or condition differs, `some none` if something further in does. -/
+  parts (a b : Expr) : StateT Nat SameM (Option (Option Expr)) := do
+    if a == b then return some (some (← mkEqRefl a))
+    if let some (m, k) := bindParts? a then
+      let some (m', k') := bindParts? b | return none
+      let f := a.appFn!.appFn!
+      unless f == b.appFn!.appFn! do return none
+      let nested := m.isAppOfArity ``ite 5 || (bindParts? m).isSome
+      unless nested == (m'.isAppOfArity ``ite 5 || (bindParts? m').isSome) do return none
+      let first? ← if nested then sameInOrder? known m m' else settled m m'
+      let some first := first? | return some none
+      let first ← mkCongrArg f first
+      if k == k' then return some (some (← mkCongrFun first k))
+      let (.lam x α _ info, .lam _ α' _ _) := (k, k') | return some none
+      unless α == α' do return some none
+      withLocalDecl x info α fun x => do
+        let (r, r') := (k.beta #[x], k'.beta #[x])
+        let some h ← sameInOrder? known r r' | return some none
+        let h ← mkFunExt (← mkLambdaFVars #[x] (← mkExpectedTypeHint h (← mkEq r r')))
+        return some (some (← mkCongr first (← mkExpectedTypeHint h (← mkEq k k'))))
+    else if a.isAppOfArity ``ite 5 && (a.getArg! 0).isAppOf ``SolanaM then
+      let (as, bs) := (a.getAppArgs, b.getAppArgs)
+      unless b.isAppOfArity ``ite 5 && as.extract 0 3 == bs.extract 0 3 do return none
+      let some yes ← sameInOrder? known as[3]! bs[3]! | return some none
+      let some no ← sameInOrder? known as[4]! bs[4]! | return some none
+      return some (some (← app ``ite_arms #[none, as[1]!, as[2]!, as[3]!, bs[3]!, as[4]!, bs[4]!, yes, no]))
+    else if (bindParts? b).isSome then return none
+    else
+      let some h ← settled a b | return none
+      return some (some h)
+  settled (a b : Expr) : StateT Nat SameM (Option Expr) := do
+    if a == b then return some (← mkEqRefl a)
+    let x ← settle known a
+    let y ← settle known b
+    unless x.expr == y.expr do return none
+    return some (← mkEqTrans (← x.getProof) (← mkEqSymm (← y.getProof)))
 
 /-- `l` with the block `d` unfolded that it is, or that stands before its first bind. -/
 def unfoldCalled (d : ConstantInfo) (l : Expr) : SameM Simp.Result := do
@@ -2081,10 +2131,8 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
     let ctx ← getLCtx
     if mentions (!ctx.contains ·) r' then return none
     if r' == r then return some { expr := r' }
-    let mine ← j.source.mkEqTrans (← settleAll j.known j.source.expr)
-    let other ← settleAll j.known r'
-    unless mine.expr == other.expr do return none
-    return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
+    let some h ← (sameInOrder? j.known j.source.expr r').run' 0 | return none
+    return some { expr := r', proof? := ← mkEqTrans (← j.source.getProof) h }
 
 /-- The arguments of the block that a jump goes to. -/
 def Jump.args (j : Jump) : MetaM (Array Expr) := do
@@ -2234,12 +2282,13 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-    let rewritten ← tryCatchRuntimeEx (jumps.mapM fun j => withCurrHeartbeats (asInstance? general j))
-      fun _ => return #[none]
-    if rewritten.all (·.isSome) then
+    -- All have to be, so the first one that is not ends it.
+    let rewritten? ← tryCatchRuntimeEx (jumps.foldlM (init := some #[]) fun out? j => do
+      let some out := out? | return none
+      return (← withCurrHeartbeats (asInstance? general j)).map out.push) fun _ => return none
+    if let some rewritten := rewritten? then
       if let some gs ← joined? jumps fun j => do
-        let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
-        return (rewritten[i]?.join).getD j.source then return gs
+        return ((jumps.findIdx? (·.goal == j.goal)).bind (rewritten[·]?)).getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← withCurrHeartbeats (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
@@ -2345,6 +2394,7 @@ elab_rules : tactic
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
+      UInt64.mul_zero, UInt64.zero_mul, UInt64.and_zero, UInt64.zero_and, UInt64.zero_shiftRight,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
       default64, default32, default16, default8, max64, min64,
       ABI.nonDupMarker, mulPower, powerMul, divPower, modPower])
