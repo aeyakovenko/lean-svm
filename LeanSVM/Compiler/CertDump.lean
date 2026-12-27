@@ -403,6 +403,24 @@ private def renderOptCert (c : OptimizeProofs.OptProgramCert) : String × String
     "  optHelpers :=\n    " ++ wrapLines 4 116 ("#[" ++ ", ".intercalate helpers.toList ++ "]") ++ "\n" ++
     "  helperTraces :=\n    " ++ wrapLines 4 116 ("[" ++ ", ".intercalate (traces.toList.drop 1) ++ "]") ++ "\n\n", rendered.toList)
 
+/-- Instructions in one definition of `wholeInsns`. -/
+private def insnPiece : Nat := 256
+
+/-- `wholeInsns` as a chain of definitions, each some instructions and then the next: one literal of a large
+    program is too deep for the kernel. -/
+private def renderWholeInsns (insns : Array SBPF.Insn) : String :=
+  let all := insns.toList
+  let count := (all.length + insnPiece - 1) / insnPiece
+  let ty := "_root_.List _root_.LeanSVM.SBPF.Insn"
+  "".intercalate ((List.range count).reverse.map fun k =>
+    let next := if k + 1 == count then "[]" else s!"wholeInsnsFrom_{k + 1}"
+    let piece := (all.drop (k * insnPiece)).take insnPiece
+    s!"def wholeInsnsFrom_{k} : {ty} := data_term%\n" ++
+    "".intercalate (piece.map fun i => s!"  .cons ({fmtCompact 4 (reprStr i)}) (\n") ++
+    s!"  {next}" ++ "".intercalate (List.replicate piece.length ")") ++ "\n\n") ++
+  "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn := _root_.List.toArray " ++
+    (if count == 0 then "[]" else "wholeInsnsFrom_0") ++ "\n\n"
+
 /-- Block entries that one definition of a spill certificate holds. -/
 private def spillGroupBlocks : Nat := 16
 
@@ -580,7 +598,7 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
   { data :=
   s!"theorem {name}Some_{u} : ({r}spillNode {cert} {prog} {u}).isSome = true := by decide +kernel\n" ++
   s!"def {name}Fc_{u} := ({r}spillNode {cert} {prog} {u}).get {name}Some_{u}\n" ++
-  s!"def {d} : {r}SpillNodeData :=\n  " ++ fmtCompact 2 (reprStr data) ++ "\n",
+  s!"def {d} : {r}SpillNodeData :=\n  data_term% " ++ fmtCompact 2 (reprStr data) ++ "\n",
     units :=
   (s!"theorem {name}DataBounds_{u} : {r}nodeSpBounds " ++ sp ++ s!" ({r}depthsOfNode {prog} {frame}.maxDepth {u})\n" ++
   s!"    = ({d}.lo, {d}.hi) := by decide +kernel\n" ++
@@ -1493,7 +1511,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def helperCertSpecs : _root_.List _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec :=\n" ++
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
-    "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
+    renderWholeInsns res.insns ++
     "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
