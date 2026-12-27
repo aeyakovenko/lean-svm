@@ -1492,8 +1492,9 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       (by
         have h := destH.2
         omega)
-      (stackHi_le_of_accLo authH.1) authH.2 (plainNow src sourceH.1 (by have := sourceH.2; omega) input.sourcePlain)
-      (plainNow dst destH.1 (by have := destH.2; omega) input.destPlain)
+      (stackHi_le_of_accLo authH.1) authH.2
+      (plainNow src (stackHi_le_of_accLo sourceH.1) (by have := sourceH.2; omega) input.sourcePlain)
+      (plainNow dst (stackHi_le_of_accLo destH.1) (by have := destH.2; omega) input.destPlain)
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
@@ -2280,8 +2281,9 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       (by
         have h := destH.2
         omega)
-      (stackHi_le_of_accLo authH.1) authH.2 (plainNow src sourceH.1 (by have := sourceH.2; omega) input.sourcePlain)
-      (plainNow dst destH.1 (by have := destH.2; omega) input.destPlain)
+      (stackHi_le_of_accLo authH.1) authH.2
+      (plainNow src (stackHi_le_of_accLo sourceH.1) (by have := sourceH.2; omega) input.sourcePlain)
+      (plainNow dst (stackHi_le_of_accLo destH.1) (by have := destH.2; omega) input.destPlain)
   have above : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → pre.mem x = s.mem x := fun x hx =>
     (bufFrame x fun h => by
       have upper : x.toNat < buf.toNat + 344 := h.2
