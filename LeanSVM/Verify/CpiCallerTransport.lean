@@ -126,11 +126,11 @@ theorem callerSlotCert_of_serialized (hnd : b.nonDup i = true)
   have hF := txAccSpecs_nonDup_fields c metas signers hi (b.hNonDup i hnd)
   have hLt : i.val < b.specs.length := (txAccSpecs_length c metas signers).symm ▸ hi
   refine ⟨b.validInput, (txAccSpecs_length c metas signers).symm ▸ b.hB.1, hLt, b.hNonDup i hnd,
-    fun j hj hd => ?_, ?_, rfl⟩
-  · have hjM : j < metas.length := Nat.lt_trans hj hi
+    fun j hj ne hd => ?_, ?_, rfl⟩
+  · have hjM : j < metas.length := (txAccSpecs_length c metas signers) ▸ hj
     rw [show (b.specs[j]'(by omega)).key = _ from (txAccSpecs_nonDup_fields c metas signers hjM hd).1,
       show (b.specs[i.val]'hLt).key = _ from hF.1]
-    exact txAccSpecs_nonDup_key_ne c metas signers hjM hi (Nat.ne_of_lt hj) hd (b.hNonDup i hnd)
+    exact txAccSpecs_nonDup_key_ne c metas signers hjM hi ne hd (b.hNonDup i hnd)
   · rw [show (b.specs[i.val]'hLt).isExecutable = _ from hF.2.2.2.2.2.1]
     change (!m || !(c.acctOrEmpty (metas[i.val]'hi).key).executable) = true at hExec
     generalize (c.acctOrEmpty (metas[i.val]'hi).key).executable = e at hExec ⊢

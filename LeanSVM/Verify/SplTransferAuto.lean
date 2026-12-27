@@ -500,7 +500,7 @@ private theorem mirror_self
         · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0⟩
       · have hAmong' : cs ∈ s0.callerSlots := hPrepSlots ▸ hAmong
         rw [hIs]
-        exact ⟨authority, by simp, hAuthLo, by omega, (hAuthRec cs hAmong' hProgram (hKey.trans hAuthKeys)).1,
+        exact ⟨authority, by simp, hAuthLo, by omega, congrArg CpiAccountInfo.lamportsPtr (hAuthRec cs hAmong' hProgram (hKey.trans hAuthKeys)).1,
           memEq32_self sPrep.mem _⟩
     by_cases hSig : accCallerSigner s0 acc = true
     · left

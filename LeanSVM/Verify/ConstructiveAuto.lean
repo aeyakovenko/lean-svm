@@ -1391,7 +1391,7 @@ private theorem transfer_priv_ok {s pre : SvmState} {inv : CpiInvocation}
     · exact absurd h hNotEmp
     rcases mD with h | ⟨csD, hLookupD, -, hPrivD⟩
     · exact absurd h hNotEmp
-    rcases hAuthOk with hEmpA | ⟨csA, hFindA, _, hCsAKey, _, _, hBytes⟩
+    rcases hAuthOk.2 with hEmpA | ⟨csA, hFindA, _, hCsAKey, _, _, hBytes⟩
     · exact absurd (hSlots.trans hEmpA) hNotEmp
     have hLookupA : cpiCallerSlotLookup pre.mem inv auth.keyPtr = some csA := by
       unfold cpiCallerSlotLookup
@@ -1728,7 +1728,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
       have hLookupCs' : s.callerSlots.find? (fun c => c.key == memReadBytes pre.mem auth.keyPtr 32) =
           some cs := by
         simpa [cpiCallerSlotLookup, inv, decodeCpiInvocation, preOrig, hOrig] using hLookupCs
-      rcases input.authSlotOk with hEmp | ⟨csA, hFindA, _, _, hCsALam, _, hBytes⟩
+      rcases input.authSlotOk.2 with hEmp | ⟨csA, hFindA, _, _, hCsALam, _, hBytes⟩
       · rw [hEmp] at hLookupCs'
         cases hLookupCs'
       · have hEqCs : csA = cs := by
