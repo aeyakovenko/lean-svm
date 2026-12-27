@@ -1417,7 +1417,7 @@ def oneJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
   let (l, r) ← sides g
   let some (l', tests, _) ← pull? l 12 | return none
   let jump := (bindParts? l'.expr).elim l'.expr (·.1)
-  let values := jump.getAppArgs.filter (·.isAppOf ``ite)
+  let values := jump.getAppArgs.filter (·.isAppOfArity ``ite 5)
   let pairs := values.map fun v => (v.getArg! 3, v.getArg! 4, v)
   let some r' ← pullSource? tests pairs r | return none
   let mut r' := r'
@@ -1848,7 +1848,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       unless ← isValue (← inferType x) do continue
       let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e
       let some (e, proofs) ← (paths.value goals common (stood.map (·.expr))).run | continue
-      unless e.isAppOf ``ite do continue
+      unless e.isAppOfArity ``ite 5 do continue
       let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
         mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
       linked := linked.push (x, ← mkEq e x, proofs)
