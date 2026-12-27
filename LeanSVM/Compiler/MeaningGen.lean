@@ -468,6 +468,8 @@ private structure State where
   next : Nat := 0
   /-- Finished blocks, a block after the blocks it calls: its definition, and the theorem about its code. -/
   decls : Array (String × String) := #[]
+  /-- What is true of a join point, as a definition that the statements about it use: its name and its text. -/
+  after : Array (String × String) := #[]
   /-- The blocks' code, a block before the blocks cut out of it. -/
   codes : Array String := #[]
   /-- For each block's code: the code it is cut from, the way down from there, and how many cuts
@@ -620,12 +622,26 @@ private def joinFact (env : Env) (jumpName : String) (j : MonoVar) : ReadM Strin
   let found := s!"{lib}lookupJ {jumpName} {j} = _root_.Option.some f"
   let run (xs : List String) := s!"{lib}R.out (f {values xs}) mc"
   let ok := s!"{all}{run xs}\n        = {value}"
-  match i.call with
-  | none => pure s!"∃ f, {found} ∧ {ok}"
-  | some n =>
-    let ys := (List.range kinds.length).map fun k => if k == n then ".ctor 1 [.scalar c, .erased]" else s!"y{k}"
-    let others := " ".intercalate ((ys.eraseIdx n) ++ ["c", "mc"])
-    pure s!"∃ f, {found} ∧ ({ok}) ∧\n      ∀ {others}, {run ys} = some (.ctor 1 [.scalar c, .erased], mc)"
+  let rest := match i.call with
+    | none => ok
+    | some n =>
+      let ys := (List.range kinds.length).map fun k => if k == n then ".ctor 1 [.scalar c, .erased]" else s!"y{k}"
+      let others := " ".intercalate ((ys.eraseIdx n) ++ ["c", "mc"])
+      s!"({ok}) ∧\n      ∀ {others}, {run ys} = some (.ctor 1 [.scalar c, .erased], mc)"
+  -- A statement with a condition on the counter names the parameters of the function: it is written out each time.
+  if i.needs.isSome then return s!"∃ f, {found} ∧ {rest}"
+  -- Written out in every statement that names the join, these would be elaborated together, which takes minutes.
+  let outer := i.reads.filter (!i.params.contains ·)
+  let bounds ← outer.mapM fun v => return (← bound env v).value
+  let binders := String.join <| (outer.zip bounds).flatMap fun (v, x) =>
+    (x.abstract s!"v{v}").vars.map (s!" {·.1}")
+  let name := s!"{i.name}_after"
+  let type := s!"(_root_.List _root_.LeanSVM.Compiler.LowerSemantics.MonoVal → {lib}R)"
+  unless (← get).after.any (·.1 == name) do
+    let text := s!"@[reducible] def {name}{binders} (f : {type}) : Prop :=\n  {rest}\n\n"
+    modify fun s => { s with after := s.after.push (name, text) }
+  let passed := String.join <| bounds.flatMap fun x => x.leaves.map (s!" {·}")
+  pure s!"∃ f, {found} ∧ {name}{passed} f"
 
 /-- How variables are computed. Branches use the same numbers again, so this is kept for each place. -/
 private abbrev Defs := List (MonoVar × MonoRhs)
@@ -1555,7 +1571,7 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
   let binders := if ws.isEmpty then "" else s!" {typed s.params ws}"
   let body := s!"meaningBody{index}"
   st := { st with pureResult := !s.monadic, result := s.result, unit := none, differs := false, flags := [],
-                  decls := #[], codes := #[], funs := #[], own := st.own ++ self,
+                  decls := #[], after := #[], codes := #[], funs := #[], own := st.own ++ self,
                   params := f.params.take s.words, measure := measure, premise := none }
   let root := s!"meaningBlk{st.next}"
   -- Read again until nothing new is found about how the code holds a `Bool` or `()`.
@@ -1652,6 +1668,8 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
     s!"  (monoProg.decls[{index}]'(by decide)).body\n\n" ++
     String.join st.codes.toList
   let blocks := st.decls.toList.map fun (d, t) => (d.replace "_enc_" enc, t.replace "_enc_" enc)
+  -- The definitions of the blocks, then what is true of the join points, which names them, then the theorems.
+  let code := String.join (blocks.map (·.1)) ++ String.join (st.after.toList.map fun (_, t) => t.replace "_enc_" enc)
   let fnDef := s!"def {fn}{binders} : {type} := {root} {rootArgs}\n\n"
   let fnLowered :=
     (s!"theorem {fn}_lowered (call : {lib}Calls){lowered}{hyps} (mc) :\n").replace "_enc_" enc ++
@@ -1667,10 +1685,10 @@ private def readFunction (m : MonoProgram) (entry : String) (sig : Lean.Name →
     s!"      | _ => fun _ => _root_.Option.none,\n" ++
     s!"    {meas}⟩\n\n"
   let compare := if s.lifted then "" else source ++ same
-  text := text ++ defs ++ bodyDef ++ String.join (blocks.map fun (d, t) => d ++ t) ++ fnDef ++ fnLowered ++
+  text := text ++ defs ++ bodyDef ++ code ++ String.join (blocks.map (·.2)) ++ fnDef ++ fnLowered ++
     entryDef ++ compare
   let before := text.length
-  defs := defs ++ bodyDef ++ String.join (blocks.map (·.1)) ++ fnDef ++ entryDef
+  defs := defs ++ bodyDef ++ code ++ fnDef ++ entryDef
   let lowering := String.join (blocks.map (·.2)) ++ fnLowered
   if s.lifted then copies := copies ++ fn :: st.funs.toList.reverse
   let total := s.monadic && !isEntry && !fails f.body &&
