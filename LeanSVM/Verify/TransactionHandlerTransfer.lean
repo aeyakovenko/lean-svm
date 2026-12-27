@@ -30,6 +30,10 @@ theorem keeps_load (p off : UInt64) : KeepsCalls (loadU64 p off) := fun _ _ _ ru
   cases run
   rfl
 
+theorem keeps_inputAddr (p room : UInt64) : KeepsCalls (inputAddr p room) := fun _ _ _ run => by
+  obtain ⟨-, same⟩ := inputAddr_inv run
+  rw [same]
+
 theorem keeps_store (p off v : UInt64) : KeepsCalls (storeU64 p off v) := fun _ _ _ run => by
   cases run
   rfl
@@ -90,8 +94,10 @@ private theorem default_program {call : CpiCallArgs} {u t : SvmState} (step : Cp
 /-- The body that the signed and the unsigned transfer share makes one call, whatever it was given. -/
 theorem one_transferChecked (tokProg : AccountView) (accs : Ptr) (amount : UInt64) (decimals : UInt8)
     (signers : Ptr) : MakesOneCall (mirrorExecTransferChecked tokProg accs amount decimals signers) := by
-  refine (keeps_load _ _).then fun source => (keeps_load _ _).then fun mint => (keeps_load _ _).then fun dest =>
-    (keeps_load _ _).then fun authority => (keeps_stackAlloc _).then fun buf => ?_
+  refine (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun source =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun mint =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun dest =>
+    (keeps_load _ _).then fun _ => (keeps_inputAddr _ _).then fun authority => (keeps_stackAlloc _).then fun buf => ?_
   refine (keeps_store8 _ _ _).then fun _ => (keeps_store _ _ _).then fun _ => (keeps_store8 _ _ _).then fun _ => ?_
   refine (keeps_meta _ _ _ _).then fun _ => (keeps_meta _ _ _ _).then fun _ => (keeps_meta _ _ _ _).then fun _ =>
     (keeps_meta _ _ _ _).then fun _ => ?_
@@ -119,12 +125,24 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
   unfold mirrorExecTransferChecked at run
   obtain ⟨source', s1, l0, run⟩ := (bind_ok_iff ..).mp run
   cases l0
+  obtain ⟨_, _, c0, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked0, kept0⟩ := inputAddr_inv c0
+  rw [checked0, kept0] at run
   obtain ⟨mint', s2, l1, run⟩ := (bind_ok_iff ..).mp run
   cases l1
+  obtain ⟨_, _, c1, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked1, kept1⟩ := inputAddr_inv c1
+  rw [checked1, kept1] at run
   obtain ⟨dest', s3, l2, run⟩ := (bind_ok_iff ..).mp run
   cases l2
+  obtain ⟨_, _, c2, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked2, kept2⟩ := inputAddr_inv c2
+  rw [checked2, kept2] at run
   obtain ⟨authority', s4, l3, run⟩ := (bind_ok_iff ..).mp run
   cases l3
+  obtain ⟨_, _, c3, run⟩ := (bind_ok_iff ..).mp run
+  obtain ⟨checked3, kept3⟩ := inputAddr_inv c3
+  rw [checked3, kept3] at run
   rw [show accs + 0 = accs from u64_add_0 _] at run
   rw [h0, h1, h2, h3] at run
   obtain ⟨buf, s5, alloc, run⟩ := (bind_ok_iff ..).mp run
@@ -430,7 +448,12 @@ private theorem lens_transferChecked (tokProg : AccountView) (accs : Ptr) (amoun
   have load (p off : UInt64) : CallLinked.KeepsTables (loadU64 p off) := fun _ _ _ run => by
     cases run
     exact ⟨rfl, rfl⟩
-  exact .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ => .bind (load _ _) fun _ =>
+  have check (p room : UInt64) : CallLinked.KeepsTables (inputAddr p room) := fun _ _ _ run => by
+    obtain ⟨-, same⟩ := inputAddr_inv run
+    rw [same]
+    exact ⟨rfl, rfl⟩
+  exact .bind (load _ _) fun _ => .bind (check _ _) fun _ => .bind (load _ _) fun _ => .bind (check _ _) fun _ =>
+    .bind (load _ _) fun _ => .bind (check _ _) fun _ => .bind (load _ _) fun _ => .bind (check _ _) fun _ =>
     .bind (.stack _) fun _ => .bind (.store8 _ _ _) fun _ => .bind (.store64 _ _ _) fun _ =>
     .bind (.store8 _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ =>
     .bind (meta_ _ _ _ _) fun _ => .bind (meta_ _ _ _ _) fun _ => .bind (info _ _) fun _ =>

@@ -647,10 +647,10 @@ theorem pda3_signedBySeeds_ok
   rw [hVk, ← hPda]; simp [pdaDerive, hHash, hOff]
 private def transferCheckedBody (tokProg : AccountView) (accs4Ptr : Ptr)
     (amount : UInt64) (decimals : UInt8) (signersPtr : Ptr) : SolanaM Unit := do
-  let source ← loadU64 accs4Ptr 0
-  let mint ← loadU64 accs4Ptr 8
-  let dest ← loadU64 accs4Ptr 16
-  let auth ← loadU64 accs4Ptr 24
+  let source ← inputAddr (← loadU64 accs4Ptr 0) (ABI.accDataLenOffset + 8)
+  let mint ← inputAddr (← loadU64 accs4Ptr 8) (ABI.accDataLenOffset + 8)
+  let dest ← inputAddr (← loadU64 accs4Ptr 16) (ABI.accDataLenOffset + 8)
+  let auth ← inputAddr (← loadU64 accs4Ptr 24) (ABI.accDataLenOffset + 8)
   transferCheckedBuffer tokProg source mint dest auth amount decimals fun buf infos => do
     let rc ← sysInvokeSignedC buf infos 4 signersPtr (if signersPtr == 0 then 0 else 1)
     SolanaM.require (rc == 0) rc
@@ -2743,19 +2743,38 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     readBalanceOfMemory postEq db.noWrap callee.2.2,
     fun linked => invoke_baseline run (by rw [preBase, hBase, linked])⟩
 
+private theorem transferAccounts_above {src mint dst auth : AccountView} (srcH : inAccMem src 253)
+    (mintH : inAccMem mint 170) (dstH : inAccMem dst 253) (authH : inAccMem auth 88) :
+    ∀ a ∈ [src, mint, dst, auth], ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64 := by
+  intro a h
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+  have := srcH.2
+  have := mintH.2
+  have := dstH.2
+  have := authH.2
+  rcases h with rfl | rfl | rfl | rfl
+  · exact ⟨srcH.1, by omega⟩
+  · exact ⟨mintH.1, by omega⟩
+  · exact ⟨dstH.1, by omega⟩
+  · exact ⟨authH.1, by omega⟩
+
 theorem transferBodyRun {st t : SvmState} {token src mint dst auth : AccountView}
     {p signers amount : Ptr} {dec : UInt8}
     (h0 : st.readU64 (p + 0) = src) (h1 : st.readU64 (p + 8) = mint)
     (h2 : st.readU64 (p + 16) = dst) (h3 : st.readU64 (p + 24) = auth)
+    (above : ∀ a ∈ [src, mint, dst, auth], ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64)
     (run : (transferCheckedBuffer token src mint dst auth amount dec fun b infos => do
       let rc ← sysInvokeSignedC b infos 4 signers (if signers == 0 then 0 else 1)
       SolanaM.require (rc == 0) rc) st = .ok () t) :
     transferCheckedBody token p amount dec signers st = .ok () t := by
+  have check (a : Ptr) (h : a ∈ [src, mint, dst, auth]) :
+      inputAddr a (ABI.accDataLenOffset + 8) st = .ok a st :=
+    inputAddr_ok (room := ABI.accDataLenOffset + 8) (above a h).1 (above a h).2 st
   unfold transferCheckedBody
-  exact bind_step ((loadU64_ok_iff ..).mpr ⟨h0.symm, rfl⟩)
-    (bind_step ((loadU64_ok_iff ..).mpr ⟨h1.symm, rfl⟩)
-      (bind_step ((loadU64_ok_iff ..).mpr ⟨h2.symm, rfl⟩)
-        (bind_step ((loadU64_ok_iff ..).mpr ⟨h3.symm, rfl⟩) run)))
+  exact bind_step ((loadU64_ok_iff ..).mpr ⟨h0.symm, rfl⟩) (bind_step (check src (by simp))
+    (bind_step ((loadU64_ok_iff ..).mpr ⟨h1.symm, rfl⟩) (bind_step (check mint (by simp))
+      (bind_step ((loadU64_ok_iff ..).mpr ⟨h2.symm, rfl⟩) (bind_step (check dst (by simp))
+        (bind_step ((loadU64_ok_iff ..).mpr ⟨h3.symm, rfl⟩) (bind_step (check auth (by simp)) run)))))))
 
 /-- A PDA-signed classic SPL Token transfer executes with exact balances and a two-word
     account-memory footprint. The seed pointer can refer to any preserved 32-byte input. -/
@@ -2818,7 +2837,8 @@ theorem tokenTransferCheckedSigned_succeeds {s : SvmState} {token src mint dst a
       have hNz : (p + 88 == 0) = false := beq_false_of_ne (nonzeroPtr (p := p + 88) (by omega))
       simp only [hNz, Bool.false_eq_true, ↓reduceIte]
       exact signed pre out above pid
-  have run := transferBodyRun h0 h1 h2 h3 exec.run
+  have run := transferBodyRun h0 h1 h2 h3
+      (transferAccounts_above input.sourceSpan input.mintSpan input.destSpan input.authoritySpan) exec.run
   refine ⟨(), post, ⟨?_, (frame.weaken (fun _ h => h.elim)).trans_same exec.mem, ?_, exec.slotEq.trans slot,
     exec.clockUnixTs.trans stamp, exec.clockEpoch.trans epoch⟩, balances⟩
   · rw [tokenTransferCheckedSigned_eq_body]
@@ -2902,7 +2922,8 @@ theorem tokenTransferCheckedSigned_succeeds_linked
           rw [sg]
           omega
         simpa [hNe] using signed pre out above pid)
-  have run := transferBodyRun h0 h1 h2 h3 exec.run
+  have run := transferBodyRun h0 h1 h2 h3
+      (transferAccounts_above input.sourceSpan input.mintSpan input.destSpan input.authoritySpan) exec.run
   refine ⟨(), post, ⟨?_, (frame.weaken (fun _ h => h.elim)).trans_same exec.mem, ?_,
     exec.slotEq.trans slot, exec.clockUnixTs.trans stamp, exec.clockEpoch.trans epoch⟩, balances⟩
   · rw [tokenTransferCheckedSigned_eq_body]
@@ -3017,7 +3038,8 @@ theorem tokenTransferChecked_succeeds {s : SvmState} {token src mint dst auth : 
   refine ⟨(), post, ⟨?_, ?_, Nat.le_trans exec.spGe (by omega),
     exec.slotEq.trans slot, exec.clockUnixTs.trans stamp, exec.clockEpoch.trans epoch⟩, balances⟩
   · rw [tokenTransferChecked_eq_body]
-    exact extend _ () post (transferBodyRun h0 h1 h2 h3 exec.run)
+    exact extend _ () post (transferBodyRun h0 h1 h2 h3
+      (transferAccounts_above input.sourceSpan input.mintSpan input.destSpan input.authoritySpan) exec.run)
   · exact (frame.weaken (fun _ h => h.elim)).trans_same exec.mem
 
 /-- Transfer postconditions stated independently of the richer transaction execution certificate. -/

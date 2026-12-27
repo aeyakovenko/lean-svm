@@ -55,10 +55,10 @@ namespace LeanSVM.CPI
     `signersPtr` is `0` for an unsigned call, or points to one `SolSignerSeedsC`. -/
 @[noinline] private def cpiExecTransferChecked (tokProg : AccountView) (accs4Ptr : Ptr)
     (amount : UInt64) (decimals : UInt8) (signersPtr : Ptr) : SolanaM Unit := do
-  let source    ← loadU64 accs4Ptr 0
-  let mint      ← loadU64 accs4Ptr 8
-  let dest      ← loadU64 accs4Ptr 16
-  let authority ← loadU64 accs4Ptr 24
+  let source    ← inputAddr (← loadU64 accs4Ptr 0) (ABI.accDataLenOffset + 8)
+  let mint      ← inputAddr (← loadU64 accs4Ptr 8) (ABI.accDataLenOffset + 8)
+  let dest      ← inputAddr (← loadU64 accs4Ptr 16) (ABI.accDataLenOffset + 8)
+  let authority ← inputAddr (← loadU64 accs4Ptr 24) (ABI.accDataLenOffset + 8)
   let buf ← stackAlloc 344
   let metas := buf + 40
   let infos := buf + 104

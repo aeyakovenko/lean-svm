@@ -444,6 +444,7 @@ private theorem mirrorExecTransferChecked_step
     {amt : UInt64} {decimals : UInt8} {sA s1 sD0 sD1 sD2 sM sI u : SvmState}
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
+    (above : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64)
     (hAlloc : stackAlloc 344 sA = .ok buf s1) (hD0 : storeU8 (buf + 328) 0 12 s1 = .ok () sD0)
     (hD1 : storeU64 (buf + 328) 1 amt sD0 = .ok () sD1) (hD2 : storeU8 (buf + 328) 9 decimals sD1 = .ok () sD2)
     (hM : writeMetasList (buf + 40) [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] sD2 = .ok () sM)
@@ -453,11 +454,18 @@ private theorem mirrorExecTransferChecked_step
       (do
         let rc ← sysInvokeSignedC buf (buf + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
         SolanaM.require (rc == 0) rc) u := by
+  have check (a : Ptr) (h : a ∈ ([src, mint, dst, auth] : List AccountView)) :
+      inputAddr a (ABI.accDataLenOffset + 8) sA = .ok a sA :=
+    inputAddr_ok (room := ABI.accDataLenOffset + 8) (above a h).1 (above a h).2 sA
   unfold mirrorExecTransferChecked
   rw [bind_step_eq (show loadU64 accs4Ptr 0 sA = .ok src sA by simp only [loadU64, rawLoadU64, u64_add_0, hA0]),
+    bind_step_eq (check src (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 8 sA = .ok mint sA by simp only [loadU64, rawLoadU64, hA1]),
+    bind_step_eq (check mint (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 16 sA = .ok dst sA by simp only [loadU64, rawLoadU64, hA2]),
+    bind_step_eq (check dst (by simp)),
     bind_step_eq (show loadU64 accs4Ptr 24 sA = .ok auth sA by simp only [loadU64, rawLoadU64, hA3]),
+    bind_step_eq (check auth (by simp)),
     bind_step_eq hAlloc, bind_step_eq hD0, bind_step_eq hD1, bind_step_eq hD2]
   rw [writeMetasList_bind4, writeInfosList_bind4, bind_step_eq hM, bind_step_eq hI, bind_step_eq hX]
 
@@ -468,7 +476,8 @@ theorem mirrorExec_stage_and_marshal
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
-    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a) :
+    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a)
+    (above : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 < 2 ^ 64) :
     let entries : List MetaEntry := [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
     let views : List AccountView := [src, mint, dst, auth]
     let L := metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
@@ -585,7 +594,7 @@ theorem mirrorExec_stage_and_marshal
     (List.cons.inj hBr2).1, hAmtU, hDecU,
     hXFields.1.trans (hIFields.1.trans (hMFields.1.trans hD2Base)),
     hXFields.2.trans (hIFields.2.trans (hMFields.2.trans hD2Link)), bg.nz0⟩
-  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 hAlloc hD0 hD1 hD2 hM hI hX
+  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 above hAlloc hD0 hD1 hD2 hM hI hX
 
 /-- Constructive forward execution of `mirrorExecTransferChecked` for ANY callee handler satisfying
     `TransferCalleeAdmits` (shared by classic SPL v1 and Token-2022, unsigned and PDA-signed). -/
@@ -651,7 +660,7 @@ theorem mirrorExecTransferChecked_fwd
       hUBaseA, hULinkA, hIxNz⟩ :=
     mirrorExec_stage_and_marshal (tokProg := tokProg) (src := src) (mint := mint) (dst := dst)
       (auth := auth) (accs4Ptr := accs4Ptr) (signersPtr := signersPtr) (buf := buf) (amt := amt)
-      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin
+      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin hViewsOk
   have hKeyEqA : ∀ a, AccPtrOk a → accKey sA a = accKey s0 a := fun a ma => key_eq_abv a ma.1 ma.2 hAbvAcc
   have hOwnEqA : ∀ a, AccPtrOk a → accOwner sA a = accOwner s0 a := fun a ma => owner_eq_abv a ma.1 ma.2 hAbvAcc
   have hLenEqA : ∀ a, AccPtrOk a →

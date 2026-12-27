@@ -88,7 +88,10 @@ theorem tokenTransferCheckedSigned (tok src mint dst auth : AccountView) (amt : 
     (tag : UInt32) (seed : Ptr) :
     Keeps SlotsKept (CPI.tokenTransferCheckedSigned tok src mint dst auth amt dec tag seed bump) := by
   unfold CPI.tokenTransferCheckedSigned
-  repeat refine bind (leaf ⟨rfl, rfl⟩) fun _ => ?_
+  repeat first
+    | refine bind (leaf ⟨rfl, rfl⟩) fun _ => ?_
+    | refine bind (of_pureM (PureM.bind (PureM.require _ _) fun _ =>
+        PureM.bind (PureM.require _ _) fun _ => PureM.pure _)) fun _ => ?_
   exact bind (sysInvokeSignedC _ _ _ _ _) fun _ => of_pureM (PureM.require _ _)
 
 end Keeps
