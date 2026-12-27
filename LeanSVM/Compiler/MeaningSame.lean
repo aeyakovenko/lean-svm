@@ -1757,6 +1757,18 @@ def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (c
     if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
   return none
 
+/-- `e` with their values for the named variables that are not `common`, down to what is. -/
+def byCommon (common : FVarId → Bool) (e : Expr) : MetaM Simp.Result := do
+  let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
+    unless d.userName.eraseMacroScopes == valueName do return out
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
+    if x.isFVar && !common x.fvarId! then return out.push (x, v, ← mkEqSymm d.toExpr) else return out
+  let mut out : Simp.Result := { expr := e }
+  for _ in equations do
+    let some equation := equations.find? fun (x, _, _) => mentions (· == x.fvarId!) out.expr | break
+    out ← out.mkEqTrans (← replaceBy #[equation] out.expr)
+  return out
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -1780,7 +1792,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let mut h := d.toExpr
         if d.userName.eraseMacroScopes == valueName then
           if let some (_, v, x) := t.eq? then
-            if x.isFVar && !mentions (· == x.fvarId!) type then
+            if x.isFVar && !common x.fvarId! && !mentions (· == x.fvarId!) type then
               ended := ended.push (x, v, h)
               continue
         for (x, v, e) in ended.reverse do
@@ -1792,7 +1804,15 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       return out
     -- An instance goes with its proposition.
     let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
-    let paths ← Paths.of common known (List.range goals.size).toArray
+    -- A condition can be about a value that every jump has a name of its own for.
+    let told ← (goals.zip known).mapM fun (g, facts) => g.withContext do
+      let more ← facts.filterMapM fun (t, h, n) => do
+        if n == valueName || !mentions (!common ·) t then return none
+        let r ← byCommon common t
+        if mentions (!common ·) r.expr then return none
+        return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
+      return facts ++ more
+    let paths ← Paths.of common told (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
     let written := body
@@ -1823,36 +1843,14 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           | none => kept := kept.push (es, x)
       vars := kept
     -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
-    -- A variable that only one jump knows can stand for a value there, and then it is that value, down to what all
-    -- know.
-    let standsFor (g : MVarId) (e : Expr) : MetaM (Expr × Option Expr) := g.withContext do
-      unless e.isFVar && !common e.fvarId! do return (e, none)
-      let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
-        unless d.userName.eraseMacroScopes == valueName do return out
-        let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
-        return out.push (v, x, d.toExpr)
-      let some (v, x, h) := equations.find? (·.2.1 == e) | return (e, none)
-      let mut v := v
-      let mut h := h
-      for _ in equations do
-        let some (w, y, k) := equations.find? fun (_, y, _) =>
-            y.isFVar && y != x && !common y.fvarId! && mentions (· == y.fvarId!) v
-          | break
-        let f ← withLocalDeclD `x (← inferType y) fun z => mkLambdaFVars #[z] (v.replaceFVar y z)
-        h ← mkEqTrans (← mkExpectedTypeHint (← mkCongrArg f k) (← mkEq (f.beta #[w]) v)) h
-        v := f.beta #[w]
-      return (v, some h)
     let mut linked := #[]
     for (es, x) in vars do
       unless ← isValue (← inferType x) do continue
-      let stood ← (goals.zip es).mapM fun (g, e) => standsFor g e
-      let some (e, proofs) ← (paths.value goals common (stood.map (·.1))).run | continue
+      let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e
+      let some (e, proofs) ← (paths.value goals common (stood.map (·.expr))).run | continue
       unless e.isAppOf ``ite do continue
-      let proofs ← (goals.zip stood).mapIdxM fun i (g, _, h?) => g.withContext do
-        let p := ((proofs.find? (·.1 == i)).map (·.2)).getD e
-        match h? with
-        | some h => mkEqTrans p h
-        | none => pure p
+      let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
+        mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
       linked := linked.push (x, ← mkEq e x, proofs)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
