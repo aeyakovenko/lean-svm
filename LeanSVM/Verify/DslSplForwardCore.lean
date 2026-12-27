@@ -469,7 +469,8 @@ theorem mirrorExec_stage_and_marshal
     (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
-    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a) :
+    (hViewsWin : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), AccWindow a)
+    (hPlain : ∀ a ∈ ([src, dst] : List AccountView), sA.readU8 (a + ABI.accIsExecutableOffset) = 0) :
     let entries : List MetaEntry := [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
     let views : List AccountView := [src, mint, dst, auth]
     let L := metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
@@ -527,7 +528,33 @@ theorem mirrorExec_stage_and_marshal
       (by
         rw [hVL]
         decide)
-  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr sD2
+  have hMetasFit : L.metasPtr.toNat + 16 * L.entries.length ≤ STACK_MEM_HI.toNat := by
+    have h40 : (buf + 40).toNat = buf.toNat + 40 := u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    change (buf + 40).toNat + 64 ≤ _
+    omega
+  have hEntriesPlain : ∀ e ∈ L.entries, AccWindow e.1 := fun e he => by
+    have : e.1 ∈ ([src, mint, dst, auth] : List AccountView) := by
+      change e ∈ [((src, 1, 0) : MetaEntry), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] at he
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+      rcases he with rfl | rfl | rfl | rfl <;> simp
+    exact hViewsWin _ this
+  have hWrites : PlainWrites sD2 L.entries := by
+    intro e he
+    have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have plainAt (a : AccountView) (listed : a ∈ ([src, dst] : List AccountView)) (win : AccWindow a) :
+        sD2.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+      have three : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+        u64_add_ofNat_toNat_noWrap (k := 3) (by have := win.2; omega)
+      refine Eq.trans ?_ (hPlain a listed)
+      exact scD2.outside _ (.inr (by have := win.1; omega))
+    change e ∈ [((src, 1, 0) : MetaEntry), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] at he
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at he
+    rcases he with rfl | rfl | rfl | rfl
+    · exact .inr (plainAt src (by simp) (hViewsWin _ (by simp)))
+    · exact .inl rfl
+    · exact .inr (plainAt dst (by simp) (hViewsWin _ (by simp)))
+    · exact .inl rfl
+  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr sD2 hMetasFit hEntriesPlain hWrites
   obtain ⟨sI, hI⟩ := writeInfosList_ok L.views L.infosPtr sM
   obtain ⟨u, hX⟩ := writeInstruction_ok L.ixPtr tokProg.keyPtr L.metasPtr
     (UInt64.ofNat L.entries.length) (buf + 328) 10 sI
@@ -652,7 +679,17 @@ theorem mirrorExecTransferChecked_fwd
       hUBaseA, hULinkA, hIxNz⟩ :=
     mirrorExec_stage_and_marshal (tokProg := tokProg) (src := src) (mint := mint) (dst := dst)
       (auth := auth) (accs4Ptr := accs4Ptr) (signersPtr := signersPtr) (buf := buf) (amt := amt)
-      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin
+      (decimals := decimals) rfl hALo hAHi hA0 hA1 hA2 hA3 hViewsWin (fun a ha => by
+        have far : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+        have plainOf (a : AccountView) (ok : AccPtrOk a) (con : AgaveAuto.CallerSlotConsistent s0 a true) :
+            sA.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+          have three : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+            u64_add_ofNat_toNat_noWrap (k := 3) (by have := ok.toWindow.2; omega)
+          exact (hAbvA _ (by have := ok.toWindow.1; omega)).trans con.plain.1
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+        rcases ha with rfl | rfl
+        · exact plainOf _ geom.srcOk geom.srcCon
+        · exact plainOf _ geom.dstOk geom.dstCon)
   have hKeyEqA : ∀ a, AccPtrOk a → accKey sA a = accKey s0 a := fun a ma => key_eq_abv a ma.1 ma.2 hAbvAcc
   have hOwnEqA : ∀ a, AccPtrOk a → accOwner sA a = accOwner s0 a := fun a ma => owner_eq_abv a ma.1 ma.2 hAbvAcc
   have hLenEqA : ∀ a, AccPtrOk a →
@@ -758,6 +795,7 @@ theorem mirrorExecTransferChecked_fwd
       (resolveKey_4_0 sA L.call.infosPtr src mint dst auth) (by decide)
       (hWrA src geom.srcOk geom.srcWr)
       ((hOwnEqA src geom.srcOk).trans (hSrcOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (hConA src true geom.srcCon).plain.2
       ((hLenEqA src geom.srcOk).symm ▸ geom.srcSpan) ((hLenEqA src geom.srcOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.1
@@ -768,6 +806,7 @@ theorem mirrorExecTransferChecked_fwd
       (resolveKey_4_2 sA L.call.infosPtr src mint dst auth hNe02_12.1 hNe02_12.2) (by decide)
       (hWrA dst geom.dstOk geom.dstWr)
       ((hOwnEqA dst geom.dstOk).trans (hDstOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
+      (hConA dst true geom.dstCon).plain.2
       ((hLenEqA dst geom.dstOk).symm ▸ geom.dstSpan) ((hLenEqA dst geom.dstOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.2.1
