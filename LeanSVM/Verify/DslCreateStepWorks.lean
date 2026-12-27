@@ -71,6 +71,17 @@ section Seeds
 variable (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
   (full : ∀ i, b.nonDup (idx i) = true)
 
+/-- While only data of accounts and the stack were written, the call records are those of the accounts. -/
+private theorem records (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {r : SvmState}
+    (memory : MemStackOr b.sPre r (dirtyData b dirty)) (lens : r.callerSlots = b.sPre.callerSlots) (i : ι) :
+    OwnRecord r (b.slotPtr (idx i).val) := by
+  have bounds := slot_bounds b (full i)
+  refine (OwnRecord.of_bundle b (full i)).of_header lens (by omega) fun x from_ to_ _ =>
+    (b.hdr_unchanged_of_inDirtyDataSlots memory (full i) x ?_).symm
+  have size : (88 : UInt64).toNat = 88 := rfl
+  unfold inSpan
+  omega
+
 /-- Everything that lies in the address, owner or data of an account, or after the accounts, stays as it was. -/
 private theorem not_moved {i k : Fin ms.length} (fullI : b.nonDup i = true) (fullK : b.nonDup k = true)
     (empty : (b.acct k).data.size = 0) {space : UInt64} (small : space.toNat ≤ 10240) {x : Ptr}
@@ -422,17 +433,11 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
     have facts := b.slot_info (full i)
     have h88 : (88 : UInt64).toNat = 88 := rfl
     exact ((header i).readU64 ⟨by omega, by omega⟩ (by decide)).symm.trans facts.2.2.2.2.2.1
-  have records (i : ι) : OwnRecord r (b.slotPtr (idx i).val) := by
-    refine (OwnRecord.of_bundle b (full i)).of_header ready.lens (Nat.le_of_lt (slot_accPtrOk b (full i)).2)
-      fun x from_ to_ _ => (header i x ?_).symm
-    have size : (88 : UInt64).toNat = 88 := rfl
-    unfold inSpan
-    omega
   have run := fun (owner : Ptr) (safe : DslCreateRecord.KeySafe (b.slotPtr (idx payer).val)
       (b.slotPtr (idx address.account).val) owner) =>
     allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
     payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (records payer)
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different (records b idx full memory' ready.lens payer)
     (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
       exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
@@ -579,7 +584,10 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
   have R := allocateRecord_ok (by
         rw [handler]
         exact policy) rfl ⟨by omega, topR⟩
-    { layout_of_slots b (full create.system) P T different with ownerSafe := safe } allocate
+    { layout_of_slots b (full create.system) P T different with ownerSafe := safe }
+    (CreateCall.records b idx full memoryR ready.lens create.payer)
+    (CreateCall.records b idx full memoryR ready.lens create.address.account)
+    allocate
   have stack := R.stack
   have footprint (x : Ptr) (here : ACC_MEM_LO.toNat ≤ x.toNat)
       (h : createFootprint (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val) 165 x) :
