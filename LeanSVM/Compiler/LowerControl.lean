@@ -339,7 +339,7 @@ def edgeCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array V
   | none => false
   | some tb =>
     args.size == tb.params.size && listNoDup tb.params.toList &&
-      tb.params.toList.all (fun pr => decide (jpProtected ctx pr s.jpMap))
+      jpProtectedEach ctx tb.params.toList s.jpMap
 
 /-- Runtime form of `edgeCheck` (`lean-svm#91`): the join-point closure of `s.jpMap`
     is computed once and walked once for all block parameters instead of once per parameter. -/
@@ -359,7 +359,8 @@ def edgeCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Arr
   unfold edgeCheck edgeCheckFast
   cases blockAt ctx n tgt with
   | none => rfl
-  | some tb => simp only [LowerEdgeFast.jpProtectedAllBool_eq]
+  | some tb =>
+    simp only [LowerEdgeFast.jpProtectedAllBool_eq, LowerCertificate.jpProtectedEach_eq]
 
 /-- Cursor after the IR jump into block `tb` with parallel parameter binding. -/
 def jumpCursor (ic : IRCursor) (tb : Block) (tgt : BlockId) (args : Array VReg) : IRCursor :=
@@ -379,6 +380,7 @@ theorem edge_run {ctx : LowerCtx} {n s : LowerNode} {t : Term} {tgt : BlockId} {
       (Flow n s) ∧
       IRStep ctx.target ic (jumpCursor ic tb tgt args) := by
   unfold edgeCheck at hC
+  simp only [LowerCertificate.jpProtectedEach_eq] at hC
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
   obtain ⟨⟨hloc, hdep⟩, hm⟩ := hC
   cases hbt : blockAt ctx n tgt with
@@ -925,7 +927,7 @@ theorem switchArm_sound {ctx : LowerCtx} {n : LowerNode} {body : MonoCode} {tgt 
     cases hms
     have hbt : blockAt ctx n tgt = some tb := by
       simpa [blockAt, hf] using hfind
-    simp only [armCheck, edgeCheck, hbt, hp, Bool.and_eq_true, decide_eq_true_eq,
+    simp only [armCheck, edgeCheck, LowerCertificate.jpProtectedEach_eq, hbt, hp, Bool.and_eq_true, decide_eq_true_eq,
       VarMap.allMem_eq, List.all_eq_true] at hArm
     obtain ⟨⟨⟨⟨hloc, hdep⟩, _⟩, hjpsub⟩, hvm⟩ := hArm
     refine ⟨i, (ctx.mem_succsOf_of_mem hi), s, ks, _, cs, hn, StackSegs.of_segs hrun cs, ?_⟩

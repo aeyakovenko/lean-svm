@@ -10,6 +10,7 @@
   end-to-end non-vacuity witness. The checker of each rule plugs in through `RuleSound`.
 -/
 import LeanSVM.Compiler.NodeTable
+import LeanSVM.Compiler.NatTrie
 import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.LowerSource
 import LeanSVM.Compiler.LowerSemantics
@@ -29,6 +30,7 @@ open LeanSVM.Compiler.LowerObservation
 open LeanSVM.Compiler.LowerSource
 open LeanSVM.Compiler.LowerSemantics
 open LeanSVM.Compiler.LowerIRBridge
+open LeanSVM.Compiler.OptimizeProofs (NatTrie)
 
 
 /-! ## 1. Certificate data structures -/
@@ -144,11 +146,68 @@ structure HelperBinding where
   helperLabel : String
   entryNode   : Nat
 
+/-! ### The table of join point registers
+
+A check that a write leaves the join points alone (`jpProtected`) speaks of the closure of the
+captured join points. A certificate of a large program writes for every join node the registers of
+that closure, as the bits of a `Nat`: `checkJpMasks` checks every entry against its node and the
+entries of the join points which that node captures, and the kernel then computes no closure
+(`jpProtected_of_masks`). Sets are bits because the kernel computes `Nat.land`, `Nat.lor` and
+`Nat.shiftRight` directly. -/
+
+/-- `Nat.testBit` by the operations that the kernel computes directly. -/
+def hasBit (m i : Nat) : Bool := Nat.beq (Nat.land (Nat.shiftRight m i) 1) 1
+
+theorem hasBit_eq (m i : Nat) : hasBit m i = m.testBit i := by
+  have h : Nat.land (Nat.shiftRight m i) 1 = (m >>> i) % 2 := Nat.and_one_is_mod _
+  rw [hasBit, h, Nat.testBit_eq_decide_div_mod_eq, Nat.shiftRight_eq_div_pow, Bool.eq_iff_iff,
+    decide_eq_true_eq]
+  exact ⟨Nat.eq_of_beq_eq_true, fun h => by rw [h]; rfl⟩
+
+mutual
+/-- Every register that `avoids` inspects in the representation has its bit in `R`. -/
+def regsWithin (R : Nat) : VarRep → Bool
+  | .joinedStep tag payload => hasBit R tag && hasBit R payload
+  | .joinedPair tag v1 v2 => hasBit R tag && hasBit R v1 && hasBit R v2
+  | .joinedStruct tag okRep errReg => hasBit R tag && hasBit R errReg && regsWithin R okRep
+  | .reg s | .boolReg s => hasBit R s
+  | .ctorTag _ fs => regsWithinFields R fs
+  | _ => true
+def regsWithinFields (R : Nat) : List VarRep → Bool
+  | [] => true
+  | f :: fs => regsWithin R f && regsWithinFields R fs
+end
+
+/-- One entry of a join table: the node exists, `R` has every register of its `varMap`, and `R`
+    contains the entry of every join point that the node captures. -/
+def maskNodeOk (nodes : NodeTable LowerNode) (t : NatTrie Nat) (i R : Nat) : Bool :=
+  match nodes[i]? with
+  | none => false
+  | some n => n.varMap.all (fun p => regsWithin R p.2) &&
+      n.jpMap.all (fun q => match t.get q.2 with
+        | some R' => Nat.beq (Nat.lor R' R) R
+        | none => false)
+
+/-- Every entry of the table is right. -/
+def checkJpMasks (nodes : NodeTable LowerNode) (t : NatTrie Nat) : Bool :=
+  t.all (maskNodeOk nodes t) 0 1
+
+/-- A table that was checked against the nodes. -/
+class JpMasks (nodes : NodeTable LowerNode) where
+  table : NatTrie Nat
+  ok : checkJpMasks nodes table = true
+
+/-- No table: `jpProtected` is then decided from the closure. -/
+instance (priority := low) noJpMasks (nodes : NodeTable LowerNode) : JpMasks nodes := ⟨.leaf, rfl⟩
+
 /-- A lowering certificate: a graph of nodes with an entry and helper bindings. -/
 structure LowerCert where
   nodes   : NodeTable LowerNode
   entry   : Nat
   helpers : Array HelperBinding
+  /-- Registers of the join points, or no entry. Instance-implicit, so a certificate without a
+  table is written `⟨nodes, entry, helpers⟩`. -/
+  [jpMasks : JpMasks nodes]
 
 /-- Everything a certificate talks about. -/
 structure LowerCtx where
@@ -533,10 +592,350 @@ private instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) (id
     Decidable (jpProtectedFor ctx r roots ids) :=
   decidable_of_iff _ (jpProtectedBool_iff ctx r roots ids)
 
+private theorem ne_of_bits {R r s : Nat} (h : hasBit R s = true) (hr : hasBit R r = false) :
+    (r != s) = true := by
+  rw [hasBit_eq] at h hr
+  simp only [bne_iff_ne, ne_eq]
+  intro e
+  rw [e, h] at hr
+  exact Bool.noConfusion hr
+
+mutual
+private theorem avoids_of_within {R r : Nat} (hr : hasBit R r = false) :
+    ∀ rep : VarRep, regsWithin R rep = true → avoids r rep = true
+  | .joinedStep _ _, h => by
+    simp only [regsWithin, Bool.and_eq_true] at h
+    simp only [avoids, Bool.and_eq_true]
+    exact ⟨ne_of_bits h.1 hr, ne_of_bits h.2 hr⟩
+  | .joinedPair _ _ _, h => by
+    simp only [regsWithin, Bool.and_eq_true] at h
+    simp only [avoids, Bool.and_eq_true]
+    exact ⟨⟨ne_of_bits h.1.1 hr, ne_of_bits h.1.2 hr⟩, ne_of_bits h.2 hr⟩
+  | .joinedStruct _ okRep _, h => by
+    simp only [regsWithin, Bool.and_eq_true] at h
+    simp only [avoids, Bool.and_eq_true]
+    exact ⟨⟨ne_of_bits h.1.1 hr, ne_of_bits h.1.2 hr⟩, avoids_of_within hr okRep h.2⟩
+  | .reg _, h => by
+    simp only [regsWithin] at h
+    simp only [avoids]
+    exact ne_of_bits h hr
+  | .boolReg _, h => by
+    simp only [regsWithin] at h
+    simp only [avoids]
+    exact ne_of_bits h hr
+  | .ctorTag _ fs, h => by
+    simp only [regsWithin] at h
+    simp only [avoids]
+    exact avoidsFields_of_within hr fs h
+  | .constScalar _, _ => by simp only [avoids]
+  | .constNat _, _ => by simp only [avoids]
+  | .erased, _ => by simp only [avoids]
+  | .unitAny, _ => by simp only [avoids]
+private theorem avoidsFields_of_within {R r : Nat} (hr : hasBit R r = false) :
+    ∀ fs : List VarRep, regsWithinFields R fs = true → avoidsFields r fs = true
+  | [], _ => by simp only [avoidsFields]
+  | f :: fs, h => by
+    simp only [regsWithinFields, Bool.and_eq_true] at h
+    simp only [avoidsFields, Bool.and_eq_true]
+    exact ⟨avoids_of_within hr f h.1, avoidsFields_of_within hr fs h.2⟩
+end
+
+/-- No mask of a root has register `r`. A root without a mask refuses. -/
+def jpMasksClear (t : NatTrie Nat) (r : VReg) (roots : List (MonoVar × Nat)) : Bool :=
+  roots.all (fun q => match t.get q.2 with
+    | some R => !hasBit R r
+    | none => false)
+
+private theorem nodup_eraseDups : ∀ (k : Nat) (l : List Nat), l.length ≤ k → l.eraseDups.Nodup
+  | _, [], _ => by simp
+  | 0, _ :: _, h => by simp at h
+  | k + 1, a :: l, h => by
+    rw [List.eraseDups_cons, List.nodup_cons]
+    have hl : (l.filter (fun b => !b == a)).length ≤ k :=
+      Nat.le_trans (List.length_filter_le _ _) (by simpa using h)
+    refine ⟨?_, nodup_eraseDups k _ hl⟩
+    simp [List.mem_eraseDups]
+
+private theorem unseen_add (N : Nat) : ∀ (added seen : List Nat), added.Nodup →
+    (∀ a ∈ added, a < N ∧ a ∉ seen) →
+    ((List.range N).filter (fun i => !(added ++ seen).contains i)).length + added.length ≤
+      ((List.range N).filter (fun i => !seen.contains i)).length
+  | [], _, _, _ => by simp
+  | a :: added, seen, hn, h => by
+    rw [List.nodup_cons] at hn
+    have ih := unseen_add N added seen hn.2 (fun b hb => h b (List.mem_cons_of_mem _ hb))
+    have ha := h a List.mem_cons_self
+    have hmem : a ∈ (List.range N).filter (fun i => !(added ++ seen).contains i) := by
+      simp [ha.1, ha.2, hn.1]
+    have hlt : (((List.range N).filter (fun i => !(added ++ seen).contains i)).filter
+          (fun i => !i == a)).length <
+        ((List.range N).filter (fun i => !(added ++ seen).contains i)).length :=
+      List.length_filter_lt_length_iff_exists.2 ⟨a, hmem, by simp⟩
+    have heq : (List.range N).filter (fun i => !(a :: added ++ seen).contains i) =
+        ((List.range N).filter (fun i => !(added ++ seen).contains i)).filter (fun i => !i == a) := by
+      rw [List.filter_filter]
+      apply List.filter_congr
+      intro x _
+      simp only [List.cons_append, List.contains_cons, Bool.not_or]
+    rw [heq, List.length_cons]
+    omega
+
+/-- A set of join points that is closed under capture, and whose members are nodes, holds
+    everything that `jpClosureAux` reaches from it, and the result is closed. -/
+private theorem jpClosureAux_closed (ctx : LowerCtx) (P : Nat → Prop)
+    (hP : ∀ i, P i → ∃ n, ctx.cert.nodes[i]? = some n ∧ ∀ q ∈ n.jpMap, P q.2) :
+    ∀ (fuel : Nat) (work seen : List Nat), (∀ i ∈ work, i ∈ seen) → (∀ i ∈ seen, P i) →
+    (∀ i ∈ seen, i ∉ work → ∀ n, ctx.cert.nodes[i]? = some n → ∀ q ∈ n.jpMap, q.2 ∈ seen) →
+    work.length + ((List.range ctx.cert.nodes.size).filter (fun i => !seen.contains i)).length ≤ fuel →
+    (∀ i ∈ seen, i ∈ jpClosureAux ctx fuel work seen) ∧
+    (∀ i ∈ jpClosureAux ctx fuel work seen, P i) ∧
+    (∀ i ∈ jpClosureAux ctx fuel work seen, ∀ n, ctx.cert.nodes[i]? = some n →
+      ∀ q ∈ n.jpMap, q.2 ∈ jpClosureAux ctx fuel work seen) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro work seen _ hs hc hf
+    have hw : work = [] := List.eq_nil_of_length_eq_zero (by omega)
+    subst hw
+    simp only [jpClosureAux]
+    exact ⟨fun _ h => h, hs, fun i hi => hc i hi (by simp)⟩
+  | succ fuel ih =>
+    intro work seen hw hs hc hf
+    match work with
+    | [] =>
+      simp only [jpClosureAux]
+      exact ⟨fun _ h => h, hs, fun i hi => hc i hi (by simp)⟩
+    | i :: rest =>
+      have hiP : P i := hs i (hw i List.mem_cons_self)
+      obtain ⟨n, hn, hkids⟩ := hP i hiP
+      have hstep : jpClosureAux ctx (fuel + 1) (i :: rest) seen =
+          jpClosureAux ctx fuel
+            (((n.jpMap.map Prod.snd).filter (fun j => !seen.contains j)).eraseDups ++ rest)
+            (((n.jpMap.map Prod.snd).filter (fun j => !seen.contains j)).eraseDups ++ seen) := by
+        simp only [jpClosureAux, hn]
+      generalize had : ((n.jpMap.map Prod.snd).filter (fun j => !seen.contains j)).eraseDups = added
+        at hstep
+      have hmem : ∀ a, a ∈ added ↔ (∃ q ∈ n.jpMap, q.2 = a) ∧ a ∉ seen := by
+        intro a
+        rw [← had]
+        simp [List.mem_eraseDups]
+      have haP : ∀ a ∈ added, P a := by
+        intro a ha
+        obtain ⟨⟨q, hq, rfl⟩, _⟩ := (hmem a).1 ha
+        exact hkids q hq
+      have hmeas := unseen_add ctx.cert.nodes.size added seen
+        (had ▸ nodup_eraseDups _ _ (Nat.le_refl _))
+        (fun a ha => by
+          obtain ⟨m, hm, _⟩ := hP a (haP a ha)
+          exact ⟨NodeTable.lt_size_of_getElem? hm, ((hmem a).1 ha).2⟩)
+      have hrec := ih (added ++ rest) (added ++ seen)
+        (fun a ha => by
+          rcases List.mem_append.1 ha with h | h
+          · exact List.mem_append_left _ h
+          · exact List.mem_append_right _ (hw a (List.mem_cons_of_mem _ h)))
+        (fun a ha => by
+          rcases List.mem_append.1 ha with h | h
+          · exact haP a h
+          · exact hs a h)
+        (fun a ha hna m hm q hq => by
+          rw [List.mem_append, not_or] at hna
+          have has : a ∈ seen := by
+            rcases List.mem_append.1 ha with h | h
+            · exact absurd h hna.1
+            · exact h
+          by_cases hai : a = i
+          · subst hai
+            have hmn : m = n := Option.some.inj (hm.symm.trans hn)
+            subst hmn
+            by_cases hqs : q.2 ∈ seen
+            · exact List.mem_append_right _ hqs
+            · exact List.mem_append_left _ ((hmem q.2).2 ⟨⟨q, hq, rfl⟩, hqs⟩)
+          · exact List.mem_append_right _ (hc a has
+              (fun h => by
+                rcases List.mem_cons.1 h with h | h
+                · exact hai h
+                · exact hna.2 h) m hm q hq))
+        (by simp only [List.length_append, List.length_cons] at hf ⊢; omega)
+      rw [hstep]
+      exact ⟨fun a ha => hrec.1 a (List.mem_append_right _ ha), hrec.2.1, hrec.2.2⟩
+
+theorem jpProtected_of_masks {ctx : LowerCtx} {t : NatTrie Nat} {r : VReg}
+    {roots : List (MonoVar × Nat)} (hT : checkJpMasks ctx.cert.nodes t = true)
+    (hC : jpMasksClear t r roots = true) : jpProtected ctx r roots := by
+  let P : Nat → Prop := fun i => ∃ R, t.get i = some R ∧ hasBit R r = false
+  have hentry : ∀ i, P i → ∃ n, ctx.cert.nodes[i]? = some n ∧
+      (∀ p ∈ n.varMap, avoids r p.2 = true) ∧ ∀ q ∈ n.jpMap, P q.2 := by
+    rintro i ⟨R, hR, hbit⟩
+    have hok : maskNodeOk ctx.cert.nodes t (0 + 1 * i) R = true := NatTrie.all_get t 0 1 i R hT hR
+    rw [Nat.zero_add, Nat.one_mul] at hok
+    unfold maskNodeOk at hok
+    cases hn : ctx.cert.nodes[i]? with
+    | none => rw [hn] at hok; exact Bool.noConfusion hok
+    | some n =>
+      rw [hn] at hok
+      simp only [Bool.and_eq_true, List.all_eq_true] at hok
+      refine ⟨n, rfl, fun p hp => avoids_of_within hbit p.2 (hok.1 p hp), fun q hq => ?_⟩
+      have h := hok.2 q hq
+      cases hR' : t.get q.2 with
+      | none => rw [hR'] at h; exact Bool.noConfusion h
+      | some R' =>
+        rw [hR'] at h
+        have hor : R' ||| R = R := Nat.eq_of_beq_eq_true h
+        refine ⟨R', hR', ?_⟩
+        rw [hasBit_eq] at hbit ⊢
+        cases hb : R'.testBit r with
+        | false => rfl
+        | true =>
+          have : (R' ||| R).testBit r = true := by rw [Nat.testBit_or, hb, Bool.true_or]
+          rw [hor, hbit] at this
+          exact Bool.noConfusion this
+  have hroots : ∀ q ∈ roots, P q.2 := by
+    intro q hq
+    have h := List.all_eq_true.1 hC q hq
+    cases hR : t.get q.2 with
+    | none => rw [hR] at h; exact Bool.noConfusion h
+    | some R => rw [hR] at h; exact ⟨R, hR, by simpa using h⟩
+  have hclos : (∀ q ∈ roots, q.2 ∈ jpClosure ctx roots) ∧ (∀ i ∈ jpClosure ctx roots, P i) ∧
+      ∀ i ∈ jpClosure ctx roots, ∀ n, ctx.cert.nodes[i]? = some n →
+        ∀ q ∈ n.jpMap, q.2 ∈ jpClosure ctx roots := by
+    cases hrs : roots with
+    | nil => simp [jpClosure]
+    | cons a as =>
+      rw [← hrs]
+      have hinit : ∀ i ∈ (roots.map Prod.snd).eraseDups, P i := by
+        intro i hi
+        rw [List.mem_eraseDups, List.mem_map] at hi
+        obtain ⟨q, hq, rfl⟩ := hi
+        exact hroots q hq
+      have h := jpClosureAux_closed ctx P
+        (fun i hi => let ⟨n, hn, _, hk⟩ := hentry i hi; ⟨n, hn, hk⟩)
+        (ctx.cert.nodes.size + (roots.map Prod.snd).eraseDups.length)
+        ((roots.map Prod.snd).eraseDups) ((roots.map Prod.snd).eraseDups)
+        (fun _ h => h) hinit (fun _ h hn => absurd h hn)
+        (by
+          have := List.length_filter_le (fun i => !(roots.map Prod.snd).eraseDups.contains i)
+            (List.range ctx.cert.nodes.size)
+          rw [List.length_range] at this
+          omega)
+      have heq : jpClosure ctx roots = jpClosureAux ctx
+          (ctx.cert.nodes.size + (roots.map Prod.snd).eraseDups.length)
+          ((roots.map Prod.snd).eraseDups) ((roots.map Prod.snd).eraseDups) := by
+        rw [hrs]; rfl
+      rw [heq]
+      refine ⟨fun q hq => h.1 _ ?_, h.2.1, h.2.2⟩
+      rw [List.mem_eraseDups, List.mem_map]
+      exact ⟨q, hq, rfl⟩
+  refine ⟨hclos.1, fun i hi => ?_⟩
+  obtain ⟨n, hn, hvar, _⟩ := hentry i (hclos.2.1 i hi)
+  exact ⟨n, hn, hvar, hclos.2.2 i hi n hn⟩
+
+/-- The masks of all roots together, `none` if a root has none. -/
+def jpMasksUnion (t : NatTrie Nat) : List (MonoVar × Nat) → Nat → Option Nat
+  | [], u => some u
+  | q :: qs, u => match t.get q.2 with
+    | some R => jpMasksUnion t qs (Nat.lor u R)
+    | none => none
+
+/-- `jpMasksClear` for all of `params` with one union and one `Nat.land`. -/
+def jpMasksClearAll (t : NatTrie Nat) (params : List VReg) (roots : List (MonoVar × Nat)) : Bool :=
+  match jpMasksUnion t roots 0 with
+  | some u => Nat.beq (Nat.land u (params.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) 0)) 0
+  | none => false
+
+private theorem jpMasksUnion_spec (t : NatTrie Nat) : ∀ (roots : List (MonoVar × Nat)) (u v : Nat),
+    jpMasksUnion t roots u = some v →
+    (∀ r, u.testBit r = true → v.testBit r = true) ∧
+    ∀ q ∈ roots, ∃ R, t.get q.2 = some R ∧ ∀ r, R.testBit r = true → v.testBit r = true := by
+  intro roots
+  induction roots with
+  | nil =>
+    intro u v h
+    cases h
+    exact ⟨fun _ h => h, fun q hq => absurd hq (by simp)⟩
+  | cons a as ih =>
+    intro u v h
+    unfold jpMasksUnion at h
+    cases hR : t.get a.2 with
+    | none => rw [hR] at h; exact absurd h (by simp)
+    | some R =>
+      rw [hR] at h
+      have ⟨hu, has⟩ := ih _ _ h
+      refine ⟨fun r hr => hu r ?_, fun q hq => ?_⟩
+      · change (u ||| R).testBit r = true
+        rw [Nat.testBit_or, hr, Bool.true_or]
+      · rcases List.mem_cons.1 hq with hq | hq
+        · subst hq
+          refine ⟨R, hR, fun r hr => hu r ?_⟩
+          change (u ||| R).testBit r = true
+          rw [Nat.testBit_or, hr, Bool.or_true]
+        · exact has q hq
+
+private theorem testBit_foldl_one (params : List VReg) : ∀ (m r : Nat),
+    (m.testBit r = true ∨ r ∈ params) →
+    (params.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) m).testBit r = true := by
+  induction params with
+  | nil => intro m r h; simpa using h
+  | cons a as ih =>
+    intro m r h
+    refine ih _ r ?_
+    change (m ||| 1 <<< a).testBit r = true ∨ r ∈ as
+    rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow, Bool.or_eq_true, decide_eq_true_eq]
+    rcases h with h | h
+    · exact .inl (.inl h)
+    · rcases List.mem_cons.1 h with h | h
+      · exact .inl (.inr h.symm)
+      · exact .inr h
+
+theorem jpMasksClear_of_all {t : NatTrie Nat} {params : List VReg} {roots : List (MonoVar × Nat)}
+    (h : jpMasksClearAll t params roots = true) {r : VReg} (hr : r ∈ params) :
+    jpMasksClear t r roots = true := by
+  unfold jpMasksClearAll at h
+  cases hu : jpMasksUnion t roots 0 with
+  | none => rw [hu] at h; exact Bool.noConfusion h
+  | some u =>
+    rw [hu] at h
+    have hand : u &&& params.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) 0 = 0 :=
+      Nat.eq_of_beq_eq_true h
+    have hub : u.testBit r = false := by
+      cases hb : u.testBit r with
+      | false => rfl
+      | true =>
+        have hc := testBit_foldl_one params 0 r (.inr hr)
+        have : (u &&& params.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) 0).testBit r = true := by
+          rw [Nat.testBit_and, hb, hc]; rfl
+        rw [hand, Nat.zero_testBit] at this
+        exact Bool.noConfusion this
+    refine List.all_eq_true.2 (fun q hq => ?_)
+    obtain ⟨R, hR, hsub⟩ := (jpMasksUnion_spec t roots 0 u hu).2 q hq
+    rw [hR]
+    cases hb : R.testBit r with
+    | false => simp only [hasBit_eq, hb, Bool.not_false]
+    | true => rw [hsub r hb] at hub; exact Bool.noConfusion hub
+
+/-- The table of the certificate first, and the closure only if that does not answer. -/
 instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
     Decidable (jpProtected ctx r roots) :=
-  let ids := jpClosure ctx roots
-  show Decidable (jpProtectedFor ctx r roots ids) from inferInstance
+  if h : jpMasksClear ctx.cert.jpMasks.table r roots = true then
+    .isTrue (jpProtected_of_masks ctx.cert.jpMasks.ok h)
+  else
+    let ids := jpClosure ctx roots
+    show Decidable (jpProtectedFor ctx r roots ids) from inferInstance
+
+/-- `jpProtected` for all of `params`, as `edgeCheck` asks it: one test against the united masks of
+the roots, and register by register only if that fails. -/
+def jpProtectedEach (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat)) : Bool :=
+  jpMasksClearAll ctx.cert.jpMasks.table params roots ||
+    params.all (fun pr => decide (jpProtected ctx pr roots))
+
+theorem jpProtectedEach_eq (ctx : LowerCtx) (params : List VReg) (roots : List (MonoVar × Nat)) :
+    jpProtectedEach ctx params roots =
+      params.all (fun pr => decide (jpProtected ctx pr roots)) := by
+  unfold jpProtectedEach
+  cases h : jpMasksClearAll ctx.cert.jpMasks.table params roots with
+  | false => rfl
+  | true =>
+    exact (List.all_eq_true.2 (fun pr hpr => decide_eq_true (jpProtected_of_masks
+      ctx.cert.jpMasks.ok (jpMasksClear_of_all h hpr)))).symm
 
 /-- Local execution with opaque hardware calls. Callee registers have a separate scope. -/
 inductive InlineFuture (p : Program) : IRCursor → IRCursor → Prop
@@ -1560,19 +1959,19 @@ theorem witness_links_ok : checkNodeLinks witnessCtx = true := by decide
 
 /-- Witness 2: a dangling successor index is rejected. -/
 theorem witness_dangling_succ_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [99] }] } } = false := by decide
 
 /-- Witness 3: a statement index beyond the block is rejected. -/
 theorem witness_bad_stmt_idx_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 5⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
 /-- Witness 3b: a nonexistent block is rejected. -/
 theorem witness_bad_block_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 7, 0⟩, varMap := [], jpMap := []
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -1583,7 +1982,7 @@ theorem witness_bad_helper_rejected :
 
 /-- Witness 5: a dangling join-point node index is rejected. -/
 theorem witness_bad_jp_rejected :
-    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := .ofArray #[
+    checkNodeLinks { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[
       { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [(3, 42)]
         callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
 
@@ -1746,7 +2145,7 @@ def nestedNodeInner : LowerNode :=
     callDepth? := none, rule := .control, succs := [0] }
 
 def nestedCtx : LowerCtx :=
-  { witnessCtx with cert := { witnessCert with nodes := .ofArray #[nestedNodeOuter, nestedNodeInner] } }
+  { witnessCtx with cert := { witnessCert with jpMasks := noJpMasks _, nodes := .ofArray #[nestedNodeOuter, nestedNodeInner] } }
 
 theorem nested_outer_rel (st : IRState) :
     JpEnvRel nestedCtx [(1, 0)] [(1, nestedOuter)] st := by

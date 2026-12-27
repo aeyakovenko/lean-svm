@@ -492,7 +492,7 @@ def redirectedCtx : LowerCtx :=
       entry := { incTarget.entry with blocks := #[{ entryBlock with
         stmts := #[.constImm 1 41, .call (some 2) "wrong_helper" #[1]] }] }
       helpers := #[incFunc, { incFunc with name := "wrong", labelPrefix := "wrong_helper" }] }
-    cert := { incCtx.cert with nodes := .ofArray #[callNode,
+    cert := { incCtx.cert with jpMasks := noJpMasks _, nodes := .ofArray #[callNode,
       { calleeNode with irLoc := ⟨some "wrong_helper", 0, 0⟩ }, resumeNode,
       { returnNode with irLoc := ⟨some "wrong_helper", 0, 1⟩ }] } }
 theorem redirected_rejected : checkHelperCall redirectedCtx callNode = false := by decide
@@ -512,7 +512,7 @@ def erasedCall : LowerNode :=
 def erasedCtx : LowerCtx :=
   { incCtx with
     source := ⟨`entry, [⟨`entry, [0], entryBody⟩, ⟨`inc, [9, 10], incBody⟩]⟩
-    cert := { incCtx.cert with nodes := .ofArray #[erasedCall,
+    cert := { incCtx.cert with jpMasks := noJpMasks _, nodes := .ofArray #[erasedCall,
       { calleeNode with varMap := [(9, .erased), (10, .reg 3)] }, resumeNode, returnNode] } }
 theorem erased_call_checked : checkHelperCall erasedCtx erasedCall = true := by decide
 theorem argument_mismatch_rejected :

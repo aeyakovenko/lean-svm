@@ -37,7 +37,11 @@ deriving instance Lean.ToExpr for HelperBinding
 instance : Lean.ToExpr (NodeTable LowerNode) where
   toExpr t := Lean.mkApp2 (Lean.mkConst ``NodeTable.ofList) (Lean.toTypeExpr LowerNode) (Lean.toExpr t.toList)
   toTypeExpr := Lean.mkApp (Lean.mkConst ``NodeTable) (Lean.toTypeExpr LowerNode)
-deriving instance Lean.ToExpr for LowerCert
+/-- The tracer writes no table of join point registers, so only the empty one is reified. -/
+instance : Lean.ToExpr LowerCert where
+  toExpr c := Lean.mkApp4 (Lean.mkConst ``LowerCert.mk) (Lean.toExpr c.nodes) (Lean.toExpr c.entry)
+    (Lean.toExpr c.helpers) (Lean.mkApp (Lean.mkConst ``noJpMasks) (Lean.toExpr c.nodes))
+  toTypeExpr := Lean.mkConst ``LowerCert
 deriving instance Lean.ToExpr for LowerEvidence
 
 end LeanSVM.Compiler.LowerTrace

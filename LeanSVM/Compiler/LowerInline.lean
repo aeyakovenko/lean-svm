@@ -2659,7 +2659,8 @@ theorem multi_entry_shape :
 
 /-- Corrupt only the callee return edge, keeping the call and both constructors intact. -/
 def multiBadCtx : LowerCtx :=
-  { multiCtx with cert.nodes := multiNodes.modify 3 fun n => { n with succs := [5] } }
+  { multiCtx with cert := { multiCtx.cert with
+      jpMasks := noJpMasks _, nodes := multiNodes.modify 3 fun n => { n with succs := [5] } } }
 
 /-- Entry acceptance does not bypass independent return validation. -/
 theorem multi_bad_return_rejected :
@@ -2670,7 +2671,9 @@ theorem multi_bad_return_rejected :
 /-- A continuation destination that disagrees with the caller is rejected at entry. -/
 theorem multi_bad_destination_rejected :
     let ctx := { multiCtx with
-      cert.nodes := multiNodes.modify 1 fun n => { n with kont := .direct (some (4, 99)) } }
+      cert := { multiCtx.cert with
+      jpMasks := noJpMasks _
+      nodes := multiNodes.modify 1 fun n => { n with kont := .direct (some (4, 99)) } } }
     checkInline ctx multiNodes[0] = false := by
   decide
 

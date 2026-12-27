@@ -2086,7 +2086,7 @@ def unitCtx : LowerCtx :=
             ⟨1, #[], #[.constImm 5 0], .ret 5⟩ }
         helpers := #[{ fallHelper 0 with blocks := #[⟨0, #[],
           #[.constImm 3 0, .constImm 2 0], .retTagWord 2 3⟩] }] }
-    cert := { (fallCtx 0 7).cert with nodes := .ofArray #[callN,
+    cert := { (fallCtx 0 7).cert with jpMasks := noJpMasks _, nodes := .ofArray #[callN,
       { layoutN 0 with srcCode := unitBody },
       unitRet,
       { okN with irLoc := ⟨none, 1, 0⟩, varMap := [(1, .ctorTag 0 [.erased, .erased])] }, errN] } }
@@ -2114,7 +2114,7 @@ theorem entry_fallible_return_rejected :
 def inconsistentCtx : LowerCtx :=
   { fallCtx 1 7 with cert :=
       { (fallCtx 1 7).cert with
-        nodes := .ofArray ((fallCtx 1 7).cert.nodes.toList.toArray.push { callN with succs := [1, 3] }) } }
+        jpMasks := noJpMasks _, nodes := .ofArray ((fallCtx 1 7).cert.nodes.toList.toArray.push { callN with succs := [1, 3] }) } }
 
 theorem inconsistent_mode_rejected : classification? inconsistentCtx "fall" = none := by decide
 
