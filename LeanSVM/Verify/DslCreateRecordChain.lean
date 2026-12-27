@@ -115,6 +115,17 @@ theorem createRecordEffect_eq (c : Chain) (pid payer target : Pubkey) (lamports 
     (fields : Contract.Words) : createRecordEffect c pid payer target lamports space fields =
       createAccountEffect c pid payer target lamports (applyWordsBytes (zeroData space) fields) := rfl
 
+/-- While only data of accounts and the stack were written, the call records are those of the accounts. -/
+theorem records_of_frame (b : TxSlotBundle c ms sg ix pid ms.length) {dirty : List (Fin ms.length)} {s : SvmState}
+    (frame : MemStackOr b.sPre s (dirtyData b dirty)) (lens : s.callerSlots = b.sPre.callerSlots)
+    {i : Fin ms.length} (hi : b.nonDup i = true) : OwnRecord s (b.slotPtr i) := by
+  have bounds := slot_bounds b hi
+  refine (OwnRecord.of_bundle b hi).of_header lens (by omega) fun x from_ to_ _ =>
+    (b.hdr_unchanged_of_inDirtyDataSlots frame hi x ?_).symm
+  have size : (88 : UInt64).toNat = 88 := rfl
+  unfold inSpan
+  omega
+
 /-- **Chain result of `allocateRecord` and whatever then fills the new account.** `post` differs from the state `t`
 after
 the allocation only in the data of the new account (`postMem`), which reads as `data`. -/
@@ -126,6 +137,7 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
     (hHand : s.cpiHandler = hCpi)
     (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (ownerSafe : KeySafe (b.slotPtr P) (b.slotPtr T) ownerKey) (ownerIs : readPubkey s ownerKey = owner)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (hOk : allocateRecord (b.slotPtr S) (b.slotPtr P) (b.slotPtr T) ownerKey lamports space sig s = .ok () t)
     (postMem : ∀ y : Ptr, ACC_MEM_LO.toNat ≤ y.toNat →
       ¬ inSpanNat (AccountView.dataPtr (b.slotPtr T)) space.toNat y → post.mem y = t.mem y)
@@ -171,7 +183,8 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
   have hNe : P ≠ T := fun e => hG.2.2.2 (by rw [e])
   have hWP := flag hP hG.2.1
   have hWT := flag hT hG.2.2.1
-  have R := allocateRecord_ok hPol hHand hRoom { layout_of_slots b hS hP hT hNe with ownerSafe } hOk
+  have R := allocateRecord_ok hPol hHand hRoom { layout_of_slots b hS hP hT hNe with ownerSafe }
+    (records_of_frame b frame lens hP) (records_of_frame b frame lens hT) hOk
   have hApart := slots_apart b hNe hP hT
   have hSp := UInt64.le_iff_toNat_le.mp R.spaceLe
   have hM : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
@@ -404,7 +417,8 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
     `createRecordEffect` on `mid`, and the record exists. The next two facts say that its lamport arithmetic is
     exact: `payer` had what it paid, and the target's sum does not wrap. The rest is what the step checked:
     before, the target belonged to the System program and had no data. The first slot is the System program,
-    and `payer` and target are writable and differ.
+    and `payer` and target are writable and differ. `lens` says that the runtime's records of the accounts are those of the
+    input, as after any writes of the handler.
 
     It creates a record at the account in slot `T`. It does not say which address that is: nothing here
     relates `b.key T` to the seeds. That needs a separate check before the step.
@@ -432,6 +446,7 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
     {dirty : List (Fin ms.length)} (frame : MemStackOr b.sPre s (dirtyData b dirty))
     (hHand : s.cpiHandler = hCpi)
     (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (hOk : createRecord (b.slotPtr S) (b.slotPtr P) (b.slotPtr T) b.progIdPtr lamports space sig
       fields fits s = .ok () post) :
     let mid := commitIx c ms sg s
@@ -457,7 +472,8 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hNe : P ≠ T := fun e =>
     (requireCreatable_ok (bind_ok_iff .. |>.mp hOk).choose_spec.choose_spec.1).2.2.2.2 (by rw [e])
-  have R := allocateRecord_ok hPol hHand hRoom (layout_of_slots b hS hP hT hNe) hOk
+  have R := allocateRecord_ok hPol hHand hRoom (layout_of_slots b hS hP hT hNe)
+    (records_of_frame b frame lens hP) (records_of_frame b frame lens hT) hOk
   have hOwnKey : readPubkey s b.progIdPtr = pid := by
     have hPid := b.disj_progId hP
     have h32 : (32 : UInt64).toNat = 32 := rfl
@@ -487,7 +503,7 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
       (by rwa [zeroData_size]) hZ
     rwa [zeroData_size, ← hPost] at hW
   have done := createAccount_commit_after hPol b hS hP hT frame hHand hRoom
-    (layout_of_slots b hS hP hT hNe).ownerSafe hOwnKey hOk (fun y _ => postMem y) filled
+    (layout_of_slots b hS hP hT hNe).ownerSafe hOwnKey lens hOk (fun y _ => postMem y) filled
   obtain ⟨all, there, funded, noWrap, was, checked, calls, empty, wallet⟩ := done
   exact ⟨all, there, funded, noWrap, was, checked, fun call made => calls call (by
     rwa [hPost, CallRecord.writeWords_cpiCalls] at made), empty, wallet⟩
@@ -501,6 +517,7 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
     (frame : MemStackOr b.sPre s (fun _ => False))
     (hHand : s.cpiHandler = hCpi)
     (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (lens : s.callerSlots = b.sPre.callerSlots)
     (hOk : createRecord (b.slotPtr S) (b.slotPtr P) (b.slotPtr T) b.progIdPtr lamports space sig
       fields fits s = .ok () post) :
     let effect := createRecordEffect c pid (b.key P) (b.key T) lamports space fields.words
@@ -535,7 +552,7 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
     · unfold Chain.acctOrEmpty
       rw [commitIx_readOnly_eq c ms sg s (Bool.eq_false_iff.mpr hw)]
   have done := createRecord_commit_after hPol b hS hP hT (dirty := [])
-    (fun x hx => frame x fun h => hx (h.imp id False.elim)) hHand hRoom hOk
+    (fun x hx => frame x fun h => hx (h.imp id False.elim)) hHand hRoom lens hOk
   have same : createRecordEffect (commitIx c ms sg s) pid (b.key P) (b.key T) lamports space fields.words =
       createRecordEffect c pid (b.key P) (b.key T) lamports space fields.words := by
     unfold createRecordEffect
