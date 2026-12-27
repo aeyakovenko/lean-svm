@@ -1102,7 +1102,8 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
   if a == b then return some (← mkEqRefl a)
   if let some (c, inst) := innerCondition? a <|> innerCondition? b then
     let splits + 1 := splits | return none
-    let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+    let given (positive : Bool) := if positive then c else mkNot c
+    let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (given positive) fun h => do
       let f ← factOf c h positive
       if let some wrong ← wrongNumbers? (known.push f) then
         return some (← mkLambdaFVars #[h] (← mkFalseElim (← mkEq a b) wrong))
@@ -1128,7 +1129,8 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
   let given ← (← conditions).mapM fun f => do
-    if (f.cond.find? (constants.contains ·)).isNone || f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
+    if (f.cond.find? (constants.contains ·)).isNone then return f
+    if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
     let c ← settle #[] f.cond
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
