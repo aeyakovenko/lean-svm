@@ -262,7 +262,7 @@ theorem pda3_stores_bind_ok {k : SolanaM Unit} {sbuf keySeedPtr : Ptr} {tagU32 :
                storeU64 (sbuf + 56) 0 (sbuf + 8); storeU64 (sbuf + 56) 8 3; k) s = .ok () sPost) :
     ∃ s', s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler ∧ s'.callerProgramId = s.callerProgramId ∧
       s'.txDataAllocated = s.txDataAllocated ∧ s'.slot = s.slot ∧
-      s'.callerSlotPrivileges = s.callerSlotPrivileges ∧ Pda3BufAt s' sbuf tagU32 keySeedPtr bump ∧
+      (s'.callerSlotPrivileges = s.callerSlotPrivileges ∧ s'.callerSlots = s.callerSlots) ∧ Pda3BufAt s' sbuf tagU32 keySeedPtr bump ∧
       (∀ x : UInt64, ¬ inSpanNat sbuf 72 x → s'.mem x = s.mem x) ∧ k s' = .ok () sPost := by
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨_, s1, h1, hOk⟩; have hs1 := storeU32_ok_elim h1
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨_, s2, h2, hOk⟩; have hs2 := storeU8_ok_elim h2
@@ -280,7 +280,10 @@ theorem pda3_stores_bind_ok {k : SolanaM Unit} {sbuf keySeedPtr : Ptr} {tagU32 :
   have hPriv : s10.callerSlotPrivileges = s.callerSlotPrivileges := by
     rw [hs10, hs9, hs8, hs7, hs6, hs5, hs4, hs3, hs2, hs1]
     rfl
-  exact ⟨s10, hSp, hH, hC, hT, hSl, hPriv, hBuf, hOut, hK⟩
+  have hSlots : s10.callerSlots = s.callerSlots := by
+    rw [hs10, hs9, hs8, hs7, hs6, hs5, hs4, hs3, hs2, hs1]
+    rfl
+  exact ⟨s10, hSp, hH, hC, hT, hSl, ⟨hPriv, hSlots⟩, hBuf, hOut, hK⟩
 
 theorem pda3_derive_from_buf {s s0 : SvmState} {sbuf keySeedPtr keyPtr : Ptr}
     {tagU32 : UInt32} {bump : UInt8} {progBytes : List UInt8}
@@ -557,7 +560,10 @@ abbrev tcInfo (s : SvmState) (ip acc : UInt64) : CpiAccountInfo :=
 
 theorem writeMeta_slot {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmState}
     (h : CPI.writeMeta m a w sg s = .ok () s') : s'.slot = s.slot := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h; cases h; rfl
+  have stores := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+  cases stores
+  rfl
 
 theorem writeAccountInfo_slot {p : Ptr} {a : AccountView} {s s' : SvmState}
     (h : CPI.writeAccountInfo p a s = .ok () s') : s'.slot = s.slot := by
@@ -570,8 +576,9 @@ theorem writeInstruction_slot {ix pk mp nm dp dl : UInt64} {s s' : SvmState}
 
 theorem writeMeta_rent {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmState}
     (h : CPI.writeMeta m a w sg s = .ok () s') : s'.rent = s.rent := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h
-  cases h
+  have stores := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+  cases stores
   rfl
 
 theorem writeAccountInfo_rent {p : Ptr} {a : AccountView} {s s' : SvmState}
@@ -589,8 +596,9 @@ theorem writeInstruction_rent {ix pk mp nm dp dl : UInt64} {s s' : SvmState}
 
 theorem writeMeta_callerSlotPrivileges {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmState}
     (h : CPI.writeMeta m a w sg s = .ok () s') : s'.callerSlotPrivileges = s.callerSlotPrivileges := by
-  unfold CPI.writeMeta storeU64 rawStoreU64 storeU8 rawStoreU8 at h
-  cases h
+  have stores := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+  cases stores
   rfl
 
 theorem writeAccountInfo_callerSlotPrivileges {p : Ptr} {a : AccountView} {s s' : SvmState}
@@ -606,10 +614,37 @@ theorem writeInstruction_callerSlotPrivileges {ix pk mp nm dp dl : UInt64} {s s'
   cases h
   rfl
 
+theorem writeMeta_callerSlots {m : Ptr} {a : AccountView} {w sg : UInt8} {s s' : SvmState}
+    (h : CPI.writeMeta m a w sg s = .ok () s') : s'.callerSlots = s.callerSlots := by
+  have stores := (writeMeta_ok h).2
+  unfold storeU64 rawStoreU64 storeU8 rawStoreU8 at stores
+  cases stores
+  rfl
+
+theorem writeAccountInfo_callerSlots {p : Ptr} {a : AccountView} {s s' : SvmState}
+    (h : CPI.writeAccountInfo p a s = .ok () s') : s'.callerSlots = s.callerSlots := by
+  unfold CPI.writeAccountInfo AccountView.dataLen rawLoadU64 rawLoadU8 storeU64 rawStoreU64 storeU8 rawStoreU8 at h
+  cases h
+  rfl
+
+theorem writeInstruction_callerSlots {ix pk mp nm dp dl : UInt64} {s s' : SvmState}
+    (h : CPI.writeInstruction ix pk mp nm dp dl s = .ok () s') : s'.callerSlots = s.callerSlots := by
+  unfold CPI.writeInstruction storeU64 rawStoreU64 at h
+  cases h
+  rfl
+
 theorem mirrorWritePdaSigner3_callerSlotPrivileges {sbuf : Ptr} {tagU32 : UInt32}
     {keySeedPtr : Ptr} {bump : UInt8} {s s' : SvmState} {ret : Ptr}
     (h : mirrorWritePdaSigner3 sbuf tagU32 keySeedPtr bump s = .ok ret s') :
     s'.callerSlotPrivileges = s.callerSlotPrivileges := by
+  unfold mirrorWritePdaSigner3 storeU32 rawStoreU32 storeU8 rawStoreU8 storeU64 rawStoreU64 at h
+  cases h
+  rfl
+
+theorem mirrorWritePdaSigner3_callerSlots {sbuf : Ptr} {tagU32 : UInt32}
+    {keySeedPtr : Ptr} {bump : UInt8} {s s' : SvmState} {ret : Ptr}
+    (h : mirrorWritePdaSigner3 sbuf tagU32 keySeedPtr bump s = .ok ret s') :
+    s'.callerSlots = s.callerSlots := by
   unfold mirrorWritePdaSigner3 storeU32 rawStoreU32 storeU8 rawStoreU8 storeU64 rawStoreU64 at h
   cases h
   rfl
@@ -623,10 +658,11 @@ theorem mirrorWritePdaSigner3_rent {sbuf : Ptr} {tagU32 : UInt32}
   rfl
 
 /-- For SPL Token v1 `TransferChecked` (`op = 12`) with `inv.infos = [src, mint, dst, auth]`,
-    `inv.metasLen = 4`, `inv.metasPtr ≠ 0`, and metas `0..3` matching `src..auth`, any
-    succeeding `defaultCpiHandler mem inv = (0, mem')` resolves `src` to `src`, `mint` to
-    `mint` (since `165 ≠ 82`), `dst` to `dst` (when `src.key ≠ dst.key`) or `src` (self-transfer),
-    and `auth` to an element `auth' ∈ [src, mint, dst, auth]` with `auth'.key = auth.key`. -/
+    `inv.metasLen = 4`, `inv.metasPtr ≠ 0`, metas `0..3` matching `src..auth`, and no program recorded under
+    the keys of the written `src` and `dst`, any succeeding `defaultCpiHandler mem inv = (0, mem')` resolves
+    `src` to `src`, `mint` to what is taken for `mint` (since `165 ≠ 82`), `dst` to `dst` (when
+    `src.key ≠ dst.key`) or `src` (self-transfer), and `auth` to what is taken for an element
+    `auth0 ∈ [src, mint, dst, auth]` with `auth0.key = auth.key`. -/
 theorem resolveDefaultCpiInfos_splTransferChecked_of_metas4
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
     (src mint dst auth : CpiAccountInfo)
@@ -637,156 +673,107 @@ theorem resolveDefaultCpiInfos_splTransferChecked_of_metas4
     (hM1 : memReadU64 mem (inv.metasPtr + 16) = mint.keyPtr)
     (hM2 : memReadU64 mem (inv.metasPtr + 16 + 16) = dst.keyPtr)
     (hM3 : memReadU64 mem (inv.metasPtr + 16 + 16 + 16) = auth.keyPtr)
+    (hSrcOwn : cpiNoProgramRecord mem inv.callerSlots src.keyPtr)
+    (hDstOwn : cpiNoProgramRecord mem inv.callerSlots dst.keyPtr)
     (hOk : defaultCpiHandler mem inv = (0, mem')) :
-    ∃ dst' auth',
+    ∃ mint' dst' auth0 auth',
+      cpiTakenFor mem inv.callerSlots mint.keyPtr mint mint' ∧
       (dst' = src ∨ dst' = dst) ∧
       (memEq32 mem src.keyPtr dst.keyPtr = false → dst' = dst) ∧
       (memEq32 mem src.keyPtr dst.keyPtr = true → dst' = src) ∧
-      (auth' = src ∨ auth' = mint ∨ auth' = dst ∨ auth' = auth) ∧
-      memEq32 mem auth'.keyPtr auth.keyPtr = true ∧
-      resolveDefaultCpiInfos mem inv = some [src, mint, dst', auth'] := by
-  obtain ⟨mint', dst', auth', hMintMem, hDstMem, hAuthMem, _, hDstKey, hAuthKey, hRes⟩ :=
+      memEq32 mem mint.keyPtr dst.keyPtr = false ∧
+      (auth0 = src ∨ auth0 = mint ∨ auth0 = dst ∨ auth0 = auth) ∧
+      memEq32 mem auth0.keyPtr auth.keyPtr = true ∧
+      cpiTakenFor mem inv.callerSlots auth.keyPtr auth0 auth' ∧
+      resolveDefaultCpiInfos mem inv = some [src, mint', dst', auth'] := by
+  obtain ⟨b0, c0, d0, a', mint', dst', auth', hB, hC, hD, hBKey, hCKey, hDKey, hFindB, hFindC, hTa, hTb, hTc, hTd, hRes⟩ :=
     resolveDefaultCpiInfos_metas4_any mem inv src mint dst auth [] hInfos hMLen hMPtr
       (by rw [hM0]; exact memEq32_self mem src.keyPtr)
       (by rw [hM1]; exact memEq32_self mem mint.keyPtr)
       (by rw [hM2]; exact memEq32_self mem dst.keyPtr)
       (by rw [hM3]; exact memEq32_self mem auth.keyPtr)
-  rcases defaultCpiHandler_splTransferChecked_ok mem mem' inv src mint' dst' auth' []
+  rw [hM1, hInfos] at hFindB
+  rw [hM2, hInfos] at hFindC
+  rw [hM0] at hTa
+  rw [hM1] at hTb
+  rw [hM2] at hTc
+  rw [hM3] at hTd
+  have hA' := hTa.eq_of_noProgramRecord hSrcOwn
+  have hC' := hTc.eq_of_noProgramRecord hDstOwn
+  rw [hA', hC'] at hRes
+  rcases defaultCpiHandler_splTransferChecked_ok mem mem' inv src mint' c0 auth' []
       hProg hLen hOp hRes hOk with
     ⟨_, _, _, _, _, _, hSrcSz, hDstSz, hMintSz, _⟩
-  have hMintEq : mint' = mint := by
-    rcases hMintMem with hEq | hEq
-    · rw [hEq] at hMintSz
-      rw [hSrcSz] at hMintSz
+  have sameRecord : ∀ {p q : UInt64}, memEq32 mem p q = true →
+      cpiNoProgramRecord mem inv.callerSlots q → cpiNoProgramRecord mem inv.callerSlots p := by
+    intro p q same none_
+    unfold cpiNoProgramRecord at none_ ⊢
+    rw [memReadBytes_eq_of_memEq32 mem p q same]
+    exact none_
+  have hB0 : b0 = mint := by
+    rcases hB with hEq | hEq
+    · rw [hEq] at hBKey hTb
+      have none_ := sameRecord (memEq32_symm mem _ _ hBKey) hSrcOwn
+      rw [hTb.eq_of_noProgramRecord none_, hSrcSz] at hMintSz
       cases hMintSz
     · exact hEq
-  rw [hMintEq] at hRes hMintSz
-  have hDstOr : dst' = src ∨ dst' = dst := by
-    rcases hDstMem with hEq | hEq | hEq
-    · exact Or.inl hEq
-    · rw [hEq] at hDstSz
-      rw [hMintSz] at hDstSz
-      cases hDstSz
-    · exact Or.inr hEq
-  refine ⟨dst', auth', hDstOr, ?_, ?_, hAuthMem, hAuthKey, hRes⟩
-  · intro hNe
-    rcases hDstOr with hEq | hEq
-    · rw [hEq] at hDstKey
-      rw [hDstKey] at hNe
-      cases hNe
-    · exact hEq
-  · intro hEq
-    rcases hDstOr with hEqD | hEqD
-    · exact hEqD
-    · rw [hEqD] at hRes
-      have hRes2 : resolveDefaultCpiInfos mem inv = some [src, mint, src, auth'] := by
-        unfold resolveDefaultCpiInfos at hRes ⊢
-        have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
-          simp [hMLen, hMPtr]
-        have h4 : (4 : UInt64).toNat = 4 := rfl
-        rw [hCond, hMLen, h4, hInfos] at hRes ⊢
-        simp only [Bool.false_eq_true, ↓reduceIte, decodeCpiMetas, resolveCpiMetaInfos] at hRes ⊢
-        have hS2 : memEq32 mem src.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16)) = true := by
-          rw [hM2]
-          exact hEq
-        have hS0 : memEq32 mem src.keyPtr (memReadU64 mem inv.metasPtr) = true := by
-          rw [hM0]
-          exact memEq32_self mem src.keyPtr
-        have hFind0 : [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr (memReadU64 mem inv.metasPtr)) = some src := by
-          rw [List.find?_cons, hS0]
-        have hFind2 : [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16))) = some src := by
-          rw [List.find?_cons, hS2]
-        rw [hFind0, hFind2] at hRes ⊢
-        have hF1 : ∃ r1, [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) = some r1 := by
-          cases hf : [src, mint, dst, auth].find?
-              (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16))) with
-          | some r1 => exact ⟨r1, rfl⟩
-          | none =>
-            have hNone := List.find?_eq_none.mp hf mint (by simp)
-            rw [hM1, memEq32_self] at hNone
-            cases hNone (by decide)
-        have hF3 : ∃ r3, [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))) = some r3 := by
-          cases hf : [src, mint, dst, auth].find?
-              (fun info => memEq32 mem info.keyPtr (memReadU64 mem (inv.metasPtr + 16 + 16 + 16))) with
-          | some r3 => exact ⟨r3, rfl⟩
-          | none =>
-            have hNone := List.find?_eq_none.mp hf auth (by simp)
-            rw [hM3, memEq32_self] at hNone
-            cases hNone (by decide)
-        rcases hF1 with ⟨r1, hF1⟩
-        rcases hF3 with ⟨r3, hF3⟩
-        simp only [hF1, hF3, Option.some.injEq, List.cons.injEq, true_and, and_true] at hRes ⊢
-        exact ⟨hRes.1, hRes.2.2⟩
-      rw [hRes2] at hRes
-      simp only [Option.some.injEq, List.cons.injEq] at hRes
-      exact hEqD.trans hRes.2.2.1.symm
-
-private theorem resolveDefaultCpiInfos_splTransferChecked_dest_active
-    (mem : UInt64 → UInt8) (inv : CpiInvocation)
-    (src mint dst auth auth' : CpiAccountInfo)
-    (hPriv : cpiPrivilegesValid mem inv = true)
-    (hInfos : inv.infos = [src, mint, dst, auth])
-    (hMLen : inv.metasLen = 4) (hMPtr : inv.metasPtr ≠ 0)
-    (hM0 : memReadU64 mem inv.metasPtr = src.keyPtr)
-    (hM1 : memReadU64 mem (inv.metasPtr + 16) = mint.keyPtr)
-    (hM2 : memReadU64 mem (inv.metasPtr + 16 + 16) = dst.keyPtr)
-    (hM3 : memReadU64 mem (inv.metasPtr + 16 + 16 + 16) = auth.keyPtr)
-    (hRes : resolveDefaultCpiInfos mem inv = some [src, mint, dst, auth'])
-    (hNotSelf : memEq32 mem src.keyPtr dst.keyPtr = false)
-    (hMintSz : mint.dataLen = 82) (hDstSz : dst.dataLen = 165)
-    (hWrt : cpiMetaAllowsWrite mem inv dst = true) :
-    dst ∈ cpiActiveInfos mem inv := by
-  have hMintNeDst : memEq32 mem mint.keyPtr dst.keyPtr = false := by
+  rw [hB0] at hTb
+  have hSelf : memEq32 mem src.keyPtr dst.keyPtr = true → c0 = src := by
+    intro same
+    rw [List.find?_cons, same] at hFindC
+    exact (Option.some.inj hFindC).symm
+  have hMintDst : memEq32 mem mint.keyPtr dst.keyPtr = false := by
     cases hm : memEq32 mem mint.keyPtr dst.keyPtr
     · rfl
     · exfalso
-      have hRes' := hRes
-      unfold resolveDefaultCpiInfos at hRes'
-      have hCond : ((inv.metasLen != 0 && inv.metasPtr == 0) || inv.metasLen > 255) = false := by
-        simp [hMLen, hMPtr]
-      have h4 : (4 : UInt64).toNat = 4 := rfl
-      rw [hCond, hMLen, h4, hInfos] at hRes'
-      simp only [Bool.false_eq_true, ↓reduceIte, decodeCpiMetas, resolveCpiMetaInfos,
-        hM0, hM1, hM2, hM3] at hRes'
-      have hFind0 : [src, mint, dst, auth].find?
-          (fun info => memEq32 mem info.keyPtr src.keyPtr) = some src := by
-        rw [List.find?_cons, memEq32_self]
-      have hFind2 : [src, mint, dst, auth].find?
-          (fun info => memEq32 mem info.keyPtr dst.keyPtr) = some mint := by
-        rw [List.find?_cons, hNotSelf, List.find?_cons, hm]
-      rw [hFind0, hFind2] at hRes'
-      have hF1 : ∃ r1, [src, mint, dst, auth].find?
-          (fun info => memEq32 mem info.keyPtr mint.keyPtr) = some r1 := by
-        cases hf : [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr mint.keyPtr) with
-        | some r1 => exact ⟨r1, rfl⟩
-        | none =>
-          have hNone := List.find?_eq_none.mp hf mint (by simp)
-          rw [memEq32_self] at hNone
-          cases hNone (by decide)
-      have hF3 : ∃ r3, [src, mint, dst, auth].find?
-          (fun info => memEq32 mem info.keyPtr auth.keyPtr) = some r3 := by
-        cases hf : [src, mint, dst, auth].find?
-            (fun info => memEq32 mem info.keyPtr auth.keyPtr) with
-        | some r3 => exact ⟨r3, rfl⟩
-        | none =>
-          have hNone := List.find?_eq_none.mp hf auth (by simp)
-          rw [memEq32_self] at hNone
-          cases hNone (by decide)
-      rcases hF1 with ⟨r1, hf1⟩
-      rcases hF3 with ⟨r3, hf3⟩
-      rw [hf1, hf3] at hRes'
-      simp only [Option.some.injEq, List.cons.injEq] at hRes'
-      have hEqDM : mint = dst := hRes'.2.2.1
-      rw [hEqDM, hDstSz] at hMintSz
-      cases hMintSz
-  refine mem_cpiActiveInfos_of_writable_find? mem inv dst hPriv hWrt ?_
+      have hMintIs := hTb.eq_of_noProgramRecord (sameRecord hm hDstOwn)
+      rw [hMintIs] at hMintSz
+      cases hv : memEq32 mem src.keyPtr dst.keyPtr
+      · rw [List.find?_cons, hv, List.find?_cons, hm] at hFindC
+        rw [← Option.some.inj hFindC, hMintSz] at hDstSz
+        cases hDstSz
+      · have hSrcMint : memEq32 mem src.keyPtr mint.keyPtr = true :=
+          memEq32_trans mem _ _ _ hv (memEq32_symm mem _ _ hm)
+        rw [List.find?_cons, hSrcMint] at hFindB
+        rw [← hB0, ← Option.some.inj hFindB, hSrcSz] at hMintSz
+        cases hMintSz
+  have hOther : memEq32 mem src.keyPtr dst.keyPtr = false → c0 = dst := by
+    intro differ
+    rw [List.find?_cons, differ, List.find?_cons, hMintDst, List.find?_cons, memEq32_self] at hFindC
+    exact (Option.some.inj hFindC).symm
+  have hDstOr : c0 = src ∨ c0 = dst := by
+    cases hv : memEq32 mem src.keyPtr dst.keyPtr
+    · exact .inr (hOther hv)
+    · exact .inl (hSelf hv)
+  exact ⟨mint', c0, d0, auth', hTb, hDstOr, hOther, hSelf, hMintDst, hD, hDKey, hTd, hRes⟩
+
+private theorem resolveDefaultCpiInfos_splTransferChecked_dest_active
+    (mem : UInt64 → UInt8) (inv : CpiInvocation)
+    (src mint dst auth : CpiAccountInfo)
+    (hPriv : cpiPrivilegesValid mem inv = true)
+    (hInfos : inv.infos = [src, mint, dst, auth])
+    (hNotSelf : memEq32 mem src.keyPtr dst.keyPtr = false)
+    (hMintNeDst : memEq32 mem mint.keyPtr dst.keyPtr = false)
+    (hDstOwn : cpiNoProgramRecord mem inv.callerSlots dst.keyPtr)
+    (hWrt : cpiMetaAllowsWrite mem inv dst = true) :
+    dst ∈ cpiActiveInfos mem inv := by
+  refine mem_cpiActiveInfos_of_writable_find? mem inv dst hPriv hWrt ?_ hDstOwn
   rw [hInfos, List.find?_cons, hNotSelf, List.find?_cons, hMintNeDst, List.find?_cons,
     memEq32_self]
+
+private theorem keyBytes_of_above {mem : UInt64 → UInt8} {s : SvmState} {acc : AccountView}
+    (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
+    (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → mem x = s.mem x) :
+    memReadBytes mem (AccountView.keyPtr acc) 32 = memReadBytes s.mem (AccountView.keyPtr acc) 32 := by
+  rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem]
+  exact congrArg pubkeyToBytes (key_eq_abv (s1 := { SvmState.empty with mem := mem }) (s2 := s) acc lo (by omega) above)
+
+private theorem ownRec_above {s t : SvmState} {acc : AccountView} (own : ProgramRecordOwn s acc)
+    (slots : t.callerSlots = s.callerSlots) (lo : ACC_MEM_LO.toNat ≤ acc.toNat) (fits : acc.toNat + 88 < 2 ^ 64)
+    (above : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) : ProgramRecordOwn t acc := by
+  refine own.of_eq slots (keyBytes_of_above lo fits above) (above _ ?_)
+  have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
+  rw [u64_add_toNat_noWrap (by omega)]; omega
 
 theorem mirrorExecTransferChecked_base_of_model
     {hCpi : VerifyCpiHandler}
@@ -824,6 +811,8 @@ theorem mirrorExecTransferChecked_base_of_model
         memReadU64 sPrep.mem (b + 40 + 16) = AccountView.keyPtr mint ∧
         memReadU64 sPrep.mem (b + 40 + 16 + 16) = AccountView.keyPtr dest ∧
         memReadU64 sPrep.mem (b + 40 + 16 + 16 + 16) = AccountView.keyPtr authority) ∧
+      (sPrep.callerSlots = s0.callerSlots ∧ s0.readU8 (source + ABI.accIsExecutableOffset) = 0 ∧
+        s0.readU8 (dest + ABI.accIsExecutableOffset) = 0) ∧
       isSplTokenV1Inv sPrep.mem inv ∧ cpiPrivilegesValid sPrep.mem inv = true ∧
       defaultCpiHandler sPrep.mem inv = (0, proposedMem) ∧
       (∀ a : UInt64, sPost.mem a =
@@ -1057,12 +1046,28 @@ theorem mirrorExecTransferChecked_base_of_model
   have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
     rw [hPrepHand] at hHandCall
     exact (hModel sPrep.mem inv hProgSpl (hInvDP ▸ hOp12)).symm.trans hHandCall
+  have exeAt : ∀ acc : AccountView, ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 < 2 ^ 64 →
+      ACC_MEM_LO.toNat ≤ (acc + ABI.accIsExecutableOffset).toNat := fun acc lo fits => by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
+    rw [u64_add_toNat_noWrap (by omega)]; omega
+  have hAbvD2 := stack_preserves_above_accLo (by omega) hWData
+  have hAbvM1 := hStepAbv _ _ 56 10 (by decide) hS_M1.2.2.2.2.2.2.2
+    (hStepAbv _ _ 40 10 (by decide) hS_M0.2.2.2.2.2.2.2 hAbvD2)
+  have hExeSrc : s0.readU8 (source + ABI.accIsExecutableOffset) = 0 :=
+    (hAbvD2 _ (exeAt source hSrcLo hSrcNW)).symm.trans ((writeMeta_ok hM0).1.resolve_left (by decide))
+  have hExeDst : s0.readU8 (dest + ABI.accIsExecutableOffset) = 0 :=
+    (hAbvM1 _ (exeAt dest hDstLo hDstNW)).symm.trans ((writeMeta_ok hM2).1.resolve_left (by decide))
+  have hPrepSlots : sPrep.callerSlots = s0.callerSlots := by
+    rw [writeInstruction_callerSlots hIx, writeAccountInfo_callerSlots hI3, writeAccountInfo_callerSlots hI2,
+        writeAccountInfo_callerSlots hI1, writeAccountInfo_callerSlots hI0, writeMeta_callerSlots hM3,
+        writeMeta_callerSlots hM2, writeMeta_callerSlots hM1, writeMeta_callerSlots hM0, hsD2, hsD1, hsD0, hs1Eq]
+    rfl
   subst hBufEq
   exact ⟨sPrep, sI0, sI2, proposedMem, hAbvI0, hAbvI2, hPrepOut, hAboveEq, hPrepSp, hPrepHand, hPrepCaller,
     hPrepPriv, hSpPost.trans hPrepSp, hHandPost.trans (hPrepHand.trans hHand.symm), hCallerPost.trans hPrepCaller,
     hSlotPost.trans hPrepSlot, hInvProg, hInvDP, hInvDL, hOp12, hAmt, hInvInfos,
     ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMetaRead0, hMetaRead1, hMetaRead2, hMetaRead3⟩,
-    hProgSpl, hPrivValid, hDefOk, hMemPost⟩
+    ⟨hPrepSlots, hExeSrc, hExeDst⟩, hProgSpl, hPrivValid, hDefOk, hMemPost⟩
 
 /-- `mirrorExecTransferChecked_base_of_model` for a CPI handler that satisfies `CpiPolicyAgave`. -/
 theorem mirrorExecTransferChecked_base
@@ -1101,6 +1106,8 @@ theorem mirrorExecTransferChecked_base
         memReadU64 sPrep.mem (b + 40 + 16) = AccountView.keyPtr mint ∧
         memReadU64 sPrep.mem (b + 40 + 16 + 16) = AccountView.keyPtr dest ∧
         memReadU64 sPrep.mem (b + 40 + 16 + 16 + 16) = AccountView.keyPtr authority) ∧
+      (sPrep.callerSlots = s0.callerSlots ∧ s0.readU8 (source + ABI.accIsExecutableOffset) = 0 ∧
+        s0.readU8 (dest + ABI.accIsExecutableOffset) = 0) ∧
       isSplTokenV1Inv sPrep.mem inv ∧ cpiPrivilegesValid sPrep.mem inv = true ∧
       defaultCpiHandler sPrep.mem inv = (0, proposedMem) ∧
       (∀ a : UInt64, sPost.mem a =
@@ -1145,6 +1152,8 @@ private theorem mirrorExecTransferChecked_ok_core
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0)
     (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
@@ -1169,7 +1178,7 @@ private theorem mirrorExecTransferChecked_ok_core
   obtain ⟨sPrep, sI0, sI2, proposedMem, hAbvI0, hAbvI2, hPrepOut, hAboveEq, hPrepSp, hPrepHand, hPrepCaller,
     hPrepPriv, hSpPost, hHandPost, hCallerPost, _, hInvProg, hInvDP, hInvDL, hOp12, hAmt, hInvInfos,
     ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩,
-    hProgSpl, hPrivValid, hDefOk, hMemPost⟩ :=
+    ⟨hPrepSlots, hExeSrc, hExeDst⟩, hProgSpl, hPrivValid, hDefOk, hMemPost⟩ :=
     mirrorExecTransferChecked_base hPol hHand hSpLo hSpHi hAcc0 hAcc1 hAcc2 hAcc3 hTokLo (by omega) hTokId
       hSrcLo (by omega) hDstLo (by omega) hExec
   have hRS1 := accHeader_eq_of_above hMintLo (by omega) hAbvI0
@@ -1201,17 +1210,31 @@ private theorem mirrorExecTransferChecked_ok_core
       have hEqP : accKey sPrep source = accKey sPrep dest := (memEq32_iff_readPubkey sPrep _ _).mp heq
       rw [key_eq_abv source hSrcLo (by omega) hAboveEq, key_eq_abv dest hDstLo (by omega) hAboveEq] at hEqP
       exact hEqP
-  obtain ⟨dst', auth', _, hDstEq, _, hAuthMem, hAuthKey, hInvRes⟩ :=
+  have hSrcNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr source) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [hPrepSlots]
+    exact hSrcRec.noProgramRecord hExeSrc (keyBytes_of_above hSrcLo (by omega) hAboveEq)
+  have hDstNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr dest) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [hPrepSlots]
+    exact hDstRec.noProgramRecord hExeDst (keyBytes_of_above hDstLo (by omega) hAboveEq)
+  obtain ⟨mint', dst', auth0, auth', hTm, _, hDstEq, _, hMintDst, hAuthMem, hAuthKey0, hTa, hInvRes⟩ :=
     resolveDefaultCpiInfos_splTransferChecked_of_metas4 sPrep.mem proposedMem inv _ _ _ _
       hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvInfos
       hInvMLen hMPtrNe0 (by rw [hInvMPtr]; exact hMR0) (by rw [hInvMPtr]; exact hMR1)
-      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hDefOk
+      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hSrcNoRec hDstNoRec hDefOk
+  have hMintKey : memEq32 sPrep.mem mint'.keyPtr (AccountView.keyPtr mint) = true :=
+    hTm.key (memEq32_self sPrep.mem _)
+  have hAuthKey' : memEq32 sPrep.mem auth'.keyPtr (AccountView.keyPtr authority) = true :=
+    memEq32_trans sPrep.mem _ _ _ (hTa.key hAuthKey0) hAuthKey0
   have hDstEq' : dst' = tcInfo s0 (b + 216) dest := hDstEq hNotSelf
   subst hDstEq'
   have hTC := defaultCpiHandler_splTransferChecked_ok sPrep.mem proposedMem inv _ _ _ auth' []
     hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvRes hDefOk
   rcases hTC with ⟨hW0, hW2, hS3, hSrcOwn, _, hDstOwn, hSrcSz, hDstSz, hMintSz,
-    _, _, hSrcSt, hDstSt, hSrcMint, hSrcDstMint, hBalLe, _, hTCMain⟩
+    _, _, hSrcSt, hDstSt, hSrcMint', hSrcDstMint, hBalLe, _, hTCMain⟩
+  have hSrcMint : memEq32 sPrep.mem (AccountView.dataPtr source) (AccountView.keyPtr mint) = true :=
+    memEq32_trans sPrep.mem _ _ _ hSrcMint' hMintKey
   have hDF := defaultCpiHandler_splTransferChecked_delZero_frame sPrep.mem proposedMem inv _ _ _ auth' []
     hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvRes hDefOk hDel0P hNonNatP (by dsimp only; omega) (by dsimp only; omega)
   have hGF := defaultCpiHandler_splTransferChecked_general_frame sPrep.mem proposedMem inv _ _ _ auth' []
@@ -1302,7 +1325,7 @@ private theorem mirrorExecTransferChecked_ok_core
   have hSrcSplOwnEq : splOwner s0 source = accKey s0 authority := by
     have hEqA : memEq32 sPrep.mem (AccountView.dataPtr source + 32) (AccountView.keyPtr authority) = true := by
       rw [← memEq32_congr_right sPrep.mem (AccountView.dataPtr source + 32) auth'.keyPtr
-        (AccountView.keyPtr authority) hAuthKey]
+        (AccountView.keyPtr authority) hAuthKey']
       exact hDF.1
     have h1 : splOwner sPrep source = accKey sPrep authority := (memEq32_iff_readPubkey sPrep _ _).mp hEqA
     unfold splOwner SPL_TOKEN_OWNER_OFF at h1 ⊢
@@ -1320,7 +1343,7 @@ private theorem mirrorExecTransferChecked_ok_core
   · unfold splBalance SPL_TOKEN_AMOUNT_OFF
     have hSrcAct : tcInfo s0 (b + 104) source ∈ cpiActiveInfos sPrep.mem inv :=
       mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ _ hInvInfos hPrivValid
-        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hW0)
+        (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hW0) hSrcNoRec
     rw [readU64_eq_of_memEqRange (s1 := sPost) (s2 := { SvmState.empty with mem := proposedMem }) (by omega)
       (hWrtSpan _ source 0 hSrcAct hW0 hSrcOwn rfl hSrcSz hSrcNW)]
     show memReadU64 proposedMem _ = _
@@ -1329,11 +1352,8 @@ private theorem mirrorExecTransferChecked_ok_core
   · unfold splBalance SPL_TOKEN_AMOUNT_OFF
     have hDstAct : tcInfo s0 (b + 216) dest ∈ cpiActiveInfos sPrep.mem inv :=
       resolveDefaultCpiInfos_splTransferChecked_dest_active sPrep.mem inv
-        _ _ _ _ auth'
-        hPrivValid hInvInfos hInvMLen hMPtrNe0
-        (hInvMPtr ▸ hMR0) (hInvMPtr ▸ hMR1)
-        (hInvMPtr ▸ hMR2) (hInvMPtr ▸ hMR3)
-        hInvRes hNotSelf hMintSz hDstSz
+        _ _ _ _
+        hPrivValid hInvInfos hNotSelf hMintDst hDstNoRec
         (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 2 _ hW2)
     rw [readU64_eq_of_memEqRange (s1 := sPost) (s2 := { SvmState.empty with mem := proposedMem }) (by omega)
       (hWrtSpan _ dest 2 hDstAct hW2 hDstOwn rfl hDstSz hDstNW)]
@@ -1365,42 +1385,43 @@ private theorem mirrorExecTransferChecked_ok_core
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
     exact accCallerWritable_of_cpi rfl hDstLo (by omega) hAboveEq hW2'
-  · have hCheckAuth : ∀ (acc : AccountView) (p : Ptr),
-        acc ∈ [source, mint, dest, authority] →
-        ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 < 2 ^ 64 →
-        auth' = tcInfo s0 p acc →
-        (∃ a ∈ [source, mint, dest, authority],
-          accKey s0 a = accKey s0 authority ∧ accCallerSigner s0 a = true) ∨
-        ∃ sPrep : SvmState, (∀ x : UInt64, ¬ inSpanNat b 344 x → sPrep.mem x = s0.mem x) ∧
-          cpiSignedBySeeds sPrep.mem s0.callerProgramId (AccountView.keyPtr authority)
-            signersPtr (if signersPtr == 0 then 0 else 1) = true := by
-      intro acc p hAccMem hAccLo hAccNW hEqInfo
-      subst hEqInfo
-      by_cases hSig : accCallerSigner s0 acc = true
-      · left
-        have hK : accKey sPrep acc = accKey sPrep authority :=
-          (memEq32_iff_readPubkey sPrep _ _).mp hAuthKey
-        rw [key_eq_abv acc hAccLo hAccNW hAboveEq, key_eq_abv authority hAuthLo hAuthNW hAboveEq] at hK
-        exact ⟨acc, hAccMem, hK, hSig⟩
-      · right
-        refine ⟨sPrep, hPrepOut, ?_⟩
-        have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
-        have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-          (info := tcInfo s0 p acc) rfl hAccLo (by omega) hAboveEq hSigF
-        have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
-            (tcInfo s0 p acc)).1 = false := by
-          change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
-          rw [hPrepPriv]
-          exact hF
-        have hSd := signedBySeeds_of_cpi_nonSigner hF' hS3
-        rw [show inv.callerProgramId = s0.callerProgramId from hPrepCaller] at hSd
-        rwa [cpiSignedBySeeds_congr_keyPtr sPrep.mem s0.callerProgramId
-          (AccountView.keyPtr acc) (AccountView.keyPtr authority) _ _ hAuthKey] at hSd
-    rcases hAuthMem with hEq | hEq | hEq | hEq
-    · exact hCheckAuth source (b + 104) (by simp) hSrcLo (by omega) hEq
-    · exact hCheckAuth mint (b + 160) (by simp) hMintLo (by omega) hEq
-    · exact hCheckAuth dest (b + 216) (by simp) hDstLo (by omega) hEq
-    · exact hCheckAuth authority (b + 272) (by simp) hAuthLo (by omega) hEq
+  · have hAuthKeys : memReadBytes sPrep.mem (AccountView.keyPtr authority) 32 =
+        memReadBytes s0.mem (AccountView.keyPtr authority) 32 := keyBytes_of_above hAuthLo (by omega) hAboveEq
+    obtain ⟨acc, hAccMem, hAccLo, hAccNW, hLam, hAccKey, hAuthKey⟩ :
+        ∃ acc : AccountView, acc ∈ [source, mint, dest, authority] ∧ ACC_MEM_LO.toNat ≤ acc.toNat ∧
+          acc.toNat + 88 < 2 ^ 64 ∧ auth'.lamportsPtr = acc + ABI.accLamportsOffset ∧
+          memEq32 sPrep.mem (AccountView.keyPtr acc) (AccountView.keyPtr authority) = true ∧
+          memEq32 sPrep.mem auth'.keyPtr (AccountView.keyPtr authority) = true := by
+      rcases hTa with hSame | ⟨cs, hAmong, hProgram, hKey, hIs⟩
+      · rcases hAuthMem with hEq | hEq | hEq | hEq
+        all_goals rw [hSame, hEq]; rw [hEq] at hAuthKey0
+        · exact ⟨source, by simp, hSrcLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨mint, by simp, hMintLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨dest, by simp, hDstLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+      · rw [show inv.callerSlots = s0.callerSlots from hPrepSlots] at hAmong
+        rw [hIs]
+        exact ⟨authority, by simp, hAuthLo, by omega, (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
+          memEq32_self sPrep.mem _, memEq32_self sPrep.mem _⟩
+    by_cases hSig : accCallerSigner s0 acc = true
+    · left
+      have hK : accKey sPrep acc = accKey sPrep authority :=
+        (memEq32_iff_readPubkey sPrep _ _).mp hAccKey
+      rw [key_eq_abv acc hAccLo hAccNW hAboveEq, key_eq_abv authority hAuthLo hAuthNW hAboveEq] at hK
+      exact ⟨acc, hAccMem, hK, hSig⟩
+    · right
+      refine ⟨sPrep, hPrepOut, ?_⟩
+      have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
+      have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
+        (info := auth') hLam hAccLo (by omega) hAboveEq hSigF
+      have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem auth').1 = false := by
+        change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
+        rw [hPrepPriv]
+        exact hF
+      have hSd := signedBySeeds_of_cpi_nonSigner hF' hS3
+      rw [show inv.callerProgramId = s0.callerProgramId from hPrepCaller] at hSd
+      rwa [cpiSignedBySeeds_congr_keyPtr sPrep.mem s0.callerProgramId
+        auth'.keyPtr (AccountView.keyPtr authority) _ _ hAuthKey] at hSd
 
 private theorem transferChecked_from_prelude
     {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
@@ -1408,7 +1429,7 @@ private theorem transferChecked_from_prelude
     {amount : UInt64} {decimals : UInt8} {s0 sA sPost : SvmState}
     (hHand : s0.cpiHandler = hCpi) (hAH : sA.cpiHandler = s0.cpiHandler)
     (hAC : sA.callerProgramId = s0.callerProgramId)
-    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges) (hASp : sA.stackSp = a)
+    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges) (hASlots : sA.callerSlots = s0.callerSlots) (hASp : sA.stackSp = a)
     (hALo : 344 ≤ a.toNat) (hAHi : a.toNat ≤ STACK_MEM_HI.toNat)
     (hAbvA : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = s0.mem x)
     (hA0 : sA.readU64 a = source) (hA1 : sA.readU64 (a + 8) = mint)
@@ -1422,6 +1443,8 @@ private theorem transferChecked_from_prelude
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0)
     (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hExec : mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
@@ -1449,6 +1472,8 @@ private theorem transferChecked_from_prelude
     hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW
     (by rw [key_eq_abv source hSrcLo (by omega) hAbvA, key_eq_abv dest hDstLo (by omega) hAbvA]; exact hDistinct)
     hSlotsDisj
+    (ownRec_above hSrcRec hASlots hSrcLo (by omega) hAbvA) (ownRec_above hDstRec hASlots hDstLo (by omega) hAbvA)
+    (ownRec_above hAuthRec hASlots hAuthLo (by omega) hAbvA)
     (by have : (AccountView.dataPtr source + 72).toNat = source.toNat + 160 := by rw [ptr_add 72 72 (by omega), hSrcD]
         exact (u32_eq_abv _ (by omega) (by omega) hAbvA).trans hDel0)
     (by have : (AccountView.dataPtr source + 109).toNat = source.toNat + 197 := by rw [ptr_add 109 109 (by omega), hSrcD]
@@ -1503,6 +1528,8 @@ theorem tokenTransferChecked_ok
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 376 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1532,13 +1559,13 @@ theorem tokenTransferChecked_ok
   have hsAEq : sA = writePubkey s1 a ⟨source, mint, dest, authority⟩ := by rw [hsA, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := source) (v1 := mint) (v2 := dest) (v3 := authority) (s := s1) (by omega)
   have hAEqState : sA.cpiHandler = s0.cpiHandler ∧ sA.callerProgramId = s0.callerProgramId ∧
-      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.stackSp = a := by
+      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.callerSlots = s0.callerSlots ∧ sA.stackSp = a := by
     rw [hsAEq, hs1]
-    exact ⟨rfl, rfl, rfl, rfl⟩
-  have hCore := transferChecked_from_prelude hPol hHand hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  have hCore := transferChecked_from_prelude hPol hHand hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2
     (by omega) (by omega) (fun x hx => by rw [hsAEq, stack_preserves_above_accLo (by omega) hS4.2.2.2.2 x hx, hs1])
     (by rw [hsAEq]; exact hS4.1) (by rw [hsAEq]; exact hS4.2.1) (by rw [hsAEq]; exact hS4.2.2.1) (by rw [hsAEq]; exact hS4.2.2.2.1)
-    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hDel0 hNonNat hExec
+    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hDel0 hNonNat hSrcRec hDstRec hAuthRec hExec
   rcases hCore with ⟨hSp, hH, hC, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hD0, hSN, hDN, hSW, hDW, hAuth, hFr⟩
   have hSpEq : a - 344 = s0.stackSp - 376 := by
     apply UInt64.toNat_inj.mp; have : (344 : UInt64).toNat = 344 := rfl; have : (376 : UInt64).toNat = 376 := rfl
@@ -1565,6 +1592,8 @@ theorem tokenTransferCheckedSigned_ok_spec
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1600,7 +1629,7 @@ theorem tokenTransferCheckedSigned_ok_spec
   have ha32 := ptr_add (b := a) 32 32 (by omega)
   rw [show a + 40 = a + 32 + 8 by rw [u64_add_assoc]; rfl,
       show a + 88 = a + 32 + 56 by rw [u64_add_assoc]; rfl] at hOk
-  obtain ⟨sA, hASp, hAH, hAC, _, _, hAPriv, hPdaBuf, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
+  obtain ⟨sA, hASp, hAH, hAC, _, _, ⟨hAPriv, hPdaSlots⟩, hPdaBuf, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
   have hsA0Eq : sA0 = writePubkey s1 a ⟨source, mint, dest, pdaAuthority⟩ := by rw [hsA0, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := source) (v1 := mint) (v2 := dest) (v3 := pdaAuthority) (s := s1) (by omega)
   have hAOut : ∀ x, ¬ inSpanNat a 104 x → sA.mem x = s0.mem x := fun x hx => by
@@ -1610,15 +1639,15 @@ theorem tokenTransferCheckedSigned_ok_spec
   have hEq0 : ∀ p, p.toNat + 8 ≤ a.toNat + 32 → sA.readU64 p = sA0.readU64 p := fun p hp =>
     readU64_eq_of_memEqRange (by omega) fun x hx => hPdaOut x (fun hin => by unfold inSpan at hx; unfold inSpanNat at hin; have : (8 : UInt64).toNat = 8 := rfl; omega)
   have hAEqState : sA.cpiHandler = s0.cpiHandler ∧ sA.callerProgramId = s0.callerProgramId ∧
-      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.stackSp = a := by
-    rw [hAH, hAC, hAPriv, hASp, hsA0Eq, hs1]
-    exact ⟨rfl, rfl, rfl, rfl⟩
-  have hCore := transferChecked_from_prelude hPol hHand hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2
+      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.callerSlots = s0.callerSlots ∧ sA.stackSp = a := by
+    rw [hAH, hAC, hAPriv, hPdaSlots, hASp, hsA0Eq, hs1]
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  have hCore := transferChecked_from_prelude hPol hHand hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2
     (by omega) (by omega) hAbvA (by rw [hEq0 a (by omega), hsA0Eq]; exact hS4.1)
     (by rw [hEq0 _ (by rw [ptr_add 8 8 (by omega)]; omega), hsA0Eq]; exact hS4.2.1)
     (by rw [hEq0 _ (by rw [ptr_add 16 16 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.1)
     (by rw [hEq0 _ (by rw [ptr_add 24 24 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.2.1)
-    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hDel0 hNonNat hExec
+    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hDel0 hNonNat hSrcRec hDstRec hAuthRec hExec
   rcases hCore with ⟨hSp, hH, hC, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hD0, hSN, hDN, hSW, hDW, hAuth, hFr⟩
   have hSpEq : a - 344 = s0.stackSp - 448 := by
     apply UInt64.toNat_inj.mp; have : (344 : UInt64).toNat = 344 := rfl; have : (448 : UInt64).toNat = 448 := rfl
@@ -1654,6 +1683,8 @@ theorem tokenTransferCheckedSigned_ok
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
@@ -1671,7 +1702,7 @@ theorem tokenTransferCheckedSigned_ok
       pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAuthority)) ∧
     (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ SplTransferFootprint source dest x → sPost.mem x = s0.mem x) := by
   rcases tokenTransferCheckedSigned_ok_spec hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW
-    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hOk with
+    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hSrcRec hDstRec hAuthRec hOk with
     ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, hPda, hFr⟩
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22,
     fun hNS => (hPda hNS).1, hFr⟩
@@ -1695,11 +1726,13 @@ theorem cpi_tokenTransferCheckedSigned_implies_pda_and_offCurve
     (hDel0 : s0.readU32 (AccountView.dataPtr source + 72) = 0) (hNonNat : s0.readU32 (AccountView.dataPtr source + 109) = 0)
     (hNotSig : ∀ a ∈ [source, mint, dest, pdaAuthority],
       accKey s0 a = accKey s0 pdaAuthority → accCallerSigner s0 a = false)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAuthority) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAuthority) :=
   (tokenTransferCheckedSigned_ok_spec hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW
-    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hOk).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hNotSig
+    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hSrcRec hDstRec hAuthRec hOk).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hNotSig
 
 /-- **PDA Signer-Seed Uniqueness Helper (`tokenTransferCheckedSigned_pda_seed_unique`)**. -/
 theorem tokenTransferCheckedSigned_pda_seed_unique
@@ -1718,11 +1751,13 @@ theorem tokenTransferCheckedSigned_pda_seed_unique
     (hNotSig : ∀ a ∈ [source, mint, dest, pdaAuthority],
       accKey s0 a = accKey s0 pdaAuthority → accCallerSigner s0 a = false)
     (hUniq : PdaTargetSeedUnique (accKey s0 pdaAuthority) (pda3SeedsBytes tagExp keyExp bumpExp) s0.callerProgramId)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     tagU32 = tagExp ∧ readPubkey s0 keySeedPtr = keyExp ∧ bump = bumpExp :=
   pda3_target_seed_unique hUniq
     ((tokenTransferCheckedSigned_ok hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW
-      hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hOk).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hNotSig)
+      hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hDel0 hNonNat hSrcRec hDstRec hAuthRec hOk).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hNotSig)
 
 /-- **General Frame for Compiled `CPI.tokenTransferCheckedSigned` (`tokenTransferCheckedSigned_general_frame`)**:
     Lightweight preservation/frame helper matching downstream handler needs without requiring
@@ -1738,6 +1773,7 @@ theorem tokenTransferCheckedSigned_general_frame
     (hTokId : accKey s tokProg = splTokenProgId)
     (hSrcOk : ACC_MEM_LO.toNat ≤ src.toNat ∧ src.toNat + 88 + (s.readU64 (src + ABI.accDataLenOffset)).toNat < 2 ^ 64)
     (hDstOk : ACC_MEM_LO.toNat ≤ dst.toNat ∧ dst.toNat + 88 + (s.readU64 (dst + ABI.accDataLenOffset)).toNat < 2 ^ 64)
+    (hSrcRec : ProgramRecordOwn s src) (hDstRec : ProgramRecordOwn s dst)
     (hOk : CPI.tokenTransferCheckedSigned tokProg src mint dst pda amt dec tagU32 keySeedPtr bump s = .ok () s') :
     s'.stackSp = s.stackSp - 448 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
@@ -1767,7 +1803,7 @@ theorem tokenTransferCheckedSigned_general_frame
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨_, sA0, hW3, hOk⟩; have hsA0 := storeU64_ok_elim hW3
   have ha32 := ptr_add (b := a) 32 32 (by omega)
   rw [show a + 40 = a + 32 + 8 by rw [u64_add_assoc]; rfl, show a + 88 = a + 32 + 56 by rw [u64_add_assoc]; rfl] at hOk
-  obtain ⟨sA, hASp, hAH, hAC, _, hASl, _, _, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
+  obtain ⟨sA, hASp, hAH, hAC, _, hASl, ⟨_, hPdaSlots⟩, _, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
   have hsA0Eq : sA0 = writePubkey s1 a ⟨src, mint, dst, pda⟩ := by rw [hsA0, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := src) (v1 := mint) (v2 := dst) (v3 := pda) (s := s1) (by omega)
   have hAOut : ∀ x, ¬ inSpanNat a 104 x → sA.mem x = s.mem x := fun x hx => by
@@ -1789,7 +1825,8 @@ theorem tokenTransferCheckedSigned_general_frame
     have hp := ptr_add (b := a) 24 24 (by omega); rw [hEq0 (a + 24) (by rw [hp]; omega), hsA0Eq]; exact hS4.2.2.2.1
   obtain ⟨sPrep, _, _, proposedMem, _, _, hPrepOut, hAboveEq, _, _, _, _, hSpPost, hHandPost, hCallerPost, hSlotPost,
     hInvProg, hInvDP, hInvDL, hOp12, _, hInvInfos,
-    ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩, hProgSpl, _, hDefOk, hMemPost⟩ :=
+    ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩,
+    ⟨hPrepSlots, hExeSrc, hExeDst⟩, hProgSpl, _, hDefOk, hMemPost⟩ :=
     mirrorExecTransferChecked_base hPol hACah (by rw [hASpEq]; omega) (by rw [hASpEq]; omega)
       (by rw [hEq0 a (by omega), hsA0Eq]; exact hS4.1) hA1 hA2 hA3
       hTokLo hTokNW hTokA hSrcOk.1 (by have := hSrcOk.2; omega) hDstOk.1 (by have := hDstOk.2; omega) hExec
@@ -1809,12 +1846,23 @@ theorem tokenTransferCheckedSigned_general_frame
     sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges sPrep.slot
     sPrep.epochStartTimestamp sPrep.epoch sPrep.leaderScheduleEpoch sPrep.unixTimestamp
     sPrep.rent sPrep.callerSlots
-  obtain ⟨dst', auth', hDstOr, hDstNe, hDstSelf, _, _, hInvRes⟩ :=
+  have hSlotsA : sA.callerSlots = s.callerSlots := by rw [hPdaSlots, hsA0Eq, hs1]; rfl
+  have hRecNo : ∀ acc : AccountView, ProgramRecordOwn s acc → ACC_MEM_LO.toNat ≤ acc.toNat →
+      acc.toNat + 88 < 2 ^ 64 → sA.readU8 (acc + ABI.accIsExecutableOffset) = 0 →
+      cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr acc) := fun acc own lo fits plain => by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [hPrepSlots]
+    exact (ownRec_above own hSlotsA lo fits hAbvA).noProgramRecord plain (keyBytes_of_above lo fits hAboveEq)
+  have hSrcNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr src) :=
+    hRecNo src hSrcRec hSrcOk.1 (by have := hSrcOk.2; omega) hExeSrc
+  have hDstNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr dst) :=
+    hRecNo dst hDstRec hDstOk.1 (by have := hDstOk.2; omega) hExeDst
+  obtain ⟨mint', dst', auth0, auth', _, hDstOr, hDstNe, hDstSelf, _, _, _, _, hInvRes⟩ :=
     resolveDefaultCpiInfos_splTransferChecked_of_metas4 sPrep.mem proposedMem inv _ _ _ _
       hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvInfos
       hInvMLen hMPtrNe0 (by rw [hInvMPtr]; exact hMR0) (by rw [hInvMPtr]; exact hMR1)
-      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hDefOk
-  rcases defaultCpiHandler_splTransferChecked_ok sPrep.mem proposedMem inv _ _ dst' auth' []
+      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hSrcNoRec hDstNoRec hDefOk
+  rcases defaultCpiHandler_splTransferChecked_ok sPrep.mem proposedMem inv _ mint' dst' auth' []
       hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvRes hDefOk with
     ⟨_, _, _, hSrcOwn, _, hDstOwn, hSrcSz, hDstSz, _, _, _, _, _, _, _, _, hSelfEq, _⟩
   dsimp only at hSrcOwn hSrcSz
@@ -2067,6 +2115,7 @@ private theorem sys1SignedTail_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDAbv : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sD.mem x = s0.mem x)
+    (hRec : ProgramRecordOwn s0 pdaAcc) (hDSlots : sD.callerSlots = s0.callerSlots)
     (hOk : sys1SignedTail sysProg pdaAcc b dataLen pdaOff tagU32 keySeedPtr bump sD = .ok () s1) :
     s1.stackSp = b ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧ s1.rent = sD.rent ∧
     ∃ (sPrep : SvmState) (proposedMem : UInt64 → UInt8),
@@ -2086,6 +2135,7 @@ private theorem sys1SignedTail_ok
       inv.progKeyPtr = AccountView.keyPtr sysProg ∧
       inv.dataPtr = b + 112 ∧ inv.dataLen = dataLen ∧ inv.infos = [info0] ∧
       resolveDefaultCpiInfos sPrep.mem inv = some [info0] ∧
+      cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr pdaAcc) ∧
       defaultCpiHandler sPrep.mem inv = (0, proposedMem) ∧
       (∀ a, s1.mem a =
         if cpiAddrWritable sPrep.mem proposedMem inv a (cpiModeOf sPrep inv) then
@@ -2166,9 +2216,21 @@ private theorem sys1SignedTail_ok
     rw [hPdaOut x (fun hin => by unfold inSpanNat at hin; omega),
         hS_Ix.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
         hS_I.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega)]
+  have hExe : s0.readU8 (pdaAcc + ABI.accIsExecutableOffset) = 0 := by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
+    have far : ACC_MEM_LO.toNat ≤ (pdaAcc + ABI.accIsExecutableOffset).toNat := by
+      rw [u64_add_toNat_noWrap (by omega)]; omega
+    exact (hDAbv _ far).symm.trans ((writeMeta_ok hM).1.resolve_left (by decide))
+  have hNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr pdaAcc) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [show sPrep.callerSlots = s0.callerSlots by
+      rw [mirrorWritePdaSigner3_callerSlots hPdaW, writeInstruction_callerSlots hIx, writeAccountInfo_callerSlots hI,
+        writeMeta_callerSlots hM, hDSlots]]
+    exact hRec.noProgramRecord hExe (keyBytes_of_above hAccLo hAccNW hAbv)
   have hInvRes : resolveDefaultCpiInfos sPrep.mem inv = some [info0] :=
     resolveDefaultCpiInfos_metas1 sPrep.mem inv info0 [] hInvInfos hInvMLen hMPtrNe0
       (by rw [hMeta0]; exact memEq32_self sPrep.mem (AccountView.keyPtr pdaAcc))
+      (by rw [hMeta0]; exact hNoRec)
   have hProgSys : isSystemProgInv sPrep.mem inv := by
     rw [isSystemProgInv_iff_readPubkey sPrep inv, hInvProg]; exact (key_eq_abv sysProg hSysLo hSysNW hAbv).trans hSysId
   have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
@@ -2180,7 +2242,7 @@ private theorem sys1SignedTail_ok
         ((writeAccountInfo_rent hI).trans (writeMeta_rent hM))))
   refine ⟨hSp1.trans hPrepSp, hHand1.trans (hPrepHand.trans hHand.symm), hCaller1.trans hPrepCaller, hRent1,
     sPrep, proposedMem,
-    hDataEq, hAbv, hPrepPriv, hProgSys, hPrivValid, hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hDefOk, hMem1,
+    hDataEq, hAbv, hPrepPriv, hProgSys, hPrivValid, hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hNoRec, hDefOk, hMem1,
     fun hNotSig hS0 => ?_⟩
   have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
     (info := info0) rfl hAccLo (by omega) hAbv hNotSig
@@ -2204,6 +2266,7 @@ theorem systemAllocateSigned_ok_spec
     (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 < 2 ^ 64) (hSysId : accKey s0 sysProg = systemProgId)
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 200 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     s0.readU64 (pdaAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s0 pdaAcc = systemProgId ∧
@@ -2235,14 +2298,14 @@ theorem systemAllocateSigned_ok_spec
         mem_writeU32_outside _ _ x _ (by omega) (fun hin => hx ⟨hin.1, by have := hin.2; have : (4 : UInt64).toNat = 4 := rfl; omega⟩)]
   have h12 : (12 : UInt64).toNat = 12 := rfl; have h128 : (128 : UInt64).toNat = 128 := rfl
   have hDEqState : sD1.cpiHandler = s0.cpiHandler ∧ sD1.callerProgramId = s0.callerProgramId ∧
-      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b ∧ sD1.rent = s0.rent := by
+      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.callerSlots = s0.callerSlots ∧ sD1.stackSp = b ∧ sD1.rent = s0.rent := by
     rw [hsD1, hsD0, hsA]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   obtain ⟨hSp1, hH1, hC1, hRentTail, sPrep, proposedMem, hDataEq, hAbv, hPrepPriv, hProgSys, hPrivValid,
-      hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hDefOk, hMem1, hPdaFn⟩ :=
-    sys1SignedTail_ok hPol hHand hDEqState.1 hDEqState.2.1 hDEqState.2.2.1 hDEqState.2.2.2.1
+      hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hNoRec, hDefOk, hMem1, hPdaFn⟩ :=
+    sys1SignedTail_ok hPol hHand hDEqState.1 hDEqState.2.1 hDEqState.2.2.1 hDEqState.2.2.2.2.1
       (by omega) (by omega) (by omega) hSysLo hSysNW hSysId hAccLo (by omega) hSeedLo hSeedNW
-      (stack_preserves_above_accLo (by omega) hWD) hTail
+      (stack_preserves_above_accLo (by omega) hWD) hRec hDEqState.2.2.2.1 hTail
   have hOp8 : memReadU32 sPrep.mem (b + 112) = 8 := by
     show sPrep.readU32 _ = 8
     rw [readU32_eq_of_memEqRange (s1 := sPrep) (s2 := sD0) (by omega) (fun x hx => by
@@ -2303,7 +2366,7 @@ theorem systemAllocateSigned_ok_spec
   refine ⟨hSp1.trans hBufEq, hH1, hC1, hLen0,
     (owner_eq_abv pdaAcc hAccLo (by omega) hAbv).symm.trans ((memIsZero32_iff_readPubkey sPrep _).mp hOwn0),
     accCallerWritable_of_cpi rfl hAccLo (by omega) hAbv hW0', ?_, ?_, fun hNotSig => hPdaFn hNotSig hS0, ?_,
-    hRentTail.trans hDEqState.2.2.2.2⟩
+    hRentTail.trans hDEqState.2.2.2.2.2⟩
   · rw [readU64_eq_of_memEqRange (s1 := s1) (s2 := { SvmState.empty with mem := proposedMem }) (by omega) fun x hx => by
       rw [hMem1 x]
       unfold inSpan at hx
@@ -2327,7 +2390,7 @@ theorem systemAllocateSigned_ok_spec
         unfold inSpan at hy
         omega
       exact cpiCommit_dataLen_byte sPrep.mem proposedMem inv _ x _
-        (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta)
+        (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta hNoRec)
         hWrtMeta (.inl hOwnSys) hNW hOrig (by rw [hLam8]; exact hDLProp.trans hInfo16Prop.symm) hIn]
     exact hDLProp
   · intro x hx
@@ -2339,7 +2402,7 @@ theorem systemAllocateSigned_ok_spec
         omega)
     rw [cpiAddrWritable_mono_mode _ _ _ _ _ (cpiAddrWritable_of_owned_alloc_data
       sPrep.mem proposedMem inv _ space x
-      (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta)
+      (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta hNoRec)
       hWrtMeta hOwnSys hLen0 hInfo16Prop hSpLe hIn)]
     exact hZero x hx
   · intro x hx hNotDL hNotData; rw [hMem1 x]; split
@@ -2356,6 +2419,7 @@ theorem systemAllocateSigned_ok
     (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 < 2 ^ 64) (hSysId : accKey s0 sysProg = systemProgId)
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 200 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     s0.readU64 (pdaAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s0 pdaAcc = systemProgId ∧
@@ -2368,7 +2432,7 @@ theorem systemAllocateSigned_ok
       ¬ inSpan (pdaAcc + ABI.accDataLenOffset) 8 x →
       ¬ inSpanNat (AccountView.dataPtr pdaAcc) space.toNat x → s1.mem x = s0.mem x) ∧
     s1.rent = s0.rent := by
-  rcases systemAllocateSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hSeedLo hSeedNW hOk with
+  rcases systemAllocateSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hSeedLo hSeedNW hRec hOk with
     ⟨h1, h2, h3, h4, h5, h6, h7, h8, hPda, hFr, hRent⟩
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, fun hNS => (hPda hNS).1, hFr, hRent⟩
 
@@ -2384,10 +2448,11 @@ theorem cpi_systemAllocateSigned_implies_pda_and_offCurve
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 + space.toNat < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hNotSig : accCallerSigner s0 pdaAcc = false)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAllocateSigned sysProg pdaAcc space tagU32 keySeedPtr bump s0 = .ok () s1) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAcc) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAcc) :=
-  (systemAllocateSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hSeedLo hSeedNW hOk).2.2.2.2.2.2.2.2.1 hNotSig
+  (systemAllocateSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hSeedLo hSeedNW hRec hOk).2.2.2.2.2.2.2.2.1 hNotSig
 
 /-- **Compiled `CPI.systemAssignSigned` Full State-Level Spec (with Agave Off-Curve Certification)**:
     Returns stack/handler/caller preservation, post-owner equality, frame outside `ownerPtr`, AND
@@ -2401,6 +2466,7 @@ theorem systemAssignSigned_ok_spec
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hNewLo : ACC_MEM_LO.toNat ≤ newOwnerKeyPtr.toNat) (hNewNW : newOwnerKeyPtr.toNat + 32 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 pdaAcc = readPubkey s0 newOwnerKeyPtr ∧
@@ -2429,17 +2495,17 @@ theorem systemAssignSigned_ok_spec
         hsD0, hsA, u64_add_0, mem_writeU32_outside _ _ x _ (by omega) (fun hin => hx ⟨hin.1, by have := hin.2; have : (4 : UInt64).toNat = 4 := rfl; omega⟩)]
   have h36 : (36 : UInt64).toNat = 36 := rfl; have h152 : (152 : UInt64).toNat = 152 := rfl
   have hDEqState : sD1.cpiHandler = s0.cpiHandler ∧ sD1.callerProgramId = s0.callerProgramId ∧
-      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b := by
+      sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.callerSlots = s0.callerSlots ∧ sD1.stackSp = b := by
     rw [hsD1, hsD0, hsA]
-    exact ⟨rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   have hRentD1 : sD1.rent = s0.rent := by
     rw [pubkeyCopy_rent hD1, hsD0, hsA]
     rfl
   obtain ⟨hSp1, hH1, hC1, hRentTail, sPrep, proposedMem, hDataEq, hAbv, hPrepPriv, hProgSys, hPrivValid,
-      hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hDefOk, hMem1, hPdaFn⟩ :=
-    sys1SignedTail_ok hPol hHand hDEqState.1 hDEqState.2.1 hDEqState.2.2.1 hDEqState.2.2.2
+      hInvProg, hInvDP, hInvDL, hInvInfos, hInvRes, hNoRec, hDefOk, hMem1, hPdaFn⟩ :=
+    sys1SignedTail_ok hPol hHand hDEqState.1 hDEqState.2.1 hDEqState.2.2.1 hDEqState.2.2.2.2
       (by omega) (by omega) (by omega) hSysLo hSysNW hSysId hAccLo hAccNW hSeedLo hSeedNW
-      (stack_preserves_above_accLo (by omega) hWD) hTail
+      (stack_preserves_above_accLo (by omega) hWD) hRec hDEqState.2.2.2.1 hTail
   have hOp1 : memReadU32 sPrep.mem (b + 112) = 1 := by
     show sPrep.readU32 _ = 1
     rw [readU32_eq_of_memEqRange (s1 := sPrep) (s2 := sD0) (by omega) (fun x hx => by
@@ -2517,7 +2583,7 @@ theorem systemAssignSigned_ok_spec
         rw [hDiff]; exact UInt64.lt_iff_toNat_lt.mpr (by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]; have : (32 : UInt64).toNat = 32 := rfl; omega)
       rw [hMem1 _]
       rw [cpiAddrWritable_mono_mode _ _ _ _ _ (cpiAddrWritable_of_owned_owner sPrep.mem proposedMem inv _ _
-        (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta)
+        (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ [] hInvInfos hPrivValid hWrtMeta hNoRec)
         hWrtMeta hOwnSys hIn32)]
       have hMod : (UInt64.ofNat i).toNat = i := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
       rw [hPropCopy]; unfold memCopyBytes; rw [hDiff]; simp only [hMod, hi, ↓reduceIte]
@@ -2535,6 +2601,7 @@ theorem systemAssignSigned_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ pdaAcc.toNat) (hAccNW : pdaAcc.toNat + 88 < 2 ^ 64)
     (hNewLo : ACC_MEM_LO.toNat ≤ newOwnerKeyPtr.toNat) (hNewNW : newOwnerKeyPtr.toNat + 32 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 pdaAcc = readPubkey s0 newOwnerKeyPtr ∧
@@ -2545,7 +2612,7 @@ theorem systemAssignSigned_ok
     (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
       ¬ inSpanNat (AccountView.ownerPtr pdaAcc) 32 x → s1.mem x = s0.mem x) ∧
     s1.rent = s0.rent := by
-  rcases systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hOk with
+  rcases systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hRec hOk with
     ⟨h1, h2, h3, h4, hNe, hFr, hRent⟩
   exact ⟨h1, h2, h3, h4,
     (fun hne => by
@@ -2567,10 +2634,11 @@ theorem cpi_systemAssignSigned_implies_pda_and_offCurve
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hOwnerNe : accOwner s0 pdaAcc ≠ readPubkey s0 newOwnerKeyPtr)
     (hNotSig : accCallerSigner s0 pdaAcc = false)
+    (hRec : ProgramRecordOwn s0 pdaAcc)
     (hOk : CPI.systemAssignSigned sysProg pdaAcc newOwnerKeyPtr tagU32 keySeedPtr bump s0 = .ok () s1) :
     pdaDerive (pda3SeedsBytes tagU32 (readPubkey s0 keySeedPtr) bump) s0.callerProgramId = pubkeyToBytes (accKey s0 pdaAcc) ∧
     ConcreteIsOffCurvePda (accKey s0 pdaAcc) :=
-  ((systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hOk).2.2.2.2.1 hOwnerNe).2.2 hNotSig
+  ((systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hRec hOk).2.2.2.2.1 hOwnerNe).2.2 hNotSig
 
 /-- **Compiled `CPI.tokenInitializeAccount3` State-Level Spec**, for any handler that answers this call as
 `defaultCpiHandler`, as one of `CpiPolicyAgave` or `CpiPolicyNested` does. The last conjunct gives the bytes after the
@@ -2584,6 +2652,7 @@ theorem tokenInitializeAccount3_ok
     (hAccLo : ACC_MEM_LO.toNat ≤ acc.toNat) (hAccNW : acc.toNat + 253 < 2 ^ 64)
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hOwnLo : ACC_MEM_LO.toNat ≤ ownerKeyPtr.toNat) (hOwnNW : ownerKeyPtr.toNat + 32 < 2 ^ 64)
+    (hRec : ProgramRecordOwn s0 acc)
     (hOk : CPI.tokenInitializeAccount3 tokProg acc mint ownerKeyPtr s0 = .ok () s1) :
     s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
     accOwner s1 acc = splTokenProgId ∧ s1.readU64 (acc + ABI.accDataLenOffset) = 165 ∧
@@ -2712,22 +2781,43 @@ theorem tokenInitializeAccount3_ok
     rw [hS_Ix.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
         hS_I1.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
         hS_I0.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega)]
-  obtain ⟨mint', hMintOr, hMintKey32, hInvRes⟩ :=
+  have hExe : s0.readU8 (acc + ABI.accIsExecutableOffset) = 0 := by
+    have small : (ABI.accIsExecutableOffset : UInt64).toNat ≤ 8 := by decide
+    have far : ACC_MEM_LO.toNat ≤ (acc + ABI.accIsExecutableOffset).toNat := by
+      rw [u64_add_toNat_noWrap (by omega)]; omega
+    have before : sD1.mem (acc + ABI.accIsExecutableOffset) = s0.mem (acc + ABI.accIsExecutableOffset) :=
+      hWD _ (fun hin => by unfold inSpanNat at hin; omega)
+    exact before.symm.trans ((writeMeta_ok hM0).1.resolve_left (by decide))
+  have hNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr acc) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [show sPrep.callerSlots = s0.callerSlots by
+      rw [writeInstruction_callerSlots hIx, writeAccountInfo_callerSlots hI1, writeAccountInfo_callerSlots hI0,
+        writeMeta_callerSlots hM1, writeMeta_callerSlots hM0, hsD1, hsD0, hsA]
+      rfl]
+    exact hRec.noProgramRecord hExe (keyBytes_of_above hAccLo (by omega) hAbv)
+  obtain ⟨b0, a', mint', hB0, hB0Key, hT0, hT1, hInvRes⟩ :=
     resolveDefaultCpiInfos_metas2_any sPrep.mem inv _ _ [] hInvInfos hInvMLen hMPtrNe0
       (by rw [hMeta0]; exact memEq32_self sPrep.mem (AccountView.keyPtr acc))
       (by rw [hMeta1]; exact memEq32_self sPrep.mem (AccountView.keyPtr mint))
+  rw [hT0.eq_of_noProgramRecord (by rw [hMeta0]; exact hNoRec)] at hInvRes
+  rw [hMeta1] at hT1
+  have hMintKey32 : memEq32 sPrep.mem mint'.keyPtr (AccountView.keyPtr mint) = true :=
+    memEq32_trans sPrep.mem _ _ _ (hT1.key (by
+      rcases hB0 with hEq | hEq
+      · rw [hEq] at hB0Key ⊢
+        exact hB0Key
+      · rw [hEq]
+        exact memEq32_self sPrep.mem _)) hB0Key
   rcases defaultCpiHandler_splInitializeAccount3_ok sPrep.mem proposedMem inv _ mint' [] hProgSpl
       (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp18) hInvRes hDefOk with
     ⟨hW0, hAccOwn, hAccSz, _, _, hSt1, _, hRest⟩
   have hMintKP : readPubkey sPrep mint'.keyPtr = readPubkey sPrep (AccountView.keyPtr mint) :=
     (memEq32_iff_readPubkey sPrep mint'.keyPtr (AccountView.keyPtr mint)).mp hMintKey32
   have hMintNW' : mint'.keyPtr.toNat + 32 < 2 ^ 64 := by
-    rcases hMintOr with hEq | hEq
-    · rw [hEq]
-      dsimp only
-      rw [keyPtr_toNat_of_lt (by omega)]
-      omega
-    · rw [hEq]
+    rcases hT1 with hSame | ⟨cs, _, _, _, hIs⟩
+    · rw [hSame]
+      rcases hB0 with hEq | hEq <;> rw [hEq] <;> dsimp only <;> rw [keyPtr_toNat_of_lt (by omega)] <;> omega
+    · rw [hIs]
       dsimp only
       rw [keyPtr_toNat_of_lt (by omega)]
       omega
@@ -2792,7 +2882,7 @@ theorem tokenInitializeAccount3_ok
         omega)
     rw [cpiAddrWritable_mono_mode _ _ _ _ _ (cpiAddrWritable_of_owned_data
       sPrep.mem proposedMem inv _ x
-      (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ _ hInvInfos hPrivValid hWrtMeta)
+      (mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ _ hInvInfos hPrivValid hWrtMeta hNoRec)
       hWrtMeta hAccOwn
       (by
         rw [hAccSz]
@@ -3489,6 +3579,8 @@ private theorem mirrorExecTransferChecked_general_core
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     let buf := s0.stackSp - 344
@@ -3525,7 +3617,8 @@ private theorem mirrorExecTransferChecked_general_core
         amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
   obtain ⟨sPrep, sI0, sI2, proposedMem, hAbvI0, hAbvI2, hPrepOut, hAboveEq, hPrepSp, hPrepHand, hPrepCaller,
     hPrepPriv, hSpPost, hHandPost, hCallerPost, hSlotPost, hInvProg, hInvDP, hInvDL, hOp12, hAmt,
-    hInvInfos, ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩, hProgSpl, hPrivValid, hDefOk, hMemPost⟩ :=
+    hInvInfos, ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩,
+    ⟨hPrepSlots, hExeSrc, hExeDst⟩, hProgSpl, hPrivValid, hDefOk, hMemPost⟩ :=
     mirrorExecTransferChecked_base_of_model hModel hHand hSpLo hSpHi hAcc0 hAcc1 hAcc2 hAcc3 hTokLo (by omega)
       hTokId hSrcLo (by omega) hDstLo (by omega) hExec
   have hRS1 := accHeader_eq_of_above hMintLo (by omega) hAbvI0
@@ -3546,11 +3639,23 @@ private theorem mirrorExecTransferChecked_general_core
       have hEqP : accKey sPrep source = accKey sPrep dest := (memEq32_iff_readPubkey sPrep _ _).mp heq
       rw [key_eq_abv source hSrcLo (by omega) hAboveEq, key_eq_abv dest hDstLo (by omega) hAboveEq] at hEqP
       exact hEqP
-  obtain ⟨dst', auth', _, hDstEq, _, hAuthMem, hAuthKey, hInvRes⟩ :=
+  have hSrcNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr source) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [hPrepSlots]
+    exact hSrcRec.noProgramRecord hExeSrc (keyBytes_of_above hSrcLo (by omega) hAboveEq)
+  have hDstNoRec : cpiNoProgramRecord sPrep.mem inv.callerSlots (AccountView.keyPtr dest) := by
+    change cpiNoProgramRecord sPrep.mem sPrep.callerSlots _
+    rw [hPrepSlots]
+    exact hDstRec.noProgramRecord hExeDst (keyBytes_of_above hDstLo (by omega) hAboveEq)
+  obtain ⟨mint', dst', auth0, auth', hTm, _, hDstEq, _, hMintDst, hAuthMem, hAuthKey0, hTa, hInvRes⟩ :=
     resolveDefaultCpiInfos_splTransferChecked_of_metas4 sPrep.mem proposedMem inv _ _ _ _
       hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvInfos
       hInvMLen hMPtrNe0 (by rw [hInvMPtr]; exact hMR0) (by rw [hInvMPtr]; exact hMR1)
-      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hDefOk
+      (by rw [hInvMPtr]; exact hMR2) (by rw [hInvMPtr]; exact hMR3) hSrcNoRec hDstNoRec hDefOk
+  have hMintKey : memEq32 sPrep.mem mint'.keyPtr (AccountView.keyPtr mint) = true :=
+    hTm.key (memEq32_self sPrep.mem _)
+  have hAuthKey' : memEq32 sPrep.mem auth'.keyPtr (AccountView.keyPtr authority) = true :=
+    memEq32_trans sPrep.mem _ _ _ (hTa.key hAuthKey0) hAuthKey0
   have hDstEq' : dst' = tcInfo s0 (b + 216) dest := hDstEq hNotSelf
   subst hDstEq'
   have hTC := defaultCpiHandler_splTransferChecked_ok sPrep.mem proposedMem inv _ _ _ auth' []
@@ -3583,7 +3688,7 @@ private theorem mirrorExecTransferChecked_general_core
     hProgSpl (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp12) hInvRes hNotSelf
     (by dsimp only; omega) (by dsimp only; omega) (by dsimp only; omega) (by dsimp only; omega)
     hDisj hDisjSL hDisjSLD hDisjDL hDisjDLD hDefOk
-  rcases hFull with ⟨hW0, hW2, hS3, hSrcOwn, hDstOwn, hSrcSz, hDstSz, hSrcSt, hDstSt, hSrcMint, hSrcDstMint, hNatEqP, hAuth,
+  rcases hFull with ⟨hW0, hW2, hS3, hSrcOwn, hDstOwn, hSrcSz, hDstSz, hSrcSt, hDstSt, hSrcMint', hSrcDstMint, hNatEqP, hAuth,
     hBalLe, hNoOvP, hSrcBalP, hDstBalP, hGenFr, hMidFr, hTight, hLam⟩
   rw [hInvDP, hAmt] at hBalLe hNoOvP hSrcBalP hDstBalP hLam
   have hCpiW : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
@@ -3647,6 +3752,8 @@ private theorem mirrorExecTransferChecked_general_core
   have hDstOwnEq : accOwner s0 dest = splTokenProgId := by
     have h1 : accOwner sPrep dest = accKey sPrep tokProg := by unfold accOwner accKey; rw [← hInvProg]; exact (memEq32_iff_readPubkey sPrep _ _).mp hDstOwn
     rw [owner_eq_abv dest hDstLo (by omega) hAboveEq, key_eq_abv tokProg hTokLo hTokNW hAboveEq] at h1; exact h1.trans hTokId
+  have hSrcMint : memEq32 sPrep.mem (AccountView.dataPtr source) (AccountView.keyPtr mint) = true :=
+    memEq32_trans sPrep.mem _ _ _ hSrcMint' hMintKey
   have hSrcMintEq : readPubkey s0 (AccountView.dataPtr source) = accKey s0 mint := by
     have h1 : readPubkey sPrep (AccountView.dataPtr source) = accKey sPrep mint := (memEq32_iff_readPubkey sPrep _ _).mp hSrcMint
     rw [pk_eq_abv (AccountView.dataPtr source) (by omega) (by omega) hAboveEq, key_eq_abv mint hMintLo (by omega) hAboveEq] at h1; exact h1
@@ -3658,7 +3765,7 @@ private theorem mirrorExecTransferChecked_general_core
     · left
       have hEqA : memEq32 sPrep.mem (AccountView.dataPtr source + 32) (AccountView.keyPtr authority) = true := by
         rw [← memEq32_congr_right sPrep.mem (AccountView.dataPtr source + 32) auth'.keyPtr
-          (AccountView.keyPtr authority) hAuthKey]
+          (AccountView.keyPtr authority) hAuthKey']
         exact h
       have h1 : splOwner sPrep source = accKey sPrep authority := (memEq32_iff_readPubkey sPrep _ _).mp hEqA
       unfold splOwner SPL_TOKEN_OWNER_OFF at h1 ⊢
@@ -3688,14 +3795,10 @@ private theorem mirrorExecTransferChecked_general_core
     splTransfer_post_reads_u32 (s0 := s0) (sPost := sPost) hSrcLo hSrcNW' hDstLo hDstNW' hSlotDisjNat hPostGen hPostMid hTightPost
   have hSrcAct : tcInfo s0 (b + 104) source ∈ cpiActiveInfos sPrep.mem inv :=
     mem_cpiActiveInfos_of_writable_head sPrep.mem inv _ _ hInvInfos hPrivValid
-      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hW0)
+      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 0 _ hW0) hSrcNoRec
   have hDstAct : tcInfo s0 (b + 216) dest ∈ cpiActiveInfos sPrep.mem inv :=
     resolveDefaultCpiInfos_splTransferChecked_dest_active sPrep.mem inv
-      _ _ _ _ auth'
-      hPrivValid hInvInfos hInvMLen hMPtrNe0
-      (hInvMPtr ▸ hMR0) (hInvMPtr ▸ hMR1)
-      (hInvMPtr ▸ hMR2) (hInvMPtr ▸ hMR3)
-      hInvRes hNotSelf hMintSz0 hDstSz
+      _ _ _ _ hPrivValid hInvInfos hNotSelf hMintDst hDstNoRec
       (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv 2 _ hW2)
   have lam : SplTransferLamports s0 sPost source dest amount := by
     apply transferLamports_of_above hSrcLo (by omega) hDstLo (by omega) hAboveEq
@@ -3720,7 +3823,7 @@ private theorem mirrorExecTransferChecked_general_core
         readPubkey sPrep (AccountView.dataPtr source + off) = accKey sPrep authority := fun off h =>
       (memEq32_iff_readPubkey sPrep _ _).mp (by
         rw [← memEq32_congr_right sPrep.mem (AccountView.dataPtr source + off) auth'.keyPtr
-          (AccountView.keyPtr authority) hAuthKey]
+          (AccountView.keyPtr authority) hAuthKey']
         exact h)
     have key := key_eq_abv authority hAuthLo hAuthNW hAboveEq
     have h32 : (AccountView.dataPtr source + 32).toNat = source.toNat + 120 := by
@@ -3785,42 +3888,43 @@ private theorem mirrorExecTransferChecked_general_core
       change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
       rwa [hPrepPriv] at hw
     exact accCallerWritable_of_cpi rfl hDstLo (by omega) hAboveEq hW2'
-  · have hCheckAuth : ∀ (acc : AccountView) (p : Ptr),
-        acc ∈ [source, mint, dest, authority] →
-        ACC_MEM_LO.toNat ≤ acc.toNat → acc.toNat + 88 < 2 ^ 64 →
-        auth' = tcInfo s0 p acc →
-        (∃ a ∈ [source, mint, dest, authority],
-          accKey s0 a = accKey s0 authority ∧ accCallerSigner s0 a = true) ∨
-        ∃ sPrep : SvmState, (∀ x : UInt64, ¬ inSpanNat b 344 x → sPrep.mem x = s0.mem x) ∧
-          cpiSignedBySeeds sPrep.mem s0.callerProgramId (AccountView.keyPtr authority)
-            signersPtr (if signersPtr == 0 then 0 else 1) = true := by
-      intro acc p hAccMem hAccLo hAccNW hEqInfo
-      subst hEqInfo
-      by_cases hSig : accCallerSigner s0 acc = true
-      · left
-        have hK : accKey sPrep acc = accKey sPrep authority :=
-          (memEq32_iff_readPubkey sPrep _ _).mp hAuthKey
-        rw [key_eq_abv acc hAccLo hAccNW hAboveEq, key_eq_abv authority hAuthLo hAuthNW hAboveEq] at hK
-        exact ⟨acc, hAccMem, hK, hSig⟩
-      · right
-        refine ⟨sPrep, hPrepOut, ?_⟩
-        have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
-        have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
-          (info := tcInfo s0 p acc) rfl hAccLo (by omega) hAboveEq hSigF
-        have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
-            (tcInfo s0 p acc)).1 = false := by
-          change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
-          rw [hPrepPriv]
-          exact hF
-        have hSd := signedBySeeds_of_cpi_nonSigner hF' hS3
-        rw [show inv.callerProgramId = s0.callerProgramId from hPrepCaller] at hSd
-        rwa [cpiSignedBySeeds_congr_keyPtr sPrep.mem s0.callerProgramId
-          (AccountView.keyPtr acc) (AccountView.keyPtr authority) _ _ hAuthKey] at hSd
-    rcases hAuthMem with hEq | hEq | hEq | hEq
-    · exact hCheckAuth source (b + 104) (by simp) hSrcLo (by omega) hEq
-    · exact hCheckAuth mint (b + 160) (by simp) hMintLo (by omega) hEq
-    · exact hCheckAuth dest (b + 216) (by simp) hDstLo (by omega) hEq
-    · exact hCheckAuth authority (b + 272) (by simp) hAuthLo (by omega) hEq
+  · have hAuthKeys : memReadBytes sPrep.mem (AccountView.keyPtr authority) 32 =
+        memReadBytes s0.mem (AccountView.keyPtr authority) 32 := keyBytes_of_above hAuthLo (by omega) hAboveEq
+    obtain ⟨acc, hAccMem, hAccLo, hAccNW, hLam, hAccKey, hAuthKey⟩ :
+        ∃ acc : AccountView, acc ∈ [source, mint, dest, authority] ∧ ACC_MEM_LO.toNat ≤ acc.toNat ∧
+          acc.toNat + 88 < 2 ^ 64 ∧ auth'.lamportsPtr = acc + ABI.accLamportsOffset ∧
+          memEq32 sPrep.mem (AccountView.keyPtr acc) (AccountView.keyPtr authority) = true ∧
+          memEq32 sPrep.mem auth'.keyPtr (AccountView.keyPtr authority) = true := by
+      rcases hTa with hSame | ⟨cs, hAmong, hProgram, hKey, hIs⟩
+      · rcases hAuthMem with hEq | hEq | hEq | hEq
+        all_goals rw [hSame, hEq]; rw [hEq] at hAuthKey0
+        · exact ⟨source, by simp, hSrcLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨mint, by simp, hMintLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨dest, by simp, hDstLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+        · exact ⟨authority, by simp, hAuthLo, by omega, rfl, hAuthKey0, hAuthKey0⟩
+      · rw [show inv.callerSlots = s0.callerSlots from hPrepSlots] at hAmong
+        rw [hIs]
+        exact ⟨authority, by simp, hAuthLo, by omega, (hAuthRec cs hAmong hProgram (hKey.trans hAuthKeys)).1,
+          memEq32_self sPrep.mem _, memEq32_self sPrep.mem _⟩
+    by_cases hSig : accCallerSigner s0 acc = true
+    · left
+      have hK : accKey sPrep acc = accKey sPrep authority :=
+        (memEq32_iff_readPubkey sPrep _ _).mp hAccKey
+      rw [key_eq_abv acc hAccLo hAccNW hAboveEq, key_eq_abv authority hAuthLo hAuthNW hAboveEq] at hK
+      exact ⟨acc, hAccMem, hK, hSig⟩
+    · right
+      refine ⟨sPrep, hPrepOut, ?_⟩
+      have hSigF : accCallerSigner s0 acc = false := Bool.eq_false_iff.mpr hSig
+      have hF := accCallerSigner_false_of_cpi (s0 := s0) (sPrep := sPrep)
+        (info := auth') hLam hAccLo (by omega) hAboveEq hSigF
+      have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem auth').1 = false := by
+        change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
+        rw [hPrepPriv]
+        exact hF
+      have hSd := signedBySeeds_of_cpi_nonSigner hF' hS3
+      rw [show inv.callerProgramId = s0.callerProgramId from hPrepCaller] at hSd
+      rwa [cpiSignedBySeeds_congr_keyPtr sPrep.mem s0.callerProgramId
+        auth'.keyPtr (AccountView.keyPtr authority) _ _ hAuthKey] at hSd
   · unfold splState SPL_TOKEN_STATE_OFF SvmState.readU8; rw [← hAboveEq _ (by omega)]; exact hSrcSt
   · unfold splState SPL_TOKEN_STATE_OFF SvmState.readU8; rw [← hAboveEq _ (by omega)]; exact hDstSt
 
@@ -3831,7 +3935,7 @@ private theorem transferChecked_general_from_prelude
     {amount : UInt64} {decimals : UInt8} {s0 sA sPost : SvmState}
     (hHand : s0.cpiHandler = hCpi) (hAH : sA.cpiHandler = s0.cpiHandler)
     (hAC : sA.callerProgramId = s0.callerProgramId) (hASl : sA.slot = s0.slot)
-    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges) (hASp : sA.stackSp = a)
+    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges) (hASlots : sA.callerSlots = s0.callerSlots) (hASp : sA.stackSp = a)
     (hALo : 344 ≤ a.toNat) (hAHi : a.toNat ≤ STACK_MEM_HI.toNat)
     (hAbvA : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = s0.mem x)
     (hA0 : sA.readU64 a = source) (hA1 : sA.readU64 (a + 8) = mint)
@@ -3845,6 +3949,8 @@ private theorem transferChecked_general_from_prelude
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hExec : mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     (sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
@@ -3891,7 +3997,10 @@ private theorem transferChecked_general_from_prelude
     hA0 hA1 hA2 hA3 hTokLo hTokNW ((key_eq_abv tokProg hTokLo hTokNW hAbvA).trans hTokId)
     hSrcLo (by rw [hSrcLen]; exact hSrcNW) hDstLo (by rw [hDstLen]; exact hDstNW) hMintLo hMintNW hAuthLo hAuthNW
     (by rw [key_eq_abv source hSrcLo (by omega) hAbvA, key_eq_abv dest hDstLo (by omega) hAbvA]; exact hDistinct)
-    hSlotsDisj hExec
+    hSlotsDisj
+    (ownRec_above hSrcRec hASlots hSrcLo (by omega) hAbvA) (ownRec_above hDstRec hASlots hDstLo (by omega) hAbvA)
+    (ownRec_above hAuthRec hASlots hAuthLo (by omega) hAbvA)
+    hExec
   obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hSO0, hDO0, hSL0, hDL0, hSS0, hDS0, hLam⟩
@@ -3983,6 +4092,8 @@ theorem tokenTransferChecked_general_ok_of_model
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     (sPost.stackSp = s0.stackSp - 376 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4027,14 +4138,14 @@ theorem tokenTransferChecked_general_ok_of_model
   have hsAEq : sA = writePubkey s1 a ⟨source, mint, dest, authority⟩ := by rw [hsA, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := source) (v1 := mint) (v2 := dest) (v3 := authority) (s := s1) (by omega)
   have hAEqState : sA.cpiHandler = s0.cpiHandler ∧ sA.callerProgramId = s0.callerProgramId ∧ sA.slot = s0.slot ∧
-      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.stackSp = a := by
+      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.callerSlots = s0.callerSlots ∧ sA.stackSp = a := by
     rw [hsAEq, hs1]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hCore := transferChecked_general_from_prelude hModel hHand
-    hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2
+    hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2.1 hAEqState.2.2.2.2.2
     (by omega) (by omega) (fun x hx => by rw [hsAEq, stack_preserves_above_accLo (by omega) hS4.2.2.2.2 x hx, hs1])
     (by rw [hsAEq]; exact hS4.1) (by rw [hsAEq]; exact hS4.2.1) (by rw [hsAEq]; exact hS4.2.2.1) (by rw [hsAEq]; exact hS4.2.2.2.1)
-    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hExec
+    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hSrcRec hDstRec hAuthRec hExec
   obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
@@ -4064,6 +4175,8 @@ theorem tokenTransferChecked_general_ok
     (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 authority)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 376 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4092,7 +4205,7 @@ theorem tokenTransferChecked_general_ok
     SplTransferLamports s0 sPost source dest amount :=
   (tokenTransferChecked_general_ok_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
     hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo
-    hAuthNW hDistinct hSlotsDisj hOk).1
+    hAuthNW hDistinct hSlotsDisj hSrcRec hDstRec hAuthRec hOk).1
 
 /-- **General Compiled `CPI.tokenTransferCheckedSigned` (PDA-Signed + Off-Curve) State-Level Spec** — NO
     `delegate`/`isNative` side conditions (native & non-native, delegated & non-delegated source). -/
@@ -4111,6 +4224,8 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     (sPost.stackSp = s0.stackSp - 448 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4161,7 +4276,7 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
   have ha32 := ptr_add (b := a) 32 32 (by omega)
   rw [show a + 40 = a + 32 + 8 by rw [u64_add_assoc]; rfl,
       show a + 88 = a + 32 + 56 by rw [u64_add_assoc]; rfl] at hOk
-  obtain ⟨sA, hASp, hAH, hAC, _, hASl, hAPriv, hPdaBuf, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
+  obtain ⟨sA, hASp, hAH, hAC, _, hASl, ⟨hAPriv, hPdaSlots⟩, hPdaBuf, hPdaOut, hExec⟩ := pda3_stores_bind_ok (by omega) hOk
   have hsA0Eq : sA0 = writePubkey s1 a ⟨source, mint, dest, pdaAuthority⟩ := by rw [hsA0, hs4, hs3, hs2, u64_add_0]; rfl
   have hS4 := store4_u64_spec (a := a) (v0 := source) (v1 := mint) (v2 := dest) (v3 := pdaAuthority) (s := s1) (by omega)
   have hAOut : ∀ x, ¬ inSpanNat a 104 x → sA.mem x = s0.mem x := fun x hx => by
@@ -4171,16 +4286,16 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
   have hEq0 : ∀ p, p.toNat + 8 ≤ a.toNat + 32 → sA.readU64 p = sA0.readU64 p := fun p hp =>
     readU64_eq_of_memEqRange (by omega) fun x hx => hPdaOut x (fun hin => by unfold inSpan at hx; unfold inSpanNat at hin; have : (8 : UInt64).toNat = 8 := rfl; omega)
   have hAEqState : sA.cpiHandler = s0.cpiHandler ∧ sA.callerProgramId = s0.callerProgramId ∧ sA.slot = s0.slot ∧
-      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.stackSp = a := by
-    rw [hAH, hAC, hASl, hAPriv, hASp, hsA0Eq, hs1]
-    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+      sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sA.callerSlots = s0.callerSlots ∧ sA.stackSp = a := by
+    rw [hAH, hAC, hASl, hAPriv, hPdaSlots, hASp, hsA0Eq, hs1]
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hCore := transferChecked_general_from_prelude hModel hHand
-    hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2
+    hAEqState.1 hAEqState.2.1 hAEqState.2.2.1 hAEqState.2.2.2.1 hAEqState.2.2.2.2.1 hAEqState.2.2.2.2.2
     (by omega) (by omega) hAbvA (by rw [hEq0 a (by omega), hsA0Eq]; exact hS4.1)
     (by rw [hEq0 _ (by rw [ptr_add 8 8 (by omega)]; omega), hsA0Eq]; exact hS4.2.1)
     (by rw [hEq0 _ (by rw [ptr_add 16 16 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.1)
     (by rw [hEq0 _ (by rw [ptr_add 24 24 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.2.1)
-    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hExec
+    hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hSrcRec hDstRec hAuthRec hExec
   obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
@@ -4221,6 +4336,8 @@ theorem tokenTransferCheckedSigned_general_ok_spec
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr
         bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧
@@ -4253,7 +4370,7 @@ theorem tokenTransferCheckedSigned_general_ok_spec
     SplTransferLamports s0 sPost source dest amount :=
   (tokenTransferCheckedSigned_general_ok_spec_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
     hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo
-    hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hOk).1
+    hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hSrcRec hDstRec hAuthRec hOk).1
 
 /-- **General Compiled `CPI.tokenTransferCheckedSigned` (PDA-Signed) State-Level Spec** (no `delegate`/`isNative`
     side conditions): as `tokenTransferCheckedSigned_general_ok_spec` without the off-curve conjunct. -/
@@ -4271,6 +4388,8 @@ theorem tokenTransferCheckedSigned_general_ok
     (hAuthLo : ACC_MEM_LO.toNat ≤ pdaAuthority.toNat) (hAuthNW : pdaAuthority.toNat + 88 < 2 ^ 64)
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
+    (hSrcRec : ProgramRecordOwn s0 source) (hDstRec : ProgramRecordOwn s0 dest)
+    (hAuthRec : ProgramRecordOwn s0 pdaAuthority)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
     sPost.stackSp = s0.stackSp - 448 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
@@ -4298,7 +4417,7 @@ theorem tokenTransferCheckedSigned_general_ok
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 := by
   rcases tokenTransferCheckedSigned_general_ok_spec hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW
-    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hOk with
+    hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hSrcRec hDstRec hAuthRec hOk with
     ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25,
       h26, hPda, hF1, hF2, hP1, hP2, hP3, hP4, hP5, hP6, _⟩
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, h16, h17, h18, h19, h20, h21, h22, h23, h24, h25,
