@@ -33,6 +33,7 @@ import LeanSVM.Compiler.CertChunk
 import LeanSVM.Compiler.CellCheck
 import LeanSVM.Compiler.FramePlaced
 import LeanSVM.SBPF.UniqueLabels
+import LeanSVM.Compiler.LabelTree
 
 set_option autoImplicit false
 
@@ -1296,6 +1297,10 @@ private def renderOptChain (name raw opt : String) (rendered : List RenderedStep
       s!"    (by kernel_rfl) {name}Step_{k}\n")
   (units, join)
 
+private def renderLabelTree : ElfReplay.LabelTree → String
+  | .leaf => ".leaf"
+  | .node h key pc l r => s!"(.node {h} {key} {pc} {renderLabelTree l} {renderLabelTree r})"
+
 /-- A certificate module in the pieces that may be compiled apart: `base` holds what the
     theorems of the others need, `chunks` and `side` are theorems that need nothing but `base`, `rest` uses
     them. The first of `side` is far dearer than any other. -/
@@ -1325,6 +1330,7 @@ def importLines (targetMod : String) (allocates : Bool) : String :=
   "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
   "import LeanSVM.Compiler.FramePlaced\n" ++
   "import LeanSVM.SBPF.UniqueLabels\n" ++
+  "import LeanSVM.Compiler.LabelTree\n" ++
   (if allocates then "import LeanSVM.Compiler.CellCheck\n" else "")
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
@@ -1585,8 +1591,22 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "noncomputable section\n\n" ++
     s!"namespace {modName}\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
-  let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++
-    "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
+  let encodeAt := "(if optProg.rodata.size > 0 then 8 else 0)\n    optProg.rodata.size"
+  let encodeText := "_root_.LeanSVM.Compiler.ElfReplay.encodeList finalLabels " ++ encodeAt
+  -- The pieces are encoded with a tree of the labels: `findLabelPc` walks them all, comparing names.
+  let encodeTree := "_root_.LeanSVM.Compiler.ElfReplay.encodeListAt labelTree.find " ++ encodeAt
+  let labelNames := labelRes.1.map fun p => (p.1.toList, p.2)
+  let labelTree := ElfReplay.LabelTree.build (labelNames.map ElfReplay.LabelTree.entry) .leaf
+  let labelData :=
+    "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
+    "def labelNames : _root_.List (_root_.List _root_.Char × _root_.Nat) :=\n  data_term% " ++
+    wrapLines 4 116 (collapseSpaces (reprStr labelNames)) ++ "\n\n" ++
+    "def labelTree : _root_.LeanSVM.Compiler.ElfReplay.LabelTree :=\n  data_term% " ++
+    wrapLines 4 116 (renderLabelTree labelTree) ++ "\n\n" ++
+    "theorem labelTable : ∀ name pc, labelTree.find name = .ok pc →\n" ++
+    "    _root_.LeanSVM.Compiler.ElfReplay.findLabelPc finalLabels name = .ok pc :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.LabelTree.findLabelPc_of_tree finalLabels labelNames labelTree\n" ++
+    "    (by decide +kernel) (by kernel_rfl)\n\n"
   let abi := LowerABIEndToEnd.buildABITables ctx
   let lowerText := renderLowerData ev.monoProg ev.lowerCert (abi.badBodyNodes.map (·.id))
   let progDefs :=
@@ -1605,7 +1625,6 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
     renderWholeInsns res.insns ++
-    "def finalLabels : _root_.List (_root_.String × _root_.Nat) :=\n  " ++ labelsFormatted ++ "\n\n" ++
     "def frameCert : _root_.LeanSVM.Compiler.RuntimeFrameSafety.FrameLayoutCert :=\n" ++ fmtCompact 2
     (reprStr layout) ++ "\n\n"
   let spillData := renderSpillCert "spillCert" spillCert
@@ -1666,7 +1685,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     pieceUnits := pieceUnits.push <|
       s!"def pieceI_{k} : _root_.List _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr xs) ++ "\n\n" ++
       s!"def pieceB_{k} : _root_.List _root_.UInt8 :=\n" ++ fmtCompact 2 (reprStr bytes.data.toList) ++ "\n\n" ++
-      s!"theorem pieceOk_{k} : {encodeText} {pc} pieceI_{k}\n    = .ok (pieceB_{k}, {next}) := by kernel_rfl\n"
+      s!"theorem pieceOk_{k} : {encodeText} {pc} pieceI_{k}\n    = .ok (pieceB_{k}, {next}) :=\n" ++
+      "  _root_.LeanSVM.Compiler.ElfReplay.encodeList_of_encodeListAt labelTree.find finalLabels labelTable _ _ _ _ _\n" ++
+      s!"    (show {encodeTree} {pc} pieceI_{k}\n      = .ok (pieceB_{k}, {next}) by kernel_rfl)\n"
     pieces := pieces.push (pc, next)
     pc := next
   let endPc := pc
@@ -1877,7 +1898,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     texts.zipIdx.map fun (t, i) => (s!"{stem}{i}", needs, t)
   let nodeParts := numbered "nodes" ["src", "vars"] (packData nodeModuleBytes lowerText.blocks)
   let data : List (String × List String × String) :=
-    [("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
+    [("labels", [], labelData), ("src", [], lowerText.src), ("programs", [], progDefs), ("vars", [], lowerText.vars)] ++
     nodeParts ++
     [("jpMasks", nodeParts.map (·.1), lowerText.masks)] ++
     [("spill", [], spillData), ("cell", ["programs"], cellData)] ++
