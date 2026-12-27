@@ -1257,37 +1257,37 @@ private partial def fails : MonoCode → Bool
   | .cases _ alts d => alts.any (fun (_, _, b) => fails b) || (d.map fails).getD false
   | _ => false
 
-/-- The variables that `c` fails with, and the pairs `(x, y)` where `x` is passed on as `y`. -/
-private partial def codeUses (own : List Own) (self : MonoDecl) (joins : List (MonoVar × List MonoVar)) :
-    MonoCode → List MonoVar × List (MonoVar × MonoVar)
-  | .letBind w (.ctor 1 [.var a, .var _]) (.ret r) => (if w == r then [a] else [], [])
+/-- The variables bound outside `c` whose words `c` may fail with. A number names different variables in
+different branches, so a variable is followed only through the code where it is in scope. `needed` are the
+places of the parameters of `self` found so far, and `joins` gives for each join point its parameters and
+the variables that its body may fail with. -/
+private partial def codeVars (own : List Own) (self : MonoDecl) (needed : List Nat)
+    (joins : List (MonoVar × List MonoVar × List MonoVar)) : MonoCode → List MonoVar
+  | .letBind w (.ctor 1 [.var a, .var _]) (.ret r) => if w == r then [a] else []
   | .letBind v rhs b =>
-    let (uses, passed) := codeUses own self joins b
-    match rhs with
-    | .atom (.var x) => (uses, (x, v) :: passed)
-    | .app fn args =>
-      if fn == self.name then
-        (uses, (args.zip self.params).filterMap (fun ((a : MonoAtom), p) =>
-          match a with | .var x => some (x, p) | _ => none) ++ passed)
-      else
-        let places := (own.find? (·.name == fn)).map (·.codes) |>.getD []
-        let given := places.filterMap fun i => match (args[i]? : Option MonoAtom) with
+    let after := codeVars own self needed joins b
+    let given : List MonoVar := match rhs with
+      | .atom (.var x) => if after.contains v then [x] else []
+      | .app fn args =>
+        let places := if fn == self.name then needed else (own.find? (·.name == fn)).map (·.codes) |>.getD []
+        places.filterMap fun i => match (args[i]? : Option MonoAtom) with
           | some (.var x) => some x
           | _ => none
-        (given ++ uses, passed)
-    | _ => (uses, passed)
+      | _ => []
+    (given ++ after.filter (· != v)).eraseDups
   | .jp j ps jb b =>
-    let joins := (j, ps) :: joins
-    let (uses, passed) := codeUses own self joins jb
-    let (more, onward) := codeUses own self joins b
-    (uses ++ more, passed ++ onward)
+    let inBody := codeVars own self needed joins jb
+    (inBody.filter (!ps.contains ·) ++ codeVars own self needed ((j, ps, inBody) :: joins) b).eraseDups
   | .jmp j args =>
-    ([], (args.zip ((joins.lookup j).getD [])).filterMap fun ((a : MonoAtom), p) =>
-      match a with | .var x => some (x, p) | _ => none)
+    match joins.find? (·.1 == j) with
+    | some (_, ps, inBody) => (args.zip ps).filterMap fun ((a : MonoAtom), p) =>
+      match a with | .var x => if inBody.contains p then some x else none | _ => none
+    | none => []
   | .cases _ alts d =>
-    let all := alts.map (fun (_, _, b) => codeUses own self joins b) ++ (d.map (codeUses own self joins)).toList
-    (all.flatMap (·.1), all.flatMap (·.2))
-  | _ => ([], [])
+    let ofAlts := alts.flatMap fun (_, fields, b) =>
+      (codeVars own self needed joins b).filter (!fields.contains ·)
+    (ofAlts ++ (d.map (codeVars own self needed joins)).getD []).eraseDups
+  | _ => []
 
 /-- What the text of a refusal starts with when there is to be no certificate at all, by any path. -/
 def noCertificate : String := "no certificate: "
@@ -1319,25 +1319,21 @@ private partial def zeroCode (own : List Own) (zeros : List MonoVar) : MonoCode 
     alts.findSome? (fun (_, _, b) => zeroCode own zeros b) <|> d.bind (zeroCode own zeros)
   | _ => none
 
-/-- The places below `words` of the parameters of `d` whose words reach a failure as its code. -/
-private def codePlaces (own : List Own) (d : MonoDecl) (words : Nat) : List Nat :=
-  let (uses, passed) := codeUses own d [] d.body
-  -- What is passed on as each variable, and then every variable that one of `uses` comes from.
-  let sources : Std.HashMap MonoVar (List MonoVar) :=
-    passed.foldl (init := ∅) fun m (x, y) => m.insert y (x :: m.getD y [])
-  let codes : Std.HashSet MonoVar := Id.run do
-    let mut codes : Std.HashSet MonoVar := ∅
-    let mut todo := uses
-    repeat
-      match todo with
-      | [] => break
-      | y :: rest =>
-        todo := rest
-        unless codes.contains y do
-          codes := codes.insert y
-          todo := sources.getD y [] ++ todo
-    return codes
-  (List.range words).filter fun i => (d.params[i]?).any codes.contains
+/-- The places below `words` of the parameters of `d` whose words reach a failure as its code. A call of
+`d` by itself fails with the places found so far, so the search is repeated until it finds no more. -/
+private partial def codePlaces (own : List Own) (d : MonoDecl) (words : Nat) (needed : List Nat := []) :
+    List Nat :=
+  let vars := codeVars own d needed [] d.body
+  let found := (List.range words).filter fun i => needed.contains i || (d.params[i]?).any vars.contains
+  if found.length == needed.length then found else codePlaces own d words found
+
+-- The variable 1 is the parameter in one branch and a constant code in the other one: no place is found.
+#guard codePlaces [] ⟨`f, [0], .cases 0 [(0, [], .letBind 1 (.atom (.var 0)) (.ret 1)),
+  (1, [], .letBind 1 (.atom (.lit (.uint64 5))) (.letBind 2 (.ctor 1 [.var 1, .var 0]) (.ret 2)))] none⟩ 1 == []
+
+-- The parameter is the code after a join point: its place is found.
+#guard codePlaces [] ⟨`f, [0, 1], .jp 2 [3] (.letBind 4 (.ctor 1 [.var 3, .var 1]) (.ret 4)) (.jmp 2 [.var 0])⟩
+  2 == [0]
 
 /-- The jumps to join points, each with the definitions above it. -/
 private partial def jumpsAt (above : Defs) : MonoCode → List (MonoVar × Defs × List MonoAtom)
