@@ -327,6 +327,25 @@ macro_rules
       let rc ← sysInvokeSignedC buf infos $(natLit nv) $groups $count
       SolanaM.require (rc == 0) rc)
 
+/-- Every account that a meta lists as written has a header that says it is no program. -/
+def PlainWrites (s : SvmState) (entries : List MetaEntry) : Prop :=
+  ∀ e ∈ entries, e.2.1 = 0 ∨ s.readU8 (e.1 + ABI.accIsExecutableOffset) = 0
+
+/-- Account header window compatible with both `ACC_MEM_LO` inputs and `WireAuto.CpiBufAuto.inAccMem`. -/
+abbrev AccWindow (a : AccountView) : Prop :=
+  STACK_MEM_HI.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64
+
+/-- The headers lie above the stack. -/
+theorem PlainWrites.of_agree {s t : SvmState} {entries : List MetaEntry} (windows : ∀ e ∈ entries, AccWindow e.1)
+    (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x) (plain : PlainWrites s entries) :
+    PlainWrites t entries := by
+  intro e he
+  refine (plain e he).imp_right fun zero => ?_
+  have window := windows e he
+  have at_ : (e.1 + ABI.accIsExecutableOffset).toNat = e.1.toNat + 3 :=
+    u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+  exact (agree _ (by omega)).trans zero
+
 /-- The original values, the marshalled instruction, and the stack boundary for untouched input bytes. -/
 structure CpiInvokeSpec (s u : SvmState) (call : CpiCallArgs) (program : AccountView) (ix : ByteSlice)
     (entries : List MetaEntry) (views : List AccountView) : Prop where
@@ -343,6 +362,7 @@ structure CpiInvokeSpec (s u : SvmState) (call : CpiCallArgs) (program : Account
   privileges : u.callerSlotPrivileges = s.callerSlotPrivileges
   origDataLens : u.callerSlots = s.callerSlots := by rfl
   sysvars : u.sysvars = s.sysvars := by rfl
+  plain : (∀ e ∈ entries, AccWindow e.1) → PlainWrites s entries
 
 private theorem metas_trace (p : Ptr) (es : List MetaEntry) : PreservesCpiTrace (writeMetasList p es) := by
   induction es generalizing p with
@@ -440,6 +460,28 @@ private theorem infos_stack (s : SvmState) (buf p : Ptr) (views : List AccountVi
   | nil => rfl
   | cons a rest ih => exact congrArg (expectedCpiInfo s p a :: ·) (ih (p + 56))
 
+/-- Writing the metas checks every account that they list as written: the writes can be made, so these are no
+programs. -/
+theorem writeMetasList_plain (entries : List MetaEntry) (p : Ptr) (s t : SvmState)
+    (fits : p.toNat + 16 * entries.length ≤ STACK_MEM_HI.toNat) (run : writeMetasList p entries s = .ok () t)
+    (windows : ∀ e ∈ entries, AccWindow e.1) : PlainWrites s entries := by
+  induction entries generalizing p s with
+  | nil => exact fun _ h => nomatch h
+  | cons e rest ih =>
+    obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
+    have room : p.toNat + 16 * (rest.length + 1) ≤ STACK_MEM_HI.toNat := fits
+    have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+    have next : (p + 16).toNat = p.toNat + 16 := u64_add_ofNat_toNat_noWrap (k := 16) (by omega)
+    have spec := writeMeta_ok_spec p e.1 e.2.1 e.2.2 s u (by omega) head
+    have windowsRest : ∀ e ∈ rest, AccWindow e.1 := fun e he => windows e (List.mem_cons_of_mem _ he)
+    have later := PlainWrites.of_agree (t := s) windowsRest
+      (fun x hx => (spec.2.2.2.2.2.2.2 x fun h => by unfold inSpanNat at h; omega).symm)
+      (ih (p + 16) u (by omega) tail windowsRest)
+    intro d hd
+    rcases List.mem_cons.mp hd with rfl | hd
+    · exact (writeMeta_ok head).1
+    · exact later d hd
+
 /-- The two arrays written for one call. The infos may start later than directly after the metas, by the room for
 `gap` further metas. -/
 theorem marshal_spec {gap : Nat} {s u : SvmState} {buf groups count : Ptr}
@@ -486,7 +528,10 @@ theorem marshal_spec {gap : Nat} {s u : SvmState} {buf groups count : Ptr}
     uo.trans ((metas_origDataLens mp entries metas).trans
       (infos_origDataLens _ views (s := { s with stackSp := buf }) infos)),
     (show u.sysvars = w.sysvars by cases instr; rfl).trans ((metas_sysvars mp entries metas).trans
-      (infos_sysvars _ views (s := { s with stackSp := buf }) infos))⟩,
+      (infos_sysvars _ views (s := { s with stackSp := buf }) infos)),
+      fun windows => PlainWrites.of_agree (s := v) (t := s) windows
+        (fun x hx => (vf x fun hx' => by unfold inSpanNat at hx'; omega).symm)
+        (writeMetasList_plain entries mp v w (by omega) metas windows)⟩,
     us.trans (ws.trans vs), slot.trans (wt.trans vt)⟩
   · change decodeCpiMetas u.mem (u.readU64 (buf + 8)) (u.readU64 (buf + 16)).toNat = _
     rw [mptr, num, en]
@@ -1017,7 +1062,9 @@ theorem createAccount_pda_spec {s t : SvmState} {system payer target : AccountVi
     refine { wire with infos := ?_, above := agree, handler := base.symm, caller := caller,
                        trace := wire.trace.trans data.trace, privileges := uPriv,
                        origDataLens := wire.origDataLens.trans data.origDataLens,
-                       sysvars := wire.sysvars.trans data.sysvars }
+                       sysvars := wire.sysvars.trans data.sysvars
+                       plain := fun windows => PlainWrites.of_agree (s := v) (t := s) windows
+                         (fun x hx => (safe x (Nat.le_trans env.room.2 hx)).symm) (wire.plain windows) }
     rw [wire.infos]
     change expectedCpiInfo v _ payer :: [expectedCpiInfo v _ target] = _
     rw [infoAbove _ env.payerHeader env.room.2 safe, infoAbove _ env.targetHeader env.room.2 safe]
@@ -1150,6 +1197,19 @@ private theorem infoConsAbove {s v w u : SvmState} {p : Ptr} {a : AccountView} {
     decodeCpiInfos u.mem p (n + 1) = expectedCpiInfo s p a :: rest :=
   infoCons run endPtr kept (infoAbove _ header hi fun x hx => prep x fun h => h.elim (Nat.not_lt_of_le hx) id) tail
 
+private theorem metaPlainAt {s v w : SvmState} {p : Ptr} {a : AccountView} {wt sg : UInt8}
+    (run : CPI.writeMeta p a wt sg v = .ok () w) (window : AccWindow a) (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (prep : SymExec.MemBelowSpOr s v (fun _ => False)) :
+    wt = 0 ∨ s.readU8 (a + ABI.accIsExecutableOffset) = 0 := by
+  refine (writeMeta_ok run).1.imp_right fun zero => ?_
+  have at_ : (a + ABI.accIsExecutableOffset).toNat = a.toNat + 3 :=
+    u64_add_ofNat_toNat_noWrap (k := 3) (by
+      have := window.2
+      omega)
+  refine (prep _ fun h => h.elim (Nat.not_lt_of_le ?_) id).symm.trans zero
+  have := window.1
+  omega
+
 private def SameFields (s t : SvmState) := t = { s with mem := t.mem }
 private theorem sameMeta {p a w sg s t} (run : CPI.writeMeta p a w sg s = .ok () t) : SameFields s t := by
   cases (writeMeta_ok run).2; rfl
@@ -1221,7 +1281,7 @@ theorem typedExternal_spec {s t : SvmState} {program a b c : AccountView} {ix : 
     have wire : CpiInvokeSpec s cpi_pre cpi_call program ix (typedEntries cpi_call.infosLen a b c wa wb wc)
         ((typedEntries cpi_call.infosLen a b c wa wb wc).map Prod.fst) := by
       refine ⟨header.program, header.data, header.length, ?_, ?_, ?_,
-        fun x hx => kept x fun h => h.elim (Nat.not_lt_of_le hx) id, hp.2, ?_, ?_, ?_, ?_, ?_⟩
+        fun x hx => kept x fun h => h.elim (Nat.not_lt_of_le hx) id, hp.2, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · change decodeCpiMetas cpi_pre.mem (cpi_pre.readU64 (buf_1 + 8))
             (cpi_pre.readU64 (buf_1 + 16)).toNat = _
         rw [header.metas, header.count]
@@ -1263,6 +1323,16 @@ theorem typedExternal_spec {s t : SvmState} {program a b c : AccountView} {ix : 
       · unfold SameFields at fields
         rw [fields, hs₁]
         rfl
+      · intro windows e he
+        have window := windows e he
+        simp [typedEntries, cpi_call] at he
+        repeat' rcases (he : _ ∨ _) with he | he
+        all_goals
+          subst he
+          first
+          | exact metaPlainAt hwriteMeta window room.2 (by svm_frame_close)
+          | exact metaPlainAt hwriteMeta_1 window room.2 (by svm_frame_close)
+          | exact metaPlainAt hwriteMeta_2 window room.2 (by svm_frame_close)
     have ok := signedCall_of_guard h_cpi run
     subst buf_1
     exact ⟨cpi_pre, hp.2 ▸ ok.success, ok, wire, (prep.weaken fun _ => False.elim).trans_same ok.frame⟩
@@ -1379,10 +1449,6 @@ theorem allocateWithSeeds_pda_spec {s t : SvmState} {system target : AccountView
 section StackAccountWindows
 
 open WireAuto.CpiBufAuto (inAccMem)
-
-/-- Account header window compatible with both `ACC_MEM_LO` inputs and `WireAuto.CpiBufAuto.inAccMem`. -/
-abbrev AccWindow (a : AccountView) : Prop :=
-  STACK_MEM_HI.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64
 
 theorem AccWindow.of_accountHeader {a : AccountView} (h : AccountHeader a) : AccWindow a :=
   have lo : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -1589,21 +1655,6 @@ theorem writeInfosList_inAccMem_spec {views : List AccountView} {p : Ptr} {s₀ 
 theorem stackAlloc_ok (sz : UInt64) (s : SvmState) :
     stackAlloc sz s = .ok (s.stackSp - ((sz + 7) &&& 0xfffffffffffffff8))
       { s with stackSp := s.stackSp - ((sz + 7) &&& 0xfffffffffffffff8) } := rfl
-
-/-- Every account that a meta lists as written has a header that says it is no program. -/
-def PlainWrites (s : SvmState) (entries : List MetaEntry) : Prop :=
-  ∀ e ∈ entries, e.2.1 = 0 ∨ s.readU8 (e.1 + ABI.accIsExecutableOffset) = 0
-
-/-- The headers lie above the stack. -/
-theorem PlainWrites.of_agree {s t : SvmState} {entries : List MetaEntry} (windows : ∀ e ∈ entries, AccWindow e.1)
-    (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x) (plain : PlainWrites s entries) :
-    PlainWrites t entries := by
-  intro e he
-  refine (plain e he).imp_right fun zero => ?_
-  have window := windows e he
-  have at_ : (e.1 + ABI.accIsExecutableOffset).toNat = e.1.toNat + 3 :=
-    u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
-  exact (agree _ (by omega)).trans zero
 
 /-- Constructive forward existence for `writeMetasList`, to tables on the stack. -/
 theorem writeMetasList_ok (entries : List MetaEntry) (p : Ptr) (s : SvmState)
@@ -2590,7 +2641,8 @@ theorem CpiInvokeSpec.of_slices {lo : Ptr} {s₀ u : SvmState} {L : CpiBufLayout
     (frame : CpiScratchFrame lo s₀.stackSp s₀ u)
     (metas : MetasReady u L.metasPtr L.entries)
     (infos : InfosReady s₀ u L.infosPtr L.views)
-    (hdr : IxHdrReady u L.ixPtr program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) ix.ptr ix.len) :
+    (hdr : IxHdrReady u L.ixPtr program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) ix.ptr ix.len)
+    (plain : (∀ e ∈ L.entries, AccWindow e.1) → PlainWrites s₀ L.entries) :
     CpiInvokeSpec s₀ u L.call program ix L.entries L.views := by
   have stackLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have en : (UInt64.ofNat L.entries.length).toNat = L.entries.length := by
@@ -2600,7 +2652,7 @@ theorem CpiInvokeSpec.of_slices {lo : Ptr} {s₀ u : SvmState} {L : CpiBufLayout
     have hb := infos.1
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   refine ⟨hdr.2.1, hdr.2.2.2.2.1, hdr.2.2.2.2.2, ?_, ?_, infos.1, frame.agreeAbove, frame.handler,
-    frame.caller, frame.trace, frame.privileges, frame.origDataLens, frame.sysvars⟩
+    frame.caller, frame.trace, frame.privileges, frame.origDataLens, frame.sysvars, plain⟩
   · change decodeCpiMetas u.mem (u.readU64 (L.ixPtr + 8)) (u.readU64 (L.ixPtr + 16)).toNat = _
     rw [hdr.2.2.1, hdr.2.2.2.1, en]
     exact metas.2
@@ -2702,8 +2754,9 @@ theorem marshalLayout_spec {lo hi : Ptr} {s₀ s u : SvmState} {order : CpiMarsh
       InfosReady s₀ w L.infosPtr L.views →
       CPI.writeInstruction L.ixPtr program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) ix.ptr ix.len w =
         .ok () u →
+      ((∀ e ∈ L.entries, AccWindow e.1) → PlainWrites s₀ L.entries) →
       CpiInvokeSpec s₀ u L.call program ix L.entries L.views ∧ CpiScratchFrame lo hi s₀ u := by
-    intro w scW mW iW hIx
+    intro w scW mW iW hIx plain
     have ix2 := fit.ixBounds.2
     have metas2 := fit.metasBounds.2
     have infos2 := fit.infosBounds.2
@@ -2738,7 +2791,8 @@ theorem marshalLayout_spec {lo hi : Ptr} {s₀ s u : SvmState} {order : CpiMarsh
       · omega
     have hU := IxHdrReady.of_write (by omega) hIx
     exact ⟨CpiInvokeSpec.of_slices ⟨scU.sp, scU.handler, scU.caller, scU.txAlloc, scU.slot, scU.trace, scU.privileges,
-      scU.origDataLens, fun x hx => scU.outside x (hx.imp id (Nat.le_trans hiBound)), scU.sysvars⟩ mU iU hU, scU⟩
+      scU.origDataLens, fun x hx => scU.outside x (hx.imp id (Nat.le_trans hiBound)), scU.sysvars⟩ mU iU hU
+      plain, scU⟩
   cases order with
   | metasFirst =>
     unfold marshalLayout at run
@@ -2765,7 +2819,9 @@ theorem marshalLayout_spec {lo hi : Ptr} {s₀ s u : SvmState} {order : CpiMarsh
       rcases fit.disjMetasInfos with h | h
       · omega
       · omega
-    exact finishHdr scW mW ⟨by omega, si.2.2.2.2.2.2.1⟩ hIx
+    exact finishHdr scW mW ⟨by omega, si.2.2.2.2.2.2.1⟩ hIx fun eW =>
+      PlainWrites.of_agree (t := s₀) eW (fun x hx => (agree x hx).symm)
+        (writeMetasList_plain L.entries L.metasPtr s v (by omega) hM eW)
   | infosFirst =>
     unfold marshalLayout at run
     obtain ⟨⟨⟩, v, hI, hRest⟩ := (bind_ok_iff ..).mp run
@@ -2787,12 +2843,15 @@ theorem marshalLayout_spec {lo hi : Ptr} {s₀ s u : SvmState} {order : CpiMarsh
     have scW := scV.stepSpan fit.metasBounds sm.1 sm.2.1 sm.2.2.1 sm.2.2.2.1 sm.2.2.2.2.1 trW prW
       sm.2.2.2.2.2.2 orW (metas_sysvars L.metasPtr L.entries hM)
     have mW := MetasReady.of_write (by omega) hM
+    have plain : (∀ e ∈ L.entries, AccWindow e.1) → PlainWrites s₀ L.entries := fun eW =>
+      PlainWrites.of_agree (t := s₀) eW (fun x hx => (scV.agreeAccMem lim x hx).symm)
+        (writeMetasList_plain L.entries L.metasPtr v w (by omega) hM eW)
     have iW := iV.preserve sm.2.2.2.2.2.2 fun x hin hm => by
       unfold inSpanNat at hin hm
       rcases fit.disjMetasInfos with h | h
       · omega
       · omega
-    exact finishHdr scW mW iW hIx
+    exact finishHdr scW mW iW hIx plain
 
 /-- Constructive forward execution of `marshalLayout`, producing `CpiInvokeSpec` in any buffer order. -/
 theorem marshalLayout_ok {lo hi : Ptr} {s₀ s : SvmState} (order : CpiMarshalOrder)
@@ -4834,7 +4893,7 @@ theorem of_slices_forward {lo : Ptr} {reserve : Nat} {s u : SvmState} {L : CpiBu
     (infosPtrNz : L.views.length ≠ 0 → L.infosPtr ≠ 0)
     (seedsValid : cpiSignerSeedsValid u.mem (L.call.inv u) = true)
     (metaFlags : cpiMetaFlagsValid u.mem (L.call.inv u).metasPtr (L.call.inv u).metasLen.toNat = true)
-    (entryWindows : ∀ e ∈ L.entries, AccWindow e.1)
+    (entryWindows : ∀ e ∈ L.entries, AccWindow e.1) (plain : PlainWrites s L.entries)
     (viewWindows : ∀ a ∈ L.views, AccWindow a)
     (nodup : (L.views.map (accKey s)).Nodup)
     (priv : ∀ e ∈ L.entries, ∃ v ∈ L.views, accKey s v = accKey s e.1 ∧
@@ -4851,7 +4910,7 @@ theorem of_slices_forward {lo : Ptr} {reserve : Nat} {s u : SvmState} {L : CpiBu
         let rc ← sysInvokeSignedC L.call.ixPtr L.call.infosPtr L.call.infosLen L.call.seedsPtr L.call.seedsLen
         SolanaM.require (rc == 0) (err rc)) u = .ok () t ∧
       CpiForwardSpec s u t L.call program ix L.entries L.views reserve := by
-  have wire := CpiInvokeSpec.of_slices frame metas infos hdr
+  have wire := CpiInvokeSpec.of_slices frame metas infos hdr fun _ => plain
   have mPtrNz : L.entries.length ≠ 0 → (L.call.inv u).metasPtr ≠ 0 := by
     intro hm
     change u.readU64 (L.ixPtr + 8) ≠ 0

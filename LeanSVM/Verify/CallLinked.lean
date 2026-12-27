@@ -75,7 +75,7 @@ theorem metas (p : Ptr) (es : List MetaEntry) : KeepsTables (writeMetasList p es
   | nil => exact pure ()
   | cons e es ih =>
     exact bind (fun _ _ _ run => by
-      cases run
+      cases (writeMeta_ok run).2
       exact ⟨rfl, rfl⟩) fun _ => ih (p + 16)
 
 theorem infos (p : Ptr) (views : List AccountView) : KeepsTables (writeInfosList p views) := by
