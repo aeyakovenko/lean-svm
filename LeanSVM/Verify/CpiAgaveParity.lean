@@ -557,18 +557,15 @@ theorem case8_nonempty_callerSlots_escalation_rejection_inhabited :
         cases hAll
     have hSlotsW : invEscW.callerSlots = [] ∨
         ∀ cs, cpiCallerSlotLookup sEscW.mem invEscW mEscW.pubkeyPtr = some cs →
-          ((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 &&
-            !cs.isExecutable) = false := by
+          (cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 = false := by
       right
       intro cs hLk
       have hAll : (cpiCallerSlotLookup sEscW.mem invEscW mEscW.pubkeyPtr).all
-          (fun c => !((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem c.info).2 &&
-            !c.isExecutable)) = true := by
+          (fun c => !(cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem c.info).2) = true := by
         decide +kernel
       rw [hLk] at hAll
       simp only [Option.all_some] at hAll
-      cases hB : ((cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2 &&
-          !cs.isExecutable)
+      cases hB : (cpiCallerPrivileges invEscW.callerSlotPrivileges sEscW.mem cs.info).2
       · rfl
       · rw [hB] at hAll
         cases hAll

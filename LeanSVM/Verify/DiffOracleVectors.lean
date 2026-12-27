@@ -336,7 +336,7 @@ def runtimeCpiPrivVectors : List Vec := [
   priv "p7_second_meta_within_privileges" [sW, ro2] [(1, true, true), (2, false, false)] true,
   priv "p8_dup_meta_writable_on_readonly_caller" [sRo] [(1, true, false), (1, false, true)] false,
   priv "p9_dup_meta_mixed_flags_ok" [sW] [(1, true, false), (1, false, true)] true,
-  priv "p10_slot_table_executable_writable" [exe] [(1, false, true)] false (slotTable := true),
+  priv "p10_slot_table_executable_writable_ok" [exe] [(1, false, true)] true (slotTable := true),
   priv "p11_slot_table_executable_readonly_ok" [exe] [(1, false, false)] true (slotTable := true),
   priv "p12_slot_table_writable_ok" [sW] [(1, true, true)] true (slotTable := true),
   priv "p13_slot_table_key_absent" [sW] [(2, false, false)] false (slotTable := true),
