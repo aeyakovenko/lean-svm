@@ -525,15 +525,18 @@ def factBy (e h : Expr) : MetaM Fact :=
   | some c => factOf c h false
   | none => factOf e h true
 
-/-- What follows from `h : a → b` with the facts known: `b` if `a` holds, and `¬a` if `b` does not. -/
-def implied? (facts : Array Fact) (h a b : Expr) : MetaM (Option Fact) := do
+/-- What follows from `h : a → b` with the facts known: `b` if `a` holds, and `¬a` if `b` does not. Where `b` is an
+implication too, what follows from that. -/
+partial def implied? (facts : Array Fact) (h a b : Expr) : MetaM (Option Fact) := do
   let decided? (e : Expr) : MetaM (Option (Bool × Expr)) := do
     let c := e.not?.getD e
     let some f := facts.find? (·.cond == c) | return none
     let p ← if f.holds then mkOfEqTrue f.proof else mkOfEqFalse f.proof
     if e.not?.isNone then return some (f.holds, p)
     return some (!f.holds, ← if f.holds then mkAppM ``not_not_intro #[p] else pure p)
-  if let some (true, p) ← decided? a then return some (← factBy b (mkApp h p))
+  if let some (true, p) ← decided? a then
+    if let .forallE _ a' b' _ := b then return ← implied? facts (mkApp h p) a' b'
+    return some (← factBy b (mkApp h p))
   if let some (false, p) ← decided? b then
     let p ← mkAppM ``mt #[h, p]
     match a.not? with
@@ -1744,10 +1747,14 @@ partial def Paths.of (common : FVarId → Bool) (known : Array (Array (Expr × E
     return .cond c inst sides (← Paths.of common known (on true)) (← Paths.of common known (on false))
   return .same jumps
 
-/-- The conditions of the paths: for each jump below whether the condition holds there, with the proof. -/
-partial def Paths.conditions : Paths → Array (Expr × Array (Nat × Bool × Expr))
+/-- The conditions of the paths: for each jump below whether the condition holds there, with the proof. Before them
+those that lead to it, each with the side on which it is and for each jump there whether it holds. -/
+partial def Paths.conditions (before : Array (Expr × Bool × Array (Nat × Bool × Expr)) := #[]) :
+    Paths → Array (Array (Expr × Bool × Array (Nat × Bool × Expr)) × Expr × Array (Nat × Bool × Expr))
   | .same _ => #[]
-  | .cond c _ sides yes no => #[(c, sides)] ++ yes.conditions ++ no.conditions
+  | .cond c _ sides yes no =>
+    let below (side : Bool) (p : Paths) := p.conditions (before.push (c, side, sides))
+    #[(before, c, sides)] ++ below true yes ++ below false no
 
 /-- The values `es` of the jumps as one value, with the proof that it is `es[i]` for each jump `i` below. Where one
 passes `y` and knows that `x = y`, and the other passes `x`, that value is `x`. -/
@@ -1935,8 +1942,53 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       let some n := ((bindParts? l).elim l (·.1)).getAppFn.constName? | return #[]
       let tested := ((testsOf env' env.blocks n (args.map constant?)).run' {}).run
       return (tested.filterMap (args[·]?)).filter (·.isFVar)
-    for (c, sides) in paths.conditions do
-      unless sides.size == goals.size do continue
+    -- What only the jumps at the end of a path know holds where all conditions of the path do.
+    let testedInSource := Id.run do
+      let some (_, _, r) := body.eq? | return #[]
+      let mut out := #[]
+      let mut todo := #[r]
+      let mut seen : Std.HashSet Expr := {}
+      while true do
+        let some e := todo.back? | break
+        todo := todo.pop
+        if seen.contains e then continue
+        seen := seen.insert e
+        if e.isAppOfArity ``ite 5 then out := (collectFVars {} (e.getArg! 1)).fvarIds ++ out
+        todo := todo ++ match e with
+          | .app .. => e.getAppArgs
+          | .lam _ _ b _ | .mdata _ b | .proj _ _ b => #[b]
+          | .letE _ _ v b _ => #[v, b]
+          | _ => #[]
+      return out
+    for (before, c, sides) in paths.conditions do
+      if before.isEmpty then continue
+      for side in [true, false] do
+        let there := (sides.filter (·.2.1 == side)).map (·.1)
+        let path := before.push (c, side, sides)
+        let premises := path.map fun (c, side, _) => if side then c else mkNot c
+        for (p, _, n) in known[there[0]!]! do
+          if n == valueName || n == impliedName || premises.contains p || p.hasExprMVar then continue
+          if mentions (!common ·) p || assumed.any (·.1 == p) then continue
+          let about := (collectFVars {} p).fvarIds
+          if about.isEmpty || !about.all testedInSource.contains then continue
+          let statement ← premises.foldrM (init := p) fun a b => mkArrow a b
+          if assumed.any (·.1 == statement) then continue
+          let proofs ← goals.mapIdxM fun i g => g.withContext do
+            let rec under (k : Nat) (hs : Array Expr) : MetaM (Option Expr) := do
+              if h : k < path.size then
+                let (_, side, sides) := path[k]
+                withLocalDeclD `h premises[k]! fun h => do
+                  match sides.find? (·.1 == i) with
+                  | some (_, here, h') =>
+                    if here == side then return ← (← under (k + 1) (hs.push h)).mapM (mkLambdaFVars #[h] ·)
+                    let rest ← (premises.extract (k + 1)).foldrM (init := p) fun a b => mkArrow a b
+                    return some (← mkLambdaFVars #[h] (← mkFalseElim rest (if side then mkApp h' h else mkApp h h')))
+                  | none => return none
+              else return (known[i]!.find? (·.1 == p)).map (·.2.1)
+            under 0 #[]
+          if proofs.all (·.isSome) then assumed := assumed.push (statement, proofs.filterMap id, impliedName)
+    for (before, c, sides) in paths.conditions do
+      unless before.isEmpty && sides.size == goals.size do continue
       let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
