@@ -2339,6 +2339,23 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
+  -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
+  -- A value that only some of them pass would lose what it has to do with the source.
+  let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
+  let mut groups : Array (Expr × Expr × Array Jump) := #[]
+  for j in jumps do
+    let (l, r) ← j.goal.withContext do
+      let plain (e : Expr) : MetaM Expr := do
+        return (← byCommon (fun x => ctxs.all (·.contains x)) (← instantiateMVars e)).expr
+      return (← plain (← sides j.goal).1, ← plain j.source.expr)
+    match groups.findIdx? fun (l', r', _) => l == l' && r == r' with
+    | some i => groups := groups.modify i fun (l, r, js) => (l, r, js.push j)
+    | none => groups := groups.push (l, r, #[j])
+  if 1 < groups.size && groups.size < jumps.size then
+    let gs ← groups.flatMapM fun (_, _, js) => withRoom do
+      if js.size < 2 then return js.map (·.goal) else (← join js).mapM fun g => return (← g.intros).2
+    if gs.size < jumps.size then
+      return ← withRoom do join (← gs.mapM jumpOf)
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withRoom do
