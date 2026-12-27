@@ -3,8 +3,9 @@ import LeanSVM.Verify.TransactionStepCpi
 /-!
 # A call that succeeded passed only accounts writable that it may pass (`lean-svm#191`)
 
-The runtime refuses a call that passes an account writable, if the transaction does not have it writable, or if it is
-executable. So after a call that succeeded both are known, and a handler need not check them.
+The table writer refuses a meta that names a program account writable, and the runtime refuses a call that passes an
+account writable which the transaction does not have writable. So after a call that succeeded both are known, and a
+handler need not check them.
 -/
 set_option autoImplicit false
 
@@ -86,9 +87,7 @@ theorem writable_plain {b : TxSlotBundle c ms sg ix pid ms.length} {entries : Li
     | none => False
     | some cs => _ at good
   rw [look] at good
-  have both : ((cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem cs.info).2 && !cs.isExecutable) = true :=
-    good.2.1
-  obtain ⟨may, plain⟩ := Bool.and_eq_true_iff.mp both
+  have may : (cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem cs.info).2 = true := good.2.1
   constructor
   · have table : (call.inv u).callerSlotPrivileges cs.info.lamportsPtr =
         some (decide (b.key e.1 ∈ sg), metaIsWritable ms (b.key e.1)) := by
@@ -97,19 +96,38 @@ theorem writable_plain {b : TxSlotBundle c ms sg ix pid ms.length} {entries : Li
     unfold cpiCallerPrivileges at may
     rw [table] at may
     exact may
-  · have is_ : cs = callerSlotOfSpec (b.slotPtr e.1.val) (b.specs[e.1.val]'eK) :=
-      Option.some.inj (at_.symm.trans record)
-    have fields := txAccSpecs_nonDup_fields c ms sg e.1.isLt (b.hNonDup e.1 nd)
-    have flag : (b.specs[e.1.val]'eK).isExecutable = if (b.acct e.1).executable then 1 else 0 :=
-      fields.2.2.2.2.2.1
-    rw [is_] at plain
-    change (!((b.specs[e.1.val]'eK).isExecutable != 0)) = true at plain
-    rw [flag] at plain
+  · have windows : ∀ d ∈ entries.map (fun e => (b.slotPtr e.1.val, (if e.2.1 then 1 else 0 : UInt8),
+        (if e.2.2 then 1 else 0 : UInt8))), CpiInvokeAuto.AccWindow d.1 := by
+      intro d among
+      obtain ⟨f, listed_, rfl⟩ := List.mem_map.mp among
+      have header := b.slot_info (full f listed_)
+      change STACK_MEM_HI.toNat ≤ (b.slotPtr f.1.val).toNat ∧ (b.slotPtr f.1.val).toNat + 88 ≤ 2 ^ 64
+      omega
+    have zero : w.readU8 (b.slotPtr e.1.val + ABI.accIsExecutableOffset) = 0 := by
+      rcases wire.plain windows _ (List.mem_map_of_mem member) with none_ | zero
+      · simp only [writable, ↓reduceIte] at none_
+        exact absurd none_ (by decide)
+      · exact zero
+    have at_ : (b.slotPtr e.1.val + ABI.accIsExecutableOffset).toNat = (b.slotPtr e.1.val).toNat + 3 :=
+      u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+    have before : b.sPre.readU8 (b.slotPtr e.1.val + ABI.accIsExecutableOffset) = 0 := by
+      refine Eq.trans ?_ zero
+      have inside : inSpan (b.slotPtr e.1.val) 88 (b.slotPtr e.1.val + ABI.accIsExecutableOffset) := by
+        have size : (88 : UInt64).toNat = 88 := rfl
+        unfold inSpan
+        omega
+      exact (b.hdr_unchanged_of_inDirtyDataSlots same nd) _ inside
     cases is : (b.acct e.1).executable with
     | false => rfl
     | true =>
-      rw [is] at plain
-      cases plain
+      have slot := b.validInput.slotsValid e.1.val eK
+      unfold ValidAccSlot at slot
+      simp only [show (b.specs[e.1.val]'eK).isDup = false from b.hNonDup e.1 nd, Bool.false_eq_true,
+        ↓reduceIte] at slot
+      have byte := before.symm.trans slot.2.2.2.1
+      rw [show (b.specs[e.1.val]'eK).isExecutable = if (b.acct e.1).executable then 1 else 0 from
+        (txAccSpecs_nonDup_fields c ms sg e.1.isLt (b.hNonDup e.1 nd)).2.2.2.2.2.1, is] at byte
+      exact absurd byte (by decide)
 
 end LeanSVM.Verify.CallPassedWritable
 

@@ -1,5 +1,6 @@
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.CallRecord
+import LeanSVM.Verify.CallLinked
 
 /-!
 # What the accounts of a recorded call held
@@ -328,7 +329,9 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
     (apart : ∀ a ∈ views, ∀ b ∈ views, a = b ∨
       a.toNat + 88 + (mid.readU64 (a + ABI.accDataLenOffset)).toNat + 10240 ≤ b.toNat ∨
       b.toNat + 88 + (mid.readU64 (b + ABI.accDataLenOffset)).toNat + 10240 ≤ a.toNat)
-    (one : t.cpiCalls = mid.cpiCalls ++ [made]) : ∃ umem, Ends mid t umem entries views made := by
+    (one : t.cpiCalls = mid.cpiCalls ++ [made])
+    (windows : ∀ e ∈ entries, CpiInvokeAuto.AccWindow e.1) (records : ∀ a ∈ views, ProgramRecordOwn mid a)
+    (slots : t.callerSlots = mid.callerSlots) : ∃ umem, Ends mid t umem entries views made := by
   obtain ⟨s, u, call, ix, same, sp, wire, step⟩ := wired
   have signed := signedCall_of_run step
   have recorded : made = cpiCallOf u.mem t.mem (call.inv u) :=
@@ -440,7 +443,7 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
   · have meta_ : expectedCpiMeta e.1 e.2.1 e.2.2 ∈
         decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat := by
       rw [wire.metas]
-      clear passed wire signed recorded shown
+      clear passed wire signed recorded shown windows records slots
       induction entries with
       | nil => cases listed
       | cons head rest ih =>
@@ -470,7 +473,7 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
         ∃ info ∈ (call.inv u).infos, info.keyPtr = AccountView.keyPtr e.1 := by
       right
       rw [wire.infos]
-      clear meta_ wire signed recorded shown priv bounds nonempty
+      clear meta_ wire signed recorded shown priv bounds nonempty windows records slots
       generalize call.infosPtr = q
       clear length above apart accountKept left
       induction views generalizing q with
@@ -490,8 +493,25 @@ theorem ends_of_wired {mid t : SvmState} {program : AccountView} {entries : List
           exact memEq32_self _ _⟩
     obtain ⟨idx, index⟩ := Option.isSome_iff_exists.mp found
     obtain ⟨bound, matched, -⟩ := List.findIdx?_eq_some_iff_getElem.mp index
+    have unrecorded : cpiNoProgramRecord u.mem (call.inv u).callerSlots
+        (expectedCpiMeta e.1 e.2.1 e.2.2).pubkeyPtr := by
+      have room := above e.1 passed
+      have zero : s.readU8 (e.1 + ABI.accIsExecutableOffset) = 0 :=
+        (wire.plain windows e listed).resolve_left writes
+      have at_ : (e.1 + ABI.accIsExecutableOffset).toNat = e.1.toNat + 3 :=
+        u64_add_ofNat_toNat_noWrap (k := 3) (by omega)
+      have plain : mid.readU8 (e.1 + ABI.accIsExecutableOffset) = 0 := (same _ (by omega)).symm.trans zero
+      have keys : memReadBytes u.mem (AccountView.keyPtr e.1) 32 = memReadBytes mid.mem (AccountView.keyPtr e.1) 32 := by
+        have keyAt : (AccountView.keyPtr e.1).toNat = e.1.toNat + 8 := keyPtr_toNat_of_lt (by omega)
+        exact DslBoundCpiExt.memReadBytes_congr_ext (by omega) fun i hi => here _ (by
+          rw [DslBoundCpiExt.add_ofNat_toNat_ext (by omega)]
+          omega)
+      have table : (call.inv u).callerSlots = mid.callerSlots :=
+        wire.origDataLens.trans (wire.origDataLens.symm.trans ((CallLinked.lens_of_step step).symm.trans slots))
+      rw [table]
+      exact (records e.1 passed).noProgramRecord plain keys
     have active := mem_cpiActiveInfos_of_findIdx u.mem (call.inv u) ⟨nonempty, bounds.1, bounds.2⟩ meta_
-      (cpiIsExecutableKey_eq_false_of_writable u.mem (call.inv u) _ nonempty priv meta_ written) index
+      (cpiIsExecutableKey_eq_false_of_noProgramRecord unrecorded) index
       (List.getElem?_eq_getElem bound)
     obtain ⟨a, among, is, keyAt, read⟩ := shown _ (List.getElem_mem bound)
     refine ⟨a, among, ?_, ?_, ?_⟩
