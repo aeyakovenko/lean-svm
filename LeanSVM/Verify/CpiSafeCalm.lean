@@ -100,6 +100,31 @@ theorem Calm.store32 (p : UInt64) (v : UInt32) : Calm (rawStoreU32 p v) :=
 theorem Calm.store64 (p v : UInt64) : Calm (rawStoreU64 p v) :=
   Calm.write _ (fun g c s => writeU64_patch s g c p v) fun _ => rfl
 
+/-- An `if` whose branches are given the state one by one. -/
+theorem Calm.ite {α : Type} (c : Prop) [Decidable c] {yes no : SolanaM α} (first : c → Calm yes) (second : ¬ c → Calm no) :
+    Calm (fun s => if c then yes s else no s) := by
+  by_cases h : c
+  · simp only [ite_eq_left h]
+    exact first h
+  · simp only [ite_eq_right h]
+    exact second h
+
+theorem Calm.branch {α : Type} (c : Prop) [Decidable c] {yes no : SolanaM α} (first : c → Calm yes)
+    (second : ¬ c → Calm no) : Calm (if c then yes else no) := by
+  by_cases h : c
+  · simp only [ite_eq_left h]
+    exact first h
+  · simp only [ite_eq_right h]
+    exact second h
+
+theorem Calm.dbranch {α : Type} (c : Prop) [Decidable c] {yes : c → SolanaM α} {no : ¬ c → SolanaM α}
+    (first : ∀ h, Calm (yes h)) (second : ∀ h, Calm (no h)) : Calm (dite c yes no) := by
+  by_cases h : c
+  · simp only [dite_eq_left h]
+    exact first h
+  · simp only [dite_eq_right h]
+    exact second h
+
 /-! ## The walk -/
 
 open Lean Meta Elab Tactic
@@ -144,6 +169,24 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
     walk (← goal.replaceTargetDefEq (mkApp type.appFn! e)) fuel
   if let .letE _ _ value body _ := act then return ← change (body.instantiate1 value)
   if act.isLambda then
+    let reduced := act.eta
+    unless reduced.isLambda do return ← change reduced
+    let branches? ← lambdaBoundedTelescope act 1 fun states body => do
+      let body := body.consumeMData.headBeta
+      unless body.isAppOfArity ``_root_.ite 5 do return none
+      let #[_, c, inst, yes, no] := body.getAppArgs | return none
+      if c.containsFVar states[0]!.fvarId! then return none
+      let yes := (← mkLambdaFVars states yes).eta
+      let no := (← mkLambdaFVars states no).eta
+      return some (c, inst, yes, no)
+    if let some (c, inst, yes, no) := branches? then
+      let α := type.appFn!.appArg!
+      let first ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `h c fun h => do
+        mkForallFVars #[h] (mkApp type.appFn! yes))
+      let second ← mkFreshExprSyntheticOpaqueMVar (← withLocalDeclD `h (mkNot c) fun h => do
+        mkForallFVars #[h] (mkApp type.appFn! no))
+      goal.assign (mkAppN (mkConst ``Calm.ite) #[α, c, inst, yes, no, first, second])
+      return ← again [first.mvarId!, second.mvarId!]
     -- `pure` or `fail` already unfolded
     for leaf in [``Calm.pure, ``Calm.fail] do
       let saved ← saveState
@@ -152,16 +195,65 @@ private partial def walk (goal : MVarId) (fuel : Nat) : TacticM Unit := do
         return
       catch _ => saved.restore
     throwError "calm: cannot see what this does:{indentExpr act}"
+  -- the same after `eta`
+  if act.isAppOf ``SvmStep.ok then
+    let [] ← goal.apply (← mkConstWithFreshMVarLevels ``Calm.pure) | throwError "calm: pure"
+    return
+  if act.isAppOf ``SvmStep.err then
+    let [] ← goal.apply (← mkConstWithFreshMVarLevels ``Calm.fail) | throwError "calm: fail"
+    return
   let head := act.getAppFn
+  -- a field of a structure that is still to be built, applied to arguments
+  if let .proj _ field struct := head then
+    let built ← withDefault <| whnf struct
+    if let some value ← project? built field then
+      return ← change (value.beta act.getAppArgs)
   if let .const name _ := head then
     if name == ``Bind.bind then
       return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.bind))
-    if name == ``ite || name == ``dite then
-      return ← again (← run goal `(tactic| split))
+    if name == ``_root_.ite && act.getAppNumArgs == 5 then
+      return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.branch))
+    if name == ``_root_.dite && act.getAppNumArgs == 5 then
+      return ← again (← goal.apply (← mkConstWithFreshMVarLevels ``Calm.dbranch))
     if ← isMatcher name then
-      match ← reduceMatcher? act with
-      | .reduced e => return ← change e
-      | _ => return ← again (← run goal `(tactic| split))
+      if let .reduced e ← reduceMatcher? act then return ← change e.headBeta
+    let env ← getEnv
+    let recursor? : Option (Name × Nat) := match env.find? name with
+      | some (.recInfo info) => some (info.getMajorInduct, info.getMajorIdx)
+      | some (.defnInfo _) =>
+        if isCasesOnRecursor env name then
+          match env.find? (name.getPrefix ++ `rec) with
+          | some (.recInfo info) => some (info.getMajorInduct, info.numParams + info.numMotives + info.numIndices)
+          | _ => none
+        else none
+      | _ => none
+    if let some (inductive_, at_) := recursor? then
+      if h : at_ < act.getAppArgs.size then
+        let args := act.getAppArgs
+        let major := args[at_]
+        let reduced ← whnfCore act
+        unless reduced == act do return ← change reduced.headBeta
+        if isStructure (← getEnv) inductive_ then
+          -- a pair or a structure not yet taken apart: its fields are its projections
+          let majorType ← whnf (← inferType major)
+          let .const _ levels := majorType.getAppFn | throwError "calm: no structure{indentExpr major}"
+          let ctor := getStructureCtor (← getEnv) inductive_
+          let fields := (Array.range ctor.numFields).map fun i => Expr.proj inductive_ i major
+          let built := mkAppN (mkAppN (.const ctor.name levels) majorType.getAppArgs) fields
+          return ← change (← whnfCore (mkAppN head (args.set at_ built))).headBeta
+        if let .fvar x := major then
+          let cases ← goal.cases x
+          return ← again (cases.toList.map (·.mvarId))
+        let name ← mkFreshUserName `x
+        let general ← goal.withContext do
+          let type ← instantiateMVars (← goal.getType)
+          let abstracted ← kabstract type major
+          pure (Expr.forallE name (← inferType major) abstracted .default)
+        let next ← mkFreshExprSyntheticOpaqueMVar general
+        goal.assign (mkApp next major)
+        return ← again [next.mvarId!]
+    if ← isMatcher name then
+      if let some e ← withDefault <| unfoldDefinition? act then return ← change e.headBeta
   -- an induction hypothesis
   for decl in ← getLCtx do
     if decl.isImplementationDetail then continue
