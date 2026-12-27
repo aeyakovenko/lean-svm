@@ -2097,9 +2097,19 @@ def passesOwn (j j' : Jump) (as as' : Array Expr) : MetaM Bool := do
   let own := (← j.goal.getDecl).lctx
   return (as.zip as').all fun (a, a') => a == a' || !(a.isFVar && own.contains a.fvarId! && both.contains a.fvarId!)
 
+/-- `x` with a budget of its own. If that is not enough, or `x` fails, it has not worked, and nothing of it is left but
+the reason. -/
+def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
+  let saved ← show TacticM _ from saveState
+  tryCatchRuntimeEx (withCurrHeartbeats x) fun e => do
+    show TacticM _ from saved.restore
+    unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
+    return none
+
 /-- The source of the jump `j` as that of `general` with the arguments of `j`. The jump `j` can know more about them,
-such as a constant, and then its own source has lost what is decided by it. -/
-def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
+such as a constant, and then its own source has lost what is decided by it. Also whether it is the source of `general`
+itself, where nothing is to be compared. -/
+def writtenAsInstance? (general j : Jump) : SameM (Option (Expr × Bool)) := do
   let (l₀, r₀) ← sides general.goal
   let (l, r) ← sides j.goal
   let args (l : Expr) : Array Expr := ((bindParts? l).elim l (·.1)).getAppArgs
@@ -2111,12 +2121,33 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   j.goal.withContext do
     let ctx ← getLCtx
     if mentions (!ctx.contains ·) r' then return none
-    if r' == r then return some { expr := r' }
+    if r' == r then return some (r', true)
     if changes then unless ← isTypeCorrect r' do return none
-    let mine ← j.source.mkEqTrans (← settleAll j.known j.source.expr)
-    let other ← settleAll j.known r'
-    unless mine.expr == other.expr do return none
-    return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
+    return some (r', false)
+
+/-- For each jump its source as that of `general`, if all can be written so. It ends at the first that cannot.
+`own` keeps each jump's own source in its settled form, which does not depend on `general`. -/
+def asInstances? (own : IO.Ref (Array (Option (Option Simp.Result)))) (general : Jump) (jumps : Array Jump) :
+    SameM (Option (Array Simp.Result)) := do
+  let mut all := #[]
+  for j in jumps, i in [0:jumps.size] do
+    let some (r', same) ← attempt? (writtenAsInstance? general j) | return none
+    if same then
+      all := all.push { expr := r' }
+      continue
+    -- Settled in an attempt of its own, so that nothing of it is taken back if the comparison fails.
+    if ((← own.get)[i]?.join).isNone then
+      let mine ← attempt? <| j.goal.withContext do
+        return some (← j.source.mkEqTrans (← settleAll j.known j.source.expr))
+      own.modify (·.set! i (some mine))
+    let some mine := (← own.get)[i]?.join.join | return none
+    let found ← attempt? <| j.goal.withContext do
+      let other ← settleAll j.known r'
+      unless mine.expr == other.expr do return none
+      return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) : Simp.Result }
+    let some found := found | return none
+    all := all.push found
+  return some all
 
 /-- The arguments of the block that a jump goes to. -/
 def Jump.args (j : Jump) : MetaM (Array Expr) := do
@@ -2239,15 +2270,6 @@ source is long. -/
 def withRoom {α : Type} (x : SameM α) : SameM α :=
   withTheReader Core.Context (fun c => { c with maxHeartbeats := 20 * c.maxHeartbeats }) (withCurrHeartbeats x)
 
-/-- `x` with a budget of its own. If that is not enough, or `x` fails, it has not worked, and nothing of it is left but
-the reason. -/
-def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
-  let saved ← show TacticM _ from saveState
-  tryCatchRuntimeEx (withCurrHeartbeats x) fun e => do
-    show TacticM _ from saved.restore
-    unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
-    return none
-
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2282,12 +2304,12 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
+  let own : IO.Ref (Array (Option (Option Simp.Result))) ← IO.mkRef (Array.replicate jumps.size none)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-    let rewritten ← jumps.mapM fun j => attempt? (asInstance? general j)
-    if rewritten.all (·.isSome) then
+    if let some rewritten ← asInstances? own general jumps then
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
-        return (rewritten[i]?.join).getD j.source then return gs
+        return rewritten[i]?.getD j.source then return gs
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withCurrHeartbeats do
