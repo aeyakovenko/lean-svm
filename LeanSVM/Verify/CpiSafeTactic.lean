@@ -357,15 +357,18 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     premise safe h [`signer, `now] true
     premise bounded h [`signer, `now] false
   | _ =>
-    -- A second dispatch written by hand.
+    -- A dispatch written by hand: the byte read, then its `if` chain.
     if let some [same] ← observing? (run goal
-        `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.byteDispatch_runsSame ?_ _ _ _ _)) then
-      let left ← run same `(tactic| (
-        simp only [List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true, and_true]
-        repeat' apply And.intro))
-      for row in left do
-        let [row] ← run row `(tactic| try dsimp only) | throwError "certify: a row of a dispatch"
-        entry row (fuel - 1)
+        `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.byteDispatch_runsSame ?_ _ _ _)) then
+      let (_, same) ← same.intro `kind
+      entry same (fuel - 1)
+      return
+    if e.isLambda && e.bindingBody!.isAppOfArity ``ite 5 then
+      for branch in ← run goal `(tactic| refine LeanSVM.Verify.CpiSafeDispatch.ite_runsSame ?_ ?_) do
+        entry branch (fuel - 1)
+      return
+    if e.isLambda && e.bindingBody!.getAppFn.isConstOf ``LeanSVM.SolanaM.fail then
+      closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeDispatch.fail_runsSame _) m!"an instruction that fails"
       return
     -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
     let (spec, proof) ← unverified e

@@ -102,14 +102,14 @@ private theorem ix_read {specs : List SerializedAccSpec} {ixLen : UInt64} {t : S
   rw [CheckedDispatch.bind_ok skip, CheckedDispatch.bind_ok length]
   rfl
 
-/-- A second dispatch on a byte of the instruction data, written by hand in a row of the first. -/
-theorem byteDispatch_runsSame {rows : OpcodeRows} (same : ∀ row ∈ rows, RunsSameGuarded C row.2) (bad : UInt64)
+/-- A dispatch written by hand: a byte of the instruction data, after a check of its length, picks what runs. -/
+theorem byteDispatch_runsSame {next : UInt8 → Ptr → SolanaM Unit} (same : ∀ kind, RunsSameGuarded C (next kind))
     (least : UInt64) (err : UInt64) (off : UInt64) :
     RunsSameGuarded C (fun input => do
       let (_, _, ix, _) ← parseIxOnly input
       SolanaM.require (ix.len >= least) err
       let kind ← loadU8 ix.ptr off
-      selectOp rows bad kind input) := by
+      next kind input) := by
   intro x s contract stack _
   obtain ⟨specs, ixLen, valid⟩ := layout contract
   dsimp only
@@ -129,9 +129,19 @@ theorem byteDispatch_runsSame {rows : OpcodeRows} (same : ∀ row ∈ rows, Runs
       congrArg (SvmStep.ok · t) (show t.readU8 _ = s.readU8 _ by unfold SvmState.readU8; rw [mem])
     rw [CheckedDispatch.bind_ok (load { s with cpiHandler := guardHandler (C x) s.cpiHandler } rfl),
       CheckedDispatch.bind_ok (load s rfl)]
-    exact selectOp_runsSame same bad _ x s contract stack
+    exact same _ x s contract stack
   · simp only [Bind.bind, SolanaM.bind, SolanaM.require, long, decide_false, Bool.false_eq_true, ↓reduceIte]
     rfl
+
+/-- One branch of an `if` chain over entries. -/
+theorem ite_runsSame {c : Prop} [Decidable c] {yes no : Ptr → SolanaM Unit} (one : RunsSameGuarded C yes)
+    (two : RunsSameGuarded C no) : RunsSameGuarded C (fun input => if c then yes input else no input) := by
+  by_cases h : c
+  · simpa only [h, ↓reduceIte] using one
+  · simpa only [h, ↓reduceIte] using two
+
+/-- An instruction the program does not have. -/
+theorem fail_runsSame (err : UInt64) : RunsSameGuarded C (fun _ => SolanaM.fail err) := fun _ _ _ _ _ => rfl
 
 theorem dispatchRows_runsSame {rows : OpcodeRows} (same : ∀ row ∈ rows, RunsSameGuarded C row.2) (bad : UInt64) :
     RunsSameGuarded C (dispatchRows rows bad) := by
