@@ -26,6 +26,9 @@ def patch {α : Type} (g : LeanSVM.Compiler.StackHostFree.Handler) (slots : List
   | .ok a t => .ok a { t with cpiHandler := g, callerSlots := slots }
   | .err c t => .err c { t with cpiHandler := g, callerSlots := slots }
 
+/-- The run does not read the handler or the record of the caller's slots, does not replace either, and leaves the
+stack pointer where it was. Before a call the proof needs the record and the stack kept, which `Calm` says; after the
+last call `Blind`, about the handler only, is enough. -/
 structure Calm {α : Type} (act : SolanaM α) : Prop where
   quiet : ∀ (g : LeanSVM.Compiler.StackHostFree.Handler) (slots : List CpiCallerSlot) (s : SvmState),
     act { s with cpiHandler := g, callerSlots := slots } = patch g slots (act s)

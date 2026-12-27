@@ -265,7 +265,7 @@ private def offerEntry (goal : MVarId) (call : Expr) : TacticM Unit := do
   let entries ← term entries
   let views ← term views
   closeWith goal `(tactic| (
-    refine LeanSVM.Verify.CpiSafeOfferCall.main_runsSame _ _ (fun _ _ _ h => h) $(mkIdent `lensChecked) _ _ _ _ _
+    refine LeanSVM.Verify.CpiSafeOfferCall.main_runsSame _ _ (fun _ _ _ h => h) _ _ _ _ _
       (by decide)
       { reserve := $reserve
         program := $program
@@ -327,6 +327,13 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
   let inner (tactic : TacticM (TSyntax `tactic)) : TacticM Unit := do
     let [same] ← run goal tactic | throwError "certify: `{name}` did not leave one goal"
     entry same (fuel - 1)
+  -- First, for every entry: one that calls nothing needs no form and no premise. The constants are asked first only
+  -- because `calm` can take very long to fail on an entry that does call; the proof is `calm`'s term, which the kernel
+  -- checks.
+  unless ← reachesCall e do
+    if (← observing? (closeWith goal `(tactic| (
+        refine LeanSVM.Verify.CpiSafeCalm.runsSame_of_blind fun _ => ?_
+        calm)) m!"an entry without a call")).isSome then return
   match name with
   | ``LeanSVM.Verify.OfferCall.main =>
     let some call := args[args.size - 3]? | throwError "certify: `{name}` is not applied to its call"
@@ -384,12 +391,6 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
     if e.isLambda && e.bindingBody!.getAppFn.isConstOf ``LeanSVM.SolanaM.fail then
       closeWith goal `(tactic| exact LeanSVM.Verify.CpiSafeDispatch.fail_runsSame _) m!"an instruction that fails"
       return
-    -- An entry that calls nothing needs no form, such as a walk over passed accounts.
-    -- Asked of the constants first: `calm` on an entry that does call can take very long to fail.
-    if !(← reachesCall e) then
-      if (← observing? (closeWith goal `(tactic| (
-          refine LeanSVM.Verify.CpiSafeCalm.runsSame_of_blind fun _ => ?_
-          calm)) m!"an entry without a call")).isSome then return
     -- A definition of the program: unfold it. An unrolled entry is replaced by the entry it was proved equal to.
     let (spec, proof) ← unverified e
     if let some proof := proof then

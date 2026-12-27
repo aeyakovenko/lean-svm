@@ -8,7 +8,7 @@ import LeanSVM.Verify.CalleeLink
 
 `invokeSigned_stack`: one unsigned call whose instruction data lies on the stack, as `send` makes it. It asks nothing
 about the account headers or their length words: the runtime refuses a call whose lengths do not fit before the callee
-runs (`LensChecked`).
+runs (`lensChecked`).
 -/
 set_option autoImplicit false
 
@@ -26,10 +26,18 @@ def LensFit (slots : List CpiCallerSlot) (infos : List CpiAccountInfo) : Prop :=
     info.dataLen.toNat ≤ cs.info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat
 
 /-- The runtime refuses a call whose lengths do not fit, whatever its handler is. -/
-def LensChecked : Prop :=
-  ∀ (ix infos n seeds k : UInt64) (s : SvmState),
-    ¬ LensFit s.callerSlots (decodeCpiInfos s.mem infos n.toNat) →
-      sysInvokeSignedC ix infos n seeds k s = .err 1 s
+theorem lensChecked (ix infos n seeds k : UInt64) (s : SvmState)
+    (bad : ¬ LensFit s.callerSlots (decodeCpiInfos s.mem infos n.toNat)) :
+    sysInvokeSignedC ix infos n seeds k s = .err 1 s := by
+  refine LeanSVM.Compiler.RuntimeHostSafety.rejected_err (a := (ix, infos, n, seeds, k)) (s := s) ?_
+  have refused : cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infos n.toNat) = false := by
+    refine Bool.eq_false_iff.2 fun fits => bad fun info member cs found => ?_
+    have := List.all_eq_true.1 fits info member
+    simpa only [found, decide_eq_true_eq] using this
+  unfold LeanSVM.Compiler.RuntimeHostSafety.Rejected
+  change (_ || _ || _ || !cpiInfoLensValid s.callerSlots (decodeCpiInfos s.mem infos n.toNat)) = true
+  rw [refused]
+  simp
 
 /-- An account of the input that the runtime recorded, with room for what it may grow by. -/
 structure Recorded (s : SvmState) (a : AccountView) : Prop where
@@ -73,7 +81,7 @@ private theorem built {s : SvmState} {a : AccountView} {cs : CpiCallerSlot} (low
 variable [GuardCode] {C : Clear}
 
 /-- **One unsigned call with its data on the stack.** -/
-theorem invokeSigned_stack (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) (checked : LensChecked)
+theorem invokeSigned_stack (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {reserve : UInt64} {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
     {s : SvmState} (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat)
@@ -133,7 +141,7 @@ theorem invokeSigned_stack (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) 
           (decodeCpiInfos u.mem (callArgs (s.stackSp - reserve) entries views 0 0).infosPtr
             (callArgs (s.stackSp - reserve) entries views 0 0).infosLen.toNat)
       rotate_left
-      · rw [checked _ _ _ _ _ u fits, checked _ _ _ _ _ { u with cpiHandler := guardHandler C s.cpiHandler } fits]
+      · rw [lensChecked _ _ _ _ _ u fits, lensChecked _ _ _ _ _ { u with cpiHandler := guardHandler C s.cpiHandler } fits]
         rfl
       have slotsKept : u.callerSlots = s.callerSlots := wire.origDataLens
       have account : ∀ info ∈ expectedCpiInfosList s (callArgs (s.stackSp - reserve) entries views 0 0).infosPtr views,

@@ -15,7 +15,7 @@ namespace LeanSVM.Verify.CpiSafeOfferCall
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.OfferCall LeanSVM.Verify.PassedWalk
 open LeanSVM.Verify.CpiSafeCalm (Calm)
-open LeanSVM.Verify.CpiSafeOffer (Recorded LensChecked)
+open LeanSVM.Verify.CpiSafeOffer (Recorded)
 open LeanSVM.Verify.CpiInvokeClear LeanSVM.Verify.CpiSafeEntry LeanSVM.Verify.CpiSafeParse
 open LeanSVM.Compiler LeanSVM.Compiler.CpiClear LeanSVM.Compiler.CpiContract LeanSVM.Compiler.CpiSafe
 open LeanSVM.Compiler.LowerStackCell LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.MathSpecs
@@ -102,7 +102,8 @@ def answered (a : α) (cur : Query.Cursor (Fin n)) (run : UInt64) : SolanaM Unit
   let g ← (VerifiedHandler.guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).run cur
   InMemory.store (run + 288) g
 
-/-- What the call of an entry declares, and that its tables fit. -/
+/-- What the call of an entry declares, and that its tables fit. `calls_clear` fills it from the call's compiled code;
+nobody writes one by hand. -/
 structure Quoter (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) where
   reserve : UInt64
   program : (Fin n → AccountView) → AccountView
@@ -116,14 +117,15 @@ structure Quoter (call : (Fin n → AccountView) → UInt64 → UInt64 → Solan
   ofEntries : ∀ slot : Fin n → AccountView, ∀ e ∈ entries slot, ∃ i, e.1 = slot i
   ofViews : ∀ slot : Fin n → AccountView, ∀ a ∈ views slot, ∃ i, a = slot i
 
-/-- The sizes of the frame: the request lies in it, and the call's tables fit below it. -/
+/-- The sizes of the frame: the request lies in it, and the call's tables fit below it. `calls_clear` proves it from the
+entry's numbers; nobody writes it by hand. -/
 structure Frame (room : Nat) (reserve : UInt64) : Prop where
   holds : 384 + h.asks.headSize + maxOffers * h.asks.offerSize ≤ stackSize h + room
   size : stackSize h + room + reserve.toNat ≤ 8192
   deep : AllocBound.frameTop callDepthCpi + reserve.toNat + 8192 + 48 ≤ STACK_MEM_HI.toNat
 
 omit [InMemory α] [InMemory σ] in
-theorem send_same {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv) (checked : LensChecked)
+theorem send_same {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m inv → C m inv)
     {call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit} {room : Nat} (q : Quoter call room)
     (frame : Frame h room q.reserve)
     (headCalm : ∀ (a : α) (slot offers : UInt64) (data : UInt64),
@@ -170,7 +172,7 @@ theorem send_same {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m in
   refine Same.then_blind ?_ fun _ => after a cur run
   unfold Same
   rw [show guardHandler C s.cpiHandler = guardHandler C t3.cpiHandler by rw [handler]]
-  refine CpiSafeOffer.invokeSigned_stack covers checked q.aligned (q.fit _) ?_ ?_ (by rw [slots]; exact recorded)
+  refine CpiSafeOffer.invokeSigned_stack covers q.aligned (q.fit _) ?_ ?_ (by rw [slots]; exact recorded)
     ?_ ?_ ?_ ?_ ?_
   · rw [stack]; omega
   · rw [stack]; exact below
@@ -187,7 +189,7 @@ theorem send_same {C : Clear} [GuardCode] (covers : ∀ m inv, Seen cpiPriv m in
     omega
 
 /-- **An entry that asks a quoter once.** -/
-theorem main_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv) (checked : LensChecked)
+theorem main_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
     (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) (small : n < 2 ^ 64)
     (q : Quoter call room) (frame : Frame h room q.reserve)
@@ -296,7 +298,7 @@ theorem main_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen cpiPriv 
     intro t slot sp sl cpi next blind
     refine Same.then_blind ?_ blind
     rw [show g = guardHandler (C x) t.cpiHandler by rw [cpi]; exact guarded.symm]
-    exact send_same h (covers x) checked q frame headCalm after sp above below (by rw [sl]; exact recordedW)
+    exact send_same h (covers x) q frame headCalm after sp above below (by rw [sl]; exact recordedW)
       fun i => ⟨(accountsW i).low, by rw [sl]; exact (accountsW i).slot⟩
   refine Same.calm (by calm) fun _ t3 _ sp3 sl3 cpi3 => ?_
   refine Same.calm (by calm) fun _ t4 _ sp4 sl4 cpi4 => ?_
