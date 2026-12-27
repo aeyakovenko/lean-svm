@@ -903,6 +903,9 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
   for d in ← getLCtx do
     if d.userName.eraseMacroScopes == valueName then
       let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+      if v.isAppOf ``OfNat.ofNat then
+        out := out.push (x, v, ← mkEqSymm d.toExpr)
+        continue
       out := out.push (v, x, d.toExpr)
       if (v.find? (·.isAppOf ``ite)).isSome then
         let known ← known?.getDM conditions
@@ -1900,11 +1903,18 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     for (es, x) in vars do
       unless ← isValue (← inferType x) do continue
       let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e
-      let some (e, proofs) ← (paths.value goals common (stood.map (·.expr))).run | continue
-      unless e.isAppOfArity ``ite 5 do continue
-      let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
-        mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
-      linked := linked.push (x, ← mkEq e x, proofs)
+      if let some (e, proofs) := (← (paths.value goals common (stood.map (·.expr))).run).filter
+          (·.1.isAppOfArity ``ite 5) then
+        let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
+          mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
+        linked := linked.push (x, ← mkEq e x, proofs)
+      else if ← isWord x then
+        -- They can pass different terms that are the same number by what each of them knows.
+        let settled ← (goals.zip es).mapM fun (g, e) => g.withContext do env.settle (← conditions) e
+        let e := (settled[0]?.map (·.expr)).getD x
+        if e.isAppOf ``OfNat.ofNat && settled.all (·.expr == e) then
+          let proofs ← (goals.zip settled).mapM fun (g, r) => g.withContext do mkEqSymm (← r.getProof)
+          linked := linked.push (x, ← mkEq e x, proofs)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
         if (l.find? (· == x)).isSome && ((r.find? (· == x)).isSome || linked.any (·.1 == x)) then continue
