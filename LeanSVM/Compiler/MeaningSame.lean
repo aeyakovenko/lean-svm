@@ -2185,6 +2185,32 @@ def openWords (e : Expr) : MetaM (Array Expr) := do
   let sized ← out.mapM fun c => return (c, ← c.numObjs)
   return (sized.qsort (·.2 > ·.2)).map (·.1)
 
+/-- The words that the sources of the jumps ask for, over variables that all of them have. What a jump has named counts
+too. -/
+def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Array Expr) : MetaM (Array Expr) := do
+  let mut words := #[]
+  for g in goals, e in sources do
+    words := words ++ (← g.withContext do
+      let named ← (← getLCtx).foldlM (init := #[]) fun out d => do
+        unless d.userName.eraseMacroScopes == valueName do return out
+        let some (_, v, _) := (← instantiateMVars d.type).eq? | return out
+        return if v.isAppOfArity ``ite 5 then out.push v else out
+      (named ++ (← openWords e)).mapM fun w => return (← byCommon common w).expr)
+  return words.toList.eraseDups.toArray.filter fun w => !mentions (!common ·) w
+
+/-- The proof that `w` is `e` by what is known, in both cases of a condition that is open: `a` can be open where
+`¬a → b` is known, and `e` the value in either case. -/
+partial def wordIs? (env : Env) (w e : Expr) (splits := 2) : MetaM (Option Expr) := do
+  let r ← env.settle (← conditions) w
+  if r.expr == e then return some (← r.getProof)
+  let splits + 1 := splits | return none
+  let some (c, inst) := innerCondition? r.expr | return none
+  let branch (c : Expr) : MetaM (Option Expr) := withLocalDeclD `hc c fun h => do
+    (← wordIs? env r.expr e splits).mapM (mkLambdaFVars #[h] ·)
+  let some yes ← branch c | return none
+  let some no ← branch (mkNot c) | return none
+  return some (← mkEqTrans (← r.getProof) (← app ``walk_cases #[none, c, inst, none, none, yes, no]))
+
 /-- Whether the jumps have one statement at all with the sources `es`: they differ only in what a variable can stand
 for. That is quickly seen, and the proofs that a source can be written so are not. -/
 def alike (jumps : Array Jump) (es : Array Expr) : MetaM Bool := do
@@ -2203,8 +2229,9 @@ def testedBy (env : Env) (n : Name) (flags : Array (Option Bool)) : MetaM (Array
 
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
-value that differs is only in the source, or the source has used what is known about it. -/
-def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
+value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
+they were written at the jumps. -/
+def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Option MVarId) := do
   let ctxs ← goals.mapM fun g => return (← g.getDecl).lctx
   let common (x : FVarId) : Bool := ctxs.all (·.contains x)
   let types ← goals.mapM fun g => do instantiateMVars (← g.getType)
@@ -2307,6 +2334,20 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           for g in goals, e in es do g.withContext do
             trace[svm.same] "{((bindParts? l).elim l (·.1)).getAppFn}: only on one side: {e}"
           return none
+    -- No condition may tell the jumps apart. But a value can be a word of the source at each of them.
+    let open? ← vars.filterM fun (_, x) => do
+      if linked.any (·.1 == x) then return false else isWord x
+    unless open?.isEmpty do
+      let words ← wordsOfJumps goals common sources
+      for (es, x) in open? do
+        for w in words do
+          let mut proofs := #[]
+          for g in goals, e in es do
+            let some h ← g.withContext (wordIs? env w e) | break
+            proofs := proofs.push h
+          if proofs.size == goals.size then
+            linked := linked.push (x, ← mkEq w x, proofs)
+            break
     let xs := vars.map (·.2)
     let env' ← getEnv
     let mut assumed := #[]
@@ -2941,7 +2982,8 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
       attempt? do
     let goals ← withSource js rewrite
-    let some g ← merge? (← read) (goals.map (·.1)) | return none
+    let sources ← js.mapM fun j => return (← sides j.goal).2
+    let some g ← merge? (← read) (goals.map (·.1)) sources | return none
     for j in js, (m, r) in goals do j.goal.withContext do
       j.goal.assign (← match r.proof? with
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)

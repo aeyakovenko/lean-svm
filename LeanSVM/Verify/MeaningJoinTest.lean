@@ -631,4 +631,24 @@ example (u v x a s h : UInt64) (p : Ptr) (_hc : u ≤ v) (implied : u ≤ v → 
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 103 := by
   svm_same [] [] []
 
+/-- A value that the paths pass as 0 or 1 is a word that the source computes: the statement says which one, and the
+tests that come again below agree with it. -/
+def keepFlag (f a b : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 f
+  if a = 0 then storeU64 p 8 1 else if b ≤ 5 then storeU64 p 8 0 else storeU64 p 8 1
+
+def flagOne (a b : UInt64) (p : Ptr) : SolanaM Unit := keepFlag 1 a b p
+
+def flagPaths (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a = 0 then flagOne a b p else if b ≤ 5 then keepFlag 0 a b p else flagOne a b p
+
+theorem linkOnce : flagPaths = fun a b p => (do
+    let f : UInt64 := if a = 0 then 1 else if b ≤ 5 then 0 else 1
+    storeU64 p 0 f
+    storeU64 p 8 f) := by
+  funext a b p
+  svm_same [flagPaths, flagOne, keepFlag] [] []
+
+run_meta oneStatement ``linkOnce ``keepFlag
+
 end LeanSVM.Verify.MeaningJoinTest
