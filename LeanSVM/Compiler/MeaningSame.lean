@@ -2356,6 +2356,27 @@ def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
     unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
     return none
 
+/-- `e` with `a'` for `a` in the pairs `differ`, read side by side with `f`: where `f` has the same term it stays, also
+if it is one of the `a`. A jump can pass a term that its source has for another reason, too. -/
+partial def writtenBeside (differ : Array (Expr × Expr)) (e f : Expr) : StateM (Std.HashMap (Expr × Expr) Expr) Expr := do
+  if e == f then return e
+  if differ.any fun (a, a') => a == e && a' == f then return f
+  if let some out := (← get)[(e, f)]? then return out
+  let plain := e.replace fun t => (differ.find? (·.1 == t)).map (·.2)
+  let out ← match e, f with
+    | .app .., .app .. =>
+      if e.getAppFn == f.getAppFn && e.getAppNumArgs == f.getAppNumArgs then
+        let args ← (e.getAppArgs.zip f.getAppArgs).mapM fun (a, b) => writtenBeside differ a b
+        pure (mkAppN e.getAppFn args)
+      else pure plain
+    | .lam n t b i, .lam _ u c _ => pure (.lam n (← writtenBeside differ t u) (← writtenBeside differ b c) i)
+    | .letE n t v b d, .letE _ u w c _ =>
+      pure (.letE n (← writtenBeside differ t u) (← writtenBeside differ v w) (← writtenBeside differ b c) d)
+    | .mdata d b, .mdata _ c => pure (.mdata d (← writtenBeside differ b c))
+    | _, _ => pure plain
+  modify (·.insert (e, f) out)
+  return out
+
 /-- The source of the jump `j` as that of `general` with the arguments of `j`. The jump `j` can know more about them,
 such as a constant, and then its own source has lost what is decided by it. Also whether it is the source of `general`
 itself, where nothing is to be compared. -/
@@ -2529,7 +2550,7 @@ def tellsApart? (jumps : Array Jump) : SameM (Option (Array Fact)) := do
   return none
 
 /-- The sources of two jumps, of which `yes` knows a condition and `no` the opposite, as one `if` on it. -/
-def asBranches? (yes no : Jump) (c c' : Fact) : SameM (Option (Simp.Result × Simp.Result)) := do
+def asBranches? (yes no : Jump) (c c' : Fact) (beside : Bool) : SameM (Option (Simp.Result × Simp.Result)) := do
   let as ← yes.goal.withContext yes.args
   let as' ← no.goal.withContext no.args
   unless (← passesOwn yes no as as') && (← passesOwn no yes as' as) do return none
@@ -2544,8 +2565,14 @@ def asBranches? (yes no : Jump) (c c' : Fact) : SameM (Option (Simp.Result × Si
     let rule := if f.holds then ``ite_known_true else ``ite_known_false
     let h ← app rule #[α, f.cond, inst, x, y, f.proof]
     return some (← j.source.mkEqTrans { expr := ← app ``ite #[α, f.cond, inst, x, y], proof? := ← mkEqSymm h })
-  let some a ← one yes c r (withArgs as' as r') | return none
-  let some b ← one no c' (withArgs as as' r) r' | return none
+  -- The side that a jump does not take is written with its arguments. Where its own source has the same term, that can
+  -- stay: the side that it takes can have the term for another reason, too.
+  let written (as as' : Array Expr) (e own : Expr) : Expr :=
+    if beside then (writtenBeside ((as.zip as').filter fun (a, a') =>
+      a != a' && a.hasFVar && !a.isAppOf ``Decidable) e own).run' {}
+    else withArgs as as' e
+  let some a ← one yes c r (written as' as r' r) | return none
+  let some b ← one no c' (written as as' r r') r' | return none
   return some (a, b)
 
 /-- The parts of `e` outside of binders that have an `if` on one of the conditions, the larger ones first. -/
@@ -2681,8 +2708,9 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       if let some facts ← attempt? (tellsApart? #[yes, no]) then
         if h : facts.size = 2 then
           if facts[0].holds then
-            if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1]) then
-              if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
+            for beside in [true, false] do
+              if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
+                if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
   return jumps.map (·.goal)
 
