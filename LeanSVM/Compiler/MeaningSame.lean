@@ -2108,6 +2108,10 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     for (before, c, sides) in paths.conditions do
       unless before.isEmpty && sides.size == goals.size do continue
       let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+      -- The source can ask it in other words.
+      let about := (collectFVars {} c).fvarIds
+      let nearSource := !about.isEmpty && (body.find? fun e => e.isAppOfArity ``ite 5 &&
+        about.all fun x => mentions (· == x) (e.getArg! 1)).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
@@ -2129,7 +2133,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         -- A word that is the same constant in all of them, where the others pass something else. A jump passes the
         -- constant as written, or a word that it knows to be the constant.
         for (es, x) in vars do
-          unless inSource do continue
+          unless inSource || nearSource do continue
           let literal (i : Nat) : MetaM (Option (Expr × Expr)) := goals[i]!.withContext do
             let v := es[i]!
             if v.isAppOf ``OfNat.ofNat then return some (v, ← mkEqRefl v)
@@ -2415,33 +2419,35 @@ def openWords (e : Expr) : MetaM (Array Expr) := do
   let sized ← out.mapM fun c => return (c, ← c.numObjs)
   return (sized.qsort (·.2 > ·.2)).map (·.1)
 
-/-- What each named value is by all that is known, the proof that it is that, and the name. One can be a number by now. -/
+/-- What each named value is by all that is known, and the name, with the proof that both are the same. Before that, what
+to put for a name that is a number by now, or for a variable that has a second name. -/
 def namedValues (known : Array Fact) : SameM (Array (Expr × Expr × Expr) × Array (Expr × Expr × Expr)) := do
-  let mut numbers := #[]
+  let mut plain := #[]
   let mut values := #[]
   for d in ← getLCtx do
     unless d.userName.eraseMacroScopes == valueName do continue
     let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
     unless x.isFVar do continue
-    let r ← replaceBy numbers v
+    let r ← replaceBy plain v
     let r ← r.mkEqTrans (← takeBranches known r.expr)
     let r ← r.mkEqTrans (← normal r.expr)
     let h ← mkEqTrans (← mkEqSymm (← r.getProof)) d.toExpr
-    if r.expr.isAppOf ``OfNat.ofNat then numbers := numbers.push (x, r.expr, ← mkEqSymm h)
+    if r.expr.isAppOf ``OfNat.ofNat then plain := plain.push (x, r.expr, ← mkEqSymm h)
+      else if r.expr.isFVar then plain := plain.push (r.expr, x, h)
       else if (r.expr.find? (·.isAppOf ``ite)).isSome then values := values.push (r.expr, x, h)
-  return (numbers, values)
+  return (plain, values)
 
 /-- `e` with the name of a value for what is that value in other words. -/
 def withNames (known : Array Fact) (e : Expr) : SameM Simp.Result := do
   let words ← openWords e
   if words.isEmpty then return { expr := e }
-  let (numbers, values) ← namedValues known
+  let (plain, values) ← namedValues known
   if values.isEmpty then return { expr := e }
   let mut equations := #[]
   for w in words do
     -- A part of one that has a name already.
     if equations.any fun (w', _, _) => (w'.find? (· == w)).isSome then continue
-    let r ← replaceBy numbers w
+    let r ← replaceBy plain w
     let r ← r.mkEqTrans (← settle known r.expr)
     if values.any (·.2.1 == r.expr) then equations := equations.push (w, r.expr, ← r.getProof)
     else if let some (_, x, h) := values.find? (·.1 == r.expr) then
@@ -2467,10 +2473,13 @@ def besideEachOther? (general : Jump) (jumps : Array Jump) : SameM (Option (Arra
       let some r' := (← (beside? j.known own named.expr r).run { pairs }).1 | return none
       if mentions (!ctx.contains ·) r' then return none
       unless ← isTypeCorrect r' do return none
-      let numbers := (← namedValues j.known).1
+      let plain := (← namedValues j.known).1
       let settled (e : Expr) : SameM Simp.Result := do
-        let e ← replaceBy numbers e
-        e.mkEqTrans (← settleAll j.known e.expr)
+        let e ← replaceBy plain e
+        let e ← e.mkEqTrans (← settleAll j.known e.expr)
+        -- What has two names can have got the other one again.
+        let e ← e.mkEqTrans (← replaceBy plain e.expr)
+        e.mkEqTrans (← takeBranches j.known e.expr)
       let (mine, other) := (← settled r, ← settled r')
       unless mine.expr == other.expr do return none
       return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
