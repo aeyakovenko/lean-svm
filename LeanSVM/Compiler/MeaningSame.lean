@@ -427,13 +427,26 @@ structure State where
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
-/-- `x` with a count of its own that ends at `thousands` of heartbeats. -/
-def withLimit {α : Type} (thousands : Nat) (x : SameM α) : SameM α :=
-  withTheReader Core.Context (fun c => { c with maxHeartbeats := thousands * 1000 * 1000 }) (withCurrHeartbeats x)
+/-- What is left of the limit that holds here, if there is one. -/
+def heartbeatsLeft : SameM (Option Nat) := do
+  let c ← readThe Core.Context
+  if c.maxHeartbeats == 0 then return none
+  return some (c.maxHeartbeats - ((← IO.getNumHeartbeats) - c.initHeartbeats))
+
+/-- `x` with a count of its own that ends at `thousands` of heartbeats, or at what is left outside if that is less:
+otherwise many small attempts run far past the limit that they are part of. -/
+def withLimit {α : Type} (thousands : Nat) (x : SameM α) : SameM α := do
+  let own := thousands * 1000 * 1000
+  let limit := match ← heartbeatsLeft with
+    -- 0 would be no limit.
+    | some rest => max 1 (min own rest)
+    | none => own
+  withTheReader Core.Context (fun c => { c with maxHeartbeats := limit }) (withCurrHeartbeats x)
 
 /-- `x` with a count of its own and room for a long source: following a block in step, and stating what jumps have in
 common, are many small steps, as many as the source is long. -/
-def withRoom {α : Type} (x : SameM α) : SameM α := withLimit 4000 x
+def withRoom {α : Type} (x : SameM α) : SameM α :=
+  withTheReader Core.Context (fun c => { c with maxHeartbeats := 4000 * 1000 * 1000 }) (withCurrHeartbeats x)
 
 /-- A goal like `g` whose proof becomes a theorem of its own. -/
 def asLemma (g : MVarId) : SameM MVarId := g.withContext do
@@ -2665,14 +2678,18 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
   let plain (e : Expr) : MetaM Simp.Result := do
     let r ← byCommon (fun _ => false) e
     r.mkEqTrans (← takeBranches known r.expr)
-  let same? (a b : Expr) : SameM (Option Expr) := attempt? <| withLimit 200 do
+  let same? (a b : Expr) : SameM (Option Expr) := attempt? do
+    -- A "no" under less than the whole limit can come from what was done before, and is not kept.
+    let short := (← heartbeatsLeft).any (· < 200 * 1000 * 1000)
+    withLimit 200 do
     let (ra, rb) := (← plain a, ← plain b)
     let key := (ra.expr, rb.expr, known.map (·.proof))
     let p? ← match (← get).equalWords[key]? with
       | some found => pure found
       | none =>
         let found ← sameNumber? known ra.expr rb.expr
-        modify fun s => { s with equalWords := s.equalWords.insert key found }
+        unless short && found.isNone do
+          modify fun s => { s with equalWords := s.equalWords.insert key found }
         pure found
     let some p := p? | return none
     return some (← mkEqTrans (← ra.getProof) (← mkEqTrans p (← mkEqSymm (← rb.getProof))))
