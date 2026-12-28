@@ -2308,6 +2308,11 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
       unless vars.any (fun (es, x) => testedArgs.contains x && mentions (!common ·) es[i]! &&
           (t.find? (· == es[i]!)).isSome) do return false
+      -- Of what an earlier join has kept, `a → b`, the test is the one of `b`.
+      let rec last : Expr → Expr
+        | .forallE n a b i => if b.hasLooseBVars then .forallE n a b i else last b
+        | t => t
+      let t := last t
       let c := if t.isAppOfArity ``Not 1 then t.appArg! else t
       return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
@@ -2362,7 +2367,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
         for (t, _, n) in known[there[0]!]! do
-          if n == valueName || n == impliedName || t.hasExprMVar then continue
+          if n == valueName || t.hasExprMVar then continue
           -- A word that the jump passes is the statement's variable there.
           let p := t.replace fun e => if !mentions (!common ·) e then none else
             (vars.find? (·.1[there[0]!]! == e)).map (·.2)
