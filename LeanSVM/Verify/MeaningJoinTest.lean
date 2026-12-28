@@ -696,4 +696,40 @@ theorem priceKept : pricePaths = fun f p => (do
 
 run_meta oneStatement ``priceKept ``usePrice
 
+/-- `usePrice` with a second word about the path. -/
+def usePriceOn (x f g : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x = 0 then SolanaM.fail 103 else do
+    storeU64 p 0 x
+    storeU64 p 8 f
+    storeU64 p 32 g
+
+/-- The same with three paths: what the middle one knows about its price is a premise of the join of the last two, and
+of the join with the first one as well. -/
+def threePrices (f g : UInt64) (p : Ptr) : SolanaM Unit :=
+  if f = 0 then loadU64 p 16 >>= fun x => usePriceOn x f g p
+  else if g = 0 then loadU64 p 24 >>= fun y => if y = 0 then SolanaM.fail 7 else usePriceOn y f g p
+  else loadU64 p 40 >>= fun z => usePriceOn z f g p
+
+example : threePrices = fun f g p => (do
+    if f = 0 then
+      let x ← loadU64 p 16
+      if x = 0 then SolanaM.fail 103 else do
+        storeU64 p 0 x
+        storeU64 p 8 f
+        storeU64 p 32 g
+    else if g = 0 then
+      let y ← loadU64 p 24
+      if y = 0 then SolanaM.fail 7 else do
+        storeU64 p 0 y
+        storeU64 p 8 f
+        storeU64 p 32 g
+    else
+      let z ← loadU64 p 40
+      if z = 0 then SolanaM.fail 103 else do
+        storeU64 p 0 z
+        storeU64 p 8 f
+        storeU64 p 32 g) := by
+  funext f g p
+  svm_same [threePrices, usePriceOn] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

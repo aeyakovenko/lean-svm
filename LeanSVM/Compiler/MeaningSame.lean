@@ -2204,6 +2204,11 @@ def testedBy (env : Env) (n : Name) (flags : Array (Option Bool)) : MetaM (Array
   env.tests.set found
   return ps
 
+/-- `b` of `a₁ → … → b`: of what a join has kept, what it is about. -/
+def conclusionOf : Expr → Expr
+  | .forallE n a b i => if b.hasLooseBVars then .forallE n a b i else conclusionOf b
+  | e => e
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -2357,6 +2362,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     -- Whether the source of the jump `i` has no test left for `t`, which is about a word that it passes where the
     -- block tests one. Without `t` the statement about all of the jumps can then be false.
     let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
+      -- Of what an earlier join has kept, `a → b`, the test is the one of `b`.
+      let t := conclusionOf t
       let c := if t.isAppOfArity ``Not 1 then t.appArg! else t
       -- Only a test of such a word against a number: a fact such as `a ≤ a + b` is one that the source never asked.
       let some (_, w, v) := c.eq? | return false
@@ -2415,7 +2422,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
         for (t, _, n) in known[there[0]!]! do
-          if n == impliedName || t.hasExprMVar then continue
+          if t.hasExprMVar then continue
           -- Of the values, one that the jump computes and then passes: the block can compute it again, so the statement
           -- says that its variable there is that.
           let value := n == valueName
@@ -2430,7 +2437,12 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
-          unless inSource || (testedWords.any fun x => (p.find? (· == x)).isSome) do continue
+          -- What an earlier join has kept is carried on only for a word that the block still tests, or for a value that
+          -- the statement can still need: else the premises would pile up from join to join.
+          let about := if n == impliedName then conclusionOf p else p
+          let keptValue := n == impliedName && about.eq?.any fun (_, v, x) => v.isApp && x.isMVar && needed v
+          unless (n != impliedName && inSource) || keptValue ||
+              (testedWords.any fun x => (about.find? (· == x)).isSome) do continue
           -- `p` about what the jump `i` passes.
           let at' (i : Nat) := p.replace fun e =>
             if e.isMVar then (vars.find? (·.2 == e)).map (·.1[i]!) else none
