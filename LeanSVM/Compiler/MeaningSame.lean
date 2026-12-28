@@ -2352,17 +2352,39 @@ def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
     unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
     return none
 
+/-- `e` with `a'` for `a` in the pairs `differ`, read side by side with `f`: where `f` has the same term it stays, also
+if it is one of the `a`. A jump can pass a term that its source has for another reason, too. -/
+partial def writtenBeside (differ : Array (Expr × Expr)) (e f : Expr) : StateM (Std.HashMap (Expr × Expr) Expr) Expr := do
+  if e == f then return e
+  if differ.any fun (a, a') => a == e && a' == f then return f
+  if let some out := (← get)[(e, f)]? then return out
+  let plain := e.replace fun t => (differ.find? (·.1 == t)).map (·.2)
+  let out ← match e, f with
+    | .app .., .app .. =>
+      if e.getAppFn == f.getAppFn && e.getAppNumArgs == f.getAppNumArgs then
+        let args ← (e.getAppArgs.zip f.getAppArgs).mapM fun (a, b) => writtenBeside differ a b
+        pure (mkAppN e.getAppFn args)
+      else pure plain
+    | .lam n t b i, .lam _ u c _ => pure (.lam n (← writtenBeside differ t u) (← writtenBeside differ b c) i)
+    | .letE n t v b d, .letE _ u w c _ =>
+      pure (.letE n (← writtenBeside differ t u) (← writtenBeside differ v w) (← writtenBeside differ b c) d)
+    | .mdata d b, .mdata _ c => pure (.mdata d (← writtenBeside differ b c))
+    | _, _ => pure plain
+  modify (·.insert (e, f) out)
+  return out
+
 /-- The source of the jump `j` as that of `general` with the arguments of `j`. The jump `j` can know more about them,
 such as a constant, and then its own source has lost what is decided by it. Also whether it is the source of `general`
 itself, where nothing is to be compared. -/
-def writtenAsInstance? (general j : Jump) : SameM (Option (Expr × Bool)) := do
+def writtenAsInstance? (general j : Jump) (beside : Bool) : SameM (Option (Expr × Bool)) := do
   let (l₀, r₀) ← sides general.goal
   let (l, r) ← sides j.goal
   let args (l : Expr) : Array Expr := ((bindParts? l).elim l (·.1)).getAppArgs
   let (as₀, as) := (args l₀, args l)
   unless as₀.size == as.size && (← passesOwn general j as₀ as) do return none
   let differ := (as₀.zip as).filter fun (a₀, a) => a₀ != a && a₀.hasFVar && !a₀.isAppOf ``Decidable
-  let r' := r₀.replace fun e => (differ.find? (·.1 == e)).map (·.2)
+  let r' : Expr := if beside then (writtenBeside differ r₀ r).run' {} else
+    r₀.replace fun e => (differ.find? (·.1 == e)).map (·.2)
   let changes ← general.goal.withContext <| changesCondition as₀ as
   j.goal.withContext do
     let ctx ← getLCtx
@@ -2415,8 +2437,9 @@ statements: nothing false can come from not joining. -/
 def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   let pair := (← general.key, ← j.key)
   if (← get).apart.contains pair then return none
-  let found : Option Simp.Result ← do
-    let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
+  let written (beside : Bool) : SameM (Option (Expr × Bool)) :=
+    attempt? (writtenAsInstance? general j beside)
+  let compared (r' : Expr) (same : Bool) : SameM (Option Simp.Result) := do
     if same then pure (some { expr := r' }) else
       if opposed general j && (otherShape (← sides j.goal).2 r').run' {} then pure none else
       let some mine ← settledSource j | pure none
@@ -2424,6 +2447,13 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
         let other ← settleAll j.known r'
         unless mine.expr == other.expr do return none
         return some { expr := r', proof? := ← mkEqTrans (← mine.getProof) (← mkEqSymm (← other.getProof)) }
+  -- First with the places of `j`'s own source kept, then with every occurrence replaced.
+  let mut found : Option Simp.Result := none
+  let first ← written true
+  if let some (r', same) := first then found ← compared r' same
+  if found.isNone then
+    if let some (r', same) ← written false then
+      unless first.any (·.1 == r') do found ← compared r' same
   if found.isNone then modify fun s => { s with apart := s.apart.insert pair }
   return found
 
