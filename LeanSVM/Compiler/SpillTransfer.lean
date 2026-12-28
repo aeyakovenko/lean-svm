@@ -1,5 +1,6 @@
 /- LeanSVM.Compiler.SpillTransfer (M11a, `#169` / `lean-svm#73`): abstract-interpretation transfer,
    join, block-entry, call, and return soundness over `SpillSafe` / `SpillSafeProofs`. -/
+import LeanSVM.Compiler.AllInOrder
 import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.NatTrie
 import LeanSVM.Compiler.SpillSafeProofs
@@ -205,7 +206,8 @@ def boxSlotsLe (a b : List (VReg × Int × SpillVal)) : Bool :=
   b.all fun bs => !bs.2.2.isCallerBox &&
     a.any fun abs => abs.1 == bs.1 && abs.2.1 == bs.2.1 && SpillVal.le abs.2.2 bs.2.2
 /-! The kernel finds a register of an environment by its number in a table: a list makes the comparison of two
-environments quadratic in their length, and they hold some hundreds of registers. Compiled code keeps the list. -/
+environments quadratic in their length, and they hold some hundreds of registers. The relations `b` expects are
+looked for in the order `a` has them (`allInOrder`). Compiled code keeps the list lookups. -/
 
 /-- The table of `entries`; the first entry of a register wins, as in `SpillEnv.getList`. -/
 def spillTrie (l : List (VReg × SpillVal)) : OptimizeProofs.NatTrie SpillVal :=
@@ -231,9 +233,14 @@ def entriesLe (valLe : SpillVal → SpillVal → Bool) (ta tb : OptimizeProofs.N
 
 def SpillEnv.leWith (valLe : SpillVal → SpillVal → Bool) (a b : SpillEnv) : Bool :=
   entriesLe valLe (spillTrie a.entries) (spillTrie b.entries) b.entries &&
-  b.affRels.all (affRelImplied a) &&
+  allInOrder (affRelImplied a) a.affRels b.affRels &&
   stackSlotsLe a.stackSlots b.stackSlots &&
   boxSlotsLe a.boxSlots b.boxSlots
+
+theorem affRelImplied_of_mem (env : SpillEnv) (rel : AffRel) (h : rel ∈ env.affRels) :
+    affRelImplied env rel = true := by
+  unfold affRelImplied
+  simp [List.contains_eq_mem, h]
 
 /-- `SpillEnv.leWith` with the list lookups. -/
 def SpillEnv.leWithList (valLe : SpillVal → SpillVal → Bool) (a b : SpillEnv) : Bool :=
@@ -244,7 +251,8 @@ def SpillEnv.leWithList (valLe : SpillVal → SpillVal → Bool) (a b : SpillEnv
 
 @[csimp] theorem SpillEnv.leWith_eq_leWithList : @SpillEnv.leWith = @SpillEnv.leWithList := by
   funext valLe a b
-  simp only [SpillEnv.leWith, SpillEnv.leWithList, entriesLe, spillTrie_get, SpillEnv.get]
+  simp only [SpillEnv.leWith, SpillEnv.leWithList, entriesLe, spillTrie_get, SpillEnv.get,
+    allInOrder_eq (affRelImplied a) b.affRels a.affRels (affRelImplied_of_mem a)]
 
 theorem SpillEnv.leWith_eq (valLe : SpillVal → SpillVal → Bool) (a b : SpillEnv) :
     a.leWith valLe b = (b.entries.all (fun p => valLe (a.get p.1) (b.get p.1)) &&
@@ -3794,13 +3802,12 @@ theorem SpillVal.le_refl (v : SpillVal) : SpillVal.le v v = true := by
   simp [SpillVal.le]
 
 /-- `checkSpillStmtRange` of a statement against the env it produces. `SpillEnv.le` of an env with itself looks every
-    entry up twice only to compare it with itself, which for a long function is most of the kernel's time; here
+    entry and relation up only to compare it with itself, which for a long function is most of the kernel's time; here
     only the parts that can fail are asked. -/
 def checkSpillStmtOwn (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (preEnv postEnv : SpillEnv) (s : Stmt)
     (useWalk accClean : Bool) (allocLo : Option Int) : Bool :=
   checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv ⟨[], [], [], []⟩ s useWalk accClean allocLo &&
-  (postEnv.affRels.all (affRelImplied postEnv) && stackSlotsLe postEnv.stackSlots postEnv.stackSlots &&
-    boxSlotsLe postEnv.boxSlots postEnv.boxSlots)
+  (stackSlotsLe postEnv.stackSlots postEnv.stackSlots && boxSlotsLe postEnv.boxSlots postEnv.boxSlots)
 
 theorem checkSpillStmtOwn_eq (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (preEnv : SpillEnv) (s : Stmt)
     (useWalk accClean : Bool) (allocLo : Option Int) :
@@ -3810,12 +3817,13 @@ theorem checkSpillStmtOwn_eq (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (
       checkSpillStmtRange spLo spHi frameLo stackAllocBytes preEnv
         (spillStmtEnvRange spLo spHi frameLo stackAllocBytes preEnv s useWalk accClean allocLo) s useWalk accClean
         allocLo := by
-  have self : ∀ e : SpillEnv, e.le e = (e.affRels.all (affRelImplied e) &&
-      stackSlotsLe e.stackSlots e.stackSlots && boxSlotsLe e.boxSlots e.boxSlots) := by
+  have self : ∀ e : SpillEnv, e.le e =
+      (stackSlotsLe e.stackSlots e.stackSlots && boxSlotsLe e.boxSlots e.boxSlots) := by
     intro e
+    have rels : e.affRels.all (affRelImplied e) = true := List.all_eq_true.mpr (affRelImplied_of_mem e)
     have entries : e.entries.all (fun p => SpillVal.le (e.get p.1) (e.get p.1)) = true :=
       List.all_eq_true.mpr fun _ _ => SpillVal.le_refl _
-    simp only [SpillEnv.le, SpillEnv.leWith_eq, entries, Bool.true_and]
+    simp only [SpillEnv.le, SpillEnv.leWith_eq, entries, rels, Bool.true_and]
   have empty : ∀ e : SpillEnv, e.le ⟨[], [], [], []⟩ = true := by
     intro e
     rfl
