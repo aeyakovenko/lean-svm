@@ -2573,7 +2573,7 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
 /-! ### Copies of a block that differ in one flag -/
 
 /-- The most places where the sources of two such copies may differ. -/
-def maxPlaces : Nat := 8
+def maxPlaces : Nat := 64
 
 /-- The arguments of the block in the left side of `g`. -/
 def blockArgs (g : MVarId) : MetaM (Array Expr) := g.withContext do
@@ -2604,7 +2604,7 @@ structure Written where
   toA : Std.HashMap FVarId Expr := {}
   toB : Std.HashMap FVarId Expr := {}
   /-- What has been written for a pair, which the sources can have many times. -/
-  done : Std.HashMap (Expr × Expr) (Option (Expr × Expr)) := {}
+  done : Std.HashMap (Array Expr × Expr × Expr) (Option (Expr × Expr)) := {}
 
 /-- Take the variables `x` and `y` for the same one, if neither has another partner. -/
 def Written.pair (w : Written) (x y : Expr) : Written :=
@@ -2637,11 +2637,11 @@ mutual
 they differ, each with its own flag and variables.
 None if that cannot be written here, but perhaps around it. -/
 partial def Apart.write (s : Apart) (under : Array Expr) (x y : Expr) : StateT Written MetaM (Option (Expr × Expr)) := do
-  -- With a bound variable the same pair can have another type at another place.
-  if x.hasLooseBVars || y.hasLooseBVars then return ← s.writeNew under x y
-  if let some r := (← get).done[(x, y)]? then return r
+  -- With a bound variable the same pair is another one below other binders.
+  let key := (if x.hasLooseBVars || y.hasLooseBVars then under else #[], x, y)
+  if let some r := (← get).done[key]? then return r
   let r ← s.writeNew under x y
-  modify fun w => { w with done := w.done.insert (x, y) r }
+  modify fun w => { w with done := w.done.insert key r }
   return r
 
 /-- `under` are the types of the variables that are bound around `x`, the outermost first. -/
