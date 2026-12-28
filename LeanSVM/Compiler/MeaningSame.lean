@@ -419,6 +419,8 @@ structure Learned where
   others : Array FVarId
   constants : Array Name
   proof : Expr
+  /-- The types of all that there was where the proof was found. -/
+  seen : Std.HashSet Expr
 
 structure State where
   /-- Blocks that are reached in one way, each still to be opened. -/
@@ -449,6 +451,8 @@ structure State where
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
   /-- What has been found to be contradictory, by the last of its statements. -/
   learned : Std.HashMap Expr (Array Learned) := {}
+  /-- The latest of these. -/
+  latest : Option Learned := none
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -489,8 +493,12 @@ def learn (wrong : Expr) : SameM Unit := do
     if hyps.any fun h => (mentions (· == h.fvarId!) type) || value.any (mentions (· == h.fvarId!)) then return
   let some key := props.back? | return
   let proof ← mkLambdaFVars hyps wrong
-  let entry : Learned := ⟨props, others.map (·.fvarId), proof.getUsedConstants, proof⟩
-  modify fun s => { s with learned := s.learned.insert key (s.learned.getD key #[] |>.push entry) }
+  let mut there : Std.HashSet Expr := {}
+  for d in lctx do
+    there := there.insert (← instantiateMVars d.type)
+  let entry : Learned := ⟨props, others.map (·.fvarId), proof.getUsedConstants, proof, there⟩
+  modify fun s => { s with
+    learned := s.learned.insert key (s.learned.getD key #[] |>.push entry), latest := some entry }
 
 /-- A proof of `False` here from statements that are known to exclude each other. -/
 def learned? : SameM (Option Expr) := do
@@ -510,6 +518,19 @@ def learned? : SameM (Option Expr) := do
       if e.props.all present.contains && e.others.all lctx.contains && e.constants.all env.contains then
         return some (mkAppN e.proof (e.props.map (present[·]!)))
   return none
+
+/-- The hypotheses of the cases here that the next proof of `False` is unlikely to need: it takes part of what the
+latest one used, what has come since, and what speaks of a variable of the newest case. -/
+def unlikelyNeeded : SameM (Array FVarId) := do
+  let some latest := (← get).latest | return #[]
+  let mut cases : Array (FVarId × Expr) := #[]
+  for d in ← getLCtx do
+    if d.userName.eraseMacroScopes == `hc then cases := cases.push (d.fvarId, ← instantiateMVars d.type)
+  let some (_, newest) := cases.back? | return #[]
+  let near := (collectFVars {} newest).fvarIds
+  return cases.filterMap fun (f, type) =>
+    if latest.props.contains type || !latest.seen.contains type || (collectFVars {} type).fvarIds.any near.contains
+    then none else some f
 
 /-- Closes `g` if what it has is known to be contradictory already. -/
 def closeAsLearned (g : MVarId) : SameM Bool := g.withContext do
@@ -1689,15 +1710,25 @@ def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
-  try closeOrFailAs false m splits
-  catch _ =>
-    s.restore
-    -- That `x ≤ 0` says `x = 0` is used only here: among the rules of both sides it changes what a join compares.
+  -- That `x ≤ 0` says `x = 0` is used in the closing in full only: among the rules of both sides it changes what a
+  -- join compares.
+  let inFullClosing (g : MVarId) : SameM Unit := do
     let zero ← [``UInt64.le_zero_iff, ``atMostZeroOrNone64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
     let rules (env : Env) := env.rules.setSimpTheorems (env.rules.simpTheorems.push zero)
-    -- What is printed is what was to be proved, not `False`.
-    try withTheReader Env (fun env => { env with rules := rules env }) (closeOrFailAs true m splits)
-    catch _ => throwTacticEx `svm_same g "values differ"
+    withTheReader Env (fun env => { env with rules := rules env }) (closeOrFailAs true g splits)
+  -- Arithmetic over all that is known costs far more than over the little that a proof needs.
+  let drop ← unlikelyNeeded
+  let few ← if drop.isEmpty then pure false else
+    tryCatchRuntimeEx (do withLimit 100 (inFullClosing (← m.tryClearMany drop)); return true)
+      fun _ => return false
+  unless few do
+    s.restore
+    try closeOrFailAs false m splits
+    catch _ =>
+      s.restore
+      -- What is printed is what was to be proved, not `False`.
+      try inFullClosing m
+      catch _ => throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)
