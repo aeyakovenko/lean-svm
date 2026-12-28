@@ -797,14 +797,24 @@ partial def takeFirst (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
   if r.expr.isAppOfArity ``ite 5 then return r
   r.mkEqTrans (← takeFirst facts r.expr)
 
+/-- Whether one of the rules of `split` can be about the condition `c`: only those are tried there, since matching
+each rule with each `if` costs far more than looking at the condition once. -/
+def splitCondition (c : Expr) : MetaM Bool := do
+  let c ← whnfR c
+  if c.isAppOf ``And || c.isAppOf ``Not || c.isAppOf ``ite then return true
+  unless c.isAppOfArity ``Eq 3 && c.appArg!.isConstOf ``true do return false
+  let b ← whnfR c.appFn!.appArg!
+  return [``and, ``or, ``BEq.beq, ``Bool.xor, ``not, ``ite, ``bne].any b.getAppFn.isConstOf
+
 /-- An `if` on `&&`, `||`, `!` and the like as `if`s on their operands, in all of its branches. The source has
 copies of a branch, and all of them have to come out the same. -/
 partial def split (e : Expr) : MetaM Simp.Result := do
   unless e.isAppOfArity ``ite 5 do return { expr := e }
   let a := e.getAppArgs
   if let some r ← constantIf? e then return ← r.mkEqTrans (← split r.expr)
-  for (rule : Name) in [``ite_band, ``ite_bor, ``ite_beq, ``ite_bxor, ``ite_bnot, ``ite_andP, ``ite_not,
-      ``ite_iteBool, ``ite_iteProp, ``ite_bne] do
+  let rules : List Name := if ← splitCondition a[1]! then [``ite_band, ``ite_bor, ``ite_beq, ``ite_bxor,
+    ``ite_bnot, ``ite_andP, ``ite_not, ``ite_iteBool, ``ite_iteProp, ``ite_bne] else []
+  for rule in rules do
     let thm ← mkConstWithFreshMVarLevels rule
     let (xs, _, t) ← forallMetaTelescope (← inferType thm)
     let some (_, lhs, rhs) := t.eq? | continue
