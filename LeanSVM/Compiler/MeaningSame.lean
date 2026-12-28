@@ -1714,6 +1714,9 @@ partial def walk (g : MVarId) : SameM Unit := do
     decideBy (r.getArg! 1) (r.getArg! 2) g
     return
   if let (some (a, f), some (b, k)) := (bindParts? l, bindParts? r) then
+    -- Two different steps, such as a store and a function with a result: there is no equation between them, so that this
+    -- is right only if it cannot happen.
+    unless ← withReducible <| isDefEq (← inferType a) (← inferType b) do return ← closeOrFail g
     let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
     if a == b then h.mvarId!.assign (← mkEqRefl a) else
       let known ← conditions
@@ -2385,8 +2388,28 @@ def namedValues (known : Array Fact) : SameM (Array (Expr × Expr × Expr) × Ar
       else plain := plain.push (x, r.expr, ← mkEqSymm h)
   return (plain, values)
 
-/-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named value by its name.
-What `e` does stays as it is written: a test on what is known can come again where the next jumps know another answer. -/
+/-- Whether `c` holds, if a fact about named values would be wrong otherwise: `x ≤ y` is known not to hold, and both are `0`
+where `c` holds. -/
+def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
+  let about ← known.filterMapM fun f => do
+    let r ← byCommon (fun x => mentions (· == x) c) f.cond
+    if (r.expr.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone then return none
+    return some { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+  for f in about do
+    for holds in [true, false] do
+      let h? ← attempt? <| withLimit 200 <| withLocalDeclD `hc (if holds then c else mkNot c) fun h => do
+        let own ← factOf c h holds
+        let r ← takeBranches #[own] f.cond
+        let f := { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+        let some wrong ← wrongNumbers? #[own, f] | return none
+        return some (← mkLambdaFVars #[h] wrong)
+      let some h := h? | continue
+      if holds then return some (← factOf c h false)
+      return some (← factOf c (← mkAppOptM ``Classical.byContradiction #[c, h]) true)
+  return none
+
+/-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named value
+by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps know another answer. -/
 def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Result := do
   let l := (← sides j.goal).1
   let known := j.known
@@ -2406,14 +2429,26 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Resu
   let numbers := numbers.filter fun (x, _, _) => !defined.contains x
   let plain := plain ++ numbers
   let mut out ← replaceBy plain e
-  for w in ← openWords out.expr do
+  let words ← openWords out.expr
+  let asked := (← words.mapM fun w => openConditions w).flatten.toList.eraseDups.toArray
+  let more ← asked.filterMapM fun c => do
+    if known.any (·.cond == c) then return none else byValues? known c
+  let further ← if more.isEmpty then pure #[] else (·.2) <$> namedValues (known ++ more)
+  for w in words do
     -- It can have been a part of one that is done.
     if (out.expr.find? (· == w)).isNone then continue
     let r ← settle known w
     let r ← r.mkEqTrans (← replaceBy plain r.expr)
     let r ← match values.find? (·.1 == r.expr) with
       | some (_, x, h) => r.mkEqTrans { expr := x, proof? := h }
-      | none => pure r
+      | none => do
+        if more.isEmpty then pure r else
+        -- What follows from the facts about other values is used only for a value that this jump alone has: the other
+        -- jumps still have the test.
+        let r' ← r.mkEqTrans (← settle (known ++ more) r.expr)
+        match further.find? (·.1 == r'.expr) with
+        | some (_, x, h) => r'.mkEqTrans { expr := x, proof? := h }
+        | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out.mkEqTrans (← byCommon kept out.expr)
 
