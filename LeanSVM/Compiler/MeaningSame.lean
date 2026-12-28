@@ -2120,7 +2120,16 @@ def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Ar
 /-- The proof that `w` is `e` by what is known, in both cases of a condition that is open: `a` can be open where
 `¬a → b` is known, and `e` the value in either case. -/
 partial def wordIs? (env : Env) (w e : Expr) (splits := 2) : MetaM (Option Expr) := do
-  let r ← env.settle (← conditions) w
+  let known ← conditions
+  let mut r ← env.settle known w
+  -- What is known can decide the value that a name stands for.
+  if r.expr != e && r.expr.isFVar then
+    let equations ← valueEquations
+    if let some own := equations.find? (·.2.1 == r.expr) then
+      r ← r.mkEqTrans { expr := own.1, proof? := ← mkEqSymm own.2.2 }
+      r ← r.mkEqTrans (← takeBranches known r.expr)
+      r ← r.mkEqTrans (← replaceBy (equations.filter (·.2.1 != own.2.1)) r.expr)
+      r ← r.mkEqTrans (← takeBranches known r.expr)
   if r.expr == e then return some (← r.getProof)
   let splits + 1 := splits | return none
   let some (c, inst) := innerCondition? r.expr | return none
@@ -2587,8 +2596,8 @@ def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
 
 /-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named
 value by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps
-know another answer. -/
-def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Result := do
+know another answer. With `onlyNames` a word that has no name stays too. -/
+def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := false) : SameM Simp.Result := do
   let l := (← sides j.goal).1
   let known := j.known
   let (plain, values) ← namedValues known
@@ -2627,6 +2636,7 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Resu
         match further.find? (·.1 == r'.expr) with
         | some (_, x, h) => r'.mkEqTrans { expr := x, proof? := h }
         | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
+    if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out ← out.mkEqTrans (← byCommon kept out.expr)
   -- A word that is `0` now can have decided a comparison.
@@ -2827,7 +2837,8 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   -- The source of a single jump keeps its tests: one that comes again later is not decided here, and the next join can
   -- still see it.
   if jumps.size < 2 then
-    return (← joined? jumps fun j => do withWords common j (← sides j.goal).2).getD (jumps.map (·.goal))
+    return (← joined? jumps fun j => do withWords common j (← sides j.goal).2 (onlyNames := true)).getD
+      (jumps.map (·.goal))
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
