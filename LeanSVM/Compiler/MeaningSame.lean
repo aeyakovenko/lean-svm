@@ -1257,8 +1257,8 @@ def lastValue? : MetaM (Option FVarId) := do
 
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
-partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) (again : Nat) : SameM Unit := g.withContext do
-  if let some h ← lastValue? then return ← closeOrFailAs full (← subst g h) splits again
+partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
+  if let some h ← lastValue? then return ← closeOrFailAs full (← subst g h) splits
   let close (wrong : Expr) : SameM Unit := do g.assign (← mkFalseElim (← g.getType) wrong)
   -- A word that is a constant by what the join has kept can make a condition false.
   let constants := (← constantWords).map (·.1)
@@ -1292,28 +1292,29 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) (again : Nat
     if let some (c, inst) := known.findSome? fun f => innerCondition? f.cond then
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
         let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
-        closeOrFailAs full m.mvarId! (splits - 1) again
+        closeOrFailAs full m.mvarId! (splits - 1)
         mkLambdaFVars #[h] m
       let yes ← branch c
       let no ← branch (mkNot c)
       return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
-  -- The splits may all have gone to conditions that play no part here.
-  if splits == 0 && again > 0 then return ← closeOrFailAs full g again 0
   throwTacticEx `svm_same g "values differ"
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
-are spent on the same conditions, and only then in full. Where both fail, a case whose splits are used up gets them once
-more. That costs nothing to a goal that closes without it. -/
+are spent on the same conditions, and only then in full. Where both fail, both are tried once more with more splits:
+conditions that play no part can use them up. A goal that closes without that pays nothing for it. -/
 def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
   let s ← Tactic.saveState
-  try closeOrFailAs false g splits 0
+  try closeOrFailAs false g splits
   catch e =>
-    let attempt (full : Bool) (again : Nat) (otherwise : SameM Unit) : SameM Unit := do
+    let attempt (full : Bool) (splits : Nat) (otherwise : SameM Unit) : SameM Unit := do
       s.restore
-      try closeOrFailAs full g splits again catch _ => otherwise
-    attempt true 0 <| attempt false splits <| attempt true splits do
+      try closeOrFailAs full g splits catch _ => otherwise
+    let fail : SameM Unit := do
       s.restore
       throw e
+    -- With no splits at all the call only asks whether this is seen at once.
+    attempt true splits <| if splits == 0 then fail else
+      attempt false (splits + 3) <| attempt true (splits + 3) fail
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
