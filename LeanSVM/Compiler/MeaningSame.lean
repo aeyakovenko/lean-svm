@@ -2680,6 +2680,25 @@ def openConditions (e : Expr) : MetaM (Array Expr) := do
   let sized ← out.mapM fun c => return (c, ← c.numObjs)
   return (sized.qsort (·.2 < ·.2)).map (·.1)
 
+/-- The facts about a variable of `es`, or about a variable of such a fact. Unless the other facts contradict each
+other by themselves, no others say anything about `es`, and arithmetic over all facts costs far more. -/
+def factsAbout (facts : Array Fact) (es : Array Expr) : Array Fact := Id.run do
+  let variables (e : Expr) : Array FVarId := (collectFVars {} e).fvarIds
+  let mut reached : Std.HashSet FVarId := .ofArray (es.flatMap variables)
+  let mut rest := facts.map fun f => (f.proof, variables f.cond)
+  let mut grown := true
+  while grown do
+    grown := false
+    let mut next := #[]
+    for (p, vs) in rest do
+      if vs.any reached.contains then
+        reached := reached.insertMany vs
+        grown := true
+      else next := next.push (p, vs)
+    rest := next
+  let apart : Std.HashSet Expr := .ofArray (rest.map (·.1))
+  return facts.filter fun f => !apart.contains f.proof
+
 /-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
 where `x` is 18. Named values count by what they stand for. -/
 def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
@@ -2692,11 +2711,12 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     r.mkEqTrans (← takeBranches known r.expr)
   let same? (a b : Expr) : SameM (Option Expr) := attempt? <| withLimit 200 do
     let (ra, rb) := (← plain a, ← plain b)
-    let key := (ra.expr, rb.expr, known.map (·.proof))
+    let about := factsAbout known #[ra.expr, rb.expr]
+    let key := (ra.expr, rb.expr, about.map (·.proof))
     let p? ← match (← get).equalWords[key]? with
       | some found => pure found
       | none =>
-        let found ← sameNumber? known ra.expr rb.expr
+        let found ← sameNumber? about ra.expr rb.expr
         modify fun s => { s with equalWords := s.equalWords.insert key found }
         pure found
     let some p := p? | return none
