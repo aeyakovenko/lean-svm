@@ -3142,6 +3142,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
     j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
+    if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
     if let some gs ← joined? jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
