@@ -395,4 +395,162 @@ run_elab do
     let expected := (← body ``namedAndSumWritten).beta xs
     unless written == expected do throwError "not written: {written}"
 
+/-! Two kept implications, the premise of the second a condition that does not hold and has an `if` of its own: it
+holds by the word that the first one gives. The two facts then contradict each other (the leaf of lean-svm#173, with
+most of its words replaced by variables). -/
+
+example
+    (bound : UInt64)
+    (cap : UInt64)
+    (fee : UInt64)
+    (room : UInt64)
+    (least : UInt64)
+    (kept : UInt64)
+    (other : ¬(if cap ≤ if (if 18446744073709551615 ≤ room then room - 18446744073709551615 else 0) ≤ least then
+      room else 18446744073709551615 then cap else if (if 18446744073709551615 ≤ room then room -
+      18446744073709551615 else 0) ≤ least then room else 18446744073709551615) = if (if 18446744073709551615 ≤
+      room then room - 18446744073709551615 else 0) ≤ least then room else 18446744073709551615)
+    (short : ¬least ≤ (room - if cap ≤ if (if 18446744073709551615 ≤ room then room - 18446744073709551615 else
+      0) ≤ least then room else 18446744073709551615 then cap else if (if 18446744073709551615 ≤ room then room
+      - 18446744073709551615 else 0) ≤ least then room else 18446744073709551615) >>> (1 : UInt64))
+    (implied : fee ≤ bound → kept = 18446744073709551615)
+    (low : fee ≤ bound)
+    (implied : (¬(if cap ≤ if (if (if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if
+      kept = 18446744073709551615 then kept else kept + 1) else least) ≤ room then room - if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least else 0) ≤ least then room else if least ≤ (if kept = 18446744073709551615 then kept else
+      kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least then cap else if (if
+      (if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615
+      then kept else kept + 1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then
+      kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤
+      least then room else if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept =
+      18446744073709551615 then kept else kept + 1) else least) = if (if (if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then
+      (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤ least then room else if
+      least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then
+      kept else kept + 1) else least) → least ≤ (room - if cap ≤ if (if (if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then
+      (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤ least then room else if
+      least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then
+      kept else kept + 1) else least then cap else if (if (if least ≤ (if kept = 18446744073709551615 then kept
+      else kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least) ≤ room then room
+      - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615
+      then kept else kept + 1) else least else 0) ≤ least then room else if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) >>> (1 : UInt64)) :
+    (SolanaM.fail 103 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-! Paths that meet in one statement: what each passes is related to what the source computes. -/
+
+/-- How many theorems about the block `b` the proof of `t` uses. -/
+def statementsAbout (t b : Lean.Name) : Lean.MetaM Nat := do
+  let mut seen : Lean.NameSet := {}
+  let mut todo := #[t]
+  let mut out := 0
+  while true do
+    let some n := todo.back? | break
+    todo := todo.pop
+    if seen.contains n || !(n == t || t.isPrefixOf n) then continue
+    seen := seen.insert n
+    let some (.thmInfo d) := (← Lean.getEnv).find? n | continue
+    if n != t && d.type.getUsedConstants.contains b then out := out + 1
+    todo := todo ++ d.value.getUsedConstants
+  return out
+
+def oneStatement (t b : Lean.Name) : Lean.MetaM Unit := do
+  let n ← statementsAbout t b
+  unless n == 1 do throwError "{n} statements about {b}"
+
+/-- A word that the source computes with what the jumps pass, where one of them passes 0 and its source has `v` for
+`v + 0`: the statement has `v + x`. -/
+def storeSum (v x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if v ≤ v + x then storeU64 p 0 (v + x) else SolanaM.fail 6
+
+def sumPaths (a b x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then loadU64 p 16 >>= fun v => storeSum v 0 p else loadU64 p 24 >>= fun v => storeSum v x p
+
+theorem zerosOnce : sumPaths = fun a b x p => (do
+    let v ← if a ≤ b then loadU64 p 16 else loadU64 p 24
+    let s := v + if a ≤ b then 0 else x
+    if v ≤ s then storeU64 p 0 s else SolanaM.fail 6) := by
+  funext a b x p
+  svm_same [sumPaths, storeSum] [] []
+
+run_meta oneStatement ``zerosOnce ``storeSum
+
+/-- One path passes the number that it knows `v` to be, the other `v` itself: the statement is about `v`, and what is
+known of `v` before the paths part decides the test below. -/
+def storeSmall (y v : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  if v ≤ 7 then storeU64 p 8 1 else storeU64 p 8 2
+
+def smallPaths (a v : UInt64) (p : Ptr) : SolanaM Unit := do
+  if v ≤ 7 then
+    if a ≤ 7 then
+      if v = 3 then loadU64 p 16 >>= fun y => storeSmall y 3 p else SolanaM.fail 5
+    else loadU64 p 24 >>= fun y => storeSmall y v p
+  else SolanaM.fail 6
+
+theorem variableOnce : smallPaths = fun a v p => (do
+    if v ≤ 7 then pure () else SolanaM.fail 6
+    if a ≤ 7 then (if v = 3 then pure () else SolanaM.fail 5) else pure ()
+    let y ← if a ≤ 7 then loadU64 p 16 else loadU64 p 24
+    storeU64 p 0 y
+    storeU64 p 8 1) := by
+  funext a v p
+  svm_same [smallPaths, storeSmall] [] []
+
+run_meta oneStatement ``variableOnce ``storeSmall
+
+/-- A path that the facts rule out only together, with a value that the source does not have: it is no part of the
+statement about the others. -/
+def storeHalf (h d : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 h
+  if d = 9 then storeU64 p 8 1 else storeU64 p 8 2
+
+def ruledOut (a b c d w : UInt64) (p : Ptr) : SolanaM Unit := do
+  if a ≤ b then
+    if b ≤ c then
+      if c < a then storeHalf 7 d p else do
+        let v ← loadU64 p 16
+        if v = w then storeHalf v d p else do
+          let u ← loadU64 p 24
+          storeHalf u d p
+    else SolanaM.fail 1
+  else SolanaM.fail 1
+
+theorem impossibleOnce : ruledOut = fun a b c d w p => (do
+    if a ≤ b then (if b ≤ c then pure () else SolanaM.fail 1) else SolanaM.fail 1
+    let v ← loadU64 p 16
+    let h ← if v = w then pure v else loadU64 p 24
+    storeU64 p 0 h
+    if d = 9 then storeU64 p 8 1 else storeU64 p 8 2) := by
+  funext a b c d w p
+  svm_same [ruledOut, storeHalf] [] []
+
+run_meta oneStatement ``impossibleOnce ``storeHalf
+
+/-- A value that the paths pass as 0 or 1 is a word that the source computes: the statement says which one, and the
+tests that come again below agree with it. -/
+def keepFlag (f a b : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 f
+  if a = 0 then storeU64 p 8 1 else if b ≤ 5 then storeU64 p 8 0 else storeU64 p 8 1
+
+def flagOne (a b : UInt64) (p : Ptr) : SolanaM Unit := keepFlag 1 a b p
+
+def flagPaths (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a = 0 then flagOne a b p else if b ≤ 5 then keepFlag 0 a b p else flagOne a b p
+
+theorem linkOnce : flagPaths = fun a b p => (do
+    let f : UInt64 := if a = 0 then 1 else if b ≤ 5 then 0 else 1
+    storeU64 p 0 f
+    storeU64 p 8 f) := by
+  funext a b p
+  svm_same [flagPaths, flagOne, keepFlag] [] []
+
+run_meta oneStatement ``linkOnce ``keepFlag
+
 end LeanSVM.Verify.MeaningJoinTest
