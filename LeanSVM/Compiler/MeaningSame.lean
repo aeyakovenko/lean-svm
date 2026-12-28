@@ -1415,6 +1415,8 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
       let yes ← branch c
       let no ← branch (mkNot c)
       return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
+  -- A comparison above that ran out of its budget counts as one that found nothing: then say that, not this.
+  Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
@@ -1422,12 +1424,9 @@ are spent on the same conditions, and only then in full. -/
 def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
   let s ← Tactic.saveState
   try closeOrFailAs false g splits
-  catch e =>
+  catch _ =>
     s.restore
-    try closeOrFailAs true g splits
-    catch _ =>
-      s.restore
-      throw e
+    closeOrFailAs true g splits
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
@@ -2762,12 +2761,14 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
-      let prove (n : Name) (g : MVarId) : Same.SameM Unit := Same.withRoom do
-        let some d := env.find? n | throwError "svm_same: {n}"
-        let g ← Same.withVariables g
-        g.withContext do
-          let (l, r) ← Same.sides g
-          Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
+      -- An error says in which block it is.
+      let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
+          let some d := env.find? n | throwError "svm_same: {n}"
+          let g ← Same.withVariables g
+          g.withContext do
+            let (l, r) ← Same.sides g
+            Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
+        fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do
