@@ -465,4 +465,52 @@ example : passSum = passSumSource := by
   funext s c p q o
   svm_same [passSum, passedSum] [] []
 
+/-! Two kept implications, the premise of the second a condition that does not hold and has an `if` of its own: it
+holds by the word that the first one gives. The two facts then contradict each other (the leaf of lean-svm#173, with
+most of its words replaced by variables). -/
+
+example
+    (bound : UInt64)
+    (cap : UInt64)
+    (fee : UInt64)
+    (room : UInt64)
+    (least : UInt64)
+    (kept : UInt64)
+    (other : ¬(if cap ≤ if (if 18446744073709551615 ≤ room then room - 18446744073709551615 else 0) ≤ least then
+      room else 18446744073709551615 then cap else if (if 18446744073709551615 ≤ room then room -
+      18446744073709551615 else 0) ≤ least then room else 18446744073709551615) = if (if 18446744073709551615 ≤
+      room then room - 18446744073709551615 else 0) ≤ least then room else 18446744073709551615)
+    (short : ¬least ≤ (room - if cap ≤ if (if 18446744073709551615 ≤ room then room - 18446744073709551615 else
+      0) ≤ least then room else 18446744073709551615 then cap else if (if 18446744073709551615 ≤ room then room
+      - 18446744073709551615 else 0) ≤ least then room else 18446744073709551615) >>> (1 : UInt64))
+    (implied : fee ≤ bound → kept = 18446744073709551615)
+    (low : fee ≤ bound)
+    (implied : (¬(if cap ≤ if (if (if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if
+      kept = 18446744073709551615 then kept else kept + 1) else least) ≤ room then room - if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least else 0) ≤ least then room else if least ≤ (if kept = 18446744073709551615 then kept else
+      kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least then cap else if (if
+      (if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615
+      then kept else kept + 1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then
+      kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤
+      least then room else if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept =
+      18446744073709551615 then kept else kept + 1) else least) = if (if (if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then
+      (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤ least then room else if
+      least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then
+      kept else kept + 1) else least) → least ≤ (room - if cap ≤ if (if (if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) ≤ room then room - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then
+      (if kept = 18446744073709551615 then kept else kept + 1) else least else 0) ≤ least then room else if
+      least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then
+      kept else kept + 1) else least then cap else if (if (if least ≤ (if kept = 18446744073709551615 then kept
+      else kept + 1) then (if kept = 18446744073709551615 then kept else kept + 1) else least) ≤ room then room
+      - if least ≤ (if kept = 18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615
+      then kept else kept + 1) else least else 0) ≤ least then room else if least ≤ (if kept =
+      18446744073709551615 then kept else kept + 1) then (if kept = 18446744073709551615 then kept else kept +
+      1) else least) >>> (1 : UInt64)) :
+    (SolanaM.fail 103 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
