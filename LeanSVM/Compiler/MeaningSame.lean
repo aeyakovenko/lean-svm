@@ -39,6 +39,28 @@ theorem src_fail_bind {α β : Type} (c : UInt64) (f : α → SolanaM β) :
 theorem src_ite_bind {α β : Type} (c : Prop) [Decidable c] (x y : SolanaM α) (f : α → SolanaM β) :
     (if c then x else y) >>= f = if c then x >>= f else y >>= f := by split <;> rfl
 
+-- What follows an `if` is written into its branches. A branch that only fails does not go on, so it is written
+-- without it, and what follows stays written once.
+theorem src_ite_bind_arms {α β : Type} (c : Prop) [Decidable c] (x y : SolanaM α) (x' y' : SolanaM β)
+    (f : α → SolanaM β) (hx : x >>= f = x') (hy : y >>= f = y') :
+    (if c then x else y) >>= f = if c then x' else y' := by
+  split
+  next => exact hx
+  next => exact hy
+
+theorem src_bind_fails {α β γ : Type} (x : SolanaM α) (g : α → SolanaM β) (g' : α → SolanaM γ) (f : β → SolanaM γ)
+    (h : ∀ a, g a >>= f = g' a) : (x >>= g) >>= f = x >>= g' := by
+  rw [src_bind_assoc]
+  exact congrArg (x >>= ·) (funext h)
+
+theorem src_fail_bind_bind {α β γ : Type} (n : UInt64) (g : α → SolanaM β) (f : β → SolanaM γ) :
+    ((SolanaM.fail n : SolanaM α) >>= g) >>= f = SolanaM.fail n := by
+  rw [src_fail_bind, src_fail_bind]
+
+theorem src_bind_of_fails {α β : Type} (n : UInt64) (x : SolanaM α) (g : α → SolanaM β) (h : x = SolanaM.fail n) :
+    x >>= g = SolanaM.fail n := by
+  rw [h, src_fail_bind]
+
 /-- An action can be written as what it does in a state. -/
 theorem fun_ite {β : Type} {c : Prop} [Decidable c] (x y : SolanaM β) :
     (fun s => if c then x s else y s : SolanaM β) = if c then x else y := by split <;> rfl
@@ -475,6 +497,43 @@ partial def takeFields (env : Environment) (e : Expr) : Expr := e.replace fun t 
   let field ← s.getAppArgs[info.numParams + info.i]?
   return takeFields env field
 
+/-- The code and the proof, for an `x` that fails before it does anything else. -/
+partial def failsFirst? (x : Expr) : MetaM (Option (Expr × Expr)) := do
+  let x := x.consumeMData
+  if x.isAppOfArity ``SolanaM.fail 2 then return some (x.appArg!, ← mkEqRefl x)
+  let some (m, g) := bindParts? x | return none
+  let some (n, h) ← failsFirst? m | return none
+  let α := x.getArg! (x.getAppNumArgs - 4)
+  let β := x.getArg! (x.getAppNumArgs - 3)
+  return some (n, ← app ``src_bind_of_fails #[α, β, n, m, g, h])
+
+/-- `x` followed by `k`, where every path through `x` fails, so that the result does not mention `k`: the result and
+the proof that it is that. `e` is the bind that `k` comes from. -/
+partial def stopped? (e k x : Expr) : MetaM (Option (Expr × Expr)) := do
+  let β := e.getArg! (e.getAppNumArgs - 3)
+  let x := x.consumeMData
+  let α := (← whnf (← inferType k)).bindingDomain!
+  if x.isAppOfArity ``SolanaM.fail 2 then
+    let n := x.appArg!
+    return some (← app ``SolanaM.fail #[β, n], ← app ``src_fail_bind #[α, β, n, k])
+  if x.isAppOfArity ``ite 5 then
+    let a := x.getAppArgs
+    let some (y, hy) ← stopped? e k a[3]! | return none
+    let some (z, hz) ← stopped? e k a[4]! | return none
+    let r ← app ``ite #[← mkAppM ``SolanaM #[β], a[1]!, a[2]!, y, z]
+    return some (r, ← app ``src_ite_bind_arms #[α, β, a[1]!, a[2]!, a[3]!, a[4]!, y, z, k, hy, hz])
+  let some (m, g) := bindParts? x | return none
+  let γ := x.getArg! (x.getAppNumArgs - 4)
+  if m.consumeMData.isAppOfArity ``SolanaM.fail 2 then
+    let n := m.consumeMData.appArg!
+    return some (← app ``SolanaM.fail #[β, n], ← app ``src_fail_bind_bind #[γ, α, β, n, g, k])
+  let .lam n σ body info := g | return none
+  withLocalDecl n info σ fun y => do
+    let some (r, h) ← stopped? e k (body.instantiate1 y) | return none
+    let g' ← mkLambdaFVars #[y] r
+    let proof ← app ``src_bind_fails #[γ, α, β, m, g, g', k, ← mkLambdaFVars #[y] h]
+    return some (← bindLike e m g' γ, proof)
+
 /-- The first step of `e` that is not a `pure`, a `let` or a match on a known constructor.
 `value` brings a value to its form before it is copied to where it is used. Without `copies`, what follows an `if`
 is not copied into its arms, unless one of them ends there. -/
@@ -522,9 +581,30 @@ partial def head (value : Expr → MetaM Simp.Result) (e : Expr) (copies := true
       let a := m.getAppArgs
       let ends (e : Expr) : Bool := e.consumeMData.isAppOf ``SolanaM.fail
       unless copies || ends a[3]! || ends a[4]! do return start
-      let rhs ← app ``ite #[← mkAppM ``SolanaM #[β], a[1]!, a[2]!, ← bindLike e a[3]! k, ← bindLike e a[4]! k]
-      return ← onwards rhs (← app ``src_ite_bind #[α, β, a[1]!, a[2]!, a[3]!, a[4]!, k])
+      let arm (x : Expr) : MetaM (Expr × Expr) := do
+        if let some r ← stopped? e k x then return r
+        let y ← bindLike e x k
+        return (y, ← mkEqRefl y)
+      let (x, hx) ← arm a[3]!
+      let (y, hy) ← arm a[4]!
+      let rhs ← app ``ite #[← mkAppM ``SolanaM #[β], a[1]!, a[2]!, x, y]
+      return ← onwards rhs (← app ``src_ite_bind_arms #[α, β, a[1]!, a[2]!, a[3]!, a[4]!, x, y, k, hx, hy])
     return start
+  -- An arm that fails before anything else is written as that: what follows it is in the other arm as well, so that
+  -- it stays written once.
+  if e.isAppOfArity ``ite 5 && (e.getArg! 0).isAppOf ``SolanaM then
+    let a := e.getAppArgs
+    let β := a[0]!.appArg!
+    let arm (x : Expr) : MetaM (Expr × Expr × Bool) := do
+      if x.consumeMData.isAppOfArity ``SolanaM.fail 2 then return (x, ← mkEqRefl x, false)
+      let some (n, h) ← failsFirst? x | return (x, ← mkEqRefl x, false)
+      return (← app ``SolanaM.fail #[β, n], h, true)
+    let (x, hx, cx) ← arm a[3]!
+    let (y, hy, cy) ← arm a[4]!
+    if cx || cy then
+      let rhs ← app ``ite #[a[0]!, a[1]!, a[2]!, x, y]
+      let proof ← app ``ite_arms #[a[0]!, a[1]!, a[2]!, a[3]!, x, a[4]!, y, hx, hy]
+      return { expr := rhs, proof? := ← mkExpectedTypeHint proof (← mkEq e rhs) }
   if let some a := pureArg? e then return { expr := ← app ``SolanaM.pure #[e.getArg! (e.getAppNumArgs - 2), a] }
   if let some info ← matchMatcherApp? e then
     if h : info.discrs.size = 1 then
