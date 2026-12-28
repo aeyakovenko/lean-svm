@@ -2646,12 +2646,17 @@ partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
   modify (·.insert es written)
   return written
 
+/-- `known` with what it decides of the conditions that `e` asks in other words. -/
+def knownFor (known : Array Fact) (e : Expr) : SameM (Array Fact) := do
+  let mut out := known
+  for c in ← openConditions e do
+    if out.any (·.cond == c) then continue
+    if let some f ← byWords? out c then out := out.push f
+  return out
+
 /-- The jump `j` with the conditions decided that its source still asks in other words than they are known. -/
 def withDecided (j : Jump) : SameM Jump := j.goal.withContext do
-  let mut known := j.known
-  for c in ← openConditions j.source.expr do
-    if known.any (·.cond == c) then continue
-    if let some f ← byWords? known c then known := known.push f
+  let known ← knownFor j.known j.source.expr
   if known.size == j.known.size then return j
   return { j with known, source := ← j.source.mkEqTrans (← settle known j.source.expr) }
 
@@ -2757,6 +2762,52 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     return { j with goal := ← change j.goal l' { expr := r } }
 
 
+/-- The truth values that `e` computes, such as the argument of a call that is `true` or `false` by an `if`, `decide (a ≤
+b)` or `a == b`. Not the ones that are part of another of these. -/
+partial def truthsIn (e : Expr) : Array Expr :=
+  let truth (e : Expr) : Bool := !e.hasLooseBVars && (e.isAppOfArity ``ite 5 && (e.getArg! 0).isConstOf ``Bool ||
+    e.isAppOfArity ``Decidable.decide 2 || e.isAppOfArity ``BEq.beq 4 || e.isAppOfArity ``bne 4 ||
+    e.isAppOfArity ``Bool.not 1 || e.isAppOfArity ``Bool.and 2 || e.isAppOfArity ``Bool.or 2)
+  let rec go (e : Expr) : StateM (Std.HashSet Expr × Array Expr) Unit := do
+    if (← get).1.contains e then return
+    modify fun (seen, out) => (seen.insert e, out)
+    if truth e then modify fun (seen, out) => (seen, out.push e) else
+    match e with
+    | .app f a => go f; go a
+    | .lam _ t b _ => go t; go b
+    | .letE _ _ v b _ => go v; go b
+    | .mdata _ b | .proj _ _ b => go b
+    | _ => return
+  ((go e).run ({}, #[])).2.2
+
+/-- The sources `rs` of the jumps with a truth value written as `true` or `false` where every one of them has it and
+every jump decides it, from its own facts, as that same constant. A jump has the value with its own arguments where the
+first one has its. None if there is no such value. The jumps pass the constant, and after a join nothing else says
+why. -/
+def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (Array Simp.Result)) := do
+  let some first := rs[0]? | return none
+  let args ← jumps.mapM fun j => j.goal.withContext j.args
+  let mut equations : Array (Array (Expr × Expr × Expr)) := jumps.map fun _ => #[]
+  for b0 in truthsIn first.expr do
+    let here? := (args.map fun own => withArgs (args[0]!) own b0)
+    unless (rs.zip here?).all fun (r, b) => (r.expr.find? (· == b)).isSome do continue
+    let mut here : Array (Expr × Expr × Expr) := #[]
+    for j in jumps, b in here? do
+      let some (c, h) ← j.goal.withContext do
+          let decided (r : Simp.Result) : Bool := r.expr.isConstOf ``Bool.true || r.expr.isConstOf ``Bool.false
+          let mut r ← settle j.known b
+          unless decided r do r ← settle (← knownFor j.known b) b
+          unless decided r do return none
+          return some (r.expr, ← r.getProof)
+        | break
+      if here.any (·.2.1 != c) then break
+      here := here.push (b, c, h)
+    if here.size == jumps.size then
+      equations := (equations.zip here).map fun (all, e) => all.push e
+  if (equations[0]?.getD #[]).isEmpty then return none
+  return some (← (jumps.zip (rs.zip equations)).mapM fun (j, r, own) => j.goal.withContext do
+    r.mkEqTrans (← replaceBy own r.expr))
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -2767,7 +2818,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       let r ← rewrite j
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
-  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
+  let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
       attempt? do
     let goals ← withSource js rewrite
     let some g ← merge? (← read) (goals.map (·.1)) | return none
@@ -2776,6 +2827,16 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
         | none => pure (.mvar m))
     return some #[g]
+  -- Where all jumps decide a truth value of the source alike, the statement is tried with that constant first.
+  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+    if 1 < js.size then
+      let told? ← attempt? do
+        let rs ← js.mapM fun j => j.goal.withContext (rewrite j)
+        withTruths? js rs
+      if let some told := told? then
+        if let some gs ← joinedRaw? js fun j => return told[(js.findIdx? (·.goal == j.goal)).getD 0]! then
+          return some gs
+    joinedRaw? js rewrite
   let joinedAs? (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
     let some rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j)) | return none
     let args ← jumps.mapM fun j => j.goal.withContext j.args
@@ -3014,6 +3075,11 @@ elab_rules : tactic
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← Same.withRoom (Same.join jumps)
+        if (← IO.getEnv "BEDSTOP").isSome then
+          if let some file ← IO.getEnv "SURVEY" then
+            let h ← IO.FS.Handle.mk file .append
+            for g in goals do h.putStrLn s!"=== joined\n{← g.withContext (Meta.ppGoal g)}"
+          throwError "bed stop: {jumps.size} jumps, {goals.size} goals"
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
