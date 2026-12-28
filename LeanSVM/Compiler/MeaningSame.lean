@@ -1361,7 +1361,8 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
     let some yes ← branch true | return none
     let some no ← branch false | return none
     return some (← app ``walk_cases #[none, c, inst, none, none, yes, no])
-  let e ← mkEq a b
+  -- The type of a variable can still be a metavariable that is assigned.
+  let e ← instantiateMVars (← mkEq a b)
   withLocalDeclD `hc (mkNot e) fun h => do
     let some wrong ← wrongNumbers? (known.push (← factOf e h false)) | return none
     return some (← mkAppOptM ``Classical.byContradiction #[e, ← mkLambdaFVars #[h] wrong])
@@ -1464,12 +1465,17 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       if let some h ← byTests? l r 8 then g.assign h; return
     -- In a large context this can take all there is, while the split below is quick: it gets a small part.
     let saved ← show TacticM _ from saveState
+    let messages := (← getThe Core.State).messages
     let todo ← tryCatchRuntimeEx (withLimit 10 (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))))
       fun _ => do show TacticM _ from saved.restore; return [g]
-    if todo.isEmpty then return
+    -- Where a step fails under `first`, Lean can report it and close the goal with `sorry` all the same.
+    if todo.isEmpty then
+      unless (← instantiateMVars (.mvar g)).hasSorry do return
+      show TacticM _ from saved.restore
+      modifyThe Core.State ({ · with messages })
     -- A condition can stand inside a value on one side and around it on the other, or in what is known.
     let inner (e : Expr) := e.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
       ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone

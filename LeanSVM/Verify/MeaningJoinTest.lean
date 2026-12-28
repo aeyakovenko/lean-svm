@@ -350,4 +350,30 @@ example : (fun _ _ _ _ _ _ _ _ _ _ : UInt64 => boundKept) = boundSource := by
   funext x0 x1 x2 x3 x4 x5 x6 x7 x8 x9
   svm_same [boundKept] [] []
 
+/-- Two words that are the same by their order. The types of the variables that `funext` introduces are
+metavariables, which the facts about numbers have to see through. -/
+def storeFirst (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then (if b ≤ a then storeU64 p 8 a else pure ()) else pure ()
+
+def storeSecond (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then (if b ≤ a then storeU64 p 8 b else pure ()) else pure ()
+
+example : storeFirst = storeSecond := by
+  funext a b p
+  svm_same [storeFirst] [] []
+
+@[noinline] def pickFlag (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
+
+/-- The stores differ on a path that no input takes. An attempt on `false = true` fails there before the bounds are
+read as contradictory, and must not leave its error behind. -/
+def unreachedFalse (x u v : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 (pickFlag false u v) else pure ()) else pure ()
+
+def unreachedTrue (x u v : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 (pickFlag true u v) else pure ()) else pure ()
+
+example : unreachedFalse = unreachedTrue := by
+  funext x u v p
+  svm_same [unreachedFalse] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
