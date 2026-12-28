@@ -2808,6 +2808,274 @@ def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (A
   return some (← (jumps.zip (rs.zip equations)).mapM fun (j, r, own) => j.goal.withContext do
     r.mkEqTrans (← replaceBy own r.expr))
 
+/-! ### Copies of a block that differ in one flag -/
+
+/-- The most places where the sources of two such copies may differ. -/
+def maxPlaces : Nat := 64
+
+/-- The arguments of the block in the left side of `g`. -/
+def blockArgs (g : MVarId) : MetaM (Array Expr) := g.withContext do
+  let l := (← sides g).1
+  return ((bindParts? l).elim l (·.1)).getAppArgs
+
+/-- The value of a flag. -/
+def flag? (e : Expr) : Option Bool :=
+  if e.isConstOf ``True || e.isConstOf ``true then some true
+  else if e.isConstOf ``False || e.isConstOf ``false then some false
+  else none
+
+structure Apart where
+  /-- The goals of the two copies. -/
+  a : MVarId
+  b : MVarId
+  /-- The arguments of the two blocks, place by place. -/
+  args : Array (Expr × Expr)
+  /-- Whether the `if` may be written below the binder of a continuation. -/
+  below : Bool
+  /-- The flag in each, with its instance of `Decidable`. -/
+  pa : Expr
+  ia : Expr
+  pb : Expr
+  ib : Expr
+
+structure Written where
+  places : Nat := 0
+  /-- What a variable of the one is in the other. They stand at the same place, first in the arguments. -/
+  toA : Std.HashMap FVarId Expr := {}
+  toB : Std.HashMap FVarId Expr := {}
+  /-- What has been written for a pair, which the sources can have many times. -/
+  done : Std.HashMap (Array Expr × Expr × Expr) (Option (Expr × Expr)) := {}
+
+/-- Take the variables `x` and `y` for the same one, if neither has another partner. -/
+def Written.pair (w : Written) (x y : Expr) : Written :=
+  if x.isFVar && y.isFVar && !w.toB.contains x.fvarId! && !w.toA.contains y.fvarId! then
+    { w with toA := w.toA.insert y.fvarId! x, toB := w.toB.insert x.fvarId! y }
+  else w
+
+def renamed (m : Std.HashMap FVarId Expr) (e : Expr) : Expr :=
+  e.replace fun t => if t.isFVar then m[t.fvarId!]? else none
+
+/-- The type of `e`, which stands below binders of the types `under`, and its level. None if an `if` cannot have
+it: a type, a proof or an instance, a function (an `if` between two functions that is applied afterwards is not one
+that the walk can split), or a type that depends on a bound variable. -/
+def typeUnder (under : Array Expr) (e : Expr) : MetaM (Option (Expr × Level)) := do
+  let rec bind (i : Nat) (xs : Array Expr) : MetaM (Option (Expr × Level)) := do
+    if h : i < under.size then
+      withLocalDeclD `x (under[i].instantiateRev xs) fun x => bind (i+1) (xs.push x)
+    else
+      let α ← instantiateMVars (← inferType (e.instantiateRev xs))
+      if α.isSort || α.isForall || α.isAppOf ``Decidable || (← isProp α) then return none
+      let level ← getLevel α
+      let α := α.abstract xs
+      if α.hasLooseBVars then return none
+      return some (α, level)
+  bind 0 #[]
+
+mutual
+
+/-- The sources `x` and `y`, of which `x` is that of the copy where the flag holds, with `if flag then x else y` where
+they differ, each with its own flag and variables.
+None if that cannot be written here, but perhaps around it. -/
+partial def Apart.write (s : Apart) (under : Array Expr) (x y : Expr) : StateT Written MetaM (Option (Expr × Expr)) := do
+  -- With a bound variable the same pair is another one below other binders.
+  let key := (if x.hasLooseBVars || y.hasLooseBVars then under else #[], x, y)
+  if let some r := (← get).done[key]? then return r
+  let r ← s.writeNew under x y
+  modify fun w => { w with done := w.done.insert key r }
+  return r
+
+/-- `under` are the types of the variables that are bound around `x`, the outermost first. -/
+partial def Apart.writeNew (s : Apart) (under : Array Expr) (x y : Expr) :
+    StateT Written MetaM (Option (Expr × Expr)) := do
+  if renamed (← get).toA y == x || s.args.contains (x, y) then return some (x, y)
+  let both : StateT Written MetaM (Option (Expr × Expr)) := do
+    let some (α, level) ← s.a.withContext <| typeUnder under x | return none
+    let w ← get
+    let (y', x') := (renamed w.toA y, renamed w.toB x)
+    let known (g : MVarId) (e : Expr) : MetaM Bool := g.withContext do
+      let ctx ← getLCtx
+      return !mentions (!ctx.contains ·) e
+    unless (← known s.a y') && (← known s.b x') do return none
+    modify fun w => { w with places := w.places + 1 }
+    if (← get).places > maxPlaces then throwError "svm_same: the two differ in too many places"
+    let one (p i u v : Expr) : Expr := mkApp5 (mkConst ``ite [level]) α p i u v
+    return some (one s.pa s.ia x y', one s.pb s.ib (renamed w.toB x) y)
+  let before ← get
+  -- A number is a whole: its parts are not values of the program.
+  if x.isAppOf ``OfNat.ofNat || y.isAppOf ``OfNat.ofNat then return ← both
+  match x, y with
+  | .app .., .app .. =>
+    let (f, f') := (x.getAppFn, y.getAppFn)
+    unless f.isConst && f == f' && x.getAppNumArgs == y.getAppNumArgs do return ← both
+    let mut as := #[]
+    let mut bs := #[]
+    for u in x.getAppArgs, v in y.getAppArgs do
+      let some (u', v') ← s.write under u v | set { (← get) with places := before.places }; return ← both
+      as := as.push u'
+      bs := bs.push v'
+    return some (mkAppN f as, mkAppN f' bs)
+  | .lam n t u i, .lam _ t' v _ =>
+    unless s.below && renamed (← get).toA t' == t do return ← both
+    let some (u', v') ← s.write (under.push t) u v | set { (← get) with places := before.places }; return ← both
+    return some (.lam n t u' i, .lam n t' v' i)
+  | _, _ => both
+
+end
+
+/-- The goal `type` of the copy `b`, with the variables of `a` in place of its own where they stand for the same: the
+two have to know them as the same to have a statement in common. With it, the proof of `type` that it gives. -/
+def inVariablesOf (a b : MVarId) (w : Written) (type : Expr) : MetaM (MVarId × Expr) := do
+  let shared : Std.HashSet FVarId := w.toB.fold (init := {}) fun s x _ => s.insert x
+  let mut lctx := (← a.getDecl).lctx
+  for d in (← a.getDecl).lctx do
+    unless shared.contains d.fvarId do lctx := lctx.erase d.fvarId
+  for d in (← b.getDecl).lctx do
+    unless w.toA.contains d.fvarId || d.isImplementationDetail do
+      lctx := lctx.mkLocalDecl d.fvarId d.userName (renamed w.toA d.type) d.binderInfo d.kind
+  let insts ← b.withContext do
+    return (← getLocalInstances).filter fun i => !w.toA.contains i.fvar.fvarId!
+  let m ← mkFreshExprMVarAt lctx insts (renamed w.toA type) .syntheticOpaque
+  let proof ← m.mvarId!.withContext do
+    let all := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail) |>.map (·.toExpr) |>.toArray
+    check (← inferType m)
+    let closed ← mkLambdaFVars all m (usedLetOnly := false)
+    return mkAppN closed (all.map fun x => w.toB[x.fvarId!]?.getD x)
+  return (m.mvarId!, proof)
+
+/-- The values that are named in `g`: what each is, and the variable for it. -/
+def valueNames (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
+  let mut out := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    out := out.push (v, x)
+  return out
+
+/-- A variable that does not come to the block stands for a value that both copies name: it is the same one if what it
+is is the same. Nothing else tells that two variables are the same, and where they are taken for the same without
+being it, the statement is false. -/
+def Written.byValues (w : Written) (as bs : Array (Expr × Expr)) : Written := Id.run do
+  let mut w := w
+  for _ in [0:as.size] do
+    let before := w.toA.size
+    let mut ofB : Std.HashMap Expr Expr := {}
+    for (v, y) in bs do ofB := ofB.insert (renamed w.toA v) y
+    for (v, x) in as do
+      if let some y := ofB[v]? then w := w.pair x y
+    if w.toA.size == before then break
+  return w
+
+/-- What the hypotheses of `g` say, other than what a value is, each with its proof. -/
+def factsOf (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail || d.userName.eraseMacroScopes == valueName || !(← isProp d.type) then continue
+    out := out.push (← instantiateMVars d.type, d.toExpr)
+  return out
+
+/-- `g`, in which the flag `p` holds or not, with what a flag variable stands for in both copies: `own` is known here,
+so it follows from this value of the flag. `other` is only known in the other copy, so it follows from the other
+value, which this is not. Without these the joined statement does not say what its flag was decided by. -/
+def linkFlag (g : MVarId) (p : Expr) (holds : Bool) (own : Array (Expr × Expr)) (other : Array Expr) :
+    MetaM MVarId := do
+  let mut g := g
+  for (f, h) in own do
+    g ← g.withContext do
+      let premise := if holds then p else mkNot p
+      let type ← mkArrow premise f
+      return (← (← g.assert impliedName type (.lam `h premise h .default)).intro1P).2
+  for f in other do
+    g ← g.withContext do
+      let premise := if holds then mkNot p else p
+      let value ← withLocalDeclD `h premise fun h => do
+        mkLambdaFVars #[h] (← mkFalseElim f (if holds then mkApp h (mkConst ``True.intro) else h))
+      return (← (← g.assert impliedName (← mkArrow premise f) value).intro1P).2
+  return g
+
+/-- What in the statement of `g` names a variable that it does not have, or has only later. -/
+def illScoped (g : MVarId) : MetaM (Option MessageData) := do
+  let lctx := (← g.getDecl).lctx
+  let wrong (e : Expr) (before : Nat) : Bool :=
+    (collectFVars {} e).fvarIds.any fun x => (lctx.find? x).all (·.index ≥ before)
+  for d in lctx do
+    if wrong (← instantiateMVars d.type) d.index then
+      return some m!"the hypothesis {d.userName}"
+  if wrong (← instantiateMVars (← g.getType)) (lctx.decls.size) then return some "the target"
+  return none
+
+/-- The statement that the two copies `a` and `b` of a block follow from, if they differ in one flag and their
+sources in few places. The block tests the flag itself, so the source can, too: written so, the two are instances of
+one statement. -/
+partial def joinFlag? (a b : MVarId) (below : Bool) : SameM (Option MVarId) := do
+  let (as, bs) := (← blockArgs a, ← blockArgs b)
+  unless as.size == bs.size do return none
+  let mut at? : Option Nat := none
+  let mut start : Written := {}
+  for u in as, v in bs, k in [0:as.size] do
+    match flag? u, flag? v with
+    | some p, some q =>
+      if p != q then
+        if at?.isSome then return none
+        at? := some k
+    | none, none =>
+      start := start.pair u v
+    | _, _ => return none
+  let some k := at? | return none
+  unless k + 1 < as.size do return none
+  -- Below, `a` is the copy in which the flag holds: its source is in the first branch of the `if`s.
+  unless flag? as[k]! == some true do return ← joinFlag? b a below
+  let s : Apart := {
+    a, b, args := as.zip bs, below
+    pa := as[k]!, ia := as[k+1]!, pb := bs[k]!, ib := bs[k+1]! }
+  unless (← a.withContext <| inferType s.pa).isProp do return none
+  start := start.byValues (← valueNames a) (← valueNames b)
+  attempt? do
+    let (l, r) ← a.withContext <| sides a
+    let (l', r') ← b.withContext <| sides b
+    let (some (x, y), w) ← (s.write #[] r r').run start | return none
+    let first ← a.withContext do
+      check x
+      mkFreshExprSyntheticOpaqueMVar (← mkEq l x) (← a.getTag)
+    let second ← inVariablesOf a b w (← b.withContext do mkEq l' y)
+    let (factsA, factsB) := (← factsOf first.mvarId!, ← factsOf second.1)
+    let both := (← second.1.getDecl).lctx
+    let here := (← first.mvarId!.getDecl).lctx
+    -- A fact can only be said in the other copy if that has its variables.
+    let apart (mine theirs : Array (Expr × Expr)) (there : LocalContext) : Array (Expr × Expr) :=
+      mine.filter fun (f, _) => !theirs.any (·.1 == f) && !mentions (!there.contains ·) f
+    let (onlyA, onlyB) := (apart factsA factsB both, apart factsB factsA here)
+    let goals := #[← linkFlag first.mvarId! s.pa true onlyA (onlyB.map (·.1)),
+      ← linkFlag second.1 s.pb false onlyB (onlyA.map (·.1))]
+    let some g ← merge? (← read) goals | return none
+    for m in #[goals[0]!, goals[1]!, g], which in ["first", "second", "joined"] do
+      if let some what ← illScoped m then
+        trace[svm.same] "the {which} statement of a flag join is ill-formed: {what}"
+        return none
+    for (m, t, which) in [(a, first, "first"), (b, second.2, "second")] do
+      unless ← m.withContext (do try check t; pure true catch _ => pure false : MetaM Bool) do
+        trace[svm.same] "the {which} statement of a flag join does not give what it was made from"
+        return none
+    a.assign first
+    b.assign second.2
+    return some g
+
+/-- The statements about one block, with those that differ in one flag as one, as long as there are two such.
+
+Below the binder of a continuation the `if` is only written where there is no statement otherwise: a jump that
+starts there takes the `if` with it, and the walk does not get through that everywhere. -/
+partial def joinFlags (goals : Array MVarId) (below : Bool := false)
+    (tried : Std.HashSet (MVarId × MVarId) := {}) : SameM (Array MVarId) := do
+  let mut tried := tried
+  for a in goals, i in [0:goals.size] do
+    for b in goals.extract (i+1) goals.size do
+      if tried.contains (a, b) then continue
+      tried := tried.insert (a, b)
+      let some g ← withRoom (joinFlag? a b below) | continue
+      let g ← withCurrHeartbeats do return (← (← asLemma g).intros).2
+      return ← joinFlags (goals.filter (fun c => c != a && c != b) |>.push g) below tried
+  if below then return goals
+  joinFlags goals true
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -3070,13 +3338,25 @@ elab_rules : tactic
           return seen
         let some i := pending.findIdx? fun (n, _, _) => pending.all fun (n', _, _) => n' == n || !(below n').contains n
           | throwError "svm_same: the blocks call each other"
-        let (n, _, jumps) := pending[i]!
-        modify fun s => { s with jumps := pending.eraseIdx! i }
-        trace[svm.same] "{n}: {jumps.size} jumps"
-        -- The jumps themselves, or the one statement that they have in common.
-        let goals ← Same.withRoom (Same.join jumps)
-        let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
-        for g in goals do prove n g
+        let n := pending[i]!.1
+        modify fun s => { s with jumps := pending.filter (·.1 != n) }
+        -- The jumps with the same flags, or the one statement that they have in common, and then what differs in them.
+        let mut goals := #[]
+        for (n', _, jumps) in pending do
+          unless n' == n do continue
+          trace[svm.same] "{n}: {jumps.size} jumps"
+          let joined ← Same.withRoom (Same.join jumps)
+          goals := goals ++ (← joined.mapM fun g => withCurrHeartbeats do
+            return (← (← Same.asLemma g).intros).2)
+        -- A joined statement can say too little to be proved. Then the copies are proved each for itself.
+        let before ← get
+        let tactic ← show TacticM _ from saveState
+        tryCatchRuntimeEx (do for g in (← Same.joinFlags goals) do prove n g) fun e => do
+          if e.isInterrupt then throw e
+          trace[svm.same] "{n}: the joined statement does not prove, so the copies are proved: {e.toMessageData}"
+          show TacticM _ from tactic.restore
+          set before
+          for g in goals do prove n g
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
