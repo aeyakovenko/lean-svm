@@ -1372,8 +1372,10 @@ def lastValue? : MetaM (Option FVarId) := do
     unless d.userName.eraseMacroScopes == valueName do return last
     return if (← instantiateMVars d.type).eq?.any (·.2.2.isFVar) then some d.fvarId else last
 
-/-- What follows from the implications of a join whose premise holds by `known` in other words. -/
-def furtherConditions (known : Array Fact) : SameM (Array Fact) := do
+/-- What follows from the implications of a join whose premise holds by `known` in other words. A premise can
+say that a condition does not hold, and the condition can have an `if`: it is then looked up in `others`, each
+brought into the same words. -/
+def furtherConditions (known others : Array Fact) : SameM (Array Fact) := do
   let mut out := #[]
   for d in ← getLCtx do
     unless d.userName.eraseMacroScopes == impliedName do continue
@@ -1382,10 +1384,23 @@ def furtherConditions (known : Array Fact) : SameM (Array Fact) := do
     while open? do
       let .forallE _ a b _ := t | break
       let c ← settle known a
-      let holds? ← if c.expr.isTrue then pure (some (mkConst ``True.intro)) else
-        (known.find? fun f => f.holds && f.cond == c.expr).mapM fun f => mkOfEqTrue f.proof
-      match holds? with
-      | some p => (h, t) := (.app h (← mkEqMPR (← c.getProof) p), b)
+      let holds := c.expr.not?.isNone
+      let cond := c.expr.not?.getD c.expr
+      -- The proof of `cond = True` or `cond = False`, as `holds` says.
+      let mut found : Option Expr := none
+      if c.expr.isTrue then found := some (← mkEqRefl c.expr)
+      else if let some f := known.find? fun f => f.holds == holds && f.cond == cond then found := some f.proof
+      else
+        for f in others do
+          if f.holds != holds then continue
+          let w ← settle known f.cond
+          if w.expr == cond then
+            found := some (← mkEqTrans (← mkEqSymm (← w.getProof)) f.proof)
+            break
+      match found with
+      | some p =>
+        let p ← if c.expr.isTrue then pure (mkConst ``True.intro) else if holds then mkOfEqTrue p else mkOfEqFalse p
+        (h, t) := (.app h (← mkEqMPR (← c.getProof) p), b)
       | none => open? := false
     if open? && !(known.any (·.cond == t)) then out := out.push (← factBy t h)
   return out
@@ -1405,7 +1420,7 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     let c ← settle #[] f.cond
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
-  let given := given ++ (← furtherConditions (given.filter (!hasIf ·)))
+  let given := given ++ (← furtherConditions (given.filter (!hasIf ·)) (given.filter hasIf))
   -- One can test in an `if` what another one says.
   let settled ← (given.filter hasIf).mapM fun f => do
     let c ← settle (given.filter (·.proof != f.proof)) f.cond
