@@ -32,6 +32,17 @@ theorem mulDiv64_self_left (a : UInt64) {b : UInt64} (h : b ≠ 0) : Math.mulDiv
     Nat.mul_div_cancel_left _ hp, UInt64.ofNat_toNat]
   rfl
 
+/-- A word below the divisor gives nothing. -/
+theorem div_of_le {a n d : UInt64} (h : a ≤ n) (hn : n < d) : a / d = 0 :=
+  UInt64.toNat_inj.mp (by
+    rw [UInt64.toNat_div]
+    exact Nat.div_eq_of_lt (Nat.lt_of_le_of_lt (UInt64.le_iff_toNat_le.mp h) (UInt64.lt_iff_toNat_lt.mp hn)))
+
+theorem div_of_lt {a n d : UInt64} (h : a < n) (hn : n ≤ d) : a / d = 0 :=
+  UInt64.toNat_inj.mp (by
+    rw [UInt64.toNat_div]
+    exact Nat.div_eq_of_lt (Nat.lt_of_lt_of_le (UInt64.lt_iff_toNat_lt.mp h) (UInt64.le_iff_toNat_le.mp hn)))
+
 theorem src_bind_assoc {α β γ : Type} (x : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
     (x >>= f) >>= g = x >>= fun a => f a >>= g := by
   funext s
@@ -1428,6 +1439,38 @@ def furtherConditions (known others : Array Fact) : SameM (Array Fact) := do
     if open? && !(known.any (·.cond == t)) then out := out.push (← factBy t h)
   return out
 
+/-- The quotients in the facts that are nothing, since a fact bounds the word below the divisor. -/
+def zeroQuotients (facts : Array Fact) : MetaM (Array Fact) := do
+  let mut quotients : Array (Expr × Expr × Nat) := #[]
+  for f in facts do
+    let rec collect (e : Expr) (out : Array (Expr × Expr × Nat)) : Array (Expr × Expr × Nat) :=
+      match e with
+      | .app a b =>
+        let out := collect b (collect a out)
+        if e.isAppOfArity ``HDiv.hDiv 6 && (e.getArg! 0).isConstOf ``UInt64 then
+          match (e.getArg! 5).nat? with
+          | some d => if out.any (·.1 == e) then out else out.push (e, e.getArg! 4, d)
+          | none => out
+        else out
+      | _ => out
+    quotients := collect f.cond quotients
+  let mut out := #[]
+  for (q, a, d) in quotients do
+    for f in facts do
+      unless f.holds do continue
+      let le := f.cond.isAppOfArity ``LE.le 4
+      unless (le || f.cond.isAppOfArity ``LT.lt 4) && f.cond.getArg! 2 == a do continue
+      let some n := (f.cond.getArg! 3).nat? | continue
+      unless (if le then n < d else n ≤ d) do continue
+      let bound ← if le then mkAppM ``LT.lt #[f.cond.getArg! 3, q.getArg! 5]
+        else mkAppM ``LE.le #[f.cond.getArg! 3, q.getArg! 5]
+      let proof ← mkAppM (if le then ``div_of_le else ``div_of_lt) #[← mkOfEqTrue f.proof, ← mkDecideProof bound]
+      let some (type, _, _) := (← inferType proof).eq? | continue
+      unless type.isConstOf ``UInt64 do continue
+      out := out.push (← factBy (← inferType proof) proof)
+      break
+  return out
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
@@ -1442,6 +1485,22 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
     let c ← settle #[] f.cond
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+  -- A quotient that is nothing is written as that, and what follows from it is computed.
+  let zeros ← zeroQuotients given
+  let given ← if zeros.isEmpty then pure given else do
+    let rewritten ← given.filterMapM fun f => do
+      let mut (cond, proof) := (f.cond, f.proof)
+      for z in zeros do
+        let some (_, q, nothing) := z.cond.eq? | continue
+        let motive ← kabstract cond q
+        unless motive.hasLooseBVars do continue
+        let same ← mkCongrArg (.lam `z (mkConst ``UInt64) motive .default) (← mkOfEqTrue z.proof)
+        cond := motive.instantiate1 nothing
+        proof ← mkEqTrans (← mkEqSymm (← mkExpectedTypeHint same (← mkEq f.cond cond))) proof
+      if cond == f.cond then return none
+      let c ← settle #[] cond
+      return some { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) proof }
+    pure (given ++ rewritten)
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
   let given := given ++ (← furtherConditions (given.filter (!hasIf ·)) (given.filter hasIf))
   -- One can test in an `if` what another one says.
