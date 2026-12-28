@@ -679,4 +679,28 @@ theorem linkOnce : flagPaths = fun a b p => (do
 
 run_meta oneStatement ``linkOnce ``keepFlag
 
+/-- One path passes the number that it knows `v` to be, the other `v` itself: the statement is about `v`, and what is
+known of `v` before the paths part decides the test below. -/
+def storeSmall (y v : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  if v ≤ 7 then storeU64 p 8 1 else storeU64 p 8 2
+
+def smallPaths (a v : UInt64) (p : Ptr) : SolanaM Unit := do
+  if v ≤ 7 then
+    if a ≤ 7 then
+      if v = 3 then loadU64 p 16 >>= fun y => storeSmall y 3 p else SolanaM.fail 5
+    else loadU64 p 24 >>= fun y => storeSmall y v p
+  else SolanaM.fail 6
+
+theorem variableOnce : smallPaths = fun a v p => (do
+    if v ≤ 7 then pure () else SolanaM.fail 6
+    if a ≤ 7 then (if v = 3 then pure () else SolanaM.fail 5) else pure ()
+    let y ← if a ≤ 7 then loadU64 p 16 else loadU64 p 24
+    storeU64 p 0 y
+    storeU64 p 8 1) := by
+  funext a v p
+  svm_same [smallPaths, storeSmall] [] []
+
+run_meta oneStatement ``variableOnce ``storeSmall
+
 end LeanSVM.Verify.MeaningJoinTest
