@@ -714,4 +714,20 @@ example : checkPaths = fun a b x z m p => (do
   funext a b x z m p
   svm_same [checkPaths, checkRate] [] []
 
+/-! A path that no input reaches is closed once: the second branch on `y` has the same two statements in it. -/
+
+def boundCode (a y : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ 10 then storeU64 p 0 a >>= fun _ => if y = 0 then storeU64 p 8 1 else storeU64 p 8 2
+  else SolanaM.fail 1
+
+example : boundCode = fun a y p =>
+    if y = 0 then
+      if a ≤ 20 then if a ≤ 10 then storeU64 p 0 a >>= fun _ => storeU64 p 8 1 else SolanaM.fail 1
+      else SolanaM.fail 1
+    else
+      if a ≤ 20 then if a ≤ 10 then storeU64 p 0 a >>= fun _ => storeU64 p 8 2 else SolanaM.fail 1
+      else SolanaM.fail 1 := by
+  funext a y p
+  svm_same [boundCode] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

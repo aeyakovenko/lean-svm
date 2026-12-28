@@ -399,6 +399,14 @@ def grownFrom : Nat := 16384
 /-- What a jump is made of: its two sides and what it knows. -/
 abbrev JumpKey := Array Expr × Array Bool
 
+/-- Statements that exclude each other, as a proof of `False` showed it: `proof` takes a proof of each of `props`, in
+their order. `others` are the variables and constants it stands on besides. -/
+structure Learned where
+  props : Array Expr
+  others : Array FVarId
+  constants : Array Name
+  proof : Expr
+
 structure State where
   /-- Blocks that are reached in one way, each still to be opened. -/
   opened : Array (Name × MVarId) := #[]
@@ -424,8 +432,71 @@ structure State where
   /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
+  /-- What has been found to be contradictory, by the last of its statements. -/
+  learned : Std.HashMap Expr (Array Learned) := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
+
+/-- Keeps what the proof `wrong` of `False` uses of the hypotheses here: the same statements exclude each other in
+every branch that has all of them. -/
+def learn (wrong : Expr) : SameM Unit := do
+  if wrong.hasExprMVar then return
+  let lctx ← getLCtx
+  let mut todo := (collectFVars {} wrong).fvarIds
+  let mut seen : FVarIdHashSet := {}
+  let mut used : Array LocalDecl := #[]
+  while !todo.isEmpty do
+    let f := todo.back!
+    todo := todo.pop
+    if seen.contains f then continue
+    seen := seen.insert f
+    let some d := lctx.find? f | return
+    used := used.push d
+    todo := todo ++ (collectFVars {} (← instantiateMVars d.type)).fvarIds
+    if let some v := d.value? then todo := todo ++ (collectFVars {} (← instantiateMVars v)).fvarIds
+  let mut hyps : Array Expr := #[]
+  let mut props : Array Expr := #[]
+  let mut others : Array LocalDecl := #[]
+  for d in used.qsort (·.index < ·.index) do
+    let type ← instantiateMVars d.type
+    if d.value?.isNone && (← isProp type) then
+      hyps := hyps.push d.toExpr
+      props := props.push type
+    else others := others.push d
+  -- A variable that depends on one of the hypotheses would not be there without it.
+  for d in others do
+    let type ← instantiateMVars d.type
+    let value ← d.value?.mapM instantiateMVars
+    if hyps.any fun h => type.containsFVar h.fvarId! || value.any (·.containsFVar h.fvarId!) then return
+  let some key := props.back? | return
+  let proof ← mkLambdaFVars hyps wrong
+  let entry : Learned := ⟨props, others.map (·.fvarId), proof.getUsedConstants, proof⟩
+  modify fun s => { s with learned := s.learned.insert key (s.learned.getD key #[] |>.push entry) }
+
+/-- A proof of `False` here from statements that are known to exclude each other. -/
+def learned? : SameM (Option Expr) := do
+  let entries := (← get).learned
+  if entries.isEmpty then return none
+  let lctx ← getLCtx
+  let mut present : Std.HashMap Expr Expr := {}
+  let mut order : Array Expr := #[]
+  for d in lctx do
+    let type ← instantiateMVars d.type
+    present := present.insert type d.toExpr
+    order := order.push type
+  let env ← getEnv
+  for type in order do
+    for e in entries.getD type #[] do
+      -- An attempt that was given up can have taken back a variable or a constant.
+      if e.props.all present.contains && e.others.all lctx.contains && e.constants.all env.contains then
+        return some (mkAppN e.proof (e.props.map (present[·]!)))
+  return none
+
+/-- Closes `g` if what it has is known to be contradictory already. -/
+def closeAsLearned (g : MVarId) : SameM Bool := g.withContext do
+  let some wrong ← learned? | return false
+  g.assign (← mkFalseElim (← g.getType) wrong)
+  return true
 
 /-- `x` with a count of its own that ends at `thousands` of heartbeats. -/
 def withLimit {α : Type} (thousands : Nat) (x : SameM α) : SameM α :=
@@ -1518,12 +1589,19 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
-def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
+def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
+  if ← closeAsLearned g then return
+  let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
   let s ← Tactic.saveState
-  try closeOrFailAs false g splits
+  try closeOrFailAs false m splits
   catch _ =>
     s.restore
-    closeOrFailAs true g splits
+    -- What is printed is what was to be proved, not `False`.
+    try closeOrFailAs true m splits
+    catch _ => throwTacticEx `svm_same g "values differ"
+  let wrong ← instantiateMVars (mkMVar m)
+  learn wrong
+  g.assign (← mkFalseElim (← g.getType) wrong)
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
@@ -1819,6 +1897,7 @@ partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext 
 
 partial def walk (g : MVarId) : SameM Unit := do
   checkSystem "svm_same"
+  if ← closeAsLearned g then return
   let env ← read
   let (g, l) ← g.withContext do
     let (l, r) ← sides g
