@@ -2040,18 +2040,37 @@ def valueOfOne? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (e
     if proofs.all (·.isSome) then return some (e, proofs.filterMap id)
   return none
 
-/-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
-they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
-def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (common : FVarId → Bool)
-    (es ms : Array Expr) (y : Expr) : MetaM (Option (Expr × Array Expr)) := do
-  for e in es, m in ms do
-    if m.isAppOf ``OfNat.ofNat || (e.find? (· == m)).isNone then continue
-    let put (z : Expr) : Expr := e.replace fun t => if t == m then some z else none
-    if mentions (!common ·) (put y) then continue
-    let proofs ← (goals.zip (es.zip ms)).mapM fun (g, e', m') => g.withContext do
-      let r ← normal (put m')
-      if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq (put m') e')) else return none
-    if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
+/-- The variable that is the value of every jump: some pass it, and the others the number that they know it to be. For
+each jump the proof. `known` has what each jump knows. -/
+def variableOfAll? (common : FVarId → Bool) (es : Array Expr) (known : Array (Array (Expr × Expr × Name))) :
+    MetaM (Option (Expr × Array Expr)) := do
+  let some e := es.find? fun e => e.isFVar && common e.fvarId! | return none
+  let proofs ← (es.zip known).mapM fun (e', facts) => do
+    if e == e' then return some (← mkEqRefl e)
+    unless e'.isAppOf ``OfNat.ofNat do return none
+    return (facts.find? fun (t, _, _) => t.eq?.any fun (_, a, b) => a == e && b == e').map (·.2.1)
+  if proofs.all (·.isSome) then return some (e, proofs.filterMap id) else return none
+
+/-- The values `es` of the jumps as one term in values that the jumps pass, each with its variable: `a`, `a` and `a + b`
+where they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
+def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool)
+    (es : Array Expr) (passed : Array (Array Expr × Expr)) : MetaM (Option (Expr × Array Expr)) := do
+  for h : i in [0:es.size] do
+    let e := es[i]
+    let own := passed.filterMap fun (ms, y) => do
+      let m ← ms[i]?
+      guard (!m.isAppOf ``OfNat.ofNat && (e.find? (· == m)).isSome)
+      return (m, ms, y)
+    if own.isEmpty then continue
+    let put (value : Array Expr → Expr → Expr) : Expr :=
+      e.replace fun t => (own.find? (·.1 == t)).map fun (_, ms, y) => value ms y
+    let term := put fun _ y => y
+    if mentions (!common ·) term then continue
+    let proofs ← (goals.zip es).mapIdxM fun k (g, e') => g.withContext do
+      let there := put fun ms y => ms[k]?.getD y
+      let r ← env.settle (← conditions) there
+      if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq there e')) else return none
+    if proofs.all (·.isSome) then return some (term, proofs.filterMap id)
   return none
 
 /-- `e` with their values for the named variables that are not `common`, down to what is. -/
@@ -2168,14 +2187,19 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
             ((proofs.find? (·.1 == i)).map (·.2)).getD e)
+        else if let some (e, proofs) ← variableOfAll? common es known then
+          body := body.replace fun t => if t == x then some e else none
+          chosen := chosen.push (es, x, e, proofs)
         else if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
         else if let some (e, proofs) ← valueOfOne? env goals common es then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
-        else if let some (e, proofs) ← vars.findSomeM? fun (ms, y) => do
-            if (l.find? (· == y)).isNone || !(← isDefEq (← inferType y) α) then return none
-            writtenWith? env.normal goals common es ms y then
+        else if let some (e, proofs) ← (do
+            let passed ← vars.filterM fun (_, y) => do
+              return (l.find? (· == y)).isSome && (← isDefEq (← inferType y) α)
+            let single? ← passed.findSomeM? fun one => writtenWith? env goals common es #[one]
+            if single?.isSome then return single? else writtenWith? env goals common es passed) then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
         else match byAll? with
