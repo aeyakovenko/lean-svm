@@ -2770,11 +2770,7 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
   let (as, bs) := (← blockArgs a, ← blockArgs b)
   unless as.size == bs.size do return none
   let mut at? : Option Nat := none
-  -- What both have from before they were split is one variable: it has no other partner.
   let mut start : Written := {}
-  let other := (← b.getDecl).lctx
-  for d in (← a.getDecl).lctx do
-    if other.contains d.fvarId then start := start.pair d.toExpr d.toExpr
   for u in as, v in bs, k in [0:as.size] do
     match flag? u, flag? v with
     | some p, some q =>
@@ -2814,6 +2810,10 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
     for m in #[goals[0]!, goals[1]!, g], which in ["first", "second", "joined"] do
       if let some what ← illScoped m then
         trace[svm.same] "the {which} statement of a flag join is ill-formed: {what}"
+        return none
+    for (m, t, which) in [(a, first, "first"), (b, second.2, "second")] do
+      unless ← m.withContext (do try check t; pure true catch _ => pure false : MetaM Bool) do
+        trace[svm.same] "the {which} statement of a flag join does not give what it was made from"
         return none
     a.assign first
     b.assign second.2
