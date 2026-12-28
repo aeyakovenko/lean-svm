@@ -1789,6 +1789,11 @@ partial def walk (g : MVarId) : SameM Unit := do
           else if let some f ← known.findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
+          -- Settling rewrites a fact with an `if` in it, and then it is not found under its own form: the walk would
+          -- split on the same condition again and again.
+          else if let some f ← (← conditions).findM? fun f => withReducible <| isDefEq f.cond c then
+            let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
+            decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
