@@ -826,6 +826,29 @@ run_meta oneStatement ``impossibleOnce ``storeHalf
 
 /-- The premise asks only that `a` is not 0, and what is known says that neither `a = 0` nor `b = c`. -/
 example (a b c : UInt64) (p : Ptr) (implied : ¬a = 0 → b = c) (_h : ¬(a = 0 ∨ b = c)) :
+
+/-- The source asks what the program has already tested, in a longer form. Where `m` is not 0 it adds `0 - z`, and
+that this is nothing is only seen once `z ≤ 0` is read as `z = 0`. -/
+def testedOnce (m o a y _z : UInt64) (p : Ptr) : SolanaM Unit :=
+  let x := if m = 0 then o else 0
+  if x ≤ a then storeU64 p 0 y >>= fun _ => storeU64 p 8 x else pure ()
+
+def askedAgain (m o a y z : UInt64) (p : Ptr) : SolanaM Unit :=
+  let x := if m = 0 then o else 0
+  if x ≤ a then
+    if (if m = 0 then o else y) ≤ (if m = 0 then a else y + (0 - if z ≤ 0 then z else 0)) then
+      storeU64 p 0 y >>= fun _ => storeU64 p 8 x
+    else SolanaM.fail 114
+  else pure ()
+
+example : testedOnce = askedAgain := by
+  funext m o a y z p
+  svm_same [testedOnce, askedAgain] [] []
+
+/-- Nothing has decided `m`: the two facts are the opposite of each other only once `m = 0` is taken in both, and
+where `m` is not 0 the second one is wrong by itself. -/
+example (m o a y z : UInt64) (p : Ptr) (_done : (if m = 0 then o else 0) ≤ a)
+    (_asked : ¬(if m = 0 then o else y) ≤ if m = 0 then a else y + (0 - if z ≤ 0 then z else 0)) :
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
   svm_same [] [] []
 
