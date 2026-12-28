@@ -437,4 +437,32 @@ run_elab do
       Lean.Meta.check (← found.getProof)
       unless found.expr == y do throwError "not found: {found.expr}"
 
+/-- Two branches that come together. One passes `p + q`, the other a loaded word, and both sources compute `p + q`
+where no jump knows which way. Written as one `if`, the side that a jump does not take gets its arguments, but not in
+the places where its own source computes. -/
+def passedSum (s c p q w : UInt64) (o : Ptr) : SolanaM Unit := do
+  storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+  storeU64 o 8 w
+  if c ≤ 1 then storeU64 o 16 1 else pure ()
+
+def passSum (s c p q : UInt64) (o : Ptr) : SolanaM Unit :=
+  if c ≤ 1 then do
+    let x ← loadU64 o 16
+    passedSum s c p q x o
+  else passedSum s c p q (p + q) o
+
+def passSumSource (s c p q : UInt64) (o : Ptr) : SolanaM Unit :=
+  if c ≤ 1 then do
+    let x ← loadU64 o 16
+    storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+    storeU64 o 8 x
+    storeU64 o 16 1
+  else do
+    storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+    storeU64 o 8 (p + q)
+
+example : passSum = passSumSource := by
+  funext s c p q o
+  svm_same [passSum, passedSum] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
