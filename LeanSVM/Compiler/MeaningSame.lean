@@ -280,6 +280,12 @@ theorem decide_known_false (p : Prop) [Decidable p] (h : p = False) : decide p =
 theorem zeroSubEqZero64 (x : UInt64) : (0 - x = 0) = (x = 0) :=
   propext ⟨fun h => ((UInt64.sub_eq_iff_eq_add.mp h).trans (UInt64.zero_add x)).symm, fun h => by simp [h]⟩
 
+/-- A word that is kept only where it is 0 is 0: what `x ≤ 0` leaves once it is read as `x = 0`. -/
+theorem atMostZeroOrNone64 (a : UInt64) : (if a = 0 then a else 0) = 0 := by
+  split
+  · assumption
+  · rfl
+
 theorem zeroLe64 (a : UInt64) : (0 ≤ a) = True := eq_true (UInt64.le_iff_toNat_le.mpr (Nat.zero_le _))
 theorem ltZero64 (a : UInt64) : (a < 0) = False := eq_false fun h => Nat.not_lt_zero _ (UInt64.lt_iff_toNat_lt.mp h)
 
@@ -1291,12 +1297,19 @@ def wrongNumbers? (facts : Array Fact) : MetaM (Option Expr) := do
   let closed ← tryCatchRuntimeEx (do Omega.omega numbers.toList m.mvarId! {}; return true) fun _ => return false
   if closed then return some (← instantiateMVars m) else return none
 
-/-- The proof that `f` is wrong beside the facts `known`, in both branches of each `if` in it. -/
-partial def wrongByCases? (known : Array Fact) (f : Fact) (cases : Array Fact) (splits : Nat) :
+/-- The proof that `f` is wrong beside the facts `known`, in both branches of each `if` in it. With `full`, the facts
+of `known` that test what a case decides are settled in that case too: the opposite of `f` can be one of them. -/
+partial def wrongByCases? (full : Bool) (known : Array Fact) (f : Fact) (cases : Array Fact) (splits : Nat) :
     SameM (Option Expr) := do
   let c ← settle (known ++ cases) f.cond
   let f := { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   if let some h ← wrong? (known ++ cases) f then return some h
+  if full then
+    for g in known do
+      if g.holds == f.holds || !cases.any (fun k => (g.cond.find? (· == k.cond)).isSome) then continue
+      let d ← settle cases g.cond
+      let g := { g with cond := d.expr, proof := ← mkEqTrans (← mkEqSymm (← d.getProof)) g.proof }
+      if let some h ← wrong? #[f] g then return some h
   let some (c, inst) := innerCondition? f.cond | wrongNumbers? (cases.push f)
   let splits + 1 := splits | return none
   let branch (positive : Bool) : SameM (Option Expr) := do
@@ -1305,7 +1318,7 @@ partial def wrongByCases? (known : Array Fact) (f : Fact) (cases : Array Fact) (
       let some h' ← (do
         if let some h' ← wrong? known own then return some h'
         if let some h' ← wrongNumbers? (cases.push own) then return some h'
-        wrongByCases? known f (cases.push own) splits) | return none
+        wrongByCases? full known f (cases.push own) splits) | return none
       return some (← mkLambdaFVars #[h] h')
   let some yes ← branch true | return none
   let some no ← branch false | return none
@@ -1500,7 +1513,7 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     for f in settled do
       if !hasIf f then continue
       let others := (known ++ given).filter fun f' => f'.cond != f.cond
-      if let some h ← tryCatchRuntimeEx (wrongByCases? others f #[] splits) fun _ => return none then
+      if let some h ← tryCatchRuntimeEx (wrongByCases? full others f #[] splits) fun _ => return none then
         return ← close h
   if let some h ← wrongNumbers? known then return ← close h
   if splits > 0 then
@@ -3205,7 +3218,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.sub_self, zeroSubEqZero64,
+      UInt64.sub_self, zeroSubEqZero64, UInt64.le_zero_iff, atMostZeroOrNone64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
