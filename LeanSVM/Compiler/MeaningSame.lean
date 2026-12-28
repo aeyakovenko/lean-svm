@@ -376,6 +376,8 @@ structure Env where
   /-- Rewrites conditions and values. -/
   rules : Simp.Context
   simprocs : Simp.SimprocsArray
+  /-- What `testsOf` has found so far. -/
+  tests : IO.Ref (Std.HashMap (Name × Array (Option Bool)) (Array Nat))
 
 /-- A condition that was matched, whether it holds, and the proof of `c = True` or `c = False`. -/
 structure Fact where
@@ -2014,6 +2016,12 @@ partial def testsOf (env : Environment) (blocks : NameSet) (n : Name) (flags : A
   modify (·.insert (n, flags) ps)
   return ps
 
+/-- `testsOf`, with what it finds kept: it goes through all blocks below `n`, and every join asks it. -/
+def testedBy (env : Env) (n : Name) (flags : Array (Option Bool)) : MetaM (Array Nat) := do
+  let (tested, found) := ((testsOf (← getEnv) env.blocks n flags).run (← env.tests.get)).run
+  env.tests.set found
+  return tested
+
 /-- The conditions that tell jumps apart, down to jumps that nothing tells apart. For each jump that a condition
 is about, whether it holds there, and the proof. -/
 inductive Paths where
@@ -2251,7 +2259,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let decided := (es.zip known).any fun (e, facts) => !e.hasFVar || facts.any fun f => (f.1.find? (· == e)).isSome
         let jump := (bindParts? l).elim l (·.1)
         let args := jump.getAppArgs
-        let tested := (testsOf (← getEnv) env.blocks jump.getAppFn.constName! (args.map constant?)).run' {} |>.run
+        let tested ← testedBy env jump.getAppFn.constName! (args.map constant?)
         let decided := decided && tested.any fun i => ((args[i]?.getD l).find? (· == x)).isSome
         if (r.find? (· == x)).isSome || decided then
           for g in goals, e in es do g.withContext do
@@ -2288,12 +2296,12 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     -- What the block will test, of what is passed to it.
-    let testedWords := Id.run do
-      let some (_, l, _) := body.eq? | return #[]
+    let testedWords ← do
+      let some (_, l, _) := body.eq? | pure #[]
       let args := ((bindParts? l).elim l (·.1)).getAppArgs
-      let some n := ((bindParts? l).elim l (·.1)).getAppFn.constName? | return #[]
-      let tested := ((testsOf env' env.blocks n (args.map constant?)).run' {}).run
-      return (tested.filterMap (args[·]?)).filter (·.isFVar)
+      let some n := ((bindParts? l).elim l (·.1)).getAppFn.constName? | pure #[]
+      let tested ← testedBy env n (args.map constant?)
+      pure ((tested.filterMap (args[·]?)).filter (·.isFVar))
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
     let testedInSource := Id.run do
       let some (_, _, r) := body.eq? | return #[]
@@ -3160,7 +3168,8 @@ elab_rules : tactic
       joins := joins.foldl NameSet.insert {}
       rules := ctx
       defs := defs.foldl NameSet.insert {}
-      simprocs := simprocs }
+      simprocs := simprocs
+      tests := ← IO.mkRef {} }
     let named : Same.SameM Unit := tryCatchRuntimeEx run fun e => do
       let some why := (← get).failed.back? | throw e
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
