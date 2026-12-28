@@ -751,6 +751,59 @@ def checkFramePlaced (whole : Array Insn) (offset size : Nat) : Bool :=
   checkPlacedWith (View.fast whole).get (View.fast code).get (View.fast code).size offset &&
   checkLabelsWith (View.fast whole).find (View.fast code).get (View.fast code).size offset
 
+/-- Two lists of blocks element by element, the rest of the list in tail position. -/
+def sameBlocks : List Block → List Block → Bool
+  | [], [] => true
+  | a :: as, b :: bs => if a = b then sameBlocks as bs else false
+  | _, _ => false
+
+theorem eq_of_sameBlocks : ∀ a b : List Block, sameBlocks a b = true → a = b
+  | [], [], _ => rfl
+  | a :: as, b :: bs, h => by
+    simp only [sameBlocks] at h
+    split at h
+    · next hab => rw [hab, eq_of_sameBlocks as bs h]
+    · exact (nomatch h)
+  | [], _ :: _, h => (nomatch h)
+  | _ :: _, [], h => (nomatch h)
+
+/-- Equality of two functions with the arrays compared as lists: the derived one reads an array by index, from
+    the start each time. -/
+def sameFunc (a b : Func) : Bool :=
+  decide (a.name = b.name) && decide (a.labelPrefix = b.labelPrefix) && decide (a.isEntry = b.isEntry) &&
+  decide (a.params.toList = b.params.toList) && sameBlocks a.blocks.toList b.blocks.toList &&
+  decide (a.stackAllocBytes = b.stackAllocBytes) && decide (a.nextVReg = b.nextVReg)
+
+theorem eq_of_sameFunc (a b : Func) (h : sameFunc a b = true) : a = b := by
+  unfold sameFunc at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩ := h
+  have h4' := Array.toList_inj.mp h4
+  have h5' := Array.toList_inj.mp (eq_of_sameBlocks _ _ h5)
+  cases a
+  cases b
+  simp_all
+
+/-- `blocksLookupEquiv` with each list's blocks in a tree. -/
+def sameLookups (bs1 bs2 : List Block) : Bool :=
+  let t1 := blockTable bs1
+  let t2 := blockTable bs2
+  blocksLookupEquivAt (fun b => t1.get b) (fun b => t2.get b) bs1 bs2
+
+theorem sameLookups_eq (bs1 bs2 : List Block) : sameLookups bs1 bs2 = blocksLookupEquiv bs1 bs2 := by
+  have h : ∀ bs : List Block, (blockTable bs).get = findBlock? bs := fun bs => funext (blockTable_get bs)
+  simp only [sameLookups, h]
+  rfl
+
+theorem all_mem_of_blocksLookupEquiv (bs1 bs2 : List Block) (h : blocksLookupEquiv bs1 bs2 = true) :
+    bs1.all (fun b => bs2.any (fun b' => decide (b = b'))) = true := by
+  unfold blocksLookupEquiv at h
+  simp only [Bool.and_eq_true] at h
+  apply List.all_eq_true.mpr
+  intro b hb
+  have hf := eq_of_beq (List.all_eq_true.mp h.1.2 b hb)
+  exact List.any_eq_true.mpr ⟨b, List.mem_of_find?_eq_some hf, decide_eq_true rfl⟩
+
 /-- The rest of what `checkFunctionWalk` checks apart from the blocks. -/
 def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offset size : Nat) :
     Bool :=
@@ -758,14 +811,13 @@ def checkFrameShape (s : FuncCertSpec) (whole : Array Insn) (func : Func) (offse
   let ob := s.orderedBlocks
   let ls := s.locs.reverse
   let total := s.totalStackBytes
-  blocksLookupEquiv s.func.blocks.toList ob.toList &&
-  decide (s.func = func) &&
-  blocksLookupEquiv s.func.blocks.toList func.blocks.toList &&
+  sameLookups s.func.blocks.toList ob.toList &&
+  sameFunc s.func func &&
+  sameLookups s.func.blocks.toList func.blocks.toList &&
   (if func.isEntry then checkEntryPrologueL s.func code ls
    else checkHelperPrologueL s.func total code ls) &&
   checkParametersL s.func total ls &&
-  s.func.blocks.toList.all (fun b => ob.toList.any (fun b' => decide (b = b'))) &&
-  listNoDup (ob.toList.map (·.id))
+  listNoDupBits (ob.toList.map (·.id))
 
 /-- The blocks from number `first` on, walked from `st`. -/
 def blocksFrom (s : FuncCertSpec) (prog : Program) (whole : Array Insn) (offset size first : Nat)
@@ -1092,9 +1144,12 @@ theorem checkFast_of_pieces (s : FuncCertSpec) (prog : Program) (whole : Array I
   unfold checkFrameShape at hshape
   simp only [Bool.and_eq_true] at hplace hshape
   obtain ⟨hplaced, hlabels⟩ := hplace
-  obtain ⟨⟨⟨⟨⟨⟨hequiv, hfunc⟩, hsame⟩, hpro⟩, hparams⟩, hall⟩, hnodup⟩ := hshape
+  obtain ⟨⟨⟨⟨⟨hequiv, hfunc⟩, hsame⟩, hpro⟩, hparams⟩, hnodup⟩ := hshape
+  rw [sameLookups_eq] at hequiv hsame
+  have hall := all_mem_of_blocksLookupEquiv _ _ hequiv
+  rw [listNoDupBits_eq] at hnodup
   have hcode' := generate_eq_of_checkFrameCode s whole offset size hcode
-  have hfunc' := of_decide_eq_true hfunc
+  have hfunc' := eq_of_sameFunc _ _ hfunc
   subst hfunc'
   rw [checkFrameRefine_eq] at hrefine
   unfold checkFunctionWalk
