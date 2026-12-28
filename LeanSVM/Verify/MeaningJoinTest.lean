@@ -739,4 +739,9 @@ example (m o a y z : UInt64) (p : Ptr) (_done : (if m = 0 then o else 0) ≤ a)
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+/-- The premise asks only that `a` is not 0, and what is known says that neither `a = 0` nor `b = c`. -/
+example (a b c : UInt64) (p : Ptr) (implied : ¬a = 0 → b = c) (_h : ¬(a = 0 ∨ b = c)) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

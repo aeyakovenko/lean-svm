@@ -681,6 +681,16 @@ partial def implied? (facts : Array Fact) (h a b : Expr) : MetaM (Option Fact) :
     | none => return some (← factOf a p false)
   return none
 
+/-- Where `f` says that `a ∨ b` does not hold: that `a` does not and that `b` does not, and so on inside them. A
+premise can ask for one of them. -/
+partial def neither (f : Fact) : MetaM (Array Fact) := do
+  if f.holds then return #[]
+  let some (a, b) := f.cond.app2? ``Or | return #[]
+  let both ← mkAppM ``Iff.mp #[← mkAppOptM ``not_or #[a, b], ← mkOfEqFalse f.proof]
+  let left ← factOf a (← mkAppM ``And.left #[both]) false
+  let right ← factOf b (← mkAppM ``And.right #[both]) false
+  return #[left] ++ (← neither left) ++ #[right] ++ (← neither right)
+
 /-- The conditions that were matched so far. -/
 def conditions : MetaM (Array Fact) := do
   let mut out := #[]
@@ -691,7 +701,9 @@ def conditions : MetaM (Array Fact) := do
       let t ← instantiateMVars d.type
       if d.userName.eraseMacroScopes == impliedName then
         if let .forallE _ a b _ := t then implications := implications.push (d.toExpr, a, b)
-      else out := out.push (← factBy t d.toExpr)
+      else
+        let f ← factBy t d.toExpr
+        out := (out.push f) ++ (← neither f)
   for (h, a, b) in implications do
     if let some f ← implied? out h a b then out := out.push f
   return out
