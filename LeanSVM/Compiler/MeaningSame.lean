@@ -3075,11 +3075,6 @@ elab_rules : tactic
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← Same.withRoom (Same.join jumps)
-        if (← IO.getEnv "BEDSTOP").isSome then
-          if let some file ← IO.getEnv "SURVEY" then
-            let h ← IO.FS.Handle.mk file .append
-            for g in goals do h.putStrLn s!"=== joined\n{← g.withContext (Meta.ppGoal g)}"
-          throwError "bed stop: {jumps.size} jumps, {goals.size} goals"
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
