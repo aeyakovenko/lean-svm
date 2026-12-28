@@ -1243,7 +1243,10 @@ def namedInIf? (e : Expr) : Option (Expr × Expr) := do
 partial def writeNamed (c : Expr) (proof : Expr) (fuel := 64) : MetaM (Expr × Expr) := do
   let some (i, eq) := namedInIf? c | return (c, proof)
   let some (_, _, to) := (← inferType eq).eq? | return (c, proof)
-  let body ← kabstract c i
+  -- Only this very term is replaced. To find the terms that are equal by definition, Lean compares it with every
+  -- other `if` of `c`, and can unfold the numbers of their conditions until it has no more depth.
+  let hole : Expr := .fvar ⟨`writeNamed⟩
+  let body := (c.replace fun t => if t == i then some hole else none).abstract #[hole]
   if fuel == 0 || !body.hasLooseBVars then return (c, proof)
   let step ← mkCongrArg (.lam `x (← inferType i) body .default) eq
   writeNamed (body.instantiate1 to) (← mkEqTrans proof step) (fuel - 1)

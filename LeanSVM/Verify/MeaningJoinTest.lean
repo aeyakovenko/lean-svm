@@ -444,4 +444,23 @@ example (x d b : UInt64) (below : x ≤ 999999) (other : ¬b = 0)
     (SolanaM.fail 103 : SolanaM UInt64) = pure 0 := by
   svm_same [] [] []
 
+/-- Two `if`s on equations with numbers. Comparing them by definition counts down the numbers until Lean has no
+more depth. -/
+def namedAndSum (x y : UInt64) : Prop :=
+  (if x = 100000 then x else y) = y ∧ (if x + 100000 = 0 then x else y) = y
+
+/-- `writeNamed` writes the number in the first `if` and does not compare it with the second one. -/
+def namedAndSumWritten (x y : UInt64) : Prop :=
+  (if x = 100000 then 100000 else y) = y ∧ (if x + 100000 = 0 then x else y) = y
+
+run_elab do
+  let body (n : Lean.Name) : Lean.MetaM Lean.Expr := do
+    let some v := (← Lean.getConstInfo n).value? | throwError "no value: {n}"
+    pure v
+  Lean.Meta.lambdaTelescope (← body ``namedAndSum) fun xs c => do
+    let (written, proof) ← LeanSVM.Compiler.Meaning.Same.writeNamed c (← Lean.Meta.mkEqRefl c)
+    Lean.Meta.check proof
+    let expected := (← body ``namedAndSumWritten).beta xs
+    unless written == expected do throwError "not written: {written}"
+
 end LeanSVM.Verify.MeaningJoinTest
