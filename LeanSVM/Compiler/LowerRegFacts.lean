@@ -649,8 +649,9 @@ def bindFacts (original : List RegFact) (fs : List RegFact) : List (VReg × VReg
   | [] => fs
   | (d, s) :: rest => bindFacts original (kill (some d) fs ++ copyFacts original d s) rest
 
-/-! `bindFacts` scans both fact lists once per parameter, and a join of Core has many of both.
-The compiled code looks the sources up by register instead. -/
+/-! `bindFacts` scans both fact lists once per parameter, and a join of Core has many of both: the kernel
+pays that for every edge. `paramFacts` looks the sources up by register and the destinations in the bits
+of a number instead. -/
 
 /-- What `bindFacts` appends: the copies for each destination's last binding. -/
 private def bindCopies (original : List RegFact) : List (VReg × VReg) → List RegFact
@@ -706,44 +707,85 @@ private theorem bindFacts_split (original fs : List RegFact) (bs : List (VReg ×
     simp only [bindFacts, ih, List.filter_append, filter_copyFacts, hk, List.map_cons,
       bindCopies, List.append_assoc]
 
-private def factsByReg (fs : List RegFact) : Std.HashMap VReg (List RegFact) :=
-  fs.foldr (fun f m =>
-    match f.reg? with
-    | some r => m.insert r (f :: m.getD r [])
-    | none => m) ∅
+/-! A join of a long function has thousands of parameters. The kernel is lazy, so a fold leaves a chain as
+long as the list and overflows its stack: the two loops below are tail recursive and match on what they have
+built at each step. -/
+
+private def addFact (f : RegFact) (t : OptimizeProofs.NatTrie (List RegFact)) :
+    OptimizeProofs.NatTrie (List RegFact) :=
+  match f.reg? with
+  | some r => t.insert (f :: (t.get r).getD []) (r + 1) r
+  | none => t
+
+private def addFacts : List RegFact → OptimizeProofs.NatTrie (List RegFact) →
+    OptimizeProofs.NatTrie (List RegFact)
+  | [], t => t
+  | f :: fs, t =>
+    match addFact f t with
+    | .leaf => addFacts fs .leaf
+    | .node h e o => addFacts fs (.node h e o)
+
+private theorem addFacts_eq (fs : List RegFact) (t : OptimizeProofs.NatTrie (List RegFact)) :
+    addFacts fs t = fs.foldl (fun t f => addFact f t) t := by
+  induction fs generalizing t with
+  | nil => rfl
+  | cons f fs ih =>
+    simp only [addFacts, List.foldl_cons]
+    split <;> rename_i h <;> rw [ih, h]
+
+private def factsByReg (fs : List RegFact) : OptimizeProofs.NatTrie (List RegFact) :=
+  addFacts fs.reverse .leaf
+
+private theorem factsByReg_eq (fs : List RegFact) : factsByReg fs = fs.foldr addFact .leaf := by
+  rw [factsByReg, addFacts_eq, List.foldl_reverse]
 
 private theorem factsByReg_getD (fs : List RegFact) (s : VReg) :
-    (factsByReg fs).getD s [] = fs.filter (fun f => f.reg? == some s) := by
-  induction fs with
-  | nil => simp [factsByReg]
+    ((factsByReg fs).get s).getD [] = fs.filter (fun f => f.reg? == some s) := by
+  induction fs generalizing s with
+  | nil => simp [factsByReg_eq, OptimizeProofs.NatTrie.get]
   | cons f fs ih =>
     have hstep : factsByReg (f :: fs) = match f.reg? with
-        | some r => (factsByReg fs).insert r (f :: (factsByReg fs).getD r [])
-        | none => factsByReg fs := rfl
+        | some r => (factsByReg fs).insert (f :: ((factsByReg fs).get r).getD []) (r + 1) r
+        | none => factsByReg fs := by
+      simp only [factsByReg_eq]
+      rfl
     rw [hstep]
     cases hf : f.reg? with
     | none => simp [ih, hf]
     | some r =>
-      by_cases h : r = s
+      dsimp only
+      rw [OptimizeProofs.NatTrie.get_insert _ (r + 1) r _ s (Nat.lt_succ_self r)]
+      by_cases h : s = r
       · subst h; simp [ih, hf]
-      · simp [Std.HashMap.getD_insert, ih, hf, h]
+      · have h' : ¬ r = s := fun e => h e.symm
+        simp [h, h', ih, hf]
 
-private def bindStep (byReg : Std.HashMap VReg (List RegFact)) (b : VReg × VReg)
-    (acc : List RegFact × Std.HashSet VReg) : List RegFact × Std.HashSet VReg :=
-  if acc.2.contains b.1 then acc
-  else ((byReg.getD b.2 []).map (fun f => f.atReg b.1) ++ acc.1, acc.2.insert b.1)
+/-- Whether register `r` is in the set `m`. -/
+private def inSet (m r : Nat) : Bool := m.testBit r
+
+private theorem inSet_add (m d r : Nat) : inSet (m ||| (1 <<< d)) r = (r == d || inSet m r) := by
+  unfold inSet
+  rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow]
+  by_cases h : r = d
+  · subst h; simp
+  · have h' : ¬ d = r := fun e => h e.symm
+    simp [h, h']
+
+private def bindStep (byReg : OptimizeProofs.NatTrie (List RegFact)) (b : VReg × VReg)
+    (acc : List RegFact × Nat) : List RegFact × Nat :=
+  if inSet acc.2 b.1 then acc
+  else (((byReg.get b.2).getD []).map (fun f => f.atReg b.1) ++ acc.1, acc.2 ||| (1 <<< b.1))
 
 private theorem bindStep_spec (original : List RegFact) (bs : List (VReg × VReg)) :
-    (bs.foldr (bindStep (factsByReg original)) ([], ∅)).1 = bindCopies original bs ∧
-      ∀ r, (bs.foldr (bindStep (factsByReg original)) ([], ∅)).2.contains r =
-        (bs.map (·.1)).contains r := by
+    (bs.foldr (bindStep (factsByReg original)) ([], 0)).1 = bindCopies original bs ∧
+      ∀ r, inSet (bs.foldr (bindStep (factsByReg original)) ([], 0)).2 r = (bs.map (·.1)).contains r := by
   induction bs with
-  | nil => simp [bindCopies]
+  | nil => simp [bindCopies, inSet]
   | cons b rest ih =>
     obtain ⟨d, s⟩ := b
     obtain ⟨h1, h2⟩ := ih
     rw [List.foldr_cons]
-    generalize hacc : rest.foldr (bindStep (factsByReg original)) ([], ∅) = acc at h1 h2 ⊢
+    generalize hacc : rest.foldr (bindStep (factsByReg original)) ([], 0) = acc at h1 h2 ⊢
     unfold bindStep
     simp only [h2 d]
     by_cases hd : (rest.map (·.1)).contains d
@@ -754,22 +796,48 @@ private theorem bindStep_spec (original : List RegFact) (bs : List (VReg × VReg
       · simp [beq_false_of_ne h]
     · refine ⟨?_, fun r => ?_⟩
       · simp only [hd, Bool.false_eq_true, ↓reduceIte, bindCopies, factsByReg_getD, h1, copyFacts]
-      · simp only [hd, Bool.false_eq_true, ↓reduceIte, Std.HashSet.contains_insert, h2 r,
-          List.map_cons, List.contains_cons]
-        by_cases h : r = d
-        · subst h; simp
-        · have h' : ¬ d = r := fun e => h e.symm
-          simp [beq_false_of_ne h, beq_false_of_ne h']
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte, inSet_add, h2 r, List.map_cons,
+          List.contains_cons]
 
-private def bindFactsFast (original fs : List RegFact) (bs : List (VReg × VReg)) : List RegFact :=
-  let acc := bs.foldr (bindStep (factsByReg original)) ([], ∅)
-  fs.filter (fun f => match f.reg? with | some r => !acc.2.contains r | none => true) ++ acc.1
+/-- `bindStep` from the last binding to the first. -/
+private def bindGo (byReg : OptimizeProofs.NatTrie (List RegFact)) :
+    List (VReg × VReg) → List RegFact → Nat → List RegFact × Nat
+  | [], copies, seen => (copies, seen)
+  | (d, s) :: rest, copies, seen =>
+    if inSet seen d then bindGo byReg rest copies seen
+    else
+      match (byReg.get s).getD [] with
+      | [] => bindGo byReg rest copies (seen ||| (1 <<< d))
+      | f :: fs => bindGo byReg rest ((f :: fs).map (·.atReg d) ++ copies) (seen ||| (1 <<< d))
 
-@[csimp] private theorem bindFacts_eq_fast : @bindFacts = @bindFactsFast := by
-  funext original fs bs
+private theorem bindGo_eq (byReg : OptimizeProofs.NatTrie (List RegFact)) (bs : List (VReg × VReg))
+    (copies : List RegFact) (seen : Nat) :
+    bindGo byReg bs copies seen = bs.foldl (fun acc b => bindStep byReg b acc) (copies, seen) := by
+  induction bs generalizing copies seen with
+  | nil => rfl
+  | cons b rest ih =>
+    obtain ⟨d, s⟩ := b
+    have hstep : bindStep byReg (d, s) (copies, seen) =
+        if inSet seen d then (copies, seen)
+        else (((byReg.get s).getD []).map (fun f => f.atReg d) ++ copies, seen ||| (1 <<< d)) := rfl
+    rw [List.foldl_cons, hstep]
+    unfold bindGo
+    by_cases h : inSet seen d
+    · simp only [h, ↓reduceIte, ih]
+    · simp only [h, Bool.false_eq_true, ↓reduceIte]
+      split <;> rename_i hb <;> rw [ih, hb] <;> rfl
+
+/-- `bindFacts` of the list with itself or another, with the lookups in tables. -/
+private def bindFactsTable (original fs : List RegFact) (bs : List (VReg × VReg)) : List RegFact :=
+  let acc := bindGo (factsByReg original) bs.reverse [] 0
+  fs.filter (fun f => match f.reg? with | some r => !inSet acc.2 r | none => true) ++ acc.1
+
+private theorem bindFactsTable_eq (original fs : List RegFact) (bs : List (VReg × VReg)) :
+    bindFactsTable original fs bs = bindFacts original fs bs := by
   obtain ⟨h1, h2⟩ := bindStep_spec original bs
   rw [bindFacts_split]
-  unfold bindFactsFast
+  unfold bindFactsTable
+  rw [bindGo_eq, List.foldl_reverse]
   dsimp only
   rw [h1]
   congr 1
@@ -782,7 +850,12 @@ private def bindFactsFast (original fs : List RegFact) (bs : List (VReg × VReg)
 
 def paramFacts (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
   let base := fs.filter (!·.isBlockLocal)
-  bindFacts base base (ps.toList.zip args.toList)
+  bindFactsTable base base (ps.toList.zip args.toList)
+
+theorem paramFacts_eq (fs : List RegFact) (ps args : Array VReg) :
+    paramFacts fs ps args = bindFacts (fs.filter (!·.isBlockLocal)) (fs.filter (!·.isBlockLocal))
+      (ps.toList.zip args.toList) :=
+  bindFactsTable_eq ..
 
 theorem bindFacts_sound {original fs : List RegFact} {st a : IRState}
     (ho : FactsHold original st) (h : FactsHold fs a)
@@ -821,7 +894,7 @@ theorem param_sound {fs : List RegFact} {st : IRState} (h : FactsHold fs st) (ps
         simp only [List.zip_cons_cons, List.map_cons]
         congr 1
         exact ih rest.toArray
-  simpa [paramFacts, LowerProofs.bindBlockParams, he] using
+  simpa [paramFacts_eq, LowerProofs.bindBlockParams, he] using
     bindFacts_sound hbase hbase rfl rfl (ps.toList.zip args.toList)
 
 structure Edge where
