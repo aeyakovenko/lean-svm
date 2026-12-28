@@ -421,6 +421,9 @@ structure State where
   /-- The settled form of a fact with an `if`, by the proof of the fact, with the proofs of the other facts it was
   settled with. The latest is first. -/
   nested : Std.HashMap Expr (List (Std.HashSet Expr × Fact)) := {}
+  /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
+  all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
+  equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -2590,7 +2593,14 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     r.mkEqTrans (← takeBranches known r.expr)
   let same? (a b : Expr) : SameM (Option Expr) := attempt? <| withLimit 200 do
     let (ra, rb) := (← plain a, ← plain b)
-    let some p ← sameNumber? known ra.expr rb.expr | return none
+    let key := (ra.expr, rb.expr, known.map (·.proof))
+    let p? ← match (← get).equalWords[key]? with
+      | some found => pure found
+      | none =>
+        let found ← sameNumber? known ra.expr rb.expr
+        modify fun s => { s with equalWords := s.equalWords.insert key found }
+        pure found
+    let some p := p? | return none
     return some (← mkEqTrans (← ra.getProof) (← mkEqTrans p (← mkEqSymm (← rb.getProof))))
   for k in known do
     unless k.cond.getAppNumArgs == n && k.cond.appFn!.appFn! == f do continue
