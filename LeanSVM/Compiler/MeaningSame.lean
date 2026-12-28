@@ -2170,6 +2170,19 @@ def valueOfOne? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (e
     if proofs.all (·.isSome) then return some (e, proofs.filterMap id)
   return none
 
+/-- The term of which the terms `ts` of the jumps are instances: at a place where they differ, or where one of them has
+a term that is not known to all, the variable whose value at each jump is what stands there. -/
+partial def generalised? (common : FVarId → Bool) (vars : Array (Array Expr × Expr)) (ts : Array Expr) :
+    Option Expr := do
+  let some t := ts[0]? | none
+  if ts.all (· == t) && !mentions (!common ·) t then return t
+  if let some (_, x) := vars.find? fun (es, _) => es == ts then return x
+  let .app .. := t | none
+  let n := t.getAppNumArgs
+  unless ts.all fun u => u.isApp && u.getAppNumArgs == n && u.getAppFn == t.getAppFn do none
+  let args ← (Array.range n).mapM fun k => generalised? common vars (ts.map (·.getAppArgs[k]!))
+  return mkAppN t.getAppFn args
+
 /-- The variable that is the value of every jump: some pass it, and the others the number that they know it to be. For
 each jump the proof. `known` has what each jump knows. -/
 def variableOfAll? (common : FVarId → Bool) (es : Array Expr) (known : Array (Array (Expr × Expr × Name))) :
@@ -2408,6 +2421,19 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
           (facts.find? (·.1 == t)).map (·.2.1)
         if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+      -- A constant that one jump passes can stand in the fact for something else, too: `true` for a flag of this jump
+      -- and for one that is the same at all of them. Then the places are read one by one, side by side.
+      unless vars.any (fun v => (t.find? (· == v.1[0]!)).isSome) do continue
+      let mut own := #[]
+      let mut proofs := #[h]
+      for facts in known.extract 1, i in [1:known.size] do
+        let pair := vars.map fun (es, x) => (#[es[0]!, es[i]!], x)
+        let some (t', h', _) := facts.find? (fun f => (generalised? common pair #[t, f.1]).isSome) | break
+        own := own.push t'
+        proofs := proofs.push h'
+      if proofs.size == known.size then
+        if let some p := generalised? common vars (#[t] ++ own) then
+          unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, n)
     for (_, p, proofs) in linked do
       unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`

@@ -289,6 +289,28 @@ example : zeroKnown = zeroKnownSource := by
   funext s y p
   svm_same [zeroKnown, both] [] []
 
+/-- The join `afterWord` is passed `1` on one path and a loaded word on the other. It tests again what both paths have
+tested, and that has a `1` of its own, the same on both: the two places have to be read apart. -/
+def afterWord (x w : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ pickWord 1 (pickWord w 10 20) 0 then storeU64 p 8 (pickWord w 1 2) else SolanaM.fail 130
+
+def oneTwice (s x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if s = 0 then do
+    let _ ← loadU64 p 0
+    if x ≤ pickWord 1 (pickWord 1 10 20) 0 then afterWord x 1 p else SolanaM.fail 131
+  else do
+    let v ← loadU64 p 0
+    if x ≤ pickWord 1 (pickWord v 10 20) 0 then afterWord x v p else SolanaM.fail 131
+
+def oneTwiceSource (s x : UInt64) (p : Ptr) : SolanaM Unit := do
+  let v ← loadU64 p 0
+  let w := if s = 0 then 1 else v
+  if x ≤ pickWord 1 (pickWord w 10 20) 0 then storeU64 p 8 (pickWord w 1 2) else SolanaM.fail 131
+
+example : oneTwice = oneTwiceSource := by
+  funext s x p
+  svm_same [oneTwice, afterWord] [] []
+
 /-- A path that the facts rule out, where the two sides bind values of different types. -/
 example (x : UInt64) (p : Ptr) :
     (if x ≤ 3 then (if 5 ≤ x then loadU64 p 0 >>= fun v => storeU64 p 0 v else pure ()) else pure ())
