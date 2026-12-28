@@ -3029,7 +3029,7 @@ def inVariablesOf (a b : MVarId) (w : Written) (type : Expr) : MetaM (MVarId × 
   return (m.mvarId!, proof)
 
 /-- The values that are named in `g`: what each is, and the variable for it. -/
-def namedValues (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
+def namedInCopy (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
   let mut out := #[]
   for d in ← getLCtx do
     unless d.userName.eraseMacroScopes == valueName do continue
@@ -3103,7 +3103,7 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
     a, b, args := as.zip bs
     pa := as[k]!, ia := as[k+1]!, pb := bs[k]!, ib := bs[k+1]! }
   unless (← a.withContext <| inferType s.pa).isProp do return none
-  start := start.byValues (← namedValues a) (← namedValues b)
+  start := start.byValues (← namedInCopy a) (← namedInCopy b)
   attempt? do
     let (l, r) ← a.withContext <| sides a
     let (l', r') ← b.withContext <| sides b
@@ -3121,7 +3121,8 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
     let (onlyA, onlyB) := (apart factsA factsB both, apart factsB factsA here)
     let goals := #[← linkFlag first.mvarId! s.pa true onlyA (onlyB.map (·.1)),
       ← linkFlag second.1 s.pb false onlyB (onlyA.map (·.1))]
-    let some g ← merge? (← read) goals | return none
+    let sources ← goals.mapM fun g => g.withContext do return (← sides g).2
+    let some g ← merge? (← read) goals sources | return none
     a.assign first
     b.assign second.2
     return some g
