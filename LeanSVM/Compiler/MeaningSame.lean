@@ -2159,6 +2159,11 @@ def testedBy (env : Env) (n : Name) (flags : Array (Option Bool)) : MetaM (Array
   env.tests.set found
   return ps
 
+/-- `b` of `a₁ → … → b`: of what a join has kept, what it is about. -/
+def conclusionOf : Expr → Expr
+  | .forallE n a b i => if b.hasLooseBVars then .forallE n a b i else conclusionOf b
+  | e => e
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. -/
@@ -2309,10 +2314,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       unless vars.any (fun (es, x) => testedArgs.contains x && mentions (!common ·) es[i]! &&
           (t.find? (· == es[i]!)).isSome) do return false
       -- Of what an earlier join has kept, `a → b`, the test is the one of `b`.
-      let rec last : Expr → Expr
-        | .forallE n a b i => if b.hasLooseBVars then .forallE n a b i else last b
-        | t => t
-      let t := last t
+      let t := conclusionOf t
       let c := if t.isAppOfArity ``Not 1 then t.appArg! else t
       return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
@@ -2376,7 +2378,10 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
-          unless inSource || (testedWords.any fun x => (p.find? (· == x)).isSome) do continue
+          -- What an earlier join has kept is carried on only for a word that the block still tests: else the premises
+          -- would pile up from join to join.
+          let about := if n == impliedName then conclusionOf p else p
+          unless (n != impliedName && inSource) || (testedWords.any fun x => (about.find? (· == x)).isSome) do continue
           -- `p` about what the jump `i` passes.
           let at' (i : Nat) := p.replace fun e =>
             if e.isMVar then (vars.find? (·.2 == e)).map (·.1[i]!) else none
