@@ -1734,11 +1734,18 @@ def oneJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
   for v in values do r' ← r'.mkEqTrans (← writtenAs tests v r'.expr)
   return some (← change g l' r')
 
+/-- A split on a condition that is a hypothesis already gives the same goal again: without this it can go on without
+end. -/
+def notSplitYet (g : MVarId) (c : Expr) : MetaM Unit := do
+  if (← getLCtx).any fun d => d.type == c || d.type == mkNot c then
+    throwTacticEx `svm_same g m!"a split on a condition that has been split on:{indentExpr c}"
+
 mutual
 
 /-- Goes on with `c` and with `¬c`. -/
 partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext do
   let (l, r) ← sides g
+  notSplitYet g c
   let branch (positive : Bool) : SameM Expr := do
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let facts := #[← factOf c h positive]
@@ -1789,6 +1796,11 @@ partial def walk (g : MVarId) : SameM Unit := do
           else if let some f ← known.findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
+          -- Settling rewrites a fact with an `if` in it, and then it is not found under its own form: the walk would
+          -- split on the same condition again and again.
+          else if let some f ← (← conditions).findM? fun f => withReducible <| isDefEq f.cond c then
+            let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
+            decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
@@ -1822,6 +1834,7 @@ partial def walk (g : MVarId) : SameM Unit := do
   unless l'.expr == l do return ← walk g
   let r := (← sides g).2
   let onCondition (c : Expr) (rule : Expr → Expr → MetaM Expr) (l1 l0 : Expr) : SameM Unit := do
+    notSplitYet g c
     let branch (positive : Bool) (l : Expr) : SameM Expr := do
       let c' := if positive then c else mkNot c
       withLocalDeclD `hc c' fun h => do

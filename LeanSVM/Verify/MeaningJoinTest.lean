@@ -311,6 +311,31 @@ example : oneTwice = oneTwiceSource := by
   funext s x p
   svm_same [oneTwice, afterWord] [] []
 
+/-- A join that is passed a condition with an `if` that its paths have decided. The fact about the condition is
+rewritten where the facts are settled, and the condition that was split on has to be found all the same. -/
+def flagged (c : Prop) [Decidable c] (p : Ptr) : SolanaM Unit := if c then storeU64 p 8 1 else SolanaM.fail 130
+
+def twoFlags (s a b x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a < b then
+    if s = 0 then do
+      let _ ← loadU64 p 0
+      flagged ((if a < b then a else b) < x) p
+    else do
+      let v ← loadU64 p 0
+      flagged ((if a < b then a else b) < v) p
+  else pure ()
+
+def twoFlagsSource (s a b x : UInt64) (p : Ptr) : SolanaM Unit := do
+  if a < b then
+    let v ← loadU64 p 0
+    let w := if s = 0 then x else v
+    if (if a < b then a else b) < w then storeU64 p 8 1 else SolanaM.fail 130
+  else pure ()
+
+example : twoFlags = twoFlagsSource := by
+  funext s a b x p
+  svm_same [twoFlags, flagged] [] []
+
 /-- A path that the facts rule out, where the two sides bind values of different types. -/
 example (x : UInt64) (p : Ptr) :
     (if x ≤ 3 then (if 5 ≤ x then loadU64 p 0 >>= fun v => storeU64 p 0 v else pure ()) else pure ())
