@@ -289,4 +289,10 @@ example : zeroKnown = zeroKnownSource := by
   funext s y p
   svm_same [zeroKnown, both] [] []
 
+/-- A path that the facts rule out, where the two sides bind values of different types. -/
+example (x : UInt64) (p : Ptr) :
+    (if x ≤ 3 then (if 5 ≤ x then loadU64 p 0 >>= fun v => storeU64 p 0 v else pure ()) else pure ())
+      = if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 1 >>= fun _ => storeU64 p 0 2 else pure ()) else pure () := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
