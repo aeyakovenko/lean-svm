@@ -1111,6 +1111,17 @@ def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
 
+/-- `e` with `x` for `x + 0` and for `x ||| 0`. Most terms have no such sum, and then nothing is run. -/
+def withoutZeros (e : Expr) : MetaM Simp.Result := do
+  let zero (a : Expr) : Bool := a.isAppOfArity ``OfNat.ofNat 3 && (a.getArg! 1).rawNatLit? == some 0
+  let withZero (t : Expr) : Bool := (t.isAppOfArity ``HAdd.hAdd 6 || t.isAppOfArity ``HOr.hOr 6) &&
+    (zero t.appArg! || zero t.appFn!.appArg!)
+  if (e.find? withZero).isNone then return { expr := e }
+  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.or_zero, ``UInt64.zero_or].foldlM (·.addConst ·)
+    ({} : SimpTheorems)
+  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
+  return (← simp e ctx).1
+
 /-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known.
 
 `equations` are those of `valueEquations`, which only depend on the hypotheses. A caller that settles several things
@@ -1122,6 +1133,9 @@ def Env.settle (env : Env) (known : Array Fact) (r : Expr)
   repeat
     let e := out.expr
     out ← out.mkEqTrans (← env.normal e)
+    -- `normal` does not reach all of it, and a known zero can be written into a sum: the name of the sum is looked for
+    -- without it.
+    out ← out.mkEqTrans (← withoutZeros out.expr)
     out ← out.mkEqTrans (← replaceBy equations out.expr)
     out ← out.mkEqTrans (← takeBranches known out.expr)
     if out.expr == e then break
@@ -2665,13 +2679,6 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
     if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out.mkEqTrans (← byCommon kept out.expr)
-
-/-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
-def withoutZeros (e : Expr) : MetaM Simp.Result := do
-  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.or_zero, ``UInt64.zero_or].foldlM (·.addConst ·)
-    ({} : SimpTheorems)
-  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
-  return (← simp e ctx).1
 
 /-- The terms `es` of the jumps, read side by side, with `x + 0` for `x` where another one has a sum of it: the `0` can
 be what a jump passes where that other one passes a word. The same for `|||`. For each argument of the block, `passed`

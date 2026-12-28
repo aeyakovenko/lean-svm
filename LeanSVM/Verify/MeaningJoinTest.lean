@@ -462,6 +462,28 @@ run_elab do
       Lean.Meta.check (← found.getProof)
       unless found.expr == y do throwError "not found: {found.expr}"
 
+/-- A charge that is at least 5, and nothing where nothing is traded. -/
+def chargeNamed (x v : UInt64) : UInt64 := if x = 0 then 0 else if v ≤ 5 then 5 else v
+
+-- A value that is named is also found where a jump has a known zero written into a sum of it, and the normal form does
+-- not reach the sum: here it has no rules.
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => do
+  Lean.Meta.withLocalDeclD `v word fun v => do
+  Lean.Meta.withLocalDeclD `y word fun y => do
+    let some charge := (← Lean.getConstInfo ``chargeNamed).value? | throwError "no value"
+    let named ← Lean.Meta.mkEq (charge.beta #[x, v]) y
+    Lean.Meta.withLocalDeclD LeanSVM.Compiler.Meaning.Same.valueName named fun _ => do
+      let rules ← Lean.Meta.Simp.mkContext {} (simpTheorems := #[{}])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : LeanSVM.Compiler.Meaning.Same.Env :=
+        { blocks := {}, joins := {}, defs := {}, rules, simprocs := #[] }
+      let sum ← Lean.Meta.mkAdd v (Lean.toExpr (0 : UInt64))
+      let found ← env.settle #[] (charge.beta #[x, sum])
+      Lean.Meta.check (← found.getProof)
+      unless found.expr == y do throwError "not found: {found.expr}"
+
 /-- One side stores and the other fails where `x = 0 ∨ y = z` holds and neither of the two does: only the
 disjunction says that no input gets there. -/
 def neitherStores (x y z : UInt64) (p : Ptr) : SolanaM Unit :=
