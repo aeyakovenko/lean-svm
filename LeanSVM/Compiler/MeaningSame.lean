@@ -419,7 +419,7 @@ structure State where
   /-- What the facts about named values decide of a condition, in the same way. -/
   decided : Std.HashMap (Expr × Array Expr) (Option Fact) := {}
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
-  apart : Std.HashSet (JumpKey × JumpKey) := {}
+  apart : Std.HashSet (JumpKey × JumpKey × Bool) := {}
   /-- The settled form of a fact with an `if`, by the proof of the fact, with the proofs of the other facts it was
   settled with. The latest is first. -/
   nested : Std.HashMap Expr (List (Std.HashSet Expr × Fact)) := {}
@@ -2605,18 +2605,25 @@ def settledSource (j : Jump) : SameM (Option Simp.Result) := do
   modify fun s => { s with settled := s.settled.insert key found }
   return found
 
-/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. Equal parts are passed
-over, and each pair of parts is looked at once. -/
-partial def otherShape (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. An `if` that `known`
+decides, or on `0 ≤ x`, counts as its branch. Equal parts are passed over, and each pair of parts is looked at once. -/
+partial def otherShape (known : Array Fact) (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+  let rec branch (e : Expr) : Expr := Id.run do
+    unless e.isAppOfArity ``ite 5 do return e
+    let c := e.getArg! 1
+    if c.isAppOfArity ``LE.le 4 && c.getArg! 2 == toExpr (0 : UInt64) then return branch (e.getArg! 3)
+    let some f := known.find? (·.cond == c) | return e
+    return branch (e.getArg! (if f.holds then 3 else 4))
+  let (x, y) := if known.isEmpty then (x, y) else (branch x, branch y)
   if x == y || (← get).contains (x, y) then return false
   modify (·.insert (x, y))
   if let (.const n _, .const m _) := (x.getAppFn, y.getAppFn) then
     if n != m || x.getAppNumArgs != y.getAppNumArgs then return true
     for a in x.getAppArgs, b in y.getAppArgs do
-      if ← otherShape a b then return true
+      if ← otherShape known a b then return true
     return false
   match x, y with
-  | .lam _ t b _, .lam _ u c _ => return (← otherShape t u) || (← otherShape b c)
+  | .lam _ t b _, .lam _ u c _ => return (← otherShape known t u) || (← otherShape known b c)
   | _, _ => return false
 
 /-- Whether the jump `a` knows the opposite of what `b` knows: they are in different cases. -/
@@ -2626,14 +2633,14 @@ def opposed (a b : Jump) : Bool :=
 /-- The source of `j` as that of `general`, if it can be written so. Where the two are in different cases and their
 sources have another shape, it is not tried: settling both is most of the time of a join in a long function.
 That is a guess, and it can be wrong where settling would have made them equal. Then the two only stay separate
-statements: nothing false can come from not joining. -/
-def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
-  let pair := (← general.key, ← j.key)
+statements: nothing false can come from not joining. With `decidedIfs` the shape is that of what `j` knows. -/
+def asInstance? (general j : Jump) (decidedIfs : Bool) : SameM (Option Simp.Result) := do
+  let pair := (← general.key, ← j.key, decidedIfs)
   if (← get).apart.contains pair then return none
   let found : Option Simp.Result ← do
     let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
     if same then pure (some { expr := r' }) else
-      if opposed general j && (otherShape (← sides j.goal).2 r').run' {} then pure none else
+      if opposed general j && (otherShape (if decidedIfs then j.known else #[]) (← sides j.goal).2 r').run' {} then pure none else
       let some mine ← settledSource j | pure none
       attempt? <| j.goal.withContext do
         let other ← settleAll j.known r'
@@ -2643,10 +2650,11 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   return found
 
 /-- For each jump its source as that of `general`, if all can be written so. It ends at the first that cannot. -/
-def asInstances? (general : Jump) (jumps : Array Jump) : SameM (Option (Array Simp.Result)) := do
+def asInstances? (general : Jump) (jumps : Array Jump) (decidedIfs : Bool) :
+    SameM (Option (Array Simp.Result)) := do
   let mut all := #[]
   for j in jumps do
-    let some r ← asInstance? general j | return none
+    let some r ← asInstance? general j decidedIfs | return none
     all := all.push r
   return some all
 
@@ -3041,6 +3049,9 @@ def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (A
   return some (← (jumps.zip (rs.zip equations)).mapM fun (j, r, own) => j.goal.withContext do
     r.mkEqTrans (← replaceBy own r.expr))
 
+/-- With more statements than this, the joins that follow take most of the time of a long function. -/
+initialize manyStatements : Nat ← do return ((← IO.getEnv "SHAPEN").bind (·.toNat?)).getD 3
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -3124,45 +3135,59 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
     if let some gs ← joined? jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
-  let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
-  for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-    if let some rewritten ← asInstances? general jumps then
-      if let some gs ← joined? jumps fun j => do
-        let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
-        return rewritten[i]?.getD j.source then return gs
-  -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
-  -- A value that only some of them pass would lose what it has to do with the source.
-  let mut groups : Array (Expr × Expr × Array Jump) := #[]
-  for j in jumps do
-    let (l, r) ← j.goal.withContext do
-      let plain (e : Expr) : MetaM Expr := do
-        return (← byCommon common (← instantiateMVars e)).expr
-      return (← plain (← sides j.goal).1, ← plain j.source.expr)
-    match groups.findIdx? fun (l', r', _) => l == l' && r == r' with
-    | some i => groups := groups.modify i fun (l, r, js) => (l, r, js.push j)
-    | none => groups := groups.push (l, r, #[j])
-  if 1 < groups.size && groups.size < jumps.size then
-    let gs ← groups.flatMapM fun (_, _, js) => withRoom do
-      if js.size < 2 then return js.map (·.goal) else (← join js).mapM fun g => return (← g.intros).2
-    if gs.size < jumps.size then
-      return ← withRoom do join (← gs.mapM jumpOf)
-  -- Some can be in one branch of the source, and some in the other.
-  if let some facts ← attempt? (tellsApart? jumps) then
-    let side (holds : Bool) : SameM (Array MVarId) := withRoom do
-      let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
-      gs.mapM fun g => return (← g.intros).2
-    let gs := (← side true) ++ (← side false)
-    if h : gs.size = 2 then
-      let yes ← withRoom (jumpOf gs[0])
-      let no ← withRoom (jumpOf gs[1])
-      if let some facts ← attempt? (tellsApart? #[yes, no]) then
-        if h : facts.size = 2 then
-          if facts[0].holds then
-            for beside in [true, false] do
-              if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
-                if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
-    return gs
-  return jumps.map (·.goal)
+  let asSpecial (decidedIfs : Bool) : SameM (Option (Array MVarId)) := do
+    let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
+    for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
+      if let some rewritten ← asInstances? general jumps decidedIfs then
+        if let some gs ← joined? jumps fun j => do
+          let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
+          return rewritten[i]?.getD j.source then return some gs
+    return none
+  if let some gs ← asSpecial false then return gs
+  let apart : SameM (Array MVarId) := do
+    -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
+    -- A value that only some of them pass would lose what it has to do with the source.
+    let mut groups : Array (Expr × Expr × Array Jump) := #[]
+    for j in jumps do
+      let (l, r) ← j.goal.withContext do
+        let plain (e : Expr) : MetaM Expr := do
+          return (← byCommon common (← instantiateMVars e)).expr
+        return (← plain (← sides j.goal).1, ← plain j.source.expr)
+      match groups.findIdx? fun (l', r', _) => l == l' && r == r' with
+      | some i => groups := groups.modify i fun (l, r, js) => (l, r, js.push j)
+      | none => groups := groups.push (l, r, #[j])
+    if 1 < groups.size && groups.size < jumps.size then
+      let gs ← groups.flatMapM fun (_, _, js) => withRoom do
+        if js.size < 2 then return js.map (·.goal) else (← join js).mapM fun g => return (← g.intros).2
+      if gs.size < jumps.size then
+        return ← withRoom do join (← gs.mapM jumpOf)
+    -- Some can be in one branch of the source, and some in the other.
+    if let some facts ← attempt? (tellsApart? jumps) then
+      let side (holds : Bool) : SameM (Array MVarId) := withRoom do
+        let gs ← join ((jumps.zip facts).filterMap fun (j, f) => if f.holds == holds then some j else none)
+        gs.mapM fun g => return (← g.intros).2
+      let gs := (← side true) ++ (← side false)
+      if h : gs.size = 2 then
+        let yes ← withRoom (jumpOf gs[0])
+        let no ← withRoom (jumpOf gs[1])
+        if let some facts ← attempt? (tellsApart? #[yes, no]) then
+          if h : facts.size = 2 then
+            if facts[0].holds then
+              for beside in [true, false] do
+                if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
+                  if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
+      return gs
+    return jumps.map (·.goal)
+  let before ← Tactic.saveState
+  let gs ← apart
+  if gs.size ≤ manyStatements then return gs
+  -- The statements of one join are the jumps of the next. Where there get to be many, one statement is also looked
+  -- for where only what the jumps know shows that they have the same shape.
+  let after ← Tactic.saveState
+  before.restore
+  if let some one ← asSpecial true then return one
+  after.restore
+  return gs
 
 end Same
 
