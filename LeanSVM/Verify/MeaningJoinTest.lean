@@ -279,4 +279,12 @@ example (x : UInt64) (p : Ptr) :
       = if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 1 >>= fun _ => storeU64 p 0 2 else pure ()) else pure () := by
   svm_same [] [] []
 
+/-- A contradiction that takes a split on `q`, behind four conditions that play no part. -/
+example (a b c d q u x y : UInt64)
+    (_ : (if a = 0 then x else y) ≤ 100) (_ : (if b = 0 then x else y) ≤ 101)
+    (_ : (if c = 0 then x else y) ≤ 102) (_ : (if d = 0 then x else y) ≤ 103)
+    (_ : 1 ≤ (if q = 0 then u else 0)) (_ : (if q = 0 then u else 5) = 0) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
