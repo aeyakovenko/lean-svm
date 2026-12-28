@@ -450,4 +450,75 @@ example : neitherStores = neitherFails := by
   funext x y z p
   svm_same [neitherStores] [] []
 
+/-! Paths that meet in one statement: what each passes is related to what the source computes. -/
+
+/-- How many theorems about the block `b` the proof of `t` uses. -/
+def statementsAbout (t b : Lean.Name) : Lean.MetaM Nat := do
+  let mut seen : Lean.NameSet := {}
+  let mut todo := #[t]
+  let mut out := 0
+  while true do
+    let some n := todo.back? | break
+    todo := todo.pop
+    if seen.contains n || !(n == t || t.isPrefixOf n) then continue
+    seen := seen.insert n
+    let some (.thmInfo d) := (← Lean.getEnv).find? n | continue
+    if n != t && d.type.getUsedConstants.contains b then out := out + 1
+    todo := todo ++ d.value.getUsedConstants
+  return out
+
+def oneStatement (t b : Lean.Name) : Lean.MetaM Unit := do
+  let n ← statementsAbout t b
+  unless n == 1 do throwError "{n} statements about {b}"
+
+/-- A word that the source computes with what the jumps pass, where one of them passes 0 and its source has `v` for
+`v + 0`: the statement has `v + x`. -/
+def storeSum (v x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if v ≤ v + x then storeU64 p 0 (v + x) else SolanaM.fail 6
+
+def sumPaths (a b x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then loadU64 p 16 >>= fun v => storeSum v 0 p else loadU64 p 24 >>= fun v => storeSum v x p
+
+theorem zerosOnce : sumPaths = fun a b x p => (do
+    let v ← if a ≤ b then loadU64 p 16 else loadU64 p 24
+    let s := v + if a ≤ b then 0 else x
+    if v ≤ s then storeU64 p 0 s else SolanaM.fail 6) := by
+  funext a b x p
+  svm_same [sumPaths, storeSum] [] []
+
+run_meta oneStatement ``zerosOnce ``storeSum
+
+/-- Kept as it is on both sides. -/
+@[irreducible] def eitherWord (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
+
+/-- Both paths pass `false`, one as `f ≤ m` does not hold there and the other as `r < o` does not: the source does not
+go on asking for it. -/
+def storePick (c : Bool) (f t : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 f
+  if t = 0 then storeU64 p 8 (eitherWord c f 7) else storeU64 p 8 9
+
+def pickPaths (a t m r o : UInt64) (p : Ptr) : SolanaM Unit := do
+  if a = 0 then
+    let f ← loadU64 p 16
+    if t = 0 then (if f ≤ m then SolanaM.fail 5 else storePick false f t p) else SolanaM.fail 6
+  else
+    let f ← loadU64 p 24
+    if r < o then SolanaM.fail 5 else storePick false f t p
+
+theorem flagOnce : pickPaths = fun a t m r o p => (do
+    let f ← if a = 0 then (do
+        let f ← loadU64 p 16
+        if t = 0 then (if f ≤ m then SolanaM.fail 5 else pure f) else SolanaM.fail 6)
+      else (do
+        let f ← loadU64 p 24
+        if r < o then SolanaM.fail 5 else pure f)
+    let wins := if t = 0 then (if f ≤ m then (if r < o then true else false) else false) else
+      if r < o then true else false
+    storeU64 p 0 f
+    if t = 0 then storeU64 p 8 (eitherWord wins f 7) else storeU64 p 8 9) := by
+  funext a t m r o p
+  svm_same [pickPaths, storePick] [] []
+
+run_meta oneStatement ``flagOnce ``storePick
+
 end LeanSVM.Verify.MeaningJoinTest
