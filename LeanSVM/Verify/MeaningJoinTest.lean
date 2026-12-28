@@ -395,6 +395,7 @@ run_elab do
     let expected := (← body ``namedAndSumWritten).beta xs
     unless written == expected do throwError "not written: {written}"
 
+
 /-! Two kept implications, the premise of the second a condition that does not hold and has an `if` of its own: it
 holds by the word that the first one gives. The two facts then contradict each other (the leaf of lean-svm#173, with
 most of its words replaced by variables). -/
@@ -552,5 +553,6 @@ theorem linkOnce : flagPaths = fun a b p => (do
   svm_same [flagPaths, flagOne, keepFlag] [] []
 
 run_meta oneStatement ``linkOnce ``keepFlag
+
 
 end LeanSVM.Verify.MeaningJoinTest
