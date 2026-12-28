@@ -417,4 +417,45 @@ run_elab do
     let expected := (← body ``namedAndSumWritten).beta xs
     unless written == expected do throwError "not written: {written}"
 
+/-- How many theorems about the block `b` the proof of `t` uses. -/
+def statementsAbout (t b : Lean.Name) : Lean.MetaM Nat := do
+  let mut seen : Lean.NameSet := {}
+  let mut todo := #[t]
+  let mut out := 0
+  while true do
+    let some n := todo.back? | break
+    todo := todo.pop
+    if seen.contains n || !(n == t || t.isPrefixOf n) then continue
+    seen := seen.insert n
+    let some (.thmInfo d) := (← Lean.getEnv).find? n | continue
+    if n != t && d.type.getUsedConstants.contains b then out := out + 1
+    todo := todo ++ d.value.getUsedConstants
+  return out
+
+def oneStatement (t b : Lean.Name) : Lean.MetaM Unit := do
+  let n ← statementsAbout t b
+  unless n == 1 do throwError "{n} statements about {b}"
+
+/-- Two paths into `storeRest`. The one that passes 0 has no test in its source: written with its values the other
+source tests `0 ≤ v` there, which is no other shape. -/
+def storeRest (w v : UInt64) (p : Ptr) : SolanaM Unit :=
+  if w ≤ v then storeU64 p 0 v else SolanaM.fail 6
+
+def restPaths (c : UInt64) (p : Ptr) : SolanaM Unit :=
+  if c ≤ 7 then loadU64 p 16 >>= fun v => storeRest 0 v p
+  else loadU64 p 24 >>= fun v => loadU64 p 32 >>= fun w => storeRest w v p
+
+theorem shapeOnce : restPaths = fun c p => (do
+    if c ≤ 7 then
+      let v ← loadU64 p 16
+      storeU64 p 0 v
+    else
+      let v ← loadU64 p 24
+      let w ← loadU64 p 32
+      if w ≤ v then storeU64 p 0 v else SolanaM.fail 6) := by
+  funext c p
+  svm_same [restPaths, storeRest] [] []
+
+run_meta oneStatement ``shapeOnce ``storeRest
+
 end LeanSVM.Verify.MeaningJoinTest
