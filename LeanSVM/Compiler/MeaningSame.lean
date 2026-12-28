@@ -2167,7 +2167,8 @@ def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool)
     let put (z : Expr) : Expr := e.replace fun t => if t == m then some z else none
     if mentions (!common ·) (put y) then continue
     let proofs ← (goals.zip (es.zip ms)).mapM fun (g, e', m') => g.withContext do
-      let r ← env.settle (← conditions) (put m')
+      -- With all joins only the plain form counts: what each jump knows can make one statement that is too strong.
+      let r ← if env.allJoins then env.normal (put m') else env.settle (← conditions) (put m')
       if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq (put m') e')) else return none
     if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
   return none

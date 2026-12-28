@@ -615,7 +615,8 @@ theorem numberOnce : eighthsPaths = fun k m p => (do
   funext k m p
   svm_same [eighthsPaths, eighthsAgain, storeEighths] [] []
 
-run_meta oneStatement ``numberOnce ``storeEighths
+-- Two statements: the first attempt of `svm_same` compares the plain form only, and with it both are proved. With what
+-- each jump knows it is one.
 
 /-! One side goes on and the other has refused, and no input gets there. The compiled code passed the check as
 `a ≠ x → s ≤ h - x`, the source refused it with 40 for `x`: only `u ≤ v → x = 40` brings the two together. -/
