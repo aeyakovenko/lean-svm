@@ -608,9 +608,11 @@ private def renderSpillParts (name frame ec hs cert prog : String) (u : Nat) (da
       let selfAll := reprStr (blocks.filterMap (SpillReachability.spillNodeSelf certV p u data fc f))
       parts ++
       s!"theorem {name}SelfRest_{u} : ({fName}.blocks.toList.drop {last}).filterMap {self} = [] := by decide +kernel\n" ++
+      -- The kernel compares the parts with the written list: the elaborator would recurse once per block.
       s!"theorem {name}SelfAll_{u} : {fName}.blocks.toList.filterMap {self} = {selfAll} :=\n  " ++
+      "_root_.Eq.trans " ++
       joined "filterMap_take_add" "filterMap_drop_step" (s!"{name}Selves_{u}_" ++ toString ·)
-        s!"{name}SelfRest_{u}" ++ "\n" ++
+        s!"{name}SelfRest_{u}" ++ " (by kernel_rfl)\n" ++
       s!"theorem {name}DataClean_{u} : {r}spillNodeClean {cert} {prog} {u} {d}\n    {node} = {d}.clean :=\n" ++
       s!"  {r}spillNodeClean_of_self {name}SelfAll_{u} (by decide +kernel)\n"
   let allText := joined "all_take_add" "all_drop_step" (s!"{name}Blocks_{u}_" ++ toString ·) s!"{name}Rest_{u}"
