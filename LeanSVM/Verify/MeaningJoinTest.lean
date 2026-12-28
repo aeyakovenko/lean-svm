@@ -295,4 +295,27 @@ example (x : UInt64) (p : Ptr) :
       = if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 1 >>= fun _ => storeU64 p 0 2 else pure ()) else pure () := by
   svm_same [] [] []
 
+/-! What follows a test that fails stays written once when `svm_same` brings a source into its form. -/
+
+/-- Three tests that fail, one after another, and a long rest. -/
+def threeTests (a b c d : UInt64) : SolanaM UInt64 := do
+  let x ← if a = 0 then pure b else SolanaM.fail 1
+  let y ← if x = 0 then pure c else SolanaM.fail 2
+  let z ← if y = 0 then SolanaM.fail 3 else pure d
+  pure (a + b + c + d + x + y + z + a + b + c + d + x + y + z)
+
+private partial def written : Lean.Expr → Nat
+  | .app f a => written f + written a + 1
+  | .lam _ t b _ => written t + written b + 1
+  | .letE _ t v b _ => written t + written v + written b + 1
+  | .mdata _ e => written e
+  | _ => 1
+
+run_elab do
+  let some body := (← Lean.getConstInfo ``threeTests).value? | throwError "no body"
+  Lean.Meta.lambdaTelescope body fun _ e => do
+    let r ← LeanSVM.Compiler.Meaning.Same.head (fun e => pure { expr := e }) e
+    unless written r.expr ≤ written e do
+      throwError "the rest is written again: {written e} nodes, {written r.expr} after"
+
 end LeanSVM.Verify.MeaningJoinTest
