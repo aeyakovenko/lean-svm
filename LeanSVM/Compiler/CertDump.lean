@@ -1523,7 +1523,9 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     s!"theorem machChain_{i} : _root_.LeanSVM.Compiler.MachineReplay.HelperReplayChain optProg wholeInsns\n" ++
     s!"    [{replays}] {hOffs[i]!} :=\n" ++
     "  ⟨(by kernel_rfl), (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
-    "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels (by decide +kernel),\n" ++
+    "   _root_.LeanSVM.Compiler.MachineReplayWalk.findLabelIdx_of_unique _ _ _ asmLabels\n" ++
+    s!"     (_root_.LeanSVM.Compiler.MachineReplayWalk.label_of_checkFrameCode helperCertSpec_{i} wholeInsns\n" ++
+    s!"       {hOffs[i]!} {codeSize helperSpecs[i]!} _ machHelperFast_{i}Code (by decide +kernel)),\n" ++
     s!"   by rw [machSize_{i}]; exact {next}⟩\n\n"
   let machChains :=
     sizeThm "machSizeEntry" "machEntry" "entryCertSpec" "machEntryFast" 0 (codeSize entrySpec) ++
@@ -1793,6 +1795,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, (by kernel_rfl), (by kernel_rfl), (by kernel_rfl),\n" ++
     "   (by kernel_rfl), textInsns, elfForm⟩\n\n" ++
+    -- Looking each call's target up by name costs calls times labels; the encoder has found them all.
+    "theorem asmCallOffsets : _root_.LeanSVM.SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+    "    (_root_.LeanSVM.SBPF.AssembleBridge.collectLabelsFrom wholeInsns.toList [] 0).1 wholeInsns.toList 0 = true :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.callOffsetsFitInt32_of_replay elfReplay (by decide +kernel)\n" ++
     "theorem elfTextPos : 0 < elfReplay.textChunk.bytes.size := by\n" ++ toLength ++ "  all_goals decide\n" ++
     "theorem elfTextAlign : elfReplay.textChunk.bytes.size % 8 = 0 := by\n" ++
     toLength ++ "  all_goals decide\n" ++
@@ -1811,7 +1817,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
     "      ⟨monoProg, monoRodata, rawProg, lowerCert⟩)) :=\n" ++
     "  [" ++ String.intercalate ",\n" helperLowerDefs ++ "]\n\n" ++
     "-- Each check is a declaration of its own: Lean's time limit is per declaration.\n" ++
-    "".intercalate (lowerChecks.map fun (name, stmt) =>
+    -- `lowerCertProg` decides the check of `lowerCFG` among others: the second is read off the first.
+    "".intercalate ((lowerChecks.filter (·.1 != "lowerCFG")).map fun (name, stmt) =>
       -- The elaborator's `decide` runs out of heartbeats on the coverage of a large program.
       let tactic := if name == "lowerCoverage" then "kernel_rfl" else "decide +kernel"
       let proof :=
@@ -1820,7 +1827,10 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
           "    (show lowerCert.nodes.toList.all _ = true by rw [nodes_eq_rest]; exact linksRest_0)\n" ++
           "    (by decide +kernel) (by decide +kernel)"
         else s!"by {tactic}"
-      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n") ++
+      s!"theorem {name} : _root_.LeanSVM.Compiler.{stmt} = true := {proof}\n" ++
+      (if name != "lowerCertProg" then "" else
+        "theorem lowerCFG : _root_.LeanSVM.Compiler.checkProgramCFG rawProg = true :=\n" ++
+        "  (_root_.LeanSVM.Compiler.OptimizeProofs.certifyLoweredProg_sound rawProg lowerCertProg).1\n")) ++
     "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   " ++ ",\n   ".intercalate ((lowerChecks.take 7).map (·.1)) ++ ",\n" ++
@@ -1920,7 +1930,7 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "theorem certAsm : fullCert.checkAsmBridge = true := by\n" ++
       "  have h : fullCert.machineReplay.whole = wholeInsns := _root_.rfl\n" ++
       "  simp only [_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate.checkAsmBridge,\n" ++
-      "    h, asmLabels, _root_.Bool.true_and]\n" ++
+      "    h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n") ++
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
@@ -1934,6 +1944,8 @@ def renderCursorCertParts (modName targetMod entryDecl : String) (res : Certifie
       "      _root_.LeanSVM.SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
       "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : _root_.UInt64) else 0).toNat +\n" ++
       "        optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat)) = true := by\n" ++
+      "  have h : machReplay.whole = wholeInsns := _root_.rfl\n" ++
+      "  simp only [h, asmLabels, asmCallOffsets, _root_.Bool.true_and, _root_.Bool.and_true]\n" ++
       "  decide +kernel\n\n"
     else "") ++
     -- The older statement is not written for a program that calls others.

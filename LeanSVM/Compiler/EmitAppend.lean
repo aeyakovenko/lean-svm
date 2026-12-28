@@ -134,6 +134,40 @@ theorem emitTermWith_append (f : Func) (getL : VReg → Loc) {loadV}
   all_goals repeat' split
   all_goals try simp only [push_append, Id.run_pure]
 
+/-- The code of blocks only adds to what is there. -/
+theorem emitBlocksWith_append (f : Func) (getL : VReg → Loc) {loadV storeV}
+    (callArgs : Array VReg → Array (Loc × Loc)) (hl : LoadAppends loadV) (hs : StoreAppends storeV)
+    (findBlk : BlockId → Option Block) (l : List Block) (p a : Array Insn) (c : Nat) :
+    emitBlocksWith f getL loadV storeV callArgs findBlk l (p ++ a, c) =
+      (p ++ (emitBlocksWith f getL loadV storeV callArgs findBlk l (a, c)).1,
+        (emitBlocksWith f getL loadV storeV callArgs findBlk l (a, c)).2) := by
+  induction l generalizing a c with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [emitBlocksWith, emitBlockWith, emitHeadWith_append f getL callArgs hl hs,
+      emitTermWith_append f getL findBlk hl, ih]
+
+/-- A block's code starts with the block's label. -/
+theorem emitHeadWith_first (f : Func) (getL : VReg → Loc) {loadV storeV}
+    (callArgs : Array VReg → Array (Loc × Loc)) (hl : LoadAppends loadV) (hs : StoreAppends storeV)
+    (blk : Block) (c : Nat) :
+    ∃ rest, (emitHeadWith f getL loadV storeV callArgs blk (#[], c)).1 =
+      #[.label (blkLabel f blk.id)] ++ rest := by
+  have hstmts : ∀ (l : List Stmt) (p a : Array Insn) (c : Nat),
+      l.foldl (fun (s : Array Insn × Nat) stmt => emitStmtWith f getL loadV storeV callArgs stmt s.2 s.1)
+          (p ++ a, c) =
+        (p ++ (l.foldl (fun s stmt => emitStmtWith f getL loadV storeV callArgs stmt s.2 s.1) (a, c)).1,
+          (l.foldl (fun s stmt => emitStmtWith f getL loadV storeV callArgs stmt s.2 s.1) (a, c)).2) :=
+    fun l p a c => foldl_append _ (fun x c p a => emitStmtWith_append f getL callArgs hl hs x c p a) l p a c
+  have start : (#[] : Array Insn).push (.label (blkLabel f blk.id)) =
+      #[.label (blkLabel f blk.id)] ++ #[] := by
+    rw [Array.append_empty, List.push_toArray, List.nil_append]
+  simp only [emitHeadWith, start, Std.Legacy.Range.forIn_eq_forIn_range', ← Array.forIn_toList,
+    List.forIn_pure_yield_eq_foldl, pure_bind, Prod.eta]
+  split
+  all_goals simp only [Id.run_pure, emitParallelLocMoves_append, hstmts]
+  all_goals exact ⟨_, rfl⟩
+
 end LeanSVM.Compiler.EmitAppend
 
 open Lean Elab Command in

@@ -13,7 +13,7 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.ElfReplay
 
 open LeanSVM LeanSVM.SBPF
-open LeanSVM.SBPF.AssembleBridge (nameCode nameCode_injective)
+open LeanSVM.SBPF.AssembleBridge (nameCode nameCode_injective collectLabelsFrom callOffsetOk callOffsetsFitInt32)
 
 /-- A search tree on `h`, with a label's name as the number `key` and its place `pc`. -/
 inductive LabelTree where
@@ -195,6 +195,112 @@ theorem encodeList_of_encodeListAt (look : String → Except String Nat) (lp : L
           encodeList_of_encodeListAt look lp agrees roBase roSize rest _ _ hrest]
         exact h
 
+/-! ### Call offsets, from the encoding
+
+`AssembleBridge.callOffsetsFitInt32` looks each call's target up in the table by its name, which costs the kernel
+the number of calls times the number of labels. The encoder has looked every target up already, and no label stands
+after the last slot: a text of fewer than 2^31 slots has no offset that does not fit. -/
+
+private theorem collected_places :
+    ∀ (xs : List Insn) (acc : List (String × Nat)) (pc : Nat), ∀ e ∈ (collectLabelsFrom xs acc pc).1,
+      e ∈ acc ∨ e.2 ≤ pc + (xs.map Insn.slotCount).sum
+  | [], acc, pc, e, h => .inl h
+  | i :: xs, acc, pc, e, h => by
+    have step : collectLabelsFrom (i :: xs) acc pc =
+        match i with
+        | .label n => collectLabelsFrom xs ((n, pc) :: acc) pc
+        | _ => collectLabelsFrom xs acc (pc + i.slotCount) := by cases i <;> rfl
+    rw [step] at h
+    simp only [List.map_cons, List.sum_cons]
+    cases i
+    case label n =>
+      rcases collected_places xs _ _ e h with old | le
+      · rcases List.mem_cons.mp old with new | old
+        · right; rw [new]; exact Nat.le_add_right _ _
+        · exact .inl old
+      · right; simp only [Insn.slotCount]; omega
+    all_goals
+      rcases collected_places xs _ _ e h with old | le
+      · exact .inl old
+      · right; omega
+
+private theorem callOffsets_of_encoded (lp : List (String × Nat)) (roBase : UInt64) (roSize endPc : Nat)
+    (places : ∀ e ∈ lp, e.2 ≤ endPc) (short : endPc ≤ 2147483647) :
+    ∀ (xs : List Insn) (pc : Nat) (bytes : ByteArray), encodeSegment lp roBase roSize pc xs = .ok (bytes, endPc) →
+      pc ≤ endPc ∧ callOffsetsFitInt32 lp xs pc = true
+  | [], pc, bytes, h => by
+    simp only [encodeSegment, Except.ok.injEq, Prod.mk.injEq] at h
+    exact ⟨by omega, rfl⟩
+  | i :: xs, pc, bytes, h => by
+    unfold encodeSegment at h
+    cases head : encodeInsn lp roBase roSize pc i with
+    | error e => rw [head] at h; cases h
+    | ok b =>
+      rw [head] at h
+      cases tail : encodeSegment lp roBase roSize (pc + i.slotCount) xs with
+      | error e => rw [tail] at h; cases h
+      | ok r =>
+        obtain ⟨bs, last⟩ := r
+        rw [tail] at h
+        have same : last = endPc := by cases h; rfl
+        subst same
+        have ⟨below, rest⟩ := callOffsets_of_encoded lp roBase roSize last places short xs _ _ tail
+        refine ⟨by omega, ?_⟩
+        simp only [callOffsetsFitInt32, rest, Bool.and_true]
+        cases i
+        case callLocal tgt =>
+          simp only [encodeInsn, encodeInsnAt, findLabelPc] at head
+          simp only [callOffsetOk]
+          cases found : lp.find? (fun p => p.1 == tgt) with
+          | none => rw [found] at head; cases head
+          | some e =>
+            have le := places e (List.mem_of_find?_eq_some found)
+            simp only [Insn.slotCount] at below
+            simp only [Option.elim_some, Bool.and_eq_true, decide_eq_true_eq]
+            omega
+        all_goals rfl
+
+/-- The offsets of the calls fit, for a text that was encoded and is short enough. -/
+theorem callOffsetsFitInt32_of_replay {insns : Array Insn} {rodata elfBytes : ByteArray}
+    (r : ElfReplay insns rodata elfBytes) (short : r.textChunk.endPc ≤ 2147483647) :
+    callOffsetsFitInt32 (collectLabelsFrom insns.toList [] 0).1 insns.toList 0 = true := by
+  have table : collectLabelsFrom insns.toList [] 0 = (r.labelTable.finalLabels, r.labelTable.finalPc) := by
+    rw [← r.hLabelInsns, ← r.hLabelInit, ← r.hLabelPc]
+    exact r.labelTable.hStep
+  have encoded := r.textChunk.hEncode
+  rw [r.hTextStart, r.hTextInsns] at encoded
+  have end_eq : r.textChunk.endPc = (insns.toList.map Insn.slotCount).sum := by
+    have slots : ∀ (xs : List Insn) (pc last : Nat) (lp : List (String × Nat)) (roBase : UInt64) (roSize : Nat)
+        (bytes : ByteArray), encodeSegment lp roBase roSize pc xs = .ok (bytes, last) →
+          last = pc + (xs.map Insn.slotCount).sum := by
+      intro xs
+      induction xs with
+      | nil =>
+        intro pc last lp roBase roSize bytes h
+        simp only [encodeSegment, Except.ok.injEq, Prod.mk.injEq] at h
+        simp [h.2]
+      | cons i xs ih =>
+        intro pc last lp roBase roSize bytes h
+        unfold encodeSegment at h
+        cases head : encodeInsn lp roBase roSize pc i with
+        | error e => rw [head] at h; cases h
+        | ok b =>
+          rw [head] at h
+          cases tail : encodeSegment lp roBase roSize (pc + i.slotCount) xs with
+          | error e => rw [tail] at h; cases h
+          | ok p =>
+            obtain ⟨bs, l⟩ := p
+            rw [tail] at h
+            have same : l = last := by cases h; rfl
+            rw [← same, ih _ _ _ _ _ _ tail, List.map_cons, List.sum_cons, Nat.add_assoc]
+    simpa using slots _ _ _ _ _ _ _ encoded
+  rw [table]
+  refine (callOffsets_of_encoded _ _ _ _ (fun e he => ?_) short _ _ _ encoded).2
+  rcases collected_places insns.toList [] 0 e (by rw [table]; exact he) with none | le
+  · cases none
+  · omega
+
 end LeanSVM.Compiler.ElfReplay
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.LabelTree."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ElfReplay.callOffsetsFitInt32_of_replay"

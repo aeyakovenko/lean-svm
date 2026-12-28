@@ -1217,7 +1217,10 @@ def namedInIf? (e : Expr) : Option (Expr × Expr) := do
 partial def writeNamed (c : Expr) (proof : Expr) (fuel := 64) : MetaM (Expr × Expr) := do
   let some (i, eq) := namedInIf? c | return (c, proof)
   let some (_, _, to) := (← inferType eq).eq? | return (c, proof)
-  let body ← kabstract c i
+  -- Only this very term is replaced. To find the terms that are equal by definition, Lean compares it with every
+  -- other `if` of `c`, and can unfold the numbers of their conditions until it has no more depth.
+  let hole : Expr := .fvar ⟨`writeNamed⟩
+  let body := (c.replace fun t => if t == i then some hole else none).abstract #[hole]
   if fuel == 0 || !body.hasLooseBVars then return (c, proof)
   let step ← mkCongrArg (.lam `x (← inferType i) body .default) eq
   writeNamed (body.instantiate1 to) (← mkEqTrans proof step) (fuel - 1)
@@ -1361,7 +1364,8 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
     let some yes ← branch true | return none
     let some no ← branch false | return none
     return some (← app ``walk_cases #[none, c, inst, none, none, yes, no])
-  let e ← mkEq a b
+  -- The type of a variable can still be a metavariable that is assigned.
+  let e ← instantiateMVars (← mkEq a b)
   withLocalDeclD `hc (mkNot e) fun h => do
     let some wrong ← wrongNumbers? (known.push (← factOf e h false)) | return none
     return some (← mkAppOptM ``Classical.byContradiction #[e, ← mkLambdaFVars #[h] wrong])
@@ -1414,6 +1418,8 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
       let yes ← branch c
       let no ← branch (mkNot c)
       return ← g.assign (← mkAppOptM ``Decidable.byCases #[c, none, inst, yes, no])
+  -- A comparison above that ran out of its budget counts as one that found nothing: then say that, not this.
+  Core.checkMaxHeartbeats "svm_same"
   throwTacticEx `svm_same g "values differ"
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
@@ -1421,12 +1427,9 @@ are spent on the same conditions, and only then in full. -/
 def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
   let s ← Tactic.saveState
   try closeOrFailAs false g splits
-  catch e =>
+  catch _ =>
     s.restore
-    try closeOrFailAs true g splits
-    catch _ =>
-      s.restore
-      throw e
+    closeOrFailAs true g splits
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
@@ -1464,12 +1467,17 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       if let some h ← byTests? l r 8 then g.assign h; return
     -- In a large context this can take all there is, while the split below is quick: it gets a small part.
     let saved ← show TacticM _ from saveState
+    let messages := (← getThe Core.State).messages
     let todo ← tryCatchRuntimeEx (withLimit 10 (Tactic.run g do evalTactic (← `(tactic| first
       | (split <;> simp_all; done)
       | (simp_all; done)
       | (rw [Bool.eq_iff_iff]; simp_all; done)))))
       fun _ => do show TacticM _ from saved.restore; return [g]
-    if todo.isEmpty then return
+    -- Where a step fails under `first`, Lean can report it and close the goal with `sorry` all the same.
+    if todo.isEmpty then
+      unless (← instantiateMVars (.mvar g)).hasSorry do return
+      show TacticM _ from saved.restore
+      modifyThe Core.State ({ · with messages })
     -- A condition can stand inside a value on one side and around it on the other, or in what is known.
     let inner (e : Expr) := e.find? fun e => e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars &&
       ((e.getArg! 1).find? (·.isAppOf ``ite)).isNone
@@ -2025,6 +2033,19 @@ def valueOfOne? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (e
     if proofs.all (·.isSome) then return some (e, proofs.filterMap id)
   return none
 
+/-- The term of which the terms `ts` of the jumps are instances: at a place where they differ, or where one of them has
+a term that is not known to all, the variable whose value at each jump is what stands there. -/
+partial def generalised? (common : FVarId → Bool) (vars : Array (Array Expr × Expr)) (ts : Array Expr) :
+    Option Expr := do
+  let some t := ts[0]? | none
+  if ts.all (· == t) && !mentions (!common ·) t then return t
+  if let some (_, x) := vars.find? fun (es, _) => es == ts then return x
+  let .app .. := t | none
+  let n := t.getAppNumArgs
+  unless ts.all fun u => u.isApp && u.getAppNumArgs == n && u.getAppFn == t.getAppFn do none
+  let args ← (Array.range n).mapM fun k => generalised? common vars (ts.map (·.getAppArgs[k]!))
+  return mkAppN t.getAppFn args
+
 /-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
 they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
 def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (common : FVarId → Bool)
@@ -2168,6 +2189,19 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
           (facts.find? (·.1 == t)).map (·.2.1)
         if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+      -- A constant that one jump passes can stand in the fact for something else, too: `true` for a flag of this jump
+      -- and for one that is the same at all of them. Then the places are read one by one, side by side.
+      unless vars.any (fun v => (t.find? (· == v.1[0]!)).isSome) do continue
+      let mut own := #[]
+      let mut proofs := #[h]
+      for facts in known.extract 1, i in [1:known.size] do
+        let pair := vars.map fun (es, x) => (#[es[0]!, es[i]!], x)
+        let some (t', h', _) := facts.find? (fun f => (generalised? common pair #[t, f.1]).isSome) | break
+        own := own.push t'
+        proofs := proofs.push h'
+      if proofs.size == known.size then
+        if let some p := generalised? common vars (#[t] ++ own) then
+          unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, n)
     for (_, p, proofs) in linked do
       unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, valueName)
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
@@ -3017,12 +3051,14 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let run : Same.SameM Unit := do
-      let prove (n : Name) (g : MVarId) : Same.SameM Unit := Same.withRoom do
-        let some d := env.find? n | throwError "svm_same: {n}"
-        let g ← Same.withVariables g
-        g.withContext do
-          let (l, r) ← Same.sides g
-          Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r })
+      -- An error says in which block it is.
+      let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
+          let some d := env.find? n | throwError "svm_same: {n}"
+          let g ← Same.withVariables g
+          g.withContext do
+            let (l, r) ← Same.sides g
+            Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
+        fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do

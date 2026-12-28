@@ -289,6 +289,28 @@ example : zeroKnown = zeroKnownSource := by
   funext s y p
   svm_same [zeroKnown, both] [] []
 
+/-- The join `afterWord` is passed `1` on one path and a loaded word on the other. It tests again what both paths have
+tested, and that has a `1` of its own, the same on both: the two places have to be read apart. -/
+def afterWord (x w : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ pickWord 1 (pickWord w 10 20) 0 then storeU64 p 8 (pickWord w 1 2) else SolanaM.fail 130
+
+def oneTwice (s x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if s = 0 then do
+    let _ ← loadU64 p 0
+    if x ≤ pickWord 1 (pickWord 1 10 20) 0 then afterWord x 1 p else SolanaM.fail 131
+  else do
+    let v ← loadU64 p 0
+    if x ≤ pickWord 1 (pickWord v 10 20) 0 then afterWord x v p else SolanaM.fail 131
+
+def oneTwiceSource (s x : UInt64) (p : Ptr) : SolanaM Unit := do
+  let v ← loadU64 p 0
+  let w := if s = 0 then 1 else v
+  if x ≤ pickWord 1 (pickWord w 10 20) 0 then storeU64 p 8 (pickWord w 1 2) else SolanaM.fail 131
+
+example : oneTwice = oneTwiceSource := by
+  funext s x p
+  svm_same [oneTwice, afterWord] [] []
+
 /-- A path that the facts rule out, where the two sides bind values of different types. -/
 example (x : UInt64) (p : Ptr) :
     (if x ≤ 3 then (if 5 ≤ x then loadU64 p 0 >>= fun v => storeU64 p 0 v else pure ()) else pure ())
@@ -349,5 +371,50 @@ def boundSource (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 : UInt64) : SolanaM Unit := do
 example : (fun _ _ _ _ _ _ _ _ _ _ : UInt64 => boundKept) = boundSource := by
   funext x0 x1 x2 x3 x4 x5 x6 x7 x8 x9
   svm_same [boundKept] [] []
+
+/-- Two words that are the same by their order. The types of the variables that `funext` introduces are
+metavariables, which the facts about numbers have to see through. -/
+def storeFirst (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then (if b ≤ a then storeU64 p 8 a else pure ()) else pure ()
+
+def storeSecond (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then (if b ≤ a then storeU64 p 8 b else pure ()) else pure ()
+
+example : storeFirst = storeSecond := by
+  funext a b p
+  svm_same [storeFirst] [] []
+
+@[noinline] def pickFlag (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
+
+/-- The stores differ on a path that no input takes. An attempt on `false = true` fails there before the bounds are
+read as contradictory, and must not leave its error behind. -/
+def unreachedFalse (x u v : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 (pickFlag false u v) else pure ()) else pure ()
+
+def unreachedTrue (x u v : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 (pickFlag true u v) else pure ()) else pure ()
+
+example : unreachedFalse = unreachedTrue := by
+  funext x u v p
+  svm_same [unreachedFalse] [] []
+
+/-- Two `if`s on equations with numbers. Comparing them by definition counts down the numbers until Lean has no
+more depth. -/
+def namedAndSum (x y : UInt64) : Prop :=
+  (if x = 100000 then x else y) = y ∧ (if x + 100000 = 0 then x else y) = y
+
+/-- `writeNamed` writes the number in the first `if` and does not compare it with the second one. -/
+def namedAndSumWritten (x y : UInt64) : Prop :=
+  (if x = 100000 then 100000 else y) = y ∧ (if x + 100000 = 0 then x else y) = y
+
+run_elab do
+  let body (n : Lean.Name) : Lean.MetaM Lean.Expr := do
+    let some v := (← Lean.getConstInfo n).value? | throwError "no value: {n}"
+    pure v
+  Lean.Meta.lambdaTelescope (← body ``namedAndSum) fun xs c => do
+    let (written, proof) ← LeanSVM.Compiler.Meaning.Same.writeNamed c (← Lean.Meta.mkEqRefl c)
+    Lean.Meta.check proof
+    let expected := (← body ``namedAndSumWritten).beta xs
+    unless written == expected do throwError "not written: {written}"
 
 end LeanSVM.Verify.MeaningJoinTest
