@@ -3015,8 +3015,10 @@ partial def joinFlag? (a b : MVarId) (below : Bool) : SameM (Option MVarId) := d
     match flag? u, flag? v with
     | some p, some q =>
       if p != q then
-        if at?.isSome then return none
-        at? := some k
+        -- The same test in several places is one flag: the statement makes one variable of it.
+        if let some first := at? then
+          unless flag? as[first]! == some p do return none
+        else at? := some k
     | none, none =>
       start := start.pair u v
     | _, _ => return none
@@ -3033,6 +3035,12 @@ partial def joinFlag? (a b : MVarId) (below : Bool) : SameM (Option MVarId) := d
     let (l, r) ← a.withContext <| sides a
     let (l', r') ← b.withContext <| sides b
     let (some (x, y), w) ← (s.write #[] r r').run start | return none
+    -- Where only the block tests the flag, the source has to name it all the same: a statement about a block that
+    -- tests what its source never says is refused.
+    let (x, y) ← if w.places != 0 then pure (x, y) else
+      let some (α, level) ← a.withContext <| typeUnder #[] r | return none
+      let one (p i u v : Expr) : Expr := mkApp5 (mkConst ``ite [level]) α p i u v
+      pure (one s.pa s.ia x (renamed w.toA y), one s.pb s.ib (renamed w.toB x) y)
     let first ← a.withContext do
       check x
       mkFreshExprSyntheticOpaqueMVar (← mkEq l x) (← a.getTag)
