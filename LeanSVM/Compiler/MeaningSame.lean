@@ -2348,6 +2348,12 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       let tested ← testedBy env n (args.map constant?)
       pure (tested.filterMap (args[·]?))
     let testedWords := testedArgs.filter fun x => x.isFVar || x.isMVar
+    let passedOn := match body.eq? with
+      | some (_, l, _) => ((bindParts? l).elim l (·.1)).getAppArgs
+      | none => #[]
+    -- Whether the statement can still need `v`: its source has it, or the block gets all the words to compute it with.
+    let needed (v : Expr) : Bool :=
+      (body.find? (· == v)).isSome || (v.find? fun e => e.isMVar && !passedOn.contains e).isNone
     -- Whether the source of the jump `i` has no test left for `t`, which is about a word that it passes where the
     -- block tests one. Without `t` the statement about all of the jumps can then be false.
     let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
@@ -2409,12 +2415,18 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
         for (t, _, n) in known[there[0]!]! do
-          if n == valueName || n == impliedName || t.hasExprMVar then continue
+          if n == impliedName || t.hasExprMVar then continue
+          -- Of the values, one that the jump computes and then passes: the block can compute it again, so the statement
+          -- says that its variable there is that.
+          let value := n == valueName
+          if value && !t.eq?.any (fun (_, v, x) => v.isApp && mentions (!common ·) x) then continue
           -- A word that the jump passes is the statement's variable there.
           let p := t.replace fun e => if !mentions (!common ·) e then none else
             (vars.find? (·.1[there[0]!]! == e)).map (·.2)
           if p == a then continue
+          if value && !p.eq?.any (fun (_, v, x) => !v.isMVar && x.isMVar && needed v) then continue
           if mentions (!common ·) p then
+            if value then continue
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
@@ -2430,7 +2442,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
               let wrong := if side then mkApp h h' else mkApp h' h
               return some (i, ← mkLambdaFVars #[h'] (← mkFalseElim (at' i) wrong))
           unless proofs.all (·.isSome) do
-            if ← lost there[0]! t then return none
+            if !value && (← lost there[0]! t) then return none
             continue
           let proofs := proofs.filterMap id
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
