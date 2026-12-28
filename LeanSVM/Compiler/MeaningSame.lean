@@ -2603,8 +2603,8 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out.mkEqTrans (← byCommon kept out.expr)
 
-/-- The sources `rs` of the jumps, with the flags decided that each jump knows to be the same, though each by facts of its
-own: the block is then passed what is decided already, and the statement would not say why it is so. -/
+/-- The sources `rs` of the jumps, with the flags decided that each jump knows to be the same, though each by facts of
+its own: the block is then passed what is decided already, and the statement would not say why it is so. -/
 def withFlags (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Array Simp.Result) := do
   let flags ← (jumps.zip rs).mapM fun (j, r) => j.goal.withContext do
     openWords r.expr fun e => return (e.getArg! 0).isConstOf ``Bool
