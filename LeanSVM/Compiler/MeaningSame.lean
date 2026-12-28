@@ -2627,18 +2627,25 @@ def settledSource (j : Jump) : SameM (Option Simp.Result) := do
   modify fun s => { s with settled := s.settled.insert key found }
   return found
 
-/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. Equal parts are passed
-over, and each pair of parts is looked at once. -/
-partial def otherShape (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. An `if` that `known`
+decides, or on `0 ≤ x`, counts as its branch. Equal parts are passed over, and each pair of parts is looked at once. -/
+partial def otherShape (known : Array Fact) (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+  let rec branch (e : Expr) : Expr := Id.run do
+    unless e.isAppOfArity ``ite 5 do return e
+    let c := e.getArg! 1
+    if c.isAppOfArity ``LE.le 4 && c.getArg! 2 == toExpr (0 : UInt64) then return branch (e.getArg! 3)
+    let some f := known.find? (·.cond == c) | return e
+    return branch (e.getArg! (if f.holds then 3 else 4))
+  let (x, y) := (branch x, branch y)
   if x == y || (← get).contains (x, y) then return false
   modify (·.insert (x, y))
   if let (.const n _, .const m _) := (x.getAppFn, y.getAppFn) then
     if n != m || x.getAppNumArgs != y.getAppNumArgs then return true
     for a in x.getAppArgs, b in y.getAppArgs do
-      if ← otherShape a b then return true
+      if ← otherShape known a b then return true
     return false
   match x, y with
-  | .lam _ t b _, .lam _ u c _ => return (← otherShape t u) || (← otherShape b c)
+  | .lam _ t b _, .lam _ u c _ => return (← otherShape known t u) || (← otherShape known b c)
   | _, _ => return false
 
 /-- Whether the jump `a` knows the opposite of what `b` knows: they are in different cases. -/
@@ -2655,7 +2662,7 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   let found : Option Simp.Result ← do
     let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
     if same then pure (some { expr := r' }) else
-      if opposed general j && (otherShape (← sides j.goal).2 r').run' {} then pure none else
+      if opposed general j && (otherShape j.known (← sides j.goal).2 r').run' {} then pure none else
       let some mine ← settledSource j | pure none
       attempt? <| j.goal.withContext do
         let other ← settleAll j.known r'
