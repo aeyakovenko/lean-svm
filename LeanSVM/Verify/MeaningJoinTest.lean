@@ -436,4 +436,12 @@ def takenFirst (x w : UInt64) : SolanaM UInt64 := Math.mulDiv64 w x w
 example (x w : UInt64) (hw : ¬w = 0) : takenFirst x w = pure x := by
   svm_same [takenFirst] [] []
 
+/-- A quotient that is nothing, since the word is below the divisor, under conditions with an `if`: with it the two
+bounds on `d` contradict each other. -/
+example (x d b : UInt64) (below : x ≤ 999999) (other : ¬b = 0)
+    (most : d ≤ if b = 0 then 5 else (x / 1000000) <<< (1 : UInt64))
+    (more : ¬d ≤ if b = 0 then 7 else (x / 1000000) <<< (2 : UInt64)) :
+    (SolanaM.fail 103 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
