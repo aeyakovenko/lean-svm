@@ -1255,6 +1255,24 @@ def lastValue? : MetaM (Option FVarId) := do
     unless d.userName.eraseMacroScopes == valueName do return last
     return if (← instantiateMVars d.type).eq?.any (·.2.2.isFVar) then some d.fvarId else last
 
+/-- What follows from the implications of a join whose premise holds by `known` in other words. -/
+def furtherConditions (known : Array Fact) : SameM (Array Fact) := do
+  let mut out := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == impliedName do continue
+    let mut (h, t) := (d.toExpr, ← instantiateMVars d.type)
+    let mut open? := true
+    while open? do
+      let .forallE _ a b _ := t | break
+      let c ← settle known a
+      let holds? ← if c.expr.isTrue then pure (some (mkConst ``True.intro)) else
+        (known.find? fun f => f.holds && f.cond == c.expr).mapM fun f => mkOfEqTrue f.proof
+      match holds? with
+      | some p => (h, t) := (.app h (← mkEqMPR (← c.getProof) p), b)
+      | none => open? := false
+    if open? && !(known.any (·.cond == t)) then out := out.push (← factBy t h)
+  return out
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
@@ -1270,6 +1288,7 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     let c ← settle #[] f.cond
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
+  let given := given ++ (← furtherConditions (given.filter (!hasIf ·)))
   -- One can test in an `if` what another one says.
   let settled ← (given.filter hasIf).mapM fun f => do
     let c ← settle (given.filter (·.proof != f.proof)) f.cond
