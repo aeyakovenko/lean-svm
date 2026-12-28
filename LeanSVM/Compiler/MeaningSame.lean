@@ -2655,6 +2655,30 @@ def openConditions (e : Expr) : MetaM (Array Expr) := do
   let sized ← out.mapM fun c => return (c, ← c.numObjs)
   return (sized.qsort (·.2 < ·.2)).map (·.1)
 
+/-- The facts about a variable of `es`, and about a variable of such a fact: two steps, which is less than all that
+are connected, and arithmetic over more facts costs far more. -/
+def factsAbout (facts : Array Fact) (es : Array Expr) : Array Fact := Id.run do
+  let variables (e : Expr) : Array FVarId := (collectFVars {} e).fvarIds
+  let about := facts.map fun f => variables f.cond
+  let mut reached : Std.HashSet FVarId := .ofArray (es.flatMap variables)
+  let mut taken := Array.replicate facts.size false
+  for _ in [0:2] do
+    let before := reached
+    for k in [0:facts.size] do
+      if about[k]!.any before.contains then
+        taken := taken.set! k true
+        reached := reached.insertMany about[k]!
+  return (Array.range facts.size).filterMap fun k => if taken[k]! then facts[k]? else none
+
+/-- Whether a variable stands in only one of `a` and `b` and in none of the facts: then nothing says that they are the
+same number. -/
+def loneVariable (facts : Array Fact) (a b : Expr) : Bool :=
+  let variables (e : Expr) : Std.HashSet FVarId := .ofArray (collectFVars {} e).fvarIds
+  let (x, y) := (variables a, variables b)
+  let said : Std.HashSet FVarId := facts.foldl (init := {}) fun s f => s.insertMany (collectFVars {} f.cond).fvarIds
+  x.toList.any (fun v => !y.contains v && !said.contains v) ||
+    y.toList.any (fun v => !x.contains v && !said.contains v)
+
 /-- Whether `c` holds, if a known condition says the same of the same numbers: `a ≤ x` is known, and `a ≤ 18` is asked
 where `x` is 18. Named values count by what they stand for. -/
 def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
@@ -2667,11 +2691,13 @@ def byWords? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
     r.mkEqTrans (← takeBranches known r.expr)
   let same? (a b : Expr) : SameM (Option Expr) := attempt? <| withLimit 200 do
     let (ra, rb) := (← plain a, ← plain b)
-    let key := (ra.expr, rb.expr, known.map (·.proof))
+    if loneVariable known ra.expr rb.expr then return none
+    let about := factsAbout known #[ra.expr, rb.expr]
+    let key := (ra.expr, rb.expr, about.map (·.proof))
     let p? ← match (← get).equalWords[key]? with
       | some found => pure found
       | none =>
-        let found ← sameNumber? known ra.expr rb.expr
+        let found ← sameNumber? about ra.expr rb.expr
         modify fun s => { s with equalWords := s.equalWords.insert key found }
         pure found
     let some p := p? | return none
