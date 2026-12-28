@@ -617,4 +617,18 @@ theorem numberOnce : eighthsPaths = fun k m p => (do
 
 run_meta oneStatement ``numberOnce ``storeEighths
 
+/-! One side goes on and the other has refused, and no input gets there. The compiled code passed the check as
+`a ≠ x → s ≤ h - x`, the source refused it with 40 for `x`: only `u ≤ v → x = 40` brings the two together. -/
+
+example (u v x a s h : UInt64) (p : Ptr) (_hc : u ≤ v) (implied : u ≤ v → x = 40)
+    (implied : ¬a = x → s ≤ h - x) (_hc : ¬a = 40) (_hc : ¬s ≤ h - 40) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 103 := by
+  svm_same [] [] []
+
+example (u v x a s h : UInt64) (p : Ptr) (_hc : u ≤ v) (implied : u ≤ v → x = 40)
+    (implied : ¬(if a ≤ x then a else x) = x → s ≤ h - (if a ≤ x then a else x))
+    (_hc : ¬(if a ≤ 40 then a else 40) = 40) (_hc : ¬s ≤ h - (if a ≤ 40 then a else 40)) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 103 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest

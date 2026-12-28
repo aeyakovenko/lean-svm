@@ -1403,6 +1403,39 @@ def lastValue? : MetaM (Option FVarId) := do
     unless d.userName.eraseMacroScopes == valueName do return last
     return if (← instantiateMVars d.type).eq?.any (·.2.2.isFVar) then some d.fvarId else last
 
+/-- What follows from the implications of a join whose premise holds by `known` in other words. A premise can
+say that a condition does not hold, and the condition can have an `if`: it is then looked up in `others`, each
+brought into the same words. -/
+def furtherConditions (known others : Array Fact) : SameM (Array Fact) := do
+  let mut out := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == impliedName do continue
+    let mut (h, t) := (d.toExpr, ← instantiateMVars d.type)
+    let mut open? := true
+    while open? do
+      let .forallE _ a b _ := t | break
+      let c ← settle known a
+      let holds := c.expr.not?.isNone
+      let cond := c.expr.not?.getD c.expr
+      -- The proof of `cond = True` or `cond = False`, as `holds` says.
+      let mut found : Option Expr := none
+      if c.expr.isTrue then found := some (← mkEqRefl c.expr)
+      else if let some f := known.find? fun f => f.holds == holds && f.cond == cond then found := some f.proof
+      else
+        for f in others do
+          if f.holds != holds then continue
+          let w ← settle known f.cond
+          if w.expr == cond then
+            found := some (← mkEqTrans (← mkEqSymm (← w.getProof)) f.proof)
+            break
+      match found with
+      | some p =>
+        let p ← if c.expr.isTrue then pure (mkConst ``True.intro) else if holds then mkOfEqTrue p else mkOfEqFalse p
+        (h, t) := (.app h (← mkEqMPR (← c.getProof) p), b)
+      | none => open? := false
+    if open? && !(known.any (·.cond == t)) then out := out.push (← factBy t h)
+  return out
+
 /-- Closes a goal that cannot be reached, as what is known there contradicts itself. The conditions of an `if` that a
 join point left behind can do that, by one of their branches. Otherwise the two sides differ. -/
 partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit := g.withContext do
@@ -1424,12 +1457,16 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
       return all.push (← factOf a (← mkAppM ``Or.resolve_right #[h, ← mkOfEqFalse no.proof]) true)
     return all
   let values ← valueEquations
-  let given ← facts.mapM fun f => do
+  let withConstants (f : Fact) : SameM Fact := do
     if (f.cond.find? (constants.contains ·)).isNone then return f
     if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
     let c ← settle #[] f.cond values
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
+  let given ← facts.mapM withConstants
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
+  -- Only where the goal would be left open otherwise.
+  let further ← if full then furtherConditions (given.filter (!hasIf ·)) (given.filter hasIf) else pure #[]
+  let given := given ++ (← further.mapM withConstants)
   -- One can test in an `if` what another one says.
   let settled ← (given.filter hasIf).mapM fun f => do
     let c ← settle (given.filter (·.proof != f.proof)) f.cond values
