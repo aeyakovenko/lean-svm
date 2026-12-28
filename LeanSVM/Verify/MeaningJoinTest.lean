@@ -587,4 +587,32 @@ example : restStores = restFails := by
   funext s d p
   svm_same [restStores] [] []
 
+/-- The block tests the price that it is passed, and stores which path it came on. -/
+def usePrice (x f : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x = 0 then SolanaM.fail 103 else do
+    storeU64 p 0 x
+    storeU64 p 8 f
+
+/-- One path has tested the price before it passes it, so its source does not test it again. The statement about both
+paths keeps what that path knows as a premise about the price that is passed. -/
+def pricePaths (f : UInt64) (p : Ptr) : SolanaM Unit :=
+  if f = 0 then loadU64 p 16 >>= fun x => usePrice x f p
+  else loadU64 p 24 >>= fun y => if y = 0 then SolanaM.fail 7 else usePrice y f p
+
+theorem priceKept : pricePaths = fun f p => (do
+    if f = 0 then
+      let x ← loadU64 p 16
+      if x = 0 then SolanaM.fail 103 else do
+        storeU64 p 0 x
+        storeU64 p 8 f
+    else
+      let y ← loadU64 p 24
+      if y = 0 then SolanaM.fail 7 else do
+        storeU64 p 0 y
+        storeU64 p 8 f) := by
+  funext f p
+  svm_same [pricePaths, usePrice] [] []
+
+run_meta oneStatement ``priceKept ``usePrice
+
 end LeanSVM.Verify.MeaningJoinTest

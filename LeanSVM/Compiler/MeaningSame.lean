@@ -2296,12 +2296,20 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
     -- A condition that decides the source may be known by its consequences later: `a ≠ 0` where the jumps with `a = 0`
     -- know `b`, and `b` turns out to be false.
     -- What the block will test, of what is passed to it.
-    let testedWords ← do
+    let testedArgs ← do
       let some (_, l, _) := body.eq? | pure #[]
       let args := ((bindParts? l).elim l (·.1)).getAppArgs
       let some n := ((bindParts? l).elim l (·.1)).getAppFn.constName? | pure #[]
       let tested ← testedBy env n (args.map constant?)
-      pure ((tested.filterMap (args[·]?)).filter (·.isFVar))
+      pure (tested.filterMap (args[·]?))
+    let testedWords := testedArgs.filter fun x => x.isFVar || x.isMVar
+    -- Whether the source of the jump `i` has no test left for `t`, which is about a word that it passes where the
+    -- block tests one. Without `t` the statement about all of the jumps can then be false.
+    let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
+      unless vars.any (fun (es, x) => testedArgs.contains x && mentions (!common ·) es[i]! &&
+          (t.find? (· == es[i]!)).isSome) do return false
+      let c := if t.isAppOfArity ``Not 1 then t.appArg! else t
+      return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
     let testedInSource := Id.run do
       let some (_, _, r) := body.eq? | return #[]
@@ -2353,18 +2361,30 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
-        for (p, _, n) in known[there[0]!]! do
-          if n == valueName || n == impliedName || p == a || p.hasExprMVar || mentions (!common ·) p then continue
+        for (t, _, n) in known[there[0]!]! do
+          if n == valueName || n == impliedName || t.hasExprMVar then continue
+          -- A word that the jump passes is the statement's variable there.
+          let p := t.replace fun e => if !mentions (!common ·) e then none else
+            (vars.find? (·.1[there[0]!]! == e)).map (·.2)
+          if p == a then continue
+          if mentions (!common ·) p then
+            if ← lost there[0]! t then return none
+            continue
           if assumed.any (·.1 == p) then continue
           unless inSource || (testedWords.any fun x => (p.find? (· == x)).isSome) do continue
+          -- `p` about what the jump `i` passes.
+          let at' (i : Nat) := p.replace fun e =>
+            if e.isMVar then (vars.find? (·.2 == e)).map (·.1[i]!) else none
           let proofs ← sides.mapM fun (i, here, h) => goals[i]!.withContext do
             if here == side then
-              let some (_, h, _) := known[i]!.find? (·.1 == p) | return none
+              let some (_, h, _) := known[i]!.find? (·.1 == at' i) | return none
               return some (i, .lam `h a h .default)
             withLocalDeclD `h a fun h' => do
               let wrong := if side then mkApp h h' else mkApp h' h
-              return some (i, ← mkLambdaFVars #[h'] (← mkFalseElim p wrong))
-          unless proofs.all (·.isSome) do continue
+              return some (i, ← mkLambdaFVars #[h'] (← mkFalseElim (at' i) wrong))
+          unless proofs.all (·.isSome) do
+            if ← lost there[0]! t then return none
+            continue
           let proofs := proofs.filterMap id
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
           assumed := assumed.push (← mkArrow a p, ordered, impliedName)
