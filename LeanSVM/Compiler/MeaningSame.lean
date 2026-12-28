@@ -2626,6 +2626,8 @@ structure Apart where
   b : MVarId
   /-- The arguments of the two blocks, place by place. -/
   args : Array (Expr × Expr)
+  /-- Whether the `if` may be written below the binder of a continuation. -/
+  below : Bool
   /-- The flag in each, with its instance of `Decidable`. -/
   pa : Expr
   ia : Expr
@@ -2709,7 +2711,7 @@ partial def Apart.writeNew (s : Apart) (under : Array Expr) (x y : Expr) :
       bs := bs.push v'
     return some (mkAppN f as, mkAppN f' bs)
   | .lam n t u i, .lam _ t' v _ =>
-    unless renamed (← get).toA t' == t do return ← both
+    unless s.below && renamed (← get).toA t' == t do return ← both
     let some (u', v') ← s.write (under.push t) u v | set { (← get) with places := before.places }; return ← both
     return some (.lam n t u' i, .lam n t' v' i)
   | _, _ => both
@@ -2800,7 +2802,7 @@ def illScoped (g : MVarId) : MetaM (Option MessageData) := do
 /-- The statement that the two copies `a` and `b` of a block follow from, if they differ in one flag and their
 sources in few places. The block tests the flag itself, so the source can, too: written so, the two are instances of
 one statement. -/
-partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
+partial def joinFlag? (a b : MVarId) (below : Bool) : SameM (Option MVarId) := do
   let (as, bs) := (← blockArgs a, ← blockArgs b)
   unless as.size == bs.size do return none
   let mut at? : Option Nat := none
@@ -2817,9 +2819,9 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
   let some k := at? | return none
   unless k + 1 < as.size do return none
   -- Below, `a` is the copy in which the flag holds: its source is in the first branch of the `if`s.
-  unless flag? as[k]! == some true do return ← joinFlag? b a
+  unless flag? as[k]! == some true do return ← joinFlag? b a below
   let s : Apart := {
-    a, b, args := as.zip bs
+    a, b, args := as.zip bs, below
     pa := as[k]!, ia := as[k+1]!, pb := bs[k]!, ib := bs[k+1]! }
   unless (← a.withContext <| inferType s.pa).isProp do return none
   start := start.byValues (← namedValues a) (← namedValues b)
@@ -2853,17 +2855,22 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
     b.assign second.2
     return some g
 
-/-- The statements about one block, with those that differ in one flag as one, as long as there are two such. -/
-partial def joinFlags (goals : Array MVarId) (tried : Std.HashSet (MVarId × MVarId) := {}) : SameM (Array MVarId) := do
+/-- The statements about one block, with those that differ in one flag as one, as long as there are two such.
+
+Below the binder of a continuation the `if` is only written where there is no statement otherwise: a jump that
+starts there takes the `if` with it, and the walk does not get through that everywhere. -/
+partial def joinFlags (goals : Array MVarId) (below : Bool := false)
+    (tried : Std.HashSet (MVarId × MVarId) := {}) : SameM (Array MVarId) := do
   let mut tried := tried
   for a in goals, i in [0:goals.size] do
     for b in goals.extract (i+1) goals.size do
       if tried.contains (a, b) then continue
       tried := tried.insert (a, b)
-      let some g ← withRoom (joinFlag? a b) | continue
+      let some g ← withRoom (joinFlag? a b below) | continue
       let g ← withCurrHeartbeats do return (← (← asLemma g).intros).2
-      return ← joinFlags (goals.filter (fun c => c != a && c != b) |>.push g) tried
-  return goals
+      return ← joinFlags (goals.filter (fun c => c != a && c != b) |>.push g) below tried
+  if below then return goals
+  joinFlags goals true
 
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
