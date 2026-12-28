@@ -2762,8 +2762,8 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
     return { j with goal := ← change j.goal l' { expr := r } }
 
 
-/-- The truth values that `e` computes, such as the argument of a call that is `true` or `false` by an `if`, `decide (a ≤
-b)` or `a == b`. Not the ones that are part of another of these. -/
+/-- The truth values that `e` computes, such as the argument of a call that is `true` or `false` by an `if`,
+`decide (a ≤ b)` or `a == b`. Not the ones that are part of another of these. -/
 partial def truthsIn (e : Expr) : Array Expr :=
   let truth (e : Expr) : Bool := !e.hasLooseBVars && (e.isAppOfArity ``ite 5 && (e.getArg! 0).isConstOf ``Bool ||
     e.isAppOfArity ``Decidable.decide 2 || e.isAppOfArity ``BEq.beq 4 || e.isAppOfArity ``bne 4 ||
