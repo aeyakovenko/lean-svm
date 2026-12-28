@@ -1016,9 +1016,9 @@ def normal (e : Expr) : SameM Simp.Result := do (← read).normal e
 def valueName : Name := `value
 
 /-- The words that are constants by an implication `a → x = 5` whose `a` is known, each with the proof. -/
-def constantWords : MetaM (Array (Expr × Expr × Expr)) := do
+def constantWords (known? : Option (Array Fact) := none) : MetaM (Array (Expr × Expr × Expr)) := do
   if !(← getLCtx).any (·.userName.eraseMacroScopes == impliedName) then return #[]
-  return (← conditions).filterMap fun f => do
+  return (← known?.getDM conditions).filterMap fun f => do
     let (_, x, v) ← f.cond.eq?
     guard (f.holds && x.isFVar && v.isAppOf ``OfNat.ofNat)
     return (x, v, mkApp2 (mkConst ``of_eq_true) f.cond f.proof)
@@ -1070,7 +1070,7 @@ def valueEquations : MetaM (Array (Expr × Expr × Expr)) := do
         let (w, eq) ← writeNamed v (← mkEqRefl v)
         if w != v && !w.isFVar && !w.isAppOf ``OfNat.ofNat then
           out := out.push (w, x, ← mkEqTrans (← mkEqSymm eq) d.toExpr)
-  return out ++ (← constantWords)
+  return out ++ (← constantWords known?)
 
 /-- Replaces in `e` by these equations, one after the other. -/
 def replaceBy (equations : Array (Expr × Expr × Expr)) (e : Expr) : MetaM Simp.Result := do
@@ -1108,18 +1108,25 @@ def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
 
-/-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known. -/
-def Env.settle (env : Env) (known : Array Fact) (r : Expr) : MetaM Simp.Result := do
+/-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known.
+
+`equations` are those of `valueEquations`, which only depend on the hypotheses. A caller that settles several things
+under the same hypotheses computes them once. -/
+def Env.settle (env : Env) (known : Array Fact) (r : Expr)
+    (equations : Option (Array (Expr × Expr × Expr)) := none) : MetaM Simp.Result := do
+  let equations ← equations.getDM valueEquations
   let mut out ← takeBranches known r
   repeat
     let e := out.expr
     out ← out.mkEqTrans (← env.normal e)
-    out ← out.mkEqTrans (← foldValues out.expr)
+    out ← out.mkEqTrans (← replaceBy equations out.expr)
     out ← out.mkEqTrans (← takeBranches known out.expr)
     if out.expr == e then break
   return out
 
-def settle (known : Array Fact) (r : Expr) : SameM Simp.Result := do (← read).settle known r
+def settle (known : Array Fact) (r : Expr) (equations : Option (Array (Expr × Expr × Expr)) := none) :
+    SameM Simp.Result := do
+  (← read).settle known r equations
 
 /-- All of `r` in its form where `known` holds. -/
 def settleAll (known : Array Fact) (r : Expr) : SameM Simp.Result := do
@@ -1171,18 +1178,25 @@ def settledConditions : SameM (Array Fact) := do
   let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
   let lctx ← getLCtx
   let inScope (e : Expr) : Bool := (collectFVars {} e).fvarIds.all lctx.contains
-  return plain ++ (← nested.mapM fun f => do
+  let mut equations := none
+  let mut out := plain
+  for f in nested do
     let entries := (← get).nested.getD f.proof []
     -- An entry of a sibling case has facts that are not known here.
     let found := entries.find? fun (used, out) =>
       used.toList.all proofs.contains && inScope out.proof && inScope out.cond
     let start := (found.map (·.2)).getD f
-    if let some (used, out) := found then
-      unless plain.any (fun g => !used.contains g.proof && concerns g out.cond) do return out
-    let c ← settle plain start.cond
-    let out := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
-    modify fun s => { s with nested := s.nested.insert f.proof ((proofs, out) :: entries) }
-    return out)
+    if let some (used, old) := found then
+      unless plain.any (fun g => !used.contains g.proof && concerns g old.cond) do
+        out := out.push old
+        continue
+    let values ← equations.getDM valueEquations
+    equations := some values
+    let c ← settle plain start.cond values
+    let new := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
+    modify fun s => { s with nested := s.nested.insert f.proof ((proofs, new) :: entries) }
+    out := out.push new
+  return out
 
 /-- What a fact about two words or bytes says about numbers. -/
 def orderFact? (f : Fact) : MetaM (Option Expr) := do
@@ -1400,15 +1414,16 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     if let some no := denied b then
       return all.push (← factOf a (← mkAppM ``Or.resolve_right #[h, ← mkOfEqFalse no.proof]) true)
     return all
+  let values ← valueEquations
   let given ← facts.mapM fun f => do
     if (f.cond.find? (constants.contains ·)).isNone then return f
     if f.cond.isEq && constants.contains f.cond.appFn!.appArg! then return f
-    let c ← settle #[] f.cond
+    let c ← settle #[] f.cond values
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let hasIf (f : Fact) : Bool := (f.cond.find? (·.isAppOf ``ite)).isSome
   -- One can test in an `if` what another one says.
   let settled ← (given.filter hasIf).mapM fun f => do
-    let c ← settle (given.filter (·.proof != f.proof)) f.cond
+    let c ← settle (given.filter (·.proof != f.proof)) f.cond values
     return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof }
   let known := given.filter (!hasIf ·) ++ settled
   for f in known do
