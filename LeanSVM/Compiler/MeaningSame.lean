@@ -17,6 +17,21 @@ namespace LeanSVM.Compiler.Meaning
 theorem le_u64Max (a : UInt64) : (a ≤ 18446744073709551615) = True :=
   eq_true (UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt_succ a.toNat_lt))
 
+/-- A word times one that is not zero, divided by it, is that word. -/
+theorem mulDiv64_self_right (a : UInt64) {b : UInt64} (h : b ≠ 0) : Math.mulDiv64 a b b = pure a := by
+  have hp : 0 < b.toNat := Nat.pos_of_ne_zero fun he => h (UInt64.toNat_inj.mp he)
+  funext s
+  rw [Math.mulDiv64_eval, ite_eq_left ⟨h, by rw [Nat.mul_div_cancel _ hp]; exact a.toNat_lt⟩,
+    Nat.mul_div_cancel _ hp, UInt64.ofNat_toNat]
+  rfl
+
+theorem mulDiv64_self_left (a : UInt64) {b : UInt64} (h : b ≠ 0) : Math.mulDiv64 b a b = pure a := by
+  have hp : 0 < b.toNat := Nat.pos_of_ne_zero fun he => h (UInt64.toNat_inj.mp he)
+  funext s
+  rw [Math.mulDiv64_eval, ite_eq_left ⟨h, by rw [Nat.mul_div_cancel_left _ hp]; exact a.toNat_lt⟩,
+    Nat.mul_div_cancel_left _ hp, UInt64.ofNat_toNat]
+  rfl
+
 theorem src_bind_assoc {α β γ : Type} (x : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
     (x >>= f) >>= g = x >>= fun a => f a >>= g := by
   funext s
@@ -1462,11 +1477,40 @@ def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
     s.restore
     closeOrFailAs true g splits
 
+/-- `e` as `pure a`, where it multiplies `a` by a word and divides by the same one, and that is not zero by what is
+known. -/
+def dividedAway? (e : Expr) : SameM (Option Simp.Result) := do
+  unless e.isAppOfArity ``Math.mulDiv64 3 do return none
+  let #[a, b, d] := e.getAppArgs | return none
+  let some (other, lemma) := if b == d then some (a, ``mulDiv64_self_right)
+    else if a == d then some (b, ``mulDiv64_self_left) else none | return none
+  let saved ← show TacticM _ from saveState
+  try
+    let zero ← mkEq d (← mkAppOptM ``OfNat.ofNat #[mkConst ``UInt64, mkRawNatLit 0, none])
+    let nonzero ← withLocalDeclD `hc zero fun h => do
+      let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
+      closeOrFail m.mvarId!
+      mkLambdaFVars #[h] m
+    let proof ← mkAppM lemma #[other, nonzero]
+    let some (_, _, pure) := (← inferType proof).eq? | return none
+    return some { expr := pure, proof? := proof }
+  catch _ =>
+    show TacticM _ from saved.restore
+    return none
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
   let (l, r) ← sides g
   if ← withReducible <| isDefEq l r then g.assign (← mkEqRefl l); return
+  let l' ← dividedAway? l
+  let r' ← dividedAway? r
+  if l'.isSome || r'.isSome then
+    let l' := l'.getD { expr := l }
+    let r' := r'.getD { expr := r }
+    let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l'.expr r'.expr)
+    g.assign (← mkEqTrans (← l'.getProof) (← mkEqTrans m (← mkEqSymm (← r'.getProof))))
+    return ← same m.mvarId! asWritten
   let inner? (e : Expr) : Bool := (innerCondition? e).isSome
   let fallback : SameM Unit := do
     -- A constant truth value against a test is small. Refusing it would leave the split to the whole goal around it.
