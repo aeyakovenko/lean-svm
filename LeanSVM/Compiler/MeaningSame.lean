@@ -2906,14 +2906,15 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
         | none => pure (.mvar m))
     return some #[g]
   -- Where all jumps decide a truth value of the source alike, the statement is tried with that constant first.
+  -- The sources are rewritten once for both attempts.
   let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
     if 1 < js.size then
-      let told? ← attempt? do
-        let rs ← js.mapM fun j => j.goal.withContext (rewrite j)
-        withTruths? js rs
-      if let some told := told? then
-        if let some gs ← joinedRaw? js fun j => return told[(js.findIdx? (·.goal == j.goal)).getD 0]! then
-          return some gs
+      if let some rs ← attempt? (some <$> js.mapM fun j => j.goal.withContext (rewrite j)) then
+        let these (rs : Array Simp.Result) (j : Jump) : SameM Simp.Result :=
+          return rs[(js.findIdx? (·.goal == j.goal)).getD 0]!
+        if let some told ← attempt? (withTruths? js rs) then
+          if let some gs ← joinedRaw? js (these told) then return some gs
+        return ← joinedRaw? js (these rs)
     joinedRaw? js rewrite
   let joinedAs? (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
     let some rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j)) | return none
