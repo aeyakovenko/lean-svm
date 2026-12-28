@@ -2024,6 +2024,8 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
               ((proofs.find? (·.1 == i)).map (·.2)).getD e)
           | none => kept := kept.push (es, x)
       vars := kept
+      -- One can be written with another that was chosen before it.
+      body := body.replace fun t => if t.isMVar then (chosen.find? (·.2.1 == t)).map (·.2.2.1) else none
     -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
     let mut linked := #[]
     for (es, x) in vars do
@@ -2187,8 +2189,11 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
       g.withContext do
         let mut proof := mkAppN m (vars.map (·.1[i]!) ++ assumed.map (·.2.1[i]!))
         -- The statement has an `if` where this jump has one of its sides.
+        -- What it is written with can be a value that was chosen itself.
         let mut now := chosen.map fun (_, _, e, _) => e.replace fun t =>
-          if t.isMVar then (vars.find? (·.2 == t)).map (·.1[i]!) else none
+          if !t.isMVar then none else match vars.find? (·.2 == t) with
+            | some (es, _) => some es[i]!
+            | none => (chosen.find? (·.2.1 == t)).map (·.1[i]!)
         for (es, _, _, proofs) in chosen, k in [0:chosen.size] do
           let f ← withLocalDeclD `y (← inferType es[i]!) fun y => do
             let values := now.set! k y
@@ -2382,20 +2387,27 @@ def namedValues (known : Array Fact) : SameM (Array (Expr × Expr × Expr) × Ar
 
 /-- `e` with every word that is computed with an `if` as what it is by all that is known, a named value by its name.
 What `e` does stays as it is written: a test on what is known can come again where the next jumps know another answer. -/
-def withWords (known : Array Fact) (e : Expr) : SameM Simp.Result := do
+def withWords (j : Jump) : SameM Simp.Result := do
+  let (l, e) ← sides j.goal
+  let known := j.known
   let (plain, values) ← namedValues known
-  let start ← replaceBy plain e
-  let mut equations := #[]
-  for w in ← openWords start.expr do
-    -- A part of one that is done.
-    if equations.any fun (w', _, _) => (w'.find? (· == w)).isSome then continue
+  -- The jump passes the number where it knows a word to be one.
+  let numbers := (← constantWords) ++ known.filterMap fun f => do
+    let (_, x, v) ← f.cond.eq?
+    guard (f.holds && x.isFVar && v.isAppOf ``OfNat.ofNat && (l.find? (· == x)).isNone)
+    return (x, v, mkApp2 (mkConst ``of_eq_true) f.cond f.proof)
+  let plain := plain ++ numbers
+  let mut out ← replaceBy plain e
+  for w in ← openWords out.expr do
+    -- It can have been a part of one that is done.
+    if (out.expr.find? (· == w)).isNone then continue
     let r ← settle known w
     let r ← r.mkEqTrans (← replaceBy plain r.expr)
     let r ← match values.find? (·.1 == r.expr) with
       | some (_, x, h) => r.mkEqTrans { expr := x, proof? := h }
       | none => pure r
-    if r.expr != w then equations := equations.push (w, r.expr, ← r.getProof)
-  start.mkEqTrans (← replaceBy equations start.expr)
+    if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
+  return out
 
 /-- `e` with `x` for `x + 0`. -/
 def withoutZeros (e : Expr) : MetaM Simp.Result := do
@@ -2541,6 +2553,11 @@ def withPlainValues (jumps : Array Jump) : MetaM (Array Jump) := do
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
+  -- One that cannot be is not joined: it would only make the statement about the others weaker.
+  let jumps ← if jumps.size < 2 then pure jumps else jumps.filterM fun j => j.goal.withContext do
+    let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
+    j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
+    return false
   let jumps ← withPlainValues jumps
   -- The source of a single jump stays as it is written: a test that comes again later is not decided there, and the
   -- next join can still see it.
@@ -2578,7 +2595,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
     j'.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   -- First without rewriting what is done with a word that is `0` in some of them: others can have more there.
   if let some gs ← joinedAs? fun j => do
-    let r ← withWords j.known (← sides j.goal).2
+    let r ← withWords j
     r.mkEqTrans (← takeBranches (dropped j) r.expr) then return gs
   if let some gs ← joined? jumps fun j => do settle (dropped j) (← sides j.goal).2 then return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
@@ -2593,7 +2610,7 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
     j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
-    if let some gs ← joinedAs? fun j => do withWords j.known (← sides j.goal).2 then return gs
+    if let some gs ← joinedAs? fun j => do withWords j then return gs
     if let some gs ← joined? jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
