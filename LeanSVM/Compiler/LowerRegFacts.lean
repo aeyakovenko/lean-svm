@@ -780,9 +780,87 @@ private def bindFactsFast (original fs : List RegFact) (bs : List (VReg × VReg)
   | none => rfl
   | some r => simp only [h2 r]
 
+/-! `bindFacts` as the kernel runs it for block parameters: the destinations and the sources as the bits of
+a number, so that the facts are filtered once, not once or twice for each parameter. -/
+
+private def regBits (l : List VReg) : Nat := l.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) 0
+
+private def inBits (m : Nat) (r : VReg) : Bool := Nat.beq (Nat.land (Nat.shiftRight m r) 1) 1
+
+private theorem inBits_eq_testBit (m r : Nat) : inBits m r = m.testBit r := by
+  unfold inBits Nat.testBit
+  change Nat.beq ((m >>> r) &&& 1) 1 = (1 &&& (m >>> r) != 0)
+  rw [Nat.and_comm 1, Nat.and_one_is_mod]
+  rcases Nat.mod_two_eq_zero_or_one (m >>> r) with h | h <;> rw [h] <;> rfl
+
+private theorem inBits_regBits (l : List VReg) (r : VReg) : inBits (regBits l) r = l.contains r := by
+  have : ∀ (l : List Nat) (m : Nat),
+      (l.foldl (fun m r => Nat.lor m (Nat.shiftLeft 1 r)) m).testBit r = (m.testBit r || l.contains r) := by
+    intro l
+    induction l with
+    | nil => simp
+    | cons x xs ih =>
+      intro m
+      have h1 : (Nat.lor m (Nat.shiftLeft 1 x)).testBit r = (m.testBit r || decide (x = r)) := by
+        change (m ||| 1 <<< x).testBit r = _
+        rw [Nat.testBit_or, Nat.one_shiftLeft, Nat.testBit_two_pow]
+      rw [List.foldl_cons, ih, h1, List.contains_cons]
+      by_cases h : x = r
+      · subst h; simp
+      · simp [h, beq_false_of_ne (Ne.symm h)]
+  rw [inBits_eq_testBit, regBits, this, Nat.zero_testBit, Bool.false_or]
+
+/-- What holds at the entry of a block with parameters `ps`, reached with `args`. -/
 def paramFacts (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
   let base := fs.filter (!·.isBlockLocal)
+  let bs := ps.toList.zip args.toList
+  let dests := regBits (bs.map (·.1))
+  let srcs := regBits (bs.map (·.2))
+  base.filter (fun f => match f.reg? with | some r => !inBits dests r | none => true) ++
+    bindCopies (base.filter fun f => match f.reg? with | some r => inBits srcs r | none => false) bs
+
+private theorem bindCopies_sources (original : List RegFact) (srcs : List VReg) :
+    ∀ bs : List (VReg × VReg), (∀ b ∈ bs, b.2 ∈ srcs) →
+      bindCopies (original.filter fun f => match f.reg? with | some r => srcs.contains r | none => false) bs =
+        bindCopies original bs
+  | [], _ => rfl
+  | (d, s) :: rest, h => by
+    have copies : copyFacts (original.filter fun f => match f.reg? with
+        | some r => srcs.contains r | none => false) d s = copyFacts original d s := by
+      unfold copyFacts
+      rw [List.filter_filter]
+      congr 1
+      apply List.filter_congr
+      intro f _
+      cases hr : f.reg? with
+      | none => simp
+      | some r =>
+        by_cases e : r = s
+        · subst e
+          have := h _ (List.mem_cons_self (a := (d, r)))
+          simp_all
+        · simp [e]
+    simp only [bindCopies, copies,
+      bindCopies_sources original srcs rest fun b hb => h b (List.mem_cons_of_mem _ hb)]
+
+theorem paramFacts_eq (fs : List RegFact) (ps args : Array VReg) :
+    paramFacts fs ps args = bindFacts (fs.filter (!·.isBlockLocal)) (fs.filter (!·.isBlockLocal))
+      (ps.toList.zip args.toList) := by
+  rw [bindFacts_split]
+  unfold paramFacts
+  dsimp only
+  simp only [inBits_regBits]
+  rw [bindCopies_sources _ _ _ fun b hb => List.mem_map_of_mem hb]
+  rfl
+
+/-- The compiled code runs `bindFacts`, which looks the sources up by register. -/
+private def paramFactsRun (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
+  let base := fs.filter (!·.isBlockLocal)
   bindFacts base base (ps.toList.zip args.toList)
+
+@[csimp] private theorem paramFacts_eq_run : @paramFacts = @paramFactsRun := by
+  funext fs ps args
+  exact paramFacts_eq fs ps args
 
 theorem bindFacts_sound {original fs : List RegFact} {st a : IRState}
     (ho : FactsHold original st) (h : FactsHold fs a)
@@ -821,7 +899,8 @@ theorem param_sound {fs : List RegFact} {st : IRState} (h : FactsHold fs st) (ps
         simp only [List.zip_cons_cons, List.map_cons]
         congr 1
         exact ih rest.toArray
-  simpa [paramFacts, LowerProofs.bindBlockParams, he] using
+  rw [paramFacts_eq]
+  simpa [LowerProofs.bindBlockParams, he] using
     bindFacts_sound hbase hbase rfl rfl (ps.toList.zip args.toList)
 
 structure Edge where
