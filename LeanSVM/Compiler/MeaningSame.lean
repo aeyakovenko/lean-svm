@@ -2592,23 +2592,6 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
-  -- Not all are instances of one. Those that are instances of the most general jump are joined with its source, and
-  -- the others among themselves, in the same way. The tests of the pairs are kept from above.
-  if 2 < jumps.size then
-    for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
-      let mut instances := #[]
-      let mut sources := #[]
-      let mut rest := #[]
-      for j in jumps do
-        match ← asInstance? general j with
-        | some r => do instances := instances.push j; sources := sources.push r
-        | none => rest := rest.push j
-      if instances.size < 2 || rest.isEmpty then continue
-      let some one ← joined? instances fun j => do
-        return sources[(instances.findIdx? (·.goal == j.goal)).getD 0]?.getD j.source | continue
-      let others ← if rest.size < 2 then pure (rest.map (·.goal)) else
-        withRoom do (← join rest).mapM fun g => return (← g.intros).2
-      return one ++ others
   -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
   -- A value that only some of them pass would lose what it has to do with the source.
   let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
@@ -2640,7 +2623,24 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
           if facts[0].holds then
             if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1]) then
               if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
-    return gs
+    if gs.size < jumps.size then return gs
+  -- Nothing else makes them fewer. Those that are instances of the most general jump are joined with its source, and
+  -- the others among themselves, in the same way. The tests of the pairs are kept from above.
+  if 2 < jumps.size then
+    for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
+      let mut instances := #[]
+      let mut sources := #[]
+      let mut rest := #[]
+      for j in jumps do
+        match ← asInstance? general j with
+        | some r => do instances := instances.push j; sources := sources.push r
+        | none => rest := rest.push j
+      if instances.size < 2 || rest.isEmpty then continue
+      let some one ← joined? instances fun j => do
+        return sources[(instances.findIdx? (·.goal == j.goal)).getD 0]?.getD j.source | continue
+      let others ← if rest.size < 2 then pure (rest.map (·.goal)) else
+        withRoom do (← join rest).mapM fun g => return (← g.intros).2
+      return one ++ others
   return jumps.map (·.goal)
 
 end Same
