@@ -2561,9 +2561,9 @@ def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
       return some (← factOf c (← mkAppOptM ``Classical.byContradiction #[c, h]) true)
   return none
 
-/-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named value
-by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps know
-another answer. -/
+/-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named
+value by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps
+know another answer. -/
 def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Result := do
   let l := (← sides j.goal).1
   let known := j.known
@@ -2604,7 +2604,13 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) : SameM Simp.Resu
         | some (_, x, h) => r'.mkEqTrans { expr := x, proof? := h }
         | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
-  out.mkEqTrans (← byCommon kept out.expr)
+  out ← out.mkEqTrans (← byCommon kept out.expr)
+  -- A word that is `0` now can have decided a comparison.
+  let decided ← (← openConditions out.expr).filterMapM fun c => do
+    let some (_, _, a, x) := c.app4? ``LE.le | return none
+    unless (← getUInt64Value? a) == some 0 do return none
+    return some (← factOf c (mkApp (mkConst ``UInt64.zero_le) x) true)
+  out.mkEqTrans (← takeBranches decided out.expr)
 
 /-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
 def withoutZeros (e : Expr) : MetaM Simp.Result := do
@@ -2762,9 +2768,6 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
   let jumps ← withPlainValues jumps
-  -- The source of a single jump stays as it is written: a test that comes again later is not decided there, and the
-  -- next join can still see it.
-  if jumps.size < 2 then return jumps.map (·.goal)
   -- A jump stays as it is until it is clear with which source it is joined.
   let withSource (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Array (MVarId × Simp.Result)) :=
     js.mapM fun j => j.goal.withContext do
@@ -2797,19 +2800,18 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       return gs
   let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
   let common (x : FVarId) : Bool := ctxs.all (·.contains x)
-  -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so that
-  -- a test on the rest is still there where the jumps of a later join know different answers.
+  -- The source of a single jump keeps its tests: one that comes again later is not decided here, and the next join can
+  -- still see it.
+  if jumps.size < 2 then
+    return (← joined? jumps fun j => do withWords common j (← sides j.goal).2).getD (jumps.map (·.goal))
+  -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
+  -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
     j'.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if let some gs ← joinedAs? fun j => do
     let r ← takeBranches (dropped j) (← sides j.goal).2
     let r ← r.mkEqTrans (← withWords common j r.expr)
-    -- A word that is `0` now can have decided a comparison.
-    let decided ← (← openConditions r.expr).filterMapM fun c => do
-      let some (_, _, a, x) := c.app4? ``LE.le | return none
-      unless (← getUInt64Value? a) == some 0 do return none
-      return some (← factOf c (mkApp (mkConst ``UInt64.zero_le) x) true)
-    let r ← r.mkEqTrans (← takeBranches (dropped j ++ decided) r.expr)
+    let r ← r.mkEqTrans (← takeBranches (dropped j) r.expr)
     r.mkEqTrans (← normal r.expr) then return gs
   if let some gs ← joined? jumps fun j => do settle (dropped j) (← sides j.goal).2 then return gs
   if let some gs ← joined? jumps fun j => return j.source then return gs
