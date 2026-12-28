@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.MeaningSame
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Compiler.MeaningSame
 import LeanSVM.Math
@@ -317,5 +318,36 @@ run_elab do
     let r ← LeanSVM.Compiler.Meaning.Same.head (fun e => pure { expr := e }) e
     unless written r.expr ≤ written e do
       throwError "the rest is written again: {written e} nodes, {written r.expr} after"
+
+def boundKept : SolanaM Unit := pure ()
+
+/-- Ten words, each written as the least of itself and the largest one, as a saturating subtraction gives it. That no
+word is above the largest one takes all these branches away; splitting them would take more than there are splits. -/
+def boundSource (x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 : UInt64) : SolanaM Unit := do
+  let b0 := if (if 18446744073709551615 ≤ x0 then x0 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x0 else 18446744073709551615
+  let b1 := if (if 18446744073709551615 ≤ x1 then x1 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x1 else 18446744073709551615
+  let b2 := if (if 18446744073709551615 ≤ x2 then x2 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x2 else 18446744073709551615
+  let b3 := if (if 18446744073709551615 ≤ x3 then x3 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x3 else 18446744073709551615
+  let b4 := if (if 18446744073709551615 ≤ x4 then x4 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x4 else 18446744073709551615
+  let b5 := if (if 18446744073709551615 ≤ x5 then x5 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x5 else 18446744073709551615
+  let b6 := if (if 18446744073709551615 ≤ x6 then x6 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x6 else 18446744073709551615
+  let b7 := if (if 18446744073709551615 ≤ x7 then x7 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x7 else 18446744073709551615
+  let b8 := if (if 18446744073709551615 ≤ x8 then x8 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x8 else 18446744073709551615
+  let b9 := if (if 18446744073709551615 ≤ x9 then x9 - 18446744073709551615 else 0) ≤ 18446744073709551615
+    then x9 else 18446744073709551615
+  if b0 + b1 + b2 + b3 + b4 + b5 + b6 + b7 + b8 + b9 = x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + x8 + x9 then pure () else SolanaM.fail 103
+
+example : (fun _ _ _ _ _ _ _ _ _ _ : UInt64 => boundKept) = boundSource := by
+  funext x0 x1 x2 x3 x4 x5 x6 x7 x8 x9
+  svm_same [boundKept] [] []
 
 end LeanSVM.Verify.MeaningJoinTest

@@ -13,6 +13,10 @@ initialize Lean.registerTraceClass `svm.same
 
 namespace LeanSVM.Compiler.Meaning
 
+/-- Every word is at most the largest one. -/
+theorem le_u64Max (a : UInt64) : (a ≤ 18446744073709551615) = True :=
+  eq_true (UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt_succ a.toNat_lt))
+
 theorem src_bind_assoc {α β γ : Type} (x : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
     (x >>= f) >>= g = x >>= fun a => f a >>= g := by
   funext s
@@ -2692,7 +2696,7 @@ elab_rules : tactic
     let own := (sourceDefs env kept (← Same.sides g).2).filter fun n => !kept.contains n && !copies.contains n
     let defs := own ++ copies
     let stx ← `(tactic| simp (config := { failIfUnchanged := false, implicitDefEqProofs := false }) only [
-      UInt64.add_zero, UInt64.zero_add, UInt64.mul_zero, UInt64.zero_mul,
+      UInt64.add_zero, UInt64.zero_add, UInt64.mul_zero, UInt64.zero_mul, le_u64Max,
       src_bind_assoc, src_pure_bind, src_pure_bind', src_fail_bind, dite_eq_ite,
       ite_band, ite_bor, ite_beq, ite_bxor, ite_bnot, ite_andP, ite_not, ite_iteBool,
       ite_iteProp, bool_and, bool_or, bool_not, bool_beq, eq_self, ne_eq, bne, ge_iff_le,
