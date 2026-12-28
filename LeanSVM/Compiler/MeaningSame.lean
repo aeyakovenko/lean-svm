@@ -2075,8 +2075,9 @@ def byCommon (common : FVarId → Bool) (e : Expr) : MetaM Simp.Result := do
     out ← out.mkEqTrans (← replaceBy #[equation] out.expr)
   return out
 
-/-- The words in `e` that are computed with an `if`, the long ones first. -/
-def openWords (e : Expr) : MetaM (Array Expr) := do
+/-- The words in `e` that are computed with an `if`, or the terms of another kind that `wanted` tells, the long ones
+first. -/
+def openWords (e : Expr) (wanted : Expr → MetaM Bool := isWord) : MetaM (Array Expr) := do
   let mut out := #[]
   let mut seen : Std.HashSet Expr := {}
   let mut todo := #[e]
@@ -2085,7 +2086,7 @@ def openWords (e : Expr) : MetaM (Array Expr) := do
     todo := todo.pop
     if seen.contains e then continue
     seen := seen.insert e
-    if e.isAppOfArity ``ite 5 && !e.hasLooseBVars then if ← isWord e then out := out.push e
+    if e.isAppOfArity ``ite 5 && !e.hasLooseBVars then if ← wanted e then out := out.push e
     todo := todo ++ match e with
       | .app .. => e.getAppArgs
       | .lam _ _ b _ | .mdata _ b | .proj _ _ b => #[b]
@@ -2602,6 +2603,22 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out.mkEqTrans (← byCommon kept out.expr)
 
+/-- The sources `rs` of the jumps, with the flags decided that each jump knows to be the same, though each by facts of its
+own: the block is then passed what is decided already, and the statement would not say why it is so. -/
+def withFlags (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Array Simp.Result) := do
+  let flags ← (jumps.zip rs).mapM fun (j, r) => j.goal.withContext do
+    openWords r.expr fun e => return (e.getArg! 0).isConstOf ``Bool
+  let n := (flags[0]?.getD #[]).size
+  unless flags.all (·.size == n) do return rs
+  let mut rs := rs
+  for k in [0:n] do
+    let settled ← (jumps.zip flags).mapM fun (j, own) => j.goal.withContext do settledWord j.known own[k]!
+    let some value := settled[0]?.map (·.expr) | return rs
+    unless value.isConst && settled.all (·.expr == value) do continue
+    rs ← (jumps.zip (flags.zip (settled.zip rs))).mapM fun (j, own, w, r) => j.goal.withContext do
+      r.mkEqTrans (← replaceBy #[(own[k]!, value, ← w.getProof)] r.expr)
+  return rs
+
 /-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
 def withoutZeros (e : Expr) : MetaM Simp.Result := do
   let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.or_zero, ``UInt64.zero_or].foldlM (·.addConst ·)
@@ -2815,8 +2832,13 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
     j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
-    if let some gs ← joined? jumps fun j => do
-      settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
+    let rewritten? ← attempt? do
+      let rs ← jumps.mapM fun j => j.goal.withContext do
+        settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2
+      return some (← withFlags jumps rs)
+    if let some rewritten := rewritten? then
+      if let some gs ← joined? jumps fun j =>
+        return rewritten[(jumps.findIdx? (·.goal == j.goal)).getD 0]! then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
