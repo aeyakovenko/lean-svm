@@ -824,4 +824,9 @@ theorem impossibleOnce : ruledOut = fun a b c d w p => (do
 
 run_meta oneStatement ``impossibleOnce ``storeHalf
 
+/-- The premise asks only that `a` is not 0, and what is known says that neither `a = 0` nor `b = c`. -/
+example (a b c : UInt64) (p : Ptr) (implied : ¬a = 0 → b = c) (_h : ¬(a = 0 ∨ b = c)) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
