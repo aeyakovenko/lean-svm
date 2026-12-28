@@ -587,4 +587,34 @@ example : restStores = restFails := by
   funext s d p
   svm_same [restStores] [] []
 
+/-- What is computed with `x`: a source that knows `x` can have the finished number. -/
+def storeEighths (x m : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 8 x
+  if x >>> 3 * 7 ≤ m then storeU64 p 0 (x >>> 3 * 7) else SolanaM.fail 6
+
+/-- After the join, `x` is 40 only where `k` is 0. -/
+def eighthsAgain (k x m : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 32 x
+  if k = 0 then storeEighths x m p else loadU64 p 40 >>= fun w => storeEighths w m p
+
+def eighthsPaths (k m : UInt64) (p : Ptr) : SolanaM Unit :=
+  if k = 0 then loadU64 p 16 >>= fun v => if v = 40 then eighthsAgain k v m p else SolanaM.fail 5
+  else loadU64 p 24 >>= fun v => eighthsAgain k v m p
+
+theorem numberOnce : eighthsPaths = fun k m p => (do
+    let v ← if k = 0 then (do
+        let v ← loadU64 p 16
+        if v = 40 then pure v else SolanaM.fail 5)
+      else loadU64 p 24
+    storeU64 p 32 v
+    let (v, s) ← if k = 0 then pure (v, (35 : UInt64)) else (do
+      let w ← loadU64 p 40
+      pure (w, w >>> 3 * 7))
+    storeU64 p 8 v
+    if s ≤ m then storeU64 p 0 s else SolanaM.fail 6) := by
+  funext k m p
+  svm_same [eighthsPaths, eighthsAgain, storeEighths] [] []
+
+run_meta oneStatement ``numberOnce ``storeEighths
+
 end LeanSVM.Verify.MeaningJoinTest

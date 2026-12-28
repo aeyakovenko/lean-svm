@@ -2099,15 +2099,15 @@ partial def generalised? (common : FVarId → Bool) (vars : Array (Array Expr ×
   return mkAppN t.getAppFn args
 
 /-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
-they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value there. -/
-def writtenWith? (normal : Expr → MetaM Simp.Result) (goals : Array MVarId) (common : FVarId → Bool)
+they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value by what is known there. -/
+def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool)
     (es ms : Array Expr) (y : Expr) : MetaM (Option (Expr × Array Expr)) := do
   for e in es, m in ms do
     if m.isAppOf ``OfNat.ofNat || (e.find? (· == m)).isNone then continue
     let put (z : Expr) : Expr := e.replace fun t => if t == m then some z else none
     if mentions (!common ·) (put y) then continue
     let proofs ← (goals.zip (es.zip ms)).mapM fun (g, e', m') => g.withContext do
-      let r ← normal (put m')
+      let r ← env.settle (← conditions) (put m')
       if r.expr == e' then return some (← mkExpectedTypeHint (← r.getProof) (← mkEq (put m') e')) else return none
     if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
   return none
@@ -2222,7 +2222,7 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           chosen := chosen.push (es, x, e, proofs)
         else if let some (e, proofs) ← vars.findSomeM? fun (ms, y) => do
             if (l.find? (· == y)).isNone || !(← isDefEq (← inferType y) α) then return none
-            writtenWith? env.normal goals common es ms y then
+            writtenWith? env goals common es ms y then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
         else match byAll? with
