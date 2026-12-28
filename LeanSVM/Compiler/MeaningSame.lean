@@ -416,6 +416,8 @@ structure State where
   /-- The settled form of a word of a source, by the word and the proofs of the facts it was settled with. The attempts
   at a join, and the joins after a split, ask for the same. -/
   words : Std.HashMap (Expr × Array Expr) Simp.Result := {}
+  /-- What the facts about named values decide of a condition, in the same way. -/
+  decided : Std.HashMap (Expr × Array Expr) (Option Fact) := {}
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
   apart : Std.HashSet (JumpKey × JumpKey) := {}
   /-- The settled form of a fact with an `if`, by the proof of the fact, with the proofs of the other facts it was
@@ -2744,6 +2746,33 @@ def namedValues (shared : FVarId → Bool) (known : Array Fact) :
       else plain := plain.push (x, r.expr, ← mkEqSymm h)
   return (plain, values)
 
+/-- Whether `c` holds, if a fact about named values would be wrong otherwise: `x ≤ y` is known not to hold, and both are
+`0` where `c` holds. -/
+def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
+  let asks (e : Expr) : Bool := (e.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+  -- The names whose value has an `if` on `c`. Only what is about one of them is written out.
+  let named ← (← getLCtx).foldlM (init := ({} : FVarIdSet)) fun out d => do
+    unless d.userName.eraseMacroScopes == valueName do return out
+    let some (_, v, .fvar x) := (← instantiateMVars d.type).eq? | return out
+    return if asks v || mentions out.contains v then out.insert x else out
+  let about ← known.filterMapM fun f => do
+    unless asks f.cond || mentions named.contains f.cond do return none
+    let r ← byCommon (fun x => mentions (· == x) c) f.cond
+    unless asks r.expr do return none
+    return some { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+  for f in about do
+    for holds in [true, false] do
+      let h? ← attempt? <| withLimit 200 <| withLocalDeclD `hc (if holds then c else mkNot c) fun h => do
+        let own ← factOf c h holds
+        let r ← takeBranches #[own] f.cond
+        let f := { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+        let some wrong ← wrongNumbers? #[own, f] | return none
+        return some (← mkLambdaFVars #[h] wrong)
+      let some h := h? | continue
+      if holds then return some (← factOf c h false)
+      return some (← factOf c (← mkAppOptM ``Classical.byContradiction #[c, h]) true)
+  return none
+
 /-- `settle` for a word, once for the same facts. -/
 def settledWord (known : Array Fact) (w : Expr) : SameM Simp.Result := do
   let key := (w, known.map (·.proof))
@@ -2751,6 +2780,14 @@ def settledWord (known : Array Fact) (w : Expr) : SameM Simp.Result := do
   let r ← settle known w
   modify fun s => { s with words := s.words.insert key r }
   return r
+
+/-- `byValues?`, once for the same facts. -/
+def decidedByValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
+  let key := (c, known.map (·.proof))
+  if let some f := (← get).decided[key]? then return f
+  let f ← byValues? known c
+  modify fun s => { s with decided := s.decided.insert key f }
+  return f
 
 /-- `e`, a source of `j`, with every word that is computed with an `if` as what it is by all that is known, a named
 value by its name. What `e` does stays as it is written: a test on what is known can come again where the next jumps
@@ -2781,6 +2818,10 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
     !about.isEmpty && about.all fun x => numbers.any (·.1 == .fvar x)) e
   out ← out.mkEqTrans (← replaceBy plain out.expr)
   let words ← openWords out.expr
+  let asked := (← words.mapM fun w => openConditions w).flatten.toList.eraseDups.toArray
+  let more ← asked.filterMapM fun c => do
+    if known.any (·.cond == c) then return none else decidedByValues? known c
+  let further ← if more.isEmpty then pure #[] else (·.2) <$> namedValues shared (known ++ more)
   for w in words do
     -- It can have been a part of one that is done.
     if (out.expr.find? (· == w)).isNone then continue
@@ -2788,7 +2829,14 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
     let r ← r.mkEqTrans (← replaceBy plain r.expr)
     let r ← match values.find? (·.1 == r.expr) with
       | some (_, x, h) => r.mkEqTrans { expr := x, proof? := h }
-      | none => pure r
+      | none => do
+        if more.isEmpty then pure r else
+        -- What follows from the facts about other values is used only for a value that this jump alone has: the other
+        -- jumps still have the test.
+        let r' ← r.mkEqTrans (← settledWord (known ++ more) r.expr)
+        match further.find? (·.1 == r'.expr) with
+        | some (_, x, h) => r'.mkEqTrans { expr := x, proof? := h }
+        | none => pure (if r'.expr.isFVar && !common r'.expr.fvarId! then r' else r)
     if onlyNames && !r.expr.isFVar then continue
     if r.expr != w then out ← out.mkEqTrans (← replaceBy #[(w, r.expr, ← r.getProof)] out.expr)
   out.mkEqTrans (← byCommon kept out.expr)
