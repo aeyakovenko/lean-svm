@@ -378,6 +378,8 @@ structure Env where
   simprocs : Simp.SimprocsArray
   /-- What `testsOf` has found, for the whole run: it goes through every block that can follow. -/
   tests : IO.Ref (Std.HashMap (Name × Array (Option Bool)) (Array Nat))
+  /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
+  allJoins : Bool
 
 /-- A condition that was matched, whether it holds, and the proof of `c = True` or `c = False`. -/
 structure Fact where
@@ -2300,7 +2302,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
             ((proofs.find? (·.1 == i)).map (·.2)).getD e)
-        else if let some (e, proofs) ← variableOfAll? common es known then
+        else if let some (e, proofs) ← if env.allJoins then variableOfAll? common es known else pure none then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
         else if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
@@ -2356,7 +2358,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     -- No condition may tell the jumps apart. But a value can be a word of the source at each of them.
     let open? ← vars.filterM fun (_, x) => do
       if linked.any (·.1 == x) then return false else isWord x
-    unless open?.isEmpty do
+    unless !env.allJoins || open?.isEmpty do
       let words ← wordsOfJumps goals common sources
       for (es, x) in open? do
         for w in words do
@@ -2627,25 +2629,26 @@ def settledSource (j : Jump) : SameM (Option Simp.Result) := do
   modify fun s => { s with settled := s.settled.insert key found }
   return found
 
-/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. An `if` that `known`
-decides, or on `0 ≤ x`, counts as its branch. Equal parts are passed over, and each pair of parts is looked at once. -/
-partial def otherShape (known : Array Fact) (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
-  let rec branch (e : Expr) : Expr := Id.run do
+/-- Whether `x` has a constant where `y` has another one, such as `pure ()` against an `if`. With `known?`, an `if`
+that it decides, or on `0 ≤ x`, counts as its branch. Equal parts are passed over, and each pair of parts is looked at
+once. -/
+partial def otherShape (known? : Option (Array Fact)) (x y : Expr) : StateM (Std.HashSet (Expr × Expr)) Bool := do
+  let rec branch (known : Array Fact) (e : Expr) : Expr := Id.run do
     unless e.isAppOfArity ``ite 5 do return e
     let c := e.getArg! 1
-    if c.isAppOfArity ``LE.le 4 && c.getArg! 2 == toExpr (0 : UInt64) then return branch (e.getArg! 3)
+    if c.isAppOfArity ``LE.le 4 && c.getArg! 2 == toExpr (0 : UInt64) then return branch known (e.getArg! 3)
     let some f := known.find? (·.cond == c) | return e
-    return branch (e.getArg! (if f.holds then 3 else 4))
-  let (x, y) := (branch x, branch y)
+    return branch known (e.getArg! (if f.holds then 3 else 4))
+  let (x, y) := (known?.elim x (branch · x), known?.elim y (branch · y))
   if x == y || (← get).contains (x, y) then return false
   modify (·.insert (x, y))
   if let (.const n _, .const m _) := (x.getAppFn, y.getAppFn) then
     if n != m || x.getAppNumArgs != y.getAppNumArgs then return true
     for a in x.getAppArgs, b in y.getAppArgs do
-      if ← otherShape known a b then return true
+      if ← otherShape known? a b then return true
     return false
   match x, y with
-  | .lam _ t b _, .lam _ u c _ => return (← otherShape known t u) || (← otherShape known b c)
+  | .lam _ t b _, .lam _ u c _ => return (← otherShape known? t u) || (← otherShape known? b c)
   | _, _ => return false
 
 /-- Whether the jump `a` knows the opposite of what `b` knows: they are in different cases. -/
@@ -2662,7 +2665,8 @@ def asInstance? (general j : Jump) : SameM (Option Simp.Result) := do
   let found : Option Simp.Result ← do
     let some (r', same) ← attempt? (writtenAsInstance? general j) | pure none
     if same then pure (some { expr := r' }) else
-      if opposed general j && (otherShape j.known (← sides j.goal).2 r').run' {} then pure none else
+      let known? := if (← read).allJoins then some j.known else none
+      if opposed general j && (otherShape known? (← sides j.goal).2 r').run' {} then pure none else
       let some mine ← settledSource j | pure none
       attempt? <| j.goal.withContext do
         let other ← settleAll j.known r'
@@ -2840,7 +2844,7 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
   out ← out.mkEqTrans (← replaceBy plain out.expr)
   let words ← openWords out.expr
   let asked := (← words.mapM fun w => openConditions w).flatten.toList.eraseDups.toArray
-  let more ← asked.filterMapM fun c => do
+  let more ← if !(← read).allJoins then pure #[] else asked.filterMapM fun c => do
     if known.any (·.cond == c) then return none else decidedByValues? known c
   let further ← if more.isEmpty then pure #[] else (·.2) <$> namedValues shared (known ++ more)
   for w in words do
@@ -3074,7 +3078,7 @@ def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (A
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
-  let jumps ← if jumps.size < 2 then pure jumps else jumps.filterM fun j => j.goal.withContext do
+  let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
     let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
@@ -3149,7 +3153,8 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
   let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
     j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
-    if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
+    if (← read).allJoins then
+      if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
     if let some gs ← joined? jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
@@ -3355,17 +3360,31 @@ elab_rules : tactic
           let proof ← instantiateMVars (mkMVar proved)
           used.assign (← mkAuxTheorem (← used.getType) proof)
     replaceMainGoal []
-    let known : Same.Env := {
+    let tests ← IO.mkRef {}
+    let known (allJoins : Bool) : Same.Env := {
+      allJoins
+      tests
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
       rules := ctx
       defs := defs.foldl NameSet.insert {}
-      simprocs := simprocs
-      tests := ← IO.mkRef {} }
+      simprocs := simprocs }
     let named : Same.SameM Unit := tryCatchRuntimeEx run fun e => do
       let some why := (← get).failed.back? | throw e
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
-    discard <| (named.run known).run {}
+    let attempt (allJoins : Bool) : TacticM Unit := withCurrHeartbeats do
+      tests.set {}
+      discard <| (named.run (known allJoins)).run {}
+    -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
+    -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. Then all of the
+    -- function is done once more without them. The kernel checks each theorem at once, so that a refusal of its
+    -- counts here too.
+    withOptions (Elab.async.set · false) do
+      let before ← Tactic.saveState
+      tryCatchRuntimeEx (attempt true) fun e => do
+        before.restore
+        trace[svm.same] "once more with the plain joins only, after: {e.toMessageData}"
+        attempt false
 
 
 /-! ### A property of every block
