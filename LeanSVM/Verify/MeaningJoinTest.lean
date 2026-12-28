@@ -509,4 +509,16 @@ theorem linkOnce : flagPaths = fun a b p => (do
 run_meta oneStatement ``linkOnce ``keepFlag
 
 
+/-- A word times the sum of two others, divided by that sum: the word itself, where the sum is not zero. -/
+def takenWhole (x p q : UInt64) : SolanaM UInt64 := Math.mulDiv64 x (p + q) (p + q)
+
+example (x p q w : UInt64) (hw : 0 < w) (h : 0 < p + q) : takenWhole x p q = Math.mulDiv64 x w w := by
+  svm_same [takenWhole] [] []
+
+/-- The same with the word on the right of the product. -/
+def takenFirst (x w : UInt64) : SolanaM UInt64 := Math.mulDiv64 w x w
+
+example (x w : UInt64) (hw : ¬w = 0) : takenFirst x w = pure x := by
+  svm_same [takenFirst] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
