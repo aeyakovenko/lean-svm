@@ -383,6 +383,9 @@ structure State where
   settled : Std.HashMap JumpKey (Option Simp.Result) := {}
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
   apart : Std.HashSet (JumpKey × JumpKey) := {}
+  /-- The settled form of a fact with an `if`, by the proof of the fact, with the proofs of the other facts it was
+  settled with. The latest is first. -/
+  nested : Std.HashMap Expr (List (Std.HashSet Expr × Fact)) := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -621,24 +624,30 @@ def withUsualInstance? (e : Expr) : MetaM (Option Simp.Result) := do
 /-- Takes the known branch of every `if` on a condition in `facts`, and changes nothing else: an `if` that comes
 later in the source has to stay as it is written, since the jumps to a join point are compared. -/
 def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
+  -- Looked at for every part of `e`, so what is known is found by its hash, not one fact after the other.
+  let mut conds : Std.HashMap Expr Fact := {}
+  let mut lefts : Std.HashSet Expr := {}
+  let mut bools : Std.HashMap Expr Fact := {}
+  for f in facts do
+    conds := conds.insertIfNew f.cond f
+    if let some (_, b, t) := f.cond.eq? then
+      lefts := lefts.insert b
+      if t.isConstOf ``true && !b.isConst then bools := bools.insertIfNew b f
   let known? (c : Expr) : SimpM (Option (Bool × Expr)) := do
     -- The source may still have `b ≥ a` where `a ≤ b` is known.
     let c := match c.getAppFnArgs with
       | (``GE.ge, #[α, i, a, b]) => mkApp4 (.const ``LE.le c.getAppFn.constLevels!) α i b a
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
-    for f in facts do
-      if f.cond.getAppFn == c.getAppFn && f.cond.getAppNumArgs == c.getAppNumArgs then
-        if ← withReducible <| isDefEq f.cond c then
-          let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
-          return some (f.holds, h)
-    return none
+    let some f := conds[c]? | return none
+    let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
+    return some (f.holds, h)
   -- Nothing is known about a value that is bound further in. So most of what follows is not entered, which can be
   -- too deep for Lean.
   let concerned (e : Expr) : Bool := (e.find? fun e =>
     e.isAppOf ``ite && e.getAppNumArgs ≥ 2 && !(e.getArg! 1).hasLooseBVars ||
       e.isAppOf ``Decidable.decide && e.getAppNumArgs ≥ 1 && !(e.getArg! 0).hasLooseBVars ||
-      facts.any fun f => (f.cond.eq?.map fun (_, b, _) => b == e).getD false).isSome
+      lefts.contains e).isSome
   let pre (e : Expr) : SimpM Simp.Step := do
     if e.isLambda && !concerned e then return .done { expr := e }
     let a := e.getAppArgs
@@ -664,11 +673,9 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
         expr := mkConst (if holds then ``false else ``true)
         proof? := ← mkAppOptM ``bne_known #[none, a[1]!, none, a[2]!, a[3]!, c, h] }
     -- A `Bool` that was matched is a constant from there on.
-    for f in facts do
-      if let some (_, b, t) := f.cond.eq? then
-        if b == e && t.isConstOf ``true && !e.isConst then
-          if f.holds then return .done { expr := t, proof? := ← mkOfEqTrue f.proof }
-          return .done { expr := mkConst ``false, proof? := ← mkAppM ``eq_false_of_ne_true #[← mkOfEqFalse f.proof] }
+    if let some f := bools[e]? then
+      if f.holds then return .done { expr := mkConst ``true, proof? := ← mkOfEqTrue f.proof }
+      return .done { expr := mkConst ``false, proof? := ← mkAppM ``eq_false_of_ne_true #[← mkOfEqFalse f.proof] }
     return .continue
   let ctx ← Simp.mkContext { zeta := false, iota := false, beta := false, proj := false }
   let post (e : Expr) : SimpM Simp.Step := do
@@ -1035,12 +1042,38 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
 def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
   (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
-/-- What is known, where a condition that has an `if` itself is in its form under the others. -/
+/-- Whether what `f` says can change the form of `e`: one of the things it compares stands there. -/
+def concerns (f : Fact) (e : Expr) : Bool :=
+  let c := f.cond.not?.getD f.cond
+  let compared := match c.getAppFnArgs with
+    | (``Eq, #[_, a, b]) => #[a, b]
+    | (``LE.le, #[_, _, a, b]) => #[a, b]
+    | (``LT.lt, #[_, _, a, b]) => #[a, b]
+    | _ => #[c]
+  -- A constant such as `true` or `0` stands everywhere.
+  let compared := compared.filter (·.hasFVar)
+  compared.isEmpty || compared.any fun x => (e.find? (· == x)).isSome
+
+/-- What is known, where a condition that has an `if` itself is in its form under the others.
+
+One split adds few facts, so the form found above it is taken again where none of them `concerns` it. -/
 def settledConditions : SameM (Array Fact) := do
   let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
+  let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
+  let lctx ← getLCtx
+  let inScope (e : Expr) : Bool := (collectFVars {} e).fvarIds.all lctx.contains
   return plain ++ (← nested.mapM fun f => do
-    let c ← settle plain f.cond
-    return { f with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof })
+    let entries := (← get).nested.getD f.proof []
+    -- An entry of a sibling case has facts that are not known here.
+    let found := entries.find? fun (used, out) =>
+      used.toList.all proofs.contains && inScope out.proof && inScope out.cond
+    let start := (found.map (·.2)).getD f
+    if let some (used, out) := found then
+      unless plain.any (fun g => !used.contains g.proof && concerns g out.cond) do return out
+    let c ← settle plain start.cond
+    let out := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
+    modify fun s => { s with nested := s.nested.insert f.proof ((proofs, out) :: entries) }
+    return out)
 
 /-- What a fact about two words or bytes says about numbers. -/
 def orderFact? (f : Fact) : MetaM (Option Expr) := do
