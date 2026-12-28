@@ -2354,20 +2354,26 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
         for (p, _, n) in known[there[0]!]! do
-          if n == valueName || n == impliedName || p == a || p.hasExprMVar || mentions (!common ·) p then continue
-          if assumed.any (·.1 == p) then continue
+          if n == valueName || n == impliedName || p == a || p.hasExprMVar then continue
+          -- What a jump knows about a word that it passes is known about the variable for that word.
+          let own (t : Expr) : Bool := t.isFVar && !common t.fvarId!
+          let p := p.replace fun t => (vars.find? fun (es, _) => own t && es[there[0]!]! == t).map (·.2)
+          let atJump (i : Nat) : Expr := p.replace fun t => (vars.find? (·.2 == t)).map (·.1[i]!)
+          if mentions (!common ·) p || assumed.any (·.1 == p) then continue
           unless inSource || (testedWords.any fun x => (p.find? (· == x)).isSome) do continue
+          let statement ← mkArrow a p
+          if assumed.any (·.1 == statement) then continue
           let proofs ← sides.mapM fun (i, here, h) => goals[i]!.withContext do
             if here == side then
-              let some (_, h, _) := known[i]!.find? (·.1 == p) | return none
+              let some (_, h, _) := known[i]!.find? (·.1 == atJump i) | return none
               return some (i, .lam `h a h .default)
             withLocalDeclD `h a fun h' => do
               let wrong := if side then mkApp h h' else mkApp h' h
-              return some (i, ← mkLambdaFVars #[h'] (← mkFalseElim p wrong))
+              return some (i, ← mkLambdaFVars #[h'] (← mkFalseElim (atJump i) wrong))
           unless proofs.all (·.isSome) do continue
           let proofs := proofs.filterMap id
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
-          assumed := assumed.push (← mkArrow a p, ordered, impliedName)
+          assumed := assumed.push (statement, ordered, impliedName)
         -- A word that is the same constant in all of them, where the others pass something else. A jump passes the
         -- constant as written, or a word that it knows to be the constant.
         for (es, x) in vars do

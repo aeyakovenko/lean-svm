@@ -617,4 +617,27 @@ theorem numberOnce : eighthsPaths = fun k m p => (do
 
 run_meta oneStatement ``numberOnce ``storeEighths
 
+/-- Stores what is passed, unless it is 0. -/
+def storeSome (x : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 8 x
+  if x = 0 then SolanaM.fail 5 else storeU64 p 0 x
+
+def somePaths (a : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a = 0 then loadU64 p 16 >>= fun v => if v = 0 then SolanaM.fail 6 else storeSome v p
+  else loadU64 p 24 >>= fun v => storeSome v p
+
+/-- One path has asked for its own word, and its source does not ask again: the statement for both keeps
+`a = 0 → x ≠ 0`. Without that it would be false. -/
+theorem someOnce : somePaths = fun a p => (do
+    let v ← if a = 0 then (do
+        let v ← loadU64 p 16
+        if v = 0 then SolanaM.fail 6 else pure v)
+      else loadU64 p 24
+    storeU64 p 8 v
+    if a = 0 then storeU64 p 0 v else if v = 0 then SolanaM.fail 5 else storeU64 p 0 v) := by
+  funext a p
+  svm_same [somePaths, storeSome] [] []
+
+run_meta oneStatement ``someOnce ``storeSome
+
 end LeanSVM.Verify.MeaningJoinTest
