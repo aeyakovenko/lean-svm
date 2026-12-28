@@ -675,4 +675,32 @@ theorem variableOnce : smallPaths = fun a v p => (do
 
 run_meta oneStatement ``variableOnce ``storeSmall
 
+/-- A path that the facts rule out only together, with a value that the source does not have: it is no part of the
+statement about the others. -/
+def storeHalf (h d : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 h
+  if d = 9 then storeU64 p 8 1 else storeU64 p 8 2
+
+def ruledOut (a b c d w : UInt64) (p : Ptr) : SolanaM Unit := do
+  if a ≤ b then
+    if b ≤ c then
+      if c < a then storeHalf 7 d p else do
+        let v ← loadU64 p 16
+        if v = w then storeHalf v d p else do
+          let u ← loadU64 p 24
+          storeHalf u d p
+    else SolanaM.fail 1
+  else SolanaM.fail 1
+
+theorem impossibleOnce : ruledOut = fun a b c d w p => (do
+    if a ≤ b then (if b ≤ c then pure () else SolanaM.fail 1) else SolanaM.fail 1
+    let v ← loadU64 p 16
+    let h ← if v = w then pure v else loadU64 p 24
+    storeU64 p 0 h
+    if d = 9 then storeU64 p 8 1 else storeU64 p 8 2) := by
+  funext a b c d w p
+  svm_same [ruledOut, storeHalf] [] []
+
+run_meta oneStatement ``impossibleOnce ``storeHalf
+
 end LeanSVM.Verify.MeaningJoinTest

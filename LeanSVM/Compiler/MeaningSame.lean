@@ -3034,6 +3034,11 @@ def withTruths? (jumps : Array Jump) (rs : Array Simp.Result) : SameM (Option (A
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
+  -- One that cannot be is not joined: it would only make the statement about the others weaker.
+  let jumps ← if jumps.size < 2 then pure jumps else jumps.filterM fun j => j.goal.withContext do
+    let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
+    j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
+    return false
   let jumps ← withPlainValues jumps
   -- A jump stays as it is until it is clear with which source it is joined.
   let withSource (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Array (MVarId × Simp.Result)) :=
