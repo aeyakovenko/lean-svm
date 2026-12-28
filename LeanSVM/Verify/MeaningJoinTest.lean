@@ -503,6 +503,43 @@ example : passSum = passSumSource := by
   funext s c p q o
   svm_same [passSum, passedSum] [] []
 
+/-- Two branches that come together. One is reached with `p + q` from a block that is proved once, so it knows that
+this is the word it passes, and its source is written with that word. The other passes a loaded word. The block
+computes `p + q` again, so the common statement has to say that the passed word is `p + q` on the first branch. -/
+def linkedSum (s c p q w : UInt64) (o : Ptr) : SolanaM Unit := do
+  storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+  storeU64 o 8 w
+  if c ≤ 1 then storeU64 o 16 1 else pure ()
+
+def linkedMiddle (s c d p q y : UInt64) (o : Ptr) : SolanaM Unit := do
+  if d ≤ 1 then storeU64 o 24 1 else pure ()
+  linkedSum s c p q y o
+
+def linkSum (s c d p q : UInt64) (o : Ptr) : SolanaM Unit :=
+  if c ≤ 1 then do
+    let x ← loadU64 o 32
+    linkedSum s c p q x o
+  else if c ≤ 2 then do
+    storeU64 o 40 2
+    linkedMiddle s c d p q (p + q) o
+  else linkedMiddle s c d p q (p + q) o
+
+def linkSumSource (s c d p q : UInt64) (o : Ptr) : SolanaM Unit :=
+  if c ≤ 1 then do
+    let x ← loadU64 o 32
+    storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+    storeU64 o 8 x
+    storeU64 o 16 1
+  else do
+    if c ≤ 2 then storeU64 o 40 2 else pure ()
+    if d ≤ 1 then storeU64 o 24 1 else pure ()
+    storeU64 o 0 (if s ≤ 1 then 7 else p + q)
+    storeU64 o 8 (p + q)
+
+example : linkSum = linkSumSource := by
+  funext s c d p q o
+  svm_same [linkSum, linkedMiddle, linkedSum] [] []
+
 /-! Paths that meet in one statement: what each passes is related to what the source computes. -/
 
 /-- How many theorems about the block `b` the proof of `t` uses. -/
