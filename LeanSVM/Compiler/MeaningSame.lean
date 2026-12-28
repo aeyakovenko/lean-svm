@@ -2142,6 +2142,17 @@ partial def generalised? (common : FVarId → Bool) (vars : Array (Array Expr ×
   let args ← (Array.range n).mapM fun k => generalised? common vars (ts.map (·.getAppArgs[k]!))
   return mkAppN t.getAppFn args
 
+/-- The variable that is the value of every jump: some pass it, and the others the number that they know it to be. For
+each jump the proof. `known` has what each jump knows. -/
+def variableOfAll? (common : FVarId → Bool) (es : Array Expr) (known : Array (Array (Expr × Expr × Name))) :
+    MetaM (Option (Expr × Array Expr)) := do
+  let some e := es.find? fun e => e.isFVar && common e.fvarId! | return none
+  let proofs ← (es.zip known).mapM fun (e', facts) => do
+    if e == e' then return some (← mkEqRefl e)
+    unless e'.isAppOf ``OfNat.ofNat do return none
+    return (facts.find? fun (t, _, _) => t.eq?.any fun (_, a, b) => a == e && b == e').map (·.2.1)
+  if proofs.all (·.isSome) then return some (e, proofs.filterMap id) else return none
+
 /-- The values `es` of the jumps as one term in the value `y` that the jumps pass as `ms`: `a`, `a` and `a + b` where
 they pass `0`, `0` and `b` are `a + y`. For each jump the proof that the term is its value by what is known there. -/
 def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool)
@@ -2286,6 +2297,9 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
             ((proofs.find? (·.1 == i)).map (·.2)).getD e)
+        else if let some (e, proofs) ← variableOfAll? common es known then
+          body := body.replace fun t => if t == x then some e else none
+          chosen := chosen.push (es, x, e, proofs)
         else if (l.find? (· == x)).isSome || (r.find? (· == x)).isNone || !(← isValue α) then
           kept := kept.push (es, x)
         else if let some (e, proofs) ← valueOfOne? env goals common es then
