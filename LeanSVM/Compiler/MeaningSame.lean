@@ -3031,7 +3031,8 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
       mkFreshExprSyntheticOpaqueMVar (← mkEq l x) (← a.getTag)
     let second ← inVariablesOf a b w (← b.withContext do mkEq l' y)
     let goals := #[first.mvarId!, second.1]
-    let some g ← merge? (← read) goals | return none
+    let sources ← goals.mapM fun g => g.withContext do return (← sides g).2
+    let some g ← merge? (← read) goals sources | return none
     a.assign first
     b.assign second.2
     return some g
