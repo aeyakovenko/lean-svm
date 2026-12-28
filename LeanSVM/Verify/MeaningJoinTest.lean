@@ -267,4 +267,26 @@ example (m p q r s a b c d e g : UInt64)
     (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
   svm_same [] [] []
 
+/-- Two paths into `both`. One passes a word that it knows to be 0, the other the word that it has loaded: the
+common statement has to say that the word is 0 on the first one. -/
+def both (y q : UInt64) : SolanaM Unit :=
+  if y = q then pure () else SolanaM.fail 130
+
+def zeroKnown (s y : UInt64) (p : Ptr) : SolanaM Unit :=
+  if s = 0 then do
+    let z ← loadU64 p 0
+    if z = 0 then both y z else SolanaM.fail 130
+  else do
+    let w ← loadU64 p 0
+    both y w
+
+def zeroKnownSource (s y : UInt64) (p : Ptr) : SolanaM Unit := do
+  let v ← loadU64 p 0
+  if s = 0 then (if v = 0 then pure () else SolanaM.fail 130) else pure ()
+  if y = (if s = 0 then 0 else v) then pure () else SolanaM.fail 130
+
+example : zeroKnown = zeroKnownSource := by
+  funext s y p
+  svm_same [zeroKnown, both] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
