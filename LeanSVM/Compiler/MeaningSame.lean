@@ -372,6 +372,9 @@ structure Env where
   /-- Rewrites conditions and values. -/
   rules : Simp.Context
   simprocs : Simp.SimprocsArray
+  /-- What `Env.normal` has found, by its arguments: it depends on nothing else. A long block asks for the same
+  facts many times. -/
+  normals : IO.Ref (Std.HashMap (Expr × Bool × Bool) Simp.Result)
 
 /-- A condition that was matched, whether it holds, and the proof of `c = True` or `c = False`. -/
 structure Fact where
@@ -959,6 +962,7 @@ def stopEarly (defs : NameSet) (whole copies : Bool) (e : Expr) : SimpM Simp.Ste
 
 /-- `e` in the form in which it is compared, as far as it is reached, or all of it. -/
 def Env.normal (env : Env) (e : Expr) (whole := false) (copies := true) : MetaM Simp.Result := do
+  if let some r := (← env.normals.get)[(e, whole, copies)]? then return r
   let methods := Simp.mkDefaultMethodsCore env.simprocs
   let explicit (e : Expr) : Simp.Step → MetaM Simp.Step
     | .done r => return .done (← stated e r)
@@ -976,7 +980,9 @@ def Env.normal (env : Env) (e : Expr) (whole := false) (copies := true) : MetaM 
         if r'.expr == r.expr then return .done r else return .visit (← r.mkEqTrans r')
       | .continue none => return .done r
     | step => return step }
-  return (← Simp.main e env.rules {} methods).1
+  let r := (← Simp.main e env.rules {} methods).1
+  env.normals.modify (·.insert (e, whole, copies) r)
+  return r
 
 /-- The most operations that `Env.inOrder` goes through. -/
 def maxOperations : Nat := 4096
@@ -2822,7 +2828,8 @@ elab_rules : tactic
       joins := joins.foldl NameSet.insert {}
       rules := ctx
       defs := defs.foldl NameSet.insert {}
-      simprocs := simprocs }
+      simprocs := simprocs
+      normals := ← IO.mkRef {} }
     let named : Same.SameM Unit := tryCatchRuntimeEx run fun e => do
       let some why := (← get).failed.back? | throw e
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
