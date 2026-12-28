@@ -2627,10 +2627,6 @@ partial def Apart.write (s : Apart) (x y : Expr) : StateT Written MetaM (Option 
   return r
 
 partial def Apart.writeNew (s : Apart) (x y : Expr) : StateT Written MetaM (Option (Expr × Expr)) := do
-  if x.isFVar && y.isFVar && x != y then
-    let α ← s.a.withContext <| inferType x
-    let β ← s.b.withContext <| inferType y
-    if α.getAppFn == β.getAppFn then modify (·.pair x y)
   if renamed (← get).toA y == x || s.args.contains (x, y) then return some (x, y)
   let both : StateT Written MetaM (Option (Expr × Expr)) := do
     if x.hasLooseBVars || y.hasLooseBVars then return none
@@ -2689,6 +2685,56 @@ def inVariablesOf (a b : MVarId) (w : Written) (type : Expr) : MetaM (MVarId × 
     return mkAppN closed (all.map fun x => w.toB[x.fvarId!]?.getD x)
   return (m.mvarId!, proof)
 
+/-- The values that are named in `g`: what each is, and the variable for it. -/
+def namedValues (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
+  let mut out := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    out := out.push (v, x)
+  return out
+
+/-- A variable that does not come to the block stands for a value that both copies name: it is the same one if what it
+is is the same. Nothing else tells that two variables are the same, and where they are taken for the same without
+being it, the statement is false. -/
+def Written.byValues (w : Written) (as bs : Array (Expr × Expr)) : Written := Id.run do
+  let mut w := w
+  for _ in [0:as.size] do
+    let before := w.toA.size
+    let mut ofB : Std.HashMap Expr Expr := {}
+    for (v, y) in bs do ofB := ofB.insert (renamed w.toA v) y
+    for (v, x) in as do
+      if let some y := ofB[v]? then w := w.pair x y
+    if w.toA.size == before then break
+  return w
+
+/-- What the hypotheses of `g` say, other than what a value is, each with its proof. -/
+def factsOf (g : MVarId) : MetaM (Array (Expr × Expr)) := g.withContext do
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail || d.userName.eraseMacroScopes == valueName || !(← isProp d.type) then continue
+    out := out.push (← instantiateMVars d.type, d.toExpr)
+  return out
+
+/-- `g`, in which the flag `p` holds or not, with what a flag variable stands for in both copies: `own` is known here,
+so it follows from this value of the flag. `other` is only known in the other copy, so it follows from the other
+value, which this is not. Without these the joined statement does not say what its flag was decided by. -/
+def linkFlag (g : MVarId) (p : Expr) (holds : Bool) (own : Array (Expr × Expr)) (other : Array Expr) :
+    MetaM MVarId := do
+  let mut g := g
+  for (f, h) in own do
+    g ← g.withContext do
+      let premise := if holds then p else mkNot p
+      let type ← mkArrow premise f
+      return (← (← g.assert impliedName type (.lam `h premise h .default)).intro1P).2
+  for f in other do
+    g ← g.withContext do
+      let premise := if holds then mkNot p else p
+      let value ← withLocalDeclD `h premise fun h => do
+        mkLambdaFVars #[h] (← mkFalseElim f (if holds then mkApp h (mkConst ``True.intro) else h))
+      return (← (← g.assert impliedName (← mkArrow premise f) value).intro1P).2
+  return g
+
 /-- The statement that the two copies `a` and `b` of a block follow from, if they differ in one flag and their
 sources in few places. The block tests the flag itself, so the source can, too: written so, the two are instances of
 one statement. -/
@@ -2714,6 +2760,7 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
     a, b, args := as.zip bs
     pa := as[k]!, ia := as[k+1]!, pb := bs[k]!, ib := bs[k+1]! }
   unless (← a.withContext <| inferType s.pa).isProp do return none
+  start := start.byValues (← namedValues a) (← namedValues b)
   attempt? do
     let (l, r) ← a.withContext <| sides a
     let (l', r') ← b.withContext <| sides b
@@ -2722,7 +2769,15 @@ partial def joinFlag? (a b : MVarId) : SameM (Option MVarId) := do
       check x
       mkFreshExprSyntheticOpaqueMVar (← mkEq l x) (← a.getTag)
     let second ← inVariablesOf a b w (← b.withContext do mkEq l' y)
-    let goals := #[first.mvarId!, second.1]
+    let (factsA, factsB) := (← factsOf first.mvarId!, ← factsOf second.1)
+    let both := (← second.1.getDecl).lctx
+    let here := (← first.mvarId!.getDecl).lctx
+    -- A fact can only be said in the other copy if that has its variables.
+    let apart (mine theirs : Array (Expr × Expr)) (there : LocalContext) : Array (Expr × Expr) :=
+      mine.filter fun (f, _) => !theirs.any (·.1 == f) && !mentions (!there.contains ·) f
+    let (onlyA, onlyB) := (apart factsA factsB both, apart factsB factsA here)
+    let goals := #[← linkFlag first.mvarId! s.pa true onlyA (onlyB.map (·.1)),
+      ← linkFlag second.1 s.pb false onlyB (onlyA.map (·.1))]
     let some g ← merge? (← read) goals | return none
     a.assign first
     b.assign second.2
