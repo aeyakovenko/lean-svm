@@ -2126,13 +2126,24 @@ def merge? (env : Env) (goals : Array MVarId) : MetaM (Option MVarId) := do
           let proofs := proofs.filterMap id
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
           assumed := assumed.push (← mkArrow a p, ordered, impliedName)
-        -- A word that is the same constant in all of them, where the others pass something else.
+        -- A word that is the same constant in all of them, where the others pass something else. A jump passes the
+        -- constant as written, or a word that it knows to be the constant.
         for (es, x) in vars do
           unless inSource do continue
-          let e := es[there[0]!]!
-          unless e.isAppOf ``OfNat.ofNat && there.all (es[·]! == e) && (← isWord x) do continue
+          let literal (i : Nat) : MetaM (Option (Expr × Expr)) := goals[i]!.withContext do
+            let v := es[i]!
+            if v.isAppOf ``OfNat.ofNat then return some (v, ← mkEqRefl v)
+            for d in ← getLCtx do
+              let some (_, l, r) := d.type.eq? | continue
+              if r == v && l.isAppOf ``OfNat.ofNat then return some (l, ← mkEqSymm d.toExpr)
+              if l == v && r.isAppOf ``OfNat.ofNat then return some (r, d.toExpr)
+            return none
+          let some (e, _) ← literal there[0]! | continue
+          unless (← isWord x) && (← there.allM fun i => return (← literal i).any (·.1 == e)) do continue
           let proofs ← sides.mapM fun (i, here, h) => goals[i]!.withContext do
-            if here == side then return (i, .lam `h a (← mkEqRefl e) .default)
+            if here == side then
+              let some (_, eq) ← literal i | throwError "svm_same: {e}"
+              return (i, .lam `h a eq .default)
             withLocalDeclD `h a fun h' => do
               let wrong := if side then mkApp h h' else mkApp h' h
               return (i, ← mkLambdaFVars #[h'] (← mkFalseElim (← mkEq es[i]! e) wrong))
