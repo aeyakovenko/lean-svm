@@ -4146,7 +4146,9 @@ def closed? (goal : MVarId) : MetaM (Option Closed) := goal.withContext do
 /-- One statement for the statements `g1` and `g2` about a block, where they differ in nothing but a truth value that
 the block passes on and what repeats it: `g1` knows `c` and passes `True`, `g2` knows `¬c` and passes `False`, and
 where `g1` has another word `a` among the arguments, `g2` has `b`. The one statement passes `c` and
-`if c then a else b`, so it says what both say, and both are proved by it. -/
+`if c then a else b`, so it says what both say, and both are proved by it. The jump can stand inside the left side,
+with the same around it in both. The block may compute with `a` and `b` only where both are numbers: with other words
+the walk of the one statement has been seen to fail. -/
 def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
   let ⟨goal1, ys1, t1⟩ := g1
   let ⟨goal2, ys2, t2⟩ := g2
