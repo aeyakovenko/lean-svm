@@ -1461,4 +1461,43 @@ run_meta do
     Lean.Meta.check r.expr
     Lean.Meta.check (← r.getProof)
 
+/-! Two truth values that pass through blocks which do not test them, each with the number that counts it: the
+statements that differ only in one of them become one, then the two that are left. -/
+
+def twoFourth (b : Prop) [Decidable b] (c : Prop) [Decidable c] (n x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 3 then (if c then storeU64 p 0 (n + x) else storeU64 p 0 (n + x))
+  else (if b then storeU64 p 8 (n + x) else storeU64 p 8 (n + x))
+
+def twoThird (b : Prop) [Decidable b] (c : Prop) [Decidable c] (n m x : UInt64) (p : Ptr) : SolanaM Unit :=
+  storeU64 p 16 x >>= fun _ => storeU64 p 40 (m + x) >>= fun _ => storeU64 p 48 (n + x) >>= fun _ =>
+  twoFourth b c n x p
+
+def twoSecond (c : Prop) [Decidable c] (n u y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if u = 0 then
+    (if y ≤ 3 then twoThird (u = 0) c n 0 x p else storeU64 p 24 y >>= fun _ => twoThird (u = 0) c n 0 x p)
+  else
+    (if y ≤ 3 then twoThird (u = 0) c n 1 x p else storeU64 p 24 y >>= fun _ => twoThird (u = 0) c n 1 x p)
+
+def twoFirst (w z u y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if w = 0 then
+    (if z ≤ 3 then twoSecond (w = 0) 0 u y x p else storeU64 p 32 z >>= fun _ => twoSecond (w = 0) 0 u y x p)
+  else
+    (if z ≤ 3 then twoSecond (w = 0) 1 u y x p else storeU64 p 32 z >>= fun _ => twoSecond (w = 0) 1 u y x p)
+
+theorem twoOnce : twoFirst = fun w z u y x p => (do
+    let n : UInt64 := if w = 0 then 0 else 1
+    let m : UInt64 := if u = 0 then 0 else 1
+    if z ≤ 3 then pure () else storeU64 p 32 z
+    if y ≤ 3 then pure () else storeU64 p 24 y
+    storeU64 p 16 x
+    storeU64 p 40 (m + x)
+    storeU64 p 48 (n + x)
+    if x ≤ 3 then storeU64 p 0 (n + x) else storeU64 p 8 (n + x)) := by
+  funext w z u y x p
+  svm_same [twoFirst, twoSecond, twoThird, twoFourth] [] []
+
+run_meta do
+  for b in [``twoFirst, ``twoSecond, ``twoThird, ``twoFourth] do
+    oneStatement ``twoOnce b
+
 end LeanSVM.Verify.MeaningJoinTest
