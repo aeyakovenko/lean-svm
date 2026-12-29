@@ -1719,7 +1719,7 @@ def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   -- Arithmetic over all that is known costs far more than over the little that a proof needs.
   let drop ← unlikelyNeeded
   let few ← if drop.isEmpty then pure false else
-    tryCatchRuntimeEx (do withLimit 100 (inFullClosing (← m.tryClearMany drop)); return true)
+    tryCatchRuntimeEx (do withLimit 100 (closeOrFailAs false (← m.tryClearMany drop) splits); return true)
       fun _ => return false
   unless few do
     s.restore
