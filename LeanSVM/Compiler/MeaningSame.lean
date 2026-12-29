@@ -1928,6 +1928,13 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   -- about: the split is on that condition.
   if splits > 0 then
     if let some (c, inst) ← undecidedPremise? then
+      -- What closes without a split goes first: a premise can have nothing to do with the contradiction.
+      let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
+      let saved ← Tactic.saveState
+      if ← tryCatchRuntimeEx (do closeOrFailAs false m 0; return true) fun _ => do saved.restore; return false then
+        let wrong ← instantiateMVars (mkMVar m)
+        learn wrong
+        return ← g.assign (← mkFalseElim (← g.getType) wrong)
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
         let m ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
         closeOrFail m.mvarId! (splits - 1)
