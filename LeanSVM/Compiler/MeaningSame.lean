@@ -2873,6 +2873,9 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     -- Where they differ under a binder there is no such statement.
     let some (body, vars) ← observing? ((generalize common types).run {}) | return none
     let (body, vars) ← computed body vars.vars
+    -- A variable for a truth value would say nothing about what the source has decided by it: jumps that pass
+    -- conditions that differ in more than their words have no statement together.
+    if ← vars.anyM fun (_, x) => return (← inferType x).isProp then return none
     let mut body := body
     let mut vars := vars
     let known ← goals.zip ctxs |>.zip types |>.mapM fun ((g, ctx), type) => g.withContext do
