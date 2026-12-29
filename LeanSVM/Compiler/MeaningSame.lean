@@ -4130,18 +4130,25 @@ def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Boo
     | j + 1 => body v.bindingBody! j
   return go (body value arity) 0
 
+/-- A statement with all that it assumes in front: what stands for that, and the statement. -/
+structure Closed where
+  goal : MVarId
+  binders : Array Expr
+  type : Expr
+
+def closed? (goal : MVarId) : MetaM (Option Closed) := goal.withContext do
+  let decls := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
+  if decls.any (·.hasValue) then return none
+  let binders := (decls.map (·.toExpr)).toArray
+  return some ⟨goal, binders, ← mkForallFVars binders (← instantiateMVars (← goal.getType))⟩
+
 /-- One statement for the statements `g1` and `g2` about a block, where they differ in nothing but a truth value that
 the block passes on and what repeats it: `g1` knows `c` and passes `True`, `g2` knows `¬c` and passes `False`, and
 where `g1` has another word `a` among the arguments, `g2` has `b`. The one statement passes `c` and
 `if c then a else b`, so it says what both say, and both are proved by it. -/
-def oneForBoth? (g1 g2 : MVarId) : SameM (Option MVarId) := do
-  let binders (g : MVarId) : MetaM (Option (Array Expr × Expr)) := g.withContext do
-    let decls := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
-    if decls.any (·.hasValue) then return none
-    let xs := (decls.map (·.toExpr)).toArray
-    return some (xs, ← mkForallFVars xs (← instantiateMVars (← g.getType)))
-  let some (ys1, t1) ← binders g1 | return none
-  let some (ys2, t2) ← binders g2 | return none
+def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
+  let ⟨goal1, ys1, t1⟩ := g1
+  let ⟨goal2, ys2, t2⟩ := g2
   unless ys1.size == ys2.size do return none
   -- The binders are the same but for one hypothesis, which says `c` in one and `¬c` in the other.
   let mut a := t1
@@ -4205,7 +4212,7 @@ def oneForBoth? (g1 g2 : MVarId) : SameM (Option MVarId) := do
       let F ← mkLambdaFVars xs (← mkLambdaFVars #[p, i] template)
       let cond ← mkLambdaFVars xs c
       let both ← mkFreshExprMVarAt {} {} type .syntheticOpaque
-      for g in [g1, g2], ys in [ys1, ys2], holds in [true, false] do
+      for g in [goal1, goal2], ys in [ys1, ys2], holds in [true, false] do
         g.withContext do
           let c := cond.beta ys
           let h ← if holds then mkAppM ``eq_true #[ys[d]!] else mkAppM ``eq_false #[ys[d]!]
@@ -4216,29 +4223,56 @@ def oneForBoth? (g1 g2 : MVarId) : SameM (Option MVarId) := do
           g.assign (← mkExpectedTypeHint proof (← g.getType))
       return some both.mvarId!
 
+/-- For each hypothesis of `g` what another statement must agree on to be one with it: the condition without its
+`¬`, the place, and all that is assumed elsewhere. With whether the condition holds. -/
+def Closed.keys (g : Closed) : Array ((Expr × Nat × UInt64) × Bool) := Id.run do
+  let mut domains := #[]
+  let mut e := g.type
+  for _ in [0:g.binders.size] do
+    let .forallE _ d b _ := e | break
+    domains := domains.push d
+    e := b
+  let at' (k : Nat) := mixHash (hash k) (hash domains[k]!)
+  let all := (List.range domains.size).foldl (init := (0 : UInt64)) fun s k => s + at' k
+  let mut out := #[]
+  for d in domains, k in [0:domains.size] do
+    let (c, holds) := match d.not? with
+      | some c => (c, false)
+      | none => (d, true)
+    if c.isAppOf ``Eq || c.isAppOf ``LE.le || c.isAppOf ``LT.lt then out := out.push ((c, k, all - at' k), holds)
+  return out
+
 /-- The statements about one block, where two that differ only in a truth value are made one. -/
 def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
   -- What a statement assumes is then among its hypotheses.
-  let mut left ← goals.mapM fun g => return (← g.intros).2
+  let mut todo := (← goals.mapM fun g => return (← g.intros).2).reverse
+  let mut table : Std.HashMap ((Expr × Nat × UInt64) × Bool) (Array Nat) := {}
+  -- A statement that has found no other yet, at its place among them.
+  let mut waiting : Array (Option Closed) := #[]
   let mut out := #[]
-  while h : 0 < left.size do
-    let g := left[0]
-    left := left.eraseIdx 0
+  while let some g := todo.back? do
+    todo := todo.pop
+    checkBudget
+    let some this ← closed? g | do out := out.push g
+    let keys := this.keys
     let mut found := none
-    for k in [0:left.size] do
-      checkBudget
-      let other := left[k]!
-      if let some one ← oneForBoth? g other then
-        found := some (k, one)
-        break
-      if let some one ← oneForBoth? other g then
-        found := some (k, one)
-        break
+    for (key, holds) in keys do
+      for i in table.getD (key, !holds) #[] do
+        let some other := waiting[i]! | continue
+        let pair := if holds then (this, other) else (other, this)
+        if let some one ← oneForBoth? pair.1 pair.2 then
+          found := some (i, one)
+          break
+      if found.isSome then break
     match found with
     -- Another truth value can differ between the one and a third.
-    | some (k, one) => left := (left.eraseIdx! k).push one
-    | none => out := out.push g
-  return out
+    | some (i, one) =>
+      waiting := waiting.set! i none
+      todo := todo.push one
+    | none =>
+      for key in keys do table := table.insert key ((table.getD key #[]).push waiting.size)
+      waiting := waiting.push this
+  return out ++ waiting.filterMap (·.map (·.goal))
 
 end Same
 
