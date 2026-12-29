@@ -19,6 +19,19 @@ register_option svm_same.skipPlain : Bool := {
 
 namespace LeanSVM.Compiler.Meaning
 
+/-- A sum that saturates at the largest word, compared after the saturation is decided. -/
+theorem ite_atMost64 (x : UInt64) : (if 18446744073709551615 ≤ x then (18446744073709551615 : UInt64) else x) = x := by
+  split
+  · next h => apply UInt64.toNat_inj.mp; have h1 := UInt64.le_iff_toNat_le.mp h; have h2 := x.toNat_lt; simp at h1 ⊢; omega
+  · rfl
+
+/-- The same word added on both sides of a difference. -/
+theorem add_sub_add_right64 (a b c : UInt64) : a + c - (b + c) = a - b := by
+  apply UInt64.toNat_inj.mp
+  have := a.toNat_lt; have := b.toNat_lt; have := c.toNat_lt
+  simp only [UInt64.toNat_sub, UInt64.toNat_add]
+  omega
+
 /-- Every word is at most the largest one. -/
 theorem le_u64Max (a : UInt64) : (a ≤ 18446744073709551615) = True :=
   eq_true (UInt64.le_iff_toNat_le.mpr (Nat.le_of_lt_succ a.toNat_lt))
@@ -1933,7 +1946,7 @@ def zeroWord? : SameM (Option (Expr × Expr)) := do
 
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
-partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
+partial def closeOrFail (g : MVarId) (splits := 8) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   if let some wrong ← deniedByName? then
     learn wrong
@@ -1944,7 +1957,7 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
   catch _ =>
     s.restore
     -- That `x ≤ 0` says `x = 0` is used only here: among the rules of both sides it changes what a join compares.
-    let zero ← [``UInt64.le_zero_iff, ``atMostZeroOrNone64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
+    let zero ← [``UInt64.le_zero_iff, ``atMostZeroOrNone64, ``ite_atMost64, ``add_sub_add_right64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
     let rules (env : Env) := env.rules.setSimpTheorems (env.rules.simpTheorems.push zero)
     -- What is printed is what was to be proved, not `False`.
     try withTheReader Env (fun env => { env with rules := rules env }) (closeOrFailAs true m splits)
