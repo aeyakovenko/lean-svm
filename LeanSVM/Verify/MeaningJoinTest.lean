@@ -1247,6 +1247,31 @@ run_elab do
       unless (← Lean.Meta.inferType wrong).isConstOf ``False do throwError "not a proof of False"
       Lean.Meta.check wrong
 
+/-! The sides differ in one place, inside a condition, where only one has an `if` and a join has kept what follows from
+its condition. -/
+
+-- The name `implied` is what says that a join has kept the hypothesis.
+set_option linter.unusedVariables false in
+theorem standingTest (a m x y : UInt64) (implied : 10 ≤ (if a = 0 then x else y) → m = 5) :
+    (if 7 ≤ x + m then 1 else 2) =
+      (if 7 ≤ (if 10 ≤ (if a = 0 then x else y) then x + 5 else x + m) then 1 else 2) := by
+  by_cases h : 10 ≤ (if a = 0 then x else y)
+  · simp [h, implied h]
+  · simp [h]
+
+run_elab do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo ``standingTest).type fun _ goal => do
+    let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar goal
+    discard <| Lean.Elab.Tactic.run g.mvarId! <| g.mvarId!.withContext do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs]
+        tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      ((Compiler.Meaning.Same.same g.mvarId!).run env).run' {}
+      Lean.Meta.check (← Lean.instantiateMVars g)
+      if (← Lean.instantiateMVars g).hasExprMVar then throwError "goals are left"
+
 -- One jump has 7, the other 7 where its own word `w` is 0 and `eitherWord false w 5` otherwise. Both pass `false` for
 -- the flag `f`, and 0 and `w` for `y`. The value has `y` for `w`, but not `f` for the constant `false`, which is there
 -- for another reason.
