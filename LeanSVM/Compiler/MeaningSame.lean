@@ -4193,7 +4193,6 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
         else
           let type ← inferType x
           unless type.isConstOf ``UInt64 && (← isDefEq type (← inferType y)) do return none
-          if usesItself (← getEnv) env.blocks n k then return none
           let w ← mkAppOptM ``ite #[type, p, i, x, y]
           words := words.push (x, y, w)
           args := args.set! k w
