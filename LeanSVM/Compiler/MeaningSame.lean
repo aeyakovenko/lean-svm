@@ -2336,6 +2336,24 @@ partial def byItself? (c : Expr) : MetaM (Option Fact) := do
     return some (← factOf c no false)
   | _ => return none
 
+/-- Whether a condition in the block `n` itself depends on its parameter `k`. -/
+def testsItself (env : Environment) (n : Name) (k : Nat) : Bool := Id.run do
+  let some value := (env.find? n).bind (·.value?) | return true
+  let arity := value.getNumHeadLambdas
+  if arity ≤ k then return true
+  let rec go (e : Expr) (d : Nat) : Bool :=
+    e.hasLooseBVars && match e with
+    | .lam _ _ b _ => go b (d + 1)
+    | .letE _ _ v b _ => go v d || go b (d + 1)
+    | .mdata _ b => go b d
+    | .app f a =>
+      e.isAppOfArity ``ite 5 && (e.getArg! 1).hasLooseBVar (d + arity - 1 - k) || go f d || go a d
+    | _ => false
+  let rec body (v : Expr) : Nat → Expr
+    | 0 => v
+    | i + 1 => body v.bindingBody! i
+  return go (body value arity) 0
+
 mutual
 
 /-- Goes on with `c` and with `¬c`, or with the one of them that there is. -/
@@ -2383,6 +2401,8 @@ partial def walk (g : MVarId) : SameM Unit := do
         if a.isConstOf ``true || a.isConstOf ``True then flags := flags.push true
         else if a.isConstOf ``false || a.isConstOf ``False then flags := flags.push false
         else if (← whnfR (← inferType a)).isConstOf ``Bool then
+          -- A truth value that the block only passes on stays as it is: the jumps that differ in it are joined.
+          unless testsItself (← getEnv) n k do continue
           if a.isAppOfArity ``ite 5 then return ← decideBy (a.getArg! 1) (a.getArg! 2) g
           let c ← mkEq a (mkConst ``true)
           return ← decideBy c (← synthInstance (mkApp (mkConst ``Decidable) c)) g
@@ -2395,6 +2415,7 @@ partial def walk (g : MVarId) : SameM Unit := do
           let mut decided? : Option Fact := none
           -- It can hold by itself, such as `0 ≤ x`: the compiled code may test that too.
           if c.isTrue || c.isFalse then decided? := some ⟨a, c.isTrue, same⟩
+          else if !testsItself (← getEnv) n k then continue
           else if let some f ← known.findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩

@@ -1434,4 +1434,71 @@ run_meta do
     Lean.Meta.check r.expr
     Lean.Meta.check (← r.getProof)
 
+/-! A truth value that is passed over two blocks and tested in the third. -/
+
+/-- Tests the truth value that the blocks before it pass on. -/
+def carriedThird (c : Prop) [Decidable c] (n x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if x ≤ 9 then storeU64 p 0 n >>= fun _ => if c then storeU64 p 8 1 else storeU64 p 16 2 else SolanaM.fail 140
+
+def carriedSecond (c : Prop) [Decidable c] (n y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if y ≤ 3 then carriedThird c n x p else storeU64 p 24 y >>= fun _ => carriedThird c n x p
+
+def carriedFirst (c : Prop) [Decidable c] (n z y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if z ≤ 3 then carriedSecond c n y x p else storeU64 p 32 z >>= fun _ => carriedSecond c n y x p
+
+/-- The truth value comes with the word 0 or 1 that repeats it. -/
+def numbered (w z y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if w = 0 then carriedFirst (w = 0) 0 z y x p else carriedFirst (w = 0) 1 z y x p
+
+theorem numberedOnce : numbered = fun w z y x p => (do
+    if z ≤ 3 then pure () else storeU64 p 32 z
+    if y ≤ 3 then pure () else storeU64 p 24 y
+    if x ≤ 9 then
+      storeU64 p 0 (if w = 0 then 0 else 1)
+      if w = 0 then storeU64 p 8 1 else storeU64 p 16 2
+    else SolanaM.fail 140) := by
+  funext w z y x p
+  svm_same [numbered, carriedFirst, carriedSecond, carriedThird] [] []
+
+/-- The truth values of two statements, about different words. -/
+def either (u v w z y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if u ≤ 1 then carriedFirst (w = 0) w z y x p else carriedFirst (v = 0) v z y x p
+
+theorem eitherOnce : either = fun u v w z y x p => (do
+    if z ≤ 3 then pure () else storeU64 p 32 z
+    if y ≤ 3 then pure () else storeU64 p 24 y
+    let n := if u ≤ 1 then w else v
+    if x ≤ 9 then
+      storeU64 p 0 n
+      if n = 0 then storeU64 p 8 1 else storeU64 p 16 2
+    else SolanaM.fail 140) := by
+  funext u v w z y x p
+  svm_same [either, carriedFirst, carriedSecond, carriedThird] [] []
+
+/-- What is known where the truth value was decided is needed after the test in the third block. -/
+def after (w z y x : UInt64) (p : Ptr) : SolanaM Unit :=
+  if w = 0 then carriedFirst (w = 0) w z y x p else carriedFirst (w = 0) w z y x p
+
+theorem afterOnce : after = fun w z y x p => (do
+    if z ≤ 3 then pure () else storeU64 p 32 z
+    if y ≤ 3 then pure () else storeU64 p 24 y
+    if x ≤ 9 then
+      if w = 0 then do
+        storeU64 p 0 0
+        storeU64 p 8 1
+      else do
+        storeU64 p 0 w
+        storeU64 p 16 2
+    else SolanaM.fail 140) := by
+  funext w z y x p
+  svm_same [after, carriedFirst, carriedSecond, carriedThird] [] []
+
+/-! The two blocks that only pass the truth value on have one statement each. The third tests it and keeps two. -/
+
+run_meta do
+  for t in [``numberedOnce, ``eitherOnce, ``afterOnce] do
+    for (b, n) in [(``carriedFirst, 1), (``carriedSecond, 1), (``carriedThird, 2)] do
+      let found ← statementsAbout t b
+      unless found == n do throwError "{t}: {found} statements about {b}"
+
 end LeanSVM.Verify.MeaningJoinTest
