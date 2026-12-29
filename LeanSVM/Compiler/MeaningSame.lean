@@ -1929,12 +1929,40 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
 
 end
 
+/-- The pairs of parts at which `a` and `b` differ: the outermost ones that are not one function on as many
+arguments. -/
+partial def differences (a b : Expr) : Array (Expr × Expr) :=
+  (go a b ({}, #[])).2
+where
+  go (a b : Expr) (s : Std.HashSet (Expr × Expr) × Array (Expr × Expr)) :
+      Std.HashSet (Expr × Expr) × Array (Expr × Expr) :=
+    if a == b || s.1.contains (a, b) then s
+    else
+      let s := (s.1.insert (a, b), s.2)
+      if a.isApp && b.isApp && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs then
+        (a.getAppArgs.zip b.getAppArgs).foldl (fun s (a, b) => go a b s) s
+      else (s.1, s.2.push (a, b))
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
   let (l, r) ← sides g
   if ← withReducible <| isDefEq l r then g.assign (← mkEqRefl l); return
   let inner? (e : Expr) : Bool := (innerCondition? e).isSome
+  -- Splits on the condition of the `if` `i`.
+  let splitOn (i : Expr) : SameM Unit := do
+    let c := i.getArg! 1
+    let branch (positive : Bool) : SameM Expr := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let known ← settledConditions
+      let l' ← settle known l
+      let r' ← settle known r
+      let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
+      -- Every split has to take an `if` away.
+      if l'.expr == l && r'.expr == r then closeOrFail m.mvarId! else same (← change m.mvarId! l' r')
+      mkLambdaFVars #[h] m
+    let h1 ← branch true
+    let h0 ← branch false
+    g.assign (← app ``walk_cases #[none, c, i.getArg! 2, none, none, h1, h0])
   let fallback : SameM Unit := do
     -- A constant truth value against a test is small. Refusing it would leave the split to the whole goal around it.
     let truth (e : Expr) : Bool := e.isConstOf ``Bool.true || e.isConstOf ``Bool.false
@@ -1963,6 +1991,25 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- Two words that only have their `if`s at other places.
     if (inner? l || inner? r) && (← isWord l) then
       if let some h ← byTests? l r 8 then g.assign h; return
+    -- Where one side has an `if` that the other does not have, and a join has kept something about its condition, the
+    -- split is on that condition. Splits on the `if`s inside the condition would take each of them apart.
+    let premises := (← getLCtx).decls.toList.filterMap id |>.filterMap fun d =>
+      if d.userName.eraseMacroScopes == impliedName && d.type.isForall then some d.type.bindingDomain! else none
+    let decides (a b : Expr) : Bool :=
+      let i := if a.isAppOfArity ``ite 5 then a else b
+      a.isAppOfArity ``ite 5 != b.isAppOfArity ``ite 5 && premises.contains (i.getArg! 1)
+    if decides l r then return ← splitOn (if l.isAppOfArity ``ite 5 then l else r)
+    -- Such places can be far inside a value, in conditions, where `congr` does not go. Where the sides differ only in
+    -- such places, those are proved by themselves and put in.
+    let places := differences l r
+    if !places.isEmpty && places.all (fun (a, b) => !a.hasLooseBVars && !b.hasLooseBVars && decides a b) then
+      let mut equations := #[]
+      for (a, b) in places do
+        let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
+        same h.mvarId!
+        let other ← mkEqSymm h
+        equations := equations.push (if a.isAppOfArity ``ite 5 then (a, b, h) else (b, a, other))
+      return ← same (← change g (← replaceBy equations l) (← replaceBy equations r))
     -- In a large context this can take all there is, while the split below is quick: it gets a small part.
     let saved ← show TacticM _ from saveState
     let messages := (← getThe Core.State).messages
@@ -1983,18 +2030,7 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       if ← isWord l then
         if let some h ← sameNumber? (← settledConditions) l r then g.assign h; return
       closeOrFail g
-    let c := i.getArg! 1
-    let branch (positive : Bool) : SameM Expr := withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
-      let known ← settledConditions
-      let l' ← settle known l
-      let r' ← settle known r
-      let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq l r)
-      -- Every split has to take an `if` away.
-      if l'.expr == l && r'.expr == r then closeOrFail m.mvarId! else same (← change m.mvarId! l' r')
-      mkLambdaFVars #[h] m
-    let h1 ← branch true
-    let h0 ← branch false
-    g.assign (← app ``walk_cases #[none, c, i.getArg! 2, none, none, h1, h0])
+    splitOn i
   if l.isApp && r.isApp && l.getAppFn == r.getAppFn && l.getAppNumArgs == r.getAppNumArgs then
     let saved ← show TacticM _ from saveState
     try
