@@ -893,6 +893,11 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
       | (``GT.gt, #[α, i, a, b]) => mkApp4 (.const ``LT.lt c.getAppFn.constLevels!) α i b a
       | _ => c
     if let some f := conds[plain]? then return ← said f.holds f.proof
+    -- A condition on numbers alone needs no fact: none is kept about it, and a split on it has an impossible side.
+    if !c.hasFVar && !c.hasLooseBVars && !c.hasExprMVar then
+      let v ← withDefault <| whnf (← mkDecide c)
+      if v.isConstOf ``true then return ← said true (← mkEqTrue (← mkDecideProof c))
+      if v.isConstOf ``false then return ← said false (← mkEqFalse (← mkDecideProof (mkNot c)))
     match c with
     | .app (.app (.const ``Or _) a) b =>
       let left ← known? a
