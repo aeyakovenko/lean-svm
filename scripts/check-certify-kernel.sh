@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
+# With `--native` every `--kernel-proof` below is given it.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #      Programs without `.rodata` get `CertifiedElf`, the rest `ChainRefines`.
 #   2. Programs outside the supported class are refused.
@@ -18,6 +19,9 @@
 #      offsets 0 and 32 in the entry function and in a helper.
 #   6. The joins of the parts of a check over a function's blocks take a list of 1000 (`cert-join-test.lean`).
 set -euo pipefail
+
+[[ $# -eq 0 || $* == --native ]] || { echo "usage: $0 [--native]" >&2; exit 2; }
+native=("$@")
 
 lake build lean-svm \
   LeanSVM.Verify.DslStoresTest LeanSVM.Verify.MeaningHelperTest LeanSVM.Verify.MeaningLoopTest LeanSVM.Svm.RealBytesChainProg \
@@ -41,7 +45,7 @@ lake env "$bin" build "$mod" "$entry" -o "$work/good.so" --certify >/dev/null
 # The third argument is the theorem that must have been checked.
 passes() {
   local log="$work/$2.log"
-  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof | tee "$log"
+  lake env "$bin" certify "$1" "$2" "${@:4}" --kernel-proof "${native[@]}" | tee "$log"
   grep -q "kernel-proof PASS: LsvmKernelCert_[0-9a-f]*\.$3 " "$log" || {
     echo "FAIL: $2 did not get $3 (see $log)"
     exit 1
@@ -59,7 +63,7 @@ PY
 rejected_bytes() {
   grep -A1 -x '  elfBytes.data.toList = suppliedElf.data.toList' "$1" | grep -qx 'is false'
 }
-if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof >"$work/bad.log" 2>&1; then
+if lake env "$bin" certify "$mod" "$entry" --so "$work/bad.so" --kernel-proof "${native[@]}" >"$work/bad.log" 2>&1; then
   echo "FAIL: the flipped .so was accepted"
   exit 1
 fi
@@ -73,7 +77,7 @@ sys=LeanSVM.Svm.CertSyscallProg
 # Programs outside the supported class must fail, each for its own reason.
 refused() {
   local module=$1 decl=$2 reason=$3 log="$work/$2.log"
-  if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof >"$log" 2>&1; then
+  if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof "${native[@]}" >"$log" 2>&1; then
     echo "FAIL: $decl was accepted"
     exit 1
   fi
@@ -164,7 +168,7 @@ refused "$addr" "$addr.uncheckedLoad" "failed checkSpillProgFrame"
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
 lake env "$bin" build "$shadow" "$shadow.entry" -o "$work/shadow-good.so" --certify >/dev/null
-lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof \
+lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof "${native[@]}" \
   | tee "$work/shadow-good.log"
 python3 -I - "$work/shadow-good.so" "$work/shadow-bad.so" <<'PY'
 import hashlib, sys
@@ -175,7 +179,7 @@ want = '0f26f121d9fff902eb0c8b71a89e9ae409250711b3e677508620fb66aaeecfed'
 assert hashlib.sha256(data).hexdigest() == want, 'the ShadowCert attack no longer matches the ELF'
 open(sys.argv[2], 'wb').write(data)
 PY
-if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" --kernel-proof \
+if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" --kernel-proof "${native[@]}" \
     >"$work/shadow-bad.log" 2>&1; then
   echo "FAIL: the changed .so was accepted under shadowed names"
   exit 1

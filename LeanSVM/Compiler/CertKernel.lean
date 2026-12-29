@@ -448,10 +448,31 @@ def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Na
     .error s!"unexpected axioms: {axs}"
   return axs
 
+/-- The library with `LeanSVM` as native code, for `lean --load-dynlib`.
+
+    lake builds it here from the current sources, so it is not older than the `.olean` files. `lean` takes the native
+    code of a module without a look at its `.olean`, so the `.olean` files that it finds on `leanPath` must be the ones
+    of the same build. -/
+private def nativeLibrary (leanPath : String) : IO (Except String String) := do
+  let query ← IO.Process.output { cmd := "lake", args := #["-q", "query", "LeanSVM:shared"] }
+  unless query.exitCode == 0 do
+    return .error s!"lake could not build the native library:\n{query.stdout}{query.stderr}"
+  let library : System.FilePath := query.stdout.trimAscii.toString
+  let env ← IO.Process.output
+    { cmd := "lake", args := #["env", "printenv", "LEAN_PATH"], env := #[("LEAN_PATH", some leanPath)] }
+  -- `lean` takes the first directory of the path that has the package.
+  let found ← (env.stdout.trimAscii.toString.splitOn ":").findM? fun d => do
+    return (← (System.FilePath.mk d / "LeanSVM").pathExists) || (← (System.FilePath.mk d / "LeanSVM.olean").pathExists)
+  let some found := found | return .error "no `LeanSVM` on `LEAN_PATH`"
+  let built := (library.parent.getD ".") / "lean"
+  unless (← IO.FS.realPath found) == (← IO.FS.realPath built) do
+    return .error s!"`lean` would take `LeanSVM` from {found}, the native library is built from {built}"
+  return .ok library.toString
+
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
-    Returns the process exit code. -/
+    With `native` the tactics run as native code. Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
-    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) :
+    (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false) :
     IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
@@ -476,6 +497,15 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     return 1
   let dir : System.FilePath :=
     ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
+  -- The other modules of this certificate are found beside `file`.
+  let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
+  let mut load : Array String := #[]
+  if native then
+    match ← nativeLibrary leanPath with
+    | .ok library => load := #[s!"--load-dynlib={library}"]
+    | .error why =>
+      IO.eprintln s!"kernel-proof FAIL ({entry}): {why}"
+      return 1
   -- Process ids are reused, so drop anything an earlier run left here.
   if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
@@ -487,12 +517,10 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   IO.println s!"certificate : {file}"
   unless mods.beside.isEmpty do
     IO.println s!"              and {written.length} modules beside it, up to {jobs} at a time"
-  -- The other modules of this certificate are found beside `file`.
-  let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let compile (name : String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
-        args := #["env", "lean", "-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
+        args := #["env", "lean"] ++ load ++ #["-R", dir.toString, "-o", (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
   let mut outs ← compileAll compile jobs (mods.beside.map fun (name, needs, _) => (name, needs))

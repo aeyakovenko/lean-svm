@@ -23,7 +23,7 @@ private def usage : String :=
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
   "    [--check-frame-layout <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>] [--native]\n" ++
   "  lean-svm read-back <ModuleName> <EntrypointDecl> <out.lean>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -35,6 +35,8 @@ private def usage : String :=
   "  --self-test       With --oracle, execute all built-in differential oracle vectors\n" ++
   "  --jobs <n>        With --kernel-proof, the modules compiled at a time. Memory: about 7 GB a job\n" ++
   "                    for a 43 KB program\n" ++
+  "  --native          With --kernel-proof, run the tactics as native code, which lake builds first; if\n" ++
+  "                    that build fails, certify stops and does not run them interpreted\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
   "  --dump-asm        Print generated sBPF v3 assembly to stdout\n" ++
   "  -h, --help        Show this help message\n\n" ++
@@ -73,7 +75,8 @@ def main (args : List String) : IO UInt32 := do
     CertKernel.writeReadBack env modStr (parseName declStr) out
   | "certify" :: modStr :: declStr :: rawFlags =>
     let requireBounds := rawFlags.contains "--require-read-bounds"
-    let flags := rawFlags.filter (· != "--require-read-bounds")
+    let native := rawFlags.contains "--native"
+    let flags := rawFlags.filter fun f => f != "--require-read-bounds" && f != "--native"
     -- `--jobs <n>`: how many modules of a `--kernel-proof` certificate are compiled at a time.
     let (jobs, flags) := match flags.span (· != "--jobs") with
       | (before, _ :: n :: after) => (n.toNat?.getD 8, before ++ after)
@@ -82,6 +85,9 @@ def main (args : List String) : IO UInt32 := do
       | ["--kernel-proof"] => some none
       | ["--so", so, "--kernel-proof"] | ["--kernel-proof", "--so", so] => some (some ⟨so⟩)
       | _ => none
+    if native && kernelSo?.isNone then
+      IO.eprintln usage
+      return 1
     let flags := if kernelSo?.isSome then [] else flags
     let (dumpCert?, checkElf?) ← match flags with
       | [] | ["--certify-strict"] => pure (none, none)
@@ -116,7 +122,7 @@ def main (args : List String) : IO UInt32 := do
         return 1
       IO.println (DataLenBounds.readBoundsStatus res.optProg)
       if let some so? := kernelSo? then
-        return ← CertKernel.certify env modStr declName res so? jobs
+        return ← CertKernel.certify env modStr declName res so? jobs native
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>
