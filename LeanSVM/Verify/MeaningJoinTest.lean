@@ -342,6 +342,41 @@ example (x : UInt64) (p : Ptr) :
       = if x ≤ 3 then (if 5 ≤ x then storeU64 p 0 1 >>= fun _ => storeU64 p 0 2 else pure ()) else pure () := by
   svm_same [] [] []
 
+/-! Paths that no input takes because a sum or a difference of words wraps. -/
+
+/-- One fact is `a + y`, which wraps where `a` is not 0. -/
+example (a y w z : UInt64) (h1 : 18446744073709551615 ≤ y) (h2 : ¬18446744073709551615 ≤ w + z)
+    (h3 : 18446744073709551615 ≤ a + y)
+    (h4 : (if 18446744073709551615 ≤ a + 18446744073709551615 then 18446744073709551615
+      else a + 18446744073709551615) ≤ w + z) : (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-- Both sides of a comparison are sums. -/
+example (a w z : UInt64) (h1 : ¬a + z ≤ w + z)
+    (h2 : (if 18446744073709551615 ≤ a + 18446744073709551615 then 18446744073709551615
+      else a + 18446744073709551615) ≤ w + z) (h3 : 18446744073709551615 ≤ a + 18446744073709551615) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
+/-- The word in the sums is a choice behind a call. -/
+example (s q r y w z : UInt64) (hs : s = 1) (hq : ¬q = 0) (h1 : 18446744073709551615 ≤ y)
+    (h2 : ¬18446744073709551615 ≤ w + z)
+    (h3 : 18446744073709551615 ≤ pickWord (if pickWord (s ^^^ 1) 0 q = 0 then 0 else 1) r w + y)
+    (h4 : (if 18446744073709551615 ≤
+        pickWord (if pickWord (s ^^^ 1) 0 q = 0 then 0 else 1) r w + 18446744073709551615
+      then 18446744073709551615
+      else pickWord (if pickWord (s ^^^ 1) 0 q = 0 then 0 else 1) r w + 18446744073709551615) ≤ w + z) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure (w + z) := by
+  svm_same [] [] []
+
+/-- Differences of words. -/
+example (q r room v4 : UInt64) (h0 : q ≤ r)
+    (h1 : (if r ≤ room then if q ≤ r then q else r else if q ≤ room then q else room) < room)
+    (h2 : (if r ≤ room then if q ≤ r then q else r else if q ≤ room then q else room) + v4 = room)
+    (h3 : (q - if r ≤ room then if q ≤ r then q else r else if q ≤ room then q else room) - v4 = 0) :
+    (SolanaM.fail 130 : SolanaM UInt64) = pure 0 := by
+  svm_same [] [] []
+
 /-! What follows a test that fails stays written once when `svm_same` brings a source into its form. -/
 
 /-- Three tests that fail, one after another, and a long rest. -/
