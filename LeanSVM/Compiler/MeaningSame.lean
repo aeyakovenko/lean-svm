@@ -1385,7 +1385,9 @@ def concerns (f : Fact) (e : Expr) : Bool :=
 
 /-- What is known, where a condition that has an `if` itself is in its form under the others.
 
-One split adds few facts, so the form found above it is taken again where none of them `concerns` it. -/
+One split adds few facts, so a form found before is taken again where the facts that it rests on are known and no other
+one `concerns` it. It rests on those that speak of the condition, before or after, and on those that its proof has: a
+sibling case has these, and not all that was known where the form was found. -/
 def settledConditions : SameM (Array Fact) := do
   let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
   let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
@@ -1395,19 +1397,22 @@ def settledConditions : SameM (Array Fact) := do
   let mut out := plain
   for f in nested do
     let entries := (← get).nested.getD f.proof []
-    -- An entry of a sibling case has facts that are not known here.
-    let found := entries.find? fun (used, out) =>
+    -- An entry of a sibling case can rest on facts that are not known here.
+    let here := entries.filter fun (used, out) =>
       used.toList.all proofs.contains && inScope out.proof && inScope out.cond
-    let start := (found.map (·.2)).getD f
-    if let some (used, old) := found then
-      unless plain.any (fun g => !used.contains g.proof && concerns g old.cond) do
-        out := out.push old
-        continue
+    let still := here.find? fun (used, old) => !plain.any fun g => !used.contains g.proof && concerns g old.cond
+    if let some (_, old) := still then
+      out := out.push old
+      continue
+    let start := (here.head?.map (·.2)).getD f
     let values ← equations.getDM valueEquations
     equations := some values
     let c ← settle plain start.cond values
     let new := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
-    modify fun s => { s with nested := s.nested.insert f.proof ((proofs, new) :: entries) }
+    let used : Std.HashSet Expr := plain.foldl (init := {}) fun s g =>
+      if concerns g start.cond || concerns g new.cond || (new.proof.find? (· == g.proof)).isSome then s.insert g.proof
+      else s
+    modify fun s => { s with nested := s.nested.insert f.proof ((used, new) :: entries) }
     out := out.push new
   return out
 
