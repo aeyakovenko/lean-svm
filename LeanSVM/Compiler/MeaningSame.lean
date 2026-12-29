@@ -1387,7 +1387,9 @@ def concerns (f : Fact) (e : Expr) : Bool :=
 
 One split adds few facts, so a form found before is taken again where the facts that it rests on are known and no other
 one `concerns` it. It rests on those that speak of the condition, before or after, and on those that its proof has: a
-sibling case has these, and not all that was known where the form was found. -/
+sibling case has these, and not all that was known where the form was found. A fact that bears on the condition only
+through arithmetic over others is not seen: the form taken then is true, but perhaps less settled. A leaf that stays
+open in the whole walk and is closed in a replay of it alone can come from this. -/
 def settledConditions : SameM (Array Fact) := do
   let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
   let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
