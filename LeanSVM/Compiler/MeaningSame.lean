@@ -4193,6 +4193,9 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
         else
           let type ← inferType x
           unless type.isConstOf ``UInt64 && (← isDefEq type (← inferType y)) do return none
+          -- A block that computes with the word goes on differently: only for two numbers is that known to work.
+          unless x.nat?.isSome && y.nat?.isSome do
+            if usesItself (← getEnv) env.blocks n k then return none
           let w ← mkAppOptM ``ite #[type, p, i, x, y]
           words := words.push (x, y, w)
           args := args.set! k w
