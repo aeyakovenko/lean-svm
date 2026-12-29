@@ -1813,15 +1813,16 @@ def inNamesOf (w u : Expr) : MetaM Simp.Result := do
 /-- A word that is 0 by what is known, with the proof. Either a fact says so, or it is one of two differences the two
 ways round: a fact `0 < k ≤ e` with a product in `e` says that a word of `e` is not 0 when `e` is 0 without it. If that
 word is `p - q` where `q ≤ p` and else 0, then `q < p`, and `q - p` where `p ≤ q` and else 0 is 0. -/
-def zeroWord? : SameM (Option (Expr × Expr)) := do
+def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) := do
   let zero ← mkNumeral (mkConst ``UInt64) 0
   let word (e : Expr) : MetaM Bool := return e.isFVar && (← inferType e).isConstOf ``UInt64
   let facts ← conditions
-  for f in facts do
-    unless f.holds do continue
-    let some (_, a, b) := f.cond.eq? | continue
-    if b.nat? == some 0 then
-      if ← word a then return some (a, ← mkOfEqTrue f.proof)
+  if stated then
+    for f in facts do
+      unless f.holds do continue
+      let some (_, a, b) := f.cond.eq? | continue
+      if b.nat? == some 0 then
+        if ← word a then return some (a, ← mkOfEqTrue f.proof, none)
   -- The words that are not 0.
   let mut nonzero : Std.HashMap Expr Expr := {}
   for f in facts do
@@ -1856,6 +1857,8 @@ def zeroWord? : SameM (Option (Expr × Expr)) := do
     let some (_, i, _) := (← instantiateMVars (← inferType equation)).eq? | throwError "svm_same: no value"
     let a := i.getAppArgs
     mkAppOptM (if holds then ``if_pos else ``if_neg) #[a[1]!, a[2]!, h, a[0]!, a[3]!, a[4]!]
+  -- A 0 of which another product test shows that it is not 0 is a contradiction by itself.
+  let mut first := none
   for (v, c, holds, live, equation) in sides do
     let some vne := nonzero[v]? | continue
     let said := if holds then c else mkNot c
@@ -1880,8 +1883,10 @@ def zeroWord? : SameM (Option (Expr × Expr)) := do
       let some no := found | continue
       let no ← if holds' then pure no else mkAppM ``Classical.byContradiction #[no]
       let same ← branch equation' no (!holds')
-      return some (u, ← mkEqTrans (← mkEqSymm equation') same)
-  return none
+      let zeroed ← mkEqTrans (← mkEqSymm equation') same
+      if let some une := nonzero[u]? then return some (u, zeroed, some (mkApp une zeroed))
+      first := first <|> some (u, zeroed, none)
+  return first
 
 /-- The proof of `False` where the facts contradict each other once every word that one of them writes out has the name
 that another one uses for it: `¬n ≤ y` beside `(if m ≤ x then m else x) ≤ y`, where `m` is what `n` stands for, with a
@@ -1934,11 +1939,24 @@ def writtenByName? : SameM (Option Expr) := do
     if let some h ← wrong? plain f then return some h
   return none
 
+mutual
+
+/-- `closeOrFail` with 0 put in for the word `u`, which `h` shows to be 0. -/
+partial def withZero (g : MVarId) (u h : Expr) (splits := 4) : SameM Unit := g.withContext do
+  let (h, g') ← (← g.assert `h (← mkEq u (← mkNumeral (mkConst ``UInt64) 0)) h).intro1
+  closeOrFail (← subst g' h) splits
+
 /-- Closes `g` by what is known being contradictory. The facts are first taken as they are written, so that the splits
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
   if let some wrong ← writtenByName? then
+    learn wrong
+    return ← g.assign (← mkFalseElim (← g.getType) wrong)
+  -- A product test can show that one of two differences is 0. That is looked for before the splits, which can take
+  -- all there is where a large test of the other one has to be decided by them.
+  if let some (u, h, wrong) ← zeroWord? (stated := false) then
+    let some wrong := wrong | return ← withZero g u h splits
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
   let m := (← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)).mvarId!
@@ -1955,13 +1973,14 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
       s.restore
       -- Only now: a word that is 0 is put in everywhere, and all is done once more.
       try
-        let some (u, h) ← zeroWord? | throwError "svm_same: no word is 0"
-        let (h, m') ← (← m.assert `h (← mkEq u (← mkNumeral (mkConst ``UInt64) 0)) h).intro1
-        closeOrFail (← subst m' h) splits
+        let some (u, h, wrong) ← zeroWord? | throwError "svm_same: no word is 0"
+        if let some wrong := wrong then m.assign wrong else withZero m u h splits
       catch _ => throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)
+
+end
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
