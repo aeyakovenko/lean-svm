@@ -613,6 +613,34 @@ theorem zerosOnce : sumPaths = fun a b x p => (do
 
 run_meta oneStatement ``zerosOnce ``storeSum
 
+/-- The source side of the only statement about the block `b` in the proof of `t`, and how many conditions it tests. -/
+def testsInStatement (t b : Lean.Name) (expected : Nat) : Lean.MetaM Unit := do
+  oneStatement t b
+  for (n, info) in (← Lean.getEnv).constants.map₂.toList do
+    unless t.isPrefixOf n && n != t && info.type.getUsedConstants.contains b do continue
+    let some (_, _, source) := info.type.getForallBody.eq? | throwError "no equation"
+    let ref ← IO.mkRef ({} : Std.HashSet Lean.Expr)
+    source.forEach fun e => do if e.isAppOfArity ``ite 5 then ref.modify (·.insert (e.getArg! 1))
+    unless (← ref.get).size == expected do throwError "{(← ref.get).size} conditions: {(← ref.get).toList}"
+
+def storeCut (y z a : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  if a - y ≤ z then storeU64 p 8 (a - y) else storeU64 p 8 z
+
+def cutPaths (a b : UInt64) (p : Ptr) : SolanaM Unit :=
+  if a ≤ b then loadU64 p 16 >>= fun v => storeCut a v a p else loadU64 p 24 >>= fun v => storeCut b v a p
+
+/-- What the source stores is 0 on one path and the smaller of `a - b` and `v` on the other, where `b` and `v` are both
+passed: the statement has it with the block's words, and no longer asks which path it was. -/
+theorem cutOnce : cutPaths = fun a b p => (do
+    let v ← if a ≤ b then loadU64 p 16 else loadU64 p 24
+    storeU64 p 0 (if a ≤ b then a else b)
+    storeU64 p 8 (if a ≤ b then 0 else if a - b ≤ v then a - b else v)) := by
+  funext a b p
+  svm_same [cutPaths, storeCut] [] []
+
+run_meta testsInStatement ``cutOnce ``storeCut 1
+
 /-- Kept as it is on both sides. -/
 @[irreducible] def eitherWord (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
 
