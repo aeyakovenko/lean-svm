@@ -1328,6 +1328,12 @@ def settledConditions : SameM (Array Fact) := do
     out := out.push new
   return out
 
+/-- The number of a constant is that constant. -/
+def constantNumber? (e : Expr) : Option Expr := do
+  guard (e.isAppOfArity ``UInt64.toNat 1 || e.isAppOfArity ``UInt8.toNat 1)
+  guard (e.appArg!.isAppOfArity ``OfNat.ofNat 3)
+  return mkNatLit (← (e.appArg!.getArg! 1).rawNatLit?)
+
 /-- What a fact about two words or bytes says about numbers. -/
 def orderFact? (f : Fact) : MetaM (Option Expr) := do
   let rules? := match f.cond.getAppFnArgs with
@@ -1348,12 +1354,7 @@ def orderFact? (f : Fact) : MetaM (Option Expr) := do
   let iff ← instantiateMVars (mkAppN rule xs)
   let iff ← if up then mkAppM ``Iff.symm #[iff] else pure iff
   let h ← if f.holds then mkAppM ``Iff.mp #[iff, h] else mkAppM ``Iff.mp #[← mkAppM ``not_congr #[iff], h]
-  -- The number of a constant is that constant.
-  let number (e : Expr) : Option Expr := do
-    guard (e.isAppOfArity ``UInt64.toNat 1 || e.isAppOfArity ``UInt8.toNat 1)
-    guard (e.appArg!.isAppOfArity ``OfNat.ofNat 3)
-    return mkNatLit (← (e.appArg!.getArg! 1).rawNatLit?)
-  return some (← mkExpectedTypeHint h ((← instantiateMVars (← inferType h)).replace number))
+  return some (← mkExpectedTypeHint h ((← instantiateMVars (← inferType h)).replace constantNumber?))
 
 /-- A condition of an `if` in `e` that has no `if` itself. -/
 def innerCondition? (e : Expr) : Option (Expr × Expr) := do
@@ -1392,12 +1393,44 @@ def wrong? (known : Array Fact) (f : Fact) : MetaM (Option Expr) := do
   let (yes, no) := if f.holds then (f, f') else (f', f)
   return some (mkApp (← mkOfEqFalse no.proof) (← mkOfEqTrue yes.proof))
 
-/-- The proof that the facts contradict each other as numbers. -/
-def wrongNumbers? (facts : Array Fact) : MetaM (Option Expr) := do
+/-- `words` and the words whose numbers are in `e`. -/
+partial def numberWords (e : Expr) (words : Array Expr) : Array Expr :=
+  if e.isAppOfArity ``UInt64.toNat 1 && !e.appArg!.hasLooseBVars then
+    if words.contains e.appArg! then words else words.push e.appArg!
+  else match e with
+    | .app f a => numberWords a (numberWords f words)
+    | _ => words
+
+/-- The numbers with every sum and difference of words written as what it wraps to, and the bound of each word in
+them. `none` where there is none. -/
+def wrapped? (numbers : Array Expr) : MetaM (Option (Array Expr)) := do
+  let rules ← [``UInt64.toNat_add, ``UInt64.toNat_sub].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
+  let ctx ← Simp.mkContext (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
+  let mut out := #[]
+  let mut words : Array Expr := #[]
+  let mut changed := false
+  for h in numbers do
+    let (r, _) ← Meta.simp (← inferType h) ctx
+    let h ← match r.proof? with
+      | some eq => changed := true; mkExpectedTypeHint (← mkEqMP eq h) (r.expr.replace constantNumber?)
+      | none => pure h
+    out := out.push h
+    words := numberWords r.expr words
+  unless changed do return none
+  return some (out ++ (← words.mapM fun w => mkAppM ``UInt64.toNat_lt #[w]))
+
+/-- The proof that the facts contradict each other as numbers. With `wraps`, a sum or a difference that wraps is not
+left as a number that says nothing; that makes the arithmetic dear. -/
+def wrongNumbers? (facts : Array Fact) (wraps := false) : MetaM (Option Expr) := do
   let numbers ← facts.filterMapM orderFact?
-  let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
-  let closed ← tryCatchRuntimeEx (do Omega.omega numbers.toList m.mvarId! {}; return true) fun _ => return false
-  if closed then return some (← instantiateMVars m) else return none
+  let closed? (numbers : Array Expr) : MetaM (Option Expr) := do
+    let m ← mkFreshExprSyntheticOpaqueMVar (mkConst ``False)
+    let closed ← tryCatchRuntimeEx (do Omega.omega numbers.toList m.mvarId! {}; return true) fun _ => return false
+    if closed then return some (← instantiateMVars m) else return none
+  if let some h ← closed? numbers then return some h
+  unless wraps do return none
+  let some numbers ← wrapped? numbers | return none
+  closed? numbers
 
 /-- The proof that `f` is wrong beside the facts `known`, in both branches of each `if` in it. -/
 partial def wrongByCases? (known : Array Fact) (f : Fact) (cases : Array Fact) (splits : Nat) :
@@ -1610,7 +1643,7 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
       let others := (known ++ given).filter fun f' => f'.cond != f.cond
       if let some h ← tryCatchRuntimeEx (wrongByCases? others f #[] splits) fun _ => return none then
         return ← close h
-  if let some h ← wrongNumbers? known then return ← close h
+  if let some h ← wrongNumbers? known full then return ← close h
   if splits > 0 then
     if let some (c, inst) := known.findSome? fun f => innerCondition? f.cond then
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
