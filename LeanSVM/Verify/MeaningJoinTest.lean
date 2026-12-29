@@ -826,6 +826,8 @@ run_meta oneStatement ``impossibleOnce ``storeHalf
 
 /-- The premise asks only that `a` is not 0, and what is known says that neither `a = 0` nor `b = c`. -/
 example (a b c : UInt64) (p : Ptr) (implied : ¬a = 0 → b = c) (_h : ¬(a = 0 ∨ b = c)) :
+    (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
+  svm_same [] [] []
 
 /-- The source asks what the program has already tested, in a longer form. Where `m` is not 0 it adds `0 - z`, and
 that this is nothing is only seen once `z ≤ 0` is read as `z = 0`. -/

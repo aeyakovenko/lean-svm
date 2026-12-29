@@ -1554,7 +1554,10 @@ def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := do
   try closeOrFailAs false g splits
   catch _ =>
     s.restore
-    closeOrFailAs true g splits
+    -- That `x ≤ 0` says `x = 0` is used only here: among the rules of both sides it changes what a join compares.
+    let zero ← [``UInt64.le_zero_iff, ``atMostZeroOrNone64].foldlM (fun (t : SimpTheorems) n => t.addConst n) {}
+    withTheReader Env (fun env => { env with rules := env.rules.setSimpTheorems (env.rules.simpTheorems.push zero) })
+      (closeOrFailAs true g splits)
 
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
@@ -3400,7 +3403,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.sub_self, zeroSubEqZero64, UInt64.le_zero_iff, atMostZeroOrNone64,
+      UInt64.sub_self, zeroSubEqZero64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
