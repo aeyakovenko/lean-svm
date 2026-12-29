@@ -31,10 +31,12 @@ def decodeAllV3 (bytes : ByteArray) (slot rem : Nat) :
       let rest ← decodeAllV3 bytes (slot + adv) rem'
       pure ((slot, insn, adv) :: rest)
 
+/-- Instructions whose `dst` field may be `r10`: stores only, where `dst` is the base
+    register of the memory address rather than a written register. This matches
+    `solana-sbpf`'s `check_registers`, which exempts stores from `CannotWriteR10` but
+    rejects every other instruction with `dst = r10`, conditional jumps included. -/
 def allowsDstR10 : V3Insn → Bool
-  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _)
-  | .core (.jccReg _ _ _ _) | .core (.jccImm _ _ _ _)
-  | .jmp32Reg _ _ _ _ | .jmp32Imm _ _ _ _ => true
+  | .core (.stx _ _ _ _) | .core (.stImm _ _ _ _) => true
   | _ => false
 
 def checkRawRegs (bytes : ByteArray) (slot : Nat) (insn : V3Insn) : Except VerifyError Unit :=
@@ -336,6 +338,23 @@ theorem witness_verify_invalid_opc_endian_and_falloff :
     verifyProgram bOpc = .error (.unknownOpcode 0 0xFF) ∧
     verifyProgram bEnd = .error (.invalidEndianSize 0 24) ∧
     verifyProgram bFall = .error .cannotFallOffEnd := by
+  decide +kernel
+
+theorem witness_verify_conditional_jump_r10 :
+    let bJeqReg := rawWordBytes (jmp64RegOpc .eq) 10 1 0 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bJeqImm := rawWordBytes (jmp64ImmOpc .eq) 10 0 0 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bJeq32Reg := rawWordBytes (jmp32RegOpc .eq) 10 1 0 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bJne32Imm := rawWordBytes (jmp32ImmOpc .ne) 10 0 0 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bJeqR1 := rawWordBytes (jmp64RegOpc .eq) 1 2 0 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bStxR10 := rawWordBytes (stxOpc .b8) 10 1 (-8) 0 ++ rawWordBytes 0x95 0 0 0 0
+    let bStImmR10 := rawWordBytes (stImmOpc .b8) 10 0 (-8) 0 ++ rawWordBytes 0x95 0 0 0 0
+    verifyProgram bJeqReg = .error (.cannotWriteR10 0) ∧
+    verifyProgram bJeqImm = .error (.cannotWriteR10 0) ∧
+    verifyProgram bJeq32Reg = .error (.cannotWriteR10 0) ∧
+    verifyProgram bJne32Imm = .error (.cannotWriteR10 0) ∧
+    verifyProgram bJeqR1 = .ok () ∧
+    verifyProgram bStxR10 = .ok () ∧
+    verifyProgram bStImmR10 = .ok () := by
   decide +kernel
 
 theorem witness_verify_callReg_r10_shifts_and_unused_nibbles :
