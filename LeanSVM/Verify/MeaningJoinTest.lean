@@ -1230,10 +1230,15 @@ example (q0 s0 c0 d0 e f g h i j x y k : UInt64) (p : Ptr) (q s c d n : UInt64)
 theorem closedSide (a b : UInt64) : (if (0 : UInt64) + 0 = 0 ∨ a = b then 1 else 2) = 1 := by
   simp
 
+/-- A side that no fact can be about: the walk holds `not (True or a = b)` if it splits on it. -/
+theorem trueSide (a b : UInt64) : (if True ∨ a = b then 1 else 2) = 1 := by
+  simp
+
 theorem closedFalse (a b : UInt64) (hab : ¬a = b) : (if (1 : UInt64) = 0 ∨ a = b then 1 else 2) = 2 := by
   simp [hab]
 
 run_meta takesKnown ``closedSide
+run_meta takesKnown ``trueSide
 run_meta takesKnown ``closedFalse
 
 end LeanSVM.Verify.MeaningJoinTest
