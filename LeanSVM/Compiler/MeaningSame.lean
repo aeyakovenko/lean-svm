@@ -2893,9 +2893,22 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
         if e.isAppOf ``OfNat.ofNat && settled.all (·.expr == e) then
           let proofs ← (goals.zip settled).mapM fun (g, r) => g.withContext do mkEqSymm (← r.getProof)
           linked := linked.push (x, ← mkEq e x, proofs)
+    -- What the first jump knows, about the variables of the statement, if all of them know it. With `own`, a term that
+    -- all jumps have stays where the first one passes it.
+    let knownOfAll? (t h : Expr) (own : Bool) : Option (Expr × Array Expr) := do
+      let p := t.replace fun e => do
+        if own && !mentions (!common ·) e then none else (vars.find? (·.1[0]! == e)).map (·.2)
+      if mentions (!common ·) p then failure
+      let others ← (known.extract 1).mapIdxM fun i facts => do
+        let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
+        return (← facts.find? (·.1 == t)).2.1
+      return (p, #[h] ++ others)
     if let some (_, l, r) := body.eq? then
       for (es, x) in vars do
         if (l.find? (· == x)).isSome && ((r.find? (· == x)).isSome || linked.any (·.1 == x)) then continue
+        -- Or each jump has computed it alike with the other values that it passes, and the statement will say so.
+        if (l.find? (· == x)).isSome && known[0]!.any (fun (t, h, n) => n == valueName && t.eq?.any (·.2.2 == es[0]!) &&
+            (knownOfAll? t h false).any (·.1.eq?.any (·.2.2 == x))) then continue
         -- The source may not need a value any more. But then the block must not test what is decided about it.
         let decided := (es.zip known).any fun (e, facts) => !e.hasFVar || facts.any fun f => (f.1.find? (· == e)).isSome
         let jump := (bindParts? l).elim l (·.1)
@@ -2926,13 +2939,8 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     for (t, h, n) in known[0]! do
       -- What the first jump passes stands for the variable there. But it can be the term itself that all know it of.
       for own in [false, true] do
-        let p := t.replace fun e => do
-          if own && !mentions (!common ·) e then none else (vars.find? (·.1[0]! == e)).map (·.2)
-        if mentions (!common ·) p || assumed.any (·.1 == p) then continue
-        let proofs := (known.extract 1).mapIdx fun i facts =>
-          let t := p.replace fun e => (vars.find? (·.2 == e)).map (·.1[i + 1]!)
-          (facts.find? (·.1 == t)).map (·.2.1)
-        if proofs.all (·.isSome) then assumed := assumed.push (p, #[h] ++ proofs.filterMap id, n)
+        let some (p, proofs) := knownOfAll? t h own | continue
+        unless assumed.any (·.1 == p) do assumed := assumed.push (p, proofs, n)
       -- A constant that one jump passes can stand in the fact for something else, too: `true` for a flag of this jump
       -- and for one that is the same at all of them. Then the places are read one by one, side by side.
       unless vars.any (fun v => (t.find? (· == v.1[0]!)).isSome) do continue

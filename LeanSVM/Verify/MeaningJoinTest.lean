@@ -718,6 +718,39 @@ run_meta do
   let n ← statementsAbout ``leastOnce ``storeLeast
   unless n == 2 do throwError "{n} statements about storeLeast"
 
+/-- Tests a word that is computed from another one that it gets, and that one, too. -/
+def storeLeastOf (x m : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 8 x
+  if m ≤ 7 then storeU64 p 0 (if x ≤ 5 then 1 else 3) else storeU64 p 16 2
+
+/-- Passes on what it gets, on two paths. -/
+def passLeast (f : Bool) (x m : UInt64) (p : Ptr) : SolanaM Unit := do
+  if f then storeU64 p 32 1 >>= fun _ => storeLeastOf x m p else storeU64 p 32 2 >>= fun _ => storeLeastOf x m p
+
+def leastOfPaths (k a b : UInt64) (p : Ptr) : SolanaM Unit := do
+  if k = 0 then do
+    let x ← loadU64 p 24
+    passLeast true x (if a ≤ b then (if a ≤ x then a else x) else if b ≤ x then b else x) p
+  else do
+    let x ← loadU64 p 40
+    if x ≤ 5 then SolanaM.fail 3 else
+      passLeast false x (if a ≤ b then (if a ≤ x then a else x) else if b ≤ x then b else x) p
+
+/-- At the block both words have names, and the source has the smallest one written out in its own way. That each jump
+has computed it alike from what it passes stands in the statement. One of them also knows that `x` is not small. -/
+theorem leastOfOnce : leastOfPaths = fun k a b p => (do
+    let x ← if k = 0 then loadU64 p 24 else (do
+      let x ← loadU64 p 40
+      if x ≤ 5 then SolanaM.fail 3 else pure x)
+    storeU64 p 32 (if k = 0 then 1 else 2)
+    storeU64 p 8 x
+    let l := if a ≤ b then a else b
+    if (if l ≤ x then l else x) ≤ 7 then storeU64 p 0 (if x ≤ 5 then 1 else 3) else storeU64 p 16 2) := by
+  funext k a b p
+  svm_same [leastOfPaths, storeLeastOf, passLeast] [] []
+
+run_meta oneStatement ``leastOfOnce ``storeLeastOf
+
 /-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
 there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
 def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
