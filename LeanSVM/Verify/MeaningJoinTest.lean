@@ -704,6 +704,39 @@ theorem carriedOnce : carriedPaths = fun a b x y p => (do
 
 run_meta oneStatement ``carriedOnce ``storeCarried
 
+def storeLeast (t x y : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 y
+  if t = 0 then storeU64 p 8 x else storeU64 p 16 (x + y)
+
+def leastPaths (g h a b c : UInt64) (p : Ptr) : SolanaM Unit := do
+  if g = 0 then
+    let t ← loadU64 p 24
+    if a ≤ b then
+      storeU64 p 32 a
+      if a ≤ c then storeU64 p 40 1 >>= fun _ => storeLeast t a c p else storeLeast t c c p
+    else if b ≤ c then storeU64 p 40 1 >>= fun _ => storeLeast t b c p else storeLeast t c c p
+  else storeLeast 0 h (h + 1) p
+
+/-- Four paths pass the smallest of three words, and the source still computes it there. The fifth is at another place,
+where nothing asks for `t`. So the join of all is refused, and the four have one statement. -/
+theorem leastOnce : leastPaths = fun g h a b c p => (do
+    if g = 0 then
+      let t ← loadU64 p 24
+      let x := if a ≤ b then a else b
+      if a ≤ b then storeU64 p 32 a else pure ()
+      if x ≤ c then storeU64 p 40 1 else pure ()
+      storeU64 p 0 c
+      if t = 0 then storeU64 p 8 (if x ≤ c then x else c) else storeU64 p 16 ((if x ≤ c then x else c) + c)
+    else
+      storeU64 p 0 (h + 1)
+      storeU64 p 8 h) := by
+  funext g h a b c p
+  svm_same [leastPaths, storeLeast] [] []
+
+run_meta do
+  let n ← statementsAbout ``leastOnce ``storeLeast
+  unless n == 2 do throwError "{n} statements about storeLeast"
+
 /-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
 there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
 def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
