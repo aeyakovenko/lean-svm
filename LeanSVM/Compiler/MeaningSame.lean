@@ -3916,6 +3916,248 @@ are proved has 20 jumps. Core's two longest functions have some of 27 to 36, whe
 refused, and they came out as almost as many statements (lean-svm#173). -/
 def manyJumps : Nat := 24
 
+def probe (t : String) : SameM Unit := do
+  if let some file ← (IO.getEnv "JOINLOG" : IO _) then
+    (do (← IO.FS.Handle.mk file .append).putStrLn s!"{← IO.monoMsNow} {t}" : IO Unit)
+
+def variant (c : Char) : SameM Bool := do
+  return ((← (IO.getEnv "VARIANT" : IO _)).getD "").contains c
+
+theorem le_of_not_le {a b : UInt64} (h : (a ≤ b) = False) : (b ≤ a) = True := by
+  have := of_eq_false h
+  exact eq_true (by grind)
+
+theorem ne_of_not_le {a b : UInt64} (h : (a ≤ b) = False) : (a = b) = False := by
+  have := of_eq_false h
+  exact eq_false (by grind)
+
+/-- `e` with what has only constants to compute computed. -/
+def computedConstants (e : Expr) : MetaM Simp.Result := do
+  let names := [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.sub_zero, ``UInt64.sub_self, ``UInt64.zero_mul,
+    ``UInt64.mul_zero, ``UInt64.zero_div, ``UInt64.div_zero, ``eq_self, ``ite_true, ``ite_false, ``not_true_eq_false,
+    ``not_false_eq_true, ``Bool.true_eq_false, ``Bool.false_eq_true, ``bne_self_eq_false, ``decide_true, ``decide_false,
+    ``UInt64.zero_le, ``UInt64.not_lt_zero, ``UInt64.le_refl]
+  let rules ← names.foldlM (·.addConst ·) ({} : SimpTheorems)
+  let ctx ← Simp.mkContext { maxSteps := 1000000 } (simpTheorems := #[rules])
+    (congrTheorems := ← getSimpCongrTheorems)
+  return (← simp e ctx (simprocs := #[← Simp.getSimprocs])).1
+
+/-- For the dump: a term with, or without, its instances. -/
+partial def shown (instances : Bool) (depth : Nat) (e : Expr) : String := match e with
+  | .bvar i => s!"%{depth - 1 - i}"
+  | .fvar i => match i.name with
+    | .num _ k => s!"#{k}"
+    | n => toString n
+  | .const n _ => (n.components.getLast?.map toString).getD "?"
+  | .app .. => if e.isAppOf ``OfNat.ofNat && e.getAppNumArgs == 3 then shown instances depth (e.getArg! 1) else
+    let has (a b : String) : Bool := (a.splitOn b).length > 1
+    let as := e.getAppArgs.filter fun a =>
+      let h := toString (a.getAppFn.constName?.getD .anonymous)
+      instances || !(a.isConstOf ``UInt64 || has h "inst" || has h "UInt64.dec")
+    s!"({shown instances depth e.getAppFn} {" ".intercalate (as.toList.map (shown instances depth))})"
+  | .lit (.natVal n) => toString n
+  | .forallE _ a b _ => s!"[{shown instances depth a} -> {shown instances (depth+1) b}]"
+  | .lam _ _ b _ => s!"(fun {shown instances (depth+1) b})"
+  | .mdata _ e => shown instances depth e
+  | .proj _ i e => s!"(proj{i} {shown instances depth e})"
+  | .letE _ _ v b _ => s!"(let {shown instances depth v} {shown instances (depth+1) b})"
+  | _ => "?"
+
+
+/-- The outermost parts of `e` that are in `parts`. -/
+partial def usedParts (parts : Std.HashMap Expr (Expr × Expr)) (e : Expr) :
+    StateM (Std.HashSet Expr × Array Expr) Unit := do
+  if (← get).1.contains e then return
+  modify fun (s, o) => (s.insert e, o)
+  if parts.contains e then
+    modify fun (s, o) => (s, o.push e)
+    return
+  match e with
+  | .app f a => usedParts parts f; usedParts parts a
+  | .lam _ t b _ | .forallE _ t b _ => usedParts parts t; usedParts parts b
+  | .letE _ t v b _ => usedParts parts t; usedParts parts v; usedParts parts b
+  | .mdata _ b | .proj _ _ b => usedParts parts b
+  | _ => return
+
+/-- `e` with these parts replaced, all at once and the outermost first. -/
+def replaceParts (parts : Std.HashMap Expr (Expr × Expr)) (e : Expr) : MetaM Simp.Result := do
+  if parts.isEmpty then return { expr := e }
+  let used := ((usedParts parts e).run ({}, #[])).2.2
+  if used.isEmpty then return { expr := e }
+  let types ← used.mapM (inferType ·)
+  let f ← withLocalDeclsD (types.mapIdx fun i t => (.mkSimple s!"y{i}", fun _ => return t)) fun ys => do
+    mkLambdaFVars ys (e.replace fun t => (used.findIdx? (· == t)).map (ys[·]!))
+  let mut h ← mkEqRefl f
+  let mut to := #[]
+  for t in used do
+    let (t', p) := parts[t]!
+    to := to.push t'
+    h ← mkCongr h p
+  let e' := f.beta to
+  return { expr := e', proof? := ← mkExpectedTypeHint h (← mkEq e e') }
+
+/-- What a jump knows, written without names: the value of each name, and the facts. -/
+structure Plain where
+  names : Std.HashMap Expr (Expr × Expr) := {}
+  defined : Std.HashMap Expr (Expr × Expr) := {}
+  facts : Array Fact := #[]
+
+/-- `e` by its value where the facts hold, without names. -/
+def Plain.value (p : Plain) (e : Expr) : MetaM Simp.Result := do
+  let mut out ← replaceParts p.names e
+  for _ in [0:6] do
+    let before := out.expr
+    out ← out.mkEqTrans (← takeBranches p.facts out.expr)
+    out ← out.mkEqTrans (← computedConstants out.expr)
+    if out.expr == before then break
+  return out
+
+def plainOf (known : Array Fact) : MetaM Plain := do
+  let mut names : Std.HashMap Expr (Expr × Expr) := {}
+  let mut defined := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    unless x.isFVar && !names.contains x do continue
+    let r ← replaceParts names v
+    names := names.insert x (r.expr, ← mkEqTrans (← mkEqSymm d.toExpr) (← r.getProof))
+    defined := defined.push x
+  let mut p : Plain := { names }
+  for _ in [0:2] do
+    let mut facts := #[]
+    let mut seen : Std.HashSet Expr := {}
+    for f in known do
+      let r ← Plain.value { p with facts := facts } f.cond
+      if r.expr.isTrue || r.expr.isFalse || seen.contains r.expr then continue
+      seen := seen.insert r.expr
+      let f' : Fact := { cond := r.expr, holds := f.holds, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
+      facts := facts.push f'
+      if !f'.holds && f'.cond.isAppOfArity ``LE.le 4 && (f'.cond.getArg! 0).isConstOf ``UInt64 then
+        let (a, b) := (f'.cond.getArg! 2, f'.cond.getArg! 3)
+        let h ← mkExpectedTypeHint f'.proof (← mkEq f'.cond (mkConst ``False))
+        facts := facts.push { cond := mkApp4 f'.cond.getAppFn (f'.cond.getArg! 0) (f'.cond.getArg! 1) b a, holds := true,
+                              proof := ← mkAppM ``le_of_not_le #[h] }
+        facts := facts.push { cond := ← mkEq a b, holds := false, proof := ← mkAppM ``ne_of_not_le #[h] }
+    p := { p with facts := facts }
+  -- A name by its value where the facts hold.
+  let mut values := p.names
+  for x in defined do
+    let (v, h) := values[x]!
+    let r ← Plain.value { p with names := {} } v
+    values := values.insert x (r.expr, ← mkEqTrans h (← r.getProof))
+  return { p with names := values, defined := p.names }
+
+/-- The outermost words of `e` that are not under one of its own binders. -/
+partial def outerWords (e : Expr) : StateT (Std.HashSet Expr × Array Expr) MetaM Unit := do
+  if (← get).1.contains e then return
+  modify fun (s, o) => (s.insert e, o)
+  if !e.hasLooseBVars && !e.isAppOf ``OfNat.ofNat then
+    let word ← match e with
+      | .fvar _ => pure ((← inferType e).isConstOf ``UInt64)
+      | .app .. => pure ((← inferType e).isConstOf ``UInt64)
+      | _ => pure false
+    if word then
+      modify fun (s, o) => (s, o.push e)
+      return
+  match e with
+  | .app .. =>
+    outerWords e.getAppFn
+    for a in e.getAppArgs do outerWords a
+  | .lam _ _ b _ => outerWords b
+  | .letE _ _ v b _ => outerWords v; outerWords b
+  | .mdata _ b | .proj _ _ b => outerWords b
+  | _ => return
+
+/-- The words of `e` that are a passed argument by their value, the outermost first, and names that are not passed by
+their definition. -/
+partial def wordsPassed (p : Plain) (passed : Std.HashMap Expr (Expr × Expr)) (e : Expr) :
+    StateT (Std.HashSet Expr × Std.HashMap Expr (Expr × Expr)) MetaM Unit := do
+  if (← get).1.contains e then return
+  modify fun (s, o) => (s.insert e, o)
+  if !e.hasLooseBVars && !e.isAppOf ``OfNat.ofNat && (e.isFVar || e.isApp) then
+    if (← inferType e).isConstOf ``UInt64 then
+      let v ← p.value e
+      if let some (a, h) := passed[v.expr]? then
+        let h ← mkEqTrans (← v.getProof) h
+        if a != e then modify fun (s, o) => (s, o.insert e (a, h))
+        return
+      if let some (d, h) := p.defined[e]? then
+        let d' ← replaceParts passed d
+        let h ← mkEqTrans h (← d'.getProof)
+        modify fun (s, o) => (s, o.insert e (d'.expr, h))
+        return
+  match e with
+  | .app .. =>
+    wordsPassed p passed e.getAppFn
+    for a in e.getAppArgs do wordsPassed p passed a
+  | .lam _ _ b _ => wordsPassed p passed b
+  | .letE _ _ v b _ => wordsPassed p passed v; wordsPassed p passed b
+  | .mdata _ b | .proj _ _ b => wordsPassed p passed b
+  | _ => return
+
+/-- The source of `j` with a passed argument for the words that have its value, the first of several. With `all` every
+other word is written by its value, too, and else it stays. -/
+def namedSource (all : Bool) (j : Jump) : SameM Simp.Result := j.goal.withContext do
+  let r := (← sides j.goal).2
+  let p ← plainOf j.known
+  let mut passed : Std.HashMap Expr (Expr × Expr) := {}
+  for a in ← j.args do
+    if a.isAppOf ``OfNat.ofNat || !(← inferType a).isConstOf ``UInt64 then continue
+    let v ← p.value a
+    if v.expr.isAppOf ``OfNat.ofNat || passed.contains v.expr then continue
+    passed := passed.insert v.expr (a, ← mkEqSymm (← v.getProof))
+  if !all then
+    let ((), _, parts) ← (wordsPassed p passed r).run ({}, {})
+    return ← replaceParts parts r
+  let ((), _, words) ← (outerWords r).run ({}, #[])
+  let mut parts : Std.HashMap Expr (Expr × Expr) := {}
+  for w in words do
+    let v ← p.value w
+    let v ← v.mkEqTrans (← replaceParts passed v.expr)
+    if v.expr != w then parts := parts.insert w (v.expr, ← v.getProof)
+  replaceParts parts r
+
+/-- `e` without the tests in front that `known` decides. -/
+partial def withoutDecided (known : Array Fact) (e : Expr) : SameM (Simp.Result × Nat) := do
+  if let some (m, k) := bindParts? e then
+    let (m', n) ← withoutDecided known m
+    if n == 0 then return ({ expr := e }, 0)
+    return (← bindAfter e m k m', n)
+  unless e.isAppOfArity ``ite 5 && (e.getArg! 0).isAppOf ``SolanaM do return ({ expr := e }, 0)
+  let a := e.getAppArgs
+  let c ← settle known a[1]!
+  let c ← c.mkEqTrans (← computedConstants c.expr)
+  let decided? : Option (Bool × Expr) ← do
+    if c.expr.isTrue then pure (some (true, ← c.getProof))
+    else if c.expr.isFalse then pure (some (false, ← c.getProof))
+    else match known.find? fun f => f.cond == c.expr || f.cond == a[1]! with
+      | some f =>
+        if f.cond == a[1]! then pure (some (f.holds, f.proof))
+        else pure (some (f.holds, ← mkEqTrans (← c.getProof) f.proof))
+      | none => pure none
+  let some (holds, h) := decided? | return ({ expr := e }, 0)
+  let h ← mkExpectedTypeHint h (← mkEq a[1]! (mkConst (if holds then ``True else ``False)))
+  let side := a[if holds then 3 else 4]!
+  let rule := if holds then ``ite_known_true else ``ite_known_false
+  let taken : Simp.Result := { expr := side, proof? := ← app rule (a.map some |>.push (some h)) }
+  let (rest, n) ← withoutDecided known side
+  return (← taken.mkEqTrans rest, n + 1)
+
+/-- The jump without the tests in front of its source that it decides, and how many these were. -/
+partial def steppedPast (j : Jump) : SameM (Jump × Nat) := j.goal.withContext do
+  let (l, r) ← sides j.goal
+  let mut out : Simp.Result := { expr := r }
+  let mut all := 0
+  repeat
+    let (r', n) ← withoutDecided j.known out.expr
+    if n == 0 then break
+    all := all + n
+    out ← out.mkEqTrans r'
+    out ← out.mkEqTrans (← normal out.expr)
+  if all == 0 then return (j, 0)
+  let g ← change j.goal { expr := l } out
+  return (← g.withContext (jumpOf g), all)
+
 /-- The jumps in groups with the same `key`. -/
 def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (Array (Array Jump)) := do
   let mut groups : Array (Array Expr × Array Jump) := #[]
@@ -3938,11 +4180,13 @@ jumps made before stays, since these are what such a join is then asked about. -
 partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) : SameM (Array MVarId) := do
   checkBudget
   let started ← IO.monoMsNow
+  probe s!"join {jumps.size} many={many}"
   let saved ← show TacticM _ from saveState
   tryCatchRuntimeEx (withRoom (joinAttempts jumps many)) fun e => do
     unless e.isMaxHeartbeat do throw e
     show TacticM _ from saved.restore
     modify fun s => { s with gaveUp := s.gaveUp + 1 }
+    probe s!"gave up {jumps.size}"
     trace[svm.same] "out of room after {(← IO.monoMsNow) - started} ms: {jumps.size} jumps are left apart"
     return jumps.map (·.goal)
 
@@ -4017,6 +4261,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     let gs ← groups.flatMapM fun js => do
       if js.size < 2 then return js.map (·.goal)
       else (← join js many).mapM fun g => withRoom do return (← g.intros).2
+    probe s!"groups {groups.map (·.size)} give {gs.size}"
     if gs.size < jumps.size then
       return some (← join (← gs.mapM fun g => withRoom (jumpOf g)) many)
     -- They are as many as before, and may only be written another way: the jumps are taken as they were.
@@ -4035,9 +4280,45 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   -- refused: the jumps are left apart. With one group they are tried.
   if many then
     let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
+    probe s!"groups by shape {byShape.size} of {jumps.size}"
     if let some gs ← joinedIn? byShape then return gs
     if 1 < byShape.size then
       if let some gs ← joinedIn? (← bySource jumps) then return gs
+      -- What is left over once more, each with its words named by what it passes.
+      let all ← variant 'L'
+      if all || (← variant 'A') then
+        let named ← jumps.mapM fun j => withRoom (namedSource all j)
+        -- An argument is the same one in every jump, whether it is a name there or a sum.
+        let shapes ← (jumps.zip named).mapM fun (j, r) => j.goal.withContext do
+          let as ← j.args
+          let mut place : Std.HashMap Expr Expr := {}
+          for a in as, k in [0:as.size] do
+            if a.isAppOf ``OfNat.ofNat || !(← inferType a).isConstOf ``UInt64 then continue
+            place := place.insertIfNew a (mkNatLit k)
+          return withoutVariables (r.expr.replace fun t => place[t]?)
+        probe s!"named {jumps.size}"
+        if let some dir ← (IO.getEnv "DUMPTO" : IO _) then
+          let mut k := 0
+          for r in named do
+            IO.FS.writeFile s!"{dir}/{k}.plain" (shown false 0 r.expr)
+            k := k + 1
+        let mut out := #[]
+        let mut told := #[]
+        for i in [0:jumps.size] do
+          if (shapes.take i).contains shapes[i]! then continue
+          let same := (Array.range jumps.size).filter fun k => shapes[k]! == shapes[i]!
+          if same.size < 2 then
+            if let some j := jumps[i]? then out := out.push j.goal
+            continue
+          let js ← (jumps.zip (named.zip shapes)).filterMapM fun (j, r, shape) => withRoom do
+            if shape != shapes[i]! then return none
+            let g ← j.goal.withContext do change j.goal { expr := (← sides j.goal).1 } r
+            some <$> jumpOf g
+          let gs ← join js false
+          told := told.push (same.size, gs.size)
+          out := out ++ (← gs.mapM fun g => withRoom do return (← g.intros).2)
+        probe s!"named groups {told}, {jumps.size} to {out.size}"
+        return out
       return jumps.map (·.goal)
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
@@ -4251,7 +4532,21 @@ elab_rules : tactic
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
+        Same.probe s!"start {n} {jumps.size}"
+        let mut jumps := jumps
+        if ← Same.variant '1' then
+          let taken ← jumps.mapM fun j => Same.withRoom (Same.steppedPast j)
+          jumps := taken.map (·.1)
+          Same.probe s!"leading tests taken: {taken.map (·.2)}"
+        if let some dir ← (IO.getEnv "DUMPTO" : IO _) then
+          let mut k := 0
+          for j in jumps do
+            IO.FS.writeFile s!"{dir}/{k}.plain" (Same.shown false 0 (← Same.sides j.goal).2)
+            k := k + 1
         let goals ← Same.withRoom (Same.join jumps)
+        Same.probe s!"block {n} {jumps.size} to {goals.size}"
+        if (← IO.getEnv "ONEJOIN").isSome then
+          let _ : Unit ← IO.Process.exit 0
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
