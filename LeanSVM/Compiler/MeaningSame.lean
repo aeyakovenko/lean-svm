@@ -2401,8 +2401,6 @@ partial def walk (g : MVarId) : SameM Unit := do
         if a.isConstOf ``true || a.isConstOf ``True then flags := flags.push true
         else if a.isConstOf ``false || a.isConstOf ``False then flags := flags.push false
         else if (← whnfR (← inferType a)).isConstOf ``Bool then
-          -- A truth value that the block only passes on stays as it is: the jumps that differ in it are joined.
-          unless testsItself (← getEnv) n k do continue
           if a.isAppOfArity ``ite 5 then return ← decideBy (a.getArg! 1) (a.getArg! 2) g
           let c ← mkEq a (mkConst ``true)
           return ← decideBy c (← synthInstance (mkApp (mkConst ``Decidable) c)) g
@@ -2415,7 +2413,6 @@ partial def walk (g : MVarId) : SameM Unit := do
           let mut decided? : Option Fact := none
           -- It can hold by itself, such as `0 ≤ x`: the compiled code may test that too.
           if c.isTrue || c.isFalse then decided? := some ⟨a, c.isTrue, same⟩
-          else if !testsItself (← getEnv) n k then continue
           else if let some f ← known.findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
@@ -2427,6 +2424,9 @@ partial def walk (g : MVarId) : SameM Unit := do
           let some f := decided? | do
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
+          -- A truth value that the block only passes on stays the condition that it is, also where it is decided here:
+          -- the jumps that differ in the outcome are joined. The split above is what takes the source along.
+          unless c.isTrue || c.isFalse || testsItself (← getEnv) n k do continue
           let args := jump.getAppArgs
           let F ← withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p)
             fun i => mkLambdaFVars #[p, i] (onto (mkAppN jump.getAppFn (args.set! k p |>.set! (k + 1) i)))
