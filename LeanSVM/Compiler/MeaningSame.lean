@@ -2984,7 +2984,9 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           if proofs.all (·.isSome) then assumed := assumed.push (statement, proofs.filterMap id, impliedName)
     for (before, c, sides) in paths.conditions do
       unless before.isEmpty && sides.size == goals.size do continue
-      let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+      -- The source can also ask for it by the name of what it has computed with it.
+      let inSource := (linked.map (·.2.1)).push body |>.any fun e =>
+        (e.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c

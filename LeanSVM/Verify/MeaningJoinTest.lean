@@ -674,6 +674,36 @@ theorem flagOnce : pickPaths = fun a t m r o p => (do
 
 run_meta oneStatement ``flagOnce ``storePick
 
+def storeCarried (n x y : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 x
+  if y = 0 then storeU64 p 8 (x + n) else storeU64 p 32 n
+
+def carriedPaths (a b x y : UInt64) (p : Ptr) : SolanaM Unit := do
+  let k ← loadU64 p 40
+  if k = 5 then
+    if a < b then
+      if x ≤ x + k then storeU64 p 16 1 >>= fun _ => storeCarried 5 x y p else SolanaM.fail 7
+    else
+      if x ≤ x + 3 then storeU64 p 24 1 >>= fun _ => storeCarried 3 x y p else SolanaM.fail 7
+  else SolanaM.fail 6
+
+/-- Each path has compared `x` with its own sum, one of them in other words than it passes, and the source does it once
+more after the join, with the name `n` for what the paths pass. The statement says for each answer to `a < b` what was
+compared, though the source has no `if` on it there. -/
+theorem carriedOnce : carriedPaths = fun a b x y p => (do
+    let k ← loadU64 p 40
+    let n := if a < b then 5 else 3
+    if k = 5 then pure () else SolanaM.fail 6
+    if x ≤ x + (if a < b then k else 3) then pure () else SolanaM.fail 7
+    if a < b then storeU64 p 16 1 else storeU64 p 24 1
+    storeU64 p 0 x
+    if x ≤ x + n then (if y = 0 then storeU64 p 8 (x + n) else storeU64 p 32 n)
+    else SolanaM.fail 7) := by
+  funext a b x y p
+  svm_same [carriedPaths, storeCarried] [] []
+
+run_meta oneStatement ``carriedOnce ``storeCarried
+
 /-- One side stores and the other fails where nothing is left and yet something was taken from it. That no input gets
 there is only seen once `s - s` is computed and `0 - d = 0` is read as `d = 0`. -/
 def restStores (s d : UInt64) (p : Ptr) : SolanaM Unit :=
