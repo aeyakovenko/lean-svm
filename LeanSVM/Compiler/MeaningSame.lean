@@ -1948,7 +1948,11 @@ def writtenByName? : SameM (Option Expr) := do
     todo := todo.pop
     if seen.contains e || !e.isApp then continue
     seen := seen.insert e
-    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then words := words ++ (← compared (e.getArg! 1))
+    if e.isAppOfArity ``ite 5 && !(e.getArg! 1).hasLooseBVars then
+      words := words ++ (← compared (e.getArg! 1))
+      -- The written word can also stand inside another one, as in `x - (if c then 0 else y)`.
+      if !e.hasLooseBVars then
+        if ← isWord e then words := words.push e
     todo := todo ++ e.getAppArgs
   if words.isEmpty then return none
   let mut found : Array (Expr × Expr × Expr) := #[]
