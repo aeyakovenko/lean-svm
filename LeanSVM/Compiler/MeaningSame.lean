@@ -4168,14 +4168,21 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
     let c ← inferType hyp
     let some (α, l1, r1) := body1.eq? | return none
     let some (_, l2, r2) := body2.eq? | return none
-    let .const n _ := l1.getAppFn | return none
-    unless l2.getAppFn == l1.getAppFn && l1.getAppNumArgs == l2.getAppNumArgs do return none
     let env ← read
+    -- The two jumps. Around them the sides are the same.
+    let isCall (e : Expr) := e.isApp && e.getAppFn.isConst && env.blocks.contains e.getAppFn.constName!
+    let some call1 := l1.find? isCall | return none
+    let some call2 := l2.find? isCall | return none
+    let around (side call hole : Expr) := side.replace fun e => if e == call then some hole else none
+    let .const n _ := call1.getAppFn | return none
+    unless call2.getAppFn == call1.getAppFn && call1.getAppNumArgs == call2.getAppNumArgs do return none
+    let mark := mkConst `LeanSVM.Same.theJump
+    unless around l1 call1 mark == around l2 call2 mark do return none
     withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p) fun i => do
-      let mut args := l1.getAppArgs
+      let mut args := call1.getAppArgs
       let mut words : Array (Expr × Expr × Expr) := #[]
       let mut truths := 0
-      for x in l1.getAppArgs, y in l2.getAppArgs, k in [0:args.size] do
+      for x in call1.getAppArgs, y in call2.getAppArgs, k in [0:args.size] do
         if x == y then continue
         if x.isConstOf ``True && y.isConstOf ``False then
           if usesItself (← getEnv) env.blocks n k then return none
@@ -4201,7 +4208,7 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← same t t') (← same v v') (← same u u') nd
           | _, _ => none
       let some r := same r1 r2 | return none
-      let template ← mkEq (mkAppN l1.getAppFn args) r
+      let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
       let _ := α
       let rest := xs.eraseIdx! d
       let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
