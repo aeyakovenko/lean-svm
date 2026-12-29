@@ -1227,4 +1227,30 @@ example (q0 s0 c0 d0 e f g h i j x y k : UInt64) (p : Ptr) (q s c d n : UInt64)
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 k) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+/-! A condition that needs no fact is not split on. -/
+
+def byItself (n : Lean.Name) (expected : Option Bool) : Lean.MetaM Unit := do
+  Lean.Meta.forallTelescope (← Lean.getConstInfo n).type fun _ type => do
+    let some (_, l, _) := type.eq? | throwError "no equation"
+    let f ← Compiler.Meaning.Same.byItself? (l.getArg! 1)
+    if let some f := f then Lean.Meta.check f.proof
+    unless f.map (·.holds) == expected do throwError "{l}: {f.map (·.holds)}"
+
+theorem numbersSide (a b : UInt64) : (if (0 : UInt64) + 0 = 0 ∨ a = b then 1 else 2) = 1 := by
+  simp
+
+theorem trueSide (a b : UInt64) : (if a = b ∨ True then 1 else 2) = 1 := by
+  simp
+
+theorem falseSides (_a _b : UInt64) : (if (1 : UInt64) = 0 ∨ False then 1 else 2) = 2 := by
+  simp
+
+theorem openSide (a b : UInt64) (hab : ¬a = b) : (if (1 : UInt64) = 0 ∨ a = b then 1 else 2) = 2 := by
+  simp [hab]
+
+run_meta byItself ``numbersSide true
+run_meta byItself ``trueSide true
+run_meta byItself ``falseSides false
+run_meta byItself ``openSide none
+
 end LeanSVM.Verify.MeaningJoinTest

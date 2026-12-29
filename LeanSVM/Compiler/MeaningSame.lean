@@ -2286,11 +2286,42 @@ def notSplitYet (g : MVarId) (c : Expr) : MetaM Unit := do
   if (← getLCtx).any fun d => d.type == c || d.type == mkNot c then
     throwTacticEx `svm_same g m!"a split on a condition that has been split on:{indentExpr c}"
 
+/-- The fact about `c` that needs no other fact: a condition on numbers alone, or an `and` or `or` that such a side
+decides. None of these is ever among the facts, and a split on one has a side that cannot be taken: every block below
+would be proved once more for it. -/
+partial def byItself? (c : Expr) : MetaM (Option Fact) := do
+  if !c.hasFVar && !c.hasLooseBVars && !c.hasExprMVar then
+    -- Where it cannot be computed it is not known.
+    if (← synthInstance? (mkApp (mkConst ``Decidable) c)).isNone then return none
+    let v ← tryCatchRuntimeEx (do withDefault <| whnf (← mkDecide c)) fun _ => pure c
+    if v.isConstOf ``true then return some (← factOf c (← mkDecideProof c) true)
+    if v.isConstOf ``false then return some (← factOf c (← mkDecideProof (mkNot c)) false)
+    return none
+  let holds (f : Fact) : MetaM Expr := mkOfEqTrue f.proof
+  let fails (f : Fact) : MetaM Expr := mkOfEqFalse f.proof
+  match c with
+  | .app (.app (.const ``Or _) a) b =>
+    let left ← byItself? a
+    if let some f := left then
+      if f.holds then return some (← factOf c (← mkAppOptM ``Or.inl #[a, b, ← holds f]) true)
+    let right ← byItself? b
+    if let some g := right then
+      if g.holds then return some (← factOf c (← mkAppOptM ``Or.inr #[a, b, ← holds g]) true)
+    let (some f, some g) := (left, right) | return none
+    let no ← mkAppM ``not_or_intro #[← fails f, ← fails g]
+    return some (← factOf c no false)
+  | _ => return none
+
 mutual
 
-/-- Goes on with `c` and with `¬c`. -/
+/-- Goes on with `c` and with `¬c`, or with the one of them that there is. -/
 partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext do
   let (l, r) ← sides g
+  if let some f ← byItself? c then
+    let l' ← takeBranches #[f] l
+    let r' ← takeFirst #[f] r
+    -- Where neither side has an `if` on it, the split below says what the matter is.
+    unless l'.expr == l && r'.expr == r do return ← walk (← change g l' r')
   notSplitYet g c
   let branch (positive : Bool) : SameM Expr := do
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
