@@ -2881,7 +2881,10 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     if let some (_, l, r) := body.eq? then
       let passed := vars.filter fun (_, y) => (l.find? (· == y)).isSome
       let mut kept := #[]
-      for (es, x) in vars do
+      -- A value that only the source has can end the statement, and what is chosen for one value does not depend on
+      -- what was chosen for another: these are looked at first.
+      let (first, later) := vars.partition fun (_, x) => (l.find? (· == x)).isNone && (r.find? (· == x)).isSome
+      for (es, x) in first ++ later do
         let α ← inferType x
         let byAll? ← if ← isValue α then (paths.value goals common es).run else pure none
         if let some (e, proofs) := byAll?.filter (·.1.isFVar) then
@@ -2917,7 +2920,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           for g in goals, e in es do g.withContext do
             trace[svm.same] "{((bindParts? l).elim l (·.1)).getAppFn}: only on one side: {e}"
           return none
-      vars := kept
+      vars := vars.filter fun (_, x) => kept.any (·.2 == x)
       -- One can be written with another that was chosen before it.
       body := body.replace fun t => if t.isMVar then (chosen.find? (·.2.1 == t)).map (·.2.2.1) else none
     -- What the jumps pass by an `if` is that `if`: the source can still have it, or name what it has computed with it.
