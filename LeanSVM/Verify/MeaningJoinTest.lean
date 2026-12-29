@@ -992,4 +992,40 @@ example (m o a y z : UInt64) (p : Ptr) (_done : (if m = 0 then o else 0) ≤ a)
     (storeU64 p 0 1 >>= fun _ => storeU64 p 8 1) = SolanaM.fail 114 := by
   svm_same [] [] []
 
+/-- The rest `r` is compared, and `s`, the same word made once more, is stored with `c`. -/
+def storeRest (r s c n : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 n
+  if n ≤ c + r then storeU64 p 8 n else storeU64 p 8 (c + s)
+
+/-- What is left is made once more, from a word `v` that is `t`. -/
+def restAgain (r t m c n : UInt64) (p : Ptr) : SolanaM Unit := do
+  storeU64 p 40 c
+  loadU64 p 48 >>= fun v => if v = t then storeRest r (m - v) c n p else SolanaM.fail 5
+
+/-- The rest is `k` or what is left. -/
+def restOf (t k m c n : UInt64) (p : Ptr) : SolanaM Unit :=
+  if k ≤ m - t then storeU64 p 40 c >>= fun _ => storeRest k k c n p else restAgain (m - t) t m c n p
+
+def restPaths (g k m c n : UInt64) (p : Ptr) : SolanaM Unit := do
+  let a ← loadU64 p 16
+  let b ← loadU64 p 24
+  if g = 0 then restOf a k m c n p else restOf b k m c n p
+
+/-- One jump passes `k` for both words, the other the rest by its name and `m - v` where it has found that `v` is `t`.
+In both jumps the two words are one, and so they are one variable of the statement. -/
+theorem restOnce (g k m c n : UInt64) (p : Ptr) : restPaths g k m c n p = (do
+    let a ← loadU64 p 16
+    let b ← loadU64 p 24
+    let t := if g = 0 then a else b
+    let r := if k ≤ m - t then k else m - t
+    storeU64 p 40 c
+    if k ≤ m - t then pure () else do
+      let v ← loadU64 p 48
+      if v = t then pure () else SolanaM.fail 5
+    storeU64 p 0 n
+    storeU64 p 8 (if n ≤ c + r then n else c + r)) := by
+  svm_same [restPaths, restOf, restAgain, storeRest] [] []
+
+run_meta oneStatement ``restOnce ``storeRest
+
 end LeanSVM.Verify.MeaningJoinTest

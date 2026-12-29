@@ -2372,6 +2372,23 @@ def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool)
     if proofs.all (·.isSome) then return some (put y, proofs.filterMap id)
   return none
 
+/-- The proof that `a = b` by the names that the jump has for values, by the words that it has found to be equal, or by
+what else it knows. -/
+def sameWord? (env : Env) (a b : Expr) : MetaM (Option Expr) := do
+  if a == b then return some (← mkEqRefl a)
+  let known ← conditions
+  let tested := known.filterMap fun f => do
+    let (_, x, y) ← f.cond.eq?
+    guard (f.holds && x.isFVar && y.isFVar)
+    return (x, y, mkApp2 (mkConst ``of_eq_true) f.cond f.proof)
+  let equations := tested ++ (← valueEquations)
+  let written? (write : Expr → MetaM Simp.Result) : MetaM (Option Expr) := do
+    let (ra, rb) := (← write a, ← write b)
+    unless ra.expr == rb.expr do return none
+    return some (← mkExpectedTypeHint (← mkEqTrans (← ra.getProof) (← mkEqSymm (← rb.getProof))) (← mkEq a b))
+  if let some h ← written? (replaceBy equations) then return some h
+  written? (env.settle known)
+
 /-- The words in `e` that are computed with an `if`, the long ones first. -/
 def openWords (e : Expr) : MetaM (Array Expr) := do
   let mut out := #[]
@@ -2481,6 +2498,25 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
     let written := body
+    -- Two words that are the same one in every jump are one variable. A jump that passes one word twice shows where to
+    -- look: another can pass a word that it has a name for, and beside it that word made once more.
+    if let some (_, l, _) := body.eq? then
+      let mut kept := #[]
+      for (es, x) in vars do
+        let mut found := none
+        if (l.find? (· == x)).isSome && (← isWord x) then
+          for (ms, y) in kept do
+            unless (es.zip ms).any (fun (e, m) => e == m) && (l.find? (· == y)).isSome && (← isWord y) do continue
+            let proofs ← (goals.zip (ms.zip es)).mapM fun (g, m, e) => g.withContext (sameWord? env m e)
+            if proofs.all (·.isSome) then
+              found := some (y, proofs.filterMap id)
+              break
+        match found with
+        | some (y, proofs) =>
+          body := body.replace fun t => if t == x then some y else none
+          chosen := chosen.push (es, x, y, proofs)
+        | none => kept := kept.push (es, x)
+      vars := kept
     if let some (_, l, r) := body.eq? then
       let mut kept := #[]
       for (es, x) in vars do
