@@ -4136,6 +4136,7 @@ structure Closed where
   binders : Array Expr
   type : Expr
 
+/-- `none` where the statement has a local definition. -/
 def closed? (goal : MVarId) : MetaM (Option Closed) := goal.withContext do
   let decls := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
   if decls.any (·.hasValue) then return none
@@ -4166,7 +4167,7 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
     let body2 ← instantiateForall t2 xs
     let hyp := xs[d]!
     let c ← inferType hyp
-    let some (α, l1, r1) := body1.eq? | return none
+    let some (_, l1, r1) := body1.eq? | return none
     let some (_, l2, r2) := body2.eq? | return none
     let env ← read
     -- The two jumps. Around them the sides are the same.
@@ -4211,7 +4212,6 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           | _, _ => none
       let some r := same r1 r2 | return none
       let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
-      let _ := α
       let rest := xs.eraseIdx! d
       let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
       let stated := (template.replaceFVars #[p, i] #[c, inst])
