@@ -1399,13 +1399,13 @@ def wrong? (known : Array Fact) (f : Fact) : MetaM (Option Expr) := do
   let (yes, no) := if f.holds then (f, f') else (f', f)
   return some (mkApp (← mkOfEqFalse no.proof) (← mkOfEqTrue yes.proof))
 
-/-- `words` and the words whose numbers are in `e`. -/
-partial def numberWords (e : Expr) (words : Array Expr) : Array Expr :=
-  if e.isAppOfArity ``UInt64.toNat 1 && !e.appArg!.hasLooseBVars then
-    if words.contains e.appArg! then words else words.push e.appArg!
-  else match e with
-    | .app f a => numberWords a (numberWords f words)
-    | _ => words
+/-- `words` and the words whose numbers are in `e`. A shared part is looked at once. -/
+def numberWords (e : Expr) (words : Array Expr) : MetaM (Array Expr) := do
+  let collect : StateT (Array Expr) MetaM Unit := e.forEach' fun t => do
+    unless t.isAppOfArity ``UInt64.toNat 1 && !t.appArg!.hasLooseBVars do return true
+    modify fun ws => if ws.contains t.appArg! then ws else ws.push t.appArg!
+    return false
+  return (← collect.run words).2
 
 /-- The numbers with every sum and difference of words written as what it wraps to, and the bound of each word in
 them. `none` where there is none. -/
@@ -1421,7 +1421,7 @@ def wrapped? (numbers : Array Expr) : MetaM (Option (Array Expr)) := do
       | some eq => changed := true; mkExpectedTypeHint (← mkEqMP eq h) (r.expr.replace constantNumber?)
       | none => pure h
     out := out.push h
-    words := numberWords r.expr words
+    words ← numberWords r.expr words
   unless changed do return none
   return some (out ++ (← words.mapM fun w => mkAppM ``UInt64.toNat_lt #[w]))
 
