@@ -4003,8 +4003,12 @@ elab_rules : tactic
         let (n, _, jumps) := pending[i]!
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
+        (do let some file ← IO.getEnv "JOINLOG" | pure ()
+            (← IO.FS.Handle.mk file .append).putStrLn s!"{n} {jumps.size}" : IO Unit)
         -- The jumps themselves, or the one statement that they have in common.
         let goals ← Same.withRoom (Same.join jumps)
+        (do let some file ← IO.getEnv "JOINLOG" | pure ()
+            (← IO.FS.Handle.mk file .append).putStrLn s!"{n} {jumps.size} to {goals.size}" : IO Unit)
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
         let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
