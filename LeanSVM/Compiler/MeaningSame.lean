@@ -895,7 +895,9 @@ def takeBranches (facts : Array Fact) (e : Expr) : MetaM Simp.Result := do
     if let some f := conds[plain]? then return ← said f.holds f.proof
     -- A condition on numbers alone needs no fact: none is kept about it, and a split on it has an impossible side.
     if !c.hasFVar && !c.hasLooseBVars && !c.hasExprMVar then
-      let v ← withDefault <| whnf (← mkDecide c)
+      -- Where it cannot be computed it is not known.
+      let v ← if (← synthInstance? (mkApp (mkConst ``Decidable) c)).isNone then pure c else
+        tryCatchRuntimeEx (do withDefault <| whnf (← mkDecide c)) fun _ => pure c
       if v.isConstOf ``true then return ← said true (← mkEqTrue (← mkDecideProof c))
       if v.isConstOf ``false then return ← said false (← mkEqFalse (← mkDecideProof (mkNot c)))
     match c with
