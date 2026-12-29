@@ -2336,19 +2336,21 @@ partial def byItself? (c : Expr) : MetaM (Option Fact) := do
     return some (← factOf c no false)
   | _ => return none
 
-/-- Whether a condition in the block `n` itself depends on its parameter `k`. -/
-def testsItself (env : Environment) (n : Name) (k : Nat) : Bool := Id.run do
+/-- Whether the block `n` itself looks at its parameter `k`: it does anything with it but pass it on to a block. -/
+def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Bool := Id.run do
   let some value := (env.find? n).bind (·.value?) | return true
   let arity := value.getNumHeadLambdas
   if arity ≤ k then return true
   let rec go (e : Expr) (d : Nat) : Bool :=
-    e.hasLooseBVars && match e with
-    | .lam _ _ b _ => go b (d + 1)
+    let i := d + arity - 1 - k
+    e.hasLooseBVar i && match e with
+    | .lam _ t b _ => go t d || go b (d + 1)
     | .letE _ _ v b _ => go v d || go b (d + 1)
     | .mdata _ b => go b d
     | .app f a =>
-      e.isAppOfArity ``ite 5 && (e.getArg! 1).hasLooseBVar (d + arity - 1 - k) || go f d || go a d
-    | _ => false
+      let passes := e.getAppFn.constName?.any blocks.contains
+      (!(passes && a == .bvar i) && go a d) || go f d
+    | _ => true
   let rec body (v : Expr) : Nat → Expr
     | 0 => v
     | i + 1 => body v.bindingBody! i
@@ -2426,7 +2428,7 @@ partial def walk (g : MVarId) : SameM Unit := do
             return ← decideBy c i g
           -- A truth value that the block only passes on stays the condition that it is, also where it is decided here:
           -- the jumps that differ in the outcome are joined. The split above is what takes the source along.
-          unless c.isTrue || c.isFalse || testsItself (← getEnv) n k do continue
+          if !c.isTrue && !c.isFalse && !usesItself (← getEnv) (← read).blocks n k then continue
           let args := jump.getAppArgs
           let F ← withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p)
             fun i => mkLambdaFVars #[p, i] (onto (mkAppN jump.getAppFn (args.set! k p |>.set! (k + 1) i)))
