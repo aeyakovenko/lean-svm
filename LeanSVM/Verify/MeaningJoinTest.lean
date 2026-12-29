@@ -848,6 +848,8 @@ def ruledOut (a b c d w : UInt64) (p : Ptr) : SolanaM Unit := do
     else SolanaM.fail 1
   else SolanaM.fail 1
 
+-- The rule that closes such a jump is one of the second attempt; the plain joins prove two statements here.
+set_option svm_same.skipPlain true in
 theorem impossibleOnce : ruledOut = fun a b c d w p => (do
     if a ≤ b then (if b ≤ c then pure () else SolanaM.fail 1) else SolanaM.fail 1
     let v ← loadU64 p 16

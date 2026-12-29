@@ -11,6 +11,12 @@ set_option autoImplicit false
 
 initialize Lean.registerTraceClass `svm.same
 
+/-- For tests only: `svm_same` leaves out its first attempt, the plain joins, and does the function with all joins at
+once. So a test can state what a rule of the second attempt makes of a function that the plain joins prove too. -/
+register_option svm_same.skipPlain : Bool := {
+  defValue := false
+  descr := "for tests only: svm_same leaves out its first attempt, with the plain joins" }
+
 namespace LeanSVM.Compiler.Meaning
 
 /-- Every word is at most the largest one. -/
@@ -3738,14 +3744,17 @@ elab_rules : tactic
     -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. So the plain joins
     -- are tried first, and where they fail all of the function is done once more with all of them. What is taken back
     -- includes what the kernel has said.
+    if svm_same.skipPlain.get (← getOptions) then attempt true else
     let before ← Tactic.saveState
     tryCatchRuntimeEx (do
         attempt false
         unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof")
-      fun e => do
+      fun plain => do
         before.restore
-        trace[svm.same] "once more with all joins, after: {e.toMessageData}"
-        attempt true
+        trace[svm.same] "once more with all joins, after: {plain.toMessageData}"
+        -- The message of the plain attempt is often the easier one to read.
+        tryCatchRuntimeEx (attempt true) fun all =>
+          throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
 
 
 /-! ### A property of every block
