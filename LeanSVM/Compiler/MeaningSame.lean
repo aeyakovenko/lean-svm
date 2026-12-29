@@ -3715,6 +3715,20 @@ def checkBudget : SameM Unit := do
   if env.allJoins && env.deadline < (← IO.getNumHeartbeats) then
     throwError "svm_same: the attempt with all joins has used up its budget"
 
+/-- `e` with the same constant for every variable. -/
+def withoutVariables (e : Expr) : Expr :=
+  e.replace fun t => if t.isFVar then some (mkConst ``Unit.unit) else none
+
+/-- The jumps in groups with the same `key`. -/
+def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (Array (Array Jump)) := do
+  let mut groups : Array (Array Expr × Array Jump) := #[]
+  for j in jumps do
+    let k ← key j
+    match groups.findIdx? (·.1 == k) with
+    | some i => groups := groups.modify i fun (k, js) => (k, js.push j)
+    | none => groups := groups.push (k, #[j])
+  return groups.map (·.2)
+
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
 what the ones before it cost is not taken from it. -/
 partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
@@ -3812,22 +3826,24 @@ partial def join (jumps : Array Jump) : SameM (Array MVarId) := do
       if let some gs ← joined? jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
-  -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
-  -- A value that only some of them pass would lose what it has to do with the source.
-  let mut groups : Array (Expr × Expr × Array Jump) := #[]
-  for j in jumps do
-    let (l, r) ← j.goal.withContext do
-      let plain (e : Expr) : MetaM Expr := do
-        return (← byCommon common (← instantiateMVars e)).expr
-      return (← plain (← sides j.goal).1, ← plain j.source.expr)
-    match groups.findIdx? fun (l', r', _) => l == l' && r == r' with
-    | some i => groups := groups.modify i fun (l, r, js) => (l, r, js.push j)
-    | none => groups := groups.push (l, r, #[j])
-  if 1 < groups.size && groups.size < jumps.size then
-    let gs ← groups.flatMapM fun (_, _, js) => withRoom do
+  -- Some can be at the same place in the source and the others at another one: then only their sources are the same up
+  -- to the variables. These are joined first, and what comes out with the others.
+  -- Others can have the same source once each has used what it knows, and pass the same. Then they differ only in
+  -- facts. A value that only some of them pass would lose what it has to do with the source.
+  let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
+  let bySource ← groupedBy (fun j => j.goal.withContext do
+    let plain (e : Expr) : MetaM Expr := do
+      return (← byCommon common (← instantiateMVars e)).expr
+    return #[← plain (← sides j.goal).1, ← plain j.source.expr]) jumps
+  for groups in [byShape, bySource] do
+    unless 1 < groups.size && groups.size < jumps.size do continue
+    let before ← getMCtx
+    let gs ← groups.flatMapM fun js => withRoom do
       if js.size < 2 then return js.map (·.goal) else (← join js).mapM fun g => return (← g.intros).2
     if gs.size < jumps.size then
       return ← withRoom do join (← gs.mapM jumpOf)
+    -- They are as many as before, and may only be written another way: the jumps are taken as they were.
+    setMCtx before
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := withRoom do
