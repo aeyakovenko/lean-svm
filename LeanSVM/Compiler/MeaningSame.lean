@@ -4274,7 +4274,7 @@ def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
     -- Another truth value can differ between the one and a third.
     | some (i, one) =>
       waiting := waiting.set! i none
-      todo := todo.push one
+      todo := todo.push (← one.intros).2
     | none =>
       for key in keys do table := table.insert key ((table.getD key #[]).push waiting.size)
       waiting := waiting.push this
