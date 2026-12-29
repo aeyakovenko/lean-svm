@@ -4112,6 +4112,134 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
 
 end
 
+/-- Whether the block `n` itself looks at its parameter `k`: it does anything with it but pass it on to a block. -/
+def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Bool := Id.run do
+  let some value := (env.find? n).bind (·.value?) | return true
+  let arity := value.getNumHeadLambdas
+  if arity ≤ k then return true
+  let rec go (e : Expr) (d : Nat) : Bool :=
+    let i := d + arity - 1 - k
+    e.hasLooseBVar i && match e with
+    | .lam _ t b _ => go t d || go b (d + 1)
+    | .letE _ _ v b _ => go v d || go b (d + 1)
+    | .mdata _ b => go b d
+    | .app f a => (!(e.getAppFn.constName?.any blocks.contains && a == .bvar i) && go a d) || go f d
+    | _ => true
+  let rec body (v : Expr) : Nat → Expr
+    | 0 => v
+    | j + 1 => body v.bindingBody! j
+  return go (body value arity) 0
+
+/-- One statement for the statements `g1` and `g2` about a block, where they differ in nothing but a truth value that
+the block passes on and what repeats it: `g1` knows `c` and passes `True`, `g2` knows `¬c` and passes `False`, and
+where `g1` has another word `a` among the arguments, `g2` has `b`. The one statement passes `c` and
+`if c then a else b`, so it says what both say, and both are proved by it. -/
+def oneForBoth? (g1 g2 : MVarId) : SameM (Option MVarId) := do
+  let binders (g : MVarId) : MetaM (Option (Array Expr × Expr)) := g.withContext do
+    let decls := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail)
+    if decls.any (·.hasValue) then return none
+    let xs := (decls.map (·.toExpr)).toArray
+    return some (xs, ← mkForallFVars xs (← instantiateMVars (← g.getType)))
+  let some (ys1, t1) ← binders g1 | return none
+  let some (ys2, t2) ← binders g2 | return none
+  unless ys1.size == ys2.size do return none
+  -- The binders are the same but for one hypothesis, which says `c` in one and `¬c` in the other.
+  let mut a := t1
+  let mut b := t2
+  let mut at? : Option Nat := none
+  for d in [0:ys1.size] do
+    let (.forallE _ x a' _, .forallE _ y b' _) := (a, b) | return none
+    unless x == y do
+      unless at?.isNone && y == mkNot x do return none
+      at? := some d
+    a := a'
+    b := b'
+  let some d := at? | return none
+  forallBoundedTelescope t1 ys1.size fun xs body1 => do
+    let body2 ← instantiateForall t2 xs
+    let hyp := xs[d]!
+    let c ← inferType hyp
+    let some (α, l1, r1) := body1.eq? | return none
+    let some (_, l2, r2) := body2.eq? | return none
+    let .const n _ := l1.getAppFn | return none
+    unless l2.getAppFn == l1.getAppFn && l1.getAppNumArgs == l2.getAppNumArgs do return none
+    let env ← read
+    withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p) fun i => do
+      let mut args := l1.getAppArgs
+      let mut words : Array (Expr × Expr × Expr) := #[]
+      let mut truths := 0
+      for x in l1.getAppArgs, y in l2.getAppArgs, k in [0:args.size] do
+        if x == y then continue
+        if x.isConstOf ``True && y.isConstOf ``False then
+          if usesItself (← getEnv) env.blocks n k then return none
+          args := args.set! k p
+          truths := truths + 1
+        else if x.isConstOf ``instDecidableTrue && y.isConstOf ``instDecidableFalse then
+          args := args.set! k i
+        else
+          let type ← inferType x
+          unless type.isConstOf ``UInt64 && (← isDefEq type (← inferType y)) do return none
+          if usesItself (← getEnv) env.blocks n k then return none
+          let w ← mkAppOptM ``ite #[type, p, i, x, y]
+          words := words.push (x, y, w)
+          args := args.set! k w
+      if truths == 0 then return none
+      -- In the source only what the arguments already differ in.
+      let rec same (e f : Expr) : Option Expr :=
+        if e == f then some e
+        else if let some (_, _, w) := words.find? fun (x, y, _) => x == e && y == f then some w
+        else match e, f with
+          | .app g x, .app h y => return .app (← same g h) (← same x y)
+          | .lam m t u bi, .lam _ t' u' _ => return .lam m (← same t t') (← same u u') bi
+          | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← same t t') (← same v v') (← same u u') nd
+          | _, _ => none
+      let some r := same r1 r2 | return none
+      let template ← mkEq (mkAppN l1.getAppFn args) r
+      let _ := α
+      let rest := xs.eraseIdx! d
+      let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
+      let stated := (template.replaceFVars #[p, i] #[c, inst])
+      let type ← mkForallFVars rest stated
+      -- Nothing may hang on the hypothesis that goes.
+      if type.hasFVar && type.hasAnyFVar (· == hyp.fvarId!) then return none
+      let F ← mkLambdaFVars xs (← mkLambdaFVars #[p, i] template)
+      let cond ← mkLambdaFVars xs c
+      let both ← mkFreshExprMVarAt {} {} type .syntheticOpaque
+      for g in [g1, g2], ys in [ys1, ys2], holds in [true, false] do
+        g.withContext do
+          let c := cond.beta ys
+          let h ← if holds then mkAppM ``eq_true #[ys[d]!] else mkAppM ``eq_false #[ys[d]!]
+          let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
+          let rule ← mkAppOptM (if holds then ``flag_known_true else ``flag_known_false)
+            #[none, F.beta ys, c, inst, h]
+          let proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
+          g.assign (← mkExpectedTypeHint proof (← g.getType))
+      return some both.mvarId!
+
+/-- The statements about one block, where two that differ only in a truth value are made one. -/
+def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
+  -- What a statement assumes is then among its hypotheses.
+  let mut left ← goals.mapM fun g => return (← g.intros).2
+  let mut out := #[]
+  while h : 0 < left.size do
+    let g := left[0]
+    left := left.eraseIdx 0
+    let mut found := none
+    for k in [0:left.size] do
+      checkBudget
+      let other := left[k]!
+      if let some one ← oneForBoth? g other then
+        found := some (k, one)
+        break
+      if let some one ← oneForBoth? other g then
+        found := some (k, one)
+        break
+    match found with
+    -- Another truth value can differ between the one and a third.
+    | some (k, one) => left := (left.eraseIdx! k).push one
+    | none => out := out.push g
+  return out
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -4271,10 +4399,18 @@ elab_rules : tactic
         modify fun s => { s with jumps := pending.eraseIdx! i }
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
-        let goals ← Same.withRoom (Same.join jumps)
+        let mut goals ← Same.withRoom (Same.join jumps)
+        -- The block's jumps with other constants among their arguments are joined now, too: their statements can
+        -- differ in such a constant only.
+        let others := (← get).jumps.filter (·.1 == n)
+        unless others.isEmpty do
+          modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
+          for (_, _, more) in others do
+            goals := goals ++ (← Same.withRoom (Same.join more))
+          goals ← Same.withRoom (Same.pairTruths goals)
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
-        let goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
+        goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
         for g in goals do prove n g
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
