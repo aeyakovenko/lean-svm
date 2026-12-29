@@ -443,6 +443,10 @@ structure State where
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
+/-- Whether `p` holds of a variable in `e`. `Expr.hasAnyFVar` looks at a shared part once for each use. -/
+def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
+  (e.find? fun x => x.isFVar && p x.fvarId!).isSome
+
 /-- Keeps what the proof `wrong` of `False` uses of the hypotheses here: the same statements exclude each other in
 every branch that has all of them. -/
 def learn (wrong : Expr) : SameM Unit := do
@@ -473,7 +477,8 @@ def learn (wrong : Expr) : SameM Unit := do
   for d in others do
     let type ← instantiateMVars d.type
     let value ← d.value?.mapM instantiateMVars
-    if hyps.any fun h => type.containsFVar h.fvarId! || value.any (·.containsFVar h.fvarId!) then return
+    let hyp (x : FVarId) : Bool := hyps.any (·.fvarId! == x)
+    if mentions hyp type || value.any (mentions hyp) then return
   let some key := props.back? | return
   let proof ← mkLambdaFVars hyps wrong
   let entry : Learned := ⟨props, others.map (·.fvarId), proof.getUsedConstants, proof⟩
@@ -1264,10 +1269,6 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
   if let some h := r.proof? then proof ← mkEqTrans proof (← mkEqSymm h)
   g.assign proof
   return g'.mvarId!
-
-/-- Whether `p` holds of a variable in `e`. `Expr.hasAnyFVar` looks at a shared part once for each use. -/
-def mentions (p : FVarId → Bool) (e : Expr) : Bool :=
-  (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
 /-- Whether what `f` says can change the form of `e`: one of the things it compares stands there. -/
 def concerns (f : Fact) (e : Expr) : Bool :=
@@ -3231,7 +3232,7 @@ def asPassed (jumps : Array Jump) (args : Array (Array Expr)) (rs : Array Simp.R
     let hasName ← (← getLCtx).anyM fun d => do
       unless d.userName.eraseMacroScopes == valueName do return false
       let some (_, _, x) := (← instantiateMVars d.type).eq? | return false
-      return x.isFVar && !isPassed x && r.expr.containsFVar x.fvarId!
+      return x.isFVar && !isPassed x && mentions (· == x.fvarId!) r.expr
     unless hasName do return #[]
     let (plain, _) ← namedValues common j.known
     words.filterMapM fun x => do
