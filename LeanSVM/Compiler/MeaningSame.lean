@@ -567,6 +567,25 @@ common, are many small steps, as many as the source is long. -/
 def withRoom {α : Type} (x : SameM α) : SameM α :=
   withTheReader Core.Context (fun c => { c with maxHeartbeats := 4000 * 1000 * 1000 }) (withCurrHeartbeats x)
 
+/-- `g` with the same variables, and what is written twice in its target or in what is known held once. Lean looks
+again at a part for each copy of it: in a long function a statement was measured to take 20 s without this and 1.5 s
+with it. -/
+def heldOnce (g : MVarId) : MetaM MVarId := g.withContext do
+  let old ← getLCtx
+  let decls := old.foldl (fun a d => a.push d) (#[] : Array LocalDecl)
+  let parts ← decls.mapM fun d => return (← instantiateMVars d.type, ← d.value?.mapM instantiateMVars)
+  let (parts, target) := ShareCommon.shareCommon (parts, ← instantiateMVars (← g.getType))
+  let mut lctx := old
+  for d in decls, (type, value) in parts do
+    lctx := lctx.modifyLocalDecl d.fvarId fun d =>
+      let d := d.setType type
+      match value with
+      | some v => d.setValue v
+      | none => d
+  let own ← withLCtx lctx (← getLocalInstances) <| mkFreshExprSyntheticOpaqueMVar target (← g.getTag)
+  g.assign own
+  return own.mvarId!
+
 /-- A goal like `g` whose proof becomes a theorem of its own. -/
 def asLemma (g : MVarId) : SameM MVarId := g.withContext do
   let proved ← mkFreshExprSyntheticOpaqueMVar (← g.getType)
@@ -4091,7 +4110,7 @@ elab_rules : tactic
           -- Lean's caches are about the terms of the statements before this one, and by far most of what a long
           -- function holds: without this the memory grows with each statement.
           modifyThe Meta.State fun s => { s with cache := {} }
-          let g ← Same.withVariables g
+          let g ← Same.heldOnce (← Same.withVariables g)
           g.withContext do
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
