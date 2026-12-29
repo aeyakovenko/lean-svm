@@ -3735,16 +3735,17 @@ elab_rules : tactic
       let deadline := (← IO.getNumHeartbeats) + Same.firstBudget
       discard <| (named.run (known allJoins deadline)).run {}
     -- Some ways to one statement at a join make some long functions possible. A statement that they find can also be
-    -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. Then all of the
-    -- function is done once more without them. What is taken back includes what the kernel has said.
+    -- too strong to prove, or cost the kernel more than several plain ones, which only shows later. So the plain joins
+    -- are tried first, and where they fail all of the function is done once more with all of them. What is taken back
+    -- includes what the kernel has said.
     let before ← Tactic.saveState
     tryCatchRuntimeEx (do
-        attempt true
+        attempt false
         unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof")
       fun e => do
         before.restore
-        trace[svm.same] "once more with the plain joins only, after: {e.toMessageData}"
-        attempt false
+        trace[svm.same] "once more with all joins, after: {e.toMessageData}"
+        attempt true
 
 
 /-! ### A property of every block
