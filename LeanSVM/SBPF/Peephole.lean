@@ -69,10 +69,16 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
     | _ => false
   let mut exitLabels : List String := []
   let mut movExitLabels : List (String × Reg) := []
+  -- Every label name already defined or referenced. The fallible-call rewrite below
+  -- injects a generated `tgt ++ "__r0"` label; if that name is taken, the duplicate
+  -- definition would hijack (or be hijacked by) the existing one under the
+  -- assembler's last-definition-wins resolution, so the rewrite must be skipped.
+  let mut takenNames : List String := []
   let n := insns.size
   for k in [0:n] do
     match insns[k]! with
     | .label lbl =>
+      if !takenNames.contains lbl then takenNames := lbl :: takenNames
       if k + 1 < n then
         match insns[k + 1]! with
         | .exit => if !exitLabels.contains lbl then exitLabels := lbl :: exitLabels
@@ -84,6 +90,8 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
                 movExitLabels := (lbl, s) :: movExitLabels
             | _ => pure ()
         | _ => pure ()
+    | .ja t | .jccReg _ _ _ t | .jccImm _ _ _ t | .callLocal t =>
+      if !takenNames.contains t then takenNames := t :: takenNames
     | _ => pure ()
 
   let lookupMovExit (lbl : String) : Option Reg :=
@@ -125,10 +133,12 @@ private def peepholePass (insns : Array Insn) : Array Insn × Bool := Id.run do
         match shrunk, nxt, nxt2 with
         -- Zero-overhead fallible call check:
         -- `mov64 rK, r0; jne rK, 0, L; <overwrites rK>` (where `L: mov64 r0, rK; exit`)
-        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`)
+        -- -> `jne r0, 0, L__r0; <overwrites rK>` (eliminates hot-path `mov64 r1, r0`).
+        -- Skipped when `L__r0` is already defined or referenced: injecting a second
+        -- definition would change which block existing and rewritten branches reach.
         | .alu64Reg .mov k r0, .jccImm .ne k2 0 tgt, _ =>
           if !hasCallLocal && r0 == Reg.r0 && k == k2 && k != Reg.r0 && overwritesRegWithoutReading k nxt2 then
-            if lookupMovExit tgt == some k then
+            if lookupMovExit tgt == some k && !takenNames.contains (tgt ++ "__r0") then
               let r0Lbl := tgt ++ "__r0"
               if !needR0ExitLabels.contains tgt then
                 needR0ExitLabels := tgt :: needR0ExitLabels
@@ -462,5 +472,64 @@ def peepholeOptimize (insns : Array Insn) : Array Insn := Id.run do
     cur := next2
     if !c1 && !c2 then break
   return cur
+
+/-! ### Generated-label collision witnesses
+
+The fallible-call rewrite injects `err__r0:` before the `exit` of
+`err: mov64 r0, r1; exit`. If `err__r0` is already defined, the duplicate
+definition resolves last-definition-wins in the assembler and the rewritten
+branch lands in the wrong block (here: exit 42 instead of exit 5); if it is
+only referenced, injecting it would silently retarget that reference. Both
+cases must skip the rewrite, while the non-colliding case still rewrites. -/
+
+private def r0CollisionBase : Array Insn :=
+  #[.label "entrypoint",
+    .alu64Imm .mov .r0 5,
+    .alu64Reg .mov .r1 .r0,
+    .jccImm .ne .r1 0 "err",
+    .alu64Imm .mov .r1 0,
+    .alu64Imm .mov .r0 0,
+    .exit,
+    .label "err",
+    .alu64Reg .mov .r0 .r1,
+    .exit]
+
+-- `err__r0` already defined and referenced from reachable code, so it survives
+-- every pass: no rewrite onto the colliding generated name.
+private def r0DefinedCollision : Array Insn :=
+  #[.label "entrypoint",
+    .alu64Imm .mov .r0 5,
+    .alu64Reg .mov .r1 .r0,
+    .jccImm .ne .r1 0 "err",
+    .alu64Imm .mov .r1 0,
+    .ja "err__r0",
+    .label "err",
+    .alu64Reg .mov .r0 .r1,
+    .exit,
+    .label "err__r0",
+    .alu64Imm .mov .r0 42,
+    .exit]
+
+#guard !(peepholeOptimize r0DefinedCollision).contains (.jccImm .ne .r0 0 "err__r0")
+#guard (peepholeOptimize r0DefinedCollision).contains (.jccImm .ne .r1 0 "err")
+
+-- `err__r0` only referenced: the generated label must not be injected either.
+private def r0ReferencedCollision : Array Insn :=
+  #[.label "entrypoint",
+    .alu64Imm .mov .r0 5,
+    .alu64Reg .mov .r1 .r0,
+    .jccImm .ne .r1 0 "err",
+    .alu64Imm .mov .r1 0,
+    .ja "err__r0",
+    .label "err",
+    .alu64Reg .mov .r0 .r1,
+    .exit]
+
+#guard !(peepholeOptimize r0ReferencedCollision).contains (.label "err__r0")
+#guard (peepholeOptimize r0ReferencedCollision).contains (.jccImm .ne .r1 0 "err")
+
+-- No collision: the rewrite still fires.
+#guard (peepholeOptimize r0CollisionBase).contains (.jccImm .ne .r0 0 "err__r0")
+#guard (peepholeOptimize r0CollisionBase).contains (.label "err__r0")
 
 end LeanSVM.SBPF
