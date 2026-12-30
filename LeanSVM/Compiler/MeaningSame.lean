@@ -3046,6 +3046,12 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
         -- Or each jump has computed it alike with the other values that it passes, and the statement will say so.
         if (l.find? (· == x)).isSome && known[0]!.any (fun (t, h, n) => n == valueName && t.eq?.any (·.2.2 == es[0]!) &&
             (knownOfAll? t h false).any (·.1.eq?.any (·.2.2 == x))) then continue
+        -- Where the source of a jump has the value that the jump passes, the statement cannot be about any value there:
+        -- another jump computes it once more in its source, in words that are not known to be the value.
+        if (l.find? (· == x)).isSome && (r.find? (· == x)).isNone then
+          if (es.zip sources).any fun (e, s) => mentions (!common ·) e && (s.find? (· == e)).isSome then
+            trace[svm.same] "{((bindParts? l).elim l (·.1)).getAppFn}: the source of a jump needs what is passed: {es}"
+            return none
         -- The source may not need a value any more. But then the block must not test what is decided about it.
         let decided := (es.zip known).any fun (e, facts) => !e.hasFVar || facts.any fun f => (f.1.find? (· == e)).isSome
         let jump := (bindParts? l).elim l (·.1)
