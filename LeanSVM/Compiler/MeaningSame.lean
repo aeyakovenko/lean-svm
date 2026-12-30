@@ -405,6 +405,9 @@ namespace Same
 /-- An application whose arguments fit up to unfolding: a step that only unfolds has no proof of its own. -/
 private def app (n : Name) (args : Array (Option Expr)) : MetaM Expr := withDefault <| mkAppOptM n args
 
+/-- See `Env.stood`. -/
+abbrev Stood := Std.HashMap (Array Expr × Expr) Simp.Result
+
 structure Env where
   /-- The generated blocks. -/
   blocks : NameSet
@@ -417,6 +420,9 @@ structure Env where
   simprocs : Simp.SimprocsArray
   /-- What `testsOf` has found, for the whole run: it goes through every block that can follow. -/
   tests : IO.Ref (Std.HashMap (Name × Array (Option Bool)) (Array Nat))
+  /-- What `byCommon` has found, by the proofs of the equations that it had and the term: the attempts of a join ask
+  the same again for every fact of every jump. -/
+  stood : Option (IO.Ref Stood) := none
   /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
   allJoins : Bool
   /-- Whether a join has come out with as many statements as jumps, and tries them in groups. -/
@@ -2837,22 +2843,30 @@ partial def Paths.value (goals : Array MVarId) (common : FVarId → Bool) (es : 
     return (e, proofs)
 
 /-- `e` with their values for the named variables that are not `common`, down to what is. -/
-def byCommon (common : FVarId → Bool) (e : Expr) : MetaM Simp.Result := do
+def byCommon (common : FVarId → Bool) (e : Expr) (kept : Option (IO.Ref Stood) := none) : MetaM Simp.Result := do
   let equations ← (← getLCtx).foldlM (init := #[]) fun out d => do
     unless d.userName.eraseMacroScopes == valueName do return out
     let some (_, v, x) := (← instantiateMVars d.type).eq? | return out
     if x.isFVar && !common x.fvarId! then return out.push (x, v, ← mkEqSymm d.toExpr) else return out
+  let key := (equations.map (·.2.2), e)
+  if let some kept := kept then
+    if let some out := (← kept.get)[key]? then return out
   let mut out : Simp.Result := { expr := e }
   for _ in equations do
-    let some equation := equations.find? fun (x, _, _) => mentions (· == x.fvarId!) out.expr | break
+    -- The variables are collected once, not once for each equation: the terms are large.
+    let here := (collectFVars {} out.expr).fvarSet
+    let some equation := equations.find? fun (x, _, _) => here.contains x.fvarId! | break
     out ← out.mkEqTrans (← replaceBy #[equation] out.expr)
+  if let some kept := kept then
+    unless e.hasMVar || out.expr.hasMVar || out.proof?.any (·.hasMVar) do kept.modify (·.insert key out)
   return out
 
 /-- `Paths.value` where some of the jumps can have a name for their value: `a + b` where one has that and the other has
 `x` and knows that `a + b = x`. For each jump the proof, and whether all of them have the same. -/
-def Paths.named? (paths : Paths) (goals : Array MVarId) (common : FVarId → Bool) (es : Array Expr) :
+def Paths.named? (paths : Paths) (goals : Array MVarId) (common : FVarId → Bool) (es : Array Expr)
+    (kept : Option (IO.Ref Stood)) :
     MetaM (Option (Expr × Array Expr × Bool)) := do
-  let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e
+  let stood ← (goals.zip es).mapM fun (g, e) => g.withContext do byCommon common e kept
   let some (e, proofs) ← (paths.value goals common (stood.map (·.expr))).run | return none
   let proofs ← (goals.zip stood).mapIdxM fun i (g, r) => g.withContext do
     mkEqTrans (((proofs.find? (·.1 == i)).map (·.2)).getD e) (← mkEqSymm (← r.getProof))
@@ -2960,7 +2974,8 @@ def openWords (e : Expr) : MetaM (Array Expr) := do
 
 /-- The words that the sources of the jumps ask for, over variables that all of them have. What a jump has named counts
 too. -/
-def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Array Expr) : MetaM (Array Expr) := do
+def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Array Expr) (kept : Option (IO.Ref Stood)) :
+    MetaM (Array Expr) := do
   let mut words := #[]
   for g in goals, e in sources do
     words := words ++ (← g.withContext do
@@ -2968,7 +2983,7 @@ def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Ar
         unless d.userName.eraseMacroScopes == valueName do return out
         let some (_, v, _) := (← instantiateMVars d.type).eq? | return out
         return if v.isAppOfArity ``ite 5 then out.push v else out
-      (named ++ (← openWords e)).mapM fun w => return (← byCommon common w).expr)
+      (named ++ (← openWords e)).mapM fun w => return (← byCommon common w kept).expr)
   return words.toList.eraseDups.toArray.filter fun w => !mentions (!common ·) w
 
 /-- The proof that `w` is `e` by what is known, in both cases of a condition that is open: `a` can be open where
@@ -3050,7 +3065,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     let known ← (goals.zip known).mapM fun (g, facts) => g.withContext do
       let more ← facts.filterMapM fun (t, h, n) => do
         if !mentions (!common ·) t || n == valueName && t.eq?.all (mentions (!common ·) ·.2.2) then return none
-        let r ← byCommon common t
+        let r ← byCommon common t env.stood
         if mentions (!common ·) r.expr then return none
         return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
       -- A truth value that is known stands in one jump by its name and in another as the constant.
@@ -3111,7 +3126,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
             ((proofs.find? (·.1 == i)).map (·.2)).getD e)
         -- An `if` of different values would hide that it is the word a jump passes by the name that its source has.
-        else if let some (e, proofs, _) := (← paths.named? goals common es).filter fun (_, _, same) =>
+        else if let some (e, proofs, _) := (← paths.named? goals common es env.stood).filter fun (_, _, same) =>
             same || !vars.any fun (ms, y) => (l.find? (· == y)).isSome && (ms.zip es).any fun (m, e) =>
               m == e && e.isFVar && !mentions common e then
           body := body.replace fun t => if t == x then some e else none
@@ -3130,7 +3145,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     for (es, x) in vars do
       unless ← isValue (← inferType x) do continue
       -- Or only some of them have a name for it.
-      if let some (e, proofs, _) := (← paths.named? goals common es).filter fun (e, _, same) =>
+      if let some (e, proofs, _) := (← paths.named? goals common es env.stood).filter fun (e, _, same) =>
           e.isAppOfArity ``ite 5 || same then
         linked := linked.push (x, ← mkEq e x, proofs)
       else if ← isWord x then
@@ -3177,7 +3192,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     let open? ← vars.filterM fun (_, x) => do
       if linked.any (·.1 == x) then return false else isWord x
     unless !env.allJoins || open?.isEmpty do
-      let words ← wordsOfJumps goals common sources
+      let words ← wordsOfJumps goals common sources env.stood
       for (es, x) in open? do
         for w in words do
           let mut proofs := #[]
@@ -4140,9 +4155,10 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     return none
   -- Some can have the same source once each has used what it knows, and pass the same. Then they differ only in facts.
   -- A value that only some of them pass would lose what it has to do with the source.
+  let stood := (← read).stood
   let bySource (jumps : Array Jump) := groupedBy (fun j => j.goal.withContext do
     let plain (e : Expr) : MetaM Expr := do
-      return (← byCommon common (← instantiateMVars e)).expr
+      return (← byCommon common (← instantiateMVars e) stood).expr
     return #[← plain (← sides j.goal).1, ← plain j.source.expr]) jumps
   -- Some can be at the same place in the source and the others at another one: then only their sources are the same up
   -- to the variables. Where these groups make nothing fewer, the attempts with all of the jumps would take minutes to be
@@ -4573,10 +4589,12 @@ elab_rules : tactic
           used.assign (← mkAuxTheorem (← used.getType) proof)
     replaceMainGoal []
     let tests ← IO.mkRef {}
+    let stood ← IO.mkRef {}
     let known (allJoins : Bool) (deadline : Nat) : Same.Env := {
       allJoins
       deadline
       tests
+      stood := some stood
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
       rules := ctx
