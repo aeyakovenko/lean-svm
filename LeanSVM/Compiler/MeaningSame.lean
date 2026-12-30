@@ -4076,6 +4076,14 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
   if let some gs ← joinedIn? (← bySource jumps) then return gs
+  let untouched ← getMCtx
+  -- Where nothing has become fewer, only some of the jumps may belong together: those of one statement, or those at the
+  -- same place in the source. This comes last, since a statement about a few is weaker than what a try with all finds.
+  let inGroups? : SameM (Option (Array MVarId)) := do
+    if many then return none
+    let byFamily ← groupedBy (fun j => return #[mkNatLit j.family]) jumps
+    if let some gs ← joinedIn? byFamily (fewDone := true) then return gs
+    joinedIn? (← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps) (fewDone := true)
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := do
@@ -4091,8 +4099,13 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
             for beside in [true, false] do
               if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
                 if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
+    if gs.size < jumps.size then return gs
+    let apart ← getMCtx
+    setMCtx untouched
+    if let some gs ← inGroups? then return gs
+    setMCtx apart
     return gs
-  return jumps.map (·.goal)
+  return (← inGroups?).getD (jumps.map (·.goal))
 
 end
 
