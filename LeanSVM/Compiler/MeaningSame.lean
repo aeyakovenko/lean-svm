@@ -2922,6 +2922,28 @@ def writtenWith? (env : Env) (goals : Array MVarId) (common : FVarId → Bool) (
     if proofs.all (·.isSome) then return some (written, proofs.filterMap id)
   return none
 
+/-- The values `es` of the jumps by what each jump knows them to be, if that is one term over the values that they
+pass: `p + q` where each has a name for the sum of what it passes for `p` and `q`. A jump can pass one word at two
+places. The place that counts is the one where all of the jumps have what their definition says. For each jump the
+proof. -/
+def definedAs? (common : FVarId → Bool) (passed : Array (Array Expr × Expr))
+    (known : Array (Array (Expr × Expr × Name))) (es : Array Expr) : Option (Expr × Array Expr) := do
+  let definitions (i : Nat) : Array (Expr × Expr) := known[i]!.filterMap fun (t, h, n) => do
+    let (_, v, x) ← t.eq?
+    guard (n == valueName && x == es[i]! && x.isFVar)
+    return (v, h)
+  (definitions 0).findSome? fun (v, h) => do
+    let mut values := #[v]
+    let mut proofs := #[h]
+    for i in [1:es.size] do
+      let (v', h') ← (definitions i).find? fun (v', _) => (generalised? common (at' i) #[v, v']).isSome
+      values := values.push v'
+      proofs := proofs.push h'
+    return (← generalised? common passed values, proofs)
+where
+  /-- What the first jump and the jump `i` pass. -/
+  at' (i : Nat) : Array (Array Expr × Expr) := passed.map fun (es, x) => (#[es[0]!, es[i]!], x)
+
 /-- The proof that `a = b` by the names that the jump has for values, by the words that it has found to be equal, or by
 what else it knows. -/
 def sameWord? (env : Env) (a b : Expr) : MetaM (Option Expr) := do
@@ -3047,7 +3069,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     -- An instance goes with its proposition.
     let isValue (α : Expr) : MetaM Bool := return !α.isSort && !(← isProp α) && !α.isAppOf ``Decidable
     -- What is known can be about a value that every jump has a name of its own for.
-    let known ← (goals.zip known).mapM fun (g, facts) => g.withContext do
+    let mut known ← (goals.zip known).mapM fun (g, facts) => g.withContext do
       let more ← facts.filterMapM fun (t, h, n) => do
         if !mentions (!common ·) t || n == valueName && t.eq?.all (mentions (!common ·) ·.2.2) then return none
         let r ← byCommon common t
@@ -3106,6 +3128,18 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
             writtenWith? env goals common passed es ms y then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, proofs)
+        else if let some (e, proofs) := definedAs? common passed known es then
+          body := body.replace fun t => if t == x then some e else none
+          chosen := chosen.push (es, x, e, proofs)
+          -- What the jumps know about the word stays known, about what it is written with.
+          known ← (goals.zip (known.zip (es.zip proofs))).mapM fun (g, facts, w, h) => g.withContext do
+            let some (_, v, _) := (← inferType h).eq? | return facts
+            let more ← facts.filterMapM fun (t, h', n) => do
+              if t == mkApp3 (mkConst ``Eq [1]) (mkConst ``UInt64) v w then return none
+              let r ← replaceBy #[(w, v, ← mkEqSymm h)] t
+              if r.expr == t then return none
+              return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h') r.expr, n)
+            return facts ++ more
         else if let some (e, proofs) := byAll? then
           body := body.replace fun t => if t == x then some e else none
           chosen := chosen.push (es, x, e, (List.range goals.size).toArray.map fun i =>
