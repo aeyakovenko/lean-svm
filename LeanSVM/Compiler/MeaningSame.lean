@@ -4217,17 +4217,38 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           words := words.push (x, y, w)
           args := args.set! k w
       if truths == 0 then return none
-      -- In the source only what the arguments already differ in.
-      let rec byName (e f : Expr) : Option Expr :=
-        if e == f then some e
-        else if named == some (e, f) then some z
-        else if let some (_, _, w) := words.find? fun (x, y, _) => x == e && y == f then some w
-        else match e, f with
-          | .app g x, .app h y => return .app (← byName g h) (← byName x y)
-          | .lam m t u bi, .lam _ t' u' _ => return .lam m (← byName t t') (← byName u u') bi
-          | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← byName t t') (← byName v v') (← byName u u') nd
-          | _, _ => none
-      let some r := byName r1 r2 | return none
+      -- In the source only what the arguments already differ in, and words that are not alike at a few places: there
+      -- the one statement has `if c then a else b`, and so each of the two has its own word.
+      let word (e : Expr) : MetaM Bool := do
+        if e.isAppOfArity ``ite 5 then return (e.getArg! 0).isConstOf ``UInt64
+        if e.hasLooseBVars then return false
+        return (← inferType e).isConstOf ``UInt64
+      let rec byName (e f : Expr) (unlike : Array (Expr × Expr)) :
+          MetaM (Option (Expr × Array (Expr × Expr))) := do
+        if e == f then return some (e, unlike)
+        if named == some (e, f) then return some (z, unlike)
+        if let some (_, _, w) := words.find? fun (x, y, _) => x == e && y == f then return some (w, unlike)
+        let around : Option (Expr × Array (Expr × Expr)) ← match e, f with
+          | .app g x, .app h y => do
+            let some (g', unlike) ← byName g h unlike | pure none
+            let some (x', unlike) ← byName x y unlike | pure none
+            pure (some (Expr.app g' x', unlike))
+          | .lam m t u bi, .lam _ t' u' _ => do
+            let some (t'', unlike) ← byName t t' unlike | pure none
+            let some (u'', unlike) ← byName u u' unlike | pure none
+            pure (some (Expr.lam m t'' u'' bi, unlike))
+          | .letE m t v u nd, .letE _ t' v' u' _ => do
+            let some (t'', unlike) ← byName t t' unlike | pure none
+            let some (v'', unlike) ← byName v v' unlike | pure none
+            let some (u'', unlike) ← byName u u' unlike | pure none
+            pure (some (Expr.letE m t'' v'' u'' nd, unlike))
+          | _, _ => pure none
+        if let some r := around then return some r
+        unless (← word e) && (← word f) do return none
+        let unlike := if unlike.contains (e, f) then unlike else unlike.push (e, f)
+        if unlike.size > 4 then return none
+        return some (mkApp5 (mkConst ``ite [levelOne]) (mkConst ``UInt64) p i e f, unlike)
+      let some (r, _) ← byName r1 r2 #[] | return none
       let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
       let rest := xs.eraseIdx! d
       let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
