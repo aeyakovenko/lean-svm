@@ -4166,9 +4166,12 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
     let mark := mkConst `LeanSVM.Same.theJump
     unless around l1 call1 mark == around l2 call2 mark do return none
     withLocalDeclD `p (mkSort 0) fun p => withLocalDecl `i .instImplicit (mkApp (mkConst ``Decidable) p) fun i => do
+    withLocalDeclD `z (mkConst ``UInt64) fun z => do
       let mut args := call1.getAppArgs
       let mut words : Array (Expr × Expr × Expr) := #[]
       let mut truths := 0
+      -- A word that `c` itself names: `g1` has the number `a`, `c` says `b = a`, and the one statement has `b`.
+      let mut named : Option (Expr × Expr) := none
       for x in call1.getAppArgs, y in call2.getAppArgs, k in [0:args.size] do
         if x == y then continue
         if x.isConstOf ``True && y.isConstOf ``False then
@@ -4177,6 +4180,17 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           truths := truths + 1
         else if x.isConstOf ``instDecidableTrue && y.isConstOf ``instDecidableFalse then
           args := args.set! k i
+        else if x.isConstOf ``Bool.true && y.isConstOf ``Bool.false ||
+            x.isConstOf ``Bool.false && y.isConstOf ``Bool.true then
+          if usesItself (← getEnv) env.blocks n k then return none
+          let w ← if x.isConstOf ``Bool.true then mkAppOptM ``Decidable.decide #[p, i]
+            else mkAppOptM ``Decidable.decide #[mkNot p, ← mkAppOptM ``instDecidableNot #[p, i]]
+          words := words.push (x, y, w)
+          args := args.set! k w
+          truths := truths + 1
+        else if x.nat?.isSome && c.eq?.any (fun (_, a, b) => a == y && b == x) then
+          named := some (x, y)
+          args := args.set! k z
         else
           let type ← inferType x
           unless type.isConstOf ``UInt64 && (← isDefEq type (← inferType y)) do return none
@@ -4188,23 +4202,26 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           args := args.set! k w
       if truths == 0 then return none
       -- In the source only what the arguments already differ in.
-      let rec same (e f : Expr) : Option Expr :=
+      let rec byName (e f : Expr) : Option Expr :=
         if e == f then some e
+        else if named == some (e, f) then some z
         else if let some (_, _, w) := words.find? fun (x, y, _) => x == e && y == f then some w
         else match e, f with
-          | .app g x, .app h y => return .app (← same g h) (← same x y)
-          | .lam m t u bi, .lam _ t' u' _ => return .lam m (← same t t') (← same u u') bi
-          | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← same t t') (← same v v') (← same u u') nd
+          | .app g x, .app h y => return .app (← byName g h) (← byName x y)
+          | .lam m t u bi, .lam _ t' u' _ => return .lam m (← byName t t') (← byName u u') bi
+          | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← byName t t') (← byName v v') (← byName u u') nd
           | _, _ => none
-      let some r := same r1 r2 | return none
+      let some r := byName r1 r2 | return none
       let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
       let rest := xs.eraseIdx! d
       let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
-      let stated := (template.replaceFVars #[p, i] #[c, inst])
+      let word := (named.map (·.2)).getD (toExpr (0 : UInt64))
+      let stated := template.replaceFVars #[p, i, z] #[c, inst, word]
       let type ← mkForallFVars rest stated
       -- Nothing may hang on the hypothesis that goes.
       if type.hasFVar && type.hasAnyFVar (· == hyp.fvarId!) then return none
-      let F ← mkLambdaFVars xs (← mkLambdaFVars #[p, i] template)
+      let F ← mkLambdaFVars xs (← mkLambdaFVars #[z, p, i] template)
+      let wordAt ← mkLambdaFVars xs word
       let cond ← mkLambdaFVars xs c
       let both ← mkFreshExprMVarAt {} {} type .syntheticOpaque
       for g in [goal1, goal2], ys in [ys1, ys2], holds in [true, false] do
@@ -4213,8 +4230,13 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           let h ← if holds then mkAppM ``eq_true #[ys[d]!] else mkAppM ``eq_false #[ys[d]!]
           let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
           let rule ← mkAppOptM (if holds then ``flag_known_true else ``flag_known_false)
-            #[none, F.beta ys, c, inst, h]
-          let proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
+            #[none, F.beta (ys.push (wordAt.beta ys)), c, inst, h]
+          let mut proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
+          -- `g1` has the number where the one statement has the word: by `c` they are equal.
+          if holds && named.isSome then
+            let motive ← withLocalDeclD `z (mkConst ``UInt64) fun z => do
+              mkLambdaFVars #[z] (F.beta (ys ++ #[z, mkConst ``True, mkConst ``instDecidableTrue]))
+            proof ← mkAppM ``Eq.mp #[← mkAppM ``congrArg #[motive, ys[d]!], proof]
           g.assign (← mkExpectedTypeHint proof (← g.getType))
       return some both.mvarId!
 
