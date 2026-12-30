@@ -4077,7 +4077,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
-  let jumps ← withPlainValues jumps
+  let jumps ← tried "plainValues" jumps.size many (some ·.size) (withPlainValues jumps)
   -- A jump stays as it is until it is clear with which source it is joined.
   let withSource (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Array (MVarId × Simp.Result)) :=
     js.mapM fun j => j.goal.withContext do
@@ -4088,7 +4088,9 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       attempt? do
     let goals ← withSource js rewrite
     let sources ← js.mapM fun j => return (← sides j.goal).2
-    let some g ← merge? (← read) (goals.map (·.1)) sources | return none
+    let key ← goals.mapM fun (m, _) => m.withContext do return hash (← instantiateMVars (← m.getType))
+    let some g ← tried s!"merge key={hash key}" js.size many (·.map fun _ => 1) (do merge? (← read) (goals.map (·.1)) sources)
+      | return none
     for j in js, (m, r) in goals do j.goal.withContext do
       j.goal.assign (← match r.proof? with
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
@@ -4099,28 +4101,31 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   let joined? (name : String) (js : Array Jump) (rewrite : Jump → SameM Simp.Result) :
       SameM (Option (Array MVarId)) := tried name js.size many (·.map (·.size)) do
     if 1 < js.size then
-      if let some rs ← attempt? (some <$> js.mapM fun j => j.goal.withContext (rewrite j)) then
+      if let some rs ← tried "rewrite" js.size many (·.map fun _ => 1)
+          (attempt? (some <$> js.mapM fun j => j.goal.withContext (rewrite j))) then
         let these (rs : Array Simp.Result) (j : Jump) : SameM Simp.Result :=
           return rs[(js.findIdx? (·.goal == j.goal)).getD 0]!
-        if let some told ← attempt? (withTruths? js rs) then
+        if let some told ← tried "truths" js.size many (·.map fun _ => 1) (attempt? (withTruths? js rs)) then
           if let some gs ← joinedRaw? js (these told) then return some gs
         return ← joinedRaw? js (these rs)
     joinedRaw? js rewrite
   let joinedAs? (name : String) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
       tried (name ++ ".all") jumps.size many (·.map (·.size)) do
-    let some rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j)) | return none
+    let some rs ← tried "as.rewrite" jumps.size many (·.map fun _ => 1)
+        (attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j))) | return none
     let args ← jumps.mapM fun j => j.goal.withContext j.args
-    let some rs ← attempt? (some <$> asPassed jumps args rs) | return none
+    let some rs ← tried "as.passed" jumps.size many (·.map fun _ => 1) (attempt? (some <$> asPassed jumps args rs))
+      | return none
     let passed := (Array.range (args[0]?.getD #[]).size).map fun k => args.map (·[k]!)
     let all := (withZeros passed (rs.map (·.expr))).run' {}
-    unless ← alike jumps all do return none
+    unless ← tried "as.alike" jumps.size many (fun b => if b then some 1 else none) (alike jumps all) do return none
     let some rs ← attempt? (some <$> (jumps.zip (rs.zip all)).mapM fun (j, r, e) => j.goal.withContext do
       if e == r.expr then return r
       let (a, b) := (← withoutZeros r.expr, ← withoutZeros e)
       unless a.expr == b.expr do throwError "svm_same: {e}"
       r.mkEqTrans { expr := e, proof? := ← mkEqTrans (← a.getProof) (← mkEqSymm (← b.getProof)) }) | return none
     joined? name jumps fun j => return rs[(jumps.findIdx? (·.goal == j.goal)).getD 0]!
-  if let some written ← attempt? (withPassed? jumps) then
+  if let some written ← tried "withPassed" jumps.size many (·.map fun _ => 1) (attempt? (withPassed? jumps)) then
     if let some gs ← joined? "passed" jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
   let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
