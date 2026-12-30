@@ -4052,6 +4052,19 @@ def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (
     | none => groups := groups.push (k, #[j])
   return groups.map (·.2)
 
+/-- Counting only: what an attempt of a join gave and took, to the file `ATTEMPTS`. -/
+def tried {α : Type} (name : String) (jumps : Nat) (many : Bool) (gives : α → Option Nat) (a : SameM α) : SameM α := do
+  let some file ← IO.getEnv "ATTEMPTS" | a
+  let note (out : String) (t : Nat) : SameM Unit := do
+    let line := s!"{name} jumps={jumps} many={many} in={(← read).inGroups} goals={out} ms={(← IO.monoMsNow) - t}\n"
+    (← IO.FS.Handle.mk file .append).putStr line
+  let t ← IO.monoMsNow
+  let r ← tryCatchRuntimeEx a fun e => do
+    note "room" t
+    throw e
+  note ((gives r).elim "-" toString) t
+  return r
+
 mutual
 
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
@@ -4065,7 +4078,7 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
   checkBudget
   let started ← IO.monoMsNow
   let saved ← show TacticM _ from saveState
-  tryCatchRuntimeEx (withRoom (joinAttempts jumps many)) fun e => do
+  tryCatchRuntimeEx (tried "join" jumps.size many (some ·.size) (withRoom (joinAttempts jumps many))) fun e => do
     unless e.isMaxHeartbeat do throw e
     show TacticM _ from saved.restore
     modify fun s => { s with gaveUp := s.gaveUp + 1 }
@@ -4098,7 +4111,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     return some #[g]
   -- Where all jumps decide a truth value of the source alike, the statement is tried with that constant first.
   -- The sources are rewritten once for both attempts.
-  let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+  let joined? (name : String) (js : Array Jump) (rewrite : Jump → SameM Simp.Result) :
+      SameM (Option (Array MVarId)) := tried name js.size many (·.map (·.size)) do
     if 1 < js.size then
       if let some rs ← attempt? (some <$> js.mapM fun j => j.goal.withContext (rewrite j)) then
         let these (rs : Array Simp.Result) (j : Jump) : SameM Simp.Result :=
@@ -4107,7 +4121,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
           if let some gs ← joinedRaw? js (these told) then return some gs
         return ← joinedRaw? js (these rs)
     joinedRaw? js rewrite
-  let joinedAs? (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+  let joinedAs? (name : String) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
+      tried (name ++ ".all") jumps.size many (·.map (·.size)) do
     let some rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext (rewrite j)) | return none
     let args ← jumps.mapM fun j => j.goal.withContext j.args
     let some rs ← attempt? (some <$> asPassed jumps args rs) | return none
@@ -4119,9 +4134,9 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       let (a, b) := (← withoutZeros r.expr, ← withoutZeros e)
       unless a.expr == b.expr do throwError "svm_same: {e}"
       r.mkEqTrans { expr := e, proof? := ← mkEqTrans (← a.getProof) (← mkEqSymm (← b.getProof)) }) | return none
-    joined? jumps fun j => return rs[(jumps.findIdx? (·.goal == j.goal)).getD 0]!
+    joined? name jumps fun j => return rs[(jumps.findIdx? (·.goal == j.goal)).getD 0]!
   if let some written ← attempt? (withPassed? jumps) then
-    if let some gs ← joined? jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
+    if let some gs ← joined? "passed" jumps fun j => return ((written.find? (·.1 == j.goal)).map (·.2)).getD j.source then
       return gs
   let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
   let common (x : FVarId) : Bool := ctxs.all (·.contains x)
@@ -4129,7 +4144,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   -- values that it knows taken: the block is passed `true` or `false` and does not make them again. The other tests stay:
   -- one that comes again later is not decided here, and the next join can still see it.
   if jumps.size < 2 then
-    return (← joined? jumps fun j => do
+    return (← joined? "single" jumps fun j => do
       let flags := j.known.filter fun f => match f.cond.eq? with
         | some (α, x, _) => α.isConstOf ``Bool && x.isFVar
         | none => false
@@ -4137,8 +4152,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       r.mkEqTrans (← withWords common j r.expr (onlyNames := true))).getD (jumps.map (·.goal))
   -- The jumps in groups, and what comes out of each with the others, if there are fewer then. `inMany` says how the
   -- jumps of one group are joined. With `fewDone`, fewer than `manyJumps` of them are not tried with each other again.
-  let joinedIn? (groups : Array (Array Jump)) (inMany : Bool := many) (fewDone := false) :
-      SameM (Option (Array MVarId)) := do
+  let joinedIn? (name : String) (groups : Array (Array Jump)) (inMany : Bool := many) (fewDone := false) :
+      SameM (Option (Array MVarId)) := tried s!"{name}.groups{groups.size}" jumps.size many (·.map (·.size)) do
     unless 1 < groups.size && groups.size < jumps.size do return none
     let before ← getMCtx
     let gaveUp := (← get).gaveUp
@@ -4170,53 +4185,53 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     let byFamily ← groupedBy (fun j => return #[mkNatLit j.family]) jumps
     -- Where that leaves few, they are done: what is left is about different statements, which are large by now, and
     -- attempts to join them were measured to take 390 s and to give nothing.
-    if let some gs ← joinedIn? byFamily false (fewDone := true) then return gs
+    if let some gs ← joinedIn? "family.many" byFamily false (fewDone := true) then return gs
     let byShape ← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps
-    if let some gs ← joinedIn? byShape then return gs
+    if let some gs ← joinedIn? "shape.many" byShape then return gs
     if 1 < byShape.size then
-      if let some gs ← joinedIn? (← bySource jumps) then return gs
+      if let some gs ← joinedIn? "source.many" (← bySource jumps) then return gs
       return jumps.map (·.goal)
   -- What all of the jumps know stays in the statement. The source is settled only with what the join leaves out, so
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
     j'.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
-  if let some gs ← joinedAs? fun j => do
+  if let some gs ← joinedAs? "dropped" fun j => do
     let r ← takeBranches (dropped j) (← sides j.goal).2
     let r ← r.mkEqTrans (← withWords common j r.expr)
     let r ← r.mkEqTrans (← takeBranches (dropped j) r.expr)
     r.mkEqTrans (← normal r.expr) then return gs
-  if let some gs ← joined? jumps fun j => return j.source then return gs
+  if let some gs ← joined? "asWritten" jumps fun j => return j.source then return gs
   -- What a jump knows can decide what its source asks in other words.
   let before := jumps.map (·.known.size)
   let jumps ← jumps.mapM withDecided
   if jumps.map (·.known.size) != before then
-    if let some gs ← joined? jumps fun j => return j.source then return gs
+    if let some gs ← joined? "decided" jumps fun j => return j.source then return gs
   -- One of the sources may be further along.
-  if let some gs ← joined? jumps fun j => do j.source.mkEqTrans (← normal j.source.expr) then return gs
+  if let some gs ← joined? "further" jumps fun j => do j.source.mkEqTrans (← normal j.source.expr) then return gs
   -- What only some of the jumps know can have made the sources different.
   let shared := ((jumps[0]?.map (·.known)).getD #[]).filter fun f => jumps.all fun j =>
     j.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
     if (← read).allJoins then
-      if let some gs ← joinedAs? fun j => do withWords common j (← sides j.goal).2 then return gs
-    if let some gs ← joined? jumps fun j => do
+      if let some gs ← joinedAs? "words" fun j => do withWords common j (← sides j.goal).2 then return gs
+    if let some gs ← joined? "shared" jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
     if let some rewritten ← asInstances? general jumps then
-      if let some gs ← joined? jumps fun j => do
+      if let some gs ← joined? "instance" jumps fun j => do
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
-  if let some gs ← joinedIn? (← bySource jumps) then return gs
+  if let some gs ← joinedIn? "source" (← bySource jumps) then return gs
   let untouched ← getMCtx
   -- Where nothing has become fewer, only some of the jumps may belong together: those of one statement, or those at the
   -- same place in the source. This comes last, since a statement about a few is weaker than what a try with all finds.
   let inGroups? : SameM (Option (Array MVarId)) := withReader ({ · with inGroups := true }) do
     if many then return none
     let byFamily ← groupedBy (fun j => return #[mkNatLit j.family]) jumps
-    if let some gs ← joinedIn? byFamily (fewDone := true) then return gs
-    joinedIn? (← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps) (fewDone := true)
+    if let some gs ← joinedIn? "family.last" byFamily (fewDone := true) then return gs
+    joinedIn? "shape.last" (← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps) (fewDone := true)
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := do
@@ -4231,7 +4246,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
           if facts[0].holds then
             for beside in [true, false] do
               if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
-                if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
+                if let some gs ← joined? "apart" #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     if gs.size < jumps.size then return gs
     let apart ← getMCtx
     setMCtx untouched
