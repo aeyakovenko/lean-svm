@@ -4065,6 +4065,18 @@ def tried {α : Type} (name : String) (jumps : Nat) (many : Bool) (gives : α �
   note ((gives r).elim "-" toString) t
   return r
 
+/-- Counting only: the operations of a source in their order, as cheap as one walk of its spine. -/
+partial def skeleton (e : Expr) (out : Array Name) : Array Name :=
+  let e := e.consumeMData
+  if e.isAppOf ``Bind.bind || e.isAppOf ``SolanaM.bind then
+    let n := e.getAppNumArgs
+    skeleton (e.getArg! (n - 1)) (skeleton (e.getArg! (n - 2)) out)
+  else if let .lam _ _ b _ := e then skeleton b out
+  else if let .letE _ _ _ b _ := e then skeleton b out
+  else if e.isAppOfArity ``ite 5 then
+    (skeleton (e.getArg! 4) ((skeleton (e.getArg! 3) (out.push `if)).push `else)).push `end
+  else out.push (e.getAppFn.constName?.getD `other)
+
 mutual
 
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
@@ -4200,7 +4212,12 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   -- that a test on the rest is still there where the jumps of a later join know different answers.
   let dropped (j : Jump) := j.known.filter fun f => !jumps.all fun j' =>
     j'.known.any fun f' => f'.cond == f.cond && f'.holds == f.holds
-  if let some gs ← joinedAs? "dropped" fun j => do
+  let skels ← jumps.mapM fun j => j.goal.withContext do
+    return skeleton (← takeBranches (dropped j) (← sides j.goal).2).expr #[]
+  let alikeSkel := skels.all (· == skels[0]!)
+  let rawSkels ← jumps.mapM fun j => j.goal.withContext do return skeleton (← sides j.goal).2 #[]
+  let kind := s!"{if alikeSkel then "T" else "F"}{if rawSkels.all (· == rawSkels[0]!) then "T" else "F"}"
+  if let some gs ← joinedAs? s!"dropped~{kind}" fun j => do
     let r ← takeBranches (dropped j) (← sides j.goal).2
     let r ← r.mkEqTrans (← withWords common j r.expr)
     let r ← r.mkEqTrans (← takeBranches (dropped j) r.expr)
@@ -4219,7 +4236,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
     if (← read).allJoins then
       if let some gs ← joinedAs? "words" fun j => do withWords common j (← sides j.goal).2 then return gs
-    if let some gs ← joined? "shared" jumps fun j => do
+    if let some gs ← joined? s!"shared~{kind}" jumps fun j => do
       settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
