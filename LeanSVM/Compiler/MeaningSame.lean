@@ -4269,6 +4269,11 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           let rule ← mkAppOptM (if holds then ``flag_known_true else ``flag_known_false)
             #[none, F.beta (ys.push (wordAt.beta ys)), c, inst, h]
           let mut proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
+          -- The arm is taken by a rule: left to the kernel, it can unfold the two words first, without end.
+          let taken ← [``ite_true, ``ite_false].foldlM (·.addConst ·) ({} : SimpTheorems)
+          let ctx ← Simp.mkContext {} (simpTheorems := #[taken])
+          let r ← (·.1) <$> simp (← Core.betaReduce (← instantiateMVars (← inferType proof))) ctx
+          if let some h := r.proof? then proof ← mkAppM ``Eq.mp #[h, proof]
           -- `g1` has the number where the one statement has the word: by `c` they are equal.
           if holds && named.isSome then
             let motive ← withLocalDeclD `z (mkConst ``UInt64) fun z => do
