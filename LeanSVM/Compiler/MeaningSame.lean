@@ -2407,6 +2407,24 @@ partial def byItself? (c : Expr) : MetaM (Option Fact) := do
     return some (← factOf c no false)
   | _ => return none
 
+/-- Whether the block `n` itself looks at its parameter `k`: it does anything with it but pass it on to a block. -/
+def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Bool := Id.run do
+  let some value := (env.find? n).bind (·.value?) | return true
+  let arity := value.getNumHeadLambdas
+  if arity ≤ k then return true
+  let rec go (e : Expr) (d : Nat) : Bool :=
+    let i := d + arity - 1 - k
+    e.hasLooseBVar i && match e with
+    | .lam _ t b _ => go t d || go b (d + 1)
+    | .letE _ _ v b _ => go v d || go b (d + 1)
+    | .mdata _ b => go b d
+    | .app f a => (!(e.getAppFn.constName?.any blocks.contains && a == .bvar i) && go a d) || go f d
+    | _ => true
+  let rec body (v : Expr) : Nat → Expr
+    | 0 => v
+    | j + 1 => body v.bindingBody! j
+  return go (body value arity) 0
+
 mutual
 
 /-- Goes on with `c` and with `¬c`, or with the one of them that there is. -/
@@ -2475,6 +2493,10 @@ partial def walk (g : MVarId) : SameM Unit := do
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
+            -- A block that only passes the condition on does not need it decided: the split would only make jumps.
+            -- Only an equation is left open, by experience and not by reason: a comparison handed on has been seen
+            -- to choose words, one by it and one by its negation, which are then settled apart and never related.
+            unless c.eq?.isNone || usesItself (← getEnv) env.blocks n k do continue
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
           let args := jump.getAppArgs
@@ -4134,24 +4156,6 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   return (← inGroups?).getD (jumps.map (·.goal))
 
 end
-
-/-- Whether the block `n` itself looks at its parameter `k`: it does anything with it but pass it on to a block. -/
-def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Bool := Id.run do
-  let some value := (env.find? n).bind (·.value?) | return true
-  let arity := value.getNumHeadLambdas
-  if arity ≤ k then return true
-  let rec go (e : Expr) (d : Nat) : Bool :=
-    let i := d + arity - 1 - k
-    e.hasLooseBVar i && match e with
-    | .lam _ t b _ => go t d || go b (d + 1)
-    | .letE _ _ v b _ => go v d || go b (d + 1)
-    | .mdata _ b => go b d
-    | .app f a => (!(e.getAppFn.constName?.any blocks.contains && a == .bvar i) && go a d) || go f d
-    | _ => true
-  let rec body (v : Expr) : Nat → Expr
-    | 0 => v
-    | j + 1 => body v.bindingBody! j
-  return go (body value arity) 0
 
 /-- A statement with all that it assumes in front: what stands for that, and the statement. -/
 structure Closed where
