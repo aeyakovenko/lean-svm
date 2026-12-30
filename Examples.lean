@@ -1,4 +1,5 @@
 import Examples.Noop
+import Examples.ConfigMaskGate
 import Examples.Counter
 import Examples.Vault
 import Examples.VaultWithdraw
