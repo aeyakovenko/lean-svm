@@ -2906,6 +2906,16 @@ def testedBy (env : Env) (n : Name) (flags : Array (Option Bool)) : MetaM (Array
   env.tests.set found
   return ps
 
+/-- The named truth values that `known` decides, which each is, and the proof that it is that. -/
+def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := do
+  (← getLCtx).foldlM (init := #[]) fun out d => do
+    unless d.userName.eraseMacroScopes == valueName do return out
+    let some (α, v, x) := (← instantiateMVars d.type).eq? | return out
+    unless α.isConstOf ``Bool && x.isFVar do return out
+    let r ← takeBranches known v
+    unless (constant? r.expr).isSome do return out
+    return out.push (x, r.expr, ← mkEqTrans (← mkEqSymm d.toExpr) (← r.getProof))
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -2949,7 +2959,13 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
         let r ← byCommon common t
         if mentions (!common ·) r.expr then return none
         return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
-      return facts ++ more
+      -- A truth value that is known stands in one jump by its name and in another as the constant.
+      let truths ← namedTruths (← conditions)
+      let plain ← facts.filterMapM fun (t, h, n) => do
+        let r ← replaceBy (truths.filter fun (x, _, _) => !(n == valueName && t.eq?.any (·.2.2 == x))) t
+        if r.expr == t then return none
+        return some (r.expr, ← mkExpectedTypeHint (← mkEqMP (← r.getProof) h) r.expr, n)
+      return facts ++ more ++ plain
     let paths ← Paths.of common known (List.range goals.size).toArray
     -- What only the source has, as an `if` on the condition that the compiled code will test once more.
     let mut chosen : Array (Array Expr × Expr × Expr × Array Expr) := #[]
