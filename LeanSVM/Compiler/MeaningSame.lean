@@ -4224,6 +4224,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     r.mkEqTrans (← normal r.expr) then return gs
   if let some gs ← joined? "asWritten" jumps fun j => return j.source then return gs
   -- What a jump knows can decide what its source asks in other words.
+  let asked := jumps
   let before := jumps.map (·.known.size)
   let jumps ← jumps.mapM withDecided
   if jumps.map (·.known.size) != before then
@@ -4236,8 +4237,19 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   if shared.size < jumps.foldl (fun n j => max n j.known.size) 0 then
     if (← read).allJoins then
       if let some gs ← joinedAs? "words" fun j => do withWords common j (← sides j.goal).2 then return gs
+    -- Where the sources as written were settled by shared facts alone, settling with those gives them again, and
+    -- `merge?` has refused them already.
+    let isShared (f : Fact) := shared.any (·.cond == f.cond)
+    let again := (asked.zip jumps).all fun (a, j) =>
+      (j.known.filter isShared).all (fun f => a.known.any (·.proof == f.proof)) &&
+      a.known.all fun f => isShared f || (a.source.proof?.bind fun p => p.find? (· == f.proof)).isNone
+    if let some file ← IO.getEnv "ATTEMPTS" then
+      let rs ← attempt? (some <$> jumps.mapM fun j => j.goal.withContext do
+        return (← settle (j.known.filter isShared) (← sides j.goal).2).expr)
+      let equal := rs.any (· == asked.map (·.source.expr))
+      (← IO.FS.Handle.mk file .append).putStr s!"skiptest again={again} equal={equal}\n"
     if let some gs ← joined? s!"shared~{kind}" jumps fun j => do
-      settle (j.known.filter fun f => shared.any (·.cond == f.cond)) (← sides j.goal).2 then return gs
+      settle (j.known.filter isShared) (← sides j.goal).2 then return gs
   -- One of them can be a special case of another.
   let sizes ← jumps.mapM fun j => j.goal.withContext do return (← (← sides j.goal).2.numObjs)
   for (general, _) in (jumps.zip sizes).qsort (·.2 > ·.2) |>.toList.take 3 do
