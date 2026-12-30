@@ -1447,22 +1447,22 @@ run_meta do
 /-- Stores a word with a number added. -/
 def storeSumOf (x n : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 (x + n)
 
-/-! A large join of eight families of three jumps. The sources of one family have three shapes, and no two families
-have a shape in common, so only the families make fewer statements of them. -/
-
-run_elab do
+/-- Joins `families` families of three jumps and expects one statement of each. The sources of one family have three
+shapes, and no two families have a shape in common. The code of the family `i` is passed `passed i`. The statements
+are only made here, not proved, so that need not be the number that the source adds. -/
+def joinsFamilies (families : Nat) (passed : Nat → Nat) : Lean.Elab.TermElabM Unit := do
   let word := Lean.mkConst ``UInt64
   Lean.Meta.withLocalDeclD `a word fun a => Lean.Meta.withLocalDeclD `b word fun b =>
       Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
     let mut jumps : Array Compiler.Meaning.Same.Jump := #[]
-    for i in [1:9] do
+    for i in [1:families + 1] do
       let n ← Lean.Meta.mkNumeral word i
       let at0 ← Lean.Meta.mkNumeral word 0
       let store (x : Lean.Expr) := Lean.Meta.mkAppM ``storeU64 #[p, at0, x]
       let sum (x y : Lean.Expr) := Lean.Meta.mkAdd x y
       let zero ← Lean.Meta.mkNumeral word 0
       for (x, stored) in [(a, ← sum a n), (← sum b b, ← sum (← sum b b) n), (zero, n)] do
-        let l := Lean.mkApp3 (Lean.mkConst ``storeSumOf) x n p
+        let l := Lean.mkApp3 (Lean.mkConst ``storeSumOf) x (← Lean.Meta.mkNumeral word (passed i)) p
         let r ← store stored
         let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
         jumps := jumps.push { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
@@ -1474,7 +1474,7 @@ run_elab do
         blocks := ({} : Lean.NameSet).insert ``storeSumOf, joins := {}, defs := {}, rules,
         simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
       let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
-      unless goals.size == 8 do throwError "{goals.size} statements about {jumps.size} jumps"
+      unless goals.size == families do throwError "{goals.size} statements about {jumps.size} jumps"
 
 /-! Two truth values that pass through blocks which do not test them, each with the number that counts it: the
 statements that differ only in one of them become one, then the two that are left. -/
@@ -1514,5 +1514,12 @@ theorem twoOnce : twoFirst = fun w z u y x p => (do
 run_meta do
   for b in [``twoFirst, ``twoSecond, ``twoThird, ``twoFourth] do
     oneStatement ``twoOnce b
+
+-- A large join tries the families first.
+run_elab joinsFamilies 8 id
+
+-- A small one tries all of its jumps first. The number is only in the source here, so there is no statement about all
+-- of them, and the families are what makes fewer.
+run_elab joinsFamilies 3 fun _ => 0
 
 end LeanSVM.Verify.MeaningJoinTest
