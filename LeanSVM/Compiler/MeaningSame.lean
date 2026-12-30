@@ -1362,6 +1362,13 @@ def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
 
+/-- `e` with `x` for `x + 0`, `x - 0` and `x ||| 0`. The source of a call's result has them where the call was passed a
+`0`. Without the congruence theorems, as in `computedTests`. -/
+def withoutZeros (e : Expr) : MetaM Simp.Result := do
+  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.sub_zero, ``UInt64.or_zero, ``UInt64.zero_or].foldlM
+    (·.addConst ·) ({} : SimpTheorems)
+  return (← simp e (← Simp.mkContext {} (simpTheorems := #[rules]))).1
+
 /-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known.
 
 `equations` are those of `valueEquations`, which only depend on the hypotheses. A caller that settles several things
@@ -2532,8 +2539,9 @@ partial def walk (g : MVarId) : SameM Unit := do
           let l' := onto (mkAppN jump.getAppFn (args.set! k c |>.set! (k + 1) i))
           let proof ← mkExpectedTypeHint proof (← mkEq l l')
           return ← walk (← change g { expr := l', proof? := proof } { expr := (← sides g).2 })
-      let r := (← sides g).2
-      let r' ← settle known r
+      let plain ← withoutZeros (← sides g).2
+      let g ← if plain.expr == (← sides g).2 then pure g else change g { expr := l } plain
+      let r' ← settle known plain.expr
       if let some g ← withoutImpossible? g r'.expr then return ← walk g
       let jump : Jump := ⟨g, known, ← r'.mkEqTrans (← foldValues r'.expr), (← get).family⟩
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
@@ -3698,16 +3706,9 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
   out ← out.mkEqTrans (← byCommon kept out.expr)
   out.mkEqTrans (← computedTests out.expr)
 
-/-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
-def withoutZeros (e : Expr) : MetaM Simp.Result := do
-  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.or_zero, ``UInt64.zero_or].foldlM (·.addConst ·)
-    ({} : SimpTheorems)
-  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
-  return (← simp e ctx).1
-
 /-- The terms `es` of the jumps, read side by side, with `x + 0` for `x` where another one has a sum of it: the `0` can
-be what a jump passes where that other one passes a word. The same for `|||`. For each argument of the block, `passed`
-has what the jumps pass. Each tuple of parts is looked at once: a source has the same rest in many places. -/
+be what a jump passes where that other one passes a word. The same for `-` and `|||`. For each argument of the block,
+`passed` has what the jumps pass. Each tuple of parts is looked at once: a source has the same rest in many places. -/
 partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
     StateM (Std.HashMap (Array Expr) (Array Expr)) (Array Expr) := do
   let some e := es[0]? | return es
@@ -3715,11 +3716,12 @@ partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
   if es.all (· == e) || passed.contains es then return es
   if let some done := (← get)[es]? then return done
   let sum? (e : Expr) : Bool :=
-    (e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HOr.hOr 6) && (e.getArg! 0).isConstOf ``UInt64
+    (e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HSub.hSub 6 || e.isAppOfArity ``HOr.hOr 6) &&
+      (e.getArg! 0).isConstOf ``UInt64
   let written ← do
     if let some s := (es.find? sum?).filter fun _ => es.any (!sum? ·) then
       -- The operand that the others have alone, and the place of the other one.
-      for (here, other) in [(4, 5), (5, 4)] do
+      for (here, other) in if s.isAppOf ``HSub.hSub then [(4, 5)] else [(4, 5), (5, 4)] do
         let alone := es.map fun e => if sum? e then e.getArg! here else e
         unless alone.all (· == alone[0]!) || passed.contains alone do continue
         return ← withZeros passed <| es.map fun e => if sum? e then e else
@@ -4424,7 +4426,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.sub_self, zeroSubEqZero64,
+      UInt64.sub_self, UInt64.sub_zero, zeroSubEqZero64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
