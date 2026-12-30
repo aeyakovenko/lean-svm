@@ -2499,15 +2499,16 @@ partial def walk (g : MVarId) : SameM Unit := do
         if a.isConstOf ``true || a.isConstOf ``True then flags := flags.push true
         else if a.isConstOf ``false || a.isConstOf ``False then flags := flags.push false
         else if (← whnfR (← inferType a)).isConstOf ``Bool then
-          if a.isAppOfArity ``ite 5 then return ← decideBy (a.getArg! 1) (a.getArg! 2) g
-          -- A truth value that stands for a condition is decided by that condition, and by what it negates: split on
-          -- the truth value, the condition would not be known, and the source still asks it.
-          if a.isAppOfArity ``Decidable.decide 2 then
-            let p := a.getArg! 0
+          -- A truth value that stands for a condition, `decide p` or as the walk writes it `if p then true else false`,
+          -- is decided by that condition, and by what it negates: split on the truth value or on `¬q`, `q` would not be
+          -- known, and the source still asks it.
+          let stands? := if a.isAppOfArity ``ite 5 then some (a.getArg! 1, a.getArg! 2)
+            else if a.isAppOfArity ``Decidable.decide 2 then some (a.getArg! 0, a.getArg! 1) else none
+          if let some (p, inst) := stands? then
             if p.isAppOfArity ``Not 1 then
               let q := p.appArg!
               return ← decideBy q (← synthInstance (mkApp (mkConst ``Decidable) q)) g
-            return ← decideBy p (a.getArg! 1) g
+            return ← decideBy p inst g
           let c ← mkEq a (mkConst ``true)
           return ← decideBy c (← synthInstance (mkApp (mkConst ``Decidable) c)) g
         else if (← inferType a).isProp then
