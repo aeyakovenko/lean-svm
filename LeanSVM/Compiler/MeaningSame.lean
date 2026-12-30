@@ -4113,16 +4113,24 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       let r ← rewrite j
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
-  let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
-      attempt? do
-    let goals ← withSource js rewrite
-    let sources ← js.mapM fun j => return (← sides j.goal).2
-    let some g ← merge? (← read) (goals.map (·.1)) sources | return none
-    for j in js, (m, r) in goals do j.goal.withContext do
-      j.goal.assign (← match r.proof? with
-        | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
-        | none => pure (.mvar m))
-    return some #[g]
+  -- The sources that `merge?` has refused for these jumps. One attempt often writes them as another one did, and
+  -- `merge?` says the same about the same jumps and sources.
+  let refused ← IO.mkRef (#[] : Array (Array MVarId × Array Expr))
+  let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
+    let asked ← IO.mkRef (none : Option (Array MVarId × Array Expr))
+    let gs ← attempt? do
+      let goals ← withSource js rewrite
+      let new := (js.map (·.goal), goals.map (·.2.expr))
+      if (← refused.get).contains new then return none
+      let sources ← js.mapM fun j => return (← sides j.goal).2
+      let some g ← merge? (← read) (goals.map (·.1)) sources | asked.set (some new); return none
+      for j in js, (m, r) in goals do j.goal.withContext do
+        j.goal.assign (← match r.proof? with
+          | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
+          | none => pure (.mvar m))
+      return some #[g]
+    if let some new ← asked.get then refused.modify (·.push new)
+    return gs
   -- Where all jumps decide a truth value of the source alike, the statement is tried with that constant first.
   -- The sources are rewritten once for both attempts.
   let joined? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) := do
