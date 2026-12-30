@@ -4441,6 +4441,8 @@ elab_rules : tactic
             goals := goals ++ (← Same.withRoom (Same.join more))
             all := all ++ more
           goals ← Same.withRoom (Same.pairTruths goals)
+        (do let some file ← IO.getEnv "JOINLOG" | pure ()
+            (← IO.FS.Handle.mk file .append).putStrLn s!"{n} {all.size} to {goals.size}" : IO Unit)
         -- A goal that is left of one jump stays in that jump's family, unless others of it are left too: from here on
         -- each of them is a statement of its own.
         -- The goals of a jump are what its proof still leaves open: a join can have written the jump another way.
