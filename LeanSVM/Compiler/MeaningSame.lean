@@ -1404,6 +1404,13 @@ def sameNamed : MetaM (Array (Expr × Expr × Expr)) := do
 by now, and then it is the value in that branch. -/
 def foldValues (e : Expr) : MetaM Simp.Result := do replaceBy (← valueEquations) e
 
+/-- `e` with `x` for `x + 0`, `x - 0` and `x ||| 0`. The source of a call's result has them where the call was passed a
+`0`. Without the congruence theorems, as in `computedTests`. -/
+def withoutZeros (e : Expr) : MetaM Simp.Result := do
+  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.sub_zero, ``UInt64.or_zero, ``UInt64.zero_or].foldlM
+    (·.addConst ·) ({} : SimpTheorems)
+  return (← simp e (← Simp.mkContext {} (simpTheorems := #[rules]))).1
+
 /-- `r` in its form where `known` holds. What a known branch leaves can uncover another `if` that is known.
 
 `equations` are those of `valueEquations`, which only depend on the hypotheses. A caller that settles several things
@@ -2578,8 +2585,9 @@ partial def walk (g : MVarId) : SameM Unit := do
           let l' := onto (mkAppN jump.getAppFn (args.set! k c |>.set! (k + 1) i))
           let proof ← mkExpectedTypeHint proof (← mkEq l l')
           return ← walk (← change g { expr := l', proof? := proof } { expr := (← sides g).2 })
-      let r := (← sides g).2
-      let r' ← settle known r
+      let plain ← withoutZeros (← sides g).2
+      let g ← if plain.expr == (← sides g).2 then pure g else change g { expr := l } plain
+      let r' ← settle known plain.expr
       if let some g ← withoutImpossible? g r'.expr then return ← walk g
       let jump : Jump := ⟨g, known, ← r'.mkEqTrans (← foldValues r'.expr), (← get).family⟩
       modify fun s => { s with jumps := match s.jumps.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
@@ -3744,16 +3752,9 @@ def withWords (common : FVarId → Bool) (j : Jump) (e : Expr) (onlyNames := fal
   out ← out.mkEqTrans (← byCommon kept out.expr)
   out.mkEqTrans (← computedTests out.expr)
 
-/-- `e` with `x` for `x + 0` and for `x ||| 0`. -/
-def withoutZeros (e : Expr) : MetaM Simp.Result := do
-  let rules ← [``UInt64.add_zero, ``UInt64.zero_add, ``UInt64.or_zero, ``UInt64.zero_or].foldlM (·.addConst ·)
-    ({} : SimpTheorems)
-  let ctx ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
-  return (← simp e ctx).1
-
 /-- The terms `es` of the jumps, read side by side, with `x + 0` for `x` where another one has a sum of it: the `0` can
-be what a jump passes where that other one passes a word. The same for `|||`. For each argument of the block, `passed`
-has what the jumps pass. Each tuple of parts is looked at once: a source has the same rest in many places. -/
+be what a jump passes where that other one passes a word. The same for `-` and `|||`. For each argument of the block,
+`passed` has what the jumps pass. Each tuple of parts is looked at once: a source has the same rest in many places. -/
 partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
     StateM (Std.HashMap (Array Expr) (Array Expr)) (Array Expr) := do
   let some e := es[0]? | return es
@@ -3761,11 +3762,12 @@ partial def withZeros (passed : Array (Array Expr)) (es : Array Expr) :
   if es.all (· == e) || passed.contains es then return es
   if let some done := (← get)[es]? then return done
   let sum? (e : Expr) : Bool :=
-    (e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HOr.hOr 6) && (e.getArg! 0).isConstOf ``UInt64
+    (e.isAppOfArity ``HAdd.hAdd 6 || e.isAppOfArity ``HSub.hSub 6 || e.isAppOfArity ``HOr.hOr 6) &&
+      (e.getArg! 0).isConstOf ``UInt64
   let written ← do
     if let some s := (es.find? sum?).filter fun _ => es.any (!sum? ·) then
       -- The operand that the others have alone, and the place of the other one.
-      for (here, other) in [(4, 5), (5, 4)] do
+      for (here, other) in if s.isAppOf ``HSub.hSub then [(4, 5)] else [(4, 5), (5, 4)] do
         let alone := es.map fun e => if sum? e then e.getArg! here else e
         unless alone.all (· == alone[0]!) || passed.contains alone do continue
         return ← withZeros passed <| es.map fun e => if sum? e then e else
@@ -4308,7 +4310,10 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
           | .lam m t u bi, .lam _ t' u' _ => return .lam m (← same t t') (← same u u') bi
           | .letE m t v u nd, .letE _ t' v' u' _ => return .letE m (← same t t') (← same v v') (← same u u') nd
           | _, _ => none
-      let some r := same r1 r2 | return none
+      -- Where one source has a word and the other a sum of it, the one has passed `0` for what the other adds.
+      let passed := (call1.getAppArgs.zip call2.getAppArgs).map fun (x, y) => #[x, y]
+      let sums : Array Expr := (withZeros passed #[r1, r2]).run' {}
+      let some r := same sums[0]! sums[1]! | return none
       let template ← mkEq (around l1 call1 (mkAppN call1.getAppFn args)) r
       let rest := xs.eraseIdx! d
       let some inst ← synthInstance? (mkApp (mkConst ``Decidable) c) | return none
@@ -4319,15 +4324,27 @@ def oneForBoth? (g1 g2 : Closed) : SameM (Option MVarId) := do
       let F ← mkLambdaFVars xs (← mkLambdaFVars #[p, i] template)
       let cond ← mkLambdaFVars xs c
       let both ← mkFreshExprMVarAt {} {} type .syntheticOpaque
+      let mut proofs := #[]
       for g in [goal1, goal2], ys in [ys1, ys2], holds in [true, false] do
-        g.withContext do
+        let proof? ← g.withContext do
           let c := cond.beta ys
           let h ← if holds then mkAppM ``eq_true #[ys[d]!] else mkAppM ``eq_false #[ys[d]!]
           let inst ← synthInstance (mkApp (mkConst ``Decidable) c)
           let rule ← mkAppOptM (if holds then ``flag_known_true else ``flag_known_false)
             #[none, F.beta ys, c, inst, h]
           let proof ← mkAppM ``Eq.mp #[rule, mkAppN both (ys.eraseIdx! d)]
-          g.assign (← mkExpectedTypeHint proof (← g.getType))
+          let goal ← instantiateMVars (← g.getType)
+          if sums == #[r1, r2] then return some (← mkExpectedTypeHint proof goal)
+          -- The arm is taken by a rule, and the zeros go again.
+          let arm ← [``ite_true, ``ite_false].foldlM (·.addConst ·) ({} : SimpTheorems)
+          let taken ← (·.1) <$> simp (← Core.betaReduce (← instantiateMVars (← inferType proof)))
+            (← Simp.mkContext {} (simpTheorems := #[arm]))
+          let (r, r') := (← taken.mkEqTrans (← withoutZeros taken.expr), ← withoutZeros goal)
+          unless r.expr == r'.expr do return none
+          return some (← mkEqMPR (← r'.getProof) (← mkEqMP (← r.getProof) proof))
+        let some proof := proof? | return none
+        proofs := proofs.push proof
+      for g in [goal1, goal2], proof in proofs do g.assign proof
       return some both.mvarId!
 
 /-- For each hypothesis of `g` what another statement must agree on to be one with it: the condition without its
@@ -4470,7 +4487,7 @@ elab_rules : tactic
       UInt8.reduceAdd, UInt8.reduceSub, UInt8.reduceMul, UInt8.reduceDiv, UInt8.reduceMod,
       UInt8.reduceAnd, UInt8.reduceOr, UInt8.reduceXor, UInt8.reduceShiftLeft, UInt8.reduceShiftRight,
       derivedBeq, literalEq, literalLt, literalLe, widen8, widen16, widen32,
-      UInt64.sub_self, zeroSubEqZero64,
+      UInt64.sub_self, UInt64.sub_zero, zeroSubEqZero64,
       UInt64.or_zero, UInt64.zero_or, UInt32.or_zero, UInt32.zero_or, UInt16.or_zero, UInt16.zero_or,
       UInt8.or_zero, UInt8.zero_or, UInt64.shiftLeft_zero, UInt64.shiftRight_zero, zeroLe64, ltZero64,
       UInt64.xor_eq_zero_iff, UInt32.xor_eq_zero_iff, UInt8.xor_eq_zero_iff,
