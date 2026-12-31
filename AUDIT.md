@@ -39,6 +39,7 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Syscalls (logs, sysvars, hashes, return data) do what the model says | [`Runtime.lean`](LeanSVM/Runtime.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean) |
 | A called program obeys the ownership, lamport and privilege rules, and sees the call, not the caller's memory | `SolanaFacts` in `ElfStep.lean`; [`Verify/CpiPolicyNested.lean`](LeanSVM/Verify/CpiPolicyNested.lean) |
 | SPL Token and the System program call no further program that writes accounts of others | `SolanaFacts` in `ElfStep.lean`, `PinnedUnlinked` |
+| A call to SPL Token passes as writable every account the instruction can change, also for amount 0 or a transfer to the same account | The model refuses the call otherwise; Solana runs some of these. "Accepted only if" sentences are about calls that pass them as writable |
 | The runtime's checks at the end of an instruction (lengths, owners) pass | `accepted` in `ElfStep.lean`, [`Verify/EndAccepted.lean`](LeanSVM/Verify/EndAccepted.lean) |
 | A transaction has at most 255 accounts and fits the input | `AgaveTxBounds` in [`Verify/CommitLift.lean`](LeanSVM/Verify/CommitLift.lean) |
 | Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
