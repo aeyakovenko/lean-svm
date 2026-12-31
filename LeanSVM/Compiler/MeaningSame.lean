@@ -5615,10 +5615,21 @@ elab_rules : tactic
         -- differ in such a constant only.
         let others := groups.extract 1 groups.size
         let all := groups.flatten
+        let watched := (← IO.getEnv "JUMPS").any fun b => n.toString.endsWith s!"meaningBlk{b}"
+        if watched then
+          for h : i in [0:all.size] do
+            try keepGoal s!"jump.{i}.goal" n all[i].goal catch _ => pure ()
         -- Each group starts from the same state, as the statements of a block do: what one of them learns is not there
         -- for the next, so that they can be joined at the same time and the proof is the same for every number.
         let made ← Same.apartAll threads (groups.map fun js => (js.map (·.goal), Same.withRoom (Same.join js)))
         let mut goals := made.flatten
+        if watched then
+          for h : i in [0:goals.size] do
+            try keepGoal s!"made.{i}.goal" n goals[i] catch _ => pure ()
+          for h : i in [0:all.size] do
+            let ms ← Meta.getMVars (.mvar all[i].goal)
+            (← IO.FS.Handle.mk ((← IO.getEnv "STOPS").getD "." ++ "/jumps.txt") .append).putStrLn
+              s!"jump {i} family {all[i].family} made {(ms.filterMap fun m => goals.idxOf? m)}"
         unless others.isEmpty do
           goals ← Same.withRoom (Same.pairTruths goals)
         (do let some file ← IO.getEnv "BLOCKLOG" | pure ()
