@@ -10,6 +10,7 @@ The generated function has the shape of the lowered code; a program's own `def` 
 set_option autoImplicit false
 
 initialize Lean.registerTraceClass `svm.same
+initialize Lean.registerTraceClass `svm.same.ring
 initialize Lean.registerTraceClass `svm.same.refused
 
 /-- For tests only: `svm_same` leaves out its first attempt, the plain joins, and does the function with all joins at
@@ -2179,6 +2180,105 @@ partial def alongDifferences (a b : Expr) (at' : Std.HashMap (Expr × Expr) Expr
   if let some h := at'[(a, b)]? then return h
   mkCongr (← alongDifferences a.appFn! b.appFn! at') (← alongDifferences a.appArg! b.appArg! at')
 
+/-- `e` for `grind`'s ring solver, with `atoms` for what is not a sum, a difference, a product or a number. -/
+partial def ringWord (atoms : IO.Ref (Array Expr)) (e : Expr) : MetaM Grind.CommRing.Expr := do
+  let atom : MetaM Grind.CommRing.Expr := do
+    let found ← atoms.get
+    if let some i := found.findIdx? (· == e) then return .var i
+    atoms.set (found.push e)
+    return .var found.size
+  match e.getAppFnArgs with
+  | (``HAdd.hAdd, #[_, _, _, _, x, y]) => return .add (← ringWord atoms x) (← ringWord atoms y)
+  | (``HSub.hSub, #[_, _, _, _, x, y]) => return .sub (← ringWord atoms x) (← ringWord atoms y)
+  | (``HMul.hMul, #[_, _, _, _, x, y]) => return .mul (← ringWord atoms x) (← ringWord atoms y)
+  | (``OfNat.ofNat, #[_, n, _]) => match n.rawNatLit? with
+    | some n => return .num n
+    | none => atom
+  | _ => atom
+
+/-- `a = b` where the two words are the same sum of products modulo 2^64: the normal form of `grind`'s ring solver. -/
+def sameRing? (a b : Expr) : MetaM (Option Expr) := do
+  let atoms : IO.Ref (Array Expr) ← IO.mkRef #[]
+  let x ← ringWord atoms a
+  let y ← ringWord atoms b
+  let size := 18446744073709551616
+  unless x.toPolyC size == y.toPolyC size do return none
+  let rec quoted : Grind.CommRing.Expr → Expr
+    | .num k => mkApp (mkConst ``Grind.CommRing.Expr.num) (toExpr k)
+    | .natCast k => mkApp (mkConst ``Grind.CommRing.Expr.natCast) (toExpr k)
+    | .intCast k => mkApp (mkConst ``Grind.CommRing.Expr.intCast) (toExpr k)
+    | .var i => mkApp (mkConst ``Grind.CommRing.Expr.var) (toExpr i)
+    | .neg x => mkApp (mkConst ``Grind.CommRing.Expr.neg) (quoted x)
+    | .add x y => mkApp2 (mkConst ``Grind.CommRing.Expr.add) (quoted x) (quoted y)
+    | .sub x y => mkApp2 (mkConst ``Grind.CommRing.Expr.sub) (quoted x) (quoted y)
+    | .mul x y => mkApp2 (mkConst ``Grind.CommRing.Expr.mul) (quoted x) (quoted y)
+    | .pow x k => mkApp2 (mkConst ``Grind.CommRing.Expr.pow) (quoted x) (toExpr k)
+  let word := mkConst ``UInt64
+  let values ← atoms.get
+  let values := if values.isEmpty then #[toExpr (0 : UInt64)] else values
+  let some context := (if h : 0 < values.size then some (RArray.ofArray values h) else none) | return none
+  let context ← context.toExpr word id
+  let ring ← synthInstance (← mkAppM ``Grind.CommRing #[word])
+  let charP ← synthInstance (← mkAppM ``Grind.IsCharP #[word, toExpr size])
+  let proof ← mkAppOptM ``Grind.CommRing.Expr.eq_of_toPolyC_eq
+    #[word, toExpr size, ring, charP, context, quoted x, quoted y, ← mkEqRefl (mkConst ``true)]
+  return some (← mkExpectedTypeHint proof (← mkEq a b))
+
+/-- `a = b` for two words, with the named words written out, at most `names` of them, and with both sides of at most
+`tests` conditions of an `if` each on its own. `values` are the words that are named, each with the equation
+`value = name`. What is left is compared as sums, which two sides of a branch that are the same number in wrapping
+arithmetic pass: `x - (y + z) + z` and `x - y`. -/
+partial def sameWritten? (values : Std.HashMap Expr (Expr × Expr)) (a b : Expr) (names tests : Nat) :
+    MetaM (Option Expr) := do
+  checkSystem "svm_same"
+  if let some h ← sameRing? a b then return some h
+  -- `a = b` with `z` for `t` on both sides.
+  let atPlace (t : Expr) : MetaM Expr := do
+    withLocalDeclD `z (mkConst ``UInt64) fun z => do
+      let put (e : Expr) := e.replace fun s => if s == t then some z else none
+      mkLambdaFVars #[z] (← mkEq (put a) (put b))
+  let put (t by' e : Expr) := e.replace fun s => if s == t then some by' else none
+  -- The words that `e` is made of, through the values of the named ones.
+  let under (e : Expr) : FVarIdHashSet := Id.run do
+    let mut out : FVarIdHashSet := {}
+    let mut todo := (collectFVars {} e).fvarIds
+    while !todo.isEmpty do
+      let v := todo.back!
+      todo := todo.pop
+      if out.contains v then continue
+      out := out.insert v
+      if let some (value, _) := values[mkFVar v]? then todo := todo ++ (collectFVars {} value).fvarIds
+    return out
+  -- A name that the other side is made of as well stays as it is: written out on both sides it says nothing more.
+  let named (e other : Expr) : Option Expr :=
+    let other := under other
+    e.find? fun t => t.isFVar && values.contains t && !other.contains t.fvarId!
+  if let some x := named a b <|> named b a then
+    let names + 1 := names | return none
+    let some (v, h) := values[x]? | return none
+    let some p ← sameWritten? (values.erase x) (put x v a) (put x v b) names tests | return none
+    return some (← mkAppOptM ``Eq.subst #[none, some (← atPlace x), some v, some x, some h, some p])
+  let test (e : Expr) := e.find? fun t => t.isAppOfArity ``ite 5 && (t.getArg! 0).isConstOf ``UInt64 && !t.hasLooseBVars
+  let some t := test a <|> test b | return none
+  let tests + 1 := tests | return none
+  let #[_, c, inst, yes, no] := t.getAppArgs | return none
+  let arm (positive : Bool) : MetaM (Option Expr) :=
+    withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+      let side := if positive then yes else no
+      -- A word that the condition says is a number is that number there.
+      let mut values := values
+      if positive then
+        if let some (_, x, k) := c.eq? then
+          if x.isFVar && k.isAppOf ``OfNat.ofNat && !values.contains x then
+            values := values.insert x (k, ← mkEqSymm h)
+      let some p ← sameWritten? values (put t side a) (put t side b) names tests | return none
+      let is ← mkAppOptM (if positive then ``if_pos else ``if_neg) #[c, inst, h, mkConst ``UInt64, yes, no]
+      let p ← mkAppOptM ``Eq.subst #[none, some (← atPlace t), some side, some t, some (← mkEqSymm is), some p]
+      return some (← mkLambdaFVars #[h] p)
+  let some p ← arm true | return none
+  let some q ← arm false | return none
+  return some (← mkAppOptM ``Decidable.byCases #[c, ← mkEq a b, inst, p, q])
+
 /-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
 can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
 they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
@@ -2218,7 +2318,13 @@ def opposite? : SameM (Option Expr) := do
           else pure none
         modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
         pure found
-    let some proof := found | return none
+    let some proof := found
+      | unless (← inferType u).isConstOf ``UInt64 do return none
+        -- Not kept: it uses the equations of the names, which are not all in the two words.
+        trace[svm.same.ring] "asked"
+        let proof ← sameWritten? values u w 12 2
+        if proof.isSome then trace[svm.same.ring] "found"
+        return proof
     let mut h := proof
     if let some before := before then h ← mkEqTrans (← mkEqSymm before) h
     if let some after := after then h ← mkEqTrans h after

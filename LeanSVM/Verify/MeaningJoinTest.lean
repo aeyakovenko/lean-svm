@@ -1632,6 +1632,25 @@ run_elab do
       unless (type.find? fun e => e.isForall && e.bindingDomain! == Lean.mkNot c && e.bindingBody! == asked).isSome do
         throwError "nothing is kept of the second path:\n{type}"
 
+/-! Two opposite facts that differ in a word and a name for an `if` whose two sides are both that word in wrapping
+arithmetic, once the other names are written out. `v3` is on both sides and stays a name. Beside other sums and
+differences the arithmetic over all facts does not find this. -/
+
+set_option linter.unusedVariables false in
+theorem sameSides (v3 v66 v69 v130 v147 v131 p q a b c d e f : UInt64)
+    (value : (if p ≤ q then p else q) = v3)
+    (value : v3 - (v69 + v66) = v130)
+    (value : (if v66 = 0 then v130 else v130 + v66) = v147)
+    (_one : a + b ≤ c) (_two : d + (e - b) ≤ f) (_three : 18446744073709551615 - a - e = q)
+    (_four : d + (e - b) + (q - p) = f) (_is : v131 ≤ v147) (_not : ¬v131 ≤ v3 - v69) : False := by
+  have added (x y z : UInt64) : x - (y + z) + z = x - y := by grind
+  subst_vars
+  split at _is
+  · next h => exact _not (by simpa [h] using _is)
+  · exact _not (by rwa [added] at _is)
+
+run_elab amongOthers ``sameSides fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
