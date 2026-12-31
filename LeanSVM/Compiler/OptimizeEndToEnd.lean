@@ -2,13 +2,14 @@
   LeanSVM.Compiler.OptimizeEndToEnd
   Formally verified translation validator for `Optimize.forwardOptPass` (`checkForwardMaskStep`,
   `checkForwardMaskStep_sound`) plus the top-level whole-program certified optimizer validator
-  (`validateOptProgram`, `validateOptProgram_sound`) covering ALL 5 passes of
+  (`validateOptProgram`, `validateOptProgram_sound`) covering ALL passes of
   `Optimize.optimizeFuncWithTrace` + `Optimize.removeDeadHelpers`, wired into `--certify`,
   with concrete non-vacuity witness theorems!
 
   Axiom footprint: strictly `[propext, Classical.choice, Quot.sound]` (0 `sorry`, 0 `bv_decide`, 0 warnings).
 -/
 import LeanSVM.Compiler.OptimizeForwardProofs
+import LeanSVM.Compiler.InlineTestProofs
 import LeanSVM.Compiler.NatTrie
 
 namespace LeanSVM.Compiler.OptimizeProofs
@@ -3593,6 +3594,8 @@ inductive OptStepCert where
   | dce            (live : List VReg)
   | cfgCleanup     (dead : List VReg)
   | switchDispatch
+  | addParams      (live : List VReg)
+  | inlineTest     (private_ : List VReg)
   deriving Repr, Inhabited
 
 /-- Untrusted certificate producer for a single `OptStep` (runs fast with `Std.HashMap` at CLI time). -/
@@ -3607,6 +3610,8 @@ def produceOptStepCert (step : OptStep) : OptStepCert :=
   | .dce => .dce (computeDceLive step.before)
   | .cfgCleanup => .cfgCleanup (computeCfgDead step.before step.after)
   | .switchDispatch => .switchDispatch
+  | .addParams => .addParams (computeAddParamsCert step.before)
+  | .inlineTest => .inlineTest (computeInlineTestCert step.before step.after)
 
 /-- Pure kernel-verified validator for a single `(OptStep, OptStepCert)` pair! -/
 def validateOptStepWithCert (step : OptStep) (cert : OptStepCert) : Bool :=
@@ -3616,6 +3621,8 @@ def validateOptStepWithCert (step : OptStep) (cert : OptStepCert) : Bool :=
   | .dce, .dce live => checkDceStep step.before step.after live
   | .cfgCleanup, .cfgCleanup dead => checkCfgCleanupStep step.before step.after dead
   | .switchDispatch, .switchDispatch => checkSwitchDispatchStep step.before step.after
+  | .addParams, .addParams live => checkAddParamsStep step.before step.after live
+  | .inlineTest, .inlineTest private_ => checkInlineTestStep step.before step.after private_
   | _, _ => false
 
 /-- A `forwardOpt` step that is proved in pieces. -/
@@ -3641,6 +3648,8 @@ theorem validateOptStepWithCert_sound {σ : Type} (sys : IRSyscallSem σ) (hMems
   · exact checkDceStep_sound sys step.before step.after _ h
   · exact checkCfgCleanupStep_sound sys step.before step.after _ h
   · exact checkSwitchDispatchStep_sound sys step.before step.after h
+  · exact checkAddParamsStep_sound sys step.before step.after _ h
+  · exact checkInlineTestStep_sound sys step.before step.after _ h
 
 theorem validateOptStep_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
     (step : OptStep) (h : validateOptStep step = true) :
@@ -3731,6 +3740,10 @@ theorem validateFuncOptTrace_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset 
         simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
       · rw [checkCfgCleanupStep_eq] at hStep; unfold checkCfgCleanupStepWith at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1.1
       · unfold checkSwitchDispatchStep at hStep; simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
+      · unfold checkAddParamsStep at hStep; rw [checkDceStep_eq] at hStep; unfold checkDceStepWith at hStep
+        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact (congrArg Array.size hStep.1.1.1.1).symm
+      · rw [checkInlineTestStep_eq] at hStep; unfold checkInlineTestStepWith at hStep
+        simp only [Bool.and_eq_true, beq_iff_eq] at hStep; exact congrArg Array.size hStep.1.1.1.1
     exact ⟨hL1.trans (hL2.trans hLRest), (congrArg Array.size hP).trans (hStepPar.trans hPRest),
            (hEq0.trans hEq1).trans hEqRest⟩
 

@@ -921,7 +921,7 @@ theorem checkBlocksCFG_edge_arity (params : Array VReg) (blocks : List Block)
     exact ⟨tb, rfl, (beq_iff_eq.mp hEdges).symm⟩
 
 /-- Two statement runs end alike, with related states when both complete. -/
-private def StmtsAlike {σ : Type} (R : IRState → IRState → Prop) :
+def StmtsAlike {σ : Type} (R : IRState → IRState → Prop) :
     IRStmtsEnd σ → IRStmtsEnd σ → Prop
   | .ok st1 env1, .ok st2 env2 => env1 = env2 ∧ R st1 st2
   | .refused a, .refused b => a = b
@@ -1429,7 +1429,7 @@ private theorem evalCallArgs_agreeOutside (dead : List VReg) (args : Array VReg)
   simp only [Prod.mk.injEq]
   exact ⟨hElem 0, hElem 1, hElem 2, hElem 3, hElem 4⟩
 
-private theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSyscallSem σ)
+theorem runIRStmts_agreeOutside {σ : Type} (P : Program) (sys : IRSyscallSem σ)
     (dead : List VReg) (k : Nat) :
     ∀ (ss : List Stmt) (st1 st2 : IRState) (env : σ),
       VRegsAgreeOutside dead st1 st2 →
@@ -2909,7 +2909,7 @@ private theorem eval_dispatchBlock {σ : Type} (P : Program) (sys : IRSyscallSem
           rw [hPL, hTm] at hDisp; cases hDisp
   · cases hDisp
 
-private theorem bindParallelVals_eq_of_mem (qs : List VReg) (vs : List UInt64) (st1 st2 : IRState)
+theorem bindParallelVals_eq_of_mem (qs : List VReg) (vs : List UInt64) (st1 st2 : IRState)
     (hLen : qs.length = vs.length) (u : VReg) (hu : u ∈ qs) :
     (bindParallelVals st1 (qs.zip vs)).vregs u = (bindParallelVals st2 (qs.zip vs)).vregs u := by
   induction qs generalizing vs st1 st2 with
