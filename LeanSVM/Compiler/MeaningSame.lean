@@ -4989,7 +4989,9 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
   let hn := dn[i]!.toExpr
   let own (ds : Array LocalDecl) : Array FVarId := (ds.extract i ds.size).map (·.fvarId)
   let after := own dy ++ own dn
-  let early (e : Expr) : Bool := !e.hasAnyFVar after.contains
+  -- Each part of a term is looked at once: the terms here share most of their parts.
+  let mentions (e : Expr) (wanted : FVarId → Bool) : Bool := (collectFVars {} e).fvarIds.any wanted
+  let early (e : Expr) : Bool := !mentions e after.contains
   unless early c do return none
   let collect (ds : Array LocalDecl) : MetaM (Option (Array After)) := do
     let mut out : Array After := #[]
@@ -4998,7 +5000,7 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
       if d.isLet then return none
       let type ← instantiateMVars d.type
       let vars := out.filterMap fun a => if a.fact then none else some a.old.fvarId!
-      if type.hasAnyFVar fun f => after.contains f && !vars.contains f then return none
+      if mentions type fun f => after.contains f && !vars.contains f then return none
       out := out.push ⟨d.toExpr, type, ← isProp type⟩
     return some out
   let some ay ← yes.goal.withContext (collect dy) | return none
@@ -5074,7 +5076,7 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
       let binders := by_ ++ bn
       let statement ← instantiateMVars (← mkForallFVars binders body (usedOnly := false) (usedLetOnly := false))
       -- Nothing of one side alone is left in it, such as the hypothesis of the split in a source.
-      if statement.hasExprMVar || statement.hasAnyFVar (fun f => !lctx.contains f) then
+      if statement.hasExprMVar || mentions statement (!lctx.contains ·) then
         trace[svm.same] "not put together: a variable of one side is left in{indentExpr statement}"
         return none
       let whole ← mkFreshExprSyntheticOpaqueMVar statement (← one.goal.getTag)
