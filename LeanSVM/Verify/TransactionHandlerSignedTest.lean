@@ -1,4 +1,5 @@
 import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
@@ -50,8 +51,13 @@ def storedBumpEntry (input : Ptr) : SolanaM Unit :=
     (fun due _ _ => due != 0)
     (input := input))
 
+/-- The last epoch: the same, and then the pool is closed into the staking account. -/
+def lastEpochEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry authority startEpoch 0 3 sendRewards (fun due _ _ => due != 0)
+    (input := input))
+
 #eval show Lean.Elab.Command.CommandElabM Unit from do
-  for name in [``startEpochEntry, ``storedBumpEntry] do
+  for name in [``startEpochEntry, ``storedBumpEntry, ``lastEpochEntry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) name with
     | .ok res =>
       if !res.lowerValid || res.heapBytes != 0 then throwError "{name}: {res.lowerValid} {res.heapBytes}"

@@ -389,6 +389,11 @@ private partial def entry (goal : MVarId) (fuel : Nat) : TacticM Unit := withCur
       let gateSafe ← gateSafe
       `(tactic| refine LeanSVM.Verify.CpiSafePda.signedEntry_runsSame $C $covers _ (by $gateSafe:tactic) _ _ _
         (by decide) (by decide) ?_ ?_ ?_ _ _ _)
+  | ``LeanSVM.Verify.Handler.signedClosesEntry =>
+    signedEntry goal args[args.size - 8]! args[args.size - 5]! [`now] do
+      let gateSafe ← gateSafe
+      `(tactic| refine LeanSVM.Verify.CpiSafePda.signedClosesEntry_runsSame $C $covers _ (by $gateSafe:tactic) _ _ _ _ _
+        (by decide) (by decide) ?_ ?_ ?_ _ _ _)
   | ``LeanSVM.Verify.Handler.createEntry =>
     let [safe, bounded] ← run goal
         `(tactic| refine LeanSVM.Verify.CpiSafeCreate.createEntry_runsSame $C $covers _ _ (by decide) ?_ ?_

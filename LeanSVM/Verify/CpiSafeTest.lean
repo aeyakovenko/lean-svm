@@ -111,6 +111,7 @@ example : Clears (Handler.signedEntry (authority.storedBump 0 24) startEpoch sen
 -- the entries as a program declares them
 example : Clears TransactionHandlerSignedTest.startEpochEntry := by calls_clear
 example : Clears TransactionHandlerSignedTest.storedBumpEntry := by calls_clear
+example : Clears TransactionHandlerSignedTest.lastEpochEntry := by calls_clear
 example : Clears SignedEntryWithTest.storeBumpEntry := by calls_clear
 
 /-- `sendRewards` with one byte less than its data in the buffer. -/
@@ -121,6 +122,11 @@ def tightRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
 #guard_msgs (substring := true) in
 open TransactionHandlerSignedTest in
 example : Clears (Handler.signedEntry authority startEpoch tightRewards) := by calls_clear
+
+/-- error: certify: the size of the call `LeanSVM.Verify.CpiSafeTest.tightRewards` is not proved: -/
+#guard_msgs (substring := true) in
+open TransactionHandlerSignedTest in
+example : Clears (Handler.signedClosesEntry authority startEpoch 0 3 tightRewards) := by calls_clear
 
 open LeanSVM.Svm.CheckerCreateFixtures.Impl LeanSVM.Svm.CheckerCreateFixtures.Program in
 example : Clears (Handler.createEntry guestEntry sign Err.invalidAccountData) := by calls_clear

@@ -1,7 +1,6 @@
 import LeanSVM.Verify.CpiSafeEntry
 import LeanSVM.Verify.CpiSafeRaw
-import LeanSVM.Verify.SignedHandlerForm
-import LeanSVM.Verify.HandlerClosesForm
+import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaGivenBump
 
@@ -10,9 +9,9 @@ import LeanSVM.Verify.DslPdaGivenBump
 
 The steps between the parse of the accounts and the handler: the check of the address (`PdaCheck`, or with a stored
 bump) and the clock. None of them looks at the CPI handler, and the handler then starts with the accounts of the input.
-`entryPda_runsSame` and `bound_entryPda_runsSame` are `Handler.entryPda`, `signedEntry_runsSame` and
-`signedEntryWith_runsSame` the two forms that declare their call next to the handler; a creation (`CpiSafeCreate`)
-starts in the same way.
+`entryPda_runsSame` and `bound_entryPda_runsSame` are `Handler.entryPda`, `signedEntry_runsSame`,
+`signedEntryWith_runsSame` and `signedClosesEntry_runsSame` the forms that declare their call next to the handler; a
+creation (`CpiSafeCreate`) starts in the same way.
 -/
 set_option autoImplicit false
 set_option linter.unusedSectionVars false
@@ -606,6 +605,24 @@ theorem closeTo_blind (target dest : AccountView) : Blind (closeTo target dest) 
   refine Blind.bind (setLamports _ _) fun _ => ?_
   refine Blind.bind (store _ _ _) fun _ => ?_
   exact pubkey _ _ _
+
+/-- `signedEntry_runsSame` with the close of a written account behind the call. -/
+theorem signedClosesEntry_runsSame (C : Input → Clear) (covers : ∀ x m inv, Seen cpiPriv m inv → C x m inv)
+    {k n : Nat} {len : UInt64} {α β : Type} (authority : PdaGate (Fin n)) (gate : GateSafe authority)
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (target : Fin k) (dest : Fin n)
+    (call : BoundCpiSpecExt (Fin n) α β) (when_ : α → UInt64 → β → Bool) (small : n < 2 ^ 64)
+    (stack : AllocBound.frameTop callDepthCpi + need call ≤ (STACK_MEM_HI - 184).toNat)
+    (safe : ∀ now, (h now).toUpdateN.Safe) (bounded : ∀ now, (h now).toUpdateN.Bounded)
+    (sized : ∀ a slot new, Sized call a slot new) (dupErr : UInt64) (owned : authority.seeds.prog = .program)
+    (unsigned : ∀ a slot new, call.signer a slot new = none) :
+    RunsSameGuarded C (Handler.signedClosesEntry authority h target dest call when_ dupErr owned unsigned) := by
+  unfold Handler.signedClosesEntry
+  refine entryPda_runsSame C authority gate _ small (fun _ => safe) (fun _ => bounded)
+    (fun x _ signer now a slot new p seedsIn => guardedAfter_then ?_ (closeTo_blind _ _)) _ _
+  dsimp only
+  split
+  · exact toAfterSigned_guardedAfter (covers x) (sized a slot new) (by decide) stack p seedsIn
+  · exact guardedAfter_pure
 
 end LeanSVM.Verify.CpiSafePda
 

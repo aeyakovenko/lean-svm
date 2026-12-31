@@ -144,6 +144,8 @@ passes "$closes" "$closes.redeemEntry" certifiedElf_so
 # The same with `Handler.signedEntry`: the address check gives the signer, and the call is declared next to the handler.
 signed=LeanSVM.Verify.TransactionHandlerSignedTest
 passes "$signed" "$signed.startEpochEntry" certifiedElf_so
+# `Handler.signedClosesEntry`: a record is closed after the call.
+passes "$signed" "$signed.lastEpochEntry" certifiedElf_so
 # The same program passing four bytes of its own stack frame to the call: no lemma fits, and the certificate fails.
 refused "$cpi" "$cpi.leakEntry" "is not shown to read only memory the program may show"
 # A syscall that can be refused (`tailEntry`), the program's own failure with the same code, and a
