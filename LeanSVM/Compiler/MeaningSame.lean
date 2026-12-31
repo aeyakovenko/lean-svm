@@ -3180,6 +3180,142 @@ def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := d
 def addChecked (p : Expr) : Bool :=
   p.isAppOfArity ``LE.le 4 && p.appArg!.isAppOfArity ``HAdd.hAdd 6 && p.appArg!.appFn!.appArg! == p.appFn!.appArg!
 
+/-- `e` with its variables numbered in the order in which they are met. -/
+def byNumbers (e : Expr) : Expr := Id.run do
+  let mut order : Array FVarId := #[]
+  let mut seen : FVarIdHashSet := {}
+  let mut todo : List Expr := [e]
+  let mut visited : Std.HashSet Expr := {}
+  while true do
+    match todo with
+    | [] => break
+    | e :: rest =>
+      todo := rest
+      if visited.contains e then continue
+      visited := visited.insert e
+      match e with
+      | .fvar x => unless seen.contains x do
+                     seen := seen.insert x
+                     order := order.push x
+      | .app f a => todo := f :: a :: todo
+      | .lam _ t b _ | .forallE _ t b _ => todo := t :: b :: todo
+      | .letE _ t v b _ => todo := t :: v :: b :: todo
+      | .mdata _ b | .proj _ _ b => todo := b :: todo
+      | _ => pure ()
+  let mut m : Std.HashMap FVarId Expr := {}
+  for x in order, i in [0:order.size] do m := m.insert x (mkConst (Name.mkSimple s!"v{i}"))
+  return e.replace fun t => match t with
+    | .fvar x => m[x]?
+    | _ => none
+
+/-- Which variable of one jump is which of another, one to one. -/
+structure Match where
+  fw : Std.HashMap FVarId FVarId := {}
+  bw : Std.HashMap FVarId FVarId := {}
+  ok : Bool := true
+  seen : Std.HashSet (Expr × Expr) := {}
+deriving Inhabited
+
+partial def matchTerms (a b : Expr) : StateM Match Unit := do
+  let s ← get
+  unless s.ok do return
+  if s.seen.contains (a, b) then return
+  set { s with seen := s.seen.insert (a, b) }
+  let bad := modify fun s => { s with ok := false }
+  match a, b with
+  | .fvar x, .fvar y =>
+    let s ← get
+    match s.fw[x]?, s.bw[y]? with
+    | some y', _ => if y' != y then bad
+    | none, some _ => bad
+    | none, none => set { s with fw := s.fw.insert x y, bw := s.bw.insert y x }
+  | .app f x, .app g y => matchTerms f g; matchTerms x y
+  | .lam _ t c _, .lam _ u d _ | .forallE _ t c _, .forallE _ u d _ => matchTerms t u; matchTerms c d
+  | .letE _ t v c _, .letE _ u w d _ => matchTerms t u; matchTerms v w; matchTerms c d
+  | .mdata _ c, .mdata _ d => matchTerms c d
+  | _, _ => if a != b then bad
+
+def matched? (m : Match) (a b : Expr) : Option Match :=
+  let m' := ((matchTerms a b).run { m with ok := true, seen := {} }).2
+  if m'.ok then some m' else none
+
+/-- One statement for jumps that say the same up to the names of variables: the first one's, with the facts that all of
+the others have under the renaming, those about variables that are not in the statement included. -/
+def mergeNamed? (goals : Array MVarId) : MetaM (Option MVarId) := do
+  let some g0 := goals[0]? | return none
+  let ctx0 := (← g0.getDecl).lctx
+  let t0 ← instantiateMVars (← g0.getType)
+  let decls0 := ctx0.decls.toList.filterMap id |>.filter (!·.isImplementationDetail) |>.toArray
+  if decls0.any (·.hasValue) then return none
+  let props0 ← g0.withContext <| decls0.filterM fun d => isProp d.type
+  let types0 ← props0.mapM fun d => instantiateMVars d.type
+  let mut maps : Array Match := #[]
+  let mut had : Array Bool := props0.map fun _ => true
+  for g in goals.extract 1 do
+    let ctx := (← g.getDecl).lctx
+    let t ← instantiateMVars (← g.getType)
+    let some m := matched? {} t0 t | return none
+    let decls := ctx.decls.toList.filterMap id |>.filter (!·.isImplementationDetail) |>.toArray
+    let props ← g.withContext <| decls.filterM fun d => isProp d.type
+    let types ← props.mapM fun d => instantiateMVars d.type
+    let mut m := m
+    let mut got : Array (Option Nat) := props0.map fun _ => none
+    let mut used : Std.HashSet Nat := {}
+    let mut force := false
+    while true do
+      let mut progress := false
+      for i in [0:props0.size] do
+        if got[i]!.isSome then continue
+        let mut best : Option (Nat × Nat × Match) := none
+        let mut tie := false
+        for j in [0:props.size] do
+          if used.contains j then continue
+          let some m' := matched? m types0[i]! types[j]! | continue
+          let new := m'.fw.size - m.fw.size
+          match best with
+          | none => best := some (new, j, m')
+          | some (n, _, _) =>
+            if new < n then
+              best := some (new, j, m'); tie := false
+            else if new == n && new != 0 then tie := true
+        let some (new, j, m') := best | continue
+        if new == 0 || !tie || force then
+          m := m'; used := used.insert j; got := got.set! i (some j); progress := true
+          -- its proof stands for the same thing
+          m := { m with fw := m.fw.insert props0[i]!.fvarId props[j]!.fvarId, bw := m.bw.insert props[j]!.fvarId props0[i]!.fvarId }
+          if force then break
+      if progress then force := false
+      else if force then break
+      else force := true
+    maps := maps.push m
+    had := had.mapIdx fun i h => h && got[i]!.isSome
+  -- the variables and hypotheses that the statement binds
+  let mut wanted : FVarIdHashSet := (collectFVars {} t0).fvarIds.foldl (·.insert ·) {}
+  for i in [0:props0.size] do
+    if had[i]! then
+      wanted := wanted.insert props0[i]!.fvarId
+  for d in decls0.reverse do
+    if wanted.contains d.fvarId then
+      let type ← instantiateMVars d.type
+      for x in (collectFVars {} type).fvarIds do wanted := wanted.insert x
+  let binders := (decls0.filter fun d => wanted.contains d.fvarId).map fun d => d.toExpr
+  for m in maps do
+    unless binders.all fun x => m.fw.contains x.fvarId! do return none
+  let statement ← g0.withContext do instantiateMVars (← mkForallFVars binders t0 (usedOnly := false))
+  if statement.hasFVar || statement.hasMVar then return none
+  let m ← withLCtx {} {} <| mkFreshExprSyntheticOpaqueMVar statement
+  let mut proofs : Array Expr := #[]
+  for g in goals, k in [0:goals.size] do
+    let args := if k == 0 then binders else binders.map fun x => Expr.fvar ((maps[k-1]!).fw[x.fvarId!]!)
+    let proof ← g.withContext do
+      let p := mkAppN m args
+      unless ← isDefEq (← inferType p) (← g.getType) do return none
+      return some p
+    let some p := proof | return none
+    proofs := proofs.push p
+  for g in goals, p in proofs do g.assign p
+  return some m.mvarId!
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -4263,6 +4399,19 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
 
 /-- What `join` tries, within its room. -/
 partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarId) := do
+  -- Jumps that say the same up to the names of their variables are one statement. Jumps from different statements
+  -- share no variable, and `merge?` keeps a fact only if all its variables stand in the goal (lean-svm#173).
+  if 1 < jumps.size then
+    let byName ← groupedBy (fun j => j.goal.withContext do return #[byNumbers (← instantiateMVars (← j.goal.getType))]) jumps
+    if byName.size < jumps.size then
+      let gs ← byName.flatMapM fun js => do
+        if js.size < 2 then return js.map (·.goal)
+        match ← attempt? (mergeNamed? (js.map (·.goal))) with
+        | some g => return #[g]
+        | none => return js.map (·.goal)
+      if gs.size < jumps.size then
+        if gs.size < 2 then return gs
+        return ← join (← gs.mapM fun g => withRoom do jumpOf (← g.intros).2) many
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
   let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
     let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
