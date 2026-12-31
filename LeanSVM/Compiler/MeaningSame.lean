@@ -5345,7 +5345,7 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
   let collect (ds : Array LocalDecl) : MetaM (Option (Array After)) := do
     let mut out : Array After := #[]
     for d in ds.extract (i + 1) ds.size do
-      if d.isImplementationDetail then continue
+      if d.isAuxDecl then continue
       if d.isLet then return none
       let type ← instantiateMVars d.type
       let vars := out.filterMap fun a => if a.fact then none else some a.old.fvarId!
@@ -5354,8 +5354,12 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
     return some out
   let some ay ← yes.goal.withContext (collect dy) | return none
   let some an ← no.goal.withContext (collect dn) | return none
-  let (ly, ry) ← yes.goal.withContext (sides yes.goal)
-  let (ln, rn) ← no.goal.withContext (sides no.goal)
+  -- A variable of one side can stand behind a metavariable.
+  let both (j : Jump) : SameM (Expr × Expr) := j.goal.withContext do
+    let (l, r) ← sides j.goal
+    return (← instantiateMVars l, ← instantiateMVars r)
+  let (ly, ry) ← both yes
+  let (ln, rn) ← both no
   let parts (e : Expr) : Expr × Option Expr := match bindParts? e with
     | some (j, k) => (j, some k)
     | none => (e, none)
@@ -5427,12 +5431,19 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
         r ← app ``ite #[β, c, inst, ry, rn]
         if let some whole ← combine? c inst pairs false ry rn then
           if let some out ← asWhole? r whole { expr := ry } { expr := rn } then
-            shared := some (← out.getProof)
-            r := whole
+            let q ← instantiateMVars (← out.getProof)
+            let known ← getLCtx
+            unless q.hasExprMVar || q.hasAnyFVar (fun f => !known.contains f) do
+              shared := some q
+              r := whole
       let body ← mkEq l r
       unless ← isTypeCorrect body do return none
       let binders := by_ ++ bn
-      let statement ← mkForallFVars binders body (usedOnly := false) (usedLetOnly := false)
+      let statement ← instantiateMVars (← mkForallFVars binders body (usedOnly := false) (usedLetOnly := false))
+      -- Nothing of one side alone is left in it, such as the hypothesis of the split in a source.
+      if statement.hasExprMVar || statement.hasAnyFVar (fun f => !lctx.contains f) then
+        trace[svm.same] "not put together: a variable of one side is left in{indentExpr statement}"
+        return none
       let whole ← mkFreshExprSyntheticOpaqueMVar statement (← one.goal.getTag)
       let (_, inner) ← whole.mvarId!.intros
       -- Each of the two from the statement.
