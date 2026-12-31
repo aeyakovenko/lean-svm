@@ -1488,9 +1488,8 @@ run_meta do
 def storeSumOf (x n : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 (x + n)
 
 /-- Joins `families` families of three jumps and expects one statement of each. The sources of one family have three
-shapes, and no two families have a shape in common. The code of the family `i` is passed `passed i`. The statements
-are only made here, not proved, so that need not be the number that the source adds. -/
-def joinsFamilies (families : Nat) (passed : Nat → Nat) : Lean.Elab.TermElabM Unit := do
+shapes, and no two families have a shape in common. -/
+def joinsFamilies (families : Nat) : Lean.Elab.TermElabM Unit := do
   let word := Lean.mkConst ``UInt64
   Lean.Meta.withLocalDeclD `a word fun a => Lean.Meta.withLocalDeclD `b word fun b =>
       Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
@@ -1502,7 +1501,7 @@ def joinsFamilies (families : Nat) (passed : Nat → Nat) : Lean.Elab.TermElabM 
       let sum (x y : Lean.Expr) := Lean.Meta.mkAdd x y
       let zero ← Lean.Meta.mkNumeral word 0
       for (x, stored) in [(a, ← sum a n), (← sum b b, ← sum (← sum b b) n), (zero, n)] do
-        let l := Lean.mkApp3 (Lean.mkConst ``storeSumOf) x (← Lean.Meta.mkNumeral word (passed i)) p
+        let l := Lean.mkApp3 (Lean.mkConst ``storeSumOf) x n p
         let r ← store stored
         let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
         jumps := jumps.push { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
@@ -1556,11 +1555,7 @@ run_meta do
     oneStatement ``twoOnce b
 
 -- A large join tries the families first.
-run_elab joinsFamilies 8 id
-
--- A small one tries all of its jumps first. The number is only in the source here, so there is no statement about all
--- of them, and the families are what makes fewer.
-run_elab joinsFamilies 3 fun _ => 0
+run_elab joinsFamilies 8
 
 /-! A jump passes 0 where the other passes a word that a checked addition has been made with. The source asks for that
 addition later, and by then the condition between the two paths stands only in the value that it chose. What the second

@@ -449,8 +449,6 @@ structure Env where
   named : Option (IO.Ref (Std.HashMap (Array FVarId) (Array (Expr × Expr × Expr)))) := none
   /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
   allJoins : Bool
-  /-- Whether a join has come out with as many statements as jumps, and tries them in groups. -/
-  inGroups : Bool := false
   /-- Whether every condition that a jump passes on is decided there, also an equation that the block only hands on. -/
   splitPassed : Bool := false
   /-- The count of heartbeats at which the attempt with all joins gives up. -/
@@ -3371,13 +3369,6 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
         -- Or each jump has computed it alike with the other values that it passes, and the statement will say so.
         if (l.find? (· == x)).isSome && known[0]!.any (fun (t, h, n) => n == valueName && t.eq?.any (·.2.2 == es[0]!) &&
             (knownOfAll? t h false).any (·.1.eq?.any (·.2.2 == x))) then continue
-        -- Where the source of a jump has the value that the jump passes, the statement cannot be about any value there:
-        -- another jump computes it once more in its source, in words that are not known to be the value. A join of all
-        -- the jumps is not refused for this, since the source may not come to use the value.
-        if env.inGroups && (l.find? (· == x)).isSome && (r.find? (· == x)).isNone then
-          if (es.zip sources).any fun (e, s) => mentions (!common ·) e && (s.find? (· == e)).isSome then
-            trace[svm.same] "{((bindParts? l).elim l (·.1)).getAppFn}: the source of a jump needs what is passed: {es}"
-            return none
         -- The source may not need a value any more. But then the block must not test what is decided about it.
         let decided := (es.zip known).any fun (e, facts) => !e.hasFVar || facts.any fun f => (f.1.find? (· == e)).isSome
         let jump := (bindParts? l).elim l (·.1)
@@ -4440,14 +4431,6 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
         let i := (jumps.findIdx? (·.goal == j.goal)).getD 0
         return rewritten[i]?.getD j.source then return gs
   if let some gs ← joinedIn? (← bySource jumps) then return gs
-  let untouched ← getMCtx
-  -- Where nothing has become fewer, only some of the jumps may belong together: those of one statement, or those at the
-  -- same place in the source. This comes last, since a statement about a few is weaker than what a try with all finds.
-  let inGroups? : SameM (Option (Array MVarId)) := withReader ({ · with inGroups := true }) do
-    if many then return none
-    let byFamily ← groupedBy (fun j => return #[mkNatLit j.family]) jumps
-    if let some gs ← joinedIn? byFamily (fewDone := true) then return gs
-    joinedIn? (← groupedBy (fun j => return #[withoutVariables (← sides j.goal).2]) jumps) (fewDone := true)
   -- Some can be in one branch of the source, and some in the other.
   if let some facts ← attempt? (tellsApart? jumps) then
     let side (holds : Bool) : SameM (Array MVarId) := do
@@ -4463,13 +4446,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
             for beside in [true, false] do
               if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
                 if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
-    if gs.size < jumps.size then return gs
-    let apart ← getMCtx
-    setMCtx untouched
-    if let some gs ← inGroups? then return gs
-    setMCtx apart
     return gs
-  return (← inGroups?).getD (jumps.map (·.goal))
+  return jumps.map (·.goal)
 
 end
 
