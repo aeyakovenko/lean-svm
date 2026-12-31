@@ -5382,7 +5382,6 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
       let mut args := argsY
       let mut flags : Array (Nat × Bool) := #[]
       let mut words : Array Nat := #[]
-      let mut pairs : Array (Expr × Expr × Expr) := #[]
       let mut k := 0
       while k < argsY.size do
         let a := argsY[k]!
@@ -5397,9 +5396,7 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
             k := k + 1
           else
             unless ← isWord a do return none
-            let v ← app ``ite #[← inferType a, c, inst, a, b]
-            args := args.set! k v
-            pairs := pairs.push (a, b, v)
+            args := args.set! k (← app ``ite #[← inferType a, c, inst, a, b])
             words := words.push k
         k := k + 1
       -- Only where the block has split and passes on which way it went: two jumps that differ in words alone can come
@@ -5407,20 +5404,7 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
       if flags.isEmpty then return none
       let l := onto (mkAppN jy.getAppFn args)
       let β ← inferType ry
-      -- Before what follows an `if` was written into its branches, the two sources were one, with another word: that
-      -- form is taken where there is one.
-      let mut r := ry
-      -- `(if c then ry else rn) = r`, where `r` is not that `if` itself.
-      let mut shared : Option Expr := none
-      if ry != rn then
-        r ← app ``ite #[β, c, inst, ry, rn]
-        if let some whole ← combine? c inst pairs false ry rn then
-          if let some out ← asWhole? r whole { expr := ry } { expr := rn } then
-            let q ← instantiateMVars (← out.getProof)
-            let known ← getLCtx
-            unless q.hasExprMVar || q.hasAnyFVar (fun f => !known.contains f) do
-              shared := some q
-              r := whole
+      let r ← if ry == rn then pure ry else app ``ite #[β, c, inst, ry, rn]
       let body ← mkEq l r
       unless ← isTypeCorrect body do return none
       let binders := by_ ++ bn
@@ -5485,9 +5469,8 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
           let before := reached current
           current := current.set! k (if positive then a else b)
           left ← mkEqTrans left (← mkExpectedTypeHint (← mkCongrArg F eq) (← mkEq before (reached current)))
-        let mut right ← if ry == rn then mkEqRefl (at' r)
+        let right ← if ry == rn then mkEqRefl (at' r)
           else app (if positive then ``if_pos else ``if_neg) #[c, inst, h, β, at' ry, at' rn]
-        if let some q := shared then right ← mkEqTrans (← mkEqSymm (at' q)) right
         let (wantL, wantR) ← sides side.goal
         let proof ← mkEqTrans (← mkEqSymm left) (← mkEqTrans applied right)
         let want ← mkEq wantL wantR
