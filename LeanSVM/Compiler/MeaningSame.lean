@@ -454,6 +454,9 @@ structure Env where
   stood : Option (IO.Ref Stood) := none
   /-- What `valueEquations` has found, by the hypotheses that there were. -/
   named : Option (IO.Ref (Std.HashMap (Array FVarId) (Array (Expr × Expr × Expr)))) := none
+  /-- How often a comparison or a search has been stopped, by a budget or by the depth of recursion, and was taken as
+  one that found nothing. -/
+  stopped : Option (IO.Ref Nat) := none
   /-- Whether the joins use all of their ways to one statement, see `svm_same`. -/
   allJoins : Bool
   /-- Whether every condition that a jump passes on is decided there, also an equation that the block only hands on. -/
@@ -1784,13 +1787,19 @@ def overNumbers (facts : Array Expr) (k : Array Expr → MetaM (Option Expr)) : 
       -- Applied, not substituted: the kernel then checks the arithmetic on the variables.
       return some (mkAppN (← mkLambdaFVars (xs ++ hs) no) (words ++ facts))
 
+def noteStop (stopped : Option (IO.Ref Nat)) : BaseIO Unit := do
+  if let some count := stopped then count.modify (· + 1)
+
 /-- The proof that the facts contradict each other as numbers. With `wraps`, a sum or a difference that wraps is not
 left as a number that says nothing; that makes the arithmetic dear. -/
-def wrongNumbers? (facts : Array Fact) (wraps := false) : MetaM (Option Expr) := do
+def wrongNumbers? (facts : Array Fact) (wraps := false) (stopped : Option (IO.Ref Nat) := none) :
+    MetaM (Option Expr) := do
   let numbers ← facts.filterMapM orderFact?
   let closed? (numbers : Array Expr) : MetaM (Option Expr) := do
     overNumbers numbers fun numbers =>
-      tryCatchRuntimeEx (some <$> Omega.OmegaM.run (contradiction { facts := numbers.toList }) {}) fun _ => return none
+      tryCatchRuntimeEx (some <$> Omega.OmegaM.run (contradiction { facts := numbers.toList }) {}) fun e => do
+        if e.isRuntime then noteStop stopped
+        return none
   if let some h ← closed? numbers then return some h
   unless wraps do return none
   let some numbers ← wrapped? numbers | return none
@@ -1809,14 +1818,14 @@ partial def wrongByCases? (full : Bool) (known : Array Fact) (f : Fact) (cases :
       let d ← settle cases g.cond
       let g := { g with cond := d.expr, proof := ← mkEqTrans (← mkEqSymm (← d.getProof)) g.proof }
       if let some h ← wrong? #[f] g then return some h
-  let some (c, inst) := innerCondition? f.cond | wrongNumbers? (cases.push f)
+  let some (c, inst) := innerCondition? f.cond | wrongNumbers? (cases.push f) (stopped := (← read).stopped)
   let splits + 1 := splits | return none
   let branch (positive : Bool) : SameM (Option Expr) := do
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
       let own ← factOf c h positive
       let some h' ← (do
         if let some h' ← wrong? known own then return some h'
-        if let some h' ← wrongNumbers? (cases.push own) then return some h'
+        if let some h' ← wrongNumbers? (cases.push own) (stopped := (← read).stopped) then return some h'
         wrongByCases? full known f (cases.push own) splits) | return none
       return some (← mkLambdaFVars #[h] h')
   let some yes ← branch true | return none
@@ -1907,7 +1916,7 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
     let given (positive : Bool) := if positive then c else mkNot c
     let branch (positive : Bool) : SameM (Option Expr) := withLocalDeclD `hc (given positive) fun h => do
       let f ← factOf c h positive
-      if let some wrong ← wrongNumbers? (known.push f) then
+      if let some wrong ← wrongNumbers? (known.push f) (stopped := (← read).stopped) then
         return some (← mkLambdaFVars #[h] (← mkFalseElim (← mkEq a b) wrong))
       let a' ← takeBranches #[f] a
       let b' ← takeBranches #[f] b
@@ -1919,7 +1928,8 @@ partial def sameNumber? (known : Array Fact) (a b : Expr) (splits := 4) : SameM 
   -- The type of a variable can still be a metavariable that is assigned.
   let e ← instantiateMVars (← mkEq a b)
   withLocalDeclD `hc (mkNot e) fun h => do
-    let some wrong ← wrongNumbers? (known.push (← factOf e h false)) | return none
+    let some wrong ← wrongNumbers? (known.push (← factOf e h false)) (stopped := (← read).stopped)
+      | return none
     return some (← mkAppOptM ``Classical.byContradiction #[e, ← mkLambdaFVars #[h] wrong])
 
 /-- The last equation that says what a variable stands for. -/
@@ -2029,7 +2039,7 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     for f in more do
       if let some h ← wrong? (known ++ given) f then return ← close h
     unless more.isEmpty do
-      if let some h ← wrongNumbers? (known ++ more) full then return ← close h
+      if let some h ← wrongNumbers? (known ++ more) full (← read).stopped then return ← close h
   -- The difference of two words that are the same is 0, which the arithmetic does not see inside a product.
   let equal ← boundedByEachOther known
   for f in known do
@@ -2053,9 +2063,11 @@ partial def closeOrFailAs (full : Bool) (g : MVarId) (splits : Nat) : SameM Unit
     for f in settled do
       if !hasIf f then continue
       let others := (known ++ given).filter fun f' => f'.cond != f.cond
-      if let some h ← tryCatchRuntimeEx (wrongByCases? full others f #[] splits) fun _ => return none then
+      if let some h ← tryCatchRuntimeEx (wrongByCases? full others f #[] splits) (fun e => do
+          if e.isRuntime then noteStop (← read).stopped
+          return none) then
         return ← close h
-  if let some h ← wrongNumbers? known full then return ← close h
+  if let some h ← wrongNumbers? known full (← read).stopped then return ← close h
   if splits > 0 then
     if let some (c, inst) := known.findSome? fun f => innerCondition? f.cond then
       let branch (c : Expr) : SameM Expr := withLocalDeclD `hc c fun h => do
@@ -2140,7 +2152,7 @@ def zeroWord? (stated := true) : SameM (Option (Expr × Expr × Option Expr)) :=
       -- That the test of `u` goes the way where `u` is not 0 cannot be.
       let assumed := if holds' then c' else mkNot c'
       let found ← withLocalDeclD `h assumed fun h => do
-        let some wrong ← wrongNumbers? (base.push (← factOf c' h holds')) true | return none
+        let some wrong ← wrongNumbers? (base.push (← factOf c' h holds')) true (← read).stopped | return none
         return some (← mkLambdaFVars #[h] wrong)
       let some no := found | continue
       let no ← if holds' then pure no else mkAppM ``Classical.byContradiction #[no]
@@ -2200,7 +2212,10 @@ def opposite? : SameM (Option Expr) := do
         let lctx := (← getLCtx).foldl (init := ← getLCtx) fun lctx d =>
           if own.contains d.fvarId then lctx else lctx.erase d.fvarId
         let found ← withLCtx lctx #[] do
-          if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) fun _ => return none else pure none
+          if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) (fun e => do
+            if e.isRuntime then noteStop (← read).stopped
+            return none)
+          else pure none
         modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
         pure found
     let some proof := found | return none
@@ -2291,6 +2306,10 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
   let question ← asked g splits
+  let stops : SameM Nat := do
+    let some count := (← read).stopped | return 0
+    count.get
+  let stopsBefore ← stops
   if (← get).refused.contains question then
     trace[svm.same.refused] "refused before"
     throwTacticEx `svm_same g "values differ"
@@ -2319,7 +2338,8 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
         Core.checkInterrupted
         Core.checkMaxHeartbeats "svm_same"
         trace[svm.same.refused] "searched"
-        modify fun s => { s with refused := s.refused.insert question }
+        if (← stops) == stopsBefore then
+          modify fun s => { s with refused := s.refused.insert question }
         throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
@@ -3696,7 +3716,8 @@ def attempt? {α : Type} (x : SameM (Option α)) : SameM (Option α) := do
   let saved ← show TacticM _ from saveState
   tryCatchRuntimeEx (withRoom x) fun e => do
     show TacticM _ from saved.restore
-    unless e.isRuntime do modify fun s => { s with failed := s.failed.push e.toMessageData }
+    if e.isRuntime then noteStop (← read).stopped
+    else modify fun s => { s with failed := s.failed.push e.toMessageData }
     return none
 
 /-- `e` with `a'` for `a` in the pairs `differ`, read side by side with `f`: where `f` has the same term it stays, also
@@ -3977,7 +3998,7 @@ def byValues? (known : Array Fact) (c : Expr) : SameM (Option Fact) := do
         let own ← factOf c h holds
         let r ← takeBranches #[own] f.cond
         let f := { f with cond := r.expr, proof := ← mkEqTrans (← mkEqSymm (← r.getProof)) f.proof }
-        let some wrong ← wrongNumbers? #[own, f] | return none
+        let some wrong ← wrongNumbers? #[own, f] (stopped := (← read).stopped) | return none
         return some (← mkLambdaFVars #[h] wrong)
       let some h := h? | continue
       if holds then return some (← factOf c h false)
@@ -4390,7 +4411,7 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
 partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarId) := do
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
   let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
-    let some wrong ← attempt? (withLimit 200 (wrongNumbers? j.known)) | return true
+    let some wrong ← attempt? (withLimit 200 (do wrongNumbers? j.known (stopped := (← read).stopped))) | return true
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
   let jumps ← withPlainValues jumps
@@ -4774,7 +4795,8 @@ def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId
         deadline := started + left
         tests := ← IO.mkRef tests
         stood := ← stood.mapM fun v => IO.mkRef v
-        named := ← named.mapM fun v => IO.mkRef v }
+        named := ← named.mapM fun v => IO.mkRef v
+        stopped := some (← IO.mkRef 0) }
       let run : SameM (α × State × MetavarContext) := do
         let result ← piece
         return (result, ← get, ← getMCtx)
@@ -5074,12 +5096,14 @@ elab_rules : tactic
     let tests ← IO.mkRef {}
     let stood ← IO.mkRef {}
     let named ← IO.mkRef {}
+    let stopped ← IO.mkRef 0
     let known (allJoins : Bool) (deadline : Nat) : Same.Env := {
       allJoins
       deadline
       tests
       stood := some stood
       named := some named
+      stopped := some stopped
       blocks := blocks.foldl NameSet.insert {}
       joins := joins.foldl NameSet.insert {}
       rules := ctx
