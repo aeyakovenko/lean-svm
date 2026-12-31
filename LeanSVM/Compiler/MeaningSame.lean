@@ -3238,6 +3238,7 @@ def stopOr (g : MVarId) (x : SameM Unit) : SameM Unit := do
     let text ← (do return (← e.toMessageData.toString) : MetaM String)
     IO.FS.writeFile (System.FilePath.join dir s!"stop{n}.txt") text
     copyGoal s!"stop{n}.goal"
+    try keepGoal s!"stmt{n}.goal" `stmt g catch _ => pure ()
     (← IO.FS.Handle.mk (System.FilePath.join dir "order.log") .append).putStrLn s!"{← IO.monoMsNow} stop{n}"
     g.admit
 
