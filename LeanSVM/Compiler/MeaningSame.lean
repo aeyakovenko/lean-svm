@@ -3371,6 +3371,16 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
     -- Whether the statement can still need `v`: its source has it, or the block gets all the words to compute it with.
     let needed (v : Expr) : Bool :=
       (body.find? (· == v)).isSome || (v.find? fun e => e.isMVar && !passedOn.contains e).isNone
+    -- The words of the source that a value equation of all jumps names, each with the expression that it stands for.
+    -- The source tests the name, and the code can test the expression.
+    let named ← (← getLCtx).foldlM (init := (#[] : Array (Expr × Expr))) fun out d => do
+      unless common d.fvarId && d.userName.eraseMacroScopes == valueName do return out
+      let some (_, e, x) := (← instantiateMVars d.type).eq? | return out
+      return if x.isFVar && e.isApp && !e.isAppOf ``ite then out.push (e, x) else out
+    -- Whether `r` has a test on `c`, as written or with those names in it.
+    let tests (r c : Expr) : Bool :=
+      let c' := c.replace fun e => (named.find? (·.1 == e)).map (·.2)
+      (r.find? fun e => e.isAppOfArity ``ite 5 && (e.getArg! 1 == c || e.getArg! 1 == c')).isSome
     -- Whether the source of the jump `i` has no test left for `t`, which is about a word that it passes where the
     -- block tests one. Without `t` the statement about all of the jumps can then be false.
     let lost (i : Nat) (t : Expr) : MetaM Bool := goals[i]!.withContext do
@@ -3379,7 +3389,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
       let some (_, w, v) := c.eq? | return false
       unless v.isAppOf ``OfNat.ofNat && vars.any (fun (es, x) => testedArgs.contains x && es[i]! == w &&
           mentions (!common ·) w) do return false
-      return ((← sides goals[i]!).2.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isNone
+      return !tests (← sides goals[i]!).2 c
     -- What only the jumps at the end of a path know holds where all conditions of the path do.
     let testedInSource := Id.run do
       let some (_, _, r) := body.eq? | return #[]
@@ -3427,7 +3437,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           if proofs.all (·.isSome) then assumed := assumed.push (statement, proofs.filterMap id, impliedName)
     for (before, c, sides) in paths.conditions do
       unless before.isEmpty && sides.size == goals.size do continue
-      let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+      let inSource := tests body c
       -- Or the condition chose a value that the statement names. The walk can split on it there, and needs on each side
       -- what only that side knows of a checked addition: the code has made it, the source asks it later.
       let choseValue := linked.any fun (_, e, _) => (e.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
