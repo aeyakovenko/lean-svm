@@ -368,7 +368,7 @@ mutual
 def VarRep.slotWidth : VarRep → Nat
   | .erased => 0
   | .ctorTag _ fs => VarRep.slotWidths fs  -- a record: its fields in order; `()` has none
-  | .joinedStep _ _ => 2
+  | .joinedStep _ _ | .joinedStruct _ .unitAny _ => 2
   | _ => 1
 
 def VarRep.slotWidths : List VarRep → Nat

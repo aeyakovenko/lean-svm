@@ -7,8 +7,8 @@ Certifier diagnostics for two source shapes (lean-svm#190).
 
 * A hand-written `match` on `Fin 3` as cursor selector keeps an impossible branch and is refused with
   `reachable .unreach`; the same program with `slot3` certifies.
-* A `Scalar.ite` returning a pair followed by more steps is refused with `lcAny at join point`. This test
-  records today's behavior: when it starts to certify, turn it into a positive test.
+* A `Scalar.ite` returning a pair followed by more steps certifies: each part of the pair goes to the join as
+  its own value (lean-svm#244).
 -/
 
 open LeanSVM LeanSVM.Input LeanSVM.Math
@@ -85,9 +85,10 @@ private def certifyError? (env : Lean.Environment) (nm : Lean.Name) : Option Str
   let env ← Lean.getEnv
   if let some err := certifyError? env ``slotSelEntry then
     throwError "slotSelEntry must certify: {err}"
+  if let some err := certifyError? env ``pairFromIteEntry then
+    throwError "pairFromIteEntry must certify: {err}"
   for (nm, expected) in [(``finSelEntry, "reachable .unreach"),
-      (``finSelEntry, "use slotN or a named position type"),
-      (``pairFromIteEntry, "`lcAny` at join point")] do
+      (``finSelEntry, "use slotN or a named position type")] do
     let some err := certifyError? env nm | throwError "{nm} now certifies; update this test"
     if (err.splitOn expected).length < 2 then
       throwError "{nm}: expected '{expected}' in: {err}"

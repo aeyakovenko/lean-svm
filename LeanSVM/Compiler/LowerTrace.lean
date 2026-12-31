@@ -1201,6 +1201,8 @@ private inductive JoinSlot where
   | reg
   | boolReg
   | joinedStep
+  /-- A step whose success has no value. -/
+  | joinedUnit
   /-- Every jump passes `()` (or a `false` that is never anything else): no register. -/
   | unit
   /-- A record: one slot for each field. -/
@@ -1211,7 +1213,7 @@ mutual
 private def JoinSlot.width : JoinSlot → Nat
   | .erased | .unit => 0
   | .reg | .boolReg => 1
-  | .joinedStep => 2
+  | .joinedStep | .joinedUnit => 2
   | .record _ fs => JoinSlot.widths fs
 
 private def JoinSlot.widths : List JoinSlot → Nat
@@ -1223,6 +1225,7 @@ private def joinSlotOfRep : VarRep → JoinSlot
   | .erased => .erased
   | .boolReg _ => .boolReg
   | .joinedStep _ _ => .joinedStep
+  | .joinedStruct _ .unitAny _ => .joinedUnit
   | .ctorTag 0 [] => .unit
   | .ctorTag t (f :: fs) => .record t (fieldSlot f :: fieldSlots fs)
   | _ => .reg
@@ -1243,6 +1246,7 @@ private def slotRep : JoinSlot → VarRep
   | .boolReg => .boolReg 0
   | .reg => .reg 0
   | .joinedStep => .joinedStep 0 0
+  | .joinedUnit => .joinedStruct 0 .unitAny 0
   | .unit => .ctorTag 0 []
   | .record t fs => .ctorTag t (slotReps fs)
 where
@@ -1263,6 +1267,7 @@ private partial def mergeSlot : JoinSlot → JoinSlot → JoinSlot
     .boolReg
   | .unit, .joinedStep => .joinedStep
   | .erased, .erased => .erased
+  | .joinedUnit, _ | _, .joinedUnit => .joinedUnit
   | .joinedStep, _ | _, .joinedStep => .joinedStep
   | .boolReg, _ | _, .boolReg => .boolReg
   | .reg, _ | _, .reg => .reg
@@ -1434,13 +1439,15 @@ private def blockAtM (p : Program) (loc : IRLoc) : ReplayM Block := do
   | some blk => return blk
   | none => throw "missing replay block"
 
-/-- Toggle specific `.boolReg`/`.reg` slot indices after `checkJmp` reports a polarity mismatch. -/
+/-- Toggle specific `.boolReg`/`.reg` slot indices after `checkJmp` reports a polarity mismatch, and turn a
+    step into one without a value where a jump passes `()`. -/
 private def flipBoolSlots (bs : List JoinSlot) (badIdxs : List Nat) : List JoinSlot :=
   bs.zipIdx.map fun (s, i) =>
     if i ∈ badIdxs then
       match s with
       | .boolReg => .reg
       | .reg => .boolReg
+      | .joinedStep => .joinedUnit
       | other => other
     else s
 
@@ -1455,7 +1462,33 @@ private def joinReps : List JoinSlot → List VReg → Option (List VarRep)
   | .reg :: mask, r :: regs => (joinReps mask regs).map (.reg r :: ·)
   | .boolReg :: mask, r :: regs => (joinReps mask regs).map (.boolReg r :: ·)
   | .joinedStep :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStep t p :: ·)
+  | .joinedUnit :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStruct t .unitAny p :: ·)
   | _, _ => none
+
+/-- A whole step that is known to succeed on every edge looks like a record, but its block may keep a register
+    for the tag. -/
+private def stepSlots (ps : List MonoVar) (jb : MonoCode) (bs : List JoinSlot) : List JoinSlot :=
+  if bs.length != ps.length then bs else
+  (ps.zip bs).map fun (p, s) => match s with
+    | .record _ [_, .erased] => if usesAsSvmStep p 64 jb then .joinedStep else s
+    | other => other
+
+/-- A `cases` on a joined step in a block without a branch: the tag is `0` on every edge, so only the success
+    arm goes on. -/
+private def replayOkStep (source : MonoProgram) (p : Program) (recur : MonoCode → VarMap → ReplayM Nat)
+    (id : Nat) (discr : MonoVar) (payload : VReg) (alts : List (Nat × List MonoVar × MonoCode)) (loc : IRLoc)
+    (vars : VarMap) : ReplayM Nat := do
+  let some (_, ps, body) := alts.find? (fun a => a.1 == 0)
+    | throw "missing joined replay alternative"
+  unless ps.length == 2 do throw "joined replay field arity"
+  let succ ← recur body (ps.zip [.reg payload, .erased] ++ vars.filter (fun q => !ps.contains q.1))
+  link id [succ]
+  let ctx ← context source p
+  let n ← requireSome "missing joined replay node" ctx.cert.nodes[id]?
+  let fs := LowerNarrowMask.regFactsAtLocNarrow p (← get).narrowFacts loc
+  unless LowerControl.checkOkStepCasesFacts fs ctx n discr alts do
+    throw "replay joined step without a branch rejected"
+  return id
 
 /-- Handle user-defined function application (`abiCall`, `scalarCall`, recursive loop entry,
     tail call, or inlined call with scalar-join rollback). Factored out of `replay` to keep
@@ -2094,6 +2127,11 @@ def replay (source : MonoProgram) (p : Program) :
       | some (.ctorTag tag fields) => replayStatic tag fields
       | some (.joinedStep tag payload) =>
         let blk ← blockAtM p loc
+        if let .jmp tgt args := blk.term then
+          if args.isEmpty then
+            return ← replayOkStep source p
+              (fun body armVars => replay source p fuel body ⟨loc.helperLabel?, tgt, 0⟩ armVars jpMap kont depth none)
+              id discr payload alts loc vars
         let .brCmpImm .eq r imm ok ys err ns := blk.term
           | throw s!"missing joined replay branch at {loc.helperLabel?}:{loc.blockId}:{loc.stmtIdx}"
         unless r == tag && imm == 0 && ys.isEmpty && ns.isEmpty do throw "invalid joined replay branch"
@@ -2217,6 +2255,12 @@ def replay (source : MonoProgram) (p : Program) :
       let candidates := candidates ++ match boolArity with
         | some arity => if some arity != liveArity && arity != ps.length then ordered arity else []
         | none => []
+      let asSteps := stepSlots ps jb
+      let stepArity := mask.map (fun bs => (asSteps bs).foldl (fun acc s => acc + s.width) 0)
+      let candidates := candidates ++ match stepArity with
+        | some arity =>
+          if some arity != liveArity && some arity != boolArity && arity != ps.length then ordered arity else []
+        | none => []
       let curNodes := (← get).nodes
       let usedBids := jpMap.filterMap fun q =>
         (curNodes[q.2]?).map (·.irLoc.blockId)
@@ -2266,6 +2310,7 @@ def replay (source : MonoProgram) (p : Program) :
         let mask := mask.map fun bs =>
           if width bs != blk.params.size && width (bs.map (·.asBool)) == blk.params.size then
             bs.map (·.asBool)
+          else if width bs != blk.params.size && width (asSteps bs) == blk.params.size then asSteps bs
           else bs
         match mask with
         | some bs =>
@@ -2414,6 +2459,9 @@ def replay (source : MonoProgram) (p : Program) :
                 match pRep, (atomRep vars a).toOption with
                 | .boolReg _, some (.reg _) => some (sid, idx)
                 | .reg _, some (.boolReg _) => some (sid, idx)
+                | .joinedStep .., some (.ctorTag 0 [.erased, .erased])
+                | .joinedStep .., some (.ctorTag 0 [.unitAny, .erased])
+                | .joinedStep .., some (.ctorTag 0 [.ctorTag 0 [], .erased]) => some (sid, idx)
                 | _, _ => none
               if !mismatched.isEmpty then
                 modify fun st => { st with failedBoolSlots := mergeSlots mismatched st.failedBoolSlots }

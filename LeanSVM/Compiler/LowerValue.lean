@@ -582,6 +582,19 @@ def reuseAtom (facts : List RegFact) (m : VarMap) (a : MonoAtom) (rep : VarRep) 
     match a with
     | .var x => m.any (fun p => decide (p.1 = x) && has p.2)
     | _ => false
+  | .joinedStruct tr .unitAny pr =>
+    -- A step without a value: on success the payload register holds nothing that is read.
+    let has (rep : VarRep) := match rep with
+      | .ctorTag 0 [u, .erased] =>
+        (match u with | .erased | .unitAny | .ctorTag 0 [] => true | _ => false) &&
+          decide (.eqImm tr 0 ∈ facts)
+      | .ctorTag 1 [.reg r1, .erased] => r1 == pr && isKnownNeZero facts tr
+      | .ctorTag 1 [.constScalar w, .erased] =>
+        isKnownNeZero facts tr && decide (.eqImm pr w ∈ facts)
+      | _ => false
+    match a with
+    | .var x => m.any (fun p => decide (p.1 = x) && has p.2)
+    | _ => false
   | _ => false
 
 private theorem bit_of_and_one {w : UInt64} (h : w &&& 1 = w) : w = 0 ∨ w = 1 := by
@@ -629,10 +642,83 @@ private theorem joinedStep_ctor_matches {st : IRState} {tr pr : VReg} {tag : Nat
           | _ => simp [VarRep.Matches] at hm1
   | _ => simp [VarRep.Matches] at hvm
 
+/-- A step whose success has no value: the tag decides, and only a failure reads the payload. -/
+private theorem joinedUnit_ctor_matches {st : IRState} {tr pr : VReg} {tag : Nat} {val : MonoVal}
+    {r0 : VarRep}
+    (hvm : (VarRep.ctorTag tag [r0, .erased]).Matches st val)
+    (h : (tag = 0 ∧ st.vregs tr = 0 ∧ ∀ v0, r0.Matches st v0 → v0 = .erased ∨ v0 = .ctor 0 []) ∨
+      (tag = 1 ∧ st.vregs tr ≠ 0 ∧ ∀ v0, r0.Matches st v0 → v0 = .scalar (st.vregs pr))) :
+    (VarRep.joinedStruct tr .unitAny pr).Matches st val := by
+  cases val with
+  | ctor t' vs =>
+    match vs, hvm with
+    | [], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+    | [_], hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+    | _ :: _ :: _ :: _, hvm => simp [VarRep.Matches, VarRep.MatchesList] at hvm
+    | [v0, v1], hvm =>
+      obtain ⟨rfl, hm0, hm1, _⟩ := hvm
+      cases v1 with
+      | erased =>
+        rcases h with ⟨rfl, h0, hu⟩ | ⟨rfl, hne, hp⟩
+        · simp only [VarRep.Matches, h0, ↓reduceIte]
+          exact ⟨v0, rfl, hu v0 hm0⟩
+        · simp only [VarRep.Matches, hne, ↓reduceIte, hp v0 hm0]
+      | _ => simp [VarRep.Matches] at hm1
+  | _ => simp [VarRep.Matches] at hvm
+
+private theorem reuse_joinedUnit {facts m a tr pr st env}
+    (h : reuseAtom facts m a (.joinedStruct tr .unitAny pr) = true) (hf : FactsHold facts st)
+    (hv : ∀ p ∈ m, ∃ val, env.vars p.1 = some val ∧ p.2.Matches st val) :
+    ∃ val, evalAtom env a = some val ∧ (VarRep.joinedStruct tr .unitAny pr).Matches st val := by
+  unfold reuseAtom at h
+  cases a with
+  | var x =>
+    dsimp only at h
+    obtain ⟨p, hp, hh⟩ := List.any_eq_true.mp h
+    obtain ⟨hx, hh⟩ := Bool.and_eq_true_iff.mp hh
+    have hx : p.1 = x := of_decide_eq_true hx
+    obtain ⟨val, hev, hvm⟩ := hv p hp
+    have he : evalAtom env (.var x) = some val := by simpa [evalAtom, hx] using hev
+    refine ⟨val, he, ?_⟩
+    split at hh
+    · rename_i u hrp
+      rw [hrp] at hvm
+      obtain ⟨hu, htr0⟩ := Bool.and_eq_true_iff.mp hh
+      refine joinedUnit_ctor_matches hvm (Or.inl ⟨rfl, hf _ (of_decide_eq_true htr0), fun v0 hm0 => ?_⟩)
+      split at hu
+      · cases v0
+        all_goals simp_all [VarRep.Matches]
+      · simpa only [VarRep.Matches] using hm0
+      · cases v0 with
+        | ctor t fs => cases fs <;> simp_all [VarRep.Matches, VarRep.MatchesList]
+        | _ => simp [VarRep.Matches] at hm0
+      · cases hu
+    · rename_i r1 hrp
+      rw [hrp] at hvm
+      obtain ⟨hr1, htrnz⟩ := Bool.and_eq_true_iff.mp hh
+      have hr1 : r1 = pr := eq_of_beq hr1
+      subst hr1
+      refine joinedUnit_ctor_matches hvm (Or.inr ⟨rfl, isKnownNeZero_sound htrnz hf, fun v0 hm0 => ?_⟩)
+      cases v0
+      all_goals simp_all [VarRep.Matches]
+    · rename_i w hrp
+      rw [hrp] at hvm
+      obtain ⟨htrnz, hprw⟩ := Bool.and_eq_true_iff.mp hh
+      have hpr : st.vregs pr = w := hf _ (of_decide_eq_true hprw)
+      refine joinedUnit_ctor_matches hvm (Or.inr ⟨rfl, isKnownNeZero_sound htrnz hf, fun v0 hm0 => ?_⟩)
+      cases v0
+      all_goals simp_all [VarRep.Matches]
+    · cases hh
+  | lit _ => contradiction
+  | erased => contradiction
+
 theorem reuse_matches {facts m a rep st env}
     (h : reuseAtom facts m a rep = true) (hf : FactsHold facts st)
     (hv : ∀ p ∈ m, ∃ val, env.vars p.1 = some val ∧ p.2.Matches st val) :
     ∃ val, evalAtom env a = some val ∧ rep.Matches st val := by
+  by_cases hunit : ∃ tr pr, rep = .joinedStruct tr .unitAny pr
+  · obtain ⟨tr, pr, rfl⟩ := hunit
+    exact reuse_joinedUnit h hf hv
   cases rep
   all_goals try simp [reuseAtom] at h
   next r =>
@@ -834,6 +920,9 @@ theorem reuse_matches {facts m a rep st env}
       · cases hh
     | lit _ => contradiction
     | erased => contradiction
+  next tr ok pr =>
+    cases ok
+    all_goals first | (exact (hunit ⟨tr, pr, rfl⟩).elim) | simp at h
 
 def checkReuseWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .val && match n.srcCode, n.succs with

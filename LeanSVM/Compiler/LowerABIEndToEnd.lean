@@ -49,6 +49,9 @@ def checkNarrowNodeCert (nf : NarrowFactsCert)
           pendingNotAt ctx n.kont.site n.irLoc) ||
         (LowerControl.checkJmpConstFacts fs ctx n j args &&
           checkJmpConstABISafe ctx n)
+    | .cases d alts _ =>
+      LowerControl.checkOkStepCasesFacts (regFactsAtLocNarrow ctx.target nf n.irLoc) ctx n d alts &&
+        pendingNotAt ctx n.kont.site n.irLoc
     | _ => false
   | .inline =>
     let fs := regFactsAtLocNarrow ctx.target nf n.irLoc
@@ -403,6 +406,14 @@ theorem checkNarrowNode_sound (ctx : LowerCtx) (n : LowerNode)
   · cases hcode : n.srcCode
     all_goals simp only [hcode] at h
     all_goals try contradiction
+    case cases d alts dflt =>
+      obtain ⟨hcases, hpend⟩ := Bool.and_eq_true_iff.mp h
+      refine LowerControl.checkOkStepCasesFacts_step
+        (fun {s x ic k ks cs tb tgt irArgs} hhl hflow hat hfind hstep hk => ?_)
+        hcode hcases hrA hhere
+      unfold abiK abiScopedK at hk ⊢
+      rw [hhl, hflow.1]
+      exact ABIFramesScoped.transport hk (.single_checked hpend hat hstep)
     next j args =>
       obtain hz | hjc := Bool.or_eq_true_iff.mp h
       · obtain hz0 | hj := Bool.or_eq_true_iff.mp hz

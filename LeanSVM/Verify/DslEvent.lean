@@ -279,6 +279,28 @@ private def destructureSolanaMProdBind : Simp.Simproc := fun e => do
   let prf ← mkCongrArg (mkAppN e.getAppFn (args.extract 0 5)) hK
   return .continue (some { expr := e', proof? := some prf })
 
+/-- Is `m` a branch, so that the step after it becomes a join point? -/
+private def isBranch (m : Expr) : Bool :=
+  m.isAppOf ``ite || m.isAppOf ``dite || m.isAppOf ``cond
+
+/-- `destructureSolanaMProdBind` for a pair that comes from a branch only. -/
+private def destructureBranchPair : Simp.Simproc := fun e => do
+  if !e.isAppOfArity ``Bind.bind 6 || !isBranch (e.getArg! 4) then return .continue
+  destructureSolanaMProdBind e
+
+/-- Pass each field of a pair that a branch returns in a register of its own. The steps after such a branch
+    otherwise read the pair by projection, and its fields reach the join point as `lcAny` (lean-svm#244).
+    Returns `(e, none)` when no branch returns a pair. -/
+private def lowerBranchPairs (e : Expr) : MetaM (Expr × Option Expr) := do
+  let mut procs : Simp.Simprocs := {}
+  procs := procs.addCore #[.const ``Bind.bind 6, .star, .star, .star, .star, .star, .star]
+    ``destructureBranchPair false (.inl destructureBranchPair)
+  let ctx ← Simp.mkContext
+    (config := { zeta := false, beta := false, iota := false, proj := false, decide := false })
+    (simpTheorems := #[]) (congrTheorems := ← getSimpCongrTheorems)
+  let (res, _) ← Simp.main e ctx (methods := Simp.mkDefaultMethodsCore #[procs])
+  return if res.proof?.isSome then (res.expr, res.proof?) else (e, none)
+
 /-- Push stuck `.run` / `.emit` projections inside `if`/`dite`/`cond`/`Option` branches and
     destructure `Prod`-typed `SolanaM.bind` continuations so nested `Scalar.bind` / `Query.branch`
     / `Writes` do-blocks lower directly to scalar sBPF join points (zero closure join points,
@@ -289,7 +311,7 @@ def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
   let used := e.getUsedConstants
   if !used.contains ``Query.Scalar.run && !used.contains ``Query.run &&
       !used.contains ``LeanSVM.Writes.emit then
-    return (e, none)
+    return ← lowerBranchPairs e
   let mut thms : SimpTheorems := {}
   for n in unfoldDecls do
     thms ← thms.addDeclToUnfold n
@@ -305,7 +327,7 @@ def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (res1, _) ← Simp.main e ctx (methods := Simp.mkDefaultMethodsCore #[simprocs])
   if res1.proof?.isNone then
-    return (e, none)
+    return ← lowerBranchPairs e
   let mut thmsEta : SimpTheorems := {}
   for n in #[``solanaM_ite_eta, ``solanaM_dite_eta] do
     thmsEta ← thmsEta.addConst n

@@ -1,6 +1,7 @@
 import LeanSVM.Verify.WalkKeepTest
 import LeanSVM.Verify.DslArithTest
 import LeanSVM.Verify.DslCertifyDiagTest
+import LeanSVM.Verify.JoinShapesTest
 import LeanSVM.Verify.DslAccountsMacroTest
 import LeanSVM.Verify.DslAutoTest
 import LeanSVM.Verify.DslReplayBoundTest

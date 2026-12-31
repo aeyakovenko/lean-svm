@@ -1143,6 +1143,8 @@ def joinField : VarRep → List VReg → List VReg → Option (VarRep × List VR
   | .boolReg r, b :: bp, a :: ar => if r = b then some (.boolReg a, bp, ar) else none
   | .joinedStep t p, bt :: bp :: bps, at' :: ap :: ars =>
     if t = bt ∧ p = bp then some (.joinedStep at' ap, bps, ars) else none
+  | .joinedStruct t .unitAny p, bt :: bp :: bps, at' :: ap :: ars =>
+    if t = bt ∧ p = bp then some (.joinedStruct at' .unitAny ap, bps, ars) else none
   | _, _, _ => none
 
 /-- `joinField` over parameters, or over the fields of a record. -/
@@ -1240,7 +1242,27 @@ private theorem joinField_taken : ∀ (f : VarRep) (bp ar : List VReg) (out : Va
     | _ :: _ :: _, [], h => simp [joinField] at h
     | _ :: _ :: _, [_], h => simp [joinField] at h
   | .joinedPair _ _ _, _, _, _, _, _, h => by simp [joinField] at h
-  | .joinedStruct _ _ _, _, _, _, _, _, h => by simp [joinField] at h
+  | .joinedStruct t ok p, bp, ar, out, bp', ar', h => by
+    cases ok
+    case unitAny =>
+      rcases bp with _ | ⟨bt, _ | ⟨bq, bp⟩⟩
+      · simp [joinField] at h
+      · simp [joinField] at h
+      rcases ar with _ | ⟨at', _ | ⟨ap, ar⟩⟩
+      · simp [joinField] at h
+      · simp [joinField] at h
+      simp only [joinField] at h
+      split at h
+      next he =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl, rfl⟩ := h
+        obtain ⟨rfl, rfl⟩ := he
+        refine ⟨[t, p], [at', ap], rfl, rfl, rfl, by simp [VarRep.slotWidth], fun st post hz v hv => ?_⟩
+        have h1 := hz t at' (by simp)
+        have h2 := hz p ap (by simp)
+        simpa only [VarRep.Matches, h1, h2] using hv
+      next => simp at h
+    all_goals simp [joinField] at h
   | .constScalar _, _, _, _, _, _, h => by simp [joinField] at h
   | .constNat _, _, _, _, _, _, h => by simp [joinField] at h
   | .unitAny, _, _, _, _, _, h => by simp [joinField] at h
@@ -3026,6 +3048,94 @@ theorem checkControlFacts_step {K : KontSpec} {fs ctx n ks x ms ic cs}
     · exact checkJmpFacts_step hmoveJmp hc hj hrel hhere
     · exact checkJmpZeroFacts_step hmoveZero hc hj0 hrel hhere
   | _ => simp [hc] at h
+
+open LowerRegFacts in
+/-- A `cases` on a joined step whose tag register is proven to be `0`, as when every jump passes the result of
+    an operation that cannot fail. The block then has no branch and goes on to the success arm. -/
+def checkOkStepCasesFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
+    (alts : List (Nat × List MonoVar × MonoCode)) : Bool :=
+  match n.varMap.lookup? d, termAt ctx n with
+  | some (.joinedStep tag payload), some (.jmp tgt args) =>
+    decide (args = #[] ∧ .eqImm tag 0 ∈ fs) &&
+      match alts.find? (fun a => a.1 == 0) with
+      | some (_, ps, body) => joinedArm ctx n payload ps body tgt
+      | none => false
+  | _, _ => false
+
+open LowerRegFacts in
+theorem checkOkStepCasesFacts_step {K : KontSpec} {fs ctx n d alts dflt ks x ms ic cs}
+    (hmove : ∀ {s x ic k ks cs tb tgt irArgs},
+      s.irLoc.helperLabel? = n.irLoc.helperLabel? →
+      Flow n s →
+      n.irLoc.AtCursor ctx.target ic →
+      findBlock? ic.func.blocks.toList tgt = some tb →
+      IRStep ctx.target ic (jumpCursor ic tb tgt irArgs) →
+      K ctx n x ic k ks cs → K ctx s x (jumpCursor ic tb tgt irArgs) k ks cs)
+    (hc : n.srcCode = .cases d alts dflt) (h : checkOkStepCasesFacts fs ctx n d alts = true)
+    (hrel : StateRelWith K ctx n ks x ms ic cs) (hhere : FactsHold fs ic.st) :
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        ObsEq x y z) ∧
+    (∀ code' env' k' mc', MonoStep ctx.source ctx.rodata ms (.running code' env' k' mc') →
+      ∃ i ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[i]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRelWith K ctx n' ks' x (.running code' env' k' mc') ic' cs') := by
+  obtain ⟨code, env, k, mc, hms, hcode, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
+    hm, hh, hsp, hro, hv, hj⟩ := hrel
+  subst ms
+  rw [hcode, hc]
+  refine ⟨(fun y hstep => by cases hstep), ?_⟩
+  intro code' env' k' mc' hstep
+  unfold checkOkStepCasesFacts at h
+  split at h
+  next tag payload tgt args hl hT =>
+    obtain ⟨hshape, harm⟩ := Bool.and_eq_true_iff.mp h
+    obtain ⟨rfl, htag⟩ := of_decide_eq_true hshape
+    split at harm
+    next t0 ps body hfind =>
+      obtain ⟨v, he, hmv⟩ := hv _ (lookup_mem hl)
+      have h0 : ic.st.vregs tag = 0 := hhere _ htag
+      simp only [VarRep.Matches, h0, ↓reduceIte] at hmv
+      subst hmv
+      cases hstep with
+      | casesTake htake =>
+        simp only [casesTarget, he, selectAlt, hfind, Option.map_eq_some_iff, Prod.mk.injEq] at htake
+        obtain ⟨e1, hbind, rfl, rfl⟩ := htake
+        simp only [joinedArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at harm
+        obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := harm
+        split at ha
+        next s tb hn htb =>
+          simp only [Bool.and_eq_true, decide_eq_true_eq, VarMap.allMem_eq, List.all_eq_true] at ha
+          obtain ⟨⟨⟨⟨hbody, hparams⟩, hedge⟩, hjpsub⟩, hvars⟩ := ha
+          obtain ⟨tb', htb', hfindb, _, _, _, hloc, hflow, hirstep⟩ :=
+            edge_run hT rfl hedge hf hb hblk hstmts
+          cases Option.some.inj (htb.symm.trans htb')
+          have hst : (jumpCursor ic tb tgt #[]).st = ic.st := by
+            simp [jumpCursor, hparams, bindBlockParams_empty]
+          have hhl : s.irLoc.helperLabel? = n.irLoc.helperLabel? := by rw [hloc]
+          refine ⟨i, ctx.mem_succsOf_of_mem hi, s, ks, jumpCursor ic tb tgt #[], cs, hn,
+            StackSegs.of_segs (IRSegs.single hirstep) cs, ?_⟩
+          refine ⟨_, _, _, _, rfl, hbody.symm,
+            hmove hhl hflow ⟨hf, hb, blk, hblk, hstmts⟩ hfindb hirstep hk, hflow.depth hd,
+            by simpa [hloc, IRLoc.func?, jumpCursor] using hf, by simp [hloc, jumpCursor],
+            ⟨tb, hfindb, by simp [hloc, jumpCursor]⟩,
+            by simpa [hst] using hm, hh, by simpa [hst] using hsp, by simpa [hst] using hro, ?_, ?_⟩
+          · intro p hp
+            rw [hst]
+            by_cases hmem : p.1 ∈ ps
+            · have hzip := hvars p hp
+              simp only [hmem, ↓reduceIte, decide_eq_true_eq] at hzip
+              exact bindAll_zip_matches ps [.reg payload, .erased] _ env e1 hbind hnd
+                (by simp [VarRep.MatchesList, VarRep.Matches]) p.1 p.2 hzip
+            · have hmem' := hvars p hp
+              simp only [hmem, ↓reduceIte, decide_eq_true_eq] at hmem'
+              obtain ⟨v, he', hm'⟩ := hv p hmem'
+              exact ⟨v, (bindAll_not_mem ps _ env e1 hbind hmem).trans he', hm'⟩
+          · rw [hst, bindAll_jps env ps _ e1 hbind]
+            exact jp_subset hjpsub hj
+        next => contradiction
+    next => contradiction
+  next => contradiction
 
 open LowerRegFacts in
 /-- A trailing `constImm d _` statement before a jump does not clobber any live variable or
