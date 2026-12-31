@@ -478,9 +478,6 @@ structure Learned where
   proof : Expr
 
 structure State where
-  /-- The blocks of which a statement has been proved on the main thread, so that what Lean makes for a block when it
-  is first asked for is there for the other threads, see `proveBatch`. -/
-  warmed : NameSet := {}
   /-- The `family` of the jumps of the statement that is being walked, and the last number given. -/
   family : Nat := 0
   families : Nat := 0
@@ -4533,6 +4530,8 @@ abbrev Work := Name × MVarId × Nat
 structure Done where
   state : State
   mctx : MetavarContext
+  /-- The heartbeats that the proof used. -/
+  used : Nat
   /-- The constants that the thread added to its environment. The others do not have them. -/
   added : List Name
 
@@ -4549,44 +4548,22 @@ private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w 
       modify fun s => { s with opened := s.opened.pop, family }
       prove n g
 
-/-- `proveOne` for each statement of one batch, at most `threads` of them at a time. The first statement of each block
-in the whole function is proved on the main thread before the others start. A statement that fails on a thread, or
-that needs a constant which only its thread has made, is proved once more on the main thread, where it has all that
-was learned before it. -/
+/-- `proveOne` for each statement of one batch, at most `threads` of them at a time. A statement that fails on a thread,
+or that adds a constant there, which the others would not have, is proved again on the main thread, where it has all
+that was learned before it: so an error is the one that the statements give one after the other.
+
+Lean counts heartbeats by the thread. Each statement has `withRoom` of its own, as on one thread. What is left of
+`Env.deadline`, which is for all of the function, is left to each statement of the batch, and what they used is then
+counted on the main thread, where `checkBudget` sees it. -/
 def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
   let before ← get
   let env ← read
   let tests ← env.tests.get
   let stood ← env.stood.mapM (·.get)
   let named ← env.named.mapM (·.get)
-  -- The state and the caches that every statement starts from.
-  let ownState : SameM State := return { before with
-    warmed := (← get).warmed, opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0 }
-  let ownEnv : BaseIO Env := return { env with
-    tests := ← IO.mkRef tests
-    stood := ← stood.mapM fun v => IO.mkRef v
-    named := ← named.mapM fun v => IO.mkRef v }
-  let mut first : Array (Option (Except Unit Done)) := #[]
-  for w in work do
-    if (← get).warmed.contains w.1 then
-      first := first.push none
-    else
-      let kept ← get
-      let mctx ← getMCtx
-      set (← ownState)
-      let own ← ownEnv
-      let proved ← tryCatchRuntimeEx (do
-          withTheReader Env (fun _ => own) (proveOne prove drain w)
-          pure true)
-        fun _ => pure false
-      let state ← get
-      set { kept with warmed := kept.warmed.insert w.1 }
-      if proved then
-        first := first.push (some (.ok { state, mctx := {}, added := [] }))
-      else
-        setMCtx mctx
-        first := first.push (some (.error ()))
-  let start ← ownState
+  let left := env.deadline - (← IO.getNumHeartbeats)
+  -- The state that every statement starts from.
+  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0 }
   let tacticContext ← readThe Tactic.Context
   let tacticState ← getThe Tactic.State
   let termContext ← readThe Term.Context
@@ -4596,35 +4573,38 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
   let main ← getMCtx
   let cancel := (← readThe Core.Context).cancelTk?
   -- The actions are made here, in order: each gets names of its own.
-  let actions ← (work.zip first).mapM fun (w, done) => do
-    if done.isSome then return none
+  let actions ← work.mapM fun w => do
     let decl := main.getDecl w.2.1
     let own : MetavarContext := { mvarCounter := main.mvarCounter, decls := ({} : PersistentHashMap _ _).insert w.2.1 decl }
     let act : Unit → CoreM Done := fun _ => do
       let envBefore := localConstants (← getEnv)
-      let env ← ownEnv
+      let started ← IO.getNumHeartbeats
+      let own' : Env := { env with
+        deadline := started + left
+        tests := ← IO.mkRef tests
+        stood := ← stood.mapM fun v => IO.mkRef v
+        named := ← named.mapM fun v => IO.mkRef v }
       let run : SameM (State × MetavarContext) := do
         proveOne prove drain w
         return (← get, ← getMCtx)
       let term : TermElabM (State × MetavarContext) :=
-        (((run.run env).run' start).run tacticContext).run' tacticState
+        (((run.run own').run' start).run tacticContext).run' tacticState
       let meta' : MetaM (State × MetavarContext) := term.run' termContext termState
       let (state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
       let after := localConstants (← getEnv)
       let added := if after.size == envBefore.size then [] else
         let had : NameSet := envBefore.foldl NameSet.insert {}
         (after.filter fun n => !had.contains n).toList
-      return { state, mctx, added }
-    some <$> Core.wrapAsync act cancel
+      return { state, mctx, added, used := (← IO.getNumHeartbeats) - started }
+    Core.wrapAsync act cancel
   let next ← IO.mkRef 0
-  let results ← IO.mkRef (first.map fun r => r.map fun r => r.mapError fun _ => ())
+  let results ← IO.mkRef (Array.replicate work.size (none : Option (Except Unit Done)))
   let worker : BaseIO Unit := do
     for _ in [0:work.size] do
       let i ← next.modifyGet fun i => (i, i + 1)
       let some act := actions[i]? | break
-      if let some act := act then
-        let r ← (act ()).toBaseIO
-        results.modify (·.set! i (some (r.mapError fun _ => ())))
+      let r ← (act ()).toBaseIO
+      results.modify (·.set! i (some (r.mapError fun _ => ())))
   let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
   for task in tasks do
     IO.wait task
@@ -4633,8 +4613,13 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
       | some (.ok done) => if done.added.isEmpty then some done else none
       | _ => none
     match done? with
-    | none => proveOne prove drain w
+    | none =>
+      trace[svm.same] "{w.1}: proved again on the main thread"
+      proveOne prove drain w
+      checkBudget
     | some done =>
+      IO.addHeartbeats done.used
+      checkBudget
       -- What the statement's proof made goes into the one metavariable context.
       modifyThe Meta.State fun s =>
         let m := s.mctx
@@ -4656,7 +4641,6 @@ def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain :
           match all.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
           | some i => all.modify i fun (n, flags, have') => (n, flags, have' ++ js)
           | none => all.push (n, flags, js)
-        warmed := s.warmed
         learned := done.state.learned.fold (init := s.learned) fun all key found =>
           let more := found.extract (before.learned.getD key #[]).size found.size
           if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
@@ -4796,6 +4780,10 @@ elab_rules : tactic
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
       let threads := svm_same.threads.get (← getOptions)
+      -- What `simp` makes of a block when it first meets a call of it. A thread would keep it to itself.
+      for b in blocks do
+        withCurrHeartbeats do
+          discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do
