@@ -56,21 +56,12 @@ theorem src_ite_bind {α β : Type} (c : Prop) [Decidable c] (x y : SolanaM α) 
     (if c then x else y) >>= f = if c then x >>= f else y >>= f := by split <;> rfl
 
 -- The compiler writes what follows an `if` into both branches. Where one of them calls first, this takes it out again.
-theorem walk_ite_call {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM β) (f : SolanaM α) (K : α → SolanaM β)
-    (y : α) (ha : a = K y) (hb : b = f >>= K) :
-    (if c then a else b) = (if c then pure y else f) >>= K := by
-  subst ha hb
-  split
-  next => exact (pure_bind y K).symm
-  next => rfl
-
-theorem walk_call_ite {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM β) (f : SolanaM α) (K : α → SolanaM β)
-    (y : α) (ha : a = K y) (hb : b = f >>= K) :
-    (if c then b else a) = (if c then f else pure y) >>= K := by
+theorem walk_ite_factor {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM β) (x y : SolanaM α) (K : α → SolanaM β)
+    (ha : a = x >>= K) (hb : b = y >>= K) : (if c then a else b) = (if c then x else y) >>= K := by
   subst ha hb
   split
   next => rfl
-  next => exact (pure_bind y K).symm
+  next => rfl
 
 -- What follows an `if` is written into its branches. A branch that only fails does not go on, so it is written
 -- without it, and what follows stays written once.
@@ -2671,35 +2662,35 @@ def oneJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
   for v in values do r' ← r'.mkEqTrans (← writtenAs tests v r'.expr)
   return some (← change g l' r')
 
-/-- An `if` of which one branch ends in a join point with a word `y`, and the other one calls a function first and ends
-there with what comes out: one jump after `if c then pure y else f`, which is how the source has it. A split instead
-passes `True` in one jump and `False` in the other for the condition that the block gets, and no join brings such two
-together again: the statements double at each such block (lean-svm#173). -/
-def callJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
-  let (l, r) ← sides g
-  unless l.isAppOfArity ``ite 5 do return none
+/-- `e` as its first step and what follows it: `(x >>= f) >>= k` is `x >>= fun a => f a >>= k`. -/
+def firstStep? (e : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  let some (f, k) := bindParts? e | return none
+  let mut f := f
+  let mut k := k
+  let mut moved ← mkEqRefl e
+  for _ in [0:8] do
+    let some (first, g) := bindParts? f | break
+    let h ← mkAppM ``bind_assoc #[first, g, k]
+    let some (_, _, to) := (← inferType h).eq? | break
+    let some (f', k') := bindParts? to | break
+    moved ← mkEqTrans moved h
+    f := f'
+    k := k'
+  return some (f, k, moved)
+
+/-- The compiled `if c` of which one branch ends in a join point with a word `y`, and the other one calls a function
+first and ends there with what comes out: `(if c then pure y else f) >>= K`, or with the branches the other way
+round. Also the proof of that, and whether the call is where `c` holds. -/
+def calledJump? (l : Expr) : SameM (Option (Expr × Expr × Expr × Bool)) := do
   let c := l.getArg! 1
   let inst := l.getArg! 2
-  let β := (← inferType l).appArg!
   -- A jump, with what follows it in both branches if something does.
   let parts (e : Expr) : Expr × Option Expr := match bindParts? e with
     | some (j, k) => (j, some k)
     | none => (e, none)
   for thenCalls in [false, true] do
     let (plain, calls) := if thenCalls then (l.getArg! 4, l.getArg! 3) else (l.getArg! 3, l.getArg! 4)
-    -- What the call is bound to first: what follows the whole of the branch can still stand outside.
-    let some (f, k) := bindParts? calls | continue
-    let mut f := f
-    let mut k := k
-    let mut moved ← mkEqRefl calls
-    for _ in [0:4] do
-      let some (first, g) := bindParts? f | break
-      let h ← mkAppM ``bind_assoc #[first, g, k]
-      let some (_, _, to) := (← inferType h).eq? | break
-      let some (f', k') := bindParts? to | break
-      moved ← mkEqTrans moved h
-      f := f'
-      k := k'
+    let some (f, k, moved) ← firstStep? calls | continue
     unless k.isLambda do continue
     let some (pa, ta, va) ← pull? plain 12 | continue
     unless ta.isEmpty && va.isEmpty do continue
@@ -2723,18 +2714,35 @@ def callJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
       let hk ← mkExpectedTypeHint (← mkAppM ``funext #[← mkLambdaFVars #[x] (← pb.getProof)]) (← mkEq k K)
       return some (← inferType x, y, K, hk)
     let some (α, y, K, hk) := found | continue
-    let ha ← mkExpectedTypeHint (← pa.getProof) (← mkEq plain (mkApp K y))
+    let β := (← inferType l).appArg!
+    let yes ← app ``Pure.pure #[mkConst ``SolanaM, none, α, y]
+    let ha ← mkEqTrans (← mkExpectedTypeHint (← pa.getProof) (← mkEq plain (mkApp K y)))
+      (← mkEqSymm (← mkAppM ``pure_bind #[y, K]))
     let bound ← app ``Bind.bind #[mkConst ``SolanaM, none, α, β, f, K]
     let hb ← mkExpectedTypeHint (← mkEqTrans moved (← mkCongrArg (← mkAppOptM ``Bind.bind
       #[mkConst ``SolanaM, none, α, β, f]) hk)) (← mkEq calls bound)
-    let yes ← app ``Pure.pure #[mkConst ``SolanaM, none, α, y]
+    let (x₁, x₂, h₁, h₂) := if thenCalls then (f, yes, hb, ha) else (yes, f, ha, hb)
+    let proof ← app ``walk_ite_factor #[α, β, c, inst, l.getArg! 3, l.getArg! 4, x₁, x₂, K, h₁, h₂]
     let M ← mkAppM ``SolanaM #[α]
-    let first ← app ``ite #[M, c, inst, if thenCalls then f else yes, if thenCalls then yes else f]
-    let out ← app ``Bind.bind #[mkConst ``SolanaM, none, α, β, first, K]
-    let rule := if thenCalls then ``walk_call_ite else ``walk_ite_call
-    let proof ← app rule #[α, β, c, inst, plain, calls, f, K, y, ha, hb]
-    return some (← change g { expr := out, proof? := proof } { expr := r })
+    return some (← app ``ite #[M, c, inst, x₁, x₂], K, proof, thenCalls)
   return none
+
+/-- The same for the source, where the compiled `if` has been found: its two branches have their first steps before
+one common rest. -/
+def factored? (r : Expr) (thenCalls : Bool) : MetaM (Option (Expr × Expr × Expr)) := do
+  let some (x, k, h₁) ← firstStep? (r.getArg! 3) | return none
+  let some (y, k', h₂) ← firstStep? (r.getArg! 4) | return none
+  unless (if thenCalls then y else x).isAppOf ``Pure.pure do return none
+  unless ← withReducible <| isDefEq k k' do return none
+  let α := (← inferType x).appArg!
+  unless ← isDefEq α (← inferType y).appArg! do return none
+  let β := (← inferType r).appArg!
+  let c := r.getArg! 1
+  let inst := r.getArg! 2
+  let h₂ ← mkExpectedTypeHint h₂ (← mkEq (r.getArg! 4)
+    (← app ``Bind.bind #[mkConst ``SolanaM, none, α, β, y, k]))
+  let proof ← app ``walk_ite_factor #[α, β, c, inst, r.getArg! 3, r.getArg! 4, x, y, k, h₁, h₂]
+  return some (← app ``ite #[← mkAppM ``SolanaM #[α], c, inst, x, y], k, proof)
 
 /-- A split on a condition that is a hypothesis already gives the same goal again: without this it can go on without
 end. -/
@@ -2806,6 +2814,37 @@ partial def decideBy (c inst : Expr) (g : MVarId) : SameM Unit := g.withContext 
   let h1 ← branch true
   let h0 ← branch false
   g.assign (← app ``walk_cases #[none, c, inst, none, none, h1, h0])
+
+/-- A compiled `if` that `calledJump?` finds is not split: a split passes `True` in one jump and `False` in the other
+for the condition that the block gets, and no join brings such two together again, so that the statements double at
+each such block (lean-svm#173). The first steps are compared, and then what follows them, once. `false`: nothing has
+been done. -/
+partial def callJump (g : MVarId) : SameM Bool := g.withContext do
+  let (l, r) ← sides g
+  unless r.isAppOfArity ``ite 5 do return false
+  let some (a, f, hl, thenCalls) ← calledJump? l | return false
+  -- A check that the source makes before is split first.
+  unless r.getArg! 1 == l.getArg! 1 do
+    let r' ← takeFirst (← conditions) r
+    unless r'.expr == r do
+      walk (← change g { expr := l } r')
+      return true
+    decideBy (r.getArg! 1) (r.getArg! 2) g
+    return true
+  let some (b, k, hr) ← factored? r thenCalls | return false
+  let α := (← inferType a).appArg!
+  unless ← isDefEq α (← inferType b).appArg! do return false
+  let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
+  if a == b then h.mvarId!.assign (← mkEqRefl a) else
+    let known ← conditions
+    same (← change h.mvarId! (← takeBranches known a) (← settle known b))
+  let hf ← withLocalDeclD `x α fun x => do
+    let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (f.beta #[x]) (k.beta #[x]))
+    walk m.mvarId!
+    mkLambdaFVars #[x] m
+  let both ← app ``walk_bind #[none, none, none, none, f, k, h, hf]
+  g.assign (← mkEqTrans hl (← mkEqTrans both (← mkEqSymm hr)))
+  return true
 
 partial def walk (g : MVarId) : SameM Unit := do
   checkSystem "svm_same"
@@ -2909,7 +2948,7 @@ partial def walk (g : MVarId) : SameM Unit := do
     let l' ← takeBranches (← conditions) l
     unless l'.expr == l do return ← walk (← change g l' { expr := r })
     if let some g ← oneJump? g then return ← walk g
-    if let some g ← callJump? g then return ← walk g
+    if ← callJump g then return
     let a := l.getAppArgs
     -- Put together directly: `mkAppOptM` compares the types of the two branches with the arguments, which can take
     -- most of the block's limit.
