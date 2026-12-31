@@ -3431,6 +3431,14 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
       -- Or the condition chose a value that the statement names. The walk can split on it there, and needs on each side
       -- what only that side knows of a checked addition: the code has made it, the source asks it later.
       let choseValue := linked.any fun (_, e, _) => (e.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
+      -- Or two jumps pass the same words and decide `c` in opposite ways. Then only the condition tells them apart, and
+      -- what one of them knows is lost without it: the source can need one of the two, such as `c` or `d`. The condition
+      -- still has to be one that the statement says something about.
+      let twins ← if !(goals.size == 2 && vars.isEmpty && sides[0]!.2.1 != sides[1]!.2.1) then pure false else
+        if (body.find? (· == c)).isSome then pure true else
+          (← getLCtx).foldlM (init := false) fun found d => do
+            if found || !common d.fvarId || !(← isProp d.type) then return found
+            return ((← instantiateMVars d.type).find? (· == c)).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
@@ -3452,7 +3460,8 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
             if ← lost there[0]! t then return none
             continue
           if assumed.any (·.1 == p) then continue
-          unless inSource || (choseValue && addChecked p) || (testedWords.any fun x => (p.find? (· == x)).isSome) do
+          unless inSource || (twins && !value) || (choseValue && addChecked p) ||
+              (testedWords.any fun x => (p.find? (· == x)).isSome) do
             continue
           -- `p` about what the jump `i` passes.
           let at' (i : Nat) := p.replace fun e =>
