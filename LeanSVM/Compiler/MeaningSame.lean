@@ -17,6 +17,13 @@ register_option svm_same.skipPlain : Bool := {
   defValue := false
   descr := "for tests only: svm_same leaves out its first attempt, with the plain joins" }
 
+/-- How many threads `svm_same` proves the statements of a block on. With 1, one statement after the other, as ever.
+With more, every statement of a block starts from the state before the first, so a contradiction that one of them
+finds is known to the next block and not to its neighbours. Any number above 1 gives the same proof. -/
+register_option svm_same.threads : Nat := {
+  defValue := 1
+  descr := "svm_same: the number of threads for the statements of a block" }
+
 namespace LeanSVM.Compiler.Meaning
 
 /-- Every word is at most the largest one. -/
@@ -473,6 +480,9 @@ structure Learned where
   proof : Expr
 
 structure State where
+  /-- The blocks of which a statement has been proved on the main thread, so that what Lean makes for a block when it
+  is first asked for is there for the other threads, see `proveAll`. -/
+  warmed : NameSet := {}
   /-- The `family` of the jumps of the statement that is being walked, and the last number given. -/
   family : Nat := 0
   families : Nat := 0
@@ -4507,6 +4517,138 @@ def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
       waiting := waiting.push this
   return out ++ waiting.filterMap (·.map (·.goal))
 
+/-! ### The statements of a block on several threads
+
+A statement is proved by a walk that reads the state and adds to it: jumps, statements of blocks that are still to
+be opened, statements that become theorems, and what was learned. Each thread gets the state as it was before the
+first statement, a metavariable context that holds only its own goal, and its own copy of every cache. What it adds is
+then put together in the order of the statements, which is the order in which one thread would have added it. -/
+
+/-- A statement of the block that is still to be proved, with the `family` it is of. -/
+abbrev Work := Name × MVarId × Nat
+
+/-- What the proof of one statement has left. -/
+structure Done where
+  state : State
+  mctx : MetavarContext
+  /-- The constants that the thread added to its environment. The others do not have them. -/
+  added : List Name
+
+private def localConstants (env : Environment) : Array Name := env.constants.map₂.foldl (fun a n _ => a.push n) #[]
+
+/-- Proves the one statement, and with `drain` also all that it opens, the latest first. -/
+private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w : Work) : SameM Unit := do
+  let (n, g, family) := w
+  modify fun s => { s with family }
+  prove n g
+  if drain then
+    repeat
+      let some (n, g, family) := (← get).opened.back? | break
+      modify fun s => { s with opened := s.opened.pop, family }
+      prove n g
+
+/-- `proveOne` for each of the statements, on `threads` threads. The first statement of each block in the whole
+function is proved on the main thread before the others start. -/
+def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+  let before ← get
+  let env ← read
+  let tests ← env.tests.get
+  let stood ← env.stood.mapM (·.get)
+  let named ← env.named.mapM (·.get)
+  -- The state and the caches that every statement starts from.
+  let ownState : SameM State := return { before with
+    warmed := (← get).warmed, opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0 }
+  let ownEnv : BaseIO Env := return { env with
+    tests := ← IO.mkRef tests
+    stood := ← stood.mapM fun v => IO.mkRef v
+    named := ← named.mapM fun v => IO.mkRef v }
+  let mut first : Array (Option (Except Exception Done)) := #[]
+  for w in work do
+    if (← get).warmed.contains w.1 then
+      first := first.push none
+    else
+      let kept ← get
+      set (← ownState)
+      let own ← ownEnv
+      withTheReader Env (fun _ => own) (proveOne prove drain w)
+      let state ← get
+      set { kept with warmed := kept.warmed.insert w.1 }
+      first := first.push (some (.ok { state, mctx := {}, added := [] }))
+  let start ← ownState
+  let tacticContext ← readThe Tactic.Context
+  let tacticState ← getThe Tactic.State
+  let termContext ← readThe Term.Context
+  let termState ← getThe Term.State
+  let metaContext ← readThe Meta.Context
+  let metaState ← getThe Meta.State
+  let main ← getMCtx
+  let cancel := (← readThe Core.Context).cancelTk?
+  -- The actions are made here, in order: each gets names of its own.
+  let actions ← (work.zip first).mapM fun (w, done) => do
+    if done.isSome then return none
+    let decl := main.getDecl w.2.1
+    let own : MetavarContext := { mvarCounter := main.mvarCounter, decls := ({} : PersistentHashMap _ _).insert w.2.1 decl }
+    let act : Unit → CoreM Done := fun _ => do
+      let envBefore := localConstants (← getEnv)
+      let env ← ownEnv
+      let run : SameM (State × MetavarContext) := do
+        proveOne prove drain w
+        return (← get, ← getMCtx)
+      let term : TermElabM (State × MetavarContext) :=
+        (((run.run env).run' start).run tacticContext).run' tacticState
+      let meta' : MetaM (State × MetavarContext) := term.run' termContext termState
+      let (state, mctx) ← meta'.run' metaContext { metaState with mctx := own, cache := {} }
+      let after := localConstants (← getEnv)
+      let added := if after.size == envBefore.size then [] else
+        let had : NameSet := envBefore.foldl NameSet.insert {}
+        (after.filter fun n => !had.contains n).toList
+      return { state, mctx, added }
+    some <$> Core.wrapAsync act cancel
+  let next ← IO.mkRef 0
+  let results ← IO.mkRef first
+  let worker : BaseIO Unit := do
+    for _ in [0:work.size] do
+      let i ← next.modifyGet fun i => (i, i + 1)
+      let some act := actions[i]? | break
+      if let some act := act then
+        let r ← (act ()).toBaseIO
+        results.modify (·.set! i (some r))
+  let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
+  for task in tasks do
+    IO.wait task
+  for r in ← results.get, w in work do
+    match r with
+    | none => throwError "svm_same: a thread left a statement out"
+    | some (.error e) => throw e
+    | some (.ok done) =>
+      unless done.added.isEmpty do
+        throwError "svm_same: the proof of {w.1} on a thread of its own added the constants {done.added}"
+      -- What the statement's proof made goes into the one metavariable context.
+      modifyThe Meta.State fun s =>
+        let m := s.mctx
+        let base := done.mctx.decls.foldl (init := 0) fun k id d => if id == w.2.1 then k else max k (d.index + 1)
+        let decls := done.mctx.decls.foldl (init := m.decls) fun all id d =>
+          if id == w.2.1 then all else all.insert id { d with index := m.mvarCounter + d.index }
+        { s with mctx := { m with
+          mvarCounter := m.mvarCounter + base
+          decls
+          eAssignment := done.mctx.eAssignment.foldl (init := m.eAssignment) fun all k v => all.insert k v
+          lAssignment := done.mctx.lAssignment.foldl (init := m.lAssignment) fun all k v => all.insert k v
+          dAssignment := done.mctx.dAssignment.foldl (init := m.dAssignment) fun all k v => all.insert k v } }
+      modify fun s => { s with
+        opened := s.opened ++ done.state.opened
+        lemmas := s.lemmas ++ done.state.lemmas
+        failed := s.failed ++ done.state.failed
+        gaveUp := s.gaveUp + done.state.gaveUp
+        jumps := done.state.jumps.foldl (init := s.jumps) fun all (n, flags, js) =>
+          match all.findIdx? fun (n', flags', _) => n' == n && flags' == flags with
+          | some i => all.modify i fun (n, flags, have') => (n, flags, have' ++ js)
+          | none => all.push (n, flags, js)
+        warmed := s.warmed
+        learned := done.state.learned.fold (init := s.learned) fun all key found =>
+          let more := found.extract (before.learned.getD key #[]).size found.size
+          if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -4629,6 +4771,7 @@ elab_rules : tactic
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
         fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
+      let threads := svm_same.threads.get (← getOptions)
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
       let g ← g.withContext do
@@ -4641,8 +4784,13 @@ elab_rules : tactic
       repeat
         Same.checkBudget
         if let some (n, g, family) := (← get).opened.back? then
-          modify fun s => { s with opened := s.opened.pop, family }
-          prove n g
+          if 1 < threads && 1 < (← get).opened.size then
+            let work := (← get).opened.reverse
+            modify fun s => { s with opened := #[] }
+            Same.proveAll prove threads true work
+          else
+            modify fun s => { s with opened := s.opened.pop, family }
+            prove n g
           continue
         let pending := (← get).jumps
         if pending.isEmpty then break
@@ -4687,11 +4835,13 @@ elab_rules : tactic
         -- Of use within one join and its levels only, and it keeps sources and proofs.
         modify fun s => { s with jumpDecided := {} }
         goals ← goals.mapM fun g => withCurrHeartbeats do return (← (← Same.asLemma g).intros).2
+        let mut work : Array Same.Work := #[]
         for g in goals, owner in owners do
           let kept := owner.filter fun f => (owners.filter (· == some f)).size == 1
           let family := kept.getD ((← get).families + 1)
           modify fun s => { s with family, families := max s.families family }
-          prove n g
+          if 1 < threads && 1 < goals.size then work := work.push (n, g, family) else prove n g
+        unless work.isEmpty do Same.proveAll prove threads false work
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
