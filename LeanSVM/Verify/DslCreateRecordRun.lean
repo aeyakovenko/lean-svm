@@ -147,7 +147,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     have hSpN : t.stackSp.toNat = s.stackSp.toNat - 200 := by
       rw [hSp, u64_sub_toNat_noWrap (by omega), h200]
     have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun _ => ⟨hData, hOwner⟩, fun x hx h1 h2 => hFr x ?_⟩
+    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun nonzero => ⟨hData, hOwner nonzero⟩, fun x hx h1 h2 => hFr x ?_⟩
     rintro (h | h | h)
     · omega
     · exact h1 h

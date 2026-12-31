@@ -1116,7 +1116,7 @@ theorem defaultCpiHandler_systemTransfer_ok
     cpiCalleeIsWritable mem inv 0 src = true ∧
     cpiCalleeIsWritable mem inv 1 dst = true ∧
     src.dataLen = 0 ∧
-    memIsZero32 mem src.ownerPtr = true ∧
+    (amt ≠ 0 → memIsZero32 mem src.ownerPtr = true) ∧
     amt.toNat ≤ (memReadU64 mem src.lamportsPtr).toNat ∧
     (spansDisjoint src.lamportsPtr 8 dst.lamportsPtr 8 →
       src.lamportsPtr.toNat + 8 ≤ 2 ^ 64 →
@@ -1148,8 +1148,13 @@ theorem defaultCpiHandler_systemTransfer_ok
       · rename_i hNoOv
         cases hOk
         have hBoolT : ∀ b : Bool, ¬ b = false → b = true := fun b hb => by cases b <;> simp_all
+        have owned : memReadU64 mem (inv.dataPtr + 4) ≠ 0 → memIsZero32 mem src.ownerPtr = true := by
+          intro ne
+          cases h : memIsZero32 mem src.ownerPtr
+          · exact absurd (by rw [Bool.and_eq_true, bne_iff_ne, h]; exact ⟨ne, rfl⟩) hOwn
+          · rfl
         refine ⟨hBoolT _ hS0, hBoolT _ hW0, hBoolT _ hW1, Classical.byContradiction hDlen,
-          hBoolT _ hOwn, UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hBalGe), ?_⟩
+          owned, UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp hBalGe), ?_⟩
         intro hDisj hSrcNW hDstNW
         have hDstEq : memReadU64 (memWriteU64 mem src.lamportsPtr
             (memReadU64 mem src.lamportsPtr - memReadU64 mem (inv.dataPtr + 4))) dst.lamportsPtr =

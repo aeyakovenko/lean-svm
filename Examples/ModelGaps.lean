@@ -442,6 +442,29 @@ refuses to produce `infoInData`, so `model_gaps.rs` runs a hand-written program 
 def infoOnStack (input : Ptr) : SolanaM Unit := callWithInfoAt false input
 def infoInData (input : Ptr) : SolanaM Unit := callWithInfoAt true input
 
+/-! ### #281: a transfer of 0 lamports from another program's account -/
+
+/-- Has the System program move `amount` lamports. Accounts: the source, which signs, the receiver, the System
+program. -/
+@[always_inline, inline] private def transferOf (amount : UInt64) (input : Ptr) : SolanaM Unit := do
+  let (source, target, system, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 200
+  let metas := buf + 40
+  let infos := buf + 72
+  let data := buf + 184
+  storeU32 data 0 2
+  storeU64 data 4 amount
+  CPI.writeMeta metas source 1 1
+  CPI.writeMeta (metas + 16) target 1 0
+  CPI.writeAccountInfo infos source
+  CPI.writeAccountInfo (infos + 56) target
+  CPI.writeInstruction buf (AccountView.keyPtr system) metas 2 data 12
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+
+def transferNothing (input : Ptr) : SolanaM Unit := transferOf 0 input
+def transferOne (input : Ptr) : SolanaM Unit := transferOf 1 input
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -593,6 +616,17 @@ private def giveTx (debit : Bool) : HarnessTx :=
   | .ok () s => readAccLamports s (accPtrAt (giveTx true) 0) == 999000000 &&
       readAccLamports s (accPtrAt (giveTx true) 1) == 1001000000
   | .err _ _ => false)
+
+-- #281: the source is owned by the program that calls.
+private def sourceTx : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := program, lamports := 1000000000, isSigner := true, isWritable := true },
+        { key := testPubkey 2, lamports := 1000000000, isWritable := true },
+        { key := systemProgId, executable := true } ] }
+
+#guard sourceTx.succeeds transferNothing
+#guard !sourceTx.succeeds transferOne
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall

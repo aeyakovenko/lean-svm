@@ -1863,7 +1863,8 @@ theorem defaultCpiHandler_systemTransfer_frame_ok
     (hOk : defaultCpiHandler mem inv = (0, mem')) :
     let amt := memReadU64 mem (inv.dataPtr + 4)
     cpiCalleeIsSigner mem inv 0 src = true ∧ cpiCalleeIsWritable mem inv 0 src = true ∧
-    cpiCalleeIsWritable mem inv 1 dst = true ∧ src.dataLen = 0 ∧ memIsZero32 mem src.ownerPtr = true ∧
+    cpiCalleeIsWritable mem inv 1 dst = true ∧ src.dataLen = 0 ∧
+    (amt ≠ 0 → memIsZero32 mem src.ownerPtr = true) ∧
     amt.toNat ≤ (memReadU64 mem src.lamportsPtr).toNat ∧
     (memReadU64 mem dst.lamportsPtr).toNat + amt.toNat < 2 ^ 64 ∧
     memReadU64 mem' src.lamportsPtr = memReadU64 mem src.lamportsPtr - amt ∧

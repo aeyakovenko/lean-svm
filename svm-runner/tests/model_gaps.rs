@@ -530,3 +530,34 @@ fn an_account_info_in_account_data_is_refused() {
     assert_eq!(run("stack", "0"), Err(TransactionError::InstructionError(0, InstructionError::MissingAccount)));
     assert_eq!(run("data", "0"), invalid_pointer);
 }
+
+#[test]
+fn a_transfer_of_nothing_does_not_ask_who_owns_the_source() {
+    let program = Address::new_from_array(PROGRAM);
+    let source = Keypair::new();
+    let target = Address::new_from_array([2; 32]);
+    let system = Address::new_from_array([0; 32]);
+    let run = |entry: &str| {
+        let (mut svm, payer) = svm();
+        svm.add_program(program, &compile(entry)).unwrap();
+        put(&mut svm, source.pubkey(), program, 1_000_000_000, vec![]);
+        put(&mut svm, target, system, 1_000_000_000, vec![]);
+        let ix = Instruction {
+            program_id: program,
+            data: vec![],
+            accounts: vec![
+                AccountMeta::new(source.pubkey(), true),
+                AccountMeta::new(target, false),
+                AccountMeta::new_readonly(system, false),
+            ],
+        };
+        let message = Message::new(&[ix], Some(&payer.pubkey()));
+        let tx = Transaction::new(&[&payer, &source], message, svm.latest_blockhash());
+        svm.send_transaction(tx).map(|_| ()).map_err(|e| e.err)
+    };
+    assert_eq!(run("transferNothing"), Ok(()));
+    assert_eq!(
+        run("transferOne"),
+        Err(TransactionError::InstructionError(0, InstructionError::ExternalAccountLamportSpend))
+    );
+}
