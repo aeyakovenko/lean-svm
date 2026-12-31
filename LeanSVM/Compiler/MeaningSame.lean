@@ -320,6 +320,12 @@ theorem walk_ite {α : Type} {c : Prop} [Decidable c] {a b r : α} (h1 : c → a
   · rw [ite_eq_left hc]; exact h1 hc
   · rw [ite_eq_right hc]; exact h0 hc
 
+theorem ite_under {α : Type} {c d : Prop} [Decidable c] [Decidable d] {a b a' b' : α} (hc : c = d)
+    (h1 : c → a = a') (h0 : ¬c → b = b') : (if c then a else b) = (if d then a' else b') := by
+  by_cases h : c
+  · rw [ite_eq_left h, ite_eq_left (hc ▸ h)]; exact h1 h
+  · rw [ite_eq_right h, ite_eq_right (hc ▸ h)]; exact h0 h
+
 theorem walk_cases {α : Type} (c : Prop) [Decidable c] {a r : α} (h1 : c → a = r) (h0 : ¬c → a = r) : a = r := by
   by_cases hc : c
   · exact h1 hc
@@ -2322,6 +2328,110 @@ def chosenNumbers (a b : Expr) : SameM (Array (Expr × Expr × Expr)) := do
     out := out.push (w, n, h)
   return out
 
+/-- One side is a value and the other a choice between it and something else. -/
+def choosesBeside (a b : Expr) : Bool :=
+  let one (x i : Expr) := i.isAppOfArity ``ite 5 && !x.isAppOfArity ``ite 5 && (i.getArg! 3 == x || i.getArg! 4 == x)
+  one a b || one b a
+
+/-- Clears the facts that share no word with the goal, directly or through a fact that is taken. -/
+def onlyFactsAbout (g : MVarId) : MetaM MVarId := g.withContext do
+  let mut words := (collectFVars {} (← instantiateMVars (← g.getType))).fvarSet
+  let mut others : Array (FVarId × FVarIdSet) := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let type ← instantiateMVars d.type
+    if ← isProp type then others := others.push (d.fvarId, (collectFVars {} type).fvarSet)
+  let mut again := true
+  while again do
+    again := false
+    let mut left := #[]
+    for (h, vars) in others do
+      if vars.toList.any words.contains then
+        words := vars.toList.foldl (·.insert ·) words
+        again := true
+      else left := left.push (h, vars)
+    others := left
+  g.tryClearMany (others.map (·.1))
+
+/-- `a = b` for two such sides, from the facts. -/
+def provedByFacts (a b : Expr) : SameM (Option Expr) := do
+  let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
+  let saved ← show TacticM _ from saveState
+  let goal ← onlyFactsAbout m.mvarId!
+  for (room, tac) in [(10, ← `(tactic| (simp [*]; done))), (10, ← `(tactic| omega)), (40, ← `(tactic| grind))] do
+    let before ← show TacticM _ from saveState
+    let ok ← tryCatchRuntimeEx (withLimit room do
+        let left ← show TacticM _ from Tactic.run goal do evalTactic tac
+        return left.isEmpty && !(← instantiateMVars m).hasSorry) fun _ => return false
+    if ok then return some (← instantiateMVars m)
+    show TacticM _ from before.restore
+  show TacticM _ from saved.restore
+  return none
+
+/-- A proof that two conditions are the same one, where they are written differently, as `a < b` and `¬b ≤ a`. -/
+def sameCondition (c d : Expr) : SameM (Option Expr) := do
+  if c == d then return some (← mkEqRefl c)
+  let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq c d)
+  let saved ← show TacticM _ from saveState
+  let ok ← tryCatchRuntimeEx (withLimit 10 do
+      let left ← show TacticM _ from Tactic.run m.mvarId! do
+        evalTactic (← `(tactic| (simp only [UInt64.not_le, UInt64.not_lt, ne_eq]; done)))
+      return left.isEmpty && !(← instantiateMVars m).hasSorry) fun _ => return false
+  if ok then return some (← instantiateMVars m)
+  show TacticM _ from saved.restore
+  return none
+
+/-- What is known in the arm that is being walked: what holds there, and the number of places proved so far. -/
+structure Places where
+  proved : Std.HashMap (Expr × Expr) (Option Expr) := {}
+  count : Nat := 0
+
+/-- How many places may differ. -/
+def maxPlaces : Nat := 4
+
+/-- `a = b` with no split of the whole: both are walked down together, the condition of an `if` that both have is
+assumed in its arms, and where one side has a value and the other a choice beside it, the two are proved equal there.
+After `maxPlaces` such places it gives up, and the usual way is taken. -/
+partial def underConditions (a b : Expr) : StateT Places SameM (Option Expr) := do
+  if a == b then return some (← mkEqRefl a)
+  if let some r := (← get).proved[(a, b)]? then return r
+  let result ← do
+    if choosesBeside a b then
+      if a.hasLooseBVars || b.hasLooseBVars || (← get).count ≥ maxPlaces then pure none
+      else
+        modify fun s => { s with count := s.count + 1 }
+        provedByFacts a b
+    else if !(a.isApp && b.isApp && a.getAppFn == b.getAppFn && a.getAppNumArgs == b.getAppNumArgs) then pure none
+    else if a.isAppOfArity ``ite 5 && a.getArg! 0 == b.getArg! 0 then
+      let c := a.getArg! 1
+      let some same ← sameCondition c (b.getArg! 1) | pure none
+      let arm (c : Expr) (k : Nat) : StateT Places SameM (Option Expr) := do
+        let before := (← get).proved
+        let p ← withLocalDeclD `hc c fun h => do
+          let some p ← underConditions (a.getArg! k) (b.getArg! k) | return none
+          return some (← mkLambdaFVars #[h] p)
+        modify fun s => { s with proved := before }
+        return p
+      let some h1 ← arm c 3 | pure none
+      let some h0 ← arm (mkNot c) 4 | pure none
+      pure (some (← mkAppOptM ``ite_under #[a.getArg! 0, c, b.getArg! 1, a.getArg! 2, b.getArg! 2, a.getArg! 3,
+        a.getArg! 4, b.getArg! 3, b.getArg! 4, same, h1, h0]))
+    else
+      let mut f := a.getAppFn
+      let mut proof? : Option Expr := none
+      let mut failed := false
+      for x in a.getAppArgs, y in b.getAppArgs do
+        if x == y then proof? ← proof?.mapM (mkCongrFun · x)
+        else
+          let binding ← whnfR (← inferType f)
+          if !(binding.isForall && !binding.bindingBody!.hasLooseBVars) then failed := true; break
+          let some h ← underConditions x y | failed := true; break
+          proof? := some (← mkCongr (← proof?.getDM (mkEqRefl f)) h)
+        f := .app f x
+      pure (if failed then none else proof?)
+  modify fun s => { s with proved := s.proved.insert (a, b) result }
+  return result
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
@@ -2390,6 +2500,13 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
       if let some h ← byTests? l r 8 then g.assign h; return
     -- Where one side has an `if` that the other does not have, and a join has kept something about its condition, the
     -- split is on that condition. Splits on the `if`s inside the condition would take each of them apart.
+    -- Where the sides differ by such a choice deep inside, splits from outside take every condition around it apart.
+    if (differences l r).any fun (a, b) => choosesBeside a b then
+      let saved ← show TacticM _ from saveState
+      let h? ← tryCatchRuntimeEx (return (← (underConditions l r).run {}).1) fun _ => return none
+      match h? with
+      | some h => g.assign h; return
+      | none => show TacticM _ from saved.restore
     let premises := (← getLCtx).decls.toList.filterMap id |>.filterMap fun d =>
       if d.userName.eraseMacroScopes == impliedName && d.type.isForall then some d.type.bindingDomain! else none
     let decides (a b : Expr) : Bool :=

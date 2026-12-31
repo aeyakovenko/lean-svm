@@ -1649,6 +1649,21 @@ run_elab do
   if (proof.find? fun e => e.isConstOf ``LeanSVM.Compiler.Meaning.walk_cases || e.isConstOf ``Decidable.byCases).isSome then
     throwError "split on a condition that decides nothing"
 
+/-- The sides differ in one place deep inside: a value against a choice beside it. The two are the same only under
+the condition around the place, which is assumed there, and nothing is split. -/
+theorem chosenInPlace (f : UInt64 → SolanaM Unit) (n s old k x y : UInt64) (h : n ≤ 5 → s = 0) :
+    f (if n ≤ 5 then x + (y - old) else y) = f (if n ≤ 5 then x + (y - (if s = 0 then old else k)) else y) := by
+  svm_same [] [] []
+
+run_elab do
+  let some proof := (← Lean.getConstInfo ``chosenInPlace).value? (allowOpaque := true) | throwError "no proof"
+  unless (proof.find? (·.isConstOf ``LeanSVM.Compiler.Meaning.ite_under)).isSome do
+    throwError "the place was not proved where it stands"
+  if (proof.find? fun e => e.isConstOf ``LeanSVM.Compiler.Meaning.walk_cases || e.isConstOf ``Decidable.byCases).isSome then
+    throwError "split around the place"
+  for a in ← Lean.collectAxioms ``chosenInPlace do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "axiom {a}"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
