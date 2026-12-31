@@ -5871,6 +5871,7 @@ elab_rules : tactic
           modifyThe Meta.State fun s => { s with cache := {} }
           let g ← Same.heldOnce (← Same.withVariables g)
           keepGoal "current.goal" n g
+          keepGoal s!"all.{(n.toString.splitOn "Blk").getLastD ""}.{← IO.monoNanosNow}.goal" n g
           keepRing n
           g.withContext do
             let (l, r) ← Same.sides g
