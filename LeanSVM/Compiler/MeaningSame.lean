@@ -3463,10 +3463,13 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
       -- what one of them knows is lost without it: the source can need one of the two, such as `c` or `d`. The condition
       -- still has to be one that the statement says something about.
       let twins ← if !(goals.size == 2 && vars.isEmpty && sides[0]!.2.1 != sides[1]!.2.1) then pure false else
-        if (body.find? (· == c)).isSome then pure true else
-          (← getLCtx).foldlM (init := false) fun found d => do
-            if found || !common d.fvarId || !(← isProp d.type) then return found
-            return ((← instantiateMVars d.type).find? (· == c)).isSome
+        -- The condition, or each of its words, stands in the statement or in a common fact.
+        do
+          let said ← (← getLCtx).foldlM (init := #[body]) fun said d => do
+            if !common d.fvarId || !(← isProp d.type) then return said
+            return said.push (← instantiateMVars d.type)
+          pure <| said.any (fun e => (e.find? (· == c)).isSome) ||
+            (collectFVars {} c).fvarIds.all fun x => said.any fun e => (e.find? (· == mkFVar x)).isSome
       for side in [true, false] do
         let there := (sides.filter (·.2.1 == side)).map (·.1)
         let a := if side then c else mkNot c
