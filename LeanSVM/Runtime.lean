@@ -1523,7 +1523,8 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
           | tgt :: auth :: _ =>
             let authType := mem (inv.dataPtr + 1)
             let newOpt := mem (inv.dataPtr + 2)
-            let lenOk := (newOpt == 0 && inv.dataLen == 3) || (newOpt == 1 && inv.dataLen == 35)
+            -- An instruction with extra bytes at the end is accepted too.
+            let lenOk := (newOpt == 0 && inv.dataLen ≥ 3) || (newOpt == 1 && inv.dataLen ≥ 35)
             let baseOk := cpiCalleeIsWritable mem inv 0 tgt &&
               cpiCalleeIsSigner mem inv 1 auth &&
               memEq32 mem tgt.ownerPtr inv.progKeyPtr

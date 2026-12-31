@@ -465,6 +465,25 @@ program. -/
 def transferNothing (input : Ptr) : SolanaM Unit := transferOf 0 input
 def transferOne (input : Ptr) : SolanaM Unit := transferOf 1 input
 
+/-! ### #276: SPL Token takes extra bytes behind `SetAuthority` -/
+
+/-- Sets the close authority of the token account to none, with one byte too many. Accounts: the token account, its
+owner, which signs, SPL Token. -/
+def setAuthorityTrailing (input : Ptr) : SolanaM Unit := do
+  let (account, owner, token, _, _) ← Input.parse3 input
+  let buf ← stackAlloc 200
+  let metas := buf + 40
+  let infos := buf + 72
+  let data := buf + 184
+  storeU32 data 0 0x0306
+  CPI.writeMeta metas account 1 0
+  CPI.writeMeta (metas + 16) owner 0 1
+  CPI.writeAccountInfo infos account
+  CPI.writeAccountInfo (infos + 56) owner
+  CPI.writeInstruction buf (AccountView.keyPtr token) metas 2 data 4
+  let rc ← sysInvokeSignedC buf infos 2 0 0
+  SolanaM.require (rc == 0) rc
+
 /-! ### The model on these programs -/
 
 open LeanSVM.Verify LeanSVM.Verify.Harness
@@ -627,6 +646,20 @@ private def sourceTx : HarnessTx :=
 
 #guard sourceTx.succeeds transferNothing
 #guard !sourceTx.succeeds transferOne
+
+/-- An SPL token account of `mint` that `owner` owns, with `amount`. -/
+private def tokenData (mint owner : Pubkey) (amount : UInt64) : List UInt8 :=
+  pubkeyToBytes mint ++ pubkeyToBytes owner ++ u64LeBytes amount ++ List.replicate 36 0 ++ [1] ++ List.replicate 56 0
+
+private def authorityTx : HarnessTx :=
+  { programId := program
+    accounts :=
+      [ { key := testPubkey 1, owner := splTokenProgId, lamports := 1000000000,
+          data := bytesOfList (tokenData (testPubkey 2) (testPubkey 3) 5), isWritable := true },
+        { key := testPubkey 3, isSigner := true },
+        { key := splTokenProgId, executable := true } ] }
+
+#guard authorityTx.succeeds setAuthorityTrailing
 
 -- #180: a called program gives its account away with data in it.
 #guard (calleeTx 2 disown).succeeds disownByCall

@@ -561,3 +561,36 @@ fn a_transfer_of_nothing_does_not_ask_who_owns_the_source() {
         Err(TransactionError::InstructionError(0, InstructionError::ExternalAccountLamportSpend))
     );
 }
+
+/// A token account of `mint` that `owner` owns.
+fn token_data(mint: Address, owner: Address, amount: u64) -> Vec<u8> {
+    let mut data = vec![0u8; 165];
+    data[..32].copy_from_slice(mint.as_ref());
+    data[32..64].copy_from_slice(owner.as_ref());
+    data[64..72].copy_from_slice(&amount.to_le_bytes());
+    data[108] = 1;
+    data
+}
+
+#[test]
+fn spl_token_takes_extra_bytes_behind_set_authority() {
+    let program = Address::new_from_array(PROGRAM);
+    let account = Address::new_from_array([1; 32]);
+    let mint = Address::new_from_array([2; 32]);
+    let owner = Keypair::new();
+    let (mut svm, payer) = svm();
+    svm.add_program(program, &compile("setAuthorityTrailing")).unwrap();
+    put(&mut svm, account, TOKEN, 1_000_000_000, token_data(mint, owner.pubkey(), 5));
+    let ix = Instruction {
+        program_id: program,
+        data: vec![],
+        accounts: vec![
+            AccountMeta::new(account, false),
+            AccountMeta::new_readonly(owner.pubkey(), true),
+            AccountMeta::new_readonly(TOKEN, false),
+        ],
+    };
+    let message = Message::new(&[ix], Some(&payer.pubkey()));
+    let tx = Transaction::new(&[&payer, &owner], message, svm.latest_blockhash());
+    assert_eq!(svm.send_transaction(tx).map(|_| ()).map_err(|e| e.err), Ok(()));
+}
