@@ -361,7 +361,7 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
   for n in unrollRflLemmas do
     thms ← thms.addConst n
   let ctx ← Simp.mkContext
-    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true, instances := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e1, _) ← dsimp e ctx
   let (e2, hCtrl?) ← lowerDslControl (base ++ extra) unrollRflLemmas e1

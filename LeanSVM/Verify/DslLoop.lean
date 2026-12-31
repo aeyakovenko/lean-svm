@@ -606,7 +606,7 @@ elab "unroll_loop " "[" ids:ident,* "]" t:term : term => do
     let n ← resolveGlobalConstNoOverload id
     simpThms ← simpThms.addDeclToUnfold n
   let ctx ← Simp.mkContext
-    (config := { beta := true, zeta := true, iota := true, proj := true, decide := true, ground := true })
+    (config := { beta := true, zeta := true, iota := true, proj := true, decide := true, ground := true, instances := true })
     (simpTheorems := #[simpThms])
   let simprocs ← Simp.getSimprocs
   let (e', _) ← Lean.Meta.dsimp e ctx #[simprocs]
