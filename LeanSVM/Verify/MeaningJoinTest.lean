@@ -1599,6 +1599,36 @@ run_elab do
       unless (type.find? fun e => e.isAppOfArity ``LE.le 4 && e.appFn!.appArg! == y && e.appArg! == sum).isSome do
         throwError "the checked addition is not in the statement:\n{type}"
 
+/-! Two jumps from different statements share no variable and can still say the same up to names. They are one
+statement, and that keeps what both know of a word that is in neither the goal nor the source. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let jump (i : Nat) : Lean.MetaM Compiler.Meaning.Same.Jump :=
+      Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+          Lean.Meta.withLocalDeclD `w word fun w => do
+        Lean.Meta.withLocalDeclD `value (← Lean.Meta.mkEq (← Lean.Meta.mkAdd x x) w) fun _ => do
+        Lean.Meta.withLocalDeclD `hc (← Lean.Meta.mkLE w y) fun _ => do
+          let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) x y p
+          let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+          let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+          return { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let jumps := #[← jump 1, ← jump 2]
+    let some first := jumps[0]? | throwError "no jumps"
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && e.bindingDomain!.isAppOfArity ``Eq 3 &&
+          e.bindingDomain!.appFn!.appArg!.isAppOf ``HAdd.hAdd).isSome do
+        throwError "what both know of the intermediate word is not in the statement:\n{type}"
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
