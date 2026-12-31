@@ -3222,8 +3222,8 @@ def namedTruths (known : Array Fact) : MetaM (Array (Expr × Expr × Expr)) := d
 def addChecked (p : Expr) : Bool :=
   p.isAppOfArity ``LE.le 4 && p.appArg!.isAppOfArity ``HAdd.hAdd 6 && p.appArg!.appFn!.appArg! == p.appFn!.appArg!
 
-/-- `e` with its variables numbered in the order in which they are met. -/
-def byNumbers (e : Expr) : Expr := Id.run do
+/-- The variables of `e`, each with its number in the order in which they are met. -/
+def numbering (e : Expr) : Std.HashMap FVarId Expr := Id.run do
   let mut order : Array FVarId := #[]
   let mut seen : FVarIdHashSet := {}
   let mut todo : List Expr := [e]
@@ -3246,9 +3246,39 @@ def byNumbers (e : Expr) : Expr := Id.run do
       | _ => pure ()
   let mut m : Std.HashMap FVarId Expr := {}
   for x in order, i in [0:order.size] do m := m.insert x (mkConst (Name.mkSimple s!"v{i}"))
-  return e.replace fun t => match t with
+  return m
+
+/-- `e` with the variables of `m` written as their numbers. -/
+def renamed (m : Std.HashMap FVarId Expr) (e : Expr) : Expr :=
+  e.replace fun t => match t with
     | .fvar x => m[x]?
     | _ => none
+
+/-- `e` with its variables numbered in the order in which they are met. -/
+def byNumbers (e : Expr) : Expr := renamed (numbering e) e
+
+/-- `a ≤ a` or `a = a`: a fact that holds by itself and says nothing about the jump that has it. -/
+def byItself (type : Expr) : Bool :=
+  (type.isAppOfArity ``LE.le 4 || type.isAppOfArity ``Eq 3) && type.appArg! == type.appFn!.appArg!
+
+/-- Does `type` speak of nothing but `words`, and of one of them at least? -/
+def onlyAbout (words : FVarId → Bool) (type : Expr) : Bool :=
+  let vars := (collectFVars {} type).fvarIds
+  !vars.isEmpty && vars.all words
+
+/-- The goal of a jump up to the names of its variables, with what is known about nothing but the goal's words. Jumps
+that differ in such a fact are not one statement for `mergeNamed?`: it can be what the goal holds by there. -/
+def namedClass (g : MVarId) : MetaM (Array Expr) := g.withContext do
+  let type ← instantiateMVars (← g.getType)
+  let m := numbering type
+  let mut facts : Array Expr := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    unless ← isProp d.type do continue
+    let fact ← instantiateMVars d.type
+    if byItself fact || !onlyAbout m.contains fact then continue
+    facts := facts.push (renamed m fact)
+  return #[renamed m type] ++ (facts.qsort Expr.lt).toList.eraseReps.toArray
 
 /-- Which variable of one jump is which of another, one to one. -/
 structure Match where
@@ -3347,16 +3377,13 @@ def mergeNamed? (common : FVarIdHashSet) (goals : Array MVarId) : MetaM (Option 
     had := had.mapIdx fun i h => h && got[i]!.isSome
     -- A fact of one jump only, about nothing but words of the goal, can be what the goal holds by there, as where the
     -- jump is on no path. Such jumps are left to `merge?`.
-    let inGoal (words : FVarIdHashSet) (type : Expr) : Bool :=
-      let vars := (collectFVars {} type).fvarIds
-      !vars.isEmpty && vars.all words.contains
     let mine := (collectFVars {} t0).fvarIds.foldl (·.insert ·) ({} : FVarIdHashSet)
     let theirs := (collectFVars {} t).fvarIds.foldl (·.insert ·) ({} : FVarIdHashSet)
     for i in [0:props0.size] do
-      if got[i]!.isNone && inGoal mine types0[i]! then return none
+      if got[i]!.isNone && !byItself types0[i]! && onlyAbout mine.contains types0[i]! then return none
     for j in [0:props.size] do
       unless used.contains j do
-        if inGoal theirs types[j]! then return none
+        if !byItself types[j]! && onlyAbout theirs.contains types[j]! then return none
   -- the variables and hypotheses that the statement binds
   let mut wanted : FVarIdHashSet := (collectFVars {} t0).fvarIds.foldl (·.insert ·) {}
   for i in [0:props0.size] do
@@ -4474,7 +4501,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   -- Jumps that say the same up to the names of their variables are one statement. Jumps from different statements
   -- share no variable, and `merge?` keeps a fact only if all its variables stand in the goal (lean-svm#173).
   if 1 < jumps.size then
-    let byName ← groupedBy (fun j => j.goal.withContext do return #[byNumbers (← instantiateMVars (← j.goal.getType))]) jumps
+    let byName ← groupedBy (fun j => namedClass j.goal) jumps
     if byName.size < jumps.size then
       let ctxs ← jumps.mapM fun j => return (← j.goal.getDecl).lctx
       let common : FVarIdHashSet := ((ctxs[0]?.map (·.getFVarIds)).getD #[]).foldl (init := {}) fun s x =>

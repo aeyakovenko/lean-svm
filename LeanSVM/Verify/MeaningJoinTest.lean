@@ -1629,6 +1629,29 @@ run_elab do
           e.bindingDomain!.appFn!.appArg!.isAppOf ``HAdd.hAdd).isSome do
         throwError "what both know of the intermediate word is not in the statement:\n{type}"
 
+/-! What one of such jumps alone knows about the words of the goal keeps them apart: it can be what the goal holds by
+there. A fact that holds by reflexivity says nothing and does not. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let goal (extra : Lean.Expr → Lean.Expr → Lean.MetaM (Option Lean.Expr)) : Lean.MetaM Lean.MVarId :=
+      Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y => do
+        let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) x y p
+        let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+        let goal : Lean.MetaM Lean.MVarId := return (← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)).mvarId!
+        match ← extra x y with
+        | some fact => Lean.Meta.withLocalDeclD `h fact fun _ => goal
+        | none => goal
+    let cls := Compiler.Meaning.Same.namedClass
+    let bare ← goal fun _ _ => pure none
+    let trivial ← goal fun x _ => return some (← Lean.Meta.mkLE x x)
+    let below ← goal fun x y => return some (← Lean.Meta.mkLE x y)
+    unless (← cls bare) == (← cls trivial) do throwError "a fact that holds by itself keeps two jumps apart"
+    if (← cls bare) == (← cls below) then throwError "a fact about the goal's words does not keep two jumps apart"
+    unless (← Compiler.Meaning.Same.mergeNamed? {} #[trivial, bare]).isSome do
+      throwError "a fact that holds by itself refuses the merge"
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
