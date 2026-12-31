@@ -15,6 +15,7 @@ Checks:
      prefixes in <0.2s before running a full Lean build).
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -86,14 +87,12 @@ def check_hygiene_namespaces(repo: Path, hygiene_rel: str) -> list[str]:
 
 
 def git_changed_lean_files(repo: Path) -> list[str]:
-    out = subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, text=True)
-    res: list[str] = []
-    for line in out.splitlines():
-        if len(line) >= 4:
-            path = line[3:].split(" -> ")[-1].strip()
-            if path.endswith(".lean"):
-                res.append(path)
-    return res
+    # Expand untracked directories and keep one unquoted path per record, even for renames.
+    out = subprocess.check_output(
+        ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], cwd=repo
+    )
+    paths = (os.fsdecode(record[3:]) for record in out.split(b"\0") if record.endswith(b".lean"))
+    return [path for path in paths if (repo / path).is_file()]
 
 
 def main() -> int:
