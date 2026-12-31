@@ -17,12 +17,10 @@ register_option svm_same.skipPlain : Bool := {
   defValue := false
   descr := "for tests only: svm_same leaves out its first attempt, with the plain joins" }
 
-/-- How many threads `svm_same` proves the statements of a block on. With 1, one statement after the other, as ever.
-With more, every statement of a block starts from the state before the first, so a contradiction that one of them
-finds is known to the next block and not to its neighbours. Any number above 1 gives the same proof. -/
+/-- How many statements of a block `svm_same` proves at the same time. The proof is the same for every number. -/
 register_option svm_same.threads : Nat := {
   defValue := 1
-  descr := "svm_same: the number of threads for the statements of a block" }
+  descr := "svm_same: how many statements of a block are proved at the same time" }
 
 namespace LeanSVM.Compiler.Meaning
 
@@ -481,7 +479,7 @@ structure Learned where
 
 structure State where
   /-- The blocks of which a statement has been proved on the main thread, so that what Lean makes for a block when it
-  is first asked for is there for the other threads, see `proveAll`. -/
+  is first asked for is there for the other threads, see `proveBatch`. -/
   warmed : NameSet := {}
   /-- The `family` of the jumps of the statement that is being walked, and the last number given. -/
   family : Nat := 0
@@ -4517,12 +4515,16 @@ def pairTruths (goals : Array MVarId) : SameM (Array MVarId) := do
       waiting := waiting.push this
   return out ++ waiting.filterMap (·.map (·.goal))
 
-/-! ### The statements of a block on several threads
+/-! ### The statements of a block side by side
 
 A statement is proved by a walk that reads the state and adds to it: jumps, statements of blocks that are still to
-be opened, statements that become theorems, and what was learned. Each thread gets the state as it was before the
-first statement, a metavariable context that holds only its own goal, and its own copy of every cache. What it adds is
-then put together in the order of the statements, which is the order in which one thread would have added it. -/
+be opened, statements that become theorems, and what was learned. The statements of a block are taken in batches.
+Each statement of a batch starts from the state as it was before the batch, with a metavariable context that holds
+only its own goal and its own copy of every cache, and what it adds is put together in the order of the statements.
+So the proof does not depend on how many of them are proved at the same time. -/
+
+/-- How many statements start from the same state. A statement knows what was learned in the batches before. -/
+def batchSize : Nat := 64
 
 /-- A statement of the block that is still to be proved, with the `family` it is of. -/
 abbrev Work := Name × MVarId × Nat
@@ -4547,9 +4549,11 @@ private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w 
       modify fun s => { s with opened := s.opened.pop, family }
       prove n g
 
-/-- `proveOne` for each of the statements, on `threads` threads. The first statement of each block in the whole
-function is proved on the main thread before the others start. -/
-def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+/-- `proveOne` for each statement of one batch, at most `threads` of them at a time. The first statement of each block
+in the whole function is proved on the main thread before the others start. A statement that fails on a thread, or
+that needs a constant which only its thread has made, is proved once more on the main thread, where it has all that
+was learned before it. -/
+def proveBatch (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
   let before ← get
   let env ← read
   let tests ← env.tests.get
@@ -4562,18 +4566,26 @@ def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : B
     tests := ← IO.mkRef tests
     stood := ← stood.mapM fun v => IO.mkRef v
     named := ← named.mapM fun v => IO.mkRef v }
-  let mut first : Array (Option (Except Exception Done)) := #[]
+  let mut first : Array (Option (Except Unit Done)) := #[]
   for w in work do
     if (← get).warmed.contains w.1 then
       first := first.push none
     else
       let kept ← get
+      let mctx ← getMCtx
       set (← ownState)
       let own ← ownEnv
-      withTheReader Env (fun _ => own) (proveOne prove drain w)
+      let proved ← tryCatchRuntimeEx (do
+          withTheReader Env (fun _ => own) (proveOne prove drain w)
+          pure true)
+        fun _ => pure false
       let state ← get
       set { kept with warmed := kept.warmed.insert w.1 }
-      first := first.push (some (.ok { state, mctx := {}, added := [] }))
+      if proved then
+        first := first.push (some (.ok { state, mctx := {}, added := [] }))
+      else
+        setMCtx mctx
+        first := first.push (some (.error ()))
   let start ← ownState
   let tacticContext ← readThe Tactic.Context
   let tacticState ← getThe Tactic.State
@@ -4605,24 +4617,24 @@ def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : B
       return { state, mctx, added }
     some <$> Core.wrapAsync act cancel
   let next ← IO.mkRef 0
-  let results ← IO.mkRef first
+  let results ← IO.mkRef (first.map fun r => r.map fun r => r.mapError fun _ => ())
   let worker : BaseIO Unit := do
     for _ in [0:work.size] do
       let i ← next.modifyGet fun i => (i, i + 1)
       let some act := actions[i]? | break
       if let some act := act then
         let r ← (act ()).toBaseIO
-        results.modify (·.set! i (some r))
+        results.modify (·.set! i (some (r.mapError fun _ => ())))
   let tasks ← (Array.range (min threads work.size)).mapM fun _ => BaseIO.asTask worker Task.Priority.dedicated
   for task in tasks do
     IO.wait task
   for r in ← results.get, w in work do
-    match r with
-    | none => throwError "svm_same: a thread left a statement out"
-    | some (.error e) => throw e
-    | some (.ok done) =>
-      unless done.added.isEmpty do
-        throwError "svm_same: the proof of {w.1} on a thread of its own added the constants {done.added}"
+    let done? := match r with
+      | some (.ok done) => if done.added.isEmpty then some done else none
+      | _ => none
+    match done? with
+    | none => proveOne prove drain w
+    | some done =>
       -- What the statement's proof made goes into the one metavariable context.
       modifyThe Meta.State fun s =>
         let m := s.mctx
@@ -4648,6 +4660,18 @@ def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : B
         learned := done.state.learned.fold (init := s.learned) fun all key found =>
           let more := found.extract (before.learned.getD key #[]).size found.size
           if more.isEmpty then all else all.insert key (all.getD key #[] ++ more) }
+
+/-- `proveOne` for each of the statements, in batches. A batch of one is proved where it stands. -/
+def proveAll (prove : Name → MVarId → SameM Unit) (threads : Nat) (drain : Bool) (work : Array Work) : SameM Unit := do
+  for k in [0:(work.size + batchSize - 1) / batchSize] do
+    let batch := work.extract (k * batchSize) ((k + 1) * batchSize)
+    if h : batch.size = 1 then proveOne prove drain (batch[0]'(by omega))
+    else proveBatch prove (max 1 threads) drain batch
+
+/-- Without those jumps that what has been learned by now refutes: a statement of a batch does not know what its
+neighbours have found. -/
+def reachable (jumps : Array Jump) : SameM (Array Jump) :=
+  jumps.filterM fun j => return !(← closeAsLearned j.goal)
 
 end Same
 
@@ -4783,14 +4807,10 @@ elab_rules : tactic
       Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
-        if let some (n, g, family) := (← get).opened.back? then
-          if 1 < threads && 1 < (← get).opened.size then
-            let work := (← get).opened.reverse
-            modify fun s => { s with opened := #[] }
-            Same.proveAll prove threads true work
-          else
-            modify fun s => { s with opened := s.opened.pop, family }
-            prove n g
+        unless (← get).opened.isEmpty do
+          let work := (← get).opened.reverse
+          modify fun s => { s with opened := #[] }
+          Same.proveAll prove threads true work
           continue
         let pending := (← get).jumps
         if pending.isEmpty then break
@@ -4810,18 +4830,20 @@ elab_rules : tactic
           return seen
         let some i := pending.findIdx? fun (n, _, _) => pending.all fun (n', _, _) => n' == n || !(below n').contains n
           | throwError "svm_same: the blocks call each other"
-        let (n, _, jumps) := pending[i]!
-        modify fun s => { s with jumps := pending.eraseIdx! i }
+        let (n, _, _) := pending[i]!
+        let found ← (pending.filter (·.1 == n)).mapM fun (_, _, js) => Same.reachable js
+        modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
+        let groups := found.filter (!·.isEmpty)
+        let some jumps := groups[0]? | continue
         trace[svm.same] "{n}: {jumps.size} jumps"
         -- The jumps themselves, or the one statement that they have in common.
         let mut goals ← Same.withRoom (Same.join jumps)
         let mut all := jumps
         -- The block's jumps with other constants among their arguments are joined now, too: their statements can
         -- differ in such a constant only.
-        let others := (← get).jumps.filter (·.1 == n)
+        let others := groups.extract 1 groups.size
         unless others.isEmpty do
-          modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
-          for (_, _, more) in others do
+          for more in others do
             goals := goals ++ (← Same.withRoom (Same.join more))
             all := all ++ more
           goals ← Same.withRoom (Same.pairTruths goals)
@@ -4840,8 +4862,8 @@ elab_rules : tactic
           let kept := owner.filter fun f => (owners.filter (· == some f)).size == 1
           let family := kept.getD ((← get).families + 1)
           modify fun s => { s with family, families := max s.families family }
-          if 1 < threads && 1 < goals.size then work := work.push (n, g, family) else prove n g
-        unless work.isEmpty do Same.proveAll prove threads false work
+          work := work.push (n, g, family)
+        Same.proveAll prove threads false work
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
