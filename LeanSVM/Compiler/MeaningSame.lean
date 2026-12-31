@@ -2258,8 +2258,10 @@ partial def sameWritten? (values : Std.HashMap Expr (Expr × Expr)) (a b : Expr)
     let some (v, h) := values[x]? | return none
     let some p ← sameWritten? (values.erase x) (put x v a) (put x v b) names tests | return none
     return some (← mkAppOptM ``Eq.subst #[none, some (← atPlace x), some v, some x, some h, some p])
-  let test (e : Expr) := e.find? fun t => t.isAppOfArity ``ite 5 && (t.getArg! 0).isConstOf ``UInt64 && !t.hasLooseBVars
-  let some t := test a <|> test b | return none
+  -- The same for an `if`: one that both sides have is a word like any other.
+  let test (e other : Expr) := e.find? fun t =>
+    t.isAppOfArity ``ite 5 && (t.getArg! 0).isConstOf ``UInt64 && !t.hasLooseBVars && (other.find? (· == t)).isNone
+  let some t := test a b <|> test b a | return none
   let tests + 1 := tests | return none
   let #[_, c, inst, yes, no] := t.getAppArgs | return none
   let arm (positive : Bool) : MetaM (Option Expr) :=

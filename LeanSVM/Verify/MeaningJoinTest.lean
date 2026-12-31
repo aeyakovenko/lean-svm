@@ -1651,6 +1651,24 @@ theorem sameSides (v3 v66 v69 v130 v147 v131 p q a b c d e f : UInt64)
 
 run_elab amongOthers ``sameSides fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! The same with the word written out, where it has `if`s of its own on both sides: they stay as they are, and only
+the one that a single side has is split on. -/
+
+set_option linter.unusedVariables false in
+theorem sameSidesWritten (v66 v69 v131 p q r a b c d e f : UInt64)
+    (_one : a + b ≤ c) (_two : d + (e - b) ≤ f) (_three : 18446744073709551615 - a - e = q)
+    (_four : d + (e - b) + (q - p) = f)
+    (_is : v131 ≤ if v66 = 0 then
+        (if p ≤ q then p else q) - (if q ≤ r then q else r) - ((if r ≤ p then r else p) + v66)
+      else (if p ≤ q then p else q) - (if q ≤ r then q else r) - ((if r ≤ p then r else p) + v66) + v66)
+    (_not : ¬v131 ≤ (if p ≤ q then p else q) - (if q ≤ r then q else r) - (if r ≤ p then r else p)) : False := by
+  have added (x y z : UInt64) : x - (y + z) + z = x - y := by grind
+  split at _is
+  · next h => exact _not (by simpa [h] using _is)
+  · exact _not (by rwa [added] at _is)
+
+run_elab amongOthers ``sameSidesWritten fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
