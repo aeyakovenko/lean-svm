@@ -1493,6 +1493,30 @@ structure OptStep where
   after  : Func
   deriving Repr, Inhabited
 
+/-- A block that only jumps to an empty test, and is the only one that does, takes the test itself.
+
+    Lean compiles `if (← helper) then ..` to a join `J(p)` that jumps to a block of its own for the test
+    of `p`. `jumpThreadPass` can thread the edges of `J` only when the test is in `J`. -/
+private def mergeTestPass (f : Func) : Func × Bool := Id.run do
+  let mut preds : Std.HashMap BlockId Nat := {}
+  let mut tests : Std.HashMap BlockId Term := {}
+  for b in f.blocks do
+    for s in b.term.succs do preds := preds.insert s (preds.getD s 0 + 1)
+    if b.id != 0 && b.params.isEmpty && b.stmts.isEmpty && b.term.succs.size == 2 &&
+        !b.term.succs.contains b.id then
+      tests := tests.insert b.id b.term
+  let mut changed := false
+  let mut blocks : Array Block := Array.emptyWithCapacity f.blocks.size
+  for b in f.blocks do
+    let mut b' := b
+    if let .jmp t #[] := b.term then
+      if let some test := tests.get? t then
+        if t != b.id && preds.getD t 0 == 1 then
+          b' := { b with term := test.mapUses (edgeArg #[] #[]) }
+          changed := true
+    blocks := blocks.push b'
+  return ({ f with blocks }, changed)
+
 /-- The scalar and CFG passes to a fixed point (bounded to 12 iterations), with every step. -/
 private def optimizeRounds (f : Func) : Func × Array OptStep := Id.run do
   let mut cur := f
@@ -1501,9 +1525,12 @@ private def optimizeRounds (f : Func) : Func × Array OptStep := Id.run do
     let (f1, c1) := forwardOptPass cur
     let cur1 := if c1 then f1 else cur
     if c1 then steps := steps.push ⟨.forwardOpt, cur, cur1⟩
-    let (f2, c2) := jumpThreadPass cur1
-    let cur2 := if c2 then f2 else cur1
-    if c2 then steps := steps.push ⟨.jumpThread, cur1, cur2⟩
+    let (fm, cm) := mergeTestPass cur1
+    let curm := if cm then fm else cur1
+    if cm then steps := steps.push ⟨.inlineTest, cur1, curm⟩
+    let (f2, c2) := jumpThreadPass curm
+    let cur2 := if c2 then f2 else curm
+    if c2 then steps := steps.push ⟨.jumpThread, curm, cur2⟩
     let (f3, c3) := dcePass cur2
     let cur3 := if c3 then f3 else cur2
     if c3 then steps := steps.push ⟨.dce, cur2, cur3⟩
@@ -1511,7 +1538,7 @@ private def optimizeRounds (f : Func) : Func × Array OptStep := Id.run do
     let cur4 := if c4 then f4 else cur3
     if c4 then steps := steps.push ⟨.cfgCleanup, cur3, cur4⟩
     cur := cur4
-    if !c1 && !c2 && !c3 && !c4 then break
+    if !c1 && !cm && !c2 && !c3 && !c4 then break
   return (cur, steps)
 
 /-- `invertLoop?` on every block of `f` that can be the header of a loop. -/

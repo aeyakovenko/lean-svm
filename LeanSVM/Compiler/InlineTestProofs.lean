@@ -47,7 +47,7 @@ def checkInlineTestStepWith (get : BlockId → Option Block) (f f' : Func) (priv
     b.term.usedRegs.toList.all reads &&
     checkInlineTestTerm get private_ b.term b'.term
 
-/-- Translation validator for the last step of `Optimize.invertLoop?`. -/
+/-- Translation validator for `Optimize.mergeTestPass` and the last step of `Optimize.invertLoop?`. -/
 def checkInlineTestStep (f f' : Func) (private_ : List VReg) : Bool :=
   checkInlineTestStepWith (blockTable f.blocks.toList).get f f' private_
 

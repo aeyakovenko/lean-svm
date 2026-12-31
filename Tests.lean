@@ -137,6 +137,7 @@ import LeanSVM.Compiler.AllocBoundTest
 import LeanSVM.Compiler.LowerStackCellTest
 import LeanSVM.Compiler.UnusedResultTest
 import LeanSVM.Compiler.InvertLoopTest
+import LeanSVM.Compiler.MergeTestTest
 import LeanSVM.Compiler.SpillAllocTest
 import LeanSVM.Compiler.InputAddrTest
 import LeanSVM.Compiler.SpillSafeRegionTest
