@@ -2703,11 +2703,14 @@ def callJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
     unless k.isLambda do continue
     let some (pa, ta, va) ← pull? plain 12 | continue
     unless ta.isEmpty && va.isEmpty do continue
+    -- One branch can still have the generated function where the other has what it computes.
+    let pa ← pa.mkEqTrans (← normal pa.expr)
     let (ja, ka) := parts pa.expr
     let found ← lambdaBoundedTelescope k 1 fun xs body => do
       let some x := xs[0]? | return none
       let some (pb, tb, vb) ← pull? body.headBeta 12 | return none
       unless tb.isEmpty && vb.isEmpty do return none
+      let pb ← pb.mkEqTrans (← normal pb.expr)
       let (jb, kb) := parts pb.expr
       unless ka == kb && ja.getAppFn == jb.getAppFn && ja.getAppNumArgs == jb.getAppNumArgs do return none
       let mut y? : Option Expr := none
