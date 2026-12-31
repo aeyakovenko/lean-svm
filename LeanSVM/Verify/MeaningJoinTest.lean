@@ -1644,6 +1644,24 @@ run_elab do
   if (proof.find? fun e => e.isConstOf ``LeanSVM.Compiler.Meaning.walk_cases || e.isConstOf ``Decidable.byCases).isSome then
     throwError "split on a condition that decides nothing"
 
+/-! Two `if`s that ask the same are compared arm by arm, and each arm where it is taken. Without the condition the first
+arms here are `x` and `if s = 0 then x else k`: that comparison failed, and only after it had tried everything below
+(Percolator `closeBroken`, where this cost all there was). -/
+
+theorem armWhereTaken (p : Ptr) (s : UInt8) (x k a b w : UInt64) (value : (if s = 0 then x else k) = a)
+    (value : (if s = 0 then a else k) = b) (value : (if s = 0 then x else b) = w) :
+    rawStoreU64 p w = rawStoreU64 p b := by
+  svm_same [] [] []
+
+open Lean in
+run_elab do
+  let env ← getEnv
+  let uses (n : Name) := ((env.find? n).bind (·.value? (allowOpaque := true))).elim #[] (·.getUsedConstants)
+  let lemmas := (uses ``armWhereTaken).flatMap fun c =>
+    if (``armWhereTaken).isPrefixOf c then #[c] ++ uses c else #[c]
+  unless lemmas.contains ``Compiler.Meaning.ite_same do
+    throwError "the arms were not compared under their condition: {lemmas}"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the

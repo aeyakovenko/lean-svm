@@ -2440,18 +2440,31 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
   if l.isApp && r.isApp && l.getAppFn == r.getAppFn && l.getAppNumArgs == r.getAppNumArgs then
     let saved ← show TacticM _ from saveState
     try
-      -- `congr` would try to compute both sides.
-      let mut proof? : Option Expr := none
-      let mut f := l.getAppFn
       let mut goals := #[]
-      for a in l.getAppArgs, b in r.getAppArgs do
-        if a == b then proof? ← proof?.mapM (mkCongrFun · a)
-        else
-          let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
-          goals := goals.push h.mvarId!
-          proof? := some (← mkCongr (← proof?.getDM (mkEqRefl f)) h)
-        f := .app f a
-      let some proof := proof? | throwError "the same arguments"
+      let proof ← if l.isAppOfArity ``ite 5 && l.getArg! 1 == r.getArg! 1 then
+        -- Two `if`s that ask the same: an arm is compared where it is taken. Without the condition it can be false.
+        let c := l.getArg! 1
+        let arm (holds : Expr) (k : Nat) : SameM (Expr × MVarId) := do
+          let h ← mkFreshExprSyntheticOpaqueMVar (.forallE `hc holds (← mkEq (l.getArg! k) (r.getArg! k)) .default)
+          return (h, (← h.mvarId!.intro1).2)
+        let (yes, yesGoal) ← arm c 3
+        let (no, noGoal) ← arm (mkNot c) 4
+        goals := #[yesGoal, noGoal]
+        mkAppOptM ``ite_same #[l.getArg! 0, c, c, l.getArg! 2, r.getArg! 2, l.getArg! 3, l.getArg! 4, r.getArg! 3,
+          r.getArg! 4, ← mkAppM ``Iff.refl #[c], yes, no]
+      else
+        -- `congr` would try to compute both sides.
+        let mut proof? : Option Expr := none
+        let mut f := l.getAppFn
+        for a in l.getAppArgs, b in r.getAppArgs do
+          if a == b then proof? ← proof?.mapM (mkCongrFun · a)
+          else
+            let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
+            goals := goals.push h.mvarId!
+            proof? := some (← mkCongr (← proof?.getDM (mkEqRefl f)) h)
+          f := .app f a
+        let some proof := proof? | throwError "the same arguments"
+        pure proof
       let branches (e : Expr) : Bool := (e.find? (·.isAppOf ``ite)).isSome
       let asWritten := asWritten || (!l.isAppOf ``ite && (branches l || branches r))
       for g in goals do same g asWritten
