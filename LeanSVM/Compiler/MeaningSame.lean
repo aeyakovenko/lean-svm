@@ -4769,13 +4769,12 @@ neighbours have found. -/
 def reachable (jumps : Array Jump) : SameM (Array Jump) :=
   jumps.filterM fun j => return !(← closeAsLearned j.goal)
 
-/-- Two statements whose blocks are passed more arguments than this that differ are not tried as a pair. In Core's
-`stepOne` the two that belong together differ in two or three, the word that a selection picks among them (lean-svm#173).
--/
-def pairApart : Nat := 8
-
 /-- One statement for the two, by `merge?` alone, or nothing. `join` tries much more, at twenty times the cost, and on
-`stepOne` it found hardly a pair that this does not find. -/
+`stepOne` it found hardly a pair that this does not find.
+
+What only one of the two knows stays in the statement as `merge?` keeps it: under the conditions that tell the two apart,
+or not at all. So the statement can be too weak to prove, and there is no way back to the two: the function is then done
+with its next attempt. The attempt with all joins pairs nothing. -/
 def pairOf? (a b : MVarId) : SameM (Option MVarId) :=
   attempt? do
     let sources ← #[a, b].mapM fun g => g.withContext do return (← sides g).2
@@ -4783,7 +4782,8 @@ def pairOf? (a b : MVarId) : SameM (Option MVarId) :=
     return some (← g.intros).2
 
 /-- Each of the `goals` is tried with the nearest other one, by the block's arguments that differ, and after a refusal
-with the next one. What this leaves and what it has made goes through the same once more. -/
+with the next one. What this leaves and what it has made goes through the same once more. There is no limit on the
+distance: a value that was introduced after a split is another variable in each of the two. -/
 def pairUp (threads : Nat) (goals : Array MVarId) : SameM (Array MVarId) := do
   let mut left := goals
   let mut refused : Std.HashSet (MVarId × MVarId) := {}
@@ -4801,7 +4801,7 @@ def pairUp (threads : Nat) (goals : Array MVarId) : SameM (Array MVarId) := do
         for b in left, bs in args do
           if b == a || used.contains b || refused.contains (a, b) || refused.contains (b, a) then continue
           let apart := (as.zip bs).foldl (fun k (x, y) => if x == y then k else k + 1) 0
-          if apart ≤ pairApart && best.all (apart < ·.1) then best := some (apart, b)
+          if best.all (apart < ·.1) then best := some (apart, b)
         if let some (_, b) := best then
           used := used.insert a |>.insert b
           pairs := pairs.push (a, b)
@@ -5013,7 +5013,7 @@ elab_rules : tactic
         let mut made ← Same.apartAll threads (groups.map fun js => (js.map (·.goal), Same.withRoom (Same.join js)))
         -- Where two chains of blocks meet, a join of many jumps can leave each with a partner that it was not tried
         -- with: without this the statements double there, and at each such place again.
-        if Same.manyJumps ≤ all.size then
+        if Same.manyJumps ≤ all.size && !(← read).allJoins then
           made ← (groups.zip made).mapM fun (js, gs) => Same.pairSingles threads js gs
         let mut goals := made.flatten
         unless others.isEmpty do
