@@ -3380,10 +3380,10 @@ def mergeNamed? (common : FVarIdHashSet) (goals : Array MVarId) : MetaM (Option 
     let mine := (collectFVars {} t0).fvarIds.foldl (·.insert ·) ({} : FVarIdHashSet)
     let theirs := (collectFVars {} t).fvarIds.foldl (·.insert ·) ({} : FVarIdHashSet)
     for i in [0:props0.size] do
-      if got[i]!.isNone && !byItself types0[i]! && onlyAbout mine.contains types0[i]! then return none
+      if got[i]!.isNone && !byItself types0[i]! && (collectFVars {} types0[i]!).fvarIds.any mine.contains then return none
     for j in [0:props.size] do
       unless used.contains j do
-        if !byItself types[j]! && onlyAbout theirs.contains types[j]! then return none
+        if !byItself types[j]! && (collectFVars {} types[j]!).fvarIds.any theirs.contains then return none
   -- the variables and hypotheses that the statement binds
   let mut wanted : FVarIdHashSet := (collectFVars {} t0).fvarIds.foldl (·.insert ·) {}
   for i in [0:props0.size] do
