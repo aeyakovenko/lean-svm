@@ -2104,8 +2104,8 @@ def replay (source : MonoProgram) (p : Program) :
           unless ps.length == 2 do throw "joined replay field arity"
           let fields := ps.zip [.reg payload, .erased]
           let baseVars := vars.filter (fun q => !ps.contains q.1)
-          let armVars := if ctor == 1 && !ps.contains discr then
-            fields ++ (discr, .ctorTag 1 [.reg payload, .erased]) ::
+          let armVars := if !ps.contains discr then
+            fields ++ (discr, .ctorTag ctor [.reg payload, .erased]) ::
               baseVars.filter (fun q => q.1 != discr)
           else fields ++ baseVars
           let arm ← replay source p fuel body ⟨loc.helperLabel?, tgt, 0⟩ armVars jpMap kont depth none

@@ -1831,9 +1831,9 @@ def joinedArmFast (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
   unfold joinedArm joinedArmFast
   simp only [VarMap.allMem_eq, LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
-/-- One joined-result error arm binds `[.reg payload, .erased]` and may also narrow the
-    scrutinee `d` to `.ctorTag 1 [.reg payload, .erased]` when not shadowed by `ps`. -/
-def joinedErrArm (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
+/-- One joined-result arm binds `[.reg payload, .erased]` and may also narrow the
+    scrutinee `d` to `.ctorTag ctor [.reg payload, .erased]` when not shadowed by `ps`. -/
+def joinedStepArm (ctor : Nat) (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
     (ps : List MonoVar) (body : MonoCode) (tgt : BlockId) : Bool :=
   listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
@@ -1841,11 +1841,11 @@ def joinedErrArm (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
       decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && s.varMap.all (fun p =>
         if p.1 ∈ ps then decide (p ∈ ps.zip [.reg payload, .erased])
-        else decide (p ∈ n.varMap ∨ p = (d, .ctorTag 1 [.reg payload, .erased])))
+        else decide (p ∈ n.varMap ∨ p = (d, .ctorTag ctor [.reg payload, .erased])))
     | _, _ => false
 
-/-- Runtime form of `joinedErrArm`: linear-time `jpMap`/`varMap` checks. -/
-def joinedErrArmFast (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
+/-- Runtime form of `joinedStepArm`: linear-time `jpMap`/`varMap` checks. -/
+def joinedStepArmFast (ctor : Nat) (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
     (ps : List MonoVar) (body : MonoCode) (tgt : BlockId) : Bool :=
   listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
     match ctx.cert.nodes[i]?, blockAt ctx n tgt with
@@ -1853,13 +1853,15 @@ def joinedErrArmFast (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : V
       decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
       LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
       LowerEdgeFast.varMapBindOrMemExtraFast ps [.reg payload, .erased]
-        (d, .ctorTag 1 [.reg payload, .erased]) s.varMap n.varMap
+        (d, .ctorTag ctor [.reg payload, .erased]) s.varMap n.varMap
     | _, _ => false
 
-@[csimp] theorem joinedErrArm_eq_fast : @joinedErrArm = @joinedErrArmFast := by
-  funext ctx n d payload ps body tgt
-  unfold joinedErrArm joinedErrArmFast
+@[csimp] theorem joinedStepArm_eq_fast : @joinedStepArm = @joinedStepArmFast := by
+  funext ctor ctx n d payload ps body tgt
+  unfold joinedStepArm joinedStepArmFast
   simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemExtraFast_eq]
+
+abbrev joinedErrArm := joinedStepArm 1
 
 /-- Dispatch a dynamic SvmStep using the actual zero-tag branch. -/
 def checkJoinedStepCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -1868,23 +1870,23 @@ def checkJoinedStepCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
     match n.varMap.lookup? d, termAt ctx n with
     | some (.joinedStep tag payload), some (.brCmpImm .eq r imm ok ys err ns) =>
       decide (tag = r ∧ imm = 0 ∧ ys = #[] ∧ ns = #[]) &&
-        joinedArm ctx n payload ps okBody ok && joinedErrArm ctx n d payload qs errBody err
+        joinedStepArm 0 ctx n d payload ps okBody ok && joinedStepArm 1 ctx n d payload qs errBody err
     | _, _ => false
   | _ => false
 
-theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar} {payload : VReg}
+theorem joinedStepArm_sound {ctor : Nat} {ctx : LowerCtx} {n : LowerNode} {d : MonoVar} {payload : VReg}
     {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
     {ks : List CallFrameRel} {x : Input} {env env' : MonoEnv} {k : MonoKont}
     {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor} {t : Term}
-    (hA : joinedErrArm ctx n d payload ps body tgt = true)
+    (hA : joinedStepArm ctor ctx n d payload ps body tgt = true)
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
-    (hd : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]))
+    (hd : env.vars d = some (.ctor ctor [.scalar (ic.st.vregs payload), .erased]))
     (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
     ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
-  simp only [joinedErrArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
+  simp only [joinedStepArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
@@ -1918,6 +1920,20 @@ theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar} {paylo
     · rw [hst, bindAll_jps env ps _ env' hbind]
       exact jp_subset hjpsub hj
   next => contradiction
+
+theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar} {payload : VReg}
+    {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
+    {ks : List CallFrameRel} {x : Input} {env env' : MonoEnv} {k : MonoKont}
+    {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor} {t : Term}
+    (hA : joinedErrArm ctx n d payload ps body tgt = true)
+    (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
+    (hd : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]))
+    (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
+    (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+      StateRel ctx n' ks' x (.running body env' k mc) ic' cs' :=
+  joinedStepArm_sound hA hrel hd hbind hT hE
 
 theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} {payload : VReg}
     {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
@@ -1986,12 +2002,14 @@ theorem checkJoinedStepCases_sound {ctx : LowerCtx} {n : LowerNode}
         by_cases hz : ic.st.vregs tag = 0
         · simp [casesTarget, he, hz, selectAlt] at htake
           obtain ⟨e, hb, rfl, rfl⟩ := htake
-          exact joinedArm_sound hok hr hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
+          have he' : env.vars d = some (.ctor 0 [.scalar (ic.st.vregs payload), .erased]) := by
+            simpa [hz] using he
+          exact joinedStepArm_sound hok hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
         · simp [casesTarget, he, hz, selectAlt] at htake
           obtain ⟨e, hb, rfl, rfl⟩ := htake
           have he' : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]) := by
             simpa [hz] using he
-          exact joinedErrArm_sound herr hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
+          exact joinedStepArm_sound herr hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
     next => contradiction
   next => contradiction
 

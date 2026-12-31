@@ -7355,15 +7355,16 @@ partial def lowerCode
 
     -- Case 3: Dynamic tagged constructor (e.g. `SvmStep`, `Option`, `Except` across a join/loop/call!)
     | .dynCtor tagReg payloads ctorLayouts? =>
-      lowerSwitch tagReg payloads ctorLayouts? cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      let refine? := if cs.typeName == ``LeanSVM.SvmStep && payloads.size == 1 then some cs.discr else none
+      lowerSwitch refine? tagReg payloads ctorLayouts? cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
 
     -- Case 4: Dynamic scalar (`Bool`, `UInt8/64`, payload-free enum tag)
     | .reg tagReg =>
-      lowerSwitch tagReg #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch none tagReg #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
 
     | .natLit n =>
       let r ← emitCheckedNatLit n
-      lowerSwitch r #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch none r #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
 
     | .erased =>
       if cs.alts.size == 1 then lowerAlt cs.alts[0]! #[]
@@ -7396,7 +7397,7 @@ where
         "cannot be unwrapped without a tag check (lean-svm#60)")
     | other => valToReg other
 
-  lowerSwitch (tagReg : VReg) (payloadRegs : Array VReg)
+  lowerSwitch (refineDiscr? : Option FVarId) (tagReg : VReg) (payloadRegs : Array VReg)
       (ctorLayouts? : Option (Array (Array ValLayout))) (alts : Array (Alt .pure))
       (envMap : Std.HashMap FVarId Val) (jpMap : Std.HashMap FVarId JpInfo)
       (onReturn : Val → LowerM Unit) (fuel : Nat) (isDirectEntryRet : Bool) : LowerM Unit := do
@@ -7415,6 +7416,7 @@ where
       | .alt ctorName params body _ =>
         let cidx := getCtorIdx env ctorName
         let mut m := envMap
+        let mut unpacked : Array Val := #[]
         match ctorLayouts? with
         | some cls =>
           if hC : cidx < cls.size then
@@ -7424,9 +7426,11 @@ where
               if hF : idx < fls.size then
                 let (fv, nextPos) ← liftUnpack (unpackValFromRegs fls[idx] payloadRegs pos)
                 m := m.insert params[idx]!.fvarId fv
+                unpacked := unpacked.push fv
                 pos := nextPos
               else if isErasedType params[idx]!.type then
                 m := m.insert params[idx]!.fvarId .erased
+                unpacked := unpacked.push .erased
               else
                 throw s!"constructor '{ctorName}' expects non-erased field '{params[idx]!.binderName}' (idx {idx}) missing from layout"
           else
@@ -7435,14 +7439,24 @@ where
           for idx in [0:params.size] do
             if hP : idx < payloadRegs.size then
               match computeLayout? env params[idx]!.type with
-              | some .erased => m := m.insert params[idx]!.fvarId .erased
-              | some .scalar | some .enumTag => m := m.insert params[idx]!.fvarId (.reg payloadRegs[idx])
+              | some .erased =>
+                m := m.insert params[idx]!.fvarId .erased
+                unpacked := unpacked.push .erased
+              | some .scalar | some .enumTag =>
+                let fv := Val.reg payloadRegs[idx]
+                m := m.insert params[idx]!.fvarId fv
+                unpacked := unpacked.push fv
               | _ =>
                 throw s!"cannot unpack non-scalar field '{params[idx]!.binderName}' (type `{params[idx]!.type}`) of '{ctorName}' without layout metadata"
             else if isErasedType params[idx]!.type then
               m := m.insert params[idx]!.fvarId .erased
+              unpacked := unpacked.push .erased
             else
               throw s!"cannot unpack non-erased field '{params[idx]!.binderName}' (idx {idx}, type `{params[idx]!.type}`) of '{ctorName}' from scalar/payload-free value"
+        if let some d := refineDiscr? then
+          if !params.any (·.fvarId == d) && !(params[0]?.any (·.type.isConstOf ``Bool)) then
+            if let #[.reg _, .erased] := unpacked then
+              m := m.insert d (.ctorVal cidx unpacked)
         lowerCode body m jpMap onReturn fuel isDirectEntryRet
       | .default body | .ctorAlt _ body _ =>
         lowerCode body envMap jpMap onReturn fuel isDirectEntryRet

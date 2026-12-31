@@ -1080,20 +1080,20 @@ theorem joinedArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n] {payl
       exact jp_subset hjpsub hj
   next => contradiction
 
-theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
+theorem joinedStepArm_sound {ctor : Nat} {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
     {d : MonoVar} {payload : VReg}
     {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
     {ks : List CallFrameRel} {x : Input} {env env' : MonoEnv} {k : MonoKont}
     {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor} {t : Term}
-    (hA : joinedErrArm ctx n d payload ps body tgt = true)
+    (hA : LowerControl.joinedStepArm ctor ctx n d payload ps body tgt = true)
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
-    (hd : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]))
+    (hd : env.vars d = some (.ctor ctor [.scalar (ic.st.vregs payload), .erased]))
     (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
     (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
     ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
       StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
       StateRel ctx n' ks' x (.running body env' k mc) ic' cs' := by
-  simp only [joinedErrArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
+  simp only [LowerControl.joinedStepArm, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true] at hA
   obtain ⟨⟨hnd, _⟩, i, hi, ha⟩ := hA
   split at ha
   next s tb hn htb =>
@@ -1129,6 +1129,21 @@ theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
       exact jp_subset hjpsub hj
   next => contradiction
 
+theorem joinedErrArm_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
+    {d : MonoVar} {payload : VReg}
+    {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
+    {ks : List CallFrameRel} {x : Input} {env env' : MonoEnv} {k : MonoKont}
+    {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor} {t : Term}
+    (hA : joinedErrArm ctx n d payload ps body tgt = true)
+    (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
+    (hd : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]))
+    (hbind : bindAll env ps [.scalar (ic.st.vregs payload), .erased] = some env')
+    (hT : termAt ctx n = some t) (hE : evalIRTerm t ic.st = .jump tgt #[]) :
+    ∃ j ∈ ctx.succsOf n, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+      StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+      StateRel ctx n' ks' x (.running body env' k mc) ic' cs' :=
+  joinedStepArm_sound hA hrel hd hbind hT hE
+
 theorem checkJoinedStepCases_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard ctx n]
     (h : checkJoinedStepCases ctx n = true) : NodeSimulation ctx n := by
   unfold checkJoinedStepCases at h
@@ -1154,12 +1169,14 @@ theorem checkJoinedStepCases_sound {ctx : LowerCtx} {n : LowerNode} [JumpGuard c
         by_cases hz : ic.st.vregs tag = 0
         · simp [casesTarget, he, hz, selectAlt] at htake
           obtain ⟨e, hb, rfl, rfl⟩ := htake
-          exact joinedArm_sound hok hr hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
+          have he' : env.vars d = some (.ctor 0 [.scalar (ic.st.vregs payload), .erased]) := by
+            simpa [hz] using he
+          exact joinedStepArm_sound hok hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
         · simp [casesTarget, he, hz, selectAlt] at htake
           obtain ⟨e, hb, rfl, rfl⟩ := htake
           have he' : env.vars d = some (.ctor 1 [.scalar (ic.st.vregs payload), .erased]) := by
             simpa [hz] using he
-          exact joinedErrArm_sound herr hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
+          exact joinedStepArm_sound herr hr he' hb ht (by simp [evalIRTerm, CmpOp.evalU64, hzext, hz])
     next => contradiction
   next => contradiction
 

@@ -65,3 +65,6 @@ lake env .lake/build/bin/lean-svm build Examples.JoinConstantReplay Examples.Joi
 # A record chosen by an `if` and used after it.
 lake env .lake/build/bin/lean-svm build Examples.RecordJoinProgramReplay Examples.RecordJoinProgramReplay.entry \
   -o build/record_join.so --certify
+# Outlined call of `Math.mulDiv64Ceil` reusing the `SvmStep` scrutinee on the `ok` branch (lean-svm#225).
+lake env .lake/build/bin/lean-svm build Examples.MulDivCeilReplay Examples.MulDivCeilReplay.out \
+  -o build/muldiv64_ceil.so --certify
