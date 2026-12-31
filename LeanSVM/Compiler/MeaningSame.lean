@@ -459,6 +459,8 @@ structure Env where
   allJoins : Bool
   /-- Whether every condition that a jump passes on is decided there, also an equation that the block only hands on. -/
   splitPassed : Bool := false
+  /-- The conditions that `callJump` has not split on: a jump that passes one of them on does not decide it either. -/
+  leftOpen : Array Expr := #[]
   /-- The count of heartbeats at which the attempt with all joins gives up. -/
   deadline : Nat
 
@@ -2838,9 +2840,10 @@ partial def callJump (g : MVarId) : SameM Bool := g.withContext do
   if a == b then h.mvarId!.assign (← mkEqRefl a) else
     let known ← conditions
     same (← change h.mvarId! (← takeBranches known a) (← settle known b))
+  let c := (← normal (l.getArg! 1)).expr
   let hf ← withLocalDeclD `x α fun x => do
     let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (f.beta #[x]) (k.beta #[x]))
-    walk m.mvarId!
+    withReader (fun env => { env with leftOpen := env.leftOpen.push c }) <| walk m.mvarId!
     mkLambdaFVars #[x] m
   let both ← app ``walk_bind #[none, none, none, none, f, k, h, hf]
   g.assign (← mkEqTrans hl (← mkEqTrans both (← mkEqSymm hr)))
@@ -2898,6 +2901,7 @@ partial def walk (g : MVarId) : SameM Unit := do
             -- choose by it are then not related: a function that fails is done once more with `splitPassed`. A
             -- comparison is never left open.
             unless env.splitPassed || c.eq?.isNone || usesItself (← getEnv) env.blocks n k do continue
+            if ← env.leftOpen.anyM fun d => withReducible <| isDefEq d c then continue
             let i ← if c == a then pure inst else synthInstance (mkApp (mkConst ``Decidable) c)
             return ← decideBy c i g
           let args := jump.getAppArgs
