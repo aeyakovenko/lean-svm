@@ -447,7 +447,8 @@ def closed (g : MVarId) : MetaM (Expr × Nat) := g.withContext do
 /-- Local run only: the goal of a block, loadable. -/
 def keepGoal (name : String) (n : Name) (g : MVarId) : MetaM Unit := do
   let some dir ← IO.getEnv "STOPS" | return
-  let name := if name == "current.goal" then s!"current.{← IO.getTID}.goal" else name
+  let tid ← IO.getTID
+  let name := if name == "current.goal" then s!"current.{tid}.goal" else name
   let (t, k) ← closed g
   try pickle (System.FilePath.join dir name).toString (n, t, k)
   catch _ => pure ()
