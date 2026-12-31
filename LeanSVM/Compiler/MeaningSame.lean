@@ -5463,6 +5463,9 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
             pairs := pairs.push (a, b, v)
             words := words.push k
         k := k + 1
+      -- Only where the block has split and passes on which way it went: two jumps that differ in words alone can come
+      -- from a split of the source, and their one statement would be another one.
+      if flags.isEmpty then return none
       let l := onto (mkAppN jy.getAppFn args)
       let β ← inferType ry
       -- Before what follows an `if` was written into its branches, the two sources were one, with another word: that
