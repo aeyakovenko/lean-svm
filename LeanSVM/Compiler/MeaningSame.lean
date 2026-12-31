@@ -452,6 +452,16 @@ structure Fact where
   holds : Bool
   proof : Expr
 
+/-- A settled form of a fact, as `settledConditions` keeps it. -/
+structure Form where
+  /-- The proofs of the other facts that it was settled with. -/
+  used : Std.HashSet Expr
+  fact : Fact
+  /-- The variables of its condition and its proof, and the terms in its condition: each is asked for at every later
+  split, and both are long to walk. -/
+  variables : Array FVarId
+  parts : Std.HashSet Expr
+
 /-- A jump to a join point. -/
 structure Jump where
   /-- Its source is as it is written. -/
@@ -504,9 +514,8 @@ structure State where
   decided : Std.HashMap (Expr × Array Expr) (Option Fact) := {}
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
   apart : Std.HashSet (JumpKey × JumpKey) := {}
-  /-- The settled form of a fact with an `if`, by the proof of the fact, with the proofs of the other facts it was
-  settled with. The latest is first. -/
-  nested : Std.HashMap Expr (List (Std.HashSet Expr × Fact)) := {}
+  /-- The settled forms of a fact with an `if`, by the proof of the fact. The latest is first. -/
+  nested : Std.HashMap Expr (List Form) := {}
   /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
@@ -1505,8 +1514,19 @@ def change (g : MVarId) (l r : Simp.Result) : MetaM MVarId := g.withContext do
   g.assign proof
   return g'.mvarId!
 
-/-- Whether what `f` says can change the form of `e`: one of the things it compares stands there. -/
-def concerns (f : Fact) (e : Expr) : Bool :=
+/-- The terms that stand in `e`, itself among them, each once. -/
+def termsIn (e : Expr) (found : Std.HashSet Expr := {}) : Std.HashSet Expr :=
+  if found.contains e then found else
+  let found := found.insert e
+  match e with
+  | .app f a => termsIn a (termsIn f found)
+  | .lam _ d b _ | .forallE _ d b _ => termsIn b (termsIn d found)
+  | .letE _ t v b _ => termsIn b (termsIn v (termsIn t found))
+  | .mdata _ b | .proj _ _ b => termsIn b found
+  | _ => found
+
+/-- Whether what `f` says can change the form of a term: one of the things it compares stands among its `parts`. -/
+def concerns (f : Fact) (parts : Std.HashSet Expr) : Bool :=
   let c := f.cond.not?.getD f.cond
   let compared := match c.getAppFnArgs with
     | (``Eq, #[_, a, b]) => #[a, b]
@@ -1515,7 +1535,7 @@ def concerns (f : Fact) (e : Expr) : Bool :=
     | _ => #[c]
   -- A constant such as `true` or `0` stands everywhere.
   let compared := compared.filter (·.hasFVar)
-  compared.isEmpty || compared.any fun x => (e.find? (· == x)).isSome
+  compared.isEmpty || compared.any parts.contains
 
 /-- What is known, where a condition that has an `if` itself is in its form under the others.
 
@@ -1528,27 +1548,29 @@ def settledConditions : SameM (Array Fact) := do
   let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
   let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
   let lctx ← getLCtx
-  let inScope (e : Expr) : Bool := (collectFVars {} e).fvarIds.all lctx.contains
   let mut equations := none
   let mut out := plain
   for f in nested do
     let entries := (← get).nested.getD f.proof []
     -- An entry of a sibling case can rest on facts that are not known here.
-    let here := entries.filter fun (used, out) =>
-      used.toList.all proofs.contains && inScope out.proof && inScope out.cond
-    let still := here.find? fun (used, old) => !plain.any fun g => !used.contains g.proof && concerns g old.cond
-    if let some (_, old) := still then
-      out := out.push old
+    let here := entries.filter fun old =>
+      old.used.toList.all proofs.contains && old.variables.all lctx.contains
+    let still := here.find? fun old => !plain.any fun g => !old.used.contains g.proof && concerns g old.parts
+    if let some old := still then
+      out := out.push old.fact
       continue
-    let start := (here.head?.map (·.2)).getD f
+    let start := (here.head?.map (·.fact)).getD f
     let values ← equations.getDM valueEquations
     equations := some values
     let c ← settle plain start.cond values
     let new := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
+    let before := termsIn start.cond
+    let after := termsIn new.cond
+    let inProof := termsIn new.proof
     let used : Std.HashSet Expr := plain.foldl (init := {}) fun s g =>
-      if concerns g start.cond || concerns g new.cond || (new.proof.find? (· == g.proof)).isSome then s.insert g.proof
-      else s
-    modify fun s => { s with nested := s.nested.insert f.proof ((used, new) :: entries) }
+      if concerns g before || concerns g after || inProof.contains g.proof then s.insert g.proof else s
+    let variables := (collectFVars (collectFVars {} new.proof) new.cond).fvarIds
+    modify fun s => { s with nested := s.nested.insert f.proof (⟨used, new, variables, after⟩ :: entries) }
     out := out.push new
   return out
 
