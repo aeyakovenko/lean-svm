@@ -1620,6 +1620,16 @@ run_elab do
       unless may #[named, below, above] next y do throwError "two inequalities did not count as an equation"
       if may #[named, below] next y then throwError "one inequality counted as an equation"
 
+/-- A word that a fact gives only through a condition that another fact decides: `x` is 0 here. A statement of a long
+function has some hundred other names, and `simp_all` gets too little room there to find it. -/
+theorem chosenByFacts (f : UInt64 → SolanaM Unit) (tag x y : UInt64)
+    (h1 : (if tag >>> 8 &&& 255 = 1 then x else 0) = 0) (h2 : tag >>> 8 &&& 255 = 1) :
+    f (x + (0 - y)) = f (0 - y) := by
+  run_tac
+    for _ in [0:100] do
+      Lean.Elab.Tactic.evalTactic (← `(tactic| obtain ⟨_, _, _⟩ : ∃ u v : UInt64, u ≤ v := ⟨0, 0, by decide⟩))
+  svm_same [] [] []
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the

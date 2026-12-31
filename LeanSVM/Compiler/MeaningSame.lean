@@ -2267,6 +2267,24 @@ partial def operation? (e : Expr) : SameM (Option Name) := do
   unless c.type.getForallBody.isAppOf ``SolanaM do return none
   return some n
 
+/-- A fact can give a word of `a` or `b` only through a condition: `(if c then x else 0) = 0`, where `c` is known.
+The equations that such facts say when the conditions are read as known, each as the word, its number and the proof.
+Only the facts that name a variable of `a` or `b` are read. -/
+def chosenNumbers (a b : Expr) : SameM (Array (Expr × Expr × Expr)) := do
+  let vars : FVarIdSet := (collectFVars (collectFVars {} a) b).fvarIds.foldl (init := {}) fun s x => s.insert x
+  let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
+  let mut out := #[]
+  for f in nested do
+    unless f.holds do continue
+    let some (_, i, v) := f.cond.eq? | continue
+    unless i.isAppOfArity ``ite 5 && v.nat?.isSome && mentions vars.contains i do continue
+    let c ← settle plain f.cond
+    let some (_, w, n) := c.expr.eq? | continue
+    unless w.isFVar && vars.contains w.fvarId! && n.nat?.isSome do continue
+    let h ← mkOfEqTrue (← mkEqTrans (← mkEqSymm (← c.getProof)) f.proof)
+    out := out.push (w, n, h)
+  return out
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
@@ -2317,6 +2335,16 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
         let (l, r) ← sides g
         let known ← settledConditions
         same (← change g (← takeBranches known l) (← settle known r))
+    if ← isWord l then
+      let numbers ← chosenNumbers l r
+      unless numbers.isEmpty do
+        let l' ← replaceBy numbers l
+        let r' ← replaceBy numbers r
+        -- A sum with 0 is left over, which the steps below do not all see where much is known.
+        if let some h ← byTests? l'.expr r'.expr 0 then
+          g.assign (← mkEqTrans (← l'.getProof) (← mkEqTrans h (← mkEqSymm (← r'.getProof))))
+          return
+        return ← same (← change g l' r')
     -- The body of a loop. For a word or a store this could compute without end.
     if l.isLambda || r.isLambda then
       if ← isDefEq l r then g.assign (← mkEqRefl l); return
