@@ -10,6 +10,7 @@ The generated function has the shape of the lowered code; a program's own `def` 
 set_option autoImplicit false
 
 initialize Lean.registerTraceClass `svm.same
+initialize Lean.registerTraceClass `svm.same.refused
 
 /-- For tests only: `svm_same` leaves out its first attempt, the plain joins, and does the function with all joins at
 once. So a test can state what a rule of the second attempt makes of a function that the plain joins prove too. -/
@@ -502,6 +503,15 @@ structure Learned where
   constants : Array Name
   proof : Expr
 
+/-- What a search of `closeOrFail` is about: the hypotheses in order, with the names that say what one is for, and the
+splits that are left. The goal is not part of it: the search closes a goal only by a contradiction in the hypotheses.
+Variables are numbered by their place, so that the same question is known again after a restore, where a variable that
+was introduced since has another name. -/
+structure Asked where
+  hyps : Array (Name × Expr × Option Expr)
+  splits : Nat
+  deriving BEq, Hashable
+
 structure State where
   /-- The `family` of the jumps of the statement that is being walked, and the last number given. -/
   family : Nat := 0
@@ -541,6 +551,9 @@ structure State where
   sameAt : Std.HashMap (Expr × Expr) (Option Expr) := {}
   /-- What has been found to be contradictory, by the last of its statements. -/
   learned : Std.HashMap Expr (Array Learned) := {}
+  /-- What `closeOrFail` has refused in the statement that is being proved. A refused attempt restores the goals but
+  not this, and the next way to the statement comes to the same leaves. -/
+  refused : Std.HashSet Asked := {}
 
 abbrev SameM := ReaderT Env <| StateRefT State TacticM
 
@@ -2228,6 +2241,18 @@ def chosenValue? : MetaM (Option (Expr × Expr)) := do
     return some (c, a.getArg! 2)
   return none
 
+def asked (g : MVarId) (splits : Nat) : MetaM Asked := g.withContext do
+  let mut vars := #[]
+  let mut hyps := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let name := d.userName.eraseMacroScopes
+    let name := if name == valueName || name == impliedName then name else .anonymous
+    let value ← (d.value? (allowNondep := true)).mapM fun v => return (← instantiateMVars v).abstract vars
+    hyps := hyps.push (name, (← instantiateMVars d.type).abstract vars, value)
+    vars := vars.push d.toExpr
+  return ⟨hyps, splits⟩
+
 mutual
 
 /-- `closeOrFail` with 0 put in for the word `u`, which `h` shows to be 0. -/
@@ -2265,6 +2290,10 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
     let some wrong := wrong | return ← withZero g u h splits
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
+  let question ← asked g splits
+  if (← get).refused.contains question then
+    trace[svm.same.refused] "refused before"
+    throwTacticEx `svm_same g "values differ"
   -- A value that an `if` chose can be against a fact only with the condition put in everywhere. That is tried before
   -- the splits, which are on the first conditions that they meet and fail slowly where it is the case.
   if splits > 0 then
@@ -2285,7 +2314,13 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
       try
         let some (u, h, wrong) ← zeroWord? | throwError "svm_same: no word is 0"
         if let some wrong := wrong then m.assign wrong else withZero m u h splits
-      catch _ => throwTacticEx `svm_same g "values differ"
+      catch _ =>
+        -- A search that was stopped says nothing about the question.
+        Core.checkInterrupted
+        Core.checkMaxHeartbeats "svm_same"
+        trace[svm.same.refused] "searched"
+        modify fun s => { s with refused := s.refused.insert question }
+        throwTacticEx `svm_same g "values differ"
   let wrong ← instantiateMVars (mkMVar m)
   learn wrong
   g.assign (← mkFalseElim (← g.getType) wrong)
@@ -4692,7 +4727,8 @@ private def localConstants (env : Environment) : Array Name := env.constants.map
 /-- Proves the one statement, and with `drain` also all that it opens, the latest first. -/
 private def proveOne (prove : Name → MVarId → SameM Unit) (drain : Bool) (w : Work) : SameM Unit := do
   let (n, g, family) := w
-  modify fun s => { s with family }
+  -- Each statement on its own, so that what it finds does not depend on what was proved on the same thread before.
+  modify fun s => { s with family, refused := {} }
   prove n g
   if drain then
     repeat
@@ -4717,7 +4753,7 @@ def apart {α : Type} [Inhabited α] (threads : Nat) (work : Array (Array MVarId
   let named ← env.named.mapM (·.get)
   let left := env.deadline - (← IO.getNumHeartbeats)
   -- The state that every statement starts from.
-  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0 }
+  let start : State := { before with opened := #[], jumps := #[], lemmas := #[], failed := #[], gaveUp := 0, refused := {} }
   let tacticContext ← readThe Tactic.Context
   let tacticState ← getThe Tactic.State
   let termContext ← readThe Term.Context

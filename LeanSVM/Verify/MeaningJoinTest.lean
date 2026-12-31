@@ -1672,6 +1672,27 @@ theorem keptPremise (p : Ptr) (x y w a b c d : UInt64) (hc : ¬x = 0) (hc : ¬x 
     rawStoreU64 p ((if a ≤ b then 0 else 1) + (if c ≤ d then 0 else 65536)) = rawStoreU64 p 0 := by
   svm_same [] [] []
 
+/-! A statement that fails is tried in two ways, part by part and then by splitting, and both come to the same facts.
+They are searched for a contradiction once, here for `y ≠ z` of the second arm, in each attempt that is made at a
+function. -/
+
+open Lean Elab Term in
+run_elab do
+  let type ← elabType (← `(∀ (p : Ptr) (s : UInt8) (x y z : UInt64),
+    (if s = 0 then rawStoreU64 p x else rawStoreU64 p y) = (if s = 0 then rawStoreU64 p x else rawStoreU64 p z)))
+  let said ← withOptions (·.insert `trace.svm.same.refused (.ofBool true)) do
+    let goal ← Meta.mkFreshExprSyntheticOpaqueMVar type
+    let messages := (← getThe Core.State).messages
+    discard <| Tactic.run goal.mvarId! do
+      try Tactic.evalTactic (← `(tactic| (intros; svm_same [] [] [])))
+      catch _ => pure ()
+    modifyThe Core.State ({ · with messages })
+    (← getTraceState).traces.toList.mapM fun t => t.msg.toString
+  let searched := (said.filter (·.endsWith "searched")).length
+  let again := (said.filter (·.endsWith "refused before")).length
+  unless searched != 0 && searched == again do
+    throwError "searched {searched} times, known again {again} times: {said}"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
