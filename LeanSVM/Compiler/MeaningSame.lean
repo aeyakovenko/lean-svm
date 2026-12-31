@@ -4830,8 +4830,9 @@ elab_rules : tactic
           return seen
         let some i := pending.findIdx? fun (n, _, _) => pending.all fun (n', _, _) => n' == n || !(below n').contains n
           | throwError "svm_same: the blocks call each other"
-        let (n, _, _) := pending[i]!
-        let found ← (pending.filter (·.1 == n)).mapM fun (_, _, js) => Same.reachable js
+        let (n, _, jumps) := pending[i]!
+        let beside := (pending.eraseIdx! i).filter (·.1 == n)
+        let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
         let groups := found.filter (!·.isEmpty)
         let some jumps := groups[0]? | continue
