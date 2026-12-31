@@ -3245,6 +3245,13 @@ partial def walk (g : MVarId) : SameM Unit := do
           else if let some f ← (← conditions).findM? fun f => withReducible <| isDefEq f.cond c then
             let h ← mkExpectedTypeHint f.proof (← mkEq c (mkConst (if f.holds then ``True else ``False)))
             decided? := some ⟨a, f.holds, ← mkEqTrans same h⟩
+          -- A family passes `¬d` where the block passed `False` for `d`: what is known is about `d`.
+          if let (none, some d) := (decided?, c.not?) then
+            if let some f ← (known ++ (← conditions)).findM? fun f => withReducible <| isDefEq f.cond d then
+              let h ← if f.holds then
+                  app ``eq_false #[c, ← app ``not_not_intro #[d, ← mkOfEqTrue f.proof]]
+                else app ``eq_true #[c, ← mkOfEqFalse f.proof]
+              decided? := some ⟨a, !f.holds, ← mkEqTrans same h⟩
           let some f := decided? | do
             -- A block that only passes the condition on does not need it decided: the split would only make jumps.
             -- An equation is left open at first. This can lose a proof, since words that later blocks or the source
@@ -5544,7 +5551,11 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
         if let some q := shared then right ← mkEqTrans (← mkEqSymm (at' q)) right
         let (wantL, wantR) ← sides side.goal
         let proof ← mkEqTrans (← mkEqSymm left) (← mkEqTrans applied right)
-        side.goal.assign (← mkExpectedTypeHint proof (← mkEq wantL wantR))
+        let want ← mkEq wantL wantR
+        -- A wrong proof would be found by the kernel only, at the end of the whole run.
+        Meta.check proof
+        unless ← isDefEq (← inferType proof) want do throwError "svm_same: the two jumps do not follow{indentExpr want}"
+        side.goal.assign (← mkExpectedTypeHint proof want)
       prove yes true
       prove no false
       let known := yes.known.filter fun f => early f.cond && early f.proof
