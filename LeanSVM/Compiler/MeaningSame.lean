@@ -56,21 +56,21 @@ theorem src_ite_bind {α β : Type} (c : Prop) [Decidable c] (x y : SolanaM α) 
     (if c then x else y) >>= f = if c then x >>= f else y >>= f := by split <;> rfl
 
 -- The compiler writes what follows an `if` into both branches. Where one of them calls first, this takes it out again.
-theorem walk_ite_call {α β : Type} (c : Prop) [Decidable c] (a : SolanaM β) (f : SolanaM α) (k K : α → SolanaM β)
-    (y : α) (ha : a = K y) (hk : k = K) :
-    (if c then a else f >>= k) = (if c then pure y else f) >>= K := by
-  subst ha hk
+theorem walk_ite_call {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM β) (f : SolanaM α) (K : α → SolanaM β)
+    (y : α) (ha : a = K y) (hb : b = f >>= K) :
+    (if c then a else b) = (if c then pure y else f) >>= K := by
+  subst ha hb
   split
-  next => exact (pure_bind y k).symm
+  next => exact (pure_bind y K).symm
   next => rfl
 
-theorem walk_call_ite {α β : Type} (c : Prop) [Decidable c] (a : SolanaM β) (f : SolanaM α) (k K : α → SolanaM β)
-    (y : α) (ha : a = K y) (hk : k = K) :
-    (if c then f >>= k else a) = (if c then f else pure y) >>= K := by
-  subst ha hk
+theorem walk_call_ite {α β : Type} (c : Prop) [Decidable c] (a b : SolanaM β) (f : SolanaM α) (K : α → SolanaM β)
+    (y : α) (ha : a = K y) (hb : b = f >>= K) :
+    (if c then b else a) = (if c then f else pure y) >>= K := by
+  subst ha hb
   split
   next => rfl
-  next => exact (pure_bind y k).symm
+  next => exact (pure_bind y K).symm
 
 -- What follows an `if` is written into its branches. A branch that only fails does not go on, so it is written
 -- without it, and what follows stays written once.
@@ -2681,37 +2681,55 @@ def callJump? (g : MVarId) : SameM (Option MVarId) := g.withContext do
   let c := l.getArg! 1
   let inst := l.getArg! 2
   let β := (← inferType l).appArg!
+  -- A jump, with what follows it in both branches if something does.
+  let parts (e : Expr) : Expr × Option Expr := match bindParts? e with
+    | some (j, k) => (j, some k)
+    | none => (e, none)
   for thenCalls in [false, true] do
     let (plain, calls) := if thenCalls then (l.getArg! 4, l.getArg! 3) else (l.getArg! 3, l.getArg! 4)
+    -- What the call is bound to first: what follows the whole of the branch can still stand outside.
     let some (f, k) := bindParts? calls | continue
+    let mut f := f
+    let mut k := k
+    let mut moved ← mkEqRefl calls
+    for _ in [0:4] do
+      let some (first, g) := bindParts? f | break
+      let h ← mkAppM ``bind_assoc #[first, g, k]
+      let some (_, _, to) := (← inferType h).eq? | break
+      let some (f', k') := bindParts? to | break
+      moved ← mkEqTrans moved h
+      f := f'
+      k := k'
     unless k.isLambda do continue
     let some (pa, ta, va) ← pull? plain 12 | continue
-    unless ta.isEmpty && va.isEmpty && (bindParts? pa.expr).isNone do continue
+    unless ta.isEmpty && va.isEmpty do continue
+    let (ja, ka) := parts pa.expr
     let found ← lambdaBoundedTelescope k 1 fun xs body => do
       let some x := xs[0]? | return none
-      let some (pb, tb, vb) ← pull? body 12 | return none
-      unless tb.isEmpty && vb.isEmpty && (bindParts? pb.expr).isNone do return none
-      let (ja, jb) := (pa.expr, pb.expr)
-      unless ja.getAppFn == jb.getAppFn && ja.getAppNumArgs == jb.getAppNumArgs do return none
+      let some (pb, tb, vb) ← pull? body.headBeta 12 | return none
+      unless tb.isEmpty && vb.isEmpty do return none
+      let (jb, kb) := parts pb.expr
+      unless ka == kb && ja.getAppFn == jb.getAppFn && ja.getAppNumArgs == jb.getAppNumArgs do return none
       let mut y? : Option Expr := none
       for a in ja.getAppArgs, b in jb.getAppArgs do
         if a == b then continue
         unless b == x && y?.all (· == a) do return none
         y? := some a
       let some y := y? | return none
-      let K ← mkLambdaFVars #[x] jb
-      let hk ← match pb.proof? with
-        | none => mkExpectedTypeHint (← mkEqRefl k) (← mkEq k K)
-        | some h => mkExpectedTypeHint (← mkAppM ``funext #[← mkLambdaFVars #[x] h]) (← mkEq k K)
+      let K ← mkLambdaFVars #[x] pb.expr
+      let hk ← mkExpectedTypeHint (← mkAppM ``funext #[← mkLambdaFVars #[x] (← pb.getProof)]) (← mkEq k K)
       return some (← inferType x, y, K, hk)
     let some (α, y, K, hk) := found | continue
     let ha ← mkExpectedTypeHint (← pa.getProof) (← mkEq plain (mkApp K y))
+    let bound ← app ``Bind.bind #[mkConst ``SolanaM, none, α, β, f, K]
+    let hb ← mkExpectedTypeHint (← mkEqTrans moved (← mkCongrArg (← mkAppOptM ``Bind.bind
+      #[mkConst ``SolanaM, none, α, β, f]) hk)) (← mkEq calls bound)
     let yes ← app ``Pure.pure #[mkConst ``SolanaM, none, α, y]
     let M ← mkAppM ``SolanaM #[α]
     let first ← app ``ite #[M, c, inst, if thenCalls then f else yes, if thenCalls then yes else f]
     let out ← app ``Bind.bind #[mkConst ``SolanaM, none, α, β, first, K]
     let rule := if thenCalls then ``walk_call_ite else ``walk_ite_call
-    let proof ← app rule #[α, β, c, inst, plain, f, k, K, y, ha, hk]
+    let proof ← app rule #[α, β, c, inst, plain, calls, f, K, y, ha, hb]
     return some (← change g { expr := out, proof? := proof } { expr := r })
   return none
 
