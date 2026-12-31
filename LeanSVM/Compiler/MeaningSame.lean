@@ -447,13 +447,14 @@ def closed (g : MVarId) : MetaM (Expr × Nat) := g.withContext do
 /-- Local run only: the goal of a block, loadable. -/
 def keepGoal (name : String) (n : Name) (g : MVarId) : MetaM Unit := do
   let some dir ← IO.getEnv "STOPS" | return
+  let name := if name == "current.goal" then s!"current.{← IO.getTID}.goal" else name
   let (t, k) ← closed g
   try pickle (System.FilePath.join dir name).toString (n, t, k)
   catch _ => pure ()
 
 def copyGoal (name : String) : IO Unit := do
   let some dir ← IO.getEnv "STOPS" | return
-  let from' := System.FilePath.join dir "current.goal"
+  let from' := System.FilePath.join dir s!"current.{← IO.getTID}.goal"
   if ← from'.pathExists then IO.FS.writeBinFile (System.FilePath.join dir name) (← IO.FS.readBinFile from')
 
 def keepRing (n : Name) : IO Unit := do
@@ -464,7 +465,7 @@ def keepRing (n : Name) : IO Unit := do
     let index := System.FilePath.join ring "index.log"
     IO.FS.createDirAll ring
     let seq ← do if ← index.pathExists then do pure (← IO.FS.lines index).size else pure 0
-    IO.FS.writeBinFile (System.FilePath.join ring s!"goal.{seq % 30}.goal") (← IO.FS.readBinFile (System.FilePath.join dir "current.goal"))
+    IO.FS.writeBinFile (System.FilePath.join ring s!"goal.{seq % 30}.goal") (← IO.FS.readBinFile (System.FilePath.join dir s!"current.{← IO.getTID}.goal"))
     (← IO.FS.Handle.mk index .append).putStrLn s!"{seq} goal.{seq % 30}.goal {n}"
   catch _ => pure ()
 
@@ -2493,6 +2494,9 @@ partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext
         let some (u, h, wrong) ← zeroWord? | throwError "svm_same: no word is 0"
         if let some wrong := wrong then m.assign wrong else withZero m u h splits
       catch _ =>
+        if let some dir ← IO.getEnv "STOPS" then
+          try keepGoal s!"leaf.{← IO.monoNanosNow}.goal" `leaf g
+          catch _ => pure ()
         -- A search that was stopped says nothing about the question.
         Core.checkInterrupted
         Core.checkMaxHeartbeats "svm_same"
