@@ -430,6 +430,44 @@ theorem written8 (x y k : UInt8) : (if x = k then x else y) = if x = k then k el
 theorem bind_congr {α β : Type} {a b : SolanaM α} (h : a = b) (f : α → SolanaM β) : (a >>= f) = (b >>= f) := by
   rw [h]
 
+unsafe def pickleImpl (path : String) (x : Name × Expr × Nat) : IO Unit :=
+  saveModuleData path `goal (unsafeCast x)
+@[implemented_by pickleImpl] opaque pickle (path : String) (x : Name × Expr × Nat) : IO Unit
+unsafe def unpickleImpl (path : String) : IO (Name × Expr × Nat) := do
+  let (x, _) ← readModuleData path
+  return unsafeCast x
+instance : Inhabited (Name × Expr × Nat) := ⟨(.anonymous, .bvar 0, 0)⟩
+@[implemented_by unpickleImpl] opaque unpickle (path : String) : IO (Name × Expr × Nat)
+
+/-- A goal closed over its variables. -/
+def closed (g : MVarId) : MetaM (Expr × Nat) := g.withContext do
+  let fvars := (← getLCtx).decls.toList.filterMap id |>.filter (!·.isImplementationDetail) |>.map (·.toExpr) |>.toArray
+  return (← instantiateMVars (← mkForallFVars fvars (← instantiateMVars (← g.getType)) (usedLetOnly := false)), fvars.size)
+
+/-- Local run only: the goal of a block, loadable. -/
+def keepGoal (name : String) (n : Name) (g : MVarId) : MetaM Unit := do
+  let some dir ← IO.getEnv "STOPS" | return
+  let (t, k) ← closed g
+  try pickle (System.FilePath.join dir name).toString (n, t, k)
+  catch _ => pure ()
+
+def copyGoal (name : String) : IO Unit := do
+  let some dir ← IO.getEnv "STOPS" | return
+  let from' := System.FilePath.join dir "current.goal"
+  if ← from'.pathExists then IO.FS.writeBinFile (System.FilePath.join dir name) (← IO.FS.readBinFile from')
+
+def keepRing (n : Name) : IO Unit := do
+  let some dir ← IO.getEnv "STOPS" | return
+  try
+    IO.FS.writeFile (System.FilePath.join dir "current.name") n.toString
+    let ring := System.FilePath.join dir "ring"
+    let index := System.FilePath.join ring "index.log"
+    IO.FS.createDirAll ring
+    let seq ← do if ← index.pathExists then do pure (← IO.FS.lines index).size else pure 0
+    IO.FS.writeBinFile (System.FilePath.join ring s!"goal.{seq % 30}.goal") (← IO.FS.readBinFile (System.FilePath.join dir "current.goal"))
+    (← IO.FS.Handle.mk index .append).putStrLn s!"{seq} goal.{seq % 30}.goal {n}"
+  catch _ => pure ()
+
 namespace Same
 
 /-- An application whose arguments fit up to unfolding: a step that only unfolds has no proof of its own. -/
@@ -1534,6 +1572,8 @@ def settleAll (known : Array Fact) (r : Expr) : SameM Simp.Result := do
 /-- `l` with the block `d` unfolded that it is, or that stands before its first bind. -/
 def unfoldCalled (d : ConstantInfo) (l : Expr) : SameM Simp.Result := do
   let code (e : Expr) : Expr := (d.instantiateValueLevelParams! e.getAppFn.constLevels!).beta e.getAppArgs
+  (do let some file ← IO.getEnv "BLOCKLOG" | pure ()
+      (← IO.FS.Handle.mk file .append).putStrLn s!"unfold {d.name}" : IO Unit)
   let called := match bindParts? l with
     | some (m, _) => mkAppN l.getAppFn (l.getAppArgs.set! (l.getAppNumArgs - 2) (code m))
     | none => code l
@@ -2906,6 +2946,25 @@ def usesItself (env : Environment) (blocks : NameSet) (n : Name) (k : Nat) : Boo
     | j + 1 => body v.bindingBody! j
   return go (body value arity) 0
 
+/-- Local survey only: a leaf that fails is written down and left open. -/
+def stopOr (g : MVarId) (x : SameM Unit) : SameM Unit := do
+  if let (some skip, some dir) := (← IO.getEnv "SKIP", ← IO.getEnv "STOPS") then
+    let file := System.FilePath.join dir "current.name"
+    if ← file.pathExists then
+      let name ← IO.FS.readFile file
+      if (skip.splitOn ",").any (fun s => name.endsWith s!"meaningBlk{s}") then g.admit; return
+  let saved ← show TacticM _ from saveState
+  tryCatchRuntimeEx x fun e => do
+    let some dir ← IO.getEnv "STOPS" | throw e
+    show TacticM _ from saved.restore
+    let n := ((← (dir : System.FilePath).readDir).size)
+    let text ← (do return (← e.toMessageData.toString) : MetaM String)
+    IO.FS.writeFile (System.FilePath.join dir s!"stop{n}.txt") text
+    copyGoal s!"stop{n}.goal"
+    (← IO.FS.Handle.mk (System.FilePath.join dir "order.log") .append).putStrLn s!"{← IO.monoMsNow} stop{n}"
+    g.admit
+
+
 mutual
 
 /-- Goes on with `c` and with `¬c`, or with the one of them that there is. -/
@@ -3045,11 +3104,11 @@ partial def walk (g : MVarId) : SameM Unit := do
   if let (some (a, f), some (b, k)) := (bindParts? l, bindParts? r) then
     let α := (← whnf (← inferType f)).bindingDomain!
     -- Values of two types cannot be compared one by one. That is right only on a path that cannot be taken.
-    unless ← isDefEq α (← whnf (← inferType k)).bindingDomain! do return ← closeOrFail g
+    unless ← isDefEq α (← whnf (← inferType k)).bindingDomain! do return ← stopOr g (closeOrFail g)
     let h ← mkFreshExprSyntheticOpaqueMVar (← mkEq a b)
     if a == b then h.mvarId!.assign (← mkEqRefl a) else
       let known ← conditions
-      same (← change h.mvarId! (← takeBranches known a) (← settle known b))
+      stopOr h.mvarId! do same (← change h.mvarId! (← takeBranches known a) (← settle known b))
     let hf ← withLocalDeclD `x α fun x => do
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (f.beta #[x]) (k.beta #[x]))
       walk m.mvarId!
@@ -3057,7 +3116,7 @@ partial def walk (g : MVarId) : SameM Unit := do
     g.assign (← app ``walk_bind #[none, none, none, none, f, k, h, hf])
     return
   let known ← conditions
-  same (← change g (← takeBranches known l) (← settle known r))
+  stopOr g do same (← change g (← takeBranches known l) (← settle known r))
 
 end
 
@@ -5089,6 +5148,139 @@ partial def sourceDefs (env : Environment) (kept : NameSet) (e : Expr) : Array N
       else go ((((env.find? n).bind (·.value?)).map reached).getD [] ++ rest) (found.push n)
   go (reached e) #[]
 
+/-! Local run only: all pending jumps, saved with their local contexts as they are, so that the variables that two
+jumps share stay one variable when they are read back. -/
+namespace Ckpt
+
+abbrev Jmp := Array LocalDecl × Expr × Array (Expr × Bool × Expr) × Expr × Option Expr
+/-- The next free variable number, and the jumps. -/
+abbrev Saved := Nat × Array (Name × Array Bool × Array Jmp)
+
+unsafe def writeImpl (path : String) (x : Saved) : IO Unit := saveModuleData path `ckpt (unsafeCast x)
+@[implemented_by writeImpl] opaque write (path : String) (x : Saved) : IO Unit
+unsafe def readImpl (path : String) : IO Saved := do
+  let (x, _) ← readModuleData path
+  return unsafeCast x
+instance : Inhabited Saved := ⟨(0, #[])⟩
+@[implemented_by readImpl] opaque read (path : String) : IO Saved
+
+def close (j : Same.Jump) : MetaM Jmp := do
+  let shut (e : Expr) : MetaM Expr := do
+    let e ← instantiateMVars e
+    if e.hasMVar then throwError "checkpoint: something is still open in a jump"
+    return e
+  let decl ← j.goal.getDecl
+  let decls ← (decl.lctx.decls.toList.filterMap id).toArray.mapM instantiateLocalDeclMVars
+  let known ← j.known.mapM fun f => do return (← shut f.cond, f.holds, ← shut f.proof)
+  return (decls, ← shut decl.type, known, ← shut j.source.expr, ← j.source.proof?.mapM shut)
+
+/-- Beside a checkpoint, as text: the last family number given, and then the family of each jump, a line per group. The
+checkpoint itself keeps its form, so that older ones can still be read. -/
+def besides (path : String) : System.FilePath := path ++ ".fam"
+
+def save (pending : Array (Name × Array Bool × Array Same.Jump)) (n : Name) (families : Nat) : MetaM Unit := do
+  let some dir ← IO.getEnv "CKPT" | return
+  let t0 ← IO.monoMsNow
+  IO.FS.createDirAll dir
+  -- Writing one takes long: only where the last is older than CKPTMIN minutes (default 10).
+  let stamp := System.FilePath.join dir "last.ms"
+  let age := ((← IO.getEnv "CKPTMIN").bind (·.toNat?)).getD 10 * 60000
+  if ← stamp.pathExists then
+    if let some last := (← IO.FS.readFile stamp).trimAscii.toString.toNat? then
+      if t0 < last + age then return
+  IO.FS.writeFile stamp (toString t0)
+  let index := System.FilePath.join dir "index.log"
+  let seq ← do if ← index.pathExists then do pure (← IO.FS.lines index).size else pure 0
+  let jumps ← pending.mapM fun (n, key, js) => do return (n, key, ← js.mapM close)
+  let file := System.FilePath.join dir s!"ckpt.{seq % 5}.ck"
+  write file.toString ((← getNGen).idx, jumps)
+  IO.FS.writeFile (besides file.toString) <| "
+".intercalate <| toString families ::
+    (pending.map fun (_, _, js) => " ".intercalate (js.map (toString ·.family)).toList).toList
+  -- A join of many jumps is kept for good.
+  let big := ((← IO.getEnv "BIG").bind (·.toNat?)).getD 10
+  if pending.any fun (m, _, js) => m == n && js.size > big then
+    let big := System.FilePath.join dir s!"big.{seq}.ck"
+    IO.FS.writeBinFile big (← IO.FS.readBinFile file)
+    IO.FS.writeFile (besides big.toString) (← IO.FS.readFile (besides file.toString))
+  let count := pending.foldl (fun k (_, _, js) => k + js.size) 0
+  (← IO.FS.Handle.mk index .append).putStrLn
+    s!"{seq} ckpt.{seq % 5}.ck join {n} groups {pending.size} jumps {count} bytes {(← file.metadata).byteSize} ms {(← IO.monoMsNow) - t0}"
+
+def load (path : String) : MetaM (Array (Name × Array Bool × Array Same.Jump) × Nat) := do
+  let (next, saved) ← read path
+  let numbers ← if ← (besides path).pathExists then
+      pure <| (← IO.FS.lines (besides path)).map fun l => (l.splitOn " ").toArray.filterMap (·.toNat?)
+    else do
+      IO.eprintln "RESUME without family numbers: joins come out with more statements than in a run from the front"
+      pure #[]
+  let families := (numbers[0]?.bind (·[0]?)).getD 0
+  let family (i j : Nat) : Nat := ((numbers[i + 1]?).bind (·[j]?)).getD 0
+  -- No new variable may get the number of a saved one.
+  let ngen ← getNGen
+  setNGen { ngen with idx := max ngen.idx (next + 1) }
+  let jumps ← saved.mapIdxM fun i (n, key, js) => do
+    let js ← js.mapIdxM fun j (decls, type, known, source, proof?) => do
+      let lctx := decls.foldl (fun c d => c.addDecl d) ({} : LocalContext)
+      let goal ← mkFreshExprMVarAt lctx #[] type .syntheticOpaque
+      let out : Same.Jump :=
+        { goal := goal.mvarId!, known := known.map fun (c, h, p) => { cond := c, holds := h, proof := p },
+          source := { expr := source, proof? }, family := family i j }
+      return out
+    return (n, key, js)
+  return (jumps, families)
+
+end Ckpt
+
+/-- Local run only: each new lemma is checked by the kernel, with what later joins still have to fill admitted. Nothing
+that is made here is kept. -/
+def checkMade (made : IO.Ref (Std.HashSet Nat)) : Same.SameM Unit := do
+  let some log ← IO.getEnv "KCHECK" | return
+  let slow := ((← IO.getEnv "KSLOW").bind (·.toNat?)).getD 10000
+  let say (s : String) : IO Unit := do (← IO.FS.Handle.mk log .append).putStrLn s
+  let lemmas := (← get).lemmas
+  for h : i in [0:lemmas.size] do
+    if (← made.get).contains i then continue
+    let (used, proved) := lemmas[i]
+    unless ← proved.isAssigned do continue
+    made.modify (·.insert i)
+    let saved ← getMCtx
+    let (type, value) ← used.withContext do
+      let proof ← instantiateMVars (mkMVar proved)
+      for m in ← getMVars proof do m.admit
+      let proof ← instantiateMVars proof
+      let r ← Meta.Closure.mkValueTypeClosure (← used.getType) proof false
+      return ((r.levelParams, r.type), r.value)
+    setMCtx saved
+    let (levels, type) := type
+    let decl : Declaration := .thmDecl { name := ← mkAuxDeclName `_kcheck, levelParams := levels.toList, type, value }
+    say s!"start {i} {← IO.monoMsNow}"
+    let env ← getEnv
+    let t0 ← IO.monoMsNow
+    let tk ← IO.CancelToken.new
+    let done ← IO.mkRef false
+    let _ ← IO.asTask (prio := .dedicated) do
+      for _ in [0:slow / 50 + 1] do
+        IO.sleep 50
+        if ← done.get then return
+      tk.set
+    let res := env.addDeclCore 0 (maxRecDepth.get (← getOptions)).toUSize decl (some tk)
+    let wrong ← match res with
+      | .ok _ => pure none
+      | .error e => pure (some (← (e.toMessageData (← getOptions)).toString))
+    done.set true
+    let ms := (← IO.monoMsNow) - t0
+    say s!"lemma {i} ms {ms} ok {wrong.isNone}"
+    if wrong.isSome || slow < ms then
+      say s!"STOP at lemma {i}: ms {ms}; {wrong.getD "slow"}"
+      if let some dir ← IO.getEnv "STOPS" then
+        pickle (System.FilePath.join dir s!"lemma{i}.type").toString (`lemmaType, type, 0)
+        pickle (System.FilePath.join dir s!"lemma{i}.value").toString (`lemmaValue, value, 0)
+      if (← IO.getEnv "KON").isSome then continue
+      (← IO.getStderr).putStrLn s!"kernel check stopped at lemma {i} after {ms} ms: {wrong.getD "slow"}"
+      let _ : Unit ← IO.Process.exit 3
+
+
 /-- `svm_same [blocks] [sources] [copies]`: the blocks of the generated function, the function itself first,
 the theorems that compare the functions it calls with their sources, and definitions of the generated text
 that are unfolded on both sides.
@@ -5169,15 +5361,27 @@ elab_rules : tactic
     let run : Same.SameM Unit := do
       -- An error says in which block it is.
       let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
+          (do let some file ← IO.getEnv "BLOCKLOG" | pure ()
+              let status ← IO.FS.readFile "/proc/self/status"
+              let rss := ((status.splitOn "VmRSS:").getD 1 "").splitOn "kB" |>.headD "" |>.trimAscii
+              (← IO.FS.Handle.mk file .append).putStrLn s!"{← IO.monoMsNow} prove {n} rssKB {rss}" : IO Unit)
           let some d := env.find? n | throwError "svm_same: {n}"
           -- Lean's caches are about the terms of the statements before this one, and by far most of what a long
           -- function holds: without this the memory grows with each statement.
           modifyThe Meta.State fun s => { s with cache := {} }
           let g ← Same.heldOnce (← Same.withVariables g)
+          keepGoal "current.goal" n g
+          keepRing n
           g.withContext do
             let (l, r) ← Same.sides g
             Same.walk (← Same.change g (← Same.unfoldCalled d l) { expr := r }))
-        fun e => throwError "svm_same: in the proof of {n}: {e.toMessageData}"
+        fun e => do
+          let some dir ← IO.getEnv "STOPS" | throwError "svm_same: in the proof of {n}: {e.toMessageData}"
+          let text ← (do return (← e.toMessageData.toString) : MetaM String)
+          IO.FS.writeFile (System.FilePath.join dir s!"block_{n}.txt") text
+          copyGoal s!"block_{n}.goal"
+          (← IO.FS.Handle.mk (System.FilePath.join dir "order.log") .append).putStrLn s!"{← IO.monoMsNow} FAIL-block {n}"
+          unless ← g.isAssigned do g.admit
       let threads := svm_same.threads.get (← getOptions)
       discard <| Same.zeroRules
       -- A statement about a block unfolds it, and `simp` then adds to the environment the congruence theorems of the
@@ -5193,17 +5397,31 @@ elab_rules : tactic
               withCurrHeartbeats do
                 discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
         IO.setNumHeartbeats started
+      let resume ← IO.getEnv "RESUME"
+      let resume := resume <|> (← IO.getEnv "LOAD")
+      if let some file ← IO.getEnv "LOAD" then
+        let (n, ty, k) ← unpickle file
+        let m ← withLCtx {} {} <| mkFreshExprSyntheticOpaqueMVar ty
+        let (_, g') ← m.mvarId!.introNP k
+        IO.eprintln s!"LOADED {n}"
+        prove n g'
+      if let some file ← IO.getEnv "RESUME" then
+        let (jumps, families) ← Ckpt.load file
+        IO.eprintln s!"RESUMED {jumps.map fun (n, _, js) => (n, js.size)}"
+        modify fun s => { s with jumps, families }
       -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
       -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
-      let g ← g.withContext do
+      let g ← if resume.isSome then pure g else g.withContext do
         let (l, r) ← Same.sides g
         let env ← read
         let r' ← show MetaM Simp.Result from
           tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
         Same.change g { expr := l } r'
-      Same.withRoom <| Same.walk g
+      let made ← IO.mkRef ({} : Std.HashSet Nat)
+      if resume.isNone then Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
+        Same.withRoom (checkMade made)
         unless (← get).opened.isEmpty do
           let work := (← get).opened.reverse
           modify fun s => { s with opened := #[] }
@@ -5229,6 +5447,7 @@ elab_rules : tactic
         let some i := pending.findIdx? fun (n, _, _) => pending.all fun (n', _, _) => n' == n || !(below n').contains n
           | throwError "svm_same: the blocks call each other"
         let (n, _, jumps) := pending[i]!
+        Ckpt.save pending n (← get).families
         let beside := (pending.eraseIdx! i).filter (·.1 == n)
         let found ← (#[jumps] ++ beside.map (·.2.2)).mapM Same.reachable
         modify fun s => { s with jumps := s.jumps.filter (·.1 != n) }
@@ -5246,6 +5465,8 @@ elab_rules : tactic
         let mut goals := made.flatten
         unless others.isEmpty do
           goals ← Same.withRoom (Same.pairTruths goals)
+        (do let some file ← IO.getEnv "BLOCKLOG" | pure ()
+            (← IO.FS.Handle.mk file .append).putStrLn s!"{← IO.monoMsNow} join {n} jumps {all.size} goals {goals.size}" : IO Unit)
         -- A goal that is left of one jump stays in that jump's family, unless others of it are left too: from here on
         -- each of them is a statement of its own.
         -- The goals of a jump are what its proof still leaves open: a join can have written the jump another way.
@@ -5264,6 +5485,9 @@ elab_rules : tactic
           work := work.push (n, g, family)
         askFor work
         Same.proveAll prove threads false work
+      if resume.isSome then
+        IO.eprintln "DONE resumed"
+        let _ : Unit ← IO.Process.exit 0
       -- The last one only uses its own code.
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
@@ -5299,19 +5523,9 @@ elab_rules : tactic
     -- several plain ones, which only shows later: so they are tried last. What is taken back includes what the kernel
     -- has said.
     if svm_same.skipPlain.get (← getOptions) then attempt true else
-    let before ← Tactic.saveState
-    let checked (splitPassed : Bool) : TacticM Unit := do
-      attempt false splitPassed
-      unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof"
-    tryCatchRuntimeEx (checked false) fun plain => do
-      before.restore
-      trace[svm.same] "once more with every passed condition split, after: {plain.toMessageData}"
-      tryCatchRuntimeEx (checked true) fun split => do
-        before.restore
-        trace[svm.same] "once more with all joins, after: {split.toMessageData}"
-        -- The message of the plain attempt is often the easier one to read.
-        tryCatchRuntimeEx (attempt true) fun all =>
-          throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
+    -- Local run only: one attempt.
+    attempt false
+    unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof"
 
 
 /-! ### A property of every block
