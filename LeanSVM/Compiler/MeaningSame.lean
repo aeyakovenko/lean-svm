@@ -2256,6 +2256,17 @@ def chosenByNumber? (e : Expr) : MetaM (Option Expr) := do
   if decided.isConstOf ``Bool.false then return some (e'.getArg! 4)
   return none
 
+/-- The operation that `e` starts with, where it is one with a name that stays: not an `if`, a `pure`, a refusal or a
+definition that the walk unfolds. -/
+partial def operation? (e : Expr) : SameM (Option Name) := do
+  if let some (m, _) := bindParts? e then return ← operation? m
+  let some n := e.getAppFn.constName? | return none
+  if n == ``ite || n == ``dite || n == ``Pure.pure || n == ``SolanaM.fail || n == ``SolanaM.require ||
+      (← read).defs.contains n then return none
+  let some c := (← getEnv).find? n | return none
+  unless c.type.getForallBody.isAppOf ``SolanaM do return none
+  return some n
+
 /-- Two values that are the same up to how they are written. With `asWritten` only what can be seen at once counts: the
 operands of a value with an `if` are compared so, since a split on it can concern all of them. -/
 partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext do
@@ -2287,6 +2298,10 @@ partial def same (g : MVarId) (asWritten := false) : SameM Unit := g.withContext
     -- One side has failed already: that is right only if this cannot happen.
     if l.isAppOf ``SolanaM.fail && (bindParts? r).isSome || r.isAppOf ``SolanaM.fail && (bindParts? l).isSome then
       return ← closeOrFail g
+    -- No split makes one operation the other: the sides are the same only where this cannot happen. The splits on
+    -- what stands in their arguments would not end.
+    if let (some x, some y) := (← operation? l, ← operation? r) then
+      if x != y then return ← closeOrFail g
     if ← withTransparency .instances <| isDefEq l r then g.assign (← mkEqRefl l); return
     let named ← sameNamed
     let l' ← replaceBy named l
