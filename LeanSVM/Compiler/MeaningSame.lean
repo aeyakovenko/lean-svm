@@ -4769,6 +4769,61 @@ neighbours have found. -/
 def reachable (jumps : Array Jump) : SameM (Array Jump) :=
   jumps.filterM fun j => return !(← closeAsLearned j.goal)
 
+/-- Two statements whose blocks are passed more arguments than this that differ are not tried as a pair. In Core's
+`stepOne` the two that belong together differ in two or three, the word that a selection picks among them (lean-svm#173).
+-/
+def pairApart : Nat := 8
+
+/-- One statement for the two, by `merge?` alone, or nothing. `join` tries much more, at twenty times the cost, and on
+`stepOne` it found hardly a pair that this does not find. -/
+def pairOf? (a b : MVarId) : SameM (Option MVarId) :=
+  attempt? do
+    let sources ← #[a, b].mapM fun g => g.withContext do return (← sides g).2
+    let some g ← merge? (← read) #[a, b] sources | return none
+    return some (← g.intros).2
+
+/-- Each of the `goals` is tried with the nearest other one, by the block's arguments that differ, and after a refusal
+with the next one. What this leaves and what it has made goes through the same once more. -/
+def pairUp (threads : Nat) (goals : Array MVarId) : SameM (Array MVarId) := do
+  let mut left := goals
+  let mut refused : Std.HashSet (MVarId × MVarId) := {}
+  for _round in [0:2] do
+    let mut made := #[]
+    for _partner in [0:2] do
+      let args ← left.mapM fun g => g.withContext do
+        let l := (← sides g).1
+        return ((bindParts? l).elim l (·.1)).getAppArgs
+      let mut used : Std.HashSet MVarId := {}
+      let mut pairs : Array (MVarId × MVarId) := #[]
+      for a in left, as in args do
+        if used.contains a then continue
+        let mut best : Option (Nat × MVarId) := none
+        for b in left, bs in args do
+          if b == a || used.contains b || refused.contains (a, b) || refused.contains (b, a) then continue
+          let apart := (as.zip bs).foldl (fun k (x, y) => if x == y then k else k + 1) 0
+          if apart ≤ pairApart && best.all (apart < ·.1) then best := some (apart, b)
+        if let some (_, b) := best then
+          used := used.insert a |>.insert b
+          pairs := pairs.push (a, b)
+      if pairs.isEmpty then break
+      let results ← apartAll threads (pairs.map fun (a, b) => (#[a, b], pairOf? a b))
+      for (a, b) in pairs, result in results do
+        match result with
+        | some g =>
+          made := made.push g
+          left := left.filter fun x => x != a && x != b
+        | none => refused := refused.insert (a, b)
+    if made.isEmpty then break
+    left := left ++ made
+  return left
+
+/-- `goals`, what a join of `jumps` has left, with the statements that are still about one jump only paired. -/
+def pairSingles (threads : Nat) (jumps : Array Jump) (goals : Array MVarId) : SameM (Array MVarId) := do
+  let reached ← jumps.mapM fun j => Meta.getMVars (.mvar j.goal)
+  let single := goals.filter fun g => (reached.filter (·.contains g)).size == 1
+  if single.size < 2 then return goals
+  return goals.filter (!single.contains ·) ++ (← pairUp threads single)
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -4955,7 +5010,11 @@ elab_rules : tactic
         let all := groups.flatten
         -- Each group starts from the same state, as the statements of a block do: what one of them learns is not there
         -- for the next, so that they can be joined at the same time and the proof is the same for every number.
-        let made ← Same.apartAll threads (groups.map fun js => (js.map (·.goal), Same.withRoom (Same.join js)))
+        let mut made ← Same.apartAll threads (groups.map fun js => (js.map (·.goal), Same.withRoom (Same.join js)))
+        -- Where two chains of blocks meet, a join of many jumps can leave each with a partner that it was not tried
+        -- with: without this the statements double there, and at each such place again.
+        if Same.manyJumps ≤ all.size then
+          made ← (groups.zip made).mapM fun (js, gs) => Same.pairSingles threads js gs
         let mut goals := made.flatten
         unless others.isEmpty do
           goals ← Same.withRoom (Same.pairTruths goals)
