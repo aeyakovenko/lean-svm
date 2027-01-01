@@ -4511,7 +4511,10 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
   checkBudget
   let started ← IO.monoMsNow
   let saved ← show TacticM _ from saveState
-  tryCatchRuntimeEx (withRoom (joinAttempts jumps many)) fun e => do
+  tryCatchRuntimeEx (withRoom (do
+      let out ← joinAttempts jumps many
+      IO.eprintln s!"JOIN {jumps.size} {out.size}"
+      return out)) fun e => do
     unless e.isMaxHeartbeat do throw e
     show TacticM _ from saved.restore
     modify fun s => { s with gaveUp := s.gaveUp + 1 }
