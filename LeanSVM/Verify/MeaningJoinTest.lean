@@ -1701,6 +1701,19 @@ run_elab do
         let proof ← Lean.instantiateMVars (Lean.mkMVar impossible.goal)
         unless proof.isAppOf ``False.elim do throwError "the jump is not closed: {proof}"
         impossible.goal.withContext (Lean.Meta.check proof)
+      -- With no jump left there is no statement.
+      let other ← Lean.Meta.withLocalDeclD `hc first fun _ =>
+        Lean.Meta.withLocalDeclD `hc (Lean.mkNot first) fun _ => jump
+      let another ← Lean.Meta.withLocalDeclD `hc second fun _ =>
+        Lean.Meta.withLocalDeclD `hc (Lean.mkNot second) fun _ => jump
+      discard <| Lean.Elab.Tactic.run other.goal do
+        let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+          (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+        let env : Compiler.Meaning.Same.Env := {
+          blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+          simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+        let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join #[other, another])).run env).run' {}
+        unless goals.isEmpty do throwError "{goals.size} statements about no jumps"
 
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/

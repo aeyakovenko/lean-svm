@@ -4500,7 +4500,7 @@ def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (
 
 /-- A proof of `False` from two of the facts that are opposite once every name of a name is taken for the word that it
 names: `a + b ≤ c` and `¬a' + b ≤ c` where `a'` is a name for `a`. `a < b` counts as `¬b ≤ a`. One pass over the
-equations and one over the facts: nothing is searched. -/
+equations and one over the facts: nothing is searched, and the proof is made only for the two. -/
 def opposed? (facts : Array Fact) : MetaM (Option Expr) := do
   -- For a name of a name, the equation `word = name`.
   let mut names : Std.HashMap FVarId (Expr × Expr) := {}
@@ -4508,33 +4508,53 @@ def opposed? (facts : Array Fact) : MetaM (Option Expr) := do
     unless d.userName.eraseMacroScopes == valueName do continue
     let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
     if v.isFVar && x.isFVar && v != x && !names.contains x.fvarId! then names := names.insert x.fvarId! (v, d.toExpr)
-  let mut seen : Std.HashMap Expr (Bool × Expr) := {}
-  for f in facts do
-    let mut cond := f.cond
-    let mut holds := f.holds
-    let mut h ← if holds then mkOfEqTrue f.proof else mkOfEqFalse f.proof
-    if let (``LT.lt, #[α, _, a, b]) := cond.getAppFnArgs then
-      if α.isConstOf ``UInt64 then
-        h ← if holds then mkAppM ``Iff.mpr #[← mkAppOptM ``UInt64.not_le #[some b, some a], h]
-          else mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.not_lt #[some a, some b], h]
-        cond ← mkAppM ``LE.le #[b, a]
-        holds := !holds
-    -- Each equation is used once, so a circle of names ends.
+  -- `a < b` as `b ≤ a` that does not hold.
+  let asAtMost (f : Fact) : Option (Expr × Expr) := match f.cond.getAppFnArgs with
+    | (``LT.lt, #[α, _, a, b]) => if α.isConstOf ``UInt64 then some (a, b) else none
+    | _ => none
+  -- The condition of `f` with the names taken for their words, whether it holds, and the names in the order in which
+  -- they were taken. Each equation is used once, so a circle of names ends.
+  let resolved (f : Fact) : MetaM (Expr × Bool × Array (Expr × Expr × Expr)) := do
+    let (cond, holds) ← match asAtMost f with
+      | some (a, b) => pure (← mkAppM ``LE.le #[b, a], !f.holds)
+      | none => pure (f.cond, f.holds)
+    let mut cond := cond
+    let mut taken := #[]
     let mut left := names
     while true do
       let some x := cond.find? fun t => t.isFVar && left.contains t.fvarId! | break
       let some (v, is) := left[x.fvarId!]? | break
       left := left.erase x.fvarId!
+      taken := taken.push (x, v, is)
+      cond := cond.replaceFVar x v
+    return (cond, holds, taken)
+  -- The proof of what `resolved` says.
+  let proved (f : Fact) : MetaM Expr := do
+    let mut h ← if f.holds then mkOfEqTrue f.proof else mkOfEqFalse f.proof
+    let mut cond := f.cond
+    let mut holds := f.holds
+    if let some (a, b) := asAtMost f then
+      h ← if holds then mkAppM ``Iff.mpr #[← mkAppOptM ``UInt64.not_le #[some b, some a], h]
+        else mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.not_lt #[some a, some b], h]
+      cond ← mkAppM ``LE.le #[b, a]
+      holds := !holds
+    for (x, v, is) in (← resolved f).2.2 do
       let motive ← withLocalDeclD `z (← inferType x) fun z => do
         let at' := cond.replaceFVar x z
         mkLambdaFVars #[z] (if holds then at' else mkNot at')
       h ← mkAppOptM ``Eq.subst #[none, some motive, some x, some v, some (← mkEqSymm is), some h]
       cond := cond.replaceFVar x v
+    return h
+  let mut seen : Std.HashMap Expr (Bool × Fact) := {}
+  for f in facts do
+    let (cond, holds, _) ← resolved f
     match seen[cond]? with
-    | some (other, h') =>
+    | some (other, g) =>
       if other != holds then
+        let h ← proved f
+        let h' ← proved g
         return some (if holds then mkApp h' h else mkApp h h')
-    | none => seen := seen.insert cond (holds, h)
+    | none => seen := seen.insert cond (holds, f)
   return none
 
 mutual
@@ -4569,6 +4589,8 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
     let some wrong ← attempt? (withLimit 200 (do wrongNumbers? j.known (stopped := (← read).stopped))) | return true
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
+  -- All of them can be closed like that.
+  if jumps.isEmpty then return #[]
   let jumps ← withPlainValues jumps
   -- A jump stays as it is until it is clear with which source it is joined.
   let withSource (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Array (MVarId × Simp.Result)) :=
