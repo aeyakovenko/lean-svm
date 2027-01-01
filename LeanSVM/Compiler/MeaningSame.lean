@@ -5815,6 +5815,9 @@ structure Segment where
   due : SameM Bool
   /-- Closes the pending jumps by the statement that the next segment proves. -/
   stop : SameM Unit
+  /-- The variable, with its type, by which `stop` has closed them. It is in the context of no goal, so the theorems
+  take it into theirs. -/
+  premise : SameM (Option (FVarId × Expr))
   /-- Takes the proofs of the jumps of the segment before, once all statements of this one are theorems. -/
   close : SameM Unit
 
@@ -6041,10 +6044,16 @@ elab_rules : tactic
         askFor work
         Same.proveAll prove threads false work
       -- The last one only uses its own code.
+      let premise ← match segment with
+        | some part => part.premise
+        | none => pure none
       for (used, proved) in (← get).lemmas.reverse do
         withCurrHeartbeats <| used.withContext do
-          let proof ← instantiateMVars (mkMVar proved)
-          used.assign (← mkAuxTheorem (← used.getType) proof)
+          let mut lctx ← getLCtx
+          if let some (h, type) := premise then lctx := lctx.mkLocalDecl h `h type
+          withLCtx lctx (← getLocalInstances) do
+            let proof ← instantiateMVars (mkMVar proved)
+            used.assign (← mkAuxTheorem (← used.getType) proof)
       if let some part := segment then part.close
     replaceMainGoal []
     let tests ← IO.mkRef {}

@@ -109,10 +109,8 @@ private partial def projection (ts : Array Expr) (h : Expr) (i lo hi : Nat) : Ex
 
 /-- What the hooks leave for the command. -/
 structure Left where
-  /-- The variable that stands for a proof of `open_k`, if the segment has stopped. -/
-  premise : Option MVarId := none
-  /-- The variable that takes its place once all statements are theorems. -/
-  opened : Option Expr := none
+  /-- The variable that stands for a proof of `open_k`, and its type, if the segment has stopped. -/
+  premise : Option (FVarId × Expr) := none
   /-- The proof of `open_(k-1)`. -/
   proof : Option Expr := none
   /-- The jumps this segment started with. -/
@@ -141,8 +139,12 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     let statements ← jumps.mapM (closed ·.goal)
     let name := base ++ .mkSimple s!"open_{k}"
     let value := ShareCommon.shareCommon (conjunction statements 0 statements.size)
+    let started ← IO.monoMsNow
     addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe name [] (Expr.sort .zero) value ReducibilityHints.abbrev)
-    let premise ← mkFreshExprMVarAt {} #[] (mkConst name) .syntheticOpaque
+    -- This waits for the kernel.
+    discard <| pure (← getEnv).toKernelEnv
+    trace[svm.same] "segment {k}: {jumps.size} goals left open, defined in {(← IO.monoMsNow) - started} ms"
+    let premise := Expr.fvar ⟨← mkFreshId⟩
     for h : i in [0:jumps.size] do
       let g := jumps[i].goal
       g.withContext do
@@ -150,15 +152,10 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
         let lctx ← getLCtx
         let xs := lctx.getFVars.filter fun x => ((lctx.get! x.fvarId!).value? (allowNondep := true)).isNone
         g.assign (mkAppN (projection statements premise i 0 statements.size) xs)
-    left.modify ({ · with premise := some premise.mvarId! })
+    left.modify ({ · with premise := some (premise.fvarId!, mkConst name) })
     modify fun s => { s with jumps := #[] }
+  premise := return (← left.get).premise
   close := do
-    -- `instantiateMVars` does not go into the delayed assignment of a variable while something in it is open, so the
-    -- premise gets its place holder now. It is not in the context of any goal: the command binds it.
-    if let some premise := (← left.get).premise then
-      let h := Expr.fvar ⟨← mkFreshId⟩
-      premise.assign h
-      left.modify ({ · with opened := some h })
     if k == 1 then return
     let jumps := (← left.get).started
     let statements ← jumps.mapM (closed ·.goal)
@@ -199,11 +196,9 @@ elab_rules : command
         let some proof := left.proof | throwError "svm_segment: no proof of the goals of the segment before"
         pure (Lean.mkConst (base ++ .mkSimple s!"open_{k - 1}"), proof)
       let value ← instantiateMVars value
-      let (type, value) := match left.opened with
+      let (type, value) := match left.premise with
         | none => (type, value)
-        | some h =>
-          let opened := Lean.mkConst (base ++ Name.mkSimple s!"open_{k}")
-          (.forallE `h opened type .default, .lam `h opened (value.abstract #[h]) .default)
+        | some (h, opened) => (.forallE `h opened type .default, .lam `h opened (value.abstract #[.fvar h]) .default)
       let type ← instantiateMVars type
       if value.hasExprMVar || value.hasFVar || value.hasSorry then
         throwError "svm_segment: the proof is not complete"
