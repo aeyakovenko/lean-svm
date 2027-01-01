@@ -16,6 +16,7 @@ import LeanSVM.Verify.DslPdaExtTest
 import LeanSVM.Verify.DslPdaCanonicalTest
 import LeanSVM.Verify.DslPdaSignerTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
+import LeanSVM.Verify.DslPdaAlsoTest
 import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest

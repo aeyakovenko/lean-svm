@@ -34,6 +34,7 @@ lake build lean-svm ${native:+LeanSVM:shared} \
   LeanSVM.Svm.CertSyscallProg LeanSVM.Svm.CertCpiProg LeanSVM.Svm.CertPdaProg LeanSVM.Svm.CertScaleProg LeanSVM.Svm.ElfStepBridge Examples.Counter Examples.ShadowCert \
   Examples.ShadowCertMacro LeanSVM.Compiler.InputAddrTest LeanSVM.Verify.WalkKeepTest \
   LeanSVM.Verify.HandlerClosesTest LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.DslPassedTest \
+  LeanSVM.Verify.DslPdaAlsoTest \
   LeanSVM.Svm.CheckerWalkFixtures.Program Examples.MatcherTrade LeanSVM.Svm.CheckerPromiseFixtures.Program \
   LeanSVM.Svm.CheckerCreateFixtures.Program LeanSVM.Svm.CheckerPdaFixtures.Program LeanSVM.Verify.SignedEntryWithTest \
   LeanSVM.Verify.CreateTokenHandlerTest LeanSVM.Verify.OfferCallTest LeanSVM.Verify.OfferCallDirectTest \
@@ -171,6 +172,9 @@ signed=LeanSVM.Verify.TransactionHandlerSignedTest
 passes "$signed" "$signed.startEpochEntry" certifiedElf_so
 # `Handler.signedClosesEntry`: a record is closed after the call.
 passes "$signed" "$signed.lastEpochEntry" certifiedElf_so
+# `PdaCheck.also`: two address checks in front, and the call is signed for the first.
+also=LeanSVM.Verify.DslPdaAlsoTest
+passes "$also" "$also.payOutEntry" certifiedElf_so
 # A call that hands on the accounts after the declared ones, unsigned and signed: loops up over a counted number of them.
 passed=LeanSVM.Verify.DslPassedTest
 passes "$passed" "$passed.unsignedEntry" certifiedElf_so
