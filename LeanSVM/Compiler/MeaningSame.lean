@@ -2530,8 +2530,19 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
   let mut tried : Std.HashSet Expr := {}
   for (x, y, _) in denied, checks in related do
     let mut found : Option (Expr × Expr) := none
-    for e in checks.flatMap (fun (u, w, _) => #[u, w]) ++ #[x, y] do
-      found := conditionUnder? values (← folded e).1
+    -- Where the two checks are not the same is where an `if` matters: a word that both have says nothing, however
+    -- many `if`s are under its name.
+    let mut words := #[]
+    for (u, w, _) in checks do
+      for (known, asked) in #[(u, x), (w, y)] do
+        let known := (← folded known).1
+        let asked := (← folded asked).1
+        match differences? known asked #[] with
+        | some places => words := words ++ places.flatMap fun (k, a) => #[k, a]
+        | none => words := words ++ #[known, asked]
+    if checks.isEmpty then words := #[(← folded x).1, (← folded y).1]
+    for e in words do
+      found := conditionUnder? values e
       if found.isSome then break
     let some (c, inst) := found | continue
     if tried.contains c then continue
