@@ -102,6 +102,7 @@ structure CallSyntax where
   result : CallResult
   label : String
   args : Array VReg
+  constPrefix : List (VReg × UInt64) := []
   deriving DecidableEq
 
 /-- The call statement itself. -/
@@ -112,18 +113,48 @@ def CallSyntax.stmt (call : CallSyntax) : Stmt :=
 
 theorem callee?_stmt (call : CallSyntax) : callee? call.stmt = some (call.label, call.args) := by
   cases call with
-  | mk result label args =>
+  | mk result label args _ =>
     cases result
     all_goals rfl
 
-/-- The call statement at a node's certificate location. -/
+/-- Parse a leading prefix of `Stmt.constImm` materializations followed by a call statement. -/
+def parseCallStmts : List Stmt → Option (CallSyntax × List Stmt)
+  | .call dst lbl args :: rest => some (⟨.word dst, lbl, args, []⟩, rest)
+  | .callTagWord t w lbl args :: rest => some (⟨.tagWord t w, lbl, args, []⟩, rest)
+  | .constImm r v :: rest =>
+    (parseCallStmts rest).map fun (c, tail) =>
+      ({ c with constPrefix := (r, v) :: c.constPrefix }, tail)
+  | _ => none
+
+theorem parseCallStmts_eq {stmts : List Stmt} {call : CallSyntax} {rest : List Stmt}
+    (h : parseCallStmts stmts = some (call, rest)) :
+    stmts = call.constPrefix.map (fun q => Stmt.constImm q.1 q.2) ++ call.stmt :: rest := by
+  induction stmts generalizing call rest with
+  | nil => simp [parseCallStmts] at h
+  | cons s tl ih =>
+    cases s with
+    | call dst lbl args =>
+      simp only [parseCallStmts, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      rfl
+    | callTagWord t w lbl args =>
+      simp only [parseCallStmts, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      rfl
+    | constImm r v =>
+      simp only [parseCallStmts, Option.map_eq_some_iff] at h
+      obtain ⟨⟨c, tail⟩, hc, hpair⟩ := h
+      cases hpair
+      have htl := ih hc
+      simp only [List.map_cons, List.cons_append, CallSyntax.stmt]
+      exact congrArg (Stmt.constImm r v :: ·) htl
+    | _ => simp [parseCallStmts] at h
+
+/-- The call statement at a node's certificate location (after any leading `constImm` prefix). -/
 def callSyntax? (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
   let f ← n.irLoc.func? ctx.target
   let b ← findBlock? f.blocks.toList n.irLoc.blockId
-  match b.stmts.toList.drop n.irLoc.stmtIdx with
-  | .call dst lbl args :: _ => pure ⟨.word dst, lbl, args⟩
-  | .callTagWord t w lbl args :: _ => pure ⟨.tagWord t w, lbl, args⟩
-  | _ => none
+  (parseCallStmts (b.stmts.toList.drop n.irLoc.stmtIdx)).map (·.1)
 
 /-- The source destination, both resume nodes, and the `(unitOK, unitCtor, boolOK, anyUnit)` mode. -/
 def fallibleArms? (ctx : LowerCtx) (n : LowerNode) :
@@ -698,7 +729,7 @@ def checkFallibleResumes (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
   let some (.ctorTag 1 [.reg errReg, .erased]) := err.varMap.lookup? dst | return false
   let common := decide (tag ≠ word ∧
     blk.term = .brCmpImm .eq tag 0 ok.irLoc.blockId #[] err.irLoc.blockId #[] ∧
-    blk.stmts.size = n.irLoc.stmtIdx + 1 ∧
+    blk.stmts.size = n.irLoc.stmtIdx + call.constPrefix.length + 1 ∧
     okBlk.params = #[] ∧ errBlk.params = #[] ∧
     errBlk.stmts.toList.head? = some (.mov errReg word) ∧
     err.irLoc.stmtIdx = 1 ∧
@@ -728,7 +759,7 @@ def checkedCall? (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
   let _ ← findBlock? f.blocks.toList 0
   let c ← ctx.cert.nodes[jc]?
   let _ ← ctx.cert.nodes[jr]?
-  let rs ← argumentReps n.varMap args call.args.toList
+  let rs ← argumentRepsWith call.constPrefix n.varMap args call.args.toList
   let sm ← bindReps [] decl.params rs
   let im ← bindReps [] f.params.toList (call.args.toList.map VarRep.reg)
   if classification? ctx call.label ≠ some (some sg) ∨ modeOf ctx c.irLoc.helperLabel? ≠ some sg ∨
@@ -737,10 +768,12 @@ def checkedCall? (ctx : LowerCtx) (n : LowerNode) : Option CallSyntax := do
       ¬ (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∨ c.jpMap ≠ [] ∨
       ¬ f.params.toList.Nodup ∨
       ¬ (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∨
+      ¬ (∀ q ∈ call.constPrefix, (∀ p ∈ n.varMap, avoids q.1 p.2 = true) ∧
+        jpProtected ctx q.1 n.jpMap) ∨
       !(ctx.cert.helpers.toList.any (fun hb =>
         decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) then none else do
     if !(c.varMap.all (fun p => match sm.lookup? p.1 with
-      | some sr => repMatchesMap im p.2 sr
+      | some sr => argMatchesCallee call.constPrefix im p.2 sr
       | none => false)) then none else
       if checkFallibleResumes ctx n call sg then pure call else none
 
@@ -759,7 +792,7 @@ def checkedCallWith? (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Option 
   let _ ← findBlock? f.blocks.toList 0
   let c ← ctx.cert.nodes[jc]?
   let _ ← ctx.cert.nodes[jr]?
-  let rs ← argumentReps n.varMap args call.args.toList
+  let rs ← argumentRepsWith call.constPrefix n.varMap args call.args.toList
   let sm ← bindReps [] decl.params rs
   let im ← bindReps [] f.params.toList (call.args.toList.map VarRep.reg)
   if classificationWith mt call.label ≠ some (some sg) ∨ modeOfWith mt c.irLoc.helperLabel? ≠ some sg ∨
@@ -768,10 +801,12 @@ def checkedCallWith? (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Option 
       ¬ (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∨ c.jpMap ≠ [] ∨
       ¬ f.params.toList.Nodup ∨
       ¬ (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∨
+      ¬ (∀ q ∈ call.constPrefix, (∀ p ∈ n.varMap, avoids q.1 p.2 = true) ∧
+        jpProtected ctx q.1 n.jpMap) ∨
       !(ctx.cert.helpers.toList.any (fun hb =>
         decide (hb.declName = fn ∧ hb.helperLabel = call.label ∧ hb.entryNode = jc))) then none else do
     if !(c.varMap.all (fun p => match sm.lookup? p.1 with
-      | some sr => repMatchesMap im p.2 sr
+      | some sr => argMatchesCallee call.constPrefix im p.2 sr
       | none => false)) then none else
       if checkFallibleResumes ctx n call sg then pure call else none
 
@@ -906,7 +941,7 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
     (hsucc : n.succs = jc :: jr :: tail) (hs : ctx.cert.nodes[jr]? = some s)
     (hfunc : n.irLoc.func? ctx.target = some caller.func) (hbid : caller.bid = n.irLoc.blockId)
     (hblock : findBlock? caller.func.blocks.toList caller.bid = some blk)
-    (hlen : (blk.stmts.toList.drop n.irLoc.stmtIdx).length = 1 + rest.length)
+    (hlen : (blk.stmts.toList.drop n.irLoc.stmtIdx).length = call.constPrefix.length + 1 + rest.length)
     (hstmts : caller.stmts = call.stmt :: rest)
     (hclass : classification? ctx call.label = some (some sg))
     (hsp : caller.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * depth))
@@ -949,7 +984,7 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
       have finish (payload : Option VReg)
           (hcommon : tag ≠ word ∧
             blk.term = .brCmpImm .eq tag 0 s.irLoc.blockId #[] err.irLoc.blockId #[] ∧
-            blk.stmts.size = n.irLoc.stmtIdx + 1 ∧
+            blk.stmts.size = n.irLoc.stmtIdx + call.constPrefix.length + 1 ∧
             okBlk.params = #[] ∧ errBlk.params = #[] ∧
             errBlk.stmts.toList.head? = some (.mov errReg word) ∧
             err.irLoc.stmtIdx = 1 ∧
@@ -995,19 +1030,23 @@ private theorem checkFallibleResumes_wait {ctx : LowerCtx} {n s : LowerNode}
 
 theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
     (h : checkedCall? ctx n = some call)
-    (hpush : ∀ {x dst body env k ks cs ic ce jc jr tail c s sg blk rest},
+    (hpush : ∀ {x dst body env k ks cs ic ic1 ce jc jr tail c s sg blk rest},
       callSyntax? ctx n = some call → siteMode? ctx n = some (some sg) →
       n.succs = jc :: jr :: tail → ctx.cert.nodes[jc]? = some c → ctx.cert.nodes[jr]? = some s →
       modeOf ctx c.irLoc.helperLabel? = some sg →
       n.irLoc.func? ctx.target = some ic.func → ic.bid = n.irLoc.blockId →
+      ic1.func = ic.func → ic1.bid = ic.bid →
       findBlock? ic.func.blocks.toList ic.bid = some blk →
       ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx →
-      ic.stmts = call.stmt :: rest →
+      ic.stmts = call.constPrefix.map (fun q => Stmt.constImm q.1 q.2) ++ call.stmt :: rest →
+      ic1 = { ic with st := applyConstPrefix ic.st call.constPrefix, stmts := call.stmt :: rest } →
+      ic1.stmts = blk.stmts.toList.drop (n.irLoc.stmtIdx + call.constPrefix.length) →
+      ic1.stmts = call.stmt :: rest →
       (∃ je err, tail = [je] ∧ ctx.cert.nodes[je]? = some err ∧
-        FallibleWaitFor ctx x dst body env ⟨jr, call.result.dst?⟩ ic ks.length n.irLoc.helperLabel?
+        FallibleWaitFor ctx x dst body env ⟨jr, call.result.dst?⟩ ic1 ks.length n.irLoc.helperLabel?
           sg je s err) →
       K ctx n x ic k ks cs →
-      K ctx c x ce (.call dst body env :: k) (⟨jr, call.result.dst?⟩ :: ks) (ic :: cs)) :
+      K ctx c x ce (.call dst body env :: k) (⟨jr, call.result.dst?⟩ :: ks) (ic1 :: cs)) :
     NodeSimulationWith K (fun _ _ => True) ctx n := by
   unfold checkedCall? at h
   try dsimp only [Bind.bind, Option.bind] at h
@@ -1067,7 +1106,7 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
   next hgood =>
     simp only [not_or, ne_eq, Decidable.not_not, Bool.not_eq_true, Bool.not_eq_false'] at hgood
     obtain ⟨hclass, hcmode, hentry, harity, hsize, _, hbody, hloc, hdepthNeg, hjnil, hparams,
-      hcoverage, hbinding⟩ := hgood
+      hcoverage, hpreSafe, hbinding⟩ := hgood
     have hdepth := Decidable.or_iff_not_not_and_not.mpr hdepthNeg
     try dsimp only [Bind.bind, Option.bind] at h
     split at h
@@ -1083,39 +1122,60 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
         have hcode' : code = .letBind dst (.app fn args) body := he.trans hcode
         subst code
         subst ms
-        obtain ⟨rest, hhead⟩ : ∃ rest, ic.stmts = call.stmt :: rest := by
+        obtain ⟨rest, hhead⟩ : ∃ rest,
+            ic.stmts = call.constPrefix.map (fun q => Stmt.constImm q.1 q.2) ++ call.stmt :: rest := by
           have hc := hcall
-          simp only [callSyntax?, hfunc, Bind.bind, Option.bind, ← hb, hblock, ← hstmts] at hc
-          split at hc
-          next dst' lbl args' rest hst =>
-            cases hc
-            exact ⟨rest, hst⟩
-          next t w lbl args' rest hst =>
-            cases hc
-            exact ⟨rest, hst⟩
-          next => contradiction
-        let ce := calleeInit ic f cb call.args
-        have hrun : StackSegs ctx.target (ic :: cs) (ce :: ic :: cs) :=
-          push_call ctx.target ic call rest f cb cs hhead hf hsize hcb
+          simp only [callSyntax?, hfunc, Bind.bind, Option.bind, ← hb, hblock, ← hstmts,
+            Option.map_eq_some_iff] at hc
+          obtain ⟨⟨c', rest⟩, hp, rfl⟩ := hc
+          exact ⟨rest, parseCallStmts_eq hp⟩
+        let ic1 : IRCursor :=
+          { ic with st := applyConstPrefix ic.st call.constPrefix, stmts := call.stmt :: rest }
+        have hpreSeg : IRSegs ctx.target ic ic1 :=
+          applyConstPrefix_run ctx.target ic call.constPrefix (call.stmt :: rest) hhead
+        have hvars1 : ∀ p ∈ n.varMap, ∃ v, env.vars p.1 = some v ∧ p.2.Matches ic1.st v := by
+          intro p hp
+          obtain ⟨v, hv, hmv⟩ := hvarsrel p hp
+          exact ⟨v, hv, applyConstPrefix_avoids (fun q hq => (hpreSafe q hq).1 p hp) hmv⟩
+        have hjps1 : JpEnvRel ctx n.jpMap env.jps ic1.st :=
+          applyConstPrefix_jp (fun q hq => (hpreSafe q hq).2) hjps
+        have hsp1 : ic1.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * ks.length) := by
+          simpa [ic1] using hsp
+        have hro1 : ic1.st.rodataBytes = ctx.target.rodata := by
+          simpa [ic1] using hro
+        have hm1 : ic1.st.mem = ic.st.mem := by simp [ic1]
+        have hstmts1 : ic1.stmts = blk.stmts.toList.drop (n.irLoc.stmtIdx + call.constPrefix.length) := by
+          rw [← List.drop_drop, ← hstmts, hhead]
+          simp [ic1]
+        let ce := calleeInit ic1 f cb call.args
+        have hrun : StackSegs ctx.target (ic :: cs) (ce :: ic1 :: cs) :=
+          (StackSegs.of_segs hpreSeg cs).trans
+            (push_call ctx.target ic1 call rest f cb cs rfl hf hsize hcb)
         have hvalues : ∀ r ∈ f.params.toList, ce.st.vregs r = (bindParallelVals
-            { vregs := fun _ => 0, mem := ic.st.mem, stackPtr := ic.st.stackPtr + 4096
-              rodataBase := ic.st.rodataBase, rodataBytes := ic.st.rodataBytes }
-            (f.params.toList.zip (call.args.toList.map ic.st.vregs))).vregs r := fun _ _ => rfl
-        have hbound := bind_regs_of_values ic.st
-          { vregs := fun _ => 0, mem := ic.st.mem, stackPtr := ic.st.stackPtr + 4096,
-            rodataBase := ic.st.rodataBase, rodataBytes := ic.st.rodataBytes }
+            { vregs := fun _ => 0, mem := ic1.st.mem, stackPtr := ic1.st.stackPtr + 4096
+              rodataBase := ic1.st.rodataBase, rodataBytes := ic1.st.rodataBytes }
+            (f.params.toList.zip (call.args.toList.map ic1.st.vregs))).vregs r := fun _ _ => rfl
+        have hbound := bind_regs_of_values ic1.st
+          { vregs := fun _ => 0, mem := ic1.st.mem, stackPtr := ic1.st.stackPtr + 4096,
+            rodataBase := ic1.st.rodataBase, rodataBytes := ic1.st.rodataBytes }
           ce.st him hvalues
-        obtain ⟨vs, hev, hvs⟩ := arguments_sound_ex hvarsrel hrs
-        obtain ⟨e', hbind, he'⟩ := bind_source_ex ic.st (e := MonoEnv.empty)
+        obtain ⟨vs, hev, hvs⟩ := argumentsWith_sound_ex hvars1 hrs
+        obtain ⟨e', hbind, he'⟩ := bind_source_ex ic1.st (e := MonoEnv.empty)
           (fun _ _ hnil => by simp [VarMap.lookup?] at hnil) hvs hsm
         have happ : evalRhs ctx.source ctx.rodata env mc (.app fn args) =
             .call decl.body e' := by
           simp only [evalRhs, hev, hdecl, hbind]
-        obtain ⟨je, err, htail, herr, hwait⟩ := checkFallibleResumes_wait hresume hcode hsucc hs hfunc hb
-          hblock (by rw [← hstmts, hhead, List.length_cons, Nat.add_comm]) hhead hclass hsp hro hd hvarsrel hjps
+        have hlen : (blk.stmts.toList.drop n.irLoc.stmtIdx).length =
+            call.constPrefix.length + 1 + rest.length := by
+          rw [← hstmts, hhead, List.length_append, List.length_map, List.length_cons]
+          omega
+        obtain ⟨je, err, htail, herr, hwait⟩ := checkFallibleResumes_wait hresume hcode hsucc hs
+          (by simpa [ic1] using hfunc) (by simpa [ic1] using hb)
+          (by simpa [ic1] using hblock) hlen rfl hclass hsp1 hro1 hd hvars1 hjps1
         have hnewK : K ctx c x ce (.call dst body env :: k)
-            (⟨jr, call.result.dst?⟩ :: ks) (ic :: cs) :=
-          hpush hcall hmode hsucc hc hs hcmode hfunc hb hblock hstmts hhead ⟨je, err, htail, herr, hwait⟩ hk
+            (⟨jr, call.result.dst?⟩ :: ks) (ic1 :: cs) :=
+          hpush hcall hmode hsucc hc hs hcmode hfunc hb rfl rfl hblock hstmts hhead rfl hstmts1 rfl
+            ⟨je, err, htail, herr, hwait⟩ hk
         rw [hcode]
         constructor
         · intro y hstep
@@ -1125,7 +1185,7 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
           | letVal heq => cases happ.symm.trans heq
           | letCall heq =>
             cases happ.symm.trans heq
-            refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, ic :: cs, hc,
+            refine ⟨jc, by simp [LowerCtx.succsOf, hsucc], c, ⟨jr, call.result.dst?⟩ :: ks, ce, ic1 :: cs, hc,
               hrun, ?_⟩
             refine ⟨_, _, _, _, rfl, hbody.symm, hnewK, ?_, ?_, ?_, ⟨cb, hcb, ?_⟩,
               ?_, hh, ?_, ?_, ?_, ?_⟩
@@ -1141,9 +1201,9 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
             · simpa [hloc, IRLoc.func?, ce, calleeInit] using hf
             · simp [hloc, ce, calleeInit]
             · simp [hloc, ce, calleeInit]
-            · simpa [ce, calleeInit, initFuncIRState] using hm
-            · simpa [ce, List.length_cons] using calleeInit_depth ic f cb call.args x ks.length hsp
-            · simpa [ce, calleeInit, initFuncIRState] using hro
+            · simpa [ce, calleeInit, initFuncIRState, hm1] using hm
+            · simpa [ce, List.length_cons] using calleeInit_depth ic1 f cb call.args x ks.length hsp1
+            · simpa [ce, calleeInit, initFuncIRState] using hro1
             · simp only [Bool.not_eq_true, Bool.not_eq_false'] at hvars
               intro p hp
               have hvp := List.all_eq_true.mp hvars p hp
@@ -1153,7 +1213,9 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
                 simp only [hsm'] at hvp
                 obtain ⟨v, hvv, hmv⟩ := he' p.1 sr hsm'
                 refine ⟨v, hvv, ?_⟩
-                apply repMatchesMap_transport (im := im) ?_ p.2 sr v hvp hmv
+                apply argMatchesCallee_transport (pre := call.constPrefix) (im := im)
+                  ?_ (fun r w hw => applyConstPrefix_lookup ic.st call.constPrefix r w hw)
+                  p.2 sr v hvp hmv
                 intro r s hrs'
                 simpa [hrs', word] using hbound r (by simp [hrs'])
             · rw [hjnil]
@@ -1163,10 +1225,10 @@ theorem checkedCall_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode) (
 private theorem checkedCall_sound (ctx : LowerCtx) (n : LowerNode) (call : CallSyntax)
     (h : checkedCall? ctx n = some call) : ABISim ctx n := by
   apply checkedCall_sound_with (K := abiK) ctx n call h
-  intro x dst body env k ks cs ic ce jc jr tail c s sg blk rest
-    _ _ _ _ _ hcmode _ _ _ _ _ hwait hk
+  intro x dst body env k ks cs ic ic1 ce jc jr tail c s sg blk rest
+    _ _ _ _ _ hcmode _ _ _ _ _ _ _ _ _ _ hwait hk
   obtain ⟨je, err, _, _, hwf⟩ := hwait
-  have hwait' : Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ ic ks.length
+  have hwait' : Wait ctx x (.call dst body env) ⟨jr, call.result.dst?⟩ ic1 ks.length
       n.irLoc.helperLabel? (some sg) := ⟨je, s, err, hwf⟩
   simpa only [abiK, hcmode] using Frames.cons hwait' hk
 
@@ -1879,21 +1941,538 @@ theorem checkUnitReturn_sound (ctx : LowerCtx) (n : LowerNode)
       intro blk okBlk tag word mem host lbl args v _ hpar _ _ _ _ _ _
       simpa only [abiK, hpar] using hrest
 
-/-- Public tagged-return validator with register facts, including Bool and Unit conventions. -/
+
+/-- Parse the two-arm IR tag-branch return shape for a `joinedStep`/`joinedStruct` return. -/
+def joinedStepReturnBlocks? (f : Func) (loc : IRLoc) (sg : Sig) (tag okPay errReg : VReg) :
+    Option (BlockId × BlockId × VReg × VReg × VReg) := do
+  let b ← findBlock? f.blocks.toList loc.blockId
+  if !(b.stmts.toList.drop loc.stmtIdx).isEmpty then none else
+  match b.term with
+  | .brCmpImm .eq brTag imm okBid okArgs errBid errArgs =>
+    if imm == 0 && brTag == tag && okArgs.isEmpty && errArgs.isEmpty then
+      match findBlock? f.blocks.toList okBid, findBlock? f.blocks.toList errBid with
+      | some okB, some errB =>
+        if okB.params.isEmpty && errB.params.isEmpty then
+          match okB.stmts.toList, okB.term, errB.stmts.toList, errB.term with
+          | [.constImm t0 0], .retTagWord rt0 rw0, [.constImm t1 1], .retTagWord rt1 rw1 =>
+            if rt0 == t0 && (sg.unitOK || (rw0 == okPay && t0 != okPay)) &&
+                rt1 == t1 && rw1 == errReg && t1 != errReg then
+              some (okBid, errBid, t0, rw0, t1)
+            else none
+          | _, _, _, _ => none
+        else none
+      | _, _ => none
+    else none
+  | _ => none
+
+private theorem joinedStepReturnBlocks?_sound {f : Func} {loc : IRLoc} {sg : Sig}
+    {tag okPay errReg : VReg} {okBid errBid : BlockId} {t0 rw0 t1 : VReg}
+    (h : joinedStepReturnBlocks? f loc sg tag okPay errReg = some (okBid, errBid, t0, rw0, t1)) :
+    ∃ blk okB errB,
+      findBlock? f.blocks.toList loc.blockId = some blk ∧
+      blk.stmts.toList.drop loc.stmtIdx = [] ∧
+      blk.term = .brCmpImm .eq tag 0 okBid #[] errBid #[] ∧
+      findBlock? f.blocks.toList okBid = some okB ∧
+      findBlock? f.blocks.toList errBid = some errB ∧
+      okB.params = #[] ∧ errB.params = #[] ∧
+      okB.stmts.toList = [.constImm t0 0] ∧
+      okB.term = .retTagWord t0 rw0 ∧
+      errB.stmts.toList = [.constImm t1 1] ∧
+      errB.term = .retTagWord t1 errReg ∧
+      (sg.unitOK = true ∨ (rw0 = okPay ∧ t0 ≠ okPay)) ∧
+      t1 ≠ errReg := by
+  unfold joinedStepReturnBlocks? at h
+  cases hb : findBlock? f.blocks.toList loc.blockId with
+  | none => simp [hb] at h
+  | some blk =>
+    simp only [hb, Bind.bind, Option.bind] at h
+    split at h
+    · contradiction
+    · rename_i hdrop
+      have hdropNil : blk.stmts.toList.drop loc.stmtIdx = [] :=
+        List.isEmpty_iff.mp (by simpa using hdrop)
+      cases ht : blk.term with
+      | brCmpImm op brTag imm okBId okArgs errBId errArgs =>
+        cases op <;> simp only [ht] at h
+        all_goals try contradiction
+        split at h
+        · rename_i hbr
+          simp only [Bool.and_eq_true, beq_iff_eq] at hbr
+          obtain ⟨⟨⟨rfl, rfl⟩, hokA⟩, herrA⟩ := hbr
+          have hokA' : okArgs = #[] := Array.isEmpty_iff.mp hokA
+          have herrA' : errArgs = #[] := Array.isEmpty_iff.mp herrA
+          subst hokA' herrA'
+          cases hok : findBlock? f.blocks.toList okBId with
+          | none => simp [hok] at h
+          | some okB =>
+            cases herr : findBlock? f.blocks.toList errBId with
+            | none => simp [hok, herr] at h
+            | some errB =>
+              simp only [hok, herr] at h
+              split at h
+              · rename_i hps
+                simp only [Bool.and_eq_true] at hps
+                have hokP : okB.params = #[] := Array.isEmpty_iff.mp hps.1
+                have herrP : errB.params = #[] := Array.isEmpty_iff.mp hps.2
+                cases hokS : okB.stmts.toList with
+                | nil => simp [hokS] at h
+                | cons s0 s0s =>
+                  cases s0s with
+                  | cons _ _ => simp [hokS] at h
+                  | nil =>
+                    cases s0 with
+                    | constImm t0' v0 =>
+                      cases hokT : okB.term with
+                      | retTagWord rt0 rw0' =>
+                        cases herrS : errB.stmts.toList with
+                        | nil => simp [hokS, hokT, herrS] at h
+                        | cons s1 s1s =>
+                          cases s1s with
+                          | cons _ _ => simp [hokS, hokT, herrS] at h
+                          | nil =>
+                            cases s1 with
+                            | constImm t1' v1 =>
+                              cases herrT : errB.term with
+                              | retTagWord rt1 rw1 =>
+                                by_cases hv0 : v0 = 0
+                                · subst hv0
+                                  by_cases hv1 : v1 = 1
+                                  · subst hv1
+                                    simp only [hokS, hokT, herrS, herrT] at h
+                                    split at h
+                                    · rename_i hcond
+                                      cases h
+                                      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne] at hcond
+                                      obtain ⟨⟨⟨⟨rfl, hokC⟩, rfl⟩, rfl⟩, hne1⟩ := hcond
+                                      exact ⟨blk, okB, errB, rfl, hdropNil, ht, hok, herr,
+                                        hokP, herrP, hokS, hokT, herrS, herrT, hokC, hne1⟩
+                                    · contradiction
+                                  · simp [hokS, hokT, herrS, herrT, hv1] at h
+                                · simp [hokS, hokT, herrS, herrT, hv0] at h
+                              | _ => simp [hokS, hokT, herrS, herrT] at h
+                            | _ => simp [hokS, hokT, herrS] at h
+                      | _ => simp [hokS, hokT] at h
+                    | _ => simp [hokS] at h
+              · contradiction
+        · contradiction
+      | _ => simp [ht] at h
+
+/-- A helper returning a `joinedStep` or `joinedStruct` directly via a tag branch into
+    `const 0; retTagWord` (ok) and `const 1; retTagWord` (err). -/
+def joinedStepReturn? (ctx : LowerCtx) (n : LowerNode) :
+    Option (Sig × VReg × VReg × VReg × BlockId × BlockId × VReg × VReg × VReg) := do
+  let .ret v := n.srcCode | none
+  let some sg := modeOf ctx n.irLoc.helperLabel? | none
+  let (tag, okPay, errReg) ← match n.varMap.lookup? v with
+    | some (.joinedStep t p) =>
+      if !sg.unitOK && !sg.boolOK then some (t, p, p) else none
+    | some (.joinedStruct t okRep e) =>
+      if sg.unitOK && sg.unitPayloadAccepts okRep then some (t, e, e)
+      else if !sg.unitOK && sg.boolOK && okRep == .boolReg e then some (t, e, e)
+      else none
+    | _ => none
+  let f ← n.irLoc.func? ctx.target
+  let (okBid, errBid, t0, rw0, t1) ← joinedStepReturnBlocks? f n.irLoc sg tag okPay errReg
+  pure (sg, tag, okPay, errReg, okBid, errBid, t0, rw0, t1)
+
+def checkJoinedStepReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
+  (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
+  (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
+  n.anyNode && (joinedStepReturn? ctx n).isSome
+
+theorem checkJoinedStepReturn_sound_with {K : KontSpec} (ctx : LowerCtx) (n : LowerNode)
+    (h : checkJoinedStepReturn ctx n = true)
+    (hempty : ∀ {x ic ks cs sg}, modeOf ctx n.irLoc.helperLabel? = some sg →
+      K ctx n x ic [] ks cs → False)
+    (hpopPay : ∀ {x ic dst body e k ks cs sg}, modeOf ctx n.irLoc.helperLabel? = some sg →
+      K ctx n x ic (.call dst body e :: k) ks cs →
+      ∃ fr ks' caller cs' parent errNode ok err,
+        ks = fr :: ks' ∧ cs = caller :: cs' ∧
+        FallibleWaitFor ctx x dst body e fr caller ks'.length parent sg errNode ok err ∧
+        (∀ (s : LowerNode) (j : Nat) (resume blk : Block) (tag word reload : VReg) (t : Nat)
+            (mem : UInt64 → UInt8) (host : CompileProofs.SvmMeta) (lbl : String) (args : Array VReg)
+            (v : UInt64),
+          (s = ok ∨ s = err) → ctx.cert.nodes[j]? = some s →
+          s.irLoc.helperLabel? = parent → s.srcCode = body →
+          caller.stmts = .callTagWord tag word lbl args :: [] →
+          findBlock? caller.func.blocks.toList caller.bid = some blk →
+          evalIRTerm blk.term (((caller.st.setMem mem).setVReg tag (UInt64.ofNat t)).setVReg word v) =
+            .jump s.irLoc.blockId #[] →
+          findBlock? caller.func.blocks.toList s.irLoc.blockId = some resume →
+          resume.params = #[] →
+          resume.stmts.toList.head? = some (.mov reload word) →
+          K ctx s x
+            { caller with bid := s.irLoc.blockId, stmts := resume.stmts.toList.tail
+                          st := (((caller.st.setMem mem).setVReg tag (UInt64.ofNat t)).setVReg word v).setVReg
+                            reload v
+                          env := host } k ks' cs'))
+    (hpopUnit : ∀ {x ic dst body e k ks cs sg}, modeOf ctx n.irLoc.helperLabel? = some sg →
+      K ctx n x ic (.call dst body e :: k) ks cs →
+      ∃ fr ks' caller cs' parent errNode ok err,
+        ks = fr :: ks' ∧ cs = caller :: cs' ∧
+        FallibleWaitFor ctx x dst body e fr caller ks'.length parent sg errNode ok err ∧
+        (∀ (blk okBlk : Block) (tag word : VReg) (mem : UInt64 → UInt8)
+            (host : CompileProofs.SvmMeta) (lbl : String) (args : Array VReg) (v : UInt64),
+          ctx.cert.nodes[fr.retNode]? = some ok →
+          ok.irLoc.helperLabel? = parent → ok.srcCode = body →
+          caller.stmts = .callTagWord tag word lbl args :: [] →
+          findBlock? caller.func.blocks.toList caller.bid = some blk →
+          evalIRTerm blk.term (((caller.st.setMem mem).setVReg tag 0).setVReg word v) =
+            .jump ok.irLoc.blockId #[] →
+          findBlock? caller.func.blocks.toList ok.irLoc.blockId = some okBlk →
+          okBlk.params = #[] →
+          K ctx ok x
+            { caller with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList
+                          st := ((caller.st.setMem mem).setVReg tag 0).setVReg word v
+                          env := host } k ks' cs')) :
+    NodeSimulationWith K (fun _ _ => True) ctx n := by
+  simp only [checkJoinedStepReturn, Bool.and_eq_true] at h
+  obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hedges⟩, hret⟩ := h
+  obtain ⟨⟨sg, tag, okPay, errReg, okBid, errBid, t0, rw0, t1⟩, hparse⟩ :=
+    Option.isSome_iff_exists.mp hret
+  unfold joinedStepReturn? at hparse
+  try dsimp only [Bind.bind, Option.bind] at hparse
+  split at hparse
+  all_goals try contradiction
+  rename_i v hcode
+  split at hparse
+  all_goals try contradiction
+  rename_i sg' hmode
+  cases hrep : n.varMap.lookup? v with
+  | none => simp [hrep] at hparse
+  | some rep =>
+    simp only [hrep] at hparse
+    have hrepMem : (v, rep) ∈ n.varMap := LowerControl.lookup_mem hrep
+    -- Extract the IR block checks common to both joinedStep and joinedStruct
+    have htail :
+        ∃ (f : Func) (blk okB errB : Block),
+          sg = sg' ∧
+          ((rep = .joinedStep tag okPay ∧ okPay = errReg ∧ sg.unitOK = false ∧ sg.boolOK = false) ∨
+           (∃ okRep, rep = .joinedStruct tag okRep errReg ∧ okPay = errReg ∧
+              ((sg.unitOK = true ∧ sg.unitPayloadAccepts okRep = true) ∨
+               (sg.unitOK = false ∧ sg.boolOK = true ∧ okRep = .boolReg errReg)))) ∧
+          n.irLoc.func? ctx.target = some f ∧
+          findBlock? f.blocks.toList n.irLoc.blockId = some blk ∧
+          blk.stmts.toList.drop n.irLoc.stmtIdx = [] ∧
+          blk.term = .brCmpImm .eq tag 0 okBid #[] errBid #[] ∧
+          findBlock? f.blocks.toList okBid = some okB ∧
+          findBlock? f.blocks.toList errBid = some errB ∧
+          okB.params = #[] ∧ errB.params = #[] ∧
+          okB.stmts.toList = [.constImm t0 0] ∧
+          okB.term = .retTagWord t0 rw0 ∧
+          errB.stmts.toList = [.constImm t1 1] ∧
+          errB.term = .retTagWord t1 errReg ∧
+          (sg.unitOK = true ∨ (rw0 = okPay ∧ t0 ≠ okPay)) ∧
+          t1 ≠ errReg := by
+      cases rep with
+      | joinedStep rt rp =>
+        dsimp only at hparse
+        split at hparse
+        · rename_i hfl
+          simp only [Bool.and_eq_true, Bool.not_eq_true'] at hfl
+          cases hf : n.irLoc.func? ctx.target with
+          | none => simp [hf] at hparse
+          | some f =>
+            simp only [hf] at hparse
+            cases hbl : joinedStepReturnBlocks? f n.irLoc sg' rt rp rp with
+            | none => simp [hbl] at hparse
+            | some res =>
+              rcases res with ⟨okBid', errBid', t0', rw0', t1'⟩
+              simp only [hbl] at hparse
+              cases hparse
+              obtain ⟨blk, okB, errB, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ :=
+                joinedStepReturnBlocks?_sound hbl
+              exact ⟨f, blk, okB, errB, rfl,
+                Or.inl ⟨rfl, rfl, hfl.1, hfl.2⟩,
+                rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩
+        · contradiction
+      | joinedStruct rt rok re =>
+        dsimp only at hparse
+        split at hparse
+        · rename_i hfl
+          simp only [Bool.and_eq_true] at hfl
+          cases hf : n.irLoc.func? ctx.target with
+          | none => simp [hf] at hparse
+          | some f =>
+            simp only [hf] at hparse
+            cases hbl : joinedStepReturnBlocks? f n.irLoc sg' rt re re with
+            | none => simp [hbl] at hparse
+            | some res =>
+              rcases res with ⟨okBid', errBid', t0', rw0', t1'⟩
+              simp only [hbl] at hparse
+              cases hparse
+              obtain ⟨blk, okB, errB, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ :=
+                joinedStepReturnBlocks?_sound hbl
+              exact ⟨f, blk, okB, errB, rfl,
+                Or.inr ⟨rok, rfl, rfl, Or.inl hfl⟩,
+                rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩
+        · split at hparse
+          · rename_i hfl
+            simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at hfl
+            cases hf : n.irLoc.func? ctx.target with
+            | none => simp [hf] at hparse
+            | some f =>
+              simp only [hf] at hparse
+              cases hbl : joinedStepReturnBlocks? f n.irLoc sg' rt re re with
+              | none => simp [hbl] at hparse
+              | some res =>
+                rcases res with ⟨okBid', errBid', t0', rw0', t1'⟩
+                simp only [hbl] at hparse
+                cases hparse
+                obtain ⟨blk, okB, errB, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ :=
+                  joinedStepReturnBlocks?_sound hbl
+                exact ⟨f, blk, okB, errB, rfl,
+                  Or.inr ⟨rok, rfl, rfl, Or.inr ⟨hfl.1.1, hfl.1.2, hfl.2⟩⟩,
+                  rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩
+          · contradiction
+      | _ => simp at hparse
+    obtain ⟨f, blk, okB, errB, hsgEq, hkind,
+      hf, hblk, hdropNil, hterm, hokB, herrB, hokP, herrP, hokS, hokT, herrS, herrT,
+      hokC, hne1⟩ := htail
+    subst hsgEq
+    intro ks x ms ic cs hrel _
+    obtain ⟨code, env, k, mc, hms, hc, hk, _, hfunc, hb,
+      ⟨b, hblock, hstmts⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
+    have hff : f = ic.func := Option.some.inj (hf.symm.trans hfunc)
+    subst f
+    rw [← hb, hblock] at hblk
+    cases Option.some.inj hblk
+    have hEmpty : ic.stmts = [] := hstmts.trans hdropNil
+    obtain ⟨val, heval, hmatch⟩ := hv _ hrepMem
+    subst ms
+    rw [hc, hcode]
+    refine ⟨?_, ?_⟩
+    · intro y hstep
+      cases hstep with
+      | retTop _ => exact False.elim (hempty hmode hk)
+    · intro code' env' k' mc' hstep
+      cases hstep with
+      | @retFrame _ _ dst _ saved _ _ _ he =>
+        rw [heval] at he
+        cases he
+        by_cases htag0 : ic.st.vregs tag = 0
+        · -- Tag == 0: jump to okB, return (0, rw0)
+          have hbr : evalIRTerm blk.term ic.st = .jump okBid #[] := by
+            simp [hterm, evalIRTerm, CmpOp.evalU64, htag0,
+              show signExt32 (0 : Int32) = 0 from rfl]
+          let icOk : IRCursor := { ic with bid := okBid, stmts := [.constImm t0 0] }
+          have hstepOk : IRSegs ctx.target ic icOk := by
+            simpa [icOk, LowerProofs.bindBlockParams, hokP, bindParallelVals, hokS] using
+              (IRSegs.single (IRStep.jump (p := ctx.target) (c := ic) hEmpty hblock hbr hokB
+                (by simp [hokP])))
+          let ceOk : IRCursor := { icOk with stmts := [], st := ic.st.setVReg t0 0 }
+          have hstepOk2 : IRSegs ctx.target icOk ceOk :=
+            IRSegs.single (.plain rfl rfl rfl)
+          have hsegOk : IRSegs ctx.target ic ceOk := hstepOk.trans hstepOk2
+          cases hunit : sg.unitOK with
+          | true =>
+            obtain ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hw, hrestore⟩ :=
+              hpopUnit hmode hk
+            obtain ⟨lbl, args, rest, ctag, word, cblk, okBlk, errBlk, okPayload, errPayload,
+              hcall, hdst, hne', hclass, hstack, hro', hparent, hok, herr, hb', hrest, hbranch,
+              hokBlk, herrBlk, hokParams, herrParams, hokWait, herrLoad, herrIdx, herrWait⟩ := hw
+            simp only [hunit, ↓reduceIte] at hokWait
+            obtain ⟨_, hidx, hwait⟩ := hokWait
+            subst rest
+            rcases hkind with ⟨_, _, hfalse, _⟩ | ⟨okRep, rfl, _, hcases⟩
+            · simp [hunit] at hfalse
+            · rcases hcases with ⟨_, hacc⟩ | ⟨hfalse, _, _⟩
+              · simp only [VarRep.Matches, htag0, ite_true] at hmatch
+                obtain ⟨pay, rfl, hpayMatch⟩ := hmatch
+                let wv := (ic.st.setVReg t0 0).vregs rw0
+                have hretOk : ceOk.RetTagWord 0 wv ic.st.mem ic.env := by
+                  refine ⟨rfl, okB, hokB, ?_, rfl, rfl⟩
+                  simp [ceOk, hokT, evalIRTerm, IRState.setVReg, wv]
+                let cr := callRetTagWord caller ctag word [] 0 wv ic.st.mem ic.env
+                let cf : IRCursor := { cr with bid := ok.irLoc.blockId, stmts := okBlk.stmts.toList }
+                have hbrC : evalIRTerm cblk.term cr.st = .jump ok.irLoc.blockId #[] := by
+                  simp [cr, callRetTagWord, hbranch, evalIRTerm, IRState.setVReg, CmpOp.evalU64, hne',
+                    show signExt32 (0 : Int32) = 0 from rfl]
+                have hload : IRSegs ctx.target cr cf := by
+                  simpa [cf, LowerProofs.bindBlockParams, hokParams, bindParallelVals] using
+                    (IRSegs.single (IRStep.jump (p := ctx.target) (c := cr) rfl hb' hbrC hokBlk
+                      (by simp [hokParams])))
+                have hrel := resume_unit_with pay
+                  (unitPayload_of_accepts sg okRep ic.st _ pay hacc hpayMatch)
+                  hwait hokBlk hidx hm hh hstack hro'
+                  (hrestore cblk okBlk ctag word ic.st.mem ic.env lbl args wv hok hwait.2.1 hwait.1
+                    hcall hb' hbrC hokBlk hokParams)
+                have hj : fr.retNode ∈ ctx.succsOf n :=
+                  ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hok)
+                refine ⟨fr.retNode, hj, ok, ks', cf, cs', hok,
+                  (StackSegs.of_segs hsegOk _).trans
+                    (.step (.popTagWord hcall hretOk) (StackSegs.of_segs hload _)), ?_⟩
+                simpa [cf, cr, callRetTagWord] using hrel
+              · simp [hunit] at hfalse
+          | false =>
+            simp only [hunit, Bool.false_eq_true, false_or] at hokC
+            obtain ⟨hpayEq, hne0⟩ := hokC
+            rw [hpayEq] at hokT
+            obtain ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hw, hrestore⟩ :=
+              hpopPay hmode hk
+            obtain ⟨lbl, args, rest, ctag, word, cblk, okBlk, errBlk, okPayload, errPayload,
+              hcall, hdst, hne', hclass, hstack, hro', hparent, hok, herr, hb', hrest, hbranch,
+              hokBlk, herrBlk, hokParams, herrParams, hokWait, herrLoad, herrIdx, herrWait⟩ := hw
+            simp only [hunit, Bool.false_eq_true, ↓reduceIte] at hokWait
+            obtain ⟨reload, _, hload, hidx, hwait⟩ := hokWait
+            subst rest
+            have hretOk : ceOk.RetTagWord 0 (ic.st.vregs okPay) ic.st.mem ic.env := by
+              refine ⟨rfl, okB, hokB, ?_, rfl, rfl⟩
+              simp [ceOk, hokT, evalIRTerm, IRState.setVReg, Ne.symm hne0]
+            have hbrC : evalIRTerm cblk.term
+                (((caller.st.setMem ic.st.mem).setVReg ctag (UInt64.ofNat 0)).setVReg word
+                  (ic.st.vregs okPay)) = .jump ok.irLoc.blockId #[] := by
+              simp [hbranch, evalIRTerm, IRState.setVReg, CmpOp.evalU64, hne',
+                show signExt32 (0 : Int32) = 0 from rfl]
+            rcases hkind with ⟨rfl, hpe, _, hboolF⟩ | ⟨okRep, rfl, hpe, hcases⟩
+            · simp only [VarRep.Matches, htag0, ite_true] at hmatch
+              subst hmatch
+              obtain ⟨cf, hsteps, hrel⟩ := return_payload_step_with (boolPayload := false)
+                (by simpa [Sig.okPayloadRep, hboolF, LowerHelpers.okResultRep] using hwait)
+                hcall hb' hbrC hokBlk hokParams hload hidx hm hh hstack hro'
+                (.scalar (ic.st.vregs okPay))
+                (fun st' hreg => by simpa [LowerHelpers.okResultRep, VarRep.Matches] using hreg)
+                hsegOk hretOk
+                (hrestore ok fr.retNode okBlk cblk ctag word reload 0 ic.st.mem ic.env lbl args
+                  (ic.st.vregs okPay) (Or.inl rfl) hok hwait.2.1 hwait.1 hcall hb' hbrC
+                  hokBlk hokParams hload)
+              exact ⟨fr.retNode, ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hok),
+                ok, ks', cf, cs', hok, hsteps, hrel⟩
+            · rcases hcases with ⟨hunitT, _⟩ | ⟨_, hboolT, rfl⟩
+              · simp [hunit] at hunitT
+              · subst hpe
+                simp only [VarRep.Matches, htag0, ite_true] at hmatch
+                obtain ⟨payVal, rfl, hpayM⟩ := hmatch
+                obtain ⟨cf, hsteps, hrel⟩ := return_payload_step_with (boolPayload := true)
+                  (by simpa [Sig.okPayloadRep, hboolT, LowerHelpers.okResultRep] using hwait)
+                  hcall hb' hbrC hokBlk hokParams hload hidx hm hh hstack hro'
+                  payVal
+                  (fun st' hreg => okResultRep_transfer (boolPayload := true) hpayM hreg)
+                  hsegOk hretOk
+                  (hrestore ok fr.retNode okBlk cblk ctag word reload 0 ic.st.mem ic.env lbl args
+                    (ic.st.vregs okPay) (Or.inl rfl) hok hwait.2.1 hwait.1 hcall hb' hbrC
+                    hokBlk hokParams hload)
+                exact ⟨fr.retNode, ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? hok),
+                  ok, ks', cf, cs', hok, hsteps, hrel⟩
+        · -- Tag != 0: jump to errB, return (1, errReg)
+          have hbr : evalIRTerm blk.term ic.st = .jump errBid #[] := by
+            simp [hterm, evalIRTerm, CmpOp.evalU64, htag0,
+              show signExt32 (0 : Int32) = 0 from rfl]
+          let icErr : IRCursor := { ic with bid := errBid, stmts := [.constImm t1 1] }
+          have hstepErr : IRSegs ctx.target ic icErr := by
+            simpa [icErr, LowerProofs.bindBlockParams, herrP, bindParallelVals, herrS] using
+              (IRSegs.single (IRStep.jump (p := ctx.target) (c := ic) hEmpty hblock hbr herrB
+                (by simp [herrP])))
+          let ceErr : IRCursor := { icErr with stmts := [], st := ic.st.setVReg t1 1 }
+          have hstepErr2 : IRSegs ctx.target icErr ceErr :=
+            IRSegs.single (.plain rfl rfl rfl)
+          have hsegErr : IRSegs ctx.target ic ceErr := hstepErr.trans hstepErr2
+          have hretErr : ceErr.RetTagWord 1 (ic.st.vregs errReg) ic.st.mem ic.env := by
+            refine ⟨rfl, errB, herrB, ?_, rfl, rfl⟩
+            simp [ceErr, herrT, evalIRTerm, IRState.setVReg, Ne.symm hne1]
+          have hvalErr : val = .ctor 1 [.scalar (ic.st.vregs errReg), .erased] := by
+            rcases hkind with ⟨rfl, rfl, _, _⟩ | ⟨okRep, rfl, _, _⟩
+            · simpa [VarRep.Matches, htag0] using hmatch
+            · simpa [VarRep.Matches, htag0] using hmatch
+          subst hvalErr
+          obtain ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hw, hrestore⟩ :=
+            hpopPay hmode hk
+          obtain ⟨lbl, args, rest, ctag, word, cblk, okBlk, errBlk, okPayload, errPayload,
+            hcall, hdst, hne', hclass, hstack, hro', hparent, hok, herr, hb', hrest, hbranch,
+            hokBlk, herrBlk, hokParams, herrParams, hokWait, herrLoad, herrIdx, herrWait⟩ := hw
+          subst rest
+          have hbrC : evalIRTerm cblk.term
+              (((caller.st.setMem ic.st.mem).setVReg ctag (UInt64.ofNat 1)).setVReg word
+                (ic.st.vregs errReg)) = .jump err.irLoc.blockId #[] := by
+            simp [hbranch, evalIRTerm, IRState.setVReg, CmpOp.evalU64, hne',
+              show signExt32 (0 : Int32) = 0 from rfl]
+          obtain ⟨cf, hsteps, hrel⟩ := return_payload_step_with (boolPayload := false)
+            (by simpa [LowerHelpers.okResultRep] using herrWait)
+            hcall hb' hbrC herrBlk herrParams herrLoad herrIdx hm hh hstack hro'
+            (.scalar (ic.st.vregs errReg))
+            (fun st' hreg => by simpa [LowerHelpers.okResultRep, VarRep.Matches] using hreg)
+            hsegErr hretErr
+            (hrestore err errNode errBlk cblk ctag word errPayload 1 ic.st.mem ic.env lbl args
+              (ic.st.vregs errReg) (Or.inr rfl) herr herrWait.2.1 herrWait.1 hcall hb' hbrC
+              herrBlk herrParams herrLoad)
+          exact ⟨errNode, ctx.mem_succsOf_any hedges (NodeTable.lt_size_of_getElem? herr),
+            err, ks', cf, cs', herr, hsteps, hrel⟩
+
+theorem checkJoinedStepReturn_sound (ctx : LowerCtx) (n : LowerNode)
+    (h : checkJoinedStepReturn ctx n = true) : ABISim ctx n := by
+  apply checkJoinedStepReturn_sound_with (K := abiK) ctx n h
+  · intro x ic ks cs sg hmode hk
+    change Frames ctx x (modeOf ctx n.irLoc.helperLabel?) [] ks cs at hk
+    rw [hmode] at hk
+    cases hk
+  · intro x ic dst body e k ks cs sg hmode hk
+    change Frames ctx x (modeOf ctx n.irLoc.helperLabel?) _ ks cs at hk
+    rw [hmode] at hk
+    cases hk with
+    | @cons _ _ _ _ _ fr ks' caller cs' parent hw hrest =>
+      obtain ⟨errNode, ok, err, hwf⟩ := hw
+      refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+      intro s j resume blk tag word reload t mem host lbl args v _ _ hpar _ _ _ _ _ _ _
+      simpa only [abiK, hpar] using hrest
+  · intro x ic dst body e k ks cs sg hmode hk
+    change Frames ctx x (modeOf ctx n.irLoc.helperLabel?) _ ks cs at hk
+    rw [hmode] at hk
+    cases hk with
+    | @cons _ _ _ _ _ fr ks' caller cs' parent hw hrest =>
+      obtain ⟨errNode, ok, err, hwf⟩ := hw
+      refine ⟨fr, ks', caller, cs', parent, errNode, ok, err, rfl, rfl, hwf, ?_⟩
+      intro blk okBlk tag word mem host lbl args v _ hpar _ _ _ _ _ _
+      simpa only [abiK, hpar] using hrest
+
+def joinedStepReturnWith? (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) :
+    Option (Sig × VReg × VReg × VReg × BlockId × BlockId × VReg × VReg × VReg) := do
+  let .ret v := n.srcCode | none
+  let some sg := modeOfWith mt n.irLoc.helperLabel? | none
+  let (tag, okPay, errReg) ← match n.varMap.lookup? v with
+    | some (.joinedStep t p) =>
+      if !sg.unitOK && !sg.boolOK then some (t, p, p) else none
+    | some (.joinedStruct t okRep e) =>
+      if sg.unitOK && sg.unitPayloadAccepts okRep then some (t, e, e)
+      else if !sg.unitOK && sg.boolOK && okRep == .boolReg e then some (t, e, e)
+      else none
+    | _ => none
+  let f ← n.irLoc.func? ctx.target
+  let (okBid, errBid, t0, rw0, t1) ← joinedStepReturnBlocks? f n.irLoc sg tag okPay errReg
+  pure (sg, tag, okPay, errReg, okBid, errBid, t0, rw0, t1)
+
+theorem joinedStepReturnWith?_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
+    joinedStepReturnWith? (buildModeTable ctx) ctx n = joinedStepReturn? ctx n := by
+  unfold joinedStepReturnWith? joinedStepReturn?
+  simp only [modeOfWith_buildModeTable]
+
+def checkJoinedStepReturnWith (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .fallibleRet && n.irLoc.helperLabel?.isSome &&
+  (match n.irLoc.func? ctx.target with | some f => f.isEntry == false | none => false) &&
+  (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
+  n.anyNode && (joinedStepReturnWith? mt ctx n).isSome
+
+theorem checkJoinedStepReturnWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
+    checkJoinedStepReturnWith (buildModeTable ctx) ctx n = checkJoinedStepReturn ctx n := by
+  simp only [checkJoinedStepReturnWith, checkJoinedStepReturn, joinedStepReturnWith?_buildModeTable]
+
+/-- Public tagged-return validator with register facts, including Bool, Unit, and joined-step conventions. -/
 def checkFallibleReturnWithFacts (facts : List LowerRegFacts.RegFact) (ctx : LowerCtx)
     (n : LowerNode) : Bool :=
-  checkPayloadReturnWithFacts facts ctx n || checkUnitReturn ctx n
+  checkPayloadReturnWithFacts facts ctx n || checkUnitReturn ctx n || checkJoinedStepReturn ctx n
 
-/-- Public tagged-return validator, including the erased Unit-success convention. -/
+/-- Public tagged-return validator, including the erased Unit-success and joined-step conventions. -/
 def checkFallibleReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkFallibleReturnWithFacts [] ctx n
 
 /-- Every accepted tagged return follows the saved caller protocol. -/
 theorem checkFallibleReturn_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkFallibleReturn ctx n = true) : ABISim ctx n := by
-  rcases Bool.or_eq_true_iff.mp h with hp | hu
-  · exact checkPayloadReturn_sound ctx n hp
-  · exact checkUnitReturn_sound ctx n hu
+  rcases Bool.or_eq_true_iff.mp h with hpu | hj
+  · rcases Bool.or_eq_true_iff.mp hpu with hp | hu
+    · exact checkPayloadReturn_sound ctx n hp
+    · exact checkUnitReturn_sound ctx n hu
+  · exact checkJoinedStepReturn_sound ctx n hj
 
 /-- Tagged return parser using a precomputed `ModeTable`. -/
 def taggedReturnWithFactsMode? (mt : ModeTable) (facts : List LowerRegFacts.RegFact)
@@ -1965,14 +2544,16 @@ theorem checkUnitReturnWith_buildModeTable (ctx : LowerCtx) (n : LowerNode) :
 /-- Fallible return validator with register facts using a precomputed `ModeTable`. -/
 def checkFallibleReturnWithFactsMode (mt : ModeTable) (facts : List LowerRegFacts.RegFact)
     (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  checkPayloadReturnWithFactsMode mt facts ctx n || checkUnitReturnWith mt ctx n
+  checkPayloadReturnWithFactsMode mt facts ctx n || checkUnitReturnWith mt ctx n ||
+    checkJoinedStepReturnWith mt ctx n
 
 theorem checkFallibleReturnWithFactsMode_buildModeTable (facts : List LowerRegFacts.RegFact)
     (ctx : LowerCtx) (n : LowerNode) :
     checkFallibleReturnWithFactsMode (buildModeTable ctx) facts ctx n =
       checkFallibleReturnWithFacts facts ctx n := by
   simp only [checkFallibleReturnWithFactsMode, checkFallibleReturnWithFacts,
-    checkPayloadReturnWithFactsMode_buildModeTable, checkUnitReturnWith_buildModeTable]
+    checkPayloadReturnWithFactsMode_buildModeTable, checkUnitReturnWith_buildModeTable,
+    checkJoinedStepReturnWith_buildModeTable]
 
 /-- Fallible return validator using a precomputed `ModeTable`. -/
 def checkFallibleReturnWith (mt : ModeTable) (ctx : LowerCtx) (n : LowerNode) : Bool :=
