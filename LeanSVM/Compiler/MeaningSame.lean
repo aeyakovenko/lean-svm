@@ -2446,37 +2446,27 @@ def opposite? (about : Option Expr := none) : SameM (Option Expr) := do
       return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
-/-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
-the names are written out. A comparison of the two as they stand finds this only after all values were searched.
-Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
-turn. A check is only compared with those that have a side in common with it. On a side of such a decision, the
-condition decided there can also be against another fact about the same words in other terms. -/
-partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
-  let facts ← conditions
-  let mut denied := #[]
-  let mut held := #[]
-  for f in facts do
-    let some (holds, a, s, h) ← overflowCheck? f | continue
-    if holds then held := held.push (a, s, h) else denied := denied.push (a, s, h)
-  -- Nothing else is done where no check is denied.
-  if denied.isEmpty then return none
+/-- The words that names stand for, each with the equation `value = name`. -/
+def valuesOfNames : MetaM (Std.HashMap Expr (Expr × Expr)) := do
+  let mut named : Std.HashMap Expr (Expr × Expr) := {}
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    if x.isFVar then named := named.insert x (v, d.toExpr)
+  return named
+
+/-- What is needed to compare words under `facts` with their names written out, for the names under `words`: a word with
+its `if`s on known conditions taken and `0 + x` as `x`, with the proof that it is the word; the value of each name,
+folded the same way; and the proof that two words are the same, if they are. -/
+def writtenUnder (facts : Array Fact) (words : Array Expr) :
+    MetaM ((Expr → MetaM (Expr × Expr)) × Std.HashMap Expr (Expr × Expr) × (Expr → Expr → MetaM (Option Expr))) := do
   -- The names that stand for a number, and for the others the value.
   let mut numbers : Std.HashMap Expr (Expr × Expr) := {}
   for f in facts do
     let some (_, x, k) := f.cond.eq? | continue
     if f.holds && x.isFVar && k.isAppOf ``OfNat.ofNat then
       numbers := numbers.insert x (k, ← mkEqSymm (← mkOfEqTrue f.proof))
-  let mut named : Std.HashMap Expr (Expr × Expr) := {}
-  for d in ← getLCtx do
-    unless d.userName.eraseMacroScopes == valueName do continue
-    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
-    if x.isFVar then named := named.insert x (v, d.toExpr)
-  -- The word without the other summand.
-  let last (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
-  let joined (a b : Expr) : Bool :=
-    a == b || named[a]?.any (fun (v, _) => (v.find? (· == b)).isSome) ||
-      named[b]?.any (fun (v, _) => (v.find? (· == a)).isSome)
-  let related := denied.map fun (x, y, _) => held.filter fun (u, w, _) => joined x u || joined (last y x) (last w u)
+  let named ← valuesOfNames
   -- A condition is compared as it is written, so what is a number is put into it first, then `0 + x` is `x`, and an
   -- `if` on a known condition is the side that is taken.
   let mut rules ← [``UInt64.zero_add, ``UInt64.add_zero].foldlM (·.addConst ·) ({} : SimpTheorems)
@@ -2493,10 +2483,7 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
     return (last.expr, ← mkEqSymm proof)
   -- Only the values under the words that are compared.
   let mut values : Std.HashMap Expr (Expr × Expr) := {}
-  let mut todo : Array FVarId := #[]
-  for (x, y, _) in denied, checks in related do
-    for e in #[x, y] ++ checks.flatMap (fun (u, w, _) => #[u, w]) do
-      todo := todo ++ (collectFVars {} e).fvarIds
+  let mut todo : Array FVarId := words.flatMap fun e => (collectFVars {} e).fvarIds
   let mut seen : FVarIdHashSet := {}
   while !todo.isEmpty do
     let v := todo.back!
@@ -2517,6 +2504,59 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
     let (b', hb) ← folded b
     let some p ← sameWritten? values a' b' 12 2 | return none
     return some (← mkEqTrans (← mkEqSymm ha) (← mkEqTrans p hb))
+  return (folded, values, same)
+
+/-- The conclusions of the kept implications whose premise is `h` in other words, with their proofs: the comparison
+that a side of a decided condition has just made true need not be written as the premise is. -/
+def concludedBy (h : Expr) : MetaM (Array (Expr × Expr)) := do
+  let facts ← conditions
+  let now ← factBy (← inferType h) h
+  let some (_, _, _) := now.cond.app4? ``LE.le <|> (now.cond.app4? ``LT.lt) |>.map (fun (_, _, a, b) => ((), a, b))
+    | return #[]
+  let mut out := #[]
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == impliedName do continue
+    let .forallE _ a b _ := ← instantiateMVars d.type | continue
+    if b.isForall || b.hasLooseBVars then continue
+    let premise := a.not?.getD a
+    unless a.not?.isNone == now.holds && premise.getAppFn == now.cond.getAppFn && premise.getAppNumArgs == 4 do continue
+    if facts.any (·.cond == b.not?.getD b) then continue
+    let words := #[premise.appFn!.appArg!, premise.appArg!, now.cond.appFn!.appArg!, now.cond.appArg!]
+    let (_, _, same) ← writtenUnder facts words
+    let some left ← same words[0]! words[2]! | continue
+    let some right ← same words[1]! words[3]! | continue
+    let equal ← mkCongr (← mkCongrArg premise.appFn!.appFn! left) right
+    let said ← if now.holds
+      then mkEqMPR equal (← mkOfEqTrue now.proof)
+      else mkEqMPR (← mkCongrArg (mkConst ``Not) equal) (← mkOfEqFalse now.proof)
+    out := out.push (b, mkApp d.toExpr said)
+  return out
+
+/-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
+the names are written out. A comparison of the two as they stand finds this only after all values were searched.
+Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
+turn. A check is only compared with those that have a side in common with it. On a side of such a decision, the
+condition decided there can also be against another fact about the same words in other terms. -/
+partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
+  let facts ← conditions
+  let mut denied := #[]
+  let mut held := #[]
+  for f in facts do
+    let some (holds, a, s, h) ← overflowCheck? f | continue
+    if holds then held := held.push (a, s, h) else denied := denied.push (a, s, h)
+  -- Nothing else is done where no check is denied.
+  if denied.isEmpty then return none
+  let named ← valuesOfNames
+  -- The word without the other summand.
+  let last (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
+  let joined (a b : Expr) : Bool :=
+    a == b || named[a]?.any (fun (v, _) => (v.find? (· == b)).isSome) ||
+      named[b]?.any (fun (v, _) => (v.find? (· == a)).isSome)
+  let related := denied.map fun (x, y, _) => held.filter fun (u, w, _) => joined x u || joined (last y x) (last w u)
+  let mut compared := #[]
+  for (x, y, _) in denied, checks in related do
+    compared := compared ++ #[x, y] ++ checks.flatMap (fun (u, w, _) => #[u, w])
+  let (folded, values, same) ← writtenUnder facts compared
   let zero := toExpr (0 : UInt64)
   for (x, y, no) in denied, checks in related do
     -- Two checks that hold whatever the words are: `0 ≤ y`, and `x ≤ x` where the other word is 0.
@@ -2533,12 +2573,13 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
     -- many `if`s are under its name.
     let mut words := #[]
     for (u, w, _) in checks do
-      for (known, asked) in #[(u, x), (w, y)] do
+      let other (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
+      for (known, asked, knownOther, askedOther) in #[(u, x, u, x), (w, y, other w u, other y x)] do
         let known := (← folded known).1
         let asked := (← folded asked).1
         match differences? known asked #[] with
         | some places => words := words ++ places.flatMap fun (k, a) => #[k, a]
-        | none => words := words ++ #[known, asked]
+        | none => words := words ++ #[(← folded knownOther).1, (← folded askedOther).1]
     if checks.isEmpty then words := #[(← folded x).1, (← folded y).1]
     for e in words do
       found := conditionUnder? values e
@@ -2548,7 +2589,14 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
     tried := tried.insert c
     let arm (positive : Bool) : SameM (Option Expr) :=
       withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
-        let mut wrong? ← deniedSum? splits'
+        let concluded ← concludedBy h
+        let rec under (k : Nat) : SameM (Option Expr) := do
+          let some (b, proof) := concluded[k]? | deniedSum? splits'
+          withLocalDeclD `hc b fun hb => do
+            let some wrong ← under (k + 1) | return none
+            return some (mkApp (← mkLambdaFVars #[hb] wrong) proof)
+        termination_by concluded.size - k
+        let mut wrong? ← under 0
         if wrong?.isNone then wrong? ← opposite? (some (c.not?.getD c))
         let some wrong := wrong? | return none
         return some (← mkLambdaFVars #[h] wrong)
