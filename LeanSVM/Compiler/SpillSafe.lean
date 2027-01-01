@@ -169,7 +169,9 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   | .accOffset ks l h, .accCursor j | .accCursor j, .accOffset ks l h =>
     .accOffset (if ks.contains j then ks else ks.push j) (min l 0) (max h 0)
   | .accOffset ks l h, .accOffset js x y =>
-    .accOffset (ks ++ js.filter fun k => !ks.contains k) (min l x) (max h y)
+    -- A pointer that moves along an account gets a few bytes further each turn. Doubling gets to the end in a few turns.
+    .accOffset (ks ++ js.filter fun k => !ks.contains k) (min l x)
+      (if widen && l < h && h < y then y.toNat.nextPowerOfTwo else max h y)
   | .header k b l h, .header j c x y =>
     if k == j && b == c then .header k b (min l x) (max h y) else .range (min l x) (max h y)
   | _, _ => match spillAddr a, spillAddr b with

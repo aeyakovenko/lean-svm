@@ -190,6 +190,60 @@ def ctrlCountSlot (input : Ptr) : SolanaM Unit := do
   let d0 := AccountView.dataPtr a0
   walkThree c (← loadU64 d0 0) (← loadU64 d0 8) (← loadU64 d0 16) rem
 
+/-! Loops that move a pointer along the data of one account. Its offset has to be widened, or the analysis takes a step for
+every 8 bytes that an account can have. -/
+
+def sumAlong (p rem acc : UInt64) : SolanaM UInt64 := do
+  if h : rem = 0 then return acc
+  else sumAlong (p + 8) (rem - 1) (acc + (← loadU64 p 0))
+termination_by rem.toNat
+decreasing_by exact dec h
+def ctrlReadAlong (input : Ptr) : SolanaM Unit := do
+  let a := Input.firstAccount input
+  AccountView.requireNonDup a 7
+  let n ← AccountView.dataLen a
+  SolanaM.require ((← sumAlong (AccountView.dataPtr a) (n >>> 3) 0) == 0) 1
+
+def clearAlong (p rem : UInt64) : SolanaM Unit := do
+  if h : rem = 0 then return ()
+  else
+    storeU64 p 0 0
+    clearAlong (p + 8) (rem - 1)
+termination_by rem.toNat
+decreasing_by exact dec h
+/-- The same loop with a write: nothing says where it ends. -/
+def probeWriteAlong (input : Ptr) : SolanaM Unit := do
+  let a := Input.firstAccount input
+  AccountView.requireNonDup a 7
+  clearAlong (AccountView.dataPtr a) (← loadU64 (AccountView.dataPtr a) 0)
+
+/-- A loop that writes to one of three places, whichever the account asks for: its offset moves, but not far. -/
+def pickAlong (d p rem : UInt64) : SolanaM Unit := do
+  if h : rem = 0 then return ()
+  else
+    storeU64 p 0 rem
+    let x ← loadU64 d 24
+    if x == 1 then pickAlong d (d + 8) (rem - 1)
+    else if x == 2 then pickAlong d (d + 16) (rem - 1)
+    else pickAlong d d (rem - 1)
+termination_by rem.toNat
+decreasing_by all_goals exact dec h
+def ctrlPickAlong (input : Ptr) : SolanaM Unit := do
+  let a := Input.firstAccount input
+  AccountView.requireNonDup a 7
+  let d := AccountView.dataPtr a
+  pickAlong d d (← loadU64 d 32)
+/-- The same, and then a walk over all accounts, which needs every header to be as it was. -/
+def ctrlPickThenWalk (input : Ptr) : SolanaM Unit := do
+  let n ← Input.numAccounts input
+  SolanaM.require (n >= 1) 1
+  let a := Input.firstAccount input
+  AccountView.requireNonDup a 7
+  SolanaM.require ((← AccountView.dataLen a) >= 64) 1
+  let d := AccountView.dataPtr a
+  pickAlong d d (← loadU64 d 32)
+  walk a n
+
 open Lean Elab Command LeanSVM.Compiler
 
 run_cmd do
@@ -202,7 +256,8 @@ run_cmd do
       ``probeJoinedCount,
       ``probeMixed,
       ``probeSlot,
-      ``probeOffset] do
+      ``probeOffset,
+      ``probeWriteAlong] do
     match compileEntrypoint env nm with
     | .ok _ => throwError s!"lean-svm#188 REGRESSION: `{nm}` compiled but must be refused"
     | .error e =>
@@ -215,7 +270,10 @@ run_cmd do
       ``ctrlSlot,
       ``ctrlOffset,
       ``ctrlAfterSkip,
-      ``ctrlCountSlot] do
+      ``ctrlCountSlot,
+      ``ctrlReadAlong,
+      ``ctrlPickAlong,
+      ``ctrlPickThenWalk] do
     if let .error e := compileEntrypoint env nm then
       throwError s!"lean-svm#188 REGRESSION: `{nm}` must compile: {e}"
 
