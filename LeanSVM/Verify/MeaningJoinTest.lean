@@ -2170,9 +2170,16 @@ theorem deniedByConclusion (s v v2 w z q r t e e2 xh fee : UInt64) (h : xh ≤ x
     (implied : e2 ≤ w → q ≤ r) (value : (if s = 0 then r - z + z else r) = t) (other : ¬q ≤ t)
     (no : ¬v ≤ v + (w + 1)) : True := trivial
 
+-- Another known check adds the same number and has `if`s under its words, which have nothing to do with it.
+set_option linter.unusedVariables false in
+theorem deniedBeside1 (a b c d e z x x59 x69 x154 : UInt64)
+    (value : (if a ≤ b then b else c) - (if d ≤ e then d else 0) = z) (beside : z ≤ z + 1)
+    (h : x ≤ x + (1 + if x69 ≤ x154 then 0 else if x59 ≤ 0 then 0 else 65536))
+    (implied : ¬x69 ≤ x154 → x59 ≤ 0) (no : ¬x ≤ x + 1) : True := trivial
+
 run_elab do
   for (name, found) in [(``deniedWritten, true), (``deniedAsLess, true), (``deniedChosen, true),
-      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true), (``deniedInArm, true), (``deniedBesides, true), (``deniedImplied, true), (``deniedByConclusion, true)] do
+      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true), (``deniedInArm, true), (``deniedBesides, true), (``deniedImplied, true), (``deniedByConclusion, true), (``deniedBeside1, true)] do
     Lean.Meta.forallTelescope (← Lean.getConstInfo name).type fun _ _ => do
       let goal ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (Lean.mkConst ``False)
       discard <| Lean.Elab.Tactic.run goal.mvarId! do

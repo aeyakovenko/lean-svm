@@ -2553,7 +2553,11 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
   let joined (a b : Expr) : Bool :=
     a == b || named[a]?.any (fun (v, _) => (v.find? (· == b)).isSome) ||
       named[b]?.any (fun (v, _) => (v.find? (· == a)).isSome)
-  let related := denied.map fun (x, y, _) => held.filter fun (u, w, _) => joined x u || joined (last y x) (last w u)
+  -- A number that both add says nothing about the two. The checks with the same first word come first.
+  let related := denied.map fun (x, y, _) =>
+    let checks := held.filter fun (u, w, _) =>
+      joined x u || !(last y x).isAppOf ``OfNat.ofNat && joined (last y x) (last w u)
+    checks.filter (·.1 == x) ++ checks.filter (·.1 != x)
   let mut compared := #[]
   for (x, y, _) in denied, checks in related do
     compared := compared ++ #[x, y] ++ checks.flatMap (fun (u, w, _) => #[u, w])
@@ -2570,42 +2574,44 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
   let before : Std.HashSet Expr := Std.HashSet.ofArray (facts.map (·.cond))
   let mut tried : Std.HashSet Expr := {}
   for (x, y, _) in denied, checks in related do
-    let mut found : Option (Expr × Expr) := none
-    -- Where the two checks are not the same is where an `if` matters: a word that both have says nothing, however
-    -- many `if`s are under its name.
-    let mut words := #[]
+    -- One condition for each of the first checks that give one: where the two checks are not the same is where an
+    -- `if` matters. A word that both have says nothing, however many `if`s are under its name.
+    let mut found : Array (Expr × Expr) := #[]
+    let other (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
     for (u, w, _) in checks do
-      let other (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
+      if found.size == 3 then break
+      let mut words := #[]
       for (known, asked, knownOther, askedOther) in #[(u, x, u, x), (w, y, other w u, other y x)] do
         let known := (← folded known).1
         let asked := (← folded asked).1
         match differences? known asked #[] with
         | some places => words := words ++ places.flatMap fun (k, a) => #[k, a]
         | none => words := words ++ #[(← folded knownOther).1, (← folded askedOther).1]
-    if checks.isEmpty then words := #[(← folded x).1, (← folded y).1]
-    for e in words do
-      found := conditionUnder? values e
-      if found.isSome then break
-    let some (c, inst) := found | continue
-    if tried.contains c then continue
-    tried := tried.insert c
-    let arm (positive : Bool) : SameM (Option Expr) :=
-      withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
-        let concluded ← concludedBy h
-        let rec under (k : Nat) : SameM (Option Expr) := do
-          let some (b, proof) := concluded[k]?
-            | if let some wrong ← deniedSum? splits' then return some wrong
-              let new := (← conditions).filterMap fun f => if before.contains f.cond then none else some f.cond
-              opposite? (some (Std.HashSet.ofArray new))
-          withLocalDeclD `hc b fun hb => do
-            let some wrong ← under (k + 1) | return none
-            return some (mkApp (← mkLambdaFVars #[hb] wrong) proof)
-        termination_by concluded.size - k
-        let some wrong ← under 0 | return none
-        return some (← mkLambdaFVars #[h] wrong)
-    let some yes ← arm true | continue
-    let some no ← arm false | continue
-    return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
+      let some (c, inst) := words.findSome? (conditionUnder? values) | continue
+      unless found.any (·.1 == c) do found := found.push (c, inst)
+    if checks.isEmpty then
+      if let some first := #[(← folded x).1, (← folded y).1].findSome? (conditionUnder? values) then
+        found := #[first]
+    for (c, inst) in found do
+      if tried.contains c then continue
+      tried := tried.insert c
+      let arm (positive : Bool) : SameM (Option Expr) :=
+        withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+          let concluded ← concludedBy h
+          let rec under (k : Nat) : SameM (Option Expr) := do
+            let some (b, proof) := concluded[k]?
+              | if let some wrong ← deniedSum? splits' then return some wrong
+                let new := (← conditions).filterMap fun f => if before.contains f.cond then none else some f.cond
+                opposite? (some (Std.HashSet.ofArray new))
+            withLocalDeclD `hc b fun hb => do
+              let some wrong ← under (k + 1) | return none
+              return some (mkApp (← mkLambdaFVars #[hb] wrong) proof)
+          termination_by concluded.size - k
+          let some wrong ← under 0 | return none
+          return some (← mkLambdaFVars #[h] wrong)
+      let some yes ← arm true | continue
+      let some no ← arm false | continue
+      return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
   return none
 
 /-- That `x ≤ 0` says `x = 0`, as rules. `addConst` adds a lemma to the environment for such a rule the first time.
