@@ -53,6 +53,11 @@ for name in shapeADirect shapeA shapeB shapeBClock parseIxRead parseIxNextAccWri
     --check-spill "$elf" >"$elf.spill.log"
   grep -Fq "Whole-program spill frame check passed" "$elf.spill.log"
 done
+# A copy and a comparison of a stack buffer, the length known only when the program runs.
+for name in entryCopy entryCmp; do
+  lake env .lake/build/bin/lean-svm build Examples.ZeroFillRepro "Examples.ZeroFillRepro.$name" \
+    -o "build/$name.so" --certify
+done
 # Takes a few seconds. Without the remembered join slot kinds it takes minutes.
 timeout 60 lake env .lake/build/bin/lean-svm build Examples.BoolJoinReplay Examples.BoolJoinReplay.entrypoint \
   -o build/bool_join.so --certify
