@@ -3596,6 +3596,39 @@ def restated (asked : Array Expr) (answers : IO.Ref (Std.HashMap (Expr × Expr �
       break
   return out
 
+/-- The premises of `a → b → c` and what follows from them. -/
+def premisesOf (t : Expr) : Array Expr × Expr := Id.run do
+  let mut t := t
+  let mut out := #[]
+  while true do
+    let .forallE _ a b _ := t | break
+    if b.hasLooseBVars then break
+    out := out.push a
+    t := b
+  return (out, t)
+
+/-- What the jump says to `p`, where it knows `facts`: a proof if with the premises of `p` it has what follows from them,
+or has the opposite of one of them, or has an implication for the same whose premises it all knows. -/
+def answers? (facts : Array (Expr × Expr × Name)) (p : Expr) : MetaM (Option Expr) := do
+  let (as, _) := premisesOf p
+  forallBoundedTelescope p (some as.size) fun hs concl => do
+    let have? (t : Expr) : Option Expr := match as.idxOf? t with
+      | some k => hs[k]?
+      | none => (facts.find? (·.1 == t)).map (·.2.1)
+    if let some h := have? concl then return some (← mkLambdaFVars hs h)
+    for a in as, h in hs do
+      let wrong := match a.not? with
+        | some c => (have? c).map (mkApp h ·)
+        | none => (have? (mkNot a)).map (mkApp · h)
+      if let some wrong := wrong then return some (← mkLambdaFVars hs (← mkFalseElim concl wrong))
+    for (t, h, n) in facts do
+      unless n == impliedName do continue
+      let (bs, c) := premisesOf t
+      unless c == concl do continue
+      let proofs := bs.filterMap have?
+      if proofs.size == bs.size then return some (← mkLambdaFVars hs (mkAppN h proofs))
+    return none
+
 /-- States what the jumps `goals` have in common and proves them with it. What all of them know is assumed:
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
@@ -3959,6 +3992,22 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
               return (i, ← mkLambdaFVars #[h'] (← mkFalseElim (← mkEq es[i]! e) wrong))
           let ordered := (List.range goals.size).toArray.filterMap fun i => (proofs.find? (·.1 == i)).map (·.2)
           assumed := assumed.push (← mkArrow a (← mkEq x e), ordered, impliedName)
+    -- An implication that one jump has is one that the statement can keep where every jump answers to it: a jump can
+    -- know what follows without the premise, or know that a premise does not hold.
+    let mut asked : Std.HashSet Expr := {}
+    for facts in known, i in [0:known.size] do
+      for (t, _, n) in facts do
+        unless n == impliedName && !t.hasExprMVar do continue
+        let p := t.replace fun e => if !mentions (!common ·) e then none else (vars.find? (·.1[i]! == e)).map (·.2)
+        if mentions (!common ·) p || asked.contains p then continue
+        asked := asked.insert p
+        if assumed.any fun (q, _, _) => q == p || q == (premisesOf p).2 then continue
+        let mut proofs := #[]
+        for g in goals, facts in known, j in [0:goals.size] do
+          let there := p.replace fun e => if e.isMVar then (vars.find? (·.2 == e)).map (·.1[j]!) else none
+          let some proof ← g.withContext (answers? facts there) | break
+          proofs := proofs.push proof
+        if proofs.size == goals.size then assumed := assumed.push (p, proofs, impliedName)
     let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs whole)
     -- A condition can stand beside the instance of another one. The kernel would refuse that only at the end.
