@@ -5559,6 +5559,9 @@ def putTogether? (one two : Jump) : SameM (Option Jump) := do
       return some { goal := inner, known, source := { expr := (← inner.withContext (sides inner)).2 },
                     family := one.family }
 
+/-- Blocks with fewer jumps keep them as they are, see `families`. -/
+def manyFamilyJumps : Nat := 64
+
 /-- The jumps to one block, where those of a statement that one split has made are put together, the last split
 first, until none is left to put together. -/
 def families (jumps : Array Jump) : SameM (Array Jump) := do
@@ -5570,6 +5573,9 @@ def families (jumps : Array Jump) : SameM (Array Jump) := do
     else
       if !groups.contains j.family then order := order.push j.family
       groups := groups.insert j.family ((groups.getD j.family #[]).push j)
+  -- One statement for two costs more to walk than either: only where the jumps of the block are many, and on average
+  -- two or more of one statement, is it what stops them from doubling at every block.
+  if jumps.size < manyFamilyJumps || jumps.size - alone.size < 2 * order.size then return jumps
   let shared (a b : Jump) : MetaM Nat := do
     let x := (← a.goal.getDecl).lctx.foldl (init := #[]) fun s d => s.push d.fvarId
     let y := (← b.goal.getDecl).lctx.foldl (init := #[]) fun s d => s.push d.fvarId
