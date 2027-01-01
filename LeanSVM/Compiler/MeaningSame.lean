@@ -471,14 +471,15 @@ structure Fact where
   holds : Bool
   proof : Expr
 
-/-- A settled form of a fact, as `settledConditions` keeps it. -/
+/-- A settled form of a condition, as `settledConditions` keeps it. It is about the condition, not about one proof of
+it: a branch beside another one has the same conditions with other proofs. -/
 structure Form where
-  /-- The proofs of the other facts that it was settled with. -/
-  used : Std.HashSet Expr
-  fact : Fact
-  /-- The variables of its condition and its proof, and the terms in its condition: each is asked for at every later
-  split, and both are long to walk. -/
-  variables : Array FVarId
+  /-- The other facts that it was settled with: the condition, whether it holds, and the proof there. -/
+  used : Array (Expr × Bool × Expr)
+  /-- The condition settled, and the proof that the condition it is about says the same. `none`: nothing changes. -/
+  cond : Expr
+  rewrite : Option Expr
+  /-- The terms in `cond`: asked for at every later split, and long to walk. -/
   parts : Std.HashSet Expr
 
 /-- A jump to a join point. -/
@@ -543,7 +544,7 @@ structure State where
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
   apart : Std.HashSet (JumpKey × JumpKey) := {}
   /-- The settled forms of a fact with an `if`, by the proof of the fact. The latest is first. -/
-  nested : Std.HashMap Expr (List Form) := {}
+  nested : Std.HashMap (Expr × Bool) (List Form) := {}
   /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
   equalWords : Std.HashMap (Expr × Expr × Array Expr) (Option Expr) := {}
@@ -1578,41 +1579,86 @@ def concerns (f : Fact) (parts : Std.HashSet Expr) : Bool :=
   let compared := compared.filter (·.hasFVar)
   compared.isEmpty || compared.any parts.contains
 
+/-- The proof `h` that was made where the facts `used` had their proofs, with those that they have in `known`. `none`:
+one of them is not known, or `h` has a variable that is not here. -/
+def provedHere? (known : Std.HashMap (Expr × Bool) Expr) (used : Array (Expr × Bool × Expr)) (h : Option Expr) :
+    MetaM (Option (Option Expr)) := do
+  let mut other : Std.HashMap Expr Expr := {}
+  for (c, holds, old) in used do
+    let some new := known[(c, holds)]? | return none
+    if new == old then continue
+    other := other.insert old new
+    -- The proof of the condition itself, where it is what the equation is made of.
+    if old.isAppOfArity ``eq_true 2 || old.isAppOfArity ``eq_false 2 then
+      let own ← if new.isAppOfArity old.getAppFn.constName! 2 then pure new.appArg!
+        else if holds then mkOfEqTrue new else mkOfEqFalse new
+      other := other.insert old.appArg! own
+  let some h := h | return some none
+  let h := if other.isEmpty then h else h.replace (other[·]?)
+  let lctx ← getLCtx
+  unless (collectFVars {} h).fvarIds.all lctx.contains do return none
+  return some (some h)
+
 /-- What is known, where a condition that has an `if` itself is in its form under the others.
 
-One split adds few facts, so a form found before is taken again where the facts that it rests on are known and no other
-one `concerns` it. It rests on those that speak of the condition, before or after, and on those that its proof has: a
-sibling case has these, and not all that was known where the form was found. A fact that bears on the condition only
-through arithmetic over others is not seen: the form taken then is true, but perhaps less settled. A leaf that stays
-open in the whole walk and is closed in a replay of it alone can come from this. -/
+One split adds few facts, so a form found before is taken again where the facts that it rests on are known, with their
+proofs from here, and no other one `concerns` it. It rests on those that speak of the condition, before or after, and on
+those that its proof has: a sibling case has these, and not all that was known where the form was found. Where another
+one concerns it, the settling goes on from the form found before. A fact that bears on the condition only through
+arithmetic over others is not seen: the form taken then is true, but perhaps less settled. A leaf that stays open in the
+whole walk and is closed in a replay of it alone can come from this. -/
 def settledConditions : SameM (Array Fact) := do
   let (nested, plain) := (← conditions).partition fun f => (f.cond.find? (·.isAppOf ``ite)).isSome
-  let proofs : Std.HashSet Expr := plain.foldl (init := {}) fun s f => s.insert f.proof
-  let lctx ← getLCtx
+  let known : Std.HashMap (Expr × Bool) Expr :=
+    plain.foldl (init := {}) fun m f => m.insert (f.cond, f.holds) f.proof
   let mut equations := none
   let mut out := plain
   for f in nested do
-    let entries := (← get).nested.getD f.proof []
-    -- An entry of a sibling case can rest on facts that are not known here.
-    let here := entries.filter fun old =>
-      old.used.toList.all proofs.contains && old.variables.all lctx.contains
-    let still := here.find? fun old => !plain.any fun g => !old.used.contains g.proof && concerns g old.parts
-    if let some old := still then
-      out := out.push old.fact
+    let entries := (← get).nested.getD (f.cond, f.holds) []
+    -- The fact with the condition `cond`, where `h` says that it is the same as its own.
+    let withForm (cond : Expr) (h : Option Expr) : MetaM Fact := do
+      let proof ← match h with
+        | some h => mkEqTrans (← mkEqSymm h) f.proof
+        | none => pure f.proof
+      return { f with cond, proof }
+    let mut start : Option (Form × Option Expr) := none
+    let mut still : Option (Form × Option Expr) := none
+    for old in entries do
+      -- An entry of a sibling case can rest on facts that are not known here.
+      let some h ← provedHere? known old.used old.rewrite | continue
+      if start.isNone then start := some (old, h)
+      let had : Std.HashSet (Expr × Bool) := old.used.foldl (init := {}) fun s (c, holds, _) => s.insert (c, holds)
+      unless plain.any fun g => !had.contains (g.cond, g.holds) && concerns g old.parts do
+        still := some (old, h)
+        break
+    if let some (old, h) := still then
+      out := out.push (← withForm old.cond h)
       continue
-    let start := (here.head?.map (·.fact)).getD f
+    let (cond, before) := match start with
+      | some (old, h) => (old.cond, h)
+      | none => (f.cond, none)
     let values ← equations.getDM valueEquations
     equations := some values
-    let c ← settle plain start.cond values
-    let new := { start with cond := c.expr, proof := ← mkEqTrans (← mkEqSymm (← c.getProof)) start.proof }
-    let before := termsIn start.cond
-    let after := termsIn new.cond
-    let inProof := termsIn new.proof
-    let used : Std.HashSet Expr := plain.foldl (init := {}) fun s g =>
-      if concerns g before || concerns g after || inProof.contains g.proof then s.insert g.proof else s
-    let variables := (collectFVars (collectFVars {} new.proof) new.cond).fvarIds
-    modify fun s => { s with nested := s.nested.insert f.proof (⟨used, new, variables, after⟩ :: entries) }
+    let counter := (← read).stopped
+    let stops : BaseIO Nat := match counter with
+      | some count => count.get
+      | none => pure 0
+    let stoppedBefore ← stops
+    let c ← settle plain cond values
+    let rewrite ← match before, c.proof? with
+      | some a, some b => pure (some (← mkEqTrans a b))
+      | some a, none => pure (some a)
+      | none, b => pure b
+    let new ← withForm c.expr rewrite
     out := out.push new
+    -- Where a search was stopped, more room can settle it further.
+    unless (← stops) == stoppedBefore do continue
+    let was := termsIn cond
+    let after := termsIn c.expr
+    let inProof := termsIn new.proof
+    let used := plain.filterMap fun g =>
+      if concerns g was || concerns g after || inProof.contains g.proof then some (g.cond, g.holds, g.proof) else none
+    modify fun s => { s with nested := s.nested.insert (f.cond, f.holds) (⟨used, c.expr, rewrite, after⟩ :: entries) }
   return out
 
 /-- The number of a constant is that constant. -/
