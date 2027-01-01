@@ -25,7 +25,7 @@ private def usage : String :=
   "    [--check-frame-layout <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof [--jobs <n>]\n" ++
-  "    [--threads <n>] [--segment <n>] [--native] [--write-only <folder> | --written <folder>]\n" ++
+  "    [--threads <n>] [--segment <n>] [--native] [--write-only <folder> | --written <folder> [--resume]]\n" ++
   "  lean-svm read-back <ModuleName> <EntrypointDecl> <out.lean>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -51,6 +51,9 @@ private def usage : String :=
   "                    Nothing is proved; the exit code is 3\n" ++
   "  --segment <n>     With --kernel-proof, a comparison with the source of more than <n> statements goes on\n" ++
   "                    in segments, each a module and a process of its own, so that none holds all of it\n" ++
+  "  --resume          With --written and --segment, after a run that was interrupted: a finished segment of that\n" ++
+  "                    run is not proved again where its text is the same, its files are there and no library has\n" ++
+  "                    been built since. It is taken on trust from the folder: nobody else may have written there\n" ++
   "  --written <folder>  With --kernel-proof, prove the modules that --write-only wrote there. The program, the\n" ++
   "                    .so and --jobs must be the same; a changed module is refused\n" ++
   "  --dump-ir         Print raw and optimized SbfIR to stdout\n" ++
@@ -101,11 +104,13 @@ def main (args : List String) : IO UInt32 := do
     let (threads, flags) := match flags.span (· != "--threads") with
       | (before, _ :: n :: after) => (n.toNat?.getD 1, before ++ after)
       | _ => (1, flags)
-    -- `--write-only <folder>` and `--written <folder>`: write the certificate without a proof, and prove it later.
     -- `--segment <n>`: a comparison with the source of more statements goes on in one module and process after another.
     let (segment, flags) := match flags.span (· != "--segment") with
       | (before, _ :: n :: after) => (n.toNat?.getD 0, before ++ after)
       | _ => (0, flags)
+    let resume := flags.contains "--resume"
+    let flags := flags.filter (· != "--resume")
+    -- `--write-only <folder>` and `--written <folder>`: write the certificate without a proof, and prove it later.
     let (place, flags) := match flags.span fun f => f != "--write-only" && f != "--written" with
       | (before, "--write-only" :: dir :: after) => (CertKernel.Place.writeOnly dir, before ++ after)
       | (before, "--written" :: dir :: after) => (.written dir, before ++ after)
@@ -151,7 +156,7 @@ def main (args : List String) : IO UInt32 := do
         return 1
       IO.println (DataLenBounds.readBoundsStatus res.optProg)
       if let some so? := kernelSo? then
-        return ← CertKernel.certify env modStr declName res so? jobs native threads place segment
+        return ← CertKernel.certify env modStr declName res so? jobs native threads place segment resume
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>

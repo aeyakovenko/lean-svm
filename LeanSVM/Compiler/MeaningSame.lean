@@ -28,7 +28,8 @@ register_option svm_same.threads : Nat := {
 register_option svm_same.segment : Nat := {
   defValue := 0
   descr := "svm_same: the most statements that one process proves, or 0 for no limit. A count, so that it is reached \
-    at the same place for every number of threads. `svm_segment` stops there and `svm_same` fails there, and says so." }
+    at the same place for every number of threads. `svm_segment` stops before the next join or batch of statements once it is reached, and `svm_same` fails there, and \
+    says so." }
 
 register_option svm_same.attempt : Nat := {
   defValue := 0

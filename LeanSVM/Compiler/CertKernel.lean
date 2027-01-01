@@ -505,9 +505,12 @@ private def writtenName (dir : System.FilePath) : IO (Except String String) := d
 
 /-- Checks that `dir` holds the modules `written` with these texts, and else only what an earlier proof of them left.
     `lean` looks for imports in `dir` first, so another file there could stand in for a module of the library. -/
-private def checkWritten (dir : System.FilePath) (written : List (String × String)) : IO (Except String Unit) := do
+private def checkWritten (dir : System.FilePath) (written : List (String × String)) (resume : Bool) :
+    IO (Except String Unit) := do
   for (name, text) in written do
     let file := dir / s!"{name}.lean"
+    -- A module that an interrupted run has split holds its composition now.
+    if resume && (← (dir / s!"{name}_segment_over0").pathExists) then IO.FS.writeFile file text
     unless ← file.pathExists do return .error s!"{file} is missing"
     unless (← IO.FS.readFile file) == text do
       return .error s!"{file} is not what this compiler writes for this program, this .so and this number of --jobs"
@@ -518,18 +521,35 @@ private def checkWritten (dir : System.FilePath) (written : List (String × Stri
     unless known.contains f.fileName || segment f.fileName do return .error s!"{f.path} does not belong to the certificate"
   return .ok ()
 
+/-- When the newest library on `LEAN_PATH` was built: a segment that is older than that is not used again. -/
+private def newestLibrary (dir : System.FilePath) : IO (Option IO.FS.SystemTime) := do
+  let some path ← IO.getEnv "LEAN_PATH" | return none
+  let mut newest : IO.FS.SystemTime := ⟨0, 0⟩
+  for root in (path.splitOn ":").map (System.FilePath.mk ·) do
+    if root == dir || !(← root.isDir) then continue
+    for f in ← root.walkDir do
+      if f.extension == some "olean" then
+        let built := (← f.metadata).modified
+        if compare newest built == .lt then newest := built
+  return some newest
+
 /-- Compiles the module `name`. Where one of its comparisons with the source reaches the limit of `segment`
 statements, that theorem is proved by a chain of modules, one process each, and the module then composes them. Each
 segment of a proof is made with the same attempt; if one fails, all of them are made again with the next. -/
 private partial def compileSegmented (dir : System.FilePath) (header : String)
-    (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (name : String) :
-    IO IO.Process.Output := do
+    (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (reusable : Option IO.FS.SystemTime)
+    (name : String) (depth : Nat := 0) : IO IO.Process.Output := do
   let file (name : String) := dir / s!"{name}.lean"
   let limit := #[s!"-Dweak.svm_same.segment={segment}"]
   let stopped (why : String) : IO.Process.Output := { exitCode := 1, stdout := why ++ "\n", stderr := "" }
-  let out ← compile name limit
+  -- What an interrupted run found about the module is not found again.
+  let record := dir / s!"{name}_segment_over{depth}"
+  let out ← if reusable.isSome && (← record.pathExists)
+    then pure (stopped (← IO.FS.readFile record))
+    else compile name limit
   if out.exitCode == 0 then return out
   let some (theorem', first) := CertSegments.overLimit? (out.stdout ++ out.stderr) | return out
+  IO.FS.writeFile record s!"svm_same: over the limit of svm_same.segment in {theorem'}, attempt {first}"
   let short := (theorem'.splitOn ".").getLast!
   let text ← IO.FS.readFile (file name)
   let parts ← match CertSegments.split text short with
@@ -542,28 +562,42 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
     let options := limit ++ #[s!"-Dweak.svm_same.segmentState={state}", s!"-Dweak.svm_same.attempt={attempt}"]
     let mut previous : Option String := none
     let mut k := 1
+    -- Once one segment is made again, so are all after it.
+    let mut reuse := reusable
     repeat
       let module := s!"{prefix'}_{attempt}_{k}"
       -- The segment writes this file if it stops.
       let rest : System.FilePath := s!"{state}.{k}"
-      if ← rest.pathExists then IO.FS.removeFile rest
-      IO.FS.writeFile (file module) (CertSegments.segment parts header short k previous)
-      IO.println s!"{theorem'}: segment {k}, attempt {attempt}"
-      let out ← compile module options
-      if out.exitCode != 0 then
-        failed := out
-        break
+      let olean := dir / s!"{module}.olean"
+      let next := CertSegments.segment parts header short k previous
+      let finished ← match reuse with
+        | none => pure false
+        | some library =>
+          if !(← olean.pathExists) || !(← (file module).pathExists) || (← IO.FS.readFile (file module)) != next
+          then pure false
+          else pure (compare library (← olean.metadata).modified == .lt)
+      if finished then IO.println s!"{theorem'}: segment {k}, attempt {attempt}, proved by the interrupted run"
+      else
+        reuse := none
+        if ← rest.pathExists then IO.FS.removeFile rest
+        if ← olean.pathExists then IO.FS.removeFile olean
+        IO.FS.writeFile (file module) next
+        IO.println s!"{theorem'}: segment {k}, attempt {attempt}"
+        let out ← compile module options
+        if out.exitCode != 0 then
+          failed := out
+          break
       previous := some module
       unless ← rest.pathExists do
         IO.FS.writeFile (file name) (CertSegments.composed parts header short module k)
-        return ← compileSegmented dir header compile segment name
+        return ← compileSegmented dir header compile segment reusable name (depth + 1)
       k := k + 1
   return failed
 
 /-- Compile the modules in `dir` and check what the last one, `modName`, proves. -/
 private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modName : String) (thmName : String)
     (beside : List (String × List String)) (jobs : Nat) (native : Bool) (threads : Nat) (header : String)
-    (segment : Nat) : IO UInt32 := do
+    (segment : Nat) (resume : Bool) : IO UInt32 := do
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let mut load : Array String := #[]
@@ -584,8 +618,9 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
           (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
+  let reusable ← if resume then newestLibrary dir else pure none
   let compile (name : String) : IO IO.Process.Output :=
-    if segment == 0 then run name #[] else compileSegmented dir header run segment name
+    if segment == 0 then run name #[] else compileSegmented dir header run segment reusable name
   let mut outs ← compileAll compile jobs beside
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
@@ -621,7 +656,7 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
     Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
-    (threads : Nat := 1) (place : Place := .cache) (segment : Nat := 0) :
+    (threads : Nat := 1) (place : Place := .cache) (segment : Nat := 0) (resume := false) :
     IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
@@ -659,7 +694,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
       if ← dir.pathExists then IO.FS.removeDirAll dir
       pure dir
   if let .written _ := place then
-    if let .error why ← checkWritten dir written then return ← fail why
+    if let .error why ← checkWritten dir written resume then return ← fail why
   else
     IO.FS.createDirAll dir
     for (name, text) in written do
@@ -672,7 +707,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     IO.println s!"written, NOT proved: {entry} for .so SHA-256 {sha}"
     return notProvedExitCode
   prove entry so dir modName (targetName (statesCertifiedElf res))
-    (mods.beside.map fun (name, needs, _) => (name, needs)) jobs native threads mods.header segment
+    (mods.beside.map fun (name, needs, _) => (name, needs)) jobs native threads mods.header segment resume
 
 /-- The lowered program and the read-back of its functions. -/
 private def readBackParts (env : Environment) (entry : Name) :
