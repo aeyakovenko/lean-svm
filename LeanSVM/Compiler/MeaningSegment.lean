@@ -184,7 +184,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     let started ← IO.monoMsNow
     addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe name [] (Expr.sort .zero) value ReducibilityHints.abbrev)
     -- This waits for the kernel.
-    discard <| pure (← getEnv).toKernelEnv
+    discard <| IO.wait (← getEnv).checked
     trace[svm.same] "segment {k}: {goals.size} goals left open, defined in {(← IO.monoMsNow) - started} ms"
     note state k "open defined"
     let premise := Expr.fvar ⟨← mkFreshId⟩
@@ -251,7 +251,7 @@ elab_rules : command
       if value.hasExprMVar || value.hasFVar || value.hasSorry then
         throwError "svm_segment: the proof is not complete"
       addDecl <| .thmDecl { name := part, levelParams := [], type, value }
-      discard <| pure (← getEnv).toKernelEnv
+      discard <| IO.wait (← getEnv).checked
       Segments.note state k "part accepted"
 
 end LeanSVM.Compiler.Meaning
