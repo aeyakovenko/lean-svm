@@ -199,7 +199,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     modify fun s => { s with jumps := #[], opened := #[] }
   premise := return (← left.get).premise
   close := do
-    note state k "all theorems made"
+    note state k "closures of the lemmas made"
     if k == 1 then return
     let goals := (← left.get).started
     -- The statements are those of the imported definition, not built again.
@@ -210,6 +210,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
       let xs := (← getLCtx).getFVars
       underBinders statements[i]! ((← instantiateMVars (mkMVar g)).abstract xs) xs.size
     left.modify ({ · with proof := some (proofOf statements proofs 0 statements.size) })
+    note state k "proof of the goals of the segment before built"
 
 end Segments
 
@@ -252,6 +253,6 @@ elab_rules : command
         throwError "svm_segment: the proof is not complete"
       addDecl <| .thmDecl { name := part, levelParams := [], type, value }
       discard <| IO.wait (← getEnv).checked
-      Segments.note state k "part accepted"
+      Segments.note state k "kernel has checked all"
 
 end LeanSVM.Compiler.Meaning

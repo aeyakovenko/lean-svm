@@ -585,6 +585,8 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
         IO.FS.writeFile (file module) next
         IO.println s!"{theorem'}: segment {k}, attempt {attempt}"
         let out ← compile module options
+        -- The same clock as the segment's own lines: after its last one the module is written.
+        (← IO.FS.Handle.mk s!"{state}.log" .append).putStrLn s!"{← IO.monoMsNow} segment {k}: process has ended"
         if out.exitCode != 0 then
           failed := out
           break
