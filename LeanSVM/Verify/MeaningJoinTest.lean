@@ -1914,6 +1914,73 @@ run_elab do
   unless searched != 0 && searched == again do
     throwError "searched {searched} times, known again {again} times: {said}"
 
+/-! A join keeps an implication that only one jump has where every jump answers to it: the second knows what follows
+without the premise, the third that the premise does not hold. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+      Lean.Meta.withLocalDeclD `z word fun z => Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let c ← Lean.Meta.mkLE x (Lean.toExpr (5 : UInt64))
+    let q ← Lean.Meta.mkLE y z
+    let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) zero x p
+    let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+    let jump (i : Nat) : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let first ← Lean.Meta.withLocalDeclD Compiler.Meaning.Same.impliedName (← Lean.mkArrow c q) fun _ => jump 1
+    let second ← Lean.Meta.withLocalDeclD `hq q fun _ => jump 2
+    let third ← Lean.Meta.withLocalDeclD `hc (Lean.mkNot c) fun _ => jump 3
+    let jumps := #[first, second, third]
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about three jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      let kept ← Lean.mkArrow c q
+      unless (type.find? fun e => e.isForall && e.bindingDomain! == kept).isSome do
+        throwError "the implication is not in the statement:\n{type}"
+
+/-! The jumps pass 0 and 1 for a flag that the source computes with `if`s, and no condition tells them apart: one knows
+both conditions, the other that the first excludes the second. The statement says that the variable is the source's
+word. Without it the statement is false. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+      Lean.Meta.withLocalDeclD `z word fun z => Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let one := Lean.toExpr (1 : UInt64)
+    let c ← Lean.Meta.mkLE x (Lean.toExpr (5 : UInt64))
+    let d ← Lean.Meta.mkLE y z
+    let flag ← Lean.Meta.mkAppM ``ite #[c, ← Lean.Meta.mkAppM ``ite #[d, zero, one], one]
+    let jump (a : Lean.Expr) (i : Nat) : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) a x p
+      let some r ← Lean.Meta.unfoldDefinition? (Lean.mkApp3 (Lean.mkConst ``storeTwo) flag x p)
+        | throwError "no body"
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := #[], source := { expr := r }, family := i }
+    let first ← Lean.Meta.withLocalDeclD `hc c fun _ => Lean.Meta.withLocalDeclD `hd d fun _ => jump zero 1
+    let excludes ← Lean.mkArrow c (Lean.mkNot d)
+    let second ← Lean.Meta.withLocalDeclD Compiler.Meaning.Same.impliedName excludes fun _ => jump one 1
+    let jumps := #[first, second]
+    discard <| Lean.Elab.Tactic.run first.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join jumps)).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && (e.bindingDomain!.eq?.any fun (_, w, _) => w == flag)).isSome do
+        throwError "nothing says what the flag is:\n{type}"
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
