@@ -1774,6 +1774,47 @@ run_elab do
     Lean.Meta.check h
     unless ← Lean.Meta.isDefEq (← Lean.Meta.inferType h) (← Lean.Meta.mkEq a b) do throwError "another equation"
 
+/-! One path knows of a sum under a name what the source asks of the two words written with `if`s. The statement says
+it in the source's form, under the condition of the path (Percolator `calcF`, where without it the statement about the
+jumps was false). -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `w word fun w => Lean.Meta.withLocalDeclD `x word fun x =>
+      Lean.Meta.withLocalDeclD `y word fun y => Lean.Meta.withLocalDeclD `z word fun z =>
+        Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let five := Lean.toExpr (5 : UInt64)
+    let c ← Lean.Meta.mkLE x five
+    let high ← Lean.Meta.mkEq w zero
+    let first ← Lean.Meta.mkAppM ``ite #[high, y, zero]
+    let sum ← Lean.Meta.mkAdd first z
+    let asked ← Lean.Meta.mkLE sum five
+    let named ← Lean.Meta.mkAppM ``ite #[high, ← Lean.Meta.mkAdd y z, z]
+    let flag ← Lean.Meta.mkAppM ``ite #[c, zero, ← Lean.Meta.mkAppM ``ite #[asked, zero, Lean.toExpr (1 : UInt64)]]
+    let jump (s : Lean.Expr) : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) zero s p
+      let some r ← Lean.Meta.unfoldDefinition? (Lean.mkApp3 (Lean.mkConst ``storeTwo) flag s p)
+        | throwError "no body"
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := ← Compiler.Meaning.Same.conditions, source := { expr := r }, family := 1 }
+    let one ← Lean.Meta.withLocalDeclD `hc c fun _ => jump x
+    let other ← Lean.Meta.withLocalDeclD `t word fun t => do
+      Lean.Meta.withLocalDeclD `value (← Lean.Meta.mkEq named t) fun _ =>
+        Lean.Meta.withLocalDeclD `hc (Lean.mkNot c) fun _ =>
+          do Lean.Meta.withLocalDeclD `h (← Lean.Meta.mkLE t five) fun _ => jump y
+    discard <| Lean.Elab.Tactic.run one.goal do
+      let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+        (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+      let env : Compiler.Meaning.Same.Env := {
+        blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+        simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+      let goals ← ((Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.join #[one, other])).run env).run' {}
+      let #[g] := goals | throwError "{goals.size} statements about two jumps"
+      let type ← Lean.instantiateMVars (← g.getType)
+      unless (type.find? fun e => e.isForall && e.bindingDomain! == Lean.mkNot c && e.bindingBody! == asked).isSome do
+        throwError "the source's condition is not kept:\n{type}"
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
