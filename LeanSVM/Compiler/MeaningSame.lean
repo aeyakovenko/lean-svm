@@ -3539,6 +3539,9 @@ def restated (asked : Array Expr) (answers : IO.Ref (Std.HashMap (Expr Ã— Expr Ã
   let mut out := #[]
   for c in asked do
     let some (u, w) := compared? c | continue
+    -- Only orders: an equality in the conditions of a source is mostly a test of a truth value, and one said in other
+    -- words made a join (Core, source21) take five times as long.
+    if c.isAppOfArity ``Eq 3 then continue
     if facts.any fun (t, _, _) => t == c || t.not? == some c then continue
     for (t, h, n) in facts do
       if n == valueName || n == impliedName then continue
