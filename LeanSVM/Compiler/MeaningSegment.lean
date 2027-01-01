@@ -1,0 +1,212 @@
+import LeanSVM.Compiler.MeaningSame
+
+/-! A proof by `svm_same` in segments, each in a module and a process of its own (lean-svm#173).
+
+`svm_same` keeps all that it has proved until its end, and a long function does not fit in memory in one process. With
+`svm_segment k name : statement := by tactics` the proof stops before a join once it has made
+`svm_same.segment` theorems. The goals that are open there, each closed over all its variables, become the definition
+`name.open_k`, and the segment proves `name.open_k → name.open_(k-1)`; the first one proves
+`name.open_1 → statement`, and one that leaves nothing open has no premise. So `name.part_1 (name.part_2 … )` is a
+proof of the statement.
+
+To go on, a segment writes the open goals to a file. Nothing in the file is trusted: the next segment only starts
+from it, and what it proves is the definition `name.open_k` of the imported module. -/
+
+open Lean Meta Elab Term Command
+
+namespace LeanSVM.Compiler.Meaning
+
+register_option svm_same.segment : Nat := {
+  defValue := 20000
+  descr := "svm_segment: a segment stops before the next join once it has made this many theorems. A count, so that \
+    it stops at the same place for every number of threads." }
+
+register_option svm_same.segmentState : String := {
+  defValue := ""
+  descr := "svm_segment: the start of the names of the files that hand the open goals from one segment to the next." }
+
+namespace Segments
+
+/-- A jump as it is written to a file: its variables, what is to be proved, what is known, and its source. -/
+structure Saved where
+  decls : Array LocalDecl
+  type : Expr
+  known : Array (Expr × Bool × Expr)
+  source : Expr
+  sourceProof : Option Expr
+  family : Nat
+  deriving Inhabited
+
+/-- All that one segment hands to the next. -/
+structure Rest where
+  /-- A number above that of every variable in the jumps. -/
+  names : Nat
+  families : Nat
+  /-- The pending jumps by block and by the truth values among their arguments. -/
+  jumps : Array (Name × Array Bool × Array Saved)
+  deriving Inhabited
+
+private unsafe def writeImpl (path : System.FilePath) (x : Rest) : IO Unit :=
+  saveModuleData path `svm_segment (unsafeCast x)
+
+@[implemented_by writeImpl] private opaque write (path : System.FilePath) (x : Rest) : IO Unit
+
+private unsafe def readImpl (path : System.FilePath) : IO Rest := do
+  let (x, _) ← readModuleData path
+  return unsafeCast x
+
+@[implemented_by readImpl] private opaque read (path : System.FilePath) : IO Rest
+
+private def save (j : Same.Jump) : MetaM Saved := j.goal.withContext do
+  let shut (e : Expr) : MetaM Expr := do
+    let e ← instantiateMVars e
+    if e.hasMVar then throwError "svm_segment: a pending jump is not closed"
+    return e
+  let decls := (← getLCtx).decls.foldl (fun a d => match d with | some d => a.push d | none => a) #[]
+  return {
+    decls := ← decls.mapM instantiateLocalDeclMVars
+    type := ← shut (← j.goal.getType)
+    known := ← j.known.mapM fun f => return (← shut f.cond, f.holds, ← shut f.proof)
+    source := ← shut j.source.expr
+    sourceProof := ← j.source.proof?.mapM shut
+    family := j.family }
+
+private def restore (j : Saved) : MetaM Same.Jump := do
+  let lctx := j.decls.foldl (fun c d => c.addDecl d) ({} : LocalContext)
+  let goal ← mkFreshExprMVarAt lctx #[] j.type .syntheticOpaque
+  return {
+    goal := goal.mvarId!
+    known := j.known.map fun (c, h, p) => { cond := c, holds := h, proof := p }
+    source := { expr := j.source, proof? := j.sourceProof }
+    family := j.family }
+
+/-- The goal closed over all of its variables. The next segment builds the proof of this from the same variables. -/
+private def closed (g : MVarId) : MetaM Expr := g.withContext do
+  let lctx ← getLCtx
+  return lctx.mkForall lctx.getFVars (← instantiateMVars (← g.getType)) (usedLetOnly := false)
+
+/-- The conjunction of the statements from `lo` to before `hi`, as a balanced tree. -/
+private partial def conjunction (ts : Array Expr) (lo hi : Nat) : Expr :=
+  if hi ≤ lo + 1 then ts[lo]?.getD (mkConst ``True)
+  else
+    let mid := (lo + hi) / 2
+    mkApp2 (mkConst ``And) (conjunction ts lo mid) (conjunction ts mid hi)
+
+private partial def proofOf (ts proofs : Array Expr) (lo hi : Nat) : Expr :=
+  if hi ≤ lo + 1 then proofs[lo]?.getD (mkConst ``True.intro)
+  else
+    let mid := (lo + hi) / 2
+    mkApp4 (mkConst ``And.intro) (conjunction ts lo mid) (conjunction ts mid hi)
+      (proofOf ts proofs lo mid) (proofOf ts proofs mid hi)
+
+/-- The proof of statement `i` from a proof `h` of the conjunction. -/
+private partial def projection (ts : Array Expr) (h : Expr) (i lo hi : Nat) : Expr :=
+  if hi ≤ lo + 1 then h
+  else
+    let mid := (lo + hi) / 2
+    let (side, lo', hi') := if i < mid then (``And.left, lo, mid) else (``And.right, mid, hi)
+    projection ts (mkApp3 (mkConst side) (conjunction ts lo mid) (conjunction ts mid hi) h) i lo' hi'
+
+/-- What the hooks leave for the command. -/
+structure Left where
+  /-- The variable that stands for a proof of `open_k`, if the segment has stopped. -/
+  premise : Option MVarId := none
+  /-- The variable that takes its place once all statements are theorems. -/
+  opened : Option Expr := none
+  /-- The proof of `open_(k-1)`. -/
+  proof : Option Expr := none
+  /-- The jumps this segment started with. -/
+  started : Array Same.Jump := #[]
+  ran : Bool := false
+
+private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref Left) : Same.Segment where
+  resume := do
+    if (← left.get).ran then throwError "svm_segment: one `svm_same` in a segment"
+    left.modify ({ · with ran := true })
+    if k == 1 then return false
+    let rest ← read s!"{state}.{k - 1}"
+    -- No new variable may get the number of a saved one.
+    let names ← getNGen
+    setNGen { names with idx := max names.idx (rest.names + 1) }
+    let jumps ← rest.jumps.mapM fun (n, flags, js) => return (n, flags, ← js.mapM (restore ·))
+    left.modify ({ · with started := jumps.flatMap (·.2.2) })
+    modify fun s => { s with jumps, families := rest.families }
+    return true
+  due := return limit ≤ (← get).lemmas.size
+  stop := do
+    let pending := (← get).jumps
+    let jumps := pending.flatMap (·.2.2)
+    let saved ← pending.mapM fun (n, flags, js) => return (n, flags, ← js.mapM (save ·))
+    write s!"{state}.{k}" { names := (← getNGen).idx, families := (← get).families, jumps := saved }
+    let statements ← jumps.mapM (closed ·.goal)
+    let name := base ++ .mkSimple s!"open_{k}"
+    let value := ShareCommon.shareCommon (conjunction statements 0 statements.size)
+    addDecl <| .defnDecl (← mkDefinitionValInferringUnsafe name [] (Expr.sort .zero) value ReducibilityHints.abbrev)
+    let premise ← mkFreshExprMVarAt {} #[] (mkConst name) .syntheticOpaque
+    for h : i in [0:jumps.size] do
+      let g := jumps[i].goal
+      g.withContext do
+        -- A local with a value stands in the statement as a `let`, which takes no argument.
+        let lctx ← getLCtx
+        let xs := lctx.getFVars.filter fun x => ((lctx.get! x.fvarId!).value? (allowNondep := true)).isNone
+        g.assign (mkAppN (projection statements premise i 0 statements.size) xs)
+    left.modify ({ · with premise := some premise.mvarId! })
+    modify fun s => { s with jumps := #[] }
+  close := do
+    -- `instantiateMVars` does not go into the delayed assignment of a variable while something in it is open, so the
+    -- premise gets its place holder now. It is not in the context of any goal: the command binds it.
+    if let some premise := (← left.get).premise then
+      let h := Expr.fvar ⟨← mkFreshId⟩
+      premise.assign h
+      left.modify ({ · with opened := some h })
+    if k == 1 then return
+    let jumps := (← left.get).started
+    let statements ← jumps.mapM (closed ·.goal)
+    let proofs ← jumps.mapM fun j => j.goal.withContext do
+      let lctx ← getLCtx
+      return lctx.mkLambda lctx.getFVars (← instantiateMVars (mkMVar j.goal)) (usedLetOnly := false)
+    left.modify ({ · with proof := some (proofOf statements proofs 0 statements.size) })
+
+end Segments
+
+/-- `svm_segment k name : statement := by tactics`: segment `k` of the proof of `statement`, in which the tactics call
+`svm_same` once. It adds `name.part_k`, and where it stops also `name.open_k`. Segments after the first import the
+module of the one before. -/
+syntax (name := svmSegment) "svm_segment " num ppSpace ident " : " term " := " "by " tacticSeq : command
+
+elab_rules : command
+  | `(command| svm_segment $k:num $name:ident : $statement := by $tactics) => do
+    let base := (← getCurrNamespace) ++ name.getId
+    let k := k.getNat
+    let part := base ++ .mkSimple s!"part_{k}"
+    unless 0 < k do throwError "svm_segment: segments are counted from 1"
+    liftTermElabM <| withDeclName part do
+      let limit := svm_same.segment.get (← getOptions)
+      let state := svm_same.segmentState.get (← getOptions)
+      if state.isEmpty then throwError "svm_segment: svm_same.segmentState names no file"
+      let statement ← elabType statement
+      synthesizeSyntheticMVarsNoPostponing
+      let statement ← instantiateMVars statement
+      let goal ← mkFreshExprMVar statement .syntheticOpaque
+      let left ← IO.mkRef ({} : Segments.Left)
+      Same.segment.set (some (Segments.hooks base k limit state left))
+      let open_goals ← try Tactic.run goal.mvarId! (Tactic.evalTactic tactics)
+        finally Same.segment.set none
+      unless open_goals.isEmpty do throwError "svm_segment: goals are left"
+      let left ← left.get
+      unless left.ran do throwError "svm_segment: the tactics do not call `svm_same`"
+      let (type, value) ← if k == 1 then pure (statement, ← instantiateMVars goal) else
+        let some proof := left.proof | throwError "svm_segment: no proof of the goals of the segment before"
+        pure (Lean.mkConst (base ++ .mkSimple s!"open_{k - 1}"), proof)
+      let value ← instantiateMVars value
+      let (type, value) := match left.opened with
+        | none => (type, value)
+        | some h =>
+          let opened := Lean.mkConst (base ++ Name.mkSimple s!"open_{k}")
+          (.forallE `h opened type .default, .lam `h opened (value.abstract #[h]) .default)
+      let type ← instantiateMVars type
+      if value.hasExprMVar || value.hasFVar || value.hasSorry then
+        throwError "svm_segment: the proof is not complete"
+      addDecl <| .thmDecl { name := part, levelParams := [], type, value }
+
+end LeanSVM.Compiler.Meaning

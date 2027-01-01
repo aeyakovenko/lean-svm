@@ -5806,6 +5806,20 @@ neighbours have found. -/
 def reachable (jumps : Array Jump) : SameM (Array Jump) :=
   jumps.filterM fun j => return !(← closeAsLearned j.goal)
 
+/-- What a proof in segments does differently (`MeaningSegment`): it starts from the jumps that an earlier segment
+left, and it stops before a join, leaving the pending jumps to the next one. -/
+structure Segment where
+  /-- Puts the jumps of the segment before into the state. False in the first segment, which starts at the function. -/
+  resume : SameM Bool
+  /-- Whether to stop before the next join. -/
+  due : SameM Bool
+  /-- Closes the pending jumps by the statement that the next segment proves. -/
+  stop : SameM Unit
+  /-- Takes the proofs of the jumps of the segment before, once all statements of this one are theorems. -/
+  close : SameM Unit
+
+initialize segment : IO.Ref (Option Segment) ← IO.mkRef none
+
 end Same
 
 /-- What the comparison of `e` with the generated code unfolds: the definitions that it is written with,
@@ -5916,6 +5930,7 @@ elab_rules : tactic
         t.addConst equation) fun _ => return t
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
+    let segment ← Same.segment.get
     let run : Same.SameM Unit := do
       -- An error says in which block it is.
       let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
@@ -5943,15 +5958,19 @@ elab_rules : tactic
               withCurrHeartbeats do
                 discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
         IO.setNumHeartbeats started
-      -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
-      -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
-      let g ← g.withContext do
-        let (l, r) ← Same.sides g
-        let env ← read
-        let r' ← show MetaM Simp.Result from
-          tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
-        Same.change g { expr := l } r'
-      Same.withRoom <| Same.walk g
+      let resumed ← match segment with
+        | some part => part.resume
+        | none => pure false
+      unless resumed do
+        -- What is known at a jump has to meet a source in which the conditions can be seen. Later, where the jumps
+        -- are joined, it is gone. In a long function that can be too deep for Lean, or too much: then it goes without.
+        let g ← g.withContext do
+          let (l, r) ← Same.sides g
+          let env ← read
+          let r' ← show MetaM Simp.Result from
+            tryCatchRuntimeEx (return (← (env.inOrder r).run 0).1) fun _ => return { expr := r }
+          Same.change g { expr := l } r'
+        Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
         unless (← get).opened.isEmpty do
@@ -5960,8 +5979,12 @@ elab_rules : tactic
           askFor work
           Same.proveAll prove threads true work
           continue
+        if (← get).jumps.isEmpty then break
+        if let some part := segment then
+          if ← part.due then
+            part.stop
+            break
         let pending := (← get).jumps
-        if pending.isEmpty then break
         -- A block that no other pending one can still reach.
         let below (b : Name) : NameSet := Id.run do
           let mut seen : NameSet := {}
@@ -6022,6 +6045,7 @@ elab_rules : tactic
         withCurrHeartbeats <| used.withContext do
           let proof ← instantiateMVars (mkMVar proved)
           used.assign (← mkAuxTheorem (← used.getType) proof)
+      if let some part := segment then part.close
     replaceMainGoal []
     let tests ← IO.mkRef {}
     let stood ← IO.mkRef {}
@@ -6051,6 +6075,8 @@ elab_rules : tactic
     -- functions possible, but a statement that they find can be too strong to prove, or cost the kernel more than
     -- several plain ones, which only shows later: so they are tried last. What is taken back includes what the kernel
     -- has said.
+    -- A segment cannot take back what the segments before it have proved, so it has the one attempt.
+    if segment.isSome then attempt (svm_same.skipPlain.get (← getOptions)) else
     if svm_same.skipPlain.get (← getOptions) then attempt true else
     let before ← Tactic.saveState
     let checked (splitPassed : Bool) : TacticM Unit := do
