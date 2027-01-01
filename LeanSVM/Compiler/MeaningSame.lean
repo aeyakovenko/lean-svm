@@ -2715,7 +2715,10 @@ partial def closeByChosenValue (g : MVarId) : SameM Bool := g.withContext do
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
-  if let some wrong ← deniedSum? then
+  let began ← IO.monoNanosNow
+  let denial ← deniedSum?
+  if (← IO.getEnv "OVFCOUNT").isSome then IO.eprintln s!"OVF {(← IO.monoNanosNow) - began} {denial.isSome}"
+  if let some wrong := denial then
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
   if let some wrong ← opposite? then
