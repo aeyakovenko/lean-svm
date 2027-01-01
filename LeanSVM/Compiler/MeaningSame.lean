@@ -3480,8 +3480,10 @@ def askedIn (common : FVarId → Bool) (e : Expr) : Array Expr := Id.run do
 
 /-- What the jump knows of the conditions `asked` in other words: a fact of the same relation with one side as it is
 asked, and the other side the same word once the names are written out, as `a + b` under one name. Each with the proof.
-`answers` keeps what was found for two words, and what was not. -/
-def restated (asked : Array Expr) (answers : IO.Ref (Std.HashMap (Expr × Expr) (Option Expr)))
+`answers` keeps what was found for two words, and what was not, by the two and the equations of all names that they
+are made of: jumps can name one variable differently. Nothing is caught in the comparison, so a stopped one is not
+kept. -/
+def restated (asked : Array Expr) (answers : IO.Ref (Std.HashMap (Expr × Expr × Array Expr) (Option Expr)))
     (facts : Array (Expr × Expr × Name)) : MetaM (Array (Expr × Expr × Name)) := do
   let mut values : Std.HashMap Expr (Expr × Expr) := {}
   for d in ← getLCtx do
@@ -3500,14 +3502,23 @@ def restated (asked : Array Expr) (answers : IO.Ref (Std.HashMap (Expr × Expr) 
       -- `a` is asked, `b` known.
       let (a, b) := if u == u' then (w, w') else (u, u')
       unless (← inferType a).isConstOf ``UInt64 do continue
-      -- A proof can use the equations of names that another jump does not have.
-      let lctx ← getLCtx
-      let answer ← match (← answers.get)[(a, b)]? with
-        | some none => continue
-        | some (some eq) =>
-          if (collectFVars {} eq).fvarIds.all lctx.contains then pure (some eq) else sameWritten? values a b 12 2
+      let equations := Id.run do
+        let mut out := #[]
+        let mut seen : FVarIdHashSet := {}
+        let mut todo := (collectFVars (collectFVars {} a) b).fvarIds
+        while !todo.isEmpty do
+          let x := todo.back!
+          todo := todo.pop
+          if seen.contains x then continue
+          seen := seen.insert x
+          if let some (value, is) := values[mkFVar x]? then
+            out := out.push is
+            todo := todo ++ (collectFVars {} value).fvarIds
+        return out
+      let answer ← match (← answers.get)[(a, b, equations)]? with
+        | some answer => pure answer
         | none => sameWritten? values a b 12 2
-      answers.modify (·.insert (a, b) answer)
+      answers.modify (·.insert (a, b, equations) answer)
       let some eq := answer | continue
       let motive ← withLocalDeclD `z (mkConst ``UInt64) fun z => do
         let now := mkApp2 t'.appFn!.appFn! (if u == u' then u else z) (if u == u' then z else w)
