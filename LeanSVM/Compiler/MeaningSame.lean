@@ -3814,6 +3814,7 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           proof ← mkEqMP (← mkCongrArg f proofs[i]!) proof
           now := now.set! k es[i]!
         g.assign (← mkExpectedTypeHint proof (← g.getType))
+    IO.eprintln s!"MERGED jumps {goals.size} facts {assumed.size} implied {(assumed.filter (·.2.2 == impliedName)).size}"
     return some m.mvarId!
 
 /-- Whether a condition among the arguments `as` is another one among `as'`. Where it is put in, its instance may stay
@@ -4577,7 +4578,10 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
   checkBudget
   let started ← IO.monoMsNow
   let saved ← show TacticM _ from saveState
-  tryCatchRuntimeEx (withRoom (joinAttempts jumps many)) fun e => do
+  tryCatchRuntimeEx (withRoom (do
+      let out ← joinAttempts jumps many
+      IO.eprintln s!"JOIN {jumps.size} {out.size}"
+      return out)) fun e => do
     unless e.isMaxHeartbeat do throw e
     show TacticM _ from saved.restore
     modify fun s => { s with gaveUp := s.gaveUp + 1 }
@@ -4590,6 +4594,7 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
   let jumps ← if jumps.size < 2 then pure jumps else jumps.filterM fun j => j.goal.withContext do
     if let some wrong ← opposed? j.known then
       trace[svm.same] "a jump has opposite facts"
+      IO.eprintln "DROPPED"
       j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
       return false
     unless (← read).allJoins do return true
