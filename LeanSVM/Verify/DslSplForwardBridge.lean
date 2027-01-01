@@ -65,8 +65,19 @@ theorem slot_span_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
   have hM : MAX_PERMITTED_DATA_INCREASE.toNat = ABI.maxPermittedDataIncrease.toNat := rfl
   omega
 
-/-- Construct `TransferViewsGeom` automatically from a `TxSlotBundle` and a dirty-data-slot frame. -/
-theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+/-- Accounts at different positions of a transaction have different addresses. -/
+theorem slot_keys_nodup_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix pid n) {dirty : List Nat} {mid : SvmState}
+    (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty)) {is : List (Fin n)}
+    (hNd : ∀ i ∈ is, b.nonDup i = true) (hIs : is.Nodup) :
+    ((is.map fun i => b.slotPtr i.val).map (accKey mid)).Nodup := by
+  refine List.pairwise_map.mpr (List.pairwise_map.mpr (hIs.imp_of_mem fun hx hy hNe hEq => ?_))
+  rw [slot_key_mid b (hNd _ hx) hPre, slot_key_mid b (hNd _ hy) hPre] at hEq
+  exact b.key_ne hNe (hNd _ hx) (hNd _ hy) hEq
+
+/-- Construct `TransferAccounts` automatically from a `TxSlotBundle` and a dirty-data-slot frame. The authority can have
+    the position of the source. -/
+theorem TxSlotBundle.transferAccounts_of_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix pid n)
     {dirty : List Nat} {mid : SvmState} {iTok iSrc iMint iDst iAuth : Fin n}
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
@@ -74,7 +85,6 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     (hOrig : mid.callerSlots = b.sPre.callerSlots)
     (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdMint : b.nonDup iMint = true)
     (hNdDst : b.nonDup iDst = true) (hNdAuth : b.nonDup iAuth = true)
-    (hNodupIdx : ([iSrc, iMint, iDst, iAuth] : List (Fin n)).Nodup)
     (hSrcWr : metaIsWritable ms (b.key iSrc) = true)
     (hDstWr : metaIsWritable ms (b.key iDst) = true)
     (hSrcNonExec : (b.acct iSrc).executable = false)
@@ -83,7 +93,7 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     (hTxOk : mid.txDataAllocated ≤ MAX_TX_DATA_ALLOC)
     (hBaseNone : mid.cpiBaselineMem = none)
     (hUnlinked : pubkeyToBytes (b.key iTok) ∉ mid.linkedCalleeProgs) :
-    TransferViewsGeom mid (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
+    TransferAccounts mid (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
       (b.slotPtr iDst.val) (b.slotPtr iAuth.val) := by
   have hCaller : ∀ i : Fin n, b.nonDup i = true → CallerAccount mid (b.slotPtr i.val) := fun i hi => by
     obtain ⟨hLo, hHi, _⟩ := b.slot_info hi
@@ -143,24 +153,6 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
       · exact hCaller iMint hNdMint
       · exact hCaller iDst hNdDst
       · exact hCaller iAuth hNdAuth
-    nodup := by
-      have hKeys : ([b.slotPtr iSrc.val, b.slotPtr iMint.val, b.slotPtr iDst.val, b.slotPtr iAuth.val].map
-          (accKey mid)) = ([iSrc, iMint, iDst, iAuth].map b.key) := by
-        simp only [List.map_cons, List.map_nil, hKeyEq iSrc hNdSrc, hKeyEq iMint hNdMint,
-          hKeyEq iDst hNdDst, hKeyEq iAuth hNdAuth]
-      rw [hKeys]
-      apply List.pairwise_map.mpr
-      refine List.Pairwise.imp_of_mem ?_ hNodupIdx
-      intro x y hx hy hNe hEq
-      have hNdOf : ∀ j ∈ ([iSrc, iMint, iDst, iAuth] : List (Fin n)), b.nonDup j = true := by
-        intro j hj
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hj
-        rcases hj with rfl | rfl | rfl | rfl
-        · exact hNdSrc
-        · exact hNdMint
-        · exact hNdDst
-        · exact hNdAuth
-      exact b.key_ne hNe (hNdOf x hx) (hNdOf y hy) hEq
     srcCon := hCon iSrc true hNdSrc (by simp [hSrcNonExec])
     mintCon := hCon iMint false hNdMint rfl
     dstCon := hCon iDst true hNdDst (by simp [hDstNonExec])
@@ -199,5 +191,30 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
       rw [hKeyEq iTok hNdTok]
       exact hUnlinked
   }
+
+/-- Construct `TransferViewsGeom` automatically from a `TxSlotBundle` and a dirty-data-slot frame. -/
+theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix pid n)
+    {dirty : List Nat} {mid : SvmState} {iTok iSrc iMint iDst iAuth : Fin n}
+    (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
+    (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hOrig : mid.callerSlots = b.sPre.callerSlots)
+    (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdMint : b.nonDup iMint = true)
+    (hNdDst : b.nonDup iDst = true) (hNdAuth : b.nonDup iAuth = true)
+    (hNodupIdx : ([iSrc, iMint, iDst, iAuth] : List (Fin n)).Nodup)
+    (hSrcWr : metaIsWritable ms (b.key iSrc) = true)
+    (hDstWr : metaIsWritable ms (b.key iDst) = true)
+    (hSrcNonExec : (b.acct iSrc).executable = false)
+    (hDstNonExec : (b.acct iDst).executable = false)
+    (hLensMax : ∀ j ∈ ([iSrc, iMint, iDst, iAuth] : List (Fin n)), (b.acct j).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat)
+    (hTxOk : mid.txDataAllocated ≤ MAX_TX_DATA_ALLOC)
+    (hBaseNone : mid.cpiBaselineMem = none)
+    (hUnlinked : pubkeyToBytes (b.key iTok) ∉ mid.linkedCalleeProgs) :
+    TransferViewsGeom mid (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
+      (b.slotPtr iDst.val) (b.slotPtr iAuth.val) :=
+  { TxSlotBundle.transferAccounts_of_mid b hPre hPriv hOrig hNdTok hNdSrc hNdMint hNdDst hNdAuth hSrcWr hDstWr
+      hSrcNonExec hDstNonExec hLensMax hTxOk hBaseNone hUnlinked with
+    nodup := slot_keys_nodup_mid b hPre (is := [iSrc, iMint, iDst, iAuth])
+      (by simp [hNdSrc, hNdMint, hNdDst, hNdAuth]) hNodupIdx }
 
 end LeanSVM.Verify.DslSplForward

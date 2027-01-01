@@ -26,7 +26,7 @@ def internal : List String :=
     -- Token transfers: `DslSplForward`.
     "DslSplForwardV1", "DslSplForwardSigned", 
     -- Proofs that an account which is its own authority can pay: `BoundCpiSpecExt`.
-    "DslSplSelfAuthCore", "DslSplSelfAuthV1", "DslSplSelfAuthCall",
+    "DslSplSelfAuthCall",
     -- Proofs about a created record: `DslCreateStep`.
     "DslCreateRecordCpi", "DslCreateRecordRun", "DslCreateRecordRent", "DslCreateRecordChain", "DslCreateRecordFacts",
     "DslCreateRecordAccepted", "DslCreateRecordCalls", "DslCreateRecordFunded", "DslCreateRecordSlots",

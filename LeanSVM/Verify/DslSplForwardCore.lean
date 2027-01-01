@@ -39,15 +39,15 @@ structure SplTransferFwdPost (s0 sPost : SvmState) (src dst : AccountView)
   caller   : sPost.callerProgramId = s0.callerProgramId
   slot     : sPost.slot = s0.slot
 
-/-- Account-level structural geometry needed to marshal and commit a 4-account `TransferChecked`. -/
-structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : AccountView) : Prop where
+/-- What a 4-account `TransferChecked` needs of each account it passes. The authority can be the source itself.
+    `TransferKeys` says which of the four are different accounts. -/
+structure TransferAccounts (s0 : SvmState) (tokProg src mint dst auth : AccountView) : Prop where
   tokOk    : AccPtrOk tokProg
   srcOk    : AccPtrOk src
   mintOk   : AccPtrOk mint
   dstOk    : AccPtrOk dst
   authOk   : AccPtrOk auth
   caller   : ∀ a ∈ ([src, mint, dst, auth] : List AccountView), CallerAccount s0 a
-  nodup    : ([src, mint, dst, auth].map (accKey s0)).Nodup
   srcCon   : AgaveAuto.CallerSlotConsistent s0 src true
   mintCon  : AgaveAuto.CallerSlotConsistent s0 mint false
   dstCon   : AgaveAuto.CallerSlotConsistent s0 dst true
@@ -70,6 +70,58 @@ structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : Account
   txOk     : s0.txDataAllocated ≤ MAX_TX_DATA_ALLOC
   baseNone : s0.cpiBaselineMem = none
   unlinked : pubkeyToBytes (accKey s0 tokProg) ∉ s0.linkedCalleeProgs
+
+/-- Source, mint and destination have different addresses, and one of them with the address of the authority is the
+    authority. There are two ways to have this: the authority is a fourth account (`separate`), or it is the source
+    (`self`). -/
+structure TransferKeys (s0 : SvmState) (src mint dst auth : AccountView) : Prop where
+  srcMint : accKey s0 src ≠ accKey s0 mint
+  srcDst  : accKey s0 src ≠ accKey s0 dst
+  mintDst : accKey s0 mint ≠ accKey s0 dst
+  isAuth  : ∀ a ∈ ([src, mint, dst] : List AccountView), accKey s0 a = accKey s0 auth → a = auth
+
+theorem TransferKeys.separate {s0 : SvmState} {src mint dst auth : AccountView}
+    (h : ([src, mint, dst, auth].map (accKey s0)).Nodup) : TransferKeys s0 src mint dst auth := by
+  simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at h
+  refine ⟨h.1.1, h.1.2.1, h.2.1.1, fun a ha same => ?_⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+  rcases ha with rfl | rfl | rfl
+  · exact absurd same h.1.2.2
+  · exact absurd same h.2.1.2
+  · exact absurd same h.2.2.1
+
+theorem TransferKeys.self {s0 : SvmState} {src mint dst : AccountView}
+    (h : ([src, mint, dst].map (accKey s0)).Nodup) : TransferKeys s0 src mint dst src := by
+  simp only [List.map_cons, List.map_nil, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at h
+  refine ⟨h.1.1, h.1.2, h.2.1, fun a ha same => ?_⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+  rcases ha with rfl | rfl | rfl
+  · rfl
+  · exact absurd same.symm h.1.1
+  · exact absurd same.symm h.1.2
+
+/-- An account of the call found by its address is that account. -/
+private theorem TransferKeys.find {s0 : SvmState} {src mint dst auth : AccountView}
+    (keys : TransferKeys s0 src mint dst auth) {a : AccountView}
+    (ha : a ∈ ([src, mint, dst, auth] : List AccountView)) :
+    [src, mint, dst, auth].find? (fun v => accKey s0 v == accKey s0 a) = some a := by
+  have srcAuth := keys.isAuth src (by simp)
+  have mintAuth := keys.isAuth mint (by simp)
+  have dstAuth := keys.isAuth dst (by simp)
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+  rcases ha with rfl | rfl | rfl | rfl
+  · simp
+  · simp [keys.srcMint]
+  · simp [keys.srcDst, keys.mintDst]
+  · simp only [List.find?_cons, beq_self_eq_true]
+    repeat' split
+    all_goals simp_all
+
+/-- Account-level structural geometry needed to marshal and commit a 4-account `TransferChecked` with four different
+    accounts. -/
+structure TransferViewsGeom (s0 : SvmState) (tokProg src mint dst auth : AccountView) : Prop
+    extends TransferAccounts s0 tokProg src mint dst auth where
+  nodup    : ([src, mint, dst, auth].map (accKey s0)).Nodup
 
 /-- Standard 4-account `TransferChecked` callee proposal predicate: updates ONLY
     `[src.dataPtr + 64, +8)` and `[dst.dataPtr + 64, +8)`, preserving every other byte. -/
@@ -252,11 +304,6 @@ private theorem resolveKey_4_2 (s : SvmState) (ip : Ptr) (a0 a1 a2 a3 : AccountV
   have hB1 : @BEq.beq Pubkey instBEqOfDecidableEq (accKey s a1) (accKey s a2) = false := decide_eq_false h12
   have hB2 : @BEq.beq Pubkey instBEqOfDecidableEq (accKey s a2) (accKey s a2) = true := decide_eq_true rfl
   simp only [hB0, hB1, hB2]
-
-private theorem nodup_4_ne_02_12 {α : Type} {a0 a1 a2 a3 : α}
-    (h : ([a0, a1, a2, a3] : List α).Nodup) : a0 ≠ a2 ∧ a1 ≠ a2 := by
-  simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at h
-  exact ⟨h.1.2.1, h.2.1.1⟩
 
 theorem buf_add_ne_zero {buf k : Ptr} (hPos : 0 < buf.toNat)
     (hSum : buf.toNat + k.toNat < 2 ^ 64) : buf + k ≠ 0 := fun hz => by
@@ -629,11 +676,12 @@ theorem mirrorExec_stage_and_marshal
   exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 above hAlloc hD0 hD1 hD2 hM hI hX
 
 /-- Constructive forward execution of `mirrorExecTransferChecked` for ANY callee handler satisfying
-    `TransferCalleeAdmits` (shared by classic SPL v1 and Token-2022, unsigned and PDA-signed). -/
-theorem mirrorExecTransferChecked_fwd
+    `TransferCalleeAdmits` (shared by classic SPL v1 and Token-2022, unsigned and PDA-signed). The authority is a fourth
+    account or the source. -/
+theorem mirrorExecTransferChecked_fwd_keys
     {tokProg src mint dst auth : AccountView} {accs4Ptr signersPtr : Ptr}
     {amt : UInt64} {decimals : UInt8} {s0 sA : SvmState}
-    (geom : TransferViewsGeom s0 tokProg src mint dst auth)
+    (geom : TransferAccounts s0 tokProg src mint dst auth) (keys : TransferKeys s0 src mint dst auth)
     (hAH : sA.cpiHandler = s0.cpiHandler) (hAC : sA.callerProgramId = s0.callerProgramId)
     (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
     (hASlot : sA.slot = s0.slot) (hATx : sA.txDataAllocated = s0.txDataAllocated)
@@ -708,9 +756,16 @@ theorem mirrorExecTransferChecked_fwd
   have hLenEqA : ∀ a, AccPtrOk a →
       sA.readU64 (a + ABI.accDataLenOffset) = s0.readU64 (a + ABI.accDataLenOffset) := fun a ma =>
     (accHeader_eq_of_above ma.1 ma.2 hAbvAcc).1
-  have hNodupA : (views.map (accKey sA)).Nodup := by
-    rw [List.map_congr_left fun a ha => hKeyEqA a (hViewsOk a ha)]
-    exact geom.nodup
+  have hKeysA : TransferKeys sA src mint dst auth := by
+    have authEq := hKeyEqA auth geom.authOk
+    refine ⟨?_, ?_, ?_, fun a ha same => keys.isAuth a ha ?_⟩
+    · rw [hKeyEqA src geom.srcOk, hKeyEqA mint geom.mintOk]
+      exact keys.srcMint
+    · rw [hKeyEqA src geom.srcOk, hKeyEqA dst geom.dstOk]
+      exact keys.srcDst
+    · rw [hKeyEqA mint geom.mintOk, hKeyEqA dst geom.dstOk]
+      exact keys.mintDst
+    · exact (hKeyEqA a (hViewsOk a (List.mem_append_left [auth] ha))).symm.trans (same.trans authEq)
   have hCallerA : ∀ a ∈ views, CallerAccount sA a := fun a ha => by
     have hC := geom.caller a ha
     have ma := hViewsOk a ha
@@ -731,29 +786,31 @@ theorem mirrorExecTransferChecked_fwd
   have hInfosNz : L.infosPtr ≠ 0 := buf_add_ne_zero hBufPos (by
     change buf.toNat + (104 : UInt64).toNat < 2 ^ 64
     omega)
-  have hPrivEntries : ∀ e ∈ entries, ∃ v ∈ views, accKey sA v = accKey sA e.1 ∧
-      AgaveAuto.CallerSlotConsistent sA v (e.2.1 != 0) ∧
-      (e.2.1 ≠ 0 → accCallerWritable sA v = true) ∧
-      (e.2.2 ≠ 0 → accCallerSigner sA v = true ∨
-        cpiSignedBySeeds u.mem u.callerProgramId v.keyPtr signersPtr sgCount = true) := by
+  have hPrivEntries : ∀ e ∈ entries, e.1 ∈ views ∧
+      AgaveAuto.CallerSlotConsistent sA e.1 (e.2.1 != 0) ∧
+      (e.2.1 ≠ 0 → accCallerWritable sA e.1 = true) ∧
+      (e.2.2 ≠ 0 → accCallerSigner sA e.1 = true ∨
+        cpiSignedBySeeds u.mem u.callerProgramId (AccountView.keyPtr e.1) signersPtr sgCount = true) := by
     intro e he
     simp only [entries, List.mem_cons, List.not_mem_nil, or_false] at he
     rcases he with rfl | rfl | rfl | rfl
-    · exact ⟨src, by simp [views], rfl, hConA src true geom.srcCon,
+    · exact ⟨by simp [views], hConA src true geom.srcCon,
         fun _ => hWrA src geom.srcOk geom.srcWr, fun h => absurd rfl h⟩
-    · exact ⟨mint, by simp [views], rfl, hConA mint false geom.mintCon,
+    · exact ⟨by simp [views], hConA mint false geom.mintCon,
         fun h => absurd rfl h, fun h => absurd rfl h⟩
-    · exact ⟨dst, by simp [views], rfl, hConA dst true geom.dstCon,
+    · exact ⟨by simp [views], hConA dst true geom.dstCon,
         fun _ => hWrA dst geom.dstOk geom.dstWr, fun h => absurd rfl h⟩
-    · exact ⟨auth, by simp [views], rfl, hConA auth false geom.authCon,
+    · exact ⟨by simp [views], hConA auth false geom.authCon,
         fun h => absurd rfl h, fun _ =>
           (hSeeds u scU).2.elim (fun hs => Or.inl (hSgA auth geom.authOk hs)) Or.inr⟩
   have hEL255 : L.entries.length ≤ 255 := show 4 ≤ 255 by decide
   have hVL255 : L.views.length ≤ 255 := show 4 ≤ 255 by decide
   have hMLenNat : (L.call.inv u).metasLen.toNat = 4 := congrArg UInt64.toNat mLen4
   have hPriv : cpiPrivilegesValid u.mem (L.call.inv u) = true :=
-    wire.privileges_of_nodup hAHi hEntriesWin hViewsWin hNodupA (hSeeds u scU).1
-      (hMLenNat.symm ▸ hFlags4) hEL255 (fun _ => mPtrEq.symm ▸ hMetasNz) hPrivEntries
+    wire.privileges_of_views hAHi hEntriesWin hViewsWin (hSeeds u scU).1
+      (hMLenNat.symm ▸ hFlags4) hEL255 (fun _ => mPtrEq.symm ▸ hMetasNz) fun e he => by
+        rw [hKeysA.find (hPrivEntries e he).1]
+        exact (hPrivEntries e he).2
   have hAccInfosValid : cpiAccountInfosValid u.mem (L.call.inv u) = true :=
     transfer_accInfosValid_4 wire.infos wire.privileges wire.origDataLens
       (fun x hx => wire.above x (by omega)) hCallerA
@@ -794,13 +851,28 @@ theorem mirrorExecTransferChecked_fwd
   subst prop'
   have hCommit : cpiLamportsBalanced u.mem prop (L.call.inv u) = true :=
     transfer_lamportsBalanced wire.infos hViewsOk geom.disjHdr hProp
-  obtain ⟨sPost, hSys, spec⟩ := of_wire_forward (callerSlots := hCallerA) (reserve := 344) (err := id)
-    wire hAHi scU.sp scU.slot scU.txAlloc ⟨by omega, by omega⟩ hIxNz (fun _ => mPtrEq.symm ▸ hMetasNz)
-    (fun _ => hInfosNz) (hSeeds u scU).1 (hMLenNat.symm ▸ hFlags4) hEL255 hVL255 hEntriesWin hViewsWin
-    hNodupA hPrivEntries (fun hSome => by
+  obtain ⟨sPost, hSys, ok⟩ := exec_forward (callerSlots := hCallerA) (err := id)
+    wire hIxNz (fun _ => hInfosNz) hVL255 hPriv hDL' (fun hSome => by
       rw [hUBaseA, hABase, geom.baseNone] at hSome
       cases hSome)
-    (fun _ => ⟨prop, hDL', hCall', hCommit, hBud⟩)
+    hCall' hCommit (by
+      dsimp only
+      rw [scU.txAlloc]
+      exact hBud) hAHi
+  have hFrameStep : AccountFrameAuto.StepFrame (writableByte L.call u) 344 sA sPost := by
+    refine ⟨fun x outside => ?_, ?_, ok.frame.slotEq.trans scU.slot⟩
+    · have above : sA.stackSp.toNat ≤ x.toNat := Nat.le_of_not_gt fun h => outside (Or.inl h)
+      exact (ok.frame.mem x fun h => h.elim
+        (fun h => by
+          rw [scU.sp] at h
+          omega)
+        (fun hw => outside (Or.inr hw))).trans (wire.above x above)
+    · have hs := ok.frame.stack
+      change sA.stackSp.toNat - 344 ≤ sPost.stackSp.toNat ∧ sPost.stackSp.toNat ≤ sA.stackSp.toNat
+      change u.stackSp.toNat ≤ sPost.stackSp.toNat ∧ sPost.stackSp.toNat ≤ u.stackSp.toNat at hs
+      rw [scU.sp] at hs
+      omega
+  have spec : CpiForwardSpec sA u sPost L.call tokProg ⟨buf + 328, 10⟩ entries views 344 := ⟨wire, ok, hFrameStep⟩
   have hPropSpec : proposal L.call u = prop := spec.handler_prop hCallA
   have h64Nat : (64 : UInt64).toNat = 64 := rfl
   have hSrcBalPost : splBalance sPost src = splBalance s0 src - amt := by
@@ -813,11 +885,10 @@ theorem mirrorExecTransferChecked_fwd
       ((hLenEqA src geom.srcOk).symm ▸ geom.srcSpan) ((hLenEqA src geom.srcOk).symm ▸ by omega)
     rw [hPropSpec] at hWb
     exact hWb.trans hProp.1
-  have hNe02_12 := nodup_4_ne_02_12 hNodupA
   have hDstBalPost : splBalance sPost dst = splBalance s0 dst + amt := by
     have hWb := spec.writeback_view_owned_u64 (b := dst) (i := 2) (w := 1) (sg := 0)
       (infoPtr := L.call.infosPtr + 112) (off := 64) hAHi geom.dstOk.toWindow geom.tokOk.toWindow hViewsWin rfl
-      (resolveKey_4_2 sA L.call.infosPtr src mint dst auth hNe02_12.1 hNe02_12.2) (by decide)
+      (resolveKey_4_2 sA L.call.infosPtr src mint dst auth hKeysA.srcDst hKeysA.mintDst) (by decide)
       (hWrA dst geom.dstOk geom.dstWr)
       ((hOwnEqA dst geom.dstOk).trans (hDstOwn.trans (hKeyEqA tokProg geom.tokOk).symm))
       (hConA dst true geom.dstCon).plain.2
@@ -842,5 +913,42 @@ theorem mirrorExecTransferChecked_fwd
   exact ⟨sPost, hStepExec.trans hSys, ⟨hSrcBalPost, hDstBalPost, hFramePost, hTrace,
     hSpEq.trans (scU.sp.trans hSpSub.symm), hHEq.trans (scU.handler.trans hAH),
     hCEq.trans (scU.caller.trans hAC), hSlEq.trans (scU.slot.trans hASlot)⟩⟩
+
+/-- Constructive forward execution of `mirrorExecTransferChecked` for ANY callee handler satisfying
+    `TransferCalleeAdmits` for four different accounts. -/
+theorem mirrorExecTransferChecked_fwd
+    {tokProg src mint dst auth : AccountView} {accs4Ptr signersPtr : Ptr}
+    {amt : UInt64} {decimals : UInt8} {s0 sA : SvmState}
+    (geom : TransferViewsGeom s0 tokProg src mint dst auth)
+    (hAH : sA.cpiHandler = s0.cpiHandler) (hAC : sA.callerProgramId = s0.callerProgramId)
+    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
+    (hASlot : sA.slot = s0.slot) (hATx : sA.txDataAllocated = s0.txDataAllocated)
+    (hABase : sA.cpiBaselineMem = s0.cpiBaselineMem)
+    (_hALink : sA.linkedCalleeProgs = s0.linkedCalleeProgs)
+    (hATrace : sA.cpiTrace = s0.cpiTrace)
+    (hALens : sA.callerSlots = s0.callerSlots)
+    (hALo : 345 ≤ sA.stackSp.toNat) (hAHi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x)
+    (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
+    (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
+    (hSrcOwn : accOwner s0 src = accKey s0 tokProg)
+    (hDstOwn : accOwner s0 dst = accKey s0 tokProg)
+    (hSrcLen : 165 ≤ (s0.readU64 (src + ABI.accDataLenOffset)).toNat)
+    (hDstLen : 165 ≤ (s0.readU64 (dst + ABI.accDataLenOffset)).toNat)
+    (hSpSub : s0.stackSp - (s0.stackSp - (sA.stackSp - 344)) = sA.stackSp - 344)
+    (hSeeds : ∀ u, CpiScratchFrame (sA.stackSp - 344) sA.stackSp sA u →
+      let L := metasFirstLayout (sA.stackSp - 344)
+        [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
+        [src, mint, dst, auth] signersPtr (if signersPtr == 0 then 0 else 1)
+      cpiSignerSeedsValid u.mem (L.call.inv u) = true ∧
+      (accCallerSigner s0 auth = true ∨
+        cpiSignedBySeeds u.mem u.callerProgramId auth.keyPtr signersPtr
+          (if signersPtr == 0 then 0 else 1) = true))
+    (hCallee : TransferCalleeAdmits s0 tokProg src mint dst auth amt decimals) :
+    ∃ sPost, mirrorExecTransferChecked tokProg accs4Ptr amt decimals signersPtr sA = .ok () sPost ∧
+      SplTransferFwdPost s0 sPost src dst amt (s0.stackSp - (sA.stackSp - 344)) :=
+  mirrorExecTransferChecked_fwd_keys geom.toTransferAccounts (.separate geom.nodup)
+    hAH hAC hAPriv hASlot hATx hABase _hALink hATrace hALens
+    hALo hAHi hAbvA hA0 hA1 hA2 hA3 hSrcOwn hDstOwn hSrcLen hDstLen hSpSub hSeeds hCallee
 
 end LeanSVM.Verify.DslSplForward
