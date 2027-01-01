@@ -220,6 +220,7 @@ import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplSelfAuthCall
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.ArgumentsMacro
 import LeanSVM.Verify.Simd0460
 import LeanSVM.Verify.Simd0460Bridge
 import LeanSVM.Verify.HandlerReads

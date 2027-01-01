@@ -3,7 +3,8 @@ import LeanSVM.Program
 /-!
 # LeanSVM.Svm.CheckerPromiseFixtures.Impl
 
-The record and the account names of a small program for `CheckerPromiseTest`. The handlers are in `Program`.
+The record, the account names and the arguments of a small program for `CheckerPromiseTest`. The handlers are
+in `Program`.
 -/
 
 set_option autoImplicit false
@@ -21,5 +22,7 @@ def Mark.readBytes (data : ByteArray) : Mark := ⟨byteArrayReadU64 data 0⟩
 accounts Stamp := record, owner
 
 accounts Pay := receiver, vault, authority, mint, tokProg, owner, record
+
+arguments PayArgs := amount : u64
 
 end LeanSVM.Svm.CheckerPromiseFixtures.Impl

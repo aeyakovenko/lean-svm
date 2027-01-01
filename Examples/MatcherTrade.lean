@@ -44,6 +44,9 @@ svm_struct Quote marker "QUOT" where
 
 svm_record_theorems Quote
 
+-- The instruction's data after the opcode: the two limits that the owner sets.
+arguments TradeArgs := maxAmount : u64, maxPrice : u64
+
 /-- The matcher's instruction 2: quote request number `requests`, for at most `maxAmount`. It is given its own quote
 account, writable, and the book, read-only, to know who asks. -/
 def ask : BoundCpiSpecExt (Fin Trade.count) (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) Unit :=
@@ -51,15 +54,15 @@ def ask : BoundCpiSpecExt (Fin Trade.count) (UInt64 × UInt64 × UInt64 × UInt6
     (fun (maxAmount, _, _, _, requests) _ _ => IxBytes.u8 2 (IxBytes.u64 requests (IxBytes.u64 maxAmount IxBytes.nil)))
     (fun _ _ _ => BoundEntries.cons Trade.quote true false (BoundEntries.cons Trade.book false false BoundEntries.nil))
 
-/-- The instruction's data is the opcode, `maxAmount` and `maxPrice`. -/
-@[inline] def trade (_now : UInt64) : AskHandler 0 1 (Fin Trade.count) 17
+/-- Ask the matcher, check its answer and book it. -/
+@[inline] def trade (_now : UInt64) : AskHandler 0 1 (Fin Trade.count) TradeArgs.size
     (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) Unit (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
   targets := nofun
   specs := [(Trade.book, Book.account { writable := true }), (Trade.owner, { signer := true })]
   read := do
     check (← same (Book.q.owner Trade.book) (.account Trade.owner)) Err.illegalOwner
-    let maxAmount ← arg 1
-    let maxPrice ← arg 9
+    let maxAmount ← TradeArgs.maxAmount
+    let maxPrice ← TradeArgs.maxPrice
     let position ← Book.q.position Trade.book
     let spent ← Book.q.spent Trade.book
     let requests ← Book.q.requests Trade.book
@@ -101,11 +104,7 @@ def entry (input : Ptr) : SolanaM Unit :=
 
 /-! ## The promises -/
 
-svm_call Call accounts Trade entry entry opcode 1 records book : Book, quote : Quote
-
-/-- The two limits that the owner sets. -/
-def Call.maxAmount (d : Call) : UInt64 := byteArrayReadU64 d.ix 1
-def Call.maxPrice (d : Call) : UInt64 := byteArrayReadU64 d.ix 9
+svm_call Call accounts Trade entry entry opcode 1 arguments TradeArgs records book : Book, quote : Quote
 
 /-- What the instruction asks before it calls the matcher. -/
 def Allowed (d : Call) : Prop :=

@@ -111,6 +111,7 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslSplForwardCall,
     `LeanSVM.Verify.DslSubWordAndSize,
     `LeanSVM.Verify.DslPubkeyQuery,
+    `LeanSVM.Verify.ArgumentsMacro,
     `LeanSVM.Verify.DslWritesExt,
     `LeanSVM.Verify.TypedMath,
     `LeanSVM.Verify.DslFeeds,

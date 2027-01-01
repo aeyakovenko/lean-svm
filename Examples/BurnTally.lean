@@ -34,6 +34,9 @@ svm_struct Tally marker "TALY" where
 
 svm_record_theorems Tally
 
+-- The instruction's data after the opcode.
+arguments BurnArgs := amount : u64
+
 /-- SPL Token's `Burn` of `amount` from the source. The owner signed the transaction, so the program signs nothing. -/
 def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
   .unsigned (.const splTokenProgId) Burn.token 256 16
@@ -41,8 +44,8 @@ def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
     (fun _ _ _ => BoundEntries.cons Burn.source true false (BoundEntries.cons Burn.mint true false
       (BoundEntries.cons Burn.owner false true BoundEntries.nil)))
 
-/-- The instruction's data is the opcode and the amount. -/
-@[inline] def burnAndCount (_now : UInt64) : Handler 1 (Fin Burn.count) 9 (UInt64 × UInt64) UInt64 where
+/-- Add the amount to the tally, then burn it. -/
+@[inline] def burnAndCount (_now : UInt64) : Handler 1 (Fin Burn.count) BurnArgs.size (UInt64 × UInt64) UInt64 where
   targets := fun _ => Burn.tally
   specs := [(Burn.tally, Tally.account { writable := true }), (Burn.source, { minSize := 64 })]
   errAlias := Err.invalidAccountData
@@ -56,7 +59,7 @@ def burn : BoundCpiSpecExt (Fin Burn.count) (UInt64 × UInt64) UInt64 :=
     check ((a ||| b ||| c ||| d) != 0) Err.illegalOwner
     check ((a ^^^ 0x6011348d72903300 ||| b ^^^ 0xdb00ffbf11c9bd79 ||| c ^^^ 0xa69cf7cccd2e4dd4 |||
       d ^^^ 0xe13800e1) != 0) Err.illegalOwner
-    let amount ← arg 1
+    let amount ← BurnArgs.amount
     let burned ← Tally.q.burned Burn.tally
     Query.pure (amount, burned)
   compute := fun (amount, burned) _ => checkedAdd burned amount
@@ -80,10 +83,7 @@ def entry (input : Ptr) : SolanaM Unit :=
 
 /-! ## The promises -/
 
-svm_call Call accounts Burn entry entry opcode 1 records tally : Tally
-
-/-- How many tokens the instruction burns. -/
-def Call.amount (d : Call) : UInt64 := byteArrayReadU64 d.ix 1
+svm_call Call accounts Burn entry entry opcode 1 arguments BurnArgs records tally : Tally
 
 /-- What the instruction asks. The rest is asked by SPL Token (`SplBurn.BurnReady`). -/
 def Allowed (d : Call) : Prop :=

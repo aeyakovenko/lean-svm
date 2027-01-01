@@ -32,12 +32,12 @@ def payOut : SplTransferCall (Fin Pay.count) UInt64 Unit :=
     auth := .pda Pay.authority 0x746c7576 Pay.mint (fun _ => 254), amount := fun a _ => a, decimals := fun _ => 6,
     programs := .classic }
 
-@[inline] def pay (now : UInt64) : Handler 1 (Fin Pay.count) 9 UInt64 Unit where
+@[inline] def pay (now : UInt64) : Handler 1 (Fin Pay.count) PayArgs.size UInt64 Unit where
   targets := fun _ => Pay.record
   specs := [(Pay.owner, { signer := true }),
     (Pay.record, { writable := true, owner := .program, minSize := 8 })]
   errAlias := Err.invalidAccountData
-  read := Query.arg 1
+  read := PayArgs.amount
   compute := fun _ _ => Pure.pure ()
   fields := fun _ _ _ _ => Writes.put 0 now Writes.nil
   event := fun a slot _ => ⟨2, a, slot, 0, 0⟩
