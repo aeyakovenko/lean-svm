@@ -2381,11 +2381,76 @@ where
     | .app f a => return (← go f) <|> (← go a)
     | _ => return none
 
+/-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
+can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
+they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
+holds wherever they are. -/
+def opposite? : SameM (Option Expr) := do
+  let facts ← conditions
+  let mut values : Std.HashMap Expr (Expr × Expr) := {}
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    if x.isFVar then values := values.insert x (v, d.toExpr)
+  -- `u = w`, where a variable stands for its value.
+  let equal? (u w : Expr) : SameM (Option Expr) := do
+    let (u', before) := match values[u]? with | some (v, h) => (v, some h) | none => (u, none)
+    let (w', after) := match values[w]? with | some (v, h) => (v, some h) | none => (w, none)
+    let found ← match (← get).sameAt[(u', w')]? with
+      | some found => pure found
+      | none =>
+        -- With the variables of the two words as all that is in scope: what is found then holds at every place, and
+        -- not finding it says the same at every place.
+        let mut todo := (collectFVars {} (mkApp u' w')).fvarIds
+        let mut own : FVarIdHashSet := {}
+        while !todo.isEmpty do
+          let v := todo.back!
+          todo := todo.pop
+          if own.contains v then continue
+          own := own.insert v
+          let d ← v.getDecl
+          todo := todo ++ (collectFVars {} (← instantiateMVars d.type)).fvarIds
+          if let some value := d.value? then todo := todo ++ (collectFVars {} (← instantiateMVars value)).fvarIds
+        let lctx := (← getLCtx).foldl (init := ← getLCtx) fun lctx d =>
+          if own.contains d.fvarId then lctx else lctx.erase d.fvarId
+        let found ← withLCtx lctx #[] do
+          if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) (fun e => do
+            if e.isRuntime then noteStop (← read).stopped
+            return none)
+          else pure none
+        modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
+        pure found
+    let some proof := found
+      | unless (← inferType u).isConstOf ``UInt64 do return none
+        -- Not kept: it uses the equations of the names, which are not all in the two words.
+        trace[svm.same.ring] "asked"
+        let proof ← sameWritten? values u w 12 2
+        if proof.isSome then trace[svm.same.ring] "found"
+        return proof
+    let mut h := proof
+    if let some before := before then h ← mkEqTrans (← mkEqSymm before) h
+    if let some after := after then h ← mkEqTrans h after
+    return some h
+  for no in facts do
+    if no.holds then continue
+    for yes in facts do
+      unless yes.holds && yes.cond.getAppFn == no.cond.getAppFn do continue
+      let some places := differences? no.cond yes.cond #[] | continue
+      let mut proofs : Std.HashMap (Expr × Expr) Expr := {}
+      for (u, w) in places do
+        let some h ← equal? u w | break
+        proofs := proofs.insert (u, w) h
+      unless proofs.size == places.size do continue
+      let same ← alongDifferences no.cond yes.cond proofs
+      return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
+  return none
+
+
 /-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
 the names are written out. A comparison of the two as they stand finds this only after all values were searched.
 Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
 turn. A check is only compared with those that have a side in common with it. -/
-partial def deniedSum? (splits : Nat := 2) : MetaM (Option Expr) := do
+partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
   let facts ← conditions
   let mut denied := #[]
   let mut held := #[]
@@ -2469,77 +2534,16 @@ partial def deniedSum? (splits : Nat := 2) : MetaM (Option Expr) := do
     let some (c, inst) := found | continue
     if tried.contains c then continue
     tried := tried.insert c
-    let arm (positive : Bool) : MetaM (Option Expr) :=
+    let arm (positive : Bool) : SameM (Option Expr) :=
       withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
-        let some wrong ← deniedSum? splits' | return none
+        let mut found ← deniedSum? splits'
+        -- A side on which two facts are against each other needs no check.
+        if found.isNone && splits' + 1 == 2 then found ← opposite?
+        let some wrong := found | return none
         return some (← mkLambdaFVars #[h] wrong)
     let some yes ← arm true | continue
     let some no ← arm false | continue
     return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
-  return none
-
-/-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
-can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
-they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
-holds wherever they are. -/
-def opposite? : SameM (Option Expr) := do
-  let facts ← conditions
-  let mut values : Std.HashMap Expr (Expr × Expr) := {}
-  for d in ← getLCtx do
-    unless d.userName.eraseMacroScopes == valueName do continue
-    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
-    if x.isFVar then values := values.insert x (v, d.toExpr)
-  -- `u = w`, where a variable stands for its value.
-  let equal? (u w : Expr) : SameM (Option Expr) := do
-    let (u', before) := match values[u]? with | some (v, h) => (v, some h) | none => (u, none)
-    let (w', after) := match values[w]? with | some (v, h) => (v, some h) | none => (w, none)
-    let found ← match (← get).sameAt[(u', w')]? with
-      | some found => pure found
-      | none =>
-        -- With the variables of the two words as all that is in scope: what is found then holds at every place, and
-        -- not finding it says the same at every place.
-        let mut todo := (collectFVars {} (mkApp u' w')).fvarIds
-        let mut own : FVarIdHashSet := {}
-        while !todo.isEmpty do
-          let v := todo.back!
-          todo := todo.pop
-          if own.contains v then continue
-          own := own.insert v
-          let d ← v.getDecl
-          todo := todo ++ (collectFVars {} (← instantiateMVars d.type)).fvarIds
-          if let some value := d.value? then todo := todo ++ (collectFVars {} (← instantiateMVars value)).fvarIds
-        let lctx := (← getLCtx).foldl (init := ← getLCtx) fun lctx d =>
-          if own.contains d.fvarId then lctx else lctx.erase d.fvarId
-        let found ← withLCtx lctx #[] do
-          if ← isWord u' then tryCatchRuntimeEx (byTests? u' w' 3) (fun e => do
-            if e.isRuntime then noteStop (← read).stopped
-            return none)
-          else pure none
-        modify fun s => { s with sameAt := s.sameAt.insert (u', w') found }
-        pure found
-    let some proof := found
-      | unless (← inferType u).isConstOf ``UInt64 do return none
-        -- Not kept: it uses the equations of the names, which are not all in the two words.
-        trace[svm.same.ring] "asked"
-        let proof ← sameWritten? values u w 12 2
-        if proof.isSome then trace[svm.same.ring] "found"
-        return proof
-    let mut h := proof
-    if let some before := before then h ← mkEqTrans (← mkEqSymm before) h
-    if let some after := after then h ← mkEqTrans h after
-    return some h
-  for no in facts do
-    if no.holds then continue
-    for yes in facts do
-      unless yes.holds && yes.cond.getAppFn == no.cond.getAppFn do continue
-      let some places := differences? no.cond yes.cond #[] | continue
-      let mut proofs : Std.HashMap (Expr × Expr) Expr := {}
-      for (u, w) in places do
-        let some h ← equal? u w | break
-        proofs := proofs.insert (u, w) h
-      unless proofs.size == places.size do continue
-      let same ← alongDifferences no.cond yes.cond proofs
-      return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
 /-- That `x ≤ 0` says `x = 0`, as rules. `addConst` adds a lemma to the environment for such a rule the first time.
