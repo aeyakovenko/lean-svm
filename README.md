@@ -254,6 +254,11 @@ Two rules in `LeanSVM/Verify/TransactionHandlerKept.lean` are for whole historie
 a handler keeps a record, by one question for each account it writes. `KeepsForeign.handler` shows that it leaves the
 accounts of other programs as they are, which is what `KeptKeeping.foreign_record` needs. The ballot example uses both.
 
+A promise about the records of two programs is over a `JointHistory` (`LeanSVM/Verify/TwoPrograms.lean`), in which both
+run, with any others. `JointHistory.induct` leaves three cases: an instruction of the one with the instructions of the
+other that its calls ran, the other way round, and a third program. What is assumed of each program besides its
+deployment is in its `Partner`. `TwoProgramsTest` has one pair that calls and one that does not.
+
 A handler is a `Handler` (`LeanSVM/Verify/HandlerForm.lean`): any number of written accounts, accounts after the
 declared ones that are only read, the clock read before the checks, and one step after the writes. Reads and checks run
 first, then the writes, then `after`, then the log, so a call sees the new values. Declare the entry with `dsl_entry`.

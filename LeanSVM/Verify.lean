@@ -98,6 +98,7 @@ import LeanSVM.Verify.CallOurs
 import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.CalleeDeployed
 import LeanSVM.Verify.TransactionStepWhere
+import LeanSVM.Verify.TwoPrograms
 import LeanSVM.Verify.CallTokens
 import LeanSVM.Verify.MintsFunded
 import LeanSVM.Verify.CalleeAnswersTransfer
