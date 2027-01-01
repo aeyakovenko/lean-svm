@@ -5612,6 +5612,8 @@ elab_rules : tactic
         -- differ in such a constant only.
         let others := groups.extract 1 groups.size
         let all := groups.flatten
+        if (← IO.getEnv "FIRSTJOIN").isSome then
+          IO.eprintln s!"FIRSTJOIN {n} jumps {all.size} ms {← IO.monoMsNow}"; IO.Process.exit 0
         let watched := (← IO.getEnv "JUMPS").any fun b => n.toString.endsWith s!"meaningBlk{b}"
         if watched then
           for h : i in [0:all.size] do
