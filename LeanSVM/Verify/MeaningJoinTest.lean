@@ -1759,6 +1759,21 @@ run_elab do
         rest := rest.bindingBody!
       unless kept do throwError "not kept under the condition alone:\n{type}"
 
+/-! Two words are the same sum once one test decides both `if`s on its condition: here each side has one of its
+own. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `p word fun p => Lean.Meta.withLocalDeclD `x word fun x =>
+      Lean.Meta.withLocalDeclD `y word fun y => do
+    let zero := Lean.toExpr (0 : UInt64)
+    let c ← Lean.Meta.mkEq p zero
+    let a ← Lean.Meta.mkAppM ``ite #[c, ← Lean.Meta.mkAdd x y, y]
+    let b ← Lean.Meta.mkAdd (← Lean.Meta.mkAppM ``ite #[c, x, zero]) y
+    let some h ← Compiler.Meaning.Same.sameWritten? {} a b 12 2 | throwError "not seen to be the same"
+    Lean.Meta.check h
+    unless ← Lean.Meta.isDefEq (← Lean.Meta.inferType h) (← Lean.Meta.mkEq a b) do throwError "another equation"
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 
