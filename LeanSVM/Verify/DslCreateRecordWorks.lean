@@ -304,8 +304,8 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
           lamports.toNat - (s.readU64 (b.slotPtr k.val + ABI.accLamportsOffset)).toNat :=
         u64_sub_toNat_noWrap (Nat.le_of_lt less')
       have fits := lamports.toNat_lt
-      obtain ⟨t, run, stack⟩ := transfer_works R full sysId P T differ (by omega) policy wallet empty walletOwner
-        (by
+      obtain ⟨t, run, stack⟩ := transfer_works R full sysId P T differ (by omega) policy wallet
+        (by rw [empty]; decide) walletOwner (by
           rw [amount]
           omega) (by
           rw [amount]
