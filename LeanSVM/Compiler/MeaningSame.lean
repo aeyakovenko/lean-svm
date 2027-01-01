@@ -543,7 +543,7 @@ structure State where
   decided : Std.HashMap (Expr × Array Expr) (Option Fact) := {}
   /-- The pairs of a general jump and another that could not be written as an instance of it. -/
   apart : Std.HashSet (JumpKey × JumpKey) := {}
-  /-- The settled forms of a fact with an `if`, by the proof of the fact. The latest is first. -/
+  /-- The settled forms of a fact with an `if`, by its condition and whether it holds. The latest is first. -/
   nested : Std.HashMap (Expr × Bool) (List Form) := {}
   /-- Whether two words are the same number by some facts, with the proof, by the words and the proofs of the facts:
   all that `sameNumber?` reads. `byWords?` asks for each condition and fact, and each jump of a join asks again. -/
