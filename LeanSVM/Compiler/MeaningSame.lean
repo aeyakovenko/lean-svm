@@ -5858,6 +5858,8 @@ def closeLemmas (threads : Nat) (premise : Option (FVarId × Expr)) (lemmas : Ar
           | some (.ok r) => pure r
           | some (.error e) => throw e
           | none => throwError "svm_same: no closure was made for a lemma"
+        if r.exprArgs.any fun a => a.isMVar && place.contains a.mvarId! then
+          throwError "svm_same: a lemma is closed before the theorem of one that it uses is made"
         let name ← withCurrHeartbeats <| used.withContext <| mkAuxLemma r.levelParams.toList r.type r.value
         used.assign (mkAppN (mkConst name r.levelArgs.toList) r.exprArgs)
 
