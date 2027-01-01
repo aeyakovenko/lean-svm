@@ -2446,7 +2446,6 @@ def opposite? (about : Option Expr := none) : SameM (Option Expr) := do
       return some (mkApp (← mkOfEqFalse no.proof) (← mkAppM ``Eq.mpr #[same, ← mkOfEqTrue yes.proof]))
   return none
 
-
 /-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
 the names are written out. A comparison of the two as they stand finds this only after all values were searched.
 Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
