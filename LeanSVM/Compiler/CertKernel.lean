@@ -538,7 +538,7 @@ statements, that theorem is proved by a chain of modules, one process each, and 
 segment of a proof is made with the same attempt; if one fails, all of them are made again with the next. -/
 private partial def compileSegmented (dir : System.FilePath) (header : String)
     (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (reusable : Option IO.FS.SystemTime)
-    (name : String) (depth : Nat := 0) : IO IO.Process.Output := do
+    (reused : IO.Ref Nat) (name : String) (depth : Nat := 0) : IO IO.Process.Output := do
   let file (name : String) := dir / s!"{name}.lean"
   let limit := #[s!"-Dweak.svm_same.segment={segment}"]
   let stopped (why : String) : IO.Process.Output := { exitCode := 1, stdout := why ++ "\n", stderr := "" }
@@ -576,6 +576,7 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
           if !(← olean.pathExists) || !(← (file module).pathExists) || (← IO.FS.readFile (file module)) != next
           then pure false
           else pure (compare library (← olean.metadata).modified == .lt)
+      if finished then reused.modify (· + 1)
       if finished then IO.println s!"{theorem'}: segment {k}, attempt {attempt}, proved by the interrupted run"
       else
         reuse := none
@@ -590,7 +591,7 @@ private partial def compileSegmented (dir : System.FilePath) (header : String)
       previous := some module
       unless ← rest.pathExists do
         IO.FS.writeFile (file name) (CertSegments.composed parts header short module k)
-        return ← compileSegmented dir header compile segment reusable name (depth + 1)
+        return ← compileSegmented dir header compile segment reusable reused name (depth + 1)
       k := k + 1
   return failed
 
@@ -619,8 +620,9 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
   let reusable ← if resume then newestLibrary dir else pure none
+  let reused ← IO.mkRef 0
   let compile (name : String) : IO IO.Process.Output :=
-    if segment == 0 then run name #[] else compileSegmented dir header run segment reusable name
+    if segment == 0 then run name #[] else compileSegmented dir header run segment reusable reused name
   let mut outs ← compileAll compile jobs beside
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
@@ -649,6 +651,9 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
     IO.println ((outs.getLast?.map (·.stdout)).getD "")
     IO.println s!"axioms: {axs}"
     IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {CertificateSHA256.toHex (CertificateSHA256.sha256 so)}"
+    -- The last line of a run that has used segments of an earlier one says so.
+    let count ← reused.get
+    if 0 < count then IO.println s!"{count} segments reused from {dir}"
     return 0
 
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
