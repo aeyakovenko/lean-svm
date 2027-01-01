@@ -2358,7 +2358,14 @@ def overflowCheck? (f : Fact) : MetaM (Option (Bool × Expr × Expr × Expr)) :=
     return some (!f.holds, a, s, proof)
   | _ => return none
 
-/-- The condition of an `if` in `e` or in the values of its names, one that has no `if` under it. -/
+/-- The condition of the `if` `i`, or of one that is written in that condition, with its instance. -/
+partial def conditionWritten (i : Expr) : Expr × Expr :=
+  match (i.getArg! 1).find? (·.isAppOfArity ``ite 5) with
+  | some inner => conditionWritten inner
+  | none => (i.getArg! 1, i.getArg! 2)
+
+/-- The condition of an `if` in `e` or in the values of its names. Where `if`s are written in the condition, it is the
+one of those; what the names in a condition stand for is not looked at, since the condition is decided as it is. -/
 partial def conditionUnder? (values : Std.HashMap Expr (Expr × Expr)) (e : Expr) : Option (Expr × Expr) :=
   (go e).run' {}
 where
@@ -2366,7 +2373,7 @@ where
     if (← get).contains e then return none
     modify (·.insert e)
     if e.isAppOfArity ``ite 5 && !e.hasLooseBVars then
-      return (← go (e.getArg! 1)) <|> some (e.getArg! 1, e.getArg! 2)
+      return some (conditionWritten e)
     match e with
     | .fvar _ => match values[e]? with
       | some (v, _) => go v
