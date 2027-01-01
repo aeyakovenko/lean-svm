@@ -2606,7 +2606,6 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
             withLocalDeclD `hc b fun hb => do
               let some wrong ← under (k + 1) | return none
               return some (mkApp (← mkLambdaFVars #[hb] wrong) proof)
-          termination_by concluded.size - k
           let some wrong ← under 0 | return none
           return some (← mkLambdaFVars #[h] wrong)
       let some yes ← arm true | continue
