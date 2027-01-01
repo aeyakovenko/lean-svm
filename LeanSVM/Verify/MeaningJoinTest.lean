@@ -2138,12 +2138,27 @@ theorem deniedOtherArm (a w v v2 x y b : UInt64) (h : x ≤ x + y) (value : (if 
     (value : (if a ≤ w then a else w) = b) (value : (if a ≤ w then v2 else v) = x)
     (no : ¬v ≤ v + (if a ≤ w then 0 else w + 1)) : True := trivial
 
+-- One side of the condition is closed by the check. On the other the condition is against what is known of the same
+-- condition in other words: `d - (y + z) + z` is `d - y`.
+set_option linter.unusedVariables false in
+theorem deniedInArm (s v v2 w d y z e xh fee : UInt64) (h : xh ≤ xh + fee)
+    (value : (if s = 0 then d - (y + z) + z else d - y) = e) (value : (if e ≤ w then v2 else v) = xh)
+    (value : (if e ≤ w then 0 else w + 1) = fee) (implied : e ≤ w → ¬d - y ≤ w) (implied : ¬e ≤ w → ¬d - y ≤ w)
+    (no : ¬v ≤ v + (if d - y ≤ w then 0 else w + 1)) : True := trivial
+
 run_elab do
   for (name, found) in [(``deniedWritten, true), (``deniedAsLess, true), (``deniedChosen, true),
-      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true)] do
+      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true), (``deniedInArm, true)] do
     Lean.Meta.forallTelescope (← Lean.getConstInfo name).type fun _ _ => do
-      let proof ← LeanSVM.Compiler.Meaning.Same.deniedSum?
-      unless proof.isSome == found do throwError "{name}: {proof.isSome}"
-      if let some proof := proof then
-        Lean.Meta.check proof
-        unless (← Lean.Meta.inferType proof).isConstOf ``False do throwError "{name}: not a proof of False"
+      let goal ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (Lean.mkConst ``False)
+      discard <| Lean.Elab.Tactic.run goal.mvarId! do
+        let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+          (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+        let env : LeanSVM.Compiler.Meaning.Same.Env := {
+          blocks := {}, joins := {}, defs := {}, rules, simprocs := #[← Lean.Meta.Simp.getSimprocs],
+          tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+        let proof ← (LeanSVM.Compiler.Meaning.Same.deniedSum?.run env).run' {}
+        unless proof.isSome == found do throwError "{name}: {proof.isSome}"
+        if let some proof := proof then
+          Lean.Meta.check proof
+          unless (← Lean.Meta.inferType proof).isConstOf ``False do throwError "{name}: not a proof of False"
