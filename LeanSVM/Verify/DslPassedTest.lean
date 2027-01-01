@@ -65,6 +65,18 @@ def entry20 (input : Ptr) : SolanaM Unit :=
   | .ok res => if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
   | .error err => throwError "does not certify: {err}"
 
+/-! ### A maximum of 8, in a reserve of exactly the bytes the call needs (`lean-svm#221`) -/
+
+def forward8 : BoundCpiSpecExt (Fin 4) UInt64 Unit := { forward with passed := some 8, reserve := 760 }
+
+def entry8 (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry authority.gate record 0 2 forward8 (input := input))
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry8 with
+  | .ok res => if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+  | .error err => throwError "does not certify: {err}"
+
 /-! ### What one successful instruction says, for the unsigned form of the same call -/
 
 open LeanSVM.Verify.HandlerContract LeanSVM.Verify.TxForward LeanSVM.Verify.ConstructiveChainAuto

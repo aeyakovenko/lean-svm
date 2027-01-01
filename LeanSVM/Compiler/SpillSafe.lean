@@ -501,7 +501,7 @@ private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Exce
   for b in f.blocks do
     for st in b.stmts do
       if let .cmp .ule _ r c := st then
-        if constants.get? c == some 8 || (constants.get? c == some 16 && loadB8Defs.contains r) then
+        if (constants.get? c == some 8 || constants.get? c == some 16) && loadB8Defs.contains r then
           sizes := sizes.push r
   let counts := sizes.map fun r => (r, defBase.getD r r)
   let mut order : Array BlockId := #[]
