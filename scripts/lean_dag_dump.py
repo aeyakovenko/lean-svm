@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Zero-token Lean 4 Module & Declaration DAG pre-dumper (<0.5s, pure static + optional .olean query).
+"""Static Lean 4 Module & Declaration DAG pre-dumper.
 
 Usage:
   python3 /tmp/lean_dag_dump.py --repo /home/ubuntu/perc-cdsl-payouts --root Percolator/Insurance --out /tmp/dag_ins.txt
-  python3 /tmp/lean_dag_dump.py --repo /home/ubuntu/lsvm-dsl-a --root LeanSVM/Svm --depth 1
+  python3 /tmp/lean_dag_dump.py --repo /home/ubuntu/lsvm-dsl-a --root LeanSVM/Svm --max-decls 1
 """
 import argparse
 import os
 import re
 from collections import defaultdict
 
-IMP_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)")
+# Match the optional modifiers from Lean.Parser.Module.Syntax.import (Lean 4.36).
+IMP_RE = re.compile(r"^\s*(?:public\s+)?(?:meta\s+)?import\s+(?:all\s+)?([A-Za-z0-9_.]+)")
 DECL_RE = re.compile(r"^(?:(?:private|protected|noncomputable|partial|unsafe|@\[[^\]]+\])\s+)*(def|abbrev|theorem|lemma|structure|inductive|class)\s+([A-Za-z0-9_'.]+)")
 
 
@@ -39,7 +40,8 @@ def scan_repo(repo: str, prefixes: tuple[str, ...]):
                 fp = os.path.join(root, fn)
                 mod = module_of_path(repo, fp)
                 mod_to_path[mod] = fp
-                lines = open(fp, errors="ignore").read().splitlines()
+                with open(fp, errors="ignore") as source:
+                    lines = source.read().splitlines()
                 loc[mod] = len(lines)
                 for idx, line in enumerate(lines, 1):
                     m = IMP_RE.match(line)
