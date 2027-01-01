@@ -2263,19 +2263,30 @@ partial def sameWritten? (values : Std.HashMap Expr (Expr × Expr)) (a b : Expr)
     t.isAppOfArity ``ite 5 && (t.getArg! 0).isConstOf ``UInt64 && !t.hasLooseBVars && (other.find? (· == t)).isNone
   let some t := test a b <|> test b a | return none
   let tests + 1 := tests | return none
-  let #[_, c, inst, yes, no] := t.getAppArgs | return none
+  let #[_, c, inst, _, _] := t.getAppArgs | return none
   let arm (positive : Bool) : MetaM (Option Expr) :=
     withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
-      let side := if positive then yes else no
       -- A word that the condition says is a number is that number there.
       let mut values := values
       if positive then
         if let some (_, x, k) := c.eq? then
           if x.isFVar && k.isAppOf ``OfNat.ofNat && !values.contains x then
             values := values.insert x (k, ← mkEqSymm h)
-      let some p ← sameWritten? values (put t side a) (put t side b) names tests | return none
-      let is ← mkAppOptM (if positive then ``if_pos else ``if_neg) #[c, inst, h, mkConst ``UInt64, yes, no]
-      let p ← mkAppOptM ``Eq.subst #[none, some (← atPlace t), some side, some t, some (← mkEqSymm is), some p]
+      -- Every `if` on this condition, not only `t`: one test decides them all.
+      let sameTest (s : Expr) :=
+        s.isAppOfArity ``ite 5 && (s.getArg! 0).isConstOf ``UInt64 && s.getArg! 1 == c && !s.hasLooseBVars
+      let rec decided (k : Nat) (a b : Expr) : MetaM (Option Expr) := do
+        let some t := a.find? sameTest <|> b.find? sameTest | sameWritten? values a b names tests
+        -- An `if` that a side has under the same one: not many of them.
+        let k + 1 := k | return none
+        let #[_, _, inst, yes, no] := t.getAppArgs | return none
+        let side := if positive then yes else no
+        let some p ← decided k (put t side a) (put t side b) | return none
+        let is ← mkAppOptM (if positive then ``if_pos else ``if_neg) #[c, inst, h, mkConst ``UInt64, yes, no]
+        let motive ← withLocalDeclD `z (mkConst ``UInt64) fun z => do
+          mkLambdaFVars #[z] (← mkEq (put t z a) (put t z b))
+        return some (← mkAppOptM ``Eq.subst #[none, some motive, some side, some t, some (← mkEqSymm is), some p])
+      let some p ← decided 4 a b | return none
       return some (← mkLambdaFVars #[h] p)
   let some p ← arm true | return none
   let some q ← arm false | return none
