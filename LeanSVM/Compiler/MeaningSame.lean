@@ -3456,13 +3456,13 @@ def wordsOfJumps (goals : Array MVarId) (common : FVarId → Bool) (sources : Ar
 
 /-- The proof that `w` is `e` by what is known, in both cases of a condition that is open: `a` can be open where
 `¬a → b` is known, and `e` the value in either case. -/
-partial def wordIs? (env : Env) (w e : Expr) (splits := 2) : MetaM (Option Expr) := do
-  let r ← env.settle (← conditions) w
+partial def wordIs? (env : Env) (w e : Expr) (splits := 2) (extra : Array Fact := #[]) : MetaM (Option Expr) := do
+  let r ← env.settle ((← conditions) ++ extra) w
   if r.expr == e then return some (← r.getProof)
   let splits + 1 := splits | return none
   let some (c, inst) := innerCondition? r.expr | return none
   let branch (c : Expr) : MetaM (Option Expr) := withLocalDeclD `hc c fun h => do
-    (← wordIs? env r.expr e splits).mapM (mkLambdaFVars #[h] ·)
+    (← wordIs? env r.expr e splits extra).mapM (mkLambdaFVars #[h] ·)
   let some yes ← branch c | return none
   let some no ← branch (mkNot c) | return none
   return some (← mkEqTrans (← r.getProof) (← app ``walk_cases #[none, c, inst, none, none, yes, no]))
@@ -3614,7 +3614,8 @@ def answers? (facts : Array (Expr × Expr × Name)) (p : Expr) : MetaM (Option E
 the source may still have an `if` on it. Returns the statement, or nothing if it can hardly hold because a
 value that differs is only in the source, or the source has used what is known about it. `sources` are the sources as
 they were written at the jumps. -/
-def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Option MVarId) := do
+def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr)
+    (untied : Option (IO.Ref (Option (Array Expr))) := none) : MetaM (Option MVarId) := do
   let ctxs ← goals.mapM fun g => return (← g.getDecl).lctx
   -- Looked up once for each variable of the first jump: it is asked for every variable in every fact.
   let shared : FVarIdHashSet := ((ctxs[0]?.map (·.getFVarIds)).getD #[]).foldl (init := {}) fun s x =>
@@ -3975,6 +3976,42 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
           let some proof ← g.withContext (answers? facts there) | break
           proofs := proofs.push proof
         if proofs.size == goals.size then assumed := assumed.push (p, proofs, impliedName)
+    -- The block can store a word that the jumps pass as different constants, where the source stores a word of its own
+    -- without naming it: without a premise about the variable the statement is false. It is a word of the source then.
+    if let some (_, l, r) := body.eq? then
+      let jump := (bindParts? l).elim l (·.1)
+      let args := jump.getAppArgs
+      let mut words? : Option (Array Expr) := none
+      for (es, x) in vars do
+        unless (r.find? (· == x)).isNone && !assumed.any (fun (p, _, _) => (p.find? (· == x)).isSome) do continue
+        unless es.all (·.isAppOf ``OfNat.ofNat) && es.any (· != es[0]!) do continue
+        let some k := args.idxOf? x | continue
+        let some n := jump.getAppFn.constName? | continue
+        if let some value := ((← getEnv).find? n).bind (·.value?) then
+          unless ← lambdaTelescope value fun ps b => return (ps[k]?.map fun p => b.containsFVar p.fvarId!).getD true do
+            continue
+        let words ← match words? with
+          | some words => pure words
+          | none => wordsOfJumps goals common sources env.stood
+        words? := some words
+        let mut found := false
+        for w in words do
+          let mut proofs := #[]
+          for g in goals, e in es, facts in known do
+            let some h ← g.withContext do
+              let extra ← facts.filterMapM fun (t, h, n) => do
+                if n == impliedName || n == valueName then return none
+                return some (← factBy t h)
+              wordIs? env w e (extra := extra)
+              | break
+            proofs := proofs.push h
+          if proofs.size == goals.size then
+            assumed := assumed.push (← mkEq w x, proofs, valueName)
+            found := true
+            break
+        unless found do
+          if let some untied := untied then untied.set (some es)
+          return none
     let whole := assumed.foldr (fun (p, _, n) b => .forallE n p b .default) body
     let statement ← instantiateMVars (← mkForallFVars xs whole)
     -- A condition can stand beside the instance of another one. The kernel would refuse that only at the end.
@@ -4796,11 +4833,18 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
       let r ← rewrite j
       let m ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← sides j.goal).1 r.expr) (← j.goal.getTag)
       return (m.mvarId!, r)
+  -- The constants that the jumps pass where `merge?` could not say what a variable of the block stands for.
+  let untied ← IO.mkRef (none : Option (Array Expr))
   let joinedRaw? (js : Array Jump) (rewrite : Jump → SameM Simp.Result) : SameM (Option (Array MVarId)) :=
       attempt? do
     let goals ← withSource js rewrite
     let sources ← js.mapM fun j => return (← sides j.goal).2
-    let some g ← merge? (← read) (goals.map (·.1)) sources | return none
+    let here ← IO.mkRef (none : Option (Array Expr))
+    let some g ← merge? (← read) (goals.map (·.1)) sources (untied := some here)
+      | do
+        if js.size == jumps.size then
+          if let some es ← here.get then untied.set (some es)
+        return none
     for j in js, (m, r) in goals do j.goal.withContext do
       j.goal.assign (← match r.proof? with
         | some h => do mkEqTrans (.mvar m) (← mkEqSymm h)
@@ -4935,6 +4979,10 @@ partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarI
               if let some (a, b) ← attempt? (asBranches? yes no facts[0] facts[1] beside) then
                 if let some gs ← joined? #[yes, no] fun j => return if j.goal == yes.goal then a else b then return gs
     return gs
+  -- A variable of the block that no word of the source stands for: the jumps that pass one constant there go together.
+  if let some es ← untied.get then
+    let byConstant ← groupedBy (fun j => return #[es[(jumps.findIdx? (·.goal == j.goal)).getD 0]!]) jumps
+    if let some gs ← joinedIn? byConstant then return gs
   return jumps.map (·.goal)
 
 end
