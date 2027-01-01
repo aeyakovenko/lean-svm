@@ -14,7 +14,7 @@ inductive RegFact where
   | stackPtrOff (r : VReg) (off : Int16)
   | stackSlotMask (off : Int16) (mask : UInt64)
   | packMask (ptr : VReg) (off : Int16) (mask : UInt64)
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Repr
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Hashable, Repr
 
 def RegFact.reg : RegFact → VReg
   | .eqImm r _ | .neZero r | .isBit r | .masked r _ | .stackPtrOff r _ | .packMask r _ _ => r
@@ -848,6 +848,101 @@ private theorem bindFactsTable_eq (original fs : List RegFact) (bs : List (VReg 
   | none => rfl
   | some r => simp only [h2 r]
 
+/-! A join of Core brings thousands of facts and names few of them as sources. The compiled form keeps a table of
+those only, and the registers written so far in a hash set. The definition above stays: the kernel reduces it. -/
+
+/-- The facts about each register of `want`, in the order of the list. -/
+private def factsOfSources (want : Std.HashSet VReg) (fs : List RegFact) : Std.HashMap VReg (List RegFact) :=
+  fs.foldr (fun f m =>
+    match f.reg? with
+    | some r => if want.contains r then m.insert r (f :: m.getD r []) else m
+    | none => m) ∅
+
+private theorem factsOfSources_getD (want : Std.HashSet VReg) (fs : List RegFact) (s : VReg)
+    (hs : want.contains s = true) :
+    (factsOfSources want fs).getD s [] = fs.filter (fun f => f.reg? == some s) := by
+  induction fs with
+  | nil => simp [factsOfSources]
+  | cons f fs ih =>
+    have hstep : factsOfSources want (f :: fs) = match f.reg? with
+        | some r => if want.contains r then
+            (factsOfSources want fs).insert r (f :: (factsOfSources want fs).getD r [])
+          else factsOfSources want fs
+        | none => factsOfSources want fs := rfl
+    rw [hstep]
+    cases hf : f.reg? with
+    | none => simp [ih, hf]
+    | some r =>
+      dsimp only
+      by_cases h : r = s
+      · subst h; rw [ite_eq_left hs]; simp [ih, hf]
+      · by_cases hr : want.contains r = true
+        · rw [ite_eq_left hr]; simp [Std.HashMap.getD_insert, ih, hf, h]
+        · rw [ite_eq_right hr]; simp [ih, hf, h]
+
+private def bindHash (byReg : Std.HashMap VReg (List RegFact)) (b : VReg × VReg)
+    (acc : List RegFact × Std.HashSet VReg) : List RegFact × Std.HashSet VReg :=
+  if acc.2.contains b.1 then acc
+  else ((byReg.getD b.2 []).map (fun f => f.atReg b.1) ++ acc.1, acc.2.insert b.1)
+
+private theorem bindHash_spec (original : List RegFact) (byReg : Std.HashMap VReg (List RegFact))
+    (bs : List (VReg × VReg))
+    (hb : ∀ b ∈ bs, byReg.getD b.2 [] = original.filter (fun f => f.reg? == some b.2)) :
+    (bs.foldr (bindHash byReg) ([], ∅)).1 = bindCopies original bs ∧
+      ∀ r, (bs.foldr (bindHash byReg) ([], ∅)).2.contains r = (bs.map (·.1)).contains r := by
+  induction bs with
+  | nil => simp [bindCopies]
+  | cons b rest ih =>
+    obtain ⟨d, s⟩ := b
+    obtain ⟨h1, h2⟩ := ih fun b hm => hb b (List.mem_cons_of_mem _ hm)
+    have hs := hb (d, s) List.mem_cons_self
+    rw [List.foldr_cons]
+    generalize hacc : rest.foldr (bindHash byReg) ([], ∅) = acc at h1 h2 ⊢
+    unfold bindHash
+    simp only [h2 d]
+    by_cases hd : (rest.map (·.1)).contains d
+    · refine ⟨by simp only [hd, ↓reduceIte, bindCopies, List.nil_append, h1], fun r => ?_⟩
+      simp only [hd, ↓reduceIte, h2 r, List.map_cons, List.contains_cons]
+      by_cases h : r = d
+      · subst h; simpa using hd
+      · simp [beq_false_of_ne h]
+    · refine ⟨?_, fun r => ?_⟩
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte, bindCopies, hs, h1, copyFacts]
+      · simp only [hd, Bool.false_eq_true, ↓reduceIte, Std.HashSet.contains_insert, h2 r, List.map_cons,
+          List.contains_cons]
+        rw [BEq.comm]
+
+private def bindFactsHash (original fs : List RegFact) (bs : List (VReg × VReg)) : List RegFact :=
+  match bs with
+  | [] => fs
+  | _ :: _ =>
+    let byReg := factsOfSources (Std.HashSet.ofList (bs.map (·.2))) original
+    let acc := bs.foldr (bindHash byReg) ([], ∅)
+    fs.filter (fun f => match f.reg? with | some r => !acc.2.contains r | none => true) ++ acc.1
+
+@[csimp] private theorem bindFactsTable_eq_hash : @bindFactsTable = @bindFactsHash := by
+  funext original fs bs
+  rw [bindFactsTable_eq]
+  cases bs with
+  | nil => rfl
+  | cons b rest =>
+    obtain ⟨h1, h2⟩ := bindHash_spec original
+      (factsOfSources (Std.HashSet.ofList ((b :: rest).map (·.2))) original) (b :: rest) fun x hx =>
+        factsOfSources_getD _ _ _ (by
+          rw [Std.HashSet.contains_ofList, List.contains_iff_mem]
+          exact List.mem_map_of_mem hx)
+    rw [bindFacts_split]
+    unfold bindFactsHash
+    dsimp only
+    rw [h1]
+    congr 1
+    apply List.filter_congr
+    intro f _
+    unfold survives
+    cases f.reg? with
+    | none => rfl
+    | some r => simp only [h2 r]
+
 def paramFacts (fs : List RegFact) (ps args : Array VReg) : List RegFact :=
   let base := fs.filter (!·.isBlockLocal)
   bindFactsTable base base (ps.toList.zip args.toList)
@@ -1154,6 +1249,76 @@ def checkFunc (cert : RegFactsCert) (f : Func) : Bool :=
         let out := paramFacts (transferBlock (entryFacts cert f b.id) b.stmts.toList ++ e.extra)
           tb.params e.args
         (entryFacts cert f e.target).all (factImplied out)
+
+/-! The facts at the end of a block and those at the start of the next one are both long in Core, and `checkFunc`
+looks each of the second up in the first. The compiled form asks a hash set and a table by register. -/
+
+private def factsAbout (fs : List RegFact) : Std.HashMap VReg (List RegFact) :=
+  fs.foldr (fun f m =>
+    match f.reg? with
+    | some r => m.insert r (f :: m.getD r [])
+    | none => m) ∅
+
+private theorem factsAbout_getD (fs : List RegFact) (r : VReg) :
+    (factsAbout fs).getD r [] = fs.filter (fun f => f.reg? == some r) := by
+  induction fs with
+  | nil => simp [factsAbout]
+  | cons f fs ih =>
+    have hstep : factsAbout (f :: fs) = match f.reg? with
+        | some r => (factsAbout fs).insert r (f :: (factsAbout fs).getD r [])
+        | none => factsAbout fs := rfl
+    rw [hstep]
+    cases hf : f.reg? with
+    | none => simp [ih, hf]
+    | some q =>
+      by_cases h : q = r
+      · subst h; simp [ih, hf]
+      · simp [Std.HashMap.getD_insert, ih, hf, h]
+
+private theorem hasMask_about (fs : List RegFact) (r : VReg) (m : UInt64) :
+    hasMask ((factsAbout fs).getD r []) r m = hasMask fs r m := by
+  unfold hasMask
+  rw [factsAbout_getD, List.any_filter]
+  congr 1
+  funext f
+  cases f <;> simp [RegFact.reg?]
+
+/-- Whether `fs` implies each fact of `gs`. -/
+private def allImplied (fs gs : List RegFact) : Bool := gs.all (factImplied fs)
+
+private def allImpliedFast (fs gs : List RegFact) : Bool :=
+  gs.isEmpty ||
+    let all := Std.HashSet.ofList fs
+    let regs := factsAbout fs
+    gs.all fun
+      | .masked r m => hasMask (regs.getD r []) r m
+      | f => all.contains f
+
+@[csimp] private theorem allImplied_eq_fast : @allImplied = @allImpliedFast := by
+  funext fs gs
+  unfold allImplied allImpliedFast
+  cases gs with
+  | nil => rfl
+  | cons g gs =>
+    rw [List.isEmpty_cons, Bool.false_or]
+    dsimp only
+    congr 1
+    funext f
+    cases f <;> simp [factImplied, hasMask_about, Std.HashSet.contains_ofList]
+
+private def checkFuncFast (cert : RegFactsCert) (f : Func) : Bool :=
+  let reach := reachableSet f
+  let ur := useReach cert f
+  f.blocks.toList.all fun b =>
+    (ur && !(reach[b.id]?.getD false)) ||
+    let after := transferBlock (entryFacts cert f b.id) b.stmts.toList
+    (edges b.term).all fun e =>
+      match findBlock? f.blocks.toList e.target with
+      | none => true
+      | some tb =>
+        allImplied (paramFacts (after ++ e.extra) tb.params e.args) (entryFacts cert f e.target)
+
+@[csimp] private theorem checkFunc_eq_fast : @checkFunc = @checkFuncFast := rfl
 
 def checkRegFacts (p : Program) (cert : RegFactsCert) : Bool :=
   let S := sites p cert

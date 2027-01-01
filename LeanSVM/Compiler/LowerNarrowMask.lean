@@ -1191,10 +1191,9 @@ private def joinNarrowEdgeFacts (ins : List (List NarrowFact)) : List NarrowFact
       | none => []
     uniqueNarrowFacts (exact ++ widened)
 
-/-! A block of Core holds thousands of facts, and the three list scans below are quadratic in them.
-The compiled solver looks facts up by hash. The definitions above stay: the kernel reduces them. -/
+/-! A block of Core holds thousands of facts, and the three list scans below and the check are quadratic in them.
+The compiled solver and check look facts up by hash. The definitions above stay: the kernel reduces them. -/
 
-deriving instance Hashable for LeanSVM.Compiler.LowerRegFacts.RegFact
 deriving instance Hashable for NarrowFact
 
 /-- Keeps each element's first occurrence, like the folds it replaces. -/
@@ -1322,6 +1321,39 @@ private def entailsAllNarrowFast (facts out : List NarrowFact) : Bool :=
 @[csimp] private theorem entailsAllNarrow_eq_fast : @entailsAllNarrow = @entailsAllNarrowFast := by
   funext facts out
   simp only [entailsAllNarrow, entailsAllNarrowFast, NarrowIdx.entails_of]
+
+private def checkNarrowFuncFast (cert : NarrowFactsCert) (f : Func) : Bool :=
+  let reach := reachableSet f
+  let ur := useReachNarrow cert f
+  f.blocks.toList.all fun b =>
+    (ur && !(reach[b.id]?.getD false)) ||
+    let after := transferNarrowBlock (entryNarrowFacts cert f b.id) b.stmts.toList
+    (narrowEdges after b.term).all fun e =>
+      match findBlock? f.blocks.toList e.target with
+      | none => true
+      | some tb =>
+        let want := entryNarrowFacts cert f e.target
+        want.isEmpty || entailsAllNarrow want (paramNarrowFacts (after ++ e.extra) tb.params e.args)
+
+private theorem checkNarrowFunc_eq_fast : @checkNarrowFunc = @checkNarrowFuncFast := by
+  have h : ∀ want out : List NarrowFact,
+      (want.isEmpty || entailsAllNarrow want out) = want.all (entailsNarrowFact out) := by
+    intro want out
+    cases want <;> rfl
+  funext cert f
+  unfold checkNarrowFunc checkNarrowFuncFast
+  simp only [h]
+
+private def checkNarrowFactsFast (p : Program) (cert : NarrowFactsCert) : Bool :=
+  let sites := narrowSites p cert
+  ((entryNarrowFacts cert p.entry 0).isEmpty && checkNarrowFuncFast cert p.entry) &&
+    p.helpers.toList.all fun f =>
+      checkNarrowFuncFast cert f && checkHelperEntryNarrow sites cert f
+
+@[csimp] private theorem checkNarrowFacts_eq_fast : @checkNarrowFacts = @checkNarrowFactsFast := by
+  funext p cert
+  unfold checkNarrowFacts checkNarrowFactsFast
+  rw [checkNarrowFunc_eq_fast]
 
 private def joinNarrowEdgeFactsFast (ins : List (List NarrowFact)) : List NarrowFact :=
   match ins with

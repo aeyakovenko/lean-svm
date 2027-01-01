@@ -4008,8 +4008,15 @@ def computeJumpThreadCert (f : Func) :
   inMap := inMap.insert 0 (some [])
   let mut blkMap : Std.HashMap BlockId Block := {}
   for b in f.blocks do blkMap := blkMap.insert b.id b
+  -- A block whose facts are as at its last visit changes nothing, so a round visits only the others.
+  let mut indices : Std.HashMap BlockId (Array Nat) := {}
+  for h : i in [0:f.blocks.size] do
+    indices := indices.alter f.blocks[i].id fun is => some ((is.getD #[]).push i)
+  let mut dirty := Array.replicate f.blocks.size true
   let intersectConsts (a b : List (VReg × UInt64)) : List (VReg × UInt64) :=
-    a.filter fun (r, v) => b.any (fun (r2, v2) => r2 == r && v2 == v)
+    if a.isEmpty then a else
+    let inB : Std.HashSet (VReg × UInt64) := Std.HashSet.ofList b
+    a.filter inB.contains
   let transferEdge (endCs : List (VReg × UInt64)) (tb : Block) (args : Array VReg) : List (VReg × UInt64) :=
     let kept := endCs.filter fun (r, _) => !tb.params.contains r
     let added := (tb.params.toList.zip args.toList).filterMap fun (p, a) =>
@@ -4019,7 +4026,10 @@ def computeJumpThreadCert (f : Func) :
     added ++ kept
   for _ in [0:f.blocks.size + 4] do
     let mut changed := false
-    for b in f.blocks do
+    for h : i in [0:f.blocks.size] do
+      let b := f.blocks[i]
+      if !dirty[i]! then continue
+      dirty := dirty.set! i false
       if let some inCs := inMap.getD b.id none then
         let endCs := stepConstsStmts inCs b.stmts.toList
         for (tgt, args) in b.term.edges do
@@ -4029,11 +4039,13 @@ def computeJumpThreadCert (f : Func) :
               match inMap.getD tgt none with
               | none =>
                 inMap := inMap.insert tgt (some edgeCs)
+                for j in indices.getD tgt #[] do dirty := dirty.set! j true
                 changed := true
               | some curCs =>
                 let joined := intersectConsts curCs edgeCs
                 if joined.length != curCs.length then
                   inMap := inMap.insert tgt (some joined)
+                  for j in indices.getD tgt #[] do dirty := dirty.set! j true
                   changed := true
     if !changed then break
   -- Seed every unreachable block (e.g. dead blocks `forwardOpt` leaves for `cfgCleanup`) with the
@@ -4043,9 +4055,13 @@ def computeJumpThreadCert (f : Func) :
   for b in f.blocks do
     if (inMap.getD b.id none).isNone then
       inMap := inMap.insert b.id (some singleDefConsts)
+  dirty := Array.replicate f.blocks.size true
   for _ in [0:f.blocks.size + 4] do
     let mut changed := false
-    for b in f.blocks do
+    for h : i in [0:f.blocks.size] do
+      let b := f.blocks[i]
+      if !dirty[i]! then continue
+      dirty := dirty.set! i false
       if let some inCs := inMap.getD b.id none then
         let endCs := stepConstsStmts inCs b.stmts.toList
         for (tgt, args) in b.term.edges do
@@ -4055,11 +4071,13 @@ def computeJumpThreadCert (f : Func) :
               match inMap.getD tgt none with
               | none =>
                 inMap := inMap.insert tgt (some edgeCs)
+                for j in indices.getD tgt #[] do dirty := dirty.set! j true
                 changed := true
               | some curCs =>
                 let joined := intersectConsts curCs edgeCs
                 if joined.length != curCs.length then
                   inMap := inMap.insert tgt (some joined)
+                  for j in indices.getD tgt #[] do dirty := dirty.set! j true
                   changed := true
     if !changed then break
   let full : Std.HashMap BlockId (List (VReg × UInt64)) :=

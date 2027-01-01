@@ -3382,9 +3382,28 @@ def computeForwardFactCert (f f' : Func) :
         | [] => fs
         | s :: rs => go (updateFactsPair fs [] s s).1 rs
       go inF b.stmts.toList
+  -- The facts that a lookup of `r` reads, in the order of the list: those about `r` and about each register on its chain
+  -- of aliases. A lookup in them gives what one in the whole list does.
+  let index (fs : List SymFact) : Std.HashMap VReg (List (Nat × SymFact)) :=
+    (fs.zipIdx.foldr (fun (fact, i) m => m.alter (factPrimary fact) fun l => some ((i, fact) :: l.getD []))) {}
+  let near (ix : Std.HashMap VReg (List (Nat × SymFact))) (r : VReg) : List SymFact := Id.run do
+    let mut chain : List VReg := [r]
+    let mut found := ix.getD r []
+    let mut last := found
+    for _ in [0:16] do
+      match last.findSome? fun | (_, .isAlias _ src) => some src | _ => none with
+      | none => break
+      | some src =>
+        if chain.contains src then break
+        chain := src :: chain
+        last := ix.getD src []
+        found := found.merge last fun a b => a.1 ≤ b.1
+    return found.map (·.2)
   let transferEdge (endF : List SymFact) (tb : Block) (args : Array VReg) : List SymFact :=
     let kept := endF.filter fun fact => !tb.params.toList.any (fun p => fact.mentions p)
+    let endIx := index endF
     let paramFacts := (tb.params.toList.zip args.toList).flatMap fun (p, a) => Id.run do
+      let endF := near endIx a
       let mut acc : List SymFact := []
       if let some c := factsConst? endF a then acc := .isConst p c :: acc
       let r := factsRange endF a
@@ -3398,7 +3417,9 @@ def computeForwardFactCert (f f' : Func) :
   let joinFacts (widen : Bool) (cur edge : List SymFact) : List SymFact :=
     let links := aliasLinks edge
     let sameReg (a b : VReg) : Bool := a == b || followLinks links 16 a == followLinks links 16 b
+    let edgeIx := index edge
     cur.filterMap fun fact =>
+      let edge := near edgeIx (factPrimary fact)
       match fact with
       | .inRange r rng =>
         let rEdge := factsRange edge r

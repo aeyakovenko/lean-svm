@@ -651,13 +651,25 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
       for a in args do out0 := out0.insert a
     liveOut := liveOut.insert blk.id out0
 
+  -- A visit of a block changes something only if the live-in set of a successor grew since its last visit,
+  -- so each round visits those blocks only. The sets grow in the same order as in rounds over all blocks.
+  let mut preds : Std.HashMap BlockId (Array Nat) := {}
+  for h : i in [0:blocks.size] do
+    for (s, _) in blocks[i].term.edges do
+      preds := preds.alter s fun is => some ((is.getD #[]).push i)
+    -- blocks with the same number share their sets
+    preds := preds.alter blocks[i].id fun is => some ((is.getD #[]).push i)
+  let mut dirty := Array.replicate blocks.size true
   let mut changed := true
   while changed do
     changed := false
     let mut bi := blocks.size
     while bi > 0 do
       bi := bi - 1
+      if !dirty[bi]! then continue
+      dirty := dirty.set! bi false
       let blk := blocks[bi]!
+      let mut grew := false
       let mut outSet := liveOut.getD blk.id {}
       for (s, args) in blk.term.edges do
         let sIn := liveIn.getD s {}
@@ -665,20 +677,26 @@ def computeLivenessCert (f : Func) (blocks : Array Block) :
         for v in sIn.toList do
           if !sPs.contains v && !outSet.contains v then
             outSet := outSet.insert v
-            changed := true
+            grew := true
         for a in args do
           if !outSet.contains a then
             outSet := outSet.insert a
-            changed := true
-      liveOut := liveOut.insert blk.id outSet
+            grew := true
+      if grew then
+        liveOut := liveOut.insert blk.id outSet
 
       let mut inSet := liveIn.getD blk.id {}
+      let mut inGrew := false
       let bDef := blkDef.getD blk.id {}
       for v in outSet.toList do
         if !bDef.contains v && !inSet.contains v then
           inSet := inSet.insert v
-          changed := true
-      liveIn := liveIn.insert blk.id inSet
+          inGrew := true
+      if inGrew then
+        liveIn := liveIn.insert blk.id inSet
+      if grew || inGrew then
+        changed := true
+        for i in preds.getD blk.id #[] do dirty := dirty.set! i true
 
   let inCert := blocks.toList.map fun blk => (blk.id, (liveIn.getD blk.id {}).toList)
   let outCert := blocks.toList.map fun blk => (blk.id, (liveOut.getD blk.id {}).toList)
