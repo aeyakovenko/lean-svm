@@ -2035,3 +2035,46 @@ run_elab do
     let rewritten (t : Lean.Expr) := t.replace fun s => if s == product then some z else none
     if ← Lean.Meta.isTypeCorrect (rewritten e) then throwError "the fixture no longer shows the fault"
     unless ← Lean.Meta.isTypeCorrect (rewritten exchanged) do throwError "the instance was not exchanged"
+
+/-! A check for overflow that a path denies and another fact states, each in other words. -/
+
+set_option linter.unusedVariables false in
+theorem deniedWritten (v44 v164 v165 v166 v167 : UInt64) (h : v165 ≤ v165 + (v164 + v167))
+    (value : (if v44 + v166 = 0 then 0 else 1) = v164) (h' : v44 = 0)
+    (no : ¬v165 ≤ v165 + ((if v166 = 0 then 0 else 1) + v167)) : True := trivial
+
+-- The same with the denial written as the comparison that the program makes, and the check as a denial of it.
+set_option linter.unusedVariables false in
+theorem deniedAsLess (a b c d : UInt64) (h : ¬a + d < a) (value : c + 0 = d) (no : a + c < a) : True := trivial
+
+-- The first word is chosen by an `if`: on one side it is 0, on the other the check is known by an implication.
+set_option linter.unusedVariables false in
+theorem deniedChosen (v15 v146 v149 v154 v155 : UInt64) (value : (if v15 ≤ v146 then 0 else v149 - 0) = v155)
+    (implied : ¬v15 ≤ v146 → v149 - 0 ≤ v149 - 0 + v154) (no : ¬v155 ≤ v155 + v154) : True := trivial
+
+-- Without the implication one side is open.
+set_option linter.unusedVariables false in
+theorem deniedOpen (v15 v146 v149 v154 v155 : UInt64) (value : (if v15 ≤ v146 then 0 else v149 - 0) = v155)
+    (no : ¬v155 ≤ v155 + v154) : True := trivial
+
+-- The `if` is in the check that is known, twice on one condition, and both sides come to the same word.
+set_option linter.unusedVariables false in
+theorem deniedBoth (c x2 x3 x4 x5 x33 x134 : UInt64)
+    (h : x4 ≤ x4 + ((if (if c ≤ x2 then x134 else x3) + (if c ≤ x2 then x33 else 0) = 0 then 0 else 1) + x2))
+    (value : x134 + x33 = x3) (value : (if x3 = 0 then 0 else 1) = x5) (no : ¬x4 ≤ x4 + (x5 + x2)) : True := trivial
+
+-- The left side of the known check is chosen by an `if`, and the denied one by an `if` on the same condition.
+set_option linter.unusedVariables false in
+theorem deniedOtherArm (a w v v2 x y b : UInt64) (h : x ≤ x + y) (value : (if a ≤ w then 0 else w + 1) = y)
+    (value : (if a ≤ w then a else w) = b) (value : (if a ≤ w then v2 else v) = x)
+    (no : ¬v ≤ v + (if a ≤ w then 0 else w + 1)) : True := trivial
+
+run_elab do
+  for (name, found) in [(``deniedWritten, true), (``deniedAsLess, true), (``deniedChosen, true),
+      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true)] do
+    Lean.Meta.forallTelescope (← Lean.getConstInfo name).type fun _ _ => do
+      let proof ← LeanSVM.Compiler.Meaning.Same.deniedSum?
+      unless proof.isSome == found do throwError "{name}: {proof.isSome}"
+      if let some proof := proof then
+        Lean.Meta.check proof
+        unless (← Lean.Meta.inferType proof).isConstOf ``False do throwError "{name}: not a proof of False"

@@ -2338,6 +2338,139 @@ partial def sameWritten? (values : Std.HashMap Expr (Expr × Expr)) (a b : Expr)
   let some q ← arm false | return none
   return some (← mkAppOptM ``Decidable.byCases #[c, ← mkEq a b, inst, p, q])
 
+/-- A check for overflow that holds against the same check that does not, in other words. -/
+theorem deniedSum {x y u w : UInt64} (hx : x = u) (hy : y = w) (yes : u ≤ w) (no : ¬x ≤ y) : False :=
+  no (hx ▸ hy ▸ yes)
+
+/-- The two words of a check for overflow that `f` states, whether the check holds, and the proof that it does or that
+it does not: `a ≤ a + b`, or `a + b < a` which is its denial. -/
+def overflowCheck? (f : Fact) : MetaM (Option (Bool × Expr × Expr × Expr)) := do
+  let isSumOf (s a : Expr) := s.isAppOfArity ``HAdd.hAdd 6 && (s.getArg! 4 == a || s.getArg! 5 == a)
+  match f.cond.getAppFnArgs with
+  | (``LE.le, #[.const ``UInt64 _, _, a, s]) =>
+    unless isSumOf s a do return none
+    return some (f.holds, a, s, ← if f.holds then mkOfEqTrue f.proof else mkOfEqFalse f.proof)
+  | (``LT.lt, #[.const ``UInt64 _, _, s, a]) =>
+    unless isSumOf s a do return none
+    let proof ← if f.holds
+      then mkAppM ``Iff.mpr #[← mkAppOptM ``UInt64.not_le #[a, s], ← mkOfEqTrue f.proof]
+      else mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.not_lt #[s, a], ← mkOfEqFalse f.proof]
+    return some (!f.holds, a, s, proof)
+  | _ => return none
+
+/-- The condition of an `if` in `e` or in the values of its names, one that has no `if` under it. -/
+partial def conditionUnder? (values : Std.HashMap Expr (Expr × Expr)) (e : Expr) : Option (Expr × Expr) :=
+  (go e).run' {}
+where
+  go (e : Expr) : StateM (Std.HashSet Expr) (Option (Expr × Expr)) := do
+    if (← get).contains e then return none
+    modify (·.insert e)
+    if e.isAppOfArity ``ite 5 && !e.hasLooseBVars then
+      return (← go (e.getArg! 1)) <|> some (e.getArg! 1, e.getArg! 2)
+    match e with
+    | .fvar _ => match values[e]? with
+      | some (v, _) => go v
+      | none => return none
+    | .app f a => return (← go f) <|> (← go a)
+    | _ => return none
+
+/-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
+the names are written out. A comparison of the two as they stand finds this only after all values were searched.
+Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
+turn. A check is only compared with those that have a side in common with it. -/
+partial def deniedSum? (splits : Nat := 2) : MetaM (Option Expr) := do
+  let facts ← conditions
+  let mut denied := #[]
+  let mut held := #[]
+  for f in facts do
+    let some (holds, a, s, h) ← overflowCheck? f | continue
+    if holds then held := held.push (a, s, h) else denied := denied.push (a, s, h)
+  -- Nothing else is done where no check is denied.
+  if denied.isEmpty then return none
+  -- The names that stand for a number, and for the others the value.
+  let mut numbers : Std.HashMap Expr (Expr × Expr) := {}
+  for f in facts do
+    let some (_, x, k) := f.cond.eq? | continue
+    if f.holds && x.isFVar && k.isAppOf ``OfNat.ofNat then
+      numbers := numbers.insert x (k, ← mkEqSymm (← mkOfEqTrue f.proof))
+  let mut named : Std.HashMap Expr (Expr × Expr) := {}
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    if x.isFVar then named := named.insert x (v, d.toExpr)
+  -- The word without the other summand.
+  let last (s a : Expr) : Expr := if s.getArg! 5 == a then s.getArg! 4 else s.getArg! 5
+  let joined (a b : Expr) : Bool :=
+    a == b || named[a]?.any (fun (v, _) => (v.find? (· == b)).isSome) ||
+      named[b]?.any (fun (v, _) => (v.find? (· == a)).isSome)
+  let related := denied.map fun (x, y, _) => held.filter fun (u, w, _) => joined x u || joined (last y x) (last w u)
+  -- A condition is compared as it is written, so what is a number is put into it first, then `0 + x` is `x`, and an
+  -- `if` on a known condition is the side that is taken.
+  let mut rules ← [``UInt64.zero_add, ``UInt64.add_zero].foldlM (·.addConst ·) ({} : SimpTheorems)
+  for (x, _, h) in numbers.toList do
+    rules ← rules.add (.other x.fvarId!.name) #[] (← mkEqSymm h)
+  let context ← Simp.mkContext {} (simpTheorems := #[rules]) (congrTheorems := ← getSimpCongrTheorems)
+  -- `e'` and the proof of `e' = e`.
+  let folded (e : Expr) : MetaM (Expr × Expr) := do
+    if (e.find? (·.isAppOf ``ite)).isNone then return (e, ← mkEqRefl e)
+    let (first, _) ← Meta.simp e context
+    let taken ← takeBranches facts first.expr
+    let (last, _) ← Meta.simp taken.expr context
+    let proof ← mkEqTrans (← first.getProof) (← mkEqTrans (← taken.getProof) (← last.getProof))
+    return (last.expr, ← mkEqSymm proof)
+  -- Only the values under the words that are compared.
+  let mut values : Std.HashMap Expr (Expr × Expr) := {}
+  let mut todo : Array FVarId := #[]
+  for (x, y, _) in denied, checks in related do
+    for e in #[x, y] ++ checks.flatMap (fun (u, w, _) => #[u, w]) do
+      todo := todo ++ (collectFVars {} e).fvarIds
+  let mut seen : FVarIdHashSet := {}
+  while !todo.isEmpty do
+    let v := todo.back!
+    todo := todo.pop
+    if seen.contains v then continue
+    seen := seen.insert v
+    let x := mkFVar v
+    if let some k := numbers[x]? then
+      values := values.insert x k
+    else if let some (value, h) := named[x]? then
+      let (value', h') ← folded value
+      let h ← if value' == value then pure h else mkEqTrans h' h
+      values := values.insert x (value', h)
+      todo := todo ++ (collectFVars {} value').fvarIds
+  -- `a = b`, both folded and then compared with the names written out.
+  let same (a b : Expr) : MetaM (Option Expr) := do
+    let (a', ha) ← folded a
+    let (b', hb) ← folded b
+    let some p ← sameWritten? values a' b' 12 2 | return none
+    return some (← mkEqTrans (← mkEqSymm ha) (← mkEqTrans p hb))
+  let zero := toExpr (0 : UInt64)
+  for (x, y, no) in denied, checks in related do
+    -- Two checks that hold whatever the words are: `0 ≤ y`, and `x ≤ x` where the other word is 0.
+    let always := #[(zero, y, ← mkAppOptM ``UInt64.zero_le #[some y]), (x, x, ← mkAppM ``UInt64.le_refl #[x])]
+    for (u, w, yes) in always ++ checks do
+      let some hx ← same x u | continue
+      let some hy ← same y w | continue
+      return some (← mkAppM ``deniedSum #[hx, hy, yes, no])
+  let splits' + 1 := splits | return none
+  let mut tried : Std.HashSet Expr := {}
+  for (x, y, _) in denied, checks in related do
+    let mut found : Option (Expr × Expr) := none
+    for e in checks.flatMap (fun (u, w, _) => #[u, w]) ++ #[x, y] do
+      found := conditionUnder? values (← folded e).1
+      if found.isSome then break
+    let some (c, inst) := found | continue
+    if tried.contains c then continue
+    tried := tried.insert c
+    let arm (positive : Bool) : MetaM (Option Expr) :=
+      withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
+        let some wrong ← deniedSum? splits' | return none
+        return some (← mkLambdaFVars #[h] wrong)
+    let some yes ← arm true | continue
+    let some no ← arm false | continue
+    return some (← mkAppOptM ``Decidable.byCases #[c, mkConst ``False, inst, yes, no])
+  return none
+
 /-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
 can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
 they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
@@ -2461,6 +2594,9 @@ partial def closeByChosenValue (g : MVarId) : SameM Bool := g.withContext do
 are spent on the same conditions, and only then in full. -/
 partial def closeOrFail (g : MVarId) (splits := 4) : SameM Unit := g.withContext do
   if ← closeAsLearned g then return
+  if let some wrong ← deniedSum? then
+    learn wrong
+    return ← g.assign (← mkFalseElim (← g.getType) wrong)
   if let some wrong ← opposite? then
     learn wrong
     return ← g.assign (← mkFalseElim (← g.getType) wrong)
