@@ -83,6 +83,71 @@ variable {ι α β : Type}
 
 end BoundCpiSpecExt
 
+/-! ### A call without stated stack sizes (`lean-svm#245`) -/
+
+/-- The stack sizes of a call: `ixReserve` holds its data, and `reserve` its accounts with `passed` further ones. -/
+structure CallSizes {ι α β : Type} (data : α → UInt64 → β → IxBytes) (entries : α → UInt64 → β → BoundEntries ι)
+    (passed : Option Nat) where
+  reserve   : UInt64
+  ixReserve : UInt64
+  aligned   : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve
+  ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve
+  ixFits    : ∀ a slot b, (data a slot b).byteLen ≤ ixReserve.toNat
+  fits      : ∀ a slot b, 40 + 72 * ((entries a slot b).list.length + passed.getD 0) ≤ reserve.toNat
+  /-- With the 160 bytes of a signer they fit on the stack. -/
+  room      : STACK_MEM_LO.toNat + ixReserve.toNat + 160 + reserve.toNat ≤ (STACK_MEM_HI - 40).toNat
+
+section
+open Lean Meta Elab Tactic
+
+/-- The elements of a list whose length does not depend on a variable. -/
+private partial def listElems (list : Expr) : MetaM (Option (Array Expr)) := do
+  let list ← whnf list
+  if list.isAppOfArity ``List.nil 1 then return some #[]
+  unless list.isAppOfArity ``List.cons 3 do return none
+  return (← listElems list.appArg!).map (#[list.appFn!.appArg!] ++ ·)
+
+/-- Computes `CallSizes`. The number of accounts and the length of the data must not depend on a value. -/
+elab "call_sizes" : tactic => withMainContext do
+  let goal ← getMainGoal
+  let type ← whnfR (← instantiateMVars (← goal.getType))
+  unless type.isAppOfArity ``CallSizes 6 do throwError "call_sizes: the goal is not `CallSizes`"
+  let args := type.getAppArgs
+  let varies (what : String) : MetaM Unit := throwError "call_sizes: {what} is not the same number for every \
+    value, so the stack sizes cannot be computed. Use `BoundCpiSpecExt.unsigned` or `.signed` and state them."
+  let count (f : Expr) (list : Name) (size : Expr → MetaM (Option Nat)) (what : String) : MetaM Nat := do
+    let .forallE _ α _ _ ← whnf (← inferType f) | throwError "call_sizes: unexpected type"
+    withLocalDeclD `a α fun a => withLocalDeclD `slot (mkConst ``UInt64) fun slot => do
+      let .forallE _ β _ _ ← whnf (← inferType (mkApp2 f a slot)) | throwError "call_sizes: unexpected type"
+      withLocalDeclD `b β fun b => do
+        let some elems ← listElems (← mkAppM list #[mkApp3 f a slot b]) | varies what; return 0
+        let mut sum := 0
+        for e in elems do
+          let some n ← size e | varies what
+          sum := sum + n
+        return sum
+  let bytes ← count args[3]! ``IxBytes.atoms
+    (fun atom => do return (← whnf (mkApp (mkConst ``IxAtom.byteLen) atom)).rawNatLit?) "the length of the data"
+  let accounts ← count args[4]! ``BoundEntries.list (fun _ => return some 1) "the number of accounts"
+  let some passed := (← whnf (← mkAppM ``Option.getD #[args[5]!, mkNatLit 0])).rawNatLit?
+    | throwError "call_sizes: `passed` is not a literal"
+  let num (n : Nat) := Syntax.mkNumLit (toString n)
+  let reserve := 40 + 72 * (accounts + passed)
+  let ixReserve := (bytes + 7) / 8 * 8
+  evalTactic (← `(tactic| exact
+    { reserve := $(num reserve), ixReserve := $(num ixReserve), aligned := by decide, ixAligned := by decide
+      ixFits := fun _ _ _ => (by decide : $(num bytes) ≤ $(num ixReserve))
+      fits := fun _ _ _ => (by decide : 40 + 72 * ($(num accounts) + $(num passed)) ≤ $(num reserve))
+      room := by decide }))
+end
+
+/-- A declared call. Its stack sizes are computed from `data`, `entries` and `passed`. -/
+@[inline, dsl_unroll] def BoundCpiSpecExt.call {ι α β : Type} (target : TargetKey ι) (progSlot : ι)
+    (data : α → UInt64 → β → IxBytes) (entries : α → UInt64 → β → BoundEntries ι)
+    (signer : α → UInt64 → β → Option (PdaSpecN ι) := fun _ _ _ => none) (err : UInt64 := Err.incorrectProgramId)
+    (passed : Option Nat := none) (sizes : CallSizes data entries passed := by call_sizes) : BoundCpiSpecExt ι α β :=
+  { target, progSlot, reserve := sizes.reserve, ixReserve := sizes.ixReserve, data, entries, signer, err, passed }
+
 /-! ### Cross-Program Callee Contract Generation (`#138` + `#128 #3` Bridge) -/
 
 /-- Generate a memory-level cross-program callee contract directly from a `BoundCpiSpecExt` and

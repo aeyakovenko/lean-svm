@@ -364,6 +364,32 @@ structure WellSized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Prop w
   passedFits : ∀ max, spec.passed = some max → ∀ a slot b,
     40 + 72 * ((spec.entries a slot b).list.length + max) ≤ spec.reserve.toNat := by intro _ h; cases h
 
+/-- A call declared with `BoundCpiSpecExt.call` has the sizes it needs. -/
+theorem call_sized {ι α β : Type} {target : TargetKey ι} {progSlot : ι} {data : α → UInt64 → β → IxBytes}
+    {entries : α → UInt64 → β → BoundEntries ι} {signer : α → UInt64 → β → Option (PdaSpecN ι)} {err : UInt64}
+    {passed : Option Nat} {sizes : CallSizes data entries passed} :
+    WellSized (.call target progSlot data entries signer err passed sizes) where
+  ixAligned := sizes.ixAligned
+  ixFits := sizes.ixFits
+  aligned := sizes.aligned
+  sized a slot b := Nat.le_trans (by dsimp only [BoundCpiSpecExt.call]; omega) (sizes.fits a slot b)
+  room a slot b := by
+    have room := sizes.room
+    have signed : (PdaSpecN.optReserve (signer a slot b)).toNat ≤ 160 := by
+      cases signer a slot b with
+      | none => exact Nat.zero_le _
+      | some pda =>
+        simp only [PdaSpecN.optReserve, PdaSpecN.reserve]
+        split <;> decide
+    change STACK_MEM_LO.toNat + sizes.ixReserve.toNat + (PdaSpecN.optReserve (signer a slot b)).toNat +
+      sizes.reserve.toNat ≤ _
+    omega
+  passedFits max some a slot b := by
+    have fits := sizes.fits a slot b
+    change passed = _ at some
+    subst some
+    exact fits
+
 /-- A call reads only the declared accounts, so the accounts after them make no difference to it. -/
 theorem invoke_trailing {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
     (data : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι)) (p : Query.Cursor ι)
