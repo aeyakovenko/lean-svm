@@ -1669,6 +1669,39 @@ theorem sameSidesWritten (v66 v69 v131 p q r a b c d e f : UInt64)
 
 run_elab amongOthers ``sameSidesWritten fun g => Compiler.Meaning.Same.withRoom (Compiler.Meaning.Same.closeOrFail g)
 
+/-! A jump with two opposite facts is closed before the join, also where one says them of a name of a name and one as
+`<` where the other has `≤`. -/
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `y word fun y =>
+      Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let five := Lean.toExpr (5 : UInt64)
+    let sum ← Lean.Meta.mkAdd x y
+    let jump : Lean.MetaM Compiler.Meaning.Same.Jump := do
+      let l := Lean.mkApp3 (Lean.mkConst ``storeTwo) x y p
+      let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+      let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+      return { goal := g.mvarId!, known := ← Compiler.Meaning.Same.conditions, source := { expr := r }, family := 1 }
+    for (first, second) in [(← Lean.Meta.mkLE sum five, Lean.mkNot (← Lean.Meta.mkLE sum five)),
+        (← Lean.Meta.mkLT five sum, ← Lean.Meta.mkLE sum five)] do
+      let possible ← Lean.Meta.withLocalDeclD `hc first fun _ => jump
+      let impossible ← Lean.Meta.withLocalDeclD `z word fun z => do
+        Lean.Meta.withLocalDeclD `value (← Lean.Meta.mkEq y z) fun _ => do
+          Lean.Meta.withLocalDeclD `hc first fun _ =>
+            Lean.Meta.withLocalDeclD `hc (second.replaceFVar y z) fun _ => jump
+      discard <| Lean.Elab.Tactic.run possible.goal do
+        let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+          (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+        let env : Compiler.Meaning.Same.Env := {
+          blocks := ({} : Lean.NameSet).insert ``storeTwo, joins := {}, defs := {}, rules,
+          simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+        discard <| ((Compiler.Meaning.Same.withRoom
+          (Compiler.Meaning.Same.join #[possible, impossible])).run env).run' {}
+        let proof ← Lean.instantiateMVars (Lean.mkMVar impossible.goal)
+        unless proof.isAppOf ``False.elim do throwError "the jump is not closed: {proof}"
+        impossible.goal.withContext (Lean.Meta.check proof)
+
 /-! `byWords?` asks whether two words are the same number only where the facts can link them. A word that is written out
 for its name is linked through the equation that defines the name, which is one of the facts. -/
 

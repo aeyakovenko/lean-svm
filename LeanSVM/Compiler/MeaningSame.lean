@@ -4498,6 +4498,45 @@ def groupedBy (key : Jump → SameM (Array Expr)) (jumps : Array Jump) : SameM (
     | none => groups := groups.push (k, #[j])
   return groups.map (·.2)
 
+/-- A proof of `False` from two of the facts that are opposite once every name of a name is taken for the word that it
+names: `a + b ≤ c` and `¬a' + b ≤ c` where `a'` is a name for `a`. `a < b` counts as `¬b ≤ a`. One pass over the
+equations and one over the facts: nothing is searched. -/
+def opposed? (facts : Array Fact) : MetaM (Option Expr) := do
+  -- For a name of a name, the equation `word = name`.
+  let mut names : Std.HashMap FVarId (Expr × Expr) := {}
+  for d in ← getLCtx do
+    unless d.userName.eraseMacroScopes == valueName do continue
+    let some (_, v, x) := (← instantiateMVars d.type).eq? | continue
+    if v.isFVar && x.isFVar && v != x && !names.contains x.fvarId! then names := names.insert x.fvarId! (v, d.toExpr)
+  let mut seen : Std.HashMap Expr (Bool × Expr) := {}
+  for f in facts do
+    let mut cond := f.cond
+    let mut holds := f.holds
+    let mut h ← if holds then mkOfEqTrue f.proof else mkOfEqFalse f.proof
+    if let (``LT.lt, #[α, _, a, b]) := cond.getAppFnArgs then
+      if α.isConstOf ``UInt64 then
+        h ← if holds then mkAppM ``Iff.mpr #[← mkAppOptM ``UInt64.not_le #[some b, some a], h]
+          else mkAppM ``Iff.mp #[← mkAppOptM ``UInt64.not_lt #[some a, some b], h]
+        cond ← mkAppM ``LE.le #[b, a]
+        holds := !holds
+    -- Each equation is used once, so a circle of names ends.
+    let mut left := names
+    while true do
+      let some x := cond.find? fun t => t.isFVar && left.contains t.fvarId! | break
+      let some (v, is) := left[x.fvarId!]? | break
+      left := left.erase x.fvarId!
+      let motive ← withLocalDeclD `z (← inferType x) fun z => do
+        let at' := cond.replaceFVar x z
+        mkLambdaFVars #[z] (if holds then at' else mkNot at')
+      h ← mkAppOptM ``Eq.subst #[none, some motive, some x, some v, some (← mkEqSymm is), some h]
+      cond := cond.replaceFVar x v
+    match seen[cond]? with
+    | some (other, h') =>
+      if other != holds then
+        return some (if holds then mkApp h' h else mkApp h h')
+    | none => seen := seen.insert cond (holds, h)
+  return none
+
 mutual
 
 /-- The jumps to a join point as few statements that they follow from, one if possible. Each attempt counts for itself:
@@ -4521,7 +4560,12 @@ partial def join (jumps : Array Jump) (many : Bool := manyJumps ≤ jumps.size) 
 /-- What `join` tries, within its room. -/
 partial def joinAttempts (jumps : Array Jump) (many : Bool) : SameM (Array MVarId) := do
   -- One that cannot be is not joined: it would only make the statement about the others weaker.
-  let jumps ← if jumps.size < 2 || !(← read).allJoins then pure jumps else jumps.filterM fun j => j.goal.withContext do
+  let jumps ← if jumps.size < 2 then pure jumps else jumps.filterM fun j => j.goal.withContext do
+    if let some wrong ← opposed? j.known then
+      trace[svm.same] "a jump has opposite facts"
+      j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
+      return false
+    unless (← read).allJoins do return true
     let some wrong ← attempt? (withLimit 200 (do wrongNumbers? j.known (stopped := (← read).stopped))) | return true
     j.goal.assign (← mkFalseElim (← j.goal.getType) wrong)
     return false
