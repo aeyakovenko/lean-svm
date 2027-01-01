@@ -78,6 +78,8 @@ import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionHandlerKept
 import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.PromiseHistory
+import LeanSVM.Verify.PromiseSigner
+import LeanSVM.Verify.ProgramSigner
 import LeanSVM.Verify.EveryOwned
 import LeanSVM.Verify.RecordAddress
 import LeanSVM.Verify.HistoryStays

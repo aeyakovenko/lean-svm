@@ -173,7 +173,8 @@ theorem refused (d : Deployment) {calls : List CpiCall} (bounds : AgaveTxBounds 
 /-! ### A chain on which all of it holds -/
 
 def poolKey : Pubkey := ⟨1, 0, 0, 0⟩
-def adminKey : Pubkey := ⟨2, 0, 0, 0⟩
+/-- On the curve, as the address of a wallet. -/
+def adminKey : Pubkey := ⟨5, 0, 0, 0⟩
 def mintKey : Pubkey := ⟨3, 0, 0, 0⟩
 def programKey : Pubkey := ⟨4, 0, 0, 0⟩
 

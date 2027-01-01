@@ -44,7 +44,8 @@ theorem preserves {Inv : S → Prop} (hInv : ∀ s0 ev s1, Inv s0 → Step s0 ev
 end ReachChain
 
 /-- The program a promise is about, and who can sign. Check the last four fields: the fewer keys can sign,
-    the less a promise says, and an `isOffCurve` that holds of wallet keys stops every wallet from signing. -/
+    the less a promise says, and an `isOffCurve` that holds of wallet keys stops every wallet from signing. Nothing here
+    ties them to the seeds of an address: `Deployment.AgreesWithSeeds` (`PromiseSigner`) does. -/
 structure Deployment where
   progId     : Pubkey
   entrypoint : Ptr → SolanaM Unit

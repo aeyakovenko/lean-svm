@@ -46,6 +46,7 @@ The theorem speaks about a model. Each of these is trusted, not proved, and diff
 | Another program's instruction changes only what `AgaveExternalIxStep` allows, token accounts as the token program does | [`Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean) |
 | A history starts with no account of the program; time only moves forward; accounts without lamports are removed | `StartsNew`, `HistoryPath` in [`Verify/PromiseHistory.lean`](LeanSVM/Verify/PromiseHistory.lean) |
 | Only the keys that the `Deployment` allows sign, and no one has a private key to a program address | `Deployment`, `ExtendedSignerOk` |
+| No other program has seeds that give the address of these seeds of the program (SHA-256). Only where a promise has it as a premise | `Deployment.AgreesWithSeeds` in [`Verify/PromiseSigner.lean`](LeanSVM/Verify/PromiseSigner.lean) |
 
 The model of those two programs also says this:
 

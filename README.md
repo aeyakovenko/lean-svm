@@ -292,6 +292,12 @@ A promise that relies on a record of one other program (a governance proposal, a
 `TransactionsKeeping d other keeps` (`LeanSVM/Verify/TransactionKeeping.lean`): you trust that program and whoever
 can upgrade it.
 
+A promise about a vault needs that only the program signs for its address. Do not assume it of the address: assume
+`gov.AgreesWithSeeds seeds` (`LeanSVM/Verify/PromiseSigner.lean`) for the seeds of the record. On Solana that holds
+unless another program has seeds with the same SHA-256 digest. `AtCanonical.onlyProgramSigns` (`LeanSVM/Verify/ProgramSigner.lean`)
+then proves the rest, and `Deployment.ofSeeds` satisfies it. Do not assume `¬ gov.userSigns vault` either: that is false
+of every address for `Deployment.anyone`. Example: `LeanSVM/Verify/ProgramSignerTest.lean`.
+
 NOT covered by `Transactions`, so a promise says nothing about these:
 
 - The program calling itself does not run its code again. Such a call is unconstrained and may change anything
@@ -336,6 +342,7 @@ once:
 |---|---|
 | `Verify/PromiseWords.lean` | the words |
 | `Verify/PromiseHistory.lean` | the words over a history |
+| `Verify/PromiseSigner.lean` | an address that only the program signs for |
 | `Verify/PromiseSyntax.lean` | the macro `svm_call`; its header shows what it writes |
 | `Verify/TokenWords.lean` | what a token transfer, burn or mint did |
 | `Verify/HandlerForm.lean` | what a program written with `Handler` runs |

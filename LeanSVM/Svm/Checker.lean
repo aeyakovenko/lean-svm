@@ -75,6 +75,7 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.Transaction,
     `LeanSVM.Verify.PromiseWords,
     `LeanSVM.Verify.PromiseHistory,
+    `LeanSVM.Verify.PromiseSigner,
     `LeanSVM.Verify.PromiseSyntax,
     `LeanSVM.Verify.TokenWords,
     `LeanSVM.Verify.HandlerForm,
