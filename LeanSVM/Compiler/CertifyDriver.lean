@@ -1,6 +1,7 @@
 import LeanSVM.Compiler.ReplayExplain
 import LeanSVM.Compiler.CertifiedIR
 import LeanSVM.Compiler.LowerProgramReplay
+import LeanSVM.Compiler.MachineCheckOnce
 
 namespace LeanSVM.Compiler
 
