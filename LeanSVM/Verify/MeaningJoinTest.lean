@@ -1704,8 +1704,8 @@ run_elab do
       -- With no jump left there is no statement.
       let other ← Lean.Meta.withLocalDeclD `hc first fun _ =>
         Lean.Meta.withLocalDeclD `hc (Lean.mkNot first) fun _ => jump
-      let another ← Lean.Meta.withLocalDeclD `hc second fun _ =>
-        Lean.Meta.withLocalDeclD `hc (Lean.mkNot second) fun _ => jump
+      let another ← Lean.Meta.withLocalDeclD `hc (Lean.mkNot first) fun _ =>
+        Lean.Meta.withLocalDeclD `hc first fun _ => jump
       discard <| Lean.Elab.Tactic.run other.goal do
         let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
           (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
