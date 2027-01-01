@@ -5807,13 +5807,16 @@ def reachable (jumps : Array Jump) : SameM (Array Jump) :=
   jumps.filterM fun j => return !(← closeAsLearned j.goal)
 
 /-- What a proof in segments does differently (`MeaningSegment`): it starts from the jumps that an earlier segment
-left, and it stops before a join, leaving the pending jumps to the next one. -/
+left, and it stops before a join or between two batches of statements, leaving the pending jumps and statements to
+the next one. -/
 structure Segment where
   /-- Puts the jumps of the segment before into the state. False in the first segment, which starts at the function. -/
   resume : SameM Bool
-  /-- Whether to stop before the next join. -/
+  /-- Whether to stop before the next join or batch of statements. -/
   due : SameM Bool
-  /-- Closes the pending jumps by the statement that the next segment proves. -/
+  /-- Notes that this many statements have been proved. -/
+  note : Nat → SameM Unit
+  /-- Closes the pending jumps and statements by the statement that the next segment proves. -/
   stop : SameM Unit
   /-- The variable, with its type, by which `stop` has closed them. It is in the context of no goal, so the theorems
   take it into theirs. -/
@@ -5961,6 +5964,18 @@ elab_rules : tactic
               withCurrHeartbeats do
                 discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
         IO.setNumHeartbeats started
+      -- In a segment the statements are proved batch by batch, and what is not reached stays for the next one.
+      let proveWork (drain : Bool) (work : Array Same.Work) : Same.SameM Unit := do
+        let some part := segment | Same.proveAll prove threads drain work
+        let mut done := 0
+        while done < work.size do
+          if ← part.due then
+            modify fun s => { s with opened := (work.extract done work.size).reverse ++ s.opened }
+            return
+          let batch := work.extract done (done + Same.batchSize)
+          Same.proveAll prove threads drain batch
+          part.note batch.size
+          done := done + Same.batchSize
       let resumed ← match segment with
         | some part => part.resume
         | none => pure false
@@ -5976,17 +5991,18 @@ elab_rules : tactic
         Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
+        if let some part := segment then
+          if !((← get).jumps.isEmpty && (← get).opened.isEmpty) then
+            if ← part.due then
+              part.stop
+              break
         unless (← get).opened.isEmpty do
           let work := (← get).opened.reverse
           modify fun s => { s with opened := #[] }
           askFor work
-          Same.proveAll prove threads true work
+          proveWork true work
           continue
         if (← get).jumps.isEmpty then break
-        if let some part := segment then
-          if ← part.due then
-            part.stop
-            break
         let pending := (← get).jumps
         -- A block that no other pending one can still reach.
         let below (b : Name) : NameSet := Id.run do
@@ -6042,7 +6058,7 @@ elab_rules : tactic
           modify fun s => { s with family, families := max s.families family }
           work := work.push (n, g, family)
         askFor work
-        Same.proveAll prove threads false work
+        proveWork false work
       -- The last one only uses its own code.
       let premise ← match segment with
         | some part => part.premise

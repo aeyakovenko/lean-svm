@@ -48,12 +48,38 @@ refused: nothing of the file that the segment starts from is trusted. -/
 
 def other.open_1 : Prop := ∀ x : UInt64, x = 0
 
-/-- error: (kernel) declaration type mismatch -/
+/-- error: svm_segment: the goals are not those of the segment before -/
 #guard_msgs (substring := true) in
 svm_segment 2 other : steps = stepsSource := by
   funext s p
   svm_same [steps, join1, join2, join3] [] []
 
+
+/-! An edited file changes what the next segment starts from, not what it has to prove. Here one pending goal is
+replaced by one that says nothing: the segment proves that one, and the kernel refuses it for the goal of `open_1`. -/
+
+open Lean Meta LeanSVM.Compiler.Meaning in
+run_meta do
+  let rest ← Segments.read ".lake/MeaningSegmentTest.1"
+  let jumps ← rest.jumps.mapM fun (n, flags, js) => do
+    let js ← js.mapM fun j => do
+      let some (α, left, _) := j.type.eq? | throwError "not an equation"
+      let level ← getLevel α
+      return { j with type := mkApp3 (mkConst ``Eq [level]) α left left }
+    return (n, flags, js)
+  Segments.write ".lake/MeaningSegmentTest.edited.1" { rest with jumps }
+
+-- Under another name: a segment that is refused leaves its own `open_k` behind.
+run_meta do
+  let .defnInfo d ← Lean.getConstInfo ``same.open_1 | throwError "not a definition"
+  Lean.addDecl <| .defnDecl { d with name := `LeanSVM.Verify.MeaningSegmentTest.edited.open_1 }
+
+set_option svm_same.segmentState ".lake/MeaningSegmentTest.edited" in
+/-- error: (kernel) application type mismatch -/
+#guard_msgs (substring := true) in
+svm_segment 2 edited : steps = stepsSource := by
+  funext s p
+  svm_same [steps, join1, join2, join3] [] []
 
 svm_segment 2 same : steps = stepsSource := by
   funext s p
