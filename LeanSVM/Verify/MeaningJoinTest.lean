@@ -2050,6 +2050,52 @@ run_elab do
       unless (type.find? fun e => e.isForall && (e.bindingDomain!.eq?.any fun (_, w, _) => w == flag)).isSome do
         throwError "nothing says what the flag is:\n{type}"
 
+/-! Two jumps that the two sides of one split of a statement have made are one statement where the block is passed
+which way it went: the flag is the condition, a word that differs is an `if` on it, and a variable that one side has
+after the split is a variable of the statement. Jumps that differ in words alone are left as they are: they can come
+from a split of the source, and their one statement would be another one. -/
+
+def storeFlag (f : Prop) [Decidable f] (a : UInt64) (p : Ptr) : SolanaM Unit := storeU64 p 0 (if f then a else 0)
+
+run_elab do
+  let word := Lean.mkConst ``UInt64
+  Lean.Meta.withLocalDeclD `x word fun x => Lean.Meta.withLocalDeclD `p (Lean.mkConst ``Ptr) fun p => do
+    let c ← Lean.Meta.mkLE x (Lean.toExpr (5 : UInt64))
+    -- One side of the split: it has a variable of its own, which it passes.
+    let jump (holds flagged : Bool) : Lean.MetaM Compiler.Meaning.Same.Jump :=
+      Lean.Meta.withLocalDeclD `hc (if holds then c else Lean.mkNot c) fun _ =>
+      Lean.Meta.withLocalDeclD `v word fun v => do
+        let flag := Lean.mkConst (if holds || !flagged then ``True else ``False)
+        let inst := Lean.mkConst (if holds || !flagged then ``instDecidableTrue else ``instDecidableFalse)
+        let l := Lean.mkApp4 (Lean.mkConst ``storeFlag) flag inst v p
+        let some r ← Lean.Meta.unfoldDefinition? l | throwError "no body"
+        let g ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (← Lean.Meta.mkEq l r)
+        return { goal := g.mvarId!, known := #[], source := { expr := r }, family := 1 }
+    let put (flagged : Bool) : Lean.Elab.TermElabM Unit := do
+      let one ← jump true flagged
+      let two ← jump false flagged
+      discard <| Lean.Elab.Tactic.run one.goal do
+        let rules ← Lean.Meta.Simp.mkContext (simpTheorems := #[← Lean.Meta.getSimpTheorems])
+          (congrTheorems := ← Lean.Meta.getSimpCongrTheorems)
+        let env : Compiler.Meaning.Same.Env := {
+          blocks := ({} : Lean.NameSet).insert ``storeFlag, joins := {}, defs := {}, rules,
+          simprocs := #[← Lean.Meta.Simp.getSimprocs], tests := ← IO.mkRef {}, allJoins := false, deadline := 0 }
+        let together ← ((Compiler.Meaning.Same.putTogether? one two).run env).run' {}
+        match together, flagged with
+        | some j, true =>
+          unless (← one.goal.isAssigned) && (← two.goal.isAssigned) do throwError "a jump is left open"
+          for side in [one, two] do
+            side.goal.withContext do Lean.Meta.check (← Lean.instantiateMVars (.mvar side.goal))
+          let type ← Lean.instantiateMVars (← j.goal.getType)
+          unless (type.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome do
+            throwError "the word that differs is not an `if` on the condition:\n{type}"
+        | none, false =>
+          if (← one.goal.isAssigned) || (← two.goal.isAssigned) then throwError "a jump was closed"
+        | some j, false => throwError "jumps that differ in words alone were put together:\n{← j.goal.getType}"
+        | none, true => throwError "the two jumps were not put together"
+    put true
+    put false
+
 end LeanSVM.Verify.MeaningJoinTest
 
 /-! What a value is shortened to by what is known can be a part of the term of its own name. Replacing the one by the
