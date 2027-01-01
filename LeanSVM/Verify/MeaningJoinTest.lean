@@ -2162,9 +2162,17 @@ theorem deniedImplied (x6 x7 x8 x34 x68 x79 x160 x161 x162 x164 x174 x234 : UInt
     (value : (if x34 ≤ x161 then x161 - x34 else 0) = x160) (hc : ¬x34 ≤ x161) (value : x160 + x162 = x164)
     (value : x234 = x162) (implied : ¬x234 ≤ x79 → x174 ≤ 0) (no : ¬x68 ≤ x68 + 1) : True := trivial
 
+-- One side of the condition is closed by the check. On the other an implication, whose premise says the condition with
+-- another name, gives a comparison that is against a fact in other words.
+set_option linter.unusedVariables false in
+theorem deniedByConclusion (s v v2 w z q r t e e2 xh fee : UInt64) (h : xh ≤ xh + fee)
+    (value : (if e ≤ w then v2 else v) = xh) (value : (if e ≤ w then 0 else w + 1) = fee) (value : e = e2)
+    (implied : e2 ≤ w → q ≤ r) (value : (if s = 0 then r - z + z else r) = t) (other : ¬q ≤ t)
+    (no : ¬v ≤ v + (w + 1)) : True := trivial
+
 run_elab do
   for (name, found) in [(``deniedWritten, true), (``deniedAsLess, true), (``deniedChosen, true),
-      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true), (``deniedInArm, true), (``deniedBesides, true), (``deniedImplied, true)] do
+      (``deniedOpen, false), (``deniedBoth, true), (``deniedOtherArm, true), (``deniedInArm, true), (``deniedBesides, true), (``deniedImplied, true), (``deniedByConclusion, true)] do
     Lean.Meta.forallTelescope (← Lean.getConstInfo name).type fun _ _ => do
       let goal ← Lean.Meta.mkFreshExprSyntheticOpaqueMVar (Lean.mkConst ``False)
       discard <| Lean.Elab.Tactic.run goal.mvarId! do

@@ -2384,8 +2384,9 @@ where
 /-- A proof of `False` from a fact that holds and one that does not, where the two say the same in other words: a value
 can stand as a variable in one and be written out in the other, with its `if`s at other places. Only the places where
 they differ are proved equal, from the value of the variable. This uses three hypotheses, and what is learned from it
-holds wherever they are. With `about`, only pairs in which one of the two facts is about that condition are compared. -/
-def opposite? (about : Option Expr := none) : SameM (Option Expr) := do
+holds wherever they are. With `about`, only pairs in which one of the two facts is about one of those conditions are
+compared. -/
+def opposite? (about : Option (Std.HashSet Expr) := none) : SameM (Option Expr) := do
   let facts ← conditions
   let mut values : Std.HashMap Expr (Expr × Expr) := {}
   for d in ← getLCtx do
@@ -2435,7 +2436,7 @@ def opposite? (about : Option Expr := none) : SameM (Option Expr) := do
     if no.holds then continue
     for yes in facts do
       unless yes.holds && yes.cond.getAppFn == no.cond.getAppFn do continue
-      if about.any fun c => no.cond != c && yes.cond != c then continue
+      if about.any fun new => !new.contains no.cond && !new.contains yes.cond then continue
       let some places := differences? no.cond yes.cond #[] | continue
       let mut proofs : Std.HashMap (Expr × Expr) Expr := {}
       for (u, w) in places do
@@ -2535,8 +2536,8 @@ def concludedBy (h : Expr) : MetaM (Array (Expr × Expr)) := do
 /-- A proof of `False` from a check for overflow that does not hold and one that holds, where the two are the same once
 the names are written out. A comparison of the two as they stand finds this only after all values were searched.
 Where they are not the same, one condition of an `if` under them is decided both ways, at most `splits` times in
-turn. A check is only compared with those that have a side in common with it. On a side of such a decision, the
-condition decided there can also be against another fact about the same words in other terms. -/
+turn. A check is only compared with those that have a side in common with it. On a side of such a decision, what is
+known only there can also be against another fact about the same words in other terms. -/
 partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
   let facts ← conditions
   let mut denied := #[]
@@ -2566,6 +2567,7 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
       let some hy ← same y w | continue
       return some (← mkAppM ``deniedSum #[hx, hy, yes, no])
   let splits' + 1 := splits | return none
+  let before : Std.HashSet Expr := Std.HashSet.ofArray (facts.map (·.cond))
   let mut tried : Std.HashSet Expr := {}
   for (x, y, _) in denied, checks in related do
     let mut found : Option (Expr × Expr) := none
@@ -2591,14 +2593,15 @@ partial def deniedSum? (splits : Nat := 2) : SameM (Option Expr) := do
       withLocalDeclD `hc (if positive then c else mkNot c) fun h => do
         let concluded ← concludedBy h
         let rec under (k : Nat) : SameM (Option Expr) := do
-          let some (b, proof) := concluded[k]? | deniedSum? splits'
+          let some (b, proof) := concluded[k]?
+            | if let some wrong ← deniedSum? splits' then return some wrong
+              let new := (← conditions).filterMap fun f => if before.contains f.cond then none else some f.cond
+              opposite? (some (Std.HashSet.ofArray new))
           withLocalDeclD `hc b fun hb => do
             let some wrong ← under (k + 1) | return none
             return some (mkApp (← mkLambdaFVars #[hb] wrong) proof)
         termination_by concluded.size - k
-        let mut wrong? ← under 0
-        if wrong?.isNone then wrong? ← opposite? (some (c.not?.getD c))
-        let some wrong := wrong? | return none
+        let some wrong ← under 0 | return none
         return some (← mkLambdaFVars #[h] wrong)
     let some yes ← arm true | continue
     let some no ← arm false | continue
