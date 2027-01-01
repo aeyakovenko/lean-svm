@@ -131,7 +131,8 @@ structure SplTransferCall (ι α β : Type) where
   amount   : α → β → UInt64
   decimals : α → UInt8
   /-- Which token programs the call accepts. With Token-2022 nothing is promised about a successful instruction, not
-      even balances (`SplTransferCall.transferred`): a promise about amounts must require `programs := .classic`. -/
+      even balances (`SplTransferCall.transferred`): a promise about amounts must require `programs := .classic`
+      or assume `Token2022PlainTransfer`. -/
   programs : TokenPrograms := .tokenOr2022
 
 namespace SplTransferCall

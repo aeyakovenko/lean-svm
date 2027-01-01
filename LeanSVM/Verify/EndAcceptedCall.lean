@@ -676,8 +676,9 @@ theorem Synced.of_wired {mid post : SvmState} {program : AccountView} {entries :
     (lens : mid.callerSlots = b.sPre.callerSlots)
     (sameLens : post.callerSlots = mid.callerSlots) :
     Synced c ms sg post ∧ SlotsHeld b post := by
-  obtain ⟨s, u, call, ix, same, stack, wire, step⟩ := wired
+  obtain ⟨s, u, call, ix, same, -, stack, wire, step⟩ := wired
   have signed := signedCall_of_run step
+  have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   -- `s` differs from `mid` only below the accounts, and has its record of calls replaced by the one of `mid`.
   let w : SvmState := { s with cpiCalls := mid.cpiCalls }
   have kept := before.frame (t := w) held rfl fun J nd x lo _ _ => same x (by

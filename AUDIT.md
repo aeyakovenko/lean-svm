@@ -64,6 +64,10 @@ A program's own theorems may assume more, and name it:
 - `TokenProgramRule` ([`Verify/TokenRule.lean`](LeanSVM/Verify/TokenRule.lean)): a classic SPL token account changes
   only as the token program changes it. Read from `p-token@v1.0.0`, not proved from its bytecode. Token-2022 and SPL
   multisig are modelled only in part.
+- `Token2022PlainTransfer` ([`Verify/Token2022Plain.lean`](LeanSVM/Verify/Token2022Plain.lean)): a `TransferChecked`
+  that Token-2022 accepted moved exactly the amount, when the mint has no extension, the two token accounts have none
+  but `ImmutableOwner`, they differ and are not wrapped SOL. Read from the source of Token-2022 v12.0.0, not
+  proved from its bytecode, and that program can be upgraded. Of any other transfer it says nothing.
 - `CalleeKeepsTokenRule` ([`Verify/CallTokens.lean`](LeanSVM/Verify/CallTokens.lean)): the same of a called program
   that nobody has described, with all that it calls.
 - `AnswersIfRuns` ([`Verify/CalleeAnswers.lean`](LeanSVM/Verify/CalleeAnswers.lean)): if the deployed program would

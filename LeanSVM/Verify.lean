@@ -119,6 +119,8 @@ import LeanSVM.Verify.SvmPeel
 import LeanSVM.Verify.Token2022Specs
 import LeanSVM.Verify.Token2022Cpi
 import LeanSVM.Verify.Token2022Transfer
+import LeanSVM.Verify.Token2022Plain
+import LeanSVM.Verify.Token2022PlainModel
 import LeanSVM.Verify.HandlerAuto
 import LeanSVM.Verify.AgaveAuto
 import LeanSVM.Verify.StructUpdateAuto

@@ -206,11 +206,12 @@ theorem metas_named {s u : SvmState} (above : ∀ x, s.stackSp.toNat ≤ x.toNat
       have := hx.1
       omega)
 
-/-- The tables of the call that led to `t`. They were written from a state that agrees with `mid` on the accounts, and
-    name these accounts in this order. -/
+/-- The tables of the call that led to `t`. They were written from a state that differs from `mid` only in the stack,
+    and name these accounts in this order. -/
 def Wired (mid t : SvmState) (program : AccountView) (entries : List MetaEntry) (views : List AccountView) : Prop :=
   ∃ (s u : SvmState) (call : CpiCallArgs) (ix : ByteSlice),
-    (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → s.mem x = mid.mem x) ∧
+    (∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → s.mem x = mid.mem x) ∧
+      s = { mid with mem := s.mem, stackSp := s.stackSp } ∧
       (mid.stackSp.toNat ≤ STACK_MEM_HI.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat) ∧
       CpiInvokeSpec s u call program ix entries views ∧ CpiStep call 0 u t
 
@@ -226,7 +227,7 @@ theorem recorded_of_step {s u t : SvmState} {call : CpiCallArgs} {program : Acco
     ∃ made : CpiCall, t.cpiCalls = u.cpiCalls ++ [made] ∧
       made.Is (accKey s program) (entries.map fun e => (accKey s e.1, e.2.1 != 0, e.2.2 != 0)) data ∧
       Wired s t program entries views := by
-  refine ⟨_, cpiCalls_of_step step, ⟨?_, ?_, ?_⟩, s, u, call, ix, fun _ _ => rfl, id, wire, step⟩
+  refine ⟨_, cpiCalls_of_step step, ⟨?_, ?_, ?_⟩, s, u, call, ix, fun _ _ => rfl, rfl, id, wire, step⟩
   · change memReadBytes u.mem (call.inv u).progKeyPtr 32 = _
     rw [wire.programPtr]
     refine (memReadBytes_32_eq_pubkeyToBytes u _).trans (congrArg pubkeyToBytes ?_)
