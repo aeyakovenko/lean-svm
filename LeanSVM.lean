@@ -64,6 +64,7 @@ import LeanSVM.Compiler.SourceSimulationGen
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Compiler.MeaningTcb
+import LeanSVM.Compiler.MeaningSegment
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.DataLenBoundsVC

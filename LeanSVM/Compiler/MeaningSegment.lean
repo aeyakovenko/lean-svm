@@ -16,11 +16,6 @@ open Lean Meta Elab Term Command
 
 namespace LeanSVM.Compiler.Meaning
 
-register_option svm_same.segment : Nat := {
-  defValue := 20000
-  descr := "svm_segment: a segment stops before the next join once it has made this many theorems. A count, so that \
-    it stops at the same place for every number of threads." }
-
 register_option svm_same.segmentState : String := {
   defValue := ""
   descr := "svm_segment: the start of the names of the files that hand the open goals from one segment to the next." }
@@ -140,6 +135,10 @@ private partial def underBinders (type body : Expr) (n : Nat) : MetaM Expr := do
   | n + 1, .letE x t v b nondep => return .letE x t v (← underBinders b body n) nondep
   | _, _ => throwError "svm_segment: a goal is not that of the segment before"
 
+/-- A line beside the files of the segments, with the time in milliseconds: what a segment has done by then. -/
+def note (state : String) (k : Nat) (what : String) : IO Unit := do
+  (← IO.FS.Handle.mk s!"{state}.log" .append).putStrLn s!"{← IO.monoMsNow} segment {k}: {what}"
+
 /-- What the hooks leave for the command. -/
 structure Left where
   /-- The variable that stands for a proof of `open_k`, and its type, if the segment has stopped. -/
@@ -148,14 +147,13 @@ structure Left where
   proof : Option Expr := none
   /-- The goals this segment started with, in the order of the statements of `open_(k-1)`. -/
   started : Array MVarId := #[]
-  /-- The statements that have been proved. -/
-  count : Nat := 0
   ran : Bool := false
 
 private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref Left) : Same.Segment where
   resume := do
     if (← left.get).ran then throwError "svm_segment: one `svm_same` in a segment"
     left.modify ({ · with ran := true })
+    note state k "starts"
     if k == 1 then return false
     let rest ← read s!"{state}.{k - 1}"
     -- No new variable may get the number of a saved one.
@@ -165,18 +163,21 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     let opened ← rest.statements.mapM fun t => return (t.block, ← goalOf t.decls t.type, t.family)
     left.modify ({ · with started := jumps.flatMap (·.2.2) |>.map (·.goal) |>.append (opened.map (·.2.1)) })
     modify fun s => { s with jumps, opened, families := rest.families }
+    note state k s!"{opened.size} statements and {(jumps.flatMap (·.2.2)).size} jumps loaded"
     return true
-  due := return limit ≤ (← left.get).count
-  note n := left.modify fun l => { l with count := l.count + n }
+  due := return limit ≤ (← get).proved
   stop := do
     let pending := (← get).jumps
     let opened := (← get).opened
     let goals := (pending.flatMap (·.2.2)).map (·.goal) ++ opened.map (·.2.1)
+    note state k s!"stops after {(← get).proved} statements, with {goals.size} goals open"
     let saved ← pending.mapM fun (n, flags, js) => return (n, flags, ← js.mapM (save ·))
     let statements ← opened.mapM fun (block, g, family) => g.withContext do
       return { block, family, decls := ← variables, type := ← shut (← g.getType) : Statement }
     write s!"{state}.{k}" { names := (← getNGen).idx, families := (← get).families, jumps := saved, statements }
+    note state k "goals written to the file"
     let statements ← goals.mapM fun g => closed g
+    note state k "goals closed"
     let name := base ++ .mkSimple s!"open_{k}"
     let value := ShareCommon.shareCommon (conjunction statements 0 statements.size)
     let started ← IO.monoMsNow
@@ -184,6 +185,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     -- This waits for the kernel.
     discard <| pure (← getEnv).toKernelEnv
     trace[svm.same] "segment {k}: {goals.size} goals left open, defined in {(← IO.monoMsNow) - started} ms"
+    note state k "open defined"
     let premise := Expr.fvar ⟨← mkFreshId⟩
     for h : i in [0:goals.size] do
       let g := goals[i]
@@ -196,6 +198,7 @@ private def hooks (base : Name) (k limit : Nat) (state : String) (left : IO.Ref 
     modify fun s => { s with jumps := #[], opened := #[] }
   premise := return (← left.get).premise
   close := do
+    note state k "all theorems made"
     if k == 1 then return
     let goals := (← left.get).started
     -- The statements are those of the imported definition, not built again.
@@ -223,6 +226,7 @@ elab_rules : command
     liftTermElabM <| withDeclName part do
       let limit := svm_same.segment.get (← getOptions)
       let state := svm_same.segmentState.get (← getOptions)
+      unless 0 < limit do throwError "svm_segment: svm_same.segment is not set"
       if state.isEmpty then throwError "svm_segment: svm_same.segmentState names no file"
       let statement ← elabType statement
       synthesizeSyntheticMVarsNoPostponing
@@ -246,5 +250,7 @@ elab_rules : command
       if value.hasExprMVar || value.hasFVar || value.hasSorry then
         throwError "svm_segment: the proof is not complete"
       addDecl <| .thmDecl { name := part, levelParams := [], type, value }
+      discard <| pure (← getEnv).toKernelEnv
+      Segments.note state k "part accepted"
 
 end LeanSVM.Compiler.Meaning

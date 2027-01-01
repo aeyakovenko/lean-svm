@@ -6,6 +6,7 @@
 -/
 import LeanSVM.Compiler.CertKernel
 import LeanSVM.Compiler.MeaningTcb
+import LeanSVM.Compiler.MeaningSegment
 import LeanSVM.Compiler.ReturnDataDischarge
 import LeanSVM.Svm.ElfStepBridge
 import LeanSVM.Verify.CpiSafeTactic

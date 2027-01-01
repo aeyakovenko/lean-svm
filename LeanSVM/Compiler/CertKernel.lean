@@ -23,6 +23,7 @@
   syscalls that the certificate covers and pointer arguments that the witness scans prove.
 -/
 import LeanSVM.Compiler.MeaningGen
+import LeanSVM.Compiler.CertSegments
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.CpiPriv
 import LeanSVM.Compiler.ReturnDataDischarge
@@ -168,6 +169,8 @@ structure KernelModules where
   /-- The modules beside `final`: name, the modules among them that it imports, text. -/
   beside : List (String × List String × String)
   final : String
+  /-- What every module of the certificate has between its imports and its theorems. -/
+  header : String
 
 /-- What the proof about the source needs, before the imports of the certificate itself. -/
 private def proofImports : String :=
@@ -186,7 +189,8 @@ private def libraryImports (text : String) : List String :=
 /-- Every module of the library that a certificate or a read-back can import. `CertImports` imports them
     all, so that `lake build lean-svm` builds them. -/
 def everyImport : List String :=
-  libraryImports (proofImports ++ callImports ++ CertDump.importLines "" true)
+  libraryImports (proofImports ++ callImports ++ "import LeanSVM.Compiler.MeaningSegment\n" ++
+    CertDump.importLines "" true)
 
 /-- The most modules that the theorems beside the lowering chunks are spread over. There are more of them
     than are compiled at a time, so that one dear module does not hold back the rest. -/
@@ -313,7 +317,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let count := max (min jobs parts.chunks.length) ((parts.chunks.length + chunksPerModule - 1) / chunksPerModule)
   if jobs < 2 || parts.chunks.length < 16 then
     let whole := { parts with rest := tail meaning.whole }
-    return { beside := [], final := imports ++ whole.whole }
+    return { beside := [], final := imports ++ whole.whole, header := parts.header }
   let baseName := s!"{modName}_base"
   let size := (parts.data.map (·.2.2.utf8ByteSize)).sum
   let split := splitDataAbove < size
@@ -373,7 +377,7 @@ def renderKernelModules (env : Environment) (modName targetMod : String) (entry 
   let final := imports ++ "".intercalate (beside.map fun (m, _, _) => s!"import {m}\n") ++
     s!"import {modName}_base\n" ++ parts.header ++ tail meaning.closing
   let beside := beside.map fun (name, needs, text) => (name, baseName :: needs, text)
-  return { beside := dataMods ++ baseMod :: beside, final }
+  return { beside := dataMods ++ baseMod :: beside, final, header := parts.header }
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=
@@ -508,13 +512,58 @@ private def checkWritten (dir : System.FilePath) (written : List (String × Stri
     unless (← IO.FS.readFile file) == text do
       return .error s!"{file} is not what this compiler writes for this program, this .so and this number of --jobs"
   let known := "lean.log" :: written.flatMap fun (name, _) => [s!"{name}.lean", s!"{name}.olean"]
+  -- The segments of an earlier proof. Each is written again before it is compiled or imported.
+  let segment (file : String) := written.any fun (name, _) => file.startsWith s!"{name}_segment"
   for f in ← dir.readDir do
-    unless known.contains f.fileName do return .error s!"{f.path} does not belong to the certificate"
+    unless known.contains f.fileName || segment f.fileName do return .error s!"{f.path} does not belong to the certificate"
   return .ok ()
+
+/-- Compiles the module `name`. Where one of its comparisons with the source reaches the limit of `segment`
+statements, that theorem is proved by a chain of modules, one process each, and the module then composes them. Each
+segment of a proof is made with the same attempt; if one fails, all of them are made again with the next. -/
+private partial def compileSegmented (dir : System.FilePath) (header : String)
+    (compile : String → Array String → IO IO.Process.Output) (segment : Nat) (name : String) :
+    IO IO.Process.Output := do
+  let file (name : String) := dir / s!"{name}.lean"
+  let limit := #[s!"-Dweak.svm_same.segment={segment}"]
+  let stopped (why : String) : IO.Process.Output := { exitCode := 1, stdout := why ++ "\n", stderr := "" }
+  let out ← compile name limit
+  if out.exitCode == 0 then return out
+  let some (theorem', first) := CertSegments.overLimit? (out.stdout ++ out.stderr) | return out
+  let short := (theorem'.splitOn ".").getLast!
+  let text ← IO.FS.readFile (file name)
+  let parts ← match CertSegments.split text short with
+    | .ok parts => pure parts
+    | .error why => return stopped s!"{theorem'} is over the limit of {segment} statements, but {why}"
+  let prefix' := s!"{name}_segment_{short}"
+  let mut failed := out
+  for attempt in [first:3] do
+    let state := dir / s!"{prefix'}_{attempt}"
+    let options := limit ++ #[s!"-Dweak.svm_same.segmentState={state}", s!"-Dweak.svm_same.attempt={attempt}"]
+    let mut previous : Option String := none
+    let mut k := 1
+    repeat
+      let module := s!"{prefix'}_{attempt}_{k}"
+      -- The segment writes this file if it stops.
+      let rest : System.FilePath := s!"{state}.{k}"
+      if ← rest.pathExists then IO.FS.removeFile rest
+      IO.FS.writeFile (file module) (CertSegments.segment parts header short k previous)
+      IO.println s!"{theorem'}: segment {k}, attempt {attempt}"
+      let out ← compile module options
+      if out.exitCode != 0 then
+        failed := out
+        break
+      previous := some module
+      unless ← rest.pathExists do
+        IO.FS.writeFile (file name) (CertSegments.composed parts header short module k)
+        return ← compileSegmented dir header compile segment name
+      k := k + 1
+  return failed
 
 /-- Compile the modules in `dir` and check what the last one, `modName`, proves. -/
 private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modName : String) (thmName : String)
-    (beside : List (String × List String)) (jobs : Nat) (native : Bool) (threads : Nat) : IO UInt32 := do
+    (beside : List (String × List String)) (jobs : Nat) (native : Bool) (threads : Nat) (header : String)
+    (segment : Nat) : IO UInt32 := do
   -- The other modules of this certificate are found beside `file`.
   let leanPath := dir.toString ++ (← IO.getEnv "LEAN_PATH").elim "" (":" ++ ·)
   let mut load : Array String := #[]
@@ -526,15 +575,17 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
       return 1
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  let compile (name : String) : IO IO.Process.Output :=
+  let run (name : String) (options : Array String) : IO IO.Process.Output :=
     IO.Process.output
       { cmd := "lake",
         -- The text of the certificate is the same for every number of threads, and so is the proof. `weak.`: not every
         -- module imports `svm_same`.
-        args := #["env", "lean"] ++ load ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
+        args := #["env", "lean"] ++ load ++ options ++ #[s!"-Dweak.svm_same.threads={threads}", "-R", dir.toString, "-o",
           (dir / s!"{name}.olean").toString,
           (dir / s!"{name}.lean").toString],
         env := #[("LEAN_PATH", some leanPath)] }
+  let compile (name : String) : IO IO.Process.Output :=
+    if segment == 0 then run name #[] else compileSegmented dir header run segment name
   let mut outs ← compileAll compile jobs beside
   if outs.all (·.exitCode == 0) then
     outs := outs ++ [← compile modName]
@@ -570,7 +621,7 @@ private def prove (entry : Name) (so : ByteArray) (dir : System.FilePath) (modNa
     Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
     (res : CertifiedCompileResult) (so? : Option System.FilePath) (jobs : Nat := 8) (native := false)
-    (threads : Nat := 1) (place : Place := .cache) :
+    (threads : Nat := 1) (place : Place := .cache) (segment : Nat := 0) :
     IO UInt32 := do
   let so ← match so? with
     | some p => IO.FS.readBinFile p
@@ -621,7 +672,7 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     IO.println s!"written, NOT proved: {entry} for .so SHA-256 {sha}"
     return notProvedExitCode
   prove entry so dir modName (targetName (statesCertifiedElf res))
-    (mods.beside.map fun (name, needs, _) => (name, needs)) jobs native threads
+    (mods.beside.map fun (name, needs, _) => (name, needs)) jobs native threads mods.header segment
 
 /-- The lowered program and the read-back of its functions. -/
 private def readBackParts (env : Environment) (entry : Name) :

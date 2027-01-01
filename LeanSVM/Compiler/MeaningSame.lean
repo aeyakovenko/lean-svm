@@ -25,6 +25,16 @@ register_option svm_same.threads : Nat := {
   descr := "svm_same: how many statements of a block are proved at the same time. More of them take less time on a \
     function with many statements and more memory; the proof is the same." }
 
+register_option svm_same.segment : Nat := {
+  defValue := 0
+  descr := "svm_same: the most statements that one process proves, or 0 for no limit. A count, so that it is reached \
+    at the same place for every number of threads. `svm_segment` stops there and `svm_same` fails there, and says so." }
+
+register_option svm_same.attempt : Nat := {
+  defValue := 0
+  descr := "svm_segment: which attempt the segments of a proof are made with: 0 the plain one, 1 with every passed \
+    condition split, 2 with all joins. The same for all segments of one proof." }
+
 namespace LeanSVM.Compiler.Meaning
 
 /-- Every word is at most the largest one. -/
@@ -529,6 +539,8 @@ structure State where
   jumps : Array (Name × Array Bool × Array Jump) := #[]
   /-- What becomes a theorem of its own, with its proof. A proof uses only later ones. -/
   lemmas : Array (MVarId × MVarId) := #[]
+  /-- How many statements of the joins have been proved, for `svm_same.segment`. -/
+  proved : Nat := 0
   /-- Why attempts at a join failed, other than by their budget. -/
   failed : Array MessageData := #[]
   /-- How many joins have left their jumps apart because their room was used up. -/
@@ -5814,8 +5826,6 @@ structure Segment where
   resume : SameM Bool
   /-- Whether to stop before the next join or batch of statements. -/
   due : SameM Bool
-  /-- Notes that this many statements have been proved. -/
-  note : Nat → SameM Unit
   /-- Closes the pending jumps and statements by the statement that the next segment proves. -/
   stop : SameM Unit
   /-- The variable, with its type, by which `stop` has closed them. It is in the context of no goal, so the theorems
@@ -5937,6 +5947,9 @@ elab_rules : tactic
     thms := thms.set! 0 (← sources.foldlM (fun (t : SimpTheorems) d => t.addConst d) withDefs)
     let ctx := ctx.setSimpTheorems thms
     let segment ← Same.segment.get
+    let limit := svm_same.segment.get (← getOptions)
+    let passed ← IO.mkRef false
+    let attempts ← IO.mkRef 0
     let run : Same.SameM Unit := do
       -- An error says in which block it is.
       let prove (n : Name) (g : MVarId) : Same.SameM Unit := tryCatchRuntimeEx (Same.withRoom do
@@ -5964,17 +5977,27 @@ elab_rules : tactic
               withCurrHeartbeats do
                 discard <| Meta.mkCongrSimpForConst? b ((← getConstInfo b).levelParams.map .param)
         IO.setNumHeartbeats started
-      -- In a segment the statements are proved batch by batch, and what is not reached stays for the next one.
+      -- With a limit the statements are proved batch by batch. In a segment what is not reached stays for the next
+      -- one; without segments the proof ends there.
+      let over : Same.SameM Unit := do
+        passed.set true
+        throwError "svm_same: over the limit of svm_same.segment in {(← Term.getDeclName?).getD .anonymous}, \
+          attempt {← attempts.get}"
+      let due : Same.SameM Bool := do
+        match segment with
+        | some part => part.due
+        | none => return 0 < limit && limit ≤ (← get).proved
       let proveWork (drain : Bool) (work : Array Same.Work) : Same.SameM Unit := do
-        let some part := segment | Same.proveAll prove threads drain work
+        if segment.isNone && limit == 0 then return (← Same.proveAll prove threads drain work)
         let mut done := 0
         while done < work.size do
-          if ← part.due then
+          if ← due then
+            if segment.isNone then over
             modify fun s => { s with opened := (work.extract done work.size).reverse ++ s.opened }
             return
           let batch := work.extract done (done + Same.batchSize)
           Same.proveAll prove threads drain batch
-          part.note batch.size
+          modify fun s => { s with proved := s.proved + batch.size }
           done := done + Same.batchSize
       let resumed ← match segment with
         | some part => part.resume
@@ -5991,11 +6014,11 @@ elab_rules : tactic
         Same.withRoom <| Same.walk g
       repeat
         Same.checkBudget
-        if let some part := segment then
-          if !((← get).jumps.isEmpty && (← get).opened.isEmpty) then
-            if ← part.due then
-              part.stop
-              break
+        if !((← get).jumps.isEmpty && (← get).opened.isEmpty) then
+          if ← due then
+            let some part := segment | over
+            part.stop
+            break
         unless (← get).opened.isEmpty do
           let work := (← get).opened.reverse
           modify fun s => { s with opened := #[] }
@@ -6092,6 +6115,7 @@ elab_rules : tactic
       let some why := (← get).failed.back? | throw e
       throwError "{e.toMessageData}\n\nThe last attempt at a join that failed before this:\n{why}"
     let attempt (allJoins : Bool) (splitPassed := false) : TacticM Unit := withCurrHeartbeats do
+      attempts.set (if allJoins then 2 else if splitPassed then 1 else 0)
       tests.set {}
       let deadline := (← IO.getNumHeartbeats) + Same.firstBudget
       discard <| (named.run { known allJoins deadline with splitPassed }).run {}
@@ -6099,22 +6123,28 @@ elab_rules : tactic
     -- once more with every passed condition decided at its jump. Some ways to one statement at a join make some long
     -- functions possible, but a statement that they find can be too strong to prove, or cost the kernel more than
     -- several plain ones, which only shows later: so they are tried last. What is taken back includes what the kernel
-    -- has said.
-    -- A segment cannot take back what the segments before it have proved, so it has the one attempt.
-    if segment.isSome then attempt (svm_same.skipPlain.get (← getOptions)) else
-    if svm_same.skipPlain.get (← getOptions) then attempt true else
+    -- has said. A proof that has reached the limit of `svm_same.segment` is not tried another way: it goes on in
+    -- segments with the attempt that reached it.
+    if segment.isSome then
+      -- A segment cannot take back what the segments before it have proved, so it has the one attempt.
+      let chosen := svm_same.attempt.get (← getOptions)
+      attempt (chosen == 2) (chosen == 1)
+    else if svm_same.skipPlain.get (← getOptions) then attempt true else
     let before ← Tactic.saveState
     let checked (splitPassed : Bool) : TacticM Unit := do
       attempt false splitPassed
       unless ← Same.kernelAccepts g do throwError "svm_same: the kernel refuses a theorem of this proof"
-    tryCatchRuntimeEx (checked false) fun plain => do
+    let next (e : Exception) (other : TacticM Unit) : TacticM Unit := do
+      if ← passed.get then throw e
       before.restore
+      other
+    tryCatchRuntimeEx (checked false) fun plain => next plain do
       trace[svm.same] "once more with every passed condition split, after: {plain.toMessageData}"
-      tryCatchRuntimeEx (checked true) fun split => do
-        before.restore
+      tryCatchRuntimeEx (checked true) fun split => next split do
         trace[svm.same] "once more with all joins, after: {split.toMessageData}"
         -- The message of the plain attempt is often the easier one to read.
-        tryCatchRuntimeEx (attempt true) fun all =>
+        tryCatchRuntimeEx (attempt true) fun all => do
+          if ← passed.get then throw all
           throwError "{all.toMessageData}\n\nThe first attempt, with the plain joins, failed with:\n{plain.toMessageData}"
 
 
