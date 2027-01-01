@@ -3706,8 +3706,15 @@ def merge? (env : Env) (goals : Array MVarId) (sources : Array Expr) : MetaM (Op
               else return (known[i]!.find? (·.1 == p)).map (·.2.1)
             under 0 #[]
           if proofs.all (·.isSome) then assumed := assumed.push (statement, proofs.filterMap id, impliedName)
-    for (before, c, sides) in paths.conditions do
-      unless before.isEmpty && sides.size == goals.size do continue
+    -- A condition that every jump decides can stand under another one in the paths, by the order of the facts.
+    let decided := Id.run do
+      let mut found : Array (Expr × Array (Nat × Bool × Expr)) := #[]
+      for (_, c, sides) in paths.conditions do
+        match found.findIdx? (·.1 == c) with
+        | some k => found := found.modify k fun (c, own) => (c, own ++ sides)
+        | none => found := found.push (c, sides)
+      return found.filter (·.2.size == goals.size)
+    for (c, sides) in decided do
       let inSource := (body.find? fun e => e.isAppOfArity ``ite 5 && e.getArg! 1 == c).isSome
       -- Or the condition chose a value that the statement names. The walk can split on it there, and needs on each side
       -- what only that side knows of a checked addition: the code has made it, the source asks it later.
