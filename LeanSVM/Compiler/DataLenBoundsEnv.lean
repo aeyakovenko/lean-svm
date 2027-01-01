@@ -142,7 +142,8 @@ def PtrKindHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) 
   | .progId => v.toNat = layout.ixBase.toNat + layout.ixLen
   | .numAccs => v = UInt64.ofNat layout.slots.length
   | .stackPtr =>
-    32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ ACC_MEM_LO.toNat
+    32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ layout.stackTop
+  | .stackBuf room => v.toNat + room ≤ stackCell.toNat
   | .rodataPtr =>
     v.toNat + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat
   | .constVal c => v = c
@@ -178,7 +179,19 @@ theorem ptrKindHolds_of_headersAgree {layout : DataLenLayout} {m1 m2 : UInt64 �
     rcases h with ⟨s, hs, hv⟩
     exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _
-  | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | unknown => exact h
+  | ixData _ | ixLen | progId | numAccs | stackPtr | stackBuf _ | rodataPtr | constVal _ | unknown => exact h
+
+theorem used_setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) : (env.setReg r k).used = env.used := by
+  cases k
+  all_goals rfl
+
+theorem usedLe_sound {layout : DataLenLayout} {mem : UInt64 → UInt8} {a b : Option Nat}
+    (hle : usedLe a b = true) (ha : ∀ n, a = some n → layout.UsedBound mem n) :
+    ∀ n, b = some n → layout.UsedBound mem n := by
+  rintro m rfl
+  cases a with
+  | none => cases hle
+  | some n => exact ⟨(ha n rfl).1, Nat.le_trans (ha n rfl).2 (of_decide_eq_true hle)⟩
 
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where
@@ -190,6 +203,7 @@ structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRSt
   hIxMin  : env.ixMin ≤ layout.ixLen
   hNum    : ∀ n, env.numAccs = some n → layout.slots.length = n
   hWalk   : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2
+  hUsed   : ∀ n, env.used = some n → layout.UsedBound st.mem n
 
 /-- A walk fact survives a write to a register it neither describes nor mentions. -/
 theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v x : UInt64}
@@ -246,7 +260,7 @@ theorem addWalk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
   · exact hEnv
   · rename_i hne
     refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
-      hEnv.hNum, fun p hp => ?_⟩
+      hEnv.hNum, fun p hp => ?_, hEnv.hUsed⟩
     rcases List.mem_cons.mp hp with rfl | hp
     · exact h fun he => hne (beq_iff_eq.mpr he)
     · exact hEnv.hWalk p hp
@@ -275,11 +289,13 @@ theorem dataLenEnv_setReg_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
   hWalk := by
     rw [walk_setReg]
     exact walkKill_sound hEnv.hWalk
+  hUsed := fun n hn => hEnv.hUsed n (by rwa [used_setReg] at hn)
 
 theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {mem' : UInt64 → UInt8}
-    (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem') :
-    DataLenEnvHolds layout env (st.setMem mem') where
+    (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem') {used : Option Nat}
+    (hUsed : ∀ n, used = some n → layout.UsedBound mem' n) :
+    DataLenEnvHolds layout { env with used := used } (st.setMem mem') where
   hLive := fun s hs => by
     unfold SlotLayout.curDataLen
     rw [IRState.setMem_mem, (hAg.1 s hs).1]
@@ -296,13 +312,24 @@ theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLe
   hIxMin := hEnv.hIxMin
   hNum := hEnv.hNum
   hWalk := hEnv.hWalk
+  hUsed := hUsed
+
+/-- A write that keeps the count in `stackCell` keeps the whole environment. -/
+theorem dataLenEnv_setMem_of_cell {layout : DataLenLayout} {env : DataLenEnv}
+    {st : IRState} {mem' : UInt64 → UInt8}
+    (hEnv : DataLenEnvHolds layout env st) (hAg : layout.HeadersAgree st.mem mem')
+    (hCell : layout.stackTop ≤ stackCell.toNat → loadBytes mem' stackCell .b8 = loadBytes st.mem stackCell .b8) :
+    DataLenEnvHolds layout env (st.setMem mem') :=
+  dataLenEnv_setMem_of_headersAgree hEnv hAg fun n hn =>
+    have h := hEnv.hUsed n hn
+    ⟨h.1, hCell h.1 ▸ h.2⟩
 
 theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IRState}
     (hle : a.le b = true) (ha : DataLenEnvHolds layout a st) :
     DataLenEnvHolds layout b st := by
   simp only [DataLenEnv.le, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
     List.all_eq_true] at hle
-  rcases hle with ⟨⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩, hWalkLe⟩
+  rcases hle with ⟨⟨⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩, hWalkLe⟩, hUsedLe⟩
   have hPreA : b.preCpi = true → a.preCpi = true := fun hbp => by
     rcases hPre with hbf | hap
     · rw [hbp] at hbf
@@ -310,7 +337,8 @@ theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IR
     · exact hap
   refine ⟨ha.hLive, fun hbp => ?_, fun r => ?_, fun slot s hs => ?_,
     fun hbp => ha.hIxPre (hPreA hbp), Nat.le_trans (of_decide_eq_true hIxLe) ha.hIxMin,
-    fun n hn => ?_, fun p hp => ha.hWalk p (by simpa using hWalkLe p hp)⟩
+    fun n hn => ?_, fun p hp => ha.hWalk p (by simpa using hWalkLe p hp),
+    usedLe_sound hUsedLe ha.hUsed⟩
   · rcases hPre with hbf | hap
     · rw [hbp] at hbf
       cases hbf
@@ -337,7 +365,7 @@ theorem scrubDataLen_holds {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
     DataLenEnvHolds layout env.scrubDataLen (st.setMem mem') := by
   refine ⟨hLive', (fun h => by cases h), fun r => ?_,
     fun _ _ _ => by simp [DataLenEnv.scrubDataLen, DataLenEnv.getMinLen, assocGet],
-    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum, fun _ h => by cases h⟩
+    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum, (fun _ h => by cases h), fun _ h => by cases h⟩
   have hMap : env.scrubDataLen.regs =
       env.regs.map (fun p => (p.1, if p.2.dependsOnDataLen then .unknown else p.2)) := by
     unfold DataLenEnv.scrubDataLen
@@ -393,7 +421,7 @@ theorem bindParallelVals_mem_sound (layout : DataLenLayout) (mem : UInt64 → UI
         exact hMatch (i + 1) (Nat.succ_lt_succ hi)
 
 theorem ofParams_sound {layout : DataLenLayout} {f : Func} {paramKinds : Array PtrKind}
-    {paramMinLens : List (Nat × Nat)} {paramPreCpi : Bool} {args : List UInt64}
+    {paramMinLens : List (Nat × Nat)} {paramPreCpi : Bool} {used : Option Nat} {args : List UInt64}
     {mem : UInt64 → UInt8} {sp ro : UInt64} {roBytes : ByteArray}
     (hLenA : f.params.size = args.length) (hLenK : paramKinds.size = f.params.size)
     (hNoDup : listNoDupNat f.params.toList = true)
@@ -402,14 +430,16 @@ theorem ofParams_sound {layout : DataLenLayout} {f : Func} {paramKinds : Array P
     (hIx : paramPreCpi = true → layout.IxHeadersIntact mem)
     (hArgs : ∀ i (hi : i < f.params.size),
       PtrKindHolds layout mem (args[i]'(by omega)) (paramKinds[i]'(by omega)))
-    (hMin : ∀ p ∈ paramMinLens, ∀ s, layout.slots[p.1]? = some s → p.2 ≤ s.curDataLen mem) :
-    DataLenEnvHolds layout (DataLenEnv.ofParams f.params paramKinds paramMinLens paramPreCpi)
+    (hMin : ∀ p ∈ paramMinLens, ∀ s, layout.slots[p.1]? = some s → p.2 ≤ s.curDataLen mem)
+    (hUsed : ∀ n, used = some n → layout.UsedBound mem n) :
+    DataLenEnvHolds layout (DataLenEnv.ofParams f.params paramKinds paramMinLens paramPreCpi used)
       (initFuncIRState f args mem sp ro roBytes) := by
   unfold DataLenEnv.ofParams initFuncIRState
-  have hBase : DataLenEnvHolds layout { regs := [], minLen := paramMinLens, preCpi := paramPreCpi }
+  have hBase : DataLenEnvHolds layout
+      { regs := [], minLen := paramMinLens, preCpi := paramPreCpi, used := used }
       { vregs := fun _ => 0, mem := mem, stackPtr := sp, rodataBase := ro, rodataBytes := roBytes } := by
     refine ⟨hLive, hPre, fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds], fun slot s hs => ?_,
-      hIx, Nat.zero_le _, (fun _ h => by cases h), (fun _ h => by cases h)⟩
+      hIx, Nat.zero_le _, (fun _ h => by cases h), (fun _ h => by cases h), hUsed⟩
     unfold DataLenEnv.getMinLen
     cases hget : assocGet paramMinLens slot with
     | none => simp
@@ -437,7 +467,8 @@ private theorem fold_unknown_holds {layout : DataLenLayout}
         rw [ixMin_setReg]
         exact hE.hIxMin,
       fun n h => hE.hNum n (by rwa [numAccs_setReg] at h),
-      fun p hp => hE.hWalk p (List.mem_filter.mp (walk_setReg env kv.1 kv.2 ▸ hp)).1⟩
+      fun p hp => hE.hWalk p (List.mem_filter.mp (walk_setReg env kv.1 kv.2 ▸ hp)).1,
+      fun n h => hE.hUsed n (by rwa [used_setReg] at h)⟩
     by_cases hr : r = kv.1
     · subst hr
       rw [getReg_setReg_same, hkv]
@@ -448,13 +479,14 @@ private theorem fold_unknown_holds {layout : DataLenLayout}
 /-- The empty entry environment holds on the entry memory. -/
 private theorem entry_base_holds {cert : DataLenBoundsCert} {layout : DataLenLayout}
     {prog : Program} {x : Input} (hValid : ValidDataLenMemState cert layout prog x) :
-    DataLenEnvHolds layout { regs := [], minLen := [], preCpi := cert.entry.paramPreCpi }
+    DataLenEnvHolds layout
+      { regs := [], minLen := [], preCpi := cert.entry.paramPreCpi, used := cert.entry.paramUsed }
       { vregs := fun _ => 0, mem := x.initMem, stackPtr := x.initStackSp,
         rodataBase := x.rodataBase, rodataBytes := prog.rodata } :=
   ⟨layout.liveBounds_of_init hValid.hHeaders, fun _ => hValid.hHeaders,
     fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds],
     fun _ _ _ => by simp [DataLenEnv.getMinLen, assocGet], fun _ => hValid.hIxHeaders,
-    Nat.zero_le _, fun _ h => (by cases h), fun _ h => by cases h⟩
+    Nat.zero_le _, fun _ h => (by cases h), (fun _ h => by cases h), hValid.hUsed⟩
 
 private theorem paramKinds_get {kinds : Array PtrKind} {l : List PtrKind} (hl : kinds.toList = l)
     (i : Nat) (hi : i < l.length) : kinds[i]! = l[i] := by
@@ -469,10 +501,10 @@ theorem entry_init_env_holds {cert : DataLenBoundsCert} {layout : DataLenLayout}
     (hValid : ValidDataLenEntryState cert layout prog x) :
     DataLenEnvHolds layout
       (DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds cert.entry.paramMinLens
-        cert.entry.paramPreCpi)
+        cert.entry.paramPreCpi cert.entry.paramUsed)
       (initFuncIRState prog.entry [x.ptr] x.initMem x.initStackSp x.rodataBase prog.rodata) := by
   simp only [checkEntryAbi, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-  rcases hAbi with ⟨⟨⟨hPmlEmpty, _⟩, hPkSz'⟩, hPkAbi⟩
+  rcases hAbi with ⟨⟨⟨⟨hPmlEmpty, _⟩, hPkSz'⟩, _⟩, hPkAbi⟩
   have hBase := entry_base_holds hValid.toValidDataLenMemState
   unfold DataLenEnv.ofParams initFuncIRState
   rw [hPmlEmpty]
@@ -533,11 +565,11 @@ theorem entry_init_env_holds_ix {cert : DataLenBoundsCert} {layout : DataLenLayo
     (hValid : ValidDataLenMemState cert layout prog x) :
     DataLenEnvHolds layout
       (DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds cert.entry.paramMinLens
-        cert.entry.paramPreCpi)
+        cert.entry.paramPreCpi cert.entry.paramUsed)
       (initFuncIRState prog.entry [x.ptr, layout.ixBase] x.initMem x.initStackSp x.rodataBase
         prog.rodata) := by
   simp only [checkEntryAbi, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-  rcases hAbi with ⟨⟨⟨hPmlEmpty, _⟩, hPkSz⟩, hPkAbi⟩
+  rcases hAbi with ⟨⟨⟨⟨hPmlEmpty, _⟩, hPkSz⟩, _⟩, hPkAbi⟩
   have hK1 : cert.entry.paramKinds[1]? = some (.ixData 0) := by
     simpa [usesIxParam] using hIxAbi
   have hSz2 : 1 < cert.entry.paramKinds.size := (Array.getElem?_eq_some_iff.mp hK1).1

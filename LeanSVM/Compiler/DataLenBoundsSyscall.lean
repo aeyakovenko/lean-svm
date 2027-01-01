@@ -19,8 +19,7 @@ open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
 /-! ### 1. Syscall Header-Agreement & Handler-Preservation Lemmas -/
 
 private theorem writeU8_mem_above {s : SvmState} {base p : UInt64} {v : UInt8}
-    (hB : base.toNat < ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
-    (s.writeU8 base v).mem p = s.mem p := by
+    (hP : base.toNat + 1 ≤ p.toNat) : (s.writeU8 base v).mem p = s.mem p := by
   simp only [SvmState.writeU8]
   have hNe : (p == base) = false := beq_eq_false_iff_ne.mpr (by
     intro heq
@@ -29,48 +28,44 @@ private theorem writeU8_mem_above {s : SvmState} {base p : UInt64} {v : UInt8}
   simp [hNe]
 
 private theorem writeU16_mem_above {s : SvmState} {base p : UInt64} {v : UInt16}
-    (hB : base.toNat + 2 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
-    (s.writeU16 base v).mem p = s.mem p := by
-  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have h1 : (base + 1).toNat < ACC_MEM_LO.toNat := by
+    (hP : base.toNat + 2 ≤ p.toNat) : (s.writeU16 base v).mem p = s.mem p := by
+  have hLt := p.toNat_lt
+  have h1 : (base + 1).toNat + 1 ≤ p.toNat := by
     rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
     omega
   unfold SvmState.writeU16
-  rw [writeU8_mem_above h1 hP, writeU8_mem_above (by omega) hP]
+  rw [writeU8_mem_above h1, writeU8_mem_above (by omega)]
 
 private theorem writeU32_mem_above {s : SvmState} {base p : UInt64} {v : UInt32}
-    (hB : base.toNat + 4 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
-    (s.writeU32 base v).mem p = s.mem p := by
-  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have h2 : (base + 2).toNat + 2 ≤ ACC_MEM_LO.toNat := by
+    (hP : base.toNat + 4 ≤ p.toNat) : (s.writeU32 base v).mem p = s.mem p := by
+  have hLt := p.toNat_lt
+  have h2 : (base + 2).toNat + 2 ≤ p.toNat := by
     rw [UInt64.toNat_add, show (2 : UInt64).toNat = 2 from rfl, Nat.mod_eq_of_lt (by omega)]
     omega
   unfold SvmState.writeU32
-  rw [writeU16_mem_above h2 hP, writeU16_mem_above (by omega) hP]
+  rw [writeU16_mem_above h2, writeU16_mem_above (by omega)]
 
 private theorem writeU64_mem_above {s : SvmState} {base v p : UInt64}
-    (hB : base.toNat + 8 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
-    (s.writeU64 base v).mem p = s.mem p := by
-  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have h4 : (base + 4).toNat + 4 ≤ ACC_MEM_LO.toNat := by
+    (hP : base.toNat + 8 ≤ p.toNat) : (s.writeU64 base v).mem p = s.mem p := by
+  have hLt := p.toNat_lt
+  have h4 : (base + 4).toNat + 4 ≤ p.toNat := by
     rw [UInt64.toNat_add, show (4 : UInt64).toNat = 4 from rfl, Nat.mod_eq_of_lt (by omega)]
     omega
   unfold SvmState.writeU64
-  rw [writeU32_mem_above h4 hP, writeU32_mem_above (by omega) hP]
+  rw [writeU32_mem_above h4, writeU32_mem_above (by omega)]
 
 private theorem writeBytes_mem_above {s : SvmState} {base p : UInt64} {bs : List UInt8}
-    (hB : base.toNat + bs.length ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
-    (s.writeBytes base bs).mem p = s.mem p := by
+    (hP : base.toNat + bs.length ≤ p.toNat) : (s.writeBytes base bs).mem p = s.mem p := by
   induction bs generalizing s base with
   | nil => rfl
   | cons b rest ih =>
-    simp only [SvmState.writeBytes, List.length_cons] at hB ⊢
-    have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-    have h1 : (base + 1).toNat + rest.length ≤ ACC_MEM_LO.toNat := by
+    simp only [SvmState.writeBytes, List.length_cons] at hP ⊢
+    have hLt := p.toNat_lt
+    have h1 : (base + 1).toNat + rest.length ≤ p.toNat := by
       rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
       omega
     rw [ih h1]
-    exact writeU8_mem_above (by omega) hP
+    exact writeU8_mem_above (by omega)
 
 private theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List UInt8} :
     (s.writeBytes base bs).cpiHandler = s.cpiHandler := by
@@ -78,27 +73,36 @@ private theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List 
   | nil => rfl
   | cons b rest ih => exact ih
 
-private theorem headersAgree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
-    (hEq : ∀ p, ACC_MEM_LO.toNat ≤ p.toNat → m2 p = m1 p) :
-    layout.HeadersAgree m1 m2 := by
+/-- Two memories agree on the count in `stackCell`, when no frame reaches it. -/
+def CellKept (layout : DataLenLayout) (m1 m2 : UInt64 → UInt8) : Prop :=
+  layout.stackTop ≤ stackCell.toNat → loadBytes m2 stackCell .b8 = loadBytes m1 stackCell .b8
+
+private theorem word_of_mem_eq_above {m1 m2 : UInt64 → UInt8} {lo : Nat}
+    (hEq : ∀ p : UInt64, lo ≤ p.toNat → m2 p = m1 p) (q : UInt64) (hq : lo ≤ q.toNat)
+    (hqNW : q.toNat + 8 < 2 ^ 64) : loadBytes m2 q .b8 = loadBytes m1 q .b8 := by
+  have hB : ∀ (k : UInt64), k.toNat < 8 → m2 (q + k) = m1 (q + k) := by
+    intro k hk
+    apply hEq
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h0b : m2 q = m1 q := by simpa using hB 0 (by decide)
+  simp only [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
+    hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)]
+
+/-- A change below `hi` only, with `hi` below the input region and the cell. -/
+private theorem agree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8} {hi : Nat}
+    (hAccHi : hi ≤ ACC_MEM_LO.toNat) (hCellHi : layout.stackTop ≤ stackCell.toNat → hi ≤ stackCell.toNat)
+    (hEq : ∀ p : UInt64, hi ≤ p.toNat → m2 p = m1 p) :
+    layout.HeadersAgree m1 m2 ∧ CellKept layout m1 m2 := by
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-  have hWord : ∀ (q : UInt64), ACC_MEM_LO.toNat ≤ q.toNat → q.toNat + 8 < 2 ^ 64 →
-      loadBytes m2 q .b8 = loadBytes m1 q .b8 := by
-    intro q hq hqNW
-    have hB : ∀ (k : UInt64), k.toNat < 8 → m2 (q + k) = m1 (q + k) := by
-      intro k hk
-      apply hEq
-      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-      omega
-    have h0b : m2 q = m1 q := by simpa using hB 0 (by decide)
-    simp only [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
-      hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)]
+  have hWord := word_of_mem_eq_above hEq
+  refine ⟨?_, fun hTop => hWord _ (hCellHi hTop) (by decide)⟩
   have hInGe := layout.hInputGe
   have hInNW := layout.hInputNW
   have hIxGe := layout.hIxGe
   have hIxNW := layout.hIxNW
   have hSub := layout.ixBase_sub_toNat
-  refine ⟨fun s _ => ?_, hWord _ hInGe (by omega), hWord _ (by omega) (by omega)⟩
+  refine ⟨fun s _ => ?_, hWord _ (by omega) (by omega), hWord _ (by omega) (by omega)⟩
   have hGe := s.hGeLo
   have hNW := s.hNoWrap
   have hAddr : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
@@ -108,30 +112,52 @@ private theorem headersAgree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : U
   have h0 : m2 s.basePtr = m1 s.basePtr := hEq _ (by omega)
   simp only [loadBytes, h0]
 
+/-- What an accepted `isStackOutSyscall` writes ends below the input region and the cell. -/
+theorem stackOut_end {layout : DataLenLayout} {mem : UInt64 → UInt8} {v : UInt64} {sym : String}
+    {k : PtrKind} (hk : PtrKindHolds layout mem v k) (hOk : stackOutOk sym k = true) :
+    v.toNat + stackOutLen sym ≤ ACC_MEM_LO.toNat ∧
+      (layout.stackTop ≤ stackCell.toNat → v.toNat + stackOutLen sym ≤ stackCell.toNat) := by
+  have hLen : stackOutLen sym ≤ 40 := by
+    unfold stackOutLen
+    split
+    all_goals decide
+  have hTop := layout.hStackTop
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  cases k with
+  | stackPtr =>
+    have hHi := hk.2
+    omega
+  | stackBuf room =>
+    change v.toNat + room ≤ stackCell.toNat at hk
+    have hRoom := of_decide_eq_true hOk
+    omega
+  | _ => cases hOk
+
 /-- Non-CPI syscalls (`isPureSyscall`, `isMemReadSyscall`, stack-targeted `isStackOutSyscall`)
-    preserve both `layout.HeadersAgree st.mem mem'` and `md'.cpiHandler = md.cpiHandler`. -/
+    preserve `layout.HeadersAgree st.mem mem'`, the count in `stackCell` and `md.cpiHandler`. -/
 theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {sym : String} {args : Array VReg} {rv : UInt64}
     {mem' : UInt64 → UInt8} {md md' : SvmMeta}
     (hEnv : DataLenEnvHolds layout env st)
     (hCall : solanaSyscallSem.call sym (evalCallArgs st args) st.mem md = some (rv, mem', md'))
     (hOk : isPureSyscall sym = true ∨ isMemReadSyscall sym = true ∨
-      (isStackOutSyscall sym = true ∧ ∃ h0 : 0 < args.size, env.getReg args[0] = .stackPtr)) :
-    layout.HeadersAgree st.mem mem' ∧ md'.cpiHandler = md.cpiHandler := by
+      (isStackOutSyscall sym = true ∧ ∃ h0 : 0 < args.size, stackOutOk sym (env.getReg args[0]) = true)) :
+    (layout.HeadersAgree st.mem mem' ∧ CellKept layout st.mem mem') ∧ md'.cpiHandler = md.cpiHandler := by
   rcases hOk with hPure | hRead | ⟨hStk, h0, hStkReg⟩
   · simp only [isPureSyscall, Bool.or_eq_true, beq_iff_eq] at hPure
     rcases hPure with rfl | rfl
     · simp only [solanaSyscallSem, sysLog64, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
+      exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
     · simp only [solanaSyscallSem, sysLogComputeUnits, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
+      exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
   · simp only [isMemReadSyscall, Bool.or_eq_true, beq_iff_eq] at hRead
     rcases hRead with rfl | rfl
     · simp only [solanaSyscallSem, sysLog, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
+      exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
     · change (match sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
           (SvmState.ofMemMeta st.mem md) with
         | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
@@ -148,12 +174,8 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         split at hS
         · cases hS
         · cases hS
-          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
-  · have hOutPtr : PtrKindHolds layout st.mem (st.vregs args[0]) .stackPtr := by
-      have := hEnv.hRegs args[0]
-      rw [hStkReg] at this
-      exact this
-    have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+          exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
+  · obtain ⟨hOutAcc, hOutCell⟩ := stackOut_end (hEnv.hRegs args[0]) hStkReg
     simp only [isStackOutSyscall, Bool.or_eq_true, beq_iff_eq] at hStk
     rcases hStk with rfl | rfl
     · change (match sysGetClock (evalCallArgs st args).1 (SvmState.ofMemMeta st.mem md) with
@@ -170,24 +192,20 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         unfold sysGetClock at hS
         split at hS
         · cases hS
-          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
+          exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
         · split at hS
           · cases hS
           · cases hS
-            have hOut : (st.vregs args[0]).toNat + 40 ≤ ACC_MEM_LO.toNat := by
-              rcases hOutPtr with ⟨_, hHi⟩
-              omega
-            refine ⟨headersAgree_of_mem_eq_above fun p hP => ?_, rfl⟩
-            have hB : ∀ (k : UInt64), k.toNat ≤ 32 →
-                (st.vregs args[0] + k).toNat + 8 ≤ ACC_MEM_LO.toNat := by
+            refine ⟨agree_of_mem_eq_above hOutAcc hOutCell fun p hP => ?_, rfl⟩
+            change (st.vregs args[0]).toNat + 40 ≤ p.toNat at hP
+            have hLt := p.toNat_lt
+            have hB : ∀ (k : UInt64), k.toNat ≤ 32 → (st.vregs args[0] + k).toNat + 8 ≤ p.toNat := by
               intro k hk
               rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
               omega
-            rw [writeU64_mem_above (hB 32 (by decide)) hP,
-              writeU64_mem_above (hB 24 (by decide)) hP,
-              writeU64_mem_above (hB 16 (by decide)) hP,
-              writeU64_mem_above (hB 8 (by decide)) hP,
-              writeU64_mem_above (by omega) hP]
+            rw [writeU64_mem_above (hB 32 (by decide)), writeU64_mem_above (hB 24 (by decide)),
+              writeU64_mem_above (hB 16 (by decide)), writeU64_mem_above (hB 8 (by decide)),
+              writeU64_mem_above (by omega)]
             rfl
     · change (match sysGetRent (evalCallArgs st args).1 (SvmState.ofMemMeta st.mem md) with
         | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
@@ -203,15 +221,12 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         unfold sysGetRent at hS
         split at hS
         · cases hS
-          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
+          exact ⟨⟨DataLenLayout.HeadersAgree.refl _ _, fun _ => rfl⟩, rfl⟩
         · split at hS
           · cases hS
           · cases hS
-            have hLen : md.rent.toBytes.length ≤ 64 := by simp [RentSysvar.toBytes]
-            have hOutB : (st.vregs args[0]).toNat + md.rent.toBytes.length ≤ ACC_MEM_LO.toNat := by
-              rcases hOutPtr with ⟨_, hHi⟩
-              omega
-            exact ⟨headersAgree_of_mem_eq_above fun p hP => writeBytes_mem_above hOutB hP,
+            exact ⟨agree_of_mem_eq_above hOutAcc hOutCell fun p hP =>
+                writeBytes_mem_above (by rwa [RentSysvar.toBytes_length]),
               by simpa [SvmState.toMeta, SvmState.ofMemMeta] using
                 (writeBytes_cpiHandler (s := SvmState.ofMemMeta st.mem md)
                   (base := st.vregs args[0]) (bs := md.rent.toBytes))⟩
@@ -297,8 +312,8 @@ def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLe
     let (tOk, eOk) := termFeasible t envEnd
     (tOk = true → checkEdge blocks fcert.blocks tEnv tBlk tArgs = true) ∧
     (eOk = true → checkEdge blocks fcert.blocks eEnv eBlk eArgs = true)
-  | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
-  | .retTagWord .. => True
+  | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true ∧ usedLe envEnd.used fcert.retUsed = true
+  | .retTagWord .. => usedLe envEnd.used fcert.retUsed = true
   | .unreach => True
 
 /-- Refining under a comparison that holds at run time preserves the environment semantics. -/
@@ -339,7 +354,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
         · exact Nat.zero_le _
       | ult | ule | slt | sle | sgt | sge => exact Nat.zero_le _
     exact ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre,
-      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum, hEnv.hWalk⟩
+      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum, hEnv.hWalk, hEnv.hUsed⟩
   | numAccs =>
     change v = UInt64.ofNat layout.slots.length at hk
     dsimp only [refineKind]
@@ -351,7 +366,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
       subst hop'
       have h : v = bound := eq_of_beq hCmp
       refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
-        fun n hn => ?_, hEnv.hWalk⟩
+        fun n hn => ?_, hEnv.hWalk, hEnv.hUsed⟩
       cases hn
       rw [← h, hk, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
     · exact hEnv

@@ -17,6 +17,8 @@
   - A loop over a runtime account count (`skipAccounts`) is followed by the relational walk
     facts of `DataLenBoundsWalk`.  The duplicate-marker byte of a slot is `0xff` before any CPI,
     so the duplicate branch of the walk is infeasible and is not checked.
+  - `stackAlloc` (`alloc`): a buffer is `stackBuf room`, and only an access inside it is accepted.  Its
+    address comes from the count in `stackCell`, so `used` bounds that count (`lean-svm#265`).
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
@@ -47,6 +49,9 @@ abbrev maxTrackedIxOff : Int := 1280
 /-- Maximum tracked byte offset within a `.rodata` slice. -/
 abbrev maxTrackedRodataOff : Int := 65536
 
+/-- The bytes `alloc` may take in all: `AllocBound.room` for up to 32 calls, as in `certify`. -/
+abbrev allocRoom : Nat := 126968
+
 /-- Abstract pointer and scalar classification for an IR virtual register. -/
 inductive PtrKind where
   | inputPtr
@@ -61,6 +66,8 @@ inductive PtrKind where
   | progId
   | numAccs
   | stackPtr
+  /-- A pointer into a buffer of `alloc`, with `room` bytes of the buffer from it on. -/
+  | stackBuf (room : Nat)
   | rodataPtr
   | constVal (v : UInt64)
   | cmpLen (op : CmpOp) (slot : Nat) (bound : UInt64)
@@ -118,10 +125,24 @@ def listNoDupNat : List Nat → Bool
   | [] => true
   | x :: xs => !(xs.contains x) && listNoDupNat xs
 
+/-- `a ⊑ b` for a bound on the bytes `alloc` has taken, where `none` claims nothing. -/
+def usedLe (a b : Option Nat) : Bool :=
+  match b with
+  | none => true
+  | some m => match a with
+    | some n => decide (n ≤ m)
+    | none => false
+
+/-- The weaker of two bounds on the bytes `alloc` has taken. -/
+def usedJoin (a b : Option Nat) : Option Nat :=
+  match a, b with
+  | some n, some m => some (max n m)
+  | _, _ => none
+
 /-- Per-block abstract environment mapping IR `VReg`s to `PtrKind`, recording proven lower
     bounds `minLen[slot] ≤ slot.curDataLen`, and tracking whether no CPI has run yet (`preCpi`).
     `ixMin ≤ ix_len` and `numAccs` (exact account count) are facts about the immutable transaction,
-    so they survive CPI. -/
+    so they survive CPI.  `used` bounds the bytes `alloc` has taken, which a CPI makes unknown. -/
 structure DataLenEnv where
   regs   : List (VReg × PtrKind) := []
   minLen : List (Nat × Nat) := []
@@ -129,6 +150,7 @@ structure DataLenEnv where
   ixMin  : Nat := 0
   numAccs : Option Nat := none
   walk   : List (VReg × WalkFact) := []
+  used   : Option Nat := none
   deriving Repr, BEq, DecidableEq, Inhabited
 
 namespace DataLenEnv
@@ -154,14 +176,15 @@ def raiseMinLen (env : DataLenEnv) (slot : Nat) (bound : Nat) : DataLenEnv :=
   if nxt == 0 then env
   else { env with minLen := assocSet env.minLen slot nxt }
 
-/-- Forget all proven `minLen` bounds, `data_len`-derived registers, and `preCpi` (after CPI).
+/-- Forget all proven `minLen` bounds, `data_len`-derived registers, `preCpi` and `used` (after CPI).
     Maps invalidated entries to `.unknown` in place so shadowed duplicate keys are never exposed. -/
 def scrubDataLen (env : DataLenEnv) : DataLenEnv :=
   { env with
     regs := env.regs.map (fun p => if p.2.dependsOnDataLen then (p.1, .unknown) else p)
     minLen := []
     preCpi := false
-    walk := [] }
+    walk := []
+    used := none }
 
 /-- Subsumption `a ⊑ b`: every fact guaranteed by `b` is at least as strongly guaranteed by `a`. -/
 def le (a b : DataLenEnv) : Bool :=
@@ -169,7 +192,7 @@ def le (a b : DataLenEnv) : Bool :=
     b.regs.all (fun p => PtrKind.le (a.getReg p.1) p.2) &&
     b.minLen.all (fun p => decide (p.2 ≤ a.getMinLen p.1))) &&
   (decide (b.ixMin ≤ a.ixMin) && (b.numAccs == none || a.numAccs == b.numAccs)) &&
-  b.walk.all (fun p => a.walk.contains p)
+  b.walk.all (fun p => a.walk.contains p) && usedLe a.used b.used
 
 /-- Least upper bound `a ⊔ b` for worklist certificate synthesis. -/
 def join (a b : DataLenEnv) : DataLenEnv :=
@@ -180,7 +203,8 @@ def join (a b : DataLenEnv) : DataLenEnv :=
     if m > 0 then some (p.1, m) else none
   { regs := regs', minLen := minLen', preCpi := a.preCpi && b.preCpi, ixMin := min a.ixMin b.ixMin
     numAccs := if a.numAccs == b.numAccs then a.numAccs else none
-    walk := a.walk.filter (fun p => b.walk.contains p) }
+    walk := a.walk.filter (fun p => b.walk.contains p)
+    used := usedJoin a.used b.used }
 
 /-- Check that all slot references in `env` lie strictly below `numSlots`. -/
 def slotsInRange (numSlots : Nat) (env : DataLenEnv) : Bool :=
@@ -197,10 +221,10 @@ def bindParams (params args : Array VReg) (env : DataLenEnv) : DataLenEnv :=
     | some f => acc.addWalk q.1 f
     | none => acc) env'
 
-/-- Build initial environment for function parameters from `paramKinds`, `paramMinLens`, and `preCpi`. -/
+/-- Build initial environment for function parameters from `paramKinds`, `paramMinLens`, `preCpi` and `used`. -/
 def ofParams (params : Array VReg) (paramKinds : Array PtrKind)
-    (paramMinLens : List (Nat × Nat)) (preCpi : Bool := true) : DataLenEnv :=
-  let env0 : DataLenEnv := { regs := [], minLen := paramMinLens, preCpi := preCpi }
+    (paramMinLens : List (Nat × Nat)) (preCpi : Bool := true) (used : Option Nat := none) : DataLenEnv :=
+  let env0 : DataLenEnv := { regs := [], minLen := paramMinLens, preCpi := preCpi, used := used }
   (params.toList.zip paramKinds.toList).foldl (fun acc kv => acc.setReg kv.1 kv.2) env0
 
 end DataLenEnv
@@ -208,13 +232,16 @@ end DataLenEnv
 /-! ### 3. Certificate Structures -/
 
 /-- Per-function data-length bounds certificate. `rank` enforces an acyclic call DAG so helper
-    calls have statically bounded stack depth (`callee.rank < caller.rank`). -/
+    calls have statically bounded stack depth (`callee.rank < caller.rank`).  `paramUsed` and `retUsed`
+    bound the bytes `alloc` has taken when the function starts and when it returns. -/
 structure FuncDataLenCert where
   paramKinds   : Array PtrKind
   paramMinLens : List (Nat × Nat) := []
   paramPreCpi  : Bool := true
   retKind      : PtrKind := .unknown
   rank         : Nat := 0
+  paramUsed    : Option Nat := none
+  retUsed      : Option Nat := none
   blocks       : List (BlockId × DataLenEnv)
   deriving Repr, BEq, DecidableEq, Inhabited
 
@@ -239,6 +266,17 @@ def isMemReadSyscall (sym : String) : Bool :=
 /-- Sysvar syscalls that write a fixed-size struct (`≤ 40` bytes) only to `args[0]`. -/
 def isStackOutSyscall (sym : String) : Bool :=
   sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar"
+
+/-- Bytes an `isStackOutSyscall` writes. -/
+def stackOutLen (sym : String) : Nat :=
+  if sym == "sol_get_clock_sysvar" then 40 else 24
+
+/-- An `isStackOutSyscall` may write to a pointer of kind `k`: a frame address, or a buffer with room. -/
+def stackOutOk (sym : String) (k : PtrKind) : Bool :=
+  match k with
+  | .stackPtr => true
+  | .stackBuf room => decide (stackOutLen sym ≤ room)
+  | _ => false
 
 /-- Syscalls that may perform CPI and therefore invalidate cached `data_len` bounds. -/
 def isCpiSyscall (sym : String) : Bool :=
@@ -283,6 +321,8 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ 32)
   | .stackPtr =>
     decide (w ≤ 1024)
+  | .stackBuf room =>
+    decide (0 ≤ disp ∧ disp + (w : Int) ≤ room)
   | .rodataPtr =>
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ maxTrackedRodataOff)
   | _ => false
@@ -341,6 +381,10 @@ def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
       let off' := off + cInt
       if decide (-8 ≤ off' ∧ off' ≤ maxTrackedIxOff) then .ixData off' else .unknown
     | _ => .unknown
+  | .stackBuf room =>
+    match op with
+    | .add64 => if decide (0 ≤ cInt ∧ cInt ≤ room) then .stackBuf (room - cInt.toNat) else .unknown
+    | _ => .unknown
   | .constVal a =>
     match op.evalConst a cU64 with
     | some v => .constVal v
@@ -361,6 +405,7 @@ def transferAddPtrConst (numSlots : Nat) (preCpi : Bool) (p : PtrKind) (c : UInt
   | .ixData off =>
     let off' := off + (c.toNat : Int)
     if decide (-8 ≤ off' ∧ off' ≤ maxTrackedIxOff) then .ixData off' else .unknown
+  | .stackBuf room => if decide (c.toNat ≤ room) then .stackBuf (room - c.toNat) else .unknown
   | _ => .unknown
 
 /-- Helper for commutative `and64` stride alignment. -/
@@ -489,7 +534,13 @@ def callAccepts (curRank : Nat) (env : DataLenEnv) (hf : Func) (args : Array VRe
   decide (hc.rank < curRank) && (!hc.paramPreCpi || env.preCpi) &&
     args.size == hf.params.size && hc.paramKinds.size == hf.params.size &&
     (List.range args.size).all (fun i => PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!) &&
-    hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1))
+    hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1)) && usedLe env.used hc.paramUsed
+
+/-- The bound on the bytes taken after `alloc` of `size` more, if it is known and there is room. -/
+def allocUsed (used : Option Nat) (size : Int32) : Option Nat :=
+  match used with
+  | some u => if 0 ≤ size.toInt ∧ u + size.toInt.toNat ≤ allocRoom then some (u + size.toInt.toNat) else none
+  | none => none
 
 /-- Check a single IR statement and compute the post-statement `DataLenEnv`.
     Returns `none` if the statement violates data-length bounds, syscall memory safety, or
@@ -539,13 +590,15 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
   | .storeStackImm _ _ _ => some env
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
-  | .alloc d _ => some (env.setReg d .unknown)
+  | .alloc d size =>
+    let used := allocUsed env.used size
+    some ({ env with used := used }.setReg d (if used.isSome then .stackBuf size.toInt.toNat else .unknown))
   | .callTagWord t w lbl args =>
     -- as `.call`, but nothing is claimed about the two results
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | some hf =>
       match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
-      | some _ => some ((env.setReg t .unknown).setReg w .unknown)
+      | some p => some (({ env with used := p.2.retUsed }.setReg t .unknown).setReg w .unknown)
       | none => none
     | none => none
   | .syscall dst? sym args =>
@@ -563,7 +616,7 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
       else none
     else if isStackOutSyscall sym then
       if h0 : 0 < args.size then
-        if env.getReg args[0] == .stackPtr then
+        if stackOutOk sym (env.getReg args[0]) then
           some (match dst? with | some d => env.setReg d .unknown | none => env)
         else none
       else none
@@ -576,7 +629,9 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | some hf =>
       match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
-      | some p => some (match dst? with | some d => env.setReg d p.2.retKind | none => env)
+      | some p =>
+        let env1 := { env with used := p.2.retUsed }
+        some (match dst? with | some d => env1.setReg d p.2.retKind | none => env1)
       | none => none
     | none => none
 
@@ -706,9 +761,9 @@ def checkBlock (numSlots : Nat) (helpers : List Func)
         (!tOk || checkEdge blocks fcert.blocks tEnv tBlk tArgs) &&
         (!eOk || checkEdge blocks fcert.blocks eEnv eBlk eArgs)
       | .ret v =>
-        PtrKind.le (env1.getReg v) fcert.retKind
+        PtrKind.le (env1.getReg v) fcert.retKind && usedLe env1.used fcert.retUsed
       | .unreach => true
-      | .retTagWord _ _ => true
+      | .retTagWord _ _ => usedLe env1.used fcert.retUsed
 
 /-- Check that every block in `f` satisfies its certificate entry, and block 0 subsumes the
     function's parameter contract. -/
@@ -721,6 +776,7 @@ def checkFuncDataLenBounds (numSlots : Nat) (helpers : List Func)
   (match findBlockById? blocks 0, assocGet fcert.blocks 0 with
    | some _, some env0 =>
      let initEnv := DataLenEnv.ofParams f.params fcert.paramKinds fcert.paramMinLens fcert.paramPreCpi
+       fcert.paramUsed
      initEnv.slotsInRange numSlots && initEnv.le env0
    | _, _ => false) &&
   blocks.all (checkBlock numSlots helpers helperCerts blocks fcert)
@@ -732,12 +788,14 @@ def usesIxParam (cert : DataLenBoundsCert) : Bool :=
 
 /-- Whole-program executable data-length bounds checker.
     For `prog.entry`, parameter 0 (when present) must be `.inputPtr` with `paramMinLens = []`
-    and `paramPreCpi = true` (matching `serializeTx` entry ABI). Every reachable helper must
+    and `paramPreCpi = true` (matching `serializeTx` entry ABI). A certificate that bounds the bytes of
+    `alloc` allows at most 32 nested calls, whose frames end below the buffers. Every reachable helper must
     pass `checkFuncDataLenBounds` and contain no CPI syscalls (`funcHasNoCpi`). -/
 def checkEntryAbi (entry : Func) (ecert : FuncDataLenCert) : Bool :=
   ecert.paramMinLens.isEmpty &&
   ecert.paramPreCpi &&
   ecert.paramKinds.size == entry.params.size &&
+  (ecert.paramUsed.isNone || decide (ecert.rank ≤ 32)) &&
   (if entry.params.size == 0 then true
    else ecert.paramKinds[0]! == .inputPtr &&
      (List.range (entry.params.size - 1)).all (fun i =>

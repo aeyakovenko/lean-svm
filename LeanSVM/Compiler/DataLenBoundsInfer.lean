@@ -61,18 +61,29 @@ private def inferRetKind (numSlots rank : Nat) (helpers : List Func) (acc : Help
   | [] => .unknown
   | k :: ks => ks.foldl PtrKind.join k
 
-/-- Infer a certificate for `f` under the contract in `c` (its `blocks` and `retKind` are
+/-- Join of the bytes taken at the reachable returns of `f`, which starts with `start` bytes taken. -/
+private def inferRetUsed (numSlots rank : Nat) (helpers : List Func) (acc : HelperCerts)
+    (f : Func) (envMap : List (BlockId × DataLenEnv)) (start : Option Nat) : Option Nat :=
+  let ends := f.blocks.toList.filterMap fun blk =>
+    match blk.term, assocGet envMap blk.id with
+    | .ret _, some env0 | .retTagWord _ _, some env0 =>
+      (checkAndStepStmts numSlots rank helpers acc blk.stmts.toList env0).map (·.used)
+    | _, _ => none
+  ends.foldl usedJoin start
+
+/-- Infer a certificate for `f` under the contract in `c` (its `blocks`, `retKind` and `retUsed` are
     ignored), returning it with the callee contracts found. -/
 private def inferFunc (numSlots : Nat) (helpers : List Func) (resolve : CallResolver)
     (f : Func) (c : FuncDataLenCert) (acc : HelperCerts) :
     Option (FuncDataLenCert × HelperCerts) :=
-  let initEnv := DataLenEnv.ofParams f.params c.paramKinds c.paramMinLens c.paramPreCpi
+  let initEnv := DataLenEnv.ofParams f.params c.paramKinds c.paramMinLens c.paramPreCpi c.paramUsed
   let fuel := (f.blocks.size + 1) * 32
   match inferWorklist numSlots c.rank helpers resolve f.blocks.toList fuel [(0, initEnv)] [0] acc with
   | none => none
   | some (envMap, acc') =>
     some ({ c with
               retKind := inferRetKind numSlots c.rank helpers acc' f envMap
+              retUsed := inferRetUsed numSlots c.rank helpers acc' f envMap c.paramUsed
               blocks := envMap }, acc')
 
 /-- Resolve calls made by a function of rank `depth`.  Its callees get rank `depth - 1`. -/
@@ -90,6 +101,7 @@ private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResol
             paramMinLens := env.minLen
             paramPreCpi := env.preCpi
             rank := depth
+            paramUsed := env.used
             blocks := [] }
         match inferFunc numSlots helpers (inferCall numSlots helpers depth) hf c acc with
         | some (hc, acc') => acc' ++ [(lbl, hc)]
@@ -101,21 +113,23 @@ private def inferCall (numSlots : Nat) (helpers : List Func) : Nat → CallResol
 abbrev maxInferDepth : Nat := 8
 
 /-- Infer an entry certificate and helper contracts for `prog` with at most `maxSlots` account
-    slots, keeping the smallest account count `checkDataLenBounds` accepts. -/
-private def inferAtMaxSlots (prog : Program) (maxSlots : Nat) : Option DataLenBoundsCert :=
+    slots, keeping the smallest account count `checkDataLenBounds` accepts.  `used` is the bound on the
+    bytes `alloc` has taken at the start. -/
+private def inferAtMaxSlots (prog : Program) (used : Option Nat) (maxSlots : Nat) : Option DataLenBoundsCert :=
   let helpers := prog.helpers.toList
   let entry : FuncDataLenCert :=
     { paramKinds :=
         if prog.entry.params.size == 0 then #[]
         else #[.inputPtr] ++ Array.replicate (prog.entry.params.size - 1) .unknown
       rank := maxInferDepth
+      paramUsed := used
       blocks := [] }
   match inferFunc maxSlots helpers (inferCall maxSlots helpers maxInferDepth) prog.entry entry [] with
   | none => none
   | some (ecert, hcerts) =>
-    let used := hcerts.foldl (fun a p => max a (neededSlotsOfBlocks p.2.blocks))
+    let slots := hcerts.foldl (fun a p => max a (neededSlotsOfBlocks p.2.blocks))
       (neededSlotsOfBlocks ecert.blocks)
-    let cands := (List.range (maxSlots + 1)).filter (fun n => used ≤ n)
+    let cands := (List.range (maxSlots + 1)).filter (fun n => slots ≤ n)
     -- Without helper contracts no call is accepted, so the entry needs no stack rank.
     let entry' := { ecert with rank := if hcerts.isEmpty then 0 else ecert.rank }
     let certAt (n : Nat) : DataLenBoundsCert := { minSlots := n, entry := entry', helpers := hcerts }
@@ -123,8 +137,10 @@ private def inferAtMaxSlots (prog : Program) (maxSlots : Nat) : Option DataLenBo
 
 /-- Synthesize a certificate whose helper contracts are inferred from call sites.  Slot limits are
     tried in increasing order, so that the walk past the last account a program names is not
-    typed as a further account. -/
+    typed as a further account.  A program with `alloc` is tried with the bytes it takes bounded, and
+    then without, since a loop may take any number of bytes in buffers it never writes through. -/
 def inferDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16) : Option DataLenBoundsCert :=
-  (List.range maxSlots).findSome? (fun i => inferAtMaxSlots prog (i + 1))
+  let infer (used : Option Nat) := (List.range maxSlots).findSome? (fun i => inferAtMaxSlots prog used (i + 1))
+  (if prog.allocates then infer (some 0) else none).or (infer none)
 
 end LeanSVM.Compiler.DataLenBounds

@@ -158,6 +158,20 @@ theorem transferBinImm_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
         omega
       · trivial
     | _ => trivial
+  | stackBuf room =>
+    cases op with
+    | add64 =>
+      dsimp only [transferBinImm]
+      split
+      · rename_i hc
+        have ⟨h1, h2⟩ := of_decide_eq_true hc
+        change a.toNat + room ≤ stackCell.toNat at hLhs
+        have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+        have hAdd := signExt32_add_toNat (a := a) (imm := imm) (by omega) (by omega)
+        change (a + signExt32 imm).toNat + (room - imm.toInt.toNat) ≤ stackCell.toNat
+        omega
+      · trivial
+    | _ => trivial
   | constVal c =>
     dsimp only [transferBinImm]
     cases hEv : op.evalConst c (if op.is32 then zeroExt32 imm else signExt32 imm) with
@@ -243,6 +257,18 @@ private theorem transferAddPtrConst_sound {layout : DataLenLayout} {mem : UInt64
       have hAdd := u64_add_toNat_small (a := x) (c := c) (by omega)
       refine ⟨h1, h2, ?_⟩
       change ((x + c).toNat : Int) = (layout.ixBase.toNat : Int) + (off + (c.toNat : Int))
+      omega
+    · trivial
+  | stackBuf room =>
+    dsimp only [transferAddPtrConst]
+    split
+    · rename_i hc
+      have hLe := of_decide_eq_true hc
+      change x.toNat + room ≤ stackCell.toNat at hx
+      have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+      rw [hy]
+      have hAdd := u64_add_toNat_small (a := x) (c := c) (by omega)
+      change (x + c).toNat + (room - c.toNat) ≤ stackCell.toNat
       omega
     · trivial
   | slotStrideUnaligned _ | slotStride _ | stackPtr | rodataPtr | constVal _
@@ -366,7 +392,7 @@ theorem refineCmpTrue_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IR
     split
     · exact hEnv
     · refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, fun slot' s' hs' => ?_,
-        hEnv.hIxPre, hEnv.hIxMin, hEnv.hNum, hEnv.hWalk⟩
+        hEnv.hIxPre, hEnv.hIxMin, hEnv.hNum, hEnv.hWalk, hEnv.hUsed⟩
       by_cases hEq : slot' = slot
       · subst hEq
         have hss : s' = s := Option.some.inj (hs'.symm.trans hSlot)
@@ -420,6 +446,36 @@ private theorem store_folded_pos {env : DataLenEnv} {numSlots n w : Nat} {k : Pt
 
 /-! ### 2. Single Plain-Statement Soundness -/
 
+/-- An accepted `alloc` raises the count by its size, and the buffer it returns ends at or below the
+    cell. -/
+private theorem alloc_used {layout : DataLenLayout} {mem : UInt64 → UInt8} {used : Option Nat}
+    {size : Int32} (hUsed : ∀ n, used = some n → layout.UsedBound mem n) {n : Nat}
+    (h : allocUsed used size = some n) :
+    layout.UsedBound (storeBytes mem stackCell .b8 (evalBinImm .add64 (loadBytes mem stackCell .b8) size)) n ∧
+    (stackCell - evalBinImm .add64 (loadBytes mem stackCell .b8) size).toNat + size.toInt.toNat ≤
+      stackCell.toNat := by
+  unfold allocUsed at h
+  split at h
+  · rename_i u
+    split at h
+    · rename_i hc
+      cases h
+      have ⟨hTop, hTaken⟩ := hUsed u rfl
+      have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+      have hRoom : allocRoom = 126968 := rfl
+      have hAdd := signExt32_add_toNat (a := loadBytes mem stackCell .b8) (imm := size) (by omega) (by omega)
+      have hNew : evalBinImm .add64 (loadBytes mem stackCell .b8) size =
+          loadBytes mem stackCell .b8 + signExt32 size := by
+        simp [evalBinImm, BinOp.is32, BinOp.toAluOp, evalAlu64]
+      rw [hNew]
+      refine ⟨⟨hTop, ?_⟩, ?_⟩
+      · rw [loadBytes_storeBytes_b8_same]
+        omega
+      · rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
+        omega
+    · cases h
+  · cases h
+
 /-- Single plain statement soundness: preserves `DataLenEnvHolds` and enforces `StmtAccessInBounds`
     against the dynamic live account regions `layout.liveRegions st.mem`. -/
 theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat}
@@ -429,7 +485,7 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     (hEnv : DataLenEnvHolds layout env st)
     (hRo : st.rodataBase = layout.rodataBase)
     (hStkLo : 65536 ≤ st.stackPtr.toNat)
-    (hStkHi : st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat)
+    (hStkHi : st.stackPtr.toNat + 66560 ≤ layout.stackTop)
     (hChk : checkAndStepStmtCore numSlots curRank helpers helperCerts env s = some env1)
     (hEval : evalIRStmt s st = some st1) :
     StmtAccessInBounds (layout.liveRegions st.mem) st s ∧
@@ -438,6 +494,8 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     st1.rodataBase = st.rodataBase ∧
     layout.HeadersAgree st.mem st1.mem := by
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hTop := layout.hStackTop
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
   cases s with
   | constImm d val =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
@@ -569,7 +627,7 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       have hHa := checkWrite_preserves_headers (val := st.vregs val) hEnv hMa
         (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
       exact ⟨checkMemAccess_sound hEnv hMa,
-        dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
+        dataLenEnv_setMem_of_cell hEnv hHa (checkWrite_keeps_cell hEnv hMa), rfl, rfl, hHa⟩
   | storeImm sz base off imm =>
     simp only [checkAndStepStmtCore] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -586,7 +644,7 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
       have hHa := checkWrite_preserves_headers (val := signExt32 imm) hEnv hMa
         (fun hIn => store_folded_pos hNum hMa hBaseOk hIn)
       exact ⟨checkMemAccess_sound hEnv hMa,
-        dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
+        dataLenEnv_setMem_of_cell hEnv hHa (checkWrite_keeps_cell hEnv hMa), rfl, rfl, hHa⟩
   | loadStack sz d off =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -608,16 +666,9 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     have hw8 := rodataStride_le_8 sz
     have hAddr := signExt16_add_toNat (a := st.stackPtr) (off := off) (by omega) (by omega)
     have hHa : layout.HeadersAgree st.mem (storeBytes st.mem (st.stackPtr + signExt16 off) sz (st.vregs val)) :=
-      slot_headers_agree_of_disj (by omega) (Or.inl (by
-        have := layout.hInputGe
-        omega)) (Or.inl (by
-        have := layout.hInputGe
-        have := layout.hIxGe
-        omega)) fun s _ => by
-        have hGe := s.hGeLo
-        exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
-    exact ⟨access_in_bounds_below_acc (by omega),
-      dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
+      headersAgree_below_acc (by omega)
+    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa fun _ =>
+      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega), rfl, rfl, hHa⟩
   | storeStackImm sz off imm =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -628,16 +679,9 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     have hw8 := rodataStride_le_8 sz
     have hAddr := signExt16_add_toNat (a := st.stackPtr) (off := off) (by omega) (by omega)
     have hHa : layout.HeadersAgree st.mem (storeBytes st.mem (st.stackPtr + signExt16 off) sz (signExt32 imm)) :=
-      slot_headers_agree_of_disj (by omega) (Or.inl (by
-        have := layout.hInputGe
-        omega)) (Or.inl (by
-        have := layout.hInputGe
-        have := layout.hIxGe
-        omega)) fun s _ => by
-        have hGe := s.hGeLo
-        exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
-    exact ⟨access_in_bounds_below_acc (by omega),
-      dataLenEnv_setMem_of_headersAgree hEnv hHa, rfl, rfl, hHa⟩
+      headersAgree_below_acc (by omega)
+    exact ⟨access_in_bounds_below_acc (by omega), dataLenEnv_setMem_of_cell hEnv hHa fun _ =>
+      loadBytes_b8_storeBytes_disjoint _ _ _ _ _ (by omega) (by omega) (by omega), rfl, rfl, hHa⟩
   | stackAddr d off =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
     simp only [evalIRStmt, Option.some.injEq] at hEval
@@ -648,7 +692,7 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     have hAddr := signExt16_add_toNat (a := st.stackPtr) (off := off) (by omega) (by omega)
     exact ⟨trivial, dataLenEnv_setReg_sound hEnv (by
       show 32768 ≤ (st.stackPtr + signExt16 off).toNat ∧
-        (st.stackPtr + signExt16 off).toNat + 33792 ≤ ACC_MEM_LO.toNat
+        (st.stackPtr + signExt16 off).toNat + 33792 ≤ layout.stackTop
       omega), rfl, rfl, DataLenLayout.HeadersAgree.refl _ _⟩
   | rodataLoad _ d _ _ _ =>
     simp only [checkAndStepStmtCore, Option.some.injEq] at hChk
@@ -661,22 +705,15 @@ theorem step_preserves_env_core {layout : DataLenLayout} {numSlots curRank : Nat
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hChk
     subst hEval
-    have hCell : stackCell.toNat = 0x20003FFF8 := by decide
     have hHa : layout.HeadersAgree st.mem (storeBytes st.mem stackCell .b8
         (evalBinImm .add64 (loadBytes st.mem stackCell .b8) size)) :=
-      slot_headers_agree_of_disj (by rw [hCell]; decide) (Or.inl (by
-        have := layout.hInputGe
-        simp only [hCell, rodataStride]
-        omega)) (Or.inl (by
-        have := layout.hInputGe
-        have := layout.hIxGe
-        simp only [hCell, rodataStride]
-        omega)) fun s _ => by
-        have hGe := s.hGeLo
-        simp only [hCell, rodataStride]
-        exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
-    exact ⟨trivial, dataLenEnv_setReg_sound (dataLenEnv_setMem_of_headersAgree hEnv hHa) trivial,
-      rfl, rfl, hHa⟩
+      headersAgree_below_acc (by rw [hCell]; decide)
+    have hKeep := fun n => alloc_used (mem := st.mem) (size := size) hEnv.hUsed (n := n)
+    refine ⟨trivial, dataLenEnv_setReg_sound
+      (dataLenEnv_setMem_of_headersAgree hEnv hHa fun n h => (hKeep n h).1) ?_, rfl, rfl, hHa⟩
+    cases h : allocUsed env.used size with
+    | none => trivial
+    | some n => exact (hKeep n h).2
   | syscall _ _ _ | call _ _ _ | callTagWord _ _ _ _ =>
     simp [evalIRStmt] at hEval
 

@@ -1,7 +1,7 @@
 /-
   LeanSVM.Compiler.DataLenBoundsVCTest
   Kernel-verified positive, universal negative (distinguishing), multi-slot, memory-reading
-  syscall, nested helper-call, and stale-post-CPI regression tests for `DataLenBoundsVC` /
+  syscall, nested helper-call, stack-buffer, and stale-post-CPI regression tests for `DataLenBoundsVC` /
   `DataLenBoundsSound` (`aeyakovenko/lean-svm#136`).
 
   Every test compiles purely in the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`).
@@ -165,7 +165,7 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
   simp only [checkDataLenBounds, Bool.and_eq_true] at hOk
   rcases hOk with ⟨⟨hAbi, hFunc⟩, _⟩
   simp only [checkEntryAbi, hParams, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-  rcases hAbi with ⟨⟨⟨hPml, hPre⟩, hPkSz⟩, hAbi0⟩
+  rcases hAbi with ⟨⟨⟨⟨hPml, hPre⟩, hPkSz⟩, _⟩, hAbi0⟩
   have hSz1 : (#[0] : Array VReg).size = 1 := rfl
   simp only [hSz1, show (1 = 0) ↔ False by decide, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hAbi0
   simp only [checkFuncDataLenBounds, hB0Find, Bool.and_eq_true, List.all_eq_true] at hFunc
@@ -190,8 +190,9 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
         rw [← hGet]
         exact hAbi0.1
       have hInitEq : DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds
-          cert.entry.paramMinLens cert.entry.paramPreCpi =
-          ({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0 .inputPtr := by
+          cert.entry.paramMinLens cert.entry.paramPreCpi cert.entry.paramUsed =
+          ({ regs := [], minLen := [], preCpi := true, used := cert.entry.paramUsed } : DataLenEnv).setReg 0
+            .inputPtr := by
         unfold DataLenEnv.ofParams
         rw [hParams, hPml, hPre, hKL, hk0]
         rfl
@@ -203,9 +204,9 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
         cases hm : assocGet env0.minLen 0 with
         | none => rfl
         | some m =>
-          have hMle := of_decide_eq_true (hLe.1.1.2 (0, m) (assocGet_some_mem hm))
-          have hZ : (({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0
-              .inputPtr).getMinLen 0 = 0 := rfl
+          have hMle := of_decide_eq_true (hLe.1.1.1.2 (0, m) (assocGet_some_mem hm))
+          have hZ : (({ regs := [], minLen := [], preCpi := true, used := cert.entry.paramUsed } :
+              DataLenEnv).setReg 0 .inputPtr).getMinLen 0 = 0 := rfl
           rw [hZ] at hMle
           simp only [Option.getD_some]
           omega
@@ -214,23 +215,23 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
         cases hr0 : assocGet env0.regs 0 with
         | none => exact Or.inr rfl
         | some k =>
-          have hKl := hLe.1.1.1.2 (0, k) (assocGet_some_mem hr0)
-          have hI0 : (({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0
-              .inputPtr).getReg 0 = .inputPtr := rfl
+          have hKl := hLe.1.1.1.1.2 (0, k) (assocGet_some_mem hr0)
+          have hI0 : (({ regs := [], minLen := [], preCpi := true, used := cert.entry.paramUsed } :
+              DataLenEnv).setReg 0 .inputPtr).getReg 0 = .inputPtr := rfl
           rw [hI0] at hKl
           cases k with
           | unknown => exact Or.inr rfl
           | inputPtr => exact Or.inl rfl
           | _ => simp [PtrKind.le] at hKl
       have hNum0 : env0.numAccs = none := by
-        have h := hLe.1.2.2
+        have h := hLe.1.1.2.2
         simp only [Bool.or_eq_true] at h
         rcases h with h | h
         · exact eq_of_beq h
         · exact (eq_of_beq h).symm
       have hWalk0 : env0.walk = [] :=
         List.eq_nil_iff_forall_not_mem.mpr fun p hp => by
-          have h := hLe.2 p hp
+          have h := hLe.1.2 p hp
           simp [walk_setReg, walkKill] at h
       exact ⟨env0, rfl, hMin0, hReg0, hNum0, hWalk0, hAll⟩
 
@@ -241,7 +242,7 @@ private theorem getMinLen_le_of_le {a b : DataLenEnv} {slot : Nat}
   cases hm : assocGet b.minLen slot with
   | none => simp
   | some m =>
-    have hM := of_decide_eq_true (h.1.1.2 (slot, m) (assocGet_some_mem hm))
+    have hM := of_decide_eq_true (h.1.1.1.2 (slot, m) (assocGet_some_mem hm))
     simpa [DataLenEnv.getMinLen] using hM
 
 private theorem getReg_le_of_le {a b : DataLenEnv} {r : VReg}
@@ -250,7 +251,7 @@ private theorem getReg_le_of_le {a b : DataLenEnv} {r : VReg}
   unfold DataLenEnv.getReg
   cases hr : assocGet b.regs r with
   | none => simp [PtrKind.le]
-  | some k => exact h.1.1.1.2 (r, k) (assocGet_some_mem hr)
+  | some k => exact h.1.1.1.1.2 (r, k) (assocGet_some_mem hr)
 
 /-- Unguarded IR handler: reads `u64` at `dataPtr + 64` WITHOUT checking `dataLen`. -/
 def unguardedProg : Program where
@@ -445,7 +446,7 @@ theorem straddling_rejected_for_all_certs (cert : DataLenBoundsCert) :
               simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h64Nat,
                 Nat.max_eq_right (Nat.zero_le _), show (64 == 0) = false by decide,
                 Bool.false_eq_true, ↓reduceIte, envEnd0, numAccs_setReg, hNum0]
-            rcases h.1.2.2 with hn | hn
+            rcases h.1.1.2.2 with hn | hn
             · exact eq_of_beq hn
             · rw [hA] at hn
               exact (eq_of_beq hn).symm
@@ -453,7 +454,7 @@ theorem straddling_rejected_for_all_certs (cert : DataLenBoundsCert) :
             List.eq_nil_iff_forall_not_mem.mpr fun p hp => by
               have h := hLe2
               simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at h
-              have h' := h.2 p hp
+              have h' := h.1.2 p hp
               rw [walk_refineCmpTrue] at h'
               simp [envEnd0, walk_setReg, hWalk0, walkKill_nil] at h'
           have hSt2 := hBlk2.2
@@ -790,6 +791,65 @@ def twoWordProg (off : Int16) (entryLoad : List Stmt) : Program where
 /- Nothing is claimed about the word, so the entry may not read at it. -/
 /-- info: false -/
 #guard_msgs in #eval (inferDataLenBoundsCert (twoWordProg 96 [.binOp .add64 5 0 4, .load .b8 6 5 96])).isSome
+
+/-! ### Stack buffers (lean-svm#265) -/
+
+/-- Takes a 16-byte buffer and runs `body` with its address in `v1`. -/
+def bufferProg (body : List Stmt) : Program where
+  entry := {
+    name := "buffer_handler"
+    params := #[0]
+    blocks := #[{ id := 0, stmts := (Stmt.alloc 1 16 :: body ++ [Stmt.constImm 9 0]).toArray, term := .ret 9 }]
+  }
+  rodata := ByteArray.empty
+
+theorem buffer_certified :
+    [bufferProg [.storeImm .b8 1 0 7, .load .b8 2 1 8], bufferProg [.binImm .add64 3 1 8, .store .b8 3 0 0],
+      -- The buffer taken first keeps its room.
+      bufferProg [.alloc 2 8, .storeImm .b8 1 8 7, .storeImm .b8 2 0 7]].all
+      (fun p => (inferDataLenBoundsCert p).isSome) = true := by
+  decide +kernel
+
+/-- Past the end, before the start, into the next buffer, and `Clock` (40 bytes) into 16. -/
+theorem buffer_past_end_rejected :
+    [bufferProg [.load .b8 2 1 9], bufferProg [.storeImm .b8 1 (-8) 7],
+      bufferProg [.binImm .add64 3 1 8, .store .b8 3 1 0], bufferProg [.alloc 2 8, .storeImm .b8 2 8 7],
+      bufferProg [.syscall none "sol_get_clock_sysvar" #[1]]].all
+      (fun p => (inferDataLenBoundsCert p).isNone) = true := by
+  decide +kernel
+
+/-- There is room for 126,968 bytes in all. -/
+theorem buffer_room :
+    (inferDataLenBoundsCert (bufferProg [.alloc 2 126952, .storeImm .b8 2 0 7])).isSome = true ∧
+    (inferDataLenBoundsCert (bufferProg [.alloc 2 126960, .storeImm .b8 2 0 7])).isNone = true := by
+  decide +kernel
+
+/-- A CPI may change the count, so a buffer taken after it is not written through; an earlier one is. -/
+theorem buffer_after_cpi :
+    let call : Stmt := .syscall none "sol_invoke_signed_c" #[0, 0, 0, 0, 0]
+    (inferDataLenBoundsCert (bufferProg [call, .storeImm .b8 1 0 7])).isSome = true ∧
+    (inferDataLenBoundsCert (bufferProg [call, .alloc 2 8, .storeImm .b8 2 0 7])).isNone = true := by
+  decide +kernel
+
+/-- A loop that takes a buffer in every round. -/
+def bufferLoopProg (body : List Stmt) : Program where
+  entry := {
+    name := "buffer_loop"
+    params := #[0]
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 1 0 0], term := .jmp 1 #[1] },
+      { id := 1, params := #[2], stmts := (Stmt.alloc 3 8 :: body).toArray, term := .brCmpImm .eq 2 0 2 #[] 3 #[] },
+      { id := 2, stmts := #[.constImm 4 0], term := .ret 4 },
+      { id := 3, stmts := #[.binImm .sub64 5 2 1], term := .jmp 1 #[5] }
+    ]
+  }
+  rodata := ByteArray.empty
+
+/-- No bound holds for the bytes a loop takes: its buffers may be taken, but not written through. -/
+theorem buffer_loop :
+    (inferDataLenBoundsCert (bufferLoopProg [])).isSome = true ∧
+    (inferDataLenBoundsCert (bufferLoopProg [.storeImm .b8 3 0 7])).isNone = true := by
+  decide +kernel
 
 end LeanSVM.Compiler.DataLenBounds.Tests
 

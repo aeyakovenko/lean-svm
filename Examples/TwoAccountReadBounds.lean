@@ -13,9 +13,11 @@
 
   `nestedCalls` calls helpers two deep.
 
+  `rentTwice` writes through stack buffers (`lean-svm#265`): one of its own, and one in each call of a
+  helper.
+
   Two existing examples are pinned too: `DslCertGate.certGatePythV2` (reads account 1 data,
-  writes account 0 data) and `ClockReplay.clockEntrypoint` (refused: it writes a sysvar into a
-  stack buffer, `lean-svm#265`).
+  writes account 0 data) and `ClockReplay.clockEntrypoint` (reads `Clock` into a stack buffer).
 -/
 import Examples.ClockReplay
 import Examples.DslCertGate
@@ -101,12 +103,29 @@ def nestedCalls (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   if n == 1 then logValue n else logNext n
 
+/-- Read the first word of `Rent` through a stack buffer. -/
+@[noinline] def rentWord : SolanaM UInt64 := do
+  let buf ← stackAlloc 24
+  let _ ← sysGetRent buf
+  loadU64 buf 0
+
+/-- Fill a stack buffer from two calls that take buffers of their own, then write account data. -/
+def rentTwice (input : Ptr) : SolanaM Unit := do
+  let (acc, _, _) ← Input.parse1 input
+  let len ← AccountView.dataLen acc
+  SolanaM.require (len ≥ 8) Err.invalidAccountData
+  let buf ← stackAlloc 16
+  storeU64 buf 0 (← rentWord)
+  storeU64 buf 8 (← rentWord)
+  storeU64 (AccountView.dataPtr acc) 0 ((← loadU64 buf 0) + (← loadU64 buf 8))
+
 open Lean Elab Command in
 run_cmd do
   for (src, dst) in [(``bumpBoth, `bumpBothProg), (``bumpBothOob, `bumpBothOobProg),
       (``copyAcross, `copyAcrossProg), (``copyAcrossShort, `copyAcrossShortProg),
       (``Examples.DslCertGate.certGatePythV2, `pythProg),
       (``Examples.ClockReplay.clockEntrypoint, `clockProg), (``nestedCalls, `nestedCallsProg),
+      (``rentTwice, `rentTwiceProg),
       (``ixToThird, `ixToThirdProg), (``ixToThirdShort, `ixToThirdShortProg)] do
     match diagnoseStrict (← getEnv) src {} with
     | .error err => throwError "compiling {src} failed: {repr err}"
@@ -176,9 +195,48 @@ theorem nestedCalls_certified :
       some (8, [("fn_1_", 7), ("fn_1_", 6), ("fn_0_", 7)]) := by
   decide +kernel
 
-/-- A write through a stack buffer is not covered yet (`lean-svm#265`), so the program that reads
-`Clock` into one is refused. -/
-theorem clock_rejected : certifyReadBounds clockProg = none := by
+/-- The bounds on the bytes taken in buffers at the start and at the return, for the entry and the helpers. -/
+def taken (c : DataLenBoundsCert) : List (Option Nat × Option Nat) :=
+  (c.entry :: c.helpers.map Prod.snd).map fun f => (f.paramUsed, f.retUsed)
+
+theorem clock_certified :
+    (certifyReadBounds clockProg).map shape =
+      some (0, 8, false, [some .numAccs, some .unknown, some .numAccs]) := by
+  decide +kernel
+
+theorem rentTwice_certified :
+    (certifyReadBounds rentTwiceProg).map shape = some (1, 8, false, [none, none]) := by
+  decide +kernel
+
+/-- The helper gets one contract for each count of bytes taken before a call. -/
+theorem rentTwice_taken :
+    (certifyReadBounds rentTwiceProg).map taken =
+      some [(some 0, some 64), (some 16, some 40), (some 40, some 64)] := by
+  decide +kernel
+
+/-- The program with every stack buffer 8 bytes smaller. -/
+def shrinkBuffers (p : Program) : Program :=
+  let shrink (f : Func) : Func := { f with
+    blocks := f.blocks.map fun b => { b with
+      stmts := b.stmts.map fun
+        | .alloc d size => .alloc d (size - 8)
+        | s => s } }
+  { p with entry := shrink p.entry, helpers := p.helpers.map shrink }
+
+theorem shrunk_buffers_rejected :
+    certifyReadBounds (shrinkBuffers clockProg) = none ∧
+      certifyReadBounds (shrinkBuffers rentTwiceProg) = none := by
+  decide +kernel
+
+/-- A contract may not claim fewer bytes at the return than the helper takes, or fewer at the start than the
+    caller has taken. -/
+theorem rentTwice_checks_taken :
+    (certifyReadBounds rentTwiceProg).map (fun c =>
+      (checkDataLenBounds
+        { c with helpers := c.helpers.map fun p => (p.1, { p.2 with retUsed := p.2.paramUsed }) } rentTwiceProg,
+      checkDataLenBounds
+        { c with helpers := c.helpers.map fun p => (p.1, { p.2 with paramUsed := some 0 }) } rentTwiceProg)) =
+      some (false, false) := by
   decide +kernel
 
 theorem certGatePythV2_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)
@@ -212,6 +270,19 @@ theorem copyAcross_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt
     (h : certifyReadBounds copyAcrossProg = some cert) :
     ReadBoundsSafe rodataBytes rodataBase cpiTcb cert copyAcrossProg :=
   safe_of_shape copyAcross_certified rodataBytes rodataBase cpiTcb cert h
+
+/-- Every memory access of the compiled `Clock` reader stays within bounds. -/
+theorem clock_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)
+    (cpiTcb : VerifyCpiHandler → Prop) (cert : DataLenBoundsCert)
+    (h : certifyReadBounds clockProg = some cert) :
+    ReadBoundsSafe rodataBytes rodataBase cpiTcb cert clockProg :=
+  safe_of_shape clock_certified rodataBytes rodataBase cpiTcb cert h
+
+theorem rentTwice_read_bounds_safe (rodataBytes : ByteArray) (rodataBase : UInt64)
+    (cpiTcb : VerifyCpiHandler → Prop) (cert : DataLenBoundsCert)
+    (h : certifyReadBounds rentTwiceProg = some cert) :
+    ReadBoundsSafe rodataBytes rodataBase cpiTcb cert rentTwiceProg :=
+  safe_of_shape rentTwice_certified rodataBytes rodataBase cpiTcb cert h
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Examples.TwoAccountReadBounds."
 

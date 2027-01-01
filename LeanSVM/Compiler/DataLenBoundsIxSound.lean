@@ -217,7 +217,14 @@ theorem checkMemAccess_ix_dichotomy {layout : DataLenLayout} {env : DataLenEnv} 
     refine Or.inl ?_
     rw [hk] at hb hChk
     rcases hb with ⟨hLo, hHi⟩
+    have hTop := layout.hStackTop
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    omega
+  | stackBuf room =>
+    refine Or.inl ?_
+    rw [hk] at hb hChk
+    have hEnd := stackBuf_end hb hChk
+    have hCell : stackCell.toNat = 0x20003FFF8 := by decide
     omega
   | rodataPtr =>
     refine Or.inl ?_

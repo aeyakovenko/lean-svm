@@ -108,7 +108,8 @@ theorem SlotLayout.dataPtr_toNat (s : SlotLayout) :
   have hNw := s.hNoWrap
   rw [UInt64.toNat_add, h88, Nat.mod_eq_of_lt (by omega)]
 
-/-- Complete concrete memory layout of a serialized Solana transaction input. -/
+/-- Complete concrete memory layout of a serialized Solana transaction input.  Every stack frame ends
+    below `stackTop`; a certificate that bounds the bytes of `alloc` needs it at or below `stackCell`. -/
 structure DataLenLayout where
   inputBase  : Ptr
   slots      : List SlotLayout
@@ -136,6 +137,19 @@ structure DataLenLayout where
   hIxDisj    : ∀ (s : SlotLayout), s ∈ slots → s.basePtr.toNat + 88 + s.reserved + 8 ≤ ixBase.toNat
   hProgNW    : ixBase.toNat + ixLen + 1024 < 2 ^ 64
   hRodataLo  : rodataBase.toNat + 2 ^ 32 + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat
+  stackTop   : Nat := ACC_MEM_LO.toNat
+  hStackTop  : stackTop ≤ ACC_MEM_LO.toNat := by decide
+
+/-- A certificate that bounds the bytes of `alloc` has at most 32 nested calls. -/
+theorem checkDataLenBounds_rank {cert : DataLenBoundsCert} {prog : Program} {n : Nat}
+    (h : checkDataLenBounds cert prog = true) (hUsed : cert.entry.paramUsed = some n) :
+    cert.entry.rank ≤ 32 := by
+  simp only [checkDataLenBounds, checkEntryAbi, hUsed, Bool.and_eq_true] at h
+  exact of_decide_eq_true h.1.1.1.2
+
+/-- The count in `stackCell` of the bytes `alloc` has taken is at most `n`, and no frame reaches the cell. -/
+def DataLenLayout.UsedBound (layout : DataLenLayout) (mem : UInt64 → UInt8) (n : Nat) : Prop :=
+  layout.stackTop ≤ stackCell.toNat ∧ (loadBytes mem stackCell .b8).toNat ≤ n
 
 /-- With no accounts, instruction data follows the account count and `ix_len`. -/
 theorem DataLenLayout.ixBase_of_empty (layout : DataLenLayout) (h : layout.slots.length = 0) :
@@ -230,7 +244,9 @@ structure ValidDataLenMemState (cert : DataLenBoundsCert) (layout : DataLenLayou
   hInputPtr  : x.ptr = layout.inputBase
   hRodata    : x.rodataBase = layout.rodataBase
   hStackLo   : 65536 ≤ x.initStackSp.toNat
-  hStackHi   : x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ ACC_MEM_LO.toNat
+  hStackHi   : x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ layout.stackTop
+  hUsed      : ∀ n, cert.entry.paramUsed = some n → layout.UsedBound x.initMem n := by
+    exact fun _ h => nomatch h
 
 /-- Entry state for certificates that only take the input pointer (`initCursor`). -/
 structure ValidDataLenEntryState (cert : DataLenBoundsCert) (layout : DataLenLayout)

@@ -309,7 +309,22 @@ theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
   intro s x hExec specs ixLen hv hP hRo hMin hCpi b0 c hB0 hReach st rest hSt
   obtain ⟨_, _, _, _, _, _, _, hC, hSp, hRoX, _, _⟩ := hExec
   have hMem : x.initMem = s.mem := hC.inputRep.1
-  have hValid : ValidDataLenEntryState cert (serializedLayout hv hP rodataBase hRo) prog x :=
+  have hSpN : x.initStackSp.toNat = 0x200001000 := by
+    rw [hSp]
+    decide
+  have hCell : stackCell.toNat = 0x20003FFF8 := by decide
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  -- The frames end below the input region, and below the buffers when the certificate bounds them.
+  obtain ⟨top, hTop, hHi, hUsed⟩ : ∃ top, top ≤ ACC_MEM_LO.toNat ∧
+      x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ top ∧
+      ∀ n, cert.entry.paramUsed = some n → top ≤ stackCell.toNat := by
+    cases hU : cert.entry.paramUsed with
+    | none => exact ⟨_, Nat.le_refl _, by omega, fun _ h => nomatch h⟩
+    | some n =>
+      have hRank32 := checkDataLenBounds_rank hOk hU
+      exact ⟨_, by omega, by omega, fun _ _ => Nat.le_refl _⟩
+  have hValid : ValidDataLenEntryState cert
+      { serializedLayout hv hP rodataBase hRo with stackTop := top, hStackTop := hTop } prog x :=
     { hMinSlots := by
         show cert.minSlots ≤ (List.ofFn (serializedSlot hv hP)).length
         rw [List.length_ofFn]
@@ -326,11 +341,10 @@ theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
       hStackLo := by
         rw [hSp]
         decide
-      hStackHi := by
-        rw [hSp]
-        have h1 : sbpfInitStackSp.toNat = 0x200001000 := by decide
-        have h2 : ACC_MEM_LO.toNat = 0x400000000 := rfl
-        omega }
+      hStackHi := hHi
+      hUsed := fun n hn => ⟨hUsed n hn, by
+        rw [hC.stackZero]
+        exact Nat.zero_le n⟩ }
   rcases hCpi with hNo | hHost
   · exact (checkDataLenBounds_sound_no_cpi hOk hValid hNo hB0 hReach).2 st rest hSt
   · exact (checkDataLenBounds_sound hOk hValid hHost hB0 hReach).2 st rest hSt

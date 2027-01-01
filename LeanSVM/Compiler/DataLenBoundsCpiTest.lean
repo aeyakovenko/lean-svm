@@ -172,7 +172,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             cases hr1 : assocGet env2.regs 1 with
             | none => exact Or.inr rfl
             | some k =>
-              have hKl := hLe2.1.1.1.2 (1, k) (assocGet_some_mem hr1)
+              have hKl := hLe2.1.1.1.1.2 (1, k) (assocGet_some_mem hr1)
               rw [hE1] at hKl
               cases k with
               | unknown => exact Or.inr rfl
@@ -189,7 +189,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
               simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h165Nat,
                 Nat.max_eq_right (Nat.zero_le _), show (165 == 0) = false by decide,
                 Bool.false_eq_true, ↓reduceIte, envEnd0, numAccs_setReg, hNum0]
-            rcases h.1.2.2 with hn | hn
+            rcases h.1.1.2.2 with hn | hn
             · exact eq_of_beq hn
             · rw [hA] at hn
               exact (eq_of_beq hn).symm
@@ -201,7 +201,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             List.eq_nil_iff_forall_not_mem.mpr fun p hp => by
               have h := hLe2
               simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at h
-              have h' := h.2 p hp
+              have h' := h.1.2 p hp
               rw [walk_refineCmpTrue] at h'
               simp [envEnd0, walk_setReg, hWalk0, walkKill_nil] at h'
           have hSt2 := hBlk2.2
@@ -241,7 +241,8 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
           change (match (coreStmts cert.minSlots cert.entry.rank [] cert.helpers
               [.binImm .add64 5 1 88, .load .b8 6 5 64] envPost) with
             | none => false
-            | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind) = true at hSt2
+            | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind &&
+                usedLe env1.used cert.entry.retUsed) = true at hSt2
           dsimp only [coreStmts, checkAndStepStmtCore] at hSt2
           have hWPost : envPost.walk = [] := walk_setOpt (some 4) _ rfl
           simp only [walkReadOk_nil, walk_setReg, hWPost, walkKill_nil, Bool.or_false] at hSt2

@@ -277,7 +277,7 @@ theorem step_preserves_env {layout : DataLenLayout} {numSlots curRank : Nat}
     (hEnv : DataLenEnvHolds layout env st)
     (hRo : st.rodataBase = layout.rodataBase)
     (hStkLo : 65536 ≤ st.stackPtr.toNat)
-    (hStkHi : st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat)
+    (hStkHi : st.stackPtr.toNat + 66560 ≤ layout.stackTop)
     (hChk : checkAndStepStmt numSlots curRank helpers helperCerts env s = some env1)
     (hEval : evalIRStmt s st = some st1) :
     StmtAccessInBounds (layout.liveRegions st.mem) st s ∧
