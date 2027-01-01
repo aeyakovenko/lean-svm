@@ -80,3 +80,15 @@ if lake env .lake/build/bin/lean-svm certify LeanSVM.Compiler.InputAddrTest \
   exit 1
 fi
 grep -Fq "first refused in function" build/uncheckedLoad.log
+
+# Step values passed to out-of-line helpers (lean-svm#260).
+for name in entryFee entryLaunder entryMap entryUnit entryErrorPayload entryErrorPacked entryUnitErrorPayload; do
+  elf="build/issue60_${name}.so"
+  lake env .lake/build/bin/lean-svm build Examples.Issue60Regression "Examples.Issue60Regression.$name" \
+    -o "$elf" --certify
+  lake env .lake/build/bin/lean-svm certify Examples.Issue60Regression "Examples.Issue60Regression.$name" \
+    --check-frame-layout "$elf"
+  lake env .lake/build/bin/lean-svm certify Examples.Issue60Regression "Examples.Issue60Regression.$name" \
+    --check-spill "$elf" >"$elf.spill.log"
+  grep -Fq "Whole-program spill frame check passed" "$elf.spill.log"
+done

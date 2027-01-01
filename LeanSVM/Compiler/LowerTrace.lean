@@ -647,6 +647,12 @@ private def inlineReturn (id dst : Nat) (loc : IRLoc) (rep : VarRep) : ReplayM U
         | .joinedStruct pt _ pe, .joinedStep ct ce =>
           if pt == ct && pe == ce then finalRep := prev
           else throw "replay inline returns disagree on resume representation"
+        | .joinedStruct pt .unitAny pe, .joinedStruct ct (.boolReg _) ce =>
+          if pt == ct && pe == ce then finalRep := cur
+          else throw "replay inline returns disagree on resume representation"
+        | .joinedStruct pt (.boolReg _) pe, .joinedStruct ct .unitAny ce =>
+          if pt == ct && pe == ce then finalRep := prev
+          else throw "replay inline returns disagree on resume representation"
         | _, _ => throw "replay inline returns disagree on resume representation"
     | none, _ => throw "replay inline returns disagree on resume representation"
   else
@@ -754,7 +760,10 @@ private def unitFallibleOkPayload (nodes : NodeTable LowerNode) (label : String)
   let pays := nodes.toList.filterMap fun n =>
     if n.irLoc.helperLabel? == some label && n.kont.site.isNone then
       match n.srcCode with
-      | .ret v => n.varMap.lookup? v >>= LowerHelpers.okPayload?
+      | .ret v => match n.varMap.lookup? v with
+        | some (.joinedStruct _ okRep _) => some okRep
+        | some rep => LowerHelpers.okPayload? rep
+        | none => none
       | _ => none
     else none
   let hasErased := pays.any (· == .erased)
@@ -806,7 +815,7 @@ private def fallibleCall (p : Program) (loc : IRLoc) (blk : Block)
   let .brCmpImm .eq actual 0 _ _ err _ := blk.term | return false
   let some eb := LowerEdgeFast.findBlockArr f.blocks err | return false
   let some (Stmt.mov _ src) := eb.stmts[0]? | return false
-  return tag == actual && src == word && blk.stmts.size == loc.stmtIdx + 1
+  return tag == actual && src == word && blk.stmts.size == loc.stmtIdx + call.constPrefix.length + 1
 
 /-- True when a callee body returns a tag-0 SvmStep carrying a nullary Bool constructor (`tag ≤ 1`). -/
 private def hasBoolCtorReturn (bools okVars : List MonoVar) : Nat → MonoCode → Bool
@@ -868,6 +877,10 @@ private def callerUsesOkPayload (dst : MonoVar) : MonoCode → Bool
       | some (_, p0 :: _, okBody) => usesVar p0 512 okBody
       | _ => true
     else true
+  | .letBind dst' (.app _ args) rest =>
+    if args.any (atomUsesVar dst) && !usesVar dst 512 rest then
+      callerUsesOkPayload dst' rest
+    else true
   | _ => true
 
 /-- Propose the actual two-register join. The independent exit rule checks its tag and payload. -/
@@ -876,11 +889,14 @@ private def joinedResume (p : Program) (facts : LowerRegFacts.RegFactsCert)
   if let some arm := LowerStructJoinReturn.unitJoinedArm? p loc rep then
     let f ← loc.func? p
     let tb ← LowerEdgeFast.findBlockArr f.blocks arm.tgt
+    let staticOk := (LowerFold.edgeLits f tb 0).bind LowerFold.agree? == some true
     let rep' := match tb.term with
       | .brCmpImm .eq t 0 _ #[] _ #[] =>
-        if t == arm.tagReg then .joinedStruct arm.tagReg .unitAny arm.payloadReg
+        if t == arm.tagReg || !staticOk then .joinedStruct arm.tagReg .unitAny arm.payloadReg
         else .ctorTag 0 [arm.pay, .erased]
-      | _ => .ctorTag 0 [arm.pay, .erased]
+      | _ =>
+        if !staticOk then .joinedStruct arm.tagReg .unitAny arm.payloadReg
+        else .ctorTag 0 [arm.pay, .erased]
     return (⟨loc.helperLabel?, arm.tgt, 0⟩, rep')
   let .ctorTag k [payRep, .erased] := rep | none
   let f ← loc.func? p
@@ -889,7 +905,9 @@ private def joinedResume (p : Program) (facts : LowerRegFacts.RegFactsCert)
   let .jmp tgt _ := b.term | none
   let tb ← LowerEdgeFast.findBlockArr f.blocks tgt
   let [tag, payload] := tb.params.toList | none
-  let boolMode := match payRep with
+  let unitMode := k == 0 && !wantsBool &&
+    (payRep == .erased || payRep == .ctorTag 0 [] || payRep == .unitAny)
+  let boolMode := !unitMode && match payRep with
     | .boolReg _ | .ctorTag _ [] => true
     | .reg _ => wantsBool && LowerRegFacts.RegFact.isBit payload ∈
         LowerRegFacts.atLoc p facts ⟨loc.helperLabel?, tgt, 0⟩
@@ -900,9 +918,11 @@ private def joinedResume (p : Program) (facts : LowerRegFacts.RegFactsCert)
         if let some z := (LowerFold.edgeLits f tb 0).bind LowerFold.agree? then
           if z == (k == 0) then
             return (⟨loc.helperLabel?, tgt, 0⟩,
-              .ctorTag k [LowerHelpers.okResultRep boolMode payload, .erased])
+              .ctorTag k [if unitMode then .unitAny else LowerHelpers.okResultRep boolMode payload, .erased])
   some (⟨loc.helperLabel?, tgt, 0⟩,
-    if boolMode then .joinedStruct tag (.boolReg payload) payload else .joinedStep tag payload)
+    if unitMode then .joinedStruct tag .unitAny payload
+    else if boolMode then .joinedStruct tag (.boolReg payload) payload
+    else .joinedStep tag payload)
 
 /-- Recognize either arm of a 3-register pair-valued inline return join. -/
 private def pairJoinedResume (p : Program) (loc : IRLoc) (rep : VarRep) : Option (IRLoc × VarRep) :=
@@ -1579,39 +1599,64 @@ private def replayUserApp (source : MonoProgram) (p : Program)
           let hf ← requireSome "missing replay ABI helper"
             (ProgramRefinement.findHelper? p.helpers.toList call.label)
           let fallible := fallibleCall p loc blk call hf
+          unless fallible do
+            throw "two-word call of a helper without tagged returns"
+          let .brCmpImm .eq _ 0 ok _ err _ := blk.term | throw "missing replay tagged branch"
+          let eb ← blockAtM p ⟨loc.helperLabel?, err, 0⟩
+          let some (Stmt.mov er _) := eb.stmts[0]? | throw "missing replay error word"
+          let ob ← blockAtM p ⟨loc.helperLabel?, ok, 0⟩
+          let (value, start, isUnit) := match call.result, ob.stmts[0]? with
+            | .tagWord _ word, some (Stmt.mov r src) =>
+              if src == word then
+                let rep := if hasBoolCtorReturn [] [] 512 decl.body then
+                    VarRep.boolReg r else VarRep.reg r
+                (rep, 1, false)
+              else (.erased, 0, true)
+            | _, _ => (.erased, 0, true)
           let rs ← requireSome argsRefusal
-            (LowerHelpers.Support.argumentReps vars args call.args.toList)
+            (LowerHelpers.Support.argumentRepsWith call.constPrefix vars args call.args.toList)
+          let rebindAbiArgs : List VarRep → List VReg → List VReg → Option (List VarRep) :=
+            let rec go : List VarRep → List VReg → List VReg → Option (List VarRep)
+              | [], [], [] => some []
+              | r :: rs, cRegs, hRegs =>
+                match LowerHelpers.Support.consumeRegs? r cRegs with
+                | some cRest =>
+                  match LowerHelpers.Support.rebindFlat r hRegs with
+                  | some (hRep, hRest) => (go rs cRest hRest).map (hRep :: ·)
+                  | none => none
+                | none =>
+                  match r, cRegs, hRegs with
+                  | .ctorTag t [r0, .erased], cTag :: _ :: cRest, hTag :: hPay :: hRest =>
+                    if (t == 0 || t == 1) &&
+                        LowerHelpers.Support.tagConstMatches call.constPrefix t cTag then
+                      let hRep :=
+                        if isUnit || LowerHelpers.Support.isZeroRegRep r0 then
+                          VarRep.joinedStruct hTag .unitAny hPay
+                        else
+                          VarRep.joinedStep hTag hPay
+                      (go rs cRest hRest).map (hRep :: ·)
+                    else none
+                  | _, _, _ => none
+              | _, _, _ => none
+            go
           let hs ← requireSome "replay ABI parameter arity"
-            (LowerHelpers.Support.rebindFlatAll rs hf.params.toList)
+            (if call.constPrefix.isEmpty then
+              LowerHelpers.Support.rebindFlatAll rs hf.params.toList
+            else
+              rebindAbiArgs rs call.args.toList hf.params.toList)
           let cm ← requireSome "replay ABI parameters"
             (LowerHelpers.Support.bindReps [] decl.params hs)
           let cm := cm.reverse
           let id ← node code loc vars .helperCall kont jpMap depth reuse
           -- Reserve resumes before replaying the callee so its ABI mode is visible.
           let saved := vars.filter (fun q => q.1 != dst)
-          let mut resumes := []
-          if fallible then
-            let .brCmpImm .eq _ 0 ok _ err _ := blk.term | throw "missing replay tagged branch"
-            let eb ← blockAtM p ⟨loc.helperLabel?, err, 0⟩
-            let some (Stmt.mov er _) := eb.stmts[0]? | throw "missing replay error word"
-            let ob ← blockAtM p ⟨loc.helperLabel?, ok, 0⟩
-            let (value, start, isUnit) := match call.result, ob.stmts[0]? with
-              | .tagWord _ word, some (Stmt.mov r src) =>
-                if src == word then
-                  let rep := if hasBoolCtorReturn [] [] 512 decl.body then
-                      VarRep.boolReg r else VarRep.reg r
-                  (rep, 1, false)
-                else (.erased, 0, true)
-              | _, _ => (.erased, 0, true)
-            if isUnit then
-              modify fun st => { st with unitFallibleLabels := call.label :: st.unitFallibleLabels }
-            let oi ← node body ⟨loc.helperLabel?, ok, start⟩
-              ((dst, .ctorTag 0 [value, .erased]) :: saved) .control kont jpMap depth
-            let ei ← node body ⟨loc.helperLabel?, err, 1⟩
-              ((dst, .ctorTag 1 [.reg er, .erased]) :: saved) .control kont jpMap depth
-            resumes := [oi, ei]
-          else
-            throw "two-word call of a helper without tagged returns"
+          if isUnit then
+            modify fun st => { st with unitFallibleLabels := call.label :: st.unitFallibleLabels }
+          let oi ← node body ⟨loc.helperLabel?, ok, start⟩
+            ((dst, .ctorTag 0 [value, .erased]) :: saved) .control kont jpMap depth
+          let ei ← node body ⟨loc.helperLabel?, err, 1⟩
+            ((dst, .ctorTag 1 [.reg er, .erased]) :: saved) .control kont jpMap depth
+          let resumes := [oi, ei]
           let callee ← node decl.body ⟨some call.label, 0, 0⟩ cm .control
             (.direct none) [] (depth.map (· + 1))
           link id (callee :: resumes)
@@ -2465,7 +2510,8 @@ def replay (source : MonoProgram) (p : Program) :
       | _ =>
         let rule := if loc.helperLabel?.isSome then
           match vars.lookup? v with
-          | some (.ctorTag _ _) => LowerRule.fallibleRet
+          | some (.ctorTag _ _) | some (.joinedStep _ _) | some (.joinedStruct _ _ _) =>
+            LowerRule.fallibleRet
           | _ => .helperRet
         else .ret
         node code loc vars rule kont jpMap depth reuse

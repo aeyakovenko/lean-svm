@@ -1309,10 +1309,10 @@ private theorem allPendingNotAt_get {ctx site loc} :
 def checkFallibleCallLift (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperCall && (checkedCall? ctx n).isSome &&
     match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some _, some (some _), [jc, jr, je] =>
+    | some call, some (some _), [jc, jr, je] =>
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, ctx.cert.nodes[je]? with
       | some c, some ok, some err =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc 2 &&
+        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.constPrefix.length + 2) &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ok.irLoc.blockId, 0⟩ &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, err.irLoc.blockId, 0⟩ &&
         decide (suspendedLabel ctx c.irLoc.helperLabel? = true ∧
@@ -1324,10 +1324,10 @@ def checkFallibleCallLift (ctx : LowerCtx) (n : LowerNode) : Bool :=
 def checkFallibleCallLiftWith (tbl : ABITables) (ctx : LowerCtx) (n : LowerNode) : Bool :=
   n.rule == .helperCall && (checkedCallWith? tbl.modes ctx n).isSome &&
     match callSyntax? ctx n, siteMode? ctx n, n.succs with
-    | some _, some (some _), [jc, jr, je] =>
+    | some call, some (some _), [jc, jr, je] =>
       match ctx.cert.nodes[jc]?, ctx.cert.nodes[jr]?, ctx.cert.nodes[je]? with
       | some c, some ok, some err =>
-        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc 2 &&
+        LowerStructJoinReturn.allPendingNotAt ctx n.kont.site n.irLoc (call.constPrefix.length + 2) &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, ok.irLoc.blockId, 0⟩ &&
         pendingNotAt ctx n.kont.site ⟨n.irLoc.helperLabel?, err.irLoc.blockId, 0⟩ &&
         decide (tbl.suspendedLabel c.irLoc.helperLabel? = true ∧
@@ -1351,48 +1351,87 @@ theorem checkFallibleCallLift_sound (ctx : LowerCtx) (n : LowerNode)
   obtain ⟨call, hparsed⟩ := Option.isSome_iff_exists.mp hchk
   have hsim : NodeSimulationWith abiK (fun _ _ => True) ctx n := by
     apply checkedCall_sound_with (K := abiK) ctx n call hparsed
-    intro x dst body env k ks cs ic ce jc jr tail c s sg blk rest
-      hcall hmode hsucc hc hs hcmode hfunc hb hblk hstmts hprefix hwait hk
+    intro x dst body env k ks cs ic ic1 ce jc jr tail c s sg blk rest
+      hcall hmode hsucc hc hs hcmode hfunc hb hfunc1 hb1 hblk hstmts hpreHead hpreEq hstmts1 hprefix hwait hk
     obtain ⟨je, err, rfl, herr, hwf⟩ := hwait
     simp only [hcall, hmode, hsucc, hc, hs, herr, Bool.and_eq_true,
       decide_eq_true_eq] at hgate
     obtain ⟨⟨⟨hpendAll, hpendOk⟩, hpendErr⟩, hsusp, hckont, hokKont, herrKont, hnotOk⟩ := hgate
-    have hguardCaller : ∀ l, Pending ctx n.kont.site l → ¬ l.AtCursor ctx.target ic := by
-      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := 0) (by omega))
-      exact ⟨hfunc, hb, blk, hblk, by simpa using hstmts⟩
+    have hpreFut : GuardedFuture ctx n.kont.site ic ic1 := by
+      have aux : ∀ (pre : List (VReg × UInt64)) (idx : Nat) (cur : IRCursor),
+          cur.func = ic.func → cur.bid = ic.bid →
+          cur.stmts = blk.stmts.toList.drop (n.irLoc.stmtIdx + idx) →
+          cur.stmts = pre.map (fun q => Stmt.constImm q.1 q.2) ++ call.stmt :: rest →
+          idx + pre.length = call.constPrefix.length →
+          GuardedFuture ctx n.kont.site cur
+            { cur with st := applyConstPrefix cur.st pre, stmts := call.stmt :: rest } := by
+        intro pre
+        induction pre with
+        | nil =>
+          intro idx cur _ _ _ hst _
+          cases cur
+          simp only [List.map_nil, List.nil_append, applyConstPrefix] at hst ⊢
+          subst hst
+          exact .refl _
+        | cons q qs ih =>
+          intro idx cur hcf hcb hdrop hst hlen
+          simp only [List.map_cons, List.cons_append] at hst
+          let cur' : IRCursor :=
+            { cur with st := cur.st.setVReg q.1 q.2,
+                       stmts := qs.map (fun z => Stmt.constImm z.1 z.2) ++ call.stmt :: rest }
+          have hstep : IRStep ctx.target cur cur' := .plain hst rfl rfl
+          have hnotAt : ∀ l, Pending ctx n.kont.site l → ¬ l.AtCursor ctx.target cur := by
+            apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := idx) (by simp at hlen; omega))
+            exact ⟨by simpa [IRLoc.func?, hcf] using hfunc, by simpa [hcb] using hb, blk,
+              by simpa [hcf, hcb] using hblk, hdrop⟩
+          have hdrop' : cur'.stmts = blk.stmts.toList.drop (n.irLoc.stmtIdx + (idx + 1)) := by
+            have hd1 : (blk.stmts.toList.drop (n.irLoc.stmtIdx + idx)).drop 1 = cur'.stmts := by
+              rw [← hdrop, hst]; rfl
+            rw [List.drop_drop, Nat.add_assoc] at hd1
+            exact hd1.symm
+          exact (GuardedFuture.single hnotAt hstep).trans
+            (ih (idx + 1) cur' hcf hcb hdrop' rfl (by simp at hlen; omega))
+      rw [hpreEq]
+      exact aux call.constPrefix 0 ic rfl rfl (by simpa using hstmts) hpreHead (by simp)
+    have hk1 : abiK ctx n x ic1 k ks cs := ABIFramesScoped.transport hk hpreFut
+    have hguardCaller : ∀ l, Pending ctx n.kont.site l → ¬ l.AtCursor ctx.target ic1 := by
+      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := call.constPrefix.length) (by omega))
+      exact ⟨by simpa [IRLoc.func?, hfunc1] using hfunc, by simpa [hb1] using hb, blk,
+        by simpa [hfunc1, hb1] using hblk, hstmts1⟩
     have hrestNil : rest = [] := by
       obtain ⟨_, _, rest', _, _, _, _, _, _, _, hcs, _, _, _, _, _, _, _, _, _, hrest', _⟩ := hwf
       exact (List.cons.inj (hprefix.symm.trans hcs)).2.trans hrest'
     have hguardCr : ∀ l, Pending ctx n.kont.site l →
-        ∀ u : IRCursor, u.func = ic.func → u.bid = ic.bid → u.stmts = [] → ¬ l.AtCursor ctx.target u := by
+        ∀ u : IRCursor, u.func = ic1.func → u.bid = ic1.bid → u.stmts = [] → ¬ l.AtCursor ctx.target u := by
       intro l hl u huf hub hus
-      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := 1) (by omega)) _ l hl
-      refine ⟨by simpa [IRLoc.func?, huf] using hfunc, by simpa [hub] using hb, blk,
-        by simpa [huf, hub] using hblk, ?_⟩
-      have hd : (blk.stmts.toList.drop n.irLoc.stmtIdx).drop 1 = [] := by
-        rw [← hstmts, hprefix, hrestNil]
+      apply pendingNotAt_sound (allPendingNotAt_get hpendAll (k := call.constPrefix.length + 1) (by omega)) _ l hl
+      refine ⟨by simpa [IRLoc.func?, huf, hfunc1] using hfunc, by simpa [hub, hb1] using hb, blk,
+        by simpa [huf, hub, hfunc1, hb1] using hblk, ?_⟩
+      have hd : (blk.stmts.toList.drop (n.irLoc.stmtIdx + call.constPrefix.length)).drop 1 = [] := by
+        rw [← hstmts1, hprefix, hrestNil]
         rfl
-      simpa [hus, List.drop_drop] using hd.symm
+      rw [List.drop_drop, Nat.add_assoc] at hd
+      simpa [hus] using hd.symm
     have hguardOk : ∀ l, Pending ctx n.kont.site l →
-        ∀ (b : Block) (u : IRCursor), u.func = ic.func → u.bid = s.irLoc.blockId →
-          findBlock? ic.func.blocks.toList s.irLoc.blockId = some b →
+        ∀ (b : Block) (u : IRCursor), u.func = ic1.func → u.bid = s.irLoc.blockId →
+          findBlock? ic1.func.blocks.toList s.irLoc.blockId = some b →
           u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
       intro l hl b u huf hub hfind hus
       apply pendingNotAt_sound hpendOk _ l hl
-      exact ⟨by simpa [IRLoc.func?, huf] using hfunc, hub, b,
+      exact ⟨by simpa [IRLoc.func?, huf, hfunc1] using hfunc, hub, b,
         by simpa [huf, hub] using hfind, by simpa using hus⟩
     have hguardErr : ∀ l, Pending ctx n.kont.site l →
-        ∀ (b : Block) (u : IRCursor), u.func = ic.func → u.bid = err.irLoc.blockId →
-          findBlock? ic.func.blocks.toList err.irLoc.blockId = some b →
+        ∀ (b : Block) (u : IRCursor), u.func = ic1.func → u.bid = err.irLoc.blockId →
+          findBlock? ic1.func.blocks.toList err.irLoc.blockId = some b →
           u.stmts = b.stmts.toList → ¬ l.AtCursor ctx.target u := by
       intro l hl b u huf hub hfind hus
       apply pendingNotAt_sound hpendErr _ l hl
-      exact ⟨by simpa [IRLoc.func?, huf] using hfunc, hub, b,
+      exact ⟨by simpa [IRLoc.func?, huf, hfunc1] using hfunc, hub, b,
         by simpa [huf, hub] using hfind, by simpa using hus⟩
     change ABIFramesScoped ctx x (modeOf ctx c.irLoc.helperLabel?) ce c.irLoc.helperLabel? c.kont _ _ _
     rw [hcmode, hckont]
     exact .fallibleCall rfl hsusp hnotOk hwf hokKont herrKont
-      hguardCaller hguardCr hguardOk hguardErr hk
+      hguardCaller hguardCr hguardOk hguardErr hk1
   intro ks x ms ic cs hr _
   exact hsim ks x ms ic cs hr trivial
 

@@ -699,15 +699,12 @@ private def expectNatRefused (env : Environment) (nm : Name) : CommandElabM Unit
     unless mentions e frag do
       throwError s!"lean-svm#255: `{nm}` refused without naming Nat arithmetic: {e}"
 
-/-- Strict certification must refuse an entrypoint that passes a step to an out-of-line helper,
-    and say what to write instead. -/
-private def expectStepArgRefused (env : Environment) (nm : Name) : CommandElabM Unit := do
-  let frag := "a step (tag and payload) passed to an out-of-line helper is not supported"
+/-- Strict certification (`lean-svm build --certify`) must accept entrypoints that pass a step
+    (tag and payload) to an out-of-line helper (lean-svm#260). -/
+private def expectStepArgCertified (env : Environment) (nm : Name) : CommandElabM Unit := do
   match compileEntrypointCertifiedStrict env nm with
-  | .ok _ => throwError s!"lean-svm#255: `{nm}` passed strict certification"
-  | .error e =>
-    unless mentions e frag do
-      throwError s!"lean-svm#255: `{nm}` refused without naming the step argument: {e}"
+  | .ok _ => pure ()
+  | .error e => throwError s!"lean-svm#260 REGRESSION: `{nm}` failed strict certification: {e}"
 
 /-- The entrypoint must be rejected, certified or not, mentioning `frag`. -/
 private def expectReject (env : Environment) (nm : Name) (frag : String) :
@@ -782,7 +779,7 @@ run_cmd do
     expectNatRefused env nm
   for nm in [``entryFee, ``entryLaunder, ``entryMap, ``entryUnit, ``entryErrorPayload,
       ``entryErrorPacked, ``entryUnitErrorPayload] do
-    expectStepArgRefused env nm
+    expectStepArgCertified env nm
 
 /-! Lean compiles what has the name `f._unsafe_rec` for `f`, and with `@[csimp]` the other side of an equation. Neither
 may be something else than `f` (`lean-svm#251`). -/
